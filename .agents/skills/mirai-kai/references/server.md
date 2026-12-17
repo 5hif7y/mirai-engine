@@ -79,7 +79,7 @@ One USD 12 monthly subscription covers the organization. Members share 100 GiB o
 storage and 20 GiB of hosted cache by default. Free organizations have 5 GiB of storage.
 Roles control repository access independently. Operator grants survive subscription changes.
 
-On the hub website choose Manage Kai Pro. In Projects > Team > Account & devices choose
+On the hub website choose Manage Kai Pro. In Projects > Account choose
 Copy Kai Pro code on an approved device. Paste it only on the matching hub site, choose an
 organization you administer and review checkout or cancel renewal. The CLI checkout is
 `mirai kai org checkout <org>`. Keep the result private. Use `mirai kai org plan <org>` to
@@ -215,9 +215,9 @@ Play coordination. Existing public releases remain public.
 
 Without overrides, `kai.default_server` points to the pinned official server on
 `kai.mirai.net.ar:7350` (and Play defaults to TCP 7351 on the same hostname). To target another
-server, set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` or enter it in Team. For another
-Play address set `MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A match
-code cannot change either the configured address or the trusted public key.
+server, set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` or enter it in Settings. For
+another Play address set `MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A
+match code cannot change either the configured address or the trusted public key.
 
 ```ini
 [Unit]

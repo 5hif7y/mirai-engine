@@ -27,7 +27,6 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
-import "mirai:editor/kit"
 import "mirai:ui"
 
 // The projects of this machine (project.Recent_Projects) on a screen that
@@ -41,10 +40,9 @@ import "mirai:ui"
 
 PROJECTS_TEMPLATES :: 8
 PROJECTS_WINDOW :: [2]i32{880,560} // points of the launcher, which does not resize, and of the dialog over a project
-PROJECTS_SIDEBAR :: 256
+PROJECTS_SIDEBAR :: 184
 PROJECTS_ROW :: 56
 PROJECTS_TILE :: 36
-PROJECTS_TEMPLATE_CARD :: 60
 PROJECTS_FADED :: 0.4 // opacity of what cannot be used while a project opens
 PROJECTS_REFRESH_COOLDOWN :: time.Second
 @(private) DIALOG_PROJECT_FOLDER :: u32(0x4d50524f)
@@ -110,10 +108,14 @@ Projects_View :: enum u8 {
     Recent,      // the projects opened on this machine
     All,         // every project discovered on this machine, then the org repositories not pulled
     Team,        // the Team view in place of the list (kai_launcher.odin)
-    Multiplayer,
+    Friends,
+    Settings,
+    Account,
     Explore,
     New_Project, // the form of a new project
 }
+
+ACCOUNT_VIEWS :: bit_set[Projects_View]{.Account,.Friends}
 
 // The confirmation Remove local copy asks.
 Projects_Removal :: struct {
@@ -217,14 +219,14 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
     p:=s.projects
     if p==nil || p.view==view {return}
     list:=projects_list(p)
+    if (p.view==.Team)!=(view==.Team) {p.search_length=0}
     if p.view==.Recent || p.view==.All {p.back=p.view}
     p.view,p.scroll=view,0
     p.explore_pending=view==.Explore
     if projects_list(p)!=list {projects_rows_read(s)}
-    if view==.Explore {kai_team_open(s)}
-    if view==.Team || view==.Multiplayer {
+    if view==.Team || view==.Explore || view==.Settings || view in ACCOUNT_VIEWS {
         kai_team_open(s)
-        if s.kai!=nil && s.kai.team!=nil {s.kai.team.screen=Kai_Team_Cards{}}
+        if view==.Team && s.kai!=nil && s.kai.team!=nil {s.kai.team.screen=Kai_Team_Cards{}}
     }
 }
 
@@ -950,9 +952,9 @@ projects_make :: proc(s:^Session) -> (folder,message:string) {
     return folder,""
 }
 
-// Fills the form of a new project; template: the one chosen, or the default when negative.
+// Start with the default template and its plugins.
 @(private)
-projects_new_start :: proc(s:^Session,template:int) {
+projects_new_start :: proc(s:^Session) {
     p:=s.projects
     projects_view_set(s,.New_Project)
     p.name_length=copy(p.name[:],"new_project")
@@ -962,7 +964,6 @@ projects_new_start :: proc(s:^Session,template:int) {
     for i in 0..<p.template_count {
         if base.text_get(p.templates[i][:])==build.TEMPLATE_DEFAULT {p.template=i}
     }
-    if template>=0 && template<p.template_count {p.template=template}
     projects_new_template(s,p.template)
     projects_location_default(p)
 }
@@ -1043,50 +1044,103 @@ projects_popup_build :: proc(s:^Session) {
     explore_uninstall_build(s)
 }
 
-// The side with the mark and what makes or opens a project, and the list or the new project.
+@(private)
+projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon) {
+    p:=s.projects
+    ctx:=s.gui.ctx
+    active:=p.view==view || view==.Recent && (p.view==.All || p.view==.New_Project)
+    it:=ui.button_begin(ctx,ui.id(ctx,id),{label=label,icon=icon,icon_size=17,variant="toggle",
+       width=-1,height=38,active=active,holds=true,disabled=projects_opening(p) || p.next})
+    if view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil && account_signed_in(s.kai.team) {
+        notices:=&s.kai.team.account.view.labels.notices
+        count:=notices.friends if view==.Friends else notices.devices
+        if count>0 {
+            ui.spacer(ctx)
+            badge:=ui.id(ctx,"pending",int(view))
+            if ai_pointer_on(ctx,badge) {
+                ui.tooltip(ctx,view==.Friends?"Friend requests and match invitations":"Device approvals")
+            }
+            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(20),
+               padding={6,0,6,0},align_y=.Center,fill=ui.tone(ctx,"accent"),radius=10}) {
+                ui.label(ctx,count>99?"99+":projects_count_text(count),ui.metric(ctx,"font_small"),
+                         ui.tone(ctx,"on_accent"),font=ui.FONT_SEMIBOLD)
+            }
+        }
+    }
+    ui.button_end(ctx)
+    if it.clicked {
+        projects_view_set(s,view==.Recent?projects_list(p):view)
+    }
+}
+
 @(private)
 projects_body :: proc(s:^Session,popup:bool) {
     p:=s.projects
-    g:=s.gui
-    ctx:=g.ctx
-    busy:=projects_opening(p) || p.next
-    // Under the buttons of the window at the left of the launcher, or flush with the dialog.
-    top:=f32(24) if popup else ui.metric(ctx,"bar_height")+12
+    ctx:=s.gui.ctx
+    top:=f32(20) if popup else ui.metric(ctx,"bar_height")+6
     corners:=[4]f32{ui.metric(ctx,"radius_panel"),0,0,ui.metric(ctx,"radius_panel")} if popup else {}
-    if ui.box(ctx,{width=ui.fixed(PROJECTS_SIDEBAR),height=ui.GROW,direction=.Column,padding={18,top,18,20},fill=ui.tone(ctx,"bar_top"),corners=corners}) {
-        if ui.box(ctx,{width=ui.FIT,height=ui.FIT,gap=8,align_y=.Center}) {
-            ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai)),MARK_ARM,44)
-            ui.canvas(ctx,ui.id(ctx,"projects_wordmark"),ui.fixed(WORDMARK_SIZE.x*0.6),ui.fixed(WORDMARK_SIZE.y*0.6),{name=u64(User_Icon.Wordmark)})
+    if ui.box(ctx,{width=ui.fixed(PROJECTS_SIDEBAR),height=ui.GROW,direction=.Column,
+       padding={12,top,12,16},gap=4,fill=ui.tone(ctx,"bar_top"),corners=corners}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_x=.Center,align_y=.Center}) {
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai)),MARK_ARM,34)
+            ui.canvas(ctx,ui.id(ctx,"projects_wordmark"),ui.fixed(WORDMARK_SIZE.x*0.42),
+                      ui.fixed(WORDMARK_SIZE.y*0.42),{name=u64(User_Icon.Wordmark)})
         }
-        if branch:=base.text_get(p.engine_branch[:]);branch!="" {
-            ui.spacer(ctx,0,10)
-            ui.label(ctx,fmt.tprintf("Engine on %s",branch),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0,fade=true)
-        }
-        ui.spacer(ctx,0,28)
-        creating:=p.view==.New_Project
-        new:=ui.button(ctx,ui.id(ctx,"projects_new"),{label="New project",icon=.Plus,variant="toggle" if creating else "accent",active=creating,width=-1,height=34,disabled=busy || p.template_count==0})
-        if new.clicked && !creating {projects_new_start(s,-1)}
-        ui.spacer(ctx,0,8)
-        if ui.button(ctx,ui.id(ctx,"projects_folder"),{label="Open folder",icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",width=-1,height=34,disabled=busy}).clicked {
-            if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_FOLDER}) {notify(s,"A file dialog is already open")}
-        }
+        ui.spacer(ctx,0,16)
+        projects_nav(s,.Recent,"projects_home","Projects",.Grid)
+        projects_nav(s,.Team,"projects_team","Teams",ui.icon_user(u8(User_Icon.Teams)))
+        ui.spacer(ctx,0,6)
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}
+        ui.spacer(ctx,0,6)
+        projects_nav(s,.Explore,"projects_explore","Explore",ui.icon_user(u8(User_Icon.Compass)))
+        projects_nav(s,.Friends,"projects_friends","Friends",ui.icon_user(u8(User_Icon.Users)))
+        ui.spacer(ctx)
         if popup && !p.launcher {
-            ui.spacer(ctx,0,8)
-            if ui.button(ctx,ui.id(ctx,"projects_return_launcher"),{label="Return to launcher",icon=ui.icon_user(u8(User_Icon.Back)),variant="ghost",width=-1,height=32,disabled=busy || s.engine_root==""}).clicked {
+            if ui.button(ctx,ui.id(ctx,"projects_return_launcher"),{label="Return to launcher",
+               icon=ui.icon_user(u8(User_Icon.Back)),variant="ghost",width=-1,height=32,
+               disabled=projects_opening(p) || p.next || s.engine_root==""}).clicked {
                 projects_return_to_launcher(s)
             }
         }
-        ui.spacer(ctx)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=8,align_y=.Center}) {
-            if ui.checkbox(ctx,ui.id(ctx,"projects_open_last"),&p.recent.open_last) {projects_recent_save(s)}
-            ui.label(ctx,"Open the last project at startup",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
-        }
+        projects_nav(s,.Settings,"projects_settings","Settings",ui.icon_user(u8(User_Icon.Gear)))
+        projects_nav(s,.Account,"projects_account","Account",ui.icon_user(u8(User_Icon.Account)))
     }
     if ui.box(ctx,{width=ui.fixed(1),height=ui.GROW,fill=ui.tone(ctx,"divider")}) {}
+    if s.kai!=nil && s.kai.team!=nil {
+        a:=&s.kai.team.account
+        if a.codes!=nil && a.codes.ticket==0 {account_codes_build(s,a)}
+    }
     // Below the bar that drags the window, where no click reaches a control.
     head:=ui.metric(ctx,"bar_height") if !popup && !s.headless else 18
     if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=14,padding={20,head,20,20}}) {
         if p.view==.New_Project {projects_new_build(s)} else {projects_content(s,popup)}
+    }
+}
+
+@(private)
+projects_settings :: proc(s:^Session) {
+    ctx,p:=s.gui.ctx,s.projects
+    projects_section_head(ctx,"STARTUP")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=8,align_y=.Center}) {
+        if ui.checkbox(ctx,ui.id(ctx,"projects_open_last"),&p.recent.open_last) {projects_recent_save(s)}
+        ui.label(ctx,"Open the last project at startup",ui.metric(ctx,"font"),ui.tone(ctx,"text"))
+    }
+    if s.kai!=nil && s.kai.team!=nil {
+        t:=s.kai.team
+        f:=&t.fields
+        projects_section_head(ctx,"CONNECTION")
+        kai_field(ctx,"account_server",f.server[:],&f.server_length,"Kai server",
+                  hint="host:port#key")
+        if t.view.default_server!="" && account_server(t)!=t.view.default_server &&
+           kai_action(ctx,"default_server","Use default server","field","") {
+            f.server_length=copy(f.server[:],t.view.default_server)
+            f.operator,f.operator_length={},0
+        }
+        projects_location_build(s)
+    }
+    if branch:=base.text_get(p.engine_branch[:]);branch!="" {
+        projects_section_head(ctx,"ENGINE")
+        kai_line(ctx,fmt.tprintf("Engine on %s",branch))
     }
 }
 
@@ -1152,71 +1206,103 @@ projects_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:bool,image:ui
     }
 }
 
-// The head of the list, its rows and the templates a project starts from.
+// The current page and its actions beside the navigation rail.
 @(private)
 projects_content :: proc(s:^Session,popup:bool) {
     p:=s.projects
     g:=s.gui
     ctx:=g.ctx
     busy:=projects_opening(p) || p.next
-    count:=p.row_count
     typing:=ctx.edit.id!=0
     open:=false
-    if p.view==.All {kai_team_open(s)}
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
-        if ui.button(ctx,ui.id(ctx,"projects_tab_recent"),{label="Recent",variant="toggle",active=p.view==.Recent,height=30,disabled=busy}).clicked {projects_view_set(s,.Recent)}
-        // A tab's count goes inside it, after its title: the projects here and those of the orgs not pulled.
-        if ui.button(ctx,ui.id(ctx,"projects_tab_all"),{label="All projects",detail=projects_count_text(p.all_count+projects_unpulled_count(s)),variant="toggle",active=p.view==.All,height=30,disabled=busy}).clicked {projects_view_set(s,.All)}
-        if ui.button(ctx,ui.id(ctx,"projects_team"),{label="Team",icon=ui.icon_user(u8(User_Icon.Users)),variant="toggle",active=p.view==.Team,height=30}).clicked {
-            projects_view_set(s,p.view==.Team?p.back:.Team)
-        }
-        if ui.button(ctx,ui.id(ctx,"projects_explore"),{label="Explore",variant="toggle",
-            active=p.view==.Explore,height=30,disabled=busy}).clicked {
-            projects_view_set(s,.Explore)
-        }
-        if ui.button(ctx,ui.id(ctx,"projects_matches"),{label="Multiplayer",variant="toggle",
-            active=p.view==.Multiplayer,height=30,disabled=busy}).clicked {
-            projects_view_set(s,.Multiplayer)
-        }
-    }
-    list:=p.view==.Recent || p.view==.All
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
-        cooling:=projects_refresh_cooling(p)
-        if p.view==.Explore {
-            ui.label(ctx,"Public games",ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
-                     font=ui.FONT_SEMIBOLD)
-            ui.spacer(ctx)
-            loading:=p.explore_pending || s.kai!=nil && s.kai.team!=nil &&
-                     s.kai.team.account.task!=nil
-            if ui.icon_button(ctx,ui.id(ctx,"explore_refresh"),.Refresh,30,"field",
-                "Refresh public games",disabled=busy || loading).clicked {p.explore_pending=true}
-        } else if ui.icon_button(ctx,ui.id(ctx,"projects_refresh"),.Refresh,30,"field","Refresh projects and sync",disabled=busy || cooling).clicked {
-            p.refreshed_at=time.tick_now()
-            kai_team_refresh(s)
-        }
-        if list || p.view==.Team {
-            search:=ui.id(ctx,"projects_search")
-            named_add(g,search)
-            if ui.box(ctx,{width=ui.fixed(140),height=ui.fixed(30)}) {
-                ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",
-                    icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,
-                    text={size=ui.metric(ctx,"font")}})
+    if p.view==.Account && s.kai!=nil && s.kai.team!=nil && !account_signed_in(s.kai.team) {
+        game_transfer_build(s,s.kai.team.account.task)
+        if popup {
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_x=.End}) {
+                if ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
             }
         }
-        if p.view!=.Explore {ui.spacer(ctx)}
-        if list && ui.button(ctx,ui.id(ctx,"projects_open"),{label="Open",variant="accent",width=72,height=30,center=true,disabled=busy || projects_chosen(p)<0}).clicked {open=true}
+        account_page(s)
+        return
+    }
+    list:=p.view==.Recent || p.view==.All
+    titles:=[Projects_View]string{.Recent="Projects",.All="Projects",.Team="Teams",
+        .Explore="Explore",.Friends="Friends",.Settings="Settings",
+        .Account="Account",.New_Project="New project"}
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(38),gap=8,align_y=.Center}) {
+        ui.label(ctx,titles[p.view],22,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+        ui.spacer(ctx)
+        if list {
+            if ui.button(ctx,ui.id(ctx,"projects_folder"),{label="Open folder",
+               icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",height=34,disabled=busy}).clicked {
+                if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_FOLDER}) {
+                    notify(s,"A file dialog is already open")
+                }
+            }
+            if ui.button(ctx,ui.id(ctx,"projects_new"),{label="New project",icon=.Plus,
+               variant="accent",height=34,disabled=busy || p.template_count==0}).clicked {
+                projects_new_start(s)
+                return
+            }
+        } else if p.view==.Explore {
+            loading:=p.explore_pending || s.kai!=nil && s.kai.team!=nil &&
+                     s.kai.team.account.task!=nil
+            if ui.icon_button(ctx,ui.id(ctx,"explore_refresh"),.Refresh,30,"ghost",
+               "Refresh public games",disabled=busy || loading).clicked {p.explore_pending=true}
+        } else if p.view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil &&
+                  s.kai.team.status==.Open {
+            a:=&s.kai.team.account
+            if p.view==.Friends {
+                match_paste(s,s.kai.team)
+                if account_signed_in(s.kai.team) && ui.button(ctx,ui.id(ctx,"add_friend"),
+                   {label="Add friend",icon=.Plus,variant="accent",height=34}).clicked {
+                    a.add_friend=!a.add_friend
+                    p.scroll={}
+                }
+            }
+            if ui.icon_button(ctx,ui.id(ctx,"account_refresh"),.Refresh,30,"ghost",
+               "Refresh account and invitations",disabled=a.task!=nil).clicked {a.refresh=true}
+        }
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
     }
     if s.kai!=nil && s.kai.team!=nil {
         game_transfer_build(s,s.kai.team.account.task)
     }
+    if p.view==.Settings {projects_settings(s);return}
+    if p.view in ACCOUNT_VIEWS {account_page(s);return}
+    if p.view==.All {kai_team_open(s)}
+    teams:=p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.orgs)>0
+    if list || teams {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
+            if list {
+                if ui.button(ctx,ui.id(ctx,"projects_tab_recent"),{label="Recent",variant="toggle",
+                   active=p.view==.Recent,height=30,disabled=busy}).clicked {projects_view_set(s,.Recent)}
+                if ui.button(ctx,ui.id(ctx,"projects_tab_all"),{label="All projects",variant="toggle",
+                   detail=projects_count_text(p.all_count+projects_unpulled_count(s)),
+                   active=p.view==.All,height=30,disabled=busy}).clicked {projects_view_set(s,.All)}
+            }
+            ui.spacer(ctx)
+            search:=ui.id(ctx,"projects_search")
+            named_add(g,search)
+            if ui.box(ctx,{width=ui.fixed(170),height=ui.fixed(30)}) {
+                ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",
+                    icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,
+                    text={size=ui.metric(ctx,"font")}})
+            }
+            if ui.icon_button(ctx,ui.id(ctx,"projects_refresh"),.Refresh,30,"ghost",
+               "Refresh projects and sync",disabled=busy || projects_refresh_cooling(p)).clicked {
+                p.refreshed_at=time.tick_now()
+                kai_team_refresh(s)
+            }
+        }
+    }
     if p.view==.Explore {projects_explore(s,projects_content_width(s,popup));return}
-    if p.view==.Multiplayer {projects_matches(s);return}
     if p.view==.Team {
         projects_team_build(s,projects_content_width(s,popup))
         projects_error_build(s)
         return
     }
+    count:=p.row_count
     if ui.scroll_area(ctx,ui.id(ctx,"projects_list"),&p.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {
         needle:=strings.to_lower(strings.trim_space(string(p.search[:p.search_length])),context.temp_allocator)
         opening:=projects_opening_row(p)
@@ -1244,7 +1330,7 @@ projects_content :: proc(s:^Session,popup:bool) {
         }
         if p.view==.All {projects_org_rows(s,busy,needle)}
         if count==0 && (p.view!=.All || projects_unpulled_count(s)==0) {
-            empty:="No projects found on this machine" if p.view==.All else "No project was opened on this machine yet"
+            empty:="No projects found on this machine" if p.view==.All else "No recent projects"
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROJECTS_ROW),align_x=.Center,align_y=.Center}) {
                 ui.label(ctx,empty,ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
             }
@@ -1256,15 +1342,6 @@ projects_content :: proc(s:^Session,popup:bool) {
     }
     projects_error_build(s)
     projects_row_menu(s)
-    if p.template_count==0 {return}
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=10,layer={enabled=busy,opacity=PROJECTS_FADED}}) {
-        ui.label(ctx,"START FROM A TEMPLATE",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROJECTS_TEMPLATE_CARD),gap=10}) {
-            for i in 0..<p.template_count {
-                if projects_template_card(s,i,busy,false,false).clicked {projects_new_start(s,i)}
-            }
-        }
-    }
 }
 
 // A section header in All projects (LOCAL, then one per organization).
@@ -1422,35 +1499,15 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
             if ui.box(ctx,{width=ui.fixed(76),height=ui.FIT,align_x=.End}) {
                 ui.label(ctx,base.text_get(row.opened[:]),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
             }
+            if !row.missing && ui.button(ctx,ui.id(ctx,"projects_open",index),{label="Open",
+               variant="field",height=30,disabled=busy}).clicked {
+                p.selected,open=index+1,true
+            }
+            if ui.icon_button(ctx,ui.id(ctx,"project_options",index),ui.icon_user(u8(User_Icon.More)),
+               26,"ghost","Project options",disabled=busy).clicked {projects_menu_open(s,folder)}
         }
     }
     return
-}
-
-// A template to start a project from: a row of the list, or a tall card of the new project.
-@(private)
-projects_template_card :: proc(s:^Session,index:int,disabled,chosen,tall:bool) -> ui.Interaction {
-    p:=s.projects
-    ctx:=s.gui.ctx
-    id:=ui.id(ctx,"project_template",index)
-    it:=ui.interact(ctx,id,ui.Widget_Flags{.Focusable} if !disabled else {.Passive})
-    if disabled {it={}}
-    name:=base.text_get(p.templates[index][:])
-    game:=name=="game"
-    fill,stroke:=ui.tone(ctx,"well"),ui.tone(ctx,"well_stroke_hover") if it.hot else ui.tone(ctx,"well_stroke")
-    tile,ink:=ui.tone(ctx,"card"),ui.tone(ctx,"text_muted")
-    if game {tile,ink=ui.tone(ctx,"accent_soft"),PROJECTS_TILES[1][1]}
-    if chosen {fill,stroke,tile,ink=ui.tone(ctx,"accent_soft"),ui.tone(ctx,"accent"),ui.tone(ctx,"accent"),ui.tone(ctx,"on_accent")}
-    side:=f32(40) if tall else 32
-    padding:=ui.padding_all(14) if tall else [4]f32{14,0,14,0}
-    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.GROW,direction=.Column if tall else .Row,gap=14 if tall else 12,padding=padding,align_y=.Start if tall else .Center,fill=fill,stroke=stroke,stroke_width=1,radius=ui.metric(ctx,"radius_panel")}) {
-        if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,align_y=.Center,fill=tile,radius=side*0.25}) {
-            ui.icon(ctx,.Spawn if game else .Cube,ink,side*0.5)
-        }
-        ui.label(ctx,strings.to_upper_camel_case(name,context.temp_allocator),ui.metric(ctx,"font"),ui.tone(ctx,"text"),-1 if tall else 0,font=ui.FONT_SEMIBOLD)
-        if !tall {ui.icon(ctx,.Chevron_Right,ui.tone(ctx,"text_faint"),14)}
-    }
-    return it
 }
 
 // The steps of opening a project the list does not show.
@@ -1514,27 +1571,34 @@ projects_new_build :: proc(s:^Session) {
     g:=s.gui
     ctx:=g.ctx
     busy:=projects_opening(p) || p.next
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=10,align_y=.Center}) {
-        back:=ui.id(ctx,"new_project_back")
-        named_add(g,back)
-        if ui.icon_button(ctx,back,ui.icon_user(u8(User_Icon.Back)),28,"field").clicked {projects_view_set(s,p.back)}
-        ui.label(ctx,"New project",ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-    }
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(108),gap=10}) {
-        for i in 0..<p.template_count {
-            if projects_template_card(s,i,busy,p.template==i,true).clicked && p.template!=i {projects_new_template(s,i)}
-        }
-    }
-    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=14}) {
+    ui.label(ctx,"New project",22,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=24}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=10}) {
-            if kit.property(ctx,"Name",30) {
-                ui.text_field(ctx,ui.id(ctx,"new_project_name"),p.name[:],&p.name_length,{live=true,height=30,text={size=ui.metric(ctx,"font")}})
+            label,size:=ui.tone(ctx,"text"),ui.metric(ctx,"font")
+            ui.label(ctx,"Project name",size,label,font=ui.FONT_SEMIBOLD)
+            ui.text_field(ctx,ui.id(ctx,"new_project_name"),p.name[:],&p.name_length,
+                          {live=true,height=34,text={size=size}})
+            ui.label(ctx,"Template",size,label,font=ui.FONT_SEMIBOLD)
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=6}) {
+                for i in 0..<p.template_count {
+                    name:=base.text_get(p.templates[i][:])
+                    title:=strings.to_upper_camel_case(name,context.temp_allocator)
+                    if ui.button(ctx,ui.id(ctx,"project_template",i),{label=title,
+                       icon=name=="game"?.Spawn:.Cube,active=p.template==i,variant="toggle",
+                       height=32,disabled=busy}).clicked && p.template!=i {
+                        projects_new_template(s,i)
+                    }
+                }
             }
-            if kit.property(ctx,"Location",30) {
-                ui.text_field(ctx,ui.id(ctx,"new_project_location"),p.location[:],&p.location_length,{live=true,height=30,text={size=ui.metric(ctx,"font")}})
-                if ui.button(ctx,ui.id(ctx,"new_project_browse"),{label="Browse",icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",height=30}).clicked {
+            ui.label(ctx,"Location",size,label,font=ui.FONT_SEMIBOLD)
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(34),align_y=.Center,gap=6}) {
+                ui.text_field(ctx,ui.id(ctx,"new_project_location"),p.location[:],&p.location_length,
+                              {live=true,height=34,text={size=size}})
+                if ui.icon_button(ctx,ui.id(ctx,"new_project_browse"),ui.icon_user(u8(User_Icon.Folder)),
+                   34,"field","Choose project folder").clicked {
                     location:=string(p.location[:p.location_length])
-                    if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION,location=os.is_dir(location)?location:""}) {notify(s,"A file dialog is already open")}
+                    if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION,
+                       location=os.is_dir(location)?location:""}) {notify(s,"A file dialog is already open")}
                 }
             }
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=8,align_y=.Center}) {
@@ -1546,7 +1610,7 @@ projects_new_build :: proc(s:^Session) {
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_x=.End,align_y=.Center}) {
         if ui.button(ctx,ui.id(ctx,"new_project_cancel"),{label="Cancel",variant="field",width=90,height=32,center=true}).clicked {projects_view_set(s,p.back)}
-        if ui.button(ctx,ui.id(ctx,"new_project_create"),{label="Create",variant="accent",width=90,height=32,center=true,disabled=busy}).clicked {
+        if ui.button(ctx,ui.id(ctx,"new_project_create"),{label="Create project",variant="accent",width=124,height=32,center=true,disabled=busy}).clicked {
             if message:=projects_create(s);message!="" {notify(s,message)}
         }
     }

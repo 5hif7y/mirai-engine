@@ -3,7 +3,6 @@ package editor
 import "core:fmt"
 import "core:net"
 import "core:strings"
-import "core:time"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
@@ -27,7 +26,7 @@ match_endpoint :: proc(server,text:string) -> (wire.Play_Join_Code,string) {
     if !valid {return {},"Invalid join code. Copy it from the host again."}
     service,key,ok:=build.release_play_endpoint(server)
     if !ok || code.hub_key!=wire.Key(key) || !base.text_set(code.service[:],service) {
-        return {},"Code belongs to another Play service. Check the server in Team."
+        return {},"Code belongs to another Play service. Check the server in Settings."
     }
     return code,""
 }
@@ -70,8 +69,12 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         q.match_title=fmt.tprintf("%s   ·   %.1f MB",base.text_get(item.entry[:]),f64(item.size)/1e6)
         q.match_details=fmt.tprintf("Version %s   ·   Publisher %s",
                                     p.release_id,ka.hex(m.publisher[:]))
-        if q.method=="match.inspect" {return ""}
+        if q.method=="match.inspect" {
+            q.match_installed,_=game_installed(build.release_default_root(),p.game_id,p.release_id)
+            return ""
+        }
         _,problem:=build.release_install(l,&m,"",&q.transfer,launch=true,invite=p.invite_token)
+        q.match_installed=problem==""
         if problem=="" {match_cover(p^)}
         return problem
     }
@@ -81,10 +84,15 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
 match_start :: proc(s:^Session,method:string,p:Api_Account_Params) {
     t:=s.kai.team
     if why:=account_start(t,method,p,0);why!="" {notify(s,why);return}
-    if method=="match.inspect" {
-        account_task_free(t.account.match)
-        t.account.match=nil
-    }
+    if method=="match.inspect" {match_dismiss(&t.account)}
+}
+
+@(private)
+match_dismiss :: proc(a:^Account_View) {
+    if a.match==nil {return}
+    // A new invitation can replace a preview already drawn in this frame.
+    account_task_free(a.reply)
+    a.reply,a.match=a.match,nil
 }
 
 match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite,join:bool) {
@@ -95,74 +103,67 @@ match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite,join:bool) 
         else {notify(s,"Join code copied")}
         return
     }
-    projects_view_set(s,.Multiplayer)
+    s.projects.scroll={}
     match_start(s,"match.inspect",{server=server,game_id=x.game_id,release_id=x.release_id,
                                   match_id=x.match_id,invite_token=code})
 }
 
-projects_matches :: proc(s:^Session) {
-    ctx:=s.gui.ctx
-    if s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {
-        kai_line(ctx,"Open Team to configure Kai.")
-        return
-    }
-    t:=s.kai.team
-    a:=&t.account
-    if ui.scroll_area(ctx,ui.id(ctx,"matches"),&s.projects.scroll,
-       {width=ui.GROW,height=ui.GROW,direction=.Column,gap=8}) {
-        match_list(s,t,a)
+match_paste :: proc(s:^Session,t:^Kai_Team) {
+    ctx,a:=s.gui.ctx,&t.account
+    server:=account_server(t)
+    busy:=a.task!=nil
+    paste:=ui.button(ctx,ui.id(ctx,"matches_action",0),{label="Paste join code",
+        icon=ui.icon_user(u8(User_Icon.Gamepad)),variant="field",height=34,disabled=busy,
+        tip="Join a match with a code from the clipboard"})
+    shortcut:=.Primary in ctx.input.modifiers && .V in ctx.input.keys_pressed &&
+              ctx.edit.id==0 && ctx.popup.count==0 && a.codes==nil
+    if paste.clicked || !busy && shortcut {
+        if _,_,ok:=vcs.server_parse(server);!ok {
+            notify(s,"Set up the Kai server in Settings to join a match.")
+            return
+        }
+        text,ok:=platform.clipboard_get(s.app.platform)
+        text=strings.trim_space(text)
+        if !ok || len(text)==0 || len(text)>427 {notify(s,"Copy a join code first");return}
+        s.projects.scroll={}
+        match_start(s,"match.inspect",{server=server,invite_token=text})
     }
 }
 
-@(private)
-match_list :: proc(s:^Session,t:^Kai_Team,a:^Account_View) {
-    ctx:=s.gui.ctx
-    server:=account_server(t)
-    kai_head(ctx,"MULTIPLAYER",-1)
-    if server=="" {kai_line(ctx,"Set your server in Team to open an invitation.");return}
-    busy:=a.task!=nil
-    if i:=kai_buttons(s,"matches_action",{"Paste join code","Refresh invitations"},
-                      accent=0,disabled=busy);i>=0 {
-        if i==1 {a.refresh=true}
-        else {
-            text,ok:=platform.clipboard_get(s.app.platform)
-            text=strings.trim_space(text)
-            if !ok || len(text)==0 || len(text)>427 {notify(s,"Copy a join code first");return}
-            match_start(s,"match.inspect",{server=server,invite_token=text})
-        }
-    }
-    if busy && !game_transfer_active(a.task) {kai_line(ctx,"Checking Play...")}
-    v:=a.view
-    if v!=nil && v.params.server!=server {v=nil}
-    if q:=a.match;q!=nil && q.params.server==server {
-        if q.why!="" {kai_line(ctx,q.why,"danger")}
-        else {
-            kai_line(ctx,q.match_title,"text")
-            kai_line(ctx,q.match_details)
-            kai_line(ctx,"Only run games from publishers you trust. "+
-                         "Direct peers see your network address.")
-            if kai_buttons(s,"match_open",{"Install and join"},accent=0,disabled=busy)==0 {
-                match_start(s,"match.play",q.params)
-            }
-            if v!=nil {
-                for f in v.friends.friends {
-                    if f.status!=.Accepted {continue}
-                    ui.id_push(ctx,ui.id(ctx,f.user_id))
-                    defer ui.id_pop(ctx)
-                    if kai_buttons(s,"send", {fmt.tprintf("Invite @%s",f.handle)},disabled=busy)==0 {
-                        p:=q.params
-                        code,_:=wire.play_code_decode(p.invite_token)
-                        p.user_id,p.invite_token=f.user_id,ka.hex(code.token[:])
-                        match_start(s,"friends.invite",p)
-                    }
-                }
+match_preview :: proc(s:^Session,t:^Kai_Team) {
+    ctx,a:=s.gui.ctx,&t.account
+    if a.task!=nil && a.task.method=="match.inspect" {kai_line(ctx,"Checking match...")}
+    q:=a.match
+    if q==nil || q.params.server!=account_server(t) {return}
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,
+       padding=ui.padding_all(12),fill=ui.tone(ctx,"well"),radius=8}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_y=.Center}) {
+            ui.label(ctx,q.why==""?q.match_title:"Cannot join match",ui.metric(ctx,"font_heading"),
+                     ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+            if ui.icon_button(ctx,ui.id(ctx,"match_close"),.Cross,26,"ghost","Dismiss").clicked {
+                match_dismiss(a)
+                return
             }
         }
-    } else {kai_line(ctx,"In a published game, press F8 to create a match and copy its code.")}
-    if v==nil || v.me.user_id=="" {
-        kai_line(ctx,"Use Team to sign in for friend invitations. "+
-                     "Joining by code needs no account.")
-        return
+        if q.why!="" {kai_line(ctx,q.why,"danger");return}
+        kai_line(ctx,q.match_details)
+        kai_line(ctx,"Only run games from publishers you trust. Direct peers see your network address.")
+        action:=q.match_installed?"Join match":"Install & join"
+        if ui.button(ctx,ui.id(ctx,"match_open"),{label=action,variant="accent",
+           height=36,disabled=a.task!=nil}).clicked {match_start(s,"match.play",q.params)}
     }
-    account_invitations(s,v,time.to_unix_seconds(time.now()))
+}
+
+match_invite_friend :: proc(s:^Session,f:Api_Friend) {
+    t:=s.kai.team
+    a:=&t.account
+    q:=a.match
+    if q==nil || q.why!="" || q.params.server!=account_server(t) {return}
+    if ui.button(s.gui.ctx,ui.id(s.gui.ctx,"send"),{label="Invite to match",
+       variant="field",height=28,disabled=a.task!=nil}).clicked {
+        p:=q.params
+        code,_:=wire.play_code_decode(p.invite_token)
+        p.user_id,p.invite_token=f.user_id,ka.hex(code.token[:])
+        match_start(s,"friends.invite",p)
+    }
 }

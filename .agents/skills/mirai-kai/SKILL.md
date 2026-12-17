@@ -107,7 +107,7 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   across paired and recovered devices. Each device signs with its own key. Unbound pilot
   devices use a principal derived from that key.
 - Registration, recovery, approval and revocation in the editor require a local Projects >
-  Team gesture. Recovery codes appear once in the UI and never in an RPC or MCP result.
+  Account gesture. Recovery codes appear once in the UI and never in an RPC or MCP result.
 - `mirai friends list` shows relationships. Match invitations grant no project rights.
   Match leases pin a release while a host renews. See
   [networking](../mirai-networking/SKILL.md) for admission and direct play.

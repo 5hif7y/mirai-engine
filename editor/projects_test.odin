@@ -822,8 +822,8 @@ explore_actions_follow_public_releases_and_local_copies :: proc(t:^testing.T) {
     game :: "1234567890abcdef1234567890abcdef"
     old :: "11111111111111111111111111111111"
     latest :: "22222222222222222222222222222222"
-    install :: "Install and play   ·   2.5 MB"
-    update :: "Update and play   ·   2.5 MB"
+    install :: "Install   ·   2.5 MB"
+    update :: "Update   ·   2.5 MB"
     targets:=vcs.RELEASE_TARGETS
     q:=Account_Task{params={server=fmt.tprintf("hub.example:7350#%s%s",game,game)}}
     Case :: struct {head,add,remove,tip:string}
@@ -853,6 +853,8 @@ explore_actions_follow_public_releases_and_local_copies :: proc(t:^testing.T) {
         if !testing.expect_value(t,len(q.games),1) {return}
         testing.expect_value(t,explore_tip(&q.games[0]),c.tip)
         testing.expect_value(t,q.games[0].installed,c.tip=="Play")
+        testing.expect_value(t,explore_action(&q.games[0]),
+                             c.tip=="Play"?"explore.play":"explore.install")
         testing.expect_value(t,q.games[0].has_copies,c.tip!=install)
     }
 }

@@ -157,7 +157,7 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
         q.after,e=strings.clone(a.catalog.next,vmem.arena_allocator(&q.arena))
         if e!=nil {return oom}
     }
-    if method=="explore.play" && a.catalog!=nil {
+    if (method=="explore.play" || method=="explore.install") && a.catalog!=nil {
         for &row in a.catalog.games {
             if row.params.game_id!=p.game_id || len(row.cover)==0 {continue}
             q.cover,e=make([]u8,len(row.cover),vmem.arena_allocator(&q.arena))
@@ -186,7 +186,8 @@ account_worker :: proc(q:^Account_Task) {
         q.why=explore_uninstall(build.release_default_root(),q.params.game_id)
         return
     }
-    if q.method=="explore.list" || q.method=="explore.more" || q.method=="explore.play" {
+    if q.method=="explore.list" || q.method=="explore.more" || q.method=="explore.play" ||
+       q.method=="explore.install" {
         q.identity={}
         q.why=explore_worker(q,&l)
         return

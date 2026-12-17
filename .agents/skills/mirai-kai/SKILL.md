@@ -96,8 +96,9 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   publishing source to a bookmark. Local
   [builds](../mirai-projects/references/build.md#shipped-game) can use pending edits.
 - Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
-  requests another page. Install and play checks the publisher and current signed release
-  before downloading the native package as a guest. The launcher keeps the cover at
+  requests another page. Install and update check the publisher and current signed release,
+  then download and verify the native package as a guest without launching it; Play launches
+  an installed release. The launcher keeps the cover at
   `<game_id>/thumbnail.png` outside signed releases for offline display.
   Explore and match downloads show bytes received. Cancel discards the staged download and
   keeps existing versions. Uninstall moves all installed versions to the system trash after

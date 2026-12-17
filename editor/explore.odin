@@ -92,8 +92,8 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
                 row.title=build.release_entry_name(item.entry)
                 row.available=true
                 mb:=f64(item.size)/1e6
-                row.install_tip=fmt.tprintf("Install and play   ·   %.1f MB",mb)
-                row.update_tip=fmt.tprintf("Update and play   ·   %.1f MB",mb)
+                row.install_tip=fmt.tprintf("Install   ·   %.1f MB",mb)
+                row.update_tip=fmt.tprintf("Update   ·   %.1f MB",mb)
             }
         }
         explore_installed(row,root)
@@ -151,7 +151,7 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
-    _,why:=build.release_install(l,&m,"",&q.transfer,current=true,launch=true)
+    _,why:=build.release_install(l,&m,"",&q.transfer,current=true,launch=q.method=="explore.play")
     if why!="" {return why}
     if len(q.cover)>0 {
         row:=Explore_Game{params=p,cover=q.cover}
@@ -199,7 +199,7 @@ projects_explore :: proc(s:^Session,width:f32) {
                     if i>=len(q.games) {ui.spacer(ctx);continue}
                     row:=&q.games[i]
                     if explore_card(s,row,busy) {
-                        if why:=account_start(t,"explore.play",row.params,0);why!="" {notify(s,why)}
+                        if why:=account_start(t,explore_action(row),row.params,0);why!="" {notify(s,why)}
                     }
                 }
             }
@@ -247,6 +247,11 @@ explore_tip :: proc(row:^Explore_Game) -> string {
     if !row.available {return "Unavailable on this device"}
     if row.installed {return "Play"}
     return row.has_copies?row.update_tip:row.install_tip
+}
+
+@(private)
+explore_action :: proc(row:^Explore_Game) -> string {
+    return row.installed?"explore.play":"explore.install"
 }
 
 @(private)
@@ -313,7 +318,8 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
 
 @(private)
 game_transfer_active :: proc(q:^Account_Task) -> bool {
-    return q!=nil && (q.method=="explore.play" || q.method=="match.play")
+    return q!=nil && (q.method=="explore.play" || q.method=="explore.install" ||
+                  q.method=="match.play")
 }
 
 // Keep cancellation in reach when switching tabs or scrolling the catalog.

@@ -133,15 +133,18 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         case game_transfer_active(q) && sync.atomic_load(&q.cancel):
             notify(s,"Download cancelled")
             account_task_free(q)
-        case q.method=="explore.play" || q.method=="explore.uninstall":
-            removing:=q.method=="explore.uninstall"
+        case q.method=="explore.play" || q.method=="explore.install" ||
+             q.method=="explore.uninstall":
             root:=build.release_default_root()
             explore_refresh_game(a.catalog,root,q.params.game_id)
             if match:=a.match;match!=nil && match.params.game_id==q.params.game_id {
                 match.match_installed,_=game_installed(root,match.params.game_id,
                                                        match.params.release_id)
             }
-            notify(s,q.why!=""?q.why:removing?"Game uninstalled":"Opening game")
+            done:="Opening game"
+            if q.method=="explore.install" {done="Game installed"}
+            else if q.method=="explore.uninstall" {done="Game uninstalled"}
+            notify(s,q.why!=""?q.why:done)
             account_task_free(q)
         case q.method=="match.inspect" || q.method=="match.play":
             account_task_free(a.match)

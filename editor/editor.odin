@@ -201,6 +201,7 @@ Session :: struct {
     // The machine store whose caches imports keep their built textures and
     // meshes in (--store, else the machine's); its root is "" when the
     // machine has none.
+    store_error:store.Error,
     store:store.Store,
     store_box:Store_Box, // heap-owned store kept alive past host.app_destroy when backing virtual assets
     has_project:bool,    // the folder has a project.mirai
@@ -412,6 +413,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     }
     // Open the store before host.app_create so virtual guest assets can borrow
     // a stable ^store.Store that outlives host.app_destroy.
+    store_error:store.Error
     store_box:^store.Store
     defer if store_box!=nil {
         store.close(store_box)
@@ -423,9 +425,11 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
                 box^=opened
                 store_box=box
             } else {
+                store_error=.Out_Of_Memory
                 store.close(&opened)
             }
         } else {
+            store_error=error
             log.warnf("the store at %s does not open (%v): imports build their textures and meshes again each time",store_root,error)
         }
     }
@@ -483,6 +487,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         host.app_destroy(app)
         return nil,EDITOR_FAILED
     }
+    s.store_error=store_error
     s.live=owner.live
     // Libraries outlive app_destroy, including the allocation counter inside App.
     s.libraries.allocator=context.allocator

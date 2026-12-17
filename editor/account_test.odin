@@ -312,3 +312,27 @@ friend_tokens_copy_as_play_codes :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(why,"another Play service"))
     testing.expect_value(t,match_code(server,"bad"),"")
 }
+
+@(test)
+explore_runs_guest_requests_without_a_machine_store :: proc(t:^testing.T) {
+    p:=new(Projects);defer free(p)
+    k:Kai
+    s:=Session{projects=p,kai=&k,store_error=.Unsupported_Layout}
+    defer kai_team_close(&s)
+    p.shown=true
+    projects_view_set(&s,.Explore)
+    team:=k.team
+    if !testing.expect(t,team!=nil && team.status==.Closed) {return}
+    testing.expect_value(t,account_server(team),vcs.default_server())
+    _,why:=kai_team_of(&s)
+    testing.expect(t,strings.contains(why,"Incompatible store version"))
+    // An invalid address completes locally, through the same worker as a real refresh.
+    if !testing.expect_value(t,account_start(team,"explore.list",{server="invalid"},0),"") {return}
+    account_test_wait(team.account.task)
+    kai_team_poll(&s)
+    testing.expect(t,team.account.task==nil && team.account.catalog!=nil &&
+                     team.account.catalog.why!="")
+    projects_view_set(&s,.Team)
+    kai_team_poll(&s)
+    testing.expect(t,team.account.task==nil)
+}

@@ -64,9 +64,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
     if json.unmarshal(data,&catalog,allocator=a)!=nil ||
        !vcs.hex_parse(catalog.key,key[:]) || key=={} {return bad}
     server:=q.params.server
-    if server=="" {
-        server=vcs.server_text("kai.mirai.net.ar:7350",key,a)
-    } else if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
+    if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
         return "Catalog key does not match the server in Team."
     }
     if len(catalog.games)>vcs.CATALOG_PAGE_SIZE || catalog.next!="" &&
@@ -123,12 +121,11 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
 @(private)
 explore_url :: proc(server,service:string) -> string {
     official :: "https://mirai.net.ar/api/v1/games"
-    if server=="" {return official}
     address,_,ok:=vcs.server_parse(server)
     if !ok || !wire.play_service_valid(address) {return ""}
     if service=="" {
         host:=address[:strings.last_index_byte(address,':')]
-        if host=="kai.mirai.net.ar" {return official}
+        if host==vcs.OFFICIAL_HOST {return official}
         return fmt.tprintf("https://%s/api/v1/games",host)
     }
     if !wire.play_service_valid(service) {return ""}
@@ -210,8 +207,8 @@ explore_take_request :: proc(p:^Projects,busy:bool) -> bool {
 
 projects_explore :: proc(s:^Session,width:f32) {
     ctx:=s.gui.ctx
-    if s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {
-        kai_line(ctx,"Kai is unavailable. Check Team.")
+    if s.kai==nil || s.kai.team==nil {
+        kai_line(ctx,"Cannot allocate the public catalog.","danger")
         return
     }
     t:=s.kai.team

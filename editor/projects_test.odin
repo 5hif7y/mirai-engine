@@ -767,6 +767,11 @@ explore_catalog_rows :: proc(t:^testing.T) {
     input:=fmt.tprintf(`{{"key":"%s%s","games":[{{"game_id":"%s","release_id":"%s",
         "publisher":"%s","handle":"alice","thumbnail":"invalid","artifacts":[{{"target":"windows_x86_64","entry":"Pilot.exe",
         "size":2000000,"digest":""}}]}}]}}`,key,key,key,key,key)
+    q.params.server=vcs.OFFICIAL_SERVER
+    testing.expect_value(t,explore_url(q.params.server,""),"https://mirai.net.ar/api/v1/games")
+    testing.expect(t,explore_read(&q,transmute([]u8)input)!="")
+    server:=fmt.tprintf("hub.example:7350#%s%s",key,key)
+    q.params.server=server
     if !testing.expect_value(t,explore_read(&q,transmute([]u8)input),"") {return}
     if !testing.expect_value(t,len(q.games),1) {return}
     testing.expect_value(t,q.games[0].title,"Pilot")
@@ -775,8 +780,6 @@ explore_catalog_rows :: proc(t:^testing.T) {
     testing.expect_value(t,q.games[0].available,ODIN_OS==.Windows)
     testing.expect_value(t,q.games[0].params.release_id,key)
     testing.expect(t,explore_read(&q,transmute([]u8)input[:len(input)-2])!="")
-    server:=fmt.tprintf("hub.example:7350#%s%s",key,key)
-    q.params.server=server
     bad:=fmt.tprintf(`{{"game_id":"%s","release_id":"%s","publisher":"%s","artifacts":[
         {{"target":"future","entry":"Other","size":5}}]}},`,key,key,key)
     mixed,_:=strings.replace(input,`"games":[`,strings.concatenate({`"games":[`,bad},

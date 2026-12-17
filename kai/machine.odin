@@ -18,12 +18,17 @@ MACHINE_NAMESPACE :: "kai-machine"
 PROFILE_NAME :: "profile"
 NOTE_TEXTS_MAX :: 16
 
+OFFICIAL_HOST :: "kai.mirai.net.ar"
+OFFICIAL_SERVER :: OFFICIAL_HOST + ":7350#" +
+    "ab3ad5174c835656c12ae51003928be0adcc1df2dc5d34ba2a9208382f9bf234"
+
 // The Kai server a machine asks when it names none: MIRAI_KAI_SERVER
-// (host:port#key), "" when unset.
+// (host:port#key) when set, otherwise OFFICIAL_SERVER.
 default_server :: proc(allocator:=context.temp_allocator) -> string {
     env,set:=os.lookup_env("MIRAI_KAI_SERVER",context.temp_allocator)
-    if !set {return ""}
-    copied,e:=strings.clone(strings.trim_space(env),allocator)
+    text:=strings.trim_space(env) if set else ""
+    if text=="" {text=OFFICIAL_SERVER}
+    copied,e:=strings.clone(text,allocator)
     return e==nil?copied:""
 }
 

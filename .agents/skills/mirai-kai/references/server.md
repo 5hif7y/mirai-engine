@@ -213,10 +213,11 @@ Use a disposable public build to test before
 publishing game content. Removing these arguments and restarting disables new uploads and
 Play coordination. Existing public releases remain public.
 
-Set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` in the launcher, or enter the pinned
-server in Team. Play defaults to the same hostname on TCP 7351. For another address set
-`MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A match code cannot
-change either the configured address or the trusted public key.
+Without overrides, `kai.default_server` points to the pinned official server on
+`kai.mirai.net.ar:7350` (and Play defaults to TCP 7351 on the same hostname). To target another
+server, set `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` or enter it in Team. For another
+Play address set `MIRAI_PLAY_SERVICE=HOST:PORT` to the endpoint in the published build. A match
+code cannot change either the configured address or the trusted public key.
 
 ```ini
 [Unit]

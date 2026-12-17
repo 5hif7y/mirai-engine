@@ -123,7 +123,10 @@ match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite,join:bool) 
 
 projects_matches :: proc(s:^Session) {
     ctx:=s.gui.ctx
-    if s.kai==nil || s.kai.team==nil {kai_line(ctx,"Open Team to configure Kai.");return}
+    if s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {
+        kai_line(ctx,"Open Team to configure Kai.")
+        return
+    }
     t:=s.kai.team
     a:=&t.account
     if ui.scroll_area(ctx,ui.id(ctx,"matches"),&s.projects.scroll,

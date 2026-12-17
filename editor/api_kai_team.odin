@@ -59,7 +59,7 @@ Api_Kai_Org :: struct {
 Api_Kai_Orgs :: struct {
     name:string `mirai:"label=Of this machine's person; empty until kai.org names it"`,
     device:string,
-    default_server:string `mirai:"label=The server kai.org new uses when it names none (MIRAI_KAI_SERVER); empty when none"`,
+    default_server:string `mirai:"label=The server kai.org new uses when it names none (MIRAI_KAI_SERVER or the official server)"`,
     orgs:[]Api_Kai_Org,
 }
 Api_Kai_Org_Params :: struct {

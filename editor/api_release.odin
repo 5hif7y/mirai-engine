@@ -8,7 +8,7 @@ import "mirai:project"
 import "mirai:std/subprocess"
 
 Api_Release_Params :: struct {
-    server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server or MIRAI_KAI_SERVER"`,
+    server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, MIRAI_KAI_SERVER or the official server"`,
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
     shipped:string `mirai:"optional,label=Publish a previously shipped directory instead of building"`,
     release:string `mirai:"optional,label=Release ID for play or rollback. Play defaults to the head"`,

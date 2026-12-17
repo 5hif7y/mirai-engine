@@ -10,6 +10,29 @@ import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/subprocess"
+
+@(test)
+checkout_sources_include_new_packages_and_skip_ignored_and_deleted_files :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"checkout-sources")
+    if root=="" {return}
+    testing.expect(t,os.write_entire_file(join(root,".gitignore"),"ignored/\n")==nil)
+    for path in ([]string{"old/a.odin","old/deleted.odin","new/b.odin","ignored/c.odin"}) {
+        file:=join(root,path)
+        testing.expect(t,base.make_directory_all(os.dir(file))==nil)
+        testing.expect(t,os.write_entire_file(file,"package example\n")==nil)
+    }
+    for command in ([][]string{{"git","init","-q"},{"git","add","old"}}) {
+        state,_,err,error:=subprocess.exec({working_dir=root,command=command},context.temp_allocator)
+        if !testing.expect(t,error==nil && state.exit_code==0,string(err)) {return}
+    }
+    testing.expect(t,os.remove(join(root,"old/deleted.odin"))==nil)
+    paths,ok:=checkout_sources(root)
+    testing.expect(t,ok && len(paths)==2)
+    testing.expect(t,slice.contains(paths,"old/a.odin"))
+    testing.expect(t,slice.contains(paths,"new/b.odin"))
+}
 
 // A benchmark is a define of a name with BENCH that is not off; it runs alone.
 @(test)
@@ -69,6 +92,11 @@ in_a_comment :: proc() {} */
 // A source builds for the system its name or its #+build lines say.
 @(test)
 a_source_builds_for_the_system_its_name_and_build_lines_say :: proc(t:^testing.T) {
+    sample :: "package x\n@(test) check :: proc() {}"
+    testing.expect(t,native_test_file("relink_windows_test.odin",sample,.Windows))
+    testing.expect(t,!native_test_file("relink_windows_test.odin",sample,.Darwin))
+    testing.expect(t,!native_test_file("helper_windows_test.odin","package x",.Windows))
+    testing.expect(t,native_test_file("x_test.odin","#+build !linux\n"+sample,.Darwin))
     testing.expect(t,source_for_system("x_windows_test.odin","package x",.Windows))
     testing.expect(t,!source_for_system("x_windows_test.odin","package x",.Linux))
     testing.expect(t,!source_for_system("x_darwin.odin","package x",.Windows))

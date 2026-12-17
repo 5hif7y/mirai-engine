@@ -1,9 +1,7 @@
 package mirai_net
 
 import "core:mem"
-import "core:sync"
 import "core:testing"
-import "core:thread"
 import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -163,43 +161,36 @@ a_small_message_is_not_delayed_by_the_batch_path_or_the_wait_of_the_worker :: pr
     }
     if !testing.expect(t,connections[0]!=0 && connections[1]!=0,"the hosts connect") {return}
 
-    Bulk :: struct {host:^Host,connection:Connection,stop:bool,blob:[]u8}
     blob:=make([]u8,64<<10);defer delete(blob)
-    bulk:=Bulk{host=hosts[0],connection=connections[0],blob=blob}
     for streaming in ([]bool{false,true}) {
-        streamer:^thread.Thread
-        if streaming {
-            sync.atomic_store(&bulk.stop,false)
-            streamer=thread.create_and_start_with_data(&bulk,proc(data:rawptr) {
-                b:=(^Bulk)(data)
-                for !sync.atomic_load(&b.stop) {
-                    for message_send(b.host,b.connection,1,b.blob)==.None {}
-                    time.sleep(time.Millisecond)
-                }
-            })
-        }
         // Long enough for both workers to settle into their wait.
         time.sleep(50*time.Millisecond)
         worst:f64
+        received_bulk:=false
         MESSAGES :: 12
         for i in 0..<MESSAGES {
+            // Staging and submitting a frame have one owner. Fill the reliable queue
+            // before each probe so the server worker sends batches during the measurement.
+            if streaming {
+                for message_send(hosts[0],connections[0],1,blob)==.None {}
+                host_poll(hosts[0])
+            }
             stamp:=time.tick_now()
             sent:=host_time(hosts[1])
-            message_send(hosts[1],connections[1],0,mem.ptr_to_bytes(&sent))
-            host_poll(hosts[1])
+            result:=message_send(hosts[1],connections[1],0,mem.ptr_to_bytes(&sent))
+            commands:=host_poll(hosts[1])
             arrived:=false
             for !arrived && time.duration_seconds(time.tick_since(stamp))<1 {
                 for command in host_poll(hosts[0]) {arrived||=command.kind==.Message && command.channel==0}
                 if !arrived {time.sleep(100*time.Microsecond)}
             }
             worst=max(worst,time.duration_seconds(time.tick_since(stamp)))
+            testing.expect_value(t,result,Error.None)
+            for command in commands {received_bulk||=command.kind==.Message && command.channel==1}
             testing.expectf(t,arrived,"message %d arrives (streaming %v)",i,streaming)
             time.sleep(time.Duration(5+i*3)*time.Millisecond)
         }
-        if streamer!=nil {
-            sync.atomic_store(&bulk.stop,true)
-            thread.join(streamer);thread.destroy(streamer)
-        }
+        testing.expect_value(t,received_bulk,streaming)
         // A keepalive is 2 s away and the old worker slept a millisecond at a time: waking takes far less.
         testing.expectf(t,worst<0.05,"the slowest of %d small messages took %.1f ms (streaming %v)",MESSAGES,worst*1000,streaming)
     }

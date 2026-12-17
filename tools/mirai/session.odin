@@ -863,9 +863,13 @@ SESSION_LAUNCHERS :: [?]string{"sh","bash","zsh","dash","fish","ksh","env","nohu
 // launcher (SESSION_LAUNCHERS), as the agent that runs a shell for each
 // command; 0 when it cannot be told.
 session_owner :: proc() -> int {
+    return session_owner_of(workspace.process_lineage()[1:])
+}
+
+@(private)
+session_owner_of :: proc(ancestors:[]int) -> int {
     launchers:=SESSION_LAUNCHERS
-    lineage:=workspace.process_lineage()
-    for pid in lineage[1:] {
+    for pid in ancestors {
         info,error:=os.process_info_by_pid(pid,{.Executable_Path},context.temp_allocator)
         if error!=nil || info.executable_path=="" {return 0}
         name:=strings.to_lower(filepath.stem(info.executable_path),context.temp_allocator)

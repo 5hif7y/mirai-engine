@@ -272,6 +272,13 @@ source_for_system :: proc(name,text:string,system:=ODIN_OS) -> bool {
     return true
 }
 
+// A test file built here but absent from the Linux baseline. Platform helpers
+// without tests do not name a test suite.
+native_test_file :: proc(name,text:string,system:=ODIN_OS) -> bool {
+    return source_for_system(name,text,system) && !source_for_system(name,text,.Linux) &&
+        len(test_procedures(text,context.temp_allocator))>0
+}
+
 // The system an Odin build tag names.
 @(private="file")
 system_named :: proc(tag:string) -> (system:runtime.Odin_OS_Type,known:bool) {

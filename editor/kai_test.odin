@@ -806,6 +806,9 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     if !testing.expect(t,kai_workspace(s)!=nil) {return}
     s.kai.state.tab=.Team
     kai_team_open(s)
+    fields:=&s.kai.team.fields
+    fields.name_length=copy(fields.name[:],"ana")
+    fields.device_length=copy(fields.device[:],"mac")
     kai_panel_still(t,s)
     kai_panel_click(t,s,ui.id(&ctx,"kai_profile",0))
     method,params:=kai_panel_asked(s)

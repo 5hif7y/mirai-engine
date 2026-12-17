@@ -235,7 +235,7 @@ projects_remove_build :: proc(s:^Session) {
     p:=s.projects
     g:=s.gui
     ctx:=g.ctx
-    removal,asked:=p.removing.?
+    removal,asked:=&p.removing.(Projects_Removal)
     if !asked {return}
     folder:=base.text_get(removal.folder[:])
     closed:=false

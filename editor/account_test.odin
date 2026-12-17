@@ -175,7 +175,7 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
 }
 
 @(test)
-account_team_codes_and_pending :: proc(t:^testing.T) {
+account_registration_codes_and_pending :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"account-view-hub") {return}
     defer hub.server_stop(&sv)
@@ -196,9 +196,7 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     frame :: proc(t:^testing.T,s:^Session,input:ui.Input) {
         ctx:=s.gui.ctx
         ui.frame_begin(ctx,input)
-        if ui.box(ctx,{width=ui.fixed(620),height=ui.fixed(860),direction=.Column,gap=4}) {
-            kai_team_build(s,true)
-        }
+        if ui.box(ctx,{width=ui.fixed(880),height=ui.fixed(560)}) {projects_body(s,false)}
         f:=ui.frame_end(ctx)
         testing.expect(t,!f.overflow && ctx.stats.layout_errors==0)
     }
@@ -213,6 +211,11 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
         }
         commands_run(s)
     }
+    p:=new(Projects)
+    defer free(p)
+    s.projects=p
+    defer s.projects=nil
+    p.shown,p.view=true,.Team
     team.view.default_server=server
     a.handle_len=copy(a.handle[:],"alice")
     team.fields.name_length=copy(team.fields.name[:],"Alice")
@@ -222,6 +225,17 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     _,create:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_org_new_open"))
     _,join:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_join_open"))
     testing.expect(t,!manual_server && create && join)
+    _,registration:=ui.widget_rect(&ctx,ui.id(&ctx,"account_submit",0))
+    testing.expect(t,!registration)
+    projects_view_set(s,.Friends)
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,guest:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
+    testing.expect(t,guest,"Guests can join by code from Friends")
+    projects_view_set(s,.Account)
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,username:=ui.widget_rect(&ctx,ui.id(&ctx,"account_username"))
+    _,display:=ui.widget_rect(&ctx,ui.id(&ctx,"account_name"))
+    testing.expect(t,username && display && a.display_len==0)
     click(t,s,ui.id(&ctx,"account_submit",0))
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
@@ -247,18 +261,28 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     defer remote.session_close(&second)
     req,pe:=remote.account_pair_request(&second,"alice","Laptop")
     if !testing.expect_value(t,pe,vcs.Error.None) {return}
-    p:=new(Projects)
-    defer free(p)
-    s.projects=p
-    defer s.projects=nil
-    p.shown,p.view=true,.Team
-    a.refresh=false
+    bob:remote.Session
+    if !testing.expect_value(t,remote.session_open_guest(&bob,server),vcs.Error.None) {return}
+    defer remote.session_close(&bob)
+    _,be:=remote.account_register(&bob,"bob","Bob","PC")
+    if !testing.expect_value(t,be,vcs.Error.None) {return}
+    testing.expect_value(t,remote.friend_request(&bob,"alice"),vcs.Error.None)
+    projects_view_set(s,.Recent)
+    testing.expect(t,a.refresh)
     account_poll(s,team)
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
     account_poll(s,team)
     if !testing.expect(t,a.view!=nil && len(a.view.me.pending)==1) {return}
+    testing.expect_value(t,a.view.me.display_name,"alice")
     testing.expect_value(t,a.view.me.pending[0].request_id,ka.hex(req.request_id[:]))
+    frame(t,s,{size={900,900},pointer_absent=true})
+    for view in ([]Projects_View{.Friends,.Account}) {
+        rect,badge:=ui.widget_rect(&ctx,ui.id(&ctx,"pending",int(view)))
+        testing.expectf(t,badge && rect.w>0 && rect.x+rect.w<PROJECTS_SIDEBAR,
+                        "Projects shows pending %v at %v",view,rect)
+    }
+    projects_view_set(s,.Account)
     frame(t,s,{size={900,900},pointer_absent=true})
     _,billing:=ui.widget_rect(&ctx,ui.id(&ctx,"billing_code",0))
     api_state(s).stepping=true
@@ -283,15 +307,27 @@ account_team_codes_and_pending :: proc(t:^testing.T) {
     testing.expect_value(t,account_match_url(server,token),
                          fmt.tprintf("https://127.0.0.1/play/%s",token))
     testing.expect_value(t,account_match_url(server,"../other"),"")
-    projects_view_set(s,.Multiplayer)
-    for _ in 0..<2 {
-        ui.frame_begin(&ctx,{size={880,560},pointer_absent=true})
-        if ui.box(&ctx,{width=ui.fixed(620),height=ui.fixed(440)}) {projects_matches(s)}
-        result:=ui.frame_end(&ctx)
-        testing.expect(t,!result.overflow && ctx.stats.layout_errors==0)
-    }
+    projects_view_set(s,.Friends)
+    if !testing.expect(t,a.task!=nil) {return}
+    account_test_wait(a.task)
+    account_poll(s,team)
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,device_badge:=ui.widget_rect(&ctx,ui.id(&ctx,"pending",int(Projects_View.Account)))
+    testing.expect(t,!device_badge && a.view.labels.notices.friends==1)
     _,paste:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
     testing.expect(t,paste)
+}
+
+@(test)
+launcher_counts_only_pending_requests_and_live_invitations :: proc(t:^testing.T) {
+    q:=Account_Task{
+        friends={friends={{status=.Incoming},{status=.Accepted},{status=.Outgoing},{status=.Blocked}}},
+        invites={invites={{expires_at=20},{expires_at=12}}},
+        me={pending={{expires_at=14}}},
+    }
+    for c in ([]struct{now:i64,n:Account_Notices}{
+        {10,{3,1,12}}, {12,{2,1,14}}, {14,{2,0,20}}, {20,{1,0,0}},
+    }) {testing.expect_value(t,account_notices(&q,c.now),c.n)}
 }
 
 @(test)

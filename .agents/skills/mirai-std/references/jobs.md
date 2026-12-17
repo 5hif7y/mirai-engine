@@ -55,6 +55,8 @@ run): what a frame waits for and what outlives frames never share a waiter.
   anyway. So a long task never lands inside a frame that does not wait for it, and a task that
   waits for its own tasks, in any order, completes even when no other thread may take them; a
   `parallel_for` inside a background task queues background helpers, of the counter it waits for.
+  A steal that exposes another background task wakes counter waiters before running the stolen
+  task, since it can block on a lock held by a waiter for the newly exposed task.
 - A wait never runs another task given to `run` (another model of an import, a read of a plugin):
   a lock held across a wait is never taken again on the same thread by an unrelated task, which
   would wait for itself while every other thread waits for it.

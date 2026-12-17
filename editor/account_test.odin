@@ -227,10 +227,29 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     testing.expect(t,!manual_server && create && join)
     _,registration:=ui.widget_rect(&ctx,ui.id(&ctx,"account_submit",0))
     testing.expect(t,!registration)
+    projects_view_set(s,.Settings)
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,manual_server=ui.widget_rect(&ctx,ui.id(&ctx,"account_server"))
+    testing.expect(t,!manual_server,"server addresses are in Advanced")
+    click(t,s,ui.id(&ctx,"projects_advanced"))
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,manual_server=ui.widget_rect(&ctx,ui.id(&ctx,"account_server"))
+    testing.expect(t,manual_server && account_server(team)==server)
     projects_view_set(s,.Friends)
     frame(t,s,{size={900,900},pointer_absent=true})
     _,guest:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
     testing.expect(t,guest,"Guests can join by code from Friends")
+    testing.expect(t,!p.advanced)
+    preview:=Account_Task{params={server=server},match_title="Pilot",match_details="Publisher"}
+    a.match=&preview
+    frame(t,s,{size={900,900},pointer_absent=true})
+    _,join_match:=ui.widget_rect(&ctx,ui.id(&ctx,"match_open"))
+    testing.expect(t,join_match && !a.show_match_details)
+    click(t,s,ui.id(&ctx,"match_details"))
+    testing.expect(t,a.show_match_details)
+    click(t,s,ui.id(&ctx,"match_close"))
+    testing.expect(t,!a.show_match_details && a.match==nil)
+    a.match,a.reply=nil,nil // the test preview lives on the stack
     projects_view_set(s,.Account)
     frame(t,s,{size={900,900},pointer_absent=true})
     _,username:=ui.widget_rect(&ctx,ui.id(&ctx,"account_username"))
@@ -316,18 +335,72 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     testing.expect(t,!device_badge && a.view.labels.notices.friends==1)
     _,paste:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
     testing.expect(t,paste)
+    if !testing.expect_value(t,len(a.view.friends.friends),1) {return}
+    ui.id_push(&ctx,ui.id(&ctx,a.view.friends.friends[0].user_id))
+    accept,decline:=ui.id(&ctx,"accept"),ui.id(&ctx,"decline")
+    more,menu:=ui.id(&ctx,"friend_options"),ui.id(&ctx,"friend_menu")
+    ui.id_pop(&ctx)
+    for action in ([3]ui.Id{accept,decline,more}) {
+        button,ok:=ui.widget_rect(&ctx,action)
+        testing.expect(t,ok && button.w==32 && button.h==32)
+    }
+    click(t,s,more)
+    frame(t,s,{size={900,900},pointer_absent=true})
+    testing.expect(t,ui.popup_is_open(&ctx,menu) && a.task==nil)
+    frame(t,s,{size={900,900},keys_pressed={.Escape}})
+    frame(t,s,{size={900,900},pointer_absent=true})
+    click(t,s,accept)
+    if !testing.expect(t,a.task!=nil) {return}
+    account_test_wait(a.task)
+    account_poll(s,team)
+    if a.task!=nil {account_test_wait(a.task);account_poll(s,team)}
+    testing.expect(t,a.view.labels.notices.friends==0 &&
+                   a.view.friends.friends[0].status==.Accepted)
+
+    // Account device overflow menu and constrained forms at narrow (640px) and wide (1440px) viewports.
+    projects_view_set(s,.Account)
+    a.edit_name=true
+    for vp in ([2][2]f32{{640,480},{1440,900}}) {
+        for _ in 0..<2 {
+            ui.frame_begin(&ctx,{size=vp,pointer_absent=true})
+            if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
+            fr:=ui.frame_end(&ctx)
+            testing.expect(t,!fr.overflow && ctx.stats.layout_errors==0)
+        }
+        disp,disp_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"account_display"))
+        testing.expectf(t,disp_ok && disp.w<=LAUNCHER_FIELD_SHORT && disp.x+disp.w<=vp.x,"display %v at %v",disp,vp)
+        ui.id_push(&ctx,ui.id(&ctx,a.view.me.devices[0].public_key))
+        dev_more,dev_menu:=ui.id(&ctx,"device_options"),ui.id(&ctx,"device_menu")
+        ui.id_pop(&ctx)
+        dm,dm_ok:=ui.widget_rect(&ctx,dev_more)
+        testing.expectf(t,dm_ok && dm.w==LAUNCHER_ICON_BUTTON && dm.h==LAUNCHER_ICON_BUTTON && dm.x+dm.w<=vp.x,"device overflow %v at %v",dm,vp)
+        if vp.x==1440 {
+            ui.frame_begin(&ctx,{size=vp,pointer=ui.rect_center(dm),down={.Left},pressed={.Left},clicks=1})
+            if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
+            ui.frame_end(&ctx)
+            ui.frame_begin(&ctx,{size=vp,pointer=ui.rect_center(dm),released={.Left}})
+            if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
+            ui.frame_end(&ctx)
+            testing.expect(t,ui.popup_is_open(&ctx,dev_menu),"device overflow menu opens")
+        }
+    }
 }
 
 @(test)
 launcher_counts_only_pending_requests_and_live_invitations :: proc(t:^testing.T) {
     q:=Account_Task{
-        friends={friends={{status=.Incoming},{status=.Accepted},{status=.Outgoing},{status=.Blocked}}},
-        invites={invites={{expires_at=20},{expires_at=12}}},
+        friends={friends={{status=.Incoming},{status=.Accepted,user_id="friend",handle="alice"},
+                          {status=.Outgoing},{status=.Blocked}}},
+        invites={invites={{expires_at=20,from_user="friend"},{expires_at=12,from_user="unknown"}}},
         me={pending={{expires_at=14}}},
     }
     for c in ([]struct{now:i64,n:Account_Notices}{
         {10,{3,1,12}}, {12,{2,1,14}}, {14,{2,0,20}}, {20,{1,0,0}},
     }) {testing.expect_value(t,account_notices(&q,c.now),c.n)}
+    account_labels(&q)
+    if !testing.expect_value(t,len(q.labels.matches),2) {return}
+    testing.expect_value(t,q.labels.matches[0],"Match invitation from @alice")
+    testing.expect_value(t,q.labels.matches[1],"Match invitation")
 }
 
 @(test)

@@ -18,6 +18,7 @@ play_shown :: proc "contextless" (s:^Session) -> bool {return s.mode==.Play || s
 play_release_input :: proc(s:^Session) {
     if s.mode!=.Play || s.play_input_released {return}
     s.play_input_released=true
+    s.play_capture_click=false
     s.app.game_mouse_off=true
     platform.window_set_relative_mouse(s.app.platform,false)
 }
@@ -69,16 +70,26 @@ play_input_update :: proc(s:^Session) {
         if s.mode==.Paused {_=platform.input_tick_take(app.platform)}
         return
     }
-    if .F1 in frame.keys_pressed {play_release_input(s)}
-    if s.play_capture_click && frame.mouse_down=={} {s.play_capture_click=false}
-    if s.play_input_released && !s.play_chat_open && !player_processes_captured(s) && .F1 not_in frame.keys_pressed && .Left in frame.mouse_pressed && frame.mouse_inside && g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0 {
+    interrupted:=platform.mouse_capture_blocked(frame.window)
+    if .F1 in frame.keys_pressed || frame.window.mouse_interrupted ||
+       interrupted && s.play_capture_click {
+        play_release_input(s)
+    }
+    if s.play_capture_click && frame.mouse_down=={} {
+        host.app_mouse_discard(app)
+        s.play_capture_click=false
+    }
+    if s.play_input_released && !s.play_chat_open && !player_processes_captured(s) && !interrupted &&
+       .F1 not_in frame.keys_pressed && .Left in frame.mouse_pressed && frame.mouse_inside &&
+       g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0 {
         point:=app.ui_input.pointer/(app.ui_input.scale>0?app.ui_input.scale:f32(1))
         over_panel:=false
         panels:=[?]ui.Rect{g.rects.bar,g.rects.left,g.rects.right,g.rects.bottom}
         for rect in panels {
             if ui.rect_contains(rect,point) {over_panel=true;break}
         }
-        if !over_panel && player_process_at(s,point)==0 {
+        if !over_panel && play_scene_contains(app,frame.mouse_position) &&
+           player_process_at(s,point)==0 {
             s.play_input_released=false
             s.play_capture_click=true
         }
@@ -134,8 +145,11 @@ editor_holds_pointer :: proc(s:^Session) -> bool {
     if app.game_input_blocked || app.game_mouse_off {return true}
     frame:=platform.input_frame(app.platform)
     if !frame.mouse_inside {return true}
+    return !play_scene_contains(app,frame.mouse_position)
+}
+
+@(private)
+play_scene_contains :: proc "contextless" (app:^host.App,point:[2]f32) -> bool {
     scene:=host.app_scene_points(app)
-    if scene.z<=0 || scene.w<=0 {return false}
-    point:=frame.mouse_position
-    return !(point.x>=scene.x && point.y>=scene.y && point.x<scene.x+scene.z && point.y<scene.y+scene.w)
+    return scene.z<=0 || scene.w<=0 || ui.rect_contains({scene.x,scene.y,scene.z,scene.w},point)
 }

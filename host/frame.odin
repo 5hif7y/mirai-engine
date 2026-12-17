@@ -206,6 +206,8 @@ Frame_Script :: struct {
     input:core.Input,
     pointer:[2]f32,
     points:bool, // pointer is a place of the script
+    clocked:^Player_Script, // paced headless runs can simulate several script steps per frame
+    at:int,
 }
 
 // The player's frame, with the phases of the game loop it runs. False once
@@ -220,7 +222,15 @@ app_frame :: proc(app:^App,phases:=ALL_PHASES,script:^Frame_Script=nil) -> bool 
         player_script_ui(&app.ui_input,script.input,script.pointer,script.points)
         if script.points {ui_input_camera(&app.ui_input,app.camera,app_scene_points(app))}
     }
-    if app.world!=nil {app_game_frame(app,app.world,phases)}
+    if app.world!=nil {
+        blocked:=app.game_input_blocked
+        step:=app.opening!=nil && player_opening_step(app)
+        app_game_frame(app,app.world,phases,step=step,script=script)
+        if app.opening!=nil {
+            app.game_input_blocked=blocked
+            player_opening_draw(app)
+        }
+    }
     app_frame_end(app)
     return !app.quit
 }
@@ -234,6 +244,9 @@ app_frame_begin :: proc(app:^App) -> bool {
     zone:=profile_part(app,"platform")
     platform.frame_begin(app.platform)
     frame:=platform.input_frame(app.platform)
+    app.ui_input=ui_input_from_platform(frame)
+    app.cursor.discard_mouse=false
+    if app.world!=nil && !app.platform.headless {player_mouse_begin(app,frame)}
     app.seconds+=f64(frame.dt)
     polled:=time.tick_now()
     app.stats.platform_ms=f32(time.duration_milliseconds(time.tick_diff(started,polled)))
@@ -250,13 +263,21 @@ app_frame_begin :: proc(app:^App) -> bool {
     // The faces the contexts asked for, between their frames: text at those sizes is drawn sharp.
     if app.ui_font.ready {_=ui.font_faces_add(&app.ui_font)}
     app_shaders_watch(app)
-    app.ui_input=ui_input_from_platform(frame)
     ui_input_camera(&app.ui_input,app.camera,app_scene_points(app))
     app.played_count=0
     app.first_view={}
     app.stats.watch_ms=f32(time.duration_milliseconds(time.tick_since(polled)))
     if frame.window.close_requested {app.quit=true}
     return !app.quit
+}
+
+@(private)
+game_clock_speed :: proc(world:core.World_Ref,frame:^core.Frame_Time) -> f64 {
+    speed:=max(1+f64(frame.dilation),0)
+    if clock:=core.world_storage_read_of(core.world_read(world),core.Clock);clock.ptr!=nil {
+        speed=clock.paused?0:speed*f64(clock.scale)
+    }
+    return speed
 }
 
 // The loop of the game for one world: its input phase, the fixed ticks that
@@ -270,7 +291,7 @@ app_frame_begin :: proc(app:^App) -> bool {
 // place of the platform and the clock, with the content it had loaded, and
 // the frame runs the same again.
 // The editor leaves Render out of a world it also runs its own loop on.
-app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil,gamepads:^Gamepad_Sources=nil,rollback:^Rollback_Check=nil) {
+app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil,gamepads:^Gamepad_Sources=nil,rollback:^Rollback_Check=nil,script:^Frame_Script=nil) {
     started:=time.tick_now()
     defer app.stats.game_ms=f32(time.duration_milliseconds(time.tick_since(started)))
     zone:=profile_part(app,"game",.Game)
@@ -284,8 +305,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     if frame.events_dropped>0 || frame.text_dropped>0 {
         core.report(app_world_storage(app,world,core.Problems),core.NONE,"input.events","%d input events and %d characters of text of a frame were lost: more arrived in one frame than the platform lists (Platform_Desc.event_capacity, 256 by default, and %d characters); the keys and the mouse kept their state. Raise event_capacity, or inject fewer events in one frame",frame.events_dropped,frame.text_dropped,platform.TEXT_CAPACITY)
     }
-    speed:=max(1+f64(f.dilation),0)
-    if clock:=core.world_storage_of(ref,core.Clock);clock!=nil {speed=clock.paused?0:speed*f64(clock.scale)}
+    speed:=game_clock_speed(ref,f)
     shown:=core.world_storage_of(ref,core.Frame_Input)
     // The editor renders its local Play in the editor loop after the game loop.
     waiting:=shown!=nil && !shown.view_ready && app.renderer!=nil && app.renderer.pipelines_async &&
@@ -315,7 +335,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     if input:=shown;input!=nil {
         input.preparing=false
         if replay!=nil {input.input=replay.frame_input} else {
-            input.input=input_from_platform(frame^,app.game_input_blocked,gamepads)
+            input.input=input_from_platform(frame^,app.game_input_blocked,gamepads,app.cursor.discard_mouse)
             core.input_join(&input.input,app.script_frame_input)
             if devices {input_devices_take(&input.input,app.script_frame_input)}
             input.keys_down-=app.game_input_excluded
@@ -327,7 +347,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     }
     if replay==nil {app.script_frame_input={}}
     if due>0 && replay==nil {
-        tick_input=input_from_platform(platform.input_tick_take(app.platform),app.game_input_blocked,gamepads)
+        tick_input=input_from_platform(platform.input_tick_take(app.platform),app.game_input_blocked,gamepads,app.cursor.discard_mouse)
         if app.has_script_input {
             core.input_join(&tick_input,app.script_input)
             if devices {input_devices_take(&tick_input,app.script_input)}
@@ -345,6 +365,8 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
                     input.gamepads=held
                     if device.gamepad {input.device=device}
                 }
+            } else if app.cursor.discard_mouse {
+                input.mouse_down,input.pressure,input.eraser={},1,false
             }
             input_settle(input)
         }
@@ -385,7 +407,16 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         if input!=nil {record.input=input^}
     }
     for n in 0..<due {
-        if n>0 && input!=nil {input_settle(core.world_storage_of(ref,core.Input))}
+        if n>0 && input!=nil {
+            next:=core.world_storage_of(ref,core.Input)
+            input_settle(next)
+            if script!=nil && script.clocked!=nil {
+                player_script_next(script,next,n)
+                next.keys_down-=app.game_input_excluded
+                next.keys_pressed-=app.game_input_excluded
+                next.keys_released-=app.game_input_excluded
+            }
+        }
         t.dt=app.tick_dt
         if rollback!=nil && !rollback.failed && .Fixed in phases {
             if check:=core.world_storage_of(ref,core.Sync_Check);check!=nil {check.on=true}

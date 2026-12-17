@@ -356,7 +356,8 @@ Pipeline_Id :: enum {
 	Resolve, Resolve_Plain, Resolve_Layers, // the G-buffer from the visibility target: with the reflectance target, without it, with the layers target
 	Resolve_Nested, Resolve_Nested_Plain, Resolve_Nested_Layers, // the same of the nested views of a view
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
-	Ui_World, Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
+	Ui_World, Ui_Program, Ui_Program_World, Ui_Thumbnail, Ui_Thumbnail_World,
+	Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
 	Skin, Pose_Bounds, Pose_Tangents_Accum, Pose_Tangents_Resolve, Skin_Triangles, Skin_Refit,
 	Nested_Prime, Nested_Reflectance, // of the nested views of a view
 	Debug_Views,
@@ -719,7 +720,7 @@ Renderer :: struct {
 	frame_changes:        Light_Changes, // those of this frame, for the views after the first
 	frame_occluders:      Occluder_Changes, // Scene_State.occluders of this frame, for every view
 	gi_warm_spread:       u32, // frames left of warm updates: of a world shown anew or a blackout (blackout.odin)
-	light_frame:          u64,  // counts the updates of the probes, one a frame
+	light_frame:          u64,  // next probe update, starting at 1. Probe.frames reserves 0 for never.
 	gi_warm:              bool, // the frames from the next gather the light of the world shown from nothing (ddgi_warm_frames)
 	light_rescale:        f32,  // what the histories of the views and the probes hold, by it, is in the light scale of the scene (0: they are)
 	world_key:            u64,  // the world the light of ddgi is of (scene_world)
@@ -862,7 +863,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.light_changes = rhi.buffer_create(device, {size = LIGHT_CHANGES_MAX * size_of(Vec4), usage = {.Storage}, name = "light changes"})
 	feedback := textures_feedback_reserve(r, rhi.TEXTURE_TABLE_FIRST)
 	r.kept_count = clamp(desc.worlds if desc.worlds > 0 else WORLDS_DEFAULT, 1, WORLDS_MAX) - 1
-	r.gi_warm = true
+	r.light_frame, r.gi_warm = 1, true
 	for &b in r.stats_readback {b = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), memory = .Readback, name = "stats readback"})}
 	r.ui_capacity = desc.ui_vertex_capacity if desc.ui_vertex_capacity > 0 else UI_VERTEX_CAPACITY
 	for &b in r.ui_buffers {b = rhi.buffer_create(device, {size = u64(r.ui_capacity * size_of(Ui_Vertex)), usage = {.Storage}, memory = .Upload, name = "ui vertices"})}
@@ -1246,10 +1247,19 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	for id in ([]Pipeline_Id{.Postprocess_Hdr,.Postprocess_Ldr}) {
 		graphics(list,r,id,{vertex=&r.shader_codes[.Fullscreen_Vert],fragment=&r.shader_codes[.Postprocess_Frag],color_formats={0=.RGBA8_Unorm if id==.Postprocess_Ldr else .RGBA16_Float},color_count=1,name="postprocess"})
 	}
-	graphics(list, r, .Ui, {
-		vertex = &r.shader_codes[.Ui_Vert], fragment = &r.shader_codes[.Ui_Frag],
-		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, blend = {0 = .Alpha}, name = "ui",
-	})
+	for ui in ([]struct {screen, world: Pipeline_Id, fragment: Shader_Id, name: string}{
+		{.Ui, .Ui_World, .Ui_Frag, "ui"},
+		{.Ui_Program, .Ui_Program_World, .Ui_Program_Frag, "ui program"},
+		{.Ui_Thumbnail, .Ui_Thumbnail_World, .Ui_Thumbnail_Frag, "ui material preview"},
+	}) {
+		desc := rhi.Graphics_Pipeline_Desc{
+			vertex = &r.shader_codes[.Ui_Vert], fragment = &r.shader_codes[ui.fragment],
+			color_formats = {0 = .RGBA8_Unorm}, color_count = 1, blend = {0 = .Alpha}, name = ui.name,
+		}
+		graphics(list, r, ui.screen, desc)
+		desc.vertex_constants, desc.fragment_constants = {UI_VERT_WORLD}, {UI_FRAG_WORLD}
+		graphics(list, r, ui.world, desc)
+	}
 	graphics(list, r, .Ui_Composite, {vertex=&r.shader_codes[.Fullscreen_Vert],fragment=&r.shader_codes[.Ui_Composite_Frag],color_formats={0=.RGBA8_Unorm},color_count=1,blend={0=.Premultiplied},name="ui layer composite"})
 	graphics(list, r, .Ui_Blur, {vertex=&r.shader_codes[.Fullscreen_Vert],fragment=&r.shader_codes[.Ui_Blur_Frag],color_formats={0=.RGBA8_Unorm},color_count=1,name="ui backdrop blur"})
 	graphics(list, r, .Ui_Particles, {vertex=&r.shader_codes[.Fullscreen_Vert],fragment=&r.shader_codes[.Ui_Particles_Frag],color_formats={0=.RGBA8_Unorm},color_count=1,name="particle view resolve"})
@@ -1277,10 +1287,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
         vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Preview_Backdrop_Frag],
         color_formats = {0 = .RGBA8_Unorm}, color_count = 1, depth_format = .D32_Float, name = "preview backdrop",
     })
-	graphics(list, r, .Ui_World, {
-		vertex = &r.shader_codes[.Ui_Vert], fragment = &r.shader_codes[.Ui_Frag], vertex_constants = {UI_VERT_WORLD}, fragment_constants = {UI_FRAG_WORLD},
-		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, blend = {0 = .Alpha}, name = "world ui",
-	})
 	graphics(list, r, .Debug_Lines, {
 		vertex = &r.shader_codes[.Debug_Vert], fragment = &r.shader_codes[.Debug_Frag],
 		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, blend = {0 = .Alpha}, topology = .Lines, name = "debug lines",
@@ -1597,7 +1603,7 @@ tracer_missing :: proc(r: ^Renderer, tracer: Pipeline_Rays) -> string {
 @(private)
 pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Feature, optional: bool) {
 	#partial switch id {
-	case .Thumbnail, .Thumbnail_Values, .Preview_Backdrop:
+	case .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Ui_Thumbnail, .Ui_Thumbnail_World:
 		return .Previews, true
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost, .Glass_Overflow_Cost:
@@ -1619,6 +1625,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 // in use have none, and those of distortion until a frame distorts.
 @(private)
 pipeline_later :: proc(r: ^Renderer, id: Pipeline_Id) -> bool {
+	if id == .Ui_Program || id == .Ui_Program_World {return true} // first programmed triangle
 	if r.ui_only {return !pipeline_ui(id)}
 	feature, optional := pipeline_feature(id)
 	return optional && (feature in r.later || feature == .Nested && !r.frame_layout.nested || feature == .Distortion && .Distortion not_in r.features_tried)
@@ -1629,7 +1636,7 @@ pipeline_later :: proc(r: ^Renderer, id: Pipeline_Id) -> bool {
 // the frame first presents (ensure_blit_pipeline).
 @(private)
 pipeline_ui :: proc "contextless" (id: Pipeline_Id) -> bool {
-	#partial switch id {case .Postprocess_Copy, .Ui, .Ui_Composite, .Ui_Blur: return true}
+	#partial switch id {case .Postprocess_Copy, .Ui, .Ui_Program, .Ui_Composite, .Ui_Blur: return true}
 	return false
 }
 

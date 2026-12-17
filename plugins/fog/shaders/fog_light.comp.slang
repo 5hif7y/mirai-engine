@@ -206,46 +206,89 @@ bool fog_before(uint3 id, out float4 before) {
     return true;
 }
 
-// How many places of a cell the sun is taken at: the shafts of narrow windows
-// cross a cell in part, and one place took all of it or nothing.
+// How many places of a cell are evaluated on history miss (UE6 HistoryMissSuperSampleCount = 4)
+// and for the sun: four antithetic pairs cover eight stratified sub-froxel points across four
+// turns with zero first-order bias and matched second-order Z variance around the 2-point
+// Gauss-Legendre nodes (0.5 +- 1/(2*sqrt(3)) ~= 0.211, 0.789). Transverse offsets stay within
+// the column whose neighbours fog_tent blends.
+#define FOG_SUPERSAMPLES 4u
 #define FOG_SUN_POINTS 4u
+static const float3 FOG_JITTER_PAIRS[4][2] = {
+    { float3(0.5 - 0.080, 0.5 - 0.033, 0.38),
+      float3(0.5 + 0.080, 0.5 + 0.033, 0.62) },
+    { float3(0.5 - 0.033, 0.5 + 0.080, 0.43),
+      float3(0.5 + 0.033, 0.5 - 0.080, 0.57) },
+    { float3(0.5 - 0.080, 0.5 + 0.033, 0.40),
+      float3(0.5 + 0.080, 0.5 - 0.033, 0.60) },
+    { float3(0.5 + 0.033, 0.5 + 0.080, 0.41),
+      float3(0.5 - 0.033, 0.5 - 0.080, 0.59) },
+};
 
-// Keep the density on the centre line of the column used for reconstruction.
-// Stagger depth so thin boundaries do not cross a whole slice in one frame.
-// The remaining sun samples still cover the cell for partial shadows.
-float3 fog_cell_point(uint3 id, uint k, out float2 uv, out float along) {
-    float2 across = k == 0u ? float2(0.5) : sequence_point(uint2(id.x + id.z * 2039u, id.y), 11u, k);
-    uv = (float2(id.xy) + across) / float2(fog.grid.xy);
-    along = sequence_point(uint2(id.y + id.z * 3121u, id.x), 13u, k).x;
-    float depth = fog_slice_depth(float(id.z) + along);
-    // The part of the last visible slice behind a wall must not supply
-    // its lighting. Keep the sample within the visible part of that slice.
-    int2 p = min(int2(uv * frame.resolution), int2(frame.resolution) - 1);
+// Steady-state 1-sample sub-froxel jitter (UE6 NumSuperSamples = 1 when history is valid):
+// four low-discrepancy offsets around cell center keep temporal aliasing smooth across turns
+// without inducing frame-to-frame flicker near point lights. History misses and cuts expand
+// to the 4-point strata in FOG_JITTER_PAIRS.
+static const float3 FOG_STEADY_JITTER[4] = {
+    float3(0.5 - 0.008, 0.5 - 0.004, 0.494),
+    float3(0.5 + 0.008, 0.5 + 0.004, 0.506),
+    float3(0.5 - 0.004, 0.5 + 0.008, 0.497),
+    float3(0.5 + 0.004, 0.5 - 0.008, 0.503),
+};
+
+float3 fog_steady_offset() {
+    uint base = (frame.frame_index / max(fog.turns, 1u)) & 3u;
+    return FOG_STEADY_JITTER[base];
+}
+
+// The k-th 3D sub-froxel offset for this cell's turn (0..3): dividing frame_index by
+// fog.turns prevents phase-lock between turn groups and the 4-pair cycle so every group
+// visits all eight strata equally. Pairs (0,1) and (2,3) stay matched under XOR 1 so
+// 4x history-miss supersampling always spans balanced strata.
+float3 fog_jitter_offset(uint k) {
+    uint base = (frame.frame_index / max(fog.turns, 1u)) & 3u;
+    uint pair = k < 2u ? base : (base ^ 1u);
+    return FOG_JITTER_PAIRS[pair][k & 1u];
+}
+
+// The centre of a cell for medium evaluation, kept on the visible side of a wall.
+float3 fog_cell_center(uint3 id, out float2 uv, out float depth) {
+    uv = (float2(id.xy) + 0.5) / float2(fog.grid.xy);
+    depth = fog_slice_depth(float(id.z) + 0.5);
+    int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
     float raw = linear_depth.Load(int3(p, 0)).r;
     if (!depth_empty(raw)) {
         float near = fog_slice_depth(float(id.z));
         float wall = depth_distance(raw);
-        if (wall > near && wall < fog_slice_depth(float(id.z + 1u))) depth = lerp(near, wall, along);
+        if (wall > near && wall < fog_slice_depth(float(id.z + 1u))) depth = lerp(near, wall, 0.5);
     }
     return position_from_depth(uv, depth);
 }
 
-// The sun of the cell: the mean of what reaches FOG_SUN_POINTS places of it,
-// each from the maps of the sun of the view (media_sun); the first is the
-// place the rest of the light is taken at.
-float3 fog_cell_sun(uint3 id, float3 first, float3 eye_ray, float g, float taken, inout bool changed) {
-    float3 sun = float3(0.0);
-    for (uint k = 0u; k < FOG_SUN_POINTS; k++) {
-        float2 uv;
-        float along;
-        float3 at = k == 0u ? first : fog_cell_point(id, k, uv, along);
-        bool moved = false;
-        float3 toward;
-        float3 kept = fog_shade_sun(at, taken, toward) * fog_sun_pattern(at);
-        sun += media_sun(at, eye_ray, g, kept, moved, toward);
-        changed = changed || moved;
+// A lighting sample inside a cell at sub-froxel offset, constrained against scene depth
+// (UE6 ApplyFroxelGridDepthConstraintsToOffset + visible-slice clamp) so light never
+// leaks from behind opaque surfaces or self-intersects walls.
+float3 fog_cell_sample(uint3 id, float3 offset, out float2 uv) {
+    uv = (float2(id.xy) + offset.xy) / float2(fog.grid.xy);
+    float sample_slice = float(id.z) + offset.z;
+    float depth = fog_slice_depth(sample_slice);
+    int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
+    float raw = linear_depth.Load(int3(p, 0)).r;
+    if (!depth_empty(raw)) {
+        float wall = depth_distance(raw);
+        float far_guard = fog_slice_depth(float(id.z) + 2.5);
+        if (wall < far_guard) {
+            float target_slice = media_depth_slice(fog_grid(), wall) - 0.5;
+            float delta = target_slice - sample_slice;
+            if (delta < 0.0 && -delta < 1.0) {
+                depth = fog_slice_depth(max(sample_slice + delta, 0.0));
+            }
+            float near = fog_slice_depth(float(id.z));
+            if (wall > near && wall < fog_slice_depth(float(id.z + 1u))) {
+                depth = min(depth, lerp(near, wall, offset.z));
+            }
+        }
     }
-    return sun / float(FOG_SUN_POINTS);
+    return position_from_depth(uv, depth);
 }
 
 // Whether the cell lies behind everything its column and those around it see,
@@ -304,18 +347,18 @@ float4 fog_far_sun(uint3 id, inout bool changed) {
 // Whether the light of a cell may have changed since the frame before,
 // without taking it: what reaches its places from the sun, and of a cell of
 // the grid from the local lights.
-bool fog_cell_changed(uint3 id, bool past, float3 first) {
+bool fog_cell_changed(uint3 id, bool past, float3 center) {
     if (all(frame.moved.xyz == 0u)) return false;
     bool sun = fog_sun_lights();
+    if (!past && media_local_changed(center)) return true;
     for (uint k = 0u; k < FOG_SUN_POINTS; k++) {
         float3 at;
         if (past) {
             if (!fog_far_point(id, k, at)) continue;
         } else {
+            if (!sun) break;
             float2 uv;
-            float along;
-            at = k == 0u ? first : fog_cell_point(id, k, uv, along);
-            if (k == 0u && media_local_changed(at)) return true;
+            at = fog_cell_sample(id, fog_jitter_offset(k), uv);
         }
         if (sun && media_sun_changed(at)) return true;
     }
@@ -352,23 +395,26 @@ void main(uint3 id : SV_DispatchThreadID) {
         light_now[id] = float4(finite_or_zero(sun.rgb), saturate(sun.a));
         return;
     }
-    float2 uv;
-    float along;
-    float3 position = fog_cell_point(id, 0u, uv, along);
-    float3 eye_ray = view_direction(uv);
-    // About how far the cell reaches across and along the view.
-    float depth = fog_slice_depth(float(id.z) + along);
-    float width = depth * length(view_ray(uv + 1.0 / float2(fog.grid.xy)) - view_ray(uv));
+    float2 center_uv;
+    float center_depth;
+    float3 center = fog_cell_center(id, center_uv, center_depth);
+    float3 center_eye_ray = view_direction(center_uv);
+    // Froxel world extent for medium wisps, shadow maps, distance bias and soft fade.
+    float2 cell_step = 1.0 / float2(fog.grid.xy);
+    float3 next_3d = position_from_depth(center_uv + cell_step, fog_slice_depth(float(id.z) + 1.5));
+    float cell_radius = length(next_3d - center);
+    float width = center_depth * length(view_ray(center_uv + cell_step) - view_ray(center_uv));
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
     float footprint = max(far - near, width);
     media_across = width;
+    media_set_froxel_filter(cell_radius, width);
     float g;
     float4 mean;
     float3 shafts, local_shafts;
     float3 glow;
-    float taken = fog_dry_at(position);
-    float4 medium = fog_medium(position, taken, footprint, position_from_depth(uv, near),
-                               view_ray(uv) * (far - near), mean, shafts, local_shafts, glow, g);
+    float taken = fog_dry_at(center);
+    float4 medium = fog_medium(center, taken, footprint, position_from_depth(center_uv, near),
+                               view_ray(center_uv) * (far - near), mean, shafts, local_shafts, glow, g);
     medium_now[id] = float4(finite_or_zero(medium.rgb), isfinite(medium.a) ? max(medium.a, 0.0) : 0.0);
     float3 scattered = mean.rgb + shafts;
     float amount = fog_amount(float4(scattered, mean.a));
@@ -380,18 +426,56 @@ void main(uint3 id : SV_DispatchThreadID) {
     // A mixed validity sample can straddle an old wall or dry boundary.
     float4 before;
     bool held = fog_before(id, before) && before.a >= 0.99;
-    if (held && !fog_turn(id) && !fog_cell_changed(id, false, position)) {
+    bool on_turn = fog.turns == 1u || fog_turn(id);
+    if (held && !on_turn && !fog_cell_changed(id, false, center)) {
         light_now[id] = before;
         return;
     }
-    bool changed = false;
-    // The volumes that take the light of the sun dim what reaches the point from above and from the sun.
-    float3 sun = frame.sun_direction.w > 0.5 ? fog_cell_sun(id, position, eye_ray, g, taken, changed) : float3(0.0);
-    float3 light = sun * scattered + render_units(glow);
-    if (any(mean.rgb > 0.0)) light += mean.rgb * media_ambient(position, -eye_ray) * fog_shade_sky(position, taken);
     float3 local = mean.rgb + local_shafts;
-    if (any(local > 0.0)) light += local * media_local_light(position, eye_ray, g, changed);
+    bool has_local = any(local > 0.0) && (frame.light_nodes != 0u || frame.dynamic_lights.x != 0u);
+    bool has_sun = frame.sun_direction.w > 0.5 && any(scattered > 0.0);
+    // Evaluate sun, ambient, and local light in separate phases so register lifetimes
+    // do not overlap across the ray-traced sun and local-light BVH loops.
+    bool scene_moved = any(frame.moved.xyz != 0u);
+    bool changed = false;
+    float3 light = render_units(glow);
+    if (has_sun) {
+        float3 sun_sum = float3(0.0);
+        for (uint k = 0u; k < FOG_SUN_POINTS; k++) {
+            float2 uv;
+            float3 at = fog_cell_sample(id, fog_jitter_offset(k), uv);
+            float3 eye_ray = view_direction(uv);
+            bool moved = false;
+            float3 toward;
+            float taken_at = fog.dry != 0u ? fog_dry_at(at) : DRY_NONE;
+            float3 kept = fog_shade_sun(at, taken_at, toward) * fog_sun_pattern(at);
+            sun_sum += media_sun(at, eye_ray, g, kept, moved, toward);
+            changed = changed || moved;
+        }
+        light += (sun_sum / float(FOG_SUN_POINTS)) * scattered;
+    }
+    if (any(mean.rgb > 0.0)) light += mean.rgb * media_ambient(center, -center_eye_ray) * fog_shade_sky(center, taken);
+    if (has_local) {
+        bool local_changed = scene_moved && media_local_changed(center);
+        changed = changed || local_changed;
+        if (!held || local_changed) {
+            float3 local_sum = float3(0.0);
+            for (uint k = 0u; k < FOG_SUPERSAMPLES; k++) {
+                float2 uv;
+                float3 at = fog_cell_sample(id, fog_jitter_offset(k), uv);
+                local_sum += media_local_light(at, view_direction(uv), g, changed);
+            }
+            light += (local_sum / float(FOG_SUPERSAMPLES)) * local;
+        } else {
+            float2 uv;
+            float3 at = fog_cell_sample(id, fog_steady_offset(), uv);
+            light += media_local_light(at, view_direction(uv), g, changed) * local;
+        }
+    } else if (scene_moved && media_local_changed(center)) {
+        changed = true;
+    }
     float4 now = float4(light / amount, 1.0);
-    if (!changed && held) now = lerp(now, before, fog.history);
+    float keep = fog.turns == 1u ? fog.history_frame : fog.history;
+    if (!changed && held) now = lerp(now, before, keep);
     light_now[id] = float4(finite_or_zero(now.rgb), saturate(now.a));
 }

@@ -79,6 +79,7 @@ Vk_Pipeline :: struct {
 	set_layout: vk.DescriptorSetLayout,
 	descriptor_pool: vk.DescriptorPool, // of copies of the texture table it outgrew
 	bind_point: vk.PipelineBindPoint,
+	cull:       vk.CullModeFlags, // of a graphics pipeline: what its bind sets (cmd_set_cull)
 	slots:      [MAX_BINDING_SLOTS]Slot_Info,
 	used_slots: [MAX_BINDING_SLOTS]u8, // the indices of the used slots, ascending
 	used_count: u8,
@@ -271,6 +272,8 @@ Device :: struct {
 	table_taken:       []u32, // as long as the table: what a copy takes
 	table_limit:       int,   // the most entries the table grows to on this device
 	table_default:     Texture,
+	cache_lock:        sync.Mutex, // membership of overlapping cold compiles
+	cache_batch:       ^Vk_Pipeline_Batch,
 	pipelines_kept:    Pipeline_Store, // what every renderer of the device compiled; with a path, read when created and written as it grows and when destroyed
 	store_path:        [512]u8,
 	store_path_len:    int,

@@ -16,12 +16,60 @@ import "mirai:ui"
 // game; the game hiding it; the shape the interface under the pointer asks
 // for, with the image the game gave that shape.
 App_Cursor :: struct {
+    mouse:enum u8 {Game,Desktop,Click}, // where the player's pointer belongs
+    discard_mouse:bool,   // keep this frame's mouse sample out of the game, including its UI
     game_shape:ui.Cursor, // what the interface of the game under the pointer asks for
     game_hidden:bool,     // UI_Cursor.hidden of the game
     editor:ui.Cursor,     // what the editor shows while it holds the pointer
     editor_holds:bool,    // its bars, a game without the input or the pointer off the scene
     images:[ui.Cursor]Cursor_Loaded, // what each shape of the window was given
     registry:u64, // Registry.revision the images were last compared with their files at
+}
+
+// Filter the window before the UI receives any input from a script.
+app_mouse_discard :: proc(app:^App) {
+    app.cursor.discard_mouse=true
+    platform.input_tick_discard_mouse(app.platform)
+    pointer:=&app.ui_input
+    pointer.pointer_absent=true
+    pointer.down,pointer.pressed,pointer.released={},{},{}
+    pointer.clicks,pointer.wheel,pointer.ray=0,{},{}
+}
+
+// A player with its own window can give the pointer to a desktop tool without
+// showing a game menu. The editor and its embedded players route their own clicks.
+@(private)
+player_mouse_begin :: proc(app:^App,frame:^platform.Input_Frame) {
+    c:=&app.cursor
+    if frame.window.mouse_interrupted ||
+       c.mouse==.Click && platform.mouse_capture_blocked(frame.window) {
+        c.mouse=.Desktop
+    }
+    if c.mouse!=.Game {app_mouse_discard(app)}
+}
+
+// A menu or a change of possession cancels a pending return. Never resume
+// from the release of a button that was down before the interruption.
+@(private)
+player_mouse_end :: proc(c:^App_Cursor,frame:^platform.Input_Frame,wanted,toggle:bool) -> bool {
+    if !wanted {c.mouse=.Game;return false}
+    if platform.mouse_capture_blocked(frame.window) {return false}
+    if toggle && (c.mouse==.Game || frame.mouse_down=={}) {
+        c.mouse=c.mouse==.Game?.Desktop:.Game
+    } else if c.mouse!=.Game {
+        if .Left in frame.mouse_pressed && frame.mouse_inside {c.mouse=.Click}
+        if c.mouse==.Click && frame.mouse_down=={} {c.mouse=.Game}
+    }
+    return c.mouse==.Game
+}
+
+app_mouse_capture :: proc(app:^App,wanted,toggle:bool) {
+    p:=app.platform
+    capture:=wanted
+    if !p.headless && app.world!=nil {
+        capture=player_mouse_end(&app.cursor,platform.input_frame(p),wanted,toggle)
+    }
+    if capture!=platform.window_relative_mouse(p) {platform.window_set_relative_mouse(p,capture)}
 }
 
 // The image a shape was given, and what it was read at: another image,
@@ -116,7 +164,7 @@ app_cursor_apply :: proc(app:^App) {
     if app.platform==nil || platform.window_relative_mouse(app.platform) {return}
     c:=&app.cursor
     shape,custom:=c.editor,false
-    if !c.editor_holds {shape,custom=.Hidden if c.game_hidden else c.game_shape,true}
+    if !c.editor_holds && c.mouse==.Game {shape,custom=.Hidden if c.game_hidden else c.game_shape,true}
     platform.window_set_cursor(app.platform,CURSORS[shape],custom)
 }
 

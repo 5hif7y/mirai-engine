@@ -12,6 +12,20 @@ import fog "plugins:fog/runtime"
 import phys "plugins:physics/runtime"
 
 @(test)
+a_dry_cabin_only_covers_the_lens_clear_of_every_wall :: proc(t:^testing.T) {
+    // The world-to-box transform has already taken the room's rotation out.
+    for c in ([]struct{local,size:[3]f32,covered:bool}{
+        {{0.375,0.375,0.375},{8,-4,16},true},
+        {{0.375,0,0},{2,4,16},false}, // just touches
+        {{0,0.4375,0},{8,-2,16},false},
+        {{0,0,0.49},{8,4,16},false},
+        {{0,0,0},{8,0.3,16},false},
+    }) {
+        testing.expect_value(t,lens_enclosed(c.local,c.size,0.25),c.covered)
+    }
+}
+
+@(test)
 the_surface_grid_faces_up_and_shares_every_edge_between_its_levels :: proc(t:^testing.T) {
     buffer:geom.Mesh_Buffer
     defer geom.mesh_buffer_destroy(&buffer)
@@ -356,4 +370,29 @@ the_eye_sees_the_ripples_over_it :: proc(t:^testing.T) {
     testing.expectf(t,abs(height-0.2)<1e-5 && height>eye.y,"the surface over the eye is the crest: %v",height)
     state.rippled=false
     testing.expect_value(t,eye_surface(state,fluids,entity,eye,0),f32(0))
+}
+
+// A view holds the band of the waves of a surface unless every ray of its image ends before it: from inside
+// the band always, from over or under it only when its cone tilts toward the band and reaches it.
+@(test)
+a_view_holds_the_band_of_the_waves_only_where_its_rays_reach_it :: proc(t:^testing.T) {
+    looking :: proc(position,forward:[3]f32,far:f32=1000,projection:=core.View_Projection.Perspective) -> core.View {
+        return {position=position,rotation=mm.quat_between({0,0,-1},linalg.normalize(forward)),fov=mm.PI/3,near=0.05,far=far,size={160,120},projection=projection}
+    }
+    for c in ([]struct{name:string,view:core.View,seen:bool}{
+        {"in the band, looking up",looking({0,1,0},{0,1,0}),true},
+        {"over it, across",looking({0,6,0},{0,-0.3,-1}),true},
+        {"over it, at the horizon",looking({0,6,0},{0,0,-1}),true},
+        {"over it, at the sky",looking({0,40,0},{0,1,-0.2}),false},
+        {"high over it, the bottom of the cone just above the horizon",looking({0,500,0},{0,0.8,-1}),false},
+        {"high over it, the bottom of the cone just below the horizon",looking({0,500,0},{0,0.6,-1},1e5),true},
+        {"under it, looking down",looking({0,-60,0},{0,-1,-0.3}),false},
+        {"under it, looking up",looking({0,-60,0},{0,1,0.2}),true},
+        {"under it, across: rays rise within the cone",looking({0,-60,0},{0,0,-1}),true},
+        {"under it, across, the band past the far plane",looking({0,-60,0},{0,0,-1},50),false},
+        {"under it, without a far plane",looking({0,-60,0},{0,0,-1},0),true},
+        {"orthographic, looking down from under it",looking({0,-60,0},{0,-1,0},projection=.Orthographic),true},
+    }) {
+        testing.expectf(t,band_seen(c.view,0,2)==c.seen,"%s: seen %v",c.name,!c.seen)
+    }
 }

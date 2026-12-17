@@ -20,7 +20,7 @@ Device :: si.Device
 
 Key_Event :: struct {key:Key,down:bool,repeat:bool}
 Text_Event :: struct {codepoint:rune}
-// delta is what the device moved; left at zero it is the distance from the previous position.
+// A free pointer with no device delta moves by the distance from its previous position.
 Mouse_Motion_Event :: struct {position,delta:[2]f32}
 Mouse_Button_Event :: struct {button:Mouse_Button,down:bool,clicks:u8,position:[2]f32}
 Mouse_Wheel_Event :: struct {delta:[2]f32}
@@ -30,6 +30,7 @@ Gamepad_Axis_Event :: struct {gamepad:u8,axis:Gamepad_Axis,value:f32}
 Window_Event_Kind :: enum u8 {
     Resized,Close_Requested,Focus_Gained,Focus_Lost,Mouse_Entered,Mouse_Left,
     Minimized,Maximized,Restored,Fullscreen_Entered,Fullscreen_Left,Shown,Hidden,Exposed,
+    Occluded,
 }
 // size and pixel_size belong to Resized; a zero pixel_size is the size times the density.
 Window_Event :: struct {kind:Window_Event_Kind,size,pixel_size:[2]i32}
@@ -58,8 +59,9 @@ Window_Frame :: struct {
     pixel_size:[2]i32, // drawable pixels
     density:f32,       // device pixels per UI point
     pixel_density:f32, // device pixels per native window coordinate
-    focused,minimized,maximized,fullscreen,visible:bool,
+    focused,minimized,maximized,fullscreen,visible,occluded:bool,
     resized,focus_gained,focus_lost,close_requested:bool, // true for the frame in which it happened
+    mouse_interrupted:bool, // relative capture was lost during this frame
     exposed:bool, // the window system asks for a new presentation
 }
 
@@ -160,7 +162,13 @@ input_tick_take :: proc(p:^Platform) -> Input_Tick {
 // Keyboard focus moved away while the controllers still play.
 input_tick_discard_keyboard_mouse :: proc(p:^Platform) {
     t:=&p.input.tick
-    t.keys_pressed={};t.keys_released={};t.mouse_pressed={};t.mouse_released={}
+    t.keys_pressed={};t.keys_released={}
+    input_tick_discard_mouse(p)
+}
+
+input_tick_discard_mouse :: proc(p:^Platform) {
+    t:=&p.input.tick
+    t.mouse_pressed={};t.mouse_released={}
     t.mouse_delta={};t.wheel={}
 }
 
@@ -210,6 +218,7 @@ input_frame_reset :: proc(p:^Platform) {
     f.events_dropped,f.text_dropped=0,0
     for &g in f.gamepads {g.pressed={};g.released={}}
     f.window.resized=false;f.window.focus_gained=false;f.window.focus_lost=false;f.window.close_requested=false
+    f.window.mouse_interrupted=false
     f.window.exposed=false
     s.event_count=0
     s.drop_active=1-s.drop_active
@@ -235,7 +244,7 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
         f.text[f.text_count]=e.codepoint;f.text_count+=1
     case Mouse_Motion_Event:
         delta:=e.delta
-        if delta=={} && f.mouse_inside {delta=e.position-f.mouse_position}
+        if delta=={} && f.mouse_inside && !window_relative_mouse(p) {delta=e.position-f.mouse_position}
         f.mouse_position=e.position;f.mouse_inside=true
         f.mouse_delta+=delta;t.mouse_delta+=delta
         if delta.x*delta.x+delta.y*delta.y>=DEVICE_MOTION*DEVICE_MOTION {f.device={}}
@@ -300,16 +309,19 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
         // Where the pointer entered is known with its first motion.
         case .Mouse_Entered:
         // Nothing stays lit under a pointer that left; a drag keeps its place.
-        case .Mouse_Left:if f.mouse_down=={} {f.mouse_inside=false;f.mouse_position=MOUSE_OUTSIDE}
+        case .Mouse_Left:
+            if f.mouse_down=={} {f.mouse_inside=false;f.mouse_position=MOUSE_OUTSIDE}
         case .Minimized:w.minimized=true
         case .Maximized:w.maximized=true;w.minimized=false
         case .Restored:w.minimized=false;w.maximized=false;w.exposed=true
         case .Fullscreen_Entered:w.fullscreen=true
         case .Fullscreen_Left:w.fullscreen=false
-        case .Shown:w.visible=true;w.exposed=true
-        case .Exposed:w.exposed=true
+        case .Shown:w.visible=true;w.exposed=true;w.occluded=false
+        case .Exposed:w.exposed=true;w.occluded=false
+        case .Occluded:w.occluded=true
         case .Hidden:w.visible=false
         }
+        if e.kind==.Mouse_Left || mouse_capture_blocked(w^) {window_interrupt_mouse(p,w)}
     case Drop_Event:
     case Pen_Event:
         f.pressure,f.eraser=1,false

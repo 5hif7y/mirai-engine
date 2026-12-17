@@ -134,8 +134,10 @@ dry_crosses :: proc "contextless" (state:^Water_Gpu,dry,plane:int) -> bool {
 
 // The grid of the plane `body` of the frame around the camera: as it is generated while the plane is still,
 // else through its sheet. That of a lake (a prism of the physics) only through its sheet, which ends at its loop.
+// Unseen, the band of its waves out of every view of the frame: its sheet is not written, and draws as it was
+// last written while the grid stays where it was.
 @(private)
-sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Renderer,extras:^host.Frame_Extras,view:core.View,body:int,e:core.Entity,material:u32,physics:core.Ref(phys.Physics_State)={},lake:^phys.Fluid_Info=nil) {
+sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Renderer,extras:^host.Frame_Extras,view:core.View,body:int,e:core.Entity,material:u32,physics:core.Ref(phys.Physics_State)={},lake:^phys.Fluid_Info=nil,seen:=true) {
     top:=state.bodies[body].surface.x
     middle:=[3]f32{math.round(view.position.x/SURFACE_STEP)*SURFACE_STEP,top,math.round(view.position.z/SURFACE_STEP)*SURFACE_STEP}
     instance,usable:=render.mesh_instance(assets,{mesh=state.surface},mm.transform_matrix({middle,1,1}))
@@ -172,7 +174,7 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     }
     sheet.seen,sheet.write=state.frame,false
     made:=render.vertices_made(renderer)
-    if moving || key!=sheet.key || made!=sheet.made || body!=sheet.body {
+    if seen && (moving || key!=sheet.key || made!=sheet.made || body!=sheet.body) {
         rest_min,rest_max,known:=render.mesh_bounds(renderer,sheet.source)
         if !known {return}
         reach:=phys.waves_reach(state.waves[body])
@@ -231,15 +233,10 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         // The loop relative to the middle of the grid; one point for a plane, which reads none.
         loop:[phys.FLUID_PATH_POINTS][2]f32
         for p,i in sheet.loop[:sheet.loop_count] {loop[i]=p-sheet.middle.xz}
-        // The maps of the ocean for its sheet; another reads none.
-        _,_,maps,_,_:=ocean_buffers()
-        none:[2]u32
-        mapped:bool
-        if sheet.body==ocean_body(state) {mapped,_=render.pass_buffer(pass,6,maps)} else {mapped=render.pass_upload(pass,6,&none,size_of(none))}
         // The ripples of its plane; another reads none.
         still:f32
         rippled:=sheet.body==state.ripple_body?render.pass_upload(pass,7,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,7,&still,size_of(still))
-        if mapped && rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&plane,size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
+        if rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&plane,size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
             render.pass_dispatch(pass,(count+63)/64)
         }
 

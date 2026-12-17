@@ -58,11 +58,17 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
   `probe_changes_list` retraces only rays crossing moved geometry, relights hits in changed light
   spheres, and re-reads bounces otherwise. Time-reading Surface programs (`ctx.time`/`frame.time`),
   extension gates, and extension lights are never cached. Volume rays see swaying batches at rest.
-- **Convergence & priority (`ddgi_select.comp`):** Orders unread pixel-read -> woken -> unread
-  unseen -> aging/use (during warm-up, view-overlapping new probes including forward-blend cells
-  lead). Significant shifts wake 6 neighbors; settled `PROBE_PASSING` probes back off up to
-  `1 << PROBE_WAIT_MOST` frames.
-- **Relocation & reading (`probe_cascade_read`):** Bounded cell relocation on traced updates;
+- **Convergence & priority (`ddgi_select.comp`):** Newly marked, untraced probes go first.
+  While scrolling, visible corrections at least two frames old can claim up to an eighth
+  of a saturated budget. Older visible corrections take priority over younger ones.
+  Warm-up splits the remaining budget between visible corrections by age and other new probes,
+  preferring cells in view for forward blends. After warm-up, new cells outside the view yield
+  to woken probes while the volume moves. Significant shifts wake 6 neighbors. Settled
+  `PROBE_PASSING` probes back off up to `1 << PROBE_WAIT_MOST` frames.
+- **Relocation & reading (`probe_cascade_read`):** Each grid marks, interpolates, and tests
+  visibility at its own biased point
+  `(0.12 * normal + 0.48 * toward_viewer) * min(spacing, viewer_distance)` so the visibility test
+  stays inside its 8-probe cell on every cascade. Bounded cell relocation on traced updates,
   wrapped cosine, floorless Chebyshev, `probe_light_root`, back-plane rejection. Keep both weighted
   terms explicit in `probe_weighted_root` (subtractive interpolation can zero tiny weights and
   divide by zero in fog). Forward blends (`translucent.frag`) fall back to sky for untraced

@@ -363,6 +363,18 @@ release_sources_reuses_only_settled_unchanged_files :: proc(t:^testing.T) {
     testing.expect(t,os.change_times(tile,old,old)==nil)
     testing.expect_value(t,release_sources(owner,root,&read),first)
     testing.expect_value(t,read,1)
+    // A release hashes real bytes before building, so a stale row cannot fail the final check.
+    testing.expect(t,os.write_entire_file(tile,"two")==nil)
+    testing.expect(t,os.change_times(tile,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,0)
+    checked:kai.Stat_Index
+    initial:=release_sources(owner,root,&read,verified=&checked)
+    testing.expect_value(t,initial,second)
+    testing.expect_value(t,read,2)
+    testing.expect_value(t,release_sources(owner,root,&read),initial)
+    testing.expect_value(t,read,0)
+    testing.expect_value(t,release_sources(owner,root,&read,verified=&checked),initial)
     renamed:=project.path(assets,"renamed.mat")
     testing.expect(t,os.rename(tile,renamed)==nil)
     moved:=release_sources(owner,root,&read)

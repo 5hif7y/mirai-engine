@@ -327,8 +327,14 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         if why:=release_check_kai(s,owner,index_out=&snapshot);why!="" {return why}
     }
     if s!=nil {machine=s.root}
-    inputs:=build.release_sources(owner,root,snapshot=snapshot)
+    // Metadata can survive an in-place edit. Hash every source before the long build so stale
+    // cache rows are refreshed, then again before contacting the hub to catch edits made meanwhile.
+    checked:kai.Stat_Index
+    inputs:=build.release_sources(owner,root,snapshot=snapshot,verified=&checked)
     if inputs=="" {return "Cannot fingerprint the project's game files"}
+    if versioned {
+        if why:=release_check_kai(s,owner,&checked);why!="" {return why}
+    }
     public:=state.visibility=="public"
     folders:=p.additional
     folders[native]=shipped
@@ -384,8 +390,6 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         }
         m.artifact_count+=1
     }
-    // Metadata can survive an in-place edit. Verify all sources once before contacting the hub.
-    checked:kai.Stat_Index
     verified:=build.release_sources(owner,root,snapshot=snapshot,verified=&checked)
     if verified=="" {return "Cannot read the project's game files or verify the engine revision"}
     if versioned || ka.project_exists(owner) {

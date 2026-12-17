@@ -66,7 +66,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
        !vcs.hex_parse(catalog.key,key[:]) || key=={} {return bad}
     server:=q.params.server
     if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
-        return "Catalog key does not match the server in Team."
+        return "Catalog key does not match the server in Settings."
     }
     if len(catalog.games)>vcs.CATALOG_PAGE_SIZE || catalog.next!="" &&
        (!vcs.catalog_cursor_valid(catalog.next) || q.after!="" && catalog.next>=q.after) {return bad}
@@ -172,7 +172,7 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         defer if q.next=="" && q.after=="" {explore_local_games(q,build.release_default_root())}
         service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
         url:=explore_url(q.params.server,service)
-        if url=="" {return "Check the server in Team and the catalog address."}
+        if url=="" {return "Check the server in Settings and the catalog address."}
         if q.after!="" {url=fmt.tprintf("%s?after=%s",url,q.after)}
         data:=explore_fetch(url)
         if len(data)==0 {return "Cannot load public games. Try Refresh."}
@@ -419,12 +419,13 @@ explore_cached_cover :: proc(row:^Explore_Game,root:string) {
 
 @(private)
 explore_installed :: proc(row:^Explore_Game,root:string) {
-    copies,_:=build.release_copies(root,row.params.game_id)
-    row.has_copies=len(copies)>0
-    row.installed=false
-    for dir in copies {
-        if os.base(dir)==row.params.release_id {row.installed=true;break}
-    }
+    row.installed,row.has_copies=game_installed(root,row.params.game_id,row.params.release_id)
+}
+
+game_installed :: proc(root,game,release:string) -> (installed,has_copies:bool) {
+    copies,_:=build.release_copies(root,game)
+    for dir in copies {if os.base(dir)==release {return true,true}}
+    return false,len(copies)>0
 }
 
 @(private)

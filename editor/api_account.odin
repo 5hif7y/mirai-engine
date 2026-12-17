@@ -15,7 +15,7 @@ import "mirai:kai/remote"
 
 Api_Account_Params :: struct {
     server:string `mirai:"optional,label=Pinned host:port#key (MIRAI_KAI_SERVER or the official server by default)"`,
-    handle:string `mirai:"optional,label=Account handle with or without @"`,
+    handle:string `mirai:"optional,label=Username with or without @"`,
     display_name:string `mirai:"optional,label=Public display name"`,
     presence:string `mirai:"optional,label=Show online status to friends (on or off)"`,
     device:string `mirai:"optional,label=Name for this device"`,
@@ -60,22 +60,22 @@ account_api_register :: proc(s:^Session,st:^Api_State) {
     for m in ([]struct{name,summary:string,result:^runtime.Type_Info,flags:api.Method_Flags}{
         {"account.me","Lists this account, devices and pending approvals.",
          type_info_of(Api_Account),{.Read_Only}},
-        {"account.register","Team UI only. Register a handle and save the recovery codes.",
+        {"account.register","Account UI only. Register a username and save the recovery codes.",
          done,{.Destructive}},
         {"account.profile","Changes display_name or presence (on or off).",done,{}},
-        {"account.pair","Requests approval for this device by handle.",type_info_of(Api_Pair),{}},
-        {"account.approve","Team UI only. Approve or deny a pairing request.",
+        {"account.pair","Requests approval for this device by username.",type_info_of(Api_Pair),{}},
+        {"account.approve","Account UI only. Approve or deny a pairing request.",
          done,{.Destructive}},
-        {"account.revoke","Team UI only. Revoke a device. Save codes before revoking the last one.",
+        {"account.revoke","Account UI only. Revoke a device. Save codes before revoking the last one.",
          done,{.Destructive}},
-        {"account.recover","Team UI only. Link this device using a recovery code.",
+        {"account.recover","Account UI only. Link this device using a recovery code.",
          done,{.Destructive}},
         {"friends.list","Lists friendships, requests, blocks and opt-in presence.",
          type_info_of(Api_Friends),{.Read_Only}},
-        {"friends.request","Requests friendship by handle without project rights.",done,{}},
+        {"friends.request","Requests friendship by username without project rights.",done,{}},
         {"friends.respond","Accepts or declines a request by user_id and accept.",done,{}},
         {"friends.remove","Removes a friendship or request by user_id.",done,{.Destructive}},
-        {"friends.block","Blocks or unblocks a handle or user_id.",done,{.Destructive}},
+        {"friends.block","Blocks or unblocks a username or user_id.",done,{.Destructive}},
         {"friends.invite","Invites user_id to a match without granting project rights.",done,{}},
         {"friends.invites","Lists unexpired incoming match invitations.",
          type_info_of(Api_Match_Invites),{.Read_Only}},
@@ -104,6 +104,7 @@ Account_Task :: struct {
     invites:Api_Match_Invites,
     labels:Account_Labels,
     match_title,match_details:string,
+    match_installed:bool,
     games:[dynamic]Explore_Game,
     after,next,more_problem:string,
     pages:^Account_Task, // arenas owning appended pages
@@ -301,7 +302,7 @@ api_account :: proc(s:^Session,call:^api.Call) {
     case "account.register","account.recover","account.approve","account.revoke":
         // As_User controls edit attribution. Only a local command sets person.
         if !person || st.stepping || st.in_call>1 {
-            api.call_fail(call,api.INVALID_REQUEST,"Use Projects > Team for this account action")
+            api.call_fail(call,api.INVALID_REQUEST,"Use Projects > Account for this account action")
             return
         }
     }

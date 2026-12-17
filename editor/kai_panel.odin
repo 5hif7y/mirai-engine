@@ -272,7 +272,7 @@ kai_publish_first_build :: proc(s:^Session,typed:string) {
     }
     v:=&t.view
     if len(v.orgs)==0 {
-        kai_line(ctx,"Make or join an org in Projects -> Team to publish this project to your other machines and your team.","text_faint")
+        kai_line(ctx,"Make or join an org in Projects -> Teams to publish this project to your other machines and your team.","text_faint")
         return
     }
     f:=&t.fields

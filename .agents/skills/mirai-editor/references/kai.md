@@ -54,9 +54,13 @@ repositories (`editor/kai_launcher.odin`), and thin `kai.*` RPC wrappers (`edito
   `api_kai_ask` ([handlers that wait](../../mirai-agent-api/references/api.md#fields-and-waits))
   and fail `-32600` inside batches.
 - **Views:**
-  - Launcher Team (`kai_team_build(s, true)`): profile, job strip, Join / New organization cards,
+  - Launcher Teams (`kai_team_build(s, true)`): profile, job strip, Join / New organization cards,
     searchable org grid drilling into Members/Repositories/Invites/Tokens/Forget (one-time invite
     and token secrets show with a copy button).
+  - Launcher Account handles registration, device approval, recovery and profile edits. The empty
+    display name suggests the username and uses it at registration. Friends includes joining by
+    code as a guest. Sidebar counts cover incoming requests and live invites in Friends and pending
+    device approvals in Account. Settings holds the server, pull location and startup preference.
   - In-project Kai -> Team (`kai_team_build(s, false)`): profile, job strip, and only this
     project's linked org.
   - Projects screen (`editor/kai_launcher.odin`, `editor/projects_local.odin`): sync chips, direct

@@ -66,8 +66,12 @@ kai_action :: proc(ctx:^ui.Context,name,label,variant,why:string,tip:="") -> boo
 
 // A field of the team views.
 @(private)
-kai_field :: proc(ctx:^ui.Context,name:string,buffer:[]u8,length:^int,placeholder:string,width:ui.Size={},password:=false) {
-    ui.text_field(ctx,ui.id(ctx,name),buffer,length,{placeholder=placeholder,live=true,width=width,password=password})
+kai_field :: proc(ctx:^ui.Context,name:string,buffer:[]u8,length:^int,label:string,hint:="",password:=false) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,padding={0,4,0,4}}) {
+        ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+        ui.text_field(ctx,ui.id(ctx,name),buffer,length,{placeholder=hint,live=true,height=34,
+                      password=password,text={size=ui.metric(ctx,"font")}})
+    }
 }
 
 // A status: a dot in tone and its text, as a pill on the card fill or bare;
@@ -190,7 +194,7 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
     if v.org>=0 && v.org<len(v.orgs) {
         kai_org_build(s,v.org,false)
     } else {
-        kai_line(ctx,"This project is in no org yet. Publish it from Changes, or make or join an org in Projects -> Team.")
+        kai_line(ctx,"This project is in no org yet. Publish it from Changes, or make or join an org in Projects -> Teams.")
     }
 }
 
@@ -226,7 +230,7 @@ kai_profile_fields :: proc(s:^Session) {
     f:=&t.fields
     ctx:=s.gui.ctx
     kai_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
-    kai_field(ctx,"kai_device",f.device[:],&f.device_length,"This machine's name, as Mac or Studio PC")
+    kai_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name",hint="Studio PC")
     name,device:=kai_typed(f.name[:],f.name_length),kai_typed(f.device[:],f.device_length)
     labels:=[]string{"Save","Cancel"}
     switch kai_buttons(s,"kai_profile",labels[:t.team.name!=""?2:1],accent=0,disabled=name=="" || device=="") {
@@ -370,10 +374,6 @@ kai_team_launcher_build :: proc(s:^Session) {
     t:=s.kai.team
     v:=&t.view
     f:=&t.fields
-    if t.account.codes!=nil && t.account.codes.ticket==0 {
-        account_codes_build(s,&t.account)
-        return
-    }
     if org,ok:=&t.screen.(Kai_Team_Org);ok {
         selected:=-1
         for o,i in v.orgs {
@@ -422,7 +422,7 @@ kai_team_launcher_build :: proc(s:^Session) {
             }
             if t.account.custom || v.default_server=="" {
                 kai_field(ctx,"kai_org_server",f.server[:],&f.server_length,
-                          "Server (host:port#key)")
+                          "Kai server",hint="host:port#key")
                 kai_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,
                           "Operator secret (optional)",password=true)
             }
@@ -444,7 +444,7 @@ kai_team_launcher_build :: proc(s:^Session) {
     } else if cards.open==.Join_Org {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=8,padding=ui.padding_all(12),fill=ui.tone(ctx,"raised"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
             kai_line(ctx,"Team invitations grant project rights.")
-            kai_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Paste an invite")
+            kai_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Invitation code")
             invite:=kai_typed(f.invite[:],f.invite_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
@@ -459,13 +459,6 @@ kai_team_launcher_build :: proc(s:^Session) {
         }
     }
 
-    if cards.open==.None {
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,
-           padding=ui.padding_all(12),fill=ui.tone(ctx,"well"),radius=8}) {
-            account_build(s)
-        }
-    }
-    if s.projects!=nil {projects_location_build(s)}
     needle:=""
     if s.projects!=nil && s.projects.search_length>0 {
         needle=strings.to_lower(strings.trim_space(string(s.projects.search[:s.projects.search_length])),context.temp_allocator)
@@ -475,7 +468,10 @@ kai_team_launcher_build :: proc(s:^Session) {
         if needle!="" && !strings.contains(strings.to_lower(o.name,context.temp_allocator),needle) {continue}
         append(&shown,i)
     }
-    if len(v.orgs)==0 {return}
+    if len(v.orgs)==0 {
+        if cards.open==.None {kai_line(ctx,"You haven't joined any teams yet.")}
+        return
+    }
     if len(shown)==0 {
         empty:="No organizations match the search."
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(88),align_x=.Center,align_y=.Center}) {

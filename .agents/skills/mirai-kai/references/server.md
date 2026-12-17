@@ -48,6 +48,9 @@ Under `--root` (`kai-server` default; one server process per root because
   alongside the authority documents and immutable objects at the same checkpoint.
 - Release channels and match leases are authority documents. The hub stages resumable uploads
   in `releases/uploads` and seals artifacts in `releases/objects` or the configured R2 bucket.
+  An exact artifact from the current head keeps its original device key. For releases that
+  share objects across devices, `state/release_objects/<manifest_hash>` records those keys.
+  Back up these documents with the channels. The upload sweep only removes staging files.
 - `orgs/<org>/repos/<repo>` and `orgs/<org>/cache`: isolated per-repo and cache stores opened lazily
   outside the server lock (`store_take`/`store_done`). Removing a repo drops its store and docs
   cleanly (`repo_drop`) once active requests finish (concurrent requests get `Busy`).

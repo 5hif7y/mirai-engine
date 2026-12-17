@@ -267,9 +267,13 @@ s3_release_redirect :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.release_publish(&p,&manifest,{bytes}),kai.Error.None) {
             return
         }
+        _,registered:=remote.account_register(&p,"alice","Alice","Desktop")
+        if !testing.expect_value(t,registered,kai.Error.None) ||
+           !release_add_windows(t,&sv,&p,&manifest) {return}
         path:=fmt.tprintf("/api/v1/games/%s/releases/%s/artifacts/linux_x86_64",
                          id_text(manifest.game_id),id_text(manifest.release_id))
         sync.mutex_lock(&m.lock)
+        testing.expect_value(t,m.puts,2)
         before,heads:=m.gets,m.heads
         sync.mutex_unlock(&m.lock)
         play_request(t,&sv,path,"",416,"Range: bytes=99-\r\n")

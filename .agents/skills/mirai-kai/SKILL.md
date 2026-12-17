@@ -100,12 +100,17 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   confirmation. Saves and recovered copies stay in place. Local copies remain removable
   when the catalog is offline or the game is delisted.
 - Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
-- Use `--shipped DIR` for the native build and repeat `--shipped TARGET=DIR` for other builds
-  (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). One signature covers all platforms.
-  Updates must include every platform on the current server head. Pass `--drop-targets` only
-  to remove all omitted platforms. Both safeguards run in the publishing client before upload.
-  Each package includes `mirai.play` with both IDs and the pinned Play endpoint. Publishing
-  uses `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351.
+- Run `mirai release publish` on each OS in turn with the same game ID and publisher
+  account. For Explore, pass `--visibility public` on each machine. Each publish builds the
+  native target and keeps the other targets from the current head.
+  Use `--shipped DIR` to supply the native build or repeat `--shipped TARGET=DIR` for
+  other builds (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). Pass `--drop-targets`
+  to remove omitted platforms. One signature covers the combined release.
+- Keep networking and game content compatible across the builds. Each archive pins its Play
+  endpoint from `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on
+  TCP 7351. Use the same endpoint on every machine. The installer preserves the signed
+  template in `mirai.play.source` and writes `mirai.play` with the selected manifest's
+  game and release IDs. Verification checks both files before launch.
 - `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the
   player. All installed versions of a game share the same saves outside the version folders.
   Updating to the current head removes unchanged older builds after successful verification.

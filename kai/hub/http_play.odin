@@ -397,10 +397,12 @@ http_download :: proc(j:^Service_Job,game:kai.Game_Id,suffix,byte_range:string) 
     x,e:=authority.public_release(j.sv.backing,game,id)
     if e!=.None {return 404}
     targets:=kai.RELEASE_TARGETS
-    for a in x.artifacts[:x.artifact_count] {
+    owners,oe:=authority.release_objects(j.sv.backing,&x)
+    if oe!=.None {return 503}
+    for a,i in x.artifacts[:x.artifact_count] {
         if rest!=targets[a.target] {continue}
         s:=&j.sv.objects
-        key:=Object_Key{x.signing_key,a.digest}
+        key:=Object_Key{owners[i],a.digest}
         size:=i64(a.size)
         start,end,valid:=http_range(byte_range,size)
         if !valid {

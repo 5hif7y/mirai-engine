@@ -47,6 +47,7 @@ release_conditional_history :: proc(t:^testing.T) {
     testing.expect_value(t,kai.release_manifest_sign(&m,&stranger),kai.Error.None)
     testing.expect_value(t,release_publish(b,stranger.key,&m,proof),Error.Unauthorized)
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
+    testing.expect_value(t,release_publish(b,owner.key,&m,proof,source={0=6}),Error.Stale)
     s.conflict=true
     testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.None)
     version:=s.version

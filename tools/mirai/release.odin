@@ -112,7 +112,11 @@ release_parse :: proc(args:[]string) -> (verb,owner,machine:string,p:Release_Opt
 
 cmd_release :: proc(root:string,args:[]string) -> int {
     verb,owner,machine,p,ok:=release_parse(args)
-    if !ok {fmt.eprintfln("Usage: mirai %s",RELEASE_USAGE);return 2}
+    if !ok {
+        fmt.eprintfln("Usage: mirai %s",RELEASE_USAGE)
+        fmt.eprintln("Publish keeps omitted platforms unless --drop-targets is set.")
+        return 2
+    }
     if owner=="" {fmt.eprintln("Pass --project with a folder containing project.mirai");return 1}
     writer:workspace.Lock
     defer workspace.lock_release(&writer)
@@ -274,7 +278,8 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     l:=&session
     if verb=="publish" {
         if p.visibility!="" {state.visibility=p.visibility}
-        if e:=release_publish_game(root,owner,scratch,game,identity,p,&state);e!="" {
+        native:=build.release_target()
+        if e:=release_publish_game(root,owner,scratch,game,identity,p,&state,native);e!="" {
             return {},e
         }
     } else {
@@ -317,7 +322,8 @@ release_build_args :: proc(tool,owner,shipped:string,public:bool) -> (args:[7]st
 }
 
 release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity:kai.Identity,
-                             p:Release_Options,state:^Release_State) -> string {
+                             p:Release_Options,state:^Release_State,
+                             native:kai.Release_Target) -> string {
     a:=context.temp_allocator
     if os.make_directory_all(scratch)!=nil && !os.is_dir(scratch) {return "Cannot create .mirai"}
     stage,e:=os.make_directory_temp(scratch,"release-*",a)
@@ -347,17 +353,17 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     state.sources={}
     service,key,valid:=build.release_play_endpoint(state.server,p.play_service)
     if !valid {return "Invalid Play endpoint"}
-    state.play=fmt.tprintf("%s\n%s\n%s#%s\n",state.game_id,state.last_release_id,
-                           service,release_hex(key[:]))
-    archives:[3]string
+    state.play=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service,release_hex(key[:]))
+    archives:[kai.Release_Target]string
     folders:=p.additional
-    folders[build.release_target()]=shipped
+    folders[native]=shipped
     for folder,target in folders {
         if folder=="" {continue}
         i:=int(m.artifact_count)
-        archives[i]=project.path(stage,fmt.tprintf("%d.mrel",i),allocator=a)
+        archives[target]=project.path(stage,fmt.tprintf("%d.mrel",i),allocator=a)
         windows:=target==.Windows_X86_64
-        info,pe:=build.release_pack_dir(folder,archives[i],allocator=a,play=state.play,windows=windows)
+        info,pe:=build.release_pack_dir(folder,archives[target],allocator=a,play=state.play,
+                                        windows=windows)
         if pe!=.None {return fmt.tprintf("Check %v shipped files and executable: %v",target,pe)}
         item:=&m.artifacts[i]
         if info.archive_bytes>kai.RELEASE_BYTES_MAX || len(info.entry_path)>=len(item.entry) {
@@ -367,7 +373,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         item.digest,item.archive_hash=store.Hash(info.digest),store.Hash(info.digest)
         item.size=i64le(info.archive_bytes)
         base.text_set(item.entry[:],info.entry_path)
-        if target!=build.release_target() || p.shipped!="" {
+        if target!=native || p.shipped!="" {
             state.sources[i]={folder,release_hex(info.digest[:]),windows}
         }
         m.artifact_count+=1
@@ -382,9 +388,9 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     } else if err!=.Unauthorized {
         return fmt.tprintf("Cannot identify publisher: %s %s",kai.error_text(err),l.why)
     }
-    // Unbound pilot devices get their key-derived principal from the signer.
+    if m.publisher=={} {m.publisher=kai.release_principal(l.identity.key)}
+    if why:=release_publish_prepare(&l,state.server,&m,p,&archives);why!="" {return why}
     if e:=kai.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
-    if why:=release_publish_check(&l,state.server,&m,p);why!="" {return why}
     state.last_inputs_digest=inputs
     stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
@@ -434,8 +440,8 @@ release_duplicate :: proc(m:^kai.Release_Manifest,server:string) -> (kai.Game_Id
     }
 }
 
-release_publish_check :: proc(l:^remote.Session,server:string,m:^kai.Release_Manifest,
-                              p:Release_Options) -> string {
+release_publish_prepare :: proc(l:^remote.Session,server:string,m:^kai.Release_Manifest,
+                               p:Release_Options,archives:^[kai.Release_Target]string) -> string {
     head,e:=remote.release_get(l,m.game_id)
     if e==.Missing {
         if m.visibility!=.Public || p.allow_duplicate_name {return ""}
@@ -449,26 +455,26 @@ release_publish_check :: proc(l:^remote.Session,server:string,m:^kai.Release_Man
         return ""
     }
     if e!=.None {return fmt.tprintf("Cannot check current release: %s %s",kai.error_text(e),l.why)}
-    if p.drop_targets {return ""}
-    targets:bit_set[kai.Release_Target]
-    for &item in m.artifacts[:m.artifact_count] {targets+={item.target}}
-    names:=kai.RELEASE_TARGETS
-    missing:=""
     for &item in head.artifacts[:head.artifact_count] {
-        if item.target not_in targets {
-            missing=fmt.tprintf("%s --shipped %s=<dir>",missing,names[item.target])
+        i:=0
+        for i<int(m.artifact_count) && m.artifacts[i].target<item.target {i+=1}
+        if i<int(m.artifact_count) && m.artifacts[i].target==item.target {
+            if m.artifacts[i]==item {archives[item.target]=""}
+            continue
         }
-    }
-    if missing!="" {
-        return fmt.tprintf("Missing published targets. Include them with%s or pass "+
-                           "--drop-targets to remove them.",missing)
+        if p.drop_targets {continue}
+        // Each verified list has at most one entry per target.
+        copy(m.artifacts[i+1:],m.artifacts[i:int(m.artifact_count)])
+        m.artifacts[i]=item
+        m.artifact_count+=1
     }
     return ""
 }
 
-release_upload_archives :: proc(l:^remote.Session,m:^kai.Release_Manifest,paths:[3]string) -> kai.Error {
-    for &item,i in m.artifacts[:m.artifact_count] {
-        release_upload_archive(l,&item,paths[i]) or_return
+release_upload_archives :: proc(l:^remote.Session,m:^kai.Release_Manifest,
+                                paths:[kai.Release_Target]string) -> kai.Error {
+    for &item in m.artifacts[:m.artifact_count] {
+        if path:=paths[item.target];path!="" {release_upload_archive(l,&item,path) or_return}
     }
     return remote.release_commit(l,m)
 }

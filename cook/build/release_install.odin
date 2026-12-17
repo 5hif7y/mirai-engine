@@ -115,6 +115,40 @@ release_finish_transfer :: proc(l:^remote.Session,transfer:^Release_Transfer) ->
     return ok
 }
 
+@(private)
+PLAY_SOURCE :: "mirai.play.source"
+
+// Preserve the signed template for fingerprinting, including the original version line
+// of an already published build. Only the selected manifest determines the installed ID.
+@(private)
+release_installed :: proc(dir:string,m:^kai.Release_Manifest,item:^kai.Release_Artifact,
+                          fresh:bool) -> bool {
+    a:=context.temp_allocator
+    play:=project.path(dir,"mirai.play",allocator=a)
+    source:=project.path(dir,PLAY_SOURCE,allocator=a)
+    if fresh {
+        if _,e:=os.lstat(source,a);e!=.Not_Exist || os.rename(play,source)!=nil {return false}
+    }
+    read :: proc(path:string) -> string {
+        info,e:=os.lstat(path,context.temp_allocator)
+        if e!=nil || info.type!=.Regular || info.size<=0 || info.size>=512 {return ""}
+        when ODIN_OS!=.Windows {if .Execute_User in info.mode {return ""}}
+        data,err:=os.read_entire_file(path,context.temp_allocator)
+        return err==nil?string(data):""
+    }
+    template:=read(source)
+    rest:=template
+    game:=strings.split_iterator(&rest,"\n") or_return
+    _=strings.split_iterator(&rest,"\n") or_return
+    if game!=ka.hex(m.game_id[:]) || rest=="" {return false}
+    meta:=fmt.tprintf("%s\n%s\n%s",game,ka.hex(m.release_id[:]),rest)
+    if fresh && os.write_entire_file(play,meta)!=nil {return false}
+    if read(play)!=meta {return false}
+    info,e:=release_build(dir,"",base.text_get(item.entry[:]),template,
+                          item.target==.Windows_X86_64,true)
+    return e==.None && info.digest==blake3.Hash(item.digest)
+}
+
 // The launcher and CLI verify the same immutable files on every launch.
 release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:string,
                  transfer:^Release_Transfer=nil,current:=false,
@@ -150,12 +184,7 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
         return {},"Cannot access the installed game directory."
     }
     repair:=stat==nil
-    verified:=false
-    if repair {
-        digest,ok:=release_inputs_fingerprint(dir,entry)
-        verified=ok && digest==expected
-    }
-    if !verified {
+    if !repair || !release_installed(dir,m,item,false) {
         parent:=os.dir(dir)
         if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {return {},"Cannot create install root"}
         stage,se:=os.make_directory_temp(parent,".download-*",a)
@@ -174,7 +203,7 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
         fresh:=project.path(stage,"verified",allocator=a)
         if extract:=release_extract_safe(archive,expected,fresh,i64(item.size),1000000);
            extract!=.None {return {},fmt.tprintf("Cannot install game: %v",extract)}
-        if digest,ok:=release_inputs_fingerprint(fresh,entry);!ok || digest!=expected {
+        if !release_installed(fresh,m,item,true) {
             return {},"Downloaded files failed verification."
         }
         if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
@@ -279,8 +308,7 @@ release_prune :: proc(l:^remote.Session,m:^kai.Release_Manifest,root,game:string
         if e!=.None || previous.publisher!=m.publisher || previous.created_at>m.created_at {continue}
         for &item in previous.artifacts[:previous.artifact_count] {
             if item.target!=release_target() {continue}
-            digest,valid:=release_inputs_fingerprint(dir,base.text_get(item.entry[:]))
-            if valid && digest==blake3.Hash(item.digest) {os.remove_all(dir)}
+            if release_installed(dir,&previous,&item,false) {os.remove_all(dir)}
         }
     }
 }

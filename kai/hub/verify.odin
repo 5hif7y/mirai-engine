@@ -347,8 +347,10 @@ verify_releases :: proc(v:^Verify) {
         d,de:=authority.release_read(b,game)
         if de!=.None {problem(v,"%s: %s",name,authority.error_text(de));continue}
         for &entry in d.releases {
-            for &a in entry.artifacts[:entry.artifact_count] {
-                key:=Object_Key{entry.signing_key,a.digest}
+            owners,oe:=authority.release_objects(b,&entry)
+            if oe!=.None {problem(v,"%s: invalid release object keys",name);continue}
+            for &a,i in entry.artifacts[:entry.artifact_count] {
+                key:=Object_Key{owners[i],a.digest}
                 if object_verify(&sv.objects,key,i64(a.size))!=.None {
                     problem(v,"%s release %s: artifact %s missing or corrupt",
                             name,id_text(entry.release_id),id_text(a.digest))

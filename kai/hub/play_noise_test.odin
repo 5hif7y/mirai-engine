@@ -49,6 +49,8 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner.identity),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&owner,&m,{bytes}),kai.Error.None) {return}
 
+    linux:=m.release_id
+    if !release_add_windows(t,&sv,&owner,&m) {return}
     account,signing:ed25519.Private_Key
     defer ed25519.private_key_clear(&account)
     defer ed25519.private_key_clear(&signing)
@@ -112,6 +114,7 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     a:=play_call(t,&guest,join).admission
     ticket:=a.ticket
     now:=time.to_unix_seconds(time.now())
+    testing.expect(t,!wire.ticket_verify(ticket,hub,l.host_key,l.game_id,([16]u8)(linux),1,now))
     testing.expect(t,len(wire.ticket_bytes(ticket))==227 && ticket.match_id==l.match_id &&
         ticket.guest_session_key==join.join.guest_dh && ticket.is_guest==1 &&
         ticket.account_id=={} &&

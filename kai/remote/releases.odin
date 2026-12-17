@@ -11,8 +11,8 @@ import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:store"
 
-// One grant per connection. Begin again after reconnecting to resume at
-// the last byte the server kept, even if the reply to Finish was lost.
+// Resume partial uploads after reconnecting. Completed uploads authorize the next
+// commit on this connection. Other commits can reuse exact artifacts from the game head.
 release_upload_begin :: proc(l:^Session,digest:store.Hash,size:i64) -> (
     offset:i64,sealed:bool,error:kai.Error,
 ) {
@@ -55,19 +55,17 @@ release_commit :: proc(l:^Session,m:^kai.Release_Manifest) -> kai.Error {
     return release_write(l,.Release_Commit,manifest)
 }
 
-// Packages follow the manifest's target order. An empty slot requires an
-// already sealed artifact, so a commit can be retried without local files.
+// Empty slots reuse exact head artifacts or retry an already committed manifest.
 release_publish :: proc(l:^Session,m:^kai.Release_Manifest,packages:[][]u8) -> kai.Error {
     manifest:=kai.release_manifest_encode(m) or_return
     if m.signing_key!=l.identity.key {return .Unauthorized}
     if len(packages)!=int(m.artifact_count) {return .Invalid_Argument}
     for bytes,i in packages {
         a:=&m.artifacts[i]
-        if len(bytes)>0 && (i64(len(bytes))!=i64(a.size) ||
-                            store.address_of_bytes(bytes)!=a.digest) {return .Corrupt}
+        if len(bytes)==0 {continue}
+        if i64(len(bytes))!=i64(a.size) || store.address_of_bytes(bytes)!=a.digest {return .Corrupt}
         offset,sealed:=release_upload_begin(l,a.digest,i64(a.size)) or_return
         if sealed {continue}
-        if len(bytes)==0 && offset!=i64(a.size) {return .Missing}
         for offset<i64(a.size) {
             end:=min(offset+kai.RELEASE_CHUNK,i64(a.size))
             release_upload_chunk(l,offset,bytes[offset:end]) or_return

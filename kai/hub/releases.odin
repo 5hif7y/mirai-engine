@@ -7,12 +7,22 @@ import "core:sync"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:std/blake3"
 import "mirai:store"
 
 @(private)
 Release_Upload :: struct {
     key:Object_Key,
     size:i64,
+    duplicate:bool,
+    proof:blake3.Hasher,
+}
+
+@(private)
+release_supplied :: proc(se:^Caller,digest:store.Hash) {
+    if slice.contains(se.supplied[:],digest) {return}
+    copy(se.supplied[1:],se.supplied[:2])
+    se.supplied[0]=digest
 }
 
 @(private)
@@ -61,6 +71,11 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
         sealed:=e==.None
         if sealed {
             if offset!=size {return nil,.Invalid}
+            // An old seal under this device may belong to a different game.
+            if !slice.contains(se.supplied[:],key.digest) {
+                sealed,offset=false,0
+                se.release={key=key,size=size,duplicate=true}
+            }
         } else {
             if e!=.Missing {return nil,.Failed}
             offset,e=object_stat(object_path(sv,key,true))
@@ -68,7 +83,7 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
             if offset>size {return nil,.Invalid}
             release_room(sv,size-offset) or_return
             stage_room(sv,se.key,size-offset,e==.Missing) or_return
-            se.release={key,size}
+            se.release={key=key,size=size}
         }
         w:=kai.writer_make(context.temp_allocator)
         kai.write_value(&w,i64le(offset))
@@ -76,7 +91,7 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
         if w.failed {return nil,.Failed}
         return w.data[:],.None
     }
-    u:=se.release
+    u:=&se.release
     if u.size<=0 {return nil,.Invalid}
     if sv.sealing[u.key] {return nil,.Busy}
     path:=object_path(sv,u.key,true)
@@ -86,6 +101,11 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
         n:=i64(len(bytes))
         if r.short || n<=0 || n>kai.RELEASE_CHUNK || offset<0 || offset>u.size-n {
             return nil,.Invalid
+        }
+        if u.duplicate {
+            if u.proof.length!=u64(offset) {return nil,.Stale}
+            if !blake3.update(&u.proof,bytes) {return nil,.Failed}
+            return nil,.None
         }
         if _,e:=sv.objects.head(sv.objects.data,u.key);e!=.Missing {return nil,.Stale}
         release_room(sv,n) or_return
@@ -109,8 +129,16 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
         return nil,.None
     }
     if !whole(r) {return nil,.Invalid}
+    if u.duplicate {
+        if u.proof.length!=u64(u.size) || store.Hash(blake3.final(&u.proof))!=u.key.digest {
+            return nil,.Invalid
+        }
+        release_supplied(se,u.key.digest)
+        se.release={}
+        return nil,.None
+    }
     if at,e:=object_stat(path);e!=.None || at!=u.size {return nil,.Stale}
-    se.release={}
+    defer se.release={}
     release_room(sv,0) or_return
     sv.sealing[u.key]=true
     sync.mutex_unlock(&sv.release_lock)
@@ -134,6 +162,7 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
         sv.release_used=-1
         return nil,.Failed
     }
+    release_supplied(se,u.key.digest)
     usage:=sv.staged[se.key]
     usage.bytes-=u.size
     usage.files-=1
@@ -143,17 +172,55 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
 }
 
 @(private)
-release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest) -> (
-    verified:[3]store.Hash,error:authority.Error,
-) {
+release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest,keys:authority.Release_Objects) ->
+    (verified:[3]store.Hash,error:authority.Error) {
     for &a,i in m.artifacts[:m.artifact_count] {
-        key:=Object_Key{m.signing_key,a.digest}
-        if e:=object_verify(&sv.objects,key,i64(a.size));e!=.None {
+        if keys[i]=={} {return {},.Missing}
+        if a.archive_hash!=a.digest {return {},.Corrupt}
+        if e:=object_verify(&sv.objects,{keys[i],a.digest},i64(a.size));e!=.None {
             return {},e==.Missing?.Missing:.Corrupt
         }
         verified[i]=a.digest
     }
     return
+}
+
+@(private)
+release_commit :: proc(se:^Caller,m:^kai.Release_Manifest) -> authority.Error {
+    b:=se.sv.backing
+    head,e:=authority.release_get(b,m.game_id,se.key,write=true)
+    if e!=.None && e!=.Missing {return e}
+    if e==.None {
+        // An exact retry must not move the head, even following a rollback.
+        old,oe:=authority.release_get(b,m.game_id,se.key,m.release_id,write=true)
+        if oe==.None {
+            if old.manifest!=m^ {return .Exists}
+            owners:=authority.release_objects(b,&old) or_return
+            _=release_check_objects(se.sv,m,owners) or_return
+            return .None
+        }
+        if oe!=.Missing {return oe}
+    }
+    owners,prior:authority.Release_Objects
+    source:kai.Release_Id
+    for &a,i in m.artifacts[:m.artifact_count] {
+        if slice.contains(se.supplied[:],a.digest) {
+            owners[i]=se.key
+            continue
+        }
+        for &old,j in head.artifacts[:head.artifact_count] {
+            if old!=a {continue}
+            if source=={} {
+                prior=authority.release_objects(b,&head) or_return
+                source=head.release_id
+            }
+            owners[i]=prior[j]
+            break
+        }
+    }
+    verified:=release_check_objects(se.sv,m,owners) or_return
+    return authority.release_publish(b,se.key,m,verified[:m.artifact_count],time.now()._nsec,
+                                     owners,source)
 }
 
 @(private)
@@ -183,10 +250,8 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
                 return refuse(se,id,.Full,"release artifact exceeds the upload limit")
             }
         }
-        verified,ve:=release_check_objects(sv,&m)
-        if ve!=.None {return refuse(se,id,refusal_of(ve),"missing or corrupt release artifact")}
-        return settle(se,id,authority.release_publish(b,se.key,&m,verified[:m.artifact_count],
-                                                    time.now()._nsec))
+        defer se.supplied={}
+        return settle(se,id,release_commit(se,&m))
     }
     game:=kai.read_value(r,kai.Game_Id)
     if kind==.Release_List {
@@ -212,19 +277,27 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     if e!=.None {return settle(se,id,e)}
     if kind==.Release_Rollback {
         if version=={} {return settle(se,id,.Invalid_Argument)}
-        if _,ve:=release_check_objects(sv,&x.manifest);ve!=.None {return settle(se,id,ve)}
+        owners,oe:=authority.release_objects(b,&x)
+        if oe!=.None {return settle(se,id,oe)}
+        if _,ve:=release_check_objects(sv,&x.manifest,owners);ve!=.None {return settle(se,id,ve)}
         return settle(se,id,authority.release_rollback(b,game,se.key,version))
     }
     if kind==.Release_Resolve {return answer(se,id,mem.ptr_to_bytes(&x.manifest))}
     target:=kai.read_value(r,kai.Release_Target)
     offset:=i64(kai.read_value(r,i64le))
     if !whole(r) || version=={} || offset<0 {return settle(se,id,.Invalid_Argument)}
-    for &a in x.artifacts[:x.artifact_count] {
+    owners:=&se.release_access.objects
+    if owners^=={} {
+        keys,oe:=authority.release_objects(b,&x)
+        if oe!=.None {return settle(se,id,oe)}
+        owners^=keys
+    }
+    for &a,i in x.artifacts[:x.artifact_count] {
         if a.target!=target {continue}
         if offset>=i64(a.size) {return settle(se,id,.Invalid_Argument)}
         bytes,me:=make([]u8,int(min(i64(a.size)-offset,kai.FRAME_FILL)),context.temp_allocator)
         if me!=nil {return settle(se,id,.Out_Of_Memory)}
-        key:=Object_Key{x.signing_key,a.digest}
+        key:=Object_Key{owners[i],a.digest}
         if sv.objects.get(sv.objects.data,key,offset,bytes)!=.None {return settle(se,id,.Io)}
         return answer(se,id,bytes)
     }

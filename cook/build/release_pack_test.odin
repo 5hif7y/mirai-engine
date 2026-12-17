@@ -4,6 +4,9 @@ import "core:mem"
 import "core:os"
 import "core:testing"
 import "mirai:cook/workspace"
+import "mirai:kai"
+import ka "mirai:cook/kai"
+import "core:fmt"
 import "mirai:kai/remote"
 import "mirai:std/subprocess"
 import "core:time"
@@ -198,5 +201,46 @@ release_entry_names :: proc(t:^testing.T) {
         {"tools.exe/bin/game.v2","game.v2"},
     }) {
         testing.expect_value(t,release_entry_name(c.entry),c.name)
+    }
+}
+
+@(test)
+release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"release-version")
+    publisher:=kai.identity_make()
+    m:=kai.Release_Manifest{game_id={0=1},release_id={0=9},created_at=1,
+                            engine_version={0='1'},net_version=1,artifact_count=1}
+    game,id:=ka.hex(m.game_id[:]),ka.hex(m.release_id[:])
+    endpoint:=fmt.tprintf("localhost:7351#%s",ka.hex(publisher.key[:]))
+    for name,target in kai.RELEASE_TARGETS {
+        ship:=project.path(root,name)
+        dest:=project.path(root,fmt.tprintf("%s-installed",name))
+        archive:=project.path(root,fmt.tprintf("%s.mrel",name))
+        windows:=target==.Windows_X86_64
+        entry:=windows?"Pilot.exe":"Pilot"
+        if !testing.expect(t,os.make_directory_all(ship)==nil &&
+            os.write_entire_file(project.path(ship,entry),"game",os.perm(0o755))==nil) {return}
+        previous:=target==.Linux_X86_64?"01000000000000000000000000000000":""
+        source:=fmt.tprintf("%s\n%s\n%s\n",game,previous,endpoint)
+        info,pe:=release_pack_dir(ship,archive,entry,play=source,windows=windows)
+        if !testing.expect_value(t,pe,Release_Pack_Error.None) {return}
+        x:=&m.artifacts[0]
+        x^={target=target,size=i64le(info.archive_bytes),digest=kai.Release_Digest(info.digest)}
+        x.archive_hash=x.digest
+        base.text_set(x.entry[:],entry)
+        if !testing.expect_value(t,kai.release_manifest_sign(&m,&publisher),kai.Error.None) {return}
+        if !testing.expect_value(t,release_extract_safe(archive,info.digest,dest,1024,2),
+                                 Release_Pack_Error.None) {return}
+        if !testing.expect(t,release_installed(dest,&m,x,true)) {return}
+        play:=project.path(dest,"mirai.play")
+        data,e:=os.read_entire_file(play,context.allocator)
+        expected:=fmt.tprintf("%s\n%s\n%s\n",game,id,endpoint)
+        testing.expect(t,e==nil && string(data)==expected && release_installed(dest,&m,x,false))
+        testing.expect(t,os.write_entire_file(play,source)==nil)
+        testing.expect(t,!release_installed(dest,&m,x,false))
+        testing.expect(t,os.write_entire_file(play,expected)==nil)
+        testing.expect(t,os.write_entire_file(project.path(dest,PLAY_SOURCE),expected)==nil &&
+                       !release_installed(dest,&m,x,false))
     }
 }

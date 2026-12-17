@@ -39,6 +39,49 @@ release_checksum :: proc(bytes:[]u8) -> (sum:[32]u8) {
     return
 }
 
+// Shared objects stay in the original device namespace even after history eviction.
+// The immutable mapping is addressed by the entire signed manifest, including game ID.
+Release_Objects :: [3]kai.Key
+
+@(private)
+release_objects_name :: proc(digest:kai.Release_Digest) -> string {
+    buf:[64]u8
+    h:=digest
+    name:=kai.hex_text(h[:],buf[:])
+    return strings.concatenate({"release_objects/",name},context.temp_allocator)
+}
+
+release_objects :: proc(b:Backing,x:^Release_Entry) -> (keys:Release_Objects,error:Error) {
+    if x==nil || x.artifact_count==0 || int(x.artifact_count)>len(keys) ||
+       x.manifest_hash=={} || x.signing_key=={} {return {},.Invalid_Argument}
+    body,_,e:=load(b,release_objects_name(x.manifest_hash),.Release_Objects,context.temp_allocator)
+    if e==.Missing {
+        for &key in keys[:x.artifact_count] {key=x.signing_key}
+        return
+    }
+    if e!=.None {return {},e}
+    r:=kai.Reader{data=body}
+    if kai.read_value(&r,kai.Release_Digest)!=x.manifest_hash {return {},.Corrupt}
+    keys=kai.read_value(&r,Release_Objects)
+    if r.short || len(body)-r.at!=32 ||
+       release_checksum(body[:r.at])!=kai.read_value(&r,[32]u8) {return {},.Corrupt}
+    for key,i in keys {if (key!={})!=(i<int(x.artifact_count)) {return {},.Corrupt}}
+    return
+}
+
+@(private)
+release_objects_save :: proc(b:Backing,x:^Release_Entry,keys:Release_Objects) -> Error {
+    w:=doc_writer(.Release_Objects,context.temp_allocator)
+    kai.write_value(&w,x.manifest_hash)
+    kai.write_value(&w,keys)
+    if w.failed {return .Out_Of_Memory}
+    kai.write_value(&w,release_checksum(w.data[size_of(Doc_Head):]))
+    e:=save(b,release_objects_name(x.manifest_hash),&w,{})
+    if e!=.Conflict {return e}
+    existing:=release_objects(b,x) or_return
+    return existing==keys?.None:.Conflict
+}
+
 @(private)
 release_encode :: proc(d:^Release_Channel) -> (writer:kai.Writer,error:Error) {
     if len(d.authorized_keys)>RELEASE_KEYS_MAX {return {},.Too_Large}
@@ -152,6 +195,7 @@ Release_Access :: struct {
     version:Version,
     key:kai.Key,
     entry:Release_Entry,
+    objects:Release_Objects,
 }
 
 release_get :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,id:kai.Release_Id={},
@@ -168,7 +212,7 @@ release_get :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,id:kai.Release_Id={},
     i:=release_index(&d,id=={}?d.head:id)
     if i<0 {return {},.Missing}
     if !release_visible(&d,&d.releases[i],key) {return {},.Unauthorized}
-    if access!=nil {access^={v,key,d.releases[i]}}
+    if access!=nil {access^={version=v,key=key,entry=d.releases[i]}}
     return d.releases[i],.None
 }
 
@@ -176,6 +220,8 @@ release_get :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,id:kai.Release_Id={},
 Release_Edit :: struct {
     action:enum {Publish,Rollback,Visibility,Pin,Tester},
     manifest:^kai.Release_Manifest,
+    objects:Release_Objects,
+    source:kai.Release_Id,
     id:kai.Release_Id,
     visibility:kai.Release_Visibility,
     until,now:i64,
@@ -204,6 +250,14 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
                 if d.releases[i].manifest_hash!=digest {return .Exists}
                 return .None
             }
+            if edit.source!={} && edit.source!=d.head {return .Stale}
+            if edit.objects!={} {
+                for owner,i in edit.objects {
+                    if (owner!={})!=(i<int(m.artifact_count)) {return .Invalid_Argument}
+                    if owner!={} && owner!=key && (edit.source=={} ||
+                       !slice.contains(d.authorized_keys,owner)) {return .Unauthorized}
+                }
+            }
             if !slice.contains(d.authorized_keys,key) {
                 if len(d.authorized_keys)>=RELEASE_KEYS_MAX {return .Too_Large}
                 keys,me:=make([]kai.Key,len(d.authorized_keys)+1,context.temp_allocator)
@@ -220,6 +274,12 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
             if me!=nil {return .Out_Of_Memory}
             copy(entries,d.releases)
             entries[n]={manifest=m^,manifest_hash=digest}
+            for owner in edit.objects {
+                if owner!={} && owner!=key {
+                    release_objects_save(b,&entries[n],edit.objects) or_return
+                    break
+                }
+            }
             d.releases=entries
             d.previous_head,d.head,d.visibility=d.head,m.release_id,m.visibility
         case .Rollback,.Pin:
@@ -272,13 +332,15 @@ release_make_room :: proc(d:^Release_Channel,now:i64) -> Error {
     return .Too_Large
 }
 
-// The hub supplies the digests it has verified in the signing device's namespace.
+// With shared artifacts, the hub supplies the verified owners and the exact source head.
 release_publish :: proc(b:Backing,key:kai.Key,m:^kai.Release_Manifest,
-                        verified:[]kai.Release_Digest,now:i64=0) -> Error {
+                        verified:[]kai.Release_Digest,now:i64=0,objects:=Release_Objects{},
+                        source:=kai.Release_Id{}) -> Error {
     if kai.release_manifest_verify(m)!=.None {return .Invalid_Argument}
     if len(verified)!=int(m.artifact_count) {return .Missing}
     for digest,i in verified {if digest!=m.artifacts[i].digest {return .Missing}}
-    return release_edit(b,m.game_id,key,{action=.Publish,manifest=m,now=now})
+    return release_edit(b,m.game_id,key,{action=.Publish,manifest=m,now=now,
+                                         objects=objects,source=source})
 }
 
 release_rollback :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,id:kai.Release_Id) -> Error {

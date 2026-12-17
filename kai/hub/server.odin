@@ -496,6 +496,7 @@ Caller :: struct {
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
     release:Release_Upload,
+    supplied:[3]store.Hash,
     release_access:authority.Release_Access,
     upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches

@@ -183,20 +183,37 @@ release_local_game :: proc(t:^testing.T) {
         preserved=err==nil && string(old)=="local"
     }
     testing.expect(t,preserved,"A repair preserves local files outside the signed installation")
-    for visibility in ([]string{"public","private"}) {
-        _,problem:=release_run("",owner,machine,"publish",
-            {shipped=ship,visibility=visibility,allow_duplicate_name=true})
-        testing.expectf(t,strings.contains(problem,fmt.tprintf("--shipped %s=<dir>",target)) &&
-            strings.contains(problem,fmt.tprintf("--shipped %s=<dir>",third)) &&
-            strings.contains(problem,"--drop-targets"),"%s: %s",visibility,problem)
-        testing.expect_value(t,run(t,owner,machine,"list").release_id,second.release_id)
+    s,se:=store.open(machine)
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    identity,ie:=kai.machine_identity(&s)
+    store.close(&s)
+    if !testing.expect_value(t,ie,kai.Error.None) {return}
+    l:remote.Session
+    if !testing.expect_value(t,remote.session_open(&l,server,identity),kai.Error.None) {return}
+    defer remote.session_close(&l)
+    game:kai.Game_Id
+    if !testing.expect(t,kai.hex_parse(first.game_id,game[:])) {return}
+    before,be:=remote.release_get(&l,game)
+    if !testing.expect(t,be==.None && before.artifact_count==3) {return}
+    testing.expect(t,os.remove_all(other)==nil)
+    Update :: struct{visibility:string,drop:bool}
+    for c in ([]Update{{"public",false},{"private",false},{"public",true}}) {
+        r,problem:=release_run("",owner,machine,"publish",{shipped=ship,visibility=c.visibility,
+                               drop_targets=c.drop,allow_duplicate_name=true})
+        if !testing.expectf(t,problem=="" && !r.update_needed,"%v: %s",c,problem) {return}
+        head,he:=remote.release_get(&l,game)
+        testing.expect(t,he==.None && release_hex(head.release_id[:])==r.release_id &&
+                       head.artifact_count==(c.drop?1:3))
+        for &item in head.artifacts[:head.artifact_count] {
+            if item.target==build.release_target() {
+                testing.expect(t,item.digest!=before.artifacts[item.target].digest)
+            } else {testing.expect(t,!c.drop && item==before.artifacts[item.target])}
+        }
     }
-    dropped:=run(t,owner,machine,"publish","--drop-targets","--shipped",ship)
-    testing.expect(t,dropped.game_id==first.game_id && dropped.release_id!=second.release_id)
     back:=run(t,owner,machine,"rollback",first.release_id)
     testing.expect(t,back.release_id==first.release_id && back.update_needed)
     list:=run(t,owner,machine,"list")
-    testing.expect(t,list.release_id==first.release_id && len(list.releases)==3)
+    testing.expect(t,list.release_id==first.release_id && len(list.releases)==5)
     testing.expect(t,!ka.project_exists(owner))
 }
 
@@ -227,7 +244,9 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     desktop:remote.Session
     defer remote.session_close(&desktop)
     game:kai.Game_Id
-    bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
+    if !testing.expect(t,kai.hex_parse(base.text_get(manifest.game_id[:]),game[:])) {return}
+    targets:=[3]kai.Release_Target{.Linux_X86_64,.Darwin_Arm64,.Windows_X86_64}
+    expected:[kai.Release_Target]kai.Release_Artifact
     bytes:=make([]u8,2*kai.RELEASE_CHUNK+1,a)
     for name,i in ([]string{"desktop","laptop","recovered"}) {
         machine:=project.path(root,name,allocator=a)
@@ -250,12 +269,18 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
             err:=remote.account_recover(l,"pilot",recovery,name)
             if !testing.expect_value(t,err,kai.Error.None) {return}
         }
+        target:=targets[i]
+        windows:=target==.Windows_X86_64
+        bin:=project.path(ship,windows?"Pilot.exe":"Pilot",allocator=a)
+        state:=Release_State{game_id=release_hex(game[:]),server=server,visibility="private"}
         bytes[len(bytes)-1]=u8(i+1)
         if !testing.expect(t,os.write_entire_file(bin,bytes,os.perm(0o755))==nil) {return}
         if i==1 {
             // Resume an interrupted upload at a non-chunk boundary on a new connection.
             path:=project.path(root,"partial.mrel",allocator=a)
-            info,pe:=build.release_pack_dir(ship,path,allocator=a)
+            service,key,_:=build.release_play_endpoint(server)
+            play:=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service,release_hex(key[:]))
+            info,pe:=build.release_pack_dir(ship,path,allocator=a,play=play,windows=windows)
             if !testing.expect(t,pe==.None) {return}
             f,fe:=os.open(path)
             if !testing.expect(t,fe==nil) {return}
@@ -268,13 +293,31 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
             if !testing.expect(t,ue==.None && !sealed && at==0) {return}
             if !testing.expect(t,remote.release_upload_chunk(l,at,prefix[:])==.None) {return}
         }
-        r,error:=release_run("",owner,machine,"publish",{server=server,shipped=ship})
+        scratch:=project.path(owner,".mirai",allocator=a)
+        error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target)
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
-        if i==0 && !testing.expect(t,kai.hex_parse(r.game_id,game[:])) {return}
+        if !testing.expect(t,os.remove(bin)==nil) {return}
         m,e:=remote.release_get(&desktop,game)
-        testing.expect(t,e==.None && release_hex(m.release_id[:])==r.release_id &&
-                       m.publisher==reg.user && m.signing_key==identity.key &&
-                       m.net_version==RELEASE_NET_VERSION)
+        if !testing.expect(t,e==.None && release_hex(m.release_id[:])==state.last_release_id &&
+            m.publisher==reg.user && m.signing_key==identity.key && int(m.artifact_count)==i+1 &&
+            m.net_version==RELEASE_NET_VERSION) {return}
+        for &item in m.artifacts[:m.artifact_count] {
+            if item.target==target {expected[target]=item}
+            testing.expect(t,item==expected[item.target])
+            path:=project.path(root,"download.mrel",allocator=a)
+            testing.expect_value(t,remote.release_download_to_file(&desktop,&m,item.target,
+                                  path,kai.RELEASE_BYTES_MAX),kai.Error.None)
+            testing.expect(t,os.remove(path)==nil)
+        }
+        if expected[build.release_target()]!={} {
+            installed:=project.path(root,"installed",allocator=a)
+            install,why:=build.release_install(&desktop,&m,installed)
+            if !testing.expectf(t,why=="","%s",why) {return}
+            file:=project.path(install.installed_dir,"mirai.play",allocator=a)
+            meta,err:=os.read_entire_file(file,a)
+            testing.expect(t,err==nil && strings.has_prefix(string(meta),
+                fmt.tprintf("%s\n%s\n",state.game_id,state.last_release_id)))
+        }
     }
     _,ids,e:=remote.release_list(&desktop,game)
     testing.expect(t,e==.None && len(ids)==3)

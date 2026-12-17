@@ -121,7 +121,7 @@ release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64) -> bool {
 
 @(private)
 release_build :: proc(
-    shipped,archive,entry:string,play:string,windows:bool,
+    shipped,archive,entry:string,play:string,windows:bool,installed:=false,
 ) -> (info:Release_Pack_Info,error:Release_Pack_Error) {
     Item :: struct {name:string, record:Release_Record}
     a:=context.temp_allocator
@@ -133,6 +133,7 @@ release_build :: proc(
     files:=make([dynamic]Item,a)
     walker:=os.walker_create(root)
     defer os.walker_destroy(&walker)
+    found_play,found_source:=false,false
     for f in os.walker_walk(&walker) {
         if f.fullpath=="" {return {},.IO}
         name,e:=os.get_relative_path(root,f.fullpath,a)
@@ -143,13 +144,23 @@ release_build :: proc(
         if f.type!=.Regular {return {},.Unsafe_Path}
         executable:=.Execute_User in f.mode
         if windows {executable=strings.equal_fold(filepath.ext(name),".exe")}
-        if play!="" && strings.equal_fold(name,"mirai.play") {return {},.Unsafe_Path}
+        if installed && name=="mirai.play" {
+            found_play=true
+            continue
+        }
+        if installed && name==PLAY_SOURCE {
+            found_source=true
+            continue
+        }
+        if play!="" && (strings.equal_fold(name,"mirai.play") ||
+                        strings.equal_fold(name,PLAY_SOURCE)) {return {},.Unsafe_Path}
         record:=Release_Record{u16le(len(name)),u16le(executable),u64le(f.size)}
         if _,ae:=append(&files,Item{name,record});ae!=nil {return {},.Out_Of_Memory}
         if f.size<0 || f.size>max(i64)-info.uncompressed_bytes {return {},.Limit}
         info.uncompressed_bytes+=f.size
     }
     if _,e:=os.walker_error(&walker);e!=nil {return {},.IO}
+    if installed && !(found_play && found_source) {return {},.Corrupt}
     if play!="" {
         if i64(len(play))>max(i64)-info.uncompressed_bytes {return {},.Limit}
         item:=Item{"mirai.play",{len("mirai.play"),0,u64le(len(play))}}

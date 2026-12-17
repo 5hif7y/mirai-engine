@@ -170,8 +170,8 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     if t==nil || t.status==.Closed {
-        kai_line(ctx,"Kai keeps its machine in the store, which does not open: start Mirai with a store this user may write.","danger")
-        if t!=nil {kai_line(ctx,string(t.why[:t.why_length]),"danger")}
+        if t!=nil && t.why_length>0 {kai_line(ctx,string(t.why[:t.why_length]),"danger")}
+        else {kai_line(ctx,"Start Mirai with a writable store using --store <folder>.","danger")}
         return
     }
     v:=&t.view

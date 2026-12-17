@@ -23,7 +23,7 @@ window_native_chrome :: proc(p:^Platform) {
 @(private)
 window_native_hit :: proc(p:^Platform,hit:sdl.HitTestResult) -> sdl.HitTestResult {
     w:=&p.window
-    if w.relative_mouse {return hit}
+    if window_relative_mouse(p) {return hit}
     shown:=w.cursor
     #partial switch hit {
     case .RESIZE_LEFT,.RESIZE_RIGHT:shown=.Resize_Horizontal

@@ -3,7 +3,10 @@ package build
 import "core:mem"
 import "core:os"
 import "core:testing"
+import "mirai:cook/workspace"
 import "mirai:kai/remote"
+import "mirai:std/subprocess"
+import "core:time"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
@@ -148,4 +151,41 @@ release_transfer_stops_before_commit_or_finishes_once :: proc(t:^testing.T) {
         testing.expect(t,cancelled==cancel_first)
         testing.expect(t,!release_finish_transfer(&session,&transfer))
     }
+}
+
+@(test)
+release_player_waits_for_input :: proc(t:^testing.T) {
+    if _,ok:=os.lookup_env("MIRAI_TEST_RELEASE_CHILD",context.temp_allocator);!ok {return}
+    b:[1]u8
+    n,e:=os.read(os.stdin,b[:])
+    testing.expect(t,e==nil && n==1)
+}
+
+@(test)
+installed_game_keeps_its_lock_across_launch_until_exit :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"release-run")
+    id:="0123456789abcdef0123456789abcdef"
+    lock,why:=release_game_lock(root,id)
+    if !testing.expect_value(t,why,"") {return}
+    defer workspace.lock_release(&lock)
+    input,output,err:=os.pipe()
+    if !testing.expect(t,err==nil) {return}
+    defer os.close(input)
+    defer os.close(output)
+    env,_:=subprocess.inherited_environment()
+    append(&env,"MIRAI_TEST_RELEASE_CHILD=1")
+    child,problem:=release_start(&lock,{command={os.args[0],"-tests:release_player_waits_for_input"},
+                                        env=env[:],stdin=input})
+    if !testing.expect_value(t,problem,"") {return}
+    defer subprocess.release(&child)
+    testing.expect(t,!lock.held)
+    second,busy:=release_game_lock(root,id)
+    workspace.lock_release(&second)
+    testing.expect(t,busy!="")
+    _,_=os.write_string(output,"x")
+    state,e:=subprocess.wait(&child,10*time.Second)
+    testing.expect(t,e==nil && state.exited && state.exit_code==0)
+    again,problem2:=release_game_lock(root,id)
+    defer workspace.lock_release(&again)
+    testing.expect(t,problem2=="" && again.held)
 }

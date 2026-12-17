@@ -156,9 +156,10 @@ flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
 ### Installed matches
 
 A shipped multiplayer build reads `mirai.play` at its root (game and release IDs in hex, then
-`host:port#hub_key_hex`, one line each). **F8** opens the plugin menu. The player recreates the
-world between matches. The host storage keeps only menu state and the next request across that
-boundary. The original scene path must outlive frame scratch. The launcher passes an invite
+`host:port#hub_key_hex`, one line each). The pause menu opens the panel through
+`match_menu`, which queues visibility changes from the game frame step. The player recreates
+the world between matches. The host storage keeps the next request and the panel for that
+restart. The original scene path must outlive frame scratch. The launcher passes an invite
 by private stdin (`--match-stdin`), and `--game-id` and `--release-id` bind admission to the
 installed version. No Kai device secret goes into the game.
 

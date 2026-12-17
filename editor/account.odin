@@ -79,7 +79,8 @@ account_codes_confirm :: proc(a:^Account_View) {
 account_poll :: proc(s:^Session,t:^Kai_Team) {
     a:=&t.account
     if a.reply!=nil {account_task_free(a.reply);a.reply=nil}
-    shown:=s.projects!=nil && s.projects.shown && (s.projects.view==.Team || s.projects.view==.Multiplayer)
+    shown:=t.status==.Open && s.projects!=nil && s.projects.shown &&
+           (s.projects.view==.Team || s.projects.view==.Multiplayer)
     if shown && !a.visible {a.refresh=true}
     a.visible=shown
     if q:=a.task;q!=nil {

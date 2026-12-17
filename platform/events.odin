@@ -59,7 +59,7 @@ window_translate :: proc(p:^Platform,event:^sdl.Event) {
         for codepoint in string(event.text.text) {input_apply(p,Text_Event{codepoint})}
     case .MOUSE_MOTION:
         delta:=[2]f32{event.motion.xrel,event.motion.yrel}
-        if !w.relative_mouse {delta=window_point(p,delta)}
+        if !window_relative_mouse(p) {delta=window_point(p,delta)}
         input_apply(p,Mouse_Motion_Event{position=window_point(p,{event.motion.x,event.motion.y}),delta=delta})
     case .MOUSE_BUTTON_DOWN,.MOUSE_BUTTON_UP:
         button:Mouse_Button

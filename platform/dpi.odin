@@ -41,7 +41,7 @@ window_metrics_apply :: proc(p:^Platform,frame:^Window_Frame,native,pixels:[2]i3
         if p.input.frame.mouse_position!=MOUSE_OUTSIDE {p.input.frame.mouse_position*=factor}
         if p.input.live.mouse_position!=MOUSE_OUTSIDE {p.input.live.mouse_position*=factor}
         if p.input.tick.mouse_position!=MOUSE_OUTSIDE {p.input.tick.mouse_position*=factor}
-        if !w.relative_mouse {
+        if !window_relative_mouse(p) {
             p.input.frame.mouse_delta*=factor
             p.input.live.mouse_delta*=factor
             p.input.tick.mouse_delta*=factor

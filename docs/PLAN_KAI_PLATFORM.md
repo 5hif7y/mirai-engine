@@ -488,8 +488,8 @@ loopback only.
 
 ## 9. Open decisions
 
-1. **Server address and key.** Is the default server's key a constant of the build, with
-   `MIRAI_KAI_SERVER=host:port#key` to override? *Default: yes.*
+1. **Server address and key (resolved).** The engine pins the official Kai server.
+   `MIRAI_KAI_SERVER=host:port#key` overrides it.
 2. **Who may make an org on a server.** *Default: an operator credential; `--open` for a server
    that takes anyone, with `--max-orgs`, one free org a device key, three a day an address and
    `--open-quota` (5 GiB) for each.*
@@ -585,8 +585,6 @@ loopback only.
   device's head keeps a pushed change reachable while it is a member and `DEPARTED_DAYS` after it
   left, and a push cut and resumed after its upload ended sends again what its `Missing` finds
   lacking.
-- **No server key is built in (decision 1).** `MIRAI_KAI_SERVER` alone names the default for
-  `mirai kai org new`: no hosted server exists yet whose key a build could carry.
 
 ## `kai/8`: built and pending
 

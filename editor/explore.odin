@@ -10,6 +10,7 @@ import "mirai:cook/build"
 import ka "mirai:cook/kai"
 import "mirai:cook/shaders"
 import "mirai:cook/textures"
+import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
@@ -64,9 +65,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
     if json.unmarshal(data,&catalog,allocator=a)!=nil ||
        !vcs.hex_parse(catalog.key,key[:]) || key=={} {return bad}
     server:=q.params.server
-    if server=="" {
-        server=vcs.server_text("kai.mirai.net.ar:7350",key,a)
-    } else if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
+    if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
         return "Catalog key does not match the server in Team."
     }
     if len(catalog.games)>vcs.CATALOG_PAGE_SIZE || catalog.next!="" &&
@@ -123,12 +122,11 @@ explore_read :: proc(q:^Account_Task,data:[]u8) -> string {
 @(private)
 explore_url :: proc(server,service:string) -> string {
     official :: "https://mirai.net.ar/api/v1/games"
-    if server=="" {return official}
     address,_,ok:=vcs.server_parse(server)
     if !ok || !wire.play_service_valid(address) {return ""}
     if service=="" {
         host:=address[:strings.last_index_byte(address,':')]
-        if host=="kai.mirai.net.ar" {return official}
+        if host==vcs.OFFICIAL_HOST {return official}
         return fmt.tprintf("https://%s/api/v1/games",host)
     }
     if !wire.play_service_valid(service) {return ""}
@@ -188,16 +186,12 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
-    game,why:=build.release_install(l,&m,"",&q.transfer,current=true)
+    _,why:=build.release_install(l,&m,"",&q.transfer,current=true,launch=true)
     if why!="" {return why}
-    if sync.atomic_load(&q.cancel) {return "Cancelled"}
     if len(q.cover)>0 {
         row:=Explore_Game{params=p,cover=q.cover}
         explore_cached_cover(&row,build.release_default_root())
     }
-    _,err:=subprocess.detached({command={game.exe,"--saves-dir",game.saves_dir},
-        working_dir=game.installed_dir})
-    if err!=nil {return fmt.tprintf("Cannot start game (%v)",err)}
     return ""
 }
 
@@ -210,8 +204,8 @@ explore_take_request :: proc(p:^Projects,busy:bool) -> bool {
 
 projects_explore :: proc(s:^Session,width:f32) {
     ctx:=s.gui.ctx
-    if s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {
-        kai_line(ctx,"Kai is unavailable. Check Team.")
+    if s.kai==nil || s.kai.team==nil {
+        kai_line(ctx,"Cannot allocate the public catalog.","danger")
         return
     }
     t:=s.kai.team
@@ -437,6 +431,9 @@ explore_installed :: proc(row:^Explore_Game,root:string) {
 explore_uninstall :: proc(root,game:string) -> string {
     copies,ok:=build.release_copies(root,game)
     if !ok {return "Cannot read the installed versions."}
+    lock,why:=build.release_game_lock(root,game)
+    if why!="" {return why}
+    defer workspace.lock_release(&lock)
     for dir in copies {
         if !platform.trash(dir) {return "Cannot move all versions to the Trash. Close the game and retry."}
     }

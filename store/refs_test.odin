@@ -40,7 +40,12 @@ refs_set_get_replace_remove_and_list :: proc(t:^testing.T) {
     got,_=ref_get(&s,"derived","knight")
     testing.expect(t,got==two,"namespaces are apart")
     root:=default_root(context.temp_allocator)
-    testing.expect(t,root=="" || strings.has_suffix(root,"/Mirai/store"),root)
+    machine:=machine_root(&Store{root=root})
+    testing.expect(t,root=="" || strings.has_suffix(machine,"/Mirai/store"),root)
+    if machine!="" {
+        versioned:=fmt.tprintf("%s%s",machine,LAYOUT_FOLDER)
+        testing.expect_value(t,machine_root(&Store{root=versioned}),machine)
+    }
 }
 
 @(test)

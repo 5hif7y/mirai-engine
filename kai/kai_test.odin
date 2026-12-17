@@ -1681,3 +1681,21 @@ what_no_driver_merges_is_told_apart_and_found_by_path :: proc(t:^testing.T) {
     _,e=tree_entry(&f.s,root,"../a")
     testing.expect_value(t,e,Error.Invalid_Argument)
 }
+
+@(test)
+default_server_falls_back_to_official_and_honors_override :: proc(t:^testing.T) {
+    addr,key,ok:=server_parse(OFFICIAL_SERVER)
+    testing.expect(t,ok && addr=="kai.mirai.net.ar:7350" && key!={},"official server parses")
+    saved,had:=os.lookup_env("MIRAI_KAI_SERVER",context.temp_allocator)
+    defer if had {_=os.set_env("MIRAI_KAI_SERVER",saved)} else {_=os.unset_env("MIRAI_KAI_SERVER")}
+
+    _=os.unset_env("MIRAI_KAI_SERVER")
+    testing.expect_value(t,default_server(context.temp_allocator),OFFICIAL_SERVER)
+
+    _=os.set_env("MIRAI_KAI_SERVER","   ")
+    testing.expect_value(t,default_server(context.temp_allocator),OFFICIAL_SERVER)
+
+    custom:=server_text("127.0.0.1:7350",{0=1})
+    _=os.set_env("MIRAI_KAI_SERVER",fmt.tprintf("  %s  ",custom))
+    testing.expect_value(t,default_server(context.temp_allocator),custom)
+}

@@ -343,7 +343,7 @@ a_root_of_another_layout_is_refused_with_how_to_go_on :: proc(t:^testing.T) {
         _,error:=open(root)
         testing.expect_value(t,error,Error.Unsupported_Layout)
     }
-    testing.expect(t,strings.contains(error_text(.Unsupported_Layout),"remove that folder"),"the text says how to go on")
+    testing.expect(t,strings.contains(error_text(.Unsupported_Layout),"keep that folder"),"the text says how to go on")
 }
 
 
@@ -435,4 +435,34 @@ an_incompatible_project_cache_is_archived_then_reinitialized :: proc(t:^testing.
         testing.expect(t,os.is_file(fmt.tprintf("%s/%s/store/old-pack",parent,entry.name)))
     }
     testing.expect_value(t,archived,1)
+}
+
+@(test)
+default_store_keeps_incompatible_packs_and_reopens_the_current_layout :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"machine-layout")
+    if folder=="" {return}
+    root:=fmt.tprintf("%s/store",folder)
+    testing.expect_value(t,default_root_at(root),root)
+    if !testing.expect(t,os.make_directory(root)==nil) {return}
+    file:=fmt.tprintf("%s/LAYOUT",root)
+    old:="mirai store 5\n"
+    if !testing.expect(t,os.write_entire_file(file,old)==nil) {return}
+    active:=default_root_at(root)
+    testing.expect_value(t,active,fmt.tprintf("%s%s",root,LAYOUT_FOLDER))
+    s,e:=open(active)
+    if !testing.expect_value(t,e,Error.None) {return}
+    testing.expect_value(t,machine_root(&s),active)
+    content:=transmute([]u8)string("current")
+    hash,put_error:=test_put(&s,content)
+    close(&s)
+    if !testing.expect_value(t,put_error,Error.None) {return}
+    s,e=open(default_root_at(root))
+    if !testing.expect_value(t,e,Error.None) {return}
+    defer close(&s)
+    testing.expect(t,test_holds(&s,hash,content))
+    _,err:=open(root)
+    testing.expect_value(t,err,Error.Unsupported_Layout)
+    data,re:=os.read_entire_file(file,context.temp_allocator)
+    testing.expect(t,re==nil && string(data)==old)
+    testing.expect_value(t,default_root_at(active),active)
 }

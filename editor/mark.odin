@@ -1,78 +1,19 @@
 package editor
 
-import "core:math"
+import img "mirai:cook/image"
 import "mirai:ui"
 
-MARK_ARM :: ui.Color{119,66,255,255}
-MARK_STAR :: ui.Color{255,255,255,255}
-MARK_TILE :: ui.Color{0,0,0,255} // behind the mark in the icon of the window, as in its artwork
-MARK_ICON_SCALE :: f32(0.84)     // of the mark on its tile
-MARK_ICON_SIZE :: 128            // pixels of a side of the icon of the window
+MARK_ARM :: img.MARK_ARM
+MARK_STAR :: img.MARK_STAR
+MARK_TILE :: img.MARK_TILE // behind the mark in the icon of the window, as in its artwork
+MARK_ICON_SCALE :: img.MARK_ICON_SCALE // of the mark on its tile
+MARK_ICON_SIZE :: img.MARK_ICON_SIZE   // pixels of a side of the icon of the window
 
 // The mark as MARK_ICON_SIZE squared RGBA pixels, four by four samples a
 // pixel, on a dark tile with round corners so the white star reads on light
 // taskbars as well: what the window shows as its icon.
 mark_icon_pixels :: proc(allocator:=context.allocator) -> []u8 {
-    SAMPLES :: 4
-    SIDE :: MARK_ICON_SIZE*SAMPLES
-    RADIUS :: f32(SIDE)*0.22
-    Layer :: enum u8 {None,Tile,Arm,Star}
-    layers,error:=make([]Layer,SIDE*SIDE,context.temp_allocator)
-    if error!=nil {return nil}
-    for y in 0..<SIDE {
-        for x in 0..<SIDE {
-            q:=[2]f32{f32(x)+0.5,f32(y)+0.5}
-            corner:=[2]f32{clamp(q.x,RADIUS,SIDE-RADIUS),clamp(q.y,RADIUS,SIDE-RADIUS)}
-            d:=q-corner
-            if d.x*d.x+d.y*d.y<=RADIUS*RADIUS {layers[y*SIDE+x]=.Tile}
-        }
-    }
-    points:=MARK_SHAPE_POINTS
-    triangles:=MARK_SHAPE_TRIANGLES
-    for i:=0;i+2<len(triangles);i+=3 {
-        p:[3][2]f32
-        for k in 0..<3 {p[k]=SIDE*0.5+points[triangles[i+k]]*(SIDE/16*MARK_ICON_SCALE)}
-        layer:=Layer.Star if mark_shape_star(triangles[i]) else .Arm
-        x0:=max(int(min(p[0].x,p[1].x,p[2].x)),0)
-        y0:=max(int(min(p[0].y,p[1].y,p[2].y)),0)
-        x1:=min(int(max(p[0].x,p[1].x,p[2].x))+1,SIDE)
-        y1:=min(int(max(p[0].y,p[1].y,p[2].y))+1,SIDE)
-        for y in y0..<y1 {
-            for x in x0..<x1 {
-                if mark_inside(p,{f32(x)+0.5,f32(y)+0.5}) {layers[y*SIDE+x]=layer}
-            }
-        }
-    }
-    pixels:=make([]u8,MARK_ICON_SIZE*MARK_ICON_SIZE*4,allocator)
-    for py in 0..<MARK_ICON_SIZE {
-        for px in 0..<MARK_ICON_SIZE {
-            sum:[4]f32
-            for sy in 0..<SAMPLES {
-                for sx in 0..<SAMPLES {
-                    color:ui.Color
-                    switch layers[(py*SAMPLES+sy)*SIDE+px*SAMPLES+sx] {
-                    case .None:
-                    case .Tile: color=MARK_TILE
-                    case .Arm: color=MARK_ARM
-                    case .Star: color=MARK_STAR
-                    }
-                    a:=f32(color[3])
-                    sum+={f32(color[0])*a,f32(color[1])*a,f32(color[2])*a,a}
-                }
-            }
-            p:=pixels[(py*MARK_ICON_SIZE+px)*4:]
-            if sum[3]>0 {for i in 0..<3 {p[i]=u8(math.round(sum[i]/sum[3]))}}
-            p[3]=u8(math.round(sum[3]/(SAMPLES*SAMPLES)))
-        }
-    }
-    return pixels
-}
-
-@(private="file")
-mark_inside :: proc(p:[3][2]f32,q:[2]f32) -> bool {
-    edge :: proc(a,b,q:[2]f32) -> f32 {return (b.x-a.x)*(q.y-a.y)-(b.y-a.y)*(q.x-a.x)}
-    e0,e1,e2:=edge(p[0],p[1],q),edge(p[1],p[2],q),edge(p[2],p[0],q)
-    return (e0>=0 && e1>=0 && e2>=0) || (e0<=0 && e1<=0 && e2<=0)
+    return img.mark_icon_pixels(MARK_ICON_SIZE,allocator)
 }
 
 WORDMARK_SIZE :: [2]f32{223.4,40} // units of the grid of the name

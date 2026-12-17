@@ -13,7 +13,7 @@ The plugin handles sockets. One build runs alone, serves or joins. Clients predi
 
 - [Messages and arrivals](networking/messages.md) and [replicated assets](assets.md)
 - [Seats, visibility, prediction and input delay](networking/players.md)
-- [Lag compensation](networking/lag-compensation.md) and [F8 matches](networking/matches.md)
+- [Lag compensation](networking/lag-compensation.md) and [published matches](networking/matches.md)
 
 ## Run it
 

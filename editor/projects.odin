@@ -221,6 +221,7 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
     p.view,p.scroll=view,0
     p.explore_pending=view==.Explore
     if projects_list(p)!=list {projects_rows_read(s)}
+    if view==.Explore {kai_team_open(s)}
     if view==.Team || view==.Multiplayer {
         kai_team_open(s)
         if s.kai!=nil && s.kai.team!=nil {s.kai.team.screen=Kai_Team_Cards{}}

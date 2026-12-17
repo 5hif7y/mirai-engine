@@ -1,9 +1,11 @@
 package image
 
+import "core:encoding/endian"
 import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:testing"
+import "mirai:cook/textures"
 import "mirai:std/base"
 
 solid :: proc(width,height:int,r,g,b:u8) -> Image {
@@ -324,4 +326,30 @@ a_pixel_has_its_stored_values_and_linear_luminance :: proc(t:^testing.T) {
     testing.expect_value(t,error,Error.Bad_Region)
     _,_,error=image_pixel(image,0,-1)
     testing.expect_value(t,error,Error.Bad_Region)
+}
+
+@(test)
+mark_icns_has_decodable_standard_and_retina_icons :: proc(t:^testing.T) {
+    for size in ([3]int{-1,0,2049}) {testing.expect(t,mark_icon_pixels(size)==nil)}
+    data,ok:=mark_icns()
+    if !testing.expect(t,ok && len(data)>=8) {return}
+    defer delete(data)
+    testing.expect_value(t,string(data[:4]),"icns")
+    total,_:=endian.get_u32(data[4:],.Big)
+    testing.expect_value(t,int(total),len(data))
+    tags:=[6]string{"ic07","ic08","ic13","ic09","ic14","ic10"}
+    sizes:=[6]int{128,256,256,512,512,1024}
+    rest:=data[8:]
+    for tag,i in tags {
+        if !testing.expect(t,len(rest)>=8) {return}
+        testing.expect_value(t,string(rest[:4]),tag)
+        n,_:=endian.get_u32(rest[4:],.Big)
+        if !testing.expect(t,n>8 && int(n)<=len(rest)) {return}
+        icon,e:=textures.image_decode(rest[8:n])
+        if !testing.expect(t,e==.None) {return}
+        testing.expect(t,icon.width==sizes[i] && icon.height==sizes[i])
+        image_destroy(&icon)
+        rest=rest[n:]
+    }
+    testing.expect_value(t,len(rest),0)
 }

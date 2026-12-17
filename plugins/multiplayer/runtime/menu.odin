@@ -15,7 +15,7 @@ import "mirai:ui"
 // The player recreates its world between games. Only the next request and menu survive.
 @(storage,life="host")
 Match_Menu :: struct {
-    checked,available,shown,pending,reported:bool,
+    checked,available,shown,pending,reported,disconnected:bool,
     build,next:Open_Request,
     notice:[192]u8,
     count:[64]u8,
@@ -39,6 +39,13 @@ match_build :: proc(text:string) -> (w:Open_Request,ok:bool) {
 
 @(private)
 match_configure :: proc(menu:^Match_Menu,app:^host.App,s:^Net_Session) {
+    // Play can stop with the panel still open. Only a requested match restart
+    // carries a panel into the next world.
+    if !menu.pending {
+        menu.shown,menu.reported,menu.disconnected=false,false,false
+        menu.scroll=0
+        if menu.available {menu.notice={}}
+    }
     if !menu.checked {
         menu.checked=true
         if app.engine_root!="" || app.root=="" || app.launch.scene=="" {return}
@@ -86,32 +93,39 @@ match_line :: proc(ctx:^ui.Context,text:string,warning:=false) {
     ui.text(ctx,text,{size=14,color=color,wrap=.Words},ui.GROW,ui.FIT)
 }
 
+@(storage,queue)
+Match_Menu_Requests :: struct {queue:core.Queue(bool)}
+
+// Called from the game's pause screen. Back returns to that screen, including
+// when the host panel appeared automatically after creating a match.
+match_menu :: proc(menu:core.Ref(Match_Menu),requests:^Match_Menu_Requests,open,back:bool) -> bool {
+    shown:=open || menu.shown && (!back || menu.disconnected)
+    if shown!=menu.shown {core.push(&requests.queue,shown)}
+    return shown
+}
+
 @(step="ui",stage="end",before="gui_frame_end")
 match_panel :: proc(app:^host.App,menu:^Match_Menu,s:^Net_Session,g:^gui.Gui,
-                    device:core.Frame_Input,inputs:core.Ref(Remote_Inputs)) {
-    if !menu.available && menu.notice[0]==0 || app.renderer==nil {return}
-    if .F8 in device.keys_pressed && s.status!=.Disconnected {menu.shown=!menu.shown}
-    failed:=s.status==.Disconnected || s.online!=nil && s.online.closed && !s.online.revoked
+                    inputs:core.Ref(Remote_Inputs),requests:^Match_Menu_Requests) {
+    for shown in core.take(&requests.queue) {menu.shown=shown}
+    if app.renderer==nil {return}
+    menu.disconnected=s.status==.Disconnected
+    failed:=menu.available && (menu.disconnected ||
+        s.online!=nil && s.online.closed && !s.online.revoked)
     if failed && !menu.reported {menu.shown=true}
     menu.reported=failed
-    if !menu.shown && app.stats.frames>360 {return}
+    if !menu.shown {return}
     ctx:=gui.gui_context(g)
     if ctx==nil {return}
-    if !menu.shown {
-        if ui.anchored(ctx,ui.id(ctx,"match_hint"),.Top_Right,{-14,14},
-           {},ui.LAYER_TOAST) {
-            if ui.box(ctx,{padding={12,7,12,7},fill={22,27,36,220},radius=6}) {
-                ui.label(ctx,"F8   Multiplayer",14,{235,241,255,255})
-            }
-        }
-        return
-    }
+    g.pausing=true
     g.overlay_modal=true
     if ui.modal(ctx,ui.id(ctx,"match_panel"),{width=432,scroll=&menu.scroll,
                 padding=22,gap=12,fill={26,30,40,255}}) {
         ui.label(ctx,"Multiplayer",21,{239,243,251,255},font=ui.FONT_SEMIBOLD)
         if s.status==.Offline {
-            if menu.available {
+            if !menu.available {
+                if menu.notice[0]==0 {match_line(ctx,"Open an installed game to create or join a match.")}
+            } else {
                 match_line(ctx,"Start a fresh game. Direct connections share your network "+
                                "address with peers.")
                 if match_button(ctx,"create","Create match",true) {
@@ -143,7 +157,7 @@ match_panel :: proc(app:^host.App,menu:^Match_Menu,s:^Net_Session,g:^gui.Gui,
             }
         }
         if menu.notice[0]!=0 {match_line(ctx,base.text_get(menu.notice[:]))}
-        if s.status!=.Disconnected && match_button(ctx,"back","Back to game    F8") {
+        if s.status!=.Disconnected && match_button(ctx,"back","Back to pause menu") {
             menu.shown=false
         }
     }

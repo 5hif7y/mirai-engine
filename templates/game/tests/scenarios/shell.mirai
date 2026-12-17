@@ -59,8 +59,22 @@
     {"name": "on the pause menu, still frozen", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Pause"},
       {"storage": "Clock", "field": "paused", "compare": "Equal", "number": 1}]}},
-    {"name": "Quit from the restored Settings focus", "method": "play.step",
-     "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Enter"]}, {"for": 10}]}},
+    {"name": "Audio from pause", "method": "play.step", "params": {"press": "pause_audio", "for": 10}},
+    {"name":"Lower master volume","method":"play.step",
+     "params":{"segments":[{"for":2,"keys":["Left"]},{"for":5}]}},
+    {"name":"Volume changed","method":"play.check","params":{"conditions":[
+      {"storage":"Audio_Volumes","field":"master","compare":"Below","value":1}]}},
+    {"name":"Reset levels","method":"play.step","params":{"press":"audio_reset","for":10}},
+    {"name":"Master restored","method":"play.check","params":{"conditions":[
+      {"storage":"Audio_Volumes","field":"master","compare":"Equal","value":1}]}},
+    {"name": "Return from audio", "method": "play.step", "params": {"press": "audio_back", "for": 10}},
+    {"name": "Multiplayer from pause", "method": "play.step", "params": {"press": "pause_multiplayer", "for": 10}},
+    {"name": "Multiplayer holds solo time", "method": "play.check", "params": {"conditions": [
+      {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Multiplayer"},
+      {"storage": "Clock", "field": "paused", "compare": "Equal", "number": 1}]}},
+    {"name": "Return from multiplayer", "method": "play.step",
+     "params": {"segments": [{"for": 2, "keys": ["Escape"]}, {"for": 10}]}},
+    {"name": "Quit from pause", "method": "play.step", "params": {"press": "pause_quit", "for": 10}},
     {"name": "on the main menu", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Menu"}]}},
     {"name": "the scene starts over", "method": "play.step", "params": {"for": 900, "until": [

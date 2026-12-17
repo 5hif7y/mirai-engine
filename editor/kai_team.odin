@@ -163,13 +163,24 @@ Kai_Team :: struct {
 // person asks, never a frame.
 kai_team_open :: proc(s:^Session,retry:=false) {
     k:=s.kai
-    if k==nil || s.store.root=="" {return}
+    if k==nil {return}
     t:=k.team
     if t!=nil && (t.status!=.Closed || !retry) {return}
     if t==nil {
         e:runtime.Allocator_Error
         if t,e=new(Kai_Team);e!=nil {return}
         k.team=t
+        // Guest catalog requests use the account worker even without a machine identity.
+        t.fields.server_length=copy(t.fields.server[:],vcs.default_server())
+    }
+    if s.store.root=="" {
+        if s.store_error==.Unsupported_Layout {
+            t.why_length=copy(t.why[:],
+                "Incompatible store version. Keep the old folder and start Mirai with --store <new folder>.")
+        } else if s.store_error!=.None {
+            t.why_length=copy(t.why[:],fmt.tprintf("Cannot open the store (%v).",s.store_error))
+        }
+        return
     }
     t.team.why=""
     if remote.team_open(&t.team,&s.store)!=.None {
@@ -180,7 +191,6 @@ kai_team_open :: proc(s:^Session,retry:=false) {
     t.status,t.why_length=.Open,0
     t.fields.role=.Writer
     t.fields.token_scopes[0],t.fields.token_days=true,1
-    t.fields.server_length=copy(t.fields.server[:],vcs.default_server())
     if t.team.name=="" {
         host:[128]u8
         name:=os.get_env(ODIN_OS==.Windows?"USERNAME":"USER",context.temp_allocator)
@@ -224,8 +234,9 @@ kai_team_close :: proc(s:^Session) {
 kai_team_poll :: proc(s:^Session) {
     if s.kai==nil {return}
     t:=s.kai.team
-    if t==nil || t.status==.Closed {return}
+    if t==nil {return}
     account_poll(s,t)
+    if t.status==.Closed {return}
     kai_job_poll(s)
     kai_request_poll(s)
     moved:=sync.atomic_load(&t.watch.moved)

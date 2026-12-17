@@ -6,6 +6,7 @@ import "core:crypto"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:sync"
 import "core:time"
 
@@ -21,7 +22,9 @@ import "core:time"
 // one mutex, and a ^Store may be handed to any thread.
 
 // The first line of the root's LAYOUT file; another one is refused.
-LAYOUT :: "mirai store 6\n"
+LAYOUT_VERSION :: "6"
+LAYOUT :: "mirai store " + LAYOUT_VERSION + "\n"
+@(private) LAYOUT_FOLDER :: "/v" + LAYOUT_VERSION
 ROOT_MAX :: 1024 // bytes of a root path
 NAME_MAX :: 128  // bytes of a ref namespace or name
 
@@ -56,7 +59,7 @@ error_text :: proc(error:Error) -> string {
     case .Out_Of_Memory: return "memory ran out"
     case .Io: return "the file system refused an operation on the store's folder: give this user access to it"
     case .No_Space: return "the volume of the store is full: free space there, or let a sweep remove what is no longer used"
-    case .Unsupported_Layout: return "the store was written by another version of Mirai: remove that folder, whose content is fetched or built again, or open another"
+    case .Unsupported_Layout: return "the store was written by another version of Mirai: keep that folder and open a compatible store or a new folder"
     }
     return ""
 }
@@ -171,20 +174,44 @@ close :: proc(s:^Store) {
     s^={}
 }
 
-// The root every program of this machine shares: <user data>/Mirai/store, with
-// forward slashes; "" when the system has no user data folder.
-default_root :: proc(allocator:=context.allocator) -> string {
+// Keep the machine identity at a stable path across pack layout changes.
+@(private)
+machine_folder :: proc() -> string {
     data,error:=os.user_data_dir(context.temp_allocator)
     if error!=nil || data=="" {return ""}
-    suffix:="/Mirai/store"
-    joined,join_error:=make([]u8,len(data)+len(suffix),allocator)
-    if join_error!=nil {return ""}
-    copy(joined,data)
-    copy(joined[len(data):],suffix)
-    for &c in joined {
+    path,e:=strings.concatenate({data,"/Mirai/store"},context.temp_allocator)
+    if e!=nil {return ""}
+    for &c in transmute([]u8)path {
         if c=='\\' {c='/'}
     }
-    return string(joined)
+    return path
+}
+
+// Only the automatic machine store may select a separate pack tree. Explicit
+// roots still go through open's strict layout check.
+default_root :: proc(allocator:=context.allocator) -> string {
+    return default_root_at(machine_folder(),allocator)
+}
+
+@(private)
+default_root_at :: proc(folder:string,allocator:=context.temp_allocator) -> string {
+    if folder=="" {return ""}
+    _,e:=layout_check(folder)
+    if e==.Unsupported_Layout {
+        path,err:=strings.concatenate({folder,LAYOUT_FOLDER},allocator)
+        return err==nil?path:""
+    }
+    path,err:=strings.clone(folder,allocator)
+    return err==nil?path:""
+}
+
+// Non-pack machine files belong to the shared folder only for its own versioned root.
+machine_root :: proc(s:^Store) -> string {
+    if strings.has_suffix(s.root,LAYOUT_FOLDER) {
+        parent:=strings.trim_suffix(s.root,LAYOUT_FOLDER)
+        if parent!="" && parent==machine_folder() {return parent}
+    }
+    return s.root
 }
 
 // Project-local caches can be rebuilt. Keep the old tree beside the new cache under

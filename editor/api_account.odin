@@ -14,7 +14,7 @@ import vcs "mirai:kai"
 import "mirai:kai/remote"
 
 Api_Account_Params :: struct {
-    server:string `mirai:"optional,label=Pinned host:port#key or MIRAI_KAI_SERVER by default"`,
+    server:string `mirai:"optional,label=Pinned host:port#key (MIRAI_KAI_SERVER or the official server by default)"`,
     handle:string `mirai:"optional,label=Account handle with or without @"`,
     display_name:string `mirai:"optional,label=Public display name"`,
     presence:string `mirai:"optional,label=Show online status to friends (on or off)"`,

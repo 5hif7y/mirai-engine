@@ -175,6 +175,10 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     window_set_cursor(p,.Default,false)
     window_set_relative_mouse(p,true)
     testing.expect(t,window_relative_mouse(p))
+    testing.expect(t,sdl.SetWindowRelativeMouseMode(p.window.handle,false))
+    testing.expect(t,!window_relative_mouse(p))
+    window_set_relative_mouse(p,true)
+    testing.expect(t,sdl.GetWindowRelativeMouseMode(p.window.handle))
     window_set_relative_mouse(p,false)
 
     // Regions are answered from the size the window has now.

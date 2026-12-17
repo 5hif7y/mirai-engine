@@ -2,9 +2,8 @@
 // The surface of a plane of water (water.sheet_record), a deformable copy of
 // its grid around the camera: each vertex where the water that rests there is
 // on the waves of the plane, and the waves a ring of the grid is too coarse to
-// show fade out; that of a lake ends at its loop. Where a dry box of more priority holds the surface, its floor
-// is the surface: the vertices inside it go down to its floor, and those
-// within a cell or so of its walls go onto them, so the sheet ends at them.
+// show fade out; that of a lake ends at its loop. Dry volumes clip the surface
+// per fragment in glass_layer.frag.slang rather than deforming the grid.
 #include "common.slang"
 // The maps of the cascades of a spectral ocean (water_ocean_resolve.comp); bound only for one.
 [[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint2> water_ocean_maps : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
@@ -41,7 +40,7 @@ struct Sheet_Params {
     uint rest;    // words of the vertex pool where the vertices at rest are, and where those of now go
     uint written;
     uint count;
-    uint bodies;  // the plane, then the dry boxes
+    uint pad0;
     float2 eye;   // x and z of the camera from the middle of the grid
     float cell;   // m, of the finest cells
     float half_cells; // cells of a level from its middle to its edge
@@ -111,35 +110,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 slope;
     moved.y += sheet_ripple(plane, moved.xz, slope);
     n = normalize(float3(n.x - slope.x * n.y, n.y, n.z - slope.y * n.y));
-    // The cell of the ring of the vertex, whose triangles reach that far from it.
-    float ring = params.cell * exp2(max(0.0, ceil(log2(max(max(abs(p.x), abs(p.z)), 1e-6) / (params.cell * params.half_cells)))));
-    float reach = 1.5 * ring;
-    for (uint i = 1u; i < params.bodies; i++) {
-        Water_Body dry = bodies[i];
-        if (!(dry.surface.w > plane.surface.w)) continue;
-        float3 l = transform_point(dry.to_box, moved);
-        if (!(abs(l.y) < 0.5)) continue;
-        float sx = length(dry.to_box[0].xyz), sz = length(dry.to_box[2].xyz);
-        if (abs(l.x) > 0.5 + reach * sx || abs(l.z) > 0.5 + reach * sz) continue;
-        bool inside = abs(l.x) < 0.5 && abs(l.z) < 0.5;
-        // Snap both axes at a corner. Joining points on different walls cuts
-        // diagonally through the air inside the box.
-        float2 wall = step(float2(0.0), l.xz) - 0.5;
-        float2 to = select(abs(l.xz) >= 0.5 - reach * float2(sx, sz), wall, l.xz);
-        moved += dry.to_box[0].xyz * ((to.x - l.x) / (sx * sx)) + dry.to_box[2].xyz * ((to.y - l.z) / (sz * sz));
-        if (inside) {
-            float4 up = dry.to_box[1];
-            moved.y = (-0.5 - up.w - up.x * moved.x - up.z * moved.z) / up.y;
-            n = float3(0.0, 1.0, 0.0);
-        }
-        break;
-    }
     float4 tangent = unpack_tangent(rest.tangent);
     float3 along = float3(1.0, 0.0, 0.0) - n * n.x;
     if (dot(along, along) > 1e-12) tangent.xyz = normalize(along);
     Posed_Vertex now;
     now.position = moved;
     now.normal = packSnorm2x16(oct_encode(n));
-    now.tangent = pack_tangent(tangent.xyz, tangent.w);
+    now.tangent = pack_tangent(tangent.xyz, -1.0);
     posed_store(params.written, id.x, now);
 }

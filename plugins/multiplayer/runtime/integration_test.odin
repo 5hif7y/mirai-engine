@@ -45,6 +45,7 @@ Net_Test_Tables :: struct {
     pendings:core.Table(scene.Prefab_Pending),
     seats:core.Table(inp.Seat),
     nets:core.Table(Net_Seat),
+    cursors:core.Table(Look_Cursor),
     seat_state:inp.Seats,
     seat_runtime:inp.Seat_States,
     absents:core.Table(Seat_Absent),
@@ -214,7 +215,7 @@ net_test_fixed :: proc(world,shared,editor,application:rawptr) {
     // The seat of a client acts on its input as late as its input delay, as the loop does around input_seats.
     if sh.session!=nil {net_input_take(sh.session,core.read(&w.seats),&w.seat_runtime,w.time)}
     net_test_feed(w)
-    if sh.session!=nil {net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,core.ref(&w.bindings),w.time,sh.session.problems)}
+    if sh.session!=nil {net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,sh.session.problems)}
     if sh.spawn_at!=0 && w.time.tick==sh.spawn_at {
         for k in 0..<max(sh.spawns,1) {
             e:=core.create(&w.entities)
@@ -745,6 +746,7 @@ net_test_physical_convergence :: proc(t:^testing.T,udp:bool) {
     testing.expectf(t,has_late && late.level==9 && !core.has(&worlds[1].lates,entities[1][0]),"the client has the late component of the second body %v at level %d, and that of the first %v",has_late,late.level,core.has(&worlds[1].lates,entities[1][0]))
     testing.expect_value(t,sessions[0].stats.retyped,u64(2)) // the gains; the loss goes as absent in the pose
     testing.expect_value(t,sessions[1].stats.spawned,u64(2))
+    testing.expect_value(t,sessions[1].stats.objects,2)
     testing.expect(t,sessions[1].stats.corrected>0)
     testing.expect_value(t,problems[0].count,0)
     testing.expect_value(t,problems[1].count,0)

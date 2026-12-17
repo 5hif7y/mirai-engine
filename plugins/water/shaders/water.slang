@@ -3,35 +3,70 @@
 // caustics follow.
 #ifndef WATER_SLANG
 #define WATER_SLANG
+#include "fog_pattern.slang"
+#include "box_interval.slang"
 
 // The trains of small waves over a surface of water: each runs along a
 // direction of whole turns across WATER_DETAIL_SIZE metres, so what they make
 // repeats across that size, at the speed of waves of its length in deep water.
 static const float WATER_DETAIL_SIZE = 8.0;
-static const int WATER_TRAINS = 8;
-static const float4 WATER_TRAIN[WATER_TRAINS] = {
+// The 3-4-5 rotation in fog_pattern shares the grid every five repeats.
+static const float WATER_CAUSTIC_TURNS = 5.0;
+static const float WATER_CAUSTIC_PATCHES = 280.0;
+// Directions stratified over four wavelength bands. Spread the energy
+// over the headings in each band at a combined RMS slope of 0.048.
+static const int WATER_TRAINS = 17;
+static const float3 WATER_TRAIN[WATER_TRAINS] = {
     // x, y: turns across WATER_DETAIL_SIZE along x and z; z: height, metres
-    float4(3.0, 1.0, 0.012, 0.0), float4(-2.0, 3.0, 0.010, 0.0), float4(1.0, -4.0, 0.008, 0.0), float4(5.0, 2.0, 0.006, 0.0),
-    float4(-4.0, -5.0, 0.004, 0.0), float4(7.0, -3.0, 0.003, 0.0), float4(-6.0, 7.0, 0.0025, 0.0), float4(2.0, 9.0, 0.002, 0.0),
+    float3(-2.0, -3.0, 0.0079), float3(1.0, -3.0, 0.009),
+    float3(-3.0, 3.0, 0.00671), float3(5.0, -1.0, 0.00558),
+    float3(4.0, 3.0, 0.00569), float3(6.0, 1.0, 0.0032),
+    float3(3.0, 6.0, 0.0029), float3(-1.0, -7.0, 0.00275),
+    float3(-4.0, 7.0, 0.00242), float3(-9.0, 4.0, 0.00198),
+    float3(-1.0, 11.0, 0.00144), float3(-13.0, 4.0, 0.00117),
+    float3(-14.0, -6.0, 0.00104), float3(-14.0, -14.0, 0.000801),
+    float3(-24.0, 3.0, 0.000535), float3(22.0, 18.0, 0.000455),
+    float3(-19.0, 29.0, 0.000373),
 };
 
-// The slope of the small waves at a point of a surface, metres a metre along x and z.
-float2 water_detail_slope(float2 xz, float time) {
-    float2 slope = float2(0.0);
+// Slope in metres per metre. Keep the second moments (xx, zz, xz) of
+// the part each pixel cannot resolve, in the direction of each train.
+float2 water_detail(float2 xz, float time, float2 dx, float2 dy, out float3 covariance) {
+    float2 detail = float2(0.0);
+    covariance = float3(0.0);
+    [unroll]
     for (int i = 0; i < WATER_TRAINS; i++) {
-        float4 train = WATER_TRAIN[i];
+        float3 train = WATER_TRAIN[i];
         float2 k = train.xy * (6.2831853 / WATER_DETAIL_SIZE);
+        float2 turns = float2(dot(train.xy, dx), dot(train.xy, dy)) / WATER_DETAIL_SIZE;
+        // The Gaussian has the pixel's box variance (1/12). Roll off the
+        // last octave to zero at Nyquist on either screen axis.
+        float band = max(abs(turns.x), abs(turns.y));
+        float weight = exp2(-2.3731 * dot(turns, turns)) * (1.0 - smoothstep(0.25, 0.5, band));
         float speed = sqrt(9.81 * length(k));
-        slope += train.z * k * cos(dot(k, xz) - speed * time + float(i) * 1.7);
+        float2 slope = train.z * k;
+        detail += weight * slope * cos(dot(k, xz) - speed * time + float(i) * 1.7);
+        covariance += 0.5 * float3(slope * slope, slope.x * slope.y) * (1.0 - weight * weight);
     }
-    return slope;
+    return detail;
+}
+
+float2 water_detail_slope(float2 xz, float time) {
+    float3 covariance;
+    return water_detail(xz, time, 0.0, 0.0, covariance);
 }
 
 // A place of the world relative to the origin of the render (frame.origin,
 // ctx.origin, in steps) on the repeat of the small waves: what the origin adds
 // to it (origin.slang).
 float2 water_detail_place(float2 xz, int3 origin) {
-    return xz + origin_wrap(origin, float3(WATER_DETAIL_SIZE)).xz;
+    return xz + origin_wrap(origin, float3(WATER_DETAIL_SIZE * WATER_CAUSTIC_TURNS)).xz;
+}
+
+// Choose the same patch on the sheet as in the light it focuses.
+float water_patch(float2 xz, int3 origin) {
+    float2 place = xz + origin_wrap(origin, float3(WATER_CAUSTIC_PATCHES)).xz;
+    return sun_pattern_choice(place / WATER_CAUSTIC_PATCHES);
 }
 
 #endif
@@ -129,9 +164,7 @@ float3 water_through(Water_Body b, float3 position, float3 toward, float under, 
     if (b.surface.y < 0.5) {
         float3 o = transform_point(b.to_box, position);
         float3 d = transform_vector(b.to_box, toward);
-        float3 out_at = (sign(d) * 0.5 - o) / d;
-        float3 exits = select(abs(d) > 1e-12, out_at, float3(1e30));
-        way = min(way, max(min(exits.x, min(exits.y, exits.z)), 0.0));
+        way = min(way, max(box_interval(o, d, float3(0.5)).y, 0.0));
     }
     return exp(-taken * max(way, 0.0));
 }

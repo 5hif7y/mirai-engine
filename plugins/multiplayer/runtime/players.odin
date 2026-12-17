@@ -1,8 +1,17 @@
 package multiplayer
 
+import "core:math"
 import "mirai:core"
 import input "mirai:engine/input"
 import wire "mirai:net"
+
+// The relative look already consumed by this driven body. Rewinding the
+// body also rewinds this counter, so replay applies just the missing motion.
+@(component,life="runtime",replicated="owner")
+Look_Cursor :: struct {
+    turn:[2]u32,
+    next:u32 `mirai:"local"`, // next consecutive tick driving this body, rewound with it
+}
 
 // The players of the connections. A server seats each player that connects
 // once its client says who it is (Net_Player, whose secret only that player
@@ -210,23 +219,48 @@ net_input_take :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),
     }
 }
 
-@(step="fixed",loops="game",stage="input",after="input_seats")
-net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),states:^input.Seat_States,bindings:core.Ref(input.Input_Map),time:core.Time,problems:^core.Problems) {
+@(step="fixed",loops="game",stage="input",after="input_seats",before="camera_select")
+net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),states:^input.Seat_States,cursors:^core.Table(Look_Cursor),bindings:core.Ref(input.Input_Map),time:core.Time,problems:^core.Problems) {
     seat:=delayed_seat(session,seats,states)
     if seat==nil {return}
     c:=&session.client
     tick:=u32(time.tick)
+    local:=input.local_seat(seats,0)
+    body:=input.body_of(seats,local)
+    previous:=c.taken[int(tick-1)%len(c.taken)]
     if !time.resimulating {
         c.fed_seat=seat.sample
-        sent,ok:=input.seat_remote(core.ref(states),input.local_seat(seats,0),bindings)
+        sent,ok:=input.seat_remote(core.ref(states),local,bindings)
         if !ok {core.report(problems,core.NONE,"net.input_axes","more than %d axis actions of the seat that drives were away from zero in one tick, and the server got only the first %d; give the actions that move together fewer axes, or make some of them buttons",input.REMOTE_AXES,input.REMOTE_AXES)}
-        c.taken[int(tick)%len(c.taken)]={tick+1,sent,u8(wire.clock_state(&session.host).input_delay)}
+        for axis in sent.axes[:sent.axis_count] {
+            if axis.action!=session.look_action {continue}
+            for value,i in axis.value {
+                c.turn[i]+=u32(i32(math.round(clamp(value,-1e6,1e6)*1024)))
+            }
+        }
+        // Increasing the delay can hold the same sample, never go backwards.
+        delay:=u8(wire.clock_state(&session.host).input_delay)
+        if previous.tick==tick && tick!=0 {
+            delay=min(delay,previous.delay+1)
+        }
+        c.taken[int(tick)%len(c.taken)]={tick+1,sent,c.turn,delay}
     }
     seat.sample=c.delayed
     now:=c.taken[int(tick)%len(c.taken)]
     from:=tick-u32(now.tick==tick+1?now.delay:0)
     taken:=c.taken[int(from)%len(c.taken)]
-    input.seat_receive(seat,bindings.ptr,taken.tick==from+1?taken.actions:{},time.dt)
+    actions:=taken.tick==from+1?taken.actions:input.Remote_Actions{}
+    if taken.tick==from+1 {
+        if cursor,has:=core.get(cursors,body);has {
+            // Returning from a mount starts with this sample. The old body
+            // must never consume motion accumulated while driving the mount.
+            changed:=cursor.next!=tick
+            if changed || take_turn(&actions,session.look_action,taken.turn,cursor.turn) {
+                core.edit(cursors,body)^={turn=taken.turn,next=tick+1}
+            }
+        }
+    }
+    input.seat_receive(seat,bindings.ptr,actions,time.dt)
 }
 
 // The seat a client drives with; nil on a server.

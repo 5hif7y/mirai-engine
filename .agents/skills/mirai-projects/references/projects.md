@@ -325,9 +325,14 @@ These commands check the CLI and generator, run focused tests, then run both CPU
   so each project gets its own collections and generated test worlds.
 - Lints, test builds and parallel engine CPU suites share the compiler limit. Mirai chooses it
   from CPU and memory. On a constrained host, use `MIRAI_COMPILERS=2 ./mirai test --no-gpu std/...`
-  or set it to 1 to isolate a failure. Project tests, streaming output (`--verbose`) and benchmark
-  runs keep execution serial. To rerun just the failures, use
+  or set it to 1 to run one package at a time. Project tests, streaming output (`--verbose`)
+  and benchmark runs keep execution serial. Rerun failures with
   `./mirai test --no-gpu <pkg> --failed`.
+- Each test executable also starts its own Odin test threads. To reproduce the Windows runner's
+  test concurrency locally, use
+  `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`. This runs two
+  packages at once with up to two tests per package. Changing the define rebuilds the test
+  executables.
 - **Runner (`cook/build/tests.odin`):** Engine packages compile into `bin/tests/`; project packages
   compile via `Test` job into `<project>/.mirai/build/tests/` against editor libraries (seeing only
   public engine `decl/`). All test binaries run with cwd = engine root and 8 MB stack

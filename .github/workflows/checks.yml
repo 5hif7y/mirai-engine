@@ -88,7 +88,9 @@ jobs:
           # Shared test files with platform-specific behavior supplement native test discovery.
           - name: Windows
             runner: windows-2025
+            # Two concurrent suites share four logical CPUs, including the UDP latency tests.
             tests: >-
+              -define:ODIN_TEST_THREADS=2
               store net kai std/base std/serial cook/kai
               std/math/pinned_test.odin std/subprocess project/project_test.odin
               cook/image/cli_test.odin cook/shaders cancel_kills_the_tools_that_run_and_starts_no_other

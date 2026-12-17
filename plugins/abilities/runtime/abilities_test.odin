@@ -1540,6 +1540,29 @@ ability_bindings_follow_the_user_and_the_named_sheet :: proc(t:^testing.T) {
         _,ok:=host.ui_bind_resolve(&info,path)
         testing.expect(t,!ok,path)
     }
+    core.edit(&f.locals,f.player).values[1]=-1
+    charges,_:=host.ui_bind_resolve(&info,"@ability.charges.dash")
+    value,read:=host.ui_bind_read(&charges,w,f.player,&f.sheet_set)
+    testing.expect(t,read && value.number==0)
+    _,read=host.ui_bind_read(&charges,w,f.dummy,&f.sheet_set)
+    testing.expect(t,!read,"the dummy lacks the attributes required by dash")
+
+    fresh:=core.create(&f.entities)
+    setup,_:=core.get(&f.users,f.player)
+    core.add(&f.users,fresh,setup)
+    test_world_settle(&f.w)
+    for c in ([]struct{path:string,want:f32}{
+        {"@ability.health",100},{"@ability.max.health",120},{"@ability.charges.dash",3},
+        {"@ability.cooldown.dash",0},{"@ability.cooldown_ratio.dash",0},{"@ability.active.dash",0},
+    }) {
+        binding,ok:=host.ui_bind_resolve(&info,c.path)
+        if !testing.expect(t,ok,c.path) {continue}
+        _,found:=host.ui_bind_read(&binding,w,f.seat,&f.sheet_set)
+        testing.expect(t,!found,c.path)
+        initial,valid:=host.ui_bind_read(&binding,w,fresh,&f.sheet_set)
+        got:=f32(int(initial.flag)) if binding.kind==.Flag else initial.number
+        testing.expectf(t,valid && got==c.want,"%s before preparation got %v",c.path,got)
+    }
 }
 
 @(test)

@@ -305,8 +305,17 @@ spawns_place :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems
     }
     events:=core.world_storage_of(w,Spawn_Events)
     if events!=nil {
+        kept:=0
         for item in events.waiting {
-            if core.alive(es,item.entity) {continue}
+            if core.alive(es,item.entity) {
+                // The row pass below rebuilds only settled watches.
+                if core.raw_row(t,item.entity)<0 &&
+                   core.raw_added(t,type_info_of(Prefab_Pending),item.entity)!=nil {
+                    events.waiting[kept]=item
+                    kept+=1
+                }
+                continue
+            }
             if record {
                 outcome:=Spawn_Completion{time.tick,item.entity,item.prefab,.None,true}
                 core.log_push(&forms.completions,outcome)
@@ -314,7 +323,7 @@ spawns_place :: proc(w:core.World_Ref,app:^host.App,warms:^Prefab_Warms,problems
             spawn_emit(&events.failed,Spawn_Failed{item.entity,item.prefab,.None,true})
             if forms!=nil {pending_forget(forms,item.prefab)}
         }
-        clear(&events.waiting)
+        base.truncate(&events.waiting,kept)
     }
     for row in 0..<count {
         root:=t.entities[row]

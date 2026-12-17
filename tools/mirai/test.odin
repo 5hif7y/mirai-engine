@@ -12,8 +12,8 @@ import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 
-TEST_USAGE :: "test <package|dir/...|...> [test|file.odin...] [<package|dir/...>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
-TEST_LIST_USAGE :: "test <package|dir/...|...> [file.odin...] --list [--no-gpu]"
+TEST_USAGE :: "test <package|dir/...|...|--native> [test|file.odin...] [<package|dir/...>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
+TEST_LIST_USAGE :: "test <package|dir/...|...|--native> [file.odin...] --list [--no-gpu]"
 
 // A package of a call to mirai test and what is asked of it: tests by their
 // names and by the files that declare them; neither is all of it. nothing:
@@ -32,8 +32,8 @@ Test_Times :: struct {build,turn,run:time.Duration,built,current:int}
 // mirai test: the tests of one package or of several, each from its test
 // executable (build.test_build_plan), compiled only when the content of what
 // it was built from changed. Those of the engine compile from their sources,
-// several at once (test_builds_run), and then run one after another in the
-// order asked, without the implicit layers of Vulkan (layers_isolate); one
+// several at once (test_builds_run), and run CPU suites concurrently
+// when requested without the GPU, without the implicit layers of Vulkan (layers_isolate); one
 // that was not built does not stop the others. A package of a project builds
 // and runs in its turn as build.test does: against the libraries its editor
 // links (test_project_run). The names of tests go to the runner (-tests:), so
@@ -48,6 +48,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     packages:=make([dynamic]Test_Package)
     flags:=make([dynamic]string)
     release,list,failed_only,verbose,quiet,no_gpu:=false,false,false,false,false,false
+    native:=false
     timeout:=build.TEST_TIMEOUT
     timeout_given:=false
     for i:=0;i<len(args);i+=1 {
@@ -59,6 +60,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         case arg=="--verbose": verbose,quiet=true,false
         case arg=="--quiet":  quiet,verbose=true,false
         case arg=="--no-gpu": no_gpu=true
+        case arg=="--native": native=true
         case arg=="--timeout":
             seconds,parsed:=strconv.parse_f64(i+1<len(args)?args[i+1]:"")
             if !parsed || !(seconds>=0) {
@@ -79,6 +81,15 @@ cmd_test :: proc(root:string,args:[]string) -> int {
             return 2
         }
     }
+    if native {
+        paths,ok:=checkout_sources(root,native_tests=true)
+        if !ok {return 1}
+        for path in paths {
+            p:=Test_Package{path=os.dir(path),folder=project.path(root,os.dir(path))}
+            append(&p.files,os.base(path))
+            append(&packages,p)
+        }
+    }
     if len(packages)==0 {
         // Inside a project with no package named: its game, as build.test does.
         game:=project_game_folder(root)
@@ -95,7 +106,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
         }
         return test_list(packages[:],no_gpu)
     }
-    // The tests that build something (cook/image, asset, the importer) run the
+    // The tests that build something (asset, the importer) run the
     // compiler this run builds the suites with: MIRAI_ODIN names it, as
     // MIRAI_ROOT names the engine, so Odin needs no place in PATH.
     compiler:=odin_executable(root)
@@ -124,15 +135,26 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     }
     prepared:=time.tick_now()
     // ui and audio link FreeType and stb_vorbis, the importer ufbx and the editor SQLite.
-    if !engine_shaders(root) || !ensure_runtime_dependencies(root) {return 1}
+    folders:=make([dynamic]string,context.temp_allocator)
+    for p in packages {
+        if !p.nothing && p.owner=="" {append(&folders,p.folder)}
+    }
+    if len(folders)>0 {
+        lock:=build_lock(root,"test dependencies")
+        defer workspace.lock_release(&lock)
+        reached:[]string
+        if !test_worlds(root,"",folders[:],&reached) {return 1}
+        if slice.contains(reached,project.path(root,"rhi")) && !engine_shaders(root,turn_held=true) {return 1}
+        if !ensure_runtime_dependencies(root,reached=reached) {return 1}
+    }
     ensure_sdl(root,tests)
     builds:=make([]build.Test_Build,len(packages))
     for p,i in packages {
         if p.nothing || p.owner!="" {continue}
         files:=package_parse(p.folder)
-        package_flags,ok:=test_flags(root,p.folder,files,release,flags[:])
+        package_flags:=test_flags(root,p.folder,release,flags[:])
         // What it compiles reads the test worlds of the package and of those it imports.
-        if !ok || !test_imports_check(root,p.folder,files) || !package_test_shaders(root,p.folder) || !test_worlds(root,p.folder) {
+        if !test_imports_check(root,p.folder,files) || !package_test_shaders(root,p.folder) {
             builds[i].failure=.Generate
             continue
         }
@@ -144,43 +166,64 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     stream:=verbose || benchmark
     multi:=len(packages)>1
     failed:=make([dynamic]string)
-    for &p,i in packages {
-        if p.nothing {continue}
-        if stream && multi {fmt.printfln("== %s",p.path)}
-        options:=build.Test_Options{names=p.names[:],timeout=timeout,quiet=quiet && !stream}
-        // The GPU first and the measurement after it: what holds the
-        // measurement never waits for room on the GPU, and while this waits
-        // for the measurement its turn says it is idle (workspace.measure_try).
-        turn:workspace.Lock
-        if p.gpu {
-            turned:bool
-            if turn,_,turned=gpu_turn(root,"",fmt.tprintf("test %s",p.path),limit=timeout,own=p.owner);!turned {
-                append(&failed,p.path)
+    limit:=1
+    if no_gpu && !stream && len(folders)==pending {limit=min(pending,build.compilers_at_once())}
+    if limit>1 {fmt.eprintfln("mirai test: running %d CPU packages, %d at once",pending,limit)}
+    Run :: struct {test:build.Test_Run,index:int,started:time.Tick}
+    active:=make([dynamic]^Run,0,limit,context.temp_allocator)
+    finish :: proc(p:Test_Package,executable:string,ok:bool,names:[]string,failed:^[dynamic]string) {
+        // A crash without a named test preserves the previous failure list.
+        if ok || len(names)>0 {test_failed_save(executable,p.names[:],names)}
+        if len(names)>0 {fmt.eprintfln("mirai test: to run only the ones that failed: mirai test %s --failed",p.path)}
+        if !ok {append(failed,p.path)}
+    }
+    ran:=time.tick_now()
+    next:=0
+    for next<len(packages) || len(active)>0 {
+        for next<len(packages) && len(active)<limit {
+            i:=next
+            next+=1
+            p:=packages[i]
+            if p.nothing {continue}
+            if stream && multi {fmt.printfln("== %s",p.path)}
+            options:=build.Test_Options{names=p.names[:],timeout=timeout,quiet=quiet && !stream}
+            turn:workspace.Lock
+            if p.gpu {
+                turned:bool
+                if turn,_,turned=gpu_turn(root,"",fmt.tprintf("test %s",p.path),limit=timeout,own=p.owner);!turned {
+                    append(&failed,p.path)
+                    continue
+                }
+            }
+            defer workspace.lock_release(&turn)
+            lock,measuring:=test_measure_begin(root,p.path,benchmark,p.gpu,&options)
+            defer test_measure_end(&lock,measuring,p.path)
+            if p.owner!="" {
+                ok,names:=test_project_run(root,p,release,flags[:],options,stream,multi,&times)
+                finish(p,test_executable(root,p),ok,names,&failed)
                 continue
             }
+            if !test_build_say(p.path,builds[i]) {append(&failed,p.path);continue}
+            r:=new(Run)
+            r.index,r.started=i,time.tick_now()
+            if build.test_run_start(&r.test,&builds[i],p.path,options) && limit==1 {
+                for !build.test_run_poll(&r.test,50*time.Millisecond) {
+                    if stream {test_lines_show(&r.test)}
+                }
+            }
+            append(&active,r)
         }
-        lock,measuring:=test_measure_begin(root,p.path,benchmark,p.gpu,&options)
-        ran:=time.tick_now()
-        ok:bool
-        names:[]string
-        if p.owner!="" {
-            ok,names=test_project_run(root,p,release,flags[:],options,stream,multi,&times)
-        } else if test_build_say(p.path,builds[i]) {
-            ok,names=test_execute(root,p.path,&builds[i],options,stream,multi)
-        } else {
-            workspace.lock_release(&turn)
-            test_measure_end(&lock,measuring,p.path)
-            append(&failed,p.path)
-            continue
+        for i:=0;i<len(active); {
+            r:=active[i]
+            if !build.test_run_poll(&r.test) {i+=1;continue}
+            p:=packages[r.index]
+            ok,names:=test_result(&r.test,r.started,stream,multi)
+            finish(p,builds[r.index].executable,ok,names,&failed)
+            ordered_remove(&active,i)
         }
-        times.run+=time.tick_since(ran)
-        workspace.lock_release(&turn)
-        test_measure_end(&lock,measuring,p.path)
-        // A run that ended badly without naming a failed test leaves the list of before.
-        if ok || len(names)>0 {test_failed_save(test_executable(root,p),p.names[:],names)}
-        if len(names)>0 {fmt.eprintfln("mirai test: to run only the ones that failed: mirai test %s --failed",p.path)}
-        if !ok {append(&failed,p.path)}
+        if len(active)==limit || next==len(packages) && len(active)>0 {time.sleep(5*time.Millisecond)}
     }
+    times.run=time.tick_since(ran)
     if pending>1 {
         if len(failed)==0 {fmt.printfln("mirai test: %d packages, all pass",pending)}
         else {fmt.eprintfln("mirai test: %d of %d packages fail: %s",len(failed),pending,strings.join(failed[:],", "))}
@@ -207,7 +250,6 @@ test_package_take :: proc(root,arg:string,packages:^[dynamic]Test_Package) -> bo
 test_packages_expand :: proc(root,working:string,asked:[dynamic]Test_Package,failed_only:bool) -> (packages:[dynamic]Test_Package,problem:string) {
     subtrees:=false
     for p in asked {if p.folder=="" {subtrees=true;break}}
-    if !subtrees {return asked,""}
     all:=make([dynamic]Test_Package)
     for p in asked {
         if p.folder!="" {append(&all,p);continue}
@@ -233,7 +275,7 @@ test_packages_expand :: proc(root,working:string,asked:[dynamic]Test_Package,fai
         for name in p.names {if !slice.contains(other.names[:],name) {append(&other.names,name)}}
         for file in p.files {if !test_file_among(other.files[:],file) {append(&other.files,file)}}
     }
-    slice.sort_by(packages[:],proc(a,b:Test_Package) -> bool {return a.folder<b.folder})
+    if subtrees {slice.sort_by(packages[:],proc(a,b:Test_Package) -> bool {return a.folder<b.folder})}
     return
 }
 
@@ -280,17 +322,14 @@ test_subtree :: proc(root,working,arg:string,packages:^[dynamic]Test_Package) ->
 }
 
 // The flags of the test build of a package of the engine after the package:
-// those of every build of the tool, the optimization, the collections it
-// reaches and those of the call. ok is false, after saying why, when the
-// collections cannot be told.
+// those of every build of the tool, the optimization, the collections and those of the call.
 @(private="file")
-test_flags :: proc(root,folder:string,files:[]^ast.File,release:bool,flags:[]string) -> (list:[]string,ok:bool) {
+test_flags :: proc(root,folder:string,release:bool,flags:[]string) -> []string {
     command:=odin_command(root,"build",folder)
     append(&command,release?"-o:speed":"-o:minimal")
-    collections:=package_collections(root,folder,files,flags) or_return
-    append(&command,..collections)
+    package_collections(&command,root,"",flags)
     append(&command,..flags)
-    return command[3:],true
+    return command[3:]
 }
 
 // The pipeline cache shared by every GPU test executable of every checkout of
@@ -337,30 +376,15 @@ test_measure_end :: proc(lock:^workspace.Lock,measuring:bool,path:string) {
     workspace.lock_release(lock)
 }
 
-// Runs a test executable of the engine. With stream, prints lines as they
-// come; otherwise prints a single summary line on a clean pass and the full
-// buffered output on any failure, warning or leak.
-// failed: the tests that failed, without their package.
 @(private="file")
-test_execute :: proc(root,path:string,b:^build.Test_Build,options:build.Test_Options,stream,multi:bool) -> (ok:bool,failed:[]string) {
-    r:build.Test_Run
-    started:=time.tick_now()
-    if !build.test_run_start(&r,b,path,options) {
-        if !stream && multi {fmt.eprintfln("== %s",path)}
-        test_lines_show(&r)
-        return
-    }
-    for !build.test_run_poll(&r,50*time.Millisecond) {
-        if stream {test_lines_show(&r)}
-    }
+test_result :: proc(r:^build.Test_Run,started:time.Tick,stream,multi:bool) -> (ok:bool,failed:[]string) {
     report:build.Test_Report
-    report,ok=build.test_run_report(&r,context.temp_allocator)
+    report,ok=build.test_run_report(r,context.temp_allocator)
     if stream || !ok || test_output_has_issue(r.lines[:]) {
-        if !stream && multi {fmt.eprintfln("== %s",path)}
-        test_lines_show(&r)
+        if !stream && multi {fmt.eprintfln("== %s",r.path)}
+        test_lines_show(r)
     } else {
-        fmt.println(test_pass_summary(path,r.lines[:],report,time.tick_since(started)))
-        clear(&r.lines)
+        fmt.println(test_pass_summary(r.path,r.lines[:],report,time.tick_since(started)))
     }
     return ok,test_failed_bare(r.output.failed[:])
 }
@@ -578,7 +602,7 @@ test_device_files :: proc(declared:[]Test_Declared) -> [dynamic]string {
 @(private="file")
 test_list :: proc(packages:[]Test_Package,no_gpu:bool) -> int {
     for p in packages {
-        declared:=test_declared(p.folder,p.files[:],no_gpu)
+        declared:=test_declared(p.folder,nil if p.whole else p.files[:],no_gpu)
         device:=test_device_files(declared[:])
         file:=""
         count:=0
@@ -757,52 +781,15 @@ project_game_folder :: proc(root:string) -> string {
     return "" if owner=="" else package_folder(root,join(owner,project.FOLDER_NAMES[.Game]))
 }
 
-// The collections a package reaches besides mirai: plugins when it, or a
-// package it imports through plugins or project, imports "plugins:"; project,
-// the nearest folder above it with a project.mirai, when one imports
-// "project:". files: those of folder, parsed. A flag that names one already is left as it is.
-package_collections :: proc(root,folder:string,files:[]^ast.File,flags:[]string) -> (collections:[]string,ok:bool) {
-    given :: proc(flags:[]string,name:string) -> bool {
-        for flag in flags {
-            if strings.has_prefix(flag,fmt.tprintf("-collection:%s=",name)) {return true}
-        }
-        return false
+// All packages of a workspace resolve the same collections. Odin follows imports.
+package_collections :: proc(command:^[dynamic]string,root,owner:string,flags:[]string) {
+    for collection in ([2][2]string{{"plugins",project.path(root,"plugins")},{"project",owner}}) {
+        if collection[1]=="" {continue}
+        prefix:=fmt.tprintf("-collection:%s=",collection[0])
+        given:=false
+        for flag in flags {if strings.has_prefix(flag,prefix) {given=true;break}}
+        if !given {append(command,strings.concatenate({prefix,collection[1]}))}
     }
-    owner:=project_of(folder)
-    plugins,needs_project:=false,false
-    seen:=make(map[string]bool,context.temp_allocator)
-    seen[folder]=true
-    queue:=make([dynamic][]^ast.File,context.temp_allocator)
-    append(&queue,files)
-    for len(queue)>0 {
-        for file in pop(&queue) {
-            for decl in file.imports {
-                path:=strings.trim(decl.fullpath,"\"`")
-                next:string
-                switch {
-                case strings.has_prefix(path,"plugins:"):
-                    plugins=true
-                    next=join(root,"plugins",path[len("plugins:"):])
-                case strings.has_prefix(path,"project:"):
-                    needs_project=true
-                    if owner!="" {next=join(owner,path[len("project:"):])}
-                }
-                if next=="" || seen[next] {continue}
-                seen[next]=true
-                append(&queue,package_parse(next))
-            }
-        }
-    }
-    list:=make([dynamic]string)
-    if plugins && !given(flags,"plugins") {append(&list,fmt.aprintf("-collection:plugins=%s",project.path(root,"plugins")))}
-    if needs_project && !given(flags,"project") {
-        if owner=="" {
-            fmt.eprintfln("mirai: %s imports project: and is not inside a project (no folder above has %s)",folder,project.PROJECT_FILE)
-            return nil,false
-        }
-        append(&list,fmt.aprintf("-collection:project=%s",owner))
-    }
-    return list[:],true
 }
 
 // The project a folder belongs to: the nearest folder at or above it with a

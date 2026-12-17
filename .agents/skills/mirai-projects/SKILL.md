@@ -103,10 +103,10 @@ description: Mirai projects and plugins - `project` (manifests, plugin discovery
 
 ## Verification
 
-- Packages: `mirai test project --no-gpu`, `mirai test cook/build --no-gpu`,
-  `mirai test cook/workspace --no-gpu`, `mirai test tools/mirai --no-gpu`,
-  `mirai test std/subprocess --no-gpu`; run `mirai check cook/build` and `mirai check tools/mirai`
-  when editing them.
+- Batch the affected packages as in [checks and tests](references/projects.md#checks-and-tests).
+  For CLI and build changes, run `mirai check cook/build tools/mirai` and
+  `mirai test --no-gpu cook/build tools/mirai`. Include `project`, `cook/workspace` and
+  `std/subprocess` when affected.
 - End-to-end build smoke: `mirai build editor <project>`, `mirai build game <project> --out <dir>`
   (second run reports "unchanged"), and player `--no-gpu --frames 3`.
 - Cache & defines: verify second `mirai build engine` is "unchanged" without waiting, body-only

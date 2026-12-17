@@ -144,9 +144,11 @@ c_libraries :: proc() -> [4]C_Library {return {c_library_freetype(),c_library_st
 
 // The C libraries the engine links: games, the editor and the tools that
 // use them. An installed engine carries them built, without their sources.
-ensure_runtime_dependencies :: proc(root:string,log:^strings.Builder=nil) -> bool {
+ensure_runtime_dependencies :: proc(root:string,log:^strings.Builder=nil,reached:[]string=nil) -> bool {
+    installed:=project.engine_installed(root)
     for library in c_libraries() {
-        if project.engine_installed(root) {
+        if reached!=nil && !slice.contains(reached,project.path(root,"third_party",library.name)) {continue}
+        if installed {
             if !os.is_file(c_library_files(root,library).library) {return false}
         } else if !ensure_c_library(root,library,log) {
             return false

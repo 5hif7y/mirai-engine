@@ -598,6 +598,32 @@ held_second :: proc(h:^Held,worker:int) {
 @(private="file")
 held_gate :: proc(h:^Held,worker:int) {}
 
+// First holds the mutex and sleeps waiting for Gate behind Second. The other
+// worker steals Second and blocks on that mutex. Only First can now run Gate.
+@(test)
+stealing_a_background_job_wakes_the_waiter_for_the_job_behind_it :: proc(t:^testing.T) {
+    js:Job_System
+    if !testing.expect(t,system_init(&js,{threads=2})) {return}
+    defer system_destroy(&js)
+    h:=Held{js=&js}
+    b:Blocker
+    first,second:Counter
+    run(&js,OWNER,.Frame,blocker,&b,&first)
+    run(&js,OWNER,.Background,held_first,&h,&first)
+    run(&js,OWNER,.Background,held_second,&h,&second)
+    run(&js,OWNER,.Background,held_gate,&h,&h.gate)
+    for intrinsics.atomic_load(&b.started)==0 {intrinsics.cpu_relax()}
+    intrinsics.atomic_store(&h.queued,1)
+    for intrinsics.atomic_load(&js.waiters)==0 {intrinsics.cpu_relax()}
+    intrinsics.atomic_store(&b.release,1)
+    start:=time.tick_now()
+    for pending(&first) && time.tick_since(start)<2*time.Second {time.sleep(time.Millisecond)}
+    testing.expect(t,!pending(&first),"the new head must run before the owner helps")
+    wait(&js,OWNER,&h.gate)
+    wait(&js,OWNER,&first)
+    wait(&js,OWNER,&second)
+}
+
 // Two jobs given to run that take the same lock never nest: the thread of the
 // first, waiting while it holds the lock, does not take the second, which
 // would wait for that lock forever on the same thread. In whatever order they

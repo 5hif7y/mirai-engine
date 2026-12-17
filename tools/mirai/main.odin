@@ -35,7 +35,7 @@ COMMANDS :: [?]Command{
     {"doctor",DOCTOR_USAGE,"Checks the machine and a project: what fails and how to fix it",cmd_doctor},
     {"test",TEST_USAGE,"Builds if needed and runs the tests of one or more packages",cmd_test},
     {"test",TEST_LIST_USAGE,"Lists the tests of a package or of a file without building",cmd_test},
-    {"check","check <package> [-flag...] | check [project]","Checks the types of a package, or of a project with its plugins and content tool",cmd_check},
+    {"check","check <package...|--all> [-flag...] | check [project]","Checks the types of packages, or of a project with its plugins and content tool",cmd_check},
     {"locks",LOCKS_USAGE,"Says who holds the build, measurement and GPU turns of all checkouts and since when, or that they are free",cmd_locks},
     {"measure",MEASURE_USAGE,"Runs a command that measures times alone: waits for other measurements and for builds; what builds or tests meanwhile runs at low priority",cmd_measure},
     {"deps","deps","Builds the C dependencies pinned in third_party/",cmd_deps},
@@ -139,9 +139,11 @@ run_compiler :: proc(root:string,command:[]string,what:string) -> int {
     return state.exit_code
 }
 
-odin_command :: proc(root:string,verb,target:string,attributes:=true) -> [dynamic]string {
+odin_command :: proc(root:string,verb,target:string,attributes:=true,others:[]string=nil) -> [dynamic]string {
     command:=make([dynamic]string)
-    append(&command,odin_executable(root),verb,target,fmt.aprintf("-collection:mirai=%s",root))
+    append(&command,odin_executable(root),verb,target)
+    append(&command,..others)
+    append(&command,fmt.aprintf("-collection:mirai=%s",root))
     if attributes {append(&command,fmt.aprintf("-custom-attribute:%s",build.CUSTOM_ATTRIBUTES))}
     if verb!="check" {platform_flags(root,&command)}
     if extra,found:=os.lookup_env("MIRAI_ODIN_FLAGS",context.allocator);found {
@@ -239,45 +241,6 @@ executable_publish :: proc(root,staging,final,staged_sources,sources:string) -> 
     return true
 }
 
-// Checks the types of a package with the collections plugins and project it
-// reaches, like mirai test.
-cmd_check :: proc(root:string,args:[]string) -> int {
-    if len(args)==1 && os.is_file(join(args[0],project.PROJECT_FILE)) {return check_project(root,project.path_absolute(args[0],context.temp_allocator))}
-    if len(args)==0 || strings.has_prefix(args[0],"-") {
-        if owner:=project_of(project.path_absolute(".",context.temp_allocator));owner!="" && len(args)==0 {return check_project(root,owner)}
-        fmt.eprintln("Usage: mirai check [<package> [-flag...]] | mirai check <project>; without a package, inside a project: its game, editor, plugins and content tool")
-        return 2
-    }
-    if !engine_shaders(root,backends=target_backends(args[1:])) {return 1}
-    folder:=package_folder(root,args[0])
-    command:=odin_command(root,"check",folder!=""?folder:args[0])
-    // A check is no test build: the tests that run generated shaders are asked for (rhi.TEST_SHADERS).
-    append(&command,"-no-entry-point","-define:MIRAI_TEST_SHADERS=true","-ignore-unused-defineables")
-    // Its sources, its tests included, are parsed once: for the collections and for the lints.
-    files:=package_parse(folder) if folder!="" else nil
-    if folder!="" {
-        collections,ok:=package_collections(root,folder,files,args[1:])
-        if !ok {return 1}
-        append(&command,..collections)
-    }
-    append(&command,..args[1:])
-    if folder!="" && !test_worlds(root,folder) {return 1}
-    code:=run(root,command[:])
-    if code!=0 || folder=="" {return code}
-    if plugin_api_lint_applies(folder) && !plugin_api_lint_folder(folder) {return 1}
-    return 0 if lints_run(files,alloc_lint_applies(root,folder),solver_lint_applies(root,folder)) else 1
-}
-
-// Writes the World_Info of the test worlds a package and those it imports declare
-// (build.test_worlds_write), which a check and a build of tests from the sources of the engine
-// read. False after saying what is wrong in one.
-test_worlds :: proc(root,folder:string) -> bool {
-    stamp:=fmt.tprintf("%s.worlds",build.test_executable(join(root,"bin","tests"),root,folder,context.temp_allocator))
-    errors:=build.test_worlds_write(root,project_of(folder),{folder},true,stamp,context.temp_allocator)
-    for e in errors {fmt.eprintfln("mirai: %s",e)}
-    return len(errors)==0
-}
-
 // The sources of a package folder, its tests included, parsed; what does not parse is left out,
 // for the compiler to say.
 package_parse :: proc(folder:string) -> []^ast.File {
@@ -300,7 +263,7 @@ lints_run :: proc(files:[]^ast.File,alloc,solver:bool) -> bool {
 
 // The code of a project, as build.check checks it: the world generated from
 // it, with its game, editor and plugins.
-@(private="file")
+@(private)
 check_project :: proc(root,folder:string) -> int {
     opened,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {fmt.eprintfln("mirai check: could not open the project %s",folder);return 1}

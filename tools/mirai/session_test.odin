@@ -160,10 +160,20 @@ a_session_is_an_orphan_once_its_owner_ended :: proc(t:^testing.T) {
     for c in cases {testing.expectf(t,session_owner_gone({owner=c.owner})==c.gone,"%s",c.name)}
     owner:=session_owner()
     lineage:=workspace.process_lineage()
-    testing.expectf(t,owner>0 && owner!=os.get_pid() && slice.contains(lineage,owner),"an ancestor owns it: owner=%d lineage=%v",owner,lineage)
-    info,_:=os.process_info_by_pid(owner,{.Executable_Path},context.temp_allocator)
+    // A container may have only launchers above this test. The test executable
+    // itself is a known non-launcher when it is the parent of a session.
+    testing.expect_value(t,session_owner_of({}),0)
+    testing.expect_value(t,session_owner_of({os.get_pid()}),os.get_pid())
     launchers:=SESSION_LAUNCHERS
-    testing.expectf(t,!slice.contains(launchers[:],strings.to_lower(filepath.stem(info.executable_path))),"no launcher: %s",info.executable_path)
+    expected:=0
+    for pid in lineage[1:] {
+        info,error:=os.process_info_by_pid(pid,{.Executable_Path},context.temp_allocator)
+        if !testing.expect(t,error==nil && info.executable_path!="") {return}
+        if slice.contains(launchers[:],strings.to_lower(filepath.stem(info.executable_path))) {continue}
+        expected=pid
+        break
+    }
+    testing.expect_value(t,owner,expected)
     folder:=base.test_folder(t,"session")
     if folder=="" {return}
     testing.expect(t,base.make_directory_all(project.path(folder,".mirai"))==nil)

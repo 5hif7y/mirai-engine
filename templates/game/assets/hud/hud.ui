@@ -1,119 +1,44 @@
 {
   "version": 1,
   "id": "7b080f5fbfa49b51ac6a1d9b092df005",
-  "use": [
-    "menu/theme.ui"
-  ],
+  "use": ["menu/theme.ui"],
   "animations": {
-    "pulse": {
-      "scale": [
-        1,
-        1.1
-      ],
-      "seconds": 0.9,
-      "ease": "Quad_In_Out",
-      "loop": "Ping_Pong"
-    }
+    "hit": {"scale": [1.3, 1], "seconds": 0.18, "ease": "Cubic_Out"},
+    "spent": {"opacity": [0.55, 1], "seconds": 0.15, "ease": "Quad_Out"}
   },
   "nodes": [
-    {
-      "name": "panel",
-      "kind": "Box",
-      "style": "chip",
-      "bind_visible": "Shell.page != Menu",
-      "float": {
-        "to": "Safe",
-        "offset": [
-          36,
-          32
-        ]
-      },
-      "direction": "column",
-      "width": 348,
-      "padding": [
-        20,
-        14
-      ],
-      "gap": 8,
-      "children": [
-        {
-          "name": "status",
-          "kind": "Box",
-          "width": "grow",
-          "gap": 10,
-          "align_y": "center",
-          "children": [
-            {
-              "name": "badge",
-              "kind": "Image",
-              "image": {
-                "texture": "hud/badge.tex"
-              },
-              "events": {
-                "shown": "pulse"
-              },
-              "width": 20,
-              "height": 20
-            },
-            {
-              "name": "message",
-              "kind": "Rich_Text",
-              "look": {
-                "extends": "chip_value",
-                "wrap": "words"
-              },
-              "width": "grow",
-              "text": "{Status.message}"
-            }
-          ]
-        },
-        {
-          "name": "count",
-          "kind": "Box",
-          "width": "grow",
-          "align_y": "center",
-          "gap": 10,
-          "children": [
-            {
-              "name": "target",
-              "kind": "Image",
-              "width": 20,
-              "height": 20,
-              "look": {
-                "fill": "accent"
-              },
-              "vector": {
-                "path": "M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0ZM1 12h7m8 0h7M12 1v7m0 8v7",
-                "stroke": 2
-              }
-            },
-            {
-              "name": "hits_label",
-              "kind": "Text",
-              "text": "HITS",
-              "style": "chip_label"
-            },
-            {
-              "name": "tally",
-              "kind": "Progress",
-              "style": "tally",
-              "segments": 10,
-              "range": [
-                0,
-                10,
-                0
-              ],
-              "bind_value": "Status.hits"
-            },
-            {
-              "name": "hits",
-              "kind": "Text",
-              "style": "counter",
-              "text": "{Status.hits}"
-            }
-          ]
-        }
-      ]
-    }
+    {"name": "panel", "kind": "Box", "style": "hud_panel",
+     "bind_visible": "Shell.page == Playing", "float": {"to": "Safe", "offset": [36, 32]},
+     "children": [
+      {"name": "message", "kind": "Rich_Text", "style": "hud_message",
+       "text": "{Status.message}", "bind_visible": "Status.message.len > 0"},
+      {"name": "count", "kind": "Box", "style": "line", "children": [
+        {"name": "badge", "kind": "Image", "image": {"texture": "hud/badge.tex"},
+         "width": 20, "height": 20, "bind_watch": "Status.hits", "events": {"on_increase": "hit"}},
+        {"name": "hits_label", "kind": "Text", "style": "chip_label", "text": "HITS"},
+        {"name": "tally", "kind": "Progress", "style": "tally",
+         "segments": 10, "range": [0, 10, 0], "bind_value": "Status.hits"},
+        {"name": "hits", "kind": "Text", "style": "hud_value", "text": "{Status.hits}"}
+      ]},
+      {"name": "sprint", "kind": "Box", "style": "line",
+       "bind_visible": "Hud_Readings.capacity > 0", "children": [
+        {"kind": "Text", "style": "hud_label", "text": "SPRINT"},
+        {"name": "energy", "kind": "Progress", "style": "energy",
+         "bind_value": "Hud_Readings.energy / Hud_Readings.capacity",
+         "bind_variant": "Hud_Readings.energy < 10 ? 'low' : 'normal'"},
+        {"kind": "Text", "style": "hud_value",
+         "text": "{Hud_Readings.energy / Hud_Readings.capacity:%0}"}
+      ]},
+      {"name": "magazine", "kind": "Box", "style": "line",
+       "bind_visible": "Hud_Readings.armed", "children": [
+        {"kind": "Text", "style": "hud_label", "text": "ROUNDS"},
+        {"kind": "Box", "width": "grow"},
+        {"name": "reload", "kind": "Prompt", "action": "reload", "height": 22,
+         "bind_visible": "Hud_Readings.rounds <= 5"},
+        {"name": "rounds", "kind": "Text", "style": "hud_value", "text": "{Hud_Readings.rounds:0}",
+         "bind_variant": "Hud_Readings.rounds <= 5 ? 'low' : 'normal'",
+         "bind_watch": "Hud_Readings.rounds", "events": {"on_decrease": "spent"}}
+      ]}
+    ]}
   ]
 }

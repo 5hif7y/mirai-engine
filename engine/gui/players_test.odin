@@ -76,7 +76,7 @@ players_frame :: proc(f:^Players_Fixture) {
         requests=&f.requests,effects=&f.effects,sounds=&f.sounds,gui=&f.gui,app=&f.app,
         problems=&f.problems,
     },false)
-    widgets_build(test_world_ref(w),&f.gui,&f.app,&f.problems,&f.signals)
+    widgets_build(test_world_ref(w),&f.gui,&f.app,&f.problems)
 }
 
 @(private="file")
@@ -286,6 +286,9 @@ screen_and_world_buttons_send_signals_to_live_targets :: proc(t:^testing.T) {
         } else {core.add(&w.screens,owner,UI_Screen{asset=HUD_ID})}
         test_world_settle(w)
         f.app.ui_input.pointer_absent=false
+        events:UI_Events
+        defer delete(events.items)
+        clock:=core.CLOCK_DEFAULT
         for expected,i in ([]scene_lib.Signal{
             {owner,goal,scene_lib.SIGNAL_MOVER,.Activate,2},{owner,goal,0,.Toggle,-1},
             {owner,owner,0,.Reset,-1},{owner,owner,0,.Deactivate,-1},{},
@@ -303,11 +306,17 @@ screen_and_world_buttons_send_signals_to_live_targets :: proc(t:^testing.T) {
                 players_frame(f)
                 players_frame_end(f)
             }
-            if testing.expectf(t,len(f.signals.items)==int(expected!={}),
-                "panel %v, button %d, problems %d",panel,i,f.problems.count) && expected!={} {
-                testing.expect_value(t,f.signals.items[0],expected)
+            testing.expect_value(t,len(f.signals.items),0)
+            gui_events_frame(&events,&f.gui,core.ref(&clock))
+            tick:=u64(i+1)
+            for replay in ([2]bool{false,true}) {
+                gui_events_deliver(&events,&f.gui,{tick=tick,resimulating=replay},&f.signals)
+                if testing.expectf(t,len(f.signals.items)==int(expected!={}),
+                    "panel %v, button %d, problems %d",panel,i,f.problems.count) && expected!={} {
+                    testing.expect_value(t,f.signals.items[0],expected)
+                }
+                clear(&f.signals.items)
             }
-            clear(&f.signals.items)
         }
     }
 }
@@ -357,5 +366,24 @@ markers_follow_transform_camera_and_position_without_world_panels :: proc(t:^tes
                 testing.expect(t,abs(rect.x+rect.w*0.5-400)<=1 && abs(rect.y+rect.h*0.5-200)<=1)
             }
         }
+    }
+}
+
+@(test)
+paused_clicks_do_not_send_signals_on_resume :: proc(t:^testing.T) {
+    gui:Gui
+    events:UI_Events
+    signals:scene_lib.Signal_Requests
+    defer {delete(gui.pending);delete(events.items);delete(signals.items)}
+    clock:=core.Clock{paused=true}
+    for i in 0..<3 {
+        append(&gui.pending,UI_Event{kind=.Clicked,signal={target=core.entity_make(1,1)}})
+        gui_events_frame(&events,&gui,core.ref(&clock))
+        testing.expect(t,len(gui.pending)==0 && len(events.items)==i+1)
+    }
+    clock.paused=false
+    for replay in ([2]bool{false,true}) {
+        gui_events_deliver(&events,&gui,{tick=1,resimulating=replay},&signals)
+        testing.expect(t,len(signals.items)==0 && gui.delivered_count==0)
     }
 }

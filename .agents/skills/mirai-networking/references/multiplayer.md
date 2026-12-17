@@ -156,12 +156,18 @@ flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
 ### Installed matches
 
 A shipped multiplayer build reads `mirai.play` at its root (game and release IDs in hex, then
-`host:port#hub_key_hex`, one line each). The pause menu opens the panel through
-`match_menu`, which queues visibility changes from the game frame step. The player recreates
-the world between matches. The host storage keeps the next request and the panel for that
-restart. The original scene path must outlive frame scratch. The launcher passes an invite
-by private stdin (`--match-stdin`), and `--game-id` and `--release-id` bind admission to the
-installed version. No Kai device secret goes into the game.
+`host:port#hub_key_hex`, one line each). Host storage `Match_Launch` caches the build and
+transfers one pending request across a player restart. The original scene path must outlive
+frame scratch. The launcher passes an invite by private stdin (`--match-stdin`). The
+`--game-id` and `--release-id` arguments bind admission to the installed version.
+No Kai device secret goes into the game.
+
+`Match_Menu` is transient world storage. Only world fields support writable UI bindings.
+`match_menu_step` runs during pause, consumes the action and kick flags, then refreshes the
+roster. Use the full generational connection as the list key. The host checks that handle
+before disconnecting anyone, even when a slot was reused since the click. Keep navigation
+and screen ownership in the game's `.ui`.
+See [match screens](../../../../docs/game/networking/matches.md).
 
 The launcher uses `mirai-play/2` Inspect to confirm an open public match and fetch its game, release
 and match IDs without disclosing routes or reserving a ticket. It downloads the target of

@@ -263,7 +263,7 @@ explicitly when working across projects. Builds default to
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
 | Typecheck + lints | `mirai check [<pkg...\|--all> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
 | Gameplay | `mirai play test [project] [scenario...]` or `mirai play audit [project] --ticks 60` |
-| Run tests | `mirai test [--native] [<pkg> [test\|file.odin...]]... [--list\|--failed\|--no-gpu\|--verbose\|--quiet] [-flag...]` |
+| Run tests | `mirai test [--native] [<pkg\|dir/...\|...> [test\|file.odin...]]... [--list\|--failed\|--no-gpu\|--verbose\|--quiet] [-flag...]` |
 | Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
 | RPC / Capture | `mirai rpc --project P <method> [k=v\|json] [--select c] [--wait-until c=v]` / `mirai capture [P] --out x.png [--camera N] [--reference r.png]` |
 | Perf / Images | `mirai render check` / `mirai bench compare --base main` / `mirai bench flight\|pipelines` / `mirai image ...` |
@@ -306,9 +306,8 @@ explicitly when working across projects. Builds default to
 
 ## Checks and tests
 
-`mirai check` and `mirai test` inject Mirai collections (`mirai`, `plugins`, `project`) and
-attributes. Group related packages in one call so Mirai can share preparation and manage locks.
-These commands check the CLI and generator, run focused tests, then run both CPU suites.
+Batch packages in each `mirai check` or `mirai test` call to share preparation and locks. Both
+set up Mirai collections and attributes. Tests prepare shaders and C libraries by import graph.
 
 ```sh
 ./mirai check tools/mirai cook/build
@@ -316,46 +315,34 @@ These commands check the CLI and generator, run focused tests, then run both CPU
 ./mirai test --no-gpu tools/mirai cook/build
 ```
 
-- Use the file selection during iteration and run the affected suites once at handoff. Engine
-  tests prepare only the shaders and C libraries needed by the import graph. A focused CPU test
-  such as `./mirai test --no-gpu std/math` needs no separate shader or engine build.
-- `./mirai check --all` finds tracked and new, non-ignored Odin sources outside `third_party/`,
-  `templates/` and `demo/tools/`. Check the demo content tool with its project. A check prepares
-  shaders once, sets `-define:MIRAI_TEST_SHADERS=true` and groups packages by Odin workspace
-  so each project gets its own collections and generated test worlds.
-- Lints, test builds and parallel engine CPU suites share the compiler limit. Mirai chooses it
-  from CPU and memory. On a constrained host, use `MIRAI_COMPILERS=2 ./mirai test --no-gpu std/...`
-  or set it to 1 to run one package at a time. Project tests, streaming output (`--verbose`)
-  and benchmark runs keep execution serial. Rerun failures with
-  `./mirai test --no-gpu <pkg> --failed`.
-- Each test executable also starts its own Odin test threads. To reproduce the Windows runner's
-  test concurrency locally, use
-  `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`. This runs two
-  packages at once with up to two tests per package. Changing the define rebuilds the test
-  executables.
-- **Runner (`cook/build/tests.odin`):** Engine packages compile into `bin/tests/`; project packages
-  compile via `Test` job into `<project>/.mirai/build/tests/` against editor libraries (seeing only
-  public engine `decl/`). All test binaries run with cwd = engine root and 8 MB stack
-  (`TEST_STACK_FLAG`), cached by [fingerprint](build.md#fingerprint) (including `_test.odin`). GPU
-  tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across all worktrees.
-- `mirai test std/... --list --no-gpu` lists CPU tests in packages with `*_test.odin` under
-  `std`, including the root package if present. Use `...` or `./...` for the working directory.
-  Subtrees skip hidden folders, build outputs and assets. Overlapping selections run once in
-  path order. Give a specific package before a test name or file.
-- **Selection & flags:** Validates `@(test)` names and `.odin` files before compiling (exit 2 on
-  unknown); passes `-tests:` without recompiling. Prints a 1-line summary per passing package by
-  default (`--verbose` for full runner output). `--no-gpu` skips files touching `rhi/shared_device`
-  or `rhi.device_create`; `--list` previews; `--failed` re-runs failures; `--timeout`
-  (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`) kills hung runs. Runs at `-o:minimal`, low
-  priority during measurements.
-- **CPU suites & CI:** Linux runs the shared suites. Windows and macOS ARM64 use
-  `mirai test --native --no-gpu` to discover test files built there but absent from Linux,
-  including new files before staging. On those hosts, add explicit packages or files for
-  shared tests that exercise OS-specific code, as in `.github/workflows/checks.yml`. Each
-  platform checks its complete target with `mirai check --all` so callers of platform APIs are
-  checked too. All three jobs must pass for `checks`.
-- Linux uses a GHCR image keyed by its dependency sources. On a miss a PR builds the same
-  Dockerfile locally. Only pushes to `main` that change these inputs publish the image.
+- **Checks.** `mirai check --all` includes tracked and new non-ignored Odin sources outside
+  `third_party/`, `templates/` and `demo/tools/`. Check the demo content tool with its project.
+  Checks prepare shaders once, set `-define:MIRAI_TEST_SHADERS=true` and group packages by Odin
+  workspace for project collections and generated test worlds.
+- **Selection and flags.** `mirai test std/... --list --no-gpu` previews CPU tests in `std`
+  and its subpackages. Use `...` or `./...` for the current directory. Subtrees skip hidden
+  folders, build outputs and assets. Overlapping selections run once in path order.
+  Put test names or files after a specific package. Unknown filters exit with code 2 before
+  compilation. Changing filters uses `-tests:` without rebuilding. `--no-gpu` skips files using
+  `rhi/shared_device` or `rhi.device_create`. Use `--failed` to rerun failures and `--timeout`
+  to override the hang timeout (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`).
+- **Concurrency.** `MIRAI_COMPILERS` limits lints, test builds and concurrent CPU suites.
+  Mirai uses CPU and memory to choose the default. Set it to 1 for one package at a time.
+  Project tests, benchmarks and `--verbose` runs (full output) execute serially.
+- **Runner.** `cook/build/tests.odin` builds engine tests in `bin/tests/` and project tests in
+  `<project>/.mirai/build/tests/` against editor libraries with only public engine `decl/`.
+  Tests run from the engine root with an 8 MB stack (`TEST_STACK_FLAG`) at `-o:minimal` and
+  low priority during measurements. The [fingerprint](build.md#fingerprint) includes `_test.odin`.
+  GPU tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across worktrees.
+- **CPU suites and CI.** Linux runs the shared suites. Windows and macOS ARM64 use
+  `mirai test --native --no-gpu` to find tests built there but absent from Linux, including
+  unstaged files. Add shared tests with OS-specific behavior in `.github/workflows/checks.yml`.
+  All three targets run `mirai check --all` and must pass for `checks`.
+  To reproduce the Windows runner's test concurrency locally, run
+  `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`.
+  This runs two suites with two test threads each. Changing the define rebuilds the binaries.
+- Linux uses a GHCR image keyed by dependency sources. On a miss a PR builds the same Dockerfile
+  locally. Only pushes to `main` that change these inputs publish the image.
 
 ## Paths in Git Bash
 

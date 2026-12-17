@@ -33,9 +33,10 @@ import "mirai:ui"
 // texels, parts of the import written next to <name>.prompts, its root.
 
 PROMPTS_MANIFEST :: ".prompts.json"
+PROMPTS_IMPORT_VERSION :: 1
 PROMPTS_ATLAS_MAX :: 2048
 PROMPTS_ATLAS_MIN :: 64
-PROMPTS_PADDING :: 2
+PROMPTS_PADDING :: 8 // one full texel on each side at mip 3
 
 Prompts_Entry :: struct {
     family:ui.Prompt_Family,
@@ -219,6 +220,7 @@ import_prompts :: proc(path:string,options:Import_Options={},allocator:=context.
     report_init(&report,allocator)
     w:Writer
     ok:=writer_init(&w,path,"",options,&report,allocator)
+    w.version=import_version(PROMPTS_IMPORT_VERSION)
     w.options.textures=.Uncompressed
     defer writer_close(&w)
     if ok {
@@ -261,7 +263,12 @@ prompts_write :: proc(w:^Writer,path:string,bytes:[]u8,entries:[]Prompts_Entry,o
             }
         }
         page_name:=fmt.tprintf("%s_atlas",name) if len(pages)==1 else fmt.tprintf("%s_atlas_%d",name,page)
-        jobs[page]={name=page_name,bytes=pixels,made=textures.rgba8(pixels,size.x,size.y),size=u64(len(pixels)),hash=base.hash64(pixels),srgb=true,index=page,version=import_version(0)}
+        // Extend visible RGB under transparent texels before averaging straight-alpha mips.
+        jobs[page]={
+            name=page_name,bytes=pixels,made=textures.rgba8(pixels,size.x,size.y),
+            size=u64(len(pixels)),hash=base.hash64(pixels),srgb=true,alpha_fill=1.0/255,
+            index=page,version=w.version,
+        }
     }
     parts:=make([]Part,len(pages),context.temp_allocator)
     for &job,page in jobs {
@@ -286,7 +293,7 @@ prompts_write :: proc(w:^Writer,path:string,bytes:[]u8,entries:[]Prompts_Entry,o
         row.uv={f32(place.x+PAD)/f32(size.x),f32(place.y+PAD)/f32(size.y),f32(image.width)/f32(size.x),f32(image.height)/f32(size.y)}
         row.aspect=f32(image.width)/f32(image.height)
     }
-    info:=import_info(source,name,0,u64(len(bytes)),base.hash64(bytes),0,import_version(0))
+    info:=import_info(source,name,0,u64(len(bytes)),base.hash64(bytes),0,w.version)
     if error:=asset.prompts_save(target,&w.types,{id=w.owner,images=rows,source=&info},context.temp_allocator);error!=.None {return save_failed(w,error,target),name}
     if !writer_put(w,root,target) {return false,name}
     record(w,root,name,fmt.tprintf("%d prompts of %d images in %d atlas%s",len(rows),len(images),len(pages),len(pages)==1?"":"es"))

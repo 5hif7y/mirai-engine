@@ -57,6 +57,23 @@ float4 material_preview(uint index, float2 coord) {
     return float4(studio_display(radiance), coverage);
 }
 
+// Filter in linear light over four quarter-pixel footprints. All four request
+// the same mip, so only the first tap needs to report it for streaming.
+float4 ui_image_color(uint index, float2 uv, float2 dx, float2 dy) {
+    bool quiet = texture_feedback_quiet;
+    float4 sum = float4(0.0);
+    [unroll] for (int i = 0; i < 4; ++i) {
+        float2 offset = ((i & 1) == 0 ? -0.25 : 0.25) * dx
+                      + ((i & 2) == 0 ? -0.25 : 0.25) * dy;
+        float4 c = mirai_sample_texture_grad(index, uv + offset, dx * 0.5, dy * 0.5);
+        sum += float4(c.rgb * c.a, c.a);
+        texture_feedback_quiet = true;
+    }
+    texture_feedback_quiet = quiet;
+    float3 rgb = sum.a > 0.0 ? sum.rgb / sum.a : float3(0.0);
+    return float4(linear_to_srgb(rgb), sum.a * 0.25);
+}
+
 // A node colored by a ui program, cut to its rounded corners. With an image
 // (stroke.y: its texture plus one, fill2: its part), the color of the node is
 // the image tinted by fill.
@@ -70,10 +87,7 @@ float4 ui_program_color(float2 p, Ui_Shape shape) {
     float2 uv = shape.fill2.xy + ctx.uv * shape.fill2.zw;
     float2 dx = ddx(uv), dy = ddy(uv);
     uint image = asuint(shape.stroke.y);
-    if (image != 0u) {
-        float4 c = mirai_sample_texture_grad(image - 1u, uv, dx, dy);
-        ctx.color *= float4(linear_to_srgb(c.rgb), c.a);
-    }
+    if (image != 0u) ctx.color *= ui_image_color(image - 1u, uv, dx, dy);
     ctx.time = frame.time.x;
     float4 packed[16];
     for (uint i = 0u; i < 16u; ++i) packed[i] = float4(0.0);
@@ -93,8 +107,8 @@ float4 ui_mask_color(float2 p, Ui_Shape shape) {
     float spread = shape.params.w < 0.5 ? 1.0 + max(shape.params.z, 0.0) / max(length(ddx(p)), 1e-4) : 1.0;
     float2 dx = ddx(uv) * spread, dy = ddy(uv) * spread;
     uint texture = asuint(shape.params.x);
-    float4 c = mirai_sample_texture_grad(texture & 0x3fffffffu, uv, dx, dy);
-    float mask = (texture & 0x40000000u) != 0u ? dot(linear_to_srgb(c.rgb), float3(0.2126, 0.7152, 0.0722)) * c.a : c.a;
+    float4 c = ui_image_color(texture & 0x3fffffffu, uv, dx, dy);
+    float mask = (texture & 0x40000000u) != 0u ? dot(c.rgb, float3(0.2126, 0.7152, 0.0722)) * c.a : c.a;
     float4 fill = ui_fill_color(p, shape);
     return float4(fill.a > 1e-6 ? fill.rgb / fill.a : float3(0.0), fill.a * saturate(mask) * coverage);
 }
@@ -140,10 +154,8 @@ Stage_Output main(Stage_Input input) {
         texture_feedback_quiet = true;
         output.out_color = material_preview(input.in_material & 0x7fffffffu, input.in_uv) * input.in_color;
     } else if ((input.in_material & 0x40000000u) != 0u) {
-        // An image of the texture table, filtered over the pixel and shown as
-        // the display color it stores.
-        float4 c = mirai_sample_texture_grad(input.in_material & 0x3fffffffu, input.in_uv, ddx(input.in_uv), ddy(input.in_uv));
-        output.out_color = float4(linear_to_srgb(c.rgb), c.a) * input.in_color;
+        output.out_color = ui_image_color(input.in_material & 0x3fffffffu, input.in_uv,
+                                          ddx(input.in_uv), ddy(input.in_uv)) * input.in_color;
     } else {
         output.out_color = input.in_color;
     }

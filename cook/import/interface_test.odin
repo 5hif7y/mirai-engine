@@ -142,16 +142,18 @@ prompt_images_pack_into_power_of_two_atlases :: proc(t:^testing.T) {
         }
     }
     // Four that fill a page exactly.
-    square:=[4][2]int{{60,60},{60,60},{60,60},{60,60}}
+    square:[4][2]int
+    for &size in square {size={64-2*PAD,64-2*PAD}}
     places,pages,ok:=prompts_pack(square[:],context.temp_allocator)
     testing.expectf(t,ok && len(pages)==1 && pages[0].x*pages[0].y==128*128,"%v",pages)
     check(t,square[:],places,pages)
-    // A page of half the area and a small one take fewer texels than a whole one.
+    // The Kenney pack fits 98, 21 and 2 padded images, smaller than one full page.
     sizes:=make([][2]int,121,context.temp_allocator)
     for &size in sizes {size={128,128}}
     places,pages,ok=prompts_pack(sizes,context.temp_allocator)
     if testing.expect(t,ok) {
-        testing.expectf(t,len(pages)==2 && pages[0]==[2]int{2048,1024} && pages[1]==[2]int{1024,512},"%v",pages)
+        testing.expectf(t,len(pages)==3 && pages[0]==[2]int{2048,1024} &&
+            pages[1]==[2]int{1024,512} && pages[2]==[2]int{512,256},"%v",pages)
         check(t,sizes,places,pages)
     }
     mixed:=make([][2]int,40,context.temp_allocator)
@@ -172,14 +174,19 @@ prompts_import_packs_the_images_of_a_manifest :: proc(t:^testing.T) {
     root,folder,s:=test_assets(t,"prompts")
     if folder=="" {return}
     os.make_directory_all(fmt.tprintf("%s/images",folder))
-    paint :: proc(path:string,width,height:int,color:[4]u8) {
+    paint :: proc(path:string,width,height:int,color:[4]u8,cutout:=false) {
         color:=color
         pixels:=make([]u8,width*height*4,context.temp_allocator)
         for i in 0..<width*height {copy(pixels[i*4:][:4],color[:])}
+        if cutout {
+            for y in 8..<16 {
+                for &channel in pixels[(y*width+8)*4:][:4*4] {channel=0}
+            }
+        }
         cimage.image_write(path,{pixels=pixels,width=width,height=height})
     }
     paint(fmt.tprintf("%s/images/a.png",folder),32,32,{0,200,0,255})
-    paint(fmt.tprintf("%s/images/space.png",folder),64,32,{255,255,255,128})
+    paint(fmt.tprintf("%s/images/space.png",folder),64,32,{255,255,255,128},cutout=true)
     manifest:=fmt.tprintf("%s/pad.prompts.json",folder)
     _=os.write_entire_file(manifest,transmute([]u8)string(`{"entries": [
         {"family": "Xbox", "input": "South", "image": "images/a.png"},
@@ -208,10 +215,17 @@ prompts_import_packs_the_images_of_a_manifest :: proc(t:^testing.T) {
     width,height:=int(texture.info.width),int(texture.info.height)
     testing.expect(t,texture.info.format==.RGBA8 && .Srgb in texture.info.flags && b.blob.header.owner==pack.id,"The atlas is sRGB, plain RGBA8 and a part of the pack")
     texel :: proc(texels:[]u8,width,x,y:int) -> [4]u8 {at:=(y*width+x)*4;return {texels[at],texels[at+1],texels[at+2],texels[at+3]}}
-    level:=texture.texels[texture.mips[0].offset:][:width*height*4]
+    level:=asset.texture_mip(texture,0)
     x,y:=int(space.uv.x*f32(width)),int(space.uv.y*f32(height))
     testing.expect_value(t,texel(level,width,x,y),[4]u8{255,255,255,128})
     testing.expect_value(t,texel(level,width,x-PROMPTS_PADDING,y-PROMPTS_PADDING),[4]u8{255,255,255,128}) // the padding repeats the edge, alpha straight
+    // The transparent hole keeps the keycap's RGB. At mip 3 it covers half a texel.
+    testing.expect_value(t,texel(level,width,x+8,y+8),[4]u8{255,255,255,0})
+    mip:=asset.texture_mip(texture,3)
+    testing.expect_value(t,texel(mip,width/8,x/8+1,y/8+1),[4]u8{255,255,255,64})
+    if testing.expect(t,x>=8 && y>=8) {
+        testing.expect_value(t,texel(mip,width/8,x/8-1,y/8-1),[4]u8{255,255,255,128})
+    }
     // Again: the same files and ids.
     again,again_error:=import_prompts(manifest,{store=s,root=root,documents=folder})
     testing.expect(t,again_error.code==.None && len(again.assets)==2 && again.assets[0].id==atlas.id && again.assets[1].id==pack.id && again.assets[0].kept)

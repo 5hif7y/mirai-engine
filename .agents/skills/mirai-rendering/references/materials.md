@@ -132,7 +132,8 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns), extension `Gbuffer`, glass layers, probes,
   and material points write wave-atomic min mip (raster derivatives + bias, ray cones).
   `mirai_sample_texture_level`/`mirai_texture_size` pin all mips; `mirai_load_texture` skips
-  feedback. Projected decals, particles, sky, and UI skip feedback.
+  feedback. UI images report the half-size gradients of their four taps once per pixel.
+  Particles, sky, and UI material previews skip feedback.
 - **Hysteresis & streaming:** Promotions apply immediately; demotions wait
   `TEXTURE_FEEDBACK_FRAMES` at `TEXTURE_KEEP_LEVELS` (1.25x) coarser, bounded by
   `texture_max_size` and `TEXTURE_TAIL`. Under pool pressure, unseen textures evict first, then

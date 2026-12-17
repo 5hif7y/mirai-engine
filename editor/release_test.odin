@@ -55,6 +55,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
         commands.asked_count=0
     }
     m:=project.manifest_default("Pilot")
+    m.game_id=project.game_id_new()
     for dir in ([]string{owner,ship}) {
         testing.expect(t,os.make_directory_all(dir)==nil)
         path:=project.path(dir,project.PROJECT_FILE,allocator=a)
@@ -88,7 +89,16 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     }
     status:=request(t,&s,v,"release.status")
     if !testing.expect(t,status.action=="Publish Game" && !v.can_play) {return}
-    first:=request(t,&s,v,"release.publish",{server=server,shipped=ship})
+    params:=Api_Release_Params{server=server,shipped=ship}
+    when ODIN_OS==.Darwin {params.additional[.Linux_X86_64]=ship}
+    else {
+        when ODIN_OS==.Windows {
+            unix:=project.path(ship,"Pilot",allocator=a)
+            if !testing.expect(t,os.write_entire_file(unix,"v1")==nil) {return}
+        }
+        params.additional[.Darwin_Arm64]=ship
+    }
+    first:=request(t,&s,v,"release.publish",params)
     if !testing.expect(t,v.can_play && !v.changed && !v.public) {return}
     game:=project.path(owner,"game",allocator=a)
     testing.expect(t,os.make_directory_all(game)==nil)
@@ -96,7 +106,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     changed:=request(t,&s,v,"release.status")
     testing.expect(t,changed.action=="Update Game" && v.changed && v.can_play)
     testing.expect(t,os.write_entire_file(bin,"v2")==nil)
-    second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public"})
+    second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public",drop_targets=true})
     testing.expect(t,v.public && !v.changed && second.game_id==first.game_id)
     listed:=request(t,&s,v,"release.list")
     testing.expect(t,len(listed.releases)==2 && v.count==1)

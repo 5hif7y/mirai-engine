@@ -1,5 +1,6 @@
 package project
 
+import "core:crypto"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -70,7 +71,7 @@ Source :: struct {
 Manifest :: struct {
     name:Name `mirai:"text,section=Game"`,
     version:Version `mirai:"text"`,           // of the game, major.minor.patch
-    game_id:Game_Id `mirai:"text"`, // empty until publication
+    game_id:Game_Id `mirai:"text"`, // stable across releases, empty in templates
     identifier:Identifier `mirai:"text"`,     // what the system knows the game by: a reverse domain name, as com.studio.game. Empty: none
     icon:Path `mirai:"text"`,                 // a PNG of the window of the game, relative to the project, with forward slashes. Empty: none
     thumbnail:Path `mirai:"text"`,            // a PNG the list of projects shows it with, relative to the project, with forward slashes. Empty: the view of its start scene
@@ -197,8 +198,15 @@ Error :: struct {
 
 MAX_WINDOW_SIDE :: 16384
 
+game_id_new :: proc() -> (id:Game_Id) {
+    words:[2]u64
+    for words=={} {crypto.rand_bytes(mem.ptr_to_bytes(&words))}
+    base.hex_format_u64(words[0],id[:16])
+    base.hex_format_u64(words[1],id[16:32])
+    return
+}
+
 manifest_default :: proc(name:string) -> (m:Manifest) {
-    m.game_id={}
     base.text_set(m.name[:],name)
     base.text_set(m.version[:],"0.1.0")
     m.window.width,m.window.height=1280,720

@@ -81,6 +81,13 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 
 ### Publish a game and manage devices
 
+- Keep the `game_id` in `project.mirai` across machines and releases. If it is missing, restore
+  the published ID before updating. For a new game only, generate a nonzero ID of 32 lowercase
+  hex digits. `mirai release publish` never assigns one.
+- A new public ID requires a working [Explore catalog](references/server.md#deployment).
+  The CLI checks every page for the same publisher and executable name, ignoring case,
+  directories and platform suffixes. Reuse the reported ID or pass `--allow-duplicate-name`
+  to skip the check for an intentionally separate game.
 - `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
   to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
   Publishing source to a Kai bookmark is independent of publishing a game.
@@ -95,6 +102,8 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
 - Use `--shipped DIR` for the native build and repeat `--shipped TARGET=DIR` for other builds
   (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). One signature covers all platforms.
+  Updates must include every platform on the current server head. Pass `--drop-targets` only
+  to remove all omitted platforms. Both safeguards run in the publishing client before upload.
   Each package includes `mirai.play` with both IDs and the pinned Play endpoint. Publishing
   uses `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351.
 - `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the

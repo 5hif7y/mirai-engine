@@ -1,10 +1,12 @@
 package build
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
 import ka "mirai:cook/kai"
+import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:kai"
 import "mirai:kai/remote"
@@ -29,6 +31,58 @@ release_play_endpoint :: proc(server:string,service:="") -> (string,kai.Key,bool
     if endpoint=="" {endpoint,_=os.lookup_env("MIRAI_PLAY_SERVICE",context.temp_allocator)}
     if endpoint=="" {endpoint=fmt.tprintf("%s:7351",address[:port])}
     return endpoint,key,wire.play_service_valid(endpoint)
+}
+
+release_entry_name :: proc(entry:string) -> string {
+    rest:=entry
+    for part in strings.split_iterator(&rest,"/") {
+        if len(part)>4 {
+            suffix:=part[len(part)-4:]
+            if strings.equal_fold(suffix,".app") ||
+               rest=="" && strings.equal_fold(suffix,".exe") {return part[:len(part)-4]}
+        }
+        if rest=="" {return part}
+    }
+    return ""
+}
+
+release_catalog_url :: proc(server,service:string) -> string {
+    official :: "https://mirai.net.ar/api/v1/games"
+    address,_,ok:=kai.server_parse(server)
+    if !ok || !wire.play_service_valid(address) {return ""}
+    if service=="" {
+        host:=address[:strings.last_index_byte(address,':')]
+        if host==kai.OFFICIAL_HOST {return official}
+        return fmt.tprintf("https://%s/api/v1/games",host)
+    }
+    if !wire.play_service_valid(service) {return ""}
+    host:=service[:strings.last_index_byte(service,':')]
+    local:=host=="127.0.0.1" || host=="[::1]" || host=="localhost"
+    return fmt.tprintf("%s://%s/api/v1/games",local?"http":"https",service)
+}
+
+release_catalog_fetch :: proc(url:string,detail:=false) -> []u8 {
+    if url=="" {return nil}
+    r,data,_,e:=subprocess.exec({command={shaders.system_tool("curl"),"-q","--fail",
+        "--silent","--globoff","--max-time",detail?"3":"15",
+        "--max-filesize",detail?"131072":"12582912",url}},context.temp_allocator)
+    if e!=nil || r.exit_code!=0 {return nil}
+    return data
+}
+
+release_catalog_read :: proc(data:[]u8,server,after:string) -> (kai.Public_Catalog,string) {
+    bad :: "Invalid public catalog."
+    a:=context.temp_allocator
+    catalog:kai.Public_Catalog
+    key:kai.Key
+    if json.unmarshal(data,&catalog,allocator=a)!=nil ||
+       !kai.hex_parse(catalog.key,key[:]) || key=={} {return {},bad}
+    if _,pinned,ok:=kai.server_parse(server);!ok || pinned!=key {
+        return {},"Catalog key does not match the configured server."
+    }
+    if len(catalog.games)>kai.CATALOG_PAGE_SIZE || catalog.next!="" &&
+       (!kai.catalog_cursor_valid(catalog.next) || after!="" && catalog.next>=after) {return {},bad}
+    return catalog,""
 }
 
 Release_Install :: struct {

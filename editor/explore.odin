@@ -8,17 +8,14 @@ import "core:strings"
 import "core:sync"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
-import "mirai:cook/shaders"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
-import wire "mirai:net"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
-import "mirai:std/subprocess"
 import "mirai:ui"
 
 Explore_Game :: struct {
@@ -60,16 +57,9 @@ explore_cover :: proc(row:^Explore_Game,data:[]u8) {
 explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
     bad :: "Invalid public catalog. Try Refresh."
     a:=context.temp_allocator
-    catalog:vcs.Public_Catalog
-    key:vcs.Key
-    if json.unmarshal(data,&catalog,allocator=a)!=nil ||
-       !vcs.hex_parse(catalog.key,key[:]) || key=={} {return bad}
     server:=q.params.server
-    if _,pinned,ok:=vcs.server_parse(server);!ok || pinned!=key {
-        return "Catalog key does not match the server in Settings."
-    }
-    if len(catalog.games)>vcs.CATALOG_PAGE_SIZE || catalog.next!="" &&
-       (!vcs.catalog_cursor_valid(catalog.next) || q.after!="" && catalog.next>=q.after) {return bad}
+    catalog,why:=build.release_catalog_read(data,server,q.after)
+    if why!="" {return why}
     rows,e:=make([dynamic]Explore_Game,len(catalog.games),a)
     if e!=nil {return "Not enough memory to open the catalog."}
     targets:=vcs.RELEASE_TARGETS
@@ -97,9 +87,9 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
                 }
             }
             if !found {continue games}
-            if row.title=="" {row.title=strings.trim_suffix(item.entry,".exe")}
+            if row.title=="" {row.title=build.release_entry_name(item.entry)}
             if item.target==targets[build.release_target()] {
-                row.title=strings.trim_suffix(item.entry,".exe")
+                row.title=build.release_entry_name(item.entry)
                 row.available=true
                 mb:=f64(item.size)/1e6
                 row.install_tip=fmt.tprintf("Install and play   ·   %.1f MB",mb)
@@ -119,32 +109,6 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
     return ""
 }
 
-@(private)
-explore_url :: proc(server,service:string) -> string {
-    official :: "https://mirai.net.ar/api/v1/games"
-    address,_,ok:=vcs.server_parse(server)
-    if !ok || !wire.play_service_valid(address) {return ""}
-    if service=="" {
-        host:=address[:strings.last_index_byte(address,':')]
-        if host==vcs.OFFICIAL_HOST {return official}
-        return fmt.tprintf("https://%s/api/v1/games",host)
-    }
-    if !wire.play_service_valid(service) {return ""}
-    host:=service[:strings.last_index_byte(service,':')]
-    local:=host=="127.0.0.1" || host=="[::1]" || host=="localhost"
-    return fmt.tprintf("%s://%s/api/v1/games",local?"http":"https",service)
-}
-
-@(private)
-explore_fetch :: proc(url:string,detail:=false) -> []u8 {
-    if url=="" {return nil}
-    r,data,_,e:=subprocess.exec({command={shaders.system_tool("curl"),"-q","--fail",
-        "--silent","--globoff","--max-time",detail?"3":"15",
-        "--max-filesize",detail?"131072":"12582912",url}},context.temp_allocator)
-    if e!=nil || r.exit_code!=0 {return nil}
-    return data
-}
-
 // An invitation can install a game before Explore has ever opened.
 @(private)
 match_cover :: proc(p:Api_Account_Params) {
@@ -155,9 +119,9 @@ match_cover :: proc(p:Api_Account_Params) {
     if row.thumbnail!=0 {return}
     a:=context.temp_allocator
     service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
-    url:=explore_url(p.server,service)
+    url:=build.release_catalog_url(p.server,service)
     if url=="" {return}
-    data:=explore_fetch(fmt.tprintf("%s/%s",url,p.game_id),true)
+    data:=build.release_catalog_fetch(fmt.tprintf("%s/%s",url,p.game_id),true)
     game:vcs.Public_Game_Detail
     _,key,ok:=vcs.server_parse(p.server)
     if !ok || len(data)==0 || json.unmarshal(data,&game,allocator=a)!=nil ||
@@ -172,10 +136,10 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         root:=build.release_default_root()
         defer if q.next=="" && q.after=="" {explore_local_games(q,root)}
         service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
-        url:=explore_url(q.params.server,service)
+        url:=build.release_catalog_url(q.params.server,service)
         if url=="" {return "Check the server in Settings and the catalog address."}
         if q.after!="" {url=fmt.tprintf("%s?after=%s",url,q.after)}
-        data:=explore_fetch(url)
+        data:=build.release_catalog_fetch(url)
         if len(data)==0 {return "Cannot load public games. Try Refresh."}
         return explore_read(q,data,root)
     }

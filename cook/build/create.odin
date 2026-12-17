@@ -81,6 +81,7 @@ project_create :: proc(template,folder,name:string) -> Create_Error {
     file:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
     m,error:=project.manifest_read(file)
     if error.code!=.None {return .Manifest_Failed}
+    m.game_id=project.game_id_new()
     title:=name!=""?name:root[strings.last_index_byte(root,'/')+1:]
     if !base.text_set(m.name[:],title) || project.manifest_write(file,&m).code!=.None {return .Manifest_Failed}
     return .None

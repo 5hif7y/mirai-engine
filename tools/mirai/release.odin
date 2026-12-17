@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -22,7 +23,7 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:store"
 
-RELEASE_USAGE :: "release status | publish [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
+RELEASE_USAGE :: "release status | publish [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] [--drop-targets] [--allow-duplicate-name] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
 
 RELEASE_NET_VERSION :: wire.TRANSPORT_VERSION
 
@@ -30,7 +31,7 @@ Release_Options :: struct {
     server,visibility,shipped,release,install_root:string,
     additional:[kai.Release_Target]string,
     play_service:string,
-    no_launch:bool,
+    no_launch,drop_targets,allow_duplicate_name:bool,
 }
 
 Release_State :: struct {
@@ -65,6 +66,8 @@ release_parse :: proc(args:[]string) -> (verb,owner,machine:string,p:Release_Opt
     folder:="."
     for ;i<len(args);i+=1 {
         flag:=args[i]
+        if flag=="--drop-targets" && verb=="publish" {p.drop_targets=true;continue}
+        if flag=="--allow-duplicate-name" && verb=="publish" {p.allow_duplicate_name=true;continue}
         if flag=="--no-launch" && verb=="play" {p.no_launch=true;continue}
         i+=1
         if i>=len(args) || args[i]=="" || strings.has_prefix(args[i],"--") {return}
@@ -129,8 +132,8 @@ cmd_release :: proc(root:string,args:[]string) -> int {
                     fmt.eprintln("Editor no longer owns this project")
                     return 1
                 }
-                params,err:=json.marshal(p,allocator=context.temp_allocator)
-                if err!=nil {return 1}
+                params,encoded:=serial.text_encode(p,.Line,context.temp_allocator)
+                if !encoded {fmt.eprintln("Cannot encode release options");return 1}
                 out,failure,done:=rpc_call_waiting(c,fmt.tprintf("release.%s",verb),string(params),2)
                 if !done {return rpc_fail(failure)}
                 return rpc_print(out,false)
@@ -230,6 +233,10 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     scratch:=project.path(owner,".mirai",allocator=a)
     path:=project.path(scratch,"release_state.json",allocator=a)
     game_id:=strings.clone(base.text_get(manifest.game_id[:]),a)
+    if game_id=="" && verb!="status" {
+        return {},"project.mirai has no game_id. Reuse the published game's ID to update it, "+
+                  "or generate 32 random lowercase hex digits for a new game."
+    }
     state:Release_State
     if data,e:=os.read_entire_file(path,a);e==nil {
         if json.unmarshal(data,&state,allocator=a)!=nil {
@@ -250,8 +257,9 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     if p.release!="" || verb=="rollback" {
         if !kai.hex_parse(p.release,id[:]) || id=={} {return {},"Expected a 32-hex release ID"}
     }
-    if game_id=="" && verb!="publish" {return {},"Publish Game first"}
-    if game_id!="" && (!kai.hex_parse(game_id,game[:]) || game=={}) {return {},"Invalid game ID"}
+    if !kai.hex_parse(game_id,game[:]) || game=={} {
+        return {},"project.mirai needs a nonzero game_id of 32 lowercase hex digits."
+    }
     if _,_,ok:=kai.server_parse(state.server);!ok {
         return {},"Pass --server host:port#key or set MIRAI_KAI_SERVER"
     }
@@ -265,14 +273,6 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     session:remote.Session
     l:=&session
     if verb=="publish" {
-        if game_id=="" {
-            crypto.rand_bytes(game[:])
-            state.game_id=release_hex(game[:])
-            base.text_set(manifest.game_id[:],state.game_id)
-            if e:=project.manifest_write(file,&manifest);e.code!=.None {
-                return {},project_error_text(owner,e)
-            }
-        }
         if p.visibility!="" {state.visibility=p.visibility}
         if e:=release_publish_game(root,owner,scratch,game,identity,p,&state);e!="" {
             return {},e
@@ -384,12 +384,84 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     }
     // Unbound pilot devices get their key-derived principal from the signer.
     if e:=kai.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
+    if why:=release_publish_check(&l,state.server,&m,p);why!="" {return why}
     state.last_inputs_digest=inputs
     stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
     if err:=release_upload_archives(&l,&m,archives);err!=.None {
         os.remove(stamp)
         return fmt.tprintf("Publish failed: %s %s",kai.error_text(err),l.why)
+    }
+    return ""
+}
+
+release_duplicate :: proc(m:^kai.Release_Manifest,server:string) -> (kai.Game_Id,string) {
+    service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
+    url:=build.release_catalog_url(server,service)
+    if url=="" {return {},"Check the server and MIRAI_CATALOG_SERVICE."}
+    cursor:[48]u8
+    for {
+        // Each page can include up to 100 full thumbnails.
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+        after:=base.text_get(cursor[:])
+        page:=url
+        if after!="" {page=fmt.tprintf("%s?after=%s",url,after)}
+        data:=build.release_catalog_fetch(page)
+        if len(data)==0 {return {},"Cannot load the public catalog. Check MIRAI_CATALOG_SERVICE."}
+        catalog,why:=build.release_catalog_read(data,server,after)
+        if why!="" {return {},why}
+        for game in catalog.games {
+            id:kai.Game_Id
+            publisher:kai.Principal_Id
+            if !kai.hex_parse(game.game_id,id[:]) || id=={} ||
+               !kai.hex_parse(game.publisher,publisher[:]) || publisher=={} ||
+               len(game.artifacts)==0 || len(game.artifacts)>len(m.artifacts) {
+                return {},"Invalid public game in catalog."
+            }
+            if publisher!=m.publisher || id==m.game_id {continue}
+            for item in game.artifacts {
+                name:=build.release_entry_name(item.entry)
+                if name=="" {return {},"Invalid public game entry in catalog."}
+                for &a in m.artifacts[:m.artifact_count] {
+                    if strings.equal_fold(name,build.release_entry_name(base.text_get(a.entry[:]))) {
+                        return id,""
+                    }
+                }
+            }
+        }
+        if catalog.next=="" {return {},""}
+        copy(cursor[:],catalog.next)
+    }
+}
+
+release_publish_check :: proc(l:^remote.Session,server:string,m:^kai.Release_Manifest,
+                              p:Release_Options) -> string {
+    head,e:=remote.release_get(l,m.game_id)
+    if e==.Missing {
+        if m.visibility!=.Public || p.allow_duplicate_name {return ""}
+        other,why:=release_duplicate(m,server)
+        if why!="" {return fmt.tprintf("Cannot check public game names. %s",why)}
+        if other!={} {
+            return fmt.tprintf("You already publish a public game with this name. "+
+                "Reuse game_id %s in project.mirai to update it, or pass "+
+                "--allow-duplicate-name for a separate game.",release_hex(other[:]))
+        }
+        return ""
+    }
+    if e!=.None {return fmt.tprintf("Cannot check current release: %s %s",kai.error_text(e),l.why)}
+    if p.drop_targets {return ""}
+    targets:bit_set[kai.Release_Target]
+    for &item in m.artifacts[:m.artifact_count] {targets+={item.target}}
+    names:=kai.RELEASE_TARGETS
+    missing:=""
+    for &item in head.artifacts[:head.artifact_count] {
+        if item.target not_in targets {
+            missing=fmt.tprintf("%s --shipped %s=<dir>",missing,names[item.target])
+        }
+    }
+    if missing!="" {
+        return fmt.tprintf("Missing published targets. Include them with%s or pass "+
+                           "--drop-targets to remove them.",missing)
     }
     return ""
 }

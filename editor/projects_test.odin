@@ -334,6 +334,7 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
     s:=Session{projects=p,engine_root=engine,store=opened}
     projects_show(&s)
     Case :: struct {name:string,kai:bool}
+    previous:project.Game_Id
     for c in ([]Case{{"checked",true},{"unchecked",false}}) {
         projects_new_start(&s)
         testing.expect(t,p.kai,"Version control (Kai) starts checked")
@@ -342,7 +343,10 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
         p.location_length=copy(p.location[:],root)
         made,message:=projects_make(&s)
         if !testing.expectf(t,message=="","%s: %s",c.name,message) {continue}
-        testing.expect(t,os.is_file(project.path(made,project.PROJECT_FILE,allocator=context.temp_allocator)))
+        file:=project.path(made,project.PROJECT_FILE,allocator=context.temp_allocator)
+        manifest,e:=project.manifest_read(file)
+        testing.expect(t,e.code==.None && manifest.game_id!={} && manifest.game_id!=previous)
+        previous=manifest.game_id
         testing.expectf(t,ka.project_exists(made)==c.kai,"%s: a Kai workspace is %v",c.name,c.kai)
     }
 }
@@ -783,7 +787,7 @@ explore_catalog_rows :: proc(t:^testing.T) {
         "publisher":"%s","handle":"alice","thumbnail":"invalid","artifacts":[{{"target":"windows_x86_64","entry":"Pilot.exe",
         "size":2000000,"digest":""}}]}}]}}`,key,key,key,key,key)
     q.params.server=vcs.OFFICIAL_SERVER
-    testing.expect_value(t,explore_url(q.params.server,""),"https://mirai.net.ar/api/v1/games")
+    testing.expect_value(t,build.release_catalog_url(q.params.server,""),"https://mirai.net.ar/api/v1/games")
     testing.expect(t,explore_read(&q,transmute([]u8)input,"")!="")
     server:=fmt.tprintf("hub.example:7350#%s%s",key,key)
     q.params.server=server
@@ -806,9 +810,9 @@ explore_catalog_rows :: proc(t:^testing.T) {
     testing.expect(t,len(q.games)==1 && q.games[0].params.server==server && q.games[0].title=="Pilot")
     q.params.server=vcs.server_text("other.example:7350",{0=1},context.temp_allocator)
     testing.expect(t,explore_read(&q,transmute([]u8)input,"")!="")
-    testing.expect_value(t,explore_url(server,""),"https://hub.example/api/v1/games")
-    testing.expect_value(t,explore_url(server,"127.0.0.1:8090"),"http://127.0.0.1:8090/api/v1/games")
-    testing.expect_value(t,explore_url(server,"bad/path:80"),"")
+    testing.expect_value(t,build.release_catalog_url(server,""),"https://hub.example/api/v1/games")
+    testing.expect_value(t,build.release_catalog_url(server,"127.0.0.1:8090"),"http://127.0.0.1:8090/api/v1/games")
+    testing.expect_value(t,build.release_catalog_url(server,"bad/path:80"),"")
 }
 
 @(test)

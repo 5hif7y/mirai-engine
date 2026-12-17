@@ -189,3 +189,14 @@ installed_game_keeps_its_lock_across_launch_until_exit :: proc(t:^testing.T) {
     defer workspace.lock_release(&again)
     testing.expect(t,problem2=="" && again.held)
 }
+
+@(test)
+release_entry_names :: proc(t:^testing.T) {
+    for c in ([]struct{entry,name:string}{
+        {"Pilot","Pilot"},{"bin/Pilot.exe","Pilot"},{"PILOT.EXE","PILOT"},
+        {"apps/Pilot.app/Contents/MacOS/launcher","Pilot"},{"Pilot.APP","Pilot"},
+        {"tools.exe/bin/game.v2","game.v2"},
+    }) {
+        testing.expect_value(t,release_entry_name(c.entry),c.name)
+    }
+}

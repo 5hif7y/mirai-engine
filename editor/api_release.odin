@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "mirai:editor/api"
+import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/subprocess"
 
@@ -11,6 +12,10 @@ Api_Release_Params :: struct {
     server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, MIRAI_KAI_SERVER or the official server"`,
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
     shipped:string `mirai:"optional,label=Publish a previously shipped directory instead of building"`,
+    additional:[vcs.Release_Target]string `mirai:"optional,label=Extra shipped directories in Linux, Windows and macOS order"`,
+    play_service:string `mirai:"optional,label=Play service host and port"`,
+    drop_targets:bool `mirai:"optional,label=Remove previously published platforms omitted from this update"`,
+    allow_duplicate_name:bool `mirai:"optional,label=Publish a separate public game with the same name"`,
     release:string `mirai:"optional,label=Release ID for play or rollback. Play defaults to the head"`,
     install_root:string `mirai:"optional,label=Parent folder for installs and saves"`,
     no_launch:bool `mirai:"optional,label=Install and verify without launching"`,
@@ -85,6 +90,13 @@ api_release :: proc(s:^Session,call:^api.Call) {
     if p.server!="" {append(&command,"--server",p.server)}
     if p.visibility!="" {append(&command,"--visibility",p.visibility)}
     if p.shipped!="" {append(&command,"--shipped",p.shipped)}
+    names:=vcs.RELEASE_TARGETS
+    for dir,target in p.additional {
+        if dir!="" {append(&command,"--shipped",fmt.tprintf("%s=%s",names[target],dir))}
+    }
+    if p.play_service!="" {append(&command,"--play-service",p.play_service)}
+    if p.drop_targets {append(&command,"--drop-targets")}
+    if p.allow_duplicate_name {append(&command,"--allow-duplicate-name")}
     if p.release!="" && verb!="rollback" {append(&command,"--release",p.release)}
     if p.install_root!="" {append(&command,"--install-root",p.install_root)}
     if p.no_launch {append(&command,"--no-launch")}
@@ -125,9 +137,6 @@ release_finish :: proc(s:^Session,v:^Release_View,call:^api.Call) -> bool {
         if why=="" {why=fmt.tprintf("Game release failed (%v, exit %d)",err,state.exit_code)}
     } else if v.overflow || json.unmarshal(v.output[:v.used],&result,allocator=a)!=nil {
         why="Invalid response from mirai release. Rebuild the CLI."
-    }
-    if v.verb=="publish" && s.settings_project.loaded && !s.settings_project.unsaved {
-        settings_project_load(s)
     }
     if why!="" {
         if call!=nil {api.call_fail(call,api.SERVER_ERROR,why)} else {notify(s,why)}

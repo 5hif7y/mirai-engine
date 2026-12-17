@@ -735,6 +735,16 @@ plugins_order_without_memory_fails_whole :: proc(t:^testing.T) {
 
 @(test)
 manifest_game_id :: proc(t:^testing.T) {
+    m:=manifest_default("Pilot")
+    testing.expect(t,m.game_id=={})
+    previous:Game_Id
+    for _ in 0..<8 {
+        m.game_id=game_id_new()
+        testing.expect(t,m.game_id!=previous && m.game_id!={} && m.game_id[32]==0)
+        testing.expect(t,base.text_get(m.game_id[:])!="00000000000000000000000000000000")
+        testing.expect_value(t,manifest_validate(&m).code,Error_Code.None)
+        previous=m.game_id
+    }
     for id in ([]string{"","0123456789abcdef0123456789abcdef","01",
                       "0123456789abcdef0123456789abcdeF","0123456789abcdef0123456789abcdeg",
                       "0123456789abcdef0123456789abcdef0"}) {

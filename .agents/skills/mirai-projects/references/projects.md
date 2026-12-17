@@ -49,6 +49,9 @@ unknown fields error).
   commit; `catalog` tracks catalog commit; managed by `mirai plugin`), `window`, `build`
   (`optimization`/`debug` for `editor`/`play`; shipped game always `-o:speed`; `compression` empty
   = MDC3 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).
+- `mirai new` and the editor assign a fresh `game_id` when copying a template. Leave the ID
+  empty in templates. Preserve it in the project for
+  [game releases](../../mirai-kai/SKILL.md#publish-a-game-and-manage-devices).
 - **Plugin fields:** `dependencies`, `test_dependencies` (test-only imports, never auto-active),
   `parts`, `development` (omitted from `shipped_world`; reaching it fails `Engine_Time_Code`),
   `automatic` (auto-activates when all dependencies are active; forbidden in `project.mirai`),

@@ -25,13 +25,17 @@ mirai_new_makes_a_kai_workspace_unless_told_no_kai :: proc(t:^testing.T) {
     }
     // A command lives as long as the process: what it keeps goes with the test's temp memory.
     context.allocator=context.temp_allocator
+    previous:project.Game_Id
     for c in cases {
         made:=project.path(folder,c.name,allocator=context.temp_allocator)
         args:=make([dynamic]string,context.temp_allocator)
         append(&args,made)
         append(&args,..c.args)
         if !testing.expectf(t,cmd_new(root,args[:])==0,"mirai new %s",c.name) {continue}
-        testing.expect(t,os.exists(project.path(made,project.PROJECT_FILE,allocator=context.temp_allocator)))
+        file:=project.path(made,project.PROJECT_FILE,allocator=context.temp_allocator)
+        manifest,e:=project.manifest_read(file)
+        testing.expect(t,e.code==.None && manifest.game_id!={} && manifest.game_id!=previous)
+        previous=manifest.game_id
         testing.expectf(t,kai_assets.project_exists(made)==c.kai,"%s: a Kai workspace is %v",c.name,c.kai)
     }
 }

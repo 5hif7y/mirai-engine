@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
@@ -21,6 +22,7 @@ release_local_game :: proc(t:^testing.T) {
     machine:=project.path(folder,"store",allocator=a)
     install:=project.path(folder,"installed",allocator=a)
     m:=project.manifest_default("Pilot")
+    m.game_id=project.game_id_new()
     for dir in ([]string{owner,ship}) {
         testing.expect(t,os.make_directory_all(dir)==nil)
         path:=project.path(dir,project.PROJECT_FILE,allocator=a)
@@ -28,10 +30,17 @@ release_local_game :: proc(t:^testing.T) {
     }
     sv:hub.Server
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
-        root=project.path(folder,"server",allocator=a)})
+        http_addr="127.0.0.1:0",root=project.path(folder,"server",allocator=a)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    service,configured_service:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
+    address:=fmt.tprintf("127.0.0.1:%d",sv.http.port)
+    if !testing.expect(t,os.set_env("MIRAI_CATALOG_SERVICE",address)==nil) {return}
+    defer {
+        if configured_service {os.set_env("MIRAI_CATALOG_SERVICE",service)}
+        else {os.unset_env("MIRAI_CATALOG_SERVICE")}
+    }
     exe:="Pilot"+project.EXECUTABLE_SUFFIX
     bin:=project.path(ship,exe,allocator=a)
     testing.expect(t,os.write_entire_file(bin,"one",os.perm(0o755))==nil)
@@ -45,8 +54,52 @@ release_local_game :: proc(t:^testing.T) {
         testing.expectf(t,why=="","%s: %s",verb,why)
         return r
     }
+    file:=project.path(owner,project.PROJECT_FILE,allocator=a)
+    for text in ([]string{`{"name":"Pilot"}`,`{"name":"Pilot","game_id":""}`}) {
+        if !testing.expect(t,os.write_entire_file(file,text)==nil) {return}
+        _,problem:=release_run("",owner,machine,"publish",{server=server,shipped=ship})
+        unchanged,err:=os.read_entire_file(file,a)
+        testing.expectf(t,strings.contains(problem,"project.mirai has no game_id") &&
+                        err==nil && string(unchanged)==text,"%s: %s",text,problem)
+    }
+    if !testing.expect(t,project.manifest_write(file,&m).code==.None) {return}
     first:=run(t,owner,machine,"publish","--shipped",ship,"--server",server,"--visibility","public")
     if !testing.expect(t,len(first.game_id)==32 && first.can_play) {return}
+    testing.expect_value(t,first.game_id,base.text_get(m.game_id[:]))
+    copy_root:=project.path(folder,"copy",allocator=a)
+    if !testing.expect(t,os.make_directory_all(copy_root)==nil) {return}
+    copy_file:=project.path(copy_root,project.PROJECT_FILE,allocator=a)
+    other_machine:=project.path(folder,"other-machine",allocator=a)
+    copy_ship:=project.path(folder,"other-ship",allocator=a)
+    if !testing.expect(t,os.make_directory_all(copy_ship)==nil) {return}
+    alternate:=project.manifest_default("PILOT")
+    alternate_file:=project.path(copy_ship,project.PROJECT_FILE,allocator=a)
+    alternate_bin:=project.path(copy_ship,"PILOT"+project.EXECUTABLE_SUFFIX,allocator=a)
+    if !testing.expect(t,project.manifest_write(alternate_file,&alternate).code==.None &&
+        os.write_entire_file(alternate_bin,"copy",os.perm(0o755))==nil) {return}
+    Case :: struct {machine,visibility,flag:string,refused:bool}
+    for c in ([]Case{
+        {machine,"public","",true},
+        {machine,"public","--drop-targets",true},
+        {other_machine,"public","",false},
+        {machine,"private","",false},
+        {machine,"public","--allow-duplicate-name",false},
+    }) {
+        other:=m
+        other.game_id=project.game_id_new()
+        if !testing.expect(t,project.manifest_write(copy_file,&other).code==.None) {return}
+        args:=[]string{"publish","--server",server,"--visibility",c.visibility,"--shipped",copy_ship,c.flag}
+        _,_,_,options,ok:=release_parse(args[:c.flag==""?len(args)-1:len(args)])
+        if !testing.expect(t,ok) {return}
+        result,problem:=release_run("",copy_root,c.machine,"publish",options)
+        if c.refused {
+            testing.expectf(t,strings.contains(problem,first.game_id) &&
+                strings.contains(problem,"--allow-duplicate-name"),"%v: %s",c,problem)
+        } else {
+            testing.expectf(t,problem=="" && result.game_id==base.text_get(other.game_id[:]),
+                            "%v: %s",c,problem)
+        }
+    }
     initial:=run(t,owner,machine,"play","--install-root",install,"--no-launch")
     first_meta,read_err:=os.read_entire_file(project.path(initial.installed_dir,"mirai.play",allocator=a),a)
     endpoint,key,configured:=build.release_play_endpoint(server)
@@ -79,7 +132,11 @@ release_local_game :: proc(t:^testing.T) {
         _,_,_,_,ok:=release_parse({"publish","--shipped",extra,"--shipped",bad})
         testing.expect(t,!ok)
     }
+    third:="darwin_arm64" if ODIN_OS!=.Darwin else "linux_x86_64"
+    unix:=other if ODIN_OS==.Windows else ship
+    third_build:=fmt.tprintf("%s=%s",third,unix)
     second:=run(t,owner,machine,"publish","--shipped",extra,"--shipped",ship,
+                "--shipped",third_build,
                 "--play-service","localhost:9123")
     testing.expect(t,second.game_id==first.game_id && second.release_id!=first.release_id)
     testing.expect(t,!second.update_needed && !os.exists(project.path(ship,"mirai.play",allocator=a)))
@@ -126,10 +183,20 @@ release_local_game :: proc(t:^testing.T) {
         preserved=err==nil && string(old)=="local"
     }
     testing.expect(t,preserved,"A repair preserves local files outside the signed installation")
+    for visibility in ([]string{"public","private"}) {
+        _,problem:=release_run("",owner,machine,"publish",
+            {shipped=ship,visibility=visibility,allow_duplicate_name=true})
+        testing.expectf(t,strings.contains(problem,fmt.tprintf("--shipped %s=<dir>",target)) &&
+            strings.contains(problem,fmt.tprintf("--shipped %s=<dir>",third)) &&
+            strings.contains(problem,"--drop-targets"),"%s: %s",visibility,problem)
+        testing.expect_value(t,run(t,owner,machine,"list").release_id,second.release_id)
+    }
+    dropped:=run(t,owner,machine,"publish","--drop-targets","--shipped",ship)
+    testing.expect(t,dropped.game_id==first.game_id && dropped.release_id!=second.release_id)
     back:=run(t,owner,machine,"rollback",first.release_id)
     testing.expect(t,back.release_id==first.release_id && back.update_needed)
     list:=run(t,owner,machine,"list")
-    testing.expect(t,list.release_id==first.release_id && len(list.releases)==2)
+    testing.expect(t,list.release_id==first.release_id && len(list.releases)==3)
     testing.expect(t,!ka.project_exists(owner))
 }
 
@@ -140,6 +207,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     owner:=project.path(root,"project",allocator=a)
     ship:=project.path(root,"ship",allocator=a)
     manifest:=project.manifest_default("Pilot")
+    manifest.game_id=project.game_id_new()
     for dir in ([]string{owner,ship}) {
         if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
         path:=project.path(dir,project.PROJECT_FILE,allocator=a)

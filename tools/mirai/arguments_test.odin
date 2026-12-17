@@ -11,6 +11,9 @@ import "mirai:std/base"
 every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
     Case :: struct {args:[]string,code:int}
     cases:=[]Case{
+        {{"release","publish","--help"},0},
+        {{"release","play","--drop-targets"},2},
+        {{"release","list","--allow-duplicate-name"},2},
         {{"new","--help"},0},
         {{"new","x","-h"},0},
         {{"worktree","new","x","--help"},0},

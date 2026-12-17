@@ -1291,3 +1291,75 @@ custom_nodes_build_scoped_buttons_with_focus_and_clicks_during_layout :: proc(t:
     test_frame(&ctx,&input,test_game_build,&s)
     testing.expect(t,!s.result.animating)
 }
+
+@(test)
+nested_slices_refresh_each_outer_element_independently :: proc(t:^testing.T) {
+    Group :: struct {items:[]i32}
+    State :: struct {groups:[2]Group}
+    state:State
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    s.schema.unsized=true
+    index,ok:=serial.schema_add(&s.schema,State)
+    if !testing.expect(t,ok) {return}
+    host:=test_host(&s.host,&s.schema,index,&state)
+    outer:=tree_node(&s.tree,-1,{kind=.List,bind_items="Test.groups"})
+    inner:=tree_node(&s.tree,outer,{kind=.List,bind_items="items",count=3})
+    tree_node(&s.tree,inner,{kind=.Text,text="{.:0}"})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,host)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    a,b:=[3]i32{1,2,3},[3]i32{4,5,6}
+    Case :: struct {stamp:u64,left,right:int,first:i32}
+    for c in ([]Case{{0,1,3,1},{0,3,1,1},{1,2,2,1},{1,2,2,7},{1,0,2,7}}) {
+        s.host.stamp=c.stamp
+        a[0]=c.first
+        state.groups[0].items,state.groups[1].items=a[:c.left],b[:c.right]
+        changed,_:=tree_values_refresh(&s.instance,host,0)
+        testing.expectf(t,changed,"%v",c)
+        idle,_:=tree_values_refresh(&s.instance,host,0)
+        testing.expectf(t,!idle,"%v",c)
+        test_frame(&ctx,&input,test_game_build,&s)
+        painted:=0
+        for p in ctx.paints[:ctx.paint_count] {if p.text!="" {painted+=1}}
+        testing.expectf(t,painted==c.left+c.right && test_paint(&ctx,"0")==nil,"%v",c)
+        testing.expect(t,(test_paint(&ctx,"7")!=nil)==(c.first==7 && c.left>0))
+    }
+}
+
+@(test)
+culled_markers_only_play_show_when_projected :: proc(t:^testing.T) {
+    s:Test_Game
+    test_game_init(t,&s)
+    defer test_game_destroy(&s)
+    State :: struct {target:base.Entity}
+    state:State
+    index,_:=serial.schema_add(&s.schema,State)
+    host:=test_host(&s.host,&s.schema,index,&state)
+    loud:Node_Style
+    loud.sounds[.Show]={1,1}
+    style,_:=tree_style(&s.tree,loud)
+    show:=anim_tween(&s.tree.anims,.Opacity,{0,0,0,0},{1,0,0,0},0.5,.Linear)
+    anims,_:=tree_anim_set(&s.tree,{shown=show})
+    tree_node(&s.tree,-1,{kind=.WorldMarker,bind_target="Test.target",style=style,anims=anims})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,host)) {return}
+    ctx:Context
+    test_game_context(t,&ctx,&s)
+    defer context_destroy(&ctx)
+    ctx.game.marker=proc(user:rawptr,target:base.Entity,point:[3]f32,m:Marker) ->
+        (Marker_Point,bool) {
+        return {viewport={0,0,400,300},opacity=1},target==1
+    }
+    input:=test_input()
+    for c in ([]struct{target:base.Entity,sounds:int}{{0,0},{2,0},{1,1},{1,1},{2,1},{1,2},{0,2}}) {
+        state.target=c.target
+        test_frame(&ctx,&input,test_game_build,&s)
+        shown:=c.target==1
+        testing.expectf(t,s.result.present==shown && s.instance.slot[0].shown==shown,"%v",c)
+        testing.expectf(t,s.result.animating==shown && (ctx.widget_count>0)==shown,"%v",c)
+        testing.expect_value(t,s.sounds,c.sounds)
+    }
+}

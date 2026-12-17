@@ -1012,6 +1012,23 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
         if node.layout.height.kind==.Fixed {b.container.y=node.layout.height.value}
     }
     defer b.container=parent_size
+    marker:Marker_Point
+    if node.kind==.WorldMarker {
+        target:base.Entity
+        position:[3]f32
+        if bound.target.bound {target=bound_entity(values,bound.target)}
+        else if bound.position.bound {position=bound_position(values,bound.position)}
+        projected:=false
+        valid:=target!=base.ENTITY_NONE if bound.target.bound else bound.position.bound
+        if valid && ctx.surface==0 && ctx.game.marker!=nil {
+            marker,projected=ctx.game.marker(ctx.game.user,target,position,node.marker)
+        }
+        if !projected {
+            state.shown=false
+            instance.states[slot]={}
+            return next
+        }
+    }
     if visible!=state.shown {
         tree_sound(ctx,&base_style,.Show if visible else .Hide)
         state.shown=visible
@@ -1082,21 +1099,7 @@ tree_build_node :: proc(ctx:^Context,b:^Tree_Build,index:int,values:rawptr,copy:
     }
     disabled:=(predicate(instance,index,copy,.Disabled,bound.disabled,values) if bound.disabled.bound else node.disabled) || ctx.disabled_depth>0
     variant:=tree_node_variant(b,node,index,values,copy)
-    marker:Marker_Point
-    if node.kind==.WorldMarker {
-        if ctx.surface!=0 || ctx.game.marker==nil {return next}
-        target:base.Entity
-        position:[3]f32
-        if bound.target.bound {
-            target=bound_entity(values,bound.target)
-            if target==base.ENTITY_NONE {return next}
-        } else if bound.position.bound {position=bound_position(values,bound.position)}
-        else {return next}
-        ok:bool
-        marker,ok=ctx.game.marker(ctx.game.user,target,position,node.marker)
-        if !ok {return next}
-        if marker.offscreen {variant=style_variant("offscreen")}
-    }
+    if marker.offscreen {variant=style_variant("offscreen")}
     states:=style_states({hot=hovered,focused=focused,active=ctx.active==node_id || (under && .Left in ctx.input.down)},selected,disabled,over)
     if b.desc.shown==i32(index)+1 {states=b.desc.shown_states}
     resolved:=base_style
@@ -1352,7 +1355,10 @@ tree_list_count :: proc(instance:^Tree_Instance,index:int,values:rawptr,copy:int
     items:=instance.items[index]
     count:=int(items.count)
     if items.rows {count=min(count,int(instance.regions[instance.regions[items.region].parent].count))}
-    if items.slice {count=min(count,int(instance.regions[items.region].live))}
+    if items.slice {
+        offset:=instance.regions[items.region].live_offset
+        count=min(count,int((^u32)(uintptr(values)+uintptr(offset))^))
+    }
     if value:=instance.bounds[index].value;value.bound {count=clamp(int(expr_eval(instance,values,value,copy).number),0,count)}
     return count
 }

@@ -106,9 +106,9 @@ Bind_Region :: struct {
     stamp:u64,         // of the bytes copied last, outside arrays
     last:base.Entity,  // Hop outside arrays: the entity they came from
     unchanged:bool,    // outside arrays: its stamp did not move in the last refresh, so its bytes were not looked at
-    pure:bool,         // Array: no entity is reached inside it, so it changes only with the bytes of its parent
+    pure:bool,         // Array: changes only with the inline bytes of its parent
     slice:bool,        // Array: backed by a []T or [dynamic]T header at parent+src
-    live:u32,          // Array (slice): live element count read in the last refresh
+    live_offset:u32,   // Slice length (u32) in the enclosing frame
 }
 // Bytes of a region the tree reads: where they are in the game and in the
 // copy. step: of an f32 shown only as its rounded multiples (floor: those at
@@ -190,7 +190,7 @@ Node_Items :: struct {
     region:i32,
     bound:bool,
     rows:bool,  // of a table: as many elements as the table has rows now, up to count
-    slice:bool, // of a slice/dynamic array: as many elements as live holds, up to count
+    slice:bool, // of a slice/dynamic array: live length in the enclosing frame, up to count
     key:Bound,  // in the frame of an element: what tells its item apart, its key field or its entity; unbound, its index
 }
 
@@ -738,7 +738,7 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
     // An array that reaches entities or reads through a slice pointer changes independently of its parent's inline bytes.
     for &r in instance.regions {r.pure=r.kind==.Array && !r.slice}
     for r in instance.regions {
-        if r.kind!=.Hop && r.kind!=.Record {continue}
+        if r.kind!=.Hop && r.kind!=.Record && !r.slice {continue}
         for frame:=r.frame;frame>=0;frame=instance.regions[frame].frame {instance.regions[frame].pure=false}
     }
     for &r in instance.regions {r.first,r.ranges=0,0}
@@ -773,10 +773,17 @@ bind_plan :: proc(instance:^Tree_Instance) -> bool {
             r:=&instance.regions[i]
             if r.frame!=frame || r.kind==.Array && i32(i)==frame {continue}
             if r.kind==.Local {continue}
+            if at>max(u32)-7 {return}
             at+=(8-at&7)&7
+            if r.slice {
+                if at>max(u32)-8 {return}
+                r.live_offset=at
+                at+=8 // Keep the first element aligned.
+            }
             r.dst=at
             if r.kind==.Array {
                 element:=pack(instance,i32(i)) or_return
+                if element>max(u32)-7 {return}
                 element=(element+7)&~u32(7)
                 r=&instance.regions[i]
                 r.size=element
@@ -937,6 +944,7 @@ values_copy :: proc(instance:^Tree_Instance,host:^Bind_Host,frame:i32,dst:[^]u8,
             if data==nil {count=0}
             sources[i]=data
             rows:=u32(clamp(count,0,int(max(u32))))
+            if rows!=r.count {changed^=true}
             r.unchanged=!all && stamp!=0 && stamp==r.stamp && rows==r.count && u32(stride)==r.stride
             r.stamp,r.count,r.stride=stamp,rows,u32(max(stride,0))
         case .Array:
@@ -957,22 +965,31 @@ values_copy :: proc(instance:^Tree_Instance,host:^Bind_Host,frame:i32,dst:[^]u8,
                 } else {
                     live=0
                 }
-                if live!=r.live {
-                    r.live=live
+                length:=(^u32)(&dst[r.live_offset])
+                if live!=length^ {
+                    length^=live
                     changed^=true
                 }
             }
+            invalidate:=false
             for k in 0..<r.count {
                 at:=dst[r.dst+k*r.size:]
                 if base_ptr==nil || k>=live {
-                    if values_zero(at[:r.size],changed) {region_dirty(instance,i32(i))}
+                    if values_zero(at[:r.size],changed) {invalidate=true}
                     continue
                 }
                 if from.kind==.Rows {
-                    (^base.Entity)(&at[r.entity])^=owners[k] if int(k)<len(owners) else 0
+                    owner:=owners[k] if int(k)<len(owners) else 0
+                    previous:=(^base.Entity)(&at[r.entity])
+                    if previous^!=owner {
+                        previous^=owner
+                        changed^=true
+                        invalidate=true
+                    }
                 }
                 values_copy(instance,host,i32(i),at,rawptr(uintptr(base_ptr)+uintptr(k*stride)),root,all,sources,changed,missing)
             }
+            if invalidate {region_dirty(instance,i32(i))}
         }
     }
 }

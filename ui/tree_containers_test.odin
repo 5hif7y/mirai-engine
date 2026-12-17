@@ -24,6 +24,7 @@ Test_Containers :: struct {
     camp:Test_Camp,
     camp_stamp:u64,
     enemies:[128]Test_Enemy,
+    owners:[3]base.Entity,
     rows:int,
     rows_stamp:u64,
     tree:Widget_Tree,
@@ -52,6 +53,9 @@ test_containers_init :: proc(t:^testing.T,s:^Test_Containers) {
             s:=(^Test_Containers)(user)
             if name==base.name_hash("Camp") {return &s.camp,s.camp_stamp}
             return nil,0
+        },
+        row_entities=proc(user:rawptr,name:u64) -> []base.Entity {
+            return (^Test_Containers)(user).owners[:]
         },
         rows=proc(user:rawptr,name:u64) -> (data:rawptr,count,stride:int,stamp:u64) {
             s:=(^Test_Containers)(user)
@@ -797,4 +801,70 @@ arrows_align_facing_edges_across_fractional_rows_and_wraps :: proc(t:^testing.T)
     first.rect={40,40,20,40}
     aligned.rect={0,40,90,40}
     testing.expect_value(t,focus_neighbor(&ctx,from.id,{-1,0}),aligned.id)
+}
+
+@(test)
+table_changes_invalidate_equal_rows :: proc(t:^testing.T) {
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    list:=tree_node(&s.tree,-1,{kind=.List,bind_items="Enemy",count=3})
+    tree_node(&s.tree,list,{kind=.Text,text="{health}"})
+    if !testing.expect(t,tree_instance_init(&s.instance,&s.tree,&s.host)) {return}
+
+    Case :: struct {rows:int,owners:[3]base.Entity,changed:bool}
+    for c in ([]Case{
+        {2,{},true},{3,{},true},{2,{},true},{2,{},false},
+        {3,{1,2,3},true},{2,{3,2,0},true},{2,{2,3,0},true},{2,{2,3,0},false},
+    }) {
+        s.rows=c.rows
+        s.rows_stamp+=1
+        s.owners=c.owners
+        tree_kept_invalidate(&s.tree,&s.instance,false)
+        changed,_:=tree_values_refresh(&s.instance,&s.host,0)
+        testing.expectf(t,changed==c.changed,"%v",c)
+        if c.owners!={} {testing.expectf(t,s.instance.dirty_any==c.changed,"%v",c)}
+        idle,_:=tree_values_refresh(&s.instance,&s.host,0)
+        testing.expect(t,!idle)
+    }
+}
+
+@(test)
+only_contiguous_list_items_can_be_reordered :: proc(t:^testing.T) {
+    s:Test_Containers
+    test_containers_init(t,&s)
+    defer test_containers_destroy(&s)
+    s.rows,s.owners=3,{1,2,3}
+    s.host.edit=proc(user:rawptr,name:u64,entity:base.Entity) -> rawptr {
+        s:=(^Test_Containers)(user)
+        if name==base.name_hash("Camp") {return &s.camp}
+        for owner,i in s.owners {if entity==owner {return &s.enemies[i]}}
+        return nil
+    }
+    for i in 0..<3 {s.camp.slots[i].health,s.enemies[i].health=i32(i+1),i32(i+1)}
+    list:=tree_node(&s.tree,-1,{kind=.List,bind_items="Camp.slots"})
+    slot:=tree_node(&s.tree,list,{kind=.Box,name="slot",
+        flags={.Draggable,.Drop},drop_mode=.Reorder})
+    table:=tree_node(&s.tree,-1,{kind=.List,bind_items="Enemy",count=3})
+    row:=tree_node(&s.tree,table,{kind=.Number,name="row",bind_value="health",
+        flags={.Draggable,.Drop},drop_mode=.Swap})
+    inst:=&s.instance
+    if !testing.expect(t,tree_instance_init(inst,&s.tree,&s.host)) {return}
+    tree_values_refresh(inst,&s.host,0)
+    move:=Tree_Event{kind=.Dropped,from_item=0,item=2,from=base.name_hash("slot"),
+        node=slot,from_node=slot,drop_mode=.Reorder}
+    testing.expect(t,tree_commit_drop(inst,inst,move,&s.host))
+    testing.expect(t,s.camp.slots[0].health==2 && s.camp.slots[2].health==1)
+    move.node,move.from_node,move.from,move.drop_mode=row,row,base.name_hash("row"),.Swap
+    testing.expect(t,tree_commit_drop(inst,inst,move,&s.host))
+    testing.expect(t,s.enemies[0].health==3 && s.enemies[2].health==1)
+
+    // Give the whole row the same write access as a slot to isolate the storage check.
+    inst.bounds[row].value={}
+    inst.scopes[row].access=inst.scopes[slot].access
+    s.tree.nodes[row].drop_mode=.Reorder
+    testing.expect(t,!drop_plan(inst,&s.tree.nodes[row],int(row)))
+    inst.bounds[row].drop_mode,move.drop_mode=.Reorder,.Reorder
+    testing.expect(t,!tree_commit_drop(inst,inst,move,&s.host))
+    testing.expect(t,s.enemies[0].health==3 && s.enemies[2].health==1)
 }

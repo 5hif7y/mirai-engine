@@ -171,15 +171,20 @@ drop_field :: proc(inst:^Tree_Instance,index:int) -> Bound {
     return b
 }
 
+// A table captures owners, not a contiguous span in the current row order.
+@(private)
+reorderable :: proc(inst:^Tree_Instance,b:Bound) -> bool {
+    r:=&inst.regions[b.region]
+    return r.kind==.Array && b.src==0 && b.type==r.type &&
+           r.parent>=0 && inst.regions[r.parent].kind!=.Rows
+}
+
 @(private)
 drop_plan :: proc(inst:^Tree_Instance,node:^Node,index:int) -> bool {
     plan:=&inst.bounds[index]
     b:=drop_field(inst,index)
     if !field_writable(inst,b) || b.access.field==0 || !movable(inst.schema,b.type) {return false}
-    if node.drop_mode==.Reorder {
-        r:=&inst.regions[b.region]
-        if r.kind!=.Array || b.src!=0 || b.type!=r.type {return false}
-    }
+    if node.drop_mode==.Reorder && !reorderable(inst,b) {return false}
     plan.drag_name,plan.draggable,plan.drop_mode=node.name,.Draggable in node.flags,node.drop_mode
     return true
 }
@@ -192,7 +197,8 @@ tree_commit_drop :: proc(to,from:^Tree_Instance,e:Tree_Event,host:^Bind_Host) ->
     if !src.draggable || src.drag_name!=e.from || dst.drop_mode!=e.drop_mode {return false}
     a,b:=drop_field(from,int(e.from_node)),drop_field(to,int(e.node))
     if a.type!=b.type {return false}
-    if e.drop_mode==.Reorder && (from!=to || a.region!=b.region || a.src!=0) {return false}
+    if e.drop_mode==.Reorder &&
+       (from!=to || a.region!=b.region || a.src!=0 || !reorderable(to,b)) {return false}
     first:=field_edit(from,a,e.from_item,host)
     last:=field_edit(to,b,e.item,host)
     if first==nil || last==nil || first==last {return false}

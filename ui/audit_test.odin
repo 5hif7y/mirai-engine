@@ -13,6 +13,7 @@ audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
     Case :: struct {
         code:string,
         width,height:f32,
+        overlay:u8,
         stack,clip,dim,duplicate,warning,texture,layered:bool,
     }
     for c in ([]Case{
@@ -26,6 +27,9 @@ audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
         {code="zero_size",width=80},
         {code="low_contrast",width=80,height=32,dim=true,warning=true},
         {width=80,height=32,dim=true,texture=true},
+        {code="low_contrast",width=80,height=32,overlay=128,warning=true},
+        {code="low_contrast",width=80,height=32,overlay=192,warning=true},
+        {width=80,height=32,overlay=255},
         {code="duplicate_text",width=80,height=32,duplicate=true,warning=true},
     }) {
         tree:Widget_Tree
@@ -38,7 +42,13 @@ audit_reports_visible_content_in_the_completed_layout :: proc(t:^testing.T) {
             layout={width=fixed(200),height=fixed(90),direction=.Stack if c.stack else .Column}})
         if c.texture {tree.image_count=1;tree.nodes[root].image=1}
         tree_node(&tree,root,{kind=.Button,text="Start",style=light,layout={width=fixed(80),height=fixed(32)}})
-        tree_node(&tree,root,{kind=.Text,text="Start" if c.duplicate else "Next",style=dark if c.dim else light,
+        label:=dark if c.dim else light
+        if c.overlay!=0 {
+            ink:=WHITE if c.overlay==128 else Color{96,96,96,255}
+            label,_=tree_style(&tree,{fill={255,255,255,c.overlay},text={size=14,color=ink}})
+        }
+        tree_node(&tree,root,{kind=.Button if c.overlay!=0 else .Text,
+            text="Start" if c.duplicate else "Next",style=label,
             layout={width=fixed(c.width),height=fixed(c.height),z_order=1 if c.layered else 0}})
         tree_node(&tree,root,{kind=.Image,flags={.Collapsed}})
         inst:Tree_Instance

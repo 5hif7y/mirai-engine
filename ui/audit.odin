@@ -21,7 +21,7 @@ Audit_Frame :: struct {
 @(private)
 Audit_Row :: struct {
     widget:Widget_Inspection,
-    background:Color,
+    background:[4]f32, // premultiplied sRGB
     text:string,
     scroll,shown:bool,
     previous:int, // previous overlap candidate plus one
@@ -33,14 +33,20 @@ audit_label :: proc(names:[]string,row:int) -> string {
 }
 
 @(private)
-audit_contrast :: proc(fg,bg:Color) -> f32 {
-    rgb :: proc(c:Color) -> [3]f32 {return [3]f32{f32(c.r),f32(c.g),f32(c.b)}/255}
+audit_over :: proc(fg:Color,bg:[4]f32) -> [4]f32 {
+    c:=shape_color(fg)
+    c.rgb*=c.a
+    return c+bg*(1-c.a)
+}
+
+@(private)
+audit_contrast :: proc(fg:Color,bg:[4]f32) -> f32 {
     luminance :: proc(c:[3]f32) -> f32 {
         v:=linear_color(c)
         return 0.2126*v.r+0.7152*v.g+0.0722*v.b
     }
-    back:=rgb(bg)
-    a,b:=luminance(back+(rgb(fg)-back)*(f32(fg.a)/255)),luminance(back)
+    text:=audit_over(fg,bg)
+    a,b:=luminance(text.rgb/text.a),luminance(bg.rgb/bg.a)
     return (max(a,b)+0.05)/(min(a,b)+0.05)
 }
 
@@ -92,7 +98,7 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
             if _,e:=append(&pages,name);e!=nil {return}
         }
         look:=inspect_node(tree,inst,i,{surface.w,surface.h},"","",true)
-        if look.fill.a!=0 {r.background=look.fill}
+        if look.fill.a!=0 {r.background=audit_over(look.fill,r.background)}
         // An image or program can use the fill as a tint, with unknown final pixels.
         if node.image!=0 || inst.bounds[i].image.bound || tree_program(tree,node.style)!=0 ||
            int(node.style)<tree.style_count && tree.styles[node.style].fill2.a!=0 {r.background={}}
@@ -129,7 +135,7 @@ audit_frame :: proc(ctx:^Context,tree:^Widget_Tree,inst:^Tree_Instance,surface:R
         if issue.code!="" {if _,e:=append(&issues,issue);e!=nil {return}}
         if !target || w.area.w<=0 || w.area.h<=0 {continue}
         if text || node.kind==.Button {r.text=strings.trim_space(state.text)}
-        if r.text!="" && r.background.a>=192 && look.color.a!=0 {
+        if r.text!="" && r.background.a>=192.0/255 && look.color.a!=0 {
             ratio:=audit_contrast(look.color,r.background)
             limit:=f32(3) if look.font_size>=24 else f32(4.5)
             if ratio<limit {

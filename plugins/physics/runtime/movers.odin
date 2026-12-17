@@ -13,8 +13,9 @@ physics_movers :: proc(state:^Physics_State,targets:^core.Table(scene.Mover_Targ
     parents:^core.Table(core.Parent,.Read),problems:^core.Problems,
 ) {
     // Unlocked transforms move directly, so a static collider never gets a Mover_Target.
-    for e,row in playback.entities[:core.count(playback)] {
-        if playback.values[row].status!=.Playing || core.has(rigids,e) {continue}
+    playing:=core.rows(playback)
+    for e,mover in core.each(&playing) {
+        if mover.status!=.Playing || core.has(rigids,e) {continue}
         col,has_col:=core.get(colliders,e)
         if !has_col || col.sensor || col.preset==PRESET_TRIGGER {continue}
         if core.problem_find(problems,e,"physics.mover_body")==nil {
@@ -30,9 +31,9 @@ physics_movers :: proc(state:^Physics_State,targets:^core.Table(scene.Mover_Targ
             mover_release(state,&h,l,e,rigids)
         } else {h.by-={.Mover}}
     }
-    for e,row in targets.entities[:core.count(targets)] {
+    it:=core.rows(targets)
+    for e,target in core.each(&it) {
         if !core.has(rigids,e) {continue}
-        target:=targets.values[row]
         h:=held_take(state,e)
         if h==nil {
             memory_problem(problems,e,"the kinematic hold for this mover")

@@ -110,6 +110,30 @@ mover_sample :: proc "contextless" (m:^Mover,origin:core.Transform,point:f64) ->
     return mover_pose(m,origin,u64(point*SPAN+0.5),SPAN)
 }
 
+@(private)
+mover_axis_length :: proc "contextless" (point:Mover_Point) -> (f32,bool) {
+    length:=linalg.length(point.rotation_axis)
+    return length,length>1e-12 && length<=max(f32) && abs(point.rotation_angle_deg)<=max(f32)
+}
+
+@(private)
+mover_finite :: proc "contextless" (position,scale:[3]f32) -> bool {
+    for value in position {if !(abs(value)<=max(f32)) {return false}}
+    for value in scale {if !(abs(value)<=max(f32)) {return false}}
+    return true
+}
+
+// The start tick samples only the origin, before any segment is evaluated.
+@(private)
+mover_path_valid :: proc "contextless" (m:^Mover) -> bool {
+    for point in m.points[:m.point_count] {
+        if !mover_finite(point.position,point.scale) {return false}
+        if point.rotation_angle_deg==0 {continue}
+        if _,ok:=mover_axis_length(point);!ok {return false}
+    }
+    return true
+}
+
 // The angle is interpolated before it becomes a quaternion, preserving every full revolution.
 @(private)
 mover_pose :: proc "contextless" (m:^Mover,origin:core.Transform,at,span:u64) -> (pose:core.Transform,ok:bool) {
@@ -121,13 +145,12 @@ mover_pose :: proc "contextless" (m:^Mover,origin:core.Transform,at,span:u64) ->
     if m.step && t<1 {t=0} else {t=mm.ease_apply_det(m.ease,t)}
     for point,i in m.points[:segment+1] {
         if point.rotation_angle_deg==0 {continue}
-        axis:=point.rotation_axis
-        length:=linalg.length(axis)
-        if !(length>1e-12 && length<=max(f32) && abs(point.rotation_angle_deg)<=max(f32)) {return}
+        length,valid:=mover_axis_length(point)
+        if !valid {return}
         angle:=f64(point.rotation_angle_deg)
         if i==segment {angle*=f64(t)}
         sine,cosine:=mm.sincos_det(f32(math.mod(angle,720))*(mm.RAD_PER_DEG*0.5))
-        v:=axis*(sine/length)
+        v:=point.rotation_axis*(sine/length)
         pose.rotation*=quaternion(w=cosine,x=v.x,y=v.y,z=v.z)
     }
     a:Mover_Point
@@ -137,9 +160,7 @@ mover_pose :: proc "contextless" (m:^Mover,origin:core.Transform,at,span:u64) ->
     if b.scale=={} {b.scale=1}
     pose.position+=a.position+(b.position-a.position)*t
     pose.scale*=a.scale+(b.scale-a.scale)*t
-    for value in pose.position {if !(abs(value)<=max(f32)) {return}}
-    for value in pose.scale {if !(abs(value)<=max(f32)) {return}}
-    return pose,true
+    return pose,mover_finite(pose.position,pose.scale)
 }
 
 @(private)
@@ -230,6 +251,10 @@ mover_commands :: proc(t:Mover_Tables,events:core.Ref(Signal_Events),
         next:=was
         if !exists {next.origin=core.get(transforms,e) or_continue}
         started:=mover_command(m,&next,item,time)
+        if started && !mover_path_valid(m) {
+            core.report(t.problems,e,"scene.mover_point","use finite poses and a nonzero axis for each turn")
+            continue
+        }
         if exists && was==next || !mover_store(t,e,next,exists) {continue}
         if started {emit(t.requests,t.bindings,e,.On_Started)}
         if item.action==.Reset {emit(t.requests,t.bindings,e,.On_Reset)}
@@ -247,7 +272,10 @@ Mover_Tick :: struct {
 // A fresh playback starts at s.origin, with the same delays as an activation.
 mover_tick :: proc(m:^Mover,s:^Mover_State,time:core.Time,start,owned:bool) -> (r:Mover_Tick) {
     if m==nil || s==nil || !mover_valid(m) || !(time.dt>0) {return}
-    if start {mover_command(m,s,{action=.Activate,index=-1},time)}
+    if start {
+        if !mover_path_valid(m) {return}
+        mover_command(m,s,{action=.Activate,index=-1},time)
+    }
     if s.destination>m.point_count {
         s.destination,s.directed=m.point_count,true
     }
@@ -296,8 +324,9 @@ mover_step :: proc(t:Mover_Tables,targets:^core.Table(Mover_Target),
     for e in targets.entities {
         if !core.has(t.movers,e) {core.remove(targets,e)}
     }
-    for e,row in t.movers.entities[:core.count(t.movers)] {
-        m:=&t.movers.values[row]
+    it:=core.rows(t.movers)
+    for e,mover in core.each(&it) {
+        m:=mover.ptr
         held:=core.has(targets,e)
         keep:=false
         defer if held && !keep {core.remove(targets,e)}
@@ -317,15 +346,15 @@ mover_step :: proc(t:Mover_Tables,targets:^core.Table(Mover_Target),
             continue
         }
         tick:=mover_tick(m,&s,time,!exists,owned)
-        if !exists {emit(t.requests,t.bindings,e,.On_Started)}
         if !tick.ok {
             core.report(t.problems,e,"scene.mover_point","use finite poses and a nonzero axis for each turn")
             continue
         }
+        if owned && (!exists || was!=s) && !mover_store(t,e,s,exists) {continue}
+        if !exists {emit(t.requests,t.bindings,e,.On_Started)}
         if tick.reached {emit(t.requests,t.bindings,e,.On_Point_Reached)}
         if tick.completed {emit(t.requests,t.bindings,e,.On_Completed)}
         pose,snap:=tick.pose,tick.snap
-        if owned && (!exists || was!=s) && !mover_store(t,e,s,exists) {continue}
         current:=core.get(transforms,e) or_continue
         if snap && owned && current!=pose {
             parent,_:=core.get(placer.parents,e)

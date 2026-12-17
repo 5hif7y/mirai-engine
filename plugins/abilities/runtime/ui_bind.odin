@@ -45,6 +45,8 @@ ability_bind :: proc(info:^core.World_Info,path:string) -> (b:host.UI_Bind,ok:bo
     return b,true
 }
 
+// Entity bindings require the authored user and attributes. Runtime rows may
+// still be absent before preparation, when bases apply and nothing is running.
 @(private)
 attribute_read :: proc(w:core.World_Read,e:core.Entity,key:int,_:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
     user,found:=core.view(core.world_table_read(w,Ability_User),e)
@@ -66,6 +68,7 @@ maximum_read :: proc(w:core.World_Read,e:core.Entity,key:int,_:^core.Record_Set)
 
 @(private)
 active_read :: proc(w:core.World_Read,e:core.Entity,key:int,set:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
+    if _,ok:=core.view(core.world_table_read(w,Ability_User),e);!ok {return {},false}
     state,found:=core.view(core.world_table_read(w,Ability_State),e)
     row:=&set.rows[key]
     return {flag=found && state.ability==core.Record(Ability){row.table,row.row}},true
@@ -73,6 +76,7 @@ active_read :: proc(w:core.World_Read,e:core.Entity,key:int,set:^core.Record_Set
 
 @(private)
 cooldown_read :: proc(w:core.World_Read,e:core.Entity,key:int,set:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
+    if _,ok:=core.view(core.world_table_read(w,Ability_User),e);!ok {return {},false}
     track,found:=core.view(core.world_table_read(w,Ability_Tracking),e)
     time:=core.world_storage_read_of(w,core.Time)
     if !found || time.ptr==nil {return {},true}
@@ -96,8 +100,9 @@ cooldown_total_read :: proc(_:core.World_Read,_:core.Entity,key:int,set:^core.Re
 @(private)
 cooldown_ratio_read :: proc(w:core.World_Read,e:core.Entity,key:int,set:^core.Record_Set) -> (host.UI_Bind_Value,bool) {
     total,ok:=cooldown_total_read(w,e,key,set)
-    if !ok || !(total.number>0) {return {},ok}
-    left,_:=cooldown_read(w,e,key,set)
+    if !ok {return {},false}
+    left,found:=cooldown_read(w,e,key,set)
+    if !found || !(total.number>0) {return {},found}
     return {number=min(left.number/total.number,1)},true
 }
 
@@ -112,10 +117,10 @@ charges_read :: proc(w:core.World_Read,e:core.Entity,key:int,set:^core.Record_Se
     for c,i in a.costs {
         if !(c.amount>0) {continue}
         value,has:=ability_value(user.ptr,local.ptr,c.attribute)
-        if !has {return {},true}
+        if !has {return {},false}
         cost:=c.amount
         for more in a.costs[i+1:] {if more.attribute==c.attribute {cost+=more.amount}}
-        uses=min(uses,math.floor(value/cost))
+        uses=min(uses,max(0,math.floor(value/cost)))
     }
     return {number=uses if uses<max(f32) else 0},true
 }

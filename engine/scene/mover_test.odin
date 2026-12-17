@@ -1,5 +1,7 @@
 package scene
 
+import "base:runtime"
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:testing"
@@ -331,8 +333,43 @@ invalid_movers_and_requests_cannot_index_outside_their_bounded_tables :: proc(t:
     m.point_count=1
     m.points[0].rotation_angle_deg=360
     core.edit(&w.movers,e)^=m
-    mover_run(&w,5)
+    listener:=core.create(&w.entities)
+    core.add(&w.bindings,e,Signals{outputs={0={event=.On_Started,target=listener}}})
+    test_world_settle(&w)
+    for _ in 0..<2 {
+        mover_run(&w)
+        testing.expect_value(t,len(w.requests.items),0)
+        testing.expect(t,!core.has(&w.states,e))
+    }
     testing.expect_value(t,mover_local(&w,e),core.TRANSFORM_IDENTITY)
+    m.points[0].rotation_axis.y=1
+    m.point_count=2
+    m.points[1].position.x=math.nan_f32()
+    core.edit(&w.movers,e)^=m
+    signal(&w.requests,e,.Activate)
+    mover_run(&w)
+    testing.expect_value(t,len(w.requests.items),0)
+    testing.expect(t,!core.has(&w.states,e))
+    core.edit(&w.movers,e).points[1].position.x=2
+    mover_run(&w)
+    testing.expect_value(t,len(w.requests.items),1)
+}
+
+@(test)
+auto_start_requires_room_for_playback_before_signalling :: proc(t:^testing.T) {
+    w:Mover_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    m:=MOVER_DEFAULT
+    m.auto_start=true
+    e:=mover_add(&w,m)
+    listener:=core.create(&w.entities)
+    core.add(&w.bindings,e,Signals{outputs={0={event=.On_Started,target=listener}}})
+    test_world_settle(&w)
+    w.states.added=make([dynamic]Mover_State,runtime.nil_allocator())
+    mover_run(&w)
+    testing.expect(t,!core.has(&w.states,e))
+    testing.expect_value(t,len(w.requests.items),0)
 }
 
 @(test)

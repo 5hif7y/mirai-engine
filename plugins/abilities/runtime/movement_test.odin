@@ -46,6 +46,7 @@ Movement_World :: struct {
     remotes:core.Table(core.Remote),
     paces:core.Table(core.Own_Pace),
     loco_requests:locomotion.Locomotion_Requests,
+    loco_events:locomotion.Locomotion_Events,
     ability_requests:Ability_Requests,
     animations:anim.Animation_Requests,
     places:core.Places,
@@ -144,6 +145,11 @@ movement_tick :: proc(f:^Movement,move:[3]f32,ticks:=1,buttons:=inp.Action_Mask(
             core.ref(&f.places),core.read(&f.paces),actions,f.time,core.CLOCK_DEFAULT,&f.problems)
         test_world_settle(&f.w)
         phys.test_step(&f.physics,&f.host,f.time.dt)
+        test_world_settle(&f.w)
+        clear(&f.loco_events.items)
+        locomotion.locomotion_settle(&f.loco_states,core.read(&f.characters),core.read(&f.walks),
+            core.read(&f.swims),core.read(&f.character_states),core.read(&f.remotes),
+            &f.loco_events,f.time,&f.app,&f.problems)
         test_world_settle(&f.w)
         core.time_advance(&f.time)
     }

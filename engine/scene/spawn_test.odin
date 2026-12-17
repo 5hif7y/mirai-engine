@@ -509,6 +509,38 @@ spawn_initialization_and_terminal_events_follow_the_root :: proc(t:^testing.T) {
 }
 
 @(test)
+placing_settled_prefabs_keeps_watching_unsettled_roots_until_cancellation :: proc(t:^testing.T) {
+    p:=new(Spawn_Test)
+    defer free(p)
+    if !spawn_test_open(t,p,"mixed-pending") {return}
+    defer spawn_test_close(p)
+    bulb:asset.Scene
+    spawn_test_bulb(&bulb,&p.types,2)
+    defer asset.scene_destroy(&bulb)
+    saved:=asset.scene_save(&bulb,fmt.tprintf("%s/bulb.prefab",p.folder))
+    if !testing.expect(t,saved==.None && host.assets_scan(&p.assets)) {return}
+    w:=host.app_world_ref(&p.app,p.kept)
+    warms:Prefab_Warms
+    defer prefab_warms_free(&warms)
+    spawner:=Spawner{core.commands_of(w),&p.assets,nil}
+    events:=&p.kept.events
+    first:=spawn(spawner,SPAWN_BULB)
+    core.world_settle(w)
+    second:=spawn(spawner,SPAWN_BULB)
+    if !testing.expect_value(t,len(events.waiting),2) {return}
+    spawns_fill(w,&p.app,&warms,nil,all=true)
+    testing.expect(t,len(events.ready.items)==1 && events.ready.items[0].entity==first)
+    testing.expect(t,len(events.waiting)==1 && events.waiting[0].entity==second)
+    core.destroy(spawner.commands,second)
+    core.world_settle(w)
+    for _ in 0..<2 {spawns_fill(w,&p.app,&warms,nil)}
+    testing.expect_value(t,len(events.waiting),0)
+    if testing.expect_value(t,len(events.failed.items),1) {
+        testing.expect_value(t,events.failed.items[0],Spawn_Failed{second,SPAWN_BULB,.None,true})
+    }
+}
+
+@(test)
 scene_document_prefab_dependencies_preload_without_a_runtime_component :: proc(t:^testing.T) {
     LEVEL :: base.Asset_Id{0x5e,1}
     for phased in ([2]bool{false,true}) {

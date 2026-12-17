@@ -84,15 +84,15 @@ render_signal_replicas :: proc(seen:^Signal_Replicas,switches:^core.Table(Signal
     changed|=core.reshaped(rects,&seen.rects)
     changed|=core.reshaped(meshes,&seen.meshes)
     if !changed {return}
-    apply :: proc(table:^core.Table($T),e:core.Entity,state:Signal_Switches,
+    apply :: proc(table:^core.Table($T),e:core.Entity,state:core.Ref(Signal_Switches),
                   id:scene.Signal_Component) {
         if int(id) not_in state.known {return}
         on,_,found:=core.raw_state(core.raw(table),e)
         if found && on!=(int(id) in state.enabled) {core.set_on(table,e,!on)}
     }
-    for e,row in switches.entities[:core.count(switches)] {
+    it:=core.rows(switches)
+    for e,state in core.each(&it) {
         if core.owned(remotes,e) {continue}
-        state:=switches.values[row]
         apply(points,e,state,SIGNAL_POINT_LIGHT)
         apply(spots,e,state,SIGNAL_SPOT_LIGHT)
         apply(rects,e,state,SIGNAL_RECT_LIGHT)

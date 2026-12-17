@@ -8,9 +8,9 @@ publishes, invites and tokens (`kai/machine.odin`, `kai/told.odin`, `kai/org.odi
 ## The machine
 
 - Each machine has one Ed25519 device key whose seed lives in owner-only `kai-identity` at the
-  store root (created exclusively on first use; unreadable files are preserved and refused, never
-  overwritten). There is no account or recovery key; losing a machine means removing its key from
-  orgs and inviting the replacement.
+  machine root (`store.machine_root`). New default pack layouts reuse this key in place.
+  It is created exclusively on first use. Unreadable files are preserved and refused.
+  Local profile and org refs belong to their own pack layout.
 - `Team` (`kai/remote`) stores local non-authoritative copies in the machine's store (never synced):
   - `kai-machine/profile` (`Note`): person and device display names (`mirai kai org me`).
   - `kai-server/org-<org>` (`Told`): server address (`host:port#key`) and last-read org document.

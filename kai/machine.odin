@@ -74,9 +74,9 @@ machine_identity :: proc(s:^store.Store) -> (identity:Identity,error:Error) {
     return identity,.None
 }
 
-// The secret bytes of the file name at the root of the store: secret_file.
+// Device files stay at the machine root even when the pack layout changes.
 machine_secret :: proc(s:^store.Store,name:string,out:[]u8) -> Error {
-    return secret_file(strings.concatenate({s.root,"/",name},context.temp_allocator),out)
+    return secret_file(strings.concatenate({store.machine_root(s),"/",name},context.temp_allocator),out)
 }
 
 // The secret bytes of file, as many as out holds, random and owner-only the

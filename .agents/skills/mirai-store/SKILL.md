@@ -45,7 +45,11 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
 ## Invariants
 
 - **Layout & versioning:** `LAYOUT` fixes pack/frame/generation/node/FastCDC formats; incompatible
-  roots are refused. Project-local `.mirai/store` caches auto-rotate incompatible layouts to a
+  roots are refused. If the default `Mirai/store` has another layout, `default_root` selects
+  `Mirai/store/v<layout>` for new packs and refs. The original packs and refs stay in place.
+  `machine_root` keeps non-pack machine files at the shared root across layouts. Explicit
+  `--store` paths use the requested layout directly.
+  Project-local `.mirai/store` caches auto-rotate incompatible layouts to a
   sibling `store.incompatible-*` directory and initialize fresh.
 - **Durability & isolation:** commits write frames + commit frame and flush once; torn tails are
   ignored. Shared batch locks and exclusive sweep locks on the root `lock` file prevent GC from

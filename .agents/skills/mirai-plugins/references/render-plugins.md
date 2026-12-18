@@ -246,6 +246,8 @@ fog.medium_add(media, {
   `shaders/include/media.slang`), local lights (`MEDIA_LIGHT_BUDGET`), and probe ambient, blending
   temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay
   crisp). Groups reject unreachable local trees and moving solar shadows before testing cells.
+  Each wave bounds the 4x4x4 block against volume axes. The ordered candidate mask includes
+  the previous slice for depth-constrained samples. Full column integration uses every volume.
   A separate mask covers both the old and new ranges of lights that scatter, including changes
   in place. More than 16 distinct ranges invalidate the local grid for one frame.
   `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with

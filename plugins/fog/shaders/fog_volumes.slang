@@ -14,8 +14,8 @@ struct Fog_Dry_Boxes : IDry_Boxes {
 };
 
 // The priority of the dry boxes a point is in (dry_priority): what fog_taken reads.
-float fog_dry_at(float3 position) {
-    if (fog.dry == 0u) return DRY_NONE;
+float fog_dry_at(float3 position, uint volumes) {
+    if ((volumes & fog.dry) == 0u) return DRY_NONE;
     Fog_Dry_Boxes boxes;
     return dry_priority(boxes, position);
 }
@@ -24,10 +24,10 @@ bool fog_taken(Fog_Volume v, float taken) { return fog_carve(v, FOG_CARVE_CARVED
 
 // Intervals are in units of ray, metres for a column and fractions for
 // a cell. Count overlapping dry volumes only once, even from outside.
-Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far) {
+Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far, uint volumes = 0xffffffffu) {
     Ray_Gap gap = (Ray_Gap)0;
     if (near >= far || !fog_carve(v, FOG_CARVE_CARVED)) return gap;
-    for (uint mask = fog.dry; mask != 0u; mask &= mask - 1u) {
+    for (uint mask = fog.dry & volumes; mask != 0u; mask &= mask - 1u) {
         Fog_Volume dry = fog_volumes[firstbitlow(mask)];
         if (!dry_takes(dry.carve.x, v.carve.x)) continue;
         float start, end;
@@ -38,13 +38,13 @@ Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far) 
 }
 
 struct Wet_Path { float start, end; float3 loss; Ray_Gap gap; uint volume; };
-Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS) {
+Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS, uint volumes = 0xffffffffu) {
     Wet_Path path;
     Fog_Volume v = fog_volumes[i];
     fog_volume_segment(v, origin, origin + ray * reach, path.start, path.end);
     path.start *= reach;
     path.end *= reach;
-    path.gap = fog_gap(v, origin, ray, path.start, path.end);
+    path.gap = fog_gap(v, origin, ray, path.start, path.end, volumes);
     path.volume = i;
     path.loss = v.carve.z > 0.0 ? v.shade.rgb : float3(v.medium.a);
     return path;

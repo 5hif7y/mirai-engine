@@ -690,6 +690,10 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 	fractions := [?]f32{0.75, 0.5, 0.375}
 	for expected, rooms in fractions {
 		f.state.count, f.state.dry = 0, 0
+		// Leave the last slot for a thin wet volume or an overlapping room.
+		// All preceding boxes miss this block, including at the screen edges.
+		room.box = {{1000, 0, 0}, 1, {1, 1, 1}}
+		for _ in 0 ..< CAPACITY - 1 - rooms {testing.expect(t, medium_gpu(&f.state, room))}
 		sea.box = {{0, 0, -near - 0.5 * span}, 1, {100, 100, 0.75 * span}}
 		testing.expect(t, medium_gpu(&f.state, sea))
 		for i in 0 ..< rooms {

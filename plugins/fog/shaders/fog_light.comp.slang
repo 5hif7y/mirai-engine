@@ -120,7 +120,7 @@ float fog_sun_pattern(float3 position) {
 // scatter in a metre, a what they stop. mean: the same by the mean density
 // of each. Shafts add direct lighting, with their sky term handled by the
 // surface. Only those open to local lights contribute to local_shafts.
-float4 fog_medium(float3 position, float taken, float footprint, float3 a, float3 span,
+float4 fog_medium(float3 position, float taken, float footprint, float3 a, float3 span, uint volumes,
                   out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g) {
     float4 sum = float4(0.0);
     float4 given = float4(0.0);
@@ -128,14 +128,14 @@ float4 fog_medium(float3 position, float taken, float footprint, float3 a, float
     float sun_turned = 0.0;
     mean = float4(0.0);
     shafts = local_shafts = float3(0.0);
-    for (uint i = 0u; i < fog.grid.w; i++) {
+    for (uint mask = volumes & ~fog.dry; mask != 0u; mask &= mask - 1u) {
+        uint i = firstbitlow(mask);
         Fog_Volume v = fog_volumes[i];
-        if (fog_carve(v, FOG_CARVE_DRY)) continue;
         float w;
         if (fog_carve(v, FOG_CARVE_GLASS)) {
             // The surface and dry rooms can cross a slice. A point test
             // would switch its entire shaft on or off as the view moves.
-            w = wet_length(wet_path(i, a, span, 1.0), 1.0, a, span);
+            w = wet_length(wet_path(i, a, span, 1.0, volumes), 1.0, a, span);
         } else {
             if (fog_taken(v, taken)) continue;
             Fog_Outlines outlines;
@@ -380,21 +380,49 @@ bool fog_scattering_changed(uint candidates, float3 center, float radius) {
 
 // All lanes belong to one 4x4x4 block. The extrema of the view frustum
 // lie at its corners. Depth constraints can pull a sample one slice nearer.
-uint fog_group_lights(uint3 id) {
+void fog_group_bounds(uint3 id, out float3 center, out float3 extent) {
+    uint3 size = uint3(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z);
+    uint3 first = id / size * size;
+    float2 half_uv = 0.5 * float2(size.xy) / float2(fog.grid.xy);
+    float2 uv = float2(first.xy) / float2(fog.grid.xy) + half_uv;
+    float a = fog_slice_depth(max(float(first.z) - 1.0, 0.0));
+    float b = fog_slice_depth(float(min(first.z + size.z, fog.grid.z)));
+    float3 near = position_from_depth(uv, a), far = position_from_depth(uv, b);
+    center = (near + far) * 0.5;
+    extent = abs(far - near) * 0.5
+        + (abs(frame.eye_du.xyz) + b * abs(frame.ray_du.xyz)) * half_uv.x
+        + (abs(frame.eye_dv.xyz) + b * abs(frame.ray_dv.xyz)) * half_uv.y
+        + 1e-4 * (1.0 + abs(center) + b);
+}
+
+// Test the block box against the local axes of each volume. A sphere and
+// an outline fit inside their boxes. Blending only reaches inward.
+uint fog_group_volumes(float3 center, float3 extent) {
+    uint bits = 0u;
+    uint stride = WaveActiveCountBits(true);
+    // Some lanes can be behind a wall. Assign volumes only to surviving lanes.
+    for (uint i = WavePrefixCountBits(true); i < fog.grid.w; i += stride) {
+        Gpu_Volume v = fog_volumes[i].volume;
+        bool reaches = true;
+        if (v.kind.x != 0u) {
+            float3 half_size = v.kind.x == 2u ? v.shape.xxx : v.shape.xyz;
+            float3 distance;
+            [unroll]
+            for (uint k = 0u; k < 3u; k++) {
+                float4 row = v.to_local[k];
+                float at = dot(row.xyz, center) + row.w;
+                distance[k] = (v.kind.x == 3u ? at : abs(at)) - dot(abs(row.xyz), extent);
+            }
+            reaches = v.kind.x == 3u ? distance.y <= 0.0 : all(distance <= half_size);
+        }
+        if (reaches) bits |= 1u << i;
+    }
+    return WaveActiveBitOr(bits);
+}
+
+uint fog_group_lights(float3 center, float3 extent) {
     uint flags = 0u;
     if (WaveIsFirstLane()) {
-        uint3 size = uint3(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z);
-        uint3 first = id / size * size;
-        float2 half_uv = 0.5 * float2(size.xy) / float2(fog.grid.xy);
-        float2 uv = float2(first.xy) / float2(fog.grid.xy) + half_uv;
-        float a = fog_slice_depth(max(float(first.z) - 1.0, 0.0));
-        float b = fog_slice_depth(float(min(first.z + size.z, fog.grid.z)));
-        float3 near = position_from_depth(uv, a), far = position_from_depth(uv, b);
-        float3 center = (near + far) * 0.5;
-        float3 extent = abs(far - near) * 0.5
-            + (abs(frame.eye_du.xyz) + b * abs(frame.ray_du.xyz)) * half_uv.x
-            + (abs(frame.eye_dv.xyz) + b * abs(frame.ray_dv.xyz)) * half_uv.y
-            + 1e-4 * (1.0 + abs(center) + b);
         float radius = length(extent);
         if (frame.moved.w <= LIGHT_MOVES_MAX) {
             for (uint i = 0u; i < frame.moved.w; ++i)
@@ -484,9 +512,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 mean;
     float3 shafts, local_shafts;
     float3 glow;
-    float taken = fog_dry_at(center);
+    float3 block_center, block_extent;
+    fog_group_bounds(id, block_center, block_extent);
+    uint volumes = fog_group_volumes(block_center, block_extent);
+    float taken = fog_dry_at(center, volumes);
     float4 medium = fog_medium(center, taken, footprint, position_from_depth(center_uv, near),
-                               view_ray(center_uv) * (far - near), mean, shafts, local_shafts, glow, g);
+                               view_ray(center_uv) * (far - near), volumes, mean, shafts, local_shafts, glow, g);
     medium_now[id] = float4(finite_or_zero(medium.rgb), isfinite(medium.a) ? max(medium.a, 0.0) : 0.0);
     float3 scattered = mean.rgb + shafts;
     float amount = fog_amount(float4(scattered, mean.a));
@@ -504,7 +535,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         light_now[id] = before;
         return;
     }
-    uint group_lights = fog_group_lights(id);
+    uint group_lights = fog_group_lights(block_center, block_extent);
     bool in_range = (group_lights & FOG_LOCAL) != 0u;
     bool changed = held && fog_scattering_changed(group_lights >> FOG_SCATTER_SHIFT, center, cell_radius);
     // Only a shadow-casting candidate needs a cut to test moved occluders.
@@ -531,7 +562,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             float3 eye_ray = view_direction(uv);
             bool moved = false;
             float3 toward;
-            float taken_at = fog.dry != 0u ? fog_dry_at(at) : DRY_NONE;
+            float taken_at = fog_dry_at(at, volumes);
             float3 kept = fog_shade_sun(at, taken_at, toward) * fog_sun_pattern(at);
             sun_sum += media_sun(at, eye_ray, g, kept, moved, toward);
             changed = changed || moved;

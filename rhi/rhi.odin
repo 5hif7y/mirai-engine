@@ -63,6 +63,9 @@ PIPELINE_NAME_BYTES :: 64 // of the name a pipeline keeps; past them it is cut
 MAX_BINDING_SLOTS    :: 42 // Shared texture slots precede the texture table.
 MAX_BUFFER_BINDING_SLOTS :: 30 // Metal buffer index 30, its last, holds the texture table.
 MAX_SAMPLER_BINDING_SLOTS :: 16
+// The most slots a pipeline uses, besides the texture table: the least
+// maxPushDescriptors a Vulkan device with push descriptors gives.
+MAX_PIPELINE_BINDINGS :: 32
 MAX_COLOR_TARGETS    :: 8
 MAX_RENDER_PASS_COMMANDS :: 16384 // portable recording budget for passes with unbounded draw counts
 MAX_TEXTURE_MIPS     :: 14
@@ -351,6 +354,17 @@ Binding_Kind :: enum u8 {
 	Sampler,
 	Accel,
 	Texture_Table,     // the device's texture table; its slot is TEXTURE_TABLE_SLOT
+}
+
+// The slots the stages of a pipeline use together, besides the texture table:
+// at most MAX_PIPELINE_BINDINGS on either backend, so what runs on one runs on the other.
+pipeline_bindings :: proc "contextless" (codes: ..^Shader_Code) -> int {
+	used: bit_set[0 ..< MAX_BINDING_SLOTS; u64]
+	for code in codes {
+		if code == nil {continue}
+		for b in code.bindings {if b.kind != .Texture_Table && b.slot < MAX_BINDING_SLOTS {used += {int(b.slot)}}}
+	}
+	return card(used)
 }
 
 binding_slot_valid :: proc "contextless" (slot: u32, kind: Binding_Kind) -> bool {

@@ -895,23 +895,22 @@ float3 local_lighting(Shading s, float total, uint root = 0u, uint share = LIGHT
 // DYNAMIC_LIGHT_CELL times 2^level, and a light takes the cells its sphere
 // meets of the least level whose side holds its range: at most 3 along each
 // axis (DYNAMIC_LIGHT_CELLS). Each of DYNAMIC_LIGHT_BUCKETS buckets lists the
-// lights of the cells that hash to it, a light once. A grid is a texture of
-// DYNAMIC_LIGHT_GRID_WIDTH words across: the buckets (the first of their
-// entries, then how many from bit 16), the entries (a light, and its level
-// from DYNAMIC_ENTRY_LEVEL), the sphere of each light (xyz and range), the
-// levels that hold lights (a bit each) and how many lights. The texture holds
-// two grids of DYNAMIC_LIGHT_GRID_ROWS rows under a row whose first word says
-// which is that of this frame: the other is that of the frame before, for what
-// changed, until dynamic_lights.comp writes the next grid there and turns it.
+// lights of the cells that hash to it, a light once. A grid is
+// DYNAMIC_LIGHT_GRID_WORDS words: the buckets (the first of their entries,
+// then how many from bit 16), the entries (a light, and its level from
+// DYNAMIC_ENTRY_LEVEL), the sphere of each light (xyz and range), the levels
+// that hold lights (a bit each) and how many lights. From light
+// frame.dynamic_lights.w of the buffer of the lights, 20 words a light, a word
+// says which of two grids that follow is that of this frame: the other is that
+// of the frame before, for what changed, until dynamic_lights.comp writes the
+// next grid there and turns it.
 static const float DYNAMIC_LIGHT_CELL = 0.25;
 #define DYNAMIC_ENTRY_LEVEL 9u
 #define DYNAMIC_GRID_ENTRIES DYNAMIC_LIGHT_BUCKETS
 #define DYNAMIC_GRID_SPHERES (DYNAMIC_GRID_ENTRIES + DYNAMIC_LIGHTS_MAX * DYNAMIC_LIGHT_CELLS)
 #define DYNAMIC_GRID_LEVELS (DYNAMIC_GRID_SPHERES + 4u * DYNAMIC_LIGHTS_MAX)
 #define DYNAMIC_GRID_COUNT (DYNAMIC_GRID_LEVELS + 1u)
-int2 dynamic_grid_texel(uint word, uint half) {
-    return int2(int(word % DYNAMIC_LIGHT_GRID_WIDTH), int(1u + half * DYNAMIC_LIGHT_GRID_ROWS + word / DYNAMIC_LIGHT_GRID_WIDTH));
-}
+uint dynamic_grid_at(uint word, uint half) { return 1u + half * DYNAMIC_LIGHT_GRID_WORDS + word; }
 // The level of a light that reaches `range`.
 uint dynamic_light_level(float range) {
     float sides = range * (1.0 / DYNAMIC_LIGHT_CELL);
@@ -934,11 +933,17 @@ uint dynamic_bucket(int3 cell, uint level) {
     uint3 c = asuint(cell);
     return hash_u32(c.x * 73856093u ^ hash_u32(c.y * 19349663u ^ hash_u32(c.z * 83492791u + level))) & (DYNAMIC_LIGHT_BUCKETS - 1u);
 }
+// The buffer of the lights, which dynamic_lights.comp writes as out_lights.
+#ifdef DYNAMIC_LIGHTS_WRITTEN
+#define DYNAMIC_LIGHTS_BUFFER out_lights
+#else
+#define DYNAMIC_LIGHTS_BUFFER lights
+#endif
 uint dynamic_light_count() {
     if (frame.dynamic_lights.x == 0u) return 0u;
-    return min(asuint(lights[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);
+    return min(asuint(DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);
 }
-Light dynamic_light(uint k) { return lights[frame.dynamic_lights.z + k]; }
+Light dynamic_light(uint k) { return DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k]; }
 // What of its light a light gives a walk of `share` (LIGHT_SHARE_*).
 float light_share_of(Light light, uint share) {
     if (share == LIGHT_SHARE_ALL) return 1.0;
@@ -950,7 +955,7 @@ bool shadowless_lights_any() { return frame.shadowless_lights != 0u || frame.dyn
 
 // What dynamic light k sends from the point towards its viewer, by `share`.
 float3 dynamic_light_lighting(uint k, Shading s, uint share) {
-    float4 place = lights[frame.dynamic_lights.z + k].position_range;
+    float4 place = DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k].position_range;
     float3 to = place.xyz - s.position;
     if (!(dot(to, to) < place.w * place.w)) return float3(0.0);
     Light light = dynamic_light(k);
@@ -961,16 +966,22 @@ float3 dynamic_light_lighting(uint k, Shading s, uint share) {
     return (diffuse + specular) * shared;
 }
 
-// The texture of the grids (dynamic_lights.comp writes it in out_grid).
-#ifdef DYNAMIC_LIGHTS_WRITTEN
-uint dynamic_grid_load(int2 at) { return out_grid[at]; }
-#else
-[[vk::binding(SLOT_DYNAMIC_LIGHTS, 0)]] Texture2D<uint> dynamic_grid : register(MIRAI_REGISTER(t, SLOT_DYNAMIC_LIGHTS), space0);
-uint dynamic_grid_load(int2 at) { return dynamic_grid.Load(int3(at, 0)); }
-#endif
+// Word `at` from the start of the grids, as the bits of a float of a light.
+uint dynamic_grid_load(uint at) {
+    uint light = frame.dynamic_lights.w + at / 20u, word = at % 20u;
+    float4 words;
+    switch (word >> 2u) {
+    case 0u: words = DYNAMIC_LIGHTS_BUFFER[light].position_range; break;
+    case 1u: words = DYNAMIC_LIGHTS_BUFFER[light].color_intensity; break;
+    case 2u: words = DYNAMIC_LIGHTS_BUFFER[light].direction_cone; break;
+    case 3u: words = DYNAMIC_LIGHTS_BUFFER[light].size; break;
+    default: words = DYNAMIC_LIGHTS_BUFFER[light].axis; break;
+    }
+    return asuint(words[word & 3u]);
+}
 // The grid of this frame, or of the frame before; and a word of a grid.
-uint dynamic_grid_half(bool before = false) { return (dynamic_grid_load(int2(0, 0)) & 1u) ^ (before ? 1u : 0u); }
-uint dynamic_grid_word(uint word, uint half) { return dynamic_grid_load(dynamic_grid_texel(word, half)); }
+uint dynamic_grid_half(bool before = false) { return (dynamic_grid_load(0u) & 1u) ^ (before ? 1u : 0u); }
+uint dynamic_grid_word(uint word, uint half) { return dynamic_grid_load(dynamic_grid_at(word, half)); }
 
 // What the dynamic lights send from the point towards its viewer: of each
 // level that holds lights, those of the bucket of its cell that reach it.

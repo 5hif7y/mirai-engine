@@ -47,6 +47,8 @@ TABLE_METAL_BUFFER :: rhi.TEXTURE_TABLE_METAL_BUFFER
 BUFFER_SLOTS :: rhi.MAX_BUFFER_BINDING_SLOTS
 @(private)
 SAMPLER_SLOTS :: rhi.MAX_SAMPLER_BINDING_SLOTS
+@(private)
+PIPELINE_BINDINGS :: rhi.MAX_PIPELINE_BINDINGS
 
 // The entry first: a module (modules_compile) takes the rest.
 @(private)
@@ -446,6 +448,9 @@ reflected_resources :: proc(data:json.Object,allocator:=context.allocator) -> (r
         for at>0 && found[at-1].slot>slot {at-=1}
         inject_at(&found,at,Binding{slot,kind})
     }
+    slots:=0
+    for b in found {if b.kind!="Texture_Table" {slots+=1}}
+    if slots>PIPELINE_BINDINGS {return nil,fmt.aprintf("uses %d binding slots besides the texture table, past the %d a Vulkan pipeline pushes",slots,PIPELINE_BINDINGS,allocator=allocator)}
     return found[:],""
 }
 

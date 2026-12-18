@@ -685,6 +685,10 @@ vk_module_release :: proc(d: ^Device, module: vk.ShaderModule, key: u64) {
 
 @(private)
 vk_merge_bindings :: proc(d: ^Device, p: ^Vk_Pipeline, stages: Shader_Stages, codes: ..^Shader_Code) -> bool {
+	if n := pipeline_bindings(..codes); n > MAX_PIPELINE_BINDINGS {
+		set_error(d, "shader %s and the stages with it use %d binding slots besides the texture table, past %d", codes[0].name if codes[0] != nil else "", n, MAX_PIPELINE_BINDINGS)
+		return false
+	}
 	for code in codes {
 		if code == nil {continue}
 		for b in code.bindings {

@@ -566,7 +566,7 @@ Scene_State :: struct {
 	light_tree_built:     f64,          // of the tree when it was built
 	light_capacity:       int,
 	dynamic_light_capacity: int, // lights the tail of light_buffer holds after its header, past light_capacity (frame_dynamic_lights)
-	dynamic_grid:         rhi.Texture, // of those lights (dynamic_lights_grid), of this frame and of the frame before
+	dynamic_grid:         bool, // the grid of those lights after them (dynamic_lights_grid) starts empty
 	light_tree_capacity:  int,
 	light_buffer:         rhi.Buffer,
 	light_tree_buffer:    rhi.Buffer,
@@ -3328,14 +3328,14 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		tlas_room(r, 0)
 	}
 	lights := max(len(s.lights), 1)
-	// The lights extensions write on the GPU keep the tail, after a header: it grows and stays.
+	// The lights extensions write on the GPU keep the tail, after a header and before their grid: it grows and stays.
 	tail_lights := max(s.dynamic_light_capacity, int(r.dynamic_lights.asked))
 	if lights > s.light_capacity || tail_lights > s.dynamic_light_capacity || s.light_buffer == 0 {
 		capacity := max(lights + lights / 2, 32) if lights > s.light_capacity || s.light_buffer == 0 else s.light_capacity
-		tail := 1 + tail_lights if tail_lights > 0 else 0
+		tail := 1 + tail_lights + abi.DYNAMIC_LIGHT_GRID_LIGHTS if tail_lights > 0 else 0
 		if s.light_buffer != 0 {rhi.buffer_destroy(d, s.light_buffer)}
 		s.light_buffer = rhi.buffer_create(d, {size = u64((capacity + tail) * size_of(Gpu_Light)), usage = {.Storage}, name = "lights"})
-		s.light_capacity, s.dynamic_light_capacity = capacity, tail_lights
+		s.light_capacity, s.dynamic_light_capacity, s.dynamic_grid = capacity, tail_lights, false
 		s.lights_dirty = true
 		r.dynamic_lights.copied = 0
 	}
@@ -3564,7 +3564,6 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
 	pages_destroy(r)
 	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
-	if s.dynamic_grid != 0 {rhi.texture_destroy(d, s.dynamic_grid)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}

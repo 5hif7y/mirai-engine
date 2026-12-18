@@ -32,10 +32,10 @@
   (`DYNAMIC_LIGHT_CELL` 0.25 m x 2^level) first holds its range (<= 27 cells, once per bucket of
   `DYNAMIC_LIGHT_BUCKETS`). A point reads one bucket per occupied level, so lights far apart never
   cost the space between. Sprites, `particle_light`, media, probes, glass, back faces and list
-  overflows read it. `SLOT_DYNAMIC_LIGHTS` holds two grids and a word that says which is this
-  frame's; the build writes over the older one, so the other stays the previous frame's:
-  `lights_moved_near` and fog reuse invalidate only cells a dynamic light reaches now or reached
-  then.
+  overflows read it. The grids follow the dynamic lights in `SLOT_LIGHTS` (from light
+  `frame.dynamic_lights.w`, adding no binding): a word says which of two is this frame's; the build
+  writes over the older one, so the other stays the previous frame's: `lights_moved_near` and fog
+  reuse invalidate only cells a dynamic light reaches now or reached then.
 
 ### Capsules and rectangles
 

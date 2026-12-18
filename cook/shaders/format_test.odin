@@ -260,6 +260,22 @@ resources_outside_the_portable_binding_abi_are_rejected :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(problem,"share one portable binding slot"),problem)
     _,problem=reflected_resources(reflection(t,`{"parameters":[],"entryPoints":[]}`),context.temp_allocator)
     testing.expect(t,problem!="")
+    // A Vulkan pipeline pushes at most PIPELINE_BINDINGS slots, the table aside.
+    for slots in ([]int{PIPELINE_BINDINGS,PIPELINE_BINDINGS+1}) {
+        parameters,used:strings.Builder
+        strings.builder_init(&parameters,context.temp_allocator)
+        strings.builder_init(&used,context.temp_allocator)
+        for slot in 0..<slots {
+            shape:="structuredBuffer" if slot<BUFFER_SLOTS else "texture2D"
+            fmt.sbprintf(&parameters,`%s{{"name":"p%d","binding":{{"kind":"descriptorTableSlot","index":%d}},"type":{{"kind":"resource","baseShape":"%s"}}}}`,"," if slot>0 else "",slot,slot,shape)
+            fmt.sbprintf(&used,`%s{{"name":"p%d","binding":{{"used":1}}}}`,"," if slot>0 else "",slot)
+        }
+        fmt.sbprintf(&parameters,`,{{"name":"table","binding":{{"kind":"descriptorTableSlot","space":1,"index":%d}},"type":{{"kind":"array","elementCount":0,"elementType":{{"kind":"resource","baseShape":"texture2D"}}}}}}`,TABLE_SLOT)
+        fmt.sbprintf(&used,`,{{"name":"table","binding":{{"used":1}}}}`)
+        text:=fmt.tprintf(`{{"parameters":[%s],"entryPoints":[{{"bindings":[%s]}}]}}`,strings.to_string(parameters),strings.to_string(used))
+        _,problem=reflected_resources(reflection(t,text),context.temp_allocator)
+        if slots>PIPELINE_BINDINGS {testing.expectf(t,strings.contains(problem,"a Vulkan pipeline pushes"),"%d slots: %s",slots,problem)} else {testing.expect_value(t,problem,"")}
+    }
 }
 
 @(test)

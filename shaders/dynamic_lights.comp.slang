@@ -2,11 +2,12 @@
 // The grid of the lights extensions write (dynamic_lights_lighting of
 // lighting.slang), in one group, over that of the frame before last: each light
 // counts the buckets of its cells, a prefix sum gives each bucket its first
-// entry, each light writes its entries, and the first word of the texture turns
+// entry, each light writes its entries, and the first word of the grids turns
 // to it, so the grid that was of this frame is that of the frame before.
 #define MIRAI_NO_SHADOW_RAYS
 #include "scene.slang"
-[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("r32ui")]] RWTexture2D<uint> out_grid : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+// The buffer of the lights, bound alone so the grid it writes and the lights it reads are one.
+[[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<Light> out_lights : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 #define DYNAMIC_LIGHTS_WRITTEN
 #include "lighting.slang"
 #define MIRAI_GROUP_X 256
@@ -19,6 +20,19 @@
 groupshared uint grid_buckets[DYNAMIC_LIGHT_BUCKETS / 2u];
 groupshared uint grid_sums[MIRAI_GROUP_X];
 groupshared uint grid_levels;
+
+// Writes word `at` from the start of the grids (dynamic_grid_load).
+void grid_store(uint at, uint value) {
+    uint light = frame.dynamic_lights.w + at / 20u, word = at % 20u, c = word & 3u;
+    float bits = asfloat(value);
+    switch (word >> 2u) {
+    case 0u: out_lights[light].position_range[c] = bits; break;
+    case 1u: out_lights[light].color_intensity[c] = bits; break;
+    case 2u: out_lights[light].direction_cone[c] = bits; break;
+    case 3u: out_lights[light].size[c] = bits; break;
+    default: out_lights[light].axis[c] = bits; break;
+    }
+}
 
 // The buckets of the cells of a sphere, each once, and its level.
 uint sphere_buckets(float4 sphere, out uint level, out uint buckets[DYNAMIC_LIGHT_CELLS]) {
@@ -52,7 +66,7 @@ void grid_build(uint t, uint half, uint count, float4 spheres[GRID_LIGHTS]) {
         uint cells = sphere_buckets(spheres[j], level, buckets);
         for (uint i = 0u; i < cells; i++) InterlockedAdd(grid_buckets[buckets[i] >> 1u], 1u << ((buckets[i] & 1u) * 16u));
         InterlockedOr(grid_levels, 1u << level);
-        for (uint c = 0u; c < 4u; c++) out_grid[dynamic_grid_texel(DYNAMIC_GRID_SPHERES + 4u * k + c, half)] = asuint(spheres[j][c]);
+        for (uint c = 0u; c < 4u; c++) grid_store(dynamic_grid_at(DYNAMIC_GRID_SPHERES + 4u * k + c, half), asuint(spheres[j][c]));
     }
     GroupMemoryBarrierWithGroupSync();
     // The first entry of each bucket: the sum of those before it.
@@ -74,8 +88,8 @@ void grid_build(uint t, uint half, uint count, float4 spheres[GRID_LIGHTS]) {
     for (uint i = 0u; i < RUN; i++) {
         uint w = t * RUN + i;
         uint pair = grid_buckets[w], even = pair & 0xFFFFu, odd = pair >> 16u;
-        out_grid[dynamic_grid_texel(2u * w, half)] = first | (even << 16u);
-        out_grid[dynamic_grid_texel(2u * w + 1u, half)] = (first + even) | (odd << 16u);
+        grid_store(dynamic_grid_at(2u * w, half), first | (even << 16u));
+        grid_store(dynamic_grid_at(2u * w + 1u, half), (first + even) | (odd << 16u));
         grid_buckets[w] = first | ((first + even) << 16u);
         first += even + odd;
     }
@@ -89,12 +103,12 @@ void grid_build(uint t, uint half, uint count, float4 spheres[GRID_LIGHTS]) {
         for (uint i = 0u; i < cells; i++) {
             uint shift = (buckets[i] & 1u) * 16u, pair;
             InterlockedAdd(grid_buckets[buckets[i] >> 1u], 1u << shift, pair);
-            out_grid[dynamic_grid_texel(DYNAMIC_GRID_ENTRIES + ((pair >> shift) & 0xFFFFu), half)] = k | (level << DYNAMIC_ENTRY_LEVEL);
+            grid_store(dynamic_grid_at(DYNAMIC_GRID_ENTRIES + ((pair >> shift) & 0xFFFFu), half), k | (level << DYNAMIC_ENTRY_LEVEL));
         }
     }
     if (t == 0u) {
-        out_grid[dynamic_grid_texel(DYNAMIC_GRID_LEVELS, half)] = grid_levels;
-        out_grid[dynamic_grid_texel(DYNAMIC_GRID_COUNT, half)] = count;
+        grid_store(dynamic_grid_at(DYNAMIC_GRID_LEVELS, half), grid_levels);
+        grid_store(dynamic_grid_at(DYNAMIC_GRID_COUNT, half), count);
     }
     GroupMemoryBarrierWithGroupSync();
 }
@@ -111,5 +125,5 @@ void main(uint3 local : SV_GroupThreadID) {
         spheres[j] = k < count ? dynamic_light(k).position_range : float4(0.0);
     }
     grid_build(t, half, count, spheres);
-    if (t == 0u) out_grid[int2(0, 0)] = half;
+    if (t == 0u) grid_store(0u, half);
 }

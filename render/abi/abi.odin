@@ -49,8 +49,6 @@ SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
-// The grid of the lights extensions write on the GPU (render/extend.odin).
-SLOT_DYNAMIC_LIGHTS   :: 35
 // The lists of the lights that cast no shadows of the view (render/light_lists.odin).
 SLOT_LIGHT_LISTS      :: 36
 // Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
@@ -236,15 +234,15 @@ LIGHT_LIST_WORDS           :: 128
 DYNAMIC_LIGHTS_MAX         :: 512
 LIGHT_ENTRY_DYNAMIC        :: u32(1) << 31
 // The grid of those lights (dynamic_lights.comp): the buckets its cells hash
-// to, the most cells a light takes, and the texels across and down of each of
-// the two grids of its texture (of this frame and of the frame before), a word each:
-// the buckets, an entry for each cell of each light, a sphere of four words
-// for each light, then two words.
+// to, the most cells a light takes, and the words of a grid: the buckets, an
+// entry for each cell of each light, a sphere of four words for each light,
+// then two words. A word that says which is of this frame, then two grids (of
+// this frame and of the frame before), follow those lights in the buffer of
+// the lights, as the 20 words of DYNAMIC_LIGHT_GRID_LIGHTS lights.
 DYNAMIC_LIGHT_BUCKETS      :: 8192
 DYNAMIC_LIGHT_CELLS        :: 27
 DYNAMIC_LIGHT_GRID_WORDS   :: DYNAMIC_LIGHT_BUCKETS + DYNAMIC_LIGHTS_MAX * (DYNAMIC_LIGHT_CELLS + 4) + 2
-DYNAMIC_LIGHT_GRID_WIDTH   :: 256
-DYNAMIC_LIGHT_GRID_ROWS    :: (DYNAMIC_LIGHT_GRID_WORDS + DYNAMIC_LIGHT_GRID_WIDTH - 1) / DYNAMIC_LIGHT_GRID_WIDTH
+DYNAMIC_LIGHT_GRID_LIGHTS  :: (1 + 2 * DYNAMIC_LIGHT_GRID_WORDS + 19) / 20
 // The lights of the blended instances a view draws (translucent_draws.comp):
 // the blocks of their lists across the texture of those lists, a block as a
 // list of a tile takes, and the words of the nodes of the lights with shadows

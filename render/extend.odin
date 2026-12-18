@@ -206,8 +206,8 @@ frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_H
 // word says how many there are, then the lights, which a pass of the Simulate
 // stage copies there from a buffer of its own (pass_dynamic_lights_copy), each
 // a Gpu_Light in render units. After the Simulate stage a pass lists them in
-// a grid of the world (dynamic_lights_grid), which every point reads for those
-// that may reach it; the grid of the frame before stays for what changed.
+// a grid of the world after them (dynamic_lights_grid), which every point reads
+// for those that may reach it; the grid of the frame before stays for what changed.
 // Passes before the copy of a frame see those of the frame before, while it
 // copied them in the same world and the origin did not move; else none.
 @(private)
@@ -237,9 +237,9 @@ dynamic_lights_active :: proc "contextless" (r: ^Renderer) -> bool {
 @(private)
 dynamic_lights_of :: proc(r: ^Renderer) -> [4]u32 {
 	s := &r.scene
-	if !dynamic_lights_active(r) || s.dynamic_light_capacity <= 0 || s.dynamic_grid == 0 {return {}}
+	if !dynamic_lights_active(r) || s.dynamic_light_capacity <= 0 || !s.dynamic_grid {return {}}
 	count := min(int(r.dynamic_lights.asked), s.dynamic_light_capacity)
-	return {u32(s.light_capacity), u32(count), u32(s.light_capacity + 1), 0}
+	return {u32(s.light_capacity), u32(count), u32(s.light_capacity + 1), u32(s.light_capacity + 1 + s.dynamic_light_capacity)}
 }
 
 // In Simulate, after the dispatches that wrote them, copies the header and
@@ -262,16 +262,15 @@ pass_dynamic_lights_copy :: proc(s: ^Stage_Pass, desc: Extension_Buffer_Desc, of
 }
 
 // The header of the lights extensions write says none from the start of a
-// frame, unless the frame before copied them in this world and origin. Makes
-// their grid the first time, empty.
+// frame, unless the frame before copied them in this world and origin. Empties
+// their grid the first time in a buffer.
 @(private)
 dynamic_lights_settle :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	s, d := &r.scene, &r.dynamic_lights
 	if !dynamic_lights_active(r) || s.dynamic_light_capacity == 0 || s.light_buffer == 0 {return}
-	if s.dynamic_grid == 0 {
-		s.dynamic_grid = rhi.texture_create(r.device, {width = abi.DYNAMIC_LIGHT_GRID_WIDTH, height = 1 + 2 * abi.DYNAMIC_LIGHT_GRID_ROWS, format = .R32_Uint, usage = {.Sampled, .Storage, .Color_Target}, name = "dynamic lights grid"})
-		if s.dynamic_grid == 0 {return}
-		clear_textures(cmd, s.dynamic_grid)
+	if !s.dynamic_grid {
+		rhi.cmd_fill_buffer(cmd, s.light_buffer, u64(s.light_capacity + 1 + s.dynamic_light_capacity) * size_of(Gpu_Light), abi.DYNAMIC_LIGHT_GRID_LIGHTS * size_of(Gpu_Light), 0)
+		s.dynamic_grid = true
 	}
 	if d.copied == r.frame && d.origin == r.origin && d.world == r.world_key {return}
 	rhi.cmd_fill_buffer(cmd, s.light_buffer, u64(s.light_capacity) * size_of(Gpu_Light), size_of(Gpu_Light), 0)
@@ -284,13 +283,11 @@ dynamic_lights_settle :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 @(private)
 dynamic_lights_grid :: proc(p: ^Pass) {
 	r, cmd, s := p.r, p.cmd, &p.r.scene
-	if p.frame.dynamic_lights.x == 0 || s.dynamic_grid == 0 {return}
+	if p.frame.dynamic_lights.x == 0 || !s.dynamic_grid {return}
 	rhi.cmd_timestamp(cmd, "dynamic lights")
-	rhi.cmd_bind_texture(cmd, SLOT_DYNAMIC_LIGHTS, r.dummy_uint)
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Dynamic_Lights])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, s.dynamic_grid)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.light_buffer)
 	rhi.cmd_dispatch(cmd, 1, 1, 1)
-	rhi.cmd_bind_texture(cmd, SLOT_DYNAMIC_LIGHTS, s.dynamic_grid)
 }
 
 // Tells the frame that an extension draws every cluster of level 0 of a mesh

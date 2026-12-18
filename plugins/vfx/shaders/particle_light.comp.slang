@@ -4,7 +4,10 @@
 // Late births enter the draw list after this dispatch.
 #define MIRAI_LAMBERT_LIGHTING
 #define PARTICLES_WRITABLE
+// The maps of the sun of the view (particles_simulate binds them over the depth for this pass).
+#define SUN_SHADOW_SLOT SLOT_PASS7
 #include "lighting.slang"
+#include "shadow_maps.slang"
 #include "particles.slang"
 #include "particle_work.slang"
 #include <extension_hooks.slang>
@@ -42,9 +45,12 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     p.flags &= ~(1u << SUN_SHIFT);
     if (frame.sun_direction.w > 0.5) {
         float3 from = point.xyz + frame.sun_direction.xyz * (radius + 0.02);
-        bool reached = !near_view || trace_visible(from, frame.sun_direction.xyz, sun_reach(from, frame.sun_direction.xyz), false);
-        if (shaded) p.flags |= reached ? 1u << SUN_SHIFT : 0u;
-        else light += sun_light(point.xyz) * 0.8 * float(reached);
+        // The maps of the view tell as a point of a medium, past the particle;
+        // a view that drew none traces a ray.
+        float seen = near_view ? sun_shadow_seen(from, float3(0.0)) : 1.0;
+        if (seen < 0.0) seen = trace_visible(from, frame.sun_direction.xyz, sun_reach(from, frame.sun_direction.xyz), false) ? 1.0 : 0.0;
+        if (shaded) p.flags |= seen >= 0.5 ? 1u << SUN_SHIFT : 0u;
+        else light += sun_light(point.xyz) * 0.8 * seen;
     }
     if (!shaded) {
         Shading around = shading_diffuse(point.xyz, float3(0.0), float3(1.0));

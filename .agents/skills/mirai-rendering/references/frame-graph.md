@@ -19,13 +19,14 @@ omit or interleave stages.
    (`gbuffer_build.slang`; read G-buffer strictly via `include/gbuffer.slang`). Reflectance/layers
    targets exist only when visible.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
-   -> rebuild pyramid (`Stats.cull_dropped` grows lists and caches peaks in `Capacity_Marks`). Runs
-   `Simulate` (1st window view, or texture view if textures-only), `Gbuffer`, `Mask`, and
-   [nested](views.md#nested-views) G-buffers. Pre-resolve [decals](materials.md#decals)
-   (`decal_draws.comp`, `decal.vert`/`frag`, `Decal` stage) apply in resolve (`decals` constant).
-   Post-resolve `rest.comp` writes swaying batch displacement (zero hook clears pixel without
-   rebuilding triangle).
-5. **direct:** Light grid, sun atlas (`shadow cull`/`lists`/`raster`), `direct_maps`, SW-only
+   -> rebuild pyramid (`Stats.cull_dropped` grows lists and caches peaks in `Capacity_Marks`) -> sun
+   atlas (`shadow cull`/`lists`/`raster`, when the plan has `Direct`, so `Simulate` and later
+   stages read this frame's maps via `.Shadow_Atlas`). Runs `Simulate` (1st window view, or texture
+   view if textures-only), `Gbuffer`, `Mask`, and [nested](views.md#nested-views) G-buffers.
+   Pre-resolve [decals](materials.md#decals) (`decal_draws.comp`, `decal.vert`/`frag`, `Decal`
+   stage) apply in resolve (`decals` constant). Post-resolve `rest.comp` writes swaying batch
+   displacement (zero hook clears pixel without rebuilding triangle).
+5. **direct:** Light grid, `direct_maps` (over the sun atlas drawn in step 4), SW-only
    `direct_rays`, `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless
    `light_lists` ([direct light](lights.md#direct-light-of-a-view)).
 6. **ddgi:** First window view updates [probe volume](gi.md#probe-volume) by priority (still scenes

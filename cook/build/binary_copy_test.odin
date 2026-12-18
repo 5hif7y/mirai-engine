@@ -40,6 +40,10 @@ binary_copy_replaces_the_file_and_keeps_the_old_mapping :: proc(t:^testing.T) {
     testing.expect_value(t,string(contents),"new binary")
     remaining,remaining_error:=binary_copy_info(published)
     testing.expect(t,remaining_error==nil && remaining.inode==current.inode)
+    // A copy that shares blocks with its source keeps its bytes when the source is written over.
+    if !testing.expect(t,os.write_entire_file(source,"newer binary")==nil) {return}
+    contents,read_error=os.read_entire_file(published,a)
+    testing.expect(t,read_error==nil && string(contents)=="new binary")
 }
 
 @(test)

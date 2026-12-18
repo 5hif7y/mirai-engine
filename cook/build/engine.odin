@@ -333,6 +333,7 @@ Engine_Result :: struct {
     diagnostics:[]Diagnostic,
     text:string,
     seconds:f64,
+    compiles:Compile_Summary, // of the libraries and programs it compiled
 }
 
 // What the last compile of a library left. Zero: nothing of it stands, and it
@@ -602,6 +603,7 @@ engine_build :: proc(desc:Engine_Desc,allocator:=context.allocator) -> (result:E
     done.mode=desc.mode
     compiled:=make([dynamic]string,allocator)
     result=engine_build_parts(desc,&done,&compiled)
+    result.compiles=done.compiles
     result.shaders=done.shaders
     result.mode,result.restored,result.programs=done.mode,done.restored,done.programs
     result.folder=engine_paths(desc.engine_root,desc.mode,allocator,desc.defines).folder
@@ -809,7 +811,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     built:=make([]Library_Stamp,len(libraries),context.temp_allocator)
     for &library,which in built {library={plan.libraries[which].sources,plan.libraries[which].tools,against[which]}}
-    failed,ok:=engine_tasks_run(root,paths,libraries,tasks[:],&stamp,built,entries,compiled)
+    failed,ok:=engine_tasks_run(root,paths,libraries,tasks[:],&stamp,built,entries,compiled,&done.compiles)
     if len(compiled)>0 {cache_trim(workspace.cache_folder(root,ENGINE_CACHE,context.temp_allocator),ENGINE_CACHE_ENTRIES)}
     if !ok {return failed}
     done.programs=build_programs
@@ -833,6 +835,7 @@ Engine_Task :: struct {
     needs:[]bool,   // the libraries it links against: it starts once none of them is being built
     state:enum u8 {Done,Pending,Running,Failed},
     compile:Compile, // library: of the libraries, -1 for a program
+    retried:bool,    // it ran out of memory or crashed once and runs again alone
 }
 
 // The files of the streams of a compiler of the engine, named after what it builds.
@@ -841,35 +844,60 @@ engine_streams :: proc(paths:Engine_Paths,name:string) -> [2]string {
     return {project.path(paths.work,fmt.tprintf("%s.err",name),allocator=context.temp_allocator),project.path(paths.work,fmt.tprintf("%s.out",name),allocator=context.temp_allocator)}
 }
 
-// Runs the pending tasks, as many at once as compilers_at_once, each once the
-// libraries it needs stand (none where what it links against was made ahead,
+// Runs the pending tasks, the longest of their last compiles first, as many
+// at once as the room admits (compile_room_admits), each once the libraries it needs stand (none where what it links against was made ahead,
 // IMPORT_LIBRARIES_AHEAD). A library that ends well is stamped as built, named in compiled
-// and kept in its entry of the shared cache. The first task that fails ends
-// the build once the ones running end.
+// and kept in its entry of the shared cache, with what its compile took
+// (engine_usage_file). The first task that fails ends the build once the ones
+// running end. summary: what the compilers took together.
 @(private)
-engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,entries:[]string,compiled:^[dynamic]string) -> (failed:Engine_Result,ok:bool) {
+engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,entries:[]string,compiled:^[dynamic]string,summary:^Compile_Summary) -> (failed:Engine_Result,ok:bool) {
     if os.make_directory_all(paths.work)!=nil && !os.is_dir(paths.work) {return engine_fail(.Write_Failed,paths.work,""),false}
-    limit:=compilers_at_once()
+    room:=compile_room()
+    // The longest first; those that never compiled before, in their order.
+    Order :: struct {task:int,wall:time.Duration}
+    order:=make([]Order,len(tasks),context.temp_allocator)
+    for &task,i in tasks {
+        usage,recorded:=compile_usage_read(engine_usage_file(paths,task.name))
+        task.compile.charge=compile_charge(usage,recorded)
+        order[i]={i,usage.wall if recorded else max(time.Duration)}
+    }
+    slice.stable_sort_by(order,proc(a,b:Order) -> bool {return a.wall>b.wall})
     ok=true
     for {
         running:=0
-        for task in tasks {
-            if task.state==.Running {running+=1}
+        held:=make([dynamic]Compile_Held,context.temp_allocator)
+        for &task in tasks {
+            if task.state!=.Running {continue}
+            running+=1
+            now,_,_:=subprocess.memory_held(task.compile.process.pid)
+            append(&held,Compile_Held{task.compile.charge,now})
         }
-        start: for &task in tasks {
-            if !ok || running>=limit {break}
+        _,available,_:=base.memory_stats()
+        head:=true
+        start: for o in order {
+            task:=&tasks[o.task]
+            if !ok {break}
             if task.state!=.Pending {continue}
             for needed,which in task.needs {
                 if needed && tasks[which].state!=.Done {continue start}
             }
+            if !compile_room_admits(&room,held[:],task.compile.charge,available,head,task.retried) {
+                head=false
+                continue
+            }
+            task.compile.alone=task.retried
             if !compile_start(&task.compile,root,task.command,child_environment(root,context.temp_allocator)) {
                 failed=engine_fail(.Compiler_Failed,task.name,"")
                 ok=false
                 break
             }
+            append(&held,Compile_Held{task.compile.charge,0})
             task.state=.Running
             running+=1
+            compile_summary_change(summary,1)
         }
+        summary.budget=room.budget
         if running==0 {break}
         waited:=false
         for &task in tasks {
@@ -885,10 +913,21 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
                 }
                 continue
             }
+            usage:=compile_usage_of(&task.compile)
+            compile_summary_end(summary,task.name,usage,compiled.allocator)
+            if task.compile.alone {room.alone=false}
             diagnostics,text,failure,_:=compile_end(&task.compile,state.exit_code)
+            if ok && compile_out_of_room(failure,state.exit_code) && !task.retried {
+                // It may have failed for the memory the others took: it runs again alone.
+                task.state,task.retried=.Pending,true
+                compile_room_lower(&room)
+                summary.retried+=1
+                continue
+            }
             if failure==.None && !engine_publish(&task) {failure=.Output_Locked}
             if failure==.None {
                 task.state=.Done
+                compile_usage_write(engine_usage_file(paths,task.name),usage)
                 if which:=task.compile.library;ok && which>=0 {
                     stamp.libraries[which]=built[which]
                     _=engine_stamp_write(paths.stamp,stamp^,libraries)
@@ -909,6 +948,13 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
         }
     }
     return
+}
+
+// Where what the last compile of a task of the engine took is kept.
+@(private)
+engine_usage_file :: proc(paths:Engine_Paths,task:string) -> string {
+    name,_:=strings.replace_all(task," ","-",context.temp_allocator)
+    return project.path(paths.work,fmt.tprintf("%s.usage",name),allocator=context.temp_allocator)
 }
 
 // The compiler's command for a library of the engine: its own packages from
@@ -1185,6 +1231,7 @@ engine_flags :: proc(root:string,dev:bool) -> [dynamic]string {
     // change the code. In dev it is written again with every library that compiles: MIRAI_ODIN_FLAGS=-debug asks for it.
     append(&flags,dev?"-o:minimal":"-o:speed",fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES))
     if !dev {append(&flags,"-debug")}
+    path_flags(&flags,{root},context.temp_allocator)
     platform_flags(root,&flags,false,context.temp_allocator)
     environment_flags(&flags,context.temp_allocator)
     return flags
@@ -1193,9 +1240,10 @@ engine_flags :: proc(root:string,dev:bool) -> [dynamic]string {
 // The sources of some packages under root, sorted, with the files they load
 // (#load and its kin: what is built from them reads those too), and the files
 // given besides. texts: where the text of each source read goes, by its path,
-// for the fingerprint of them not to read it again.
+// for the fingerprint of them not to read it again. listed_only: the sources
+// alone, which are not read for what they load.
 @(private)
-engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^map[string][]byte=nil) -> []string {
+engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^map[string][]byte=nil,listed_only:=false) -> []string {
     list:=make([dynamic]string,context.temp_allocator)
     for path in packages {
         folder:=project.path(root,path,allocator=context.temp_allocator)
@@ -1204,6 +1252,7 @@ engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^ma
             if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
             path:=slashes(entry.fullpath,context.temp_allocator)
             append(&list,path)
+            if listed_only {continue}
             text,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
             if texts!=nil && error==nil {texts[path]=text}
             for loaded in loaded_files(string(text),folder) {

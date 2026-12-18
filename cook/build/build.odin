@@ -111,6 +111,8 @@ Result :: struct {
     bindings:[]string,        // the Odin bindings of the Slang sources written again before the compile (shader_bindings_write)
     bindings_problem:string,  // why they could not be: the compile reads them as they were, and the shaders say what failed
     seconds:f64,
+    compiles:Compile_Summary, // what its compilers took together
+    reparsed:string,          // why the generator parsed the sources instead of taking its last generation; "" when it took it
 }
 
 Job :: struct {
@@ -158,7 +160,9 @@ Job :: struct {
     plugin_relink:[]bool,        // into plugins: it links the objects of its last compile again (relink.odin)
     plugin_published:[]bool,     // into plugins: it stands as built, so what links against it may compile
     plugin_queue:[dynamic]int,   // into plugins: the ones to compile that have not started, in order
-    plugin_limit:int,            // how many of them compile at once
+    plugin_charge:[]i64,         // into plugins: what its compile is expected to hold (compile_charge)
+    plugin_retried:[]bool,       // into plugins: it ran out of memory or crashed once and runs again alone
+    room:Compile_Room,           // what lets the compiles of plugin libraries start
     link_limit:int,              // how many of them link again at once: a linker takes little memory
     plugin_flags:[]string,
     plugin_cache:bool,           // the libraries go to and come from the shared cache
@@ -167,7 +171,7 @@ Job :: struct {
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
     engine_decl:string,
     masked:string,               // the declarations of the plugin libraries, which the target reads with their names masked (relink.odin)
-    against:Project_Declarations, // project declarations reached by the generated world
+    against:World_Declarations, // the declarations the generated world compiles against
     link_file:string,            // the record of the last compile of the target
     compiled:bool,               // linking the target again failed, and it compiles
     force:bool,
@@ -195,10 +199,13 @@ OPTIMIZATION_FLAGS :: [project.Optimization]string{
 // The optimization of a library of a project or of a plugin. Optimized, a
 // library is one module, as the game that ships compiles it: a #force_inline
 // procedure of another package is not inlined across modules. Unoptimized, one
-// module per package compiles it in parallel.
+// module per package compiles it in parallel. world: the library of the
+// generated world, tables and glue whose hot loops are in the libraries it
+// calls, which a dev build leaves unoptimized.
 @(private)
-library_optimization_append :: proc(flags:^[dynamic]string,p:^project.Project,dev:bool) {
+library_optimization_append :: proc(flags:^[dynamic]string,p:^project.Project,dev:bool,world:=false) {
     optimization:=project.Optimization.Minimal if dev else p.manifest.build.optimization
+    if dev && world {optimization=.None}
     if optimization==.Minimal || optimization==.None {append(flags,"-use-separate-modules")}
     optimizations:=OPTIMIZATION_FLAGS
     append(flags,optimizations[optimization])
@@ -265,6 +272,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         parsed=&own
     }
     generated,written:=generated_write(p,desc.target,parsed)
+    job.result.reparsed=strings.clone(generated.reparsed,a)
     if desc.package_folder=="" {rollback_report(&generated)}
     if !written {
         if len(generated.errors)>0 {
@@ -411,7 +419,9 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     job.plugin_compile_hashes=make([]u64,len(job.plugins),a)
     job.plugin_relink=make([]bool,len(job.plugins),a)
     job.plugin_published=make([]bool,len(job.plugins),a)
-    job.plugin_limit=compilers_at_once()
+    job.plugin_charge=make([]i64,len(job.plugins),a)
+    job.plugin_retried=make([]bool,len(job.plugins),a)
+    job.room=compile_room()
     job.link_limit=links_at_once()
     mode:=plugins_mode(p,desc.dev)
     folders:=[3]string{
@@ -463,14 +473,33 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         }
         append(&job.plugin_queue,i)
     }
+    job_plugins_order(job)
     if complete && desc.action==.Build {
-        job.against=declared_world(p.root,folders[1],job.plugins,declared,parsed,a)
+        job.against=declared_world(p.root,{job.engine_decl,folders[0],folders[1]},base.is_file(engine.declared),job.plugins,declared,parsed,a)
     }
     if failed:=import_libraries_make(job.compiler,made[:]);failed!="" {
         job.result.text=fmt.aprintf("%s could not be made from its module definition",failed,allocator=a)
         return .Write_Failed
     }
     return .None
+}
+
+// Charges each queued compile what its last one held at its peak and puts
+// the longest first; those that never compiled go before, in the order of
+// their dependencies.
+@(private)
+job_plugins_order :: proc(job:^Job) {
+    wall:=make([]time.Duration,len(job.plugins),context.temp_allocator)
+    for index in job.plugin_queue {
+        usage,recorded:=compile_usage_read(compile_usage_file(job.plugins[index].stamp))
+        job.plugin_charge[index]=compile_charge(usage,recorded)
+        wall[index]=usage.wall if recorded else max(time.Duration)
+    }
+    Order :: struct {index:int,wall:time.Duration}
+    order:=make([]Order,len(job.plugin_queue),context.temp_allocator)
+    for index,i in job.plugin_queue {order[i]={index,wall[index]}}
+    slice.stable_sort_by(order,proc(a,b:Order) -> bool {return a.wall>b.wall})
+    for o,i in order {job.plugin_queue[i]=o.index}
 }
 
 // Publishes the library the shared cache has for a part, with its stamp.
@@ -509,8 +538,8 @@ job_plugin_stamp :: proc(job:^Job,index:int) {
     plugin_library_retire(job.root,lib)
 }
 
-// Starts the compiles of the plugin libraries whose dependencies stand, up to
-// plugin_limit at once, and then the target: once they all stand, or with
+// Starts the compiles of the plugin libraries whose dependencies stand, as the
+// room admits them, and then the target: once they all stand, or with
 // them when it links against import libraries made ahead (a build).
 @(private)
 job_schedule :: proc(job:^Job) -> ^Job {
@@ -526,23 +555,47 @@ job_schedule :: proc(job:^Job) -> ^Job {
     return job
 }
 
-// The plugins come dependencies first: with nothing running, the first queued
-// has every library it links against.
+// In the order of the queue (job_plugins_order), each that is ready starts
+// when the room admits it (compile_room_admits); a link again, up to
+// link_limit at once.
 @(private)
 job_plugins_start :: proc(job:^Job) {
+    held:=make([dynamic]Compile_Held,context.temp_allocator)
+    linking:=0
+    for &compile in job.compiles {
+        if compile.relink {linking+=1;continue}
+        now,_,_:=subprocess.memory_held(compile.process.pid)
+        append(&held,Compile_Held{compile.charge,now})
+    }
+    _,available,_:=base.memory_stats()
+    head:=true
     for i:=0;i<len(job.plugin_queue); {
         index:=job.plugin_queue[i]
-        compiling,linking:=0,0
-        for &compile in job.compiles {
-            if compile.relink {linking+=1} else {compiling+=1}
+        if !job_plugin_ready(job,index) {
+            i+=1
+            continue
         }
-        room:=linking<job.link_limit if job.plugin_relink[index] else compiling<job.plugin_limit
-        if len(job.compiles)>0 && (!room || !job_plugin_ready(job,index)) {
+        if job.plugin_relink[index] {
+            if len(job.compiles)>0 && (linking>=job.link_limit || job.room.alone) {
+                i+=1
+                continue
+            }
+            linking+=1
+        } else if compile_room_admits(&job.room,held[:],job.plugin_charge[index],available,head,job.plugin_retried[index]) {
+            append(&held,Compile_Held{job.plugin_charge[index],0})
+        } else {
+            head=false
             i+=1
             continue
         }
         ordered_remove(&job.plugin_queue,i)
         if !job_plugin_spawn(job,index) {return}
+    }
+    // What is queued always waits for something that runs.
+    if len(job.compiles)==0 && len(job.plugin_queue)>0 {
+        index:=job.plugin_queue[0]
+        ordered_remove(&job.plugin_queue,0)
+        _=job_plugin_spawn(job,index)
     }
 }
 
@@ -622,10 +675,15 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
             project.path(job.cross.folder,"odin",allocator=context.temp_allocator)
     }
     env:=child_environment(job.engine_root,context.temp_allocator,odin_root=overlay)
+    if compile.library>=0 && !compile.relink {
+        running.charge=job.plugin_charge[compile.library]
+        running.alone=job.plugin_retried[compile.library]
+    }
     if !compile_start(&running,job.engine_root,command,env) {
         job_fail(job,.Compiler_Failed)
         return false
     }
+    compile_summary_change(&job.result.compiles,1)
     append(&job.compiles,running)
     return true
 }
@@ -788,7 +846,8 @@ job_test_start :: proc(job:^Job) -> ^Job {
 probe_flags :: proc(job:^Job) -> []string {
     flags:=make([dynamic]string,context.temp_allocator)
     for flag in job.flags[2:] {
-        if flag=="-build-mode:dll" {continue}
+        // A test may find its files from #directory.
+        if flag=="-build-mode:dll" || strings.has_prefix(flag,"-path-prefix-map:") {continue}
         append(&flags,fmt.tprintf("-collection:project=%s",job.root) if strings.has_prefix(flag,"-collection:project=") else flag)
     }
     return flags[:]
@@ -877,6 +936,15 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     }
     if failure!=.None {
         remove_later({compile.folder})
+        if compile_out_of_room(failure,exit_code) && !job.plugin_retried[compile.library] {
+            // It may have failed for the memory the others took: it runs again alone.
+            job.result.diagnostics=nil
+            job.plugin_retried[compile.library]=true
+            compile_room_lower(&job.room)
+            job.result.compiles.retried+=1
+            inject_at(&job.plugin_queue,0,compile.library)
+            return
+        }
         job.result.text=text
         job_fail(job,failure)
         return
@@ -945,12 +1013,26 @@ job_advance :: proc(job:^Job,wait:bool) -> bool {
         }
         compile:=job.compiles[i]
         ordered_remove(&job.compiles,i)
+        job_usage_take(job,&compile)
+        if compile.alone {job.room.alone=false}
         if compile.library<0 && job.action!=.Build {job_probe_finish(job,&compile,state.exit_code)}
         else if compile.library<0 {job_finish(job,&compile,state.exit_code)}
         else {job_plugin_finish(job,compile,state.exit_code)}
     }
     job_schedule(job)
     return job.result.status!=.Running
+}
+
+// Counts what an ended compiler of the job took, and keeps it beside the stamp
+// of its library unless it failed or linked again.
+@(private)
+job_usage_take :: proc(job:^Job,compile:^Compile) {
+    usage:=compile_usage_of(compile)
+    name:=job.plugins[compile.library].family if compile.library>=0 else os.base(job.published)
+    compile_summary_end(&job.result.compiles,name,usage,virtual.arena_allocator(&job.arena))
+    job.result.compiles.budget=job.room.budget
+    if compile.relink || compile.process.state.exit_code!=0 || job.action!=.Build {return}
+    compile_usage_write(compile_usage_file(job.plugins[compile.library].stamp if compile.library>=0 else job.stamp_file),usage)
 }
 
 // Where a build of the target leaves its output: the library, or the
@@ -987,9 +1069,10 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
         // The libraries of the engine's plugins.
         when ODIN_OS==.Linux {linker_flags_append(&flags,fmt.tprintf("-Wl,-rpath,$ORIGIN/%s %s",project.PLUGIN_LIBRARIES,LIBRARY_OWN_RUNTIME),a)}
         else when ODIN_OS==.Darwin {linker_flags_append(&flags,fmt.tprintf("-Wl,-rpath,@loader_path/%s %s",project.PLUGIN_LIBRARIES,LIBRARY_OWN_RUNTIME),a)}
-        library_optimization_append(&flags,p,dev)
+        library_optimization_append(&flags,p,dev,world=true)
     }
     for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=a))}
+    path_flags(&flags,{p.engine_root,p.root},a)
     if cross.folder=="" {platform_flags(p.engine_root,&flags,target==.Game,a)}
     else {
         // A single object keeps the link command below the Windows command line limit.
@@ -1047,6 +1130,7 @@ target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,en
     main_text,_:=os.read_entire_file(project.path(gen,names[target],"main.odin",allocator=temp),temp)
     if strings.concatenate({string(world_text),string(main_text)},temp)!=generate(p,target,temp,parsed) {return .Stale}
     if target==.Editor && !plugins_current(p,slashes(found,temp),dev,engine,parsed) {return .Stale}
+
     return .Current
 }
 

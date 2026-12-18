@@ -15,7 +15,8 @@ The declaring package supplies the procedures by name.
   [plugin libraries](projects.md#plugin-libraries). Loaded by `mirai-editor` and `mirai-player`
   (`mirai play`, `player.start`). `Size`/`Speed`/`Aggressive` compile as one LLVM module
   (cross-package `#force_inline`); `Minimal`/`None` use `-use-separate-modules`
-  (`library_optimization_append`).
+  (`library_optimization_append`). In dev it compiles at `-o:none`: it is tables and glue whose
+  hot loops are in the engine and plugin libraries, which stay at `-o:minimal`.
 - **`Game`:** Standalone `main` calling `host.player_run` over `gen/shipped_world` (no
   `development` plugins), compiling engine + plugins + game from source (`-o:speed` with
   `--release`, else `-o:minimal`) into `.mirai/game` or `--out`. `Desc.server` builds the
@@ -119,10 +120,18 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 
 ## Fingerprint
 
-`<target>.sources.json` and `<target>.stamp` (`cook/build/compiler.odin`) hash compiler size+mtime
-(or size + `engine.mirai` for [installed engines](projects.md#installed-engine)), flags except
-`-thread-count:N`, engine-relative paths, and CR-stripped contents of `.odin` (excluding
-`*_test.odin` except for test executables) and `#load` files.
+`<target>.sources.json` and `<target>.stamp` (`cook/build/compiler.odin`) hash the compiler's
+identity, flags except `-thread-count:N`, engine-relative paths, and CR-stripped contents of
+`.odin` (excluding `*_test.odin` except for test executables) and `#load` files.
+
+- **Compiler identity** (`cook/build/compiler_identity.odin`): the content of the compiler, of the
+  shared libraries beside it and in its `libs/`, and on macOS of the libraries outside the system
+  that its Mach-O header loads (the LLVM it links). `<root>/.mirai/build/compiler.identity` keeps
+  it while the size, mtime and inode of those files match. A rebuilt compiler of another date and
+  the same bytes keeps every stamp.
+- Engine libraries, plugin libraries and targets compile with `-path-prefix-map:<folder>=.` for the
+  engine root and the project, so binaries, locations and debug info name sources relative to
+  them and never the checkout's path. Test executables keep absolute paths for `#directory`.
 
 - If a source mutates after compile start, no stamp is saved.
 - Each game, server or `--out` folder keeps its own `.mirai/cache/game.stamp` (source fingerprint,
@@ -134,7 +143,8 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   compiler, flags, sources, referenced declarations and linked libraries. A build with debug
   info on platforms other than Windows keeps its libraries within the project. A relinked
   library is stored only when it is the project's: a folder that took the previous one from the
-  cache has no objects to link.
+  cache has no objects to link. Binaries enter and leave the caches as clones that share blocks
+  where the volume can (`file_clone_or_copy`, `base.file_clone`), else as copies.
 - **Project library cache** (`cook/build/target_cache.odin`): every stamped build of the `Editor`
   library, compiled or relinked, stores it in
   `<main>/.mirai/cache/targets/<target>-<key>-<fingerprint>/` (`TARGET_CACHE_ENTRIES` LRU).
@@ -153,8 +163,10 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   - Not cached: `Game`, builds with `-debug`, and builds that read a source outside those
     folders. Test executables compile and run in every folder. Entries never leave the machine.
 - An editor relink keeps the full fingerprint for currency. For object reuse it follows the
-  project declarations that the generated editor and World name, including dependencies.
-  An unused constant in an existing file can change without recompiling the editor. A new
+  declarations of the engine, its plugins and the project that the generated editor and World
+  name, including dependencies (`World_Declarations`; the engine's only while its
+  `engine.declared` index stands). An unused constant in an existing file, or a new procedure of
+  the engine, can change without recompiling the editor. A new
   file, altered imports, unresolved names or an incomplete index keep conservative checks.
 - `build_state_copy` in `cook/build/copy.odin` clones or copies build products into a fresh
   project, rebasing source lists, stamps and linker records. The target owns its objects.
@@ -165,6 +177,17 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   `declare` to `engine_reach` in an engine build, and from `target_state` to `asset_paths_check`.
   Nothing mutates a parsed file. `target_state` hashes what the last build read before it parses:
   an edit is stale without parsing. `engine_sources` hands the texts it read to `fingerprint`.
+- **Stat rows instead of reads:** `fingerprint` takes the hash of a listed source from
+  `<root>/.mirai/build/sources.index` (engine root and project each keep one;
+  `cook/build/source_hashes.odin`, a `kai.Stat_Index`) while its size, mtime and inode match, and
+  reads only the others. The world generator keeps its last output in
+  `<project>/.mirai/build/world.cache` (`cook/build/world_cache.odin`), keyed by the running
+  program's file, the manifests and the listing of every folder it walks (each non-test `.odin`
+  by name, size, mtime and inode); an unchanged key skips the parse, and a changed one sets
+  `Generated.reparsed` (`World generated from the sources: <reason>.` in `mirai build` and `mirai
+  generate`). Each plugin library keeps what its sources name and load in `<id>.names` beside its
+  stamp, keyed the same way. Rows and generations whose files were written within
+  `kai.SETTLED_NANOSECONDS` are not kept.
 - `Game` with a new `--out` and matching fingerprint copies the executable without recompiling.
 
 ## Project shaders

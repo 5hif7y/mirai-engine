@@ -6,6 +6,7 @@ import "core:math/rand"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "mirai:std/base"
 
 @(private)
 BINARY_TEMP_PREFIX :: ".mirai-copy-"
@@ -22,10 +23,18 @@ binary_pdb :: proc(binary:string,program:=false) -> string {
 // A cache entry already stages all its files in a directory published together.
 @(private)
 cache_binary_copy :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
-    if os.copy_file(to,from)!=nil {return false}
+    if !file_clone_or_copy(to,from) {return false}
     if !symbols {return true}
     pdb:=binary_pdb(from)
-    return !os.is_file(pdb) || os.copy_file(binary_pdb(to),pdb)==nil
+    return !os.is_file(pdb) || file_clone_or_copy(binary_pdb(to),pdb)
+}
+
+// Copies from to to, which does not exist, sharing its blocks where the volume can.
+@(private)
+file_clone_or_copy :: proc(to,from:string) -> bool {
+    info,error:=os.stat(from,context.temp_allocator)
+    if error!=nil || info.type!=.Regular {return false}
+    return base.file_clone(from,to,info.mode&os.Permissions_All) || os.copy_file(to,from)==nil
 }
 
 @(private)
@@ -66,6 +75,11 @@ copy_binary :: proc(to,from:string) -> (ok:bool) {
     if stat_error!=nil || info.type!=.Regular {return false}
     staged,path_ok:=binary_temp_path(folder)
     if !path_ok {return false}
+    if base.file_clone(from,staged,info.mode&os.Permissions_All) {
+        if publish(staged,to) {return true}
+        _=os.remove(staged)
+        return false
+    }
     output,create_error:=os.open(staged,{.Write,.Create,.Excl},info.mode&os.Permissions_All)
     if create_error!=nil {return false}
     defer if !ok {_=os.remove(staged)}

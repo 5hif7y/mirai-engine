@@ -51,6 +51,20 @@ platform_flags :: proc(engine_root:string,out:^[dynamic]string,shipped:=false,al
     }
 }
 
+// The paths under the engine root and the project folder are written into
+// what is built relative to them (#file, #directory, source code locations,
+// debug information): the same sources give the same bytes in every checkout
+// and copy, and a shipped binary names no folder of the machine that built
+// it. A debugger finds the sources from the folder they are relative to, the
+// stage of the engine under .mirai for its libraries. The folder given last
+// wins where both match.
+@(private)
+path_flags :: proc(out:^[dynamic]string,folders:[]string,allocator:=context.allocator) {
+    for folder in folders {
+        if folder!="" {append(out,strings.concatenate({"-path-prefix-map:",slashes(folder,context.temp_allocator),"=."},allocator))}
+    }
+}
+
 @(private)
 linker_flags_append :: proc(out:^[dynamic]string,flags:string,allocator:=context.allocator) {
     prefix :: "-extra-linker-flags:"

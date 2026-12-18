@@ -121,42 +121,58 @@ frame :: proc() {editor_world.frame()}
 `},
         {"game/.mirai/gen/editor_world/world.odin",`package editor_world
 
+import "mirai:core"
 import "project:game"
 import "project:game/support"
 
 frame :: proc() -> support.Value {
     counter:game.Counter
     game.tick(&counter)
-    return support.Value(counter.value)+game.BONUS
+    return support.Value(counter.value)+game.BONUS+support.Value(core.Value(0))
 }
 `},
     })
     p,error:=project.open(game,engine)
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
     defer project.close(&p)
-    decl:=engine_paths(engine,.Dev).decl
-    if !testing.expect(t,base.make_directory_all(decl)==nil) {return}
+    paths:=engine_paths(engine,.Dev)
+    if !testing.expect(t,base.make_directory_all(project.path(paths.decl,"core"))==nil) {return}
     desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev,asset_skip=true}
     Case :: struct {
         value_type:string,
         increment,capacity,bonus:int,
         extra:string,
         relink,unchanged:bool,
+        engine:string, // what the engine declares, with an index from the first case that does
+        used:u64,      // the hash the index of the engine gives the one the world uses
     }
+    previous:string
     for c,at in ([]Case{
-        {"i32",1,2,3,"",false,false},
-        {"i32",2,2,3,"",true,false},
-        {"i32",2,2,3,"UNUSED :: 1\n",true,false},
-        {"i32",2,2,3,"UNUSED :: 2\n",true,false},
-        {"i32",2,2,4,"UNUSED :: 2\n",false,false},
-        {"i32",2,3,4,"UNUSED :: 2\n",false,false},
-        {"i64",2,3,4,"UNUSED :: 2\n",false,false},
-        {"i64",2,3,4,"UNUSED :: 2\n",false,true},
-        {"i64",2,3,4,"when true {UNUSED :: 3}\n",false,false},
-        {"i64",2,3,4,"when true {UNUSED :: 4}\n",false,false},
+        {"i32",1,2,3,"",false,false,"",0},
+        {"i32",2,2,3,"",true,false,"",0},
+        {"i32",2,2,3,"UNUSED :: 1\n",true,false,"",0},
+        {"i32",2,2,3,"UNUSED :: 2\n",true,false,"",0},
+        {"i32",2,2,4,"UNUSED :: 2\n",false,false,"",0},
+        {"i32",2,3,4,"UNUSED :: 2\n",false,false,"",0},
+        {"i64",2,3,4,"UNUSED :: 2\n",false,false,"",0},
+        {"i64",2,3,4,"UNUSED :: 2\n",false,true,"",0},
+        {"i64",2,3,4,"when true {UNUSED :: 3}\n",false,false,"",0},
+        {"i64",2,3,4,"when true {UNUSED :: 4}\n",false,false,"",0},
+        {"i64",2,3,4,"UNUSED :: 5\n",false,false,"Value :: i32\nOther :: 1\n",7},
+        {"i64",2,3,4,"UNUSED :: 5\n",true,false,"Value :: i32\nOther :: 2\n",7},
+        {"i64",2,3,4,"UNUSED :: 5\n",false,false,"Value :: i64\nOther :: 2\n",8},
+        {"i64",2,3,4,"UNUSED :: 5\n",true,false,"Value :: i64\nOther :: 3\n",8},
     }) {
-        if at>0 && !c.unchanged {
-            text:=step(c.value_type,c.increment,c.capacity,c.bonus,c.extra)
+        decl:=strings.concatenate({"package core\n\n",c.engine if c.engine!="" else "Value :: i32\n"})
+        if !testing.expect(t,os.write_entire_file(project.path(paths.decl,"core/value.odin"),decl)==nil) {return}
+        if c.engine!="" {
+            index:=fmt.tprintf("mirai:core.Value %x\n",c.used)
+            if !testing.expect(t,os.write_entire_file(paths.declared,index)==nil) {return}
+        }
+        text:=step(c.value_type,c.increment,c.capacity,c.bonus,c.extra)
+        written:=at==0 || text!=previous
+        previous=text
+        if at>0 && written {
             if !testing.expect(t,os.write_entire_file(project.path(folder,source),text)==nil) {return}
         }
         job:=target_job(&p,compiler,fmt.tprintf("editor-test-%d",at))
@@ -168,7 +184,7 @@ frame :: proc() -> support.Value {
         if !testing.expectf(t,result.status!=.Failed,"%v: %v %s",
             result.failure,result.diagnostics,result.text) {return}
         testing.expect_value(t,result.status,.Up_To_Date if c.unchanged else .Built)
-        testing.expect_value(t,result.plugins_built,0 if c.unchanged else 1)
+        testing.expect_value(t,result.plugins_built,1 if written else 0)
         testing.expect_value(t,result.plugins_relinked,0)
         testing.expectf(t,result.relinked==c.relink,"step %d: relink = %v",at,result.relinked)
         if c.relink {

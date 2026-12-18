@@ -234,6 +234,7 @@ engine_report :: proc(result:build.Engine_Result,root:string,out:=os.stdout) -> 
     case .Up_To_Date: fmt.fprintfln(out,"%s unchanged (%s).",result.folder,mode);return 0
     case .Built:
         fmt.fprintfln(out,"%s ready (%s, %.1f s): %d libraries compiled%s%s%s, %d copied from the shared cache%s.",result.folder,mode,result.seconds,len(result.compiled),len(result.compiled)>0?" (":"",strings.join(result.compiled,", ",context.temp_allocator),len(result.compiled)>0?")":"",result.restored,result.programs?", the programs compiled":"")
+        if text:=build.compile_summary_text(result.compiles,context.temp_allocator);text!="" {fmt.fprintfln(out,"Compilers of the engine: %s.",text)}
         return 0
     case .Running,.Failed:
     }
@@ -555,6 +556,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         if compiled:=result.plugins_built-result.plugins_restored-result.plugins_relinked;compiled>0 {fmt.fprintfln(log,"%s: %d plugin libraries built.",build.plugins_libraries_folder(p.root),compiled)}
         if result.plugins_relinked>0 {fmt.fprintfln(log,"%s: %d plugin libraries linked again.",build.plugins_libraries_folder(p.root),result.plugins_relinked)}
         if result.plugins_restored>0 {fmt.fprintfln(log,"%s: %d plugin libraries copied from the shared cache.",build.plugins_libraries_folder(p.root),result.plugins_restored)}
+        if text:=build.compile_summary_text(result.compiles,context.temp_allocator);text!="" {fmt.fprintfln(log,"Compilers of the project: %s.",text)}
         switch result.status {
         case .Running:
         case .Built:      fmt.fprintfln(log,"%s ready (%.1f s%s).",result.output,result.seconds,", linked again" if result.relinked else ", copied from the shared cache" if result.restored else "")

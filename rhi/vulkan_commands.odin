@@ -328,7 +328,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		pDepthAttachment = &depth_info if has_depth else nil,
 	}
 	if desc.name != "" {vk_label_push(c, desc.name)}
-	c.timed_work = true
+	vk_count(c, .Render_Pass)
 	d.dvk.CmdBeginRendering(c.cmd, &info)
 	vk_viewport(c, 0, 0, f32(c.pass_extent.x), f32(c.pass_extent.y))
 	vk_scissor(c, 0, 0, c.pass_extent.x, c.pass_extent.y)
@@ -339,6 +339,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 			c.pipeline = command.pipeline
 			if p := grow_pool_get(&d.pipelines, base.Handle(command.pipeline)); p != nil {
 				vk_count(c, .Pipeline_Bind)
+				vk_pressure(c, p.pressure)
 				vk_pipeline_bind(c, p)
 				vk_mark(c, .Pipeline, vk_pipeline_name(p))
 			}
@@ -505,6 +506,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	c.dirty = true
 	if c.in_render_pass {vk_pass_record(c, {kind = .Pipeline, pipeline = bound})} else if p != nil {
 		vk_count(c, .Pipeline_Bind)
+		vk_pressure(c, p.pressure)
 		vk_pipeline_bind(c, p)
 		vk_mark(c, .Pipeline, vk_pipeline_name(p))
 	}
@@ -862,6 +864,12 @@ cmd_timestamp :: proc(c: ^Command_List, name: string) {
 vk_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
 	c.timed_work = true
 	if !c.immediate {frame_passes_count(&c.device.frames[c.device.slot].recorded, command, records)}
+}
+
+// Keeps what a pipeline bound asks of a core in the pass it is bound in.
+@(private)
+vk_pressure :: proc(c: ^Command_List, pressure: Pipeline_Pressure) {
+	if !c.immediate {frame_passes_pressure(&c.device.frames[c.device.slot].recorded, pressure)}
 }
 
 @(private)

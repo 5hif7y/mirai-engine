@@ -87,4 +87,16 @@ change (never inside parallel subagents):
   frames (`RENDER_FAST_FRAMES` 60) while keeping full GI/TAA settle (for batch integration);
   `--views a,b`, `--sizes`, `--quality`, `--rerun <report.json>`, `--out <dir>` (default
   `bin/render-check/<date>`).
+- **Scales (`--scales 100,67`):** each view at each percent of the lines it spans (100 Native, the
+  default; 25 to 100), an editor per scale (`--render-scale`, in memory), judged against the base
+  at the same scale; the table prints `1440x900 67%` and a *By scale* block sets the frame, the GPU
+  and the costliest passes of each scale side by side with their ratio to the first. `mirai bench
+  compare --scale 67` measures one scale.
+- **Deterministic metrics (`metrics` of each measure in `report.json`):** the most a frame
+  recorded over its passes (`commands`: draws, indirect records, dispatches, binds, barriers,
+  render passes, Metal encoders), `command_buffers`, analytic `traffic` and per pass `commands`
+  and `pressure`, printed under *Counts of a frame* against the base. Same on any GPU for the same
+  frames: a cost change with equal counts is the machine, not the work. `thermal` is what macOS
+  said of its heat; past Nominal the check warns (Serious/Critical also keep the run from being
+  saved as a base).
 - Tool unit tests: `mirai test tools/mirai render_test.odin --no-gpu`.

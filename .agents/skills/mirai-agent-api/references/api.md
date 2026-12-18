@@ -48,7 +48,8 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
   with pid); unresponsive headless needs `stop --force`. `restart` keeps prior mode/args.
 - **Sizes**: `--size WxH` (start, restart) is what the view renders, the one meaning of a size every
   measuring command takes (`bench compare`, `bench flight`). It implies `--native-resolution` unless
-  `--no-native-resolution` keeps the configured resolution. The tool opens a window of that size,
+  `--no-native-resolution` keeps the configured resolution or the editor argument `--render-scale
+  P` draws P % of it (the view then spans the size). The tool opens a window of that size,
   reads `graphics.status` after a frame and, when panels and bars take part of it, opens once more
   in a window larger by what they take (`headless_fit`, `session_fit`). A Render resolution under H
   lines, a build whose `graphics.status` has no `rendered`, or a reused session of another size

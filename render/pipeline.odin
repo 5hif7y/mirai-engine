@@ -660,26 +660,38 @@ mip_count :: proc "contextless" (width, height: u32) -> u32 {
 	return levels
 }
 
-// A resource of a view in the pass being recorded.
+// A resource of a view in the pass being recorded; one the view does not
+// hold now that a stage may read anyway is the dummy texture.
 @(private)
 pass_resource_of :: proc(p: ^Pass, resource: Render_Resource, previous: bool) -> (rhi.Texture, rhi.Buffer) {
-	t := p.t
-	at := p.previous if previous else p.current
+	texture, buffer := view_resource(p.r, p.view, p.plan, resource, p.previous if previous else p.current, p.gi)
+	#partial switch resource {
+	case .Reflectance, .Highlight, .Probes: texture = texture_or_dummy(p.r, texture)
+	}
+	return texture, buffer
+}
+
+// A resource of a pipeline in a view, of the copy `at` of those with
+// history; gi: what holds Gi in the frame. Zeros: the view does not hold it.
+@(private)
+view_resource :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, resource: Render_Resource, at: int, gi: rhi.Texture) -> (rhi.Texture, rhi.Buffer) {
+	t := &view.targets
+	at := at
 	#partial switch resource {
 	case .Depth:        return t.depth, 0
-	case .Exposure:     return 0, p.view.exposure
+	case .Exposure:     return 0, view.exposure
 	case .Albedo:       return t.albedo, 0
 	case .Normal:       return t.normal, 0
 	case .Emission:     return t.emission, 0
 	case .Motion:       return t.motion, 0
 	case .Linear_Depth: return t.linear_depth, 0
-	case .Reflectance:  return texture_or_dummy(p.r, t.surface), 0
+	case .Reflectance:  return t.surface, 0
 	case .Hiz:          return t.hiz[at], 0
 	case .Reactive:     return t.reactive, 0
-	case .Highlight:    return texture_or_dummy(p.r, t.highlight), 0
+	case .Highlight:    return t.highlight, 0
 	case .Direct:       return t.direct, 0
-	case .Gi:           return p.gi, 0
-	case .Probes:       return texture_or_dummy(p.r, p.r.ddgi.irradiance if p.r.ddgi.valid else 0), 0
+	case .Gi:           return gi, 0
+	case .Probes:       return r.ddgi.irradiance if r.ddgi.valid else 0, 0
 	case .Display:      return t.display, 0
 	case .Taa:          return t.taa[at], 0
 	case .Ldr:          return t.ldr, 0
@@ -687,8 +699,8 @@ pass_resource_of :: proc(p: ^Pass, resource: Render_Resource, previous: bool) ->
 	}
 	if resource < .Custom0 {return 0, 0}
 	index := custom_index(resource)
-	if !p.plan.resources[index].history {at = 0}
-	own := &p.view.resources[index]
+	if !plan.resources[index].history {at = 0}
+	own := &view.resources[index]
 	return own.textures[at], own.buffers[at]
 }
 

@@ -90,6 +90,7 @@ Profile_Pass :: struct {
     name:int, // into the names of the pass of the Profiler
     start_ns,end_ns:i64, // on the clock of the zones
     commands:rhi.Pass_Commands,
+    pressure:rhi.Pipeline_Pressure,
 }
 
 // A GPU pass of the frames whose timings came back last, by name: the sum of
@@ -99,6 +100,7 @@ Profile_Live_Pass :: struct {
     name_length:u8,
     ms:f32,
     commands:rhi.Pass_Commands,
+    pressure:rhi.Pipeline_Pressure,
 }
 
 // The GPU passes of the submissions that came back in the last frame that got
@@ -457,13 +459,11 @@ profile_live_keep :: proc "contextless" (live:^Profile_Live,submissions:[]render
             }
             pass:=&live.passes[at]
             pass.ms+=timing.ms
-            a,b:=transmute([7]u32)pass.commands,transmute([7]u32)timing.commands
-            for &v,i in a {v+=b[i]}
-            pass.commands=transmute(rhi.Pass_Commands)a
+            pass.commands=rhi.pass_commands_add(pass.commands,timing.commands)
+            pass.pressure=rhi.pipeline_pressure_worst(pass.pressure,timing.pressure)
         }
     }
 }
-#assert(size_of(rhi.Pass_Commands)==7*size_of(u32))
 
 // The memory now: of the World that ran last in the frame, of the process and
 // of the device. It reads the process and asks the driver, so whoever shows
@@ -495,7 +495,7 @@ profile_gpu_add :: proc(p:^Profiler,submission:render.Gpu_Submission,epoch_ns:i6
                 p.lost_passes+=1
                 continue
             }
-            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands}
+            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands,timing.pressure}
             p.pass_count+=1
         }
         f.pass_count=p.pass_count-f.pass_first

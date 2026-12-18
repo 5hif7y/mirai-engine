@@ -1273,9 +1273,12 @@ rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
 	}
 	_, frame, measured := rhi.frame_timings(d)
 	if !testing.expectf(t, measured && frame == counted, "the frame recorded was collected: %d of %d, measured %v", frame, counted, measured) {return}
+	// Metal opens an encoder at each timed pass: "compute" one for its
+	// dispatches, "draw" one for its render pass. Vulkan has none.
+	encoders := u32(1) if rhi.device_info(d).backend == .Metal else 0
 	want := []struct {name: string, commands: rhi.Pass_Commands} {
-		{"compute", {dispatches = 2, indirect_dispatches = 1}},
-		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1}},
+		{"compute", {dispatches = 2, indirect_dispatches = 1, encoders = encoders}},
+		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1, render_passes = 1, encoders = encoders}},
 	}
 	// Barriers differ by backend: the dispatches after the first of "compute"
 	// write what the one before wrote, which takes one on both.
@@ -1288,9 +1291,57 @@ rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, timings[0].commands.barriers >= 2, "compute: %d barriers", timings[0].commands.barriers)
 	}
+	// The fills and the first dispatch, before the first pass, open theirs too.
 	frame_commands := rhi.frame_commands(d)
-	frame_commands.barriers = 0
-	testing.expect_value(t, frame_commands, rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2})
+	testing.expectf(t, frame_commands.encoders >= 3 * encoders, "the frame opened %d encoders", frame_commands.encoders)
+	frame_commands.barriers, frame_commands.encoders = 0, 0
+	testing.expect_value(t, frame_commands, rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2, render_passes = 1})
+	expect_clean(t, d)
+}
+
+// A pass says what the pipelines bound in it ask of a core: Metal the most
+// threads a group of its compute pipeline may run, Vulkan with
+// pipeline_statistics the registers the driver gave a thread, where it has them.
+@(test)
+rhi_passes_say_what_their_pipelines_ask_of_a_core :: proc(t: ^testing.T) {
+	d, message := rhi.device_create({app_name = "mirai rhi pressure", validation = true, pipeline_statistics = true, upload_bytes_per_frame = 1 << 16})
+	if d == nil {
+		if rhi.gpu_skip_allowed() {fmt.eprintln("rhi pressure skipped:", message)} else {testing.expectf(t, false, "no device: %s", message)}
+		return
+	}
+	defer rhi.device_destroy(d)
+	info := rhi.device_info(d)
+	if !info.features.timestamps {fmt.eprintln("rhi pressure skipped: the device does not support timestamps"); return}
+	fill := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("fill.comp"), name = "fill"})
+	arguments := rhi.buffer_create(d, {size = 256, usage = {.Storage, .Transfer_Dst}, memory = .GPU, name = "arguments"})
+	defer {rhi.pipeline_destroy(d, fill); rhi.buffer_destroy(d, arguments)}
+	if !testing.expect(t, fill != 0 && arguments != 0, rhi.device_error(d)) {return}
+	rhi.timestamps_want(d, true)
+	cmd, ok := rhi.frame_begin(d, false)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	rhi.cmd_timestamp(cmd, "fill")
+	Params :: struct {count: u32, scale, offset: f32, pad: u32}
+	params := Params{}
+	rhi.cmd_bind_pipeline(cmd, fill)
+	rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+	rhi.cmd_bind_buffer(cmd, 1, arguments)
+	rhi.cmd_bind_buffer(cmd, 2, arguments)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_timestamp(cmd, "empty")
+	rhi.cmd_timestamp(cmd, "end")
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	timings, taken := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+	if !testing.expect(t, taken && len(timings) == 2, "the frame gives back its two passes") {return}
+	testing.expect_value(t, timings[1].pressure, rhi.Pipeline_Pressure{})
+	pressure := timings[0].pressure
+	switch {
+	case info.backend == .Metal:
+		testing.expectf(t, pressure.threads >= 64 && pressure.threads <= 1024, "Metal: %v", pressure)
+	case info.features.pipeline_statistics:
+		testing.expectf(t, pressure.registers > 0 && pressure.registers <= 255, "Vulkan with statistics: %v", pressure)
+	case:
+		testing.expect_value(t, pressure, rhi.Pipeline_Pressure{})
+	}
 	expect_clean(t, d)
 }
 

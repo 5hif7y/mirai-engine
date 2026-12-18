@@ -143,6 +143,38 @@ pipeline_passes_run_between_stages_over_the_resources_they_declare :: proc(t: ^t
 	testing.expect_value(t, own.resources[2].textures[0], own.resources[0].textures[0])
 	testing.expect(t, own.resources[0].owned && !own.resources[2].owned && own.resources[1].owned)
 
+	// What the last frame read and wrote by what the passes declare: those of
+	// the second view alone, those of the third alone, the stages of all three.
+	{
+		traffic: [RENDER_PASS_CAPACITY * 2]Pass_Traffic
+		count, views := renderer_traffic(r, traffic[:])
+		testing.expect_value(t, views, 3)
+		display := rhi.texture_desc_bytes(rhi.texture_desc(device, own.targets.display))
+		taa := rhi.texture_desc_bytes(rhi.texture_desc(device, r.views[2].targets.taa[0]))
+		full := u64(own.targets.width) * u64(own.targets.height) * 8 // RGBA16_Float
+		Want :: struct {name: string, read, written: u64}
+		wants := []Want{
+			{"double", display, full},
+			{"count", 8 * 8 * 8, 8 * 8 * 8},
+			{"back", full + 8 * 8 * 8, display},
+			{"again", display, full},
+			{"back again", full, display},
+			{"upscale", display, taa},
+		}
+		for want in wants {
+			found := false
+			for pass in traffic[:count] {
+				if pass.name != want.name {continue}
+				found = true
+				testing.expectf(t, pass.read == want.read && pass.written == want.written, "%s reads %d and writes %d bytes, not %d and %d", want.name, pass.read, pass.written, want.read, want.written)
+			}
+			testing.expectf(t, found, "the traffic has no pass %s", want.name)
+		}
+		composite := false
+		for pass in traffic[:count] {composite ||= pass.stage == .Composite && pass.read > 0 && pass.written >= 3 * display}
+		testing.expect(t, composite, "the composite of the three views reads the G-buffer and writes three displays")
+	}
+
 	read :: proc(t: ^testing.T, device: ^rhi.Device, texture: rhi.Texture, pixels: []u16) -> bool {
 		return testing.expect(t, golden_read_texture(device, texture, mem.slice_to_bytes(pixels)), rhi.device_error(device))
 	}

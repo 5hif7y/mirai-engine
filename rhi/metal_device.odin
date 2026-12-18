@@ -77,6 +77,7 @@ Mtl_Pipeline :: struct {
 	name:        string,
 	shaders:     [2]base.Handle, // shared functions/libraries while this generation has pipelines
 	bound:       time.Tick, // a list first bound it (pipeline_bound); zero: none has
+	pressure:    Pipeline_Pressure,
 }
 
 Mtl_Shader :: struct {
@@ -1017,7 +1018,7 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 				for i in 0 ..< intervals {
 					start_ns, end_ns := tick_of(bounds[i][0], gpu, now, rate), tick_of(bounds[i][1], gpu, now, rate)
 					name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
-					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
+					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns, commands = f.recorded.commands[i], pressure = f.recorded.pressure[i]}
 				}
 				d.timing_count = intervals
 				return
@@ -1027,7 +1028,7 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	if f.passes && marks >= 2 && encoders == 0 && f.submitted {
 		for i in 0 ..< int(marks) - 1 {
 			name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
-			d.timings[i] = {name = name, start_ns = now, end_ns = now, commands = f.recorded.commands[i]}
+			d.timings[i] = {name = name, start_ns = now, end_ns = now, commands = f.recorded.commands[i], pressure = f.recorded.pressure[i]}
 		}
 		d.timing_count = int(marks) - 1
 		return

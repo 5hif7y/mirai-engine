@@ -778,7 +778,7 @@ profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,first:=0) {
             if zone.depth>1 {p.zones[at].part=i8(part)}
         }
         for pass in c.passes[f.pass_first:][:f.pass_count] {
-            sample.counters.commands=profile_commands_add(sample.counters.commands,pass.commands,most=false)
+            sample.counters.commands=rhi.pass_commands_add(sample.counters.commands,pass.commands,most=false)
             sample.pass_ms[profiler_pass_index(p,c.pass_names[pass.name])]+=f32(f64(pass.ns)/1e6)
         }
         if sample.frame_ms>p.samples[slowest].frame_ms {slowest=i}
@@ -837,7 +837,7 @@ profiler_read :: proc(p:^Live_Profiler,c:^Profile_Capture) {
     f:=&c.frames[frame]
     for pass in c.passes[f.pass_first:][:f.pass_count] {
         row:=&p.passes[profiler_pass_index(p,c.pass_names[pass.name])]
-        row.commands=profile_commands_add(row.commands,pass.commands,most=false)
+        row.commands=rhi.pass_commands_add(row.commands,pass.commands,most=false)
     }
 }
 

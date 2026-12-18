@@ -81,7 +81,21 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 
 - **Compact default:** `profile.capture` and `profile.summary` default to `top=8` zones/GPU passes,
   top 5 `allocation_sources`, and always include `gpu_memory` (with `host_memory`). Pass
-  `details:true` for per-pass GPU `commands` and uncapped `allocation_sources`.
+  `details:true` for per-pass GPU `commands` and `pressure`, the frame's `commands` and
+  `command_buffers`, `traffic` and uncapped `allocation_sources`.
+- **Deterministic counts (`details:true`):** `commands` counts what reached the GPU
+  (`rhi.Pass_Commands`; Metal opens one more encoder per timed pass). `pressure` is the worst
+  pipeline of a pass: `registers` per thread on Vulkan when the editor runs with
+  `MIRAI_PIPELINE_STATISTICS=1` (`VK_KHR_pipeline_executable_properties`), `threads` =
+  `maxTotalThreadsPerThreadgroup` of Metal compute pipelines (under 1024 when registers limit it);
+  the folded instructions of `mirai shaders` stay the cross-backend number. `traffic` is
+  analytic: each declared use of the passes of the last frame's views (`stage_contract`, custom
+  `uses`) read or written once whole at the target's size, format and mips. It leaves out a
+  stage's private targets (visibility, direct, contact, glass, post), the scene (vertices,
+  materials, BVH, shadow maps, light lists), repeated reads, overdraw, caches, compression and
+  stages that skip their work; compare it across commits and GPUs, not against hardware counters.
+- **Heat:** `conditions.thermal` is the hottest macOS state seen at the start or end
+  (`Unknown` elsewhere); past `Nominal` a note says the clocks were lowered.
 - **`profile.gpu_memory`** reports buffers, textures and BLAS by name plus `host_memory` without
   advancing a frame. `baseline:"save"` replaces the session snapshot. `baseline:"diff"` compares
   GPU resource `bytes` and `host_bytes` with that snapshot. The CPU delta measures live tracked

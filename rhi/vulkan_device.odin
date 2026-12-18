@@ -75,6 +75,7 @@ Vk_Pipeline :: struct {
 	module_keys: [2]u64,
 	kept:        bool, // the driver confirmed it came from the pipelines kept across runs (pipeline_kept)
 	bound:       time.Tick, // a list first bound it (pipeline_bound); zero: none has
+	pressure:    Pipeline_Pressure,
 }
 
 Vk_Accel :: struct {
@@ -288,6 +289,7 @@ Device :: struct {
 	fault_info:        bool, // VK_EXT_device_fault: the driver describes a loss
 	validation_layer:  bool, // VK_LAYER_KHRONOS_validation is enabled
 	memory_budget:     bool, // VK_EXT_memory_budget: the driver says what memory the process holds and may hold
+	pipeline_statistics: bool, // VK_KHR_pipeline_executable_properties, asked for: pipelines keep what the driver compiled (vk_pipeline_pressure)
 	waited_out:        bool, // a wait passed GPU_WAIT_LIMIT_NS: the GPU may still run that work
 	lose_asked:        bool, // device_lose
 	lose_unreported:   bool, // device_lose without reported
@@ -802,6 +804,10 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	fault := vk.PhysicalDeviceFaultFeaturesEXT{sType = .PHYSICAL_DEVICE_FAULT_FEATURES_EXT, pNext = &v11}
 	fault_ext := has_extension(exts, vk.EXT_DEVICE_FAULT_EXTENSION_NAME)
 	if fault_ext {supported.pNext = &fault}
+	// Only when asked: a pipeline that keeps its statistics may take longer to make.
+	executables := vk.PhysicalDevicePipelineExecutablePropertiesFeaturesKHR{sType = .PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, pNext = supported.pNext}
+	executables_ext := (desc.pipeline_statistics || env_flag("MIRAI_PIPELINE_STATISTICS") == "1") && has_extension(exts, vk.KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)
+	if executables_ext {supported.pNext = &executables}
 	d.ivk.GetPhysicalDeviceFeatures2(d.physical, &supported)
 	// GPU culling writes firstInstance = instance index into indirect draws.
 	if !v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore || !supported.features.multiDrawIndirect || !supported.features.drawIndirectFirstInstance {
@@ -869,6 +875,9 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	d.fault_info = fault_ext && bool(fault.deviceFault)
 	enable_fault := vk.PhysicalDeviceFaultFeaturesEXT{sType = .PHYSICAL_DEVICE_FAULT_FEATURES_EXT, pNext = &enable_v11, deviceFault = true}
 	if d.fault_info {enable.pNext = &enable_fault}
+	d.pipeline_statistics = executables_ext && bool(executables.pipelineExecutableInfo)
+	enable_executables := vk.PhysicalDevicePipelineExecutablePropertiesFeaturesKHR{sType = .PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, pNext = enable.pNext, pipelineExecutableInfo = true}
+	if d.pipeline_statistics {enable.pNext = &enable_executables}
 
 	device_exts := make([dynamic]cstring, 0, 8, context.temp_allocator)
 	append(&device_exts, "VK_KHR_push_descriptor")
@@ -885,6 +894,7 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	if calibrated != nil {append(&device_exts, calibrated)}
 	d.memory_budget = has_extension(exts, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME)
 	if d.memory_budget {append(&device_exts, vk.EXT_MEMORY_BUDGET_EXTENSION_NAME)}
+	if d.pipeline_statistics {append(&device_exts, vk.KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)}
 
 	priority: f32 = 1
 	queue_info := vk.DeviceQueueCreateInfo{sType = .DEVICE_QUEUE_CREATE_INFO, queueFamilyIndex = d.queue_family, queueCount = 1, pQueuePriorities = &priority}
@@ -906,6 +916,7 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	d.info.features.ray_query = ray_query
 	d.info.features.clip_distance = bool(supported.features.shaderClipDistance)
 	d.info.features.draw_indirect_count = bool(v12.drawIndirectCount)
+	d.info.features.pipeline_statistics = d.pipeline_statistics
 	family_count: u32
 	d.ivk.GetPhysicalDeviceQueueFamilyProperties(d.physical, &family_count, nil)
 	families := make([]vk.QueueFamilyProperties, family_count, context.temp_allocator)
@@ -1271,7 +1282,7 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 		label := f.recorded.names[i] if f.passes else "frame"
 		name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], label)])
 		d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns}
-		if f.passes {d.timings[i].commands = f.recorded.commands[i]}
+		if f.passes {d.timings[i].commands, d.timings[i].pressure = f.recorded.commands[i], f.recorded.pressure[i]}
 	}
 }
 

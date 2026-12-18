@@ -584,10 +584,12 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 	pipeline_counted(d, present_now_ns() - started, false)
 	p.compute = state
 	threads := p.threadgroup.width * p.threadgroup.height * p.threadgroup.depth
-	if limit := MTL.ComputePipelineState_maxTotalThreadsPerThreadgroup(state); NS.UInteger(threads) > limit {
+	limit := MTL.ComputePipelineState_maxTotalThreadsPerThreadgroup(state)
+	if NS.UInteger(threads) > limit {
 		set_error(d, "compute pipeline %s: threadgroup of %d threads exceeds the limit of %d", desc.name, threads, limit)
 		return 0
 	}
+	p.pressure.threads = u16(min(limit, NS.UInteger(max(u16))))
 	pipeline := mtl_pipeline_add(d, p)
 	ready = pipeline != 0
 	return pipeline

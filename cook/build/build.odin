@@ -171,7 +171,7 @@ Job :: struct {
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
     engine_decl:string,
     masked:string,               // the declarations of the plugin libraries, which the target reads with their names masked (relink.odin)
-    against:Project_Declarations, // project declarations reached by the generated world
+    against:World_Declarations, // the declarations the generated world compiles against
     link_file:string,            // the record of the last compile of the target
     compiled:bool,               // linking the target again failed, and it compiles
     force:bool,
@@ -199,10 +199,13 @@ OPTIMIZATION_FLAGS :: [project.Optimization]string{
 // The optimization of a library of a project or of a plugin. Optimized, a
 // library is one module, as the game that ships compiles it: a #force_inline
 // procedure of another package is not inlined across modules. Unoptimized, one
-// module per package compiles it in parallel.
+// module per package compiles it in parallel. world: the library of the
+// generated world, tables and glue whose hot loops are in the libraries it
+// calls, which a dev build leaves unoptimized.
 @(private)
-library_optimization_append :: proc(flags:^[dynamic]string,p:^project.Project,dev:bool) {
+library_optimization_append :: proc(flags:^[dynamic]string,p:^project.Project,dev:bool,world:=false) {
     optimization:=project.Optimization.Minimal if dev else p.manifest.build.optimization
+    if dev && world {optimization=.None}
     if optimization==.Minimal || optimization==.None {append(flags,"-use-separate-modules")}
     optimizations:=OPTIMIZATION_FLAGS
     append(flags,optimizations[optimization])
@@ -472,7 +475,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     }
     job_plugins_order(job)
     if complete && desc.action==.Build {
-        job.against=declared_world(p.root,folders[1],job.plugins,declared,parsed,a)
+        job.against=declared_world(p.root,{job.engine_decl,folders[0],folders[1]},base.is_file(engine.declared),job.plugins,declared,parsed,a)
     }
     if failed:=import_libraries_make(job.compiler,made[:]);failed!="" {
         job.result.text=fmt.aprintf("%s could not be made from its module definition",failed,allocator=a)
@@ -1066,7 +1069,7 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
         // The libraries of the engine's plugins.
         when ODIN_OS==.Linux {linker_flags_append(&flags,fmt.tprintf("-Wl,-rpath,$ORIGIN/%s %s",project.PLUGIN_LIBRARIES,LIBRARY_OWN_RUNTIME),a)}
         else when ODIN_OS==.Darwin {linker_flags_append(&flags,fmt.tprintf("-Wl,-rpath,@loader_path/%s %s",project.PLUGIN_LIBRARIES,LIBRARY_OWN_RUNTIME),a)}
-        library_optimization_append(&flags,p,dev)
+        library_optimization_append(&flags,p,dev,world=true)
     }
     for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=a))}
     path_flags(&flags,{p.engine_root,p.root},a)

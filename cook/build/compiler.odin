@@ -392,10 +392,10 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
 // the same reading: the identity where the sources under masked count with
 // the names of the plugin libraries in their foreign imports masked
 // (link_names_mask). Under against.folder the key of the declarations used
-// by the generated world replaces their text. Neither affects the plain stamp.
+// by the generated world replaces their text (against.folders). Neither affects the plain stamp.
 // tests: the build is of tests, which also reads the _test.odin files.
 @(private)
-fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,project_folder:="",texts:map[string][]byte=nil,against:Project_Declarations={}) -> (hash:u64,latest:time.Time) {
+fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,project_folder:="",texts:map[string][]byte=nil,against:World_Declarations={}) -> (hash:u64,latest:time.Time) {
     root:=slashes(root,context.temp_allocator)
     project_root:=slashes(project_folder,context.temp_allocator)
     masked:=slashes(masked,context.temp_allocator)
@@ -407,7 +407,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         masked:string,
         masking:bool, // the masked identity is wanted
         texts:map[string][]byte,
-        against:Project_Declarations,
+        against:World_Declarations,
         hashes:[2]^Source_Hashes, // under the project, under the root
     }
     // entry: the file as its folder lists it; zero: stated here. A file whose
@@ -420,9 +420,11 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         }
         changed:=time.unix(0,entry.modified)
         if time.diff(r.latest^,changed)>0 {r.latest^=changed}
-        folder:=r.against.folder
-        against:=folder!="" && len(path)>len(folder) && path[len(folder)]=='/' &&
-           project.path_same(path[:len(folder)],folder) && strings.has_suffix(path,".odin")
+        against:=false
+        for folder in r.against.folders {
+            against||=len(path)>len(folder) && path[len(folder)]=='/' &&
+               project.path_same(path[:len(folder)],folder) && strings.has_suffix(path,".odin")
+        }
         masks:=r.masking && !against && r.masked!="" && len(path)>len(r.masked) && path[len(r.masked)]=='/' && project.path_same(path[:len(r.masked)],r.masked)
         data,held:=r.texts[path]
         hashes:^Source_Hashes
@@ -630,7 +632,7 @@ Stamp_Desc :: struct {
     started:time.Time,     // when the compiler started
     masked:string,         // with masked_hash: the folder whose sources count masked (fingerprint)
     masked_hash:^u64,      // nil: not wanted
-    against:Project_Declarations,
+    against:World_Declarations,
 }
 
 // Publishes and stamps with what the compiler read. A source saved while it

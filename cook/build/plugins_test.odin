@@ -60,23 +60,25 @@ plugin_libraries_follow_the_parts_and_their_dependencies :: proc(t:^testing.T) {
     testing.expect(t,game.project && game.path=="game" && slice.contains(game.needs,"animation/runtime") && !slice.contains(game.needs,"previews/editor"),"the game compiles against the runtime parts")
     testing.expect(t,plugins_mode(&p,true)=="minimal" && plugins_mode(&p,false)=="speed")
     // Optimized, a library of a plugin or of the project is one module, as the
-    // game that ships compiles it; unoptimized, one module per package.
-    cases:=[]struct{optimization:project.Optimization,dev:bool,level:string,split:bool}{
-        {.Speed,true,"-o:minimal",true},
-        {.Minimal,false,"-o:minimal",true},
-        {.None,false,"-o:none",true},
-        {.Size,false,"-o:size",false},
-        {.Speed,false,"-o:speed",false},
-        {.Aggressive,false,"-o:aggressive",false},
+    // game that ships compiles it; unoptimized, one module per package. In dev
+    // the generated world is not optimized at all.
+    cases:=[]struct{optimization:project.Optimization,dev:bool,level,world:string,split:bool}{
+        {.Speed,true,"-o:minimal","-o:none",true},
+        {.Minimal,false,"-o:minimal","-o:minimal",true},
+        {.None,false,"-o:none","-o:none",true},
+        {.Size,false,"-o:size","-o:size",false},
+        {.Speed,false,"-o:speed","-o:speed",false},
+        {.Aggressive,false,"-o:aggressive","-o:aggressive",false},
     }
     for c in cases {
         p.manifest.build.optimization=c.optimization
-        libraries:=[?][]string{
-            plugin_flags(&p,c.dev,context.temp_allocator),
-            target_flags(&p,.Editor,nil,context.temp_allocator,c.dev),
+        libraries:=[?]struct{flags:[]string,level:string}{
+            {plugin_flags(&p,c.dev,context.temp_allocator),c.level},
+            {target_flags(&p,.Editor,nil,context.temp_allocator,c.dev),c.world},
         }
-        for flags,i in libraries {
-            testing.expectf(t,slice.contains(flags,c.level) && slice.contains(flags,"-use-separate-modules")==c.split,"library %d at %v (dev %v): %v",i,c.optimization,c.dev,flags)
+        for library,i in libraries {
+            flags:=library.flags
+            testing.expectf(t,slice.contains(flags,library.level) && slice.contains(flags,"-use-separate-modules")==c.split,"library %d at %v (dev %v): %v",i,c.optimization,c.dev,flags)
         }
     }
 }

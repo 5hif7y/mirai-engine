@@ -180,7 +180,7 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]T
 		// Translucent programs are large enough that a separate +quiet variant doubles
 		// cold driver compile time for negligible runtime savings over the base path.
 		target := pipeline_of(r, id, fewer, optional = fewer)
-		return {pipeline_of(r, id), target, target}
+		return {pipeline_of(r, id, waits = false), target, target}
 	}
 	id := Pipeline_Id.Translucent_Cost if counting else .Translucent
 	if overflow {

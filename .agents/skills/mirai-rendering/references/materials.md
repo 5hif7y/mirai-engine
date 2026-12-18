@@ -238,6 +238,19 @@ Declared via `//! vertex [reach <m>|<param>]` + `vertex(Mirai_Vertex_Context, Pa
 
 - Startup builds all mandatory engine, points, vertex, and batch raster pipelines for listed
   programs so frame 1 never falls back to rows; edited programs draw as rows until ready.
+- **Pipeline keys (`render/pipeline_keys.odin`, `host/pipeline_keys.odin`):** Runs record the
+  device-independent keys they bound (stage, slot tracer, Surface program, constant names, or an
+  extension's `Stage_Pipeline_Desc` fields; one text line each with the unix day last bound) to
+  `.mirai/cache/pipelines.keys` (`project.PIPELINE_KEYS_CACHE`), merged when a load becomes
+  resident, at teardown and on a quit mid-compile; keys unbound for `PIPELINE_KEY_DAYS` expire.
+  `Renderer_Desc.pipeline_keys` starts with the stage variants and program raster pipelines the
+  keys name (each with the stage it is drawn for), then asks the threads ahead for keyed
+  extension stages and later features (not Previews/Debug; `feature_ask` adds their keyed
+  variants). Generic stages reached only via `pipeline_of` (`pipeline_deferrable`) that no key
+  holds go to `pipeline_thread` last (`Pipeline_Asker.Deferred`): they start only while no other
+  job waits or compiles, unless a frame needs one. A pass that takes one not yet made waits; one
+  falling back to it waits for its own variant (`pipeline_stand_in`). Without a valid list startup
+  is unchanged; stale keys are skipped and a corrupt list is ignored with a warning.
 - **Optional features (`abi.Render_Feature`: Previews, Debug, Glass, Decals, Nested, Distortion):**
   `Renderer_Desc.later` omits tagged features from startup (`Nested` omitted without nested views;
   `Distortion` always lazy; editor/player defer Previews, Debug, Glass, Decals; shipped games

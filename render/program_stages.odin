@@ -135,10 +135,11 @@ program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32)
 // The pipeline of a Surface program for the stage of `spared`, a variant of
 // the stage of `base` with constants that only spare work: that of base while
 // the one of spared is made, which a frame asks for as it asks for any other
-// (pipeline_of, `optional`).
+// (pipeline_of, `optional`). While base is not made (renderer_init left it to
+// the threads, pipeline_deferrable) that of spared is needed as any other.
 @(private)
 program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
-	if spared == base {return program_graphics(r, base, program)}
+	if spared == base || base^ == 0 {return program_graphics(r, spared, program)}
 	if program == 0 || program == GPU_NONE {return spared^}
 	if made := program_graphics(r, spared, program, spare = true); made != spared^ {return made}
 	return program_graphics(r, base, program)
@@ -149,14 +150,16 @@ program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) 
 // of the engine the program was compiled for, of its points and of its
 // vertices. What a program was not compiled for is not asked for: a draw
 // that needs it says so (program_missing). only: of those programs alone.
-// False when builds has no memory: what is in builds is listed, and nothing
-// else (pipeline_unlisted).
+// stages false: those of the raster stages are left out (the keys of a list
+// name them, pipeline_keys_listed). False when builds has no memory: what is
+// in builds is listed, and nothing else (pipeline_unlisted).
 @(private)
-programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build, only: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
+programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build, only: ^[POINTS_PROGRAM_WORDS]u64 = nil, stages := true) -> bool {
 	info := rhi.device_info(r.device)
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || only != nil && !program_bit_has(only, program.id) {continue}
 		for item in list.items[:list.count] {
+			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
@@ -227,7 +230,7 @@ programs_ask :: proc(r: ^Renderer) {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
 		ids, count := row_stages(row)
 		for id in ids[:count] {
-			target := pipeline_of(r, id)
+			target := pipeline_of(r, id, waits = false)
 			feature, optional := pipeline_feature(id)
 			if target^ != 0 || optional && feature in r.features_making {program_graphics(r, target, row.program_id, early = true)}
 		}

@@ -222,7 +222,8 @@ The macOS binary has an ad hoc signature. Apple notarization is separate.
 
 `Game` output (`Desc.output` or `.mirai/game`) receives: executable, `project.mirai`, `icon`,
 merged `settings.mirai`, cooked `assets/` (project + `assets/plugins/<name>/`), compiled `shaders/`
-(no Slang sources), SDL3 if needed, `.mirai/cache` scene capacities and `render_features`.
+(no Slang sources), SDL3 if needed, `.mirai/cache` scene capacities and pipeline keys, and
+`render_features`.
 Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plugin.mirai`.
 `mirai play` copies nothing.
 
@@ -238,11 +239,11 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
   still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
 - `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts. A shipped player
-  reads the bundled scene capacities and writes new marks to the player's data folder so
-  installed files keep their signed hashes. The game never reads the receipts and they name
-  nothing outside the folder. Keep the entire output for Kai. The builder also writes
-  `.mirai/cache/game.inputs` with the target, mode, engine version, project fingerprint and
-  package digest. Publishing rejects missing receipts and changed files.
+  reads the bundled scene capacities and pipeline keys and writes new ones to the player's data
+  folder so installed files keep their signed hashes. The game never reads the receipts and they
+  name nothing outside the folder. Keep the entire output for Kai. The builder also writes
+  `.mirai/cache/game.inputs` with the target, mode, engine version, project fingerprint and package
+  digest. Publishing rejects missing receipts and changed files.
 
 ## Dedicated server
 

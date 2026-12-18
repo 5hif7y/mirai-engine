@@ -42,6 +42,13 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
             from=capacities,to=project.cache_path(folder,project.CAPACITY_CACHE,allocator=a),
         })
     }
+    // The pipelines the runs of the project bound: the game makes them first,
+    // behind its loading screen, wherever its player starts cold.
+    if keys:=project.cache_path(p.root,project.PIPELINE_KEYS_CACHE,allocator=a);!server && os.is_file(keys) {
+        append(&copies,Copy{
+            from=keys,to=project.cache_path(folder,project.PIPELINE_KEYS_CACHE,allocator=a),
+        })
+    }
     if cross.folder!="" {
         shipped:[]string
         switch cross.target {

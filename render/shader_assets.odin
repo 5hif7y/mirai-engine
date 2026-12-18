@@ -346,6 +346,7 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     rhi.device_wait_idle(r.device)
     pipelines_drop(r)
     pipelines_destroy(r)
+    clear(&r.pipeline_keys)
     shader_assets_destroy(&r.shader_assets)
     r.shader_assets=assets^;assets^={}
     r.frame_layout=frame_layout_of(&r.shader_assets)
@@ -396,6 +397,7 @@ renderer_publish_shader_metadata :: proc(r:^Renderer,assets:^Shader_Assets,next:
     extensions:=shader_stages_match(assets.extensions,r.shader_assets.extensions)
     rhi.device_wait_idle(r.device)
     pipelines_drop(r)
+    clear(&r.pipeline_keys)
     if !extensions {stage_pipelines_destroy(r)}
     program_stages_publish(r,assets.programs,program_ids_moved(renderer_programs(r),next,context.temp_allocator))
     shader_assets_destroy(&r.shader_assets)

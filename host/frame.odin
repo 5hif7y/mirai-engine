@@ -138,6 +138,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
         profile=&app.profiler.profile,
         on_pipelines=pipelines_wait_report if desc.window else pipelines_log_report,on_pipelines_user=&wait,
         later=desc.render_later,ui_only=desc.render_ui_only,
+        pipeline_keys=pipeline_keys_read(app) if !desc.render_ui_only else nil,
     })
     pipelines_wait_end(&wait)
     if !initialized {
@@ -153,6 +154,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
 app_gpu_destroy :: proc(app:^App) {
     app_shaders_close(app)
     if app.renderer!=nil {
+        if app.renderer.device!=nil && !app.renderer.ui_only {pipeline_keys_write(app)}
         if app.renderer.device!=nil {render.renderer_destroy(app.renderer)}
         free(app.renderer,app.allocator)
         app.renderer=nil

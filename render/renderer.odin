@@ -518,6 +518,11 @@ Renderer_Desc :: struct {
 	// launcher): it makes the pipelines of the UI alone (pipeline_ui), traces
 	// no rays, has no features and every frame is Frame_Desc.ui_only.
 	ui_only:               bool,
+	// The texts of the lists of pipeline keys the runs of the project bound
+	// (pipeline_keys.odin, renderer_pipeline_keys): it starts with those and
+	// leaves the generic stages no key holds to the threads. None that is a
+	// list: it starts with every stage, as it always did.
+	pipeline_keys:         []string,
 }
 
 // The optional parts of the renderer (abi.Render_Feature).
@@ -779,6 +784,9 @@ Renderer :: struct {
 	view_textures_made: u64,
 	frame_layout:    Frame_Layout, // of the constants of a view in the shaders in use
 	stage_pipelines: [STAGE_PIPELINE_CAPACITY]Stage_Pipeline, // of the stages of extensions, from the shaders in use
+	extension_keys:  [EXTENSION_KEYS]Extension_Key, // of rows of stage_pipelines, as a list of keys writes them (pipeline_keys.odin)
+	extension_key_count: int,
+	pipeline_keys:   [dynamic]Pipeline_Key, // of the list it started with, for the features left for later (feature_ask); none once the shaders change
 	extension_buffers: [EXTENSION_BUFFER_CAPACITY]Extension_Buffer, // of pass_buffer, by world
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
@@ -898,7 +906,14 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 			return false
 		}
 	}
-	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started)
+	start_keys: Maybe([]Pipeline_Key)
+	extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
+	deferred := make([dynamic]Pipeline_Build, context.temp_allocator)
+	if !r.ui_only {
+		keys, listed, _ := pipeline_keys_resolve(r, desc.pipeline_keys, r.allocator, &extensions)
+		if listed {start_keys, r.pipeline_keys = keys[:], keys} else {delete(keys)}
+	}
+	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started, keys = start_keys, later = &deferred)
 	startup_screen_destroy(r)
 	if !created || !pipelines_init(r) {return false}
 	if !r.ui_only && !dfg_build(r) {return false}
@@ -906,6 +921,8 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	if !made {return false}
 	r.hardware_rt = hardware
 	r.scene.tlas_off = r.hardware_rt
+	pipeline_keys_ahead(r, extensions[:])
+	pipelines_deferred_ask(r, deferred[:])
 	r.window_width = max(width, 1)
 	r.window_height = max(height, 1)
 	if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), pixel_density(r), true) {return false}
@@ -920,6 +937,8 @@ renderer_destroy :: proc(r: ^Renderer) {
 	if d == nil {return}
 	rhi.device_wait_idle(d)
 	pipeline_thread_destroy(r)
+	delete(r.pipeline_keys)
+	r.pipeline_keys = nil
 	scene_destroy(r)
 	extension_buffers_destroy(r)
 	extension_counters_destroy(r)
@@ -1335,9 +1354,13 @@ pipeline_slot :: proc(r: ^Renderer, id: Pipeline_Id, rays: Pipeline_Rays, consta
 // in renderer_pipelines_pending), else without those of `lacking` (what the
 // pass shows without them is a stand-in, which counts), or skips, with
 // Stats.problem. One the device refused holds 0 until the shaders change, and
-// the refusal is reported once.
+// the refusal is reported once. A generic one renderer_init left to the
+// threads (pipeline_deferrable) is waited for where a pass would take it, or,
+// when the pass falls back to it, the variant it asked for, which the driver
+// makes sooner; waits false: neither is, nor is a variant marked needed
+// (who only looks).
 @(private)
-pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constants = {}, optional: rhi.Shader_Constants = {}, lacking: rhi.Shader_Constants = {}) -> ^rhi.Pipeline {
+pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constants = {}, optional: rhi.Shader_Constants = {}, lacking: rhi.Shader_Constants = {}, waits := true) -> ^rhi.Pipeline {
 	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
 	if constants == {} && r.pipelines[id] != 0 {return &r.pipelines[id]}
 	spare := constants & optional != {}
@@ -1347,9 +1370,8 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 		// Asked for and not there, every frame until it is, or for good once
 		// refused: the stage the pass takes meanwhile, without listing the
 		// stages to find it.
-		if v.state == .Refused || v.state == .Asked && pipeline_asked(r, &v.pipeline, needed = !spare) {
-			if spare {return pipeline_of(r, id, constants - optional, lacking = lacking)}
-			if constants & lacking != {} {return pipeline_of(r, id, constants - lacking)}
+		if v.state == .Refused || v.state == .Asked && pipeline_asked(r, &v.pipeline, needed = !spare && waits) {
+			if spare || constants & lacking != {} {return pipeline_stand_in(r, id, &v.pipeline, constants, optional, lacking, waits)}
 		}
 		break
 	}
@@ -1363,12 +1385,22 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 			break
 		}
 		v := variant_of(r, target)
-		if v == nil {return target}
+		if v == nil {
+			if target^ != 0 || !waits || !pipeline_deferrable(id) {return target}
+			// Left to the threads at the start, or dropped by them since (the
+			// shaders of programs changed): made now.
+			if pipeline_asked(r, target, needed = true) {renderer_pipelines_wait(r, target)}
+			else {
+				graphics, compute := pipeline_desc(r, item)
+				pipeline_make(r, target, graphics, compute, now = true, asker = .Deferred)
+			}
+			return target
+		}
 		if v.state == .None {
 			graphics, compute := pipeline_desc(r, item, constants)
 			if pipeline_make(r, target, graphics, compute, spare = spare) {v.state = .Asked}
 		}
-		if v.state == .Asked && target^ == 0 && !pipeline_asked(r, target, needed = !spare) {
+		if v.state == .Asked && target^ == 0 && !pipeline_asked(r, target, needed = !spare && waits) {
 			v.state = .Refused
 			names: [rhi.MAX_SHADER_CONSTANTS]string
 			count := 0
@@ -1379,12 +1411,30 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 			set_error(r, "%s", r.pipeline_problem)
 		}
 		if target^ != 0 {return target}
-		if spare {return pipeline_of(r, id, constants - optional, lacking = lacking)}
-		if constants & lacking != {} {return pipeline_of(r, id, constants - lacking)}
+		if spare || constants & lacking != {} {return pipeline_stand_in(r, id, target, constants, optional, lacking, waits)}
+		if constants == {} && waits && v.state == .Asked && pipeline_asked(r, target, needed = true) {
+			renderer_pipelines_wait(r, target)
+			if target^ != 0 {return target}
+		}
 		if v.state == .Asked {r.pipeline_waiting = pipeline_name(r, item)}
 		return target
 	}
 	return &r.pipelines[id]
+}
+
+// The stage a pass takes while the variant of target, a stage with
+// constants, is made: without those of optional when it spares work with
+// them, else without those of lacking. When that one is a generic the
+// threads have not made yet (pipeline_deferrable), the variant is waited for
+// instead, unless waits is false.
+@(private = "file")
+pipeline_stand_in :: proc(r: ^Renderer, id: Pipeline_Id, target: ^rhi.Pipeline, constants, optional, lacking: rhi.Shader_Constants, waits: bool) -> ^rhi.Pipeline {
+	spare := constants & optional != {}
+	fewer := constants - optional if spare else constants - lacking
+	stand_in := pipeline_of(r, id, fewer, lacking = lacking if spare else {}, waits = false)
+	if stand_in^ != 0 || !waits {return stand_in}
+	if pipeline_asked(r, target, needed = true) {renderer_pipelines_wait(r, target)}
+	return target if target^ != 0 else pipeline_of(r, id, fewer, lacking = lacking if spare else {})
 }
 
 // The variant whose pipeline is kept in target; nil for one kept elsewhere.
@@ -1425,27 +1475,33 @@ pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 // rays wanted, those of the feature alone or every one not left for later,
 // with those of the stages of the Surface programs when `programs`, of the
 // programs of `only` alone when it is given. One the threads were asked for
-// and have not put in place is not among them. False without memory
-// for them: what is in builds is listed, and nothing else
-// (pipeline_unlisted).
+// and have not put in place is not among them. With keys (pipeline_keys.odin)
+// the stages of programs are those of the keys, with the variants they hold,
+// and the generic pipelines of the stages pipeline_deferrable names that no
+// key holds go into deferred instead. False without memory for them: what is
+// in builds and deferred is listed, and nothing else (pipeline_unlisted).
 @(private)
 pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build, wanted: bit_set[Pipeline_Rays], programs: bool, feature: Maybe(Render_Feature),
-	only: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
+	only: ^[POINTS_PROGRAM_WORDS]u64 = nil, keys: Maybe([]Pipeline_Key) = nil, deferred: ^[dynamic]Pipeline_Build = nil) -> bool {
 	pipelines_list(r, list)
 	info := rhi.device_info(r.device)
 	for &item in list.items[:list.count] {
 		of, optional := pipeline_feature(item.id)
 		if pipeline_later(r, item.id) || feature != nil && (!optional || of != feature.?) {item.target = nil}
 	}
+	listed, keyed := keys.?
 	for item in list.items[:list.count] {
 		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
 		graphics, compute := pipeline_desc(r, item)
-		if _, error := append(builds, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
+		into := builds
+		if keyed && deferred != nil && item.constants == {} && pipeline_deferrable(item.id) && !pipeline_stage_listed(listed, item.id, pipeline_item_rays(r, item), {}) {into = deferred}
+		if _, error := append(into, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
 			return false
 		}
 		if v := variant_of(r, item.target); v != nil {v.state = .Asked}
 	}
-	return !programs || programs_listed(r, list, wanted, builds, only)
+	if keyed && !pipeline_keys_listed(r, list, builds, wanted, listed) {return false}
+	return !programs || programs_listed(r, list, wanted, builds, only, stages = !keyed || feature != nil)
 }
 
 // Makes the pipelines of r of the rays wanted that it lacks and the device
@@ -1466,7 +1522,8 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 // make (feature_ask) is left to them: it is not refused, and no call waits
 // here for the compiles of the threads.
 @(private)
-create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil, asker := Pipeline_Asker.Start) -> bool {
+create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil, asker := Pipeline_Asker.Start,
+	keys: Maybe([]Pipeline_Key) = nil, later: ^[dynamic]Pipeline_Build = nil) -> bool {
 	who := Pipeline_Asker.Feature if feature != nil else asker
 	list: Pipeline_List
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), r.allocator)
@@ -1475,6 +1532,10 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		return false
 	}
 	defer delete(builds)
+	own: [dynamic]Pipeline_Build
+	own.allocator = r.allocator
+	defer delete(own)
+	deferred := later if later != nil else &own
 	if progress != nil && feature == nil && r.pipelines[.Ui] == 0 {
 		pipelines_list(r, &list)
 		for item in list.items[:list.count] {
@@ -1483,9 +1544,11 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			pipeline_make(r, item.target, graphics, compute, now = true, asker = who, feature = feature)
 		}
 	}
-	if !pipeline_builds(r, &list, &builds, wanted, programs, feature) {
+	if !pipeline_builds(r, &list, &builds, wanted, programs, feature, keys = keys, deferred = deferred) {
 		set_error(r, "pipelines: out of memory for their list")
 		#reverse for build in builds {pipeline_unlisted(r, build.target)}
+		#reverse for build in deferred {pipeline_unlisted(r, build.target)}
+		clear(deferred)
 		return false
 	}
 	info := rhi.device_info(r.device)
@@ -1553,12 +1616,38 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		thread.join(worker)
 		thread.destroy(worker)
 	}
+	// Left for later: of the threads, by whoever passed them, or now.
+	if later == nil {pipelines_deferred_ask(r, deferred[:])}
 	for item in list.items[:list.count] {
 		if item.rays == .Hardware || item.rays not_in wanted || !item.required || !pipeline_possible(info, item) || item.target == nil || item.target^ != 0 || pipeline_asked(r, item.target) {continue}
+		left := false
+		for build in deferred {left ||= build.target == item.target}
+		if left {continue}
 		set_error(r, "pipeline %s: %s", pipeline_name(r, item), rhi.device_error(r.device))
 		return false
 	}
 	return true
+}
+
+// Whether target is the variant of a generic a list of keys left for later
+// that the threads were not asked for yet (renderer_init asks after the tracer
+// is settled).
+@(private)
+pipeline_deferred :: proc(r: ^Renderer, target: ^rhi.Pipeline) -> bool {
+	v := variant_of(r, target)
+	return v != nil && v.state == .Asked && v.constants == {} && target^ == 0 && pipeline_deferrable(v.id)
+}
+
+// The generic pipelines a list of keys left for later (pipeline_builds), of
+// the threads behind every other job (pipeline_job_next); without a job free,
+// now.
+@(private)
+pipelines_deferred_ask :: proc(r: ^Renderer, deferred: []Pipeline_Build) {
+	for build in deferred {
+		if !pipeline_make(r, build.target, build.graphics, build.compute, early = true, asker = .Deferred) {
+			pipeline_make(r, build.target, build.graphics, build.compute, now = true, asker = .Deferred)
+		}
+	}
 }
 
 // Bytes of the code of the shaders of a pipeline: the driver takes longer with more.
@@ -1595,7 +1684,8 @@ tracer_missing :: proc(r: ^Renderer, tracer: Pipeline_Rays) -> string {
 	info := rhi.device_info(r.device)
 	for item in list.items[:list.count] {
 		if item.rays != tracer || !item.required || pipeline_later(r, item.id) || !pipeline_possible(info, item) || item.target != nil && item.target^ != 0 {continue}
-		if of, optional := pipeline_feature(item.id); r.pipeline_thread != nil && (optional && of in r.features_making & r.features_short || item.target != nil && pipeline_asked(r, item.target)) {continue}
+		// Asked of the threads: by a feature, or left for later by the start (pipelines_deferred_ask).
+		if of, optional := pipeline_feature(item.id); r.pipeline_thread != nil && (optional && of in r.features_making & r.features_short || item.target != nil && (pipeline_asked(r, item.target) || pipeline_deferred(r, item.target))) {continue}
 		return pipeline_name(r, item)
 	}
 	return ""
@@ -1679,7 +1769,9 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) ->
 		if now || !threads {
 			r.features_tried += {feature}
 			r.later -= {feature}
-			create_pipelines(r, {.Any, tracer}, programs = true, feature = feature)
+			keys: Maybe([]Pipeline_Key)
+			if len(r.pipeline_keys) > 0 {keys = r.pipeline_keys[:]}
+			create_pipelines(r, {.Any, tracer}, programs = true, feature = feature, keys = keys)
 		} else if feature_ask(r, feature) {
 			return false
 		}
@@ -1722,7 +1814,10 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	list: Pipeline_List
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), context.temp_allocator)
 	only := feature_programs(r, feature)
-	listed := no_builds == nil && pipeline_builds(r, &list, &builds, {.Any, .Hardware if r.hardware_rt else .Software}, true, feature, &only)
+	wanted := bit_set[Pipeline_Rays]{.Any, .Hardware if r.hardware_rt else .Software}
+	listed := no_builds == nil && pipeline_builds(r, &list, &builds, wanted, true, feature, &only)
+	// What the runs bound of it (pipeline_keys.odin) comes with it.
+	listed &&= len(r.pipeline_keys) == 0 || pipeline_keys_listed(r, &list, &builds, wanted, r.pipeline_keys[:])
 	listed &&= feature != .Decals || resolve_decals_listed(r, &list, &builds)
 	asked := 0
 	if listed {

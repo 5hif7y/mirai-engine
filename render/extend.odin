@@ -449,8 +449,8 @@ stage_pipeline_entry :: proc(r: ^Renderer, key: u64) -> (entry: ^Stage_Pipeline,
 // One the device refuses where it is asked for says so in r.error; the row
 // goes when no job is free, and the next frame asks again.
 @(private)
-stage_pipeline_make :: proc(r: ^Renderer, row: ^Stage_Pipeline, shader: string, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}) {
-	if !pipeline_make(r, &row.pipeline, graphics, compute, asker = .Frame) {
+stage_pipeline_make :: proc(r: ^Renderer, row: ^Stage_Pipeline, shader: string, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}, early := false) {
+	if !pipeline_make(r, &row.pipeline, graphics, compute, early = early, asker = .Ahead if early else .Frame) {
 		row^ = {}
 		return
 	}
@@ -474,7 +474,12 @@ stage_pipeline_found :: proc(r: ^Renderer, row: ^Stage_Pipeline, plain: rhi.Pipe
 // the description without it until the one of the program is made
 // (pipeline_thread.odin): the materials of the program are drawn as their rows.
 // Both are asked for at once, so the driver has them together.
-stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline {
+stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline {return stage_pipeline_of(r, desc)}
+
+// The same; early: asked for ahead of the frames (pipeline_make), as
+// renderer_init asks for the keys of a list (pipeline_keys.odin).
+@(private)
+stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := false) -> rhi.Pipeline {
 	if desc.stage == .Gbuffer {set_error(r, "the pipeline of the Gbuffer stage %s depends on the view: ask pass_gbuffer_pipeline in the pass", desc.shader); return 0}
 	compute := desc.stage != .Mask && desc.stage != .Blend && desc.stage != .Effect && desc.stage != .Decal
 	hardware := compute && r.hardware_rt
@@ -483,12 +488,13 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 	if program != 0 {
 		without := desc
 		without.program = 0
-		plain = stage_pipeline(r, without)
+		plain = stage_pipeline_of(r, without, early)
 	}
 	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
 	free, found := stage_pipeline_entry(r, key)
 	if found {return stage_pipeline_found(r, free, plain)}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", desc.shader); return plain}
+	extension_key_keep(r, free, desc)
 	names: [2][192]u8
 	switch {
 	case compute:
@@ -496,7 +502,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 		for variant in variants {
 			if variant == "_hw" && !hardware {continue}
 			if code := extension_shader(r, fmt.bprintf(names[0][:], "%s%s.comp", desc.shader, variant)); code != nil {
-				stage_pipeline_make(r, free, desc.shader, compute = {shader = code, name = desc.name})
+				stage_pipeline_make(r, free, desc.shader, compute = {shader = code, name = desc.name}, early = early)
 				break
 			}
 		}
@@ -524,13 +530,13 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 			}
 		}
 		if program == 0 {
-			stage_pipeline_make(r, free, desc.shader, graphics = made)
+			stage_pipeline_make(r, free, desc.shader, graphics = made, early = early)
 			break
 		}
 		free.program, free.code = program, program_stage(r, fragment, program)
 		if free.code == nil {break}
 		made.fragment = free.code
-		if !pipeline_make(r, &free.pipeline, graphics = made) {free^ = {}}
+		if !pipeline_make(r, &free.pipeline, graphics = made, early = early) {free^ = {}}
 	}
 	return free.pipeline if free.pipeline != 0 else plain
 }
@@ -544,7 +550,7 @@ pass_stage_pipeline :: proc(s: ^Stage_Pass, desc: Stage_Pipeline_Desc) -> rhi.Pi
 @(private)
 stage_pipelines_destroy :: proc(r: ^Renderer) {
 	for entry in r.stage_pipelines {if entry.pipeline != 0 {rhi.pipeline_destroy(r.device, entry.pipeline)}}
-	r.stage_pipelines = {}
+	r.stage_pipelines, r.extension_key_count = {}, 0
 }
 
 // Adds a nested view to the view being recorded, in its Mask stage and

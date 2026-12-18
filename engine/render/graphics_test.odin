@@ -50,6 +50,7 @@ frame_generation_waits_for_a_cap_that_leaves_sixty_frames_of_the_game :: proc(t:
         p:platform.Platform
         p.window.refresh_hz=c.refresh
         app:=host.App{paced=true,platform=&p,renderer=r}
+        app.stats.fps=100
         g:=GRAPHICS_SETTINGS_DEFAULT
         g.vsync,g.frame_limit=c.vsync,c.limit
         testing.expectf(t,graphics_generates(g,&app)==c.generates,"%v",c)
@@ -64,6 +65,37 @@ frame_generation_waits_for_a_cap_that_leaves_sixty_frames_of_the_game :: proc(t:
         g.frame_generation=false
         testing.expect(t,!graphics_generates(g,&app))
         testing.expect_value(t,graphics_effective(g,&app).frame_generation_note,"")
+    }
+}
+
+// Frame generation waits for the game to make FRAME_GENERATION_BASE_MIN
+// frames a second of its own, measured, and goes on while it makes nine in
+// ten of them: those it generates count for none, and one under that many
+// says so.
+@(test)
+frame_generation_waits_for_sixty_frames_a_second_of_the_game :: proc(t:^testing.T) {
+    cases:=[?]struct{fps:f32,generated,generates:bool}{
+        {0,false,false},      // none measured yet
+        {26,false,false},
+        {59,false,false},
+        {60,false,true},
+        {106,true,false},     // 53 of its own: under nine in ten, it stops
+        {108,true,true},      // 54 of its own while it generates: it goes on
+        {200,true,true},
+    }
+    r:=new(gpu.Renderer)
+    defer free(r)
+    base.text_set(r.antialiasing_offered[0].name[:],"fsr3")
+    r.antialiasing_offered_count=1
+    app:=host.App{renderer=r}
+    g:=GRAPHICS_SETTINGS_DEFAULT
+    base.text_set(g.antialiasing[:],"fsr3")
+    for c in cases {
+        app.stats.fps=c.fps
+        r.stats.generated=c.generated
+        testing.expectf(t,graphics_generates(g,&app)==c.generates,"%v",c)
+        note:=graphics_effective(g,&app).frame_generation_note
+        testing.expectf(t,c.generated || strings.contains(note,"of its own")==!c.generates,"%v: %q",c,note)
     }
 }
 
@@ -134,6 +166,39 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     testing.expect_value(t,s.resolution,u32(720))
 }
 
+// While the resolution is Auto the render scale of the preset draws, and
+// does not grow with the output: Medium draws 67 % of the lines spanned. Lines
+// chosen, Native among them, win over it; a scale out of its bounds is
+// brought to them. The fog cells of the preset reach the renderer.
+@(test)
+the_render_scale_of_a_preset_draws_while_the_resolution_is_auto :: proc(t:^testing.T) {
+    fogs:=GRAPHICS_FOG_CELLS
+    Case :: struct {preset:Graphics_Quality, lines:u32, scale:u32, rendered:[2]u32}
+    cases:=[?]Case{
+        {.Low,0,0,{1280,720}},
+        {.Medium,0,0,{1716,965}},
+        {.High,0,0,{1972,1109}},
+        {.Ultra,0,0,{2560,1440}},
+        {.Medium,gpu.RESOLUTION_NATIVE,0,{2560,1440}},
+        {.Low,1080,0,{1920,1080}},
+        {.Medium,0,10,{640,360}},
+        {.Medium,0,1000,{2560,1440}},
+    }
+    r:=new(gpu.Renderer)
+    defer free(r)
+    for c in cases {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        graphics_preset_apply(&g,c.preset)
+        g.resolution=c.lines
+        if c.scale!=0 {g.render_scale=c.scale}
+        r.settings=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        r.window_width,r.window_height,r.views_span,r.pixel_density=2560,1440,{},1
+        views:=graphics_views(g,r)
+        testing.expectf(t,views.rendered==c.rendered,"%v at %d lines, %d %%: %v",c.preset,c.lines,c.scale,views.rendered)
+        testing.expect_value(t,r.settings.media,fogs[g.volumetric_fog])
+    }
+}
+
 // What the surface reports of the views of the window: the size the scene is
 // drawn at, the size it is shown at and what takes it from one to the other,
 // for each window, Render resolution and technique, the viewport of the
@@ -177,16 +242,16 @@ graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testin
         // Two pixels per point: never above one per point.
         {{2880,1800},{},2,1080,"taa",true,{1440,900},"TAA"},
         {{2880,1800},{},2,NATIVE,"taa",true,{1440,900},"TAA"},
-        // Auto, the default: one step of lines below those spanned, on every display.
-        {uhd,{},1,0,"taa",true,{2560,1440},"TAA"},
-        {{2560,1440},{},1,0,"taa",true,{1920,1080},"TAA"},
-        {hd,{},1,0,"taa",true,{1600,900},"TAA"},
-        {{1600,900},{},1,0,"taa",true,{1280,720},"TAA"},
-        // A Retina MacBook, 849 lines of points: 720.
-        {{2896,1698},{},2,0,"taa",true,{1228,720},"TAA"},
-        // Under the first step it draws that one, and never above a pixel per point.
-        {hd,{1400,787},1,0,"taa",true,{1281,720},"TAA"},
-        {hd,{1280,600},1,0,"taa",true,{1280,600},"TAA"},
+        // Auto, the default: the render scale of High, 77 % of the lines spanned, on every display.
+        {uhd,{},1,0,"taa",true,{2956,1663},"TAA"},
+        {{2560,1440},{},1,0,"taa",true,{1972,1109},"TAA"},
+        {hd,{},1,0,"taa",true,{1479,832},"TAA"},
+        {{1600,900},{},1,0,"taa",true,{1232,693},"TAA"},
+        // A Retina MacBook, 849 lines of points.
+        {{2896,1698},{},2,0,"taa",true,{1115,654},"TAA"},
+        // The viewport of the editor: of its own lines.
+        {hd,{1400,787},1,0,"taa",true,{1078,606},"TAA"},
+        {hd,{1280,600},1,0,"taa",true,{986,462},"TAA"},
     }
     r:=new(gpu.Renderer)
     defer free(r)
@@ -419,19 +484,21 @@ contact_shadows_and_subsurface_reach_the_renderer :: proc(t:^testing.T) {
 // with it.
 @(test)
 each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T) {
-    Case :: struct{preset:Graphics_Quality,occlusion:Contact_Occlusion,subsurface:Subsurface,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
+    Case :: struct{preset:Graphics_Quality,scale:u32,samples:u32,occlusion:Contact_Occlusion,subsurface:Subsurface,fog:Volumetric_Fog,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
     cases:=[]Case{
-        {.Low,.Screen,.Low,.Low,false,.Low},
-        {.Medium,.Screen,.High,.Medium,true,.Medium},
-        {.High,.Screen,.High,.High,true,.High},
-        {.Ultra,.Raytraced,.High,.Ultra,true,.Ultra},
+        {.Low,50,7,.Off,.Low,.Low,.Low,false,.Low},
+        {.Medium,67,7,.Screen,.Low,.Medium,.Medium,true,.Medium},
+        {.High,77,15,.Screen,.High,.High,.High,true,.High},
+        {.Ultra,100,31,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},
     }
     for c in cases {
         for from in Graphics_Quality {
             g:=GRAPHICS_SETTINGS_DEFAULT
             graphics_preset_apply(&g,from)
-            g.contact_occlusion,g.subsurface,g.shadows,g.contact_shadows,g.foliage=.Off,.Off,.Off,!c.contact,.Off
+            g.contact_occlusion,g.subsurface,g.shadows,g.contact_shadows,g.foliage=.Raytraced if c.occlusion!=.Raytraced else .Off,.Off,.Off,!c.contact,.Off
+            g.render_scale,g.light_samples,g.volumetric_fog=25,1,Volumetric_Fog(3-u8(c.fog))
             graphics_preset_apply(&g,c.preset)
+            testing.expectf(t,g.render_scale==c.scale && g.light_samples==c.samples && g.volumetric_fog==c.fog,"%v from %v: %v",c.preset,from,g)
             testing.expectf(t,g.contact_occlusion==c.occlusion && g.subsurface==c.subsurface && g.shadows==c.shadows && g.contact_shadows==c.contact && g.foliage==c.foliage,"%v from %v: %v",c.preset,from,g)
             testing.expect_value(t,graphics_quality_of(g),c.preset)
         }
@@ -443,6 +510,8 @@ each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T)
         proc(g:^Graphics_Settings) {g.contact_occlusion=.Off},
         proc(g:^Graphics_Settings) {g.subsurface=.Off},
         proc(g:^Graphics_Settings) {g.foliage=.Off},
+        proc(g:^Graphics_Settings) {g.render_scale=60},
+        proc(g:^Graphics_Settings) {g.volumetric_fog=.Ultra},
     }) {
         g:=GRAPHICS_SETTINGS_DEFAULT
         change(&g)

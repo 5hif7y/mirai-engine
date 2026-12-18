@@ -112,7 +112,8 @@ Post-`Output` `Custom` passes read pre-overlay `Ldr` and write output-sized `Gen
 presenting window views only (never texture views, captures, or headless) when `history` is valid.
 `overlays_pass` draws UI/lines/panels onto both `Ldr` and `Generated`; RHI presents via
 [paced presentation](rhi.md#paced-presentation). Controlled by `Graphics_Settings.frame_generation`
-(disabled by `graphics_generates` if VSync/cap drops base FPS below `FRAME_GENERATION_BASE_MIN`;
+(disabled by `graphics_generates` if VSync/cap drops base FPS below `FRAME_GENERATION_BASE_MIN`
+or the measured base FPS, `graphics_base_fps`, is under it, 90% of it while generating;
 `graphics_effective` reports active state and refusal reason).
 
 ## Extension stages

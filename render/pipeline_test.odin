@@ -165,10 +165,12 @@ pipeline_resources_follow_the_view_by_shift_align_and_pixels :: proc(t: ^testing
 	for c in ([]Resolved{{1698, 720, 2, 849}, {2896, 1228, 2, 1448}, {1080, 900, 1, 1080}, {2160, 1440, 1, 2160}, {1800, 1000, 2, 1000}, {100, 50, 0.5, 100}}) {
 		testing.expectf(t, resolved_extent(c.output, c.rendered, c.density) == c.resolved, "%v: %d", c, resolved_extent(c.output, c.rendered, c.density))
 	}
-	// Automatic lines: a step below the lines of points spanned.
-	Auto :: struct {points: f32, lines: u32}
-	for c in ([]Auto{{2160, 1440}, {1440, 1080}, {1080, 900}, {900, 720}, {849, 720}, {1600, 1080}, {600, 720}}) {
-		testing.expectf(t, resolution_auto(c.points) == c.lines, "%v: %d", c, resolution_auto(c.points))
+	// Automatic lines: the share of the lines of points spanned, within
+	// RENDER_SCALE_MIN and 1; a share that is not a number is 1.
+	Auto :: struct {points, share: f32, lines: u32}
+	nan := transmute(f32)u32(0x7fc00000)
+	for c in ([]Auto{{1440, 0.5, 720}, {1440, 0.67, 965}, {900, 0.77, 693}, {849, 1, 849}, {1080, 0, 270}, {1080, 2, 1080}, {1080, nan, 1080}, {1, 0.25, 1}}) {
+		testing.expectf(t, resolution_auto(c.points, c.share) == c.lines, "%v: %d", c, resolution_auto(c.points, c.share))
 	}
 	testing.expect_value(t, upscale_jitter_phases(1280, 1920), u32(18))
 	testing.expect_value(t, upscale_jitter_phases(1920, 1920), u32(8))

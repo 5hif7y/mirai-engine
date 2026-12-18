@@ -22,16 +22,30 @@
 ## Scene resolution
 
 - `Settings.resolution` targets spanned window lines (capped at 1 px/point on Retina and floored at
-  `RENDER_SCALE_MIN`; `RESOLUTION_NATIVE` = full lines; `0` Auto picks largest `RESOLUTION_STEPS`
-  <= 85% of point lines, one step below display). Texture views render at texture size; CPU devices
-  keep 360 lines.
+  `RENDER_SCALE_MIN`; `RESOLUTION_NATIVE` = full lines; `0` Auto draws `Settings.render_scale` of
+  the point lines, `resolution_auto`). Texture views render at texture size; CPU devices keep 360
+  lines.
 - TAA resolves at 1 px/point (`Targets.resolved_width`: Post stage, HDR PostProcess, and TAA
   histories run here; tonemap scales bilinearly to drawable; frame generation uses drawable size;
   UI, panels, lines, and outlines draw at full drawable resolution). G-buffer textures bias mip by
   `log2(render / resolved)`.
 - `Graphics_Settings.resolution` defaults to Auto (0) and is never modified by presets (presets are
-  applied via `graphics_preset_apply`, never stored). Antialiasing techniques have no independent
-  scale.
+  applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
+  preset's `render_scale` (Low 50, Medium 67, High 77, Ultra 100 %). Antialiasing techniques have
+  no independent scale.
+- **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
+  coarse subsurface, Low also drops the contact occlusion pass.
+
+## Media grid
+
+- `media_grid(width, height, Settings.media)` sizes the froxels of a view from its render
+  resolution: a column every `pixels`, square rows, `slices` to `MEDIA_DISTANCE` plus `far_slices`,
+  each clamped (`MEDIA_SIDE_MAX` 512 cells per side; past it cells grow). Every consumer (fog,
+  glass, forward blends, particles) reads the `Media_Grid` uniform; plugins call
+  `stage_media_grid`. `media_grid_bytes` gives its memory.
+- `Graphics_Settings.volumetric_fog` picks `GRAPHICS_FOG_CELLS`: Low/Medium 16 px 64+16, High 12
+  px 64+32, Ultra 8 px 96+32. With the render scale, Medium at 67% of 1440x900 lights 185 k cells
+  (5.6 MB) where every view used to light 1.54 M (45 MB).
 
 ## Inspection modes
 

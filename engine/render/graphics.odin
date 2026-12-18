@@ -60,10 +60,15 @@ Detail :: enum u8 {Low,Medium,High,Ultra}
 // as the layers scattered on the GPU and the filler, at no cost of its own;
 // what collides or stands tall is drawn as at Low.
 Foliage_Quality :: enum u8 {Off,Low,Medium,High,Ultra}
+// The size of the cells a fog lights along the view (GRAPHICS_FOG_CELLS):
+// what its light costs follows their count, which also falls with the
+// render resolution.
+Volumetric_Fog :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,life="machine")
 Graphics_Settings :: struct {
-    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Auto:0|Native:16384|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Auto: the step of gpu.RESOLUTION_STEPS below those they span; gpu.RESOLUTION_NATIVE: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
+    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Auto:0|Native:16384|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Auto: render_scale of those they span; gpu.RESOLUTION_NATIVE: those they span. The image is shown at the size of the views: graphics_views. No preset changes it: lines chosen win over the scale of a preset
+    render_scale:u32 `mirai:"min=25,max=100,unit=%,graphics=Render scale,choices=50|67|77|100"`, // of the lines the views span, the share Auto draws (gpu.Settings.render_scale)
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
@@ -73,6 +78,7 @@ Graphics_Settings :: struct {
     light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
     subsurface:Subsurface `mirai:"graphics=Subsurface"`,
+    volumetric_fog:Volumetric_Fog `mirai:"graphics=Volumetric fog"`,
     shadows:Shadows `mirai:"section=Shadows,graphics=Shadows"`,
     contact_shadows:bool `mirai:"graphics=Contact shadows"`, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (gpu.Settings.contact_shadows)
     textures:Textures `mirai:"section=Detail,graphics=Textures,choices=1K|2K|4K|8K"`,
@@ -87,11 +93,11 @@ Graphics_Settings :: struct {
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
 }
 
-// Without a device: the High preset. The views draw a step of lines below
-// those they span (Auto), on any display, and the TAA takes them to it.
+// Without a device: the High preset. The views draw 77 % of the lines they
+// span (Auto at its render scale), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
-    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.High,contact_shadows=true,
+    render_scale=77,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
+    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,
     textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -101,17 +107,38 @@ GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
 Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // Of each preset only the fields of the quality count: graphics_preset_apply.
 // The technique of antialiasing and the resolution are not of them: a preset
-// leaves them where they are.
+// leaves them where they are, and its render scale draws while the
+// resolution is Auto. The lower presets save per pixel too: fewer pixels,
+// fewer samples of the direct light, coarser subsurface and fog cells, and
+// at Low no contact occlusion pass.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
-    .Medium={indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
-    .High  ={indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
-    .Ultra ={indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
+    .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
+    .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
+    .High  ={render_scale=77,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
+    .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
 }
 
 // The frames per second of its own a game needs under generated ones (AMD's
 // minimum for FSR 3): fewer judder and lag behind the input.
 FRAME_GENERATION_BASE_MIN :: f32(60)
+// Of FRAME_GENERATION_BASE_MIN, the share a game that generates frames may
+// fall to before it stops: the passes that generate them take some of its own.
+FRAME_GENERATION_BASE_KEEP :: f32(0.9)
+
+// The frames a second of its own the game made over the last half second:
+// those shown less the generated ones; 0 before any is measured.
+graphics_base_fps :: proc(app:^host.App) -> f32 {
+    if app.renderer!=nil && gpu.renderer_stats(app.renderer).generated {return app.stats.fps/2}
+    return app.stats.fps
+}
+
+// The frames a second of its own the game needs to generate frames: fewer
+// while it generates them already.
+@(private)
+graphics_base_needed :: proc(app:^host.App) -> f32 {
+    generating:=app.renderer!=nil && gpu.renderer_stats(app.renderer).generated
+    return FRAME_GENERATION_BASE_MIN*FRAME_GENERATION_BASE_KEEP if generating else FRAME_GENERATION_BASE_MIN
+}
 
 // The frames a second the window shows at most, 0 for no cap, and whether
 // what caps them is VSync on the refresh of the display, not the frame limit.
@@ -123,14 +150,16 @@ graphics_frames_shown :: proc(graphics:Graphics_Settings,app:^host.App) -> (show
     return shown,false
 }
 
-// Whether a technique that generates frames should: the settings ask for it
-// and the frames shown are not capped (by VSync on the refresh of the display,
+// Whether a technique that generates frames should: the settings ask for it,
+// the frames shown are not capped (by VSync on the refresh of the display,
 // or by the frame limit) below twice FRAME_GENERATION_BASE_MIN, which would
-// leave the game fewer of its own.
+// leave the game fewer of its own, and the game makes that many of its own
+// (graphics_base_fps), or nine in ten of them while it generates frames.
 graphics_generates :: proc(graphics:Graphics_Settings,app:^host.App) -> bool {
     if !graphics.frame_generation {return false}
     shown,_:=graphics_frames_shown(graphics,app)
-    return shown==0 || shown>=2*FRAME_GENERATION_BASE_MIN-0.5
+    if shown!=0 && shown<2*FRAME_GENERATION_BASE_MIN-0.5 {return false}
+    return graphics_base_fps(app)>=graphics_base_needed(app)-0.5
 }
 
 // What names a preset (a control, a layer of the settings, the code of a
@@ -141,7 +170,8 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     p:=presets[preset]
     g.indirect_light,g.light_probes,g.contact_occlusion=p.indirect_light,p.light_probes,p.contact_occlusion
     g.light_samples,g.glass_layers=p.light_samples,p.glass_layers
-    g.light_half_resolution,g.subsurface=p.light_half_resolution,p.subsurface
+    g.light_half_resolution,g.subsurface,g.volumetric_fog=p.light_half_resolution,p.subsurface,p.volumetric_fog
+    g.render_scale=p.render_scale
     g.shadows,g.contact_shadows=p.shadows,p.contact_shadows
     g.textures,g.detail,g.foliage=p.textures,p.detail,p.foliage
     g.frame_generation=p.frame_generation
@@ -196,6 +226,16 @@ GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra
 // Of error on the screen before a mesh takes a simpler level. Under a pixel
 // most triangles cover the centre of none, so the finest stops at one.
 GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
+// The cells of the fog along a view by its setting: Low as Medium, whose
+// preset already draws fewer pixels; each step after has smaller cells or
+// more slices. Under the cap of the grid (render.MEDIA_SIDE_MAX) a cell
+// keeps its pixels at any render resolution, so the count falls with it.
+GRAPHICS_FOG_CELLS :: [Volumetric_Fog]gpu.Media_Quality{
+    .Low   ={pixels=16,slices=64,far_slices=16},
+    .Medium={pixels=16,slices=64,far_slices=16},
+    .High  ={pixels=12,slices=64,far_slices=32},
+    .Ultra ={pixels=8,slices=96,far_slices=32},
+}
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.
 GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
@@ -227,6 +267,9 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s:=settings
     probes,grids,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
+    s.render_scale=f32(clamp(quality.render_scale,25,100))/100
+    fogs:=GRAPHICS_FOG_CELLS
+    s.media=fogs[quality.volumetric_fog] if quality.volumetric_fog<=max(Volumetric_Fog) else fogs[.High]
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
     s.taa=base.text_get(technique[:])!=gpu.ANTIALIASING_OFF
@@ -312,6 +355,8 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
         e.frame_generation_note=fmt.tprintf("Off: VSync at %.0f Hz is under the %.0f frames it needs",shown,needed)
     case shown!=0 && shown<needed-0.5:
         e.frame_generation_note=fmt.tprintf("Off: the frame limit of %.0f is under the %.0f it needs",shown,needed)
+    case graphics_base_fps(app)<graphics_base_needed(app)-0.5:
+        e.frame_generation_note=fmt.tprintf("Off: the game makes %.0f frames a second of its own, under the %.0f it needs",graphics_base_fps(app),graphics_base_needed(app))
     case !offered:
         e.frame_generation_note="Off: the antialiasing generates no frames"
     case:

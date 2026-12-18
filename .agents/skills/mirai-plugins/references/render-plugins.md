@@ -239,9 +239,11 @@ fog.medium_add(media, {
 })
 ```
 
-- **Render (`fog_render`, `Lit` stage):** Frustum froxel grid (`GRID_PIXELS` 8 px up to
-  `GRID_COLUMNS` 160 × `GRID_SLICES` 64 to `DISTANCE` 128 m, exponential `SLICE_SCALE`) +
-  `FAR_SLICES` closed-form slices to `FAR_REACH` and sky. `fog_far.comp` / `fog_reach.comp` cull
+- **Render (`fog_render`, `Lit` stage):** Frustum froxel grid of `render.stage_media_grid`
+  (cells in pixels of the render resolution and slices to `MEDIA_DISTANCE` 128 m by
+  `Graphics_Settings.volumetric_fog`, [media
+  grid](../../mirai-rendering/references/settings.md#media-grid))
+  + far slices to `MEDIA_FAR_REACH` and sky. `fog_far.comp` / `fog_reach.comp` cull
   occluded cells (skipped on `Every_Frame`). `fog_light.comp` evaluates sun (maps + rays via
   `shaders/include/media.slang`), local lights (`MEDIA_LIGHT_BUDGET`), and probe ambient, blending
   temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay

@@ -182,8 +182,10 @@ live:
   reclamation (`Swept.incomplete`, `store.Sweep_Options.whole`).
 - Device heads retire once reachable from a bookmark or `DEPARTED_DAYS` (30) after leaving the org;
   member heads never expire by age. Unlisted leftover repos are deleted whole.
-- Cache sweep (exclusive cache gate) expires keys past `--cache-ttl` (`CACHE_TTL_DAYS` = 14) and
-  evicts oldest keys down to `CACHE_LOW` (85%) of `--cache-quota`.
+- Cache sweep (exclusive cache gate) applies the shared
+  [cache policy](../../mirai-store/references/store.md#caches): keys past `--cache-ttl`
+  (`store.CACHE_TTL`, 14 days) go, and at `--pro-cache-quota` the oldest go down to
+  `store.CACHE_LOW` (85%) of it.
 - `--reclaim` runs an immediate full-reclaim sweep at startup and on every cycle (respecting
   `store.GRACE` for chunks written by a prior process).
 

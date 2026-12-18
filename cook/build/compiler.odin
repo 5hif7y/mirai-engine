@@ -369,11 +369,11 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
         }
     }
     for folder in folders {
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,error:=base.source_list(folder,context.temp_allocator)
         if error!=nil {return true,true}
         for entry in entries {
             if !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
-            if time.diff(built,entry.modification_time)>0 {return true,true}
+            if entry.modified>time.to_unix_nanoseconds(built) {return true,true}
         }
     }
     return false,true
@@ -508,7 +508,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     for entry in listed {
         folder:=entry.path
         mix(&m,base.name_hash(entry.name))
-        entries,error:=base.folder_list(folder,context.temp_allocator)
+        entries,error:=base.source_list(folder,context.temp_allocator)
         if error!=nil {continue}
         slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
         for entry in entries {

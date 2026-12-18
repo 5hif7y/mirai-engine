@@ -564,13 +564,9 @@ registry_walk :: proc(r:^Registry,folder:Registry_Mount,known:map[string]u32,pre
     relative:=make([dynamic]u8,context.temp_allocator)
     walker:=os.walker_create(root)
     defer os.walker_destroy(&walker)
-    for info in os.walker_walk(&walker) {
+    for info in base.source_walk(&walker) {
         directory:=info.type==.Directory
-        if strings.has_prefix(info.name,".") {
-            if directory {os.walker_skip_dir(&walker)}
-            continue
-        }
-        if !directory && (info.type!=.Regular || strings.has_suffix(info.name,".tmp")) || len(info.fullpath)<=len(root) {continue}
+        if !directory && strings.has_suffix(info.name,".tmp") || len(info.fullpath)<=len(root) {continue}
         clear(&relative)
         if folder.prefix!="" {append(&relative,folder.prefix)}
         append(&relative,info.fullpath[len(root):])

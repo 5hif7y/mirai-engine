@@ -2369,7 +2369,9 @@ update_stats :: proc(r: ^Renderer) {
 		memory = fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows the frames: a lower resolution or texture quality frees device memory", host)
 	}
 	waiting := fmt.tprintf("the pass of the stage %s is skipped while its pipeline is made", r.pipeline_waiting) if r.pipeline_waiting != "" else ""
-	for other in ([]string{r.tlas_problem, pages_problem(r), memory, r.pipeline_problem, r.program_problem, waiting}) {
+	failed := fmt.tprintf("the shaders in use were generated without what failed of them, which the log of their generation explains: %s", r.shader_assets.failed) if r.shader_assets.failed != "" else ""
+	missing := fmt.tprintf("passes are skipped for stages the shaders in use lack: %s", r.stages_missing) if r.stages_missing != "" else ""
+	for other in ([]string{failed, missing, r.tlas_problem, pages_problem(r), memory, r.pipeline_problem, r.program_problem, waiting}) {
 		if other == "" {continue}
 		if s.problem == "" {s.problem = string(r.problem_buffer[:copy(r.problem_buffer[:], other)]); continue}
 		// The problems before are at the start of problem_buffer: this one follows them.

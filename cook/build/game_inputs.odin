@@ -124,18 +124,17 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
     now:=time.now()._nsec
     walker:=os.walker_create(owner)
     defer os.walker_destroy(&walker)
-    for f in os.walker_walk(&walker) {
-        if f.fullpath=="" {return ""}
+    for f in base.source_walk(&walker) {
         if f.type==.Directory {
             if project.path_same(os.dir(f.fullpath),owner) {
                 switch f.name {
                 case "game","assets","shaders","plugins","settings":
                 case: os.walker_skip_dir(&walker)
                 }
-            } else if strings.has_prefix(f.name,".") {os.walker_skip_dir(&walker)}
+            }
             continue
         }
-        if f.type!=.Regular || strings.has_suffix(f.name,"_test.odin") {continue}
+        if strings.has_suffix(f.name,"_test.odin") {continue}
         // The first build generates bindings from the Slang inputs in this same snapshot.
         if f.name==shaders.BINDINGS_FILE && os.base(os.dir(f.fullpath))==shaders.BINDINGS_FOLDER {
             continue

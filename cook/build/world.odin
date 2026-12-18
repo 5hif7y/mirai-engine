@@ -462,23 +462,24 @@ world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) 
 @(private)
 packages_find :: proc(g:^Generator,p:^project.Project) {
     add_tree :: proc(g:^Generator,folder,path:string,editor:bool,plugin:=-1) {
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,error:=base.folder_list(folder,context.temp_allocator)
         if error!=nil {return}
         append(&g.walked,folder)
         for entry in entries {
-            if entry.type!=.Directory && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {
+            if entry.kind==.File && !base.name_hidden(entry.name) && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {
                 pkg:=new(Package)
                 pkg.folder,pkg.path,pkg.editor,pkg.plugin=folder,path,editor,plugin
                 append(&g.packages,pkg)
                 break
             }
         }
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+        slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
         for entry in entries {
+            if base.name_hidden(entry.name) || entry.name=="testdata" {continue}
             // A link is followed to what it names.
-            folder_entry:=entry.type==.Directory || entry.type==.Symlink && base.is_folder(entry.fullpath)
-            if strings.has_prefix(entry.name,".") || entry.name=="testdata" || !folder_entry {continue}
-            add_tree(g,project.path(folder,entry.name),fmt.aprintf("%s/%s",path,entry.name),editor,plugin)
+            inner:=project.path(folder,entry.name)
+            if entry.kind==.File || entry.kind==.Other && !base.is_folder(inner) {continue}
+            add_tree(g,inner,fmt.aprintf("%s/%s",path,entry.name),editor,plugin)
         }
     }
     e:=p.engine_root
@@ -3484,11 +3485,11 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
         }
         for start in starts {hash=base.hash_combine(hash,base.name_hash(start))}
         for folder in folders {
-            entries,_:=os.read_all_directory_by_path(folder,context.temp_allocator)
-            slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+            entries,_:=base.source_list(folder,context.temp_allocator)
+            slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
             for entry in entries {
                 if !strings.has_suffix(entry.name,".odin") {continue}
-                hash=base.hash_combine(base.hash_combine(base.hash_combine(hash,base.name_hash(entry.name)),u64(entry.size)),u64(time.to_unix_nanoseconds(entry.modification_time)))
+                hash=base.hash_combine(base.hash_combine(base.hash_combine(hash,base.name_hash(entry.name)),entry.size),u64(entry.modified))
             }
         }
         return hash

@@ -95,7 +95,7 @@ program_identity :: proc() -> (key:u64) {
 // kai.SETTLED_NANOSECONDS of now.
 @(private)
 folder_listing :: proc(folder:string,now:i64) -> (h:u64,settled:bool) {
-    entries,error:=base.folder_list(folder,context.temp_allocator)
+    entries,error:=base.source_list(folder,context.temp_allocator)
     if error!=nil {return 0,false}
     slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
     h=base.name_hash(folder)

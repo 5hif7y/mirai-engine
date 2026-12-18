@@ -3,6 +3,7 @@ package mirai_render
 import "core:fmt"
 import "core:math/linalg"
 import "core:mem"
+import "core:strings"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:render/abi"
@@ -524,18 +525,22 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 	switch {
 	case compute:
 		variants := [2]string{"_hw", ""}
+		made := false
 		for variant in variants {
 			if variant == "_hw" && !hardware {continue}
 			if code := extension_shader(r, fmt.bprintf(names[0][:], "%s%s.comp", desc.shader, variant)); code != nil {
 				stage_pipeline_make(r, free, desc.shader, compute = {shader = code, name = desc.name}, early = early)
+				made = true
 				break
 			}
 		}
+		if !made {stage_missing(r, fmt.bprintf(names[0][:], "%s.comp", desc.shader), early)}
 	case:
 		vertex := extension_shader(r, fmt.bprintf(names[0][:], "%s.vert", desc.shader))
-		fragment := extension_shader(r, fmt.bprintf(names[1][:], "%s.frag", desc.fragment if desc.fragment != "" else desc.shader))
+		fragment_name := fmt.bprintf(names[1][:], "%s.frag", desc.fragment if desc.fragment != "" else desc.shader)
+		fragment := extension_shader(r, fragment_name)
 		if vertex == nil {vertex = &r.shader_codes[.Fullscreen_Vert]}
-		if fragment == nil {break}
+		if fragment == nil {stage_missing(r, fragment_name, early); break}
 		made := rhi.Graphics_Pipeline_Desc{vertex = vertex, fragment = fragment, cull = .None, name = desc.name}
 		if desc.stage == .Mask {
 			made.color_formats, made.color_count = {0 = .RG16_Float, 1 = .R32_Float, 2 = .R8_Uint}, 3
@@ -575,7 +580,31 @@ pass_stage_pipeline :: proc(s: ^Stage_Pass, desc: Stage_Pipeline_Desc) -> rhi.Pi
 @(private)
 stage_pipelines_destroy :: proc(r: ^Renderer) {
 	for entry in r.stage_pipelines {if entry.pipeline != 0 {rhi.pipeline_destroy(r.device, entry.pipeline)}}
-	r.stage_pipelines, r.extension_key_count = {}, 0
+	r.stage_pipelines, r.extension_key_count, r.stages_missing = {}, 0, ""
+}
+
+// A pass asked for a stage the shaders in use lack: it is skipped, and the
+// problem of the frame names the stage until they are loaded again. Not for a
+// pipeline asked for ahead of the frames, from a list an earlier run kept.
+@(private)
+stage_missing :: proc(r: ^Renderer, name: string, early: bool) {
+	if early {return}
+	rest := r.stages_missing
+	for listed in strings.split_iterator(&rest, ", ") {if listed == name {return}}
+	if r.stages_missing == "" {
+		r.stages_missing = string(r.stages_missing_buffer[:copy(r.stages_missing_buffer[:], name)])
+		return
+	}
+	tail := fmt.bprintf(r.stages_missing_buffer[len(r.stages_missing):], ", %s", name)
+	r.stages_missing = string(r.stages_missing_buffer[:len(r.stages_missing) + len(tail)])
+}
+
+// What the shaders in use do without: the programs and stages that failed
+// when they were generated (Shader_Assets.failed), and the stages passes
+// asked for that they lack. "" each when nothing is missing.
+renderer_shaders_missing :: proc(r: ^Renderer) -> (failed, missing: string) {
+	if r == nil {return}
+	return r.shader_assets.failed, r.stages_missing
 }
 
 // Adds a nested view to the view being recorded, in its Mask stage and
@@ -765,7 +794,7 @@ pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragme
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", shader); return plain}
 	names: [2][192]u8
 	vertex := extension_shader(r, fmt.bprintf(names[0][:], "%s.vert", shader))
-	if vertex == nil {return 0}
+	if vertex == nil {stage_missing(r, fmt.bprintf(names[0][:], "%s.vert", shader), false); return 0}
 	desc := rhi.Graphics_Pipeline_Desc{
 		vertex = vertex, fragment = &r.shader_codes[.Gbuffer_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG16_Float, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
@@ -780,7 +809,7 @@ pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragme
 	if fragment != "" {
 		suffixes := [Variant]string{.Plain = "_plain", .Reflectance = "", .Layers = "_layers"}
 		desc.fragment = extension_shader(r, fmt.bprintf(names[1][:], "%s%s.frag", fragment, suffixes[variant]))
-		if desc.fragment == nil {return 0}
+		if desc.fragment == nil {stage_missing(r, fmt.bprintf(names[1][:], "%s%s.frag", fragment, suffixes[variant]), false); return 0}
 	}
 	if program == 0 {
 		stage_pipeline_make(r, free, shader, graphics = gbuffer_ids(desc, ids))

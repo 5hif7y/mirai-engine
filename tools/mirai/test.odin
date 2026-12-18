@@ -11,6 +11,7 @@ import "core:time"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
+import "mirai:std/base"
 
 TEST_USAGE :: "test <package|dir/...|...|--native> [test|file.odin...] [<package|dir/...>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
 TEST_LIST_USAGE :: "test <package|dir/...|...|--native> [file.odin...] --list [--no-gpu]"
@@ -295,9 +296,9 @@ test_subtree :: proc(root,working,arg:string,packages:^[dynamic]Test_Package) ->
     walker:=os.walker_create(folder)
     defer os.walker_destroy(&walker)
     start:=len(packages)
-    for info in os.walker_walk(&walker) {
+    for info in base.source_walk(&walker) {
         if info.type==.Directory {
-            if strings.has_prefix(info.name,".") || info.name=="bin" || info.name=="assets" ||
+            if info.name=="bin" || info.name=="assets" ||
                info.name=="node_modules" || info.name=="__pycache__" ||
                info.name=="build" && os.base(os.dir(info.fullpath))=="shaders" {
                 os.walker_skip_dir(&walker)

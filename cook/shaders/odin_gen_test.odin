@@ -285,6 +285,34 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(problem,"`//! mirai shared <Struct>`"),problem)
 }
 
+// A plugin whose stage does not compile keeps the bindings it had and says so;
+// those of the project and of the other plugins are written.
+@(test)
+bindings_of_a_target_that_fails_leave_the_others :: proc(t:^testing.T) {
+    engine:=path_clean(ENGINE_ROOT,context.temp_allocator)
+    for tool in Tool {
+        if _,found:=tool_find(engine,tool,context.temp_allocator);!found {log.warnf("%v is not installed: the bindings are not tested",tool);return}
+    }
+    root:=base.test_folder(t,"bindings-isolated")
+    if root=="" {return}
+    project:=path_join(root,"game",allocator=context.temp_allocator)
+    broken:=path_join(root,"plugins/broken/shaders",allocator=context.temp_allocator)
+    fixture_write(t,broken,"pulse.comp.slang",BINDINGS_STAGE)
+    options:=Options{root=engine,project=project,workers=4,sources={{name="broken",folder=broken}}}
+    targets:=[]Bindings_Target{{plugin="broken",folder=path_join(root,"plugins/broken/runtime/shaders",allocator=context.temp_allocator)},{folder=path_join(project,"game",BINDINGS_FOLDER,allocator=context.temp_allocator)}}
+    files:=[2]string{path_join(targets[0].folder,BINDINGS_FILE,allocator=context.temp_allocator),path_join(targets[1].folder,BINDINGS_FILE,allocator=context.temp_allocator)}
+    _,problem:=bindings_generate(options,targets,context.temp_allocator)
+    if !testing.expect_value(t,problem,"") {return}
+    before,_:=os.read_entire_file(files[0],context.temp_allocator)
+    fixture_write(t,broken,"pulse.comp.slang","this is not Slang\n")
+    fixture_write(t,project,"shaders/pulse.comp.slang",BINDINGS_STAGE)
+    written,failed:=bindings_generate(options,targets,context.temp_allocator)
+    testing.expect(t,strings.contains(failed,"plugins/broken/pulse.comp.slang does not compile"),failed)
+    testing.expect(t,len(written)==1 && written[0]==files[1],"the bindings of the project are written")
+    after,_:=os.read_entire_file(files[0],context.temp_allocator)
+    testing.expect(t,len(before)>0 && string(after)==string(before),"the plugin keeps the bindings it had")
+}
+
 // The bindings of a target are reflected again only when what its stages and struct sources
 // reach changes: an edit of an include they do not reach, of a function they never call or of
 // the body of a program of the target leaves them.

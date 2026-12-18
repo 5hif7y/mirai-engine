@@ -28,6 +28,7 @@ import "mirai:project"
 import "mirai:rhi"
 import job_system "mirai:std/jobs"
 import "mirai:render/abi"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 // Names what the generator produces from a given source and compiler. It is
@@ -185,9 +186,9 @@ Result :: struct {
     current: bool,       // nothing changed since the last generation: no stage was looked at and no tool was run
     engine:  string,     // identity of what its engine stages share with a build of the engine (engine_interface)
     warnings:string,     // what the compilers said of the stages that compiled
-    refused: string,     // the programs left out of the catalog and why, one a line: the others were published
+    failed:  string,     // of a generation of a project: the programs and stages it was published without, or with the code they had (abi.Shader_Failure), and why, one a line: the others were published
     error:   string,     // "": the generation was published
-    diagnostics:[]Diagnostic, // of the stage that failed, by the sources it was compiled from
+    diagnostics:[]Diagnostic, // of the first stage that failed, by the sources it was compiled from
     cancelled:bool,      // cancel stopped it before it was published
     slowest:[SLOWEST]Stage_Time, // the stages that took longest to compile, longest first; seconds 0 past the last
     reflection:f64,      // seconds the reflection of the programs took
@@ -206,7 +207,7 @@ SLOWEST :: 8
 result_destroy :: proc(result:^Result,allocator:=context.allocator) {
     delete(result.engine,allocator)
     delete(result.warnings,allocator)
-    delete(result.refused,allocator)
+    delete(result.failed,allocator)
     delete(result.error,allocator)
     diagnostics_destroy(result.diagnostics,allocator)
     for each in result.slowest {delete(each.name,allocator)}
@@ -243,6 +244,8 @@ Generation :: struct {
     program_jobs: []Job, // the stages of the engine compiled for one program each, by name outside Shader_Id
     identity:     string, // of what its engine stages share with the engine (engine_interface), as the manifest names it
     catalog:      string, // its fingerprint
+    programs:     []abi.Program, // of the catalog
+    interface:    u64, // what every stage of it binds and lays out against besides its own constants and program (job_abi)
     vfx:          []Vfx_Program_Uses, // the Vfx programs and their passes
     surface:      []string, // the Surface programs: a stage marked `//! per surface program <uses>` is compiled for each built for one of those uses
     surface_uses: []abi.Program_Uses, // by surface: what each is built for
@@ -283,6 +286,8 @@ Job :: struct {
     waited:   time.Duration, // what it waited for memory
     cpu:      time.Duration, // the processor time Slang took to compile it
     size:     Stage_Size, // of its SPIR-V when it compiled (spirv_size); name "" otherwise
+    program:  string, // of a stage of the engine compiled for one program: its name
+    dropped:  bool,   // it failed and the generation of a project is published without it
     error:    string,
     diagnostics:[]Diagnostic,
 }
@@ -557,6 +562,31 @@ REFLECTED :: ".reflected"
 job_key :: proc(job:^Job,stage:=false) -> string {
     name:=job.stage if stage else job.name
     return strings.concatenate({name,REFLECTED},context.temp_allocator) if reflected_only(job.backends) else name
+}
+
+// What the code of a stage binds and lays out against (abi.Shader_Entry.abi):
+// that of the generation, its constants and the parameters of its program.
+@(private)
+job_abi :: proc(g:^Generation,job:Job,allocator:runtime.Allocator) -> string {
+    text:=fmt.tprint(g.interface,job.constants)
+    for p in g.programs {
+        if p.name!=job.program {continue}
+        text=fmt.tprint(text,p.domain,p.size,p.parameters,p.attributes,p.attribute_fields,p.resources,p.stages,p.vertex)
+    }
+    return fmt.aprintf("%016x",base.hash64(transmute([]u8)text),allocator=allocator)
+}
+
+// Stages for a stage that failed the code another generation compiled it to,
+// in its folder: false when its files are not there as the entry says.
+@(private)
+job_take :: proc(job:^Job,from:Shader,folder:string) -> bool {
+    entry:=shader_trim(from,job.backends)
+    files,found:=artifacts_read(entry,entry.fingerprint,folder,job.backends)
+    if !found || !artifacts_stage(files,{.Vulkan=entry.spv,.Metal=entry.msl},job.staging,job.backends) {return false}
+    job.result=entry
+    job.result.staged=true
+    job.reused=true
+    return true
 }
 
 @(private)
@@ -889,7 +919,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             defines:=make([dynamic]string,allocator)
             append(&defines,..variant.defines)
             append(&defines,..constant_defines)
-            job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
+            job:=Job{source=source,name=name,stage=itself,program=program.name,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
             if rays {job.backends-={.Metal}}
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
@@ -1138,10 +1168,11 @@ early_write :: proc(g:^Generation,folder:string,written:^bool,active:bool) {
             entry:Shader
             source:string
             switch {
-            case job.first || active && !job.idle: entry,source=job.result,job.staging
-            case job.has_prior:  entry,source=shader_trim(job.prior,job.backends),job.out
+            // One that failed has what the whole generation gives it (generate_staged).
+            case job.error=="" && (job.first || active && !job.idle): entry,source=job.result,job.staging
+            case job.has_prior && (job.error=="" || job.prior.abi==job_abi(g,job,context.temp_allocator)): entry,source=shader_trim(job.prior,job.backends),job.out
             case job.has_engine: entry,source=shader_trim(job.engine,job.backends),g.engine_build
-            case i==1: continue
+            case i==1 || i==2 && job.error!="": continue
             case: return
             }
             files,found:=artifacts_read(entry,entry.fingerprint,source,job.backends)
@@ -1158,8 +1189,8 @@ early_write :: proc(g:^Generation,folder:string,written:^bool,active:bool) {
 
 // The manifest of a generation of these stages.
 @(private)
-manifest_text :: proc(g:^Generation,shaders,programs,extensions,tests:[]Shader) -> []u8 {
-    manifest:=abi.Shader_Manifest{version=1,compiler=fmt.tprintf("%s; %s",g.version,g.metal_tools),engine=g.identity,catalog=g.catalog,shaders=shaders,program_stages=programs,extensions=extensions,tests=tests}
+manifest_text :: proc(g:^Generation,shaders,programs,extensions,tests:[]Shader,failed:[]abi.Shader_Failure=nil) -> []u8 {
+    manifest:=abi.Shader_Manifest{version=1,compiler=fmt.tprintf("%s; %s",g.version,g.metal_tools),engine=g.identity,catalog=g.catalog,shaders=shaders,program_stages=programs,extensions=extensions,tests=tests,failed=failed}
     text,_:=serial.text_encode(manifest,.Pretty,context.temp_allocator)
     return text
 }
@@ -1223,7 +1254,7 @@ generate :: proc(options:Options,allocator:=context.allocator) -> (result:Result
     }
     result.engine=strings.clone(result.engine,allocator)
     result.warnings=strings.clone(result.warnings,allocator)
-    result.refused=strings.clone(result.refused,allocator)
+    result.failed=strings.clone(result.failed,allocator)
     result.error=strings.clone(result.error,allocator)
     result.diagnostics=diagnostics_clone(result.diagnostics,allocator)
     for &each in result.slowest {each.name=strings.clone(each.name,allocator)}
@@ -1369,7 +1400,6 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     }
     result.reflection=time.duration_seconds(time.tick_since(reflection_started))
     extensions:=catalog.extensions
-    result.refused=strings.join(catalog.refused,"\n",allocator)
     g.features=extensions_features(extensions)
     include:=path_join(staging,"include",allocator=scratch)
     includes:=active_include_dirs(&g.sources,g.root,g.project,include,options.sources,scratch)
@@ -1383,6 +1413,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     }
     append(&bases,Base{"engine",g.root})
     g.includes,g.bases=includes,bases[:]
+    g.programs=catalog.programs
     g.catalog,g.vfx,g.surface,g.surface_uses,g.vertex,g.sky=catalog.fingerprint,catalog.vfx,catalog.surface,catalog.surface_uses,catalog.vertex,catalog.sky
     // A program that writes layers gives them to every material that draws it (render.gpu_material_values).
     g.unlayered=options.unlayered
@@ -1472,6 +1503,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         if !ran || !readable {fail(&result,allocator,"could not compile the probe of the shared structs: %s",output);return}
         g.layouts=layouts_reflected(data,scratch)
     }
+    g.interface=base.hash64(transmute([]u8)fmt.tprint(g.identity,g.layouts,extensions.nested,extensions.instance_ids,extensions.fields,extensions.frame_size))
 
     // What a worker made lives in its arena, which goes with the generation.
     stage_arenas:[]virtual.Arena
@@ -1494,9 +1526,51 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         result.cpu=time.duration_seconds(g.runner.cpu)
     }
     if runner_cancelled(g.runner) {fail(&result,allocator,"the generation was cancelled");return}
+    // A generation of the engine has every stage or none. One of a project does without a stage
+    // that fails, which the manifest names: it runs the code it ran when that binds and lays out
+    // as this generation does, a stage of the engine as the engine builds it, and nothing else.
+    failed:=make([dynamic]abi.Shader_Failure,scratch)
+    for problem,i in catalog.refused {append(&failed,abi.Shader_Failure{name=catalog.refused_names[i],problem=problem})}
+    for &job,at in g.jobs {
+        if job.error=="" && job.result.name=="" {job.error=fmt.aprintf("%s: was not compiled",job.source,allocator=scratch)}
+        if job.error=="" {
+            job.result.abi=job_abi(g,job,scratch)
+            continue
+        }
+        if odin {fail(&result,allocator,"%s",job.error);result.diagnostics=diagnostics_clone(job.diagnostics,allocator);return}
+        if len(result.diagnostics)==0 {result.diagnostics=diagnostics_clone(job.diagnostics,allocator)}
+        failure:=abi.Shader_Failure{name=job.name,problem=job.error}
+        engine_stage:=at<shader_first+shader_count
+        switch {
+        case job.has_prior && job.prior.abi!="" && job.prior.abi==job_abi(g,job,scratch) && job_take(&job,job.prior,job.out):
+            failure.kept=true
+        case engine_stage && job.has_engine && job_take(&job,job.engine,g.engine_build):
+            failure.problem=fmt.aprintf("%s; it runs as the engine builds it, without what the project adds to it",job.error,allocator=scratch)
+        case engine_stage:
+            fail(&result,allocator,"%s",job.error)
+            return
+        case:
+            job.dropped=true
+        }
+        append(&failed,failure)
+    }
+    for &job,i in extension_jobs {
+        if job.dropped {continue}
+        clash:=""
+        for other in shader_jobs {if other.result.name==job.result.name {clash="the engine has a stage of that name"}}
+        for other in program_jobs {if other.result.name==job.result.name {clash="the engine has a stage of that name"}}
+        for other in extension_jobs[:i] {if !other.dropped && other.result.name==job.result.name {clash="another extension has a stage of that name"}}
+        if clash=="" {continue}
+        job.dropped=true
+        append(&failed,abi.Shader_Failure{name=job.name,problem=fmt.aprintf("%s: %s",job.source,clash,allocator=scratch)})
+    }
+    {
+        lines:=make([dynamic]string,scratch)
+        for each in failed {append(&lines,fmt.tprintf("%s%s",each.problem," (it runs the code it had before)" if each.kept else ""))}
+        result.failed=strings.join(lines[:],"\n",allocator)
+    }
     for job in g.jobs {
-        if job.error!="" {fail(&result,allocator,"%s",job.error);result.diagnostics=diagnostics_clone(job.diagnostics,allocator);return}
-        if job.result.name=="" {fail(&result,allocator,"%s: was not compiled",job.source);return}
+        if job.dropped {continue}
         if job.reused {result.reused+=1;continue}
         result.compiled+=1
         result.compiling+=job.seconds
@@ -1509,7 +1583,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         result.slowest[at]={job.name,job.seconds,time.duration_seconds(job.cpu)}
     }
     for job in g.jobs {
-        if job.reused || job.size.name=="" {continue}
+        if job.dropped || job.reused || job.size.name=="" {continue}
         if stage_size_over(job.size) {result.over_budget+=1}
         at:=SLOWEST
         for at>0 && (result.largest[at-1].name=="" || result.largest[at-1].instructions<job.size.instructions) {at-=1}
@@ -1518,11 +1592,6 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         result.largest[at]=job.size
     }
 
-    for job,i in extension_jobs {
-        for other in shader_jobs {if other.result.name==job.result.name {fail(&result,allocator,"%s: the engine has a stage of that name",job.source);return}}
-        for other in program_jobs {if other.result.name==job.result.name {fail(&result,allocator,"%s: the engine has a stage of that name",job.source);return}}
-        for other in extension_jobs[:i] {if other.result.name==job.result.name {fail(&result,allocator,"%s: another extension has a stage of that name",job.source);return}}
-    }
     out_include:=path_join(g.output,"include",allocator=scratch)
     // The compiled modules served this generation's compilations alone (modules_compile).
     if entries,listed:=os.read_all_directory_by_path(include,scratch);listed==nil {
@@ -1541,8 +1610,9 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     shipped:=false
     compiled:[4][]Shader
     for jobs,i in ([4][]Job{shader_jobs,program_jobs,extension_jobs,test_jobs}) {
-        compiled[i]=make([]Shader,len(jobs),scratch)
-        for job,at in jobs {compiled[i][at]=job.result}
+        kept:=make([dynamic]Shader,0,len(jobs),scratch)
+        for job in jobs {if !job.dropped {append(&kept,job.result)}}
+        compiled[i]=kept[:]
     }
     if g.engine_build=="" {g.identity=engine_interface(g,compiled[0],scratch)}
     identity:=g.identity
@@ -1584,7 +1654,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     }
     // A generation equal to the published one leaves its manifest alone: whoever watches it sees no change.
     manifest_path:=path_join(g.output,abi.SHADER_MANIFEST,allocator=scratch)
-    manifest:=manifest_text(g,compiled[0],compiled[1],compiled[2],compiled[3])
+    manifest:=manifest_text(g,compiled[0],compiled[1],compiled[2],compiled[3],failed[:])
     if !write_file(path_join(staging_shaders,abi.SHADER_MANIFEST,allocator=scratch),manifest) {fail(&result,allocator,"could not prepare the manifest of %s",g.output);return}
     if !generation_matches(staging_shaders,g.output) {
         inject_at(&replacements,0,Publication{source=staging_shaders,target=g.output,backup=path_join(staging,"previous",allocator=scratch)})
@@ -1612,7 +1682,8 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         names:=EMBEDDED_NAMES
         for backend in g.backends {append(&outputs,path_join(g.output,names[backend],allocator=scratch))}
     }
-    // Without a stamp the next generation looks at every stage again.
+    // Without a stamp the next generation looks at every stage again: one that failed says so again.
+    if len(failed)>0 {return}
     stamp_write(g,request,staging,outputs[:],{slang=g.version,metal_tools=g.metal_tools,
         shaders=stage_count,tests=test_count,programs=len(catalog.programs),
         engine=identity,shipped=shipped})

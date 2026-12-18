@@ -10,6 +10,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import engine_project "mirai:project"
+import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -162,6 +163,9 @@ files_in :: proc(folder:string) -> []os.File_Info {
 generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.T) {
     mini:Mini
     if !mini_make(t,&mini) {return}
+    // Hidden names are no sources: macOS metadata of a copied file and a hidden folder.
+    fixture_write(t,mini.root,"shaders/._fill.comp.slang","\x00\x05\x16\x07\x00\x02\x00\x00")
+    fixture_write(t,mini.root,"shaders/.trash/old.comp.slang","this is not Slang\n")
     first:=mini_generate(t,&mini,mini.options)
     testing.expect_value(t,first.error,"")
     if first.error!="" {return}
@@ -309,6 +313,81 @@ generation_that_fails_keeps_the_previous_one_whole :: proc(t:^testing.T) {
     twice:=mini_generate(t,&mini,mini.options)
     testing.expect(t,strings.contains(twice.error,"point.vert") && strings.contains(twice.error,"twice"),twice.error)
     testing.expect(t,mini_read(&mini,"shaders/build/manifest.json")==published,"nothing is published of it")
+}
+
+// A stage of a project that a plugin adds, which writes what an include of the project gives.
+@(private="file")
+EXTENSION_STAGE :: `#include "native.slang"
+#include "lib.slang"
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> data : register(u0, space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {data[id.x] = lib_value();}
+`
+
+// A generation of a project does without what fails, and the manifest says so:
+// a stage that fails leaves its siblings; one whose include fails fails with it;
+// a stage that ran keeps its code while it binds and lays out as the generation
+// does, and goes when it does not.
+@(test)
+generation_of_a_project_does_without_what_fails :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    engine:=mini_generate(t,&mini,mini.options)
+    if !testing.expect_value(t,engine.error,"") {return}
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    options:=mini.options
+    options.project,options.odin=project,false
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    LIB :: "float lib_value() {return 1.0;}\n"
+    ALONE :: "#include \"native.slang\"\n[[vk::binding(0, 0)]] RWStructuredBuffer<float> data : register(u0, space0);\n[shader(\"compute\")]\n[numthreads(64, 1, 1)]\nvoid main(uint3 id : SV_DispatchThreadID) {data[id.x] = 2.0;}\n"
+    Step :: struct {
+        files:[][2]string, // written into the shaders/ of the project before it generates; removed when empty
+        published:[]string, // the extension stages of the manifest
+        failed:[]string,  // its failures, by name
+        kept:[]bool,      // of each failure
+    }
+    steps:=[]Step{
+        {files={{"lib.slang",LIB},{"uses.comp.slang",EXTENSION_STAGE},{"alone.comp.slang",ALONE}},
+            published={"alone.comp","uses.comp"}},
+        // A broken stage fails alone.
+        {files={{"broken.comp.slang","this is not Slang\n"}},
+            published={"alone.comp","uses.comp"},failed={"broken.comp"},kept={false}},
+        // A broken include fails what includes it, which keeps the code it had: it binds as before.
+        {files={{"lib.slang","float lib_value() {return ;\n"}},
+            published={"alone.comp","uses.comp"},failed={"broken.comp","uses.comp"},kept={false,true}},
+        // With another constant its code would not bind as the last one does: it goes.
+        {files={{"uses.comp.slang",strings.concatenate({"//! constant half MIRAI_HALF\n",EXTENSION_STAGE},context.temp_allocator)}},
+            published={"alone.comp"},failed={"broken.comp","uses.comp"},kept={false,false}},
+        {files={{"lib.slang",LIB},{"broken.comp.slang",""}},
+            published={"alone.comp","uses.comp"}},
+    }
+    for step,at in steps {
+        for file in step.files {
+            relative:=strings.concatenate({"shaders/",file[0]},context.temp_allocator)
+            if file[1]=="" {os.remove(path_join(project,relative,allocator=context.temp_allocator))} else {fixture_write(t,project,relative,file[1])}
+        }
+        result:=mini_generate(t,&mini,options)
+        if !testing.expectf(t,result.error=="","step %d: %s",at,result.error) {return}
+        testing.expectf(t,(result.failed=="")==(len(step.failed)==0),"step %d: %q",at,result.failed)
+        text,_:=os.read_entire_file(path_join(output,"manifest.json",allocator=context.temp_allocator),context.temp_allocator)
+        manifest:abi.Shader_Manifest
+        if !testing.expect_value(t,serial.text_decode(string(text),&manifest,context.temp_allocator),"") {return}
+        published:=make([dynamic]string,context.temp_allocator)
+        for entry in manifest.extensions {
+            append(&published,strings.trim_suffix(entry.name,HOST_CODE))
+            testing.expectf(t,entry.abi!="" && os.is_file(path_join(output,entry.spv if HOST_CODE==".spv" else entry.msl,allocator=context.temp_allocator)),"step %d: %s has its code",at,entry.name)
+        }
+        slice.sort(published[:])
+        testing.expectf(t,slice.equal(published[:],step.published),"step %d: published %v",at,published)
+        slice.sort_by(manifest.failed,proc(a,b:abi.Shader_Failure) -> bool {return a.name<b.name})
+        testing.expectf(t,len(manifest.failed)==len(step.failed),"step %d: failed %v",at,manifest.failed)
+        for f,i in manifest.failed {
+            if i>=len(step.failed) {break}
+            testing.expectf(t,f.name==step.failed[i] && f.kept==step.kept[i] && f.problem!="","step %d: %v",at,f)
+        }
+        testing.expectf(t,current(options)==(len(step.failed)==0),"step %d: a generation with failures is looked at again",at)
+    }
 }
 
 @(test)
@@ -1184,8 +1263,8 @@ Stage_Output main() { Stage_Output o; o.out_color = float4(1.0, 1.0, 1.0, 1.0); 
 
 // With publish_active the generation of the stages in use is published as the
 // output once they compile, before the idle ones: an idle stage that fails
-// leaves it there, the stages in use new and the idle one as it was, and the
-// next generation is not current.
+// fails alone, the stages in use new and the idle one as it was, and the next
+// generation is not current.
 @(test)
 stages_in_use_are_published_before_the_idle_ones_compile :: proc(t:^testing.T) {
     mini:Mini
@@ -1220,10 +1299,10 @@ stages_in_use_are_published_before_the_idle_ones_compile :: proc(t:^testing.T) {
     options.publish_active=true
     options.progress=&progress
     failed:=mini_generate(t,&mini,options)
-    testing.expect(t,failed.error!="","the idle stage does not compile")
+    testing.expect(t,failed.error=="" && strings.contains(failed.failed,"glow.frag"),"the idle stage does not compile")
     testing.expect(t,sync.atomic_load(&progress.published),"the stages in use were published first")
     testing.expect(t,len(code(output,"shade__Tint.frag"))>0 && code(output,"shade__Tint.frag")!=shade,"the output has the stage in use of the program as it changed")
-    testing.expect(t,code(output,"glow.frag")==glow,"and the idle stage as it was")
+    testing.expectf(t,code(output,"glow.frag")==glow,"and the idle stage as it was: %s",failed.failed)
     testing.expect(t,manifest_read(output,context.temp_allocator).catalog!="","the output loads alone")
     testing.expect(t,!current(options),"a generation that failed is not current")
 

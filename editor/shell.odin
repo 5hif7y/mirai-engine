@@ -1301,6 +1301,14 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
             }
             if document==nil || !asset_document_flat(s,document.kind) {
                 if document==nil && s.mode!=.Play {view_mode_build(s)}
+                // Shaders that failed to generate, or stages passes lack, leave out what they draw while they last.
+                if problem:=host.app_shaders_problem(s.app);problem!="" {
+                    warning:=shell_id(g,"shaders_failed")
+                    if ui.interact(ctx,warning).hot {ui.tooltip(ctx,fmt.tprintf("%s. The console has what the compiler said; the next generation of the shaders takes their sources once they are fixed",problem))}
+                    if ui.box(ctx,{id=warning,width=ui.FIT,height=ui.fixed(ui.metric(ctx,"control")),align_y=.Center,track=true}) {
+                        ui.label(ctx,"Shaders failed",ui.metric(ctx,"font_small"),ui.tone(ctx,"danger"),font=ui.FONT_SEMIBOLD)
+                    }
+                }
                 // GPU memory spilled to system memory slows every frame: said where it is seen, not only in engine.status.
                 if r:=s.app.renderer;r!=nil {
                     if host:=gpu.renderer_stats(r).host_memory;host>0 {

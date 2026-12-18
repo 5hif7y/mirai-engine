@@ -1,6 +1,7 @@
 package build
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -111,8 +112,9 @@ job_ship :: proc(job:^Job) -> Failure {
         generation:=shaders_start(&p,backends=job.game_backends+{backend})
         shaders_wait(generation)
         defer shaders_destroy(generation)
-        if generation.result.status==.Failed {
-            job.result.text=strings.clone(generation.result.message,virtual.arena_allocator(&job.arena))
+        // A game ships every shader of its project or none.
+        if generation.result.status==.Failed || generation.result.failed!="" {
+            job.result.text=strings.clone(generation.result.message if generation.result.status==.Failed else fmt.tprintf("the shaders of the project that failed:\n%s",generation.result.failed),virtual.arena_allocator(&job.arena))
             return .Shaders
         }
         copies:=make([dynamic]Copy,context.temp_allocator)

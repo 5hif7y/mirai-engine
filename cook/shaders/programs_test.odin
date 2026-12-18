@@ -529,6 +529,10 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
     }
     framed_catalog,framed_problem:=programs_of(&f)
     testing.expect_value(t,framed_problem,"")
+    // Again, the frame and the programs come from the cache: nothing is compiled.
+    f.runner.runs=0
+    _,framed_problem=programs_of(&f)
+    testing.expect(t,framed_problem=="" && f.runner.runs==0,"the reflection of the frame of the extensions is kept")
     for c in framed {
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
         said:=fmt.tprintf("mirai_program_derivatives = %v;",c.derivatives)

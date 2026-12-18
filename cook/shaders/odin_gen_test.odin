@@ -285,8 +285,9 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(problem,"`//! mirai shared <Struct>`"),problem)
 }
 
-// The bindings of a target are reflected again only when what its sources reach changes: an
-// edit of an include they do not reach, or of a function of it they never call, leaves them.
+// The bindings of a target are reflected again only when what its stages and struct sources
+// reach changes: an edit of an include they do not reach, of a function they never call or of
+// the body of a program of the target leaves them.
 @(test)
 bindings_follow_only_what_their_sources_reach :: proc(t:^testing.T) {
     root:=base.test_folder(t,"bindings-reach")
@@ -299,19 +300,23 @@ bindings_follow_only_what_their_sources_reach :: proc(t:^testing.T) {
         {"a new function no source calls","include/helper.slang",HELPER+"float helper_new() {return 1.0;}\n",true},
         {"an include no source names","include/other.slang","struct Other {float y;};\n",true},
         {"a struct a source binds","include/helper.slang","struct Row {float x; float y;};\nfloat helper_unused(float x) {return x;}\n",false},
+        {"the body of a program","shaders/glow.slang","//! mirai surface Glow\nnamespace Glow {struct Parameters {float amount;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n",true},
+        {"a source of shared structs","shaders/spark.slang","//! mirai shared Spark\nstruct Spark {float3 position;};\n",false},
         {"the source itself","shaders/a.comp.slang",STAGE+"// a comment\n",false},
     }
     reach :: proc(root:string) -> string {
         files:Sources
         sources_init(&files,context.temp_allocator)
-        stage:=path_join(root,"shaders/a.comp.slang",allocator=context.temp_allocator)
+        sources:=listing_read(path_join(root,"shaders",allocator=context.temp_allocator),true,context.temp_allocator).files
         includes:=[]string{path_join(root,"include",allocator=context.temp_allocator)}
-        return bindings_reach("configuration","project",{stage},nil,includes,nil,{{"fixture",root}},&files)
+        return bindings_reach("configuration","project",bindings_roots(sources,&files),nil,includes,nil,{{"fixture",root}},&files)
     }
     for c in cases {
         fixture_write(t,root,"include/helper.slang",HELPER)
         fixture_write(t,root,"include/other.slang","struct Other {float x;};\n")
         fixture_write(t,root,"shaders/a.comp.slang",STAGE)
+        fixture_write(t,root,"shaders/glow.slang","//! mirai surface Glow\nnamespace Glow {struct Parameters {float amount;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {Mirai_Surface s=mirai_surface_default(ctx);s.roughness=p.amount;return s;}}\n")
+        fixture_write(t,root,"shaders/spark.slang","//! mirai shared Spark\nstruct Spark {float3 position; float life;};\n")
         before:=reach(root)
         fixture_write(t,root,c.file,c.text)
         testing.expectf(t,(reach(root)==before)==c.same,"%s: the same reach is %v",c.name,c.same)

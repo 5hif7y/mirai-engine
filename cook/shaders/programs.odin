@@ -1568,7 +1568,7 @@ programs_generate :: proc(
         }
     }
     // What the extensions add to the frame, which a program reads in its probes as in its stages.
-    extensions,extensions_error:=extensions_generate(runner,root,project,output,slangc,sources,files,allocator)
+    extensions,extensions_error:=extensions_generate(runner,root,project,output,slangc,sources,files,allocator,cache,version)
     if extensions_error!="" {return {},extensions_error}
     temporary,temporary_error:=os.make_directory_temp("","mirai-material-reflection-*",context.temp_allocator)
     if temporary_error!=nil {return {},strings.clone("could not create the temporary reflection folder",allocator)}

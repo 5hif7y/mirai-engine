@@ -193,6 +193,8 @@ Result :: struct {
     cpu:     f64,        // seconds of processor time of every compiler and tool the generation ran
     stages_cpu:f64,      // of that, of Slang compiling the stages
     at_once: int,        // the most compilations that ran at once
+    largest:[SLOWEST]Stage_Size, // the stages compiled that ask most of a driver (spirv_size), largest first; name "" past the last
+    over_budget:int,     // of the stages compiled, those past a budget (stage_size_over)
 }
 
 // What a stage took to compile, in seconds.
@@ -206,6 +208,7 @@ result_destroy :: proc(result:^Result,allocator:=context.allocator) {
     delete(result.error,allocator)
     diagnostics_destroy(result.diagnostics,allocator)
     for each in result.slowest {delete(each.name,allocator)}
+    for each in result.largest {delete(each.name,allocator)}
     result^={}
 }
 
@@ -277,6 +280,7 @@ Job :: struct {
     turn:     int, // its place in order, from 1: of the compilations that wait for memory, the earliest goes first
     waited:   time.Duration, // what it waited for memory
     cpu:      time.Duration, // the processor time Slang took to compile it
+    size:     Stage_Size, // of its SPIR-V when it compiled (spirv_size); name "" otherwise
     error:    string,
     diagnostics:[]Diagnostic,
 }
@@ -723,6 +727,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         metal_bytes=metal_normalize(metal_source,context.temp_allocator)
         if !write_file(msl,metal_bytes) {job_fail(job,allocator,"%s: could not write %s",name,msl);return}
     }
+    if instructions,ray_queries,sized:=spirv_size(spirv);sized {job.size={name,instructions,ray_queries}}
     job.result={
         id=identifier(name,allocator),name=name,stage=stage,spv=spv_name,msl=msl_name,entry=strings.clone(entry,allocator),
         bindings=resources,constants=job.constants,group=group,fingerprint=digest,staged=true,
@@ -1217,6 +1222,7 @@ generate :: proc(options:Options,allocator:=context.allocator) -> (result:Result
     result.error=strings.clone(result.error,allocator)
     result.diagnostics=diagnostics_clone(result.diagnostics,allocator)
     for &each in result.slowest {each.name=strings.clone(each.name,allocator)}
+    for &each in result.largest {if each.name!="" {each.name=strings.clone(each.name,allocator)}}
     // Prune after the cache lock and staging folder are released.
     if result.error=="" && result.compiled>0 {
         cache_prune(workspace.cache_folder(path_clean(options.root,context.temp_allocator),CACHE_NAME,context.temp_allocator),time.now())
@@ -1496,6 +1502,15 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         if at==SLOWEST {continue}
         copy(result.slowest[at+1:],result.slowest[at:SLOWEST-1])
         result.slowest[at]={job.name,job.seconds,time.duration_seconds(job.cpu)}
+    }
+    for job in g.jobs {
+        if job.reused || job.size.name=="" {continue}
+        if stage_size_over(job.size) {result.over_budget+=1}
+        at:=SLOWEST
+        for at>0 && (result.largest[at-1].name=="" || result.largest[at-1].instructions<job.size.instructions) {at-=1}
+        if at==SLOWEST {continue}
+        copy(result.largest[at+1:],result.largest[at:SLOWEST-1])
+        result.largest[at]=job.size
     }
 
     for job,i in extension_jobs {

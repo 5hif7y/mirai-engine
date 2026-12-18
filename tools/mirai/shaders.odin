@@ -83,6 +83,16 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         for each in result.slowest {
             if each.seconds>0 {fmt.printfln("  %.1f s  %.1f s of processor  %s",each.seconds,each.cpu,each.name)}
         }
+        if result.largest[0].name!="" {
+            fmt.printfln("shaders: what the largest stages compiled ask of a driver: instructions with their calls inlined, ray queries (budget %dk and %d)",shaders.STAGE_INSTRUCTIONS_BUDGET/1000,shaders.STAGE_RAY_QUERIES_BUDGET)
+            for each in result.largest {
+                if each.name=="" {break}
+                fmt.printfln("  %6.1fk  %d  %s%s",f64(each.instructions)/1000,each.ray_queries,each.name,"  over the budget" if shaders.stage_size_over(each) else "")
+            }
+        }
+        if result.over_budget>0 {
+            fmt.printfln("shaders: %d of the stages compiled are over the budget: the driver takes seconds to compile each, so lighting they copy belongs in a stage they share",result.over_budget)
+        }
     }
     return 0
 }

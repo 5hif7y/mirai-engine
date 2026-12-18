@@ -508,6 +508,21 @@ bindings_output :: proc(file:string) -> (output:string,ok:bool) {
     return sha_of(data,context.temp_allocator) if error==nil else "-",true
 }
 
+// The sources of a target the bindings reflect: its stages and those that declare frame and
+// shared structs. Another source (a program, a helper) counts by what they reach of it and, for
+// a program, by what the catalog reflects of it: an edit of the body of a program reflects
+// nothing.
+@(private)
+bindings_roots :: proc(sources:[]string,files:^Sources) -> []string {
+    roots:=make([dynamic]string,context.temp_allocator)
+    for path in sources {
+        _,_,is_stage:=stage_of(path_name(path))
+        declared,_:=declared_structs(string(sources_file(files,path).data),path,context.temp_allocator)
+        if is_stage || len(declared)>0 {append(&roots,path)}
+    }
+    return roots[:]
+}
+
 // What the bindings of a target are made from once the includes of a generation are written:
 // the configuration, what its sources reach of every file they include (declarations.odin),
 // generated or not, and the programs of the catalog they declare. An edit no source of the
@@ -689,7 +704,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         for program in catalog.programs {
             if (program.domain==.Surface || program.domain==.Postprocess) && strings.has_prefix(program.source,prefix) {append(&programs,program)}
         }
-        p.reach=bindings_reach(configuration,p.label,p.sources,programs[:],includes,owners,bases[:],&files)
+        p.reach=bindings_reach(configuration,p.label,bindings_roots(p.sources,&files),programs[:],includes,owners,bases[:],&files)
         output,read:=bindings_output(p.file)
         if !read || p.kept.reach!=p.reach || p.kept.output!=output {continue}
         p.same=true

@@ -9,6 +9,7 @@ import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 SHADERS_EDITOR_MS :: 610_000 // the 600 s build.start waits by default, and the answer
@@ -183,7 +184,7 @@ engine_plugin_bindings :: proc(root:string) -> bool {
     for entry in entries {
         source:=join(plugins,entry.name,"shaders")
         code:=join(plugins,entry.name,"runtime")
-        if !os.is_dir(source) || !os.is_dir(code) {continue}
+        if !base.is_folder(source) || !base.is_folder(code) {continue}
         sources:=make([dynamic]shaders.Source,context.temp_allocator)
         append(&sources,shaders.Source{name=entry.name,folder=source})
         dependency_shaders(plugins,entry.name,&sources)
@@ -255,7 +256,7 @@ package_test_shaders :: proc(root,folder:string) -> bool {
         name=rest
         if slash:=strings.index_byte(rest,'/');slash>=0 {name=rest[:slash]}
         folder_shaders:=join(plugins,name,"shaders")
-        if !os.is_dir(folder_shaders) {return true}
+        if !base.is_folder(folder_shaders) {return true}
         append(&sources,shaders.Source{name=name,folder=folder_shaders})
         dependency_shaders(plugins,name,&sources,tests=true)
     } else if inside(absolute,engine) {
@@ -296,7 +297,7 @@ dependency_shaders :: proc(plugins,name:string,sources:^[dynamic]shaders.Source,
             known:=other==""
             for source in sources {known||=source.name==other}
             if known {continue}
-            if folder:=join(plugins,other,"shaders");os.is_dir(folder) {append(sources,shaders.Source{name=other,folder=folder})}
+            if folder:=join(plugins,other,"shaders");base.is_folder(folder) {append(sources,shaders.Source{name=other,folder=folder})}
             dependency_shaders(plugins,other,sources)
         }
     }

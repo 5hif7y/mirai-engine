@@ -202,7 +202,7 @@ engine_library_files :: proc(paths:Engine_Paths,library:Engine_Library,allocator
 // is the library itself, and this is the same check twice.
 @(private)
 library_present :: proc(library,linked_against:string) -> bool {
-    return os.is_file(library) && os.is_file(linked_against)
+    return base.is_file(library) && base.is_file(linked_against)
 }
 
 // Dev unless --release is asked for: no command takes its mode from what was built before.
@@ -431,7 +431,7 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
     }
     previous,stamped:=engine_stamp_read(paths.stamp,libraries)
     // Without the declarations nothing compiles against what stands.
-    if !stamped || previous.declares!=DECLARE_VERSION || !os.is_dir(paths.decl) || !os.is_file(paths.declared) {
+    if !stamped || previous.declares!=DECLARE_VERSION || !base.is_folder(paths.decl) || !base.is_file(paths.declared) {
         plan.previous.libraries=make([]Library_Stamp,len(libraries),context.temp_allocator)
         plan.previous.declared=make([]Library_Declared,len(libraries),context.temp_allocator)
         return
@@ -442,7 +442,7 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
     for library,which in plan.libraries {
         plan.current&&=previous.libraries[which].sources==library.sources && previous.libraries[which].tools==library.tools && library_present(engine_library_files(paths,libraries[which],context.temp_allocator))
     }
-    for program in engine_programs(paths) {plan.current&&=os.is_file(program)}
+    for program in engine_programs(paths) {plan.current&&=base.is_file(program)}
     return
 }
 
@@ -675,7 +675,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     stamp.declares=DECLARE_VERSION
     compile:=make([]bool,len(libraries),context.temp_allocator)
     staged:=make([]bool,len(libraries),context.temp_allocator)
-    declarations_moved:=!os.is_file(paths.declared)
+    declarations_moved:=!base.is_file(paths.declared)
     // What declare parses, the reach of the declarations reads again.
     parsed:=parsed_make(context.temp_allocator)
     stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library,parsed:^Parsed) -> (changed:Declare_Changed,failed:Engine_Result,ok:bool) {
@@ -748,7 +748,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return engine_fail(.Write_Failed,program.name,"")}
         written,error:=write_changed(project.path(folder,"main.odin",allocator=context.temp_allocator),program.source)
         if error!=nil {return engine_fail(.Write_Failed,program.name,"")}
-        build_programs||=written || !os.is_file(program.output)
+        build_programs||=written || !base.is_file(program.output)
         errors:=make([dynamic]string,context.temp_allocator)
         _,files,_:=sources_read(folder,&errors,context.temp_allocator)
         declared_named(files,nil,&program_names)
@@ -814,7 +814,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     if !ok {return failed}
     done.programs=build_programs
     if copy:=sdl_copy(root,paths.folder,compiler,context.temp_allocator);copy.from!="" {
-        if (build_programs || !os.is_file(copy.to)) && !copy_binary(copy.to,copy.from) {
+        if (build_programs || !base.is_file(copy.to)) && !copy_binary(copy.to,copy.from) {
             return engine_fail(.Copy_Failed,copy.to,"")
         }
     }
@@ -957,7 +957,7 @@ engine_publish :: proc(task:^Engine_Task) -> bool {
         return publish_with_pdb(staged,task.output,binary_pdb(staged,program),binary_pdb(task.output,program))
     } else when ODIN_OS==.Darwin {
         from,to:=fmt.tprintf("%s.dSYM",staged),fmt.tprintf("%s.dSYM",task.output)
-        if os.is_dir(from) && (os.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
+        if base.is_folder(from) && (os.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
     }
     return publish(staged,task.output)
 }
@@ -966,9 +966,9 @@ engine_publish :: proc(task:^Engine_Task) -> bool {
 @(private)
 engine_installed_present :: proc(root:string) -> bool {
     paths:=engine_paths(root,ENGINE_MODE_INSTALLED,context.temp_allocator)
-    present:=os.is_dir(paths.decl) && os.is_file(paths.stamp)
+    present:=base.is_folder(paths.decl) && base.is_file(paths.stamp)
     for library in engine_libraries(ENGINE_MODE_INSTALLED,context.temp_allocator) {present&&=library_present(engine_library_files(paths,library,context.temp_allocator))}
-    for program in engine_programs(paths) {present&&=os.is_file(program)}
+    for program in engine_programs(paths) {present&&=base.is_file(program)}
     return present
 }
 
@@ -1027,7 +1027,7 @@ CACHE_COMPLETE :: "complete"
 // Whether an entry of a shared cache is whole.
 @(private)
 cache_entry_complete :: proc(entry:string) -> bool {
-    return os.is_file(project.path(entry,CACHE_COMPLETE,allocator=context.temp_allocator))
+    return base.is_file(project.path(entry,CACHE_COMPLETE,allocator=context.temp_allocator))
 }
 
 // The entry was used: it stays before the ones that were not.
@@ -1077,7 +1077,7 @@ cache_trim :: proc(folder:string,keep:int) {
             if stale {append(&removed,found.fullpath)}
             continue
         }
-        at,stat_error:=os.modification_time_by_path(project.path(found.fullpath,CACHE_COMPLETE,allocator=context.temp_allocator))
+        at,stat_error:=base.file_modified(project.path(found.fullpath,CACHE_COMPLETE,allocator=context.temp_allocator))
         if stat_error!=nil {
             // An entry left half written by a build that did not finish.
             if strings.contains(found.name,".part-") && stale {append(&removed,found.fullpath)}
@@ -1263,6 +1263,6 @@ sdl_copy :: proc(root,folder,compiler:string,allocator:=context.allocator) -> Co
             from=project.path(sdl,name,allocator=allocator)
         }
     }
-    if from=="" || !os.is_file(from) {return {}}
+    if from=="" || !base.is_file(from) {return {}}
     return {from=from,to=project.path(folder,name,allocator=allocator),binary=true}
 }

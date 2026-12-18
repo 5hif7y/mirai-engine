@@ -468,7 +468,7 @@ packages_find :: proc(g:^Generator,p:^project.Project) {
         slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         for entry in entries {
             // A link is followed to what it names.
-            folder_entry:=entry.type==.Directory || entry.type==.Symlink && os.is_dir(entry.fullpath)
+            folder_entry:=entry.type==.Directory || entry.type==.Symlink && base.is_folder(entry.fullpath)
             if strings.has_prefix(entry.name,".") || entry.name=="testdata" || !folder_entry {continue}
             add_tree(g,project.path(folder,entry.name),fmt.aprintf("%s/%s",path,entry.name),editor,plugin)
         }
@@ -3470,8 +3470,8 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
         // The editor also calls this generator through a shared library,
         // whose runtime has no command-line arguments.
         if path,e:=os.get_executable_path(context.temp_allocator);e==nil {
-            if program,err:=os.stat(path,context.temp_allocator);err==nil {
-                hash=base.hash_combine(hash,u64(time.to_unix_nanoseconds(program.modification_time)))
+            if program,err:=base.file_state(path);err==nil {
+                hash=base.hash_combine(hash,u64(time.to_unix_nanoseconds(program.modified)))
             }
         }
         for start in starts {hash=base.hash_combine(hash,base.name_hash(start))}
@@ -3525,7 +3525,7 @@ test_worlds_write :: proc(engine_root,project_root:string,starts:[]string,engine
         file:=project.path(pkg.folder,TEST_WORLDS_FILE,allocator=context.temp_allocator)
         worlds:=test_worlds_read(&g,pkg)
         if len(worlds)==0 {
-            if os.is_file(file) {_=os.remove(file)}
+            if base.is_file(file) {_=os.remove(file)}
             continue
         }
         if len(g.errors)>0 {continue}
@@ -3561,7 +3561,7 @@ test_package :: proc(g:^Generator,path:string) -> ^Package {
     pkg:=new(Package)
     pkg.path,pkg.folder=path,folder
     append(&g.packages,pkg)
-    if !os.is_dir(folder) || !package_sources(g,pkg,true) {return nil}
+    if !base.is_folder(folder) || !package_sources(g,pkg,true) {return nil}
     same:=0
     for other in g.packages {
         if other!=pkg && other.name==pkg.name {same+=1}

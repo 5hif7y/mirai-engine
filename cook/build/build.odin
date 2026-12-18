@@ -311,7 +311,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         for index in p.active {
             if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
         }
-        if assets:=project.folder_path(p.root,.Assets,a);job.cooked_assets=="" && os.is_dir(assets) {
+        if assets:=project.folder_path(p.root,.Assets,a);job.cooked_assets=="" && base.is_folder(assets) {
             job.cook={
                 assets=assets,output=project.folder_path(folder,.Assets,a),
                 manifest=project.path(p.root,COOK_FILE,allocator=a),settings=job.settings,
@@ -434,7 +434,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
         plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
         saved,_,stamped:=stamp_read(lib.stamp)
-        if !desc.force && stamped && saved==job.plugin_hashes[i] && os.is_file(lib.library) {
+        if !desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library) {
             job.plugin_published[i]=true
             if !plugin_library_declared(&lib,&declared) {complete=false}
             continue
@@ -634,9 +634,9 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
 // certifies only its own executable, without recording an absolute path.
 @(private)
 game_stamp :: proc(binary:string,hash:u64) -> string {
-    info,error:=os.stat(binary,context.temp_allocator)
-    if error!=nil || info.type!=.Regular {return ""}
-    return fmt.tprintf("%x %d %d %s",hash,info.size,time.to_unix_nanoseconds(info.modification_time),os.base(binary))
+    info,error:=base.file_state(binary)
+    if error!=nil || info.kind!=.File {return ""}
+    return fmt.tprintf("%x %d %d %s",hash,info.size,time.to_unix_nanoseconds(info.modified),os.base(binary))
 }
 
 @(private)
@@ -667,7 +667,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
             sources:[]string
             if sources,listed=dependencies_read(job.sources_file,context.temp_allocator);listed {
                 current,_:=fingerprint(job.engine_root,job.compiler,job_build_flags(job),sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
-                present:=game_current(job.published,current) if job.target==.Game else current==saved && os.is_file(job.published)
+                present:=game_current(job.published,current) if job.target==.Game else current==saved && base.is_file(job.published)
                 if job.target==.Game && !present && current==saved && built!="" &&
                    !project.path_same(built,job.published) && game_current(built,current) &&
                    base.make_directory_all(os.dir(job.published))==nil && cached_binary_publish(job.published,built) {
@@ -1020,7 +1020,7 @@ Target_State :: enum u8 {
 target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,engine:=Engine_Mode.Dev,parsed:^Parsed=nil) -> Target_State {
     temp:=context.temp_allocator
     published:=target_output(p,target,"",temp)
-    if !os.is_file(published) {return .Missing}
+    if !base.is_file(published) {return .Missing}
     names:=TARGET_NAMES
     found:=compiler
     if found=="" {
@@ -1123,7 +1123,7 @@ job_fail :: proc(job:^Job,failure:Failure) -> ^Job {
 // carries ended. A replaced output goes as soon as nothing has it loaded.
 @(private)
 job_files_remove :: proc(job:^Job) {
-    if !os.is_dir(job.work) {return}
+    if !base.is_folder(job.work) {return}
     entries,error:=os.read_all_directory_by_path(job.work,context.temp_allocator)
     if error!=nil {return}
     names:=TARGET_NAMES

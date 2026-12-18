@@ -7,6 +7,7 @@ import "core:strings"
 import si "core:sys/info"
 import "core:time"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/subprocess"
 
 // Linking again instead of compiling. A library of a plugin is named after
@@ -263,7 +264,7 @@ link_record_remove :: proc(file:string) {
 // Whether the record names the objects of a compile of what has hash now.
 @(private)
 link_record_stands :: proc(record:Link_Record,hash:u64) -> bool {
-    return record.hash==hash && os.is_dir(record.folder)
+    return record.hash==hash && base.is_folder(record.folder)
 }
 
 // Removes the intermediate code -keep-temp-files left beside the objects.

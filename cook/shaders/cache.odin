@@ -135,7 +135,7 @@ listing_read :: proc(directory:string,recursive:bool,allocator:runtime.Allocator
             }
         }
     }
-    if !os.is_directory(directory) {return}
+    if !base.is_folder(directory) {return}
     collect(directory,recursive,&found)
     slice.sort_by(found[:],path_less)
     hash:Sha256

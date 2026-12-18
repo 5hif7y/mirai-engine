@@ -212,7 +212,7 @@ target_cache_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
     for item in listed {
         // Not one being written or removed.
         if item.type!=.Directory || !strings.has_prefix(item.name,prefix) || strings.contains(item.name,".") {continue}
-        used,stat_error:=os.modification_time_by_path(project.path(item.fullpath,CACHE_COMPLETE,allocator=context.temp_allocator))
+        used,stat_error:=base.file_modified(project.path(item.fullpath,CACHE_COMPLETE,allocator=context.temp_allocator))
         if stat_error==nil {append(&candidates,Candidate{slashes(item.fullpath,context.temp_allocator),used})}
     }
     slice.sort_by(candidates[:],proc(a,b:Candidate) -> bool {return time.diff(b.used,a.used)>0})
@@ -298,7 +298,7 @@ target_link_take :: proc(job:^Job,entry:Target_Entry) -> (ok:bool) {
     record.folder=slashes(folder,a)
     record.command=target_link_command(job,record,false)
     link_record_write(job.link_file,record)
-    return os.is_file(job.link_file)
+    return base.is_file(job.link_file)
 }
 
 // Publishes the library of an entry in place of the one the job has, with

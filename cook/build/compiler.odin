@@ -133,7 +133,7 @@ compiler_find :: proc(root:string,allocator:=context.allocator) -> (path:string,
     }
     name:="odin"
     if configured,found:=os.lookup_env("MIRAI_ODIN",context.temp_allocator);found && configured!="" {
-        if strings.contains_any(configured,"/\\") {return slashes(configured,allocator),os.is_file(configured)}
+        if strings.contains_any(configured,"/\\") {return slashes(configured,allocator),base.is_file(configured)}
         name=configured
     } else if root!="" {
         if pinned,pinned_found:=workspace.deps_compiler(root,allocator);pinned_found {return pinned,true}
@@ -144,7 +144,7 @@ compiler_find :: proc(root:string,allocator:=context.allocator) -> (path:string,
         if directory=="" {continue}
         for extension in ([2]string{"",project.EXECUTABLE_SUFFIX}) {
             candidate:=strings.concatenate({strings.trim_right(directory,"/\\"),"/",name,extension},context.temp_allocator)
-            if os.is_file(candidate) {return slashes(candidate,allocator),true}
+            if base.is_file(candidate) {return slashes(candidate,allocator),true}
         }
     }
     return "",false
@@ -256,7 +256,7 @@ dependencies_read :: proc(file:string,allocator:runtime.Allocator) -> (sources:[
 sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
     // The compiler lists its sources with forward slashes, whatever the root was given with.
     root:=slashes(root,context.temp_allocator)
-    built,stat_error:=os.modification_time_by_path(output)
+    built,stat_error:=base.file_modified(output)
     if stat_error!=nil {return false,false}
     sources:=dependencies_read(sources_file,context.temp_allocator) or_return
     inside :: proc(file,root:string) -> bool {
@@ -268,8 +268,8 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
         slash:=strings.last_index_byte(source,'/')
         if strings.has_suffix(source,".odin") {
             folders[source[:slash]]=true
-            if !os.is_file(source) {return true,true}
-        } else if changed,error:=os.modification_time_by_path(source);error!=nil || time.diff(built,changed)>0 {
+            if !base.is_file(source) {return true,true}
+        } else if changed,error:=base.file_modified(source);error!=nil || time.diff(built,changed)>0 {
             return true,true
         }
     }
@@ -311,7 +311,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     file_mix :: proc(m:^Mix,name,path:string,changed:time.Time,latest:^time.Time,masked:string,texts:map[string][]byte,against:Project_Declarations) {
         mix(m,base.name_hash(name))
         changed:=changed
-        if changed=={} {changed,_=os.modification_time_by_path(path)}
+        if changed=={} {changed,_=base.file_modified(path)}
         if time.diff(latest^,changed)>0 {latest^=changed}
         // What the caller read already stays as it read it.
         data,held:=texts[path]
@@ -343,9 +343,9 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     }
     m:Mix
     // The compiler counts by its file, wherever it is reached from.
-    if info,error:=os.stat(compiler,context.temp_allocator);error==nil {
+    if info,error:=base.file_state(compiler);error==nil {
         mix(&m,u64(info.size))
-        mix(&m,compiler_date(root,compiler,info.modification_time))
+        mix(&m,compiler_date(root,compiler,info.modified))
     }
     for flag in flags {
         if strings.has_prefix(flag,"-thread-count:") {continue}
@@ -378,7 +378,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     for entry in listed {
         folder:=entry.path
         mix(&m,base.name_hash(entry.name))
-        if !os.is_dir(folder) {continue}
+        if !base.is_folder(folder) {continue}
         entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
         if error!=nil {continue}
         slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
@@ -490,7 +490,7 @@ compile_end :: proc(c:^Compile,exit_code:int,allocator:=context.allocator,links:
     case errors:
         if text=="" && len(diagnostics)==0 && exit_code!=0 {text=compiler_silent_failure(exit_code,allocator)}
         failure=.Out_Of_Memory if compiler_out_of_memory(text) else .Compile
-    case c.staged!="" && !os.is_file(c.staged):
+    case c.staged!="" && !base.is_file(c.staged):
         text=fmt.aprintf("the compiler succeeded and %s is missing%s",c.staged,ODIN_OS==.Windows?"; an antivirus may have quarantined it: exclude its folder from real-time scanning":"",allocator=allocator)
         failure=.Compile
     }

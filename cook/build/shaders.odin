@@ -165,7 +165,7 @@ shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,all
     if problem!="" {return options,features,.Failed,problem}
     if !own && len(sources)==0 {
         manifest:=project.path(options.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
-        return options,features,.None if os.is_file(manifest) else .Up_To_Date,""
+        return options,features,.None if base.is_file(manifest) else .Up_To_Date,""
     }
     if p.engine_root=="" {return options,features,.Failed,"the root of the engine is not known"}
     options.root,options.project=strings.clone(p.engine_root,allocator),strings.clone(p.root,allocator)
@@ -233,7 +233,7 @@ shader_bindings_write :: proc(p:^project.Project,allocator:=context.allocator) -
 // without that Odin part has none.
 shader_bindings :: proc(p:^project.Project,sources:[]shaders.Source,allocator:=context.allocator) -> []shaders.Bindings_Target {
     targets:=make([dynamic]shaders.Bindings_Target,allocator)
-    if game:=project.folder_path(p.root,.Game,context.temp_allocator);os.is_dir(game) {
+    if game:=project.folder_path(p.root,.Game,context.temp_allocator);base.is_folder(game) {
         append(&targets,shaders.Bindings_Target{folder=project.path(game,shaders.BINDINGS_FOLDER,allocator=allocator)})
     }
     parts:=project.PART_NAMES
@@ -242,7 +242,7 @@ shader_bindings :: proc(p:^project.Project,sources:[]shaders.Source,allocator:=c
             plugin:=&p.plugins[index]
             if base.text_get(plugin.manifest.name[:])!=source.name {continue}
             runtime_folder:=project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator)
-            if os.is_dir(runtime_folder) {append(&targets,shaders.Bindings_Target{plugin=strings.clone(source.name,allocator),folder=project.path(runtime_folder,shaders.BINDINGS_FOLDER,allocator=allocator)})}
+            if base.is_folder(runtime_folder) {append(&targets,shaders.Bindings_Target{plugin=strings.clone(source.name,allocator),folder=project.path(runtime_folder,shaders.BINDINGS_FOLDER,allocator=allocator)})}
         }
     }
     return targets[:]

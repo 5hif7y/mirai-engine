@@ -889,6 +889,53 @@ stage_per_surface_program_leaves_out_its_layers_while_no_material_draws_them :: 
     }
 }
 
+@(private="file")
+SHADE_COST :: "//! per surface program opaque\n//! variant cost MIRAI_COST=1\n" + SHADE
+
+// A generation of a project for development (Options.deferred) leaves
+// without code the stages it compiles only when asked for: those of a
+// program are not in its manifest, which names their kind, while one the
+// shared cache holds is taken all the same. Asked for, they compile once, and
+// a generation that defers them again takes them from the cache.
+@(test)
+generation_of_a_project_defers_the_stages_that_count_the_cost_until_asked_for :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_COST)
+    engine_options:=mini.options
+    engine_options.odin=false
+    engine:=mini_generate(t,&mini,engine_options)
+    testing.expect_value(t,engine.error,"")
+    if engine.error!="" {return}
+    host:=HOST_CODE
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
+    options:=engine_options
+    options.project=project
+    Case :: struct {name:string,deferred:abi.Deferred_Stages,compiled,left:int,lacks:bool}
+    for c in ([]Case{
+        {"for development",{.Cost},1,1,true},
+        {"asked for",{},1,0,false},
+        {"for development once compiled",{.Cost},0,0,false},
+    }) {
+        options.deferred=c.deferred
+        result:=mini_generate(t,&mini,options)
+        testing.expectf(t,result.error=="" && !result.current,"%s: generated (%s)",c.name,result.error)
+        testing.expectf(t,result.compiled==c.compiled && result.deferred==c.left,"%s: %d compiled and %d left, %d and %d expected",c.name,result.compiled,result.deferred,c.compiled,c.left)
+        testing.expectf(t,os.is_file(path_join(output,strings.concatenate({"shade_cost.frag",host},context.temp_allocator),allocator=context.temp_allocator)),"%s: the stage of the engine is taken from the cache",c.name)
+        testing.expectf(t,os.is_file(path_join(output,strings.concatenate({"shade__Tint.frag",host},context.temp_allocator),allocator=context.temp_allocator)),"%s: the program has its stage",c.name)
+        coded:=os.is_file(path_join(output,strings.concatenate({"shade__Tint_cost.frag",host},context.temp_allocator),allocator=context.temp_allocator))
+        testing.expectf(t,coded!=c.lacks,"%s: the program has its cost stage: %v",c.name,coded)
+        manifest:abi.Shader_Manifest
+        decoded:=serial.text_decode(mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/",abi.SHADER_MANIFEST},context.temp_allocator)),&manifest,context.temp_allocator)
+        testing.expectf(t,decoded=="","%s: the manifest reads (%s)",c.name,decoded)
+        listed:=false
+        for entry in manifest.program_stages {listed||=entry.name=="shade__Tint_cost.frag"}
+        testing.expectf(t,listed!=c.lacks && (abi.deferred_stages_parse(manifest.deferred)=={.Cost})==c.lacks,"%s: the manifest lists the stage %v and names its kind %v",c.name,listed,manifest.deferred)
+    }
+}
+
 @(test)
 generation_is_current_until_a_source_a_folder_the_request_or_an_output_changes :: proc(t:^testing.T) {
     mini:Mini

@@ -339,3 +339,31 @@ shaders_in_use_say_what_they_do_without :: proc(t:^testing.T) {
     _,missing:=renderer_shaders_missing(r)
     testing.expect_value(t,missing,"")
 }
+
+// A generation for development that left stages without code names their
+// kinds: a call that needs one asks for it, once recorded for the editor,
+// and no pipeline is made from a stage without code meanwhile.
+@(test)
+shaders_in_use_say_what_they_left_without_code :: proc(t:^testing.T) {
+    folder:=generation_copy(t,proc(manifest:string)->string {
+        whole:=strings.trim_space(manifest)
+        return fmt.tprintf("%s,\"deferred\":[\"cost\"]}}",whole[:len(whole)-1])
+    })
+    defer os.remove_all(folder)
+    assets,problem:=shader_assets_load(folder)
+    if !testing.expect_value(t,problem,"") {return}
+    testing.expect_value(t,assets.deferred,abi.Deferred_Stages{.Cost})
+    r:=new(Renderer)
+    defer free(r)
+    r.shader_assets=assets
+    r.shader_codes=assets.codes
+    defer shader_assets_destroy(&r.shader_assets)
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{})
+    testing.expect_value(t,renderer_stages_lack(r,{.Software_Rays}),abi.Deferred_Stages{})
+    testing.expect(t,renderer_cost_ask(r)!="","the count is refused while its stages have no code")
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{.Cost})
+    item:=Pipeline_Make{id=.Cost_Pixels,shaders={.Cost_Pixels_Comp,.Cost_Pixels_Comp}}
+    testing.expect(t,pipeline_coded(r,item),"a stage with code makes its pipeline")
+    r.shader_codes[.Cost_Pixels_Comp]={name="cost_pixels.comp"}
+    testing.expect(t,!pipeline_coded(r,item),"a stage without code makes none")
+}

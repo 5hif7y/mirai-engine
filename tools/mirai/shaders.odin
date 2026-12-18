@@ -9,6 +9,7 @@ import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
+import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -56,9 +57,11 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         return 1
     }
     if options.project!="" {
-        opened,sources,uses,targets,layered,ok:=project_shader_sources(options.project,root,"mirai shaders")
+        opened,sources,uses,targets,layered,deferred,ok:=project_shader_sources(options.project,root,"mirai shaders")
         if !ok {return 1}
         options.project,options.sources,options.uses,options.unlayered,bindings=opened,sources,uses,!layered,targets
+        // --whole and a check of every backend compile what development leaves for when it is asked for.
+        if !whole && options.backends!={.Vulkan,.Metal} {options.deferred=deferred}
         if !whole && options.output=="" && options.cache=="" && options.backends=={} {
             if file,alive:=session_find(opened);alive {return shaders_publish_editor(opened,file.port,root)}
         }
@@ -80,6 +83,12 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         fmt.printfln("shaders: up to date (%d Slang programs, %d tests, %d material programs)",result.shaders,result.tests,result.programs)
     } else {
         fmt.printfln("shaders: %d Slang programs, %d tests, %d material programs (%d compiled, %d reused)",result.shaders,result.tests,result.programs,result.compiled,result.reused)
+        if result.deferred>0 {
+            names:=abi.DEFERRED_STAGE_NAMES
+            kinds:=make([dynamic]string,context.temp_allocator)
+            for kind in result.left {append(&kinds,names[kind])}
+            fmt.printfln("shaders: %d stages (%s) left without code until something asks for them; --whole compiles them",result.deferred,strings.join(kinds[:],", ",context.temp_allocator))
+        }
         fmt.printfln("shaders: programs reflected in %.1f s, stages compiled in %.1f s added up, at most %d at once",result.reflection,result.compiling,result.at_once)
         fmt.printfln("shaders: %.1f s of processor time in the compilers and tools, %.1f s of it Slang compiling the stages",result.cpu,result.stages_cpu)
         for each in result.slowest {
@@ -121,19 +130,20 @@ shaders_publish_editor :: proc(folder:string,port:int,root:string) -> int {
 
 // The root of the project in folder, the folders of programs its build passes besides its own
 // shaders/ (build.shader_sources), what its assets draw its programs as (build.shaders_uses),
-// where the Odin bindings of its sources go (build.shader_bindings) and whether one draws layers;
-// ok is false, after saying why, when it does not open.
+// where the Odin bindings of its sources go (build.shader_bindings), whether one draws layers and
+// what a generation for development leaves without code (build.shaders_deferred); ok is false,
+// after saying why, when it does not open.
 @(private="file")
 project_shader_sources :: proc(folder,root,who:string) -> (
     project_root:string,sources:[]shaders.Source,uses:[]shaders.Program_Uses_Of,
-    bindings:[]shaders.Bindings_Target,layered,ok:bool,
+    bindings:[]shaders.Bindings_Target,layered:bool,deferred:abi.Deferred_Stages,ok:bool,
 ) {
     p,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {fmt.eprintfln("%s: could not open the project %s",who,folder);return}
     sources,_=build.shader_sources(&p,context.temp_allocator)
     problem:string
     if uses,_,layered,problem=build.shaders_uses(&p,nil,context.temp_allocator);problem!="" {fmt.eprintfln("%s: %s",who,problem);return}
-    return p.root,sources,uses,build.shader_bindings(&p,sources,context.temp_allocator),layered,true
+    return p.root,sources,uses,build.shader_bindings(&p,sources,context.temp_allocator),layered,build.shaders_deferred(&p),true
 }
 
 // Checks a program as material.program.check does: the rules of the check and
@@ -154,7 +164,7 @@ shaders_check :: proc(root:string,args:[]string) -> int {
     options:=shaders.Check_Options{root=root,path=path}
     if folder!="" {
         ok:bool
-        options.project,options.sources,_,_,_,ok=project_shader_sources(folder,root,"mirai shaders check")
+        options.project,options.sources,_,_,_,_,ok=project_shader_sources(folder,root,"mirai shaders check")
         if !ok {return 1}
     }
     result:=shaders.program_check(options)

@@ -679,6 +679,8 @@ Renderer :: struct {
 	program_problem_buffer: [512]u8,
 	stages_missing: string, // the stages passes asked for that the shaders in use lack, in stages_missing_buffer, until the shaders are loaded again
 	stages_missing_buffer: [256]u8,
+	stages_wanted:  abi.Deferred_Stages, // of those the shaders in use left without code, what a call or a frame asked for since they were loaded (renderer_stages_lack)
+	tracer_deferred: bool, // rays are traced by hardware while those of software that settings ask for come (tracer_settle)
 	program_problem_names: [96]u8,
 	shader_codes:    [Shader_Id]rhi.Shader_Code,
 	shader_assets:   Shader_Assets,
@@ -1476,6 +1478,29 @@ pipelines_destroy :: proc(r: ^Renderer) {
 	r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
 }
 
+// Whether the stages of an item have code in the shaders in use: a shipped
+// game has none of those of the tools, and a generation for development
+// leaves some for when they are asked for (renderer_stages_lack).
+@(private)
+pipeline_coded :: proc(r: ^Renderer, item: Pipeline_Make) -> bool {
+	for id in item.shaders {
+		when rhi.SHADER_FORMAT == .Msl {if len(r.shader_codes[id].msl) == 0 {return false}} else {if len(r.shader_codes[id].spirv) == 0 {return false}}
+	}
+	return true
+}
+
+// Of kinds, those the shaders in use left without code (abi.Deferred_Stage),
+// which are asked for: an editor generates them then (renderer_stages_wanted).
+renderer_stages_lack :: proc(r: ^Renderer, kinds: abi.Deferred_Stages) -> abi.Deferred_Stages {
+	lack := r.shader_assets.deferred & kinds
+	r.stages_wanted += lack
+	return lack
+}
+
+// What calls and frames asked for since the shaders in use were loaded of
+// what they left without code.
+renderer_stages_wanted :: proc(r: ^Renderer) -> abi.Deferred_Stages {return r.stages_wanted}
+
 @(private)
 pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 	return (item.rays != .Hardware || info.features.ray_query) && (item.rays != .Software || SOFTWARE_TRACER) && (!item.clip || info.features.clip_distance)
@@ -1502,7 +1527,7 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 	}
 	listed, keyed := keys.?
 	for item in list.items[:list.count] {
-		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
+		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || !pipeline_coded(r, item) || pipeline_asked(r, item.target) {continue}
 		graphics, compute := pipeline_desc(r, item)
 		into := builds
 		if keyed && deferred != nil && item.constants == {} && pipeline_deferrable(item.id) && !pipeline_stage_listed(listed, item.id, pipeline_item_rays(r, item), {}) {into = deferred}
@@ -1939,6 +1964,7 @@ tracer_wanted :: proc(r: ^Renderer, settings: Settings) -> Pipeline_Rays {
 @(private)
 tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardware: bool, ok: bool) {
 	if r.ui_only {return false, true}
+	r.tracer_deferred = false
 	if tracer_wanted(r, settings) == .Hardware {
 		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
 		missing := tracer_missing(r, .Hardware)
@@ -1951,6 +1977,21 @@ tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardwar
 		return false, false
 	}
 	if tracer_missing(r, .Software) == "" {return false, true}
+	// Left without code by a generation for development while the runs of
+	// the project traced by hardware: asked for, and traced by hardware until
+	// they come (renderer_publish_shader_reload), with the same image.
+	if renderer_stages_lack(r, {.Software_Rays}) != {} {
+		if rhi.device_info(r.device).features.ray_query && r.hardware_rt_verified {
+			if tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
+			if tracer_missing(r, .Hardware) == "" {
+				r.tracer_deferred = true
+				r.hardware_rt_note = "the stages of rays traced by software are being compiled: rays are traced by hardware until they are"
+				return true, true
+			}
+		}
+		set_error(r, "the shaders of the project were generated without the stages of rays traced by software, as its last runs traced rays by hardware, which this device does not: mirai shaders --project <project> --whole compiles them")
+		return false, false
+	}
 	if !create_pipelines(r, {.Software}, programs = true, asker = .Tracer) || tracer_missing(r, .Software) != "" {
 		set_error(r, "the pipeline %s of rays traced by software was not made (%s). Freeing GPU memory or a newer GPU driver may make it", tracer_missing(r, .Software), rhi.device_error(r.device))
 		return false, false

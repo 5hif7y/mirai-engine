@@ -65,6 +65,14 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
   - `//! variant <name> <DEFINE>...`: separate compilation only when device interface changes
     (`hw`, `clip`, `plain`/`layers`/`values`/`impostor`, `batches`, `sharpen`). Non-`hw` bases of
     `hw` stages and `//! software rays` skip Metal codegen (reflection-only cache).
+  - **Deferred (dev):** a project generation for development (`build.shaders_deferred`) runs no
+    compiler for `cost` variants (`cost`, `*_cost`, `cost_*`) nor, where the last runs of the
+    project (`pipelines.keys`) traced by hardware alone (always on Metal), software-ray stages,
+    unless the shared cache or prior output has them. An engine stage keeps the engine's entry
+    without code, others leave the manifest, which names the kinds (`deferred`). A request
+    (`render.renderer_stages_lack`: `profile.cost`, a Software trace mode, traced by hardware
+    meanwhile) makes the editor compile them from then on. Game builds, `--whole`,
+    `--backends all` and the engine generation compile all.
 
 ## Backends of a generation
 
@@ -229,7 +237,8 @@ rewrites on change so stage body edits never recompile Odin. Never hand-edit or 
 `editor/material_programs.odin`: edits via `material.program.{create,edit}`, undo, or revert write
 to disk and trigger background generation (`thumbnail__<Program>.frag` publishes early; program-only
 edits call `program_stages_publish`; idle stages compile last; newer edits cancel in-flight jobs).
-`mirai shaders --project P` delegates to an open editor (`--whole` forces offline). Engine source
+`mirai shaders --project P` delegates to an open editor (`--whole` forces offline and compiles
+deferred stages). Engine source
 edits report `Stale` and require rebuilding the editor.
 
 ### Loading in `host`

@@ -109,7 +109,7 @@ job_ship :: proc(job:^Job) -> Failure {
         if !game_cover_write(folder,game_cover(job.root,&p.manifest)) {return .Copy_Failed}
         backend:=shaders.HOST_BACKEND
         if job.cross.folder!="" {backend=job.cross.target==.Darwin_Arm64?.Metal:.Vulkan}
-        generation:=shaders_start(&p,backends=job.game_backends+{backend})
+        generation:=shaders_start(&p,backends=job.game_backends+{backend},wanted=abi.DEFERRED_ALL)
         shaders_wait(generation)
         defer shaders_destroy(generation)
         // A game ships every shader of its project or none.

@@ -135,12 +135,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
             particle_queue[SORT_AT / 4u] = 0u;
             particle_queue[SORT_AT / 4u + 1u] = 1u;
             particle_queue[SORT_AT / 4u + 2u] = 1u;
-            // The header of the lights of the frame: none, and a box that holds nothing.
+            // The header of the lights of the frame: none.
             particle_queue[PARTICLE_LIGHTS_WORD] = 0u;
-            for (uint i = 1u; i <= 3u; i++) {
-                particle_queue[PARTICLE_LIGHTS_WORD + i] = 0xFFFFFFFFu;
-                particle_queue[PARTICLE_LIGHTS_WORD + 3u + i] = 0u;
-            }
         }
     }
     if (params.mode == 2u || id.x >= params.count) return;

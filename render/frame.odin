@@ -46,6 +46,7 @@ SLOT_VIEWS          :: abi.SLOT_VIEWS
 SLOT_LAYERS         :: abi.SLOT_LAYERS
 SLOT_DISTANCE       :: abi.SLOT_DISTANCE
 SLOT_LIGHT_LISTS    :: abi.SLOT_LIGHT_LISTS
+SLOT_DYNAMIC_LIGHTS :: abi.SLOT_DYNAMIC_LIGHTS
 SLOT_REST           :: abi.SLOT_REST
 SLOT_AERIAL         :: abi.SLOT_AERIAL
 SLOT_DIRECT_BLOCKERS :: abi.SLOT_DIRECT_BLOCKERS
@@ -154,6 +155,7 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.dummy_volume)
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHTS, or_dummy(r, s.light_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_TREE, or_dummy(r, s.light_tree_buffer))
+	rhi.cmd_bind_texture(cmd, SLOT_DYNAMIC_LIGHTS, s.dynamic_grid if s.dynamic_grid != 0 else r.dummy_uint)
 	rhi.cmd_bind_buffer(cmd, SLOT_BLAS_NODES, or_dummy(r, s.blas_node_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_BLAS_TRIANGLES, or_dummy(r, s.blas_triangle_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_TLAS_NODES, or_dummy(r, s.tlas_node_buffer))
@@ -545,7 +547,7 @@ frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
     if !f.on_demand || f.offscreen || f.output!=0 || f.camera_cut || f.detail.on ||
        len(f.ui_textures)+len(f.texture_writes)+len(f.effect_views)+len(f.probes)>0 ||
        r.world_switched || r.has_backdrop || r.preview_count>0 || r.main_pipeline!=0 ||
-       r.pass_count>0 || r.dynamic_lights.asked>0 || r.solid_top_count>0 || r.eye_taken!={} ||
+       r.pass_count>0 || dynamic_lights_active(r) || r.solid_top_count>0 || r.eye_taken!={} ||
        geometry_uploads_left(s) || r.textures.residency.pending>0 ||
        renderer_pipelines_pending(r)>0 {return .Draw}
     if f.ui_only {
@@ -662,7 +664,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
     defer {
-        r.pass_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0;r.dynamic_lights.asked=0
+        r.pass_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
         r.antialiasing_offered_count=r.antialiasing_count
         r.antialiasing_count=0
@@ -1603,6 +1606,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	resolve_pass(p, false)
 	rest_pass(p)
 	if p.first && stage_asked(r, .Simulate) {stage_run(p, .Simulate)}
+	if p.first {dynamic_lights_grid(p)}
 	if stage_asked(r, .Gbuffer) {stage_run(p, .Gbuffer)}
 
 	if !p.texture && s.highlighted > 0 && ensure_highlight_targets(r, t) {

@@ -202,36 +202,43 @@ frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_H
 // frame: they cast no shadows and light what the lights without shadows light
 // (lists of opaque tiles and of blended cells, glass, media, the probes and
 // lit particles), with no tree and nothing on the CPU. They live in the tail
-// of the buffer of the lights (frame.dynamic_lights): a header, then the
-// lights, which a pass of the Simulate stage copies there from a buffer of its
-// own (pass_dynamic_lights_copy), each a Gpu_Light in render units. The
-// header: its first word how many there are, then the box that holds the
-// sphere each reaches, low corner (words 1 to 3) and high (4 to 6), each word
-// of the box a float as dynamic_light_order of lighting.slang orders it.
+// of the buffer of the lights (frame.dynamic_lights): a header, whose first
+// word says how many there are, then the lights, which a pass of the Simulate
+// stage copies there from a buffer of its own (pass_dynamic_lights_copy), each
+// a Gpu_Light in render units. After the Simulate stage a pass lists them in
+// a grid of the world (dynamic_lights_grid), which every point reads for those
+// that may reach it; the grid of the frame before stays for what changed.
 // Passes before the copy of a frame see those of the frame before, while it
 // copied them in the same world and the origin did not move; else none.
 @(private)
 Dynamic_Lights :: struct {
-	asked:  u32,  // of frame_dynamic_lights, for this frame alone
-	copied: u64,  // the frame of the last copy + 1; 0: none, or the tail was made again
-	origin: Vec3, // of the renderer at that copy
-	world:  u64,
+	asked:     u32,  // of frame_dynamic_lights, for this frame alone
+	lingering: bool, // the frame before asked: this one lists none, for what they lit to change
+	copied:    u64,  // the frame of the last copy + 1; 0: none, or the tail was made again
+	origin:    Vec3, // of the renderer at that copy
+	world:     u64,
 }
 
 // Tells the next frame that an extension writes up to `capacity` lights on
 // the GPU (clamped to DYNAMIC_LIGHTS_MAX); 0, as a frame that does not ask,
-// gives none, at no cost. Reserving more is a load transaction: the tail
-// grows and stays. Ask in each frame that has them.
+// gives none, at no cost after the frame that follows one that asked. Reserving
+// more is a load transaction: the tail grows and stays. Ask in each frame that has them.
 frame_dynamic_lights :: proc(r: ^Renderer, capacity: u32) {
 	r.dynamic_lights.asked = max(r.dynamic_lights.asked, min(capacity, abi.DYNAMIC_LIGHTS_MAX))
 }
 
-// The frame.dynamic_lights of a view: none while the frame did not ask for them.
+// Whether the frame has the lights extensions write: it asked, or the one before did.
+@(private)
+dynamic_lights_active :: proc "contextless" (r: ^Renderer) -> bool {
+	return r.dynamic_lights.asked > 0 || r.dynamic_lights.lingering
+}
+
+// The frame.dynamic_lights of a view: none while the frame has none.
 @(private)
 dynamic_lights_of :: proc(r: ^Renderer) -> [4]u32 {
 	s := &r.scene
+	if !dynamic_lights_active(r) || s.dynamic_light_capacity <= 0 || s.dynamic_grid == 0 {return {}}
 	count := min(int(r.dynamic_lights.asked), s.dynamic_light_capacity)
-	if count <= 0 {return {}}
 	return {u32(s.light_capacity), u32(count), u32(s.light_capacity + 1), 0}
 }
 
@@ -255,14 +262,35 @@ pass_dynamic_lights_copy :: proc(s: ^Stage_Pass, desc: Extension_Buffer_Desc, of
 }
 
 // The header of the lights extensions write says none from the start of a
-// frame, unless the frame before copied them in this world and origin.
+// frame, unless the frame before copied them in this world and origin. Makes
+// their grid the first time, empty.
 @(private)
 dynamic_lights_settle :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	s, d := &r.scene, &r.dynamic_lights
-	if d.asked == 0 || s.dynamic_light_capacity == 0 || s.light_buffer == 0 {return}
+	if !dynamic_lights_active(r) || s.dynamic_light_capacity == 0 || s.light_buffer == 0 {return}
+	if s.dynamic_grid == 0 {
+		s.dynamic_grid = rhi.texture_create(r.device, {width = abi.DYNAMIC_LIGHT_GRID_WIDTH, height = 1 + 2 * abi.DYNAMIC_LIGHT_GRID_ROWS, format = .R32_Uint, usage = {.Sampled, .Storage, .Color_Target}, name = "dynamic lights grid"})
+		if s.dynamic_grid == 0 {return}
+		clear_textures(cmd, s.dynamic_grid)
+	}
 	if d.copied == r.frame && d.origin == r.origin && d.world == r.world_key {return}
 	rhi.cmd_fill_buffer(cmd, s.light_buffer, u64(s.light_capacity) * size_of(Gpu_Light), size_of(Gpu_Light), 0)
 	d.copied = 0
+}
+
+// After the Simulate stage of the first view, lists the lights extensions
+// wrote in a grid over that of the frame before last, which it makes that of
+// this frame: the one it was stays that of the frame before (dynamic_lights.comp).
+@(private)
+dynamic_lights_grid :: proc(p: ^Pass) {
+	r, cmd, s := p.r, p.cmd, &p.r.scene
+	if p.frame.dynamic_lights.x == 0 || s.dynamic_grid == 0 {return}
+	rhi.cmd_timestamp(cmd, "dynamic lights")
+	rhi.cmd_bind_texture(cmd, SLOT_DYNAMIC_LIGHTS, r.dummy_uint)
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Dynamic_Lights])
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, s.dynamic_grid)
+	rhi.cmd_dispatch(cmd, 1, 1, 1)
+	rhi.cmd_bind_texture(cmd, SLOT_DYNAMIC_LIGHTS, s.dynamic_grid)
 }
 
 // Tells the frame that an extension draws every cluster of level 0 of a mesh

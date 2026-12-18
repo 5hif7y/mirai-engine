@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:os"
 import "core:strings"
 import "mirai:cook/workspace"
+import "mirai:std/base"
 import "mirai:std/subprocess"
 import "mirai:project"
 
@@ -34,7 +35,7 @@ platform_flags :: proc(engine_root:string,out:^[dynamic]string,shipped:=false,al
         // search path. All links in that chain need RPATH. A game is self-contained.
         if !shipped {linker_flags_append(out,"-Wl,--disable-new-dtags",allocator)}
         sdl:=strings.concatenate({linux_deps(engine_root),"/sdl3/lib"},context.temp_allocator)
-        if os.is_dir(sdl) {
+        if base.is_folder(sdl) {
             linker_flags_append(out,strings.concatenate({`-L"`,sdl,`" -Wl,-rpath,"`,shipped?`\$ORIGIN`:sdl,`"`},context.temp_allocator),allocator)
         }
     } else when ODIN_OS==.Darwin {
@@ -71,24 +72,24 @@ platform_environment :: proc(engine_root:string,allocator:=context.allocator) ->
     variables:=make([dynamic]string,allocator)
     when ODIN_OS==.Windows {
         layers:=strings.concatenate({workspace.deps_folder(engine_root,context.temp_allocator),"/",WINDOWS_VULKAN_LAYERS},context.temp_allocator)
-        if os.is_file(strings.concatenate({layers,"/VkLayer_khronos_validation.json"},context.temp_allocator)) {
+        if base.is_file(strings.concatenate({layers,"/VkLayer_khronos_validation.json"},context.temp_allocator)) {
             search_path_prepend(&variables,"VK_ADD_LAYER_PATH",layers,allocator)
         }
     } else when ODIN_OS==.Linux {
         deps:=linux_deps(engine_root)
         odin_root:=strings.concatenate({deps,"/odin"},context.temp_allocator)
-        if os.is_dir(strings.concatenate({odin_root,"/vendor"},context.temp_allocator)) {
+        if base.is_folder(strings.concatenate({odin_root,"/vendor"},context.temp_allocator)) {
             append(&variables,strings.concatenate({"ODIN_ROOT=",odin_root},allocator))
         }
         sdl:=strings.concatenate({deps,"/sdl3/lib"},context.temp_allocator)
-        if os.is_dir(sdl) {
+        if base.is_folder(sdl) {
             search_path_prepend(&variables,"LIBRARY_PATH",sdl,allocator)
             search_path_prepend(&variables,"LD_LIBRARY_PATH",sdl,allocator)
         }
         layers:=strings.concatenate({deps,"/vulkan-sdk/share/vulkan/explicit_layer.d"},context.temp_allocator)
-        if os.is_dir(layers) {search_path_prepend(&variables,"VK_ADD_LAYER_PATH",layers,allocator)}
+        if base.is_folder(layers) {search_path_prepend(&variables,"VK_ADD_LAYER_PATH",layers,allocator)}
     } else when ODIN_OS==.Darwin {
-        if sdl,_:=macos_sdl(engine_root);os.is_dir(sdl) {search_path_prepend(&variables,"LIBRARY_PATH",sdl,allocator)}
+        if sdl,_:=macos_sdl(engine_root);base.is_folder(sdl) {search_path_prepend(&variables,"LIBRARY_PATH",sdl,allocator)}
     }
     return variables[:]
 }
@@ -162,7 +163,7 @@ linux_deps :: proc(engine_root:string) -> string {
 // which a package cannot carry: its id names its folder.
 sdl_deps_folder :: proc(engine_root:string) -> string {
     when ODIN_OS==.Linux {
-        if os.is_file(strings.concatenate({linux_deps(engine_root),"/sdl3/lib/libSDL3.so.0"},context.temp_allocator)) {return LINUX_DEPS+"/sdl3"}
+        if base.is_file(strings.concatenate({linux_deps(engine_root),"/sdl3/lib/libSDL3.so.0"},context.temp_allocator)) {return LINUX_DEPS+"/sdl3"}
     } else when ODIN_OS==.Darwin {
         if _,relocatable:=macos_sdl(engine_root);relocatable {return MACOS_DEPS+"/sdl3"}
     }
@@ -175,7 +176,7 @@ sdl_deps_folder :: proc(engine_root:string) -> string {
 @(private)
 macos_sdl :: proc(engine_root:string) -> (folder:string,relocatable:bool) {
     deps:=strings.concatenate({workspace.deps_folder(engine_root,context.temp_allocator),"/",MACOS_DEPS,"/sdl3/lib"},context.temp_allocator)
-    if os.is_file(strings.concatenate({deps,"/",MACOS_SDL},context.temp_allocator)) {return deps,true}
+    if base.is_file(strings.concatenate({deps,"/",MACOS_SDL},context.temp_allocator)) {return deps,true}
     return HOMEBREW_LIB,false
 }
 

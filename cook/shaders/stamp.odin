@@ -64,9 +64,9 @@ output_hash :: proc(path:string) -> (hash:[2]u64,ok:bool) {
 @(private)
 tool_state :: proc(path:string) -> (state:Stamp_Tool,ok:bool) {
     state.path=path
-    info,error:=os.stat(path,context.temp_allocator)
-    if error!=nil || info.type!=.Regular {return}
-    state.size,state.time=info.size,time.to_unix_nanoseconds(info.modification_time)
+    info,error:=base.file_state(path)
+    if error!=nil || info.kind!=.File {return}
+    state.size,state.time=i64(info.size),time.to_unix_nanoseconds(info.modified)
     state.hash,ok=output_hash(path)
     return
 }

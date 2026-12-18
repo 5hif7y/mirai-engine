@@ -94,7 +94,7 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
         }
     }
     for folder in project.asset_folders(p,context.temp_allocator) {
-        if os.is_dir(folder.path) {
+        if base.is_folder(folder.path) {
             w:=os.walker_create(folder.path)
             for info in os.walker_walk(&w) {
                 if info.type==.Regular {visit(strings.clone(info.fullpath,context.temp_allocator),&types,kinds,&materials,&meshes,&drawings,&looks)}

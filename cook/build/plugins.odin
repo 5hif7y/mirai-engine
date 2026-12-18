@@ -311,7 +311,7 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	texts:=make(map[string][]byte,context.temp_allocator)
 	append(&sources,..engine_sources(lib.root,lib.packages,texts=&texts))
 	// Without the hashes of what it names, every build of the engine builds it again.
-	if !os.is_file(engine.declared) {append(&sources,engine.stamp)}
+	if !base.is_file(engine.declared) {append(&sources,engine.stamp)}
 	hashed:=make([dynamic]string,context.temp_allocator)
 	append(&hashed,..flags)
 	append(&hashed,fmt.tprintf("<declare %d>",DECLARE_VERSION),fmt.tprintf("<declarations %v %x>",engine.mode,declared_key(declared,names)))
@@ -408,7 +408,7 @@ plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engin
 		saved,_,stamped:=stamp_read(lib.stamp)
 		hash,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared,parsed)
 		plugin_library_name(p.root,&lib,hash,context.temp_allocator)
-		if !stamped || !os.is_file(lib.library) || saved!=hash {return false}
+		if !stamped || !base.is_file(lib.library) || saved!=hash {return false}
 		plugin_library_declared(&lib,&declared)
 	}
 	return true

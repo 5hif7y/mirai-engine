@@ -584,7 +584,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         }
         // Without sources there is nothing to bind, and nothing to reflect.
         if len(slang_sources)==0 {
-            if os.is_file(file) {
+            if base.is_file(file) {
                 if os.remove(file)!=nil {return out[:],fmt.aprintf("could not remove %s",file,allocator=allocator)}
                 os.remove(path_parent(file))
                 append(&out,strings.clone(file,allocator))
@@ -735,7 +735,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         for stage in b.stages {bound||=stage.params!="" || len(stage.slots)>0}
         output:="-"
         if !bound {
-            if os.is_file(p.file) {
+            if base.is_file(p.file) {
                 if os.remove(p.file)!=nil {return out[:],fmt.aprintf("could not remove %s",p.file,allocator=allocator)}
                 os.remove(path_parent(p.file))
                 append(&out,strings.clone(p.file,allocator))

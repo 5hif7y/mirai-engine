@@ -213,7 +213,7 @@ plugins_discover :: proc(folder:string,origin:Origin,out:^[dynamic]Plugin,alloca
 
 @(private)
 plugins_discover_in :: proc(folder:string,origin:Origin,companions:bool,out:^[dynamic]Plugin,allocator:=context.allocator) -> (result:Error) {
-    if !os.is_dir(folder) {return}
+    if !base.is_folder(folder) {return}
     entries,read_error:=os.read_all_directory_by_path(folder,context.temp_allocator)
     if read_error!=nil {return}
     slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
@@ -221,14 +221,14 @@ plugins_discover_in :: proc(folder:string,origin:Origin,companions:bool,out:^[dy
     for entry in entries {
         if entry.type!=.Directory {continue}
         manifest_path:=path(folder,entry.name,PLUGIN_FILE,allocator=context.temp_allocator)
-        if !os.is_file(manifest_path) {continue}
+        if !base.is_file(manifest_path) {continue}
         manifest,error:=plugin_read(manifest_path)
         if error.code==.None && base.text_get(manifest.name[:])!=entry.name {
             error=error_about(.Folder_Mismatch,base.text_get(manifest.name[:]))
         }
         for part in Plugin_Part {
             if error.code!=.None {break}
-            exists:=os.is_dir(path(folder,entry.name,part_names[part],allocator=context.temp_allocator))
+            exists:=base.is_folder(path(folder,entry.name,part_names[part],allocator=context.temp_allocator))
             if exists!=(part in manifest.parts) {error=error_about(exists?.Part_Undeclared:.Part_Missing,part_names[part])}
         }
         if error.code!=.None {
@@ -422,7 +422,7 @@ asset_folders :: proc(p:^Project,allocator:=context.allocator) -> []Asset_Folder
     folders:=make([dynamic]Asset_Folder,allocator)
     names:=FOLDER_NAMES
     parts:=PART_NAMES
-    if own:=folder_path(p.root,.Assets,allocator);os.is_dir(own) {append(&folders,Asset_Folder{own,""})}
+    if own:=folder_path(p.root,.Assets,allocator);base.is_folder(own) {append(&folders,Asset_Folder{own,""})}
     for index in p.active {
         plugin:=&p.plugins[index]
         if .Assets not_in plugin.manifest.parts {continue}

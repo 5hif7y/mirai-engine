@@ -252,7 +252,8 @@ engine/project builds in place.
 
 `editor/gpu_failure.odin`. On `host.app_gpu_failure`, restarts with `--gpu-lost <text>` (work stays
 in files). Failing again within `GPU_FAILURE_AGAIN_NS` exits `EDITOR_GPU_LOST`. Test with
-`engine.gpu_lose`.
+`engine.gpu_lose`. A headless editor whose starting shaders failed or lack a stage exits
+`EDITOR_SHADERS` ([failures](../../mirai-rendering/references/shaders.md#failures-of-a-project)).
 
 ## Commands and shortcuts
 

@@ -792,13 +792,15 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     reflections_run(&run,workers)
     defer {for &job in reflections {virtual.arena_destroy(&job.arena)}}
 
-    for &p,index in pending {
+    // A target whose sources do not compile keeps the bindings it had; the others are written.
+    problems:=make([dynamic]string,context.temp_allocator)
+    targets_loop: for &p,index in pending {
         if p.same {continue}
         b:=&p.bindings
         // The structs of the frame and shared lines first: the stages name them by those names.
         for &job in reflections {
             if job.target!=index || job.stage>=0 {continue}
-            if job.problem!="" {return out[:],fmt.aprintf("the frame and shared structs of %s do not compile:\n%s",b.label,job.problem,allocator=allocator)}
+            if job.problem!="" {append(&problems,fmt.tprintf("the frame and shared structs of %s do not compile:\n%s",b.label,job.problem));continue targets_loop}
             parameters,_:=job.data["parameters"].(json.Array)
             for each,i in p.declared {
                 for entry in parameters {
@@ -807,7 +809,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
                     type,_:=parameter["type"].(json.Object)
                     element,_:=type["elementType" if each.frame!="" else "resultType"].(json.Object)
                     name,_,_,invalid:=reflected_struct(b,element,ada_case(each.type,context.temp_allocator),context.temp_allocator)
-                    if invalid!="" {return out[:],fmt.aprintf("%s: %s",b.label,invalid,allocator=allocator)}
+                    if invalid!="" {append(&problems,fmt.tprintf("%s: %s",b.label,invalid));continue targets_loop}
                     if each.frame!="" {append(&b.frames,Bound_Frame{each.frame,name})}
                 }
             }
@@ -815,8 +817,8 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         for &job in reflections {
             if job.target!=index || job.stage<0 {continue}
             stage:=&b.stages[job.stage]
-            if job.problem!="" {return out[:],fmt.aprintf("%s/%s does not compile:\n%s",b.label,stage.source,job.problem,allocator=allocator)}
-            if invalid:=stage_bindings(b,stage,job.data,context.temp_allocator);invalid!="" {return out[:],fmt.aprintf("%s/%s",b.label,invalid,allocator=allocator)}
+            if job.problem!="" {append(&problems,fmt.tprintf("%s/%s does not compile:\n%s",b.label,stage.source,job.problem));continue targets_loop}
+            if invalid:=stage_bindings(b,stage,job.data,context.temp_allocator);invalid!="" {append(&problems,fmt.tprintf("%s/%s",b.label,invalid));continue targets_loop}
         }
         bound:=len(b.structs)>0 || len(b.programs)>0 || len(b.frames)>0
         for stage in b.stages {bound||=stage.params!="" || len(stage.slots)>0}
@@ -838,5 +840,5 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         }
         if !write_file_atomic(p.stamp,transmute([]u8)fmt.tprintf("%s %s %s",p.digest,p.reach,output)) {return out[:],fmt.aprintf("could not write %s",p.stamp,allocator=allocator)}
     }
-    return out[:],""
+    return out[:],strings.join(problems[:],"\n",allocator)
 }

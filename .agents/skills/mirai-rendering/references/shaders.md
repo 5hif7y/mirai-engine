@@ -129,8 +129,8 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
   `__COUNTER__`/raw strings/binary modules hash full file).
 - **Per-stage `extensions.slang`:** Defines only macros referenced by that stage's dependencies
   (`common.slang` names none; `depth.slang`/`pixel.slang`/`probe_light.slang` are opt-in).
-- **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` into
-  `Result.refused` without blocking others (engine failures abort). Stripping `//! parameter`
+- **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` and fail
+  alone ([failures](#failures-of-a-project)). Stripping `//! parameter`
   comments preserves line numbers so metadata-only edits republish catalog without recompiling.
 - **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
@@ -160,6 +160,25 @@ Matching `generation.json` skips all compilers (`Result.current`, prints `up to 
 Atomic staged directory swap with rollback on failure. Executables embed `SHADERS_INTERFACE`;
 interface-preserving edits hot-reload via `mirai shaders`/`mirai build editor`, while interface
 changes return `Stale` and require rebuilding `render` and restarting the editor.
+
+## Failures of a project
+
+A generation of the engine (`odin`) publishes every stage or none. One of a project fails per unit:
+a refused program, or a stage that does not compile (also through a broken include it takes), is
+listed in `manifest.json` `failed` (`abi.Shader_Failure`) and `Result.failed`, and its siblings
+publish. The failed stage keeps the code the previous output had when `Shader_Entry.abi` (engine
+interface, shared structs, frame layout, its constants and its program's parameters) is unchanged
+(`kept`); an engine stage otherwise runs as the engine builds it; any other is left out. No stamp
+is written, so the next generation reports it again.
+
+- `mirai shaders`, `mirai build editor|game`, `mirai test` exit non-zero on any failure; a game
+  never ships with one.
+- The renderer names the failures (`Shader_Assets.failed`) and stages passes ask for that the
+  shaders lack (`renderer_shaders_missing`) in `Stats.problem`; the host logs them and reports
+  `shaders.failed` (`host.app_shaders_problem`); the editor toolbar shows **Shaders failed**.
+- A headless editor started with such shaders (`render check`, `bench`, `capture`, `play test`,
+  `session start`) exits `EDITOR_SHADERS` before its API opens, or after the frame that found a
+  missing stage; shaders its own session published later only show.
 
 ## Diagnostics
 

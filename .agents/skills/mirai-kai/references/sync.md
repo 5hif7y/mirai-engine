@@ -137,11 +137,14 @@ events) via TCP simultaneous open (`conn_meet` reusing the watch socket's port w
 - The hub introduces LAN peers first (same observed IP), then WAN if `MIRAI_DDC_WAN=1`.
   Set `MIRAI_DDC_METERED=1` or `MIRAI_DDC_NO_SERVE=1` to disable serving. Direct TCP uses
   pinned keys, a 1.5 s peer lookup and transfer budget, and a 64 MiB limit per peer session.
+- Keys hold the engine and format versions, never the host platform: meshes and textures cook to
+  the same format on every host (GPU block encoders may differ in bits; the first write wins), so
+  macOS and Linux machines share results.
 - Verify chunks and the full object before installing a cache ref. Reject executable headers.
   `cook/kai/shared.odin` accepts only matching mesh and texture IDs, kinds and versions,
   and rejects code and shader chunks. Treat rejected results as misses.
 - The hosted store maps 32-byte keys to immutable first-write-wins objects per org. Ref
-  timestamps update at most hourly (`CACHE_TOUCH`) for TTL/LRU eviction. Member and token
+  timestamps update at most hourly (`store.CACHE_TOUCH`) for TTL/LRU eviction. Member and token
   permissions still apply within the [plan limits](server.md#org-plans-and-billing).
 - `kai/cache` (`Client`) keeps separate read/write sessions (`GIVE_QUEUE` 256, `drain` on close)
   and backs off exponentially (`BACKOFF_MIN` 1 s .. `BACKOFF_MAX` 2 min) during outages so local

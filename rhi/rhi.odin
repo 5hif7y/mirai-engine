@@ -16,12 +16,16 @@
 //     (set 0, push descriptors) and to Metal [[buffer(N)]]/[[texture(N)]]/
 //     [[sampler(N)]]. Shaders take parameters from uniform buffers, never push
 //     constants, so the same SPIR-V/MSL pair works everywhere.
-//   - Hazards follow from what dispatches and draws bind: the backend tracks the
-//     current access of every resource and emits only the barriers that are
-//     needed, those of a render pass before it begins. cmd_barrier_* declares
-//     the accesses nothing binds: the host reading a buffer, a texture sampled
-//     through the texture table or by another process. Metal tracks hazards
-//     itself and treats these calls as validation.
+//   - Hazards follow from what dispatches and draws bind: one tracker for both
+//     backends (hazards.odin) keeps the current access of every resource and
+//     asks for only the barriers that are needed, those of a render pass before
+//     it begins. cmd_barrier_* declares the accesses nothing binds: the host
+//     reading a buffer, a texture sampled through the texture table or by
+//     another process. Vulkan emits pipeline barriers; Metal runs the
+//     dispatches of a compute encoder concurrently and emits a memory barrier
+//     between two of them that depend on each other (MIRAI_METAL_SERIAL=1 runs
+//     them one after another), while its resources stay tracked, which orders
+//     encoders.
 //   - Clip space is Y-up with depth in [0,1] on both backends (Vulkan uses a
 //     negative viewport height), so projection matrices are shared.
 //   - Textures a shader picks by index at run time (material maps) live in the
@@ -230,7 +234,11 @@ Buffer_Desc :: struct {
 	name:   string,
 }
 
-Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst}
+// Transient: a target whose texels live within one render pass alone, which
+// never loads or stores them (Load_Op.Load, Store_Op.Store): tile memory and
+// no allocation on Metal (memoryless), a transient attachment on Vulkan. It
+// takes no usage but its target usage.
+Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst, Transient}
 Texture_Usage :: bit_set[Texture_Usage_Flag; u8]
 
 // The usage of a texture the texture table holds: Sampled, and Storage for
@@ -279,6 +287,16 @@ texture_desc_problem :: proc "contextless" (desc: Texture_Desc, limit: u32) -> s
 	if layers > 1 && desc.depth > 1 {return "a 3D texture has no layers"}
 	if layers > limit {return "more layers than the device takes"}
 	if desc.cube && (layers % 6 != 0 || desc.width != desc.height) {return "a cube needs square faces, six per cube"}
+	if .Transient in desc.usage && (desc.usage - {.Transient, .Color_Target, .Depth_Target} != {} || desc.usage & {.Color_Target, .Depth_Target} == {} || desc.heap != 0) {
+		return "a transient texture is a target alone, of no heap"
+	}
+	return ""
+}
+
+// What keeps an attachment of a render pass from being one: a transient
+// target never loads or stores its texels.
+attachment_problem :: proc "contextless" (desc: Texture_Desc, load: Load_Op, store: Store_Op) -> string {
+	if .Transient in desc.usage && (load == .Load || store == .Store) {return "a transient target neither loads nor stores"}
 	return ""
 }
 
@@ -436,7 +454,8 @@ shader_code_set :: proc "contextless" (code: ^Shader_Code, bytes: []u8, entry: s
 Compare :: enum u8 {Never, Less, Less_Equal, Equal, Greater, Greater_Equal, Always}
 Cull_Mode :: enum u8 {None, Back, Front}
 // Alpha_Color: as Alpha for the color, and the alpha of the target stays as it is.
-Blend_Mode :: enum u8 {Opaque, Alpha, Premultiplied, Additive, Multiply, Alpha_Color}
+// Keep: the target stays as it is (a draw of the pass that writes only depth).
+Blend_Mode :: enum u8 {Opaque, Alpha, Premultiplied, Additive, Multiply, Alpha_Color, Keep}
 Topology :: enum u8 {Triangles, Lines}
 
 Compute_Pipeline_Desc :: struct {
@@ -466,6 +485,7 @@ Access :: enum u8 {
 	None,
 	Shader_Read,      // uniform, storage or sampled read
 	Shader_Write,     // storage write (read-modify-write included)
+	Shader_Atomic,    // storage updated only with atomics, which need no order among themselves
 	Index_Read,
 	Indirect_Read,
 	Color_Target,
@@ -482,7 +502,7 @@ Access :: enum u8 {
 
 access_is_write :: proc "contextless" (a: Access) -> bool {
 	#partial switch a {
-	case .Shader_Write, .Color_Target, .Depth_Target, .Transfer_Write, .Accel_Build_Write: return true
+	case .Shader_Write, .Shader_Atomic, .Color_Target, .Depth_Target, .Transfer_Write, .Accel_Build_Write: return true
 	}
 	return false
 }
@@ -592,6 +612,33 @@ TLAS_SLOT_NATIVE :: 2
 TLAS_TABLE_HEADER :: 8
 TLAS_GROUP :: 64
 TLAS_DISPATCH_X :: 32768
+// The fills and copies of buffers as a dispatch (buffer_words.comp.slang,
+// words_shader_set): its bindings, and its groups of WORDS_GROUP threads, at
+// most WORDS_GROUPS, each thread a word every stride of them.
+WORDS_SLOT_PARAMS :: 0
+WORDS_SLOT_SOURCE :: 1
+WORDS_SLOT_TARGET :: 2
+WORDS_GROUP :: 64
+WORDS_GROUPS :: 4096
+
+// The parameters of buffer_words.comp: words from target, value in each or
+// those of source from its word source when copy is 1.
+@(private)
+Words_Params :: struct {count, value, source, target, copy, stride, pad0, pad1: u32}
+
+// Why code cannot be the fills and copies of buffers; empty when it can.
+words_shader_problem :: proc(code: ^Shader_Code) -> string {
+	if code == nil || code.stage != .Compute || code.threadgroup != {WORDS_GROUP, 1, 1} {return "the fills and copies of buffers need a compute shader of WORDS_GROUP threads a group"}
+	wanted := [3]Binding_Info{{slot = WORDS_SLOT_PARAMS, kind = .Uniform_Buffer}, {slot = WORDS_SLOT_SOURCE, kind = .Storage_Buffer}, {slot = WORDS_SLOT_TARGET, kind = .Storage_Buffer_RW}}
+	if len(code.bindings) != len(wanted) {return "the fills and copies of buffers bind their parameters, source and target alone"}
+	for want in wanted {
+		found := false
+		for binding in code.bindings {found ||= binding.slot == want.slot && binding.kind == want.kind}
+		if !found {return "the fills and copies of buffers bind them at WORDS_SLOT_PARAMS, WORDS_SLOT_SOURCE and WORDS_SLOT_TARGET"}
+	}
+	return ""
+}
+
 // Where a native instance keeps its transform: by rows (Vulkan) or by columns (Metal).
 TLAS_LAYOUT_ROWS :: 0
 TLAS_LAYOUT_COLUMNS :: 1
@@ -929,14 +976,16 @@ MAX_TIMESTAMP_NAME_BYTES :: 64
 
 // The commands of a pass or a frame that reach the GPU: draws whose
 // arguments the CPU gave, commands that draw what the GPU wrote and their
-// records (a command may hold several), compute dispatches of both kinds, and
-// binds that changed the pipeline bound.
+// records (a command may hold several), compute dispatches of both kinds,
+// binds that changed the pipeline bound, and the barriers the hazard tracker
+// emitted (Vulkan: pipeline barriers; Metal: memory barriers between
+// dispatches of one compute encoder).
 Pass_Commands :: struct {
-	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds: u32,
+	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds, barriers: u32,
 }
 
 @(private)
-Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind}
+Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind, Barrier}
 
 // The cmd_timestamp names a frame recorded, in order, kept on the CPU on every
 // device: its timings name their intervals by them and the watchdog lists them.
@@ -970,6 +1019,7 @@ frame_passes_count :: proc "contextless" (p: ^Frame_Passes, command: Gpu_Command
 		case .Dispatch:          c.dispatches += 1
 		case .Indirect_Dispatch: c.indirect_dispatches += 1
 		case .Pipeline_Bind:     c.pipeline_binds += 1
+		case .Barrier:           c.barriers += 1
 		}
 	}
 	add(&p.total, command, records)

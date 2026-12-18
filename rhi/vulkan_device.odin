@@ -21,24 +21,9 @@ Vk_Buffer :: struct {
 	address:  u64,
 	usage:    Buffer_Usage,
 	kind:     Memory,
-	hazard:   Vk_Hazard,
+	hazard:   Hazard,
 	fresh:    bool,            // of GPU memory, waiting in Device.fresh for the fill that zeroes it
 	name:     Resource_Name,
-}
-
-// The last write of a resource not yet superseded (None = clean) and the reads
-// made visible since, with the pipeline stages each ran in.
-Vk_Hazard :: struct {
-	write:        Access,
-	reads:        bit_set[Access],
-	write_stages: vk.PipelineStageFlags2,
-	read_stages:  vk.PipelineStageFlags2,
-}
-
-// The hazard state of a mip of a texture; its layers share it.
-Vk_Level :: struct {
-	layout: vk.ImageLayout,
-	hazard: Vk_Hazard,
 }
 
 Vk_Texture :: struct {
@@ -50,7 +35,7 @@ Vk_Texture :: struct {
 	desc:        Texture_Desc,
 	vk_format:   vk.Format,
 	aspect:      vk.ImageAspectFlags,
-	levels:      [MAX_TEXTURE_MIPS]Vk_Level, // a run of mips in one state takes one barrier
+	levels:      [MAX_TEXTURE_MIPS]Hazard_Level, // a run of mips in one state takes one barrier
 	swapchain:   bool,
 	shared:      uintptr, // the handle a shared texture exports, held while it lives (a file descriptor plus one, or a HANDLE)
 	table:       Table_Refs,

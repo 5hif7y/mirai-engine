@@ -312,6 +312,8 @@ vk_image_info :: proc "contextless" (desc: Texture_Desc) -> vk.ImageCreateInfo {
 	if .Storage in desc.usage {usage += {.STORAGE}}
 	if .Color_Target in desc.usage {usage += {.COLOR_ATTACHMENT}}
 	if .Depth_Target in desc.usage {usage += {.DEPTH_STENCIL_ATTACHMENT}}
+	// A transient attachment takes no usage but that of an attachment.
+	if .Transient in desc.usage {usage = usage - {.TRANSFER_DST, .TRANSFER_SRC} + {.TRANSIENT_ATTACHMENT}}
 	info := vk.ImageCreateInfo{
 		sType = .IMAGE_CREATE_INFO, imageType = .D3 if desc.depth > 1 else .D2, format = vk_format(desc.format),
 		extent = {max(desc.width, 1), max(desc.height, 1), max(desc.depth, 1)},
@@ -551,7 +553,7 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 	}
 	shown := texture if texture != 0 else d.table_default
 	t := pool_get(&d.textures, base.Handle(shown))
-	if t == nil || !table_usage(t.desc.usage) || t.levels[0].layout != vk_table_layout(t) {
+	if t == nil || !table_usage(t.desc.usage) || vk_image_layout(t.levels[0].layout) != vk_table_layout(t) {
 		set_error(d, "texture table entry %d needs an uploaded texture with table-compatible usage", index)
 		return false
 	}
@@ -919,6 +921,7 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		a.colorWriteMask = {.R, .G, .B, .A}
 		switch desc.blend[i] {
 		case .Opaque:
+		case .Keep: a.colorWriteMask = {}
 		case .Alpha:
 			a^ = {blendEnable = true, srcColorBlendFactor = .SRC_ALPHA, dstColorBlendFactor = .ONE_MINUS_SRC_ALPHA, colorBlendOp = .ADD,
 				srcAlphaBlendFactor = .ONE, dstAlphaBlendFactor = .ONE_MINUS_SRC_ALPHA, alphaBlendOp = .ADD, colorWriteMask = {.R, .G, .B, .A}}

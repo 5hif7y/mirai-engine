@@ -18,6 +18,7 @@ Slot_Binding :: struct {
 	mip:     i32,
 	sampler: Sampler,
 	accel:   Accel,
+	atomic:  bool, // of a buffer: cmd_bind_buffer
 }
 
 // A command list records into one MTLCommandBuffer. Encoders are opened lazily
@@ -25,6 +26,10 @@ Slot_Binding :: struct {
 // and ended when another kind is needed; a render encoder exists exactly
 // between cmd_begin_render_pass and cmd_end_render_pass. Bindings are recorded
 // per slot and applied to the encoder at the next draw or dispatch.
+// Dispatches of a compute encoder run concurrently: the shared hazard
+// tracker asks for a memory barrier before one that depends on an earlier
+// dispatch of the encoder (encoders order themselves, their resources are
+// tracked).
 Command_List :: struct {
 	device:           ^Device,
 	cmd:              ^MTL.CommandBuffer,
@@ -49,6 +54,8 @@ Command_List :: struct {
 	index_offset:     u64,
 	scratch_used:     u64, // acceleration structure scratch bytes used by the current encoder
 	resident_accel:   Accel, // the instance structure whose references the current encoder made resident
+	dispatches:       int,  // of the current compute encoder
+	barrier:          bool, // the hazard tracker asked for a barrier since the last dispatch
 	// Debug labels form a stack that every encoder mirrors as debug groups:
 	// an encoder pushes the whole stack when it opens and pops it before it
 	// ends, so groups stay balanced whatever the encoder boundaries are.
@@ -77,6 +84,8 @@ mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.index_offset = 0
 	c.scratch_used = 0
 	c.resident_accel = 0
+	c.dispatches = 0
+	c.barrier = false
 	c.label_count = 0
 	c.label_overflow = 0
 }
@@ -115,6 +124,8 @@ mtl_end_encoder :: proc(c: ^Command_List) {
 	c.dirty = ~Mtl_Slots{}
 	c.table = {}
 	c.resident_accel = 0
+	c.dispatches = 0
+	c.barrier = false
 }
 
 @(private)
@@ -154,16 +165,17 @@ mtl_compute_encoder :: proc(c: ^Command_List) -> ^MTL.ComputeCommandEncoder {
 	if c.encoder_kind == .Compute {return c.compute}
 	assert(!c.in_render_pass, "rhi: compute work inside a render pass")
 	mtl_end_encoder(c)
-	// Serial dispatch: each dispatch observes the writes of the previous one.
+	dispatch: MTL.DispatchType = .Serial if c.device.serial else .Concurrent
 	if buffer, index, sampled := mtl_sample_slot(c); sampled {
 		desc := MTL.ComputePassDescriptor_computePassDescriptor()
+		MTL.ComputePassDescriptor_setDispatchType(desc, dispatch)
 		attachment := MTL.ComputePassSampleBufferAttachmentDescriptorArray_object(MTL.ComputePassDescriptor_sampleBufferAttachments(desc), 0)
 		MTL.ComputePassSampleBufferAttachmentDescriptor_setSampleBuffer(attachment, buffer)
 		MTL.ComputePassSampleBufferAttachmentDescriptor_setStartOfEncoderSampleIndex(attachment, index)
 		MTL.ComputePassSampleBufferAttachmentDescriptor_setEndOfEncoderSampleIndex(attachment, index + 1)
 		c.compute = MTL.CommandBuffer_computeCommandEncoderWithDescriptor(c.cmd, desc)
 	} else {
-		c.compute = MTL.CommandBuffer_computeCommandEncoder(c.cmd)
+		c.compute = MTL.CommandBuffer_computeCommandEncoderWithDispatchType(c.cmd, dispatch)
 	}
 	mtl_opened_encoder(c, cast(^MTL.CommandEncoder)c.compute, .Compute)
 	return c.compute
@@ -209,15 +221,31 @@ mtl_accel_encoder :: proc(c: ^Command_List) -> ^MTL.AccelerationStructureCommand
 
 // ---------------------------------------------------------------- hazards
 
-// Every resource uses MTLHazardTrackingModeTracked, so Metal inserts the
-// waits a pass needs itself, as Vulkan derives them from what the pass binds;
-// the barriers only keep the Vulkan usage rules.
-cmd_barrier_buffer :: proc(c: ^Command_List, buffer: Buffer, access: Access) {
-	if pool_get(&c.device.buffers, base.Handle(buffer)) == nil {return}
-	assert(!c.in_render_pass, "rhi: buffer barriers must be recorded outside render passes")
-}
+// Metal has no image layouts.
+@(private)
+TRACK_LAYOUTS :: false
 
-cmd_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, mip: i32 = -1) {}
+@(private)
+hazard_memory :: proc(c: ^Command_List, src, dst: Hazard_Scope) {c.barrier = true}
+
+@(private)
+hazard_image :: proc(c: ^Command_List, t: ^Mtl_Texture, old, new: Layout, src, dst: Hazard_Scope, first, count: u32) {c.barrier = true}
+
+// Builds run in encoders of their own, which Metal orders.
+@(private)
+hazard_accel_read :: proc(c: ^Command_List, accel: Accel, stages: Shader_Stages) {}
+
+// Before a dispatch: the barrier it needs against the dispatches of its
+// encoder. One against earlier encoders Metal makes itself.
+@(private)
+mtl_dispatch_barrier :: proc(c: ^Command_List) {
+	if c.barrier && c.dispatches > 0 && !c.device.serial {
+		mtl_count(c, .Barrier)
+		MTL.ComputeCommandEncoder_memoryBarrierWithScope(c.compute, {.Buffers, .Textures})
+	}
+	c.barrier = false
+	c.dispatches += 1
+}
 
 // ---------------------------------------------------------------- render passes
 
@@ -251,6 +279,7 @@ cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 		inside: bool
 		if t != nil && t.handle != nil {size, inside = attachment_extent(t.desc, a.mip, a.layer)}
 		if !inside {set_error(d, "render pass %s: its color target is not a texture or has no mip %d or layer %d", desc.name, a.mip, a.layer); return}
+		if problem := attachment_problem(t.desc, a.load, a.store); problem != "" {set_error(d, "render pass %s: color target %d: %s", desc.name, i, problem); return}
 		width = min(width, size.x)
 		height = min(height, size.y)
 		attachment := MTL.RenderPassColorAttachmentDescriptorArray_object(colors, NS.UInteger(i))
@@ -271,6 +300,7 @@ cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 		inside: bool
 		if t != nil && t.handle != nil {size, inside = attachment_extent(t.desc, desc.depth.mip, desc.depth.layer)}
 		if !inside {set_error(d, "render pass %s: its depth target is not a texture or has no mip %d or layer %d", desc.name, desc.depth.mip, desc.depth.layer); return}
+		if problem := attachment_problem(t.desc, desc.depth.load, desc.depth.store); problem != "" {set_error(d, "render pass %s: depth target: %s", desc.name, problem); return}
 		width = min(width, size.x)
 		height = min(height, size.y)
 		depth := MTL.RenderPassDescriptor_depthAttachment(rpd)
@@ -376,11 +406,14 @@ mtl_slot_set :: proc(c: ^Command_List, slot: u32, binding: Slot_Binding) {
 	c.dirty += {int(slot)}
 }
 
-cmd_bind_buffer :: proc(c: ^Command_List, slot: u32, buffer: Buffer, offset: u64 = 0, size: u64 = 0) {
+// atomic: the shaders of the slot update the buffer only with atomics, so
+// it needs no barrier against the atomic updates of the dispatches and draws
+// before it (Access.Shader_Atomic).
+cmd_bind_buffer :: proc(c: ^Command_List, slot: u32, buffer: Buffer, offset: u64 = 0, size: u64 = 0, atomic := false) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil || !binding_slot_valid(slot, .Storage_Buffer) {set_error(c.device, "invalid buffer binding at slot %d", slot); return}
 	range := size if size > 0 else b.size - offset
-	mtl_slot_set(c, slot, {set = true, buffer = buffer, offset = offset, range = range})
+	mtl_slot_set(c, slot, {set = true, buffer = buffer, offset = offset, range = range, atomic = atomic})
 }
 
 cmd_bind_transient :: proc(c: ^Command_List, slot: u32, t: Transient) {
@@ -462,7 +495,9 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 		if slot.used && !c.slots[i].set {set_error(d, "pipeline %s: slot %d is not bound", p.name, i); return false}
 	}
 	if compute {
+		hazard_dispatch(c)
 		encoder := mtl_compute_encoder(c)
+		mtl_dispatch_barrier(c)
 		if !c.pipeline_applied {
 			MTL.ComputeCommandEncoder_setComputePipelineState(encoder, p.compute)
 			c.pipeline_applied = true
@@ -500,6 +535,7 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 			if t == nil {set_error(d, "pipeline %s: slot %d holds no texture: it was destroyed or a buffer is bound there", p.name, i); return false}
 			view := mtl_texture_view(t, s.mip)
 			if view == nil {set_error(d, "pipeline %s: slot %d texture has no mip %d or no drawable", p.name, i, s.mip); return false}
+			if slot.kind == .Storage_Texture {mtl_texture_written(c, s.texture, t)}
 			if compute {
 				MTL.ComputeCommandEncoder_setTexture(c.compute, view, index)
 			} else {
@@ -531,20 +567,22 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 	}
 	c.dirty -= dirty
 	if missing := p.table - c.table; missing != {} {
-		resident := d.table_resident[:]
+		// With a residency set, only the textures that may have been written
+		// lately are declared, for Metal to order the reads after those writes.
+		resident := d.fresh_handles[:] if d.residency != nil else d.table_resident[:]
 		buffer := d.table_buffers[table_copy(c.immediate, d.slot)]
 		read := MTL.ResourceUsage{.Read}
 		if .Compute in missing {
 			MTL.ComputeCommandEncoder_setBuffer(c.compute, buffer, 0, TEXTURE_TABLE_METAL_BUFFER)
-			MTL.ComputeCommandEncoder_useResources(c.compute, resident, read)
+			if len(resident) > 0 {MTL.ComputeCommandEncoder_useResources(c.compute, resident, read)}
 		}
 		if .Vertex in missing {
 			MTL.RenderCommandEncoder_setVertexBuffer(c.render, buffer, 0, TEXTURE_TABLE_METAL_BUFFER)
-			MTL.RenderCommandEncoder_useResourcesStages(c.render, resident, read, {.StageVertex})
+			if len(resident) > 0 {MTL.RenderCommandEncoder_useResourcesStages(c.render, resident, read, {.StageVertex})}
 		}
 		if .Fragment in missing {
 			MTL.RenderCommandEncoder_setFragmentBuffer(c.render, buffer, 0, TEXTURE_TABLE_METAL_BUFFER)
-			MTL.RenderCommandEncoder_useResourcesStages(c.render, resident, read, {.StageFragment})
+			if len(resident) > 0 {MTL.RenderCommandEncoder_useResourcesStages(c.render, resident, read, {.StageFragment})}
 		}
 		c.table += missing
 	}
@@ -634,6 +672,7 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 	assert(!c.in_render_pass)
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil {return}
+	cmd_barrier_buffer(c, buffer, .Indirect_Read)
 	if !mtl_flush_bindings(c, true) {return}
 	mtl_count(c, .Indirect_Dispatch)
 	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline))
@@ -641,6 +680,43 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 }
 
 // ---------------------------------------------------------------- copies
+
+// The fills and copies of buffers of a frame as a dispatch, where a blit
+// would end the compute encoder and wait for its dispatches (B6). Between
+// frames; false for a shader without its bindings.
+words_shader_set :: proc(d: ^Device, code: ^Shader_Code) -> bool {
+	if problem := words_shader_problem(code); problem != "" {set_error(d, "%s", problem); return false}
+	pipeline := pipeline_create_compute(d, {shader = code, name = "buffer words"})
+	if pipeline == 0 {return false}
+	if d.words != 0 {pipeline_destroy(d, d.words)}
+	d.words = pipeline
+	return true
+}
+
+// A fill or copy of a frame goes as a dispatch unless the list is in a blit
+// encoder already.
+@(private)
+mtl_words_dispatch :: proc(c: ^Command_List) -> bool {
+	return !c.immediate && c.device.words != 0 && c.encoder_kind != .Blit
+}
+
+// The dispatch binds what it needs and gives the list back as it was.
+@(private)
+mtl_words :: proc(c: ^Command_List, source, target: Buffer, params: Words_Params) {
+	pipeline, slots, cull, cull_set := c.pipeline, c.slots, c.cull, c.cull_set
+	params := params
+	groups := min((params.count + WORDS_GROUP - 1) / WORDS_GROUP, WORDS_GROUPS)
+	params.stride = groups * WORDS_GROUP
+	cmd_bind_pipeline(c, c.device.words)
+	if cmd_set_constants(c, WORDS_SLOT_PARAMS, &params, size_of(params)) {
+		cmd_bind_buffer(c, WORDS_SLOT_SOURCE, source)
+		cmd_bind_buffer(c, WORDS_SLOT_TARGET, target)
+		cmd_dispatch(c, groups)
+	}
+	c.pipeline, c.slots, c.cull, c.cull_set = pipeline, slots, cull, cull_set
+	c.pipeline_applied = false
+	c.dirty = ~Mtl_Slots{}
+}
 
 // On macOS blit buffer copies need 4-byte aligned offsets and sizes.
 cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buffer, dst_offset: u64, size: u64) {
@@ -651,6 +727,7 @@ cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buf
 	if s == nil || t == nil || size == 0 {return}
 	if src_offset + size > s.length || dst_offset + size > t.length {set_error(d, "cmd_copy_buffer out of range"); return}
 	if src_offset % 4 != 0 || dst_offset % 4 != 0 || size % 4 != 0 {set_error(d, "cmd_copy_buffer needs 4-byte aligned offsets and size on Metal (source %d, destination %d, size %d)", src_offset, dst_offset, size); return}
+	if mtl_words_dispatch(c) {mtl_words(c, src, dst, {count = u32(size / 4), source = u32(src_offset / 4), target = u32(dst_offset / 4), copy = 1}); return}
 	encoder := mtl_blit_encoder(c)
 	MTL.BlitCommandEncoder_copyFromBuffer(encoder, s.handle, NS.UInteger(src_offset), t.handle, NS.UInteger(dst_offset), NS.UInteger(size))
 }
@@ -663,6 +740,7 @@ cmd_fill_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64, size: u64
 	// Same contract as Vulkan: 4-byte aligned offset and size (macOS blits).
 	if offset % 4 != 0 || size % 4 != 0 {set_error(c.device, "cmd_fill_buffer needs 4-byte aligned offset and size"); return}
 	length := min(size, b.length - offset)
+	if mtl_words_dispatch(c) {mtl_words(c, buffer, buffer, {count = u32(length / 4), value = u32(value) * 0x01010101, target = u32(offset / 4)}); return}
 	encoder := mtl_blit_encoder(c)
 	MTL.BlitCommandEncoder_fillBuffer(encoder, b.handle, NS.Range{NS.UInteger(offset), NS.UInteger(length)}, value)
 }
@@ -677,6 +755,7 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 	if b == nil || t == nil || t.handle == nil || mip >= t.desc.mip_levels {return}
 	area, inside := texture_region_resolve(t.desc, mip, region)
 	if !inside {return}
+	mtl_texture_written(c, dst, t)
 	row_bytes, rows := format_rows(t.desc.format, area.width, area.height)
 	row := NS.UInteger(row_bytes)
 	image := row * NS.UInteger(rows)
@@ -724,6 +803,7 @@ cmd_copy_texture :: proc(c: ^Command_List, src: Texture, dst: Texture, src_mip: 
 		if s.encoded == nil {set_error(d, "cmd_copy_texture: newTextureViewWithPixelFormat failed"); return}
 		source = s.encoded
 	}
+	mtl_texture_written(c, dst, t)
 	encoder := mtl_blit_encoder(c)
 	for k in 0 ..< mips {
 		from, to := src_mip + k, dst_mip + k
@@ -761,9 +841,17 @@ mtl_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
 
 // Marks the start of an interval that frame_timings reports under this name
 // once the slot completes, in a frame that wants timings. The work after the
-// mark opens an encoder of its own, whose boundary samples bound it.
+// mark opens an encoder of its own, whose boundary samples bound it, and waits
+// for the work before it to end (an event signaled and waited on in the command
+// buffer), so the overlap between passes that frames without timings allow does
+// not move one pass's time into another.
 cmd_timestamp :: proc(c: ^Command_List, name: string) {
 	if c.immediate {return}
 	f := &c.device.frames[c.device.slot]
-	if frame_passes_add(&f.recorded, name) && f.passes && !c.in_render_pass {mtl_end_encoder(c)}
+	if frame_passes_add(&f.recorded, name) && f.passes && !c.in_render_pass {
+		mtl_end_encoder(c)
+		f.mark_value += 1
+		MTL.CommandBuffer_encodeSignalEvent(c.cmd, f.marks, f.mark_value)
+		MTL.CommandBuffer_encodeWaitForEvent(c.cmd, f.marks, f.mark_value)
+	}
 }

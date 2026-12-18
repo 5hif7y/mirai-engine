@@ -59,7 +59,7 @@ Api_Timing :: struct {
 Api_Pass_Timing :: struct {
     name:[32]u8 `mirai:"text"`,
     ms:f32,
-    commands:rhi.Pass_Commands `mirai:"optional,label=Draws, indirect draws and their records, dispatches and pipeline binds the pass recorded; included when detail is true"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=Draws, indirect draws and their records, dispatches, pipeline binds and barriers the pass recorded; included when detail is true"`,
 }
 
 API_COUNTERS :: gpu.EXTENSION_COUNTER_CAPACITY
@@ -119,7 +119,7 @@ Api_Status :: struct {
     tested_kinds:Api_Kinds `mirai:"optional,label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,
     rastered_triangles:Api_Kind_Counts `mirai:"optional,label=Of the triangles of the clusters drawn two frames ago, by kind, those the raster drew: they cover a pixel center and face the eye"`,
     small_triangles:Api_Kind_Counts `mirai:"optional,label=Of the triangles of the clusters drawn two frames ago, by kind, those whose box spans less than a pixel each way: detail past what the view shows"`,
-    commands:rhi.Pass_Commands `mirai:"optional,label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds, binds that changed the pipeline and barriers"`,
     pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
     allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in the last frame, on every thread, the temporary one aside; a stable frame gives nothing"`,
     transient:Api_Transient `mirai:"optional,label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,

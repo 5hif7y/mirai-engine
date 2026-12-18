@@ -457,13 +457,13 @@ profile_live_keep :: proc "contextless" (live:^Profile_Live,submissions:[]render
             }
             pass:=&live.passes[at]
             pass.ms+=timing.ms
-            a,b:=transmute([6]u32)pass.commands,transmute([6]u32)timing.commands
+            a,b:=transmute([7]u32)pass.commands,transmute([7]u32)timing.commands
             for &v,i in a {v+=b[i]}
             pass.commands=transmute(rhi.Pass_Commands)a
         }
     }
 }
-#assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
+#assert(size_of(rhi.Pass_Commands)==7*size_of(u32))
 
 // The memory now: of the World that ran last in the frame, of the process and
 // of the device. It reads the process and asks the driver, so whoever shows

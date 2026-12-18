@@ -269,10 +269,10 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 	rhi.cmd_end_render_pass(cmd)
 }
 
-// The G-buffer from the visibility target: the depth of the Surface program
-// of each pixel, then the resolve of each program the cull saw a cluster of,
-// which runs where that depth is its own. A nested view resolves its own
-// pixels over those of its view.
+// The G-buffer from the visibility target, in one pass: the depth of the
+// Surface program of each pixel, then the resolve of each program the cull
+// saw a cluster of, which runs where that depth is its own. A nested view
+// resolves its own pixels over those of its view.
 #assert(POINTS_PROGRAM_CAPACITY < 65534, "the 16-bit program depth holds a step for each program and one for none")
 @(private)
 resolve_pass :: proc(p: ^Pass, nested: bool) {
@@ -282,11 +282,17 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 	// A nested view, whose depth is not kept, shows its programs everywhere.
 	details, detailed := program_details(r, cmd)
 	detailed &&= !nested && s.programmed_rows > 0
-	classify := rhi.Render_Pass_Desc{name = "program depth"}
-	classify.depth = {texture = t.program_depth, load = .Clear, store = .Store, clear = 0}
-	rhi.cmd_begin_render_pass(cmd, &classify)
+	targets, count := gbuffer_targets(p)
+	pass := rhi.Render_Pass_Desc{color_count = count, name = "nested view resolve" if nested else "resolve"}
+	for target, i in targets[:count] {
+		pass.colors[i] = {texture = target, load = .Load if nested else .Clear, store = .Store}
+	}
+	pass.depth = {texture = t.program_depth, load = .Clear, store = .Dont_Care, clear = 0}
+	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Program_Depth])
+		id := resolve_id(p, nested)
+		classify := [3]Pipeline_Id{.Program_Depth_Plain, .Program_Depth, .Program_Depth_Layers}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[classify[2 if p.layered else 1 if p.reflectance else 0]])
 		Classify :: struct {detailed, pad0, pad1, pad2: u32}
 		params := Classify{detailed = 1 if detailed else 0}
 		set_params(cmd, &params)
@@ -295,22 +301,11 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, details if details != 0 else r.dummy_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.depth if detailed else r.dummy_texture)
 		rhi.cmd_draw(cmd, 3)
-	}
-	rhi.cmd_end_render_pass(cmd)
-	targets, count := gbuffer_targets(p)
-	pass := rhi.Render_Pass_Desc{color_count = count, name = "nested view resolve" if nested else "resolve"}
-	for target, i in targets[:count] {
-		pass.colors[i] = {texture = target, load = .Load if nested else .Clear, store = .Store}
-	}
-	pass.depth = {texture = t.program_depth, load = .Load, store = .Dont_Care}
-	rhi.cmd_begin_render_pass(cmd, &pass)
-	if p.draw {
-		id := resolve_id(p, nested)
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 		// A nested view counts with its cull, apart.
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.scratch_buffer if nested else r.stats_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.scratch_buffer if nested else r.stats_buffer, atomic = true)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.program_draws)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.visible_moved)
 		// The decals of the view, which a nested view does not show.
@@ -1410,7 +1405,7 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 			rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.visible_moved)
 		}
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats, atomic = true) // raster_vertices.comp only counts into it
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.raster_vertices)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)

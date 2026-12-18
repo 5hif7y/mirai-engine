@@ -51,7 +51,7 @@ light_lists_record :: proc(p: ^Pass, classify: bool) -> (lists: rhi.Texture, ok:
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.light_lists)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, r.stats_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, r.stats_buffer, atomic = true)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, t.direct_tiles)
 	rhi.cmd_dispatch(cmd, groups(tiles.x, 8), groups(tiles.y, 8))
 	return t.light_lists, true

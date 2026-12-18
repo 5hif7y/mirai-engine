@@ -404,3 +404,44 @@ startup_screen_draws_ui_with_the_pipeline_made_first :: proc(t: ^testing.T) {
 	startup_screen_destroy(r)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// The fills and copies of buffers of a frame, which Metal runs as dispatches
+// of buffer_words.comp between the others (rhi.words_shader_set), set every
+// word of their ranges alone and come after what the dispatches before them
+// wrote.
+@(test)
+the_fills_and_copies_of_a_frame_reach_their_words :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 32, 32, DEFAULT_SETTINGS) {return}
+	defer fixture_destroy(&f)
+	d := f.device
+	COUNT :: 1 << 14
+	buffers: [2]rhi.Buffer
+	for &b in buffers {
+		b = rhi.buffer_create(d, {size = COUNT * 4, usage = {.Storage}, memory = .GPU, name = "words"})
+		if !testing.expect(t, b != 0, rhi.device_error(d)) {return}
+	}
+	defer for b in buffers {rhi.buffer_destroy(d, b)}
+	cmd, ok := rhi.frame_begin(d, false)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	rhi.cmd_fill_buffer(cmd, buffers[0], 0, COUNT * 4, 0xAB)
+	rhi.cmd_fill_buffer(cmd, buffers[0], 64, 64, 0x01)
+	upload, at := rhi.frame_alloc_typed(d, u32, 8)
+	if !testing.expect(t, upload != nil) {return}
+	for &word, i in upload {word = u32(i) + 100}
+	rhi.cmd_copy_buffer(cmd, at.buffer, at.offset, buffers[0], 4 * 1000, 32)
+	rhi.cmd_copy_buffer(cmd, buffers[0], 0, buffers[1], 0, COUNT * 4)
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	rhi.device_wait_idle(d)
+	words: [COUNT]u32
+	testing.expect(t, rhi.buffer_read_slice(d, buffers[1], 0, words[:]), rhi.device_error(d))
+	wrong := 0
+	for word, i in words {
+		expected := u32(0xABABABAB)
+		if i >= 16 && i < 32 {expected = 0x01010101}
+		if i >= 1000 && i < 1008 {expected = u32(i - 1000) + 100}
+		if word != expected {wrong += 1}
+	}
+	testing.expectf(t, wrong == 0, "%d of %d words differ", wrong, COUNT)
+	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(d), rhi.device_validation_message(d))
+}

@@ -333,6 +333,7 @@ Engine_Result :: struct {
     diagnostics:[]Diagnostic,
     text:string,
     seconds:f64,
+    compiles:Compile_Summary, // of the libraries and programs it compiled
 }
 
 // What the last compile of a library left. Zero: nothing of it stands, and it
@@ -602,6 +603,7 @@ engine_build :: proc(desc:Engine_Desc,allocator:=context.allocator) -> (result:E
     done.mode=desc.mode
     compiled:=make([dynamic]string,allocator)
     result=engine_build_parts(desc,&done,&compiled)
+    result.compiles=done.compiles
     result.shaders=done.shaders
     result.mode,result.restored,result.programs=done.mode,done.restored,done.programs
     result.folder=engine_paths(desc.engine_root,desc.mode,allocator,desc.defines).folder
@@ -809,7 +811,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     built:=make([]Library_Stamp,len(libraries),context.temp_allocator)
     for &library,which in built {library={plan.libraries[which].sources,plan.libraries[which].tools,against[which]}}
-    failed,ok:=engine_tasks_run(root,paths,libraries,tasks[:],&stamp,built,entries,compiled)
+    failed,ok:=engine_tasks_run(root,paths,libraries,tasks[:],&stamp,built,entries,compiled,&done.compiles)
     if len(compiled)>0 {cache_trim(workspace.cache_folder(root,ENGINE_CACHE,context.temp_allocator),ENGINE_CACHE_ENTRIES)}
     if !ok {return failed}
     done.programs=build_programs
@@ -844,10 +846,11 @@ engine_streams :: proc(paths:Engine_Paths,name:string) -> [2]string {
 // Runs the pending tasks, as many at once as compilers_at_once, each once the
 // libraries it needs stand (none where what it links against was made ahead,
 // IMPORT_LIBRARIES_AHEAD). A library that ends well is stamped as built, named in compiled
-// and kept in its entry of the shared cache. The first task that fails ends
-// the build once the ones running end.
+// and kept in its entry of the shared cache, with what its compile took
+// (engine_usage_file). The first task that fails ends the build once the ones
+// running end. summary: what the compilers took together.
 @(private)
-engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,entries:[]string,compiled:^[dynamic]string) -> (failed:Engine_Result,ok:bool) {
+engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,entries:[]string,compiled:^[dynamic]string,summary:^Compile_Summary) -> (failed:Engine_Result,ok:bool) {
     if os.make_directory_all(paths.work)!=nil && !os.is_dir(paths.work) {return engine_fail(.Write_Failed,paths.work,""),false}
     limit:=compilers_at_once()
     ok=true
@@ -869,6 +872,7 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
             }
             task.state=.Running
             running+=1
+            compile_summary_change(summary,1)
         }
         if running==0 {break}
         waited:=false
@@ -885,10 +889,13 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
                 }
                 continue
             }
+            usage:=compile_usage_of(&task.compile)
+            compile_summary_end(summary,task.name,usage,compiled.allocator)
             diagnostics,text,failure,_:=compile_end(&task.compile,state.exit_code)
             if failure==.None && !engine_publish(&task) {failure=.Output_Locked}
             if failure==.None {
                 task.state=.Done
+                compile_usage_write(engine_usage_file(paths,task.name),usage)
                 if which:=task.compile.library;ok && which>=0 {
                     stamp.libraries[which]=built[which]
                     _=engine_stamp_write(paths.stamp,stamp^,libraries)
@@ -909,6 +916,13 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
         }
     }
     return
+}
+
+// Where what the last compile of a task of the engine took is kept.
+@(private)
+engine_usage_file :: proc(paths:Engine_Paths,task:string) -> string {
+    name,_:=strings.replace_all(task," ","-",context.temp_allocator)
+    return project.path(paths.work,fmt.tprintf("%s.usage",name),allocator=context.temp_allocator)
 }
 
 // The compiler's command for a library of the engine: its own packages from

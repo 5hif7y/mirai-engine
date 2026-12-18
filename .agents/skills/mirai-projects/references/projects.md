@@ -168,8 +168,12 @@ otherwise); the project library holds only the generated world.
   [engine declarations](#engine-binaries), compiler, and flags. Windows builds import libs upfront
   via `lld-link` so all libraries compile in parallel; macOS/Linux compile in dependency order up
   to `compilers_at_once()` (`MIRAI_COMPILERS`).
-  The project editor depends on the game library when its packages import game code.
-  A blank import counts. Unreadable sources keep the dependency.
+- **Compile usage:** each compiled library keeps `{wall, cpu, peak}` of its last compile in
+  `<id>.usage` beside its stamp (engine: `.mirai/engine/<mode>/work/<task>.usage`;
+  `Compile_Usage`, `cook/build/compile_usage.odin`). `mirai build` prints one `Compilers of ...`
+  line per phase: compiles, processor time, largest peak, time at each count of compilers at once
+  and the longest compile. The project editor depends on the game library when its packages import
+  game code. A blank import counts. Unreadable sources keep the dependency.
 - **Shared cache:** `<main>/.mirai/cache/plugins/` (`PLUGIN_CACHE_ENTRIES` LRU) shares engine
   plugin libs across projects/worktrees when `build.debug` is false, and
   `<main>/.mirai/cache/targets/` the project library across folders with the same sources

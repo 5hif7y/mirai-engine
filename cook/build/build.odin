@@ -111,6 +111,7 @@ Result :: struct {
     bindings:[]string,        // the Odin bindings of the Slang sources written again before the compile (shader_bindings_write)
     bindings_problem:string,  // why they could not be: the compile reads them as they were, and the shaders say what failed
     seconds:f64,
+    compiles:Compile_Summary, // what its compilers took together
 }
 
 Job :: struct {
@@ -626,6 +627,7 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
         job_fail(job,.Compiler_Failed)
         return false
     }
+    compile_summary_change(&job.result.compiles,1)
     append(&job.compiles,running)
     return true
 }
@@ -945,12 +947,24 @@ job_advance :: proc(job:^Job,wait:bool) -> bool {
         }
         compile:=job.compiles[i]
         ordered_remove(&job.compiles,i)
+        job_usage_take(job,&compile)
         if compile.library<0 && job.action!=.Build {job_probe_finish(job,&compile,state.exit_code)}
         else if compile.library<0 {job_finish(job,&compile,state.exit_code)}
         else {job_plugin_finish(job,compile,state.exit_code)}
     }
     job_schedule(job)
     return job.result.status!=.Running
+}
+
+// Counts what an ended compiler of the job took, and keeps it beside the stamp
+// of its library unless it failed or linked again.
+@(private)
+job_usage_take :: proc(job:^Job,compile:^Compile) {
+    usage:=compile_usage_of(compile)
+    name:=job.plugins[compile.library].family if compile.library>=0 else os.base(job.published)
+    compile_summary_end(&job.result.compiles,name,usage,virtual.arena_allocator(&job.arena))
+    if compile.relink || compile.process.state.exit_code!=0 || job.action!=.Build {return}
+    compile_usage_write(compile_usage_file(job.plugins[compile.library].stamp if compile.library>=0 else job.stamp_file),usage)
 }
 
 // Where a build of the target leaves its output: the library, or the

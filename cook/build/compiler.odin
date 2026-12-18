@@ -445,6 +445,7 @@ Compile :: struct {
     library:int,       // of a job: a plugin library, -1 its target; of the engine: a library, -1 a program
     folder:string,     // of a library: where its objects stay (relink.odin)
     relink:bool,       // it links again the objects of folder
+    started:time.Tick,
 }
 
 // Starts a compiler with its streams going to their files, in the root of the
@@ -465,6 +466,7 @@ compile_start :: proc(c:^Compile,root:string,command:[]string,environment:[]stri
     os.close(streams[0]);os.close(streams[1])
     if error!=nil {return false}
     c.process=process
+    c.started=time.tick_now()
     return true
 }
 

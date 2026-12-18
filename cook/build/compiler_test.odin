@@ -257,3 +257,38 @@ foreign import __mirai "../lib/plugin-a-runtime-minimal-8ed57662.lib"
         previous=got
     }
 }
+
+// What a compile took reads back as it was written; a file that is not three
+// counts reads as nothing.
+@(test)
+the_usage_of_a_compile_reads_back_and_a_damaged_one_reads_as_none :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"compile-usage")
+    if folder=="" {return}
+    stamp:=project.path(folder,"plugin-fog-editor-none.stamp",allocator=context.temp_allocator)
+    file:=compile_usage_file(stamp)
+    testing.expect_value(t,file,project.path(folder,"plugin-fog-editor-none.usage",allocator=context.temp_allocator))
+    usage:=Compile_Usage{wall=1600*time.Millisecond,cpu=2100*time.Millisecond,peak=900<<20}
+    compile_usage_write(file,usage)
+    read,ok:=compile_usage_read(file)
+    testing.expect(t,ok)
+    testing.expect_value(t,read,usage)
+    for text in ([]string{"","1 2","1 2 3 4","1 -2 3","a b c","99999999999999999999 1 1"}) {
+        if !testing.expect(t,os.write_entire_file(file,text)==nil) {return}
+        _,damaged_ok:=compile_usage_read(file)
+        testing.expectf(t,!damaged_ok,"%q reads as a usage",text)
+    }
+}
+
+// The line of a build says the time at each number of compilers at once and
+// its longest compile; none is said for a build that compiled nothing.
+@(test)
+the_summary_of_the_compilers_says_the_time_at_each_count_and_the_longest :: proc(t:^testing.T) {
+    testing.expect_value(t,compile_summary_text({},context.temp_allocator),"")
+    s:Compile_Summary
+    s.count,s.cpu,s.peak=3,9*time.Second,3<<29
+    s.at[1],s.at[4],s.at[COMPILES_COUNTED]=2*time.Second,1500*time.Millisecond,time.Second
+    s.at[2]=10*time.Millisecond
+    s.longest,s.longest_name=4800*time.Millisecond,"plugin-physics-runtime-none"
+    testing.expect_value(t,compile_summary_text(s,context.temp_allocator),
+        "3 compiles, 9.0 s of processor, peak 1.5 GiB; at once 1: 2.0 s, 4: 1.5 s, 32+: 1.0 s; longest plugin-physics-runtime-none 4.8 s")
+}

@@ -44,6 +44,7 @@ Programs_Publication :: struct {
     serial:u64,               // publications that ended, published or not
     failed:bool,              // the last one failed: message says why
     message:string,
+    failures:string,          // the programs and stages the last one published without, or with their last code, and why (build.Shaders_Result.failed)
     previews:[dynamic]string, // the programs the previews of the editor drew: compiled for them too
     tried:[dynamic]Program_Tried, // the other uses a draw missed and a publication looked for in the files
 }
@@ -206,6 +207,8 @@ programs_poll :: proc(s:^Session) {
             if p.preview==0 || (!host.app_shaders_loading(s.app,p.preview) && s.app.shaders.published<p.preview) {p.preview=p.whole}
         }
         programs_finish(s,result.status==.Failed,result.message)
+        delete(p.failures)
+        p.failures=strings.clone(result.failed)
         if result.failed!="" {
             log.errorf("programs and stages left out of the shaders or kept as they were, the others were published:\n%s",result.failed)
             notify(s,"Some shaders failed; the others were published")
@@ -227,6 +230,7 @@ programs_cancel :: proc(s:^Session) {
     }
     if p.project!=nil {project.close(p.project);free(p.project)}
     delete(p.message)
+    delete(p.failures)
     for name in p.previews {delete(name)}
     delete(p.previews)
     for each in p.tried {delete(each.program)}

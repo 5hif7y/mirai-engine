@@ -363,6 +363,7 @@ programs_wait :: proc(s:^Session,seconds:f64,viewport:=false) -> (ok:bool,messag
     }
     pub:=&s.build.programs
     if pub.failed {return false,fmt.tprintf("the programs of the project could not be published: %s",pub.message)}
+    if pub.failures!="" {return false,fmt.tprintf("the others were published, and these shaders failed:\n%s",pub.failures)}
     load:=pub.preview
     if viewport {
         if s.app.renderer!=nil && pub.refused {

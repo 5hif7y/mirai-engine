@@ -244,8 +244,8 @@ the_room_of_compiles_has_the_cores_and_the_memory_less_the_reserve :: proc(t:^te
 }
 
 // A compile starts while a core is free, the charges of those running and its
-// own fit in the budget and the memory available holds what they have not
-// taken yet; one always runs, one that runs again alone runs with none beside
+// own fit in the budget and the memory available holds its charge and that of
+// those that hold nothing yet; one always runs, one that runs again alone runs with none beside
 // it, and those behind one that waits pass it at most cores times.
 @(test)
 compiles_start_by_the_memory_they_are_expected_to_take :: proc(t:^testing.T) {
@@ -264,8 +264,9 @@ compiles_start_by_the_memory_they_are_expected_to_take :: proc(t:^testing.T) {
         {"a core each",{cores=2,budget=64*GIB},{{GIB,GIB},{GIB,GIB}},GIB,64*GIB,true,false,false,0},
         {"within the budget",{cores=8,budget=6*GIB},{{2*GIB,2*GIB},{2*GIB,2*GIB}},2*GIB,64*GIB,true,false,true,0},
         {"past the budget",{cores=8,budget=6*GIB},{{2*GIB,2*GIB},{2*GIB,2*GIB}},3*GIB,64*GIB,true,false,false,0},
-        {"what is not taken yet counts",{cores=8},{{2*GIB,0}},2*GIB,6*GIB-1,true,false,false,0},
-        {"what is taken is in what is available",{cores=8},{{2*GIB,2*GIB}},2*GIB,4*GIB,true,false,true,0},
+        {"one that holds nothing yet counts its charge",{cores=8},{{2*GIB,0}},2*GIB,6*GIB-1,true,false,false,0},
+        {"what one holds is out of what is available",{cores=8},{{2*GIB,GIB/2}},2*GIB,4*GIB,true,false,true,0},
+        {"its own charge fits in what is available",{cores=8},{{2*GIB,GIB}},2*GIB,4*GIB-1,true,false,false,0},
         {"unknown memory",{cores=8},{{2*GIB,0}},2*GIB,0,true,false,true,0},
         {"passes the head",{cores=4,skips=1},{{GIB,GIB}},GIB,64*GIB,false,false,true,2},
         {"passed the head enough",{cores=4,skips=4},{{GIB,GIB}},GIB,64*GIB,false,false,false,4},

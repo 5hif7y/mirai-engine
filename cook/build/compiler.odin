@@ -92,8 +92,9 @@ physical_cores :: proc() -> int {
 // What lets a compile of a library start beside those that run: a core for
 // each and the memory they are expected to hold at once (charge: the peak
 // of its last compile, Compile_Usage, or COMPILER_MEMORY_EACH) within budget,
-// and within what the machine has available now, where what a running one
-// has not taken yet of its charge counts as taken. One always runs.
+// and its charge within what the machine has available now less
+// COMPILER_MEMORY_RESERVE, where one that started and holds nothing yet
+// counts its charge as taken. One always runs.
 Compile_Room :: struct {
     cores:int,
     budget:i64, // bytes: the physical memory less COMPILER_MEMORY_RESERVE; 0 when unknown
@@ -140,7 +141,8 @@ compile_room_admits :: proc(room:^Compile_Room,running:[]Compile_Held,charge,ava
         charged,pending:=charge,charge
         for each in running {
             charged+=each.charge
-            pending+=max(each.charge-each.held,0)
+            // Once it holds memory, what it holds is out of what is available.
+            if each.held<=0 {pending+=each.charge}
         }
         admitted=(room.budget<=0 || charged<=room.budget) && (available<=0 || available-COMPILER_MEMORY_RESERVE-pending>=0)
     }

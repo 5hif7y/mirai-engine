@@ -119,37 +119,54 @@ a_plugin_library_is_the_same_in_every_project :: proc(t:^testing.T) {
     }
 }
 
-// On Windows what links against a library links against an import library
-// made from the module definition declare writes, before the library
-// compiles: it names the file the library is published as and what it
-// exports, and the library, here under a folder with spaces, compiles
-// without one of its own.
+// What links against a plugin library links against a stub made from the
+// module definition declare writes, before the library compiles: it names the
+// file the library is published as and what it exports. A program linked
+// against the stub calls into the library once it is there; the library, here
+// under a folder with spaces, leaves no import library of its own.
 @(test)
-a_plugin_library_is_linked_against_an_import_library_made_ahead :: proc(t:^testing.T) {
-    when IMPORT_LIBRARIES_AHEAD {
-        context.allocator=context.temp_allocator
-        root:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
-        compiler,found:=compiler_find(root,context.temp_allocator)
-        if !testing.expect(t,found,"no Odin compiler") {return}
-        folder:=base.test_folder(t,"plugin-spaces")
-        if folder=="" {return}
-        sources:=project.path(folder,"a folder","plugins")
-        testing.expect(t,base.make_directory_all(project.path(sources,"thing/runtime"))==nil)
-        testing.expect(t,os.write_entire_file(project.path(sources,"thing/runtime/answer.odin"),"package thing\n\nanswer :: proc() -> i32 {return 42}\n")==nil)
-        lib:=Plugin_Library{name="thing",path="thing/runtime",packages={"thing/runtime"},root=sources,file="plugin-thing-runtime-minimal-00000001",
-            stage=project.path(folder,"a folder","minimal","stage-thing-runtime"),linked=project.path(folder,"a folder","lib","plugin-thing-runtime-minimal-00000001.lib")}
-        testing.expect(t,base.make_directory_all(project.path(folder,"a folder","lib"))==nil)
-        if failed:=plugin_library_prepare(&lib,nil);!testing.expectf(t,len(failed)==0,"%v",failed) {return}
-        testing.expect_value(t,import_libraries_make(compiler,{{plugin_definition(&lib),lib.linked}}),"")
-        import_library,read:=os.read_entire_file(lib.linked,context.temp_allocator)
-        testing.expect(t,read==nil && strings.contains(string(import_library),"plugin-thing-runtime-minimal-00000001.dll") && strings.contains(string(import_library),"plugins.thing.runtime.answer"),"the import library names the published file and what it exports")
-        staged:=project.path(folder,"a folder","staged.dll")
-        command:=plugin_command(&lib,compiler,root,lib.stage,staged,{"-build-mode:dll","-o:minimal"})
-        memory,_:=compiler_memory()
-        state,_,errors,error:=subprocess.exec({command=command,env=child_environment(root,context.temp_allocator)},context.temp_allocator,{memory=memory})
-        if !testing.expectf(t,error==nil && state.exit_code==0,"the library does not link:\n%s",string(errors)) {return}
-        testing.expect(t,os.is_file(staged) && !os.is_file(project.path(folder,"a folder","staged.lib")),"the library leaves no import library of its own")
-    }
+a_plugin_library_is_linked_against_a_stub_made_ahead :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
+    compiler,found:=compiler_find(root,context.temp_allocator)
+    if !testing.expect(t,found,"no Odin compiler") {return}
+    folder:=base.test_folder(t,"plugin-spaces")
+    if folder=="" {return}
+    sources:=project.path(folder,"a folder","plugins")
+    libraries:=project.path(folder,"a folder","lib")
+    testing.expect(t,base.make_directory_all(project.path(sources,"thing/runtime"))==nil && base.make_directory_all(libraries)==nil)
+    testing.expect(t,os.write_entire_file(project.path(sources,"thing/runtime/answer.odin"),"package thing\n\nanswer :: proc() -> i32 {return 42}\n")==nil)
+    file:="plugin-thing-runtime-minimal-00000001"
+    lib:=Plugin_Library{name="thing",path="thing/runtime",packages={"thing/runtime"},root=sources,file=file,
+        stage=project.path(folder,"a folder","minimal","stage-thing-runtime"),linked=project.path(libraries,plugin_stub_file(file)),
+        library=project.path(libraries,project.library_file(file))}
+    if failed:=plugin_library_prepare(&lib,nil);!testing.expectf(t,len(failed)==0,"%v",failed) {return}
+    testing.expect_value(t,plugin_stubs_make(compiler,{{plugin_definition(&lib),lib.linked,lib.library}}),"")
+    stub,read:=os.read_entire_file(lib.linked,context.temp_allocator)
+    name:=strings.concatenate({file,".dll"}) when ODIN_OS==.Windows else project.library_file(file)
+    testing.expect(t,read==nil && strings.contains(string(stub),name) && strings.contains(string(stub),"plugins.thing.runtime.answer"),"the stub names the published file and what it exports")
+
+    // A program links against the stub before the library is built.
+    program:=project.path(folder,"program")
+    testing.expect(t,base.make_directory_all(program)==nil)
+    testing.expect(t,os.write_entire_file(project.path(program,"main.odin"),"package main\n\nimport \"core:os\"\nimport thing \"plugins:thing/runtime\"\n\nmain :: proc() {os.exit(int(thing.answer()))}\n")==nil)
+    executable:=project.path(libraries,strings.concatenate({"program",project.EXECUTABLE_SUFFIX}))
+    command:=make([dynamic]string)
+    append(&command,compiler,"build",program,fmt.tprintf("-collection:plugins=%s",project.path(folder,"a folder","minimal","decl")),fmt.tprintf("-out:%s",executable),"-o:minimal")
+    when ODIN_OS==.Linux {linker_flags_append(&command,"-Wl,-rpath,$ORIGIN")}
+    else when ODIN_OS==.Darwin {linker_flags_append(&command,"-Wl,-rpath,@executable_path")}
+    memory,_:=compiler_memory()
+    built,_,built_errors,built_error:=subprocess.exec({command=command[:],env=child_environment(root,context.temp_allocator)},context.temp_allocator,{memory=memory})
+    if !testing.expectf(t,built_error==nil && built.exit_code==0,"the program does not link against the stub:\n%s",string(built_errors)) {return}
+
+    staged:=project.path(folder,"a folder",strings.concatenate({"staged",project.LIBRARY_SUFFIX}))
+    library_command:=plugin_command(&lib,compiler,root,lib.stage,staged,{"-build-mode:dll","-o:minimal"})
+    state,_,errors,error:=subprocess.exec({command=library_command,env=child_environment(root,context.temp_allocator)},context.temp_allocator,{memory=memory})
+    if !testing.expectf(t,error==nil && state.exit_code==0,"the library does not link:\n%s",string(errors)) {return}
+    testing.expect(t,!os.is_file(project.path(folder,"a folder","staged.lib")),"the library leaves no import library of its own")
+    testing.expect(t,os.rename(staged,lib.library)==nil)
+    ran,_,_,ran_error:=subprocess.exec({command={executable}},context.temp_allocator)
+    testing.expectf(t,ran_error==nil && ran.exit_code==42,"the program calls into the library: %v %v",ran_error,ran.exit_code)
 }
 
 // An engine of a test with a core and a plugin whose runtime part has a
@@ -481,12 +498,10 @@ an_any_of_a_type_of_what_links_against_a_library_formats_where_it_is_called :: p
     testing.expect_value(t,string(printed),"a Cancel of Request{kind = \"Section\", at = 7}, 42")
 }
 
-// The libraries of plugins compile at once, each as soon as what it links
-// against is there: on Windows the import libraries made ahead, so all of
-// them start together; elsewhere the libraries, so one that depends on
-// another waits for it, and one that does not starts beside it.
+// The libraries of plugins compile at once: what links against one links
+// against its stub, made ahead.
 @(test)
-a_plugin_library_compiles_once_those_it_links_against_are_published :: proc(t:^testing.T) {
+plugin_libraries_compile_at_once_against_their_stubs :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     repository:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
     compiler,found:=compiler_find(repository,context.temp_allocator)
@@ -527,9 +542,8 @@ a_plugin_library_compiles_once_those_it_links_against_are_published :: proc(t:^t
     for &charge in job.plugin_charge {charge=1<<20}
     job_plugins_start(job)
     testing.expect(t,running(job,base_index) && running(job,lone_index),"what depends on nothing that is not published starts at once")
-    testing.expect(t,running(job,middle_index)==IMPORT_LIBRARIES_AHEAD,"a library waits for the one it links against unless what it links was made ahead")
+    testing.expect(t,running(job,middle_index),"a library compiles beside the one it links against")
     for len(job.compiles)>0 {
-        if running(job,middle_index) && !IMPORT_LIBRARIES_AHEAD {testing.expect(t,job.plugin_published[base_index],"it starts once that one is published")}
         compile:=job.compiles[0]
         ordered_remove(&job.compiles,0)
         state,_:=subprocess.wait(&compile.process)
@@ -589,8 +603,6 @@ read :: proc() -> i32 {return data.answer()}
         desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev}
         if !testing.expect_value(t,job_plugins_plan(job,&p,desc),Failure.None) {return}
         if !testing.expect_value(t,len(job.plugins),2) {return}
-        ready:=IMPORT_LIBRARIES_AHEAD || c.tool==independent || job.plugin_published[0]
-        testing.expect_value(t,job_plugin_ready(job,1),ready)
         job.project_started=true
         job_plugins_start(job)
         for len(job.compiles)>0 {job_advance(job,true)}

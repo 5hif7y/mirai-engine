@@ -440,7 +440,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     job.engine_decl=strings.clone(engine.decl,a)
     declared:=declared_read(engine.declared,context.temp_allocator)
     complete:=true
-    made:=make([dynamic][2]string,context.temp_allocator)
+    made:=make([dynamic]Stub_Made,context.temp_allocator)
     // Packages that went to another library (plugin_libraries_built) have the
     // declarations the last library they were in wrote.
     cut:=plugins_cut(job.plugins)
@@ -449,7 +449,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
         plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
         saved,_,stamped:=stamp_read(lib.stamp)
-        stands:=!desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library)
+        stands:=!desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library) && base.is_file(lib.linked)
         if stands && !moved {
             job.plugin_published[i]=true
             if !plugin_library_declared(&lib,&declared) {complete=false}
@@ -473,7 +473,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
             job.plugin_published[i]=true
             continue
         }
-        append(&made,[2]string{plugin_definition(&lib),lib.linked})
+        append(&made,Stub_Made{plugin_definition(&lib),lib.linked,lib.library})
         // Another checkout built it from the same sources: its declarations
         // are the ones just written, and the library is copied.
         if !desc.force && job.plugin_cache && job_plugin_restore(job,i) {continue}
@@ -491,7 +491,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     if complete && desc.action==.Build {
         job.against=declared_world(p.root,{job.engine_decl,folders[0],folders[1]},base.is_file(engine.declared),job.plugins,declared,parsed,a)
     }
-    if failed:=import_libraries_make(job.compiler,made[:]);failed!="" {
+    if failed:=plugin_stubs_make(job.compiler,made[:]);failed!="" {
         job.result.text=fmt.aprintf("%s could not be made from its module definition",failed,allocator=a)
         return .Write_Failed
     }
@@ -552,15 +552,15 @@ job_plugin_stamp :: proc(job:^Job,index:int) {
     plugin_library_retire(job.root,lib)
 }
 
-// Starts the compiles of the plugin libraries whose dependencies stand, as the
-// room admits them, and then the target: once they all stand, or with
-// them when it links against import libraries made ahead (a build).
+// Starts the compiles of the plugin libraries as the room admits them, and
+// then the target: with them in a build, since everything links against the
+// stubs made ahead (stubs.odin); once they all stand otherwise.
 @(private)
 job_schedule :: proc(job:^Job) -> ^Job {
     if job.result.status!=.Running {return job}
     job_plugins_start(job)
     if job.result.status!=.Running || len(job.plugin_queue)>0 {return job}
-    if !job.project_started && (len(job.compiles)==0 || IMPORT_LIBRARIES_AHEAD && job.action==.Build) {
+    if !job.project_started && (len(job.compiles)==0 || job.action==.Build) {
         job.project_started=true
         return job_project_start(job)
     }
@@ -569,9 +569,8 @@ job_schedule :: proc(job:^Job) -> ^Job {
     return job
 }
 
-// In the order of the queue (job_plugins_order), each that is ready starts
-// when the room admits it (compile_room_admits); a link again, up to
-// link_limit at once.
+// In the order of the queue (job_plugins_order), each starts when the room
+// admits it (compile_room_admits); a link again, up to link_limit at once.
 @(private)
 job_plugins_start :: proc(job:^Job) {
     held:=make([dynamic]Compile_Held,context.temp_allocator)
@@ -585,10 +584,6 @@ job_plugins_start :: proc(job:^Job) {
     head:=true
     for i:=0;i<len(job.plugin_queue); {
         index:=job.plugin_queue[i]
-        if !job_plugin_ready(job,index) {
-            i+=1
-            continue
-        }
         if job.plugin_relink[index] {
             if len(job.compiles)>0 && (linking>=job.link_limit || job.room.alone) {
                 i+=1
@@ -611,22 +606,6 @@ job_plugins_start :: proc(job:^Job) {
         ordered_remove(&job.plugin_queue,0)
         _=job_plugin_spawn(job,index)
     }
-}
-
-// Whether every library a plugin library links against is published, or
-// what it links against was made ahead.
-@(private)
-job_plugin_ready :: proc(job:^Job,index:int) -> bool {
-    when IMPORT_LIBRARIES_AHEAD {return true}
-    lib:=&job.plugins[index]
-    for &other,i in job.plugins {
-        if i==index || job.plugin_published[i] {continue}
-        needs:=lib.project_needs if other.project else lib.needs
-        for path in other.packages {
-            if slice.contains(needs,path) {return false}
-        }
-    }
-    return true
 }
 
 @(private)

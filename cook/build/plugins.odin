@@ -321,7 +321,7 @@ plugin_library_name :: proc(root:string,lib:^Plugin_Library,hash:u64,allocator:=
 	libraries:=plugins_libraries_folder(root,context.temp_allocator)
 	lib.file=fmt.aprintf("%s-%08x",lib.family,u32(hash~(hash>>32)),allocator=allocator)
 	lib.library=project.path(libraries,project.library_file(lib.file,context.temp_allocator),allocator=allocator)
-	lib.linked=project.path(libraries,library_import_file(lib.file,context.temp_allocator),allocator=allocator)
+	lib.linked=project.path(libraries,plugin_stub_file(lib.file,context.temp_allocator),allocator=allocator)
 }
 
 // Removes the libraries of the family of lib that are not lib: those of
@@ -561,10 +561,11 @@ plugin_library_prepare :: proc(lib:^Plugin_Library,defines:[]string,parsed:^Pars
 	return nil
 }
 
-// The module definition its import library is made from (import_libraries_make).
+// The module definition its stub is made from (plugin_stubs_make), one per
+// family: what it names changes with every build.
 @(private)
 plugin_definition :: proc(lib:^Plugin_Library) -> string {
-	return project.path(lib.stage,fmt.tprintf("%s.def",lib.file),allocator=context.temp_allocator)
+	return project.path(lib.stage,fmt.tprintf("%s.def",lib.family),allocator=context.temp_allocator)
 }
 
 // The compiler's command for a library, which writes it to staged.
@@ -610,7 +611,7 @@ plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engin
 		saved,_,stamped:=stamp_read(lib.stamp)
 		hash,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared,parsed)
 		plugin_library_name(p.root,&lib,hash,context.temp_allocator)
-		if !stamped || !base.is_file(lib.library) || saved!=hash {return false}
+		if !stamped || !base.is_file(lib.library) || !base.is_file(lib.linked) || saved!=hash {return false}
 		plugin_library_declared(&lib,&declared)
 	}
 	return true

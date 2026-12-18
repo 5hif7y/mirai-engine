@@ -196,6 +196,51 @@ rhi_buffer_round_trip_and_compute :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// Dispatches of one frame that each read what the one before wrote, after a
+// fill, see every write: the tracker orders them however the backend runs
+// the dispatches of a list (Metal: concurrently within an encoder). Each
+// invocation reads what the last invocations before it wrote.
+@(test)
+rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	COUNT :: 1 << 16
+	LINKS :: 12
+	buffers: [2]rhi.Buffer
+	for &b in buffers {
+		b = rhi.buffer_create(d, {size = COUNT * size_of(u32), usage = {.Storage}, memory = .GPU, name = "chain"})
+		if !testing.expect(t, b != 0, rhi.device_error(d)) {return}
+	}
+	defer for b in buffers {rhi.buffer_destroy(d, b)}
+	pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("chain.comp"), name = "chain"})
+	if !testing.expect(t, pipeline != 0, rhi.device_error(d)) {return}
+	defer rhi.pipeline_destroy(d, pipeline)
+	Params :: struct {count, rounds, pad0, pad1: u32}
+	for frame in 0 ..< 2 {
+		cmd, ok := rhi.frame_begin(d)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		// The second frame starts again from what the first left.
+		rhi.cmd_fill_buffer(cmd, buffers[0], 0, COUNT * size_of(u32), 0)
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		for link in 0 ..< LINKS {
+			params := Params{count = COUNT, rounds = 4096}
+			rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+			rhi.cmd_bind_buffer(cmd, 1, buffers[link % 2])
+			rhi.cmd_bind_buffer(cmd, 2, buffers[(link + 1) % 2])
+			rhi.cmd_dispatch(cmd, COUNT / 64)
+		}
+		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
+		rhi.device_wait_idle(d)
+		result: [COUNT]u32
+		testing.expect(t, rhi.buffer_read_slice(d, buffers[LINKS % 2], 0, result[:]), rhi.device_error(d))
+		wrong := 0
+		for value in result {if value != LINKS {wrong += 1}}
+		testing.expectf(t, wrong == 0, "frame %d: %d of %d elements missed a write of the chain", frame, wrong, COUNT)
+	}
+	expect_clean(t, d)
+}
+
 // One code serves the pipelines of each set of its constants, which the
 // driver compiles it with; a constant it does not declare makes no pipeline.
 @(test)
@@ -483,6 +528,75 @@ rhi_storage_image_after_upload_and_frames :: proc(t: ^testing.T) {
 	rhi.sampler_destroy(d, sampler)
 	rhi.texture_destroy(d, source)
 	rhi.texture_destroy(d, target)
+	expect_clean(t, d)
+}
+
+// A texture of the table that a dispatch writes is read through the table
+// after that write, in another encoder of its frame (after a copy) or in the
+// same one, and in the frame after it.
+@(test)
+rhi_a_table_read_sees_what_a_dispatch_of_its_frame_wrote :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	SIZE :: 16
+	ENTRY :: 5
+	sources: [2]rhi.Texture
+	for &source, k in sources {
+		source = rhi.texture_create(d, {width = SIZE, height = SIZE, format = .RGBA8_Unorm, usage = {.Sampled}, name = "source"})
+		pixels: [SIZE * SIZE * 4]u8
+		for i in 0 ..< SIZE * SIZE {pixels[i * 4] = 100 if k == 0 else 50; pixels[i * 4 + 3] = 255}
+		testing.expect(t, rhi.texture_upload(d, source, pixels[:], SIZE * 4), rhi.device_error(d))
+	}
+	target := rhi.texture_create(d, {width = SIZE, height = SIZE, format = .RGBA16_Float, usage = {.Storage, .Sampled}, name = "written"})
+	point := rhi.sampler_create(d, {filter = .Nearest, name = "point"})
+	image := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("image.comp"), name = "image"})
+	table := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("table.comp"), name = "table"})
+	queries := rhi.buffer_create(d, {size = 8 * size_of([4]f32), usage = {.Storage}, name = "queries"})
+	results := rhi.buffer_create(d, {size = 8 * size_of([4]f32), usage = {.Storage}, name = "results"})
+	scratch := rhi.buffer_create(d, {size = 64, usage = {.Storage}, name = "scratch"})
+	defer {
+		for source in sources {rhi.texture_destroy(d, source)}
+		rhi.texture_destroy(d, target)
+		rhi.sampler_destroy(d, point)
+		rhi.pipeline_destroy(d, image)
+		rhi.pipeline_destroy(d, table)
+		for b in ([]rhi.Buffer{queries, results, scratch}) {rhi.buffer_destroy(d, b)}
+	}
+	if !testing.expect(t, target != 0 && image != 0 && table != 0 && queries != 0 && results != 0 && scratch != 0, rhi.device_error(d)) {return}
+	input: [8][4]f32
+	for &q in input {q = {0.5, 0.5, ENTRY, 0}}
+	testing.expect(t, rhi.buffer_upload_slice(d, queries, 0, input[:]), rhi.device_error(d))
+	write :: proc(cmd: ^rhi.Command_List, image: rhi.Pipeline, source, target: rhi.Texture, point: rhi.Sampler) {
+		rhi.cmd_bind_pipeline(cmd, image)
+		rhi.cmd_bind_texture(cmd, IMAGE_SOURCE_SLOT, source)
+		rhi.cmd_bind_sampler(cmd, 1, point)
+		rhi.cmd_bind_texture(cmd, 2, target)
+		rhi.cmd_dispatch(cmd, SIZE / 8, SIZE / 8)
+		rhi.cmd_barrier_texture(cmd, target, .Shader_Read)
+	}
+	cmd, ok := rhi.frame_begin(d)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	write(cmd, image, sources[0], target, point)
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	testing.expect(t, rhi.texture_table_set(d, ENTRY, target), rhi.device_error(d))
+	Case :: struct {source: int, copy_between: bool, expected: f32}
+	for c, frame in ([]Case{{1, true, 100.0 / 255}, {0, false, 200.0 / 255}, {1, false, 100.0 / 255}}) {
+		cmd, ok = rhi.frame_begin(d)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		write(cmd, image, sources[c.source], target, point)
+		if c.copy_between {rhi.cmd_fill_buffer(cmd, scratch, 0, 64, 0)}
+		rhi.cmd_bind_pipeline(cmd, table)
+		rhi.cmd_bind_sampler(cmd, 2, point)
+		rhi.cmd_bind_buffer(cmd, 3, queries)
+		rhi.cmd_bind_buffer(cmd, 4, results)
+		rhi.cmd_dispatch(cmd, 1)
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		rhi.device_wait_idle(d)
+		output: [8][4]f32
+		testing.expect(t, rhi.buffer_read_slice(d, results, 0, output[:]), rhi.device_error(d))
+		testing.expectf(t, abs(output[0].r - c.expected) < 0.01, "frame %d: the table read %v, not what the dispatch wrote (%f)", frame, output[0], c.expected)
+	}
 	expect_clean(t, d)
 }
 
@@ -1115,13 +1229,20 @@ rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
 		{"compute", {dispatches = 2, indirect_dispatches = 1}},
 		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1}},
 	}
+	// Barriers differ by backend: the dispatches after the first of "compute"
+	// write what the one before wrote, which takes one on both.
 	if testing.expect_value(t, len(timings), len(want)) {
 		for w, i in want {
 			testing.expect_value(t, timings[i].name, w.name)
-			testing.expect_value(t, timings[i].commands, w.commands)
+			commands := timings[i].commands
+			commands.barriers = 0
+			testing.expect_value(t, commands, w.commands)
 		}
+		testing.expectf(t, timings[0].commands.barriers >= 2, "compute: %d barriers", timings[0].commands.barriers)
 	}
-	testing.expect_value(t, rhi.frame_commands(d), rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2})
+	frame_commands := rhi.frame_commands(d)
+	frame_commands.barriers = 0
+	testing.expect_value(t, frame_commands, rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2})
 	expect_clean(t, d)
 }
 

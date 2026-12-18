@@ -82,7 +82,9 @@ swapchains refuse pacing until toggled off.
 - **Slots:** Binding N -> Vulkan set 0 binding N (push descriptors) / Metal index N. Parameters
   use uniform buffers (no push constants); one kind per slot per pipeline.
 - **Texture table:** Set 1 unsized 2D sampled array (Vulkan `runtimeDescriptorArray`; Metal Tier 2
-  arg buffer at `TEXTURE_TABLE_METAL_BUFFER` with per-encoder `useResources`). Doubles from
+  arg buffer at `TEXTURE_TABLE_METAL_BUFFER`, resident through one `MTLResidencySet` on the queue
+  from macOS 15; encoders declare with `useResources` only the table textures a list wrote in the
+  frames still in flight, so Metal orders reads after those writes). Doubles from
   `TEXTURE_TABLE_FIRST` to `texture_table_limit`, white default; `TEXTURE_TABLE_COPIES` sync at
   list begin so `texture_table_set` never blocks.
 - **Textures:** `Features.texture_bc` gates BC1/5/6H/7; `cmd_copy_texture` copies mip 0 across
@@ -91,9 +93,22 @@ swapchains refuse pacing until toggled off.
 
 ## Synchronization and commands
 
-- Automatic per-resource/per-mip hazard tracking. Vulkan buffers render passes and derives barriers
-  from bound stages; explicit `cmd_barrier_*` (host read, texture table, shared textures) waits in
-  all shader stages. Metal uses one serial compute encoder at a time. Clip space is Y-up, depth
+- Automatic per-resource/per-mip hazard tracking, one tracker for both backends
+  (`rhi/hazards.odin`: last write, reads since, neutral stages and layouts). Vulkan buffers render
+  passes and turns its requests into pipeline barriers; explicit `cmd_barrier_*` (host read,
+  texture table, shared textures) waits in all shader stages. Metal opens concurrent compute
+  encoders and emits `memoryBarrierWithScope` before a dispatch that depends on an earlier one of
+  the same encoder; encoders order themselves (tracked resources). `MIRAI_METAL_SERIAL=1` makes
+  compute encoders serial for A/B checks. `Pass_Commands.barriers` counts the barriers.
+- **Atomic counters:** `cmd_bind_buffer(..., atomic = true)` declares a slot whose shaders only
+  update the buffer with atomics (`Access.Shader_Atomic`): consecutive atomic users take no barrier
+  between them; the next other access waits for all of them.
+- **Fills and copies of buffers:** On Metal a frame's `cmd_fill_buffer`/`cmd_copy_buffer` run as a
+  dispatch of `buffer_words.comp.slang` (`words_shader_set`, set by the renderer) unless the list
+  is in a blit encoder already, so the compute encoder stays open. Vulkan uses transfer commands.
+- **Transient targets (`Texture_Usage.Transient`):** a target whose texels live within one render
+  pass (never `Load`/`Store`): memoryless on Metal, `TRANSIENT_ATTACHMENT` on Vulkan. A draw that
+  writes only depth in a pass with color targets uses `Blend_Mode.Keep`. Clip space is Y-up, depth
   `[0, 1]` (reversed Z in `render`).
 - **Aliased heaps (`Heap_Desc`, `Texture_Desc.heap`/`offset`):** Placed textures (`texture_bytes`
   == 0; heap counted once in `device_memory_report`) share memory sequentially — first access after

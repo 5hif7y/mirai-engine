@@ -1960,7 +1960,7 @@ profiler_share_text :: proc(part,whole:f32) -> string {
 // of an indirect draw empty.
 @(private)
 profiler_commands_detail :: proc(c:rhi.Pass_Commands) -> string {
-    return fmt.tprintf("draws %d, indirect draws %d with %d records, dispatches %d, indirect dispatches %d, pipeline binds %d",c.draws,c.indirect_draws,c.indirect_records,c.dispatches,c.indirect_dispatches,c.pipeline_binds)
+    return fmt.tprintf("draws %d, indirect draws %d with %d records, dispatches %d, indirect dispatches %d, pipeline binds %d, barriers %d",c.draws,c.indirect_draws,c.indirect_records,c.dispatches,c.indirect_dispatches,c.pipeline_binds,c.barriers)
 }
 
 // What a pass sent to the GPU: its draws, or its dispatches.

@@ -133,6 +133,7 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 			set_error(d, "texture %s: %d bytes from offset %d go past the %d of its heap %s", desc.name, placed.size, desc.offset, heap.size, resource_name(&heap.name)); return 0
 		}
 		t.handle = MTL.Heap_newTextureWithDescriptor_offset(heap.handle, td, NS.UInteger(desc.offset))
+		t.placed = u64(placed.size)
 	} else {
 		MTL.TextureDescriptor_setHazardTrackingMode(td, .Tracked)
 		t.handle = MTL.Device_newTextureWithDescriptor(d.device, td)
@@ -178,7 +179,7 @@ mtl_texture_descriptor :: proc(desc: Texture_Desc) -> (td: ^MTL.TextureDescripto
 	if layers > 1 {MTL.TextureDescriptor_setArrayLength(td, NS.UInteger(layers / 6 if desc.cube else layers))}
 	MTL.TextureDescriptor_setMipmapLevelCount(td, NS.UInteger(max(desc.mip_levels, 1)))
 	MTL.TextureDescriptor_setUsage(td, usage)
-	MTL.TextureDescriptor_setStorageMode(td, .Private)
+	MTL.TextureDescriptor_setStorageMode(td, .Memoryless if .Transient in desc.usage else .Private)
 	return
 }
 
@@ -405,6 +406,7 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 	d.table_views[index] = t.handle
 	table_changed(&d.table_changes, index)
 	mtl_table_resident(d)
+	if texture != 0 && t.written != 0 {mtl_fresh_add(d, nil, texture, t)}
 	return true
 }
 
@@ -542,6 +544,12 @@ mtl_merge_bindings :: proc(d: ^Device, p: ^Mtl_Pipeline, codes: ..^Shader_Code) 
 			p.slot_mask += {int(b.slot)}
 		}
 	}
+	p.used_count = 0
+	for slot, i in p.slots {
+		if !slot.used {continue}
+		p.used_slots[p.used_count] = u8(i)
+		p.used_count += 1
+	}
 	return true
 }
 
@@ -628,6 +636,10 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		switch desc.blend[i] {
 		case .Opaque:
 			MTL.RenderPipelineColorAttachmentDescriptor_setBlendingEnabled(a, false)
+			continue
+		case .Keep:
+			MTL.RenderPipelineColorAttachmentDescriptor_setBlendingEnabled(a, false)
+			MTL.RenderPipelineColorAttachmentDescriptor_setWriteMask(a, {})
 			continue
 		case .Alpha:         src_rgb, dst_rgb, src_alpha, dst_alpha = .SourceAlpha, .OneMinusSourceAlpha, .One, .OneMinusSourceAlpha
 		case .Premultiplied: src_rgb, dst_rgb, src_alpha, dst_alpha = .One, .OneMinusSourceAlpha, .One, .OneMinusSourceAlpha

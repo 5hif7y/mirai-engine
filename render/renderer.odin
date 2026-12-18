@@ -354,7 +354,7 @@ Pipeline_Id :: enum {
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
 	Visibility_Clip, Visibility_Two_Sided_Clip, Visibility_Tested_Clip, Visibility_Tested_Two_Sided_Clip,
-	Program_Depth, // the depth of the Surface program of each pixel, which its resolve tests
+	Program_Depth, Program_Depth_Plain, Program_Depth_Layers, // the depth of the Surface program of each pixel, which its resolve tests, in the pass of each Resolve*
 	Resolve, Resolve_Plain, Resolve_Layers, // the G-buffer from the visibility target: with the reflectance target, without it, with the layers target
 	Resolve_Nested, Resolve_Nested_Plain, Resolve_Nested_Layers, // the same of the nested views of a view
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
@@ -895,6 +895,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	white := [4]u8{255, 255, 255, 255}
 	if !renderer_set_font(r, white[:], 1, 1) {return false}
 	if !extension_counters_init(r) || !ui_offscreen_init(r) {return false}
+	if !rhi.words_shader_set(device, &r.shader_codes[.Buffer_Words_Comp]) {set_error(r, "fills and copies of buffers: %s", rhi.device_error(device)); return false}
 	if info.features.ray_query && !r.ui_only {
 		verified, note := hardware_rt_self_test(r)
 		r.hardware_rt_verified = verified
@@ -1159,10 +1160,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 			cull = .None if bin & RASTER_BIN_TWO_SIDED != 0 else .Back, name = "visibility",
 		})
 	}
-	graphics(list, r, .Program_Depth, {
-		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Classify_Frag],
-		depth_format = .D16_Unorm, depth_test = true, depth_write = true, depth_compare = .Always, name = "program depth",
-	})
 	// The G-buffer each program resolves where the program depth is its own.
 	gbuffer := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Vis_Resolve_Vert], fragment = &r.shader_codes[.Vis_Resolve_Frag],
@@ -1175,6 +1172,15 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	layered := gbuffer
 	layered.fragment, layered.name = &r.shader_codes[.Vis_Resolve_Layers_Frag], "resolve with layers"
 	layered.color_formats[6], layered.color_count = .RGBA32_Uint, 7
+	// The program depth is drawn first in the pass of the resolve, into none of its targets.
+	Classify :: struct {id: Pipeline_Id, desc: ^rhi.Graphics_Pipeline_Desc}
+	for classify in ([]Classify{{.Program_Depth, &gbuffer}, {.Program_Depth_Plain, &plain}, {.Program_Depth_Layers, &layered}}) {
+		desc := gbuffer_ids(classify.desc^, ids)
+		desc.vertex, desc.fragment, desc.name = &r.shader_codes[.Fullscreen_Vert], &r.shader_codes[.Vis_Classify_Frag], "program depth"
+		desc.depth_write, desc.depth_compare = true, .Always
+		for &blend in desc.blend[:desc.color_count] {blend = .Keep}
+		graphics(list, r, classify.id, desc)
+	}
 	graphics(list, r, .Resolve, gbuffer_ids(gbuffer, ids))
 	graphics(list, r, .Resolve_Plain, gbuffer_ids(plain, ids))
 	graphics(list, r, .Resolve_Layers, gbuffer_ids(layered, ids))
@@ -2518,7 +2524,7 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
 	// sRGB keeps dark base colors free of banding in 8 bits; its alpha (metallic) stays linear.
 	ok &&= full(r, t, &t.visibility, .R32_Uint, attachment, "visibility")
-	ok &&= full(r, t, &t.program_depth, .D16_Unorm, {.Depth_Target}, "program depth")
+	ok &&= full(r, t, &t.program_depth, .D16_Unorm, {.Depth_Target, .Transient}, "program depth") // lives within the pass of the resolve
 	ok &&= full(r, t, &t.albedo, .RGBA8_Srgb, attachment, "gbuffer albedo")
 	ok &&= full(r, t, &t.normal, .RGBA16_Float, attachment, "gbuffer normal")
 	ok &&= full(r, t, &t.emission, .RGBA16_Float, attachment, "gbuffer emission")

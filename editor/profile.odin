@@ -693,8 +693,8 @@ profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocat
 
 // The sum of two counts of commands, or the most of each.
 profile_commands_add :: proc "contextless" (a,b:rhi.Pass_Commands,most:bool) -> rhi.Pass_Commands {
-    #assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
-    x,y:=transmute([6]u32)a,transmute([6]u32)b
+    #assert(size_of(rhi.Pass_Commands)==7*size_of(u32))
+    x,y:=transmute([7]u32)a,transmute([7]u32)b
     for &v,i in x {v=max(v,y[i]) if most else v+y[i]}
     return transmute(rhi.Pass_Commands)x
 }

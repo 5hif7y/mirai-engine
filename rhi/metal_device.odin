@@ -3,11 +3,11 @@ package rhi
 
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "base:intrinsics"
 import "base:runtime"
 import "mirai:std/base"
 import NS "core:sys/darwin/Foundation"
@@ -21,6 +21,7 @@ Mtl_Buffer :: struct {
 	mapped: rawptr,
 	usage:  Buffer_Usage,
 	kind:   Memory,
+	hazard: Hazard,
 	name:   Resource_Name,
 }
 
@@ -34,6 +35,11 @@ Mtl_Texture :: struct {
 	surface:   rawptr, // the IOSurface of a shared texture, owned
 	table:     Table_Refs,
 	name:      Resource_Name,
+	levels:    [MAX_TEXTURE_MIPS]Hazard_Level, // what the hazard tracker orders the dispatches of an encoder by
+	placed:    u64,  // bytes of its range of desc.heap
+	held:      bool, // of a texture of a heap: its range holds its texels, it was accessed after the textures that overlap it
+	written:   u64,  // the frame_number + 1 of the last list that wrote it on the GPU; 0: none did
+	fresh:     bool, // it is in Device.table_fresh
 }
 
 // The memory of textures that take ranges of it (Heap_Desc): a placement
@@ -65,6 +71,8 @@ Mtl_Pipeline :: struct {
 	primitive:   MTL.PrimitiveType,
 	slots:       [MAX_BINDING_SLOTS]Mtl_Slot,
 	slot_mask:   Mtl_Slots,
+	used_slots:  [MAX_BINDING_SLOTS]u8, // the indices of the used slots, ascending
+	used_count:  u8,
 	table:       Shader_Stages, // stages that declare the texture table
 	name:        string,
 	shaders:     [2]base.Handle, // shared functions/libraries while this generation has pipelines
@@ -118,6 +126,8 @@ Mtl_Frame :: struct {
 	ranges:      [dynamic][3]u64,     // block, offset and size of the arena given back then
 	queries:     ^MTL.CounterSampleBuffer, // two samples per encoder, at its start and its end; nil without stage boundary sampling
 	passes:      bool, // the frame samples its encoders: timestamps_want was on when it began
+	marks:       ^MTL.Event, // signaled and waited on at each mark of a timed frame, with its queries
+	mark_value:  u64,
 	recorded:    Frame_Passes, // its cmd_timestamp marks
 	encoder_count: u32,
 	encoder_marks: [MAX_TIMESTAMPS]u16, // of each sampled encoder: the mark it runs after
@@ -224,6 +234,7 @@ Device :: struct {
 	name_buffer:    [256]u8,
 	device:         ^MTL.Device,
 	queue:          ^MTL.CommandQueue,
+	serial:         bool, // MIRAI_METAL_SERIAL=1: compute encoders run their dispatches one after another
 	frames:         [MAX_FRAMES_IN_FLIGHT]Mtl_Frame,
 	frame_number:   u64,
 	slot:           int,
@@ -242,6 +253,7 @@ Device :: struct {
 	immediate_staging: Buffer,
 	scratch:        Buffer,
 	tlas_translator: Pipeline, // tlas_translator_set
+	words:          Pipeline, // words_shader_set
 	accel_arena:    Arena,                  // where acceleration structures live
 	accel_heaps:    [dynamic]^MTL.Heap,     // the placement heap of each block of the arena
 	accel_empty:    [dynamic]int,           // blocks a release left empty, which go at the next creation
@@ -257,6 +269,10 @@ Device :: struct {
 	table_taken:    []u32, // as long as the table: what a copy takes
 	table_limit:    int,   // the most entries the table grows to
 	table_resident: [dynamic]^MTL.Resource, // the default and the textures of the entries: what an encoder that reads the table makes resident
+	residency:      ^MTL.ResidencySet, // holds table_resident for every command buffer of the queue; nil before macOS 15
+	residency_stale: bool, // table_resident changed since the set took it
+	table_fresh:    [dynamic]Texture, // textures of the table a list may still write (mtl_texture_written)
+	fresh_handles:  [dynamic]^MTL.Resource, // theirs: what an encoder that reads the table declares, for Metal to order it after their writes
 	timings:        [MAX_TIMESTAMPS]Gpu_Timing,
 	timing_bytes:   [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8,
 	timing_count:   int,
@@ -411,6 +427,7 @@ mtl_create_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	if d.device == nil {d.device = MTL.CreateSystemDefaultDevice()}
 	if d.device == nil {set_error(d, "no Metal device"); return false}
 	d.queue = MTL.Device_newCommandQueue(d.device)
+	d.serial = env_flag("MIRAI_METAL_SERIAL") == "1"
 	if d.queue == nil {set_error(d, "newCommandQueue failed"); return false}
 
 	name := mtl_ns_string(MTL.Device_name(d.device))
@@ -478,7 +495,11 @@ mtl_create_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		f.list.device = d
 		if counter_descriptor != nil {
 			counter, counter_error := MTL.Device_newCounterSampleBufferWithDescriptor(d.device, counter_descriptor)
-			if counter_error == nil {f.queries = cast(^MTL.CounterSampleBuffer)counter}
+			if counter_error == nil {
+				f.queries = cast(^MTL.CounterSampleBuffer)counter
+				f.marks = MTL.Device_newEvent(d.device)
+				if f.marks == nil {mtl_release(f.queries); f.queries = nil}
+			}
 		}
 	}
 	if counter_descriptor != nil {mtl_release(counter_descriptor)}
@@ -510,6 +531,14 @@ mtl_create_texture_table :: proc(d: ^Device) -> bool {
 	d.table_textures = make([dynamic]Texture, d.allocator)
 	d.table_views = make([dynamic]^MTL.Texture, d.allocator)
 	d.table_resident = make([dynamic]^MTL.Resource, d.allocator)
+	d.table_fresh = make([dynamic]Texture, d.allocator)
+	d.fresh_handles = make([dynamic]^MTL.Resource, d.allocator)
+	if NS.respondsToSelector(cast(^NS.Object)d.device, intrinsics.objc_find_selector("newResidencySetWithDescriptor:error:")) {
+		descriptor := MTL.ResidencySetDescriptor.alloc()->init()
+		d.residency, _ = MTL.Device_newResidencySetWithDescriptor(d.device, descriptor)
+		mtl_release(descriptor)
+		if d.residency != nil {MTL.CommandQueue_addResidencySet(d.queue, d.residency)}
+	}
 	for &copy in d.table_changes {copy = make([dynamic]u64, d.allocator)}
 	return mtl_table_grow(d, TEXTURE_TABLE_FIRST)
 }
@@ -594,6 +623,54 @@ mtl_table_resident :: proc(d: ^Device) {
 		if texture == 0 {continue}
 		append(&d.table_resident, cast(^MTL.Resource)d.table_views[i])
 	}
+	d.residency_stale = true
+}
+
+// A list wrote a texture on the GPU. An encoder that reads the table does
+// not declare its textures when a residency set holds them, so Metal orders
+// it after no write of theirs: those written in the frames that may still
+// run (MAX_FRAMES_IN_FLIGHT, and an immediate list before them) are declared
+// still.
+@(private)
+mtl_texture_written :: proc(c: ^Command_List, texture: Texture, t: ^Mtl_Texture) {
+	d := c.device
+	if t.written == d.frame_number + 1 {return}
+	t.written = d.frame_number + 1
+	if t.table.count > 0 {mtl_fresh_add(d, c, texture, t)}
+}
+
+// c: the list recording, if any.
+@(private)
+mtl_fresh_add :: proc(d: ^Device, c: ^Command_List, texture: Texture, t: ^Mtl_Texture) {
+	if t.fresh || d.residency == nil {return}
+	t.fresh = true
+	append(&d.table_fresh, texture)
+	append(&d.fresh_handles, cast(^MTL.Resource)t.handle)
+	// The encoders open now declare the table again at their next dispatch or draw.
+	if c != nil {c.table = {}}
+}
+
+// Before a list: the residency set takes the table, and the textures whose
+// writes have ended leave table_fresh.
+@(private)
+mtl_table_settle :: proc(d: ^Device) {
+	if d.residency != nil && d.residency_stale {
+		MTL.ResidencySet_removeAllAllocations(d.residency)
+		if len(d.table_resident) > 0 {MTL.ResidencySet_addAllocations(d.residency, cast(^^MTL.Allocation)raw_data(d.table_resident), NS.UInteger(len(d.table_resident)))}
+		MTL.ResidencySet_commit(d.residency)
+		d.residency_stale = false
+	}
+	kept := 0
+	clear(&d.fresh_handles)
+	for texture in d.table_fresh {
+		t := pool_get(&d.textures, base.Handle(texture))
+		if t == nil {continue}
+		if t.table.count == 0 || d.frame_number >= t.written + MAX_FRAMES_IN_FLIGHT + 1 {t.fresh = false; continue}
+		d.table_fresh[kept] = texture
+		append(&d.fresh_handles, cast(^MTL.Resource)t.handle)
+		kept += 1
+	}
+	base.truncate(&d.table_fresh, kept)
 }
 
 // Metal keeps no pipelines across runs (Device_Desc.pipeline_cache_path): nothing to write.
@@ -624,6 +701,8 @@ device_destroy :: proc(d: ^Device) {
 			mtl_release(f.queries)
 			f.queries = nil
 		}
+		mtl_release(f.marks)
+		f.marks = nil
 	}
 	watchdog_stop(d)
 	mtl_release(d.watchdog_event)
@@ -675,6 +754,10 @@ device_destroy :: proc(d: ^Device) {
 	delete(d.table_textures)
 	delete(d.table_views)
 	delete(d.table_resident)
+	delete(d.table_fresh)
+	delete(d.fresh_handles)
+	if d.residency != nil {MTL.CommandQueue_removeResidencySet(d.queue, d.residency)}
+	mtl_release(d.residency)
 	delete(d.table_taken, d.allocator)
 	table_changes_destroy(&d.table_changes)
 	mtl_release(d.swapchain.layer)
@@ -715,6 +798,7 @@ device_own :: proc(d: ^Device) -> (buffers, textures, pipelines: int) {
 	if d.immediate_staging != 0 {buffers += 1}
 	if d.table_default != 0 {textures += 1}
 	if d.tlas_translator != 0 {pipelines += 1}
+	if d.words != 0 {pipelines += 1}
 	return
 }
 
@@ -854,19 +938,20 @@ timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
 @(private)
 MTL_COUNTER_ERROR :: max(u64)
 
-// The timings of the slot's completed command buffer. Apple GPUs overlap
-// encoders that do not depend on each other, and a render pass samples its
-// start when its vertices begin, long before its fragments may run, so the
-// passes are laid end to end: each runs from where the one before ended to
-// the last end of its own encoders (never earlier), and lasts the time some
-// encoder of the frame ran within that stretch, so the passes sum to the time
-// the frame kept the GPU busy and its idle gaps count in none. Its interval
-// ends there and starts that length before. A mark without encoders lasts
-// nothing. Samples outside the command buffer's run are ones Metal did not
-// write this time (left from an older frame) and are ignored. A frame without
-// marks (or without counters) reports its command buffer as one "frame"
-// interval. Times are moved to the clock of time.tick_now with a pair of CPU
-// and GPU timestamps sampled now, and the rate measured since the device was made.
+// The timings of the slot's completed command buffer. Metal samples time only
+// at encoder boundaries, and a timed frame waits at each mark for the work
+// before it to end (see cmd_timestamp), so a pass runs from the first start of
+// its encoders to the first start of the next pass with encoders, or to the
+// last end of its own when none follows: the passes are laid end to end and sum
+// to the frame's run on the GPU. A mark without encoders lasts nothing, even in
+// a frame without any (whose command buffer Metal gives no times). The
+// first encoders may start while the frame before still runs and wait for it:
+// that stretch is the other frame's. Samples outside the command buffer's run
+// are ones Metal did not write this time (left from an older frame) and are
+// ignored. A frame without marks (or without counters) reports its command
+// buffer as one "frame" interval. Times are moved to the clock of time.tick_now
+// with a pair of CPU and GPU timestamps sampled now, and the rate measured since
+// the device was made.
 @(private)
 mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	NS.scoped_autoreleasepool()
@@ -899,42 +984,29 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 			// that stretch is the other frame's, so a frame's passes never sum past its wall time.
 			floor := u64(max(gpu_at(previous, cpu, gpu, rate), 0)) if previous > 0 else 0
 			written :: proc "contextless" (sample: u64, low, high: f64) -> bool {return sample != 0 && sample != MTL_COUNTER_ERROR && f64(sample) >= low && f64(sample) <= high}
-			ends: [MAX_TIMESTAMPS]u64
-			busy: [MAX_TIMESTAMPS][2]u64
-			busy_count := 0
+			starts, ends: [MAX_TIMESTAMPS]u64
+			sampled := false
 			for k in 0 ..< int(encoders) {
 				mark := int(f.encoder_marks[k])
 				first, last := samples[2 * k], samples[2 * k + 1]
-				if mark >= intervals || !written(last, low, high) {continue}
+				if mark >= intervals || !written(first, low, high) || !written(last, low, high) || max(first, floor) > last {continue}
+				first = max(first, floor)
+				if starts[mark] == 0 || first < starts[mark] {starts[mark] = first}
 				ends[mark] = max(ends[mark], last)
-				if written(first, low, high) && max(first, floor) <= last {
-					busy[busy_count] = {max(first, floor), last}
-					busy_count += 1
-				}
+				sampled = true
 			}
-			if busy_count > 0 {
-				// The stretches the GPU ran some encoder in, in order and apart.
-				slice.sort_by(busy[:busy_count], proc(a, b: [2]u64) -> bool {return a[0] < b[0]})
-				runs := 1
-				for k in 1 ..< busy_count {
-					if busy[k][0] <= busy[runs - 1][1] {
-						busy[runs - 1][1] = max(busy[runs - 1][1], busy[k][1])
-					} else {
-						busy[runs] = busy[k]
-						runs += 1
-					}
-				}
-				previous, run := busy[0][0], 0
+			if sampled {
+				laid: u64
 				for i in 0 ..< intervals {
-					end := max(ends[i], previous)
-					ran: u64
-					for ; run < runs && busy[run][0] < end; run += 1 {
-						ran += min(busy[run][1], end) - max(busy[run][0], previous)
-						if busy[run][1] > end {break}
+					end, length: u64 = laid, 0
+					if starts[i] != 0 {
+						end = ends[i]
+						for j in i + 1 ..< intervals {if starts[j] != 0 {end = max(starts[j], starts[i]); break}}
+						length = end - starts[i]
 					}
-					previous = end
+					laid = end
 					end_ns := tick_of(end, gpu, now, rate)
-					length_ns := i64(f64(ran) * rate)
+					length_ns := i64(f64(length) * rate)
 					name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
 					d.timings[i] = {name = name, ms = f32(f64(length_ns) / 1e6), start_ns = end_ns - length_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
 				}
@@ -943,6 +1015,14 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 			}
 		}
 	}
+	if f.passes && marks >= 2 && encoders == 0 && f.submitted {
+		for i in 0 ..< int(marks) - 1 {
+			name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
+			d.timings[i] = {name = name, start_ns = now, end_ns = now, commands = f.recorded.commands[i]}
+		}
+		d.timing_count = int(marks) - 1
+		return
+	}
 	// The command buffer's times are seconds of the host clock the CPU timestamps count in.
 	start_seconds := MTL.CommandBuffer_GPUStartTime(f.cmd)
 	end_seconds := MTL.CommandBuffer_GPUEndTime(f.cmd)
@@ -950,6 +1030,10 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 		start_ns := now + i64(start_seconds * 1e9) - i64(cpu)
 		end_ns := now + i64(end_seconds * 1e9) - i64(cpu)
 		d.timings[0] = {name = "frame", ms = f32((end_seconds - start_seconds) * 1000), start_ns = start_ns, end_ns = end_ns}
+		d.timing_count = 1
+	} else if f.submitted {
+		// A command buffer without work has no times: it kept the GPU busy for none.
+		d.timings[0] = {name = "frame", start_ns = now, end_ns = now}
 		d.timing_count = 1
 	}
 }
@@ -986,6 +1070,7 @@ frame_begin :: proc(
 	f := &d.frames[d.slot]
 	if !frame_collect(d, d.slot, waits) {return nil, false}
 	mtl_table_take(d, table_copy(false, d.slot))
+	mtl_table_settle(d)
 	mtl_flush_deletions(f)
 	mtl_flush_ranges(d, f)
 	f.upload_used = 0
@@ -1101,6 +1186,7 @@ immediate_begin :: proc(d: ^Device) -> ^Command_List {
 	if d.in_frame {set_error(d, "immediate_begin while a frame is being recorded: a load transaction runs between frame_end and frame_begin"); return nil}
 	if d.immediate.cmd != nil {set_error(d, "immediate_begin inside an immediate transaction: end it with immediate_end first"); return nil}
 	mtl_table_take(d, table_copy(true, 0))
+	mtl_table_settle(d)
 	d.immediate_pool = NS.AutoreleasePool.alloc()->init()
 	cmd := MTL.CommandQueue_commandBuffer(d.queue)
 	mtl_retain(cmd)

@@ -992,7 +992,7 @@ the_timeline_cuts_every_job_to_the_frame_and_spreads_the_bar_pressed :: proc(t:^
     first,_:=profiler_bar_rect(line,&line.bars[0],track)
     second,_:=profiler_bar_rect(line,&line.bars[1],track)
     testing.expect(t,near(first.x,track.x) && near(first.w,track.w/2) && near(second.x,track.x+track.w*3/4) && near(second.w,track.w/4))
-    testing.expect_value(t,profiler_bar_text(&c,line,0),"shadows: 2.000 ms, draws 4, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 5")
+    testing.expect_value(t,profiler_bar_text(&c,line,0),"shadows: 2.000 ms, draws 4, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 5, barriers 0")
     // A frame whose passes did not come back has none to draw.
     profiler_timeline_read(p,&c,0,true)
     testing.expect(t,line.count==0 && line.rows==0)

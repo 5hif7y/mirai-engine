@@ -161,12 +161,15 @@ otherwise); the project library holds only the generated world.
 - **Groups (dev):** `plugin_libraries_built` puts the active engine plugins nobody edits into one
   library per part, `plugin-plugins-group-runtime` and `plugin-plugins-group-editor`, with their
   packages and outside needs sorted (one library whatever order a project names its plugins in;
-  worktrees share it through the cache). Hot plugins keep one library per part: those with a
-  non-test `.odin` file that `git status` of the engine names under their folder, plus every
-  plugin depending on them (`plugins_hot`). Project plugins, `game/` and `editor/` always keep
-  their own. No setting: an edit makes its plugin hot at the next build (the group builds once
-  without it, or comes from the cache); a revert or commit puts it back. A group is never
-  swapped. Without a git checkout, or outside dev, every part keeps its library. When packages
+  worktrees share it through the cache). Hot plugins keep one library per part (`plugins_seen`,
+  any version control or none): a plugin whose non-test `.odin` content changed since the last
+  build becomes hot, and the hot ones stay hot (an undone edit too) until a plugin outside them
+  changes; then the hot set is what changed in that build and the rest rejoin as the group
+  builds without it. Every plugin depending on a hot one is hot (`plugins_hot`). What each
+  build saw is in `plugins/<opt>/seen` (listing first, content when the listing moved). Project
+  plugins, `game/` and `editor/` always keep their own. No setting; a group is never swapped;
+  outside dev every part keeps its library. The project keeps one library per family; the
+  shared cache keeps `PLUGIN_GROUP_CACHE_ENTRIES` (4) of each group. When packages
   move between libraries (`plugins/<opt>/cut`), standing libraries write their declarations
   again, and a successful build removes libraries of families that left the cut.
 

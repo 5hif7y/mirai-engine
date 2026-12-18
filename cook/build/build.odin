@@ -414,7 +414,8 @@ job_asset_refs_check :: proc(job:^Job) -> bool {
 @(private)
 job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=nil) -> Failure {
     a:=virtual.arena_allocator(&job.arena)
-    job.plugins=plugin_libraries_built(p,desc.dev,a,parsed)
+    seen:[]Plugin_Seen
+    job.plugins,seen=plugin_libraries_built(p,desc.dev,a,parsed)
     job.plugin_queue=make([dynamic]int,a)
     job.plugin_hashes=make([]u64,len(job.plugins),a)
     job.plugin_compile_hashes=make([]u64,len(job.plugins),a)
@@ -466,6 +467,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         if !plugin_library_declared(&lib,&declared) {complete=false}
         if stands {
             job.plugin_published[i]=true
+            plugin_library_retire(p.root,&lib)
             continue
         }
         // A check reads the declarations just written; it links nothing.
@@ -483,6 +485,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         }
         append(&job.plugin_queue,i)
     }
+    if len(seen)>0 && !plugins_seen_write(p.root,mode,seen) {return .Write_Failed}
     if moved {
         if !plugins_cut_write(p.root,mode,cut) {return .Write_Failed}
         job.plugins_moved=strings.clone(mode,a)
@@ -1173,7 +1176,7 @@ job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
 @(private)
 job_done :: proc(job:^Job) -> ^Job {
     if job.plugin_stored {
-        plugin_cache_trim(job.engine_root)
+        plugin_cache_trim(job.engine_root,job.plugins)
         job.plugin_stored=false
     }
     job.result.seconds=time.duration_seconds(time.tick_since(job.tick))

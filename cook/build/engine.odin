@@ -1107,16 +1107,17 @@ cache_entry_commit :: proc(entry,staging:string,keep:=0) {
 }
 
 // Drops the entries of a folder of the cache used the longest ago, keeping
-// `keep`, and those a build that did not finish left half written.
+// `keep`, and those a build that did not finish left half written. suffix:
+// only the entries whose name ends with it count, and only those are dropped.
 @(private)
-cache_trim :: proc(folder:string,keep:int) {
+cache_trim :: proc(folder:string,keep:int,suffix:="") {
     entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
     if error!=nil {return}
     Used :: struct {path:string,at:time.Time}
     used:=make([dynamic]Used,context.temp_allocator)
     removed:=make([dynamic]string,context.temp_allocator)
     for found in entries {
-        if found.type!=.Directory {continue}
+        if found.type!=.Directory || !strings.has_suffix(found.name,suffix) {continue}
         stale:=time.diff(found.modification_time,time.now())>STALE_AFTER
         // One being removed (remove_later), whose removal did not finish when it is old.
         if strings.contains(found.name,TRASH) {

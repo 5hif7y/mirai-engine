@@ -165,6 +165,7 @@ Job :: struct {
     room:Compile_Room,           // what lets the compiles of plugin libraries start
     link_limit:int,              // how many of them link again at once: a linker takes little memory
     plugin_flags:[]string,
+    plugins_moved:string,        // the mode whose packages went to other libraries: once built, the libraries left out go
     plugin_cache:bool,           // the libraries go to and come from the shared cache
     plugin_stored:bool,          // it stored libraries in the shared cache, which it trims once it ends
     project_started:bool,        // the target was looked at (job_project_start)
@@ -413,7 +414,7 @@ job_asset_refs_check :: proc(job:^Job) -> bool {
 @(private)
 job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=nil) -> Failure {
     a:=virtual.arena_allocator(&job.arena)
-    job.plugins=plugin_libraries(p,desc.dev,a,parsed)
+    job.plugins=plugin_libraries_built(p,desc.dev,a,parsed)
     job.plugin_queue=make([dynamic]int,a)
     job.plugin_hashes=make([]u64,len(job.plugins),a)
     job.plugin_compile_hashes=make([]u64,len(job.plugins),a)
@@ -440,24 +441,33 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     declared:=declared_read(engine.declared,context.temp_allocator)
     complete:=true
     made:=make([dynamic][2]string,context.temp_allocator)
+    // Packages that went to another library (plugin_libraries_built) have the
+    // declarations the last library they were in wrote.
+    cut:=plugins_cut(job.plugins)
+    moved:=plugins_cut_read(p.root,mode)!=cut
     for &lib,i in job.plugins {
         job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
         plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
         saved,_,stamped:=stamp_read(lib.stamp)
-        if !desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library) {
+        stands:=!desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library)
+        if stands && !moved {
             job.plugin_published[i]=true
             if !plugin_library_declared(&lib,&declared) {complete=false}
             continue
         }
         // Its declarations are about to name the library of these sources: until
         // that one is published, no stamp says the part stands.
-        _=os.remove(lib.stamp)
+        if !stands {_=os.remove(lib.stamp)}
         if errors:=plugin_library_prepare(&lib,manifest_defines(&p.manifest,context.temp_allocator),parsed);len(errors)>0 {
             job.result.text=strings.join(errors,"\n",a)
             return .Generate
         }
         // What compiles against it after it follows the declarations just written.
         if !plugin_library_declared(&lib,&declared) {complete=false}
+        if stands {
+            job.plugin_published[i]=true
+            continue
+        }
         // A check reads the declarations just written; it links nothing.
         if desc.action==.Check {
             job.plugin_published[i]=true
@@ -472,6 +482,10 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
             job.plugin_relink[i]=recorded && link_record_stands(record,job.plugin_compile_hashes[i])
         }
         append(&job.plugin_queue,i)
+    }
+    if moved {
+        if !plugins_cut_write(p.root,mode,cut) {return .Write_Failed}
+        job.plugins_moved=strings.clone(mode,a)
     }
     job_plugins_order(job)
     if complete && desc.action==.Build {
@@ -1173,6 +1187,7 @@ job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
         if failure:=job_ship(job);failure!=.None {return job_fail(job,failure)}
     }
     job.result.status=compiled
+    if job.action==.Build && job.plugins_moved!="" {plugin_families_retire(job.root,job.plugins_moved,job.plugins)}
     return job_done(job)
 }
 

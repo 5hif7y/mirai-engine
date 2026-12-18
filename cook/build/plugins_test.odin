@@ -770,3 +770,271 @@ plugin_libraries_queue_the_longest_first_and_are_charged_their_last_peak :: proc
     testing.expect_value(t,fmt.tprint(job.plugin_queue[:]),"[1, 3, 2, 0]")
     testing.expect_value(t,fmt.tprint(job.plugin_charge),fmt.tprint([]i64{1<<28,COMPILER_MEMORY_EACH,3<<28,COMPILER_MEMORY_EACH}))
 }
+
+// The hot plugins are the active engine plugins with a changed source under
+// their folder and every one that depends on them, however far; those of the
+// project, which always keep their libraries, are never named.
+@(test)
+the_hot_plugins_are_the_changed_ones_and_what_depends_on_them :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    Spec :: struct {name:string,dependencies:[]string,origin:project.Origin}
+    specs:=[]Spec{
+        {"a",nil,.Engine},
+        {"ab",nil,.Engine},
+        {"b",{"a"},.Engine},
+        {"c",{"b"},.Engine},
+        {"d",nil,.Engine},
+        {"own",{"a"},.Project},
+    }
+    p:=project.Project{root="/game",engine_root="/engine"}
+    plugins:=make([]project.Plugin,len(specs))
+    active:=make([]int,len(specs))
+    for spec,i in specs {
+        plugin:=&plugins[i]
+        base.text_set(plugin.manifest.name[:],spec.name)
+        for dependency,at in spec.dependencies {base.text_set(plugin.manifest.dependencies[at][:],dependency)}
+        plugin.origin=spec.origin
+        plugin.folder=fmt.tprintf("%s/plugins/%s",p.root if spec.origin==.Project else p.engine_root,spec.name)
+        active[i]=i
+    }
+    p.plugins,p.active=plugins,active
+    Case :: struct {changed:[]string,hot:[]string}
+    cases:=[]Case{
+        {nil,nil},
+        {{"plugins/d/runtime/d.odin"},{"d"}},
+        {{"plugins/c/editor/tool.odin"},{"c"}},
+        {{"plugins/b/runtime/sim/b.odin"},{"b","c"}},
+        {{"plugins/a/runtime/a.odin"},{"a","b","c"}},
+        // A plugin whose name starts with another's is not that one.
+        {{"plugins/ab/runtime/ab.odin"},{"ab"}},
+        {{"plugins/d/runtime/d.odin","plugins/a/runtime/a.odin"},{"a","b","c","d"}},
+        // Outside every plugin folder, and in the project's own plugins.
+        {{"core/loop.odin","plugins/own/runtime/own.odin","plugins/a.odin"},nil},
+    }
+    for c in cases {
+        hot:=plugins_hot(&p,c.changed)
+        testing.expectf(t,slice.equal(hot,c.hot),"%v: %v, not %v",c.changed,hot,c.hot)
+    }
+}
+
+// An engine of a test whose plugins are in a checkout of git: base_thing with
+// both parts, middle that depends on it, and lone with both parts.
+@(private="file")
+grouped_engine_write :: proc(t:^testing.T,folder:string,plugins:string) -> (engine,game:string,ok:bool) {
+    engine,game=fixture_write(t,folder,{
+        {"engine/core/data.odin","package core\n"},
+        {"engine/plugins/base_thing/plugin.mirai",`{"name": "base_thing", "version": "1.0.0", "parts": ["Runtime", "Editor"]}`},
+        {"engine/plugins/base_thing/runtime/base.odin","package base_thing\n\n@(component)\nBase_Probe :: struct {value:f32}\n\nanswer :: proc() -> i32 {return 21}\n"},
+        {"engine/plugins/base_thing/editor/tool.odin","package base_thing_editor\n\nimport base_thing \"plugins:base_thing/runtime\"\n\nshown :: proc() -> i32 {return base_thing.answer()}\n"},
+        {"engine/plugins/middle/plugin.mirai",`{"name": "middle", "version": "1.0.0", "dependencies": ["base_thing"], "parts": ["Runtime"]}`},
+        {"engine/plugins/middle/runtime/middle.odin","package middle\n\nimport base_thing \"plugins:base_thing/runtime\"\n\n@(component)\nMiddle_Probe :: struct {value:f32}\n\ntwice :: proc() -> i32 {return 2*base_thing.answer()}\n"},
+        {"engine/plugins/middle/runtime/middle_test.odin","package middle\n"},
+        {"engine/plugins/lone/plugin.mirai",`{"name": "lone", "version": "1.0.0", "parts": ["Runtime", "Editor"]}`},
+        {"engine/plugins/lone/runtime/lone.odin","package lone\n\nalone :: proc() -> i32 {return 1}\n"},
+        {"engine/plugins/lone/editor/tool.odin","package lone_editor\n\nimport lone \"plugins:lone/runtime\"\n\nshown :: proc() -> i32 {return lone.alone()}\n"},
+        {"game/project.mirai",fmt.tprintf(`{{"name": "Grouped", "plugins": [%s]}}`,plugins)},
+    })
+    for command in ([][]string{
+        {"git","init","-q"},
+        {"git","add","."},
+        {"git","-c","user.name=Mirai","-c","user.email=mirai@test","-c","commit.gpgsign=false","commit","-q","-m","base"},
+    }) {
+        state,_,_,e:=subprocess.exec({working_dir=engine,command=command},context.temp_allocator)
+        if !testing.expectf(t,e==nil && state.exit_code==0,"%v",command) {return}
+    }
+    return engine,game,true
+}
+
+// What a list of libraries is, one line per library: its family without the
+// mode and its packages.
+@(private="file")
+libraries_text :: proc(list:[]Plugin_Library) -> string {
+    lines:=make([dynamic]string)
+    for lib in list {
+        family:=strings.trim_suffix(lib.family,"-minimal")
+        append(&lines,fmt.tprintf("%s %s",family,strings.join(lib.packages,",")))
+    }
+    return strings.join(lines[:],"\n")
+}
+
+// In dev, the engine plugins the working set of the engine does not name build
+// as one library per part, with what they compile against outside it; one that
+// changes keeps its parts, and so do those that depend on it. A test that
+// changes is in no library, and a part alone is not grouped. Without a checkout
+// of git every part keeps its library. A group is named by what it is built
+// from, whatever order the project names its plugins in.
+@(test)
+the_plugins_nobody_edits_build_as_one_library_per_part :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=slashes(project.path_absolute(#directory+"../.."),context.temp_allocator)
+    folder:=base.test_folder(t,"plugin-groups")
+    if folder=="" {return}
+    engine,game,written:=grouped_engine_write(t,folder,`"middle", "lone"`)
+    if !written {return}
+    p,error:=project.open(game,engine)
+    if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
+    edit :: proc(t:^testing.T,engine,file:string,text:="") {
+        path:=project.path(engine,file)
+        if text=="" {
+            state,_,_,e:=subprocess.exec({working_dir=engine,command={"git","checkout","-q","--",file}},context.temp_allocator)
+            testing.expect(t,e==nil && state.exit_code==0)
+            return
+        }
+        before,_:=os.read_entire_file(path,context.temp_allocator)
+        testing.expect(t,os.write_entire_file(path,strings.concatenate({string(before),text}))==nil)
+    }
+    GROUP_RUNTIME :: "plugin-plugins-group-runtime base_thing/runtime,lone/runtime,middle/runtime"
+    GROUP_EDITOR :: "plugin-plugins-group-editor base_thing/editor,lone/editor"
+    Case :: struct {file,libraries:string}
+    cases:=[]Case{
+        {"",GROUP_RUNTIME+"\n"+GROUP_EDITOR},
+        {"plugins/middle/runtime/middle_test.odin",GROUP_RUNTIME+"\n"+GROUP_EDITOR},
+        {"plugins/middle/runtime/middle.odin","plugin-plugins-group-runtime base_thing/runtime,lone/runtime\nplugin-middle-runtime middle/runtime\n"+GROUP_EDITOR},
+        {"plugins/base_thing/editor/tool.odin","plugin-lone-runtime lone/runtime\nplugin-base_thing-runtime base_thing/runtime\nplugin-middle-runtime middle/runtime\nplugin-lone-editor lone/editor\nplugin-base_thing-editor base_thing/editor"},
+    }
+    for c in cases {
+        if c.file!="" {edit(t,engine,c.file,"\n// changed\n")}
+        built:=plugin_libraries_built(&p,true)
+        testing.expectf(t,libraries_text(built)==c.libraries,"%s:\n%s",c.file,libraries_text(built))
+        for lib in built {
+            if lib.name!=PLUGIN_GROUP {continue}
+            for need in lib.needs {testing.expectf(t,!slice.contains(lib.packages,need),"%s needs none of its own packages",lib.family)}
+            if lib.part==.Editor {testing.expectf(t,slice.contains(lib.needs,"base_thing/runtime"),"the editor group compiles against the runtime parts: %v",lib.needs)}
+        }
+        if c.file!="" {edit(t,engine,c.file)}
+    }
+    testing.expect(t,libraries_text(plugin_libraries_built(&p,false))==libraries_text(plugin_libraries(&p,false)),"only dev groups")
+    // Another project of the engine that names the plugins in another order, and a copy of the engine.
+    other_folder:=base.test_folder(t,"plugin-groups-other")
+    if other_folder=="" {return}
+    other_engine,other_game,other_written:=grouped_engine_write(t,other_folder,`"lone", "middle"`)
+    if !other_written {return}
+    other,other_error:=project.open(other_game,other_engine)
+    if !testing.expectf(t,other_error.code==.None,"the other project opens: %v",other_error) {return}
+    group_hash :: proc(p:^project.Project,root:string) -> u64 {
+        libraries:=plugin_libraries_built(p,true)
+        stamp:=project.path(root,".mirai","engine","none",ENGINE_STAMP)
+        return plugin_library_hashes_any(p,libraries,0,Engine_Paths{stamp=stamp})
+    }
+    first:=group_hash(&p,root)
+    testing.expect_value(t,group_hash(&other,root),first)
+    edit(t,engine,"plugins/lone/runtime/lone.odin","\nmore :: proc() -> i32 {return 2}\n")
+    state,_,_,e:=subprocess.exec({working_dir=engine,command={"git","-c","user.name=Mirai","-c","user.email=mirai@test","-c","commit.gpgsign=false","commit","-q","-am","more"}},context.temp_allocator)
+    testing.expect(t,e==nil && state.exit_code==0)
+    changed:=group_hash(&p,root)
+    testing.expect(t,changed!=first,"a member that changes changes the group")
+    edit(t,other_engine,"plugins/lone/runtime/lone.odin","\nmore :: proc() -> i32 {return 2}\n")
+    state,_,_,e=subprocess.exec({working_dir=other_engine,command={"git","-c","user.name=Mirai","-c","user.email=mirai@test","-c","commit.gpgsign=false","commit","-q","-am","more"}},context.temp_allocator)
+    testing.expect(t,e==nil && state.exit_code==0)
+    testing.expect_value(t,group_hash(&other,root),changed)
+    // Without a checkout of git, every part keeps its library.
+    testing.expect(t,os.remove_all(project.path(engine,".git"))==nil)
+    testing.expect(t,libraries_text(plugin_libraries_built(&p,true))==libraries_text(plugin_libraries(&p,true)))
+}
+
+@(private="file")
+plugin_library_hashes_any :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,engine:Engine_Paths) -> u64 {
+    for &lib in libraries {plugin_library_name(p.root,&lib,base.name_hash(lib.family),context.temp_allocator)}
+    hash,_:=plugin_library_hashes(p,libraries,index,"odin",plugin_flags(p,true),engine,nil)
+    return hash
+}
+
+// A plugin that starts changing leaves the group, which builds once without it,
+// and goes back in once its change is gone, the library of the group the cache
+// kept from before; each time the declarations of its packages name the library
+// they are in, also when that library stood from before.
+@(test)
+a_plugin_that_changes_leaves_the_group_and_goes_back :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    repository:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
+    compiler,found:=compiler_find(repository,context.temp_allocator)
+    if !testing.expect(t,found,"no Odin compiler") {return}
+    folder:=base.test_folder(t,"plugin-regroup")
+    if folder=="" {return}
+    engine,game,written:=grouped_engine_write(t,folder,`"middle", "lone"`)
+    if !written {return}
+    p,error:=project.open(game,engine)
+    if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
+    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    Built :: struct {compiled,restored:int,families:[]string,group:string}
+    build :: proc(t:^testing.T,p:^project.Project,compiler,prefix:string) -> (built:Built,ok:bool) {
+        job:=plugin_job(p,compiler)
+        defer virtual.arena_destroy(&job.arena)
+        job.prefix=prefix
+        if !testing.expect_value(t,job_plugins_plan(job,p,{project=p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
+        built.restored=job.result.plugins_restored
+        job_plugins_start(job)
+        for len(job.compiles)>0 {
+            compile:=job.compiles[0]
+            ordered_remove(&job.compiles,0)
+            state,_:=subprocess.wait(&compile.process)
+            if !compile.relink {built.compiled+=1}
+            job_plugin_finish(job,compile,state.exit_code)
+            if !testing.expectf(t,job.result.status==.Running,"%s builds: %v %s",job.plugins[compile.library].family,job.result.diagnostics,job.result.text) {return}
+            job_plugins_start(job)
+        }
+        families:=make([dynamic]string)
+        for &lib in job.plugins {
+            append(&families,strings.clone(strings.trim_suffix(lib.family,"-minimal")))
+            if lib.name==PLUGIN_GROUP && lib.part==.Runtime {built.group=strings.clone(lib.file)}
+        }
+        built.families=families[:]
+        return built,true
+    }
+    // The library the declarations of a package name.
+    named :: proc(p:^project.Project,package_path:string) -> string {
+        decl:=project.path(plugins_decl(p.root,"minimal"),package_path)
+        entries,_:=os.read_all_directory_by_path(decl,context.temp_allocator)
+        for entry in entries {
+            data,_:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+            text:=string(data)
+            at:=strings.index(text,"foreign import __mirai \"")
+            if at<0 || !strings.has_suffix(entry.name,".odin") {continue}
+            text=text[at+len("foreign import __mirai \""):]
+            text=text[:strings.index_byte(text,'"')]
+            return os.base(text)
+        }
+        return ""
+    }
+    middle_source:="plugins/middle/runtime/middle.odin"
+    middle_path:=project.path(engine,middle_source)
+    original,_:=os.read_entire_file(middle_path,context.temp_allocator)
+    changed:=strings.concatenate({string(original),"\nthrice :: proc() -> i32 {return 3*base_thing.answer()}\n"})
+    git_checkout :: proc(t:^testing.T,engine,file:string) {
+        state,_,_,e:=subprocess.exec({working_dir=engine,command={"git","checkout","-q","--",file}},context.temp_allocator)
+        testing.expect(t,e==nil && state.exit_code==0)
+    }
+
+    grouped,grouped_ok:=build(t,&p,compiler,"play-a")
+    if !grouped_ok {return}
+    testing.expect_value(t,fmt.tprint(grouped.families),`["plugin-plugins-group-runtime", "plugin-plugins-group-editor"]`)
+    testing.expect_value(t,grouped.compiled,2)
+    testing.expect(t,strings.contains(named(&p,"middle/runtime"),grouped.group),"middle is declared in the group")
+
+    testing.expect(t,os.write_entire_file(middle_path,changed)==nil)
+    hot,hot_ok:=build(t,&p,compiler,"play-b")
+    if !hot_ok {return}
+    testing.expect_value(t,fmt.tprint(hot.families),`["plugin-plugins-group-runtime", "plugin-middle-runtime", "plugin-plugins-group-editor"]`)
+    testing.expect(t,hot.group!=grouped.group,"the group builds without it")
+    testing.expect(t,strings.contains(named(&p,"middle/runtime"),"plugin-middle-runtime"),"middle is declared in its own library")
+    testing.expect(t,strings.contains(named(&p,"base_thing/runtime"),hot.group))
+
+    git_checkout(t,engine,middle_source)
+    back,back_ok:=build(t,&p,compiler,"play-c")
+    if !back_ok {return}
+    testing.expect_value(t,back.group,grouped.group)
+    testing.expect_value(t,back.compiled,0)
+    testing.expect_value(t,back.restored,2)
+    testing.expect(t,strings.contains(named(&p,"middle/runtime"),grouped.group),"middle is declared in the group again")
+
+    // Its library and that of the group without it stand from before: only the declarations are written.
+    testing.expect(t,os.write_entire_file(middle_path,changed)==nil)
+    again,again_ok:=build(t,&p,compiler,"play-d")
+    if !again_ok {return}
+    testing.expect_value(t,again.group,hot.group)
+    testing.expect_value(t,again.compiled,0)
+    testing.expect(t,strings.contains(named(&p,"middle/runtime"),"plugin-middle-runtime"),"middle is declared in its own library again")
+    testing.expect(t,plugins_current(&p,compiler,true,.Dev))
+    git_checkout(t,engine,middle_source)
+    testing.expect(t,!plugins_current(&p,compiler,true,.Dev),"the packages of another cut are declared elsewhere")
+}

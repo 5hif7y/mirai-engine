@@ -566,6 +566,7 @@ Scene_State :: struct {
 	light_tree_built:     f64,          // of the tree when it was built
 	light_capacity:       int,
 	dynamic_light_capacity: int, // lights the tail of light_buffer holds after its header, past light_capacity (frame_dynamic_lights)
+	dynamic_grid:         rhi.Texture, // of those lights (dynamic_lights_grid), of this frame and of the frame before
 	light_tree_capacity:  int,
 	light_buffer:         rhi.Buffer,
 	light_tree_buffer:    rhi.Buffer,
@@ -3563,6 +3564,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
 	pages_destroy(r)
 	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
+	if s.dynamic_grid != 0 {rhi.texture_destroy(d, s.dynamic_grid)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}

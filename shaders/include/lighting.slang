@@ -886,29 +886,57 @@ float3 local_lighting(Shading s, float total, uint root = 0u, uint share = LIGHT
 }
 
 // The lights an extension writes on the GPU each frame
-// (render.frame_dynamic_lights), in the tail of lights: a header, then at
-// most frame.dynamic_lights.y of them. They cast no shadows and form no tree:
-// a point that lies in the box of what they reach takes each that reaches it.
-// The header holds how many there are (its first word), then the low corner
-// of that box and its high one, each coordinate a word that orders as its
-// float does (dynamic_light_order), so that the pass that writes them grows
-// the box with atomic minima and maxima.
-uint dynamic_light_order(float value) {
-    uint bits = asuint(value);
-    return (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u;
+// (render.frame_dynamic_lights), in the tail of lights: a header, whose first
+// word says how many there are, then at most frame.dynamic_lights.y of them.
+// They cast no shadows and form no tree: a grid of the world lists them
+// (dynamic_lights.comp), and a point takes those of its cells that reach it.
+//
+// The grid hashes the cells of levels. The side of a cell of a level is
+// DYNAMIC_LIGHT_CELL times 2^level, and a light takes the cells its sphere
+// meets of the least level whose side holds its range: at most 3 along each
+// axis (DYNAMIC_LIGHT_CELLS). Each of DYNAMIC_LIGHT_BUCKETS buckets lists the
+// lights of the cells that hash to it, a light once. A grid is a texture of
+// DYNAMIC_LIGHT_GRID_WIDTH words across: the buckets (the first of their
+// entries, then how many from bit 16), the entries (a light, and its level
+// from DYNAMIC_ENTRY_LEVEL), the sphere of each light (xyz and range), the
+// levels that hold lights (a bit each) and how many lights. The texture holds
+// two grids of DYNAMIC_LIGHT_GRID_ROWS rows under a row whose first word says
+// which is that of this frame: the other is that of the frame before, for what
+// changed, until dynamic_lights.comp writes the next grid there and turns it.
+static const float DYNAMIC_LIGHT_CELL = 0.25;
+#define DYNAMIC_ENTRY_LEVEL 9u
+#define DYNAMIC_GRID_ENTRIES DYNAMIC_LIGHT_BUCKETS
+#define DYNAMIC_GRID_SPHERES (DYNAMIC_GRID_ENTRIES + DYNAMIC_LIGHTS_MAX * DYNAMIC_LIGHT_CELLS)
+#define DYNAMIC_GRID_LEVELS (DYNAMIC_GRID_SPHERES + 4u * DYNAMIC_LIGHTS_MAX)
+#define DYNAMIC_GRID_COUNT (DYNAMIC_GRID_LEVELS + 1u)
+int2 dynamic_grid_texel(uint word, uint half) {
+    return int2(int(word % DYNAMIC_LIGHT_GRID_WIDTH), int(1u + half * DYNAMIC_LIGHT_GRID_ROWS + word / DYNAMIC_LIGHT_GRID_WIDTH));
 }
-float dynamic_light_value(uint order) {
-    return asfloat((order & 0x80000000u) != 0u ? order & 0x7FFFFFFFu : ~order);
+// The level of a light that reaches `range`.
+uint dynamic_light_level(float range) {
+    float sides = range * (1.0 / DYNAMIC_LIGHT_CELL);
+    if (!(sides > 1.0)) return 0u;
+    uint bits = asuint(sides);
+    uint level = (bits >> 23u) - 127u + ((bits & 0x7FFFFFu) != 0u ? 1u : 0u);
+    return min(level, 31u);
+}
+// The cell of a level that holds a point, as exact as its float is.
+int3 dynamic_cell(float3 position, uint level) {
+    float scale = asfloat((127u - level) << 23u) * (1.0 / DYNAMIC_LIGHT_CELL);
+    return int3(clamp(floor(position * scale), -1e9, 1e9));
+}
+// The first and the last cell of its level a sphere (xyz, range w) takes.
+void dynamic_light_cells(float4 sphere, uint level, out int3 low, out int3 high) {
+    low = dynamic_cell(sphere.xyz - sphere.w, level);
+    high = min(dynamic_cell(sphere.xyz + sphere.w, level), low + 2);
+}
+uint dynamic_bucket(int3 cell, uint level) {
+    uint3 c = asuint(cell);
+    return hash_u32(c.x * 73856093u ^ hash_u32(c.y * 19349663u ^ hash_u32(c.z * 83492791u + level))) & (DYNAMIC_LIGHT_BUCKETS - 1u);
 }
 uint dynamic_light_count() {
     if (frame.dynamic_lights.x == 0u) return 0u;
     return min(asuint(lights[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);
-}
-void dynamic_light_bounds(out float3 low, out float3 high) {
-    Light header = lights[frame.dynamic_lights.x];
-    uint3 a = asuint(header.position_range.yzw), b = asuint(header.color_intensity.xyz);
-    low = float3(dynamic_light_value(a.x), dynamic_light_value(a.y), dynamic_light_value(a.z));
-    high = float3(dynamic_light_value(b.x), dynamic_light_value(b.y), dynamic_light_value(b.z));
 }
 Light dynamic_light(uint k) { return lights[frame.dynamic_lights.z + k]; }
 // What of its light a light gives a walk of `share` (LIGHT_SHARE_*).
@@ -922,24 +950,105 @@ bool shadowless_lights_any() { return frame.shadowless_lights != 0u || frame.dyn
 
 // What dynamic light k sends from the point towards its viewer, by `share`.
 float3 dynamic_light_lighting(uint k, Shading s, uint share) {
+    float4 place = lights[frame.dynamic_lights.z + k].position_range;
+    float3 to = place.xyz - s.position;
+    if (!(dot(to, to) < place.w * place.w)) return float3(0.0);
     Light light = dynamic_light(k);
     float shared = light_share_of(light, share);
-    float3 to = light.position_range.xyz - s.position;
-    if (!(shared > 0.0) || !(dot(to, to) < light.position_range.w * light.position_range.w)) return float3(0.0);
+    if (!(shared > 0.0)) return float3(0.0);
     float3 diffuse, specular;
     light_lobes(light, s, diffuse, specular);
     return (diffuse + specular) * shared;
 }
-// What all the dynamic lights send from the point towards its viewer.
+
+// The texture of the grids (dynamic_lights.comp writes it in out_grid).
+#ifdef DYNAMIC_LIGHTS_WRITTEN
+uint dynamic_grid_load(int2 at) { return out_grid[at]; }
+#else
+[[vk::binding(SLOT_DYNAMIC_LIGHTS, 0)]] Texture2D<uint> dynamic_grid : register(MIRAI_REGISTER(t, SLOT_DYNAMIC_LIGHTS), space0);
+uint dynamic_grid_load(int2 at) { return dynamic_grid.Load(int3(at, 0)); }
+#endif
+// The grid of this frame, or of the frame before; and a word of a grid.
+uint dynamic_grid_half(bool before = false) { return (dynamic_grid_load(int2(0, 0)) & 1u) ^ (before ? 1u : 0u); }
+uint dynamic_grid_word(uint word, uint half) { return dynamic_grid_load(dynamic_grid_texel(word, half)); }
+
+// What the dynamic lights send from the point towards its viewer: of each
+// level that holds lights, those of the bucket of its cell that reach it.
 float3 dynamic_lights_lighting(Shading s, uint share) {
     uint count = dynamic_light_count();
     if (count == 0u) return float3(0.0);
-    float3 low, high;
-    dynamic_light_bounds(low, high);
-    if (any(s.position < low) || any(s.position > high)) return float3(0.0);
+    uint half = dynamic_grid_half();
+    uint levels = dynamic_grid_word(DYNAMIC_GRID_LEVELS, half);
     float3 result = float3(0.0);
-    for (uint k = 0u; k < count; k++) result += dynamic_light_lighting(k, s, share);
+    [loop]
+    while (levels != 0u) {
+        uint level = firstbitlow(levels);
+        levels &= levels - 1u;
+        uint bucket = dynamic_grid_word(dynamic_bucket(dynamic_cell(s.position, level), level), half);
+        uint first = DYNAMIC_GRID_ENTRIES + (bucket & 0xFFFFu);
+        [loop]
+        for (uint i = 0u; i < bucket >> 16u; i++) {
+            uint entry = dynamic_grid_word(first + i, half);
+            uint k = entry & ((1u << DYNAMIC_ENTRY_LEVEL) - 1u);
+            if (entry >> DYNAMIC_ENTRY_LEVEL == level && k < count) result += dynamic_light_lighting(k, s, share);
+        }
+    }
     return result;
+}
+
+// Whether the sphere (xyz, range w) of a light reaches some point of the box.
+bool dynamic_sphere_meets(float4 sphere, float3 low, float3 high) {
+    float3 to = clamp(sphere.xyz, low, high) - sphere.xyz;
+    return dot(to, to) < sphere.w * sphere.w;
+}
+float4 dynamic_grid_sphere(uint k, uint half) {
+    uint at = DYNAMIC_GRID_SPHERES + 4u * k;
+    return asfloat(uint4(dynamic_grid_word(at, half), dynamic_grid_word(at + 1u, half), dynamic_grid_word(at + 2u, half), dynamic_grid_word(at + 3u, half)));
+}
+// Whether a light of the grid of this frame, or of the frame before, reaches
+// some point of the box (low, high): by the buckets of its cells, or by each
+// light of a level whose cells it holds more than a light takes.
+bool dynamic_lights_reach(float3 low, float3 high, bool before = false) {
+    if (frame.dynamic_lights.x == 0u) return false;
+    uint half = dynamic_grid_half(before);
+    uint count = min(dynamic_grid_word(DYNAMIC_GRID_COUNT, half), DYNAMIC_LIGHTS_MAX);
+    if (count == 0u) return false;
+    uint levels = dynamic_grid_word(DYNAMIC_GRID_LEVELS, half);
+    [loop]
+    while (levels != 0u) {
+        uint level = firstbitlow(levels);
+        levels &= levels - 1u;
+        int3 a = dynamic_cell(low, level), b = dynamic_cell(high, level);
+        int3 span = b - a;
+        if (any(span > 2) || (span.x + 1) * (span.y + 1) * (span.z + 1) > int(DYNAMIC_LIGHT_CELLS)) {
+            [loop]
+            for (uint k = 0u; k < count; k++) {
+                float4 sphere = dynamic_grid_sphere(k, half);
+                if (dynamic_light_level(sphere.w) == level && dynamic_sphere_meets(sphere, low, high)) return true;
+            }
+            continue;
+        }
+        [loop]
+        for (int z = a.z; z <= b.z; z++) {
+            for (int y = a.y; y <= b.y; y++) {
+                for (int x = a.x; x <= b.x; x++) {
+                    uint bucket = dynamic_grid_word(dynamic_bucket(int3(x, y, z), level), half);
+                    uint first = DYNAMIC_GRID_ENTRIES + (bucket & 0xFFFFu);
+                    for (uint i = 0u; i < bucket >> 16u; i++) {
+                        uint entry = dynamic_grid_word(first + i, half);
+                        uint k = entry & ((1u << DYNAMIC_ENTRY_LEVEL) - 1u);
+                        if (entry >> DYNAMIC_ENTRY_LEVEL == level && k < count && dynamic_sphere_meets(dynamic_grid_sphere(k, half), low, high)) return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+// Whether a dynamic light reaches the box now or reached it in the frame
+// before: they move in every frame.
+bool dynamic_lights_moved_near(float3 low, float3 high) {
+    return dynamic_lights_reach(low, high) || dynamic_lights_reach(low, high, true);
 }
 
 // The light the local lights that cast no shadows send from the point
@@ -1320,11 +1429,7 @@ bool lights_reach_sphere_under(uint root, float3 center, float radius, uint shar
 // Whether any local light that media scatter reaches the sphere (center, radius),
 // without tracing shadow rays.
 bool lights_reach_medium(float3 center, float radius) {
-    if (dynamic_light_count() > 0u) {
-        float3 low, high;
-        dynamic_light_bounds(low, high);
-        if (all(center + radius >= low) && all(center - radius <= high)) return true;
-    }
+    if (dynamic_lights_reach(center - radius, center + radius)) return true;
     if (frame.light_nodes == 0u) return false;
     if (lights_reach_sphere_under(0u, center, radius, LIGHT_SHARE_SCATTERED)) return true;
     return frame.shadowless_lights != 0u && lights_reach_sphere_under(frame.shadowless_lights, center, radius, LIGHT_SHARE_SCATTERED);
@@ -1332,14 +1437,10 @@ bool lights_reach_medium(float3 center, float radius) {
 
 // Whether a light that moved since the frame before (light_moved) reaches
 // the point where it is now. The lights extensions write move in every
-// frame: within the box of what they reach, they did.
+// frame: those that reach it now or reached it then did.
 bool lights_moved_near(float3 position, float radius = 0.0) {
     if ((frame.moved.z & MOVED_LIGHTS_ALL) != 0u) return true;
-    if (dynamic_light_count() > 0u) {
-        float3 low, high;
-        dynamic_light_bounds(low, high);
-        if (all(position + radius >= low) && all(position - radius <= high)) return true;
-    }
+    if (dynamic_lights_moved_near(position - radius, position + radius)) return true;
     for (uint i = 0u; i < frame.moved.y; i++) {
         float4 place = lights[frame.moved_lights[i / 4u][i % 4u]].position_range;
         float3 to = place.xyz - position;
@@ -1375,7 +1476,7 @@ uint cut_ray(uint at, float3 origin, float3 normal, uint share, out float3 direc
 // change. It tests every node of the cut, also those whose light it would
 // leave out.
 bool lights_changed(float3 position, float3 normal, float bias, uint budget, uint which) {
-    if (all(frame.moved.xyz == 0u) && dynamic_light_count() == 0u) return false;
+    if (all(frame.moved.xyz == 0u) && frame.dynamic_lights.x == 0u) return false;
     float3 origin = offset_origin(position, normal, bias);
     if ((which & LIGHTS_SUN) != 0u && frame.sun_direction.w > 0.5) {
         if ((frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), INVALID, FLT_MAX)) return true;

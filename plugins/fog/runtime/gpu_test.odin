@@ -1028,6 +1028,98 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// The lights an extension writes on the GPU (render.frame_dynamic_lights), as
+// a pass of Simulate gives them from a buffer of the world.
+@(private = "file")
+Fog_Dynamic_Lights :: struct {
+	lights: []gpu.Gpu_Light,
+}
+
+@(private = "file")
+fog_dynamic_lights_pass :: proc(s: ^gpu.Stage_Pass, user: rawptr) {
+	d := (^Fog_Dynamic_Lights)(user)
+	desc := gpu.Extension_Buffer_Desc{name = "test dynamic lights", size = u64(1 + gpu.DYNAMIC_LIGHTS_MAX) * size_of(gpu.Gpu_Light)}
+	if ok, _ := gpu.pass_buffer(s, 0, desc); !ok {return}
+	header := gpu.Gpu_Light{position_range = {transmute(f32)u32(len(d.lights)), 0, 0, 0}}
+	gpu.pass_buffer_write(s, desc, 0, &header, size_of(header))
+	gpu.pass_buffer_write(s, desc, size_of(gpu.Gpu_Light), raw_data(d.lights), len(d.lights) * size_of(gpu.Gpu_Light))
+	gpu.pass_dynamic_lights_copy(s, desc, 0, u32(len(d.lights)))
+}
+
+// The cells a lamp of particles reaches take its light and lose it as soon as
+// it goes, also in the frame after the last that has it, while those it does
+// not reach keep what they had between their turns: a glow the fog takes on
+// shows in them only on their turn.
+@(test)
+fog_cells_no_dynamic_light_reaches_keep_their_light :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0, 0, 0}}
+	gpu.scene_update(r, 0, {wall}, true)
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_light_update(r, 0, {position = {0, 3, -6}, color = {1, 1, 1}, intensity = 4 * math.PI, range = 40, radius = 0.05, indirect = 1, scattering = 1, shadowless = true})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{density = 0.1, color = {1, 1, 1}, anisotropy = 0.6}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	poses := []mm.Transform{{position = {0, 0, -6}, rotation = 1, scale = {20, 20, 12}}}
+	lamp :: proc(at: [3]f32) -> gpu.Gpu_Light {
+		return {position_range = {at.x, at.y, at.z, 1.5}, color_intensity = {1, 0.5, 0.2, 40}, direction_cone = {0, 0, 0, gpu.GPU_LIGHT_POINT}, size = {0.05, 0, 0, 0}, axis = {0, 0, 0, gpu.light_shares(1, 1)}}
+	}
+	frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, haze: Fog_Volume, places: []volume.Volume, poses: []mm.Transform, lights: []gpu.Gpu_Light, count: int) -> [][4]f32 {
+		for _ in 0 ..< count {
+			d := Fog_Dynamic_Lights{lights = lights}
+			if lights != nil {
+				gpu.frame_dynamic_lights(&f.renderer, u32(len(lights)))
+				gpu.frame_pass(&f.renderer, .Simulate, fog_dynamic_lights_pass, rawptr(&d))
+			}
+			fog_frame(t, f, camera, 0, {haze}, places, poses)
+		}
+		return fog_grid_read(t, f)
+	}
+	// The cells a lamp lights, against the fog without it.
+	reached :: proc(lit, dark: [][4]f32) -> (cells: [dynamic]int) {
+		cells = make([dynamic]int, context.temp_allocator)
+		for cell, i in lit {
+			if cell.a >= 1 && dark[i].a >= 1 && cell.r > 1.2 * dark[i].r + 1e-3 {append(&cells, i)}
+		}
+		return
+	}
+	// The most a cell of `cells` differs from the fog without the lamp, against it.
+	apart :: proc(seen, dark: [][4]f32, cells: []int) -> (worst: f32) {
+		for i in cells {worst = max(worst, linalg.max(linalg.abs(seen[i].rgb - dark[i].rgb) / linalg.max(dark[i].rgb, 1e-3)))}
+		return
+	}
+	dark := frames(t, f, camera, haze, places, poses, nil, 12)
+	here, there := [1]gpu.Gpu_Light{lamp({-3, 0, -6})}, [1]gpu.Gpu_Light{lamp({3, 0, -6})}
+	lit := frames(t, f, camera, haze, places, poses, here[:], 12)
+	if dark == nil || lit == nil {return}
+	near := reached(lit, dark)
+	testing.expectf(t, len(near) > 20, "the lamp lights %d cells", len(near))
+	moved := frames(t, f, camera, haze, places, poses, there[:], 1)
+	if moved == nil {return}
+	testing.expectf(t, apart(moved, dark, near[:]) < 0.05, "the frame the lamp moves away the cells it lit lose its light: %.3f apart", apart(moved, dark, near[:]))
+	held := frames(t, f, camera, haze, places, poses, there[:], 12)
+	glowing := haze
+	glowing.glow = {0.5, 0.5, 0.5}
+	changed := frames(t, f, camera, glowing, places, poses, there[:], 1)
+	if held == nil || changed == nil {return}
+	lit_cells, kept := 0, 0
+	for cell, i in held {
+		if cell.a < 1 || cell.g < 1e-3 {continue}
+		lit_cells += 1
+		kept += int(changed[i] == cell)
+	}
+	testing.expectf(t, lit_cells > 1000 && kept * 2 > lit_cells, "between their turns cells no lamp reaches keep their light: %d of %d", kept, lit_cells)
+	far := reached(held, dark)
+	gone := frames(t, f, camera, haze, places, poses, nil, 1)
+	if gone == nil {return}
+	testing.expectf(t, len(far) > 20 && apart(gone, dark, far[:]) < 0.05, "the frame after the last with the lamp the %d cells it lit lose its light: %.3f apart", len(far), apart(gone, dark, far[:]))
+	expect_clean(t, f.device)
+}
+
 // The shafts of the sun in a medium under a surface of water (fog.Medium with top_ior): each colour fades by
 // its own shade; the sun goes down refracted, on a shorter way than unbent, so more of it reaches the cells;
 // and its way starts at the surface: one 2 m over the top of the box dims it as 2 m more of water would.

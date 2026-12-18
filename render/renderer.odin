@@ -340,6 +340,7 @@ Pipeline_Id :: enum {
 	Cost_Pixels, Translucent_Cost,
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
 	Light_Lists, // the lists of the lights without shadows of the tiles of a view (light_lists.comp)
+	Dynamic_Lights, // the grid of the lights extensions write on the GPU (dynamic_lights.comp)
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
@@ -1100,6 +1101,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Light_Grid_Fill, .Light_Grid_Fill_Comp)
 	compute(list, r, .Light_Grid_Weights, .Light_Grid_Weights_Comp)
 	compute(list, r, .Light_Lists, .Light_Lists_Comp)
+	compute(list, r, .Dynamic_Lights, .Dynamic_Lights_Comp)
 	compute(list, r, .Direct_Maps, .Direct_Maps_Comp)
 	compute(list, r, .Direct_Rays, .Direct_Rays_Comp, .Software)
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)

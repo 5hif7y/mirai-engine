@@ -219,24 +219,33 @@ bool cell_reaches_light(float3 center, float range, float radius) {
     return high.x + high.y + high.z > -radius;
 }
 
+// Lists dynamic light k after the `count` entries in the block, if it may
+// reach the cell. False, with LIGHT_LIST_WALK, when it does not fit.
+bool cell_dynamic_add(int2 block, inout uint count, uint k, float4 sphere) {
+    if (!(length(clamp(sphere.xyz, cell.low, cell.high) - sphere.xyz) < sphere.w)) return true;
+    Light light = dynamic_light(k);
+    if (!cell_reaches_light(light.position_range.xyz, light.position_range.w, light.size.x)) return true;
+    if (count + 1u >= LIGHT_LIST_WORDS) {
+        out_lists[block] = LIGHT_LIST_WALK;
+        return false;
+    }
+    count++;
+    out_lists[light_list_texel(block, count)] = LIGHT_ENTRY_DYNAMIC | k;
+    return true;
+}
+
 // Lists after the `count` entries in the block the lights the GPU wrote that
-// may reach the cell. False, with LIGHT_LIST_WALK, when they do not fit.
+// may reach the cell. The threads of a wave read each light together and pass
+// over those whose sphere misses the box of their cells. False, with
+// LIGHT_LIST_WALK, when they do not fit.
 bool cell_dynamic(int2 block, inout uint count) {
     uint lights = dynamic_light_count();
     if (lights == 0u) return true;
-    float3 low, high;
-    dynamic_light_bounds(low, high);
-    if (any(cell.high < low) || any(cell.low > high)) return true;
+    float3 low = WaveActiveMin(cell.low), high = WaveActiveMax(cell.high);
     [loop]
     for (uint k = 0u; k < lights; k++) {
-        Light light = dynamic_light(k);
-        if (!cell_reaches_light(light.position_range.xyz, light.position_range.w, light.size.x)) continue;
-        if (count + 1u >= LIGHT_LIST_WORDS) {
-            out_lists[block] = LIGHT_LIST_WALK;
-            return false;
-        }
-        count++;
-        out_lists[light_list_texel(block, count)] = LIGHT_ENTRY_DYNAMIC | k;
+        float4 sphere = dynamic_light(k).position_range;
+        if (dynamic_sphere_meets(sphere, low, high) && !cell_dynamic_add(block, count, k, sphere)) return false;
     }
     return true;
 }

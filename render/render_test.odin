@@ -2264,6 +2264,145 @@ render_groups_of_lights_give_what_their_lights_give :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// The lights an extension writes on the GPU, as a pass of Simulate gives them
+// (pass_dynamic_lights_copy) from a buffer of the world.
+@(private = "file")
+Test_Dynamic_Lights :: struct {
+	lights: []Gpu_Light,
+}
+
+@(private = "file")
+test_dynamic_lights_pass :: proc(s: ^Stage_Pass, user: rawptr) {
+	d := (^Test_Dynamic_Lights)(user)
+	desc := Extension_Buffer_Desc{name = "test dynamic lights", size = u64(1 + DYNAMIC_LIGHTS_MAX) * size_of(Gpu_Light)}
+	if ok, _ := pass_buffer(s, 0, desc); !ok {return}
+	header := Gpu_Light{position_range = {transmute(f32)u32(len(d.lights)), 0, 0, 0}}
+	pass_buffer_write(s, desc, 0, &header, size_of(header))
+	if len(d.lights) > 0 {pass_buffer_write(s, desc, size_of(Gpu_Light), raw_data(d.lights), len(d.lights) * size_of(Gpu_Light))}
+	pass_dynamic_lights_copy(s, desc, 0, u32(len(d.lights)))
+}
+
+// A white light that reaches `range` from `position`.
+@(private = "file")
+test_dynamic_light :: proc(position: Vec3, range: f32, intensity: f32 = 4) -> Gpu_Light {
+	return {position_range = {position.x, position.y, position.z, range}, color_intensity = {1, 1, 1, intensity}, direction_cone = {0, 0, 0, GPU_LIGHT_POINT}, size = {0.05, 0, 0, 0}, axis = {0, 0, 0, light_shares(1, 1)}}
+}
+
+// The lights an extension writes reach a point by the grid of their cells,
+// with the same light as all of them give it: a point between two lights far
+// apart reads none of them, one among a swarm of small ones reads those near
+// it; and the grid of the frame before tells where a light was, also in the
+// frame after the last that has them (dynamic_lights_probe.comp).
+@(test)
+render_dynamic_lights_reach_only_the_cells_of_their_spheres :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !fixture_init(t, &f, 32, 16, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = UNIT_EXPOSURE}
+	lights := make([dynamic]Gpu_Light, context.temp_allocator)
+	append(&lights, test_dynamic_light({-20, 0, -5}, 2), test_dynamic_light({20, 0, -5}, 2), test_dynamic_light({500, 0, 0}, 30))
+	// A swarm of 120 small lights in a box 6 m a side.
+	seed := u32(7)
+	for _ in 0 ..< 120 {
+		at: Vec3
+		for &c in at {
+			seed = seed * 1664525 + 1013904223
+			c = f32(seed >> 8) / f32(1 << 24) * 6 - 3
+		}
+		append(&lights, test_dynamic_light(at + {0, 5, -5}, 0.4, 0.5))
+	}
+	swarm :: proc(lights: []Gpu_Light, k: int) -> [4]f32 {return {lights[3 + k].position_range.x + 0.05, lights[3 + k].position_range.y, lights[3 + k].position_range.z, 0}}
+	Probe :: struct {
+		points: [16][4]f32,
+		count:  u32,
+		pad:    [3]u32,
+	}
+	Case :: struct {
+		at:      [4]f32, // a point, and the half side of the box around it
+		lit:     bool,   // a light reaches the point
+		most:    f32,    // of the entries of its buckets it reads
+		reach:   u32,    // a light reaches the box now (1), reached it in the frame before (2)
+		what:    string,
+	}
+	Seen :: struct {probe: Probe, texels: [16][4]f16}
+	draw :: proc(s: ^Stage_Pass, user: rawptr) {
+		seen := (^Seen)(user)
+		pipeline := pass_stage_pipeline(s, {stage = .Lit, shader = "dynamic_lights_probe", name = "dynamic lights probe"})
+		if pipeline == 0 || !pass_image_bind(s, 0) {return}
+		pass_pipeline(s, pipeline)
+		if pass_params(s, &seen.probe, size_of(seen.probe)) {pass_dispatch(s, 1)}
+	}
+	frame :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, lights: []Gpu_Light, cases: []Case, asked := true) -> (seen: Seen, ok: bool) #optional_ok {
+		r := f.renderer
+		d := Test_Dynamic_Lights{lights = lights}
+		for c, i in cases {seen.probe.points[i] = c.at}
+		seen.probe.count = u32(len(cases))
+		if asked {
+			frame_dynamic_lights(r, u32(len(lights)))
+			frame_pass(r, .Simulate, test_dynamic_lights_pass, rawptr(&d))
+		}
+		frame_pass(r, .Lit, draw, rawptr(&seen))
+		if !testing.expect(t, fixture_frame(f, {camera = camera}), r.error) {return}
+		image := make([][4]f16, int(r.main.targets.width * r.main.targets.height), context.temp_allocator)
+		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image))) {return}
+		copy(seen.texels[:], image[:len(cases)])
+		return seen, true
+	}
+	check :: proc(t: ^testing.T, seen: Seen, cases: []Case, when_: string) {
+		for c, i in cases {
+			grid, every, read, reach := f32(seen.texels[i].x), f32(seen.texels[i].y), f32(seen.texels[i].z), u32(f32(seen.texels[i].w))
+			testing.expectf(t, abs(grid - every) <= 0.01 * every + 1e-6, "%s, %s: the grid gives %f, every light %f", when_, c.what, grid, every)
+			testing.expectf(t, (every > 1e-4) == c.lit, "%s, %s: lit %v (%f)", when_, c.what, c.lit, every)
+			testing.expectf(t, read <= c.most, "%s, %s: reads %.0f entries, at most %.0f", when_, c.what, read, c.most)
+			testing.expectf(t, reach == c.reach, "%s, %s: reach %d, not %d", when_, c.what, reach, c.reach)
+		}
+	}
+	// Its lights in the frame before as well.
+	wide := swarm(lights[:], 7)
+	wide.w = 6
+	first := []Case {
+		{{0, 0, -5, 0.5}, false, 0, 0, "between the two far apart"},
+		{{-19.5, 0, -5, 0.2}, true, 2, 3, "by the first"},
+		{{19.5, 0, -5, 0.2}, true, 2, 3, "by the second"},
+		{{300, 0, 0, 1}, false, 0, 0, "far from all"},
+		{swarm(lights[:], 0), true, 12, 3, "by a light of the swarm"},
+		{swarm(lights[:], 40), true, 12, 3, "by another"},
+		{swarm(lights[:], 119), true, 12, 3, "by the last"},
+		{{0, 1, -5, 0}, false, 12, 0, "under the swarm"},
+		{wide, true, 1000, 3, "a box wider than the cells of the swarm"},
+	}
+	frame(t, &f, camera, lights[:], first)
+	seen, ok := frame(t, &f, camera, lights[:], first)
+	if !ok {return}
+	check(t, seen, first, "settled")
+	// The first light moves away.
+	lights[0] = test_dynamic_light({-20, 0, -15}, 2)
+	moved := []Case {
+		{{-19.5, 0, -5, 0.2}, false, 2, 2, "where the first was"},
+		{{-19.5, 0, -14.5, 0.2}, true, 2, 1, "where the first is"},
+		{{0, 0, -5, 0.5}, false, 0, 0, "between the two far apart"},
+	}
+	if seen, ok = frame(t, &f, camera, lights[:], moved); !ok {return}
+	check(t, seen, moved, "moved")
+	// The frame after the last that has them lights nothing, and knows where they were.
+	gone := []Case {
+		{{-19.5, 0, -14.5, 0.2}, false, 0, 2, "where the first was"},
+		{swarm(lights[:], 0), false, 0, 2, "where the swarm was"},
+		{{0, 0, -5, 0.5}, false, 0, 0, "between the two far apart"},
+	}
+	if seen, ok = frame(t, &f, camera, lights[:], gone, asked = false); !ok {return}
+	check(t, seen, gone, "gone")
+	// Then none, at no cost.
+	testing.expect(t, !dynamic_lights_active(r) && dynamic_lights_of(r) == {})
+	none := []Case{{swarm(lights[:], 0), false, 0, 0, "where the swarm was"}}
+	if seen, ok = frame(t, &f, camera, lights[:], none, asked = false); !ok {return}
+	check(t, seen, none, "none")
+}
+
 // A foreground object casts no shadow from lights without shadows: every
 // unobstructed floor pixel inside an 8x8 tile straddling the object's depth
 // silhouette must receive the same direct light as without the object (no 8x8

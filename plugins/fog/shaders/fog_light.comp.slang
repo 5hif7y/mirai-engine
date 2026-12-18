@@ -420,19 +420,25 @@ uint fog_group_volumes(float3 center, float3 extent) {
     return WaveActiveBitOr(bits);
 }
 
-uint fog_group_lights(float3 center, float3 extent) {
+// Of the lights extensions write (dynamic_lights_reach): FOG_LOCAL when one
+// reaches the block, FOG_DYNAMIC when one reaches it or reached it in the
+// frame before, so that what it lit changes.
+uint fog_group_dynamic(float3 center, float3 extent) {
     uint flags = 0u;
+    if (WaveIsFirstLane() && frame.dynamic_lights.x != 0u) {
+        if (dynamic_lights_reach(center - extent, center + extent)) flags = FOG_LOCAL | FOG_DYNAMIC;
+        else if (dynamic_lights_reach(center - extent, center + extent, true)) flags = FOG_DYNAMIC;
+    }
+    return WaveReadLaneFirst(flags);
+}
+
+uint fog_group_lights(float3 center, float3 extent, uint dynamic) {
+    uint flags = dynamic;
     if (WaveIsFirstLane()) {
         float radius = length(extent);
         if (frame.moved.w <= LIGHT_MOVES_MAX) {
             for (uint i = 0u; i < frame.moved.w; ++i)
                 if (fog_change_reaches(i, center, radius)) flags |= 1u << (FOG_SCATTER_SHIFT + i);
-        }
-        if (dynamic_light_count() > 0u) {
-            float3 low, high;
-            dynamic_light_bounds(low, high);
-            if (all(center + extent >= low) && all(center - extent <= high))
-                flags |= FOG_LOCAL | FOG_DYNAMIC;
         }
         if (frame.light_nodes != 0u) {
             if (fog_root_reaches(0u, center, radius)) flags |= FOG_LOCAL | FOG_SHADOWED;
@@ -530,12 +536,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 before;
     bool held = fog_before(id, before) && before.a >= 0.99;
     bool on_turn = fog.turns == 1u || fog_turn(id);
-    bool moving = any(frame.moved != 0u) || dynamic_light_count() != 0u;
+    uint dynamic = fog_group_dynamic(block_center, block_extent);
+    bool moving = any(frame.moved != 0u) || dynamic != 0u;
     if (held && !on_turn && !moving) {
         light_now[id] = before;
         return;
     }
-    uint group_lights = fog_group_lights(block_center, block_extent);
+    uint group_lights = fog_group_lights(block_center, block_extent, dynamic);
     bool in_range = (group_lights & FOG_LOCAL) != 0u;
     bool changed = held && fog_scattering_changed(group_lights >> FOG_SCATTER_SHIFT, center, cell_radius);
     // Only a shadow-casting candidate needs a cut to test moved occluders.

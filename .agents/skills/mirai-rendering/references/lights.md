@@ -24,9 +24,18 @@
 - **Dynamic lights (`frame_dynamic_lights`, `pass_dynamic_lights_copy`):** Up to
   `DYNAMIC_LIGHTS_MAX` (512) shadowless GPU point lights (e.g.,
   [particle lights](../../mirai-world/references/vfx.md#particle-lights)) appended to `SLOT_LIGHTS`
-  past `light_capacity` with a count + AABB header. Zero cost when unrequested
-  (`frame.dynamic_lights` == 0); copied in `Simulate` (prior-frame passes see previous frame); lit
-  via `shadowless_lighting`, tile/blended lists, and `lights_moved_near`.
+  past `light_capacity` after a count header. Zero cost when unrequested
+  (`frame.dynamic_lights` == 0, from the second frame without a request); copied in `Simulate`
+  (prior-frame passes see previous frame).
+- **Grid of dynamic lights (`dynamic_lights.comp`, `dynamic_lights_lighting`):** After `Simulate`
+  one group hashes each light into the cells its sphere meets at the level whose side
+  (`DYNAMIC_LIGHT_CELL` 0.25 m x 2^level) first holds its range (<= 27 cells, once per bucket of
+  `DYNAMIC_LIGHT_BUCKETS`). A point reads one bucket per occupied level, so lights far apart never
+  cost the space between. Sprites, `particle_light`, media, probes, glass, back faces and list
+  overflows read it. `SLOT_DYNAMIC_LIGHTS` holds two grids and a word that says which is this
+  frame's; the build writes over the older one, so the other stays the previous frame's:
+  `lights_moved_near` and fog reuse invalidate only cells a dynamic light reaches now or reached
+  then.
 
 ### Capsules and rectangles
 
@@ -63,7 +72,8 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   pixels sum linearly while matching tree walks exactly (`estimate_node`/`local_node`, no seams;
   overflow falls back to per-pixel walk in `Stats.light_lists.walked`). Tiles whose max/min depth
   >= `LIGHT_LIST_APART` (1.25) split at geometric mean depth into near/far lists.
-- Appends reaching `LIGHT_ENTRY_DYNAMIC | k` dynamic lights (overflow falls back to walk).
+- Appends reaching `LIGHT_ENTRY_DYNAMIC | k` dynamic lights: each wave reads every light once and
+  skips those whose sphere misses the box of its cells (overflow falls back to walk).
 - **Blended cells (`translucent_draws.comp`, `light_cells.slang`):** Per-blended-instance cells
   hold shadowless/dynamic lists; shadowed forward blends read the world light grid and trace up to
   `min(light_budget, TRANSLUCENT_LIGHTS)` brightest lights (sun uses 1 map texel or ray).

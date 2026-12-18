@@ -239,8 +239,7 @@ uint particle_frame_lights() { return particle_frame.Load(24u); }
 // The lights the particles give, in particle_queue from LIGHTS_AT as the
 // renderer copies them (render.frame_dynamic_lights): a header of
 // PARTICLE_LIGHT_WORDS words, its first how many lights were given (also
-// those past the most the frame shows), then the box of what they reach,
-// low corner and high (dynamic_light_order); then each light, a Light.
+// those past the most the frame shows); then each light, a Light.
 #define PARTICLE_LIGHTS_WORD (LIGHTS_AT / 4u)
 #define PARTICLE_LIGHT_WORDS 20u
 

@@ -85,7 +85,8 @@ Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subs
 `render/subsurface.odin`):
 
 - `direct_filter` and `composite` shade `diffuse * (1 - weight)` and write white Lambert irradiance
-  (`shading_lambert` * aerial transmittance) to `t.subsurface[0]`; `subsurface.comp` blurs
+  (`shading_lambert` * aerial transmittance) to `t.subsurface[0]`, from the same light walk
+  (`filter_light` returns both); `subsurface.comp` blurs
   separably by per-channel Gaussian (`sigma = radius / 2` via `frame.footprint`) and adds
   `weight * diffuse * subsurface_kept * spread` so base texture detail stays sharp.
 - Edge masks replace off-subsurface or depth-discontinuous taps with center so white furnaces stay

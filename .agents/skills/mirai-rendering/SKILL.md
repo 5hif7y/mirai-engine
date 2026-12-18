@@ -54,7 +54,7 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [probe volume & worlds](references/gi.md#probe-volume),
   [sky & atmosphere](references/gi.md#sky-and-sun),
   [units, exposure & display transform](references/display.md#units), and
-  [settings, resolution & inspection](references/settings.md#settings).
+  [settings, resolution, presets & media grid](references/settings.md#settings).
 - **Verification:** [GPU environment & golden reads](references/verification.md#gpu-environment),
   [measuring GI](references/verification.md#measuring-gi), and
   [render check](references/verification.md#render-check). Particles belong to

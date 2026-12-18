@@ -47,7 +47,9 @@ SOFTWARE_TRACER :: rhi.SHADER_FORMAT != .Msl
 Settings :: struct {
 	gi_enabled:           bool,
 	trace_mode:           Trace_Mode,
-	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, automatic: the step below the lines they span (resolution_auto); RESOLUTION_NATIVE: the lines they span
+	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, automatic: render_scale of the lines they span (resolution_auto); RESOLUTION_NATIVE: the lines they span
+	render_scale:         f32,    // of the lines of points views span, the share the automatic resolution draws, RENDER_SCALE_MIN to 1
+	media:                Media_Quality, // the size of the cells of the media of a view (media_grid)
 	taa:                  bool,   // temporal anti-aliasing / upscaling to the window resolution
 	lod_error_pixels:     f32,    // raster LOD switch threshold (0 = always full detail)
 	batch_min_pixels:     f32,    // an instance of a batch whose box is fewer pixels across is not rasterized, and fades out from twice that; rays still meet it. 0: every one is drawn
@@ -99,7 +101,7 @@ DEFAULT_HIGHLIGHT_STYLE :: Highlight_Style{
 }
 
 DEFAULT_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
+	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, render_scale = 1, media = MEDIA_QUALITY_DEFAULT, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
 	probe_spacing = 1.0, probe_grid = 16, probe_cascades = 6, probe_rays = 128, probe_budget = 640,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 8, direct_samples = 15,
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
@@ -119,7 +121,7 @@ DIRECT_SAMPLES_MAX :: u32(127)
 
 // Conservative budgets for software rasterizers (lavapipe, SwiftShader).
 CPU_DEVICE_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, resolution = 360, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
+	gi_enabled = true, trace_mode = .Auto, resolution = 360, render_scale = 1, media = {pixels = 16, slices = 64, far_slices = 16, megabytes = 16}, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
 	probe_spacing = 1.5, probe_grid = 12, probe_cascades = 3, probe_rays = 64, probe_budget = 64,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 4, direct_samples = 7,
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
@@ -1992,7 +1994,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if volume || gathered {world_light_destroy(r)}
 	traced := old.sun_shadows != settings.sun_shadows || local
 	layers := old.glass_layers != settings.glass_layers
-	resolution := old.resolution != settings.resolution
+	resolution := old.resolution != settings.resolution || old.render_scale != settings.render_scale
 	// The targets of a pass turned off go.
 	uncontacted := old.contact_occlusion && !settings.contact_occlusion
 	unscattered := old.subsurface && !settings.subsurface
@@ -2327,35 +2329,27 @@ ui_layer_targets :: proc(r: ^Renderer, layers, blur: []rhi.Texture, width, heigh
 // device pixels the views span from top to bottom.
 @(private)
 window_render_scale :: proc(r: ^Renderer, height: f32) -> f32 {
-	return views_render_scale(r.settings.resolution, height, pixel_density(r))
+	return views_render_scale(r.settings.resolution, height, pixel_density(r), r.settings.render_scale)
 }
 
 // Of the device pixels of views that span `height` of them, what a target of
 // lines draws the scene at; 0 lines, automatic: resolution_auto of the points
-// they span.
-views_render_scale :: proc "contextless" (lines: u32, height, density: f32) -> f32 {
+// they span at share.
+views_render_scale :: proc "contextless" (lines: u32, height, density: f32, share: f32) -> f32 {
 	if height <= 0 {return 1 / density}
-	target := f32(lines) if lines != 0 else f32(resolution_auto(height / density))
+	target := f32(lines) if lines != 0 else f32(resolution_auto(height / density, share))
 	return min(max(target / height, RENDER_SCALE_MIN / density), 1 / density)
 }
 
 // The lines of Settings.resolution a pixel per point always reaches: views draw those they span.
 RESOLUTION_NATIVE :: u32(16384)
-// The targets of lines the settings offer, in their order.
-RESOLUTION_STEPS :: [?]u32{720, 900, 1080, 1440, 2160}
-// Of the lines views span, what the automatic resolution draws at most: one
-// step of RESOLUTION_STEPS below them (2160 -> 1440, 1440 -> 1080, 1080 -> 900,
-// 900 -> 720), for any lines between.
-RESOLUTION_AUTO_SHARE :: f32(0.85)
 
 // The lines the automatic resolution draws views that span `points` lines
-// of points: the largest step at most RESOLUTION_AUTO_SHARE of them; under
-// the first, the first, a pixel per point where the views span fewer lines.
-resolution_auto :: proc "contextless" (points: f32) -> u32 {
-	steps := RESOLUTION_STEPS
-	lines := steps[0]
-	for step in steps {if f32(step) <= RESOLUTION_AUTO_SHARE * points {lines = step}}
-	return lines
+// of points: share of them (Settings.render_scale), within RENDER_SCALE_MIN
+// and 1; a share that is not a number is 1.
+resolution_auto :: proc "contextless" (points: f32, share: f32) -> u32 {
+	share := clamp(share, RENDER_SCALE_MIN, 1) if share == share else 1
+	return max(u32(points * share + 0.5), 1)
 }
 
 // The least of a pixel per point the views of the window are drawn at.
@@ -2363,8 +2357,8 @@ RENDER_SCALE_MIN :: f32(0.25)
 
 // The device pixels views that span `shown` of them together draw the scene
 // at, width and height, for a target of lines (Settings.resolution).
-views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32) -> [2]u32 {
-	scale := views_render_scale(lines, f32(shown.y), density)
+views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32, share: f32) -> [2]u32 {
+	scale := views_render_scale(lines, f32(shown.y), density, share)
 	return {render_extent(shown.x, scale), render_extent(shown.y, scale)}
 }
 
@@ -2373,7 +2367,7 @@ views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32
 // frame lays them out.
 renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 	shown = r.views_span if r.views_span.x > 0 && r.views_span.y > 0 else {r.window_width, r.window_height}
-	return views_render_size(r.settings.resolution, shown, pixel_density(r)), shown
+	return views_render_size(r.settings.resolution, shown, pixel_density(r), r.settings.render_scale), shown
 }
 
 @(private)

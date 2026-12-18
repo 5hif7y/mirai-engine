@@ -12,13 +12,34 @@ import "mirai:rhi"
 // it.
 MEDIA_TEXTURE :: "view media"
 
-MEDIA_COLUMNS :: 160 // across a view; its rows follow its proportion
-MEDIA_PIXELS :: 8    // a narrower view has a column every this many pixels
-MEDIA_SLICES :: 64   // along a view, thinner near the eye
+// The size of the cells of the media of a view (Settings.media): the cost
+// of the passes that light them follows their count.
+Media_Quality :: struct {
+    pixels:u32,     // a column every this many pixels of what the view draws the scene at (its render resolution); its rows follow its proportion
+    slices:u32,     // to MEDIA_DISTANCE, thinner near the eye
+    far_slices:u32, // past it, each further than the one before by the same ratio; the last goes on without end
+    megabytes:u32,  // the most GPU memory the media of a view take (media_grid_bytes), MEDIA_MEGABYTES_MIN to MEDIA_MEGABYTES_MAX: past it, its cells are larger
+}
+MEDIA_QUALITY_DEFAULT :: Media_Quality{pixels=12,slices=64,far_slices=32,megabytes=64}
+// Bounds of a grid. A view wider or taller than MEDIA_SIDE_MAX cells of its
+// size has larger cells, whatever its budget.
+MEDIA_MEGABYTES_MIN :: 4
+MEDIA_MEGABYTES_MAX :: 256
+MEDIA_PIXELS_MIN :: 4
+MEDIA_PIXELS_MAX :: 64
+MEDIA_SIDE_MAX :: 512
+MEDIA_SLICES_MIN :: 16
+MEDIA_SLICES_MAX :: 128
+MEDIA_FAR_SLICES_MIN :: 2 // the first past MEDIA_DISTANCE and the one without end
+MEDIA_FAR_SLICES_MAX :: 64
 MEDIA_DISTANCE :: f32(128) // metres along the view the slices reach
-MEDIA_FAR_SLICES :: 32        // past them, each further than the one before by the same ratio; the last goes on without end
-MEDIA_FAR_REACH :: f32(32768) // metres along the view where the last of them begins
+MEDIA_FAR_REACH :: f32(32768) // metres along the view where the last of the far slices begins
 MEDIA_SLICE_SCALE :: f32(2)   // metres: about where slices stop growing in step with the distance and start growing with it
+// Bytes of GPU memory a cell of the media takes: its light and that of the
+// frame before, and what the view sees through it, in RGBA16F; the cells
+// to MEDIA_DISTANCE keep their medium too (media_grid_bytes).
+MEDIA_CELL_BYTES :: 3*8
+MEDIA_NEAR_CELL_BYTES :: 8
 
 // media_grid.slang Media_Grid: the cells of the media of a view.
 Media_Grid :: struct {
@@ -29,14 +50,43 @@ Media_Grid :: struct {
     valid:u32,     // 1: the view has media
 }
 
-// The grid of a view: a column every MEDIA_PIXELS pixels up to MEDIA_COLUMNS,
-// and as many rows as keep its cells about square on the screen. Not valid:
-// valid is for whoever finds the media.
-media_grid :: proc "contextless" (width,height:u32) -> Media_Grid {
+// The grid of a view of width x height pixels: a column every quality.pixels
+// of them, as many rows as keep its cells about square on the screen, at most
+// MEDIA_SIDE_MAX of either, and the slices of quality, each within its
+// bounds; larger cells where those would take more than quality.megabytes.
+// Not valid: valid is for whoever finds the media.
+media_grid :: proc "contextless" (width,height:u32,quality:Media_Quality) -> Media_Grid {
     if width==0 || height==0 {return {}}
-    columns:=clamp((width+MEDIA_PIXELS-1)/MEDIA_PIXELS,1,MEDIA_COLUMNS)
-    rows:=max(u32(math.round(f32(columns)*f32(height)/f32(width))),1)
-    return {cells={columns,rows,MEDIA_SLICES,MEDIA_FAR_SLICES},distance=MEDIA_DISTANCE,scale=MEDIA_SLICE_SCALE,reach=MEDIA_FAR_REACH}
+    slices:=clamp(quality.slices,MEDIA_SLICES_MIN,MEDIA_SLICES_MAX)
+    far:=clamp(quality.far_slices,MEDIA_FAR_SLICES_MIN,MEDIA_FAR_SLICES_MAX)
+    budget:=u64(clamp(quality.megabytes,MEDIA_MEGABYTES_MIN,MEDIA_MEGABYTES_MAX))<<20
+    side:=max(clamp(quality.pixels,MEDIA_PIXELS_MIN,MEDIA_PIXELS_MAX),(max(width,height)+MEDIA_SIDE_MAX-1)/MEDIA_SIDE_MAX)
+    grid:=media_grid_at(width,height,side,slices,far)
+    if bytes:=media_grid_bytes(grid);bytes>budget {
+        // The bytes follow the square of the cells across: the side that fits, about, then the first that does.
+        side=max(side+1,u32(f32(side)*math.sqrt(f32(bytes)/f32(budget))))
+        for grid=media_grid_at(width,height,side,slices,far);media_grid_bytes(grid)>budget;grid=media_grid_at(width,height,side,slices,far) {side+=1}
+    }
+    return grid
+}
+
+@(private)
+media_grid_at :: proc "contextless" (width,height,side,slices,far:u32) -> Media_Grid {
+    columns:=min((width+side-1)/side,MEDIA_SIDE_MAX)
+    rows:=clamp(u32(math.round(f32(columns)*f32(height)/f32(width))),1,MEDIA_SIDE_MAX)
+    return {cells={columns,rows,slices,far},distance=MEDIA_DISTANCE,scale=MEDIA_SLICE_SCALE,reach=MEDIA_FAR_REACH}
+}
+
+// The bytes of GPU memory the media of a grid take.
+media_grid_bytes :: proc "contextless" (grid:Media_Grid) -> u64 {
+    plane:=u64(grid.cells.x)*u64(grid.cells.y)
+    return plane*(u64(grid.cells.z)+u64(grid.cells.w))*MEDIA_CELL_BYTES+plane*u64(grid.cells.z)*MEDIA_NEAR_CELL_BYTES
+}
+
+// The grid of the view of a pass, by the settings of its renderer.
+stage_media_grid :: proc(s:^Stage_Pass) -> Media_Grid {
+    if s.pass==nil {return {}}
+    return media_grid(s.width,s.height,s.pass.r.settings.media)
 }
 
 // The media of the view of a pass this frame and its grid; in a view without
@@ -44,7 +94,7 @@ media_grid :: proc "contextless" (width,height:u32) -> Media_Grid {
 view_media :: proc(p:^Pass) -> (rhi.Texture,Media_Grid) {
     if p.view==nil {return 0,{}}
     texture:=extension_texture_held(p,MEDIA_TEXTURE)
-    grid:=media_grid(p.t.width,p.t.height)
+    grid:=media_grid(p.t.width,p.t.height,p.r.settings.media)
     if texture==0 || grid.cells.x==0 {return 0,{}}
     grid.valid=1
     return texture,grid

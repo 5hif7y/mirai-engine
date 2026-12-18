@@ -23,8 +23,9 @@ import mm "mirai:std/math"
 // sun that reaches them through the scene, which cells past the grid keep as
 // the grid keeps its light. What it integrates is the media of the view
 // (render.MEDIA_TEXTURE): what is blended later, forward blends and particles, goes behind
-// the same fog. Its cost depends neither on the resolution of the view nor on
-// how many lights there are.
+// the same fog. Its cost follows the cells of the grid, whose size the
+// Volumetric fog setting of the graphics gives in pixels of the render
+// resolution, not how many lights there are.
 // Other plugins add media of their own to a frame (Fog_Media): the water
 // under a surface, which takes the light of the sun that crosses it, and the
 // dry boxes that take it out.
@@ -391,7 +392,7 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
 @(private)
 fog_record :: proc(pass:^render.Pass,user:rawptr) {
     state:=cast(^Fog_Gpu)user
-    media:=render.media_grid(pass.width,pass.height)
+    media:=render.stage_media_grid(pass)
     grid:=media.cells.xyz
     if grid.x==0 {return}
     // Past the grid, its cells keep what of the sun reaches each slice beyond it.

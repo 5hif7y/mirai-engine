@@ -37,6 +37,10 @@ Gpu_Fixture :: struct {
 WIDTH :: 192
 @(private = "file")
 HEIGHT :: 128
+// The cells of the media of the fixture: 8 px, a column and a slice fine
+// enough for shafts, notches and wisps across its small view.
+@(private = "file")
+MEDIA :: gpu.Media_Quality{pixels = 8, slices = 64, far_slices = 32, megabytes = 64}
 
 @(private = "file")
 gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {
@@ -57,6 +61,7 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {
 	settings.probe_rays = 64
 	settings.probe_grid, settings.probe_cascades = 8, 2
 	settings.probe_spacing = 1.5
+	settings.media = MEDIA
 	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = WIDTH, height = HEIGHT, settings = settings, shaders = &loaded}), f.renderer.error) {return false}
 	folder := base.test_folder(t, "fog-gpu")
 	if folder == "" || !testing.expect(t, host.assets_init(&f.assets, {root = folder, renderer = &f.renderer})) {return false}
@@ -678,7 +683,7 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
 	defer gpu_fixture_destroy(f)
-	grid := gpu.media_grid(WIDTH, HEIGHT)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
 	z := grid.cells.z / 2
 	step := 1 + grid.distance / grid.scale
 	near := grid.scale * (math.pow(step, f32(z) / f32(grid.cells.z)) - 1)
@@ -751,7 +756,7 @@ a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
 	fog_submit(&f.state, &f.app)
 	testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = true}), r.error)
 	cells := fog_grid_read(t, f)
-	grid := gpu.media_grid(WIDTH, HEIGHT)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
 	w, h := int(grid.cells.x), int(grid.cells.y)
 	if !testing.expect(t, len(cells) >= w*h*int(grid.cells.z)) {return}
 	total, difference: f32
@@ -785,7 +790,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	floor := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, -12, -10}, {200, 1, 200}), tint = 0}
 	gpu.scene_update(r, 0, {wall, floor}, true)
 	sea := Medium{box = {rotation = 1, scale = {80, 80, 80}}, density = 0.14, color = 1, anisotropy = 0.2, carved = true, glass = true}
-	grid := gpu.media_grid(WIDTH, HEIGHT)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
 	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
 	run_view :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sea: Medium) -> (f1_grid, settled_grid: [][4]f32, f1_img, settled_img: Image, ok: bool) {
 		for frame in 0 ..< 24 {

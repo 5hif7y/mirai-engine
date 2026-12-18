@@ -119,10 +119,18 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 
 ## Fingerprint
 
-`<target>.sources.json` and `<target>.stamp` (`cook/build/compiler.odin`) hash compiler size+mtime
-(or size + `engine.mirai` for [installed engines](projects.md#installed-engine)), flags except
-`-thread-count:N`, engine-relative paths, and CR-stripped contents of `.odin` (excluding
-`*_test.odin` except for test executables) and `#load` files.
+`<target>.sources.json` and `<target>.stamp` (`cook/build/compiler.odin`) hash the compiler's
+identity, flags except `-thread-count:N`, engine-relative paths, and CR-stripped contents of
+`.odin` (excluding `*_test.odin` except for test executables) and `#load` files.
+
+- **Compiler identity** (`cook/build/compiler_identity.odin`): the content of the compiler, of the
+  shared libraries beside it and in its `libs/`, and on macOS of the libraries outside the system
+  that its Mach-O header loads (the LLVM it links). `<root>/.mirai/build/compiler.identity` keeps
+  it while the size, mtime and inode of those files match. A rebuilt compiler of another date and
+  the same bytes keeps every stamp.
+- Engine libraries, plugin libraries and targets compile with `-path-prefix-map:<folder>=.` for the
+  engine root and the project, so binaries, locations and debug info name sources relative to
+  them and never the checkout's path. Test executables keep absolute paths for `#directory`.
 
 - If a source mutates after compile start, no stamp is saved.
 - Each game, server or `--out` folder keeps its own `.mirai/cache/game.stamp` (source fingerprint,

@@ -267,6 +267,7 @@ plugin_flags :: proc(p:^project.Project,dev:bool,allocator:=context.allocator) -
 	append(&flags,"-build-mode:dll",fmt.aprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES,allocator=allocator))
 	library_optimization_append(&flags,p,dev)
 	for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=allocator))}
+	path_flags(&flags,{p.engine_root,p.root},allocator)
 	platform_flags(p.engine_root,&flags,false,allocator)
 	environment_flags(&flags,allocator)
 	return flags[:]

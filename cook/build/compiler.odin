@@ -463,11 +463,8 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         m.plain,m.masked=base.hash_combine(m.plain,plain),base.hash_combine(m.masked,with_masks)
     }
     m:Mix
-    // The compiler counts by its file, wherever it is reached from.
-    if info,error:=base.file_state(compiler);error==nil {
-        mix(&m,u64(info.size))
-        mix(&m,compiler_date(root,compiler,info.modified))
-    }
+    // The compiler counts by its content, wherever it is reached from.
+    if identity,known:=compiler_identity(root,compiler);known {mix(&m,identity)}
     for flag in flags {
         if strings.has_prefix(flag,"-thread-count:") {continue}
         mix(&m,base.name_hash(root_relative(flag,root,project_root)))
@@ -518,20 +515,6 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     }
     if masked_hash!=nil {masked_hash^=m.masked}
     return m.plain,latest
-}
-
-// What tells one build of the compiler from another besides its size: its
-// date, or, for the one an installed engine carries, the manifest of the
-// engine. Unpacking a package dates its files anew, and the plugin libraries
-// it brings were built with that compiler.
-@(private)
-compiler_date :: proc(root,compiler:string,modified:time.Time) -> u64 {
-    if len(compiler)>len(root) && compiler[len(root)]=='/' && project.path_same(compiler[:len(root)],root) && project.engine_installed(root) {
-        if manifest,error:=os.read_entire_file(project.path(root,project.ENGINE_FILE,allocator=context.temp_allocator),context.temp_allocator);error==nil {
-            return base.hash64(manifest)
-        }
-    }
-    return u64(time.to_unix_nanoseconds(modified))
 }
 
 // text with root written as <root>, and folder as <project>, where they

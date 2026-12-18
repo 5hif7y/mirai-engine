@@ -1231,6 +1231,7 @@ engine_flags :: proc(root:string,dev:bool) -> [dynamic]string {
     // change the code. In dev it is written again with every library that compiles: MIRAI_ODIN_FLAGS=-debug asks for it.
     append(&flags,dev?"-o:minimal":"-o:speed",fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES))
     if !dev {append(&flags,"-debug")}
+    path_flags(&flags,{root},context.temp_allocator)
     platform_flags(root,&flags,false,context.temp_allocator)
     environment_flags(&flags,context.temp_allocator)
     return flags

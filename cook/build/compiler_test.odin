@@ -84,30 +84,56 @@ build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts ::
 // engine dates its compiler anew: that one counts by the manifest of the
 // package, so the plugin libraries the package brings stand. An installed
 // engine compiles with its own compiler, whatever MIRAI_ODIN names.
+// The compiler counts by its content and that of the libraries beside it,
+// not by its date: a package unpacked anew or a copy is the same compiler,
+// and another LLVM next to it is another one.
 @(test)
-the_compiler_of_an_installed_engine_counts_by_its_manifest_not_its_date :: proc(t:^testing.T) {
-    root:=base.test_folder(t,"installed-compiler")
+the_compiler_counts_by_its_content_and_the_libraries_beside_it :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"compiler-identity")
     if root=="" {return}
-    compiler:=project.path(root,".deps","odin","dist",strings.concatenate({"odin",project.EXECUTABLE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(project.path(root,".deps","odin","dist",allocator=context.temp_allocator))==nil) {return}
-    if !testing.expect(t,os.write_entire_file(compiler,"compiler")==nil) {return}
-    dated :: proc(t:^testing.T,root,compiler:string,at:i64) -> u64 {
-        testing.expect(t,os.change_times(compiler,time.unix(at,0),time.unix(at,0))==nil)
-        hash,_:=fingerprint(root,compiler,nil,nil)
+    folder:=project.path(root,".deps","odin","dist",allocator=context.temp_allocator)
+    compiler:=project.path(folder,strings.concatenate({"odin",project.EXECUTABLE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator)
+    llvm:=project.path(folder,"libs","libLLVM.dylib",allocator=context.temp_allocator)
+    if !testing.expect(t,base.make_directory_all(os.dir(llvm))==nil) {return}
+    written :: proc(t:^testing.T,root,file,text:string,at:i64) -> u64 {
+        testing.expect(t,os.write_entire_file(file,text)==nil)
+        testing.expect(t,os.change_times(file,time.unix(at,0),time.unix(at,0))==nil)
+        hash,_:=fingerprint(root,project.path(root,".deps","odin","dist",strings.concatenate({"odin",project.EXECUTABLE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator),nil,nil)
         return hash
     }
-    testing.expect(t,dated(t,root,compiler,100)!=dated(t,root,compiler,200))
-    m:project.Engine_Manifest
-    base.text_set(m.version[:],project.ENGINE_VERSION)
-    base.text_set(m.commit[:],"one")
-    if !testing.expect_value(t,project.engine_manifest_write(root,&m).code,project.Error_Code.None) {return}
-    found,ok:=compiler_find(root,context.temp_allocator)
-    testing.expect(t,ok && found==compiler,found)
-    installed:=dated(t,root,compiler,300)
-    testing.expect_value(t,dated(t,root,compiler,400),installed)
-    base.text_set(m.commit[:],"another")
-    if !testing.expect_value(t,project.engine_manifest_write(root,&m).code,project.Error_Code.None) {return}
-    testing.expect(t,dated(t,root,compiler,400)!=installed,"another package is another compiler")
+    _=written(t,root,llvm,"llvm 20",100)
+    first:=written(t,root,compiler,"compiler",100)
+    testing.expect_value(t,written(t,root,compiler,"compiler",200),first)
+    testing.expect(t,written(t,root,compiler,"COMPILER",300)!=first,"another compiler of the same size")
+    _=written(t,root,compiler,"compiler",400)
+    testing.expect(t,written(t,root,llvm,"llvm 22",500)!=first,"another LLVM beside it")
+    testing.expect_value(t,written(t,root,llvm,"llvm 20",600),first)
+}
+
+// The libraries a Mach-O names by an absolute path outside the system.
+@(test)
+the_libraries_a_mach_o_header_names_outside_the_system_count :: proc(t:^testing.T) {
+    header:=make([dynamic]u8,context.temp_allocator)
+    put :: proc(b:^[dynamic]u8,value:u32) {append(b,u8(value),u8(value>>8),u8(value>>16),u8(value>>24))}
+    names:=[]string{"/opt/homebrew/opt/llvm/lib/libLLVM.dylib","/usr/lib/libSystem.B.dylib","@executable_path/libs/libzstd.dylib"}
+    put(&header,0xfeedfacf)
+    for _ in 0..<3 {put(&header,0)}
+    put(&header,u32(len(names)+1))
+    for _ in 0..<3 {put(&header,0)}
+    for name in names {
+        size:=(24+len(name)+1+7)&~7
+        put(&header,0xc)
+        put(&header,u32(size))
+        put(&header,24)
+        for _ in 0..<3 {put(&header,0)}
+        append(&header,name)
+        for _ in 24+len(name)..<size {append(&header,0)}
+    }
+    // A command cut short ends the reading.
+    put(&header,0xc)
+    put(&header,4096)
+    testing.expect_value(t,fmt.tprint(macho_dylibs(header[:])),fmt.tprint([]string{names[0]}))
+    testing.expect_value(t,len(macho_dylibs({1,2,3})),0)
 }
 
 @(test)

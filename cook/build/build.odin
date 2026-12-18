@@ -843,7 +843,8 @@ job_test_start :: proc(job:^Job) -> ^Job {
 probe_flags :: proc(job:^Job) -> []string {
     flags:=make([dynamic]string,context.temp_allocator)
     for flag in job.flags[2:] {
-        if flag=="-build-mode:dll" {continue}
+        // A test may find its files from #directory.
+        if flag=="-build-mode:dll" || strings.has_prefix(flag,"-path-prefix-map:") {continue}
         append(&flags,fmt.tprintf("-collection:project=%s",job.root) if strings.has_prefix(flag,"-collection:project=") else flag)
     }
     return flags[:]
@@ -1068,6 +1069,7 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
         library_optimization_append(&flags,p,dev)
     }
     for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=a))}
+    path_flags(&flags,{p.engine_root,p.root},a)
     if cross.folder=="" {platform_flags(p.engine_root,&flags,target==.Game,a)}
     else {
         // A single object keeps the link command below the Windows command line limit.

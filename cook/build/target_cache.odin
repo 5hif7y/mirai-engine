@@ -374,7 +374,7 @@ target_cache_store :: proc(job:^Job,hash:u64,sources:[]string) {
         base.hash64(transmute([]u8)listed),base.hash64(data),listed)
     a:=context.temp_allocator
     if error!=nil ||
-       os.write_entire_file(project.path(staging,os.base(job.published),allocator=a),library,os.Permissions_Default)!=nil ||
+       !file_clone_or_copy(project.path(staging,os.base(job.published),allocator=a),job.published) ||
        os.write_entire_file(project.path(staging,"objects",allocator=a),data)!=nil ||
        os.write_entire_file(project.path(staging,TARGET_CACHE_SOURCES,allocator=a),list)!=nil {
         _=os.remove_all(staging)

@@ -143,7 +143,8 @@ identity, flags except `-thread-count:N`, engine-relative paths, and CR-stripped
   compiler, flags, sources, referenced declarations and linked libraries. A build with debug
   info on platforms other than Windows keeps its libraries within the project. A relinked
   library is stored only when it is the project's: a folder that took the previous one from the
-  cache has no objects to link.
+  cache has no objects to link. Binaries enter and leave the caches as clones that share blocks
+  where the volume can (`file_clone_or_copy`, `base.file_clone`), else as copies.
 - **Project library cache** (`cook/build/target_cache.odin`): every stamped build of the `Editor`
   library, compiled or relinked, stores it in
   `<main>/.mirai/cache/targets/<target>-<key>-<fingerprint>/` (`TARGET_CACHE_ENTRIES` LRU).

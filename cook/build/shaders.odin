@@ -95,9 +95,12 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
 // the stages only the tools of an editor run (abi.TOOL_STAGES): they are idle
 // too, and once every other stage compiles that generation is published as
 // the output (shaders_published), before the whole one replaces it.
+// wanted: the kinds of stages compiled although a generation for development
+// leaves them for when something asks (shaders_deferred); a shipped game
+// wants all (abi.DEFERRED_ALL).
 shaders_start :: proc(
     p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},launch:=false,
-    allocator:=context.allocator,backends:shaders.Backends={},
+    allocator:=context.allocator,backends:shaders.Backends={},wanted:abi.Deferred_Stages={},
 ) -> ^Shaders_Job {
     job:=new(Shaders_Job,allocator)
     job.allocator=allocator
@@ -111,7 +114,7 @@ shaders_start :: proc(
         sync.atomic_store(&job.done,true)
         return job
     }
-    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a,backends)
+    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a,backends,wanted)
     job.result.output,job.result.features=options.output,features
     if status==.None {
         if os.remove_all(options.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
@@ -147,17 +150,18 @@ shaders_start :: proc(
 
 // Whether shaders_start would leave the generation of the project as it is,
 // without compiling, taking a turn or writing anything.
-shaders_current :: proc(p:^project.Project,previews:[]string={}) -> bool {
-    _,_,status,_:=shaders_plan(p,previews,true,context.temp_allocator)
+shaders_current :: proc(p:^project.Project,previews:[]string={},wanted:abi.Deferred_Stages={}) -> bool {
+    _,_,status,_:=shaders_plan(p,previews,true,context.temp_allocator,wanted=wanted)
     return status==.Up_To_Date
 }
 
 // A read-only decision shared by the unlocked currency check and the job that publishes.
 @(private)
-shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator,backends:shaders.Backends={}) -> (
+shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator,backends:shaders.Backends={},wanted:abi.Deferred_Stages={}) -> (
     options:shaders.Options,features:abi.Render_Features,status:Shaders_Status,problem:string,
 ) {
     options.backends=backends
+    options.deferred=shaders_deferred(p)-wanted
     options.output=project.shader_generation(p.root,allocator)
     sources,own:=shader_sources(p,allocator)
     layered:bool
@@ -191,6 +195,30 @@ shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.all
     }
     slice.sort_by(list[:],proc(a,b:shaders.Program_Uses_Of) -> bool {return a.program<b.program})
     return list[:],features,layered,""
+}
+
+// What a generation of the project for development leaves without code
+// until something asks for it (abi.Deferred_Stage): the variants that count
+// the cost of a frame, and the stages of the rays traced by software when
+// this machine traces them by hardware: always on Metal, and on Vulkan when
+// the last runs of the project bound pipelines of rays traced by hardware
+// and none traced by software (render/pipeline_keys.odin). Without a list of
+// pipelines, the stages of both tracers are compiled.
+shaders_deferred :: proc(p:^project.Project) -> (deferred:abi.Deferred_Stages) {
+    deferred={.Cost}
+    when shaders.HOST_BACKEND==.Metal {return deferred+{.Software_Rays}}
+    text,error:=os.read_entire_file(project.cache_path(p.root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator),context.temp_allocator)
+    if error!=nil {return}
+    hardware,software:=false,false
+    rest:=string(text)
+    for line in strings.split_lines_iterator(&rest) {
+        fields:=strings.fields(line,context.temp_allocator)
+        if len(fields)<3 || fields[1]=="extension" {continue}
+        hardware||=fields[2]=="hardware"
+        software||=fields[2]=="software"
+    }
+    if hardware && !software {deferred+={.Software_Rays}}
+    return
 }
 
 @(private)

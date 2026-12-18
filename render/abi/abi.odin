@@ -542,6 +542,25 @@ Shader_Manifest :: struct {
     catalog:string,
     shaders,program_stages,extensions,tests:[]Shader_Entry,
     failed:[]Shader_Failure, // of a generation of a project: what it was published without, the others being in it
+    deferred:[]string, // of a generation of a project: the kinds of stages it left without code (DEFERRED_STAGE_NAMES)
+}
+
+// The stages a generation of a project for development compiles only when
+// something asks for them (cook/build.shaders_deferred): Cost, the variants
+// that count what a frame costs (render.renderer_cost_ask); Software_Rays,
+// those of the rays traced by software, while the runs of the project trace
+// them by hardware. One the shared cache holds is taken all the same; one
+// left out has no code: a stage of the engine keeps the entry the engine
+// builds, without its code, and the others are not in the manifest. A
+// shipped game and the generation of the engine compile all.
+Deferred_Stage :: enum u8 {Cost,Software_Rays}
+Deferred_Stages :: bit_set[Deferred_Stage;u8]
+DEFERRED_STAGE_NAMES :: [Deferred_Stage]string{.Cost="cost",.Software_Rays="software_rays"}
+DEFERRED_ALL :: Deferred_Stages{.Cost,.Software_Rays}
+
+deferred_stages_parse :: proc(names:[]string) -> (kinds:Deferred_Stages) {
+    for name in names {for text,kind in DEFERRED_STAGE_NAMES {if text==name {kinds+={kind}}}}
+    return
 }
 
 // A program or a stage a generation of a project did without.

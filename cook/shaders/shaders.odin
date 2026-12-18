@@ -149,6 +149,7 @@ Options :: struct {
     progress:^Progress, // nil: none. One for each generation
     uses:    []Program_Uses_Of, // what the assets draw Surface programs as (build.program_uses), besides what their sources declare
     every:   abi.Program_Uses,  // uses of every Surface program: the tests of a package draw theirs every way
+    deferred:abi.Deferred_Stages, // of a generation of a project: the kinds of stages it leaves without code (abi.Deferred_Stage) unless the shared cache or the previous output has the code of the same sources
     unlayered:bool,  // no material of the project draws layers (build.program_uses): the variant LAYERS_VARIANT of a stage per Surface program is compiled for none, unless a Surface program writes layers itself. A draw that needs it is reported (render.program_missing) and an editor generates again
 }
 
@@ -182,6 +183,8 @@ HOST_BACKEND :: Backend.Metal when rhi.SHADER_FORMAT==.Msl else Backend.Vulkan
 Result :: struct {
     shaders,tests,programs:int,
     compiled,reused:int, // stages run through the compilers, and taken from the shared cache or the previous output
+    deferred:int,        // stages left without code (Options.deferred)
+    left:    abi.Deferred_Stages, // the kinds of those
     changed: bool,       // the published generation is another one: its manifest was written
     current: bool,       // nothing changed since the last generation: no stage was looked at and no tool was run
     engine:  string,     // identity of what its engine stages share with a build of the engine (engine_interface)
@@ -250,6 +253,7 @@ Generation :: struct {
     surface:      []string, // the Surface programs: a stage marked `//! per surface program <uses>` is compiled for each built for one of those uses
     surface_uses: []abi.Program_Uses, // by surface: what each is built for
     unlayered:    bool, // no Surface program is compiled with its LAYERS_VARIANT stages (Options.unlayered)
+    deferred:     abi.Deferred_Stages, // Options.deferred of a generation of a project
     vertex:       []string, // those of them with a function vertex: a stage marked `//! per vertex program` is compiled once for each
     sky:          []string, // the Sky programs: a stage marked `//! per sky program` is compiled once for each, and never alone
     staging:      string,
@@ -287,7 +291,9 @@ Job :: struct {
     cpu:      time.Duration, // the processor time Slang took to compile it
     size:     Stage_Size, // of its SPIR-V when it compiled (spirv_size); name "" otherwise
     program:  string, // of a stage of the engine compiled for one program: its name
-    dropped:  bool,   // it failed and the generation of a project is published without it
+    dropped:  bool,   // it failed, or was left out (deferred), and the generation of a project is published without it
+    deferred: abi.Deferred_Stages, // the kinds of Options.deferred it is of: it is left without code unless the cache or the previous output has it
+    left:     bool,   // deferred and left without code: its compilers did not run
     error:    string,
     diagnostics:[]Diagnostic,
 }
@@ -349,6 +355,15 @@ software_rays :: proc(text:string,variant:Variant) -> bool {
     if variant.name!="" {return false}
     for other in variants(text,context.temp_allocator) {if other.name=="hw" {return true}}
     return strings.contains(text,"//! software rays")
+}
+
+// Whether a stage counts what a frame costs (render.renderer_cost_ask): a
+// variant named cost, <name>_cost or cost_<name>, or a stage of a source
+// named cost_<name>.
+@(private)
+stage_counts_cost :: proc(stem:string,variant:Variant) -> bool {
+    name:=variant.name
+    return name=="cost" || strings.has_prefix(name,"cost_") || strings.has_suffix(name,"_cost") || strings.has_prefix(stem,"cost_")
 }
 
 // A boolean a pipeline of the stage chooses (rhi.Shader_Constants), false
@@ -629,6 +644,17 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
             cache_stage_write(g.shared,job.result,files,backends)
             return
         }
+    }
+    // Left without code: a stage of the engine as the engine builds it, any other out of the manifest.
+    if job.deferred!={} {
+        job.left=true
+        if job.has_engine && job.program=="" {
+            job.result=shader_trim(job.engine,{})
+            job.result.constants=job.constants
+        } else {
+            job.dropped=true
+        }
+        return
     }
 
     // One compilation of a digest at once, in this process or in another (a build of another
@@ -921,6 +947,9 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             append(&defines,..constant_defines)
             job:=Job{source=source,name=name,stage=itself,program=program.name,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
             if rays {job.backends-={.Metal}}
+            if rays {job.deferred+={.Software_Rays}}
+            if stage_counts_cost(stem,variant) {job.deferred+={.Cost}}
+            job.deferred&=g.deferred
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
             for &built in engine {
@@ -928,6 +957,8 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
                 job.engine=built
                 job.has_engine=shader_valid(built)
             }
+            // Every stage of the engine is in the manifest: one the build of the engine lacks compiles.
+            if engine!=nil && program.name=="" && !job.has_engine {job.deferred={}}
             for &prior in previous {
                 if prior.name!=name {continue}
                 job.prior=prior
@@ -1162,11 +1193,30 @@ early_write :: proc(g:^Generation,folder:string,written:^bool,active:bool) {
     if os.exists(folder) && os.remove_all(folder)!=nil {return}
     if os.make_directory_all(folder)!=nil {return}
     entries:[3][dynamic]Shader
+    deferred:abi.Deferred_Stages
     for jobs,i in ([3][]Job{g.shader_jobs,g.program_jobs,g.extension_jobs}) {
         entries[i]=make([dynamic]Shader,0,len(jobs),context.temp_allocator)
         for job in jobs {
             entry:Shader
             source:string
+            // Left without code, or deferred and not reached yet: without code
+            // unless what it had is there (the whole generation says).
+            if job.deferred!={} && (job.left || !(job.error=="" && (job.first || active && !job.idle))) {
+                prior:=job.prior if job.has_prior else job.engine
+                files,found:=artifacts_read(prior,prior.fingerprint,job.out if job.has_prior else g.engine_build,job.backends)
+                if !job.left && (job.has_prior || job.has_engine) && found && artifacts_stage(files,{.Vulkan=prior.spv,.Metal=prior.msl},folder,job.backends) {
+                    entry=shader_trim(prior,job.backends)
+                } else if i==0 && job.has_engine {
+                    entry=shader_trim(job.engine,{})
+                    deferred+=job.deferred
+                } else {
+                    deferred+=job.deferred
+                    continue
+                }
+                entry.staged=false
+                append(&entries[i],entry)
+                continue
+            }
             switch {
             // One that failed has what the whole generation gives it (generate_staged).
             case job.error=="" && (job.first || active && !job.idle): entry,source=job.result,job.staging
@@ -1183,14 +1233,17 @@ early_write :: proc(g:^Generation,folder:string,written:^bool,active:bool) {
     }
     catalog,read_error:=os.read_entire_file(path_join(g.staging,abi.SHADER_CATALOG,allocator=context.temp_allocator),context.temp_allocator)
     if read_error!=nil || !write_file(path_join(folder,abi.SHADER_CATALOG,allocator=context.temp_allocator),catalog) {return}
-    if !write_file(path_join(folder,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest_text(g,entries[0][:],entries[1][:],entries[2][:],nil)) {return}
+    if !write_file(path_join(folder,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest_text(g,entries[0][:],entries[1][:],entries[2][:],nil,deferred=deferred)) {return}
     sync.atomic_store(written,true)
 }
 
 // The manifest of a generation of these stages.
 @(private)
-manifest_text :: proc(g:^Generation,shaders,programs,extensions,tests:[]Shader,failed:[]abi.Shader_Failure=nil) -> []u8 {
-    manifest:=abi.Shader_Manifest{version=1,compiler=fmt.tprintf("%s; %s",g.version,g.metal_tools),engine=g.identity,catalog=g.catalog,shaders=shaders,program_stages=programs,extensions=extensions,tests=tests,failed=failed}
+manifest_text :: proc(g:^Generation,shaders,programs,extensions,tests:[]Shader,failed:[]abi.Shader_Failure=nil,deferred:abi.Deferred_Stages={}) -> []u8 {
+    names:=abi.DEFERRED_STAGE_NAMES
+    left:=make([dynamic]string,context.temp_allocator)
+    for kind in deferred {append(&left,names[kind])}
+    manifest:=abi.Shader_Manifest{version=1,compiler=fmt.tprintf("%s; %s",g.version,g.metal_tools),engine=g.identity,catalog=g.catalog,shaders=shaders,program_stages=programs,extensions=extensions,tests=tests,failed=failed,deferred=left[:]}
     text,_:=serial.text_encode(manifest,.Pretty,context.temp_allocator)
     return text
 }
@@ -1309,7 +1362,7 @@ generation_setup :: proc(g:^Generation,options:Options,scratch:runtime.Allocator
             return odin,"",fmt.aprintf("%s not found: %s",names[tool],hint,allocator=scratch)
         }
     }
-    request=request_digest(g,options.sources,odin,options.uses,options.every,options.unlayered,scratch)
+    request=request_digest(g,options.sources,odin,options.uses,options.every,options.unlayered,options.deferred if options.project!="" else {},scratch)
     return odin,request,""
 }
 
@@ -1417,6 +1470,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     g.catalog,g.vfx,g.surface,g.surface_uses,g.vertex,g.sky=catalog.fingerprint,catalog.vfx,catalog.surface,catalog.surface_uses,catalog.vertex,catalog.sky
     // A program that writes layers gives them to every material that draws it (render.gpu_material_values).
     g.unlayered=options.unlayered
+    if g.project!="" {g.deferred=options.deferred}
     for program in catalog.programs {g.unlayered&&=program.domain!=.Surface || program.layers-{.Unlit}=={}}
     // The tools after Slang shape the Metal output of a shader, not what a
     // generation shares with the engine: they are of each shader's digest.
@@ -1532,6 +1586,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     failed:=make([dynamic]abi.Shader_Failure,scratch)
     for problem,i in catalog.refused {append(&failed,abi.Shader_Failure{name=catalog.refused_names[i],problem=problem})}
     for &job,at in g.jobs {
+        if job.left && job.dropped {continue}
         if job.error=="" && job.result.name=="" {job.error=fmt.aprintf("%s: was not compiled",job.source,allocator=scratch)}
         if job.error=="" {
             job.result.abi=job_abi(g,job,scratch)
@@ -1569,7 +1624,9 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         for each in failed {append(&lines,fmt.tprintf("%s%s",each.problem," (it runs the code it had before)" if each.kept else ""))}
         result.failed=strings.join(lines[:],"\n",allocator)
     }
+    left:abi.Deferred_Stages
     for job in g.jobs {
+        if job.left {result.deferred+=1;left+=job.deferred;continue}
         if job.dropped {continue}
         if job.reused {result.reused+=1;continue}
         result.compiled+=1
@@ -1654,7 +1711,8 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     }
     // A generation equal to the published one leaves its manifest alone: whoever watches it sees no change.
     manifest_path:=path_join(g.output,abi.SHADER_MANIFEST,allocator=scratch)
-    manifest:=manifest_text(g,compiled[0],compiled[1],compiled[2],compiled[3],failed[:])
+    result.left=left
+    manifest:=manifest_text(g,compiled[0],compiled[1],compiled[2],compiled[3],failed[:],left)
     if !write_file(path_join(staging_shaders,abi.SHADER_MANIFEST,allocator=scratch),manifest) {fail(&result,allocator,"could not prepare the manifest of %s",g.output);return}
     if !generation_matches(staging_shaders,g.output) {
         inject_at(&replacements,0,Publication{source=staging_shaders,target=g.output,backup=path_join(staging,"previous",allocator=scratch)})

@@ -19,6 +19,7 @@ Shader_Assets :: struct {
     programs:[]rhi.Shader_Code,   // the stages of the engine compiled for one material program each, by name
     catalog:[]u8, // catalog.json of the generation: its material programs and the layout of its frame constants; empty when it has none
     failed:string, // the programs and stages its manifest says it does without (abi.Shader_Failure), by name; "": none
+    deferred:abi.Deferred_Stages, // the kinds of stages it left without code (abi.Shader_Manifest.deferred)
     owned:bool,allocator:runtime.Allocator,
 }
 @(private)
@@ -312,6 +313,7 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
         if error!="" {break}
     }
     if error=="" {for c in assets.codes {if c.name=="" {error="shader catalog is incomplete";break}}}
+    assets.deferred=abi.deferred_stages_parse(manifest.deferred)
     if error=="" {
         catalog,_:=filepath.join({directory,abi.SHADER_CATALOG},context.temp_allocator)
         assets.catalog,_=os.read_entire_file(catalog,allocator)
@@ -347,7 +349,7 @@ renderer_shader_reload_build :: proc(candidate:^Renderer)->bool {
     if candidate==nil {return false}
     tracer:=Pipeline_Rays.Hardware if candidate.hardware_rt else .Software
     if !create_pipelines(candidate,{.Any,tracer}) {return false}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
+    if missing:=tracer_missing(candidate,tracer);missing!="" && !candidate.tracer_waiting {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
     return true
 }
 renderer_abort_shader_reload :: proc(candidate:^Renderer) {
@@ -392,7 +394,8 @@ shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> 
 renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candidate:^Renderer)->bool {
     tracer:=Pipeline_Rays.Hardware if r.hardware_rt else .Software
     if tracer_missing(candidate,tracer)!="" {create_pipelines(candidate,{tracer})}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {
+    // Without a tracer while one comes, the frames wait for a generation that has it.
+    if missing:=tracer_missing(candidate,tracer);missing!="" && !r.tracer_waiting {
         set_error(r,"the new shaders lack the pipeline %s of the tracer in use, which the device did not make (%s); loading them again retries it",missing,rhi.device_error(r.device))
         return false
     }
@@ -410,10 +413,13 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     program_graphics_destroy(r)
     program_catalog_destroy(&r.programs)
     program_misses_clear(r)
+    r.stages_wanted={}
     r.shader_codes=candidate.shader_codes;r.pipelines=candidate.pipelines
     r.variants=candidate.variants
     r.variant_count=candidate.variant_count
     candidate.pipelines={};candidate.variant_count=0
+    // The stages of rays traced by software that settings asked for came.
+    if (r.tracer_deferred || r.tracer_waiting) && .Software_Rays not_in r.shader_assets.deferred {renderer_apply_settings(r,r.settings)}
     if !scene {return true}
     r.targets.taa_valid=false
     renderer_camera_cut(r)
@@ -460,4 +466,5 @@ renderer_publish_shader_metadata :: proc(r:^Renderer,assets:^Shader_Assets,next:
     r.frame_layout=frame_layout_of(&r.shader_assets)
     program_catalog_destroy(&r.programs)
     program_misses_clear(r)
+    r.stages_wanted={}
 }

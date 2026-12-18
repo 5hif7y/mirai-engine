@@ -451,3 +451,29 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     compiled,said=check(compiler,engine,root)
     testing.expectf(t,!compiled && strings.contains(said,"glow_set_amout"),"a typo does not compile:\n%s",said)
 }
+
+// A generation for development leaves the stages that count the cost for when
+// they are asked for, and those of the rays traced by software where the last
+// runs of the project traced by hardware alone: always on Metal, and on
+// Vulkan by the pipelines those runs bound.
+@(test)
+generation_for_development_defers_what_the_runs_of_the_project_do_not_run :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"deferred")
+    if root=="" {return}
+    p:project.Project
+    p.root=root
+    keys:=project.cache_path(root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator)
+    Case :: struct {name,keys:string,software:bool}
+    for c in ([]Case{
+        {"no run kept its pipelines","",false},
+        {"runs traced by hardware","mirai pipeline keys 1\n20000 direct_filter hardware - unlisted\n20000 translucent hardware Water\n",true},
+        {"a run traced by software","mirai pipeline keys 1\n20000 direct_filter hardware -\n20001 direct_filter software -\n",false},
+        {"only stages of extensions","mirai pipeline keys 1\n20000 extension Light fog_light_hw.comp - - Opaque 0 0\n",false},
+    }) {
+        os.remove(keys)
+        if c.keys!="" {shaders_write(t,keys,text=c.keys)}
+        deferred:=shaders_deferred(&p)
+        software:=c.software || shaders.HOST_BACKEND==.Metal
+        testing.expectf(t,deferred==({.Cost,.Software_Rays} if software else {.Cost}),"%s: %v",c.name,deferred)
+    }
+}

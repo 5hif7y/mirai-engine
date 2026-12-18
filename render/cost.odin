@@ -63,6 +63,9 @@ COST_PIPELINES :: [?]Pipeline_Id{.Cull_Cost, .Raster_Vertices_Cost, .Raster_Vert
 renderer_cost_ask :: proc(r: ^Renderer) -> (problem: string) {
 	c := &r.cost
 	if c.phase == .Asked || c.phase == .Recorded {return ""}
+	if renderer_stages_lack(r, {.Cost}) != {} {
+		return "the shaders in use were generated without the stages that count the cost of a frame, which are compiled when one asks for it: ask again once the editor publishes them"
+	}
 	renderer_feature(r, .Debug, now = true)
 	for id in COST_PIPELINES {
 		if r.pipelines[id] == 0 {return "the device did not make the pipelines that count the cost of a frame; a newer GPU driver may make them"}

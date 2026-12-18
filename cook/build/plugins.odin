@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
@@ -301,15 +302,38 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	collection:=plugin_collection(lib)
 	skip:=make([]string,len(lib.packages),context.temp_allocator)
 	for path,at in lib.packages {skip[at]=fmt.tprintf("%s:%s",collection,path)}
-	names:=make(map[string]bool,context.temp_allocator)
+	// Unchanged listings of its folders give what its sources name without reading them.
+	now:=time.to_unix_nanoseconds(time.now())
+	key:=program_identity()
+	settled:=true
 	for path in lib.packages {
-		errors:=make([dynamic]string,context.temp_allocator)
-		_,files,_:=sources_read(project.path(lib.root,path,allocator=context.temp_allocator),&errors,context.temp_allocator,parsed=parsed)
-		declared_named(files,skip,&names)
+		listing,listed:=folder_listing(project.path(lib.root,path,allocator=context.temp_allocator),now)
+		key=base.hash_combine(key,listing)
+		settled&&=listed
 	}
 	sources:=make([dynamic]string,context.temp_allocator)
 	texts:=make(map[string][]byte,context.temp_allocator)
-	append(&sources,..engine_sources(lib.root,lib.packages,texts=&texts))
+	names,loaded,known:=library_names_take(lib,key)
+	if known {
+		append(&sources,..engine_sources(lib.root,lib.packages,listed_only=true))
+		for file in loaded {
+			if !slice.contains(sources[:],file) {append(&sources,file)}
+		}
+	} else {
+		names=make(map[string]bool,context.temp_allocator)
+		for path in lib.packages {
+			errors:=make([dynamic]string,context.temp_allocator)
+			_,files,_:=sources_read(project.path(lib.root,path,allocator=context.temp_allocator),&errors,context.temp_allocator,parsed=parsed)
+			declared_named(files,skip,&names)
+		}
+		append(&sources,..engine_sources(lib.root,lib.packages,texts=&texts))
+		listed:=engine_sources(lib.root,lib.packages,listed_only=true)
+		extra:=make([dynamic]string,context.temp_allocator)
+		for file in sources {
+			if !slice.contains(listed,file) {append(&extra,file)}
+		}
+		if settled {library_names_keep(lib,key,names,extra[:])}
+	}
 	// Without the hashes of what it names, every build of the engine builds it again.
 	if !base.is_file(engine.declared) {append(&sources,engine.stamp)}
 	hashed:=make([dynamic]string,context.temp_allocator)

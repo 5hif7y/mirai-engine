@@ -253,6 +253,8 @@ Draw_Proc :: struct {
 @(private)
 Generator :: struct {
     packages:[dynamic]^Package,
+    walked:[dynamic]string, // every folder packages_find listed
+
     plugins:[]project.Plugin,
     types:[dynamic]^Type,
     messages:[dynamic]Message,
@@ -288,6 +290,7 @@ Generated :: struct {
     rollback:[]string, // unguarded fixed writes and mutable calls on host storage
     machine_settings:[]string, // the names of the @(storage,life="machine"): the sections the file of the engine gives a shipped game
     asset_refs:[]Asset_Ref,    // the assets the code of the project names, by path (which a build checks: asset_refs_check) or id
+    reparsed:string,           // why the sources were parsed instead of taking the last generation (world_cache_take); "" when it was taken
 }
 
 // A string literal of the code of the project that ends in the extension of
@@ -326,6 +329,10 @@ generator_read :: proc(p:^project.Project,parsed:^Parsed=nil) -> (g:Generator) {
 // or the content tool of the project makes them with what is generated.
 world_generate :: proc(p:^project.Project,allocator:=context.allocator,shipped:=false,parsed:^Parsed=nil,schema:=false) -> (out:Generated) {
     context.allocator=allocator
+    inputs:=world_cache_inputs(p,shipped)
+    if taken,ok:=world_cache_take(p,&inputs,allocator);ok {return taken}
+    defer if schema && len(out.errors)==0 {world_cache_keep(p,&inputs,&out)}
+    out.reparsed=strings.clone(inputs.reason)
     g:=generator_read(p,parsed)
     for pkg in g.packages {
         if pkg.plugin>=0 {plugin_imports_check(p.plugins,pkg.plugin,pkg.files,&g.errors)}
@@ -452,11 +459,12 @@ world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) 
     return out,true
 }
 
-@(private="file")
+@(private)
 packages_find :: proc(g:^Generator,p:^project.Project) {
     add_tree :: proc(g:^Generator,folder,path:string,editor:bool,plugin:=-1) {
         entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
         if error!=nil {return}
+        append(&g.walked,folder)
         for entry in entries {
             if entry.type!=.Directory && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {
                 pkg:=new(Package)

@@ -1239,9 +1239,10 @@ engine_flags :: proc(root:string,dev:bool) -> [dynamic]string {
 // The sources of some packages under root, sorted, with the files they load
 // (#load and its kin: what is built from them reads those too), and the files
 // given besides. texts: where the text of each source read goes, by its path,
-// for the fingerprint of them not to read it again.
+// for the fingerprint of them not to read it again. listed_only: the sources
+// alone, which are not read for what they load.
 @(private)
-engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^map[string][]byte=nil) -> []string {
+engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^map[string][]byte=nil,listed_only:=false) -> []string {
     list:=make([dynamic]string,context.temp_allocator)
     for path in packages {
         folder:=project.path(root,path,allocator=context.temp_allocator)
@@ -1250,6 +1251,7 @@ engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^ma
             if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
             path:=slashes(entry.fullpath,context.temp_allocator)
             append(&list,path)
+            if listed_only {continue}
             text,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
             if texts!=nil && error==nil {texts[path]=text}
             for loaded in loaded_files(string(text),folder) {

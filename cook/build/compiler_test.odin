@@ -364,3 +364,34 @@ the_summary_of_the_compilers_says_the_time_at_each_count_and_the_longest :: proc
     testing.expect_value(t,compile_summary_text(s,context.temp_allocator),
         "3 compiles, 9.0 s of processor, peak 1.5 GiB; at once 1: 2.0 s, 4: 1.5 s, 32+: 1.0 s; longest plugin-physics-runtime-none 4.8 s")
 }
+
+// A source whose size, time and inode are those of its row in the hashes kept
+// under the root is not read again: the fingerprint keeps its hash. Another
+// time reads it; one written within the settling window keeps no row.
+@(test)
+build_fingerprint_takes_the_hash_of_an_unchanged_source_from_its_stat_row :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"fingerprint-rows")
+    if folder=="" {return}
+    source:=project.path(folder,"code","main.odin",allocator=context.temp_allocator)
+    compiler:=project.path(folder,"compiler","odin",allocator=context.temp_allocator)
+    if !testing.expect(t,base.make_directory_all(os.dir(source))==nil && os.write_entire_file(source,"package main // a")==nil) {return}
+    fresh,_:=fingerprint(folder,compiler,nil,{source})
+    testing.expect(t,!os.exists(source_hashes_file(folder)),"a source written now keeps no row")
+    old:=time.time_add(time.now(),-time.Minute)
+    if !testing.expect(t,os.change_times(source,old,old)==nil) {return}
+    first,_:=fingerprint(folder,compiler,nil,{source})
+    testing.expect_value(t,first,fresh)
+    testing.expect(t,os.exists(source_hashes_file(folder)),"a settled source keeps its row")
+    // The same size, time and inode: its row stands, and the text is not read.
+    file,error:=os.open(source,{.Write})
+    if !testing.expect(t,error==nil) {return}
+    _,_=os.write_string(file,"package main // b")
+    os.close(file)
+    if !testing.expect(t,os.change_times(source,old,old)==nil) {return}
+    kept,_:=fingerprint(folder,compiler,nil,{source})
+    testing.expect_value(t,kept,first)
+    later:=time.time_add(old,time.Second)
+    if !testing.expect(t,os.change_times(source,later,later)==nil) {return}
+    read,_:=fingerprint(folder,compiler,nil,{source})
+    testing.expect(t,read!=first,"another time reads the text again")
+}

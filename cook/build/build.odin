@@ -112,6 +112,7 @@ Result :: struct {
     bindings_problem:string,  // why they could not be: the compile reads them as they were, and the shaders say what failed
     seconds:f64,
     compiles:Compile_Summary, // what its compilers took together
+    reparsed:string,          // why the generator parsed the sources instead of taking its last generation; "" when it took it
 }
 
 Job :: struct {
@@ -268,6 +269,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         parsed=&own
     }
     generated,written:=generated_write(p,desc.target,parsed)
+    job.result.reparsed=strings.clone(generated.reparsed,a)
     if desc.package_folder=="" {rollback_report(&generated)}
     if !written {
         if len(generated.errors)>0 {
@@ -1123,6 +1125,7 @@ target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,en
     main_text,_:=os.read_entire_file(project.path(gen,names[target],"main.odin",allocator=temp),temp)
     if strings.concatenate({string(world_text),string(main_text)},temp)!=generate(p,target,temp,parsed) {return .Stale}
     if target==.Editor && !plugins_current(p,slashes(found,temp),dev,engine,parsed) {return .Stale}
+
     return .Current
 }
 

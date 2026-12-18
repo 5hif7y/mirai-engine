@@ -400,33 +400,61 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     // The identities so far: plain, and with the names masked.
     Mix :: struct {plain,masked:u64}
     mix :: proc(m:^Mix,value:u64) {m.plain,m.masked=base.hash_combine(m.plain,value),base.hash_combine(m.masked,value)}
-    // changed: when the file was last written, as its folder lists it; zero: asked here.
-    file_mix :: proc(m:^Mix,name,path:string,changed:time.Time,latest:^time.Time,masked:string,texts:map[string][]byte,against:Project_Declarations) {
+    Reading :: struct {
+        latest:^time.Time,
+        masked:string,
+        masking:bool, // the masked identity is wanted
+        texts:map[string][]byte,
+        against:Project_Declarations,
+        hashes:[2]^Source_Hashes, // under the project, under the root
+    }
+    // entry: the file as its folder lists it; zero: stated here. A file whose
+    // row stands in the hashes kept is not read unless its masked text counts.
+    file_mix :: proc(m:^Mix,name,path:string,entry:base.Folder_Entry,r:^Reading) {
         mix(m,base.name_hash(name))
-        changed:=changed
-        if changed=={} {changed,_=base.file_modified(path)}
-        if time.diff(latest^,changed)>0 {latest^=changed}
-        // What the caller read already stays as it read it.
-        data,held:=texts[path]
-        error:os.Error
-        if !held {data,error=os.read_entire_file(path,context.temp_allocator)}
-        else if slice.contains(data,'\r') {data=slice.clone(data,context.temp_allocator)}
-        if error!=nil {
-            mix(m,0)
-            return
+        entry:=entry
+        if entry=={} {
+            if state,error:=base.file_state(path);error==nil {entry={kind=state.kind,size=state.size,modified=time.to_unix_nanoseconds(state.modified)}}
         }
-        // Checkouts of the same commit can differ in their line endings.
+        changed:=time.unix(0,entry.modified)
+        if time.diff(r.latest^,changed)>0 {r.latest^=changed}
+        folder:=r.against.folder
+        against:=folder!="" && len(path)>len(folder) && path[len(folder)]=='/' &&
+           project.path_same(path[:len(folder)],folder) && strings.has_suffix(path,".odin")
+        masks:=r.masking && !against && r.masked!="" && len(path)>len(r.masked) && path[len(r.masked)]=='/' && project.path_same(path[:len(r.masked)],r.masked)
+        data,held:=r.texts[path]
+        hashes:^Source_Hashes
+        relative:string
+        for h in r.hashes {
+            if h==nil {continue}
+            if relative,_=source_hashes_relative(h,path);relative!="" {hashes=h;break}
+        }
+        plain:u64
+        cached:=false
+        if !held && !masks && hashes!=nil {plain,cached=source_hash_cached(hashes,path,entry)}
         kept:=0
-        for b in data {
-            if b!='\r' {data[kept]=b;kept+=1}
+        if !cached {
+            error:os.Error
+            if !held {data,error=os.read_entire_file(path,context.temp_allocator)}
+            else if slice.contains(data,'\r') {data=slice.clone(data,context.temp_allocator)}
+            if error!=nil {
+                mix(m,0)
+                return
+            }
+            // Checkouts of the same commit can differ in their line endings.
+            for b in data {
+                if b!='\r' {data[kept]=b;kept+=1}
+            }
+            plain=base.hash64(data[:kept])
+            if hashes!=nil && !held && relative!="" && entry.kind==.File {
+                hashes.read+=1
+                source_hash_keep(hashes,relative,entry,plain)
+            }
         }
-        plain:=base.hash64(data[:kept])
         with_masks:=plain
-        folder:=against.folder
-        if folder!="" && len(path)>len(folder) && path[len(folder)]=='/' &&
-           project.path_same(path[:len(folder)],folder) && strings.has_suffix(path,".odin") {
-            with_masks=against.hash
-        } else if masked!="" && len(path)>len(masked) && path[len(masked)]=='/' && project.path_same(path[:len(masked)],masked) {
+        if against {
+            with_masks=r.against.hash
+        } else if masks {
             // The text of the caller stays as it read it.
             text:=held?slice.clone(data[:kept],context.temp_allocator):data[:kept]
             link_names_mask(text)
@@ -465,18 +493,27 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         // What a source loads with #load.
         append(&loaded,Input{root_relative(source,root,project_root),source})
     }
+    engine_hashes,project_hashes:=source_hashes_open(root),source_hashes_open(project_root)
+    defer {
+        source_hashes_close(&engine_hashes)
+        source_hashes_close(&project_hashes)
+    }
+    r:=Reading{latest=&latest,masked=masked,masking=masked_hash!=nil,texts=texts,against=against}
+    // A project inside the root keeps its own.
+    r.hashes={&project_hashes if project_root!="" else nil,&engine_hashes}
     slice.sort_by(loaded[:],less)
-    for file in loaded {file_mix(&m,file.name,file.path,{},&latest,masked,texts,against)}
+    for file in loaded {file_mix(&m,file.name,file.path,{},&r)}
     slice.sort_by(listed[:],less)
     for entry in listed {
         folder:=entry.path
         mix(&m,base.name_hash(entry.name))
-        if !base.is_folder(folder) {continue}
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,error:=base.folder_list(folder,context.temp_allocator)
         if error!=nil {continue}
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+        slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {file_mix(&m,entry.name,slashes(entry.fullpath,context.temp_allocator),entry.modification_time,&latest,masked,texts,against)}
+            if entry.kind!=.Folder && strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {
+                file_mix(&m,entry.name,strings.concatenate({folder,"/",entry.name},context.temp_allocator),entry,&r)
+            }
         }
     }
     if masked_hash!=nil {masked_hash^=m.masked}

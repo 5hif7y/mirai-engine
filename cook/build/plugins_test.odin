@@ -520,7 +520,9 @@ a_plugin_library_compiles_once_those_it_links_against_are_published :: proc(t:^t
         for compile in job.compiles {if compile.library==index {return true}}
         return false
     }
-    job.plugin_limit=3
+    // Small charges: what the machine has available does not hold any back.
+    job.room=Compile_Room{cores=3}
+    for &charge in job.plugin_charge {charge=1<<20}
     job_plugins_start(job)
     testing.expect(t,running(job,base_index) && running(job,lone_index),"what depends on nothing that is not published starts at once")
     testing.expect(t,running(job,middle_index)==IMPORT_LIBRARIES_AHEAD,"a library waits for the one it links against unless what it links was made ahead")
@@ -704,4 +706,65 @@ a_plugin_library_follows_the_declarations_of_the_packages_it_reaches :: proc(t:^
         }
         before=after
     }
+}
+
+// A plugin library whose compiler ran out of memory compiles again, once,
+// first and alone, and what starts after it is charged against half the
+// budget; a second time ends the job.
+@(test)
+a_plugin_library_that_ran_out_of_memory_compiles_again_alone_once :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"plugin-out-of-memory")
+    if folder=="" {return}
+    job:=new(Job,context.temp_allocator)
+    _=virtual.arena_init_growing(&job.arena)
+    defer virtual.arena_destroy(&job.arena)
+    job.work=project.path(folder,"work")
+    job.prefix="oom-test"
+    job.result.status=.Running
+    job.plugins=make([]Plugin_Library,2)
+    job.plugin_retried=make([]bool,2)
+    job.plugin_charge=[]i64{1<<30,1<<30}
+    job.plugin_relink=make([]bool,2)
+    job.plugin_queue=make([dynamic]int)
+    append(&job.plugin_queue,1)
+    job.room=Compile_Room{cores=4,budget=8<<30}
+    for pass in 0..<2 {
+        compile:=Compile{library=0,folder=project.path(folder,"objects"),streams={project.path(folder,"oom.err"),project.path(folder,"oom.out")}}
+        if !testing.expect(t,os.write_entire_file(compile.streams[0],COMPILER_OUT_OF_MEMORY)==nil && os.write_entire_file(compile.streams[1],"")==nil) {return}
+        job_plugin_finish(job,compile,1)
+        if pass==0 {
+            testing.expect_value(t,job.result.status,Status.Running)
+            testing.expect(t,len(job.plugin_queue)==2 && job.plugin_queue[0]==0,"it is queued first")
+            testing.expect(t,job.plugin_retried[0] && job.room.alone)
+            testing.expect_value(t,job.room.budget,i64(4<<30))
+            testing.expect_value(t,job.result.compiles.retried,1)
+        } else {
+            testing.expect_value(t,job.result.status,Status.Failed)
+            testing.expect_value(t,job.result.failure,Failure.Out_Of_Memory)
+        }
+    }
+}
+
+// The queue of plugin libraries starts with those that never compiled, in
+// their order, then the longest of their last compiles; each is charged the
+// peak of its last compile.
+@(test)
+plugin_libraries_queue_the_longest_first_and_are_charged_their_last_peak :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"plugin-queue-order")
+    if folder=="" {return}
+    job:=new(Job,context.temp_allocator)
+    job.plugins=make([]Plugin_Library,4)
+    job.plugin_charge=make([]i64,4)
+    walls:=[4]time.Duration{time.Second,0,5*time.Second,0}
+    for &lib,i in job.plugins {
+        lib.stamp=project.path(folder,fmt.tprintf("lib%d.stamp",i))
+        if walls[i]>0 {compile_usage_write(compile_usage_file(lib.stamp),{wall=walls[i],peak=i64(i+1)<<28})}
+    }
+    job.plugin_queue=make([dynamic]int)
+    append(&job.plugin_queue,0,1,2,3)
+    job_plugins_order(job)
+    testing.expect_value(t,fmt.tprint(job.plugin_queue[:]),"[1, 3, 2, 0]")
+    testing.expect_value(t,fmt.tprint(job.plugin_charge),fmt.tprint([]i64{1<<28,COMPILER_MEMORY_EACH,3<<28,COMPILER_MEMORY_EACH}))
 }

@@ -166,8 +166,15 @@ otherwise); the project library holds only the generated world.
   `mirai.<pkg>.<file>.<name>`).
 - **Currency & parallel build:** Fingerprints hash sources, imported plugin decls, referenced
   [engine declarations](#engine-binaries), compiler, and flags. Windows builds import libs upfront
-  via `lld-link` so all libraries compile in parallel; macOS/Linux compile in dependency order up
-  to `compilers_at_once()` (`MIRAI_COMPILERS`).
+  via `lld-link` so all libraries compile in parallel; macOS/Linux compile in dependency order.
+  Engine and plugin libraries start by memory (`Compile_Room`): a core each (`MIRAI_COMPILERS`
+  overrides the physical count), the sum of expected peaks (last recorded peak, else
+  `COMPILER_MEMORY_EACH`) within physical memory less `COMPILER_MEMORY_RESERVE`, and what the
+  machine has available now (`base.memory_stats`; on macOS free, inactive, purgeable and
+  speculative pages) holding what running compiles have not taken yet. The longest recorded
+  compile starts first; ones that fit may pass a waiting one at most `cores` times. A compile that
+  ends out of memory or crashed runs again once, alone, and halves the budget. Lints and test
+  builds use `compilers_at_once()`.
 - **Compile usage:** each compiled library keeps `{wall, cpu, peak}` of its last compile in
   `<id>.usage` beside its stamp (engine: `.mirai/engine/<mode>/work/<task>.usage`;
   `Compile_Usage`, `cook/build/compile_usage.odin`). `mirai build` prints one `Compilers of ...`

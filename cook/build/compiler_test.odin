@@ -193,6 +193,78 @@ compilers_at_once_follow_the_cores_and_the_memory_or_what_is_asked :: proc(t:^te
     }
 }
 
+// The room of the compiles of libraries: a core each, MIRAI_COMPILERS or the
+// physical ones, and the physical memory less the reserve as their budget.
+@(test)
+the_room_of_compiles_has_the_cores_and_the_memory_less_the_reserve :: proc(t:^testing.T) {
+    GIB :: i64(1)<<30
+    Case :: struct {value:string,set:bool,cores:int,total:i64,room:Compile_Room}
+    cases:=[?]Case{
+        {"",false,10,16*GIB,{cores=10,budget=14*GIB}},
+        {"",false,10,3*GIB,{cores=10,budget=COMPILER_MEMORY_EACH}},
+        {"",false,0,0,{cores=1}},
+        {"4",true,10,16*GIB,{cores=4,budget=14*GIB}},
+        {"0",true,10,16*GIB,{cores=10,budget=14*GIB}},
+        {"x",true,10,16*GIB,{cores=10,budget=14*GIB}},
+    }
+    for c in cases {
+        room:=compile_room_of(c.value,c.set,c.cores,c.total)
+        testing.expectf(t,room==c.room,"%q, %d cores, %d bytes: %v",c.value,c.cores,c.total,room)
+    }
+    usage:=Compile_Usage{peak=GIB}
+    testing.expect_value(t,compile_charge(usage,true),GIB)
+    testing.expect_value(t,compile_charge(usage,false),i64(COMPILER_MEMORY_EACH))
+    testing.expect_value(t,compile_charge({},true),i64(COMPILER_MEMORY_EACH))
+}
+
+// A compile starts while a core is free, the charges of those running and its
+// own fit in the budget and the memory available holds what they have not
+// taken yet; one always runs, one that runs again alone runs with none beside
+// it, and those behind one that waits pass it at most cores times.
+@(test)
+compiles_start_by_the_memory_they_are_expected_to_take :: proc(t:^testing.T) {
+    GIB :: i64(1)<<30
+    Case :: struct {
+        name:string,
+        room:Compile_Room,
+        running:[]Compile_Held,
+        charge,available:i64,
+        head,alone:bool,
+        admitted:bool,
+        skips:int, // of the room after
+    }
+    cases:=[?]Case{
+        {"one always runs",{cores=1,budget=GIB},nil,8*GIB,GIB,true,false,true,0},
+        {"a core each",{cores=2,budget=64*GIB},{{GIB,GIB},{GIB,GIB}},GIB,64*GIB,true,false,false,0},
+        {"within the budget",{cores=8,budget=6*GIB},{{2*GIB,2*GIB},{2*GIB,2*GIB}},2*GIB,64*GIB,true,false,true,0},
+        {"past the budget",{cores=8,budget=6*GIB},{{2*GIB,2*GIB},{2*GIB,2*GIB}},3*GIB,64*GIB,true,false,false,0},
+        {"what is not taken yet counts",{cores=8},{{2*GIB,0}},2*GIB,6*GIB-1,true,false,false,0},
+        {"what is taken is in what is available",{cores=8},{{2*GIB,2*GIB}},2*GIB,4*GIB,true,false,true,0},
+        {"unknown memory",{cores=8},{{2*GIB,0}},2*GIB,0,true,false,true,0},
+        {"passes the head",{cores=4,skips=1},{{GIB,GIB}},GIB,64*GIB,false,false,true,2},
+        {"passed the head enough",{cores=4,skips=4},{{GIB,GIB}},GIB,64*GIB,false,false,false,4},
+        {"the head resets the passes",{cores=4,skips=3},{{GIB,GIB}},GIB,64*GIB,true,false,true,0},
+        {"alone with nothing running",{cores=4,alone=true},nil,GIB,64*GIB,true,true,true,0},
+        {"alone waits for the others",{cores=4,alone=true},{{GIB,GIB}},GIB,64*GIB,true,true,false,0},
+        {"nothing beside one alone",{cores=4,alone=true},nil,GIB,64*GIB,true,false,false,0},
+    }
+    for c in cases {
+        room:=c.room
+        admitted:=compile_room_admits(&room,c.running,c.charge,c.available,c.head,c.alone)
+        testing.expectf(t,admitted==c.admitted && room.skips==c.skips,"%s: %v, %d passes",c.name,admitted,room.skips)
+    }
+    room:=Compile_Room{cores=4,budget=8*GIB}
+    compile_room_lower(&room)
+    testing.expect(t,room.alone)
+    testing.expect_value(t,room.budget,4*GIB)
+    room.budget=COMPILER_MEMORY_EACH
+    compile_room_lower(&room)
+    testing.expect_value(t,room.budget,i64(COMPILER_MEMORY_EACH))
+    testing.expect(t,compile_out_of_room(.Out_Of_Memory,1))
+    testing.expect(t,compile_out_of_room(.Compile,6 when ODIN_OS!=.Windows else int(i32(-1073741819))))
+    testing.expect(t,!compile_out_of_room(.Compile,1))
+}
+
 // A job that built removes the old files other jobs of its target left, but
 // not those of a job whose process still runs, however long it takes.
 @(test)

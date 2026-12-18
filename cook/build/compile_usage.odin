@@ -58,6 +58,8 @@ Compile_Summary :: struct {
     at:[COMPILES_COUNTED+1]time.Duration, // at[n]: the time n compilers ran at once
     longest:time.Duration,
     longest_name:string,
+    retried:int,                          // compiles that ran out of memory or crashed and ran again alone
+    budget:i64,                           // the memory the compiles were charged against at the end (Compile_Room); 0 unknown
     running:int,
     since:time.Tick,                      // the last change of running
 }
@@ -97,6 +99,8 @@ compile_summary_text :: proc(s:Compile_Summary,allocator:=context.allocator) -> 
         first=false
     }
     fmt.sbprintf(&b,"; longest %s %.1f s",s.longest_name,time.duration_seconds(s.longest))
+    if s.budget>0 {fmt.sbprintf(&b,"; memory budget %.1f GiB",f64(s.budget)/(1<<30))}
+    if s.retried>0 {fmt.sbprintf(&b,"; %d ran out of memory or crashed and ran again alone",s.retried)}
     return strings.to_string(b)
 }
 

@@ -835,6 +835,7 @@ Engine_Task :: struct {
     needs:[]bool,   // the libraries it links against: it starts once none of them is being built
     state:enum u8 {Done,Pending,Running,Failed},
     compile:Compile, // library: of the libraries, -1 for a program
+    retried:bool,    // it ran out of memory or crashed once and runs again alone
 }
 
 // The files of the streams of a compiler of the engine, named after what it builds.
@@ -843,8 +844,8 @@ engine_streams :: proc(paths:Engine_Paths,name:string) -> [2]string {
     return {project.path(paths.work,fmt.tprintf("%s.err",name),allocator=context.temp_allocator),project.path(paths.work,fmt.tprintf("%s.out",name),allocator=context.temp_allocator)}
 }
 
-// Runs the pending tasks, as many at once as compilers_at_once, each once the
-// libraries it needs stand (none where what it links against was made ahead,
+// Runs the pending tasks, the longest of their last compiles first, as many
+// at once as the room admits (compile_room_admits), each once the libraries it needs stand (none where what it links against was made ahead,
 // IMPORT_LIBRARIES_AHEAD). A library that ends well is stamped as built, named in compiled
 // and kept in its entry of the shared cache, with what its compile took
 // (engine_usage_file). The first task that fails ends the build once the ones
@@ -852,28 +853,51 @@ engine_streams :: proc(paths:Engine_Paths,name:string) -> [2]string {
 @(private)
 engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,entries:[]string,compiled:^[dynamic]string,summary:^Compile_Summary) -> (failed:Engine_Result,ok:bool) {
     if os.make_directory_all(paths.work)!=nil && !os.is_dir(paths.work) {return engine_fail(.Write_Failed,paths.work,""),false}
-    limit:=compilers_at_once()
+    room:=compile_room()
+    // The longest first; those that never compiled before, in their order.
+    Order :: struct {task:int,wall:time.Duration}
+    order:=make([]Order,len(tasks),context.temp_allocator)
+    for &task,i in tasks {
+        usage,recorded:=compile_usage_read(engine_usage_file(paths,task.name))
+        task.compile.charge=compile_charge(usage,recorded)
+        order[i]={i,usage.wall if recorded else max(time.Duration)}
+    }
+    slice.stable_sort_by(order,proc(a,b:Order) -> bool {return a.wall>b.wall})
     ok=true
     for {
         running:=0
-        for task in tasks {
-            if task.state==.Running {running+=1}
+        held:=make([dynamic]Compile_Held,context.temp_allocator)
+        for &task in tasks {
+            if task.state!=.Running {continue}
+            running+=1
+            now,_,_:=subprocess.memory_held(task.compile.process.pid)
+            append(&held,Compile_Held{task.compile.charge,now})
         }
-        start: for &task in tasks {
-            if !ok || running>=limit {break}
+        _,available,_:=base.memory_stats()
+        head:=true
+        start: for o in order {
+            task:=&tasks[o.task]
+            if !ok {break}
             if task.state!=.Pending {continue}
             for needed,which in task.needs {
                 if needed && tasks[which].state!=.Done {continue start}
             }
+            if !compile_room_admits(&room,held[:],task.compile.charge,available,head,task.retried) {
+                head=false
+                continue
+            }
+            task.compile.alone=task.retried
             if !compile_start(&task.compile,root,task.command,child_environment(root,context.temp_allocator)) {
                 failed=engine_fail(.Compiler_Failed,task.name,"")
                 ok=false
                 break
             }
+            append(&held,Compile_Held{task.compile.charge,0})
             task.state=.Running
             running+=1
             compile_summary_change(summary,1)
         }
+        summary.budget=room.budget
         if running==0 {break}
         waited:=false
         for &task in tasks {
@@ -891,7 +915,15 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
             }
             usage:=compile_usage_of(&task.compile)
             compile_summary_end(summary,task.name,usage,compiled.allocator)
+            if task.compile.alone {room.alone=false}
             diagnostics,text,failure,_:=compile_end(&task.compile,state.exit_code)
+            if ok && compile_out_of_room(failure,state.exit_code) && !task.retried {
+                // It may have failed for the memory the others took: it runs again alone.
+                task.state,task.retried=.Pending,true
+                compile_room_lower(&room)
+                summary.retried+=1
+                continue
+            }
             if failure==.None && !engine_publish(&task) {failure=.Output_Locked}
             if failure==.None {
                 task.state=.Done

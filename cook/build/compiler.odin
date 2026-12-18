@@ -63,22 +63,115 @@ compiler_memory_of :: proc(value:string,set:bool,total_ram:i64) -> (bytes:u64,ok
     return u64(gib*(1<<30)),true
 }
 
-// How many compilers a job runs at once, each a library of a plugin: one per
-// physical core, as many as the memory available holds at COMPILER_MEMORY_EACH,
-// at least one. COMPILERS_ENV sets it. Optimized, a library is one module that
-// LLVM compiles on one thread.
+// How many compilers run at once where nothing tells what each takes (lints,
+// test builds): one per physical core, as many as the memory available holds
+// at COMPILER_MEMORY_EACH, at least one. COMPILERS_ENV sets it. Optimized, a
+// library is one module that LLVM compiles on one thread. The libraries of
+// the engine and of plugins start by what they are expected to take instead
+// (Compile_Room).
 COMPILERS_ENV :: "MIRAI_COMPILERS"
-// Above what the largest library of a plugin takes at -o:speed.
+// Above what the largest library of a plugin takes at -o:speed: what a
+// compile that never ran is expected to take.
 COMPILER_MEMORY_EACH :: 2<<30
+// What compiles leave to the system and to the programs that run beside them.
+COMPILER_MEMORY_RESERVE :: 2<<30
 
 compilers_at_once :: proc() -> int {
     value,set:=os.lookup_env(COMPILERS_ENV,context.temp_allocator)
-    physical,logical,counted:=si.cpu_core_count()
-    total,free,_,_,known:=si.ram_stats()
-    // macOS does not say what is free.
-    available:=free>0?free:total/2
-    count,_:=compilers_at_once_of(value,set,counted?(physical>0?physical:logical):1,known?available:0)
+    _,available,known:=base.memory_stats()
+    count,_:=compilers_at_once_of(value,set,physical_cores(),known?available:0)
     return count
+}
+
+@(private)
+physical_cores :: proc() -> int {
+    physical,logical,counted:=si.cpu_core_count()
+    return counted?(physical>0?physical:logical):1
+}
+
+// What lets a compile of a library start beside those that run: a core for
+// each and the memory they are expected to hold at once (charge: the peak
+// of its last compile, Compile_Usage, or COMPILER_MEMORY_EACH) within budget,
+// and within what the machine has available now, where what a running one
+// has not taken yet of its charge counts as taken. One always runs.
+Compile_Room :: struct {
+    cores:int,
+    budget:i64, // bytes: the physical memory less COMPILER_MEMORY_RESERVE; 0 when unknown
+    alone:bool, // one that ran out of memory runs again with nothing beside it
+    skips:int,  // how many started before the first that waits for room (compile_room_admits)
+}
+
+// cores: MIRAI_COMPILERS, or the physical ones.
+compile_room :: proc() -> Compile_Room {
+    value,set:=os.lookup_env(COMPILERS_ENV,context.temp_allocator)
+    total,_,known:=base.memory_stats()
+    return compile_room_of(value,set,physical_cores(),known?total:0)
+}
+
+@(private)
+compile_room_of :: proc(value:string,set:bool,cores:int,total:i64) -> Compile_Room {
+    room:=Compile_Room{cores=max(cores,1)}
+    if total>0 {room.budget=max(total-COMPILER_MEMORY_RESERVE,COMPILER_MEMORY_EACH)}
+    if !set || value=="" {return room}
+    if parsed,ok:=strconv.parse_int(strings.trim_space(value),10);ok && parsed>=1 {room.cores=parsed}
+    return room
+}
+
+// What a compile is expected to hold at its peak: what its last one held.
+compile_charge :: proc(usage:Compile_Usage,recorded:bool) -> i64 {
+    return usage.peak if recorded && usage.peak>0 else COMPILER_MEMORY_EACH
+}
+
+// A compile that runs, by what it was charged and what it holds now.
+@(private)
+Compile_Held :: struct {charge,held:i64}
+
+// Whether a compile charged charge starts beside those running, with
+// available the memory the machine has available now (0: unknown). Past
+// the first that waits for room (head false for the others), one that fits
+// starts before it at most cores times; then they wait for it, so that the
+// longest is not started last. While one that ran out of memory runs again
+// (alone), nothing runs beside it.
+@(private)
+compile_room_admits :: proc(room:^Compile_Room,running:[]Compile_Held,charge,available:i64,head:=true,alone:=false) -> bool {
+    if room.alone || alone {return alone && len(running)==0}
+    admitted:=len(running)==0
+    if !admitted && len(running)<room.cores && (head || room.skips<room.cores) {
+        charged,pending:=charge,charge
+        for each in running {
+            charged+=each.charge
+            pending+=max(each.charge-each.held,0)
+        }
+        admitted=(room.budget<=0 || charged<=room.budget) && (available<=0 || available-COMPILER_MEMORY_RESERVE-pending>=0)
+    }
+    if admitted {room.skips=0 if head else room.skips+1}
+    return admitted
+}
+
+// What the compiles that run hold, with what they were charged.
+@(private)
+compiles_held :: proc(compiles:[]Compile,allocator:=context.temp_allocator) -> []Compile_Held {
+    held:=make([]Compile_Held,len(compiles),allocator)
+    for &c,i in compiles {
+        now,_,_:=subprocess.memory_held(c.process.pid)
+        held[i]={c.charge,now}
+    }
+    return held
+}
+
+// A compile ran out of memory or crashed: it runs again alone, once
+// (Compile.alone; alone stands until it ends), and those after it are
+// charged against half the budget.
+@(private)
+compile_room_lower :: proc(room:^Compile_Room) {
+    room.alone=true
+    if room.budget>0 {room.budget=max(room.budget/2,COMPILER_MEMORY_EACH)}
+}
+
+// Whether a compile that failed may have failed for want of memory.
+@(private)
+compile_out_of_room :: proc(failure:Failure,exit_code:int) -> bool {
+    return failure==.Out_Of_Memory || compiler_crashed(exit_code)
 }
 
 // cores: physical. available: bytes of memory free, 0 when unknown. ok is
@@ -446,6 +539,8 @@ Compile :: struct {
     folder:string,     // of a library: where its objects stay (relink.odin)
     relink:bool,       // it links again the objects of folder
     started:time.Tick,
+    charge:i64,        // what it is expected to hold at its peak (compile_charge); 0 for a link again
+    alone:bool,        // it runs again with nothing beside it, after it ran out of memory
 }
 
 // Starts a compiler with its streams going to their files, in the root of the

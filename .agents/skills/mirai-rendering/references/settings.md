@@ -40,12 +40,13 @@
 
 - `media_grid(width, height, Settings.media)` sizes the froxels of a view from its render
   resolution: a column every `pixels`, square rows, `slices` to `MEDIA_DISTANCE` plus `far_slices`,
-  each clamped (`MEDIA_SIDE_MAX` 512 cells per side; past it cells grow). Every consumer (fog,
-  glass, forward blends, particles) reads the `Media_Grid` uniform; plugins call
-  `stage_media_grid`. `media_grid_bytes` gives its memory.
-- `Graphics_Settings.volumetric_fog` picks `GRAPHICS_FOG_CELLS`: Low/Medium 16 px 64+16, High 12
-  px 64+32, Ultra 8 px 96+32. With the render scale, Medium at 67% of 1440x900 lights 185 k cells
-  (5.6 MB) where every view used to light 1.54 M (45 MB).
+  each clamped (`MEDIA_SIDE_MAX` 512 cells per side). Cells grow until the media fit `megabytes`
+  (`media_grid_bytes`). Every consumer (fog, glass, forward blends, particles) reads the
+  `Media_Grid` uniform; plugins call `stage_media_grid`.
+- `Graphics_Settings.volumetric_fog` picks `GRAPHICS_FOG_CELLS`: Low 16 px 64+16 in 16 MB, Medium
+  the same in 32 MB, High 12 px 64+32 in 64 MB, Ultra 8 px 96+32 in 128 MB. At 4K, Ultra lights
+  240x135 cells (16 px, 119 MB). Medium at 67% of 1440x900 lights 185 k cells (5.4 MB), where
+  every view used to light 1.54 M (45 MB).
 
 ## Inspection modes
 

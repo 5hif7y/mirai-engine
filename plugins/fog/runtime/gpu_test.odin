@@ -40,7 +40,7 @@ HEIGHT :: 128
 // The cells of the media of the fixture: 8 px, a column and a slice fine
 // enough for shafts, notches and wisps across its small view.
 @(private = "file")
-MEDIA :: gpu.Media_Quality{pixels = 8, slices = 64, far_slices = 32}
+MEDIA :: gpu.Media_Quality{pixels = 8, slices = 64, far_slices = 32, megabytes = 64}
 
 @(private = "file")
 gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {

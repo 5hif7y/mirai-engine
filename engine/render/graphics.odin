@@ -226,15 +226,15 @@ GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra
 // Of error on the screen before a mesh takes a simpler level. Under a pixel
 // most triangles cover the centre of none, so the finest stops at one.
 GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
-// The cells of the fog along a view by its setting: Low as Medium, whose
-// preset already draws fewer pixels; each step after has smaller cells or
-// more slices. Under the cap of the grid (render.MEDIA_SIDE_MAX) a cell
-// keeps its pixels at any render resolution, so the count falls with it.
+// The cells of the fog along a view by its setting: each step has smaller
+// cells, more slices or more memory. Within its megabytes a cell keeps its
+// pixels at any render resolution, so the count falls with it; past them, as
+// at 4K, the cells grow.
 GRAPHICS_FOG_CELLS :: [Volumetric_Fog]gpu.Media_Quality{
-    .Low   ={pixels=16,slices=64,far_slices=16},
-    .Medium={pixels=16,slices=64,far_slices=16},
-    .High  ={pixels=12,slices=64,far_slices=32},
-    .Ultra ={pixels=8,slices=96,far_slices=32},
+    .Low   ={pixels=16,slices=64,far_slices=16,megabytes=16},
+    .Medium={pixels=16,slices=64,far_slices=16,megabytes=32},
+    .High  ={pixels=12,slices=64,far_slices=32,megabytes=64},
+    .Ultra ={pixels=8,slices=96,far_slices=32,megabytes=128},
 }
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.

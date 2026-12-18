@@ -592,6 +592,21 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         }
     }
 
+    // One compilation of a digest at once, in this process or in another (a build of another
+    // checkout): the second waits for the first and takes what it left in the shared cache.
+    flight,waited:=stage_flight(g,digest,backends)
+    defer stage_flight_end(&flight)
+    if waited {
+        if stored,files,found:=cache_stage_read(g.shared,digest,backends,allocator);found && artifacts_stage(files,names,job.staging,backends) {
+            stored.id,stored.name,stored.spv,stored.msl=identifier(name,allocator),name,spv_name,msl_name
+            job.result=shader_trim(stored,backends)
+            job.reused=true
+            job.result.staged=true
+            job.result.constants=job.constants
+            return
+        }
+    }
+
     spv:=path_join(job.staging,spv_name,allocator=context.temp_allocator)
     msl:=path_join(job.staging,msl_name,allocator=context.temp_allocator)
     temporary,temporary_error:=os.make_directory_temp("","mirai-shader-*",context.temp_allocator)
@@ -714,6 +729,35 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         spv_hash=sha_of(spirv,allocator) if vulkan else "",msl_hash=sha_of(metal_bytes,allocator) if metal else "",
     }
     cache_stage_write(g.shared,job.result,{.Vulkan=spirv,.Metal=metal_bytes},backends)
+}
+
+// How often a compilation that waits for another of its digest looks again.
+@(private)
+FLIGHT_POLL :: 25*time.Millisecond
+
+// Takes the lock of the compilation of a digest in the shared cache, waiting
+// while another holds it: waited says so, and the cache may then have what it
+// compiled. A lock that cannot be made, or a cancelled generation, does not
+// wait: the compilation goes on alone.
+@(private)
+stage_flight :: proc(g:^Generation,digest:string,backends:Backends) -> (flight:workspace.Lock,waited:bool) {
+    path:=strings.concatenate({cache_stage_path(g.shared,digest,backends),".lock"},context.temp_allocator)
+    for !runner_cancelled(g.runner) {
+        lock,taken,_,failed:=workspace.lock_take(path,fmt.tprintf("pid %d",os.get_pid()))
+        if taken || failed {return lock,waited}
+        waited=true
+        time.sleep(FLIGHT_POLL)
+    }
+    return
+}
+
+@(private)
+stage_flight_end :: proc(flight:^workspace.Lock) {
+    if !flight.held {return}
+    path:=strings.trim_suffix(flight.owner,".owner")
+    path=strings.clone(path,context.temp_allocator)
+    workspace.lock_release(flight)
+    os.remove(path)
 }
 
 // Identity of what the engine's own stages share with a build of the engine:

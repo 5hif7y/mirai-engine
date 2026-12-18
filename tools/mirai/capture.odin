@@ -8,7 +8,7 @@ import "mirai:cook/image"
 import "mirai:project"
 import "mirai:std/serial"
 
-CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--preset Low|Medium|High|Ultra] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project] --plan [--preset Low|Medium|High|Ultra] [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
+CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--preset Low|Medium|High|Ultra] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--hdr] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project] --plan [--preset Low|Medium|High|Ultra] [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
 
 // mirai capture: one image of the world of a project as the editor draws it,
 // through the game camera or a scene camera or pose, with the validation
@@ -23,6 +23,8 @@ CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NA
 // captures the same view as the first, and says how much the two differ: what
 // is left is what two renderers do not share (the order in which the GI picks
 // its probes), and a comparison with the image can trust what is above it.
+// --hdr also writes the image before the tonemap, linear and unclipped, as an
+// OpenEXR beside the PNG, for mirai image diff --metric flip.
 
 // Two captures of the same view that differ more than this do not render alike:
 // a threshold above their SSIM compares noise.
@@ -61,10 +63,11 @@ Capture_Request :: struct {
     width,height,frames:int,
     seconds:f64,
     preset:string `mirai:"optional"`,
+    hdr:bool `mirai:"optional"`,
 }
 
-capture_request :: proc(of,path:string,width,height,frames:int,preset:="") -> Capture_Request {
-    return {path,of,width,height,frames,-1 if of=="Game" else 0,preset}
+capture_request :: proc(of,path:string,width,height,frames:int,preset:="",hdr:=false) -> Capture_Request {
+    return {path,of,width,height,frames,-1 if of=="Game" else 0,preset,hdr}
 }
 
 cmd_capture :: proc(root:string,args:[]string) -> int {
@@ -74,7 +77,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     position,target,preset:string
     fov,threshold:f64=0,-1
     width,height,frames:=0,0,64
-    repeat,plan,write,frames_given:=false,false,false,false
+    repeat,plan,write,frames_given,hdr:=false,false,false,false,false
     views,references:string
     usage :: proc() -> int {fmt.eprintfln("Usage: mirai %s",CAPTURE_USAGE);return 2}
     for i:=0;i<len(args);i+=1 {
@@ -113,6 +116,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
             size,valid:=render_size_parse(text)
             width,height,ok=size.x,size.y,ok && valid
         case "--repeat": repeat=true
+        case "--hdr": hdr=true
         case "--plan": plan=true
         case "--write": write=true
         case "--views":      views,ok=option_next(args,&i)
@@ -123,6 +127,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
         }
         if !ok {return usage()}
     }
+    if hdr && (of=="Game" || plan) {fmt.eprintln("mirai capture: --hdr is the image of the scene before its tonemap: leave out --of Game and --plan");return 2}
     if of=="Game" {
         if plan || repeat || write || views!="" || references!="" || scene!="" || named!="" ||
            entity!="" || position!="" || target!="" || fov!=0 || view!="" {
@@ -157,7 +162,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     }
     out=out!=""?project.path_absolute(out):project.path(folder,".mirai/captures/capture.png")
 
-    request:=capture_request(of,out,width,height,frames,preset)
+    request:=capture_request(of,out,width,height,frames,preset,hdr)
     if of=="Game" {
         file,alive:=session_find(folder)
         if !alive {
@@ -250,7 +255,7 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
     if text,ok:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Warning",20});ok {
         serial.text_decode(text,&diagnostics,context.temp_allocator,skip_unknown=true)
     }
-    Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int,settling:bool,settling_reason,preset:string `mirai:"optional"`}
+    Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int,settling:bool,settling_reason,preset,exr:string `mirai:"optional"`}
     size:Size
     serial.text_decode(captured,&size,context.temp_allocator,skip_unknown=true)
     if size.settling {
@@ -261,6 +266,7 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
     Repeat :: struct {png:string,ssim,max_error:f64}
     Report :: struct {
         png:string,
+        exr:string `mirai:"optional"`, // with --hdr: the image before the tonemap
         width,height:int,
         textures_pending,instances_drawn,instances_culled,instances_occluded:int `mirai:"optional"`, // when it counted them
         settling:bool `mirai:"optional"`,
@@ -273,7 +279,7 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
         diff:image.Image_Diff `mirai:"optional"`,
         repeat:Repeat `mirai:"optional"`,
     }
-    report:=Report{png=out,width=size.width,height=size.height,textures_pending=size.textures_pending,instances_drawn=size.instances_drawn,instances_culled=size.instances_culled,instances_occluded=size.instances_occluded,settling=size.settling,preset=size.preset,settling_reason=size.settling_reason,validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages,console=diagnostics.console.entries,reference=reference}
+    report:=Report{png=out,exr=size.exr,width=size.width,height=size.height,textures_pending=size.textures_pending,instances_drawn=size.instances_drawn,instances_culled=size.instances_culled,instances_occluded=size.instances_occluded,settling=size.settling,preset=size.preset,settling_reason=size.settling_reason,validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages,console=diagnostics.console.entries,reference=reference}
     picture,load_error:=image.image_load(out)
     if load_error!=nil {fmt.eprintfln("mirai capture: could not read %s: %s",out,image.error_message(load_error));return 1}
     report.stats,_=image.image_stats(picture,{})

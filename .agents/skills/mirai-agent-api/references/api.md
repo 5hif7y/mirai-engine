@@ -90,6 +90,9 @@ validation errors or SSIM < `--threshold`.
   RPC `ui:true` captures the entire editor window.
 - `--preset Low|Medium|High|Ultra` applies to the image only. Check `preset` and, when
   `settling` is true, `settling_reason` for GI probes, exposure or textures still pending.
+- `--hdr` (Scene only) also writes the image before the tonemap (linear Rec.709, exposed,
+  unclipped) as `x.exr` beside `x.png` (RPC `capture` `hdr:true`, answer `exr`), for
+  `mirai image diff --metric flip`.
 - The default `--of Scene` resets the window clock (`seconds=0`). `--repeat` reloads and compares
   against `REPEAT_SSIM`. `--view` sets and restores `editor.view_mode.list` (`collision` has no
   lines). `--frames 0` waits for texture streaming.

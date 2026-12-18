@@ -1215,9 +1215,9 @@ api_capture_size :: proc "contextless" (window:[2]i32,width,height:int) -> [2]i3
 // viewport. The pixels are of the allocator of the application. wait: as
 // app_capture_world, for the world alone.
 @(private)
-api_capture_image :: proc(s:^Session,ui:bool,size:[2]i32,generated:=false,wait:=time.Duration(0),debug:[]gpu.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
+api_capture_image :: proc(s:^Session,ui:bool,size:[2]i32,generated:=false,wait:=time.Duration(0),debug:[]gpu.Debug_Lines=nil,wide:^[]f32=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
     if ui {return host.app_capture_pixels(s.app,s.app.allocator,generated)}
-    return host.app_capture_world(s.app,shown_world(s).data,API_CAPTURE_SETTLE,size,s.editor_world,s.app.allocator,wait,debug)
+    return host.app_capture_world(s.app,shown_world(s).data,API_CAPTURE_SETTLE,size,s.editor_world,s.app.allocator,wait,debug,wide)
 }
 
 // ---------------------------------------------------------------- play

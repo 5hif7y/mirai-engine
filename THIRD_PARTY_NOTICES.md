@@ -98,6 +98,10 @@ are kept here and, where the license asks for it, in the header of the file.
   demo's `variancesShader.glsl` informed `plugins/water/shaders/water.slang`. Mirai evaluates
   each wave directly and transfers its remaining power to a directional lobe. No lookup
   table, GLSL source or data from the demo is included. Game.
+- **FLIP 1.7** (BSD-3-Clause; © 2020-2025 NVIDIA CORPORATION & AFFILIATES),
+  <https://github.com/NVlabs/flip>. LDR-FLIP and HDR-FLIP of `cook/image/flip.odin`: its
+  constants, separated filters, colour and feature differences and exposures through ACES, and a
+  magma map of 17 of the stops of its table. Editor.
 - **earcut** (ISC; © 2016 Mapbox), <https://github.com/mapbox/earcut>.
   `std/geom/triangulate.odin`. Game.
 - **Delaunator** (ISC; © 2021 Mapbox), <https://github.com/mapbox/delaunator>.

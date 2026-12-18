@@ -162,6 +162,9 @@ files_in :: proc(folder:string) -> []os.File_Info {
 generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.T) {
     mini:Mini
     if !mini_make(t,&mini) {return}
+    // Hidden names are no sources: macOS metadata of a copied file and a hidden folder.
+    fixture_write(t,mini.root,"shaders/._fill.comp.slang","\x00\x05\x16\x07\x00\x02\x00\x00")
+    fixture_write(t,mini.root,"shaders/.trash/old.comp.slang","this is not Slang\n")
     first:=mini_generate(t,&mini,mini.options)
     testing.expect_value(t,first.error,"")
     if first.error!="" {return}

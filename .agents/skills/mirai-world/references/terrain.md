@@ -88,7 +88,9 @@ Volumes pack top-4 weights in `uv0`/`uv1`.
   Volumes register none.
 - **`Terrain_Layers` (`terrain_surface.slang`, `terrain_blend.slang`)**: blends top 2–3 layers via
   generated `layers_table` with biplanar projection, whiteout normals, `detile`, `variation`, and
-  `far_tiling`.
+  `far_tiling`. It reads one shown layer at a time into three slots (a fourth never shows) and
+  keeps per-slot values in vectors picked by a mask, never in arrays indexed in a loop: the
+  resolve stage is register bound, and those arrays go to local memory.
 
 ### Volume interior
 

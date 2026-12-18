@@ -77,7 +77,9 @@ fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     testing.expect_value(t,water.carve,[4]f32{0,f32(CARVE_CARVED|CARVE_SUN_ONLY),0.25,0})
     testing.expect_value(t,dry.medium,[4]f32{})
     testing.expect_value(t,dry.carve,[4]f32{1,f32(CARVE_DRY),0,0})
-    testing.expect(t,state.shade && state.dry==1<<1)
+    testing.expect(t,medium_gpu(&state,{box=box,top_ior=1.33,density=0.2}))
+    testing.expect_value(t,state.shade,u32(0b101))
+    testing.expect_value(t,state.dry,u32(0b010))
 }
 
 // A medium under the surface of water takes each colour of the sun as its own shade says, and keeps the index
@@ -106,7 +108,7 @@ fog_media_under_a_surface_keep_their_colours_and_their_surface :: proc(t:^testin
     nan:=f32(0)
     nan=nan/nan
     testing.expect(t,medium_gpu(&clear,{box=box,density=0.15,color={1,1,1},sun_only=true,top_ior=1.333,surface=nan}))
-    testing.expect(t,clear.shade,"a surface with an index shades with no absorption")
+    testing.expect(t,clear.shade==1,"a surface with an index shades with no absorption")
     testing.expect_value(t,clear.volumes[0].carve,[4]f32{0,f32(CARVE_SUN_ONLY),0,1.333})
     testing.expect_value(t,clear.volumes[0].shade,[4]f32{})
 }

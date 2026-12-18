@@ -365,12 +365,6 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
         if parameter:=render.program_parameter(program,"roughness");parameter!=nil {
             render.program_parameter_set(&desc.custom_params,parameter,{f64(roughness),0,0,0})
         }
-        if look.roughness>0 {
-            if parameter:=render.program_parameter(program,"detail");parameter!=nil {
-                detail:=max(1-roughness*3,0)
-                render.program_parameter_set(&desc.custom_params,parameter,{f64(detail),0,0,0})
-            }
-        }
         if transmission<1 {
             if parameter:=render.program_parameter(program,"tint");parameter!=nil {
                 render.program_parameter_set(&desc.custom_params,parameter,{f64(surface_tint.r),f64(surface_tint.g),f64(surface_tint.b),0})

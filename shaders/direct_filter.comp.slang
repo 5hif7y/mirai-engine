@@ -13,8 +13,6 @@
 // no_local: no shadowed local light reaches the view. Shadowless lights
 // still illuminate both sides, and extensions may supply their own light.
 //! constant no_local MIRAI_NO_LOCAL_LIGHTS
-// no_contact: while the contact shadows of the sun are off (Settings.contact_shadows).
-//! constant no_contact MIRAI_NO_CONTACT_SHADOWS
 // The last pass of the direct light of a view (direct_samples.slang): each
 // pixel takes what its points hold (direct_points.comp, direct_spread.comp),
 // with a point for each 2x2 pixels from the four around it of its surface.
@@ -46,7 +44,7 @@
 
 // scale: the pixels across a point; hard: the shadow rays of a point that
 // traces its own (direct_lighting); the rest, those of direct_samples.comp.
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint pad1; uint pad2; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint pad1; uint pad2; uint contact; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_direct : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -96,7 +94,7 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
     int2 res = int2(frame.resolution);
     float occlusion = 0.0;
 
-    [unroll]
+    [loop]
     for (uint i = 0u; i < CONTACT_SHADOW_STEPS; i++) {
         float4 clip = start_clip + dir_clip * sample_t;
         if (clip.w <= 0.0) break;
@@ -129,7 +127,6 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
 // points tells.
 float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact, out float visible) {
     visible = 0.0;
-    float3 swayed = pixel_rest(p, depth);
 #ifndef MIRAI_HOOK_LIGHTS
     if (MIRAI_NO_LOCAL_LIGHTS) open = float3(0.0);
 #endif
@@ -150,14 +147,15 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             }
             visible = (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
             irradiance *= visible;
-            light += irradiance * shading_response(s, frame.sun_direction.xyz);
+            if (visible > 0.0) light += irradiance * shading_response(s, frame.sun_direction.xyz);
             known += luminance(irradiance);
         }
     }
     if (!MIRAI_NO_LIGHT_LISTS) light += light_list_lighting(s, known, light_list_of_pixel(p, depth_distance(depth)));
-    float bias = view_bias(pixel.distance);
     // Only a layer lets light through: without layers in sight the pass holds no ray of its own.
     if (!MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s)) {
+        float3 swayed = pixel_rest(p, depth);
+        float bias = view_bias(pixel.distance);
         if (frame.sun_direction.w > 0.5) {
             float3 transmit = sun_light(pixel.position) * shading_transmission(s, frame.sun_direction.xyz);
             if (luminance(transmit) > light_cutoff()) {
@@ -209,7 +207,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     int scale = int(max(params.scale, 1u));
     int2 points = direct_points(scale);
     Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
-    float4 normal = float4(gbuffer_normal(p), frame.footprint.x + frame.footprint.y * depth_distance(depth));
+    float4 packed_normal = gbuffer_normal_texel(p);
+    float4 normal = float4(gbuffer_normal_unpack(packed_normal), frame.footprint.x + frame.footprint.y * depth_distance(depth));
     // A point holds the pixel it was taken at (p * scale), not the middle of
     // those it stands for: that pixel takes it whole, the ones between two
     // points their mean.
@@ -221,6 +220,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float sun = 0.0, nearest_sun = -1.0;
     float sun_weight = 0.0, best_sun = -1.0;
     bool marked = false;
+    // One clamped gather, ordered like the four offsets below. Even a
+    // zero-weight neighbour can mark a change or supply a missing sample.
+    float4 visibility = sun_points.GatherRed(point_sampler, float2(low + 1) / float2(points)).wzxy;
+    [unroll]
     for (uint i = 0u; i < 4u; i++) {
         int2 o = int2(int(i & 1u), int(i >> 1u));
         int2 q = clamp(low + o, int2(0), points - 1);
@@ -240,7 +243,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             best = w;
             nearest = texel;
         }
-        float held = sun_points.Load(int3(q, 0)).x;
+        float held = visibility[i];
         if (held >= 0.0 && w > best_sun) {
             best_sun = w;
             nearest_sun = held;
@@ -255,10 +258,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     float4 texel = weight > 0.0 ? sum / weight : nearest;
     sun = sun_weight > 0.0 ? sun / sun_weight : (sun_map_covers(depth_nested(depth)) ? -1.0 : nearest_sun);
-    Gbuffer_Pixel g = gbuffer_read(p);
+    Gbuffer_Pixel g = gbuffer_read(p, (frame.flags & FRAME_FLAG_REFLECTANCE) != 0u, packed_normal);
     Shading s = gbuffer_shading(g, pixel);
     bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;
-    float sun_contact = sun_lit && !MIRAI_NO_CONTACT_SHADOWS ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
+    float sun_contact = sun_lit && params.contact != 0u ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
     // Keep a single light walk in the driver even for a subsurface pixel.
     bool scatter = !MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
     [loop]

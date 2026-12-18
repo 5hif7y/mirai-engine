@@ -26,13 +26,14 @@
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> seen : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture3D<float4> medium_now : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 
-// Four bilinear reads reconstruct the 1:2:1 tent of a slice. Halve
-// the weight of the outer taps where the sampler repeats an edge cell.
+// A 1:4:1 filter and cubic reconstruction each contribute 1/3 cell^2
+// of variance per axis. Drop the missing outer weight at a clamped edge.
 float3 fog_tent(uint2 column, uint z) {
     float3 step = rcp(float3(fog.grid.xy, fog.grid.z + fog.far));
-    float3 low = float3(column, float(z) + 0.5) * step;
-    float2 a = select(column == 0u, float2(0.5), float2(1.0));
-    float2 b = select(column + 1u == fog.grid.xy, float2(0.5), float2(1.0));
+    float3 low = float3(float2(column) + 1.0 / 6.0, float(z) + 0.5) * step;
+    step.xy *= 2.0 / 3.0;
+    float2 a = select(column == 0u, float2(2.0 / 3.0), float2(1.0));
+    float2 b = select(column + 1u == fog.grid.xy, float2(2.0 / 3.0), float2(1.0));
     float4 first = light_now.SampleLevel(linear_sampler, low, 0.0) * a.x
         + light_now.SampleLevel(linear_sampler, low + float3(step.x, 0.0, 0.0), 0.0) * b.x;
     float4 last = light_now.SampleLevel(linear_sampler, low + float3(0.0, step.y, 0.0), 0.0) * a.x

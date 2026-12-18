@@ -232,7 +232,7 @@ Gpu_Params :: struct {
     history:f32, // of a cell lit by its turn
     turns:u32,   // a cell whose light nothing changed is lit one frame in this many
     dry:u32,     // bit per dry box in the frame
-    shade:u32,   // some volume takes the light of the sun
+    shade:u32,   // bit per volume that attenuates or refracts sunlight
     far:u32,     // slices past the grid
     reach:f32,   // metres along the view where the last of them begins
     side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
@@ -259,7 +259,7 @@ Fog_Gpu :: struct {
     turns:u32,
     time:f64,   // seconds of the world the frame shows
     dry:u32,    // bit per dry box in the frame
-    shade:bool, // some volume of the frame takes the light of the sun
+    shade:u32,  // bit per volume that attenuates or refracts sunlight
     outlines:volume.Gpu_Outlines,
     pattern:Sun_Pattern, // of the medium pattern_volume
     pattern_volume:i32,  // the volume whose sun pattern lights it; -1 none
@@ -281,7 +281,7 @@ fog_render :: proc(
     time:core.Time,frame:core.Frame_Time,
 ) {
     zones:=volume.Where{places,worlds,parents,sections,splines}
-    state.count,state.dry,state.shade,state.outlines.count=0,0,false,{}
+    state.count,state.dry,state.shade,state.outlines.count=0,0,0,{}
     state.pattern,state.pattern_volume={},-1
     state.turns=settings.turns==.Every_Fourth?4:1
     added:=core.take(&media.queue)
@@ -383,8 +383,8 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         state.pattern,state.pattern_volume=medium.pattern,i32(state.count)
     }
     if medium.dry {state.dry|=1<<u32(state.count)}
+    if max(shade.r,shade.g,shade.b)>0 || top>1 {state.shade|=1<<u32(state.count)}
     state.count+=1
-    state.shade||=(max(shade.r,shade.g,shade.b)>0 || top>1) && !medium.dry
     return true
 }
 
@@ -400,7 +400,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     seen:=render.Pass_Texture_Desc{name=render.MEDIA_TEXTURE,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
     far:=render.Pass_Texture_Desc{name="fog far",format=.R32_Float,width=grid.x,height=grid.y,history=true}
     reach:=render.Pass_Texture_Desc{name="fog reach",format=.R32_Float,width=grid.x,height=grid.y}
-    params:=Gpu_Params{grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,history=math.pow(HISTORY,f32(state.turns)),turns=state.turns,dry=state.dry,shade=state.shade?1:0,far=media.cells.w,reach=media.reach,side=u32(pass.glass),history_frame=HISTORY,outlines=state.outlines}
+    params:=Gpu_Params{grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,history=math.pow(HISTORY,f32(state.turns)),turns=state.turns,dry=state.dry,shade=state.shade,far=media.cells.w,reach=media.reach,side=u32(pass.glass),history_frame=HISTORY,outlines=state.outlines}
     // In front of glass the grid of the view is lit already: the fog from the eye to the glass goes over it.
     if pass.glass==.Front {
         fog_apply(pass,state,&params,seen)

@@ -519,7 +519,9 @@ float3 trace_through(float3 origin, float3 direction, float t_max, float3 each, 
 // where its shadow left or came. stopper: the instance that stopped it at
 // `stopped`; INVALID for one that went through, or of which that is not
 // known. Without changes it reads nothing else.
-bool occluder_changed(float3 origin, float3 direction, float reach, uint stopper, float stopped) {
+// Padding covers parallel rays from a box of origins (fog lighting groups).
+bool occluder_changed(float3 origin, float3 direction, float reach, uint stopper, float stopped,
+                      float3 padding = float3(0.0)) {
     uint count = frame.moved.x;
     if (count == 0u) return false;
     float3 inverse = 1.0 / select(abs(direction) > float3(1e-12), direction, float3(1e-12));
@@ -532,8 +534,8 @@ bool occluder_changed(float3 origin, float3 direction, float reach, uint stopper
             if (instance == stopper || (instance == OCCLUDERS_MANY && all(stop >= low.xyz) && all(stop <= high))) return true;
             continue;
         }
-        float3 t0 = (low.xyz - origin) * inverse;
-        float3 t1 = (high - origin) * inverse;
+        float3 t0 = (low.xyz - padding - origin) * inverse;
+        float3 t1 = (high + padding - origin) * inverse;
         float3 near = min(t0, t1);
         float3 far = max(t0, t1);
         if (max(max(near.x, near.y), max(near.z, 0.0)) <= min(min(far.x, far.y), min(far.z, reach))) return true;

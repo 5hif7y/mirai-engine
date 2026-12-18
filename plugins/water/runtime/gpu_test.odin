@@ -562,6 +562,15 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		delete(pixels)
 		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
+		// A broad reflection still follows the slopes of the surface.
+		program := erender.program_find(&f.assets, SURFACE_PROGRAM, .Surface)
+		if !testing.expect(t, program != nil) {return}
+		detail := erender.program_parameter(program, "detail")
+		if !testing.expect(t, detail != nil) {return}
+		row, made := default_material(&f.assets, Water{roughness = 0.38, opacity = 0.96}, "")
+		if !testing.expect(t, made) {return}
+		desc := host.assets_material_values(&f.assets, row)
+		testing.expect_value(t, gpu.program_parameter_get(&desc.custom_params, detail)[0], f64(1))
 		testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 	}
 }

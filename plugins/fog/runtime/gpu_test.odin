@@ -282,7 +282,7 @@ fog_draws_nothing_for_volumes_that_stop_no_light :: proc(t: ^testing.T) {
 		{"a fog of the world by a dry box", {{box = box, priority = 1, dry = true}}, {{density = 0.05, color = {1, 1, 1}}}, true},
 	}
 	for c in cases {
-		f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+		f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
 		for fog in c.fogs {volume_gpu(&f.state, fog, volume.box({0.5, 0.5, 0.5}), box, nil)}
 		for medium in c.media {testing.expectf(t, medium_gpu(&f.state, medium), "%s: the medium goes into the frame", c.name)}
 		before := r.pass_count
@@ -599,7 +599,7 @@ water_lights_follow_shadows_and_the_wet_path_to_the_eye :: proc(t: ^testing.T) {
 		beam.scattering, beam.shadowless = c.share, c.shadowless
 		gpu.scene_light_update(r, 0, beam)
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade = 0, 0, false
+			f.state.count, f.state.dry, f.state.shade = 0, 0, 0
 			testing.expect(t, medium_gpu(&f.state, sea))
 			if c.dry {
 				testing.expect(t, medium_gpu(&f.state, room))
@@ -785,7 +785,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
 	run_view :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sea: Medium) -> (f1_grid, settled_grid: [][4]f32, f1_img, settled_img: Image, ok: bool) {
 		for frame in 0 ..< 24 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
 			if !testing.expect(t, medium_gpu(&f.state, sea)) {return}
 			fog_submit(&f.state, &f.app)
 			if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error) {return}
@@ -838,6 +838,21 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 		}
 		limit := f32(0.035) if pass_idx == 0 else f32(0.02)
 		testing.expectf(t, tot > 0 && diff < limit * tot, "side view pass %d Y asymmetry %g of %g", pass_idx, diff, tot)
+	}
+	// With a wall behind the cone, changes of slope must not concentrate
+	// at column centres. Compare two pixels across each join to its interior.
+	pitch := WIDTH / w
+	testing.expect_value(t, pitch, 8)
+	for image in ([2]Image{s1_img, sN_img}) {
+		join, interior: f32
+		for y in HEIGHT / 3 ..< 2 * HEIGHT / 3 {
+			for x in WIDTH / 4 ..< 3 * WIDTH / 4 {
+				bend := abs(luma(image, x-1, y) - 2*luma(image, x, y) + luma(image, x+1, y))
+				if x % pitch == 3 || x % pitch == 4 {join += bend} else {interior += bend}
+			}
+		}
+		testing.expectf(t, 3*join < 1.5*interior,
+			"beam curvature at column joins %g vs interiors %g", 3*join, interior)
 	}
 	side_row1, side_rowN: [WIDTH]f32
 	for x in 0 ..< WIDTH {
@@ -997,7 +1012,7 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	grey := [3]f32{0.2, 0.2, 0.2}
 	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium) -> (sum: [3]f32) {
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
 			testing.expect(t, medium_gpu(&f.state, medium))
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
@@ -1075,7 +1090,7 @@ fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
 	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill: ^Pattern_Fill, values: [SUN_PATTERN_LAYERS]f32) -> (sum: f32) {
 		fill.values = values
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
 			f.state.pattern, f.state.pattern_volume = {}, -1
 			testing.expect(t, medium_gpu(&f.state, medium))
 			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))
@@ -1198,7 +1213,7 @@ a_local_map_scales_only_the_layers_it_has :: proc(t: ^testing.T) {
 	local := Pattern_Fill{pipeline = pipeline}
 	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill, local: ^Pattern_Fill) -> (sum: f32) {
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
 			f.state.pattern, f.state.pattern_volume = {}, -1
 			testing.expect(t, medium_gpu(&f.state, medium))
 			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))

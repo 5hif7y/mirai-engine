@@ -122,7 +122,8 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 - **Shared cache (`cache.odin`):** `<main checkout>/.mirai/cache/shaders` shared across worktrees/
   projects (atomic writes, hash-verified reads, 30-day pruning). Project stamps store project-
   relative paths and content hashes of published outputs + tools (survives moves and coarse
-  timestamps).
+  timestamps). Adding Metal after Vulkan translates the cached, validated SPIR-V and reuses
+  its reflection. Reflection-only entries never supply executable code.
 - **Declaration-level fingerprint (`declarations.odin`):** Hashes tools, flags, ABI,
   `GENERATOR_CONTRACT`, own source, and reachable transitive declarations only (`__LINE__`/
   `__COUNTER__`/raw strings/binary modules hash full file).

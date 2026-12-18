@@ -245,10 +245,12 @@ fog.medium_add(media, {
   occluded cells (skipped on `Every_Frame`). `fog_light.comp` evaluates sun (maps + rays via
   `shaders/include/media.slang`), local lights (`MEDIA_LIGHT_BUDGET`), and probe ambient, blending
   temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay
-  crisp). `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with
+  crisp). Groups reject unreachable local trees and moving solar shadows before testing cells.
+  `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
   nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles
-  take the same media from that layer on (`media_over`).
+  take the same media from that layer on (`media_over`). Cubic B-splines reconstruct columns
+  while linear depth interpolation keeps the same two slices at occlusion boundaries.
 - **Limits:** World panels draw after without fog; only nearest glass splits fog; past
   `DISTANCE` no local lights/wisps and hard volume edges; point sun (no penumbra); portal lights
   excluded.

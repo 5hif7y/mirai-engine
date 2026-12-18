@@ -656,13 +656,38 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         return data,resources,true
     }
 
-    // Both backends take the same SPIR-V, validated once.
-    shared:=path_parent(job.source)!=g.tests_folder
+    // Vulkan already validated and reflected this module. When adding Metal,
+    // translate the hash-checked bytes. Reflection-only entries use another key.
     module:=spv if vulkan else metal_spv
-    if !slang(g,job,allocator,name,slang_stages[stage],module,reflection,true) {return}
-    if !validate(g,job,allocator,module) {return}
-    data,resources,reflected:=reflect(g,job,allocator,name,reflection,shared)
-    if !reflected {return}
+    resources:[]Binding
+    group:[3]int
+    spirv:[]u8
+    if metal {
+        if stored,files,found:=cache_stage_read(g.shared,digest,{.Vulkan},allocator);found {
+            if write_file(module,files[.Vulkan]) {
+                spirv,resources,group=files[.Vulkan],stored.bindings,stored.group
+            }
+        }
+    }
+    if spirv==nil {
+        if !slang(g,job,allocator,name,slang_stages[stage],module,reflection,true) {return}
+        if !validate(g,job,allocator,module) {return}
+        shared:=path_parent(job.source)!=g.tests_folder
+        data,bindings,reflected:=reflect(g,job,allocator,name,reflection,shared)
+        if !reflected {return}
+        resources=bindings
+        if stage==.Compute {
+            entries,_:=data["entryPoints"].(json.Array)
+            entry_point,_:=entries[0].(json.Object)
+            sizes,_:=entry_point["threadGroupSize"].(json.Array)
+            if len(sizes)==3 {for value,i in sizes {group[i],_=json_int(value)}}
+        }
+        if vulkan || metal {
+            read_error:os.Error
+            spirv,read_error=os.read_entire_file(module,context.temp_allocator)
+            if read_error!=nil {job_fail(job,allocator,"%s: Slang did not write the SPIR-V",name);return}
+        }
+    }
     entry:string
     metal_bytes:[]u8
     if metal {
@@ -670,7 +695,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         append(&command,g.tools[.Spirv_Cross],module)
         flags:=make([]string,len(METAL_FLAGS),context.temp_allocator)
         copy(flags,METAL_FLAGS)
-        if spirv,spirv_error:=os.read_entire_file(module,context.temp_allocator);spirv_error==nil && spirv_image_atomics(spirv) {flags[2]=METAL_ATOMICS_VERSION}
+        if spirv_image_atomics(spirv) {flags[2]=METAL_ATOMICS_VERSION}
         append(&command,..flags)
         append(&command,"--output",msl)
         if _,ok:=run(g,job,allocator,command[:]);!ok {return}
@@ -683,24 +708,12 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         metal_bytes=metal_normalize(metal_source,context.temp_allocator)
         if !write_file(msl,metal_bytes) {job_fail(job,allocator,"%s: could not write %s",name,msl);return}
     }
-    spv_bytes:[]u8
-    if vulkan {
-        spv_error:os.Error
-        if spv_bytes,spv_error=os.read_entire_file(spv,context.temp_allocator);spv_error!=nil {job_fail(job,allocator,"%s: Slang did not write the SPIR-V",name);return}
-    }
-    group:[3]int
-    if stage==.Compute {
-        entries,_:=data["entryPoints"].(json.Array)
-        entry_point,_:=entries[0].(json.Object)
-        sizes,_:=entry_point["threadGroupSize"].(json.Array)
-        if len(sizes)==3 {for value,i in sizes {group[i],_=json_int(value)}}
-    }
     job.result={
         id=identifier(name,allocator),name=name,stage=stage,spv=spv_name,msl=msl_name,entry=strings.clone(entry,allocator),
         bindings=resources,constants=job.constants,group=group,fingerprint=digest,staged=true,
-        spv_hash=sha_of(spv_bytes,allocator) if vulkan else "",msl_hash=sha_of(metal_bytes,allocator) if metal else "",
+        spv_hash=sha_of(spirv,allocator) if vulkan else "",msl_hash=sha_of(metal_bytes,allocator) if metal else "",
     }
-    cache_stage_write(g.shared,job.result,{.Vulkan=spv_bytes,.Metal=metal_bytes},backends)
+    cache_stage_write(g.shared,job.result,{.Vulkan=spirv,.Metal=metal_bytes},backends)
 }
 
 // Identity of what the engine's own stages share with a build of the engine:

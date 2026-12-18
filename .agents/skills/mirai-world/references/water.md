@@ -19,9 +19,10 @@
 - **Waves**: uploads CPU-evaluated `wave_terms` (f64 phase reduction from pass origin, interpolated
   physics time) to `water_waves.slang` (`water_sheet` in `Geometry` displaces prisms and wavy
   planes; fades waves shorter than 4 ring cells). `Water_Surface` (`water_surface.slang`)
-  perturbs normals with `water.slang` detail trains matching caustics. The pixel footprint along
+  perturbs normals with `water.slang` detail trains. The pixel footprint along
   each wave band filters its slope. Unresolved slope covariance widens and orients the GGX
-  lobe. The same two tile orientations as the caustics vary the analytic surface.
+  lobe. Open water bends directional crests over a long repeat. Rivers and the caustic atlas
+  keep the short periodic trains. Roughness sets the lobe width independently of normal detail.
 - **Spectral ocean** (`ocean.odin`): first `Fluid_Waves.model == Fourier` plane per world
   (up to `OCEAN_WORLDS`; additional Fourier planes draw flat; full math in
   [oceanography](../../../../docs/oceanography/oceanography.md) and summary in [waves](waves.md)).

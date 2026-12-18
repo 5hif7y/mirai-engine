@@ -6,6 +6,7 @@
 // `reach`, and the last goes on without end. Needs scene.slang.
 #ifndef MEDIA_GRID_SLANG
 #define MEDIA_GRID_SLANG
+#include "bspline.slang"
 
 // render.Media_Grid.
 struct Media_Grid {
@@ -46,7 +47,15 @@ float media_cell_depth(Media_Grid g, float s) {
 // of uv, and what they let through: a cell holds them up to its far side.
 float4 media_seen(Texture3D<float4> media, Media_Grid g, float2 uv, float depth, bool empty) {
     float s = media_seen_slice(g, depth, empty);
-    float4 f = media.SampleLevel(linear_sampler, float3(uv, max(s - 0.5, 0.5) / float(g.cells.z + g.cells.w)), 0.0);
+    // Continuous slopes across columns keep bright shafts from outlining
+    // the lattice. Keep depth linear so no later slice leaks through a wall.
+    float z = max(s - 0.5, 0.5) / float(g.cells.z + g.cells.w);
+    float2 a, b, low, high;
+    bspline_taps(uv, float2(g.cells.xy), a, b, low, high);
+    float4 f = low.y * (low.x * media.SampleLevel(linear_sampler, float3(a, z), 0.0)
+                     + high.x * media.SampleLevel(linear_sampler, float3(b.x, a.y, z), 0.0))
+             + high.y * (low.x * media.SampleLevel(linear_sampler, float3(a.x, b.y, z), 0.0)
+                      + high.x * media.SampleLevel(linear_sampler, float3(b, z), 0.0));
     return s < 1.0 ? lerp(float4(0.0, 0.0, 0.0, 1.0), f, s) : f;
 }
 

@@ -10,6 +10,8 @@
 // direction of whole turns across WATER_DETAIL_SIZE metres, so what they make
 // repeats across that size, at the speed of waves of its length in deep water.
 static const float WATER_DETAIL_SIZE = 8.0;
+static const float WATER_SURFACE_TILES = 64.0;
+static const float WATER_SURFACE_SIZE = WATER_SURFACE_TILES * WATER_DETAIL_SIZE;
 // The 3-4-5 rotation in fog_pattern shares the grid every five repeats.
 static const float WATER_CAUSTIC_TURNS = 5.0;
 static const float WATER_CAUSTIC_PATCHES = 280.0;
@@ -31,12 +33,22 @@ static const float3 WATER_TRAIN[WATER_TRAINS] = {
 
 // Slope in metres per metre. Keep the second moments (xx, zz, xz) of
 // the part each pixel cannot resolve, in the direction of each train.
-float2 water_detail(float2 xz, float time, float2 dx, float2 dy, out float3 covariance) {
+float2 water_detail(float2 xz, float time, float2 dx, float2 dy, out float3 covariance, bool tiled = true) {
     float2 detail = float2(0.0);
     covariance = float3(0.0);
     [unroll]
     for (int i = 0; i < WATER_TRAINS; i++) {
         float3 train = WATER_TRAIN[i];
+        // Stagger open-water headings within a swell instead of crossing
+        // perpendicular trains at a common period. Quantize the
+        // waves on a longer repeat, preserving each band's energy.
+        if (!tiled) {
+            float heading = (frac(float(i + 1) * 0.618034) - 0.5) * 0.86 + 0.24;
+            float2 axis = float2(sin(heading), -cos(heading));
+            float2 wave = round(axis * (WATER_SURFACE_TILES * length(train.xy))) / WATER_SURFACE_TILES;
+            train.z *= length(train.xy) / length(wave);
+            train.xy = wave;
+        }
         float2 k = train.xy * (6.2831853 / WATER_DETAIL_SIZE);
         float2 turns = float2(dot(train.xy, dx), dot(train.xy, dy)) / WATER_DETAIL_SIZE;
         // The Gaussian has the pixel's box variance (1/12). Roll off the
@@ -63,7 +75,7 @@ float2 water_detail_place(float2 xz, int3 origin) {
     return xz + origin_wrap(origin, float3(WATER_DETAIL_SIZE * WATER_CAUSTIC_TURNS)).xz;
 }
 
-// Choose the same patch on the sheet as in the light it focuses.
+// Choose the same patch for underwater surfaces and fog shafts.
 float water_patch(float2 xz, int3 origin) {
     float2 place = xz + origin_wrap(origin, float3(WATER_CAUSTIC_PATCHES)).xz;
     return sun_pattern_choice(place / WATER_CAUSTIC_PATCHES);
@@ -97,11 +109,15 @@ static const float WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES] = { 1.5, 3.0, 6.0,
 
 [[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<Water_Body> bodies : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
-bool water_inside(Water_Body b, float3 position) {
+bool water_inside(Water_Body b, float3 position, out float top, out bool sampled) {
+    top = b.surface.x;
+    sampled = false;
     if (b.surface.y > 0.5) {
         float reach = water_wave_reach(b);
         if (position.y <= b.surface.x - reach || position.y > b.surface.x + reach) return position.y <= b.surface.x;
-        return position.y <= water_surface_at(b, position.xz);
+        sampled = true;
+        top = water_surface_at(b, position.xz);
+        return position.y <= top;
     }
     return all(abs(transform_point(b.to_box, position)) <= 0.5);
 }
@@ -109,12 +125,18 @@ bool water_inside(Water_Body b, float3 position) {
 struct Water_Dry_Boxes : IDry_Boxes {
     uint dry_count() { return water.count; }
     float dry_priority_of(uint i) { Water_Body b = bodies[i]; return b.surface.z > 0.5 ? b.surface.w : DRY_NONE; }
-    bool dry_holds(uint i, float3 position) { return water_inside(bodies[i], position); }
+    bool dry_holds(uint i, float3 position) {
+        float top;
+        bool sampled;
+        return water_inside(bodies[i], position, top, sampled);
+    }
 };
 
 // The fluid a point is in under its surface, out of the dry boxes of higher
 // priority it is in; -1 in none.
-int water_at(float3 position) {
+int water_at(float3 position, out float top) {
+    top = 0.0;
+    bool sampled = false;
     int found = -1;
     Water_Dry_Boxes boxes;
     float dry = dry_priority(boxes, position);
@@ -124,7 +146,19 @@ int water_at(float3 position) {
         // Reject it before inverting the displaced surface for every pixel.
         if (b.surface.z > 0.5 || dry_takes(dry, b.surface.w)) continue;
         if (found >= 0 && b.surface.w <= bodies[found].surface.w) continue;
-        if (water_inside(b, position)) found = int(i);
+        float height;
+        bool evaluated;
+        if (water_inside(b, position, height, evaluated)) {
+            found = int(i);
+            top = height;
+            sampled = evaluated;
+        }
+    }
+    // Reuse the wave inversion at the waterline. Below the troughs only
+    // the winning plane needs its height.
+    if (found >= 0 && !sampled) {
+        Water_Body b = bodies[found];
+        if (b.surface.y > 0.5) top = water_surface_at(b, position.xz);
     }
     return found;
 }
@@ -138,10 +172,10 @@ float3 water_sun_under(float ior) {
 // to where its light crossed the surface: over waves, the surface where it
 // crosses it. under: the depth of the point there, 0 or less over the surface;
 // normal: of the surface where the light crossed it (up on a still one).
-float2 water_crossed(Water_Body b, float3 position, float3 toward, out float under, out float3 normal) {
+float2 water_crossed(Water_Body b, float3 position, float3 toward, float top, out float under, out float3 normal) {
     bool plane = b.surface.y > 0.5;
     normal = float3(0.0, 1.0, 0.0);
-    under = (plane ? water_surface_at(b, position.xz, normal) : b.surface.x) - position.y;
+    under = top - position.y;
     float rise = max(toward.y, 0.2);
     float2 crossed = position.xz + toward.xz * (under / rise);
     // Over waves (of Gerstner or of the spectral ocean, whose look.w counts no trains) the surface where the way
@@ -151,11 +185,6 @@ float2 water_crossed(Water_Body b, float3 position, float3 toward, out float und
         crossed = position.xz + toward.xz * (under / rise);
     }
     return crossed;
-}
-
-float2 water_crossed(Water_Body b, float3 position, float3 toward, out float under) {
-    float3 normal;
-    return water_crossed(b, position, toward, under, normal);
 }
 
 // What of the light that reaches a point at a depth under a body, from up

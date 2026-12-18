@@ -259,6 +259,7 @@ float4 gbuffer_normal_roughness(int2 p) {
 #endif
 #ifdef GBUFFER_ALBEDO
 [[vk::binding(GBUFFER_ALBEDO, 0)]] Texture2D<float4> gbuffer_albedo_target : register(MIRAI_REGISTER(t, GBUFFER_ALBEDO), space0);
+float4 gbuffer_albedo(int2 p) { return gbuffer_albedo_target.Load(int3(p, 0)); }
 #endif
 #ifdef GBUFFER_EMISSION
 [[vk::binding(GBUFFER_EMISSION, 0)]] Texture2D<float4> gbuffer_emission_target : register(MIRAI_REGISTER(t, GBUFFER_EMISSION), space0);
@@ -283,7 +284,7 @@ struct Gbuffer_Pixel {
 // GBUFFER_EMISSION, the pixel has no emission and no occlusion.
 Gbuffer_Pixel gbuffer_read(int2 p, bool stored, float4 normal) {
     Gbuffer_Pixel g;
-    float4 albedo = gbuffer_albedo_target.Load(int3(p, 0));
+    float4 albedo = gbuffer_albedo(p);
     g.base_color = albedo.rgb;
     g.metallic = albedo.a;
     g.normal = gbuffer_normal_unpack(normal);

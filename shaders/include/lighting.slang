@@ -1333,17 +1333,18 @@ bool lights_reach_medium(float3 center, float radius) {
 // Whether a light that moved since the frame before (light_moved) reaches
 // the point where it is now. The lights extensions write move in every
 // frame: within the box of what they reach, they did.
-bool lights_moved_near(float3 position) {
+bool lights_moved_near(float3 position, float radius = 0.0) {
     if ((frame.moved.z & MOVED_LIGHTS_ALL) != 0u) return true;
     if (dynamic_light_count() > 0u) {
         float3 low, high;
         dynamic_light_bounds(low, high);
-        if (all(position >= low) && all(position <= high)) return true;
+        if (all(position + radius >= low) && all(position - radius <= high)) return true;
     }
     for (uint i = 0u; i < frame.moved.y; i++) {
         float4 place = lights[frame.moved_lights[i / 4u][i % 4u]].position_range;
         float3 to = place.xyz - position;
-        if (dot(to, to) < place.w * place.w) return true;
+        float reach = place.w + radius;
+        if (dot(to, to) < reach * reach) return true;
     }
     return false;
 }

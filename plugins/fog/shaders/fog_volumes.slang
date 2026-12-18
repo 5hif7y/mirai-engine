@@ -75,9 +75,9 @@ float3 fog_shade_of(float3 position, float taken, bool sky, out float3 toward) {
     if (fog.shade == 0u) return float3(1.0);
     float3 depth = float3(0.0);
     float entering = 1.0;
-    for (uint i = 0u; i < fog.grid.w; i++) {
-        Fog_Volume v = fog_volumes[i];
-        if (!(v.carve.z > 0.0 || v.carve.w > 1.0) || fog_taken(v, taken) || !(fog_volume_share(v, position) > 0.0)) continue;
+    for (uint mask = fog.shade; mask != 0u; mask &= mask - 1u) {
+        Fog_Volume v = fog_volumes[firstbitlow(mask)];
+        if (fog_taken(v, taken) || !(fog_volume_share(v, position) > 0.0)) continue;
 #ifdef MIRAI_HOOK_MEDIUM
         // Probe radiance has already crossed the glass medium on the way here.
         if (sky && indirect_cached() && fog_carve(v, FOG_CARVE_GLASS)) continue;

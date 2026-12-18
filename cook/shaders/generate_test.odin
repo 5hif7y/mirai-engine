@@ -255,6 +255,29 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
 }
 
 @(test)
+adding_metal_translates_the_cached_vulkan_stages :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    options:=mini.options
+    options.backends={.Vulkan}
+    first:=mini_generate(t,&mini,options)
+    if !testing.expect(t,first.error=="" && first.compiled>0,first.error) {return}
+    options.backends={.Vulkan,.Metal}
+    both:=mini_generate(t,&mini,options)
+    if !testing.expect(t,both.error=="",both.error) {return}
+    testing.expect_value(t,both.engine,first.engine)
+    testing.expect_value(t,both.stages_cpu,0)
+    metal:=mini_read(&mini,"shaders/build/fill.comp.metal")
+    testing.expect(t,len(metal)>0)
+    os.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
+    os.remove_all(mini.output)
+    fresh:=mini_generate(t,&mini,options)
+    testing.expect_value(t,fresh.error,"")
+    testing.expect_value(t,fresh.engine,both.engine)
+    testing.expect(t,mini_read(&mini,"shaders/build/fill.comp.metal")==metal)
+}
+
+@(test)
 generation_that_fails_keeps_the_previous_one_whole :: proc(t:^testing.T) {
     mini:Mini
     if !mini_make(t,&mini) {return}

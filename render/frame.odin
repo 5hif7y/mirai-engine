@@ -1791,7 +1791,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, pad3: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
@@ -1801,6 +1801,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		sun_radius  = settings.sun_radius,
 		hard        = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
 		skip_rays   = 1 if r.hardware_rt else 0,
+		contact     = 1 if settings.contact_shadows else 0,
 		grid_origin = s.light_grid.origin,
 		grid_cell   = s.light_grid.cell,
 		grid_size   = s.light_grid.size,
@@ -1928,8 +1929,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	}
 	// What lets the sun through takes its shadow from the maps that hold it, unless it traces the detail (Settings.detail_rays).
 	if maps && pass_lets_through(p) && !r.settings.detail_rays {filter += {DIRECT_FILTER_COMP_MAPPED}}
-	if !r.settings.contact_shadows {filter += {DIRECT_FILTER_COMP_NO_CONTACT}}
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED, DIRECT_FILTER_COMP_NO_CONTACT})^)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

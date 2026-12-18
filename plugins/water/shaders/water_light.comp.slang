@@ -32,9 +32,10 @@ float pattern_varied(float2 crossed, uint plane) {
     }
     float2 place = water_detail_place(crossed, frame.origin.xyz);
     float2 texel = place / WATER_DETAIL_SIZE * float(water.texels);
-    float a = pattern_at(texel, plane);
-    float b = pattern_at(sun_pattern_turn(texel), plane);
-    return lerp(a, b, water_patch(crossed, frame.origin.xyz));
+    float choice = water_patch(crossed, frame.origin.xyz);
+    float a = choice < 1.0 ? pattern_at(texel, plane) : 0.0;
+    float b = choice > 0.0 ? pattern_at(sun_pattern_turn(texel), plane) : 0.0;
+    return lerp(a, b, choice);
 }
 
 // The pattern at a depth under the surface: between the planes around it, by the logarithm of the depth (the
@@ -43,7 +44,9 @@ float pattern_varied(float2 crossed, uint plane) {
 float pattern_deep(float2 crossed, float under) {
     float first = WATER_CAUSTIC_DEPTHS[0];
     if (under <= first) return lerp(1.0, pattern_varied(crossed, 0u), saturate(under / first));
-    float at = min(log2(under / first), float(WATER_CAUSTIC_PLANES - 1u));
+    if (under >= WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES - 1u])
+        return pattern_varied(crossed, WATER_CAUSTIC_PLANES - 1u);
+    float at = log2(under / first);
     uint low = min(uint(at), WATER_CAUSTIC_PLANES - 2u);
     return lerp(pattern_varied(crossed, low), pattern_varied(crossed, low + 1u), saturate(at - float(low)));
 }
@@ -65,36 +68,45 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(p, uv, depth);
     float3 position = pixel.position;
-    int at = water_at(position);
+    float top;
+    int at = water_at(position, top);
     if (at < 0) return;
     Water_Body b = bodies[at];
     float3 toward = -water_sun_under(b.look.z);
     float under;
     float3 normal;
-    float2 crossed = water_crossed(b, position, toward, under, normal);
+    float2 crossed = water_crossed(b, position, toward, top, under, normal);
     if (!(under > 0.0)) return;
     normal = ripple_normal(b, crossed, normal);
-    float rippled = ripple_focus(b, crossed, under, b.look.z);
     float3 through = water_through(b, position, toward, under, b.absorption.xyz);
     // What the surface lets in of the sun: of the direct light and of what the water scatters of it.
     float entering = water_sun_entering(b.look.z, normal);
     float3 around = water_diffuse_through(b, position, under);
     float4 color = image[p];
     float4 lamp = direct.Load(int3(p, 0));
-    Gbuffer_Pixel surface = gbuffer_read(p);
-    Shading shading = gbuffer_shading(surface, pixel);
-    if ((surface.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u)
-        shading.diffuse *= 1.0 - surface.layers.subsurface;
-    float3 sunlight = min(lamp.rgb, sun_radiance(shading, lamp.a));
-    float3 lit = sunlight;
-    if (b.look.x > 0.0) {
-        // The planes of its depth: the light focuses and spreads again as it goes down (§7.2.1).
-        float gathered = pattern_deep(crossed, under);
-        lit *= 1.0 + (gathered * rippled - 1.0) * b.look.x;
+    // Even in full shadow the water scatters sunlight onto the diffuse base.
+    float3 sun = sun_light(position);
+    float4 albedo;
+    float3 sunlight = 0.0, lit = 0.0;
+    if (lamp.a > 0.0 && any(lamp.rgb > 0.0)) {
+        Gbuffer_Pixel surface = gbuffer_read(p);
+        albedo = float4(surface.base_color, surface.metallic);
+        Shading shading = gbuffer_shading(surface, pixel);
+        if ((surface.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u)
+            shading.diffuse *= 1.0 - surface.layers.subsurface;
+        sunlight = min(lamp.rgb, sun_radiance(shading, lamp.a, sun));
+        lit = sunlight;
+        if (b.look.x > 0.0 && any(sunlight > 0.0)) {
+            float rippled = ripple_focus(b, crossed, under, b.look.z);
+            float gathered = pattern_deep(crossed, under);
+            lit *= 1.0 + (gathered * rippled - 1.0) * b.look.x;
+        }
+    } else {
+        albedo = gbuffer_albedo(p);
     }
     // What the water scattered ahead of the sun that came down to the depth,
     // on a horizontal surface: all that diffuse light lets through, but the beam.
-    float3 down = sun_light(position) * frame.sun_direction.y * max(around - through, 0.0);
-    float3 scattered = surface.base_color * (1.0 - surface.metallic) * down;
+    float3 down = sun * frame.sun_direction.y * max(around - through, 0.0);
+    float3 scattered = albedo.rgb * (1.0 - albedo.a) * down;
     image[p] = float4(max(color.rgb - sunlight + (lit * through + scattered) * entering, 0.0), color.a);
 }

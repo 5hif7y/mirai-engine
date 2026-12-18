@@ -15,7 +15,7 @@ struct Fog_Params {
     float history;  // the weight of what the frames before found, in a cell lit by its turn
     uint turns;     // a cell whose light nothing changed is lit one frame in this many
     uint dry;       // bit per dry box in the frame
-    uint shade;     // some volume takes the light of the sun
+    uint shade;     // bit per volume that attenuates or refracts sunlight
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog

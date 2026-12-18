@@ -330,19 +330,20 @@ shipped_stage_excluded :: proc(name:string,tools:map[string]bool,program_stage:b
     return false
 }
 
-// What a shipped game carries of the generation of the project: its catalog,
-// the code of this system and its manifest, which it returns to write beside
-// them. Neither the code of the stages only the tools of an editor run
-// (abi.TOOL_STAGES, _cost and thumbnail stages), whose entries the manifest
-// keeps without it, nor what they were compiled for each Surface program or
-// extension as, which it leaves out.
-// Nothing without a generation, or with one whose manifest does not read.
+// What a shipped game carries of the generation of the project: the copy of
+// its catalog, and its manifest and the code of this system packed
+// (abi.SHADER_PACK), which it returns to write beside it. Neither the code of
+// the stages only the tools of an editor run (abi.TOOL_STAGES, _cost and
+// thumbnail stages), whose entries the manifest keeps without it, nor what
+// they were compiled for each Surface program or extension as, which it
+// leaves out. Nothing without a generation, or with one whose manifest does
+// not read; not ok when the code of a stage it keeps does not read.
 @(private)
-shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator,backend:=shaders.HOST_BACKEND) -> (manifest:[]u8) {
+shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator,backend:=shaders.HOST_BACKEND) -> (manifest,pack:[]u8,ok:bool) {
     built:=project.shader_generation(root,context.temp_allocator)
     text,read_error:=os.read_entire_file(project.path(built,abi.SHADER_MANIFEST,allocator=context.temp_allocator),context.temp_allocator)
     m:abi.Shader_Manifest
-    if read_error!=nil || serial.text_decode(string(text),&m,context.temp_allocator)!="" {return nil}
+    if read_error!=nil || serial.text_decode(string(text),&m,context.temp_allocator)!="" {return nil,nil,true}
     catalog:abi.Shader_Catalog
     if text,error:=os.read_entire_file(project.path(built,abi.SHADER_CATALOG,allocator=context.temp_allocator),context.temp_allocator);error==nil {
         _=serial.text_decode(string(text),&catalog,context.temp_allocator,skip_unknown=true)
@@ -360,32 +361,33 @@ shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Alloca
             }
         }
     }
-    ship :: proc(copies:^[dynamic]Copy,built,folder:string,entry:abi.Shader_Entry,a:runtime.Allocator,backend:shaders.Backend) {
-        file:=entry.msl if backend==.Metal else entry.spv
-        if file=="" {return}
-        append(copies,Copy{from=project.path(built,file,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,file,allocator=a)})
-    }
     for &entry in m.shaders {
-        excluded:=shipped_stage_excluded(entry.name,tools,false)
-        entry=shaders.shader_trim(entry,{} if excluded else {backend})
-        if !excluded {ship(copies,built,folder,entry,a,backend)}
+        entry=shaders.shader_trim(entry,{} if shipped_stage_excluded(entry.name,tools,false) else {backend})
     }
     kept:=make([dynamic]abi.Shader_Entry,0,len(m.program_stages),context.temp_allocator)
     for entry in m.program_stages {
-        if shipped_stage_excluded(entry.name,tools,true) {continue}
-        append(&kept,shaders.shader_trim(entry,{backend}))
-        ship(copies,built,folder,entry,a,backend)
+        if !shipped_stage_excluded(entry.name,tools,true) {append(&kept,shaders.shader_trim(entry,{backend}))}
     }
     m.program_stages=kept[:]
     kept_ext:=make([dynamic]abi.Shader_Entry,0,len(m.extensions),context.temp_allocator)
     for entry in m.extensions {
-        if shipped_stage_excluded(entry.name,tools,false) {continue}
-        append(&kept_ext,shaders.shader_trim(entry,{backend}))
-        ship(copies,built,folder,entry,a,backend)
+        if !shipped_stage_excluded(entry.name,tools,false) {append(&kept_ext,shaders.shader_trim(entry,{backend}))}
     }
     m.extensions=kept_ext[:]
     m.tests=nil
+    // The code of every stage it keeps, in the order of the manifest, as one pack.
+    sizes:=make([dynamic]int,0,len(m.shaders)+len(m.program_stages)+len(m.extensions),context.temp_allocator)
+    codes:=make([dynamic]u8,context.temp_allocator)
+    for group in ([3][]abi.Shader_Entry{m.shaders,m.program_stages,m.extensions}) do for entry in group {
+        file:=entry.msl if backend==.Metal else entry.spv
+        if file=="" {append(&sizes,0);continue}
+        code,error:=os.read_entire_file(project.path(built,file,allocator=context.temp_allocator),context.temp_allocator)
+        if error!=nil || len(code)==0 {return nil,nil,false}
+        append(&sizes,len(code))
+        append(&codes,..code)
+    }
+    pack=shaders.stages_pack(sizes[:],codes[:],a) or_return
     append(copies,Copy{from=project.path(built,abi.SHADER_CATALOG,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_CATALOG,allocator=a)})
-    manifest,_=serial.text_encode(m,.Pretty,a)
-    return
+    manifest,_=serial.text_encode(m,.Line,a)
+    return manifest,pack,true
 }

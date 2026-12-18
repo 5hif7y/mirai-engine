@@ -18,19 +18,19 @@ Frame_Stage :: enum u8 {
 	Gbuffer,  // each view, after Simulate: surfaces an extension draws into the G-buffer, lit like the scene (pass_gbuffer_begin)
 	Decal,    // each view, after its depth pyramid and the decals of the scene, before its resolve: what an extension changes of its surfaces before they are lit, into its decal targets (pass_decal_begin)
 	Mask,     // each view, after its G-buffer: the pixels of the nested views an extension adds to it
-	Lit,      // each view, after composite and before what is blended: dispatches over the lit image of the opaque scene (pass_image_bind), on each side of glass
+	Lit,      // each view, after composite and before what is blended: dispatches over the lit image of the opaque scene (Image), on each side of glass
 	Blend,    // each view, where blended surfaces go: over the lit image before the temporal resolve, on each side of glass (pass_blend_begin)
-	Post,     // each view, as Output begins, after the exposure and before the PostProcess stack: dispatches over the resolved image, each writing the next one (pass_image_write)
+	Post,     // each view, as Output begins, after the exposure and before the PostProcess stack: dispatches over the resolved image, each writing the next one (Image_Next)
 	Effect,   // each effect view of the frame (Effect_View) after Simulate: what goes into a texture an interface shows, over nothing (pass_blend_begin); Stage_Pass.texture names it
 	Custom,   // a pass of a render pipeline, where the pipeline puts it: dispatches over the resources it declares (pass_resource)
-	Inspect,  // the view whose View_Inspection names it, after composite: dispatches over its image (pass_image_bind)
+	Inspect,  // the view whose View_Inspection names it, after composite: dispatches over its image (Image)
 }
 
 // Which side of the nearest layer of glass a pass of the Lit or Blend stage
 // draws. With glass in view each runs twice: behind it, after the layers are
 // drawn and before the glass reads what is behind; and in front, over the lit
 // glass. Without, once. A pass draws what is on its side
-// (pass_surface_read .Glass_Depth): a medium in Lit, what lies between the
+// (Glass_Depth): a medium in Lit, what lies between the
 // nearest layer and the opaque scene behind it and what lies between the eye
 // and that layer in front.
 Glass_Side :: enum u8 {
@@ -55,7 +55,8 @@ Stage_Pass :: struct {
 	glass:           Glass_Side, // Lit and Blend
 	texture:         Texture_Handle, // Effect: the texture of the effect view
 	pass:            ^Pass,
-	uses:            []Render_Use, // Custom: what the pass declared
+	uses:            []Render_Use, // what the node or the pass of a pipeline declared: all it binds (pass_resource)
+	name:            string,       // of the node or the pass, for its errors
 	output_width, output_height: u32, // the size of the image of Post: what the Resolve stage resolves it to, a pixel per point of the view (Targets.resolved_width); of a Custom pass after the Output stage, the size the view is shown at
 	delta_time:      f32,  // seconds of the world since the frame before, over which the motion of the view went
 	// Custom: what a pass in place of the Resolve stage resolves with.
@@ -89,13 +90,32 @@ pass_slot :: proc "contextless" (s: ^Stage_Pass, slot: u32) -> (u32, bool) {
 // Records the passes of an extension at a stage.
 Stage_Proc :: #type proc(s: ^Stage_Pass, user: rawptr)
 
-Frame_Pass :: struct {
+// A node of the next frame: what an extension records at a stage, and all it
+// reads and writes there. Its passes bind those alone (pass_resource) and make
+// the textures it writes (pass_texture_shape).
+Node_Desc :: struct {
 	stage:  Frame_Stage,
+	name:   string,       // for its errors: up to NODE_NAME_CAPACITY - 1 bytes are kept
+	uses:   []Render_Use, // at most RENDER_USE_CAPACITY (node_uses_valid)
 	record: Stage_Proc,
 	user:   rawptr,
 }
 
-FRAME_PASS_CAPACITY :: 32
+@(private)
+Frame_Node :: struct {
+	stage:     Frame_Stage,
+	record:    Stage_Proc,
+	user:      rawptr,
+	uses:      [RENDER_USE_CAPACITY]Render_Use,
+	use_count: u8,
+	name:      [NODE_NAME_CAPACITY]u8,
+	name_size: u8,
+}
+
+FRAME_NODE_CAPACITY :: 32
+NODE_NAME_CAPACITY :: 32
+// Of the names extensions declare (resource_declare): Extension0 to Extension31.
+EXTENSION_RESOURCE_CAPACITY :: 32
 NESTED_VIEW_CAPACITY :: abi.NESTED_VIEW_CAPACITY
 
 // A view drawn inside some pixels of another, with its projection and its
@@ -113,19 +133,83 @@ Nested_View :: struct {
 
 // Asks the next frame to call `record` at a stage: every view for Instances,
 // Gbuffer, Decal, Mask, Lit, Blend and Post, every effect view for Effect, once for
-// Geometry and Simulate. Passes run in
-// the order they were asked for; asking again for one the frame has is
-// asking once. False without room for another one. A Custom pass goes in a
-// render pipeline, and an Inspect one in the View_Inspection of a view.
-frame_pass :: proc(r: ^Renderer, stage: Frame_Stage, record: Stage_Proc, user: rawptr = nil) -> bool {
-	if record == nil || stage == .Custom || stage == .Inspect {return false}
-	for pass in r.passes[:r.pass_count] {
-		if pass.stage == stage && pass.record == record && pass.user == user {return true}
+// Geometry and Simulate. Nodes run in the order they were asked for; asking
+// again for one the frame has (its stage, record and user) is asking once.
+// False, with the error of the renderer for uses it may not declare, without
+// room for another one or without record. A Custom pass goes in a render
+// pipeline, and an Inspect one in the View_Inspection of a view.
+frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
+	if desc.record == nil || desc.stage == .Custom || desc.stage == .Inspect {return false}
+	if !node_uses_valid(r, desc.stage, desc.name, desc.uses) {return false}
+	for node in r.nodes[:r.node_count] {
+		if node.stage == desc.stage && node.record == desc.record && node.user == desc.user {return true}
 	}
-	if r.pass_count >= len(r.passes) {return false}
-	r.passes[r.pass_count] = {stage, record, user}
-	r.pass_count += 1
+	if r.node_count >= len(r.nodes) {return false}
+	node := &r.nodes[r.node_count]
+	node^ = {stage = desc.stage, record = desc.record, user = desc.user, use_count = u8(len(desc.uses))}
+	copy(node.uses[:], desc.uses)
+	node.name_size = u8(copy(node.name[:NODE_NAME_CAPACITY - 1], desc.name))
+	r.node_count += 1
 	return true
+}
+
+// What a node of a stage, or the pass of a mode of inspection, may declare:
+// to read, the surfaces of its view (Depth, Albedo, Normal, Emission, Motion,
+// Linear_Depth, Direct, Instance, Glass_Depth, Shadow_Atlas); the Image of
+// Lit and Inspect to read or write, and that of Post to read with Image_Next
+// to write; Media and the resources of resource_declare, to write (and read
+// back) or read, also as the frame before left them (previous).
+node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []Render_Use) -> bool {
+	if len(uses) > RENDER_USE_CAPACITY {
+		set_error(r, "node %s of %v: it declares %d uses, at most %d", name, stage, len(uses), RENDER_USE_CAPACITY)
+		return false
+	}
+	for use in uses {
+		valid := false
+		#partial switch use.resource {
+		case .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Direct, .Instance, .Glass_Depth, .Shadow_Atlas:
+			valid = use.access == .Read && !use.previous
+		case .Image:
+			valid = !use.previous && (stage == .Lit || stage == .Inspect || stage == .Post && use.access == .Read)
+		case .Image_Next:
+			valid = stage == .Post && use.access == .Write && !use.previous
+		case .Media:
+			valid = true
+		case:
+			valid = resource_declared(r, use.resource)
+		}
+		if !valid {
+			set_error(r, "node %s of %v: it may not declare %v %s%s", name, stage, use.resource, "written" if use.access == .Write else "read", " of the frame before" if use.previous else "")
+			return false
+		}
+	}
+	return true
+}
+
+// The resource of the textures extensions keep in each view under a name:
+// the same for every extension that declares that name, which a node of one
+// writes and a node of another reads. None, with the error of the renderer,
+// without room for another name.
+resource_declare :: proc(r: ^Renderer, name: string) -> Render_Resource {
+	if name == "" {return .None}
+	key := base.name_hash(name) | 1
+	free := -1
+	for held, at in r.resource_names {
+		if held == key {return Render_Resource(int(Render_Resource.Extension0) + at)}
+		if held == 0 && free < 0 {free = at}
+	}
+	if free < 0 {
+		set_error(r, "resource %s: the renderer has no room for more than %d names", name, EXTENSION_RESOURCE_CAPACITY)
+		return .None
+	}
+	r.resource_names[free] = key
+	return Render_Resource(int(Render_Resource.Extension0) + free)
+}
+
+@(private)
+resource_declared :: proc "contextless" (r: ^Renderer, resource: Render_Resource) -> bool {
+	at := int(resource) - int(Render_Resource.Extension0)
+	return at >= 0 && at < EXTENSION_RESOURCE_CAPACITY && r.resource_names[at] != 0
 }
 
 // Tells the next frame that the eye of its camera (Frame_Desc.camera) is in a
@@ -345,10 +429,10 @@ stage_pass :: proc(p: ^Pass, stage: Frame_Stage) -> (s: Stage_Pass) {
 	return
 }
 
-// Whether an extension asked for a pass of the stage in this frame.
+// Whether an extension asked for a node of the stage in this frame.
 @(private)
 stage_asked :: proc(r: ^Renderer, stage: Frame_Stage) -> bool {
-	for pass in r.passes[:r.pass_count] {if pass.stage == stage {return true}}
+	for node in r.nodes[:r.node_count] {if node.stage == stage {return true}}
 	return false
 }
 
@@ -356,9 +440,10 @@ stage_asked :: proc(r: ^Renderer, stage: Frame_Stage) -> bool {
 stage_run :: proc(p: ^Pass, stage: Frame_Stage) {
 	s := stage_pass(p, stage)
 	ran := false
-	for pass in p.r.passes[:p.r.pass_count] {
-		if pass.stage != stage {continue}
-		pass.record(&s, pass.user)
+	for &node in p.r.nodes[:p.r.node_count] {
+		if node.stage != stage {continue}
+		s.uses, s.name = node.uses[:node.use_count], string(node.name[:node.name_size])
+		node.record(&s, node.user)
 		ran = true
 	}
 	// The passes of an extension bind what they need over the tables of the scene.
@@ -370,41 +455,87 @@ stage_run :: proc(p: ^Pass, stage: Frame_Stage) {
 stage_inspect :: proc(p: ^Pass) {
 	rhi.cmd_timestamp(p.cmd, "inspection")
 	s := stage_pass(p, .Inspect)
+	s.uses, s.name = p.inspection.uses[:clamp(p.inspection.use_count, 0, RENDER_USE_CAPACITY)], "inspection"
 	p.inspection.record(&s, p.inspection.user)
 	bind_scene_table(p)
 }
 
-// Binds the image of the view at SLOT_PASS0 + slot for the dispatches of the
-// Lit and Inspect stages, to read and write (rgba16f): what composite left.
-// In Lit, the lit image of the opaque scene in render units, before exposure,
-// which glass, the Blend stage and the temporal resolve take next; in front of
-// glass (Glass_Side), that image with the lit glass over it. In Inspect, that
-// image or the one of View_Inspection.mode, in linear values shown clamped to
-// [0, 1], without exposure or display transform. In Post, to read alone: the
-// image so far (pass_image_write). False in another stage.
-pass_image_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
-	if s.stage != .Lit && s.stage != .Inspect && s.stage != .Post || slot > SLOT_PASS9 - SLOT_PASS0 {return false}
-	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, s.pass.shown if s.stage == .Post else s.pass.t.display)
+// Binds a resource the node or the pass of a pipeline declared (Stage_Pass.uses)
+// at a slot of its stage (SLOT_PASS0 + slot; of a Custom pass, of
+// CUSTOM_PASS_SLOTS): a texture, or a buffer of a pipeline; of a texture with
+// mips, one of them to write, or all of them to read (-1). One it did not
+// declare so is an error of the renderer. Of a node:
+// - Image in Lit: the lit image of the opaque scene in render units, before
+//   exposure, which glass, the Blend stage and the temporal resolve take next;
+//   in front of glass (Glass_Side), that image with the lit glass over it. In
+//   Inspect, that image or the one of View_Inspection.mode, in linear values
+//   shown clamped to [0, 1], without exposure or display transform. In Post,
+//   the image so far, to read: at first the resolved image, in render units
+//   before exposure, which the temporal resolve keeps as its history.
+// - Image_Next in Post: the next image (rgba16f, output_width by
+//   output_height) to write, every pixel of it, which is the Image from then
+//   on: for the passes after it, the PostProcess stack and the tonemap. Bind
+//   the Image it reads before it. False without room for it.
+// - Post reads what the Output stage does (stage_contract): Linear_Depth,
+//   Motion, Albedo, Normal and Emission, at the size of the targets of the view.
+// - Direct in Lit holds the reflected direct light in rgb and visibility of
+//   the sun on the front face in alpha. Depth (reversed: 1 nearest, 0 where
+//   nothing is) is what the Decal stage reads before the G-buffer is resolved.
+// - Media and those of resource_declare: the texture of the view that a node
+//   made this frame (pass_texture_shape); false, binding nothing, while none did.
+//   With previous, the copy of a texture with history the frame before wrote.
+pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, previous := false, mip: i32 = -1) -> bool {
+	binding, ok := pass_slot(s, slot)
+	if !ok {return false}
+	p := s.pass
+	if _, used := pass_use(s, resource, previous); !used {
+		set_error(p.r, "%s binds %v%s, which it does not declare", s.name, resource, " of the frame before" if previous else "")
+		return false
+	}
+	if s.stage == .Custom {
+		texture, buffer := pass_resource_of(p, resource, previous)
+		if texture != 0 {rhi.cmd_bind_texture(p.cmd, binding, texture, mip); return true}
+		if buffer != 0 {rhi.cmd_bind_buffer(p.cmd, binding, buffer); return true}
+		return false
+	}
+	if p.view == nil {return false}
+	t, dummy := p.t, p.r.dummy_texture
+	texture: rhi.Texture
+	#partial switch resource {
+	case .Depth:        texture = t.depth
+	case .Albedo:       texture = t.albedo
+	case .Normal:       texture = t.normal
+	case .Emission:     texture = t.emission
+	case .Motion:       texture = t.motion
+	case .Linear_Depth: texture = t.linear_depth
+	case .Direct:       texture = t.direct
+	case .Instance:     texture = t.instance if t.instance != 0 && p.r.frame_layout.instance_ids else p.r.dummy_uint
+	case .Glass_Depth:  texture = t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else dummy
+	case .Shadow_Atlas: texture = t.shadow_atlas.depth if p.frame.sun_maps.x != 0 else dummy
+	case .Image:
+		if s.stage == .Post {texture = p.shown} else if s.stage == .Lit || s.stage == .Inspect {texture = t.display}
+	case .Image_Next:
+		if s.stage != .Post {return false}
+		texture = postprocess_next(p.r, p.t, p.shown, false)
+		if texture == 0 {return false}
+		p.shown = texture
+	case:
+		mips: u32
+		texture, mips = extension_texture_held(p, resource, previous)
+		if mip >= i32(mips) {return false}
+	}
+	if texture == 0 {return false}
+	rhi.cmd_bind_texture(p.cmd, binding, texture, mip)
 	return true
 }
 
-// In Post, binds the image so far at SLOT_PASS0 + read, to read, and the next
-// one at SLOT_PASS0 + write, to write (rgba16f, output_width by
-// output_height), which is the image from then on: the passes after it, the
-// PostProcess stack and the tonemap read it. At first it is the resolved
-// image, in render units before exposure, which the temporal resolve keeps as
-// its history: a pass never writes the image it reads. The dispatches that
-// write the next image write every pixel of it. False in another stage or
-// without room for the image.
-pass_image_write :: proc(s: ^Stage_Pass, read, write: u32) -> bool {
-	p := s.pass
-	if s.stage != .Post || read > SLOT_PASS9 - SLOT_PASS0 || write > SLOT_PASS9 - SLOT_PASS0 || read == write {return false}
-	next := postprocess_next(p.r, p.t, p.shown, false)
-	if next == 0 {return false}
-	rhi.cmd_bind_texture(p.cmd, SLOT_PASS0 + read, p.shown)
-	rhi.cmd_bind_texture(p.cmd, SLOT_PASS0 + write, next)
-	p.shown = next
-	return true
+// How the node or the pass declared a resource.
+@(private)
+pass_use :: proc(s: ^Stage_Pass, resource: Render_Resource, previous: bool) -> (Render_Access, bool) {
+	for use in s.uses {
+		if use.resource == resource && use.previous == previous {return use.access, true}
+	}
+	return .Read, false
 }
 
 // A pipeline of an extension for the passes of a stage, from the stages
@@ -665,23 +796,6 @@ pass_decal_targets :: proc(s: ^Stage_Pass) -> Decal_Targets {
 // view has the emission target. Ask in each frame that draws them.
 frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 
-// What a pass over the surfaces of a view, or one of its Simulate, Blend,
-// Post or Inspect stages, may read of it: its linear depth, its motion, the surfaces
-// the pass does not draw and, while the shaders in use ask for it (`//! mirai
-// needs instance_ids`), the instance that drew each pixel + 1 (R32 uint; 0:
-// none, or a surface of the Gbuffer stage). Glass_Depth: in Lit and Blend,
-// the linear depth of the nearest layer of glass (0 where there is none),
-// which a pass behind it draws only behind and one in front only in front;
-// nothing without glass. Direct in Lit holds the reflected direct light in
-// rgb and visibility of the sun on the front face in alpha. Post
-// reads what the Output stage does (stage_contract): Linear_Depth, Motion,
-// Albedo, Normal and Emission, at the size of the targets of the view. Where
-// the linear depth is empty, Albedo, Normal and Emission hold nothing defined.
-// Shadow_Atlas: the depth of the maps of the view. Depth: the depth buffer of
-// the view (reversed: 1 nearest, 0 where nothing is), which the Decal stage
-// reads before the G-buffer is resolved.
-Surface_Source :: enum u8 {Linear_Depth, Motion, Albedo, Normal, Emission, Instance, Glass_Depth, Direct, Shadow_Atlas, Depth}
-
 // Begins the pass in which an extension draws surfaces into the G-buffer of
 // the view, in the Gbuffer stage, with the depth buffer of the view: the
 // pipelines of pass_gbuffer_pipeline, the index buffer of pass_indices and
@@ -814,7 +928,7 @@ pass_blend_begin :: proc(s: ^Stage_Pass, name := "blended") {
 // Begins a pass over the decal targets of the view in the Decal stage, which
 // its fragments blend into: all it has (pass_decal_targets), in the order of
 // Decal_Target. The depth buffer is not attached, so a shader of the pass may
-// read it (pass_surface_read .Depth): the G-buffer is not resolved yet. Ends
+// read it (pass_resource .Depth): the G-buffer is not resolved yet. Ends
 // with pass_end.
 pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 	p := s.pass
@@ -827,19 +941,6 @@ pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 		pass.color_count += 1
 	}
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
-}
-
-// Binds what a pass of a stage or a pass of the Inspect stage reads of its
-// view at SLOT_PASS0 + slot.
-// Without instance ids, Instance reads 0 everywhere.
-pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
-	t := s.pass.t
-	instance := t.instance if t.instance != 0 && s.pass.r.frame_layout.instance_ids else s.pass.r.dummy_uint
-	glass := t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else s.pass.r.dummy_texture
-	maps, dummy := s.pass.frame.sun_maps, s.pass.r.dummy_texture
-	shadows := t.shadow_atlas.depth if maps.x != 0 else dummy
-	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Emission = t.emission, .Instance = instance, .Glass_Depth = glass, .Direct = t.direct, .Shadow_Atlas = shadows, .Depth = t.depth}
-	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, textures[source])}
 }
 
 pass_end :: proc(s: ^Stage_Pass) {rhi.cmd_end_render_pass(s.pass.cmd)}
@@ -942,11 +1043,11 @@ pass_dispatch :: proc(s: ^Stage_Pass, x: u32, y: u32 = 1, z: u32 = 1) {rhi.cmd_d
 pass_timestamp :: proc(s: ^Stage_Pass, name: string) {rhi.cmd_timestamp(s.pass.cmd, name)}
 
 // A texture of a view that an extension keeps between frames: 2D, or 3D with
-// a depth above 1, in a format a compute shader writes. The name tells the
-// textures of a view apart; asking for one under that name with another
+// a depth above 1, in a format a compute shader writes. Its resource tells the
+// textures of a view apart; asking for one under that resource with another
 // format, size or mips makes it again.
 Pass_Texture_Desc :: struct {
-	name:                 string,
+	resource:             Render_Resource, // Media, or one of resource_declare
 	format:               rhi.Format, // RGBA8_Unorm, or of 16 or 32 bit floats or uints
 	width, height, depth: u32,        // depth 0 or 1: a 2D texture
 	layers:               u32,       // more than one: a 2D array
@@ -958,7 +1059,7 @@ EXTENSION_TEXTURE_CAPACITY :: 8
 
 @(private)
 Extension_Texture :: struct {
-	key:      u64, // of its name; 0: a free place
+	resource: Render_Resource, // None: a free place
 	desc:     rhi.Texture_Desc,
 	history:  bool,
 	textures: [2]rhi.Texture,
@@ -966,26 +1067,27 @@ Extension_Texture :: struct {
 	kept:     bool, // in that frame, its previous copy holds what the frame before wrote
 }
 
-// Binds a texture of the view being recorded at SLOT_PASS0 + slot, for the
-// dispatches of a stage with a view: one with history, its copy of this frame
-// or, with previous, that of the frame before; of one with mips, one of them
-// to write, or all of them to read (-1). The renderer makes it the first
-// time a pass asks for it, keeps it while the passes of the view ask for it in
-// each frame and frees it after a frame of the view without them. kept: the
-// previous copy holds what the passes of the view wrote in its frame before;
-// false the first time, after a cut and after a frame without them. What a
-// texture holds before something writes it is not known. False for a
-// description no compute shader writes, for a mip it does not have, or
-// without room for another texture in the view.
-pass_texture :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previous := false, mip: i32 = -1) -> (ok: bool, kept: bool) {
+// Makes the texture of the view being recorded that a node declares it
+// writes, for a stage with a view, which pass_resource then binds. The
+// renderer makes it the first time a node asks for it, keeps it while the
+// nodes of the view ask for it in each frame and frees it after a frame of
+// the view without them. kept: the previous copy holds what the nodes of the
+// view wrote in its frame before; false the first time, after a cut and after
+// a frame without them. What a texture holds before something writes it is
+// not known. False for a resource the node does not declare it writes, a
+// description no compute shader writes, or without room for another texture
+// in the view.
+pass_texture_shape :: proc(s: ^Stage_Pass, desc: Pass_Texture_Desc) -> (ok: bool, kept: bool) {
 	p := s.pass
 	view := p.view
-	if view == nil || slot > SLOT_PASS9 - SLOT_PASS0 || previous && !desc.history || !custom_format_valid(desc.format) {return}
+	if access, used := pass_use(s, desc.resource, false); !used || access != .Write || desc.resource != .Media && !resource_declared(p.r, desc.resource) {
+		set_error(p.r, "%s makes %v, which it does not declare it writes", s.name, desc.resource)
+		return
+	}
+	if view == nil || !custom_format_valid(desc.format) {return}
 	if desc.width == 0 || desc.height == 0 || desc.width > 16384 || desc.height > 16384 ||
 	   desc.depth > 2048 || desc.depth > 1 && (desc.mips > 1 || desc.layers > 1) {return}
 	mips := mip_count(desc.width, desc.height) if desc.mips == RENDER_MIPS_ALL else min(u32(max(desc.mips, 1)), mip_count(desc.width, desc.height))
-	if mip >= i32(mips) {return}
-	key := base.name_hash(desc.name) | 1
 	want := rhi.Texture_Desc{
 		width = desc.width, height = desc.height, depth = desc.depth if desc.depth > 1 else 0,
 		layers = desc.layers, mip_levels = mips, format = desc.format,
@@ -993,8 +1095,8 @@ pass_texture :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previou
 	}
 	entry, free: ^Extension_Texture
 	for &place in view.extension_textures {
-		if place.key == key {entry = &place; break}
-		if place.key == 0 && free == nil {free = &place}
+		if place.resource == desc.resource {entry = &place; break}
+		if place.resource == .None && free == nil {free = &place}
 	}
 	if entry != nil {
 		made := entry.desc
@@ -1007,13 +1109,13 @@ pass_texture :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previou
 		}
 	}
 	if entry == nil {
-		if free == nil {set_error(p.r, "extension texture %s: the view has no room for more than %d", desc.name, EXTENSION_TEXTURE_CAPACITY); return}
+		if free == nil {set_error(p.r, "extension texture %v: the view has no room for more than %d", desc.resource, EXTENSION_TEXTURE_CAPACITY); return}
 		entry = free
-		entry^ = {key = key, desc = want, history = desc.history, asked = view.frames}
+		entry^ = {resource = desc.resource, desc = want, history = desc.history, asked = view.frames}
 		for at in 0 ..< (2 if desc.history else 1) {
 			entry.textures[at] = rhi.texture_create(p.r.device, want)
 			if entry.textures[at] == 0 {
-				set_error(p.r, "extension texture %s: %s", desc.name, rhi.device_error(p.r.device))
+				set_error(p.r, "extension texture %v: %s", desc.resource, rhi.device_error(p.r.device))
 				extension_texture_free(p.r, entry)
 				return
 			}
@@ -1022,36 +1124,21 @@ pass_texture :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previou
 		entry.kept = entry.history && view.has_previous && entry.asked + 1 == view.frames
 		entry.asked = view.frames
 	}
-	at := (p.previous if previous else p.current) if desc.history else 0
-	rhi.cmd_bind_texture(p.cmd, SLOT_PASS0 + slot, entry.textures[at], mip)
 	return true, entry.kept
 }
 
-// Binds a texture the passes of the view already asked for this frame at
-// SLOT_PASS0 + slot, for the draws of the next pass of the stage to sample
-// what the dispatches before wrote: its copy of this frame, or that of the
-// frame before with previous. Outside a pass of pass_surface_begin or
-// pass_mask_begin, before it begins. False for a texture the view does not have.
-pass_texture_sample :: proc(s: ^Stage_Pass, slot: u32, desc: Pass_Texture_Desc, previous := false) -> bool {
-	if slot > SLOT_PASS9 - SLOT_PASS0 || previous && !desc.history {return false}
-	texture := extension_texture_held(s.pass, desc.name, previous)
-	if texture == 0 {return false}
-	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, texture)
-	return true
-}
-
-// The texture the passes of the view asked for this frame by that name: of a
-// pair, the one of this frame, or of the frame before; 0 if none asked.
+// The texture the nodes of the view made this frame for a resource: of a
+// pair, the one of this frame, or with previous that of the frame before, and
+// its mips; 0 if none made it.
 @(private)
-extension_texture_held :: proc(p: ^Pass, name: string, previous := false) -> rhi.Texture {
+extension_texture_held :: proc(p: ^Pass, resource: Render_Resource, previous := false) -> (rhi.Texture, u32) {
 	view := p.view
-	if view == nil {return 0}
-	key := base.name_hash(name) | 1
+	if view == nil || resource == .None {return 0, 0}
 	for &entry in view.extension_textures {
-		if entry.key != key || entry.asked != view.frames {continue}
-		return entry.textures[(p.previous if previous else p.current) if entry.history else 0]
+		if entry.resource != resource || entry.asked != view.frames || previous && !entry.history {continue}
+		return entry.textures[(p.previous if previous else p.current) if entry.history else 0], entry.desc.mip_levels
 	}
-	return 0
+	return 0, 0
 }
 
 @(private)
@@ -1065,6 +1152,6 @@ extension_texture_free :: proc(r: ^Renderer, entry: ^Extension_Texture) {
 @(private)
 extension_textures_release :: proc(r: ^Renderer, view: ^View_State, all := false) {
 	for &entry in view.extension_textures {
-		if entry.key != 0 && (all || entry.asked + 1 < view.frames) {extension_texture_free(r, &entry)}
+		if entry.resource != .None && (all || entry.asked + 1 < view.frames) {extension_texture_free(r, &entry)}
 	}
 }

@@ -198,11 +198,11 @@ a_sun_pattern_is_square_and_its_local_layers_are_known :: proc(t:^testing.T) {
     state:Fog_Gpu
     state.pattern_volume=-1
     box:=mm.Transform{position={0,-3,0},rotation=1,scale={8,4,8}}
-    pattern:=Sun_Pattern{texture={name="pattern",width=256,height=128,layers=5},depths={1,2,4,8,16},side=8,surface=0,ior=1.333,strength=1}
+    pattern:=Sun_Pattern{texture={resource=.Extension0,width=256,height=128,layers=5},depths={1,2,4,8,16},side=8,surface=0,ior=1.333,strength=1}
     testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},carved=true,sun_only=true,top_ior=1.333,pattern=pattern}))
     testing.expect_value(t,state.pattern_volume,i32(-1))
     pattern.texture.height=256
-    pattern.local={name="local",width=64,height=64,layers=1}
+    pattern.local={resource=.Extension1,width=64,height=64,layers=1}
     testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},carved=true,sun_only=true,top_ior=1.333,pattern=pattern}))
     testing.expect_value(t,state.pattern_volume,i32(1))
     _,_,_,_,_,crossing:=pattern_params(state.pattern,{},{0,1,0})

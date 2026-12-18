@@ -6,11 +6,10 @@ import "mirai:rhi"
 // The media of a view: a volume along its frustum that holds, in each cell,
 // the light its media turn towards the eye from the eye to the far side of
 // the cell (rgb) and the share of what is behind they let through (a). The
-// plugin that has media (fog) leaves it in the Lit stage under MEDIA_TEXTURE;
-// what is blended later (forward blends, particles) reads it and goes behind
-// the same haze as the opaque scene. shaders/include/media_grid.slang reads
-// it.
-MEDIA_TEXTURE :: "view media"
+// plugin that has media (fog) makes it in the Lit stage as Render_Resource.Media
+// (pass_texture_shape); what is blended later (forward blends, particles)
+// reads it and goes behind the same haze as the opaque scene.
+// shaders/include/media_grid.slang reads it.
 
 // The size of the cells of the media of a view (Settings.media): the cost
 // of the passes that light them follows their count.
@@ -93,7 +92,7 @@ stage_media_grid :: proc(s:^Stage_Pass) -> Media_Grid {
 // media, no texture and a grid that is not valid.
 view_media :: proc(p:^Pass) -> (rhi.Texture,Media_Grid) {
     if p.view==nil {return 0,{}}
-    texture:=extension_texture_held(p,MEDIA_TEXTURE)
+    texture,_:=extension_texture_held(p,.Media)
     grid:=media_grid(p.t.width,p.t.height,p.r.settings.media)
     if texture==0 || grid.cells.x==0 {return 0,{}}
     grid.valid=1

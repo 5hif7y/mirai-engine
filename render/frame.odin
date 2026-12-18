@@ -545,7 +545,7 @@ frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
     if !f.on_demand || f.offscreen || f.output!=0 || f.camera_cut || f.detail.on ||
        len(f.ui_textures)+len(f.texture_writes)+len(f.effect_views)+len(f.probes)>0 ||
        r.world_switched || r.has_backdrop || r.preview_count>0 || r.main_pipeline!=0 ||
-       r.pass_count>0 || dynamic_lights_active(r) || r.solid_top_count>0 || r.eye_taken!={} ||
+       r.node_count>0 || dynamic_lights_active(r) || r.solid_top_count>0 || r.eye_taken!={} ||
        geometry_uploads_left(s) || r.textures.residency.pending>0 ||
        renderer_pipelines_pending(r)>0 {return .Draw}
     if f.ui_only {
@@ -662,7 +662,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
     defer {
-        r.pass_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.node_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
         r.antialiasing_offered_count=r.antialiasing_count
@@ -1029,7 +1029,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         case .World:       ok=pass_world_lighting(&p)
         case .Indirect:    ok=pass_indirect(&p)
         case .Composite:   pass_composite(&p)
-        case .Lit:         if r.pass_count>0 && !view_inspected(p.inspection) {lit_run(&p)}
+        case .Lit:         if r.node_count>0 && !view_inspected(p.inspection) {lit_run(&p)}
         case .Transparency: ok=pass_transparent(&p)
         case .Resolve:     pass_taa(&p)
         case .Output:      ok=pass_output(&p,frame,ui_written,!generate);output=true
@@ -1533,7 +1533,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	// The classify of the resolve reads the depth where a program has a detail.
 	_, detailed := program_details(r, cmd)
 	keep_depth := occlusion || p.decals || p.draw_glass || p.draw_overlays || p.blend ||
-	              stage_asked(r, .Gbuffer) || r.pass_count > 0 && .Nested in p.plan.stages || detailed && s.programmed_rows > 0
+	              stage_asked(r, .Gbuffer) || r.node_count > 0 && .Nested in p.plan.stages || detailed && s.programmed_rows > 0
 	clip := p.camera.clip_plane != {}
 	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), 0, 0} if p.draw_glass else {}
 	p.pyramid_previous = t.hiz_valid
@@ -1592,7 +1592,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 		t.hiz_valid = false
 	}
 	// The maps of the sun, before what moves on the GPU in this view reads
-	// them (pass_surface_read .Shadow_Atlas); the direct light takes them after.
+	// them (pass_resource .Shadow_Atlas); the direct light takes them after.
 	if .Direct in p.plan.stages {
 		zone := render_zone_begin(r, "shadow maps")
 		p.maps = shadow_atlas_pass(p)
@@ -1618,7 +1618,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 // views they add.
 @(private)
 pass_nested :: proc(p: ^Pass) -> bool {
-	if p.r.pass_count == 0 {return true}
+	if p.r.node_count == 0 {return true}
 	stage_run(p, .Mask)
 	return nested_targets(p) && nested_views_record(p)
 }
@@ -2221,7 +2221,7 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 	depth_probes_record(p)
 	if p.first && !p.texture {effect_views_record(p, frame.effect_views)}
 	if !pass_exposure(p) {return false}
-	if r.pass_count > 0 && !view_inspected(p.inspection) {stage_run(p, .Post)}
+	if r.node_count > 0 && !view_inspected(p.inspection) {stage_run(p, .Post)}
 	p.shown = postprocess_passes(p, p.shown, false)
 	points := Vec2{f32(t.output_width), f32(t.output_height)} / ui_scale(r)
 	highlight_bounds := Vec4{1, 1, 0, 0}

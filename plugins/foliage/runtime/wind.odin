@@ -199,12 +199,12 @@ foliage_wind :: proc(resident:^Foliage_Resident,winds:^core.Table(volume.Wind,.R
     at:=[3]f32{}
     if sources.ptr!=nil && sources.ptr.count>0 {at=sources.ptr.items[0].position} else if len(resident.owners)>0 {at=resident.owners[0].transform.position}
     trample_draw(resident,benders,volumes,worlds,frame,at,renderer)
-    render.frame_pass(renderer,.Mask,foliage_wind_record,resident)
+    render.frame_node(renderer,{stage=.Mask,name="foliage wind",record=foliage_wind_record,user=resident})
     wind_zones_update(resident,winds,zones)
     // With the wind off the batches stand still, and their shadows stay drawn.
     blows:=render.wind_distance(renderer)>0
     for z in resident.winds {render.batches_wind(renderer,u32(z.zone+1),wind_share(volume.wind_at(winds,zones,z.at)) if blows else 0)}
-    if resident.impostors.count>0 {render.frame_pass(renderer,.Gbuffer,foliage_impostors_record,resident)}
+    if resident.impostors.count>0 {render.frame_node(renderer,{stage=.Gbuffer,name="foliage impostors",record=foliage_impostors_record,user=resident})}
 }
 
 // How much of its sway foliage takes in a wind: its speed along the ground
@@ -248,7 +248,7 @@ trample_draw :: proc(resident:^Foliage_Resident,benders:^core.Table(Foliage_Bend
     f:=&resident.trample
     trample_update(f,benders,volumes,worlds,frame,at)
     trample_textures(resident,renderer)
-    if f.writes>0 && f.textures[0]!=0 && render.frame_pass(renderer,.Geometry,foliage_trample_record,resident) {
+    if f.writes>0 && f.textures[0]!=0 && render.frame_node(renderer,{stage=.Geometry,name="foliage trample",record=foliage_trample_record,user=resident}) {
         f.writes-=1
         f.written+=1
     }

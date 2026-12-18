@@ -2,10 +2,11 @@
 
 Nine engine plugins extend the renderer via [`engine/render`][stages] ([hooks/views][ext]) without
 importing `render` or `rhi`. They own no GPU resources: each frame requests stage pipelines,
-per-view `pass_texture`s, and uploads frame data built in world space and shifted to `Pass.origin`
-per pass. Shared shader includes live in `engine/render/shaders` (e.g. `nested_face.slang` +
-`pass_nested_faces`). Each plugin's `Editor` part adds its Logic [Create card][cards], selection
-gizmos, and `portals` adds the `nested` inspection mode.
+per-view textures (`resource_declare`, `pass_texture_shape`), declares what each node binds
+(`frame_node` uses, `pass_resource`), and uploads frame data built in world space and shifted to
+`Pass.origin` per pass. Shared shader includes live in `engine/render/shaders` (e.g.
+`nested_face.slang` + `pass_nested_faces`). Each plugin's `Editor` part adds its Logic [Create
+card][cards], selection gizmos, and `portals` adds the `nested` inspection mode.
 
 | Plugin | Component / Setting | Renderer hooks |
 | --- | --- | --- |
@@ -31,7 +32,7 @@ surface is lit (`order` low-to-high, after the mesh decals of the scene; no cap)
   and `metallic` with an occlusion of 1, `Emission` from `emission` (nits; asks
   `frame_decal_emission`). Coverage is the alpha of color times image, by `fade` against the
   facing of the surface.
-- `decal_box.frag` finds the surface from the depth buffer (`pass_surface_read .Depth`) and its
+- `decal_box.frag` finds the surface from the depth buffer (`pass_resource .Depth`) and its
   normal from the depths around it; mip level from `frame.footprint` + box texels/m.
 - Not drawn on nested-view pixels or glass; lit, shadowed and seen by GI as the surface under it.
 
@@ -252,7 +253,7 @@ fog.medium_add(media, {
   the previous slice for depth-constrained samples. Full column integration uses every volume.
   A separate mask covers both the old and new ranges of lights that scatter, including changes
   in place. More than 16 distinct ranges invalidate the local grid for one frame.
-  `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with
+  `fog_integrate.comp` writes `render.Render_Resource.Media` (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
   nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles
   take the same media from that layer on (`media_over`). Cubic B-splines reconstruct columns
@@ -278,7 +279,7 @@ Aperture and shutter come from the view's `Exposure`
 ([exposure](../../mirai-rendering/references/display.md#exposure)); focal length derives from FOV
 and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jitter after TAA).
 
-- **Pass order (`pass_image_write`):**
+- **Pass order (`Image` then `Image_Next`):**
   1. **DoF:** thin-lens CoC capped at `COC_MAX`, half-res bokeh (`lens_dof_bokeh`) + `DOF_TILE`
      foreground dilation; sharp pixels keep full res. No ortho DoF or shaped blades.
   2. **Motion blur:** velocity scaled by `shutter / dt`, capped at `MOTION_MAX` (tile size); sky
@@ -289,10 +290,10 @@ and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jit
   4. **Final:** radial `distortion` (auto-scaled to fill), `chromatic_aberration`, `cos^4`
      `vignette`. GPU timers: `lens dof`, `lens motion`, `lens bloom`, `lens`.
 - **Shared blur levels.** A `Post` pass recorded after `lens_render` samples the blurred image
-  (peripheral blur, glow, fringes) with `render.pass_texture_sample(pass, slot,
-  lens.blurred(pass.output_width, pass.output_height))` and the level it wants: no second
-  downsample. Only in a frame whose lens has bloom (false without it). It costs a second
-  half-size RGBA16F chain (5.5 MB at 1080p) and takes 2 of the view's
+  (peripheral blur, glow, fringes): its node declares reading
+  `render.resource_declare(renderer, lens.BLURRED)` and binds it with `render.pass_resource`,
+  sampling the level it wants: no second downsample. Only in a frame whose lens has bloom (false
+  without it). It costs a second half-size RGBA16F chain (5.5 MB at 1080p) and takes 2 of the view's
   `EXTENSION_TEXTURE_CAPACITY` (8) textures.
 
 ## Verification

@@ -43,7 +43,7 @@ postprocess_active :: proc(p:^Pass,after:bool)->bool {
 }
 // The two targets effects alternate between, transient targets
 // (targets.odin) that the stack or the Post stage of extensions
-// (pass_image_write) uses.
+// (Image_Next) uses.
 @(private="file")
 postprocess_target :: proc(r:^Renderer,t:^Targets,after:bool,index:int)->rhi.Texture {
     if !transient_targets(r,t) {return 0}

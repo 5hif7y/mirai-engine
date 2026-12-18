@@ -2131,7 +2131,7 @@ material_gbuffer_stage_surfaces_ask_for_their_targets :: proc(t:^testing.T) {
     record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={s.pass.reflectance,s.pass.layered}}
     drawn :: proc(t:^testing.T,f:^Fixture,mesh:Mesh_Handle,material:Material_Handle) -> (seen:Seen) {
         r:=f.renderer
-        testing.expect(t,frame_pass(r,.Gbuffer,record,rawptr(&seen)))
+        testing.expect(t,frame_node(r,{stage=.Gbuffer,name="record",record=record,user=rawptr(&seen)}))
         if material!=0 {frame_gbuffer_mesh(r,mesh,material)}
         frames(t,f,OVERHEAD,1)
         return

@@ -1,4 +1,4 @@
-// The media of a view (render.MEDIA_TEXTURE): a volume along its frustum
+// The media of a view (render.Render_Resource.Media): a volume along its frustum
 // whose cells hold, from the eye to their far side, the light the media turn
 // towards the eye (rgb) and what they let through (a). Slices of about
 // scale / slices metres near the eye grow with the distance to `distance`;

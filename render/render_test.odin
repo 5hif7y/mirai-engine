@@ -624,7 +624,7 @@ render_a_swaying_batch_shades_where_it_is :: proc(t: ^testing.T) {
 			sway.x = f32(-0.4) if k % 2 == 0 else 0.4
 			low, high, _ := mesh_bounds(r, f.cube)
 			testing.expect(t, deformable_update(r, pose, low - 0.6, high + 0.6))
-			testing.expect(t, frame_pass(r, .Geometry, sway_write, &sway))
+			testing.expect(t, frame_node(r, {stage = .Geometry, name = "sway_write", record = sway_write, user = &sway}))
 			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 			if k < 4 {continue}
 			pixels := shadow_frame_read(t, r)
@@ -2332,7 +2332,7 @@ render_dynamic_lights_reach_only_the_cells_of_their_spheres :: proc(t: ^testing.
 	draw :: proc(s: ^Stage_Pass, user: rawptr) {
 		seen := (^Seen)(user)
 		pipeline := pass_stage_pipeline(s, {stage = .Lit, shader = "dynamic_lights_probe", name = "dynamic lights probe"})
-		if pipeline == 0 || !pass_image_bind(s, 0) {return}
+		if pipeline == 0 || !pass_resource(s, 0, .Image) {return}
 		pass_pipeline(s, pipeline)
 		if pass_params(s, &seen.probe, size_of(seen.probe)) {pass_dispatch(s, 1)}
 	}
@@ -2343,9 +2343,9 @@ render_dynamic_lights_reach_only_the_cells_of_their_spheres :: proc(t: ^testing.
 		seen.probe.count = u32(len(cases))
 		if asked {
 			frame_dynamic_lights(r, u32(len(lights)))
-			frame_pass(r, .Simulate, test_dynamic_lights_pass, rawptr(&d))
+			frame_node(r, {stage = .Simulate, name = "test_dynamic_lights_pass", record = test_dynamic_lights_pass, user = rawptr(&d)})
 		}
-		frame_pass(r, .Lit, draw, rawptr(&seen))
+		frame_node(r, {stage = .Lit, name = "draw", uses = {{resource = .Image, access = .Write}}, record = draw, user = rawptr(&seen)})
 		if !testing.expect(t, fixture_frame(f, {camera = camera}), r.error) {return}
 		image := make([][4]f16, int(r.main.targets.width * r.main.targets.height), context.temp_allocator)
 		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image))) {return}
@@ -4389,6 +4389,8 @@ Stages_Seen :: struct {
 	mips:          bool,   // a texture with mips bound one of them and refused one past them
 	distortion:    bool,   // the Blend pass began one into the distortion target
 	effect_distortion: bool, // the Effect pass, which has no image to displace, was refused one
+	undeclared:    bool,   // a node was refused a resource it did not declare, with the error of the renderer
+	light, flat, depth, chain: Render_Resource, // of resource_declare
 }
 
 // What an extension is given at each stage, with the shaders of the engine,
@@ -4422,15 +4424,15 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			pass_decal_begin(s, "test decals")
 			pass_end(s)
 		case .Lit:
-			seen.lit_image = pass_image_bind(s, 0)
+			seen.lit_image = pass_resource(s, 0, .Image)
 			at := seen.runs[.Lit] - 1
 			// The texture of the third frame is another size: it is made again and keeps nothing.
-			kept_ok, kept := pass_texture(s, 1, {name = "test light", format = .RGBA16_Float, width = 4, height = 4, depth = 3 if at == 2 else 2, history = true})
-			previous_ok, _ := pass_texture(s, 2, {name = "test light", format = .RGBA16_Float, width = 4, height = 4, depth = 3 if at == 2 else 2, history = true}, previous = true)
-			flat_ok, _ := pass_texture(s, 3, {name = "test flat", format = .R32_Float, width = 8, height = 2})
-			refused, _ := pass_texture(s, 4, {name = "test depth", format = .D32_Float, width = 8, height = 2})
-			seen.textures = (at == 0 || seen.textures) && kept_ok && previous_ok && flat_ok
-			seen.refused = !refused
+			kept_ok, kept := pass_texture_shape(s, {resource = seen.light, format = .RGBA16_Float, width = 4, height = 4, depth = 3 if at == 2 else 2, history = true})
+			bound := pass_resource(s, 1, seen.light) && pass_resource(s, 2, seen.light, previous = true)
+			flat_ok, _ := pass_texture_shape(s, {resource = seen.flat, format = .R32_Float, width = 8, height = 2})
+			refused, _ := pass_texture_shape(s, {resource = seen.depth, format = .D32_Float, width = 8, height = 2})
+			seen.textures = (at == 0 || seen.textures) && kept_ok && bound && flat_ok && pass_resource(s, 3, seen.flat)
+			seen.refused = !refused && !pass_resource(s, 4, seen.depth)
 			_, pyramid := pass_depth_pyramid(s, 5)
 			seen.pyramid &&= !pyramid && !pass_depth_pyramid_build(s)
 			if at < len(seen.kept) {seen.kept[at] = kept}
@@ -4466,22 +4468,28 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			if seen.effect_distortion {pass_end(s)}
 		case .Post:
 			seen.post_size = {s.output_width, s.output_height}
-			seen.post = pass_image_bind(s, 0) && pass_image_write(s, 0, 1) && !pass_image_write(s, 2, 2)
-			chain := Pass_Texture_Desc{name = "test chain", format = .RGBA16_Float, width = 8, height = 4, mips = RENDER_MIPS_ALL}
-			last, _ := pass_texture(s, 2, chain, mip = 3)
-			beyond, _ := pass_texture(s, 3, chain, mip = 4)
-			seen.mips = last && !beyond
+			image := s.pass.shown
+			seen.post = pass_resource(s, 0, .Image) && pass_resource(s, 1, .Image_Next) && s.pass.shown != image
+			made, _ := pass_texture_shape(s, {resource = seen.chain, format = .RGBA16_Float, width = 8, height = 4, mips = RENDER_MIPS_ALL})
+			seen.mips = made && pass_resource(s, 2, seen.chain, mip = 3) && !pass_resource(s, 3, seen.chain, mip = 4)
+			seen.undeclared = !pass_resource(s, 4, .Albedo) && s.pass.r.error != ""
+			s.pass.r.error = ""
 		case .Instances, .Custom:
 		case .Inspect:
 			seen.width, seen.height = s.width, s.height
-			seen.image = pass_image_bind(s, 0)
+			seen.image = pass_resource(s, 0, .Image)
 		}
 	}
-	seen: Stages_Seen
-	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Post, .Effect}) {testing.expect(t, frame_pass(r, stage, record, &seen))}
-	testing.expect(t, !frame_pass(r, .Mask, nil))
-	testing.expect(t, !frame_pass(r, .Custom, record, &seen), "a Custom pass goes in a render pipeline")
-	testing.expect(t, !frame_pass(r, .Inspect, record, &seen), "an Inspect pass goes in the inspection of a view")
+	seen := Stages_Seen{light = resource_declare(r, "test light"), flat = resource_declare(r, "test flat"), depth = resource_declare(r, "test depth"), chain = resource_declare(r, "test chain")}
+	lit := []Render_Use{{resource = .Image, access = .Write}, {resource = seen.light, access = .Write}, {resource = seen.light, previous = true}, {resource = seen.flat, access = .Write}, {resource = seen.depth, access = .Write}}
+	post := []Render_Use{{resource = .Image}, {resource = .Image_Next, access = .Write}, {resource = seen.chain, access = .Write}}
+	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Post, .Effect}) {
+		uses := lit if stage == .Lit else post if stage == .Post else nil
+		testing.expect(t, frame_node(r, {stage = stage, name = "test", uses = uses, record = record, user = &seen}), r.error)
+	}
+	testing.expect(t, !frame_node(r, {stage = .Mask}))
+	testing.expect(t, !frame_node(r, {stage = .Custom, name = "record", record = record, user = &seen}), "a Custom pass goes in a render pipeline")
+	testing.expect(t, !frame_node(r, {stage = .Inspect, name = "record", record = record, user = &seen}), "an Inspect pass goes in the inspection of a view")
 	effect, made := ui_texture_add(r, 8, 4, "test effect", effects = true)
 	testing.expect(t, made)
 	// The passes are of the frame they were asked for.
@@ -4489,8 +4497,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	// Distortion keeps its targets for the frame after one that drew it, and no longer.
 	distorting := [2]bool{r.main.targets.distortion != 0 && r.main.targets.scene_copy != 0, false}
 	for i in 0 ..< 2 {
-		testing.expect(t, frame_pass(r, .Lit, record, &seen))
-		if i == 0 {testing.expect(t, frame_pass(r, .Simulate, record, &seen))}
+		testing.expect(t, frame_node(r, {stage = .Lit, name = "test", uses = lit, record = record, user = &seen}))
+		if i == 0 {testing.expect(t, frame_node(r, {stage = .Simulate, name = "test", record = record, user = &seen}))}
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 		if i == 0 {distorting[1] = r.main.targets.distortion != 0}
 	}
@@ -4501,7 +4509,7 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
-	testing.expect(t, seen.post && seen.mips)
+	testing.expect(t, seen.post && seen.mips && seen.undeclared)
 	testing.expect_value(t, seen.decal_targets, Decal_Targets{.Color, .Normal, .Surface})
 	testing.expect_value(t, seen.post_size, [2]u32{r.main.targets.output_width, r.main.targets.output_height})
 	testing.expect_value(t, seen.effect, effect)
@@ -4520,7 +4528,7 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	// The texture with history keeps the frame before, until it is made again.
 	testing.expect_value(t, seen.kept, [4]bool{false, true, false, false})
 	held := 0
-	for entry in r.main.extension_textures {if entry.key != 0 {held += 1}}
+	for entry in r.main.extension_textures {if entry.resource != .None {held += 1}}
 	testing.expect_value(t, held, 2)
 	testing.expect(t, seen.vertices)
 	testing.expect_value(t, seen.width, r.main.targets.width)
@@ -4530,14 +4538,14 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen.data, 0)
 	// The pass of an inspection runs for the view that names it, in the frames that name it.
 	seen.width, seen.height = 0, 0
-	testing.expect(t, renderer_frame(r, {camera = camera, inspection = {record = record, user = &seen}}), r.error)
+	testing.expect(t, renderer_frame(r, {camera = camera, inspection = {record = record, user = &seen, uses = {0 = {resource = .Image}}, use_count = 1}}), r.error)
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, seen.runs[.Inspect], 1)
 	testing.expect(t, seen.image && seen.width == r.main.targets.width && seen.height == r.main.targets.height)
 	// A view that went a frame without asking for its textures has them no more; one that is inspected runs no Lit pass.
 	testing.expect_value(t, seen.runs[.Lit], 3)
-	for entry in r.main.extension_textures {testing.expect_value(t, entry.key, u64(0))}
+	for entry in r.main.extension_textures {testing.expect_value(t, entry.resource, Render_Resource.None)}
 	for _ in 0 ..< 2 {
 		testing.expect_value(t, stage_pipeline(r, {stage = .Decal, shader = "absent", targets = {.Color}, name = "absent"}), rhi.Pipeline(0))
 		testing.expect_value(t, stage_pipeline(r, {stage = .Geometry, shader = "absent", name = "absent"}), rhi.Pipeline(0))

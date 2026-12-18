@@ -85,7 +85,7 @@ Frame_Extension :: abi.Frame_Extension
 Frame_Layout :: struct {
     size:int,
     nested:bool,
-    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel (Surface_Source.Instance)
+    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel (Render_Resource.Instance)
     extensions:[FRAME_EXTENSION_CAPACITY]Frame_Extension,
     extension_count:int,
 }

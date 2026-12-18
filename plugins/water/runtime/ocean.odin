@@ -376,5 +376,5 @@ ocean_draw :: proc(o:^Water_Ocean,renderer:^render.Renderer) -> bool {
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_mips",name="water ocean mips"}),
     }
     for p in t.pipelines {if p==0 {return false}}
-    return render.frame_pass(renderer,.Geometry,ocean_record,o)
+    return render.frame_node(renderer,{stage=.Geometry,name="water ocean",record=ocean_record,user=o})
 }

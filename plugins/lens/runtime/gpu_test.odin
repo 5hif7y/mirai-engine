@@ -74,7 +74,7 @@ lens_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, l: Maybe(
 			pipeline = render.stage_pipeline(&f.renderer, {stage = .Post, shader = shaders[pass], name = shaders[pass]})
 			if !testing.expectf(t, pipeline != 0, "pipeline %s", shaders[pass]) {return}
 		}
-		testing.expect(t, render.frame_pass(&f.renderer, .Post, lens_record, &f.state))
+		testing.expect(t, lens_node(&f.renderer, &f.state))
 	}
 	testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = cut}), f.renderer.error)
 }

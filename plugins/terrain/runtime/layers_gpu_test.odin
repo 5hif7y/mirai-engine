@@ -55,7 +55,7 @@ layers_run :: proc(t: ^testing.T, r: ^gpu.Renderer, run: ^Layers_Run) -> (result
 	for _ in 0 ..< 8 {
 		run.pipeline = render.stage_pipeline(r, {stage = .Geometry, shader = "terrain_layers_test", name = "terrain layers test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(r)}
-		render.frame_pass(r, .Geometry, layers_run_record, run)
+		render.frame_node(r,{stage=.Geometry,name="layers run",record=layers_run_record,user=run})
 		if !testing.expect(t, gpu.renderer_frame(r, {}), r.error) {return}
 		if data, _, read := render.readback(r, WORLD, run.name); read && len(data) == 2 * SIDE * SIDE * size_of([4]f32) {
 			results = make([][4]f32, 2 * SIDE * SIDE, context.temp_allocator)

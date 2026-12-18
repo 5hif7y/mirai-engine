@@ -29,7 +29,7 @@ import "mirai:std/jobs"
 //   - of each stage (name.comp.slang, .vert, .frag): its ConstantBuffer at
 //     SLOT_PARAMS as <Stem>_Params with <stem>_params, each binding at
 //     SLOT_PASS0..9 as SLOT_<STEM>_<BINDING> (the slot pass_upload and
-//     pass_texture take), a read-only StructuredBuffer of them with
+//     pass_resource take), a read-only StructuredBuffer of them with
 //     <stem>_upload_<binding> and a ConstantBuffer with <stem>_constants_<binding>.
 //
 // Every struct has the offsets and the size Slang gives it in the layout the

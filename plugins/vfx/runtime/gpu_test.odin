@@ -1503,7 +1503,7 @@ test_frame_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc
 	r := &f.renderer
 	testing.expect(t, frame_emitters(f, &f.sync, emitters, dt))
 	f.reader = {sync = &f.sync, buffers = buffers}
-	erender.frame_pass(f.app.renderer, .Simulate, test_read_pass, &f.reader)
+	erender.frame_node(f.app.renderer,{stage=.Simulate,name="test read pass",record=test_read_pass,user=&f.reader})
 	testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = time}), r.error)
 	for i in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 1 {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = time}), r.error)
@@ -2103,7 +2103,7 @@ range_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, i
 	for i in 0 ..< 3 + rhi.MAX_FRAMES_IN_FLIGHT {
 		testing.expect(t, frame_emitters(f, &f.sync, list, 1.0 / 60))
 		for &e in list {e.spawns = {}}
-		erender.frame_pass(f.app.renderer, .Simulate, range_read_pass, &f.ranges)
+		erender.frame_node(f.app.renderer,{stage=.Simulate,name="range read pass",record=range_read_pass,user=&f.ranges})
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, time = f32(i) / 60}), f.renderer.error)
 	}
 	names := RANGE_NAMES
@@ -2138,7 +2138,7 @@ custom_attributes_rebase_once_even_while_paused_and_the_arena_grows :: proc(t:^t
     camera.position.x=8192
     for i in 0..<rhi.MAX_FRAMES_IN_FLIGHT+2 {
         testing.expect(t,frame_emitters(f,&f.sync,{emitter,large},1.0/60))
-        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&f.ranges)
+        erender.frame_node(f.app.renderer,{stage=.Simulate,name="range read pass",record=range_read_pass,user=&f.ranges})
         testing.expect(t,gpu.renderer_frame(&f.renderer,{camera=camera,time=f32(i+1)/60}),f.renderer.error)
     }
     p,_,have_p:=gpu.readback(&f.renderer,f.sync.world,RANGE_NAMES[0])
@@ -2169,7 +2169,7 @@ a_channel_birth_aligns_the_cone_with_its_surface_normal :: proc(t:^testing.T) {
     f.ranges=Range_Read{sync=&f.sync,id=1,count=emitter.capacity}
     for i in 0..<rhi.MAX_FRAMES_IN_FLIGHT+2 {
         testing.expect(t,frame_emitters(f,&f.sync,{emitter},1.0/60))
-        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&f.ranges)
+        erender.frame_node(f.app.renderer,{stage=.Simulate,name="range read pass",record=range_read_pass,user=&f.ranges})
         testing.expect(t,gpu.renderer_frame(&f.renderer,{camera=camera,time=f32(i)/60}),f.renderer.error)
         clear(&f.sync.births)
         emitter.births={}
@@ -2795,7 +2795,7 @@ lights_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, 
 	for _ in 0 ..< frames {
 		testing.expect(t, frame_emitters(f, &f.sync, emitters, dt, lights = lights))
 		for &e in emitters {e.spawns = {}}
-		erender.frame_pass(f.app.renderer, .Simulate, lights_read_pass, read)
+		erender.frame_node(f.app.renderer,{stage=.Simulate,name="lights read pass",record=lights_read_pass,user=read})
 		read.time += dt
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, time = read.time}), f.renderer.error)
 	}

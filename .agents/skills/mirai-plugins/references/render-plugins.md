@@ -246,6 +246,8 @@ fog.medium_add(media, {
   `shaders/include/media.slang`), local lights (`MEDIA_LIGHT_BUDGET`), and probe ambient, blending
   temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay
   crisp). Groups reject unreachable local trees and moving solar shadows before testing cells.
+  A separate mask covers both the old and new ranges of lights that scatter, including changes
+  in place. More than 16 distinct ranges invalidate the local grid for one frame.
   `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
   nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles

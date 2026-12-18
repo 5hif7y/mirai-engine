@@ -24,15 +24,8 @@ float pattern_at(float2 texel, uint plane) {
 
 // A second reading of the pattern turned against the first, chosen in patches (WATER_CAUSTIC_TURNS, in
 // water.slang; fog_pattern.slang, which the shafts read it by too).
-float pattern_varied(float2 crossed, uint plane) {
-    // Of a spectral ocean: one repeat of its cascade, where that cascade is (its origin in repeats), as drawn.
-    if (water.caustic_body >= 0) {
-        float4 cascade = bodies[water.caustic_body].waves[water.caustic_cascade];
-        return pattern_at((cascade.yz + crossed / water.caustic_side) * float(water.texels), plane);
-    }
-    float2 place = water_detail_place(crossed, frame.origin.xyz);
-    float2 texel = place / WATER_DETAIL_SIZE * float(water.texels);
-    float choice = water_patch(crossed, frame.origin.xyz);
+float pattern_varied(float2 texel, float choice, uint plane) {
+    if (water.caustic_body >= 0) return pattern_at(texel, plane);
     float a = choice < 1.0 ? pattern_at(texel, plane) : 0.0;
     float b = choice > 0.0 ? pattern_at(sun_pattern_turn(texel), plane) : 0.0;
     return lerp(a, b, choice);
@@ -42,13 +35,23 @@ float pattern_varied(float2 crossed, uint plane) {
 // planes are twice as deep each); over the first, from 1 at the surface, which gathers nothing yet; under
 // the last, the last.
 float pattern_deep(float2 crossed, float under) {
+    // Both depth planes see the same patch and the same crossing.
+    float2 texel;
+    float choice = 0.0;
+    if (water.caustic_body >= 0) {
+        float4 cascade = bodies[water.caustic_body].waves[water.caustic_cascade];
+        texel = (cascade.yz + crossed / water.caustic_side) * float(water.texels);
+    } else {
+        texel = water_detail_place(crossed, frame.origin.xyz) / WATER_DETAIL_SIZE * float(water.texels);
+        choice = water_patch(crossed, frame.origin.xyz);
+    }
     float first = WATER_CAUSTIC_DEPTHS[0];
-    if (under <= first) return lerp(1.0, pattern_varied(crossed, 0u), saturate(under / first));
+    if (under <= first) return lerp(1.0, pattern_varied(texel, choice, 0u), saturate(under / first));
     if (under >= WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES - 1u])
-        return pattern_varied(crossed, WATER_CAUSTIC_PLANES - 1u);
+        return pattern_varied(texel, choice, WATER_CAUSTIC_PLANES - 1u);
     float at = log2(under / first);
     uint low = min(uint(at), WATER_CAUSTIC_PLANES - 2u);
-    return lerp(pattern_varied(crossed, low), pattern_varied(crossed, low + 1u), saturate(at - float(low)));
+    return lerp(pattern_varied(texel, choice, low), pattern_varied(texel, choice, low + 1u), saturate(at - float(low)));
 }
 
 // Of the light of the sun that meets the surface where its normal is `normal`, the share it lets in: 1 - R,

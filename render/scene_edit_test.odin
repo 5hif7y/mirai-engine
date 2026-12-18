@@ -705,7 +705,10 @@ occluders_list_what_moved_came_or_went_and_the_lights_that_moved :: proc(t: ^tes
 	s.occluders.boxes[0] = {low = {1, 2, 3}, high = {4, 5, 6}, instance = 7}
 	s.occluders.count = 1
 	frame_occluders(&f, &s.occluders)
-	testing.expect_value(t, f.moved, [4]u32{1, 1, MOVED_SUN, 0})
+	testing.expect_value(t, f.moved, [4]u32{1, 1, MOVED_SUN, 3})
+	testing.expect_value(t, f.scatter_changes[0], Vec4{0, 2, 0, 5})
+	testing.expect_value(t, f.scatter_changes[1], Vec4{4, 2, 0, 5})
+	testing.expect_value(t, f.scatter_changes[2], Vec4{4.5, 2, 0, 5})
 	testing.expect(t, transmute(u32)f.moved_boxes[0][0].w == 7 && f.moved_boxes[0][0].xyz == Vec3{1, 2, 3} && f.moved_boxes[0][1].xyz == Vec3{4, 5, 6} && f.moved_lights[0][0] == 1)
 }
 

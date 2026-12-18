@@ -330,7 +330,7 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 	// What a frame gives: its image, and of each view the light of its pixels,
 	// its points and their sun, and the tiles of samples, of rays and the
 	// blocks of the spread it lists, of the tiles and blocks it has.
-	Taken :: struct {image, direct, points, sun: [dynamic]u8, listed: [3]u32, tiles, blocks: u32}
+	Taken :: struct {image, direct, points, sun: [dynamic]u8, listed: [3]u32, batches: [2]u32, tiles, blocks: u32}
 	take :: proc(t: ^testing.T, f: ^Cube_Fixture, frame: Frame_Desc, every: bool, loc := #caller_location) -> (taken: Taken) {
 		r := f.renderer
 		r.direct_every = every
@@ -354,6 +354,7 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 			header: [DIRECT_TILES_HEADER]u32
 			testing.expect(t, rhi.buffer_read_slice(f.device, v.direct_tiles, 0, header[:]), loc = loc)
 			taken.listed += {header[DIRECT_TILES_SAMPLES], header[DIRECT_TILES_RAYS], header[DIRECT_TILES_SPREAD]}
+			taken.batches += {header[DIRECT_TILES_SIMPLE], header[DIRECT_TILES_LAYERED]}
 			tiles := [2]u32{groups(across.x, DIRECT_TILE), groups(across.y, DIRECT_TILE)}
 			run := u32(DIRECT_SPREAD_RUN / DIRECT_TILE)
 			taken.tiles += tiles.x * tiles.y
@@ -409,6 +410,23 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 			if c.samples == .None {expect_listed(t, .None, own.listed[1], own.tiles, c.what, "tiles of rays")}
 			expect_listed(t, c.spread, own.listed[2], own.blocks, c.what, "blocks of the spread")
 		}
+	}
+	// One layered pixel requires the full path even across a depth split.
+	leaf := DEFAULT_MATERIAL
+	leaf.diffuse_transmission = {weight = 0.5, color = {1, 0.5, 0.25}}
+	testing.expect(t, materials_set(r, {leaf}))
+	instances[1].material = 1
+	wide.shadowless = true
+	testing.expect(t, scene_given(r, instances, {wide}, sun, {}))
+	renderer_resize(r, 201, 123)
+	for view in ([2]Camera{camera, above}) {
+		frame := Frame_Desc{camera = view}
+		for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, frame), r.error)}
+		every, own := take(t, &f, frame, true), take(t, &f, frame, false)
+		testing.expect(t, own.batches.x > 0 && own.batches.y > 0)
+		testing.expect_value(t, own.batches.x + own.batches.y, direct_tile_count(201, 123))
+		testing.expect(t, slice.equal(every.direct[:], own.direct[:]))
+		testing.expect(t, slice.equal(every.image[:], own.image[:]))
 	}
 	expect_clean(t, f.device)
 }

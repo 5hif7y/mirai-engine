@@ -31,16 +31,17 @@
 #define LIGHT_LIST_APART 1.25
 
 // tiles: across and down the view.
-struct Params_Block { uint2 tiles; uint pad0; uint pad1; };
+struct Params_Block { uint2 tiles; uint classify; uint pad1; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("r32ui")]] RWTexture2D<uint> out_lists : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<Stats_Block> list_stats : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
+[[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> filter_tiles : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 #include "light_cells.slang"
 
 // The list of the points of the tile at `corner` whose linear depth is in
 // [near, far), into the block at `block`: none of them, an empty list.
-void tile_list(int2 corner, int2 block, float near, float far) {
+void tile_list(int2 corner, int2 block, float near, float far, inout uint bits) {
     int2 size = int2(frame.resolution);
     cell.low = float3(FLT_MAX);
     cell.high = float3(-FLT_MAX);
@@ -53,7 +54,9 @@ void tile_list(int2 corner, int2 block, float near, float far) {
         float away = depth_distance(depth);
         if (depth_empty(depth) || away < near || away >= far) continue;
         float3 position = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth).position;
-        float3 normal = gbuffer_normal(p);
+        float4 texel = gbuffer_normal_texel(p);
+        bits |= gbuffer_bits_unpack(texel);
+        float3 normal = gbuffer_normal_unpack(texel);
         cell.low = min(cell.low, position);
         cell.high = max(cell.high, position);
         cell.normal_low = min(cell.normal_low, normal);
@@ -97,10 +100,19 @@ void main(uint3 id : SV_DispatchThreadID) {
     out_lists[light_list_split_texel(tile, params.tiles.y)] = asuint(split);
     int2 near_block = light_list_half(tile, 0u, params.tiles.y), far_block = light_list_half(tile, 1u, params.tiles.y);
     out_lists[far_block] = 0u;
+    uint bits = 0u;
     if (farthest <= 0.0) {
         out_lists[near_block] = 0u;
-        return;
+    } else {
+        tile_list(corner, near_block, 0.0, split, bits);
+        if (split < FLT_MAX) tile_list(corner, far_block, split, FLT_MAX, bits);
     }
-    tile_list(corner, near_block, 0.0, split);
-    if (split < FLT_MAX) tile_list(corner, far_block, split, FLT_MAX);
+    if (params.classify != 0u) {
+        // Empty tiles still clear both outputs in the simple pass.
+        bool layered = (bits & (GBUFFER_TRANSMISSION_THIN | MATERIAL_LAYERS_HELD)) != 0u;
+        uint entry;
+        InterlockedAdd(filter_tiles[layered ? DIRECT_TILES_LAYERED : DIRECT_TILES_SIMPLE], 1u, entry);
+        if (layered) entry = params.tiles.x * params.tiles.y - 1u - entry;
+        filter_tiles[DIRECT_TILES_HEADER + entry] = id.x | (id.y << 16u);
+    }
 }

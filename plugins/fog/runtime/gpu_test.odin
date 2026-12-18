@@ -868,6 +868,30 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	side_cut_diff := difference(s1_img, sN_img, side_low, side_high)
 	testing.expectf(t, side_mean > 8 && side_cut_diff < 0.12 * side_mean + 2, "side frame-1 supersampling vs settled: diff %.2f of mean %.1f", side_cut_diff, side_mean)
 
+	// No camera cut. A changed share, a light moved out of view, and removal of
+	// the last light must each clear the old cone even between lighting turns.
+	for i in 0 ..< 3 {
+		if i == 2 {
+			gpu.scene_light_remove(r, 0)
+		} else {
+			edited := side_beam
+			if i == 0 {edited.scattering = 0} else {edited.position.x += 100}
+			testing.expect(t, gpu.scene_light_update(r, 0, edited))
+		}
+		for step in 0 ..< 2 {
+			if step == 1 {testing.expect(t, gpu.scene_light_update(r, 0, side_beam))}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
+			testing.expect(t, medium_gpu(&f.state, sea))
+			fog_submit(&f.state, &f.app)
+			testing.expect(t, gpu.renderer_frame(r, {camera = side_cam}), r.error)
+			cells := fog_grid_read(t, f)
+			if !testing.expect(t, len(cells) >= w*h*d) {return}
+			peak: f32
+			for cell in cells[:w*h*d] {peak = max(peak, cell.g)}
+			testing.expectf(t, (peak > 0) == (step == 1), "beam edit %d step %d peak %g", i, step, peak)
+		}
+	}
+
 	// (2) Top-down / oblique view: beam cutting across froxel Z slices, symmetric in X.
 	top_cam := gpu.Camera{position = {0, 7, 1}, forward = linalg.normalize([3]f32{0, -7, -8}), up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	top_beam := gpu.Light_Desc{position = {0, 0, -2}, direction = {0, 0, -1}, color = 1, intensity = 320, range = 14, radius = 0.05, cone = 0.35, inner = 0.65, scattering = 1, shadowless = true}

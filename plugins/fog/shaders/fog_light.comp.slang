@@ -347,8 +347,8 @@ float4 fog_far_sun(uint3 id, inout bool changed) {
 }
 
 // The light trees can approximate a group before reaching its leaves, so
-// bound the roots by their own reach. A moved light also invalidates history
-// wherever its range reaches, even if its new scattering share is zero.
+// bound the roots by their own reach. Edited lights have independent bounds
+// because their former range may lie entirely outside both current roots.
 bool fog_root_reaches(uint root, float3 center, float radius) {
     Light_Node node = light_nodes[root];
     float3 delta = node.center_radius.xyz - center;
@@ -358,6 +358,25 @@ bool fog_root_reaches(uint root, float3 center, float radius) {
 
 static const uint FOG_LOCAL = 1u;
 static const uint FOG_SUN_CHANGE = 2u;
+static const uint FOG_SHADOWED = 4u;
+static const uint FOG_DYNAMIC = 8u;
+static const uint FOG_SCATTER_SHIFT = 4u;
+
+bool fog_change_reaches(uint i, float3 center, float radius) {
+    float4 sphere = frame.scatter_changes[i];
+    float3 delta = sphere.xyz - center;
+    float reach = sphere.w + radius;
+    return dot(delta, delta) <= reach * reach;
+}
+
+bool fog_scattering_changed(uint candidates, float3 center, float radius) {
+    if (frame.moved.w > LIGHT_MOVES_MAX) return true;
+    while (candidates != 0u) {
+        if (fog_change_reaches(firstbitlow(candidates), center, radius)) return true;
+        candidates &= candidates - 1u;
+    }
+    return false;
+}
 
 // All lanes belong to one 4x4x4 block. The extrema of the view frustum
 // lie at its corners. Depth constraints can pull a sample one slice nearer.
@@ -377,13 +396,21 @@ uint fog_group_lights(uint3 id) {
             + (abs(frame.eye_dv.xyz) + b * abs(frame.ray_dv.xyz)) * half_uv.y
             + 1e-4 * (1.0 + abs(center) + b);
         float radius = length(extent);
-        bool local = lights_moved_near(center, radius);
-        if (frame.light_nodes != 0u) {
-            local = local || fog_root_reaches(0u, center, radius);
-            if (frame.shadowless_lights != 0u)
-                local = local || fog_root_reaches(frame.shadowless_lights, center, radius);
+        if (frame.moved.w <= LIGHT_MOVES_MAX) {
+            for (uint i = 0u; i < frame.moved.w; ++i)
+                if (fog_change_reaches(i, center, radius)) flags |= 1u << (FOG_SCATTER_SHIFT + i);
         }
-        if (local) flags |= FOG_LOCAL;
+        if (dynamic_light_count() > 0u) {
+            float3 low, high;
+            dynamic_light_bounds(low, high);
+            if (all(center + extent >= low) && all(center - extent <= high))
+                flags |= FOG_LOCAL | FOG_DYNAMIC;
+        }
+        if (frame.light_nodes != 0u) {
+            if (fog_root_reaches(0u, center, radius)) flags |= FOG_LOCAL | FOG_SHADOWED;
+            if (frame.shadowless_lights != 0u && fog_root_reaches(frame.shadowless_lights, center, radius))
+                flags |= FOG_LOCAL;
+        }
         if (fog_sun_lights() && ((frame.moved.z & MOVED_SUN) != 0u ||
             occluder_changed(center, frame.sun_direction.xyz, FLT_MAX, INVALID, FLT_MAX, extent)))
             flags |= FOG_SUN_CHANGE;
@@ -472,15 +499,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 before;
     bool held = fog_before(id, before) && before.a >= 0.99;
     bool on_turn = fog.turns == 1u || fog_turn(id);
-    bool moving = any(frame.moved.xyz != 0u) || dynamic_light_count() != 0u;
+    bool moving = any(frame.moved != 0u) || dynamic_light_count() != 0u;
     if (held && !on_turn && !moving) {
         light_now[id] = before;
         return;
     }
     uint group_lights = fog_group_lights(id);
     bool in_range = (group_lights & FOG_LOCAL) != 0u;
-    bool changed = false;
-    if (held && in_range && moving) changed = media_local_changed(center);
+    bool changed = held && fog_scattering_changed(group_lights >> FOG_SCATTER_SHIFT, center, cell_radius);
+    // Only a shadow-casting candidate needs a cut to test moved occluders.
+    bool check_shadow = frame.moved.x != 0u && (group_lights & FOG_SHADOWED) != 0u;
+    if (held && !changed && (check_shadow || (group_lights & FOG_DYNAMIC) != 0u))
+        changed = media_local_changed(center);
     if (held && !on_turn && !changed) {
         if ((group_lights & FOG_SUN_CHANGE) == 0u || !fog_sun_changed(id, false)) {
             light_now[id] = before;

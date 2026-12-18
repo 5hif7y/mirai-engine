@@ -229,6 +229,8 @@ Occluder_Changes :: struct {
 	count:       int,
 	lights:      [LIGHT_MOVES_MAX]u32,
 	light_count: int, // past LIGHT_MOVES_MAX every light counts as moved
+	scatter:     [LIGHT_MOVES_MAX]Vec4,
+	scatter_count: int, // past capacity, discard all local scattering history
 	sun:         bool,
 }
 
@@ -291,11 +293,22 @@ occluder_light_moved :: proc(s: ^Scene_State, light: u32) {
 	o.light_count += 1
 }
 
+// Radiance history depends on both ends of an edit, even when the shadow
+// rays are unchanged or no current light reaches the old volume.
+@(private)
+scattering_changed :: proc(o: ^Occluder_Changes, light: Gpu_Light) {
+	if o.scatter_count > len(o.scatter) || light_shares_of(light).y == 0 {return}
+	for sphere in o.scatter[:o.scatter_count] {if sphere == light.position_range {return}}
+	if o.scatter_count < len(o.scatter) {o.scatter[o.scatter_count] = light.position_range}
+	o.scatter_count += 1
+}
+
 // What changed of the occluders and the lights, as the shaders of the frame read it.
 @(private)
 frame_occluders :: proc(f: ^Gpu_Frame, o: ^Occluder_Changes) {
 	lights := min(o.light_count, LIGHT_MOVES_MAX)
-	f.moved = {u32(o.count), u32(lights), (MOVED_SUN if o.sun else 0) | (MOVED_LIGHTS_ALL if o.light_count > LIGHT_MOVES_MAX else 0), 0}
+	f.moved = {u32(o.count), u32(lights), (MOVED_SUN if o.sun else 0) | (MOVED_LIGHTS_ALL if o.light_count > LIGHT_MOVES_MAX else 0), u32(o.scatter_count)}
+	for sphere, i in o.scatter[:min(o.scatter_count, len(o.scatter))] {f.scatter_changes[i] = sphere}
 	for box, i in o.boxes[:o.count] {
 		f.moved_boxes[i] = {{box.low.x, box.low.y, box.low.z, transmute(f32)box.instance}, {box.high.x, box.high.y, box.high.z, 0}}
 	}
@@ -2953,6 +2966,7 @@ scene_light_update :: proc(r: ^Renderer, index: u32, desc: Light_Desc) -> bool {
 		before := s.lights[index]
 		Bits :: [size_of(Gpu_Light) / 4]u32
 		if transmute(Bits)before == transmute(Bits)light && s.light_shadowless[index] == desc.shadowless {return true}
+		scattering_changed(&s.occluders, before)
 		scene_changed_near(s, before.position_range.xyz, before.position_range.w)
 		s.lights[index] = light
 		s.lights_stale ||= light_directed(before) != light_directed(light) || light_reach_class(before) != light_reach_class(light) || light_placed(before) != light_placed(light) || s.light_shadowless[index] != desc.shadowless
@@ -2960,6 +2974,7 @@ scene_light_update :: proc(r: ^Renderer, index: u32, desc: Light_Desc) -> bool {
 		if !light_placed_same(before, light) {occluder_light_moved(s, index)}
 		light_refit(s, index)
 	}
+	scattering_changed(&s.occluders, light)
 	scene_changed_near(s, light.position_range.xyz, light.position_range.w)
 	s.lights_changed = true
 	return true
@@ -2987,6 +3002,7 @@ scene_light_remove :: proc(r: ^Renderer, index: u32) {
 	s := &r.scene
 	if int(index) >= len(s.lights) {return}
 	gone := s.lights[index]
+	scattering_changed(&s.occluders, gone)
 	scene_changed_near(s, gone.position_range.xyz, gone.position_range.w)
 	unordered_remove(&s.lights, int(index))
 	unordered_remove(&s.light_shadowless, int(index))

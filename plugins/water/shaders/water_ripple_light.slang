@@ -62,16 +62,25 @@ float ripple_focus(Water_Body b, float2 crossed, float under, float ior) {
     float3 sun = frame.sun_direction.xyz;
     float step = 0.5 * cell;
     float2 corners[4] = { float2(-0.5, 0), float2(0.5, 0), float2(0, -0.5), float2(0, 0.5) };
-    float2 both[4], waves[4];
+    float2 slopes[4];
+    bool disturbed = false;
+    [unroll]
     for (uint i = 0u; i < 4u; i++) {
-        float2 xz = crossed + corners[i] * step;
         float2 c = at + corners[i] * 0.5;
         // A difference over a cell, not ripple_slope: the derivative of the bilinear surface is constant across
         // a cell along its axis, so its landing would focus by cell edges alone.
         float2 rippled = float2(ripple_height(c + float2(0.5, 0)) - ripple_height(c - float2(0.5, 0)),
             ripple_height(c + float2(0, 0.5)) - ripple_height(c - float2(0, 0.5))) / cell;
+        slopes[i] = rippled;
+        disturbed = disturbed || any(rippled != 0.0);
+    }
+    // Equal landings have the same floored area even when the waves focus.
+    if (!disturbed) return 1.0;
+    float2 both[4], waves[4];
+    for (uint i = 0u; i < 4u; i++) {
+        float2 xz = crossed + corners[i] * step;
         float2 own = pattern_slope(xz);
-        both[i] = ripple_landing(xz, own + rippled, sun, under, ior);
+        both[i] = ripple_landing(xz, own + slopes[i], sun, under, ior);
         waves[i] = ripple_landing(xz, own, sun, under, ior);
     }
     float2 bx = both[1] - both[0], bz = both[3] - both[2], wx = waves[1] - waves[0], wz = waves[3] - waves[2];

@@ -102,8 +102,12 @@ scales with samples, never light count):
 - **Filter & transmission:** `direct_points` averages 3x3; `direct_spread` filters penumbra;
   `direct_filter` applies shadowless lists and back-side lighting (`DIRECT_FILTER_COMP_NO_LOCAL`
   strips back-side ray walk when no shadowed locals reach frustum). Diffuse sun transmission reads
-  sun maps (`DIRECT_FILTER_COMP_MAPPED`) below Ultra `detail_rays`, tracing `trace_through` without
-  maps or at Ultra.
+  sun maps below Ultra `detail_rays`, tracing `trace_through` without maps or at Ultra. A uniform
+  keeps the choice stable while pipelines compile.
+- On layered views with shadowless lists and up to 65535 tiles, `light_lists` combines material
+  flags from both depth cells. Two indirect `direct_filter` dispatches reuse the spread buffer.
+  Empty tiles clear their outputs on the simple path. Any layer or thin transmission selects
+  the full path for all 8x8 pixels.
 - **Sun contact shadow (`sun_contact_shadow`):** 5 full-res depth steps toward sun within 24 px
   and <= 0.25 m (reads full depth, not depth pyramid, so grass blades stay grounded).
 - **Tiles (`direct_maps`):** Indirectly dispatches 8x8 ray tiles (16x16 SW) and 64x64 spread

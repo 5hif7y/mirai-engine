@@ -1760,7 +1760,10 @@ DIRECT_SPREAD_RUN     :: abi.DIRECT_SPREAD_RUN
 DIRECT_TILES_SAMPLES  :: abi.DIRECT_TILES_SAMPLES
 DIRECT_TILES_RAYS     :: abi.DIRECT_TILES_RAYS
 DIRECT_TILES_SPREAD   :: abi.DIRECT_TILES_SPREAD
+DIRECT_TILES_SIMPLE   :: abi.DIRECT_TILES_SIMPLE
+DIRECT_TILES_LAYERED  :: abi.DIRECT_TILES_LAYERED
 DIRECT_TILES_HEADER   :: abi.DIRECT_TILES_HEADER
+#assert(DIRECT_TILE == LIGHT_LIST_TILE && DIRECT_TILES_REGIONS >= 4)
 DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 
 // Shadow rays at a hit of a ray of the probe volume: what it gathers is
@@ -1817,10 +1820,23 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	tiles := t.direct_tiles
 	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
-	if maps {
+	// The light list pass already visits every normal. At half resolution the
+	// five point regions still fit the pixel tiles (at most four per point tile).
+	// Indirect X must fit the portable workgroup limit.
+	classify := pass_lets_through(p) && lights_listed(p.frame) && !r.direct_every &&
+	            direct_tile_count(t.width, t.height) <= 65535
+	if maps || classify {
 		rhi.cmd_timestamp(cmd, "direct tiles")
-		header := [DIRECT_TILES_HEADER]u32{DIRECT_TILES_SAMPLES + 1 = 1, DIRECT_TILES_SAMPLES + 2 = 1, DIRECT_TILES_RAYS + 1 = 1, DIRECT_TILES_RAYS + 2 = 1, DIRECT_TILES_SPREAD + 1 = DIRECT_SPREAD_RUN, DIRECT_TILES_SPREAD + 2 = 1}
+		header := [DIRECT_TILES_HEADER]u32{
+			DIRECT_TILES_SAMPLES + 1 = 1, DIRECT_TILES_SAMPLES + 2 = 1,
+			DIRECT_TILES_RAYS + 1 = 1, DIRECT_TILES_RAYS + 2 = 1,
+			DIRECT_TILES_SPREAD + 1 = DIRECT_SPREAD_RUN, DIRECT_TILES_SPREAD + 2 = 1,
+			DIRECT_TILES_SIMPLE + 1 = 1, DIRECT_TILES_SIMPLE + 2 = 1,
+			DIRECT_TILES_LAYERED + 1 = 1, DIRECT_TILES_LAYERED + 2 = 1,
+		}
 		if !upload_transient(r, cmd, header[:], tiles) {return false}
+	}
+	if maps {
 		region := u64(tiles_across.x * tiles_across.y) * size_of(u32)
 		run := u32(DIRECT_SPREAD_RUN / DIRECT_TILE)
 		if !r.hardware_rt {
@@ -1918,7 +1934,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		}
 	}
 	zone = render_zone_begin(r, "light lists")
-	lists, listed := light_lists_record(p)
+	lists, listed := light_lists_record(p, classify)
 	base.profile_end(zone)
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
@@ -1927,21 +1943,37 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
 	}
-	// What lets the sun through takes its shadow from the maps that hold it, unless it traces the detail (Settings.detail_rays).
-	if maps && pass_lets_through(p) && !r.settings.detail_rays {filter += {DIRECT_FILTER_COMP_MAPPED}}
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED})^)
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct_sun_points)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_marks)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if p.subsurface else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_points)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
-	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, lists)
-	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
+	Filter :: struct {scale, hard, contact, mapped, batch: u32}
+	pixels := Filter{
+		scale = scale, hard = params.hard, contact = params.contact,
+		mapped = u32(maps && !r.settings.detail_rays),
+	}
+	for batch in 0 ..< (2 if classify else 1) {
+		constants := filter
+		if classify && batch == 0 {
+			constants += {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNSCATTERED}
+		}
+		offset := u32(DIRECT_TILES_SIMPLE if batch == 0 else DIRECT_TILES_LAYERED)
+		pixels.batch = offset if classify else 0
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, constants, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL})^)
+		set_params(cmd, &pixels)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct_sun_points)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_marks)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if p.subsurface else r.dummy_texture)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_points)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
+		rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, lists)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS9, tiles)
+		if classify {
+			rhi.cmd_dispatch_indirect(cmd, tiles, u64(offset) * size_of(u32))
+		} else {
+			rhi.cmd_dispatch(cmd, groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE))
+		}
+	}
 	p.scattered = p.subsurface
 	return true
 }

@@ -162,8 +162,10 @@ renderer_origin_set :: proc(r: ^Renderer, origin: Vec3) {
 	for &sphere in s.changes.spheres[:s.changes.count] {sphere.xyz -= d}
 	for &box in s.changes.boxes[:s.changes.count] {box[0].xyz -= d; box[1].xyz -= d}
 	for &sphere in r.frame_changes.spheres[:r.frame_changes.count] {sphere.xyz -= d}
-	for &box in s.occluders.boxes[:s.occluders.count] {box.low -= d; box.high -= d}
-	for &box in r.frame_occluders.boxes[:r.frame_occluders.count] {box.low -= d; box.high -= d}
+	for o in ([2]^Occluder_Changes{&s.occluders, &r.frame_occluders}) {
+		for &box in o.boxes[:o.count] {box.low -= d; box.high -= d}
+		for &sphere in o.scatter[:min(o.scatter_count, len(o.scatter))] {sphere.xyz -= d}
+	}
 	s.batch.built = false
 	// Each view takes its last frame as seen from the new origin: its eye moves by -d.
 	for view in views_all(r) {

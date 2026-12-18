@@ -257,7 +257,11 @@ DIRECT_SPREAD_RUN          :: 64
 DIRECT_TILES_SAMPLES       :: 0
 DIRECT_TILES_RAYS          :: 3
 DIRECT_TILES_SPREAD        :: 6
-DIRECT_TILES_HEADER        :: 9
+// After spread, light_lists reuses the regions for two full-resolution lists
+// growing from opposite ends. Each pixel tile belongs to exactly one list.
+DIRECT_TILES_SIMPLE        :: 9
+DIRECT_TILES_LAYERED       :: 12
+DIRECT_TILES_HEADER        :: 15
 DIRECT_TILES_RAYS_LISTED   :: 0
 DIRECT_TILES_SPREAD_LISTED :: 1
 DIRECT_TILES_SAMPLES_LIST  :: 2

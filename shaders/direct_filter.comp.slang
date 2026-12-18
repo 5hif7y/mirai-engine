@@ -7,9 +7,6 @@
 //! constant unlisted MIRAI_NO_LIGHT_LISTS
 // unscattered: while no instance with a subsurface is in sight (subsurface.comp).
 //! constant unscattered MIRAI_NO_SUBSURFACE
-// mapped: while the view drew the maps of the sun, which then shadow the sun
-// through what lets light through, with no ray.
-//! constant mapped MIRAI_SUN_MAPPED
 // no_local: no shadowed local light reaches the view. Shadowless lights
 // still illuminate both sides, and extensions may supply their own light.
 //! constant no_local MIRAI_NO_LOCAL_LIGHTS
@@ -23,7 +20,7 @@
 // lights that cast no shadows as they are, from the list of its tile
 // (light_lists.slang), those of extensions each through its ray, and the
 // other side of a surface that lets light through: the sun by the maps of the
-// sun where the view drew them (MIRAI_SUN_MAPPED), which hold no color of what
+// sun where the view drew them (params.mapped != 0u), which hold no color of what
 // it crosses, else by its ray, and the local lights by their own rays
 // (direct_lighting). It also leaves 1 where a sample met what changed, for
 // TAA. Of a pixel with a subsurface it leaves the light of the share its base
@@ -37,14 +34,15 @@
 #include "gbuffer.slang"
 #include <extension_hooks.slang>
 #include "pixel.slang"
+#define DIRECT_TILES_SLOT SLOT_PASS9
 #include "direct_samples.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// scale: the pixels across a point; hard: the shadow rays of a point that
-// traces its own (direct_lighting); the rest, those of direct_samples.comp.
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint pad1; uint pad2; uint contact; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+// A pending specialization must use the same transmission method as a ready
+// pipeline. The map and a colored ray can give different light.
+struct Params_Block { uint scale; uint hard; uint contact; uint mapped; uint batch; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_direct : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -162,7 +160,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
                 // Offset toward the sun-facing hemisphere so upward-facing foliage does not self-intersect.
                 float3 side = cosine > 0.0 ? normal : -normal;
                 float3 through;
-                if (MIRAI_SUN_MAPPED) {
+                if (params.mapped != 0u) {
                     // Reuse the front sun map sample when side == normal (upward-facing foliage).
                     float seen = (cosine > 0.0 && front_sampled) ? front_seen : (sun < 0.0 ? sun_shadow_seen(pixel.position, side, false) : sun);
                     through = float3(seen < 0.0 ? 1.0 : seen);
@@ -196,6 +194,15 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID) {
     int2 p = int2(id.xy);
+    if (params.batch != 0u) {
+        uint entry = id.x / DIRECT_TILE;
+        if (params.batch == DIRECT_TILES_LAYERED) {
+            int2 tiles = direct_tiles_across(1);
+            entry = uint(tiles.x * tiles.y) - 1u - entry;
+        }
+        uint2 tile = direct_tile_unpack(direct_tiles[DIRECT_TILES_HEADER + entry]);
+        p = int2(tile * DIRECT_TILE + id.xy % DIRECT_TILE);
+    }
     int2 size = int2(frame.resolution);
     if (any(p >= size)) return;
     float depth = g_depth.Load(int3(p, 0)).r;

@@ -541,6 +541,14 @@ Shader_Manifest :: struct {
     engine:string, // what the engine stages bind and lay out: the renderer loads only those of its own
     catalog:string,
     shaders,program_stages,extensions,tests:[]Shader_Entry,
+    failed:[]Shader_Failure, // of a generation of a project: what it was published without, the others being in it
+}
+
+// A program or a stage a generation of a project did without.
+Shader_Failure :: struct {
+    name:string,    // of the program, or of the stage as the manifest names it
+    problem:string, // what the compiler said of it, or why it was left out
+    kept:bool,      // the stage runs the code of the last generation that compiled it, which binds and lays out as this one does (Shader_Entry.abi); otherwise it is not in the manifest, or it is the stage the engine builds, without what the project adds
 }
 
 Shader_Stage :: enum u8 {Vertex,Fragment,Compute}
@@ -556,6 +564,7 @@ Shader_Entry :: struct {
     constants:[]string, // the names of its constants, by id
     group:[3]int,
     fingerprint,spv_hash,msl_hash:string,
+    abi:string,         // what its code was compiled to bind and lay out against: the engine, the shared structs, the frame, its constants and the parameters of its program
     staged:bool `mirai:"transient"`, // of the generator: its files are in the staging folder, to be published
 }
 

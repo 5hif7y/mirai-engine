@@ -646,6 +646,10 @@ shaders_report :: proc(generation:^build.Shaders_Job) -> (failed:bool) {
         failed=true
         fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
     }
+    if generation.result.failed!="" {
+        failed=true
+        fmt.eprintfln("mirai build: the shaders of the project that failed, published without them:\n%s",generation.result.failed)
+    }
     if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
     return
 }

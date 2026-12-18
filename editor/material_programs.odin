@@ -206,9 +206,9 @@ programs_poll :: proc(s:^Session) {
             if p.preview==0 || (!host.app_shaders_loading(s.app,p.preview) && s.app.shaders.published<p.preview) {p.preview=p.whole}
         }
         programs_finish(s,result.status==.Failed,result.message)
-        if result.refused!="" {
-            log.errorf("programs left out of the shaders, the others were published:\n%s",result.refused)
-            notify(s,"Some programs could not be published; engine.diagnostics says which")
+        if result.failed!="" {
+            log.errorf("programs and stages left out of the shaders or kept as they were, the others were published:\n%s",result.failed)
+            notify(s,"Some shaders failed; the others were published")
         }
         if result.status==.Built {log.infof("programs published: %d programs, %d stages compiled in %.1f s",result.programs,result.compiled,result.seconds)}
     }

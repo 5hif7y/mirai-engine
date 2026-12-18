@@ -67,6 +67,8 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
     defer shaders.result_destroy(&result)
     if result.warnings!="" {fmt.eprint(result.warnings)}
     if result.error!="" {fmt.eprintln(result.error);return 1}
+    failed:=result.failed!=""
+    if failed {fmt.eprintfln("mirai shaders: these failed, and the others were published:\n%s",result.failed)}
     if options.project!="" {
         written,problem:=shaders.bindings_generate(options,bindings,context.temp_allocator)
         for file in written {fmt.printfln("shaders: %s written",file)}
@@ -94,7 +96,7 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
             fmt.printfln("shaders: %d of the stages compiled are over the budget: the driver takes seconds to compile each, so lighting they copy belongs in a stage they share",result.over_budget)
         }
     }
-    return 0
+    return 1 if failed else 0
 }
 
 // The open editor of the project publishes its shaders, the stages its
@@ -296,6 +298,7 @@ package_test_shaders :: proc(root,folder:string) -> bool {
     defer shaders.result_destroy(&result)
     if result.warnings!="" {fmt.eprint(result.warnings)}
     if result.error!="" {fmt.eprintfln("mirai test: the shaders of the tests of %s could not be generated: %s",name,result.error);return false}
+    if result.failed!="" {fmt.eprintfln("mirai test: these shaders of the tests of %s failed:\n%s",name,result.failed);return false}
     return true
 }
 

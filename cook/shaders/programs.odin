@@ -131,6 +131,7 @@ Catalog :: struct {
     programs:   []abi.Program,
     extensions: Extensions, // what the sources ask of the stages besides programs
     refused:    []string,   // the programs left out and why, one each: the others are published
+    refused_names:[]string, // of the program each of refused is of
     vfx:        []Vfx_Program_Uses, // programs with an include of their own
     surface:    []string,   // the Surface programs, each with an include of its own (SURFACE_FOLDER/<name>/SURFACE_INCLUDE)
     vertex:     []string,   // of them, those with a function vertex: a stage marked `//! per vertex program` is compiled for each
@@ -1591,6 +1592,7 @@ programs_generate :: proc(
     sky_names:=make([dynamic]string,allocator)
     surface_uses:=make([dynamic]abi.Program_Uses,allocator)
     refused:=make([dynamic]string,allocator)
+    refused_names:=make([dynamic]string,allocator)
     // What each program declares, then the layouts the cache lacks, reflected at once, then the
     // catalog in the order of the sources.
     entries:=make([dynamic]Program_Entry,context.temp_allocator)
@@ -1701,6 +1703,7 @@ programs_generate :: proc(
     programs_loop: for &e in entries {
         left_out:=len(refused)
         defer if path_inside(e.path,materials) {append(&broken,..refused[left_out:])}
+        defer for _ in refused[left_out:] {append(&refused_names,strings.clone(e.name,allocator))}
         name,text_bytes:=e.name,transmute([]u8)e.text
         of,_:=program_domain(e.domain)
         taken:=name=="pbr"
@@ -1840,7 +1843,7 @@ programs_generate :: proc(
     stage_folders:=make([dynamic]string,context.temp_allocator)
     append(&stage_folders,path_join(root,"shaders",allocator=context.temp_allocator))
     for entry in extension_folders(files,project,sources,context.temp_allocator) {append(&stage_folders,entry.folder)}
-    catalog={fingerprint=sha_hex(&hash,allocator),compiler=strings.clone(version,allocator),programs=programs[:],extensions=extensions,refused=refused[:],vfx=vfx_names[:],surface=surface_names[:],vertex=vertex_names[:],sky=sky_names[:],surface_uses=surface_uses[:],surface_stages=surface_stages(files,stage_folders[:],allocator)}
+    catalog={fingerprint=sha_hex(&hash,allocator),compiler=strings.clone(version,allocator),programs=programs[:],extensions=extensions,refused=refused[:],refused_names=refused_names[:],vfx=vfx_names[:],surface=surface_names[:],vertex=vertex_names[:],sky=sky_names[:],surface_uses=surface_uses[:],surface_stages=surface_stages(files,stage_folders[:],allocator)}
     if !write_file(path_join(output,abi.SHADER_CATALOG,allocator=context.temp_allocator),catalog_text(catalog)) {return {},fmt.aprintf("could not write %s",abi.SHADER_CATALOG,allocator=allocator)}
     return catalog,""
 }

@@ -42,8 +42,8 @@ Shaders_Result :: struct {
     compiled,reused:int, // stages run through the compilers, and taken from an earlier build
     seconds:f64,
     message:string,      // Failed: the tool that is missing or what a compiler answered. Otherwise the warnings
-    refused:string,      // the programs left out of the generation and why, one a line
-    diagnostics:[]shaders.Diagnostic, // Failed: what the compiler said of the stage that failed, by its sources
+    failed:string,       // the programs and stages the generation was published without, or with their last code, and why, one a line (shaders.Result.failed)
+    diagnostics:[]shaders.Diagnostic, // what the compiler said of the stage that failed (the first of failed), by its sources
     features:abi.Render_Features, // what the assets of the project draw of the optional features of the renderer (program_uses)
 }
 
@@ -208,7 +208,7 @@ shaders_work :: proc(job:^Shaders_Job) {
     } else {
         r.status=result.changed?.Built:.Up_To_Date
         r.message=strings.trim_space(result.warnings)
-        r.refused=result.refused
+        r.failed,r.diagnostics=result.failed,result.diagnostics
     }
 }
 

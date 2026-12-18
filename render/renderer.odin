@@ -680,7 +680,8 @@ Renderer :: struct {
 	stages_missing: string, // the stages passes asked for that the shaders in use lack, in stages_missing_buffer, until the shaders are loaded again
 	stages_missing_buffer: [256]u8,
 	stages_wanted:  abi.Deferred_Stages, // of those the shaders in use left without code, what a call or a frame asked for since they were loaded (renderer_stages_lack)
-	tracer_deferred: bool, // rays are traced by hardware while those of software that settings ask for come (tracer_settle)
+	tracer_deferred: bool, // rays are traced by hardware while those of software that settings ask for come (tracer_lacking)
+	tracer_waiting:  bool, // no tracer while they come, on a device without hardware rays: frames draw their UI alone
 	program_problem_names: [96]u8,
 	shader_codes:    [Shader_Id]rhi.Shader_Code,
 	shader_assets:   Shader_Assets,
@@ -1964,7 +1965,7 @@ tracer_wanted :: proc(r: ^Renderer, settings: Settings) -> Pipeline_Rays {
 @(private)
 tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardware: bool, ok: bool) {
 	if r.ui_only {return false, true}
-	r.tracer_deferred = false
+	r.tracer_deferred, r.tracer_waiting = false, false
 	if tracer_wanted(r, settings) == .Hardware {
 		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
 		missing := tracer_missing(r, .Hardware)
@@ -1977,25 +1978,33 @@ tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardwar
 		return false, false
 	}
 	if tracer_missing(r, .Software) == "" {return false, true}
-	// Left without code by a generation for development while the runs of
-	// the project traced by hardware: asked for, and traced by hardware until
-	// they come (renderer_publish_shader_reload), with the same image.
-	if renderer_stages_lack(r, {.Software_Rays}) != {} {
-		if rhi.device_info(r.device).features.ray_query && r.hardware_rt_verified {
-			if tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
-			if tracer_missing(r, .Hardware) == "" {
-				r.tracer_deferred = true
-				r.hardware_rt_note = "the stages of rays traced by software are being compiled: rays are traced by hardware until they are"
-				return true, true
-			}
-		}
-		set_error(r, "the shaders of the project were generated without the stages of rays traced by software, as its last runs traced rays by hardware, which this device does not: mirai shaders --project <project> --whole compiles them")
-		return false, false
-	}
+	if hardware, lacking := tracer_lacking(r, rhi.device_info(r.device).features.ray_query && r.hardware_rt_verified); lacking {return hardware, true}
 	if !create_pipelines(r, {.Software}, programs = true, asker = .Tracer) || tracer_missing(r, .Software) != "" {
 		set_error(r, "the pipeline %s of rays traced by software was not made (%s). Freeing GPU memory or a newer GPU driver may make it", tracer_missing(r, .Software), rhi.device_error(r.device))
 		return false, false
 	}
+	return false, true
+}
+
+// While the stages of rays traced by software that settings ask for have no
+// code (a generation for development left them, as the runs of the project
+// traced by hardware): they are asked for (renderer_stages_lack), and until a
+// reload brings them (renderer_publish_shader_reload) rays are traced by
+// hardware where the device can, with the same image, and otherwise frames
+// draw their UI and no scene (tracer_waiting). lacking false: they have code.
+@(private)
+tracer_lacking :: proc(r: ^Renderer, hardware_possible: bool) -> (hardware, lacking: bool) {
+	if renderer_stages_lack(r, {.Software_Rays}) == {} {return false, false}
+	if hardware_possible {
+		if tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
+		if tracer_missing(r, .Hardware) == "" {
+			r.tracer_deferred = true
+			r.hardware_rt_note = "the stages of rays traced by software are being compiled: rays are traced by hardware until they are"
+			return true, true
+		}
+	}
+	r.tracer_waiting = true
+	r.hardware_rt_note = "the stages of rays traced by software are being compiled: frames draw no scene until they are"
 	return false, true
 }
 

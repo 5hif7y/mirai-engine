@@ -142,6 +142,7 @@ programs_missing :: proc(s:^Session) {
     publish:=false
     // Once for each load of the shaders that lacks what was asked of it.
     if lack:=gpu.renderer_stages_wanted(s.app.renderer);lack-p.wanted!={} || lack!={} && p.asked_load!=s.app.shaders.published {
+        if lack-p.wanted!={} {log.infof("shaders: compiling the stages the shaders in use left out and a frame or a call asked for: %v",lack-p.wanted)}
         p.wanted+=lack
         p.asked_load=s.app.shaders.published
         publish=true

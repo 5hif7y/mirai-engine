@@ -367,3 +367,24 @@ shaders_in_use_say_what_they_left_without_code :: proc(t:^testing.T) {
     r.shader_codes[.Cost_Pixels_Comp]={name="cost_pixels.comp"}
     testing.expect(t,!pipeline_coded(r,item),"a stage without code makes none")
 }
+
+// A device without hardware rays whose shaders were generated without the
+// stages of the software tracer, as the keys of the project said the runs
+// traced by hardware alone (build.shaders_deferred): the renderer asks for
+// them and draws no scene until they come, instead of failing. With their
+// code it settles as before.
+@(test)
+a_tracer_left_without_code_is_asked_for_and_waited_for :: proc(t:^testing.T) {
+    Case :: struct {name:string,deferred:abi.Deferred_Stages,lacking,waiting:bool}
+    for c in ([]Case{
+        {"the software tracer left without code",{.Software_Rays},true,true},
+        {"only the cost left without code",{.Cost},false,false},
+    }) {
+        r:=new(Renderer)
+        defer free(r)
+        r.shader_assets.deferred=c.deferred
+        hardware,lacking:=tracer_lacking(r,hardware_possible=false)
+        testing.expectf(t,!hardware && lacking==c.lacking && r.tracer_waiting==c.waiting,"%s: lacking %v, waiting %v",c.name,lacking,r.tracer_waiting)
+        testing.expectf(t,(.Software_Rays in renderer_stages_wanted(r))==c.lacking,"%s: asked for %v",c.name,renderer_stages_wanted(r))
+    }
+}

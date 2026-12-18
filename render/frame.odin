@@ -637,8 +637,9 @@ screen_unchanged :: proc(r:^Renderer,layers:[]Ui_Layer,valid:bool) -> bool {
 // transaction. False on an unchanged on-demand frame or when submission
 // was skipped or failed; r.error holds any problem.
 renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
-    // A renderer of UI alone has no pipelines of the scene to draw one with.
-    if r.ui_only && !frame.ui_only {
+    // A renderer of UI alone has no pipelines of the scene to draw one with,
+    // nor one whose tracer is being compiled (tracer_lacking).
+    if (r.ui_only || r.tracer_waiting) && !frame.ui_only {
         covered:=frame
         covered.ui_only=true
         return renderer_frame(r,covered)

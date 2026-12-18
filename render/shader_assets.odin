@@ -349,7 +349,7 @@ renderer_shader_reload_build :: proc(candidate:^Renderer)->bool {
     if candidate==nil {return false}
     tracer:=Pipeline_Rays.Hardware if candidate.hardware_rt else .Software
     if !create_pipelines(candidate,{.Any,tracer}) {return false}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
+    if missing:=tracer_missing(candidate,tracer);missing!="" && !candidate.tracer_waiting {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
     return true
 }
 renderer_abort_shader_reload :: proc(candidate:^Renderer) {
@@ -394,7 +394,8 @@ shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> 
 renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candidate:^Renderer)->bool {
     tracer:=Pipeline_Rays.Hardware if r.hardware_rt else .Software
     if tracer_missing(candidate,tracer)!="" {create_pipelines(candidate,{tracer})}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {
+    // Without a tracer while one comes, the frames wait for a generation that has it.
+    if missing:=tracer_missing(candidate,tracer);missing!="" && !r.tracer_waiting {
         set_error(r,"the new shaders lack the pipeline %s of the tracer in use, which the device did not make (%s); loading them again retries it",missing,rhi.device_error(r.device))
         return false
     }
@@ -418,7 +419,7 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     r.variant_count=candidate.variant_count
     candidate.pipelines={};candidate.variant_count=0
     // The stages of rays traced by software that settings asked for came.
-    if r.tracer_deferred && .Software_Rays not_in r.shader_assets.deferred {renderer_apply_settings(r,r.settings)}
+    if (r.tracer_deferred || r.tracer_waiting) && .Software_Rays not_in r.shader_assets.deferred {renderer_apply_settings(r,r.settings)}
     if !scene {return true}
     r.targets.taa_valid=false
     renderer_camera_cut(r)

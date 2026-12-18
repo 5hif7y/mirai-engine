@@ -70,9 +70,9 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
     project (`pipelines.keys`) traced by hardware alone (always on Metal), software-ray stages,
     unless the shared cache or prior output has them. An engine stage keeps the engine's entry
     without code, others leave the manifest, which names the kinds (`deferred`). A request
-    (`render.renderer_stages_lack`: `profile.cost`, a Software trace mode, traced by hardware
-    meanwhile) makes the editor compile them from then on. Game builds, `--whole`,
-    `--backends all` and the engine generation compile all.
+    (`render.renderer_stages_lack`: `profile.cost`, or a software tracer, traced by hardware
+    meanwhile or, on a device without, no scene drawn) makes the editor compile them from then
+    on. Game builds, `--whole`, `--backends all` and the engine generation compile all.
 
 ## Backends of a generation
 

@@ -78,9 +78,10 @@ TLAS rebuild.
   host frame (calibrated timestamps aligned to `time.tick_now`).
 - **Pass times:** Vulkan writes a timestamp after all prior commands at each mark. Metal samples
   only at encoder boundaries, so a timed frame ends the encoder and waits for the prior work at each
-  mark (event signal/wait); a pass runs from its first encoder start to the next pass's. Timed
-  frames lose the overlap between passes (measured within noise on M4); overlap inside a pass stays
-  and frames without timings keep all of it.
+  mark (event signal/wait); a pass runs from the previous pass's end to its last encoder end
+  (small encoders' start samples precede the wait), so passes never overlap or exceed the frame.
+  Timed frames lose the overlap between passes (measured within noise on M4); overlap inside a pass
+  stays and frames without timings keep all of it.
 - **Commands & kinds:** RHI counts draws, indirects, dispatches, and pipeline binds per pass on CPU
   (`rhi.Pass_Commands`, zero queries). Counts split by `Draw_Kind` (`Static`, `Skinned`, `Terrain`,
   `Foliage`, `Impostor`, `Grass`): `tested_kinds` vs `visible_kinds`, plus sub-pixel

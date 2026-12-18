@@ -938,20 +938,40 @@ timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
 @(private)
 MTL_COUNTER_ERROR :: max(u64)
 
-// The timings of the slot's completed command buffer. Metal samples time only
-// at encoder boundaries, and a timed frame waits at each mark for the work
-// before it to end (see cmd_timestamp), so a pass runs from the first start of
-// its encoders to the first start of the next pass with encoders, or to the
-// last end of its own when none follows: the passes are laid end to end and sum
-// to the frame's run on the GPU. A mark without encoders lasts nothing, even in
-// a frame without any (whose command buffer Metal gives no times). The
-// first encoders may start while the frame before still runs and wait for it:
-// that stretch is the other frame's. Samples outside the command buffer's run
-// are ones Metal did not write this time (left from an older frame) and are
-// ignored. A frame without marks (or without counters) reports its command
-// buffer as one "frame" interval. Times are moved to the clock of time.tick_now
-// with a pair of CPU and GPU timestamps sampled now, and the rate measured since
-// the device was made.
+// Lays the passes of a timed frame end to end on the GPU clock, from the first
+// and last sample of their encoders (0: none). A timed frame waits at each mark
+// for the work before it (see cmd_timestamp), so a pass runs from the end of
+// the one before to the last end of its own encoders: their start samples are
+// not trusted past the frame's first, since Metal writes some (of encoders
+// with little work) before the wait they come after. A pass without samples
+// lasts nothing. The bounds never overlap and sum to at most the frame's span.
+@(private)
+mtl_lay_passes :: proc "contextless" (spans: [][2]u64, bounds: [][2]u64) -> bool {
+	laid: u64
+	for span in spans {
+		if span[1] == 0 {continue}
+		laid = span[0] if span[0] != 0 && span[0] <= span[1] else span[1]
+		break
+	}
+	if laid == 0 {return false}
+	for span, i in spans {
+		end := max(span[1], laid)
+		bounds[i] = {laid, end}
+		laid = end
+	}
+	return true
+}
+
+// The timings of the slot's completed command buffer, its passes laid end to
+// end by mtl_lay_passes. The first encoders may start while the frame before
+// still runs and wait for it: that stretch is the other frame's. Samples
+// outside the command buffer's run are ones Metal did not write this time
+// (left from an older frame) and are ignored. A frame whose marks have no
+// encoders reports them lasting nothing (Metal gives its command buffer no
+// times), and one without marks (or without counters) its command buffer as
+// one "frame" interval. Times are moved to the clock of time.tick_now with a
+// pair of CPU and GPU timestamps sampled now, and the rate measured since the
+// device was made.
 @(private)
 mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	NS.scoped_autoreleasepool()
@@ -984,31 +1004,20 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 			// that stretch is the other frame's, so a frame's passes never sum past its wall time.
 			floor := u64(max(gpu_at(previous, cpu, gpu, rate), 0)) if previous > 0 else 0
 			written :: proc "contextless" (sample: u64, low, high: f64) -> bool {return sample != 0 && sample != MTL_COUNTER_ERROR && f64(sample) >= low && f64(sample) <= high}
-			starts, ends: [MAX_TIMESTAMPS]u64
-			sampled := false
+			spans, bounds: [MAX_TIMESTAMPS][2]u64
 			for k in 0 ..< int(encoders) {
 				mark := int(f.encoder_marks[k])
 				first, last := samples[2 * k], samples[2 * k + 1]
-				if mark >= intervals || !written(first, low, high) || !written(last, low, high) || max(first, floor) > last {continue}
-				first = max(first, floor)
-				if starts[mark] == 0 || first < starts[mark] {starts[mark] = first}
-				ends[mark] = max(ends[mark], last)
-				sampled = true
+				if mark >= intervals || !written(last, low, high) || last < floor {continue}
+				span := &spans[mark]
+				span[1] = max(span[1], last)
+				if written(first, low, high) && (span[0] == 0 || max(first, floor) < span[0]) {span[0] = max(first, floor)}
 			}
-			if sampled {
-				laid: u64
+			if mtl_lay_passes(spans[:intervals], bounds[:intervals]) {
 				for i in 0 ..< intervals {
-					end, length: u64 = laid, 0
-					if starts[i] != 0 {
-						end = ends[i]
-						for j in i + 1 ..< intervals {if starts[j] != 0 {end = max(starts[j], starts[i]); break}}
-						length = end - starts[i]
-					}
-					laid = end
-					end_ns := tick_of(end, gpu, now, rate)
-					length_ns := i64(f64(length) * rate)
+					start_ns, end_ns := tick_of(bounds[i][0], gpu, now, rate), tick_of(bounds[i][1], gpu, now, rate)
 					name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
-					d.timings[i] = {name = name, ms = f32(f64(length_ns) / 1e6), start_ns = end_ns - length_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
+					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
 				}
 				d.timing_count = intervals
 				return

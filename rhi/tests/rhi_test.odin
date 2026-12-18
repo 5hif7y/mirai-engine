@@ -1080,6 +1080,54 @@ rhi_timestamps_report_ordered_nanoseconds :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// Frames submitted back to back overlap on the GPU, but each moment of it counts
+// in one pass of one frame: the passes of the timed frames, in submission
+// order, never overlap, so they sum to no more than the time the frames span.
+@(test)
+rhi_passes_of_back_to_back_frames_never_overlap :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	if !d.info.features.timestamps {return}
+	SIZE :: 32 << 20
+	buffers: [3]rhi.Buffer
+	for &buffer in buffers {
+		buffer = rhi.buffer_create(d, {size = SIZE, usage = {.Storage, .Transfer_Dst}, name = "overlap"})
+	}
+	defer for buffer in buffers {rhi.buffer_destroy(d, buffer)}
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	FRAMES :: 12
+	Pass :: struct {frame: u64, start, end: i64}
+	passes: [dynamic]Pass
+	defer delete(passes)
+	collected: u64 = max(u64)
+	collect :: proc(t: ^testing.T, d: ^rhi.Device, passes: ^[dynamic]Pass, collected: ^u64) {
+		timings, frame, measured := rhi.frame_timings(d)
+		if !measured || frame == collected^ {return}
+		collected^ = frame
+		for timing in timings {append(passes, Pass{frame, timing.start_ns, timing.end_ns})}
+	}
+	for i in 0 ..< FRAMES + rhi.MAX_FRAMES_IN_FLIGHT {
+		cmd, ok := rhi.frame_begin(d, false)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		collect(t, d, &passes, &collected)
+		// Independent work at the start of a frame may run while the frame before still does.
+		for buffer, k in buffers {
+			rhi.cmd_timestamp(cmd, "fill")
+			rhi.cmd_fill_buffer(cmd, buffer, 0, SIZE, u8(i + k))
+		}
+		rhi.cmd_timestamp(cmd, "end")
+		testing.expect(t, rhi.frame_end(d, cmd))
+	}
+	testing.expectf(t, len(passes) >= FRAMES * len(buffers), "%d passes collected", len(passes))
+	for k in 1 ..< len(passes) {
+		a, b := passes[k - 1], passes[k]
+		testing.expectf(t, b.start >= a.end, "frame %d's pass starts %.3f ms before the one of frame %d ends", b.frame, f64(a.end - b.start) / 1e6, a.frame)
+	}
+	expect_clean(t, d)
+}
+
 @(test)
 rhi_frame_waits_name_only_the_submission_collected_at_begin :: proc(t: ^testing.T) {
 	d := test_device(t)

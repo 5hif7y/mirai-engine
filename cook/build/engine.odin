@@ -285,10 +285,11 @@ defines_read :: proc(root:string,packages,defines:[]string,allocator:=context.al
     if len(defines)==0 {return nil}
     read:=make([dynamic]string,allocator)
     for path in packages {
-        entries,_:=os.read_all_directory_by_path(project.path(root,path,allocator=context.temp_allocator),context.temp_allocator)
+        folder:=project.path(root,path,allocator=context.temp_allocator)
+        entries,_:=base.source_list(folder,context.temp_allocator)
         for entry in entries {
-            if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
-            text,_:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+            if entry.kind!=.File || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
+            text,_:=os.read_entire_file(project.path(folder,entry.name,allocator=context.temp_allocator),context.temp_allocator)
             rest:=string(text)
             for {
                 at:=strings.index(rest,"#config(")
@@ -1247,13 +1248,13 @@ engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^ma
     list:=make([dynamic]string,context.temp_allocator)
     for path in packages {
         folder:=project.path(root,path,allocator=context.temp_allocator)
-        entries,_:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,_:=base.source_list(folder,context.temp_allocator)
         for entry in entries {
-            if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
-            path:=slashes(entry.fullpath,context.temp_allocator)
+            if entry.kind!=.File || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
+            path:=slashes(project.path(folder,entry.name,allocator=context.temp_allocator),context.temp_allocator)
             append(&list,path)
             if listed_only {continue}
-            text,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+            text,error:=os.read_entire_file(path,context.temp_allocator)
             if texts!=nil && error==nil {texts[path]=text}
             for loaded in loaded_files(string(text),folder) {
                 if !slice.contains(list[:],loaded) {append(&list,loaded)}

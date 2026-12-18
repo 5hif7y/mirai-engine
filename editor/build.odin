@@ -426,7 +426,7 @@ files_fingerprint :: proc(path,extension:string,hash:^u64,depth:int) {
         return
     }
     for entry in entries {
-        if entry.name=="" || entry.name[0]=='.' {continue}
+        if base.name_hidden(entry.name) {continue}
         if entry.type==.Directory {
             files_fingerprint(entry.fullpath,extension,hash,depth+1)
             continue

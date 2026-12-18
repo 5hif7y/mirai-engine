@@ -67,11 +67,7 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
     has_slang :: proc(folder:string) -> bool {
         walker:=os.walker_create(folder)
         defer os.walker_destroy(&walker)
-        for info in os.walker_walk(&walker) {
-            if strings.has_prefix(info.name,".") {
-                if info.type==.Directory {os.walker_skip_dir(&walker)}
-                continue
-            }
+        for info in base.source_walk(&walker) {
             if info.type==.Regular && strings.has_suffix(info.name,".slang") {return true}
         }
         return false

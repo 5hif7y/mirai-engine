@@ -331,7 +331,7 @@ projects_discover :: proc(p:^Projects,engine_root:string,limit:int) -> []string 
         if err!=nil {continue}
         entries_loop: for e in entries {
             if len(found)>=limit {break roots_loop}
-            if e.type!=.Directory || len(e.name)==0 || e.name[0]=='.' {continue}
+            if e.type!=.Directory || len(e.name)==0 || base.name_hidden(e.name) {continue}
             folder:=project.path_absolute(project.path(dir,e.name,allocator=context.temp_allocator),context.temp_allocator)
             if !os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)) {continue}
             for i in 0..<recent_total {

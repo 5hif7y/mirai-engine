@@ -124,14 +124,11 @@ listing_read :: proc(directory:string,recursive:bool,allocator:runtime.Allocator
     listing.directory,listing.recursive=strings.clone(directory,allocator),recursive
     found:=make([dynamic]string,allocator)
     collect :: proc(directory:string,recursive:bool,found:^[dynamic]string) {
-        entries,err:=os.read_all_directory_by_path(directory,context.temp_allocator)
+        entries,err:=base.source_list(directory,context.temp_allocator)
         if err!=nil {return}
         for entry in entries {
-            // Hidden names are not sources, as for the registry: macOS leaves "._x.slang"
-            // metadata on volumes and archives without extended attributes.
-            if strings.has_prefix(entry.name,".") {continue}
             path:=path_join(directory,entry.name,allocator=found.allocator)
-            if entry.type==.Directory {
+            if entry.kind==.Folder {
                 if recursive {collect(path,recursive,found)}
             } else {
                 append(found,path)

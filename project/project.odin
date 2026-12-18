@@ -215,12 +215,12 @@ plugins_discover :: proc(folder:string,origin:Origin,out:^[dynamic]Plugin,alloca
 @(private)
 plugins_discover_in :: proc(folder:string,origin:Origin,companions:bool,out:^[dynamic]Plugin,allocator:=context.allocator) -> (result:Error) {
     if !base.is_folder(folder) {return}
-    entries,read_error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+    entries,read_error:=base.source_list(folder,context.temp_allocator)
     if read_error!=nil {return}
-    slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+    slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
     part_names:=PART_NAMES
     for entry in entries {
-        if entry.type!=.Directory {continue}
+        if entry.kind!=.Folder {continue}
         manifest_path:=path(folder,entry.name,PLUGIN_FILE,allocator=context.temp_allocator)
         if !base.is_file(manifest_path) {continue}
         manifest,error:=plugin_read(manifest_path)

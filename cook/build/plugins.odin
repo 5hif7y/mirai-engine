@@ -190,17 +190,17 @@ plugin_library_retire :: proc(root:string,lib:^Plugin_Library) {
 @(private)
 part_packages :: proc(plugins,path:string,packages:^[dynamic]string,allocator:=context.allocator) {
 	folder:=project.path(plugins,path,allocator=context.temp_allocator)
-	entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+	entries,error:=base.source_list(folder,context.temp_allocator)
 	if error!=nil {return}
-	slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+	slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
 	for entry in entries {
-		if entry.type!=.Directory && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {
+		if entry.kind==.File && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {
 			append(packages,strings.clone(path,allocator))
 			break
 		}
 	}
 	for entry in entries {
-		if entry.type!=.Directory || strings.has_prefix(entry.name,".") || entry.name=="testdata" {continue}
+		if entry.kind!=.Folder || entry.name=="testdata" {continue}
 		part_packages(plugins,fmt.tprintf("%s/%s",path,entry.name),packages,allocator)
 	}
 }

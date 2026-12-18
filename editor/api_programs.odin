@@ -167,7 +167,7 @@ program_locate :: proc(s:^Session,name:string) -> (path:string,sources:[]shaders
     for folder in folders {
         w:=os.walker_create(folder)
         defer os.walker_destroy(&w)
-        for info in os.walker_walk(&w) {
+        for info in base.source_walk(&w) {
             if info.type!=.Regular || !strings.has_suffix(info.name,".slang") {continue}
             full,_:=strings.replace_all(info.fullpath,"\\","/",context.temp_allocator)
             data,read:=file_read(s,full)

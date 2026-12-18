@@ -200,7 +200,7 @@ files_stat_key :: proc(key:u64,info:os.File_Info,suffix:string) -> u64 {
     slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
     key:=key
     for entry in entries {
-        if strings.has_prefix(entry.name,".") || entry.type!=.Directory && !strings.has_suffix(entry.name,suffix) {continue}
+        if base.name_hidden(entry.name) || entry.type!=.Directory && !strings.has_suffix(entry.name,suffix) {continue}
         key=files_stat_key(base.hash_combine(key,base.name_hash(entry.name)),entry,suffix)
     }
     return key

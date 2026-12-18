@@ -235,6 +235,7 @@ Api_Geometry :: struct {
 Api_Step_Params :: struct {
     frames:int `mirai:"optional,min=1,max=3600"`,
     dt:f32 `mirai:"optional,min=0.0001,max=0.25,unit=s"`,
+    seconds:f64 `mirai:"optional,min=-1,max=1e9,unit=s,label=The clock of the window when the frames start, which the renderer draws by (a paused game too); below 0 it goes on: a view stepped the same frames from the same seconds draws the same time whatever ran before"`,
 }
 Api_Step_Result :: struct {frame:u64,dt:f32}
 
@@ -469,7 +470,7 @@ Api_Build_Test_Result :: struct {
 
 @(private)
 api_methods_register :: proc(s:^Session,st:^Api_State) {
-    step_default:=Api_Step_Params{frames=1,dt=HEADLESS_DT}
+    step_default:=Api_Step_Params{frames=1,dt=HEADLESS_DT,seconds=-1}
     play_step_default:=Api_Play_Step_Params{focus=-1,trace={every=1},drive={within=API_DRIVE_WITHIN}}
     build_default:=Api_Build_Params{seconds=API_BUILD_SECONDS}
     pause_default:=Api_Pause_Params{paused=true}
@@ -722,6 +723,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
 api_step :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Step_Params)
     if !api_manual_required(s,call) {return}
+    if params.seconds>=0 {s.app.seconds=params.seconds}
     api_frames(s,params.frames,params.dt)
     api.call_result(call,Api_Step_Result)^={s.frame,params.dt}
 }

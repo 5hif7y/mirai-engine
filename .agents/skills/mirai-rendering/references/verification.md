@@ -80,7 +80,9 @@ change (never inside parallel subagents):
 - **Metrics & verdicts (`tools/mirai/render.odin`):** Median/p95 frame/GPU/CPU/pass times, still
   luma MAE + worst block (boiling), mean luminance vs base and art-direction `luma`, trail/mottle,
   and side-by-side diffs.
-- **Visual gate (FLIP):** after its captures each view is captured alone with `hdr`
+- **Visual gate (FLIP):** each view starts the clock of the window at 0 (`engine.step` `seconds`),
+  so waves and paused games show the same time in both builds; after its captures it is captured
+  alone with `hdr`
   (`<view>-scene.png` and `.exr`) and compared with the base by HDR-FLIP (LDR-FLIP of the PNGs
   when a build wrote no EXR). Verdicts `flip` (mean) and `flip_p99` (error 1 % of pixels pass)
   fail past `RENDER_FLIP_MEAN` / `RENDER_FLIP_P99`, or a view's own `"flip": {"mean": M, "p99":

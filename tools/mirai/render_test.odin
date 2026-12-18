@@ -9,7 +9,7 @@ import "mirai:std/base"
 
 @(private="file")
 measured :: proc(view:string,frame_ms,stability,luma:f64,luma_target:=0.0) -> Render_Measure {
-    return {view=view,size={1440,900},render={1440,900},frame_ms=frame_ms,stability=stability,stability_worst=stability,luma=luma,luma_target=luma_target}
+    return {view=view,size={1440,900},scale=100,render={1440,900},frame_ms=frame_ms,stability=stability,stability_worst=stability,luma=luma,luma_target=luma_target}
 }
 
 @(private="file")
@@ -180,7 +180,7 @@ render_options_parse_reads_the_flags_and_refuses_what_cannot_go_together :: proc
     small:=Render_Plan{sizes={{1440,900}},warmup=20,frames=10,interval=5,captures=2}
     testing.expect_value(t,render_plan_fast(small).warmup,20)
     testing.expect_value(t,render_plan_fast(small).frames,10)
-    testing.expect(t,render_base_key("demo","RTX 3070",fast,{name="night"},{1440,900})!=render_base_key("demo","RTX 3070",full,{name="night"},{1440,900}),"--fast keeps separate saved-base keys")
+    testing.expect(t,render_base_key("demo","RTX 3070",fast,{name="night"},{1440,900},100)!=render_base_key("demo","RTX 3070",full,{name="night"},{1440,900},100),"--fast keeps separate saved-base keys")
 }
 
 // A saved base serves the check that would measure the same images: the key
@@ -190,16 +190,17 @@ render_base_key_names_what_a_measure_depends_on :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     view:=Render_View{name="night",scene="scenes/night.scene",position={0,1,2},target={0,0,0},play={{repeat=2,step=`{"for":1}`}}}
     plan:=Render_Plan{sizes={{1440,900}},warmup=600,frames=180,interval=60,captures=3,views={view}}
-    key:=render_base_key("demo","RTX 3070",plan,view,{1440,900})
+    key:=render_base_key("demo","RTX 3070",plan,view,{1440,900},100)
     moved:=view
     moved.position={0,1,3}
     longer:=plan
     longer.frames=240
-    testing.expect(t,render_base_key("demo","RX 7900",plan,view,{1440,900})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",plan,moved,{1440,900})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{3072,1728})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",longer,view,{1440,900})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{1440,900},true)!=key,"a dev build does not serve a --release one")
+    testing.expect(t,render_base_key("demo","RX 7900",plan,view,{1440,900},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,moved,{1440,900},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{3072,1728},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",longer,view,{1440,900},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{1440,900},67)!=key,"a scale is another measure")
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{1440,900},100,true)!=key,"a dev build does not serve a --release one")
 }
 
 // The quality of a saved base serves any check; its cost, only a check that
@@ -251,10 +252,10 @@ render_judge_repeats_a_cost_past_the_limit_and_judges_the_repeat :: proc(t:^test
     append(&report.runs,head,base)
     render_judge(&report)
     repeat:=render_repeat_list(report)
-    testing.expectf(t,len(repeat)==1 && repeat[0]==Render_Key{"showcase",{1440,900}},"%v",repeat)
-    sub:=render_plan_only({views={{name="showcase"},{name="boils"}}},repeat,{1440,900})
+    testing.expectf(t,len(repeat)==1 && repeat[0]==Render_Key{"showcase",{1440,900},100},"%v",repeat)
+    sub:=render_plan_only({views={{name="showcase"},{name="boils"}}},repeat,{1440,900},100)
     testing.expect(t,len(sub.views)==1 && sub.views[0].name=="showcase")
-    testing.expect_value(t,len(render_plan_only({views={{name="showcase"}}},repeat,{3072,1728}).views),0)
+    testing.expect_value(t,len(render_plan_only({views={{name="showcase"}}},repeat,{3072,1728},100).views),0)
 
     append(&report.runs[0].repeats,measured("showcase",2.15,0.04,0.1))
     append(&report.runs[1].repeats,measured("showcase",2.1,0.04,0.1))
@@ -326,7 +327,7 @@ render_flagged_lists_what_a_report_marked :: proc(t:^testing.T) {
     append(&head.measures,measured("fine",2,0.04,0.1),measured("slower",2.5,0.04,0.1),broken)
     append(&report.runs,head)
     append(&report.verdicts,Render_Verdict{view="slower",size={1440,900},metric="cost",failed=true},Render_Verdict{view="fine",size={1440,900},metric="cost"},Render_Verdict{view="slower",size={1440,900},metric="stability",failed=true})
-    views,sizes:=render_flagged(report)
+    views,sizes,_:=render_flagged(report)
     testing.expectf(t,len(views)==2 && views[0]=="slower" && views[1]=="broken","%v",views)
     testing.expectf(t,len(sizes)==2 && sizes[0]==[2]int{1440,900} && sizes[1]==[2]int{3072,1728},"%v",sizes)
 }
@@ -485,9 +486,11 @@ render_plan_moved_opens_a_moved_scene_where_the_base_has_it :: proc(t:^testing.T
 // flag is opened without it.
 @(test)
 headless_command_asks_for_native_resolution_only_when_told :: proc(t:^testing.T) {
-    native:=headless_command("editor","demo",7990,{1440,900},true)
+    native:=headless_command("editor","demo",7990,{1440,900},100)
     testing.expect(t,slice.contains(native[:],"--native-resolution") && slice.contains(native[:],"--headless"),strings.join(native[:]," ",context.temp_allocator))
-    older:=headless_command("editor","demo",7990,{1440,900},false)
+    older:=headless_command("editor","demo",7990,{1440,900},0)
     testing.expect(t,!slice.contains(older[:],"--native-resolution"))
     testing.expect_value(t,len(native),len(older)+1)
+    scaled:=headless_command("editor","demo",7990,{1440,900},67)
+    testing.expect_value(t,strings.join(scaled[len(older):]," ",context.temp_allocator),"--render-scale 67")
 }

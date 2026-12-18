@@ -132,6 +132,7 @@ mtl_end_encoder :: proc(c: ^Command_List) {
 mtl_opened_encoder :: proc(c: ^Command_List, encoder: ^MTL.CommandEncoder, kind: Mtl_Encoder_Kind) {
 	// A nested autorelease pool can drain before this command list ends the encoder.
 	mtl_retain(encoder)
+	mtl_count(c, .Encoder)
 	c.encoder = encoder
 	c.encoder_kind = kind
 	for i in 0 ..< c.label_count {MTL.CommandEncoder_pushDebugGroup(encoder, c.labels[i])}
@@ -329,6 +330,7 @@ cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 	}
 	c.render = MTL.CommandBuffer_renderCommandEncoderWithDescriptor(c.cmd, rpd)
 	if c.render == nil {set_error(d, "render pass %s: renderCommandEncoderWithDescriptor failed", desc.name); return}
+	mtl_count(c, .Render_Pass)
 	encoder := cast(^MTL.CommandEncoder)c.render
 	if desc.name != "" {
 		label := mtl_string(desc.name)
@@ -390,6 +392,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	if p.bound == {} {p.bound = time.tick_now()}
 	if c.pipeline == pipeline {return}
 	mtl_count(c, .Pipeline_Bind)
+	if !c.immediate {frame_passes_pressure(&c.device.frames[c.device.slot].recorded, p.pressure)}
 	c.pipeline = pipeline
 	c.pipeline_applied = false
 	c.cull_set = false

@@ -331,6 +331,7 @@ reading_texts :: proc(c:^Profile_Capture) {
         append(&notes,fmt.aprintf("The engine is built with -o:%s: times are not those of a release; mirai build engine --release builds it at Speed before measuring",strings.to_lower(k.optimization,context.temp_allocator)))
     }
     if k.write_checks {append(&notes,"MIRAI_CHECK_WRITES is on: every function of the loops checks what it writes")}
+    if k.thermal>.Nominal {append(&notes,fmt.aprintf("The system ran %v while it recorded: it lowers the clocks of the CPU and the GPU, so the times are not the cost of the frames; let it cool and record again",k.thermal))}
     append(&notes,..c.loaded)
     if k.headless && !k.manual {append(&notes,"Headless: no display, so pacing and vsync do not apply")}
     if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}

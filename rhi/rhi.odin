@@ -683,6 +683,7 @@ Features :: struct {
 	timestamps:          bool, // cmd_timestamp intervals while timestamps_want is on; else one "frame" interval
 	validation:          bool, // API validation is active
 	clip_distance:       bool, // a vertex shader can clip by planes of its own
+	pipeline_statistics: bool, // Vulkan: pipelines say the registers the driver gave them (Device_Desc.pipeline_statistics); Metal answers maxTotalThreadsPerThreadgroup always
 	stop_place:          bool, // the GPU marks where it goes, so a loss (device_failure) and a hang (the watchdog) name where it stopped; Vulkan with VK_AMD_buffer_marker
 }
 
@@ -738,6 +739,10 @@ Device_Desc :: struct {
 	// presents to it is chosen. Zero: no window, frames draw only into textures.
 	surface:                    Surface_Desc,
 	pipeline_cache_path:        string,   // Vulkan: compiled pipelines persisted across runs ("" = memory only)
+	// Vulkan: each pipeline keeps the statistics of what the driver compiled
+	// (VK_KHR_pipeline_executable_properties, where it has it), which give
+	// the registers of Pipeline_Pressure; also MIRAI_PIPELINE_STATISTICS=1.
+	pipeline_statistics:        bool,
 	// The file a submission the GPU has not finished late_ms after it went is
 	// written to, flushed to disk, until it finishes (watchdog.odin); "": none.
 	late_record:                string,
@@ -961,6 +966,7 @@ Gpu_Timing :: struct {
 	name:     string,
 	ms:       f32,
 	commands: Pass_Commands, // what the pass recorded; zeros in a frame without passes
+	pressure: Pipeline_Pressure, // the most any pipeline bound in the pass asks of a core
 	// The interval on the clock of time.tick_now, in nanoseconds. GPU
 	// timestamps are converted with a CPU and GPU pair sampled at collection
 	// (Metal, and Vulkan with calibrated timestamps); without calibration Vulkan
@@ -977,15 +983,46 @@ MAX_TIMESTAMP_NAME_BYTES :: 64
 // The commands of a pass or a frame that reach the GPU: draws whose
 // arguments the CPU gave, commands that draw what the GPU wrote and their
 // records (a command may hold several), compute dispatches of both kinds,
-// binds that changed the pipeline bound, and the barriers the hazard tracker
+// binds that changed the pipeline bound, the barriers the hazard tracker
 // emitted (Vulkan: pipeline barriers; Metal: memory barriers between
-// dispatches of one compute encoder).
+// dispatches of one compute encoder), the render passes begun and the
+// command encoders opened (Metal alone: render, compute, blit and
+// acceleration structure ones; a frame that wants timings opens one more at
+// each pass). Every field is a u32 (pass_commands_add).
 Pass_Commands :: struct {
 	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds, barriers: u32,
+	render_passes, encoders: u32,
+}
+
+#assert(size_of(Pass_Commands) % size_of(u32) == 0)
+
+// The sum of two counts of commands, or the most of each.
+pass_commands_add :: proc "contextless" (a, b: Pass_Commands, most := false) -> Pass_Commands {
+	N :: size_of(Pass_Commands) / size_of(u32)
+	x, y := transmute([N]u32)a, transmute([N]u32)b
+	for &v, i in x {v = max(v, y[i]) if most else v + y[i]}
+	return transmute(Pass_Commands)x
+}
+
+// What a pipeline asks of a core of the GPU, which bounds how many threads
+// it keeps in flight. registers: of each thread, as the driver compiled it
+// (Vulkan with Device_Desc.pipeline_statistics, where the driver reports it;
+// 0: not known). threads: the most of one group (Metal:
+// maxTotalThreadsPerThreadgroup, under 1024 when registers limit it; 0: not
+// known).
+Pipeline_Pressure :: struct {
+	registers: u16,
+	threads:   u16,
+}
+
+// The pressure of two pipelines in one pass: the most registers and the fewest threads.
+pipeline_pressure_worst :: proc "contextless" (a, b: Pipeline_Pressure) -> Pipeline_Pressure {
+	threads := a.threads if b.threads == 0 else b.threads if a.threads == 0 else min(a.threads, b.threads)
+	return {registers = max(a.registers, b.registers), threads = threads}
 }
 
 @(private)
-Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind, Barrier}
+Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind, Barrier, Render_Pass, Encoder}
 
 // The cmd_timestamp names a frame recorded, in order, kept on the CPU on every
 // device: its timings name their intervals by them and the watchdog lists them.
@@ -996,6 +1033,7 @@ Frame_Passes :: struct {
 	names:    [MAX_TIMESTAMPS]string,
 	bytes:    [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
 	commands: [MAX_TIMESTAMPS]Pass_Commands, // what each pass recorded
+	pressure: [MAX_TIMESTAMPS]Pipeline_Pressure, // the worst of the pipelines each pass bound
 	total:    Pass_Commands, // of the whole frame, the commands before its first pass included
 }
 
@@ -1005,6 +1043,7 @@ frame_passes_add :: proc(p: ^Frame_Passes, name: string) -> bool {
 	if p.count >= MAX_TIMESTAMPS {p.overflow = true; return false}
 	p.names[p.count] = string(p.bytes[p.count][:copy(p.bytes[p.count][:], name)])
 	p.commands[p.count] = {}
+	p.pressure[p.count] = {}
 	p.count += 1
 	return true
 }
@@ -1020,10 +1059,18 @@ frame_passes_count :: proc "contextless" (p: ^Frame_Passes, command: Gpu_Command
 		case .Indirect_Dispatch: c.indirect_dispatches += 1
 		case .Pipeline_Bind:     c.pipeline_binds += 1
 		case .Barrier:           c.barriers += 1
+		case .Render_Pass:       c.render_passes += 1
+		case .Encoder:           c.encoders += 1
 		}
 	}
 	add(&p.total, command, records)
 	if p.count > 0 {add(&p.commands[p.count - 1], command, records)}
+}
+
+// Keeps what a pipeline bound in the pass being recorded asks of a core.
+@(private)
+frame_passes_pressure :: proc "contextless" (p: ^Frame_Passes, pressure: Pipeline_Pressure) {
+	if p.count > 0 && pressure != {} {p.pressure[p.count - 1] = pipeline_pressure_worst(p.pressure[p.count - 1], pressure)}
 }
 
 // Oversized transients one frame holds.

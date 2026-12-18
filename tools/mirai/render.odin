@@ -18,7 +18,7 @@ import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
-RENDER_USAGE :: "render check [project] [--base main|<ref>|<checkout>|<report.json>|none] [--checkout C] [--views a,b] [--sizes WxH,...] [--rerun <report.json>] [--fast] [--quality] [--release] [--fresh-base] [--out folder] | render compare <base.json> <report.json>"
+RENDER_USAGE :: "render check [project] [--base main|<ref>|<checkout>|<report.json>|none] [--checkout C] [--views a,b] [--sizes WxH,...] [--scales 100,67] [--rerun <report.json>] [--fast] [--quality] [--release] [--fresh-base] [--out folder] | render compare <base.json> <report.json>"
 
 // mirai render check: the views of render_check.mirai of a project as its
 // editor shows them, built dev (--release for the figures of the CPU, which
@@ -41,6 +41,11 @@ RENDER_USAGE :: "render check [project] [--base main|<ref>|<checkout>|<report.js
 // measured while something else loaded the GPU. A cost past the limit is measured again
 // alone, both builds alternating, before the verdict. The measures of a base
 // built from a commit are saved for the next checks against it (Render_Saved).
+// --scales measures each view at each percent of the lines it spans (100:
+// Native, the default; 67 a lower internal resolution the antialiasing
+// brings up to them), with an editor of its own each, and sets them side by
+// side. Each measure has the counts of what its frames recorded and the
+// bytes their passes read and write by what they declare (Render_Metrics).
 // --quality measures all but the cost, which needs no measurement lock: the headless editor draws every frame with the
 // same dt, so the images do not depend on the load. The report and the
 // captures go to --out.
@@ -58,7 +63,7 @@ RENDER_PORT :: 7970           // the first port tried for the editors measured
 RENDER_TIMEOUT_MS :: 600000
 RENDER_FLY_EVENTS :: 200      // editor.input events per call, within the API_INPUT_EVENTS of the editor
 RENDER_SAVED :: "render-base" // the folder of the shared cache with the measures of the bases, a file per commit
-RENDER_SAVED_VERSION :: 2     // of how a measure is taken and what it holds: a saved one of another version is not read
+RENDER_SAVED_VERSION :: 3     // of how a measure is taken and what it holds: a saved one of another version is not read
 RENDER_SAVED_COST_HOURS :: 24 // a saved base gives the cost only this long after it was measured
 // Frame caps of --fast: fewer profile and capture frames per view for quick checks.
 RENDER_FAST_FRAMES :: 60
@@ -118,6 +123,7 @@ Render_Pass :: struct {name:string,ms:f64}
 Render_Measure :: struct {
     view:string,
     size:[2]int,
+    scale:int,               // percent of the lines the view spans it drew the scene at; 100: Native
     render:[2]int,           // pixels the renderer drew
     frame_ms,frame_p95_ms:f64, // median and 95th percentile of the frame
     gpu_ms,cpu_ms:f64,       // means
@@ -142,6 +148,7 @@ Render_Measure :: struct {
     failure:string,          // why the view could not be measured
     scene_missing:bool,      // the build has no such scene
     memory_used_mb,memory_budget_mb:f64, // of the GPU, after the profile: what the editor holds and what the system lets it hold; 0: the driver does not say
+    metrics:Render_Metrics,  // what the frames of the profile recorded and declared, the same on any machine
 }
 
 // Of its budget of memory of the GPU, what the editor may hold while it measures: past it the
@@ -164,6 +171,7 @@ Render_Run :: struct {
 Render_Verdict :: struct {
     view:string,
     size:[2]int,
+    scale:int,
     metric:string,  // cost, stability, stability_worst, trail, mottle, mottle_after, push, luma, art or base (the base did not measure it)
     base,head:f64,
     change:f64,     // cost: the fraction it grew; stability: head over base; luma, art: stops
@@ -173,10 +181,11 @@ Render_Verdict :: struct {
     first:[2]f64,   // cost: the frame of base and head the first time, when repeated
 }
 
-Render_Key :: struct {view:string,size:[2]int}
+Render_Key :: struct {view:string,size:[2]int,scale:int}
 
 Render_Options :: struct {
     folder,base,checkout,views,sizes,out,rerun:string,
+    scales:[]int, // percents of the lines of the views: 100 alone unless --scales
     quality,fast,fresh_base,release:bool,
 }
 
@@ -238,11 +247,11 @@ render_check :: proc(root:string,args:[]string) -> int {
         marked,marked_ok:=render_report_load(o.rerun)
         if !marked_ok {return 2}
         if marked.project!=relative {fmt.eprintfln("mirai render: %s is a check of %s, not of %s",o.rerun,marked.project,relative);return 2}
-        names,marked_sizes:=render_flagged(marked)
+        names,marked_sizes,marked_scales:=render_flagged(marked)
         if len(names)==0 {fmt.printfln("mirai render: %s flagged no views: there is nothing to measure again",o.rerun);return 0}
         texts:=make([dynamic]string,context.temp_allocator)
         for size in marked_sizes {append(&texts,fmt.tprintf("%dx%d",size.x,size.y))}
-        views,sizes=strings.join(names,","),strings.join(texts[:],",")
+        views,sizes,o.scales=strings.join(names,","),strings.join(texts[:],","),marked_scales
     }
     plan,plan_ok:=render_plan_load(folder,views,sizes)
     if !plan_ok {return 2}
@@ -319,9 +328,11 @@ render_check :: proc(root:string,args:[]string) -> int {
             if device!="" && !o.fresh_base {saved=render_saved_load(render_saved_path(root,commit))}
             now:=time.time_to_unix(time.now())
             for size in plan.sizes {
-                for view in plan.views {
-                    m,found:=render_saved_find(saved[:],render_base_key(relative,device,plan,view,size,!o.release),o.quality,now)
-                    if found {append(&cached,m)} else {append(&missing,Render_Key{view.name,size})}
+                for scale in o.scales {
+                    for view in plan.views {
+                        m,found:=render_saved_find(saved[:],render_base_key(relative,device,plan,view,size,scale,!o.release),o.quality,now)
+                        if found {append(&cached,m)} else {append(&missing,Render_Key{view.name,size,scale})}
+                    }
                 }
             }
             if len(missing)>0 {
@@ -347,17 +358,21 @@ render_check :: proc(root:string,args:[]string) -> int {
     }
     if run,loaded:=base_run.?;loaded {append(&report.runs,run)}
     targets:=[2]Render_Target{head,base_target}
-    for size,s in plan.sizes {
-        // The order alternates so that neither build always measures first.
-        order:=s%2==0?[2]int{1,0}:[2]int{0,1}
-        for i in order {
-            if targets[i].editor=="" {continue}
-            sub:=i==1 && base_ref!=""?render_plan_only(plan,missing[:],size):plan
-            if i==1 {sub=render_plan_moved(root,relative,base_commit!=""?base_commit:targets[1].checkout,sub)}
-            if len(sub.views)==0 {continue}
-            if !render_session(root,&report,&report.runs[i],targets[i],sub,size,out,false) {
-                fmt.eprintfln("mirai render: could not measure %s at %dx%d; see %s",targets[i].name,size.x,size.y,render_log(out,targets[i].name,size))
-                return 1
+    turn:=0
+    for size in plan.sizes {
+        for scale in o.scales {
+            // The order alternates so that neither build always measures first.
+            order:=turn%2==0?[2]int{1,0}:[2]int{0,1}
+            turn+=1
+            for i in order {
+                if targets[i].editor=="" {continue}
+                sub:=i==1 && base_ref!=""?render_plan_only(plan,missing[:],size,scale):plan
+                if i==1 {sub=render_plan_moved(root,relative,base_commit!=""?base_commit:targets[1].checkout,sub)}
+                if len(sub.views)==0 {continue}
+                if !render_session(root,&report,&report.runs[i],targets[i],sub,size,scale,out,false) {
+                    fmt.eprintfln("mirai render: could not measure %s at %s; see %s",targets[i].name,render_size_text(size,scale),render_log(out,targets[i].name,size,scale))
+                    return 1
+                }
             }
         }
     }
@@ -388,17 +403,21 @@ render_check :: proc(root:string,args:[]string) -> int {
                 base.checkout,base.project,base.editor=target.checkout,target.project,target.editor
             }
             names:=make([dynamic]string,context.temp_allocator)
-            for key in repeat {append(&names,fmt.tprintf("%s %dx%d",key.view,key.size.x,key.size.y))}
+            for key in repeat {append(&names,fmt.tprintf("%s %s",key.view,render_size_text(key.size,key.scale)))}
             fmt.eprintfln("mirai render: the cost of %s is past the limit: it is measured again, alone, with the two builds alternating",strings.join(names[:],", ",context.temp_allocator))
-            for size,s in plan.sizes {
-                sub:=render_plan_only(plan,repeat,size)
-                if len(sub.views)==0 {continue}
-                // The other build first this time.
-                order:=s%2==0?[2]int{0,1}:[2]int{1,0}
-                for i in order {
-                    if !render_session(root,&report,&report.runs[i],targets[i],sub,size,out,true) {
-                        fmt.eprintfln("mirai render: could not measure %s again at %dx%d; see %s",targets[i].name,size.x,size.y,render_log(out,fmt.tprintf("%s-repeat",targets[i].name),size))
-                        return 1
+            turn=0
+            for size in plan.sizes {
+                for scale in o.scales {
+                    sub:=render_plan_only(plan,repeat,size,scale)
+                    if len(sub.views)==0 {continue}
+                    // The other build first this time.
+                    order:=turn%2==0?[2]int{0,1}:[2]int{1,0}
+                    turn+=1
+                    for i in order {
+                        if !render_session(root,&report,&report.runs[i],targets[i],sub,size,scale,out,true) {
+                            fmt.eprintfln("mirai render: could not measure %s again at %s; see %s",targets[i].name,render_size_text(size,scale),render_log(out,fmt.tprintf("%s-repeat",targets[i].name),size,scale))
+                            return 1
+                        }
                     }
                 }
             }
@@ -421,6 +440,13 @@ render_options_parse :: proc(args:[]string) -> (o:Render_Options,problem:string)
         case "--checkout":   option=&o.checkout
         case "--views":      option=&o.views
         case "--sizes":      option=&o.sizes
+        case "--scales":
+            if i+1>=len(args) || args[i+1]=="" {return o,"--scales needs a value"}
+            i+=1
+            scales,problem:=render_scales_parse(args[i])
+            if problem!="" {return o,problem}
+            o.scales=scales
+            continue
         case "--out":        option=&o.out
         case "--rerun":      option=&o.rerun
         case "--quality":    o.quality=true;continue
@@ -438,7 +464,8 @@ render_options_parse :: proc(args:[]string) -> (o:Render_Options,problem:string)
         if o.folder!="." {return o,fmt.tprintf("one project only, not %s and %s",o.folder,args[i])}
         o.folder=args[i]
     }
-    if o.rerun!="" && (o.views!="" || o.sizes!="") {return o,"--rerun picks the views and the sizes: leave out --views and --sizes"}
+    if o.rerun!="" && (o.views!="" || o.sizes!="" || o.scales!=nil) {return o,"--rerun picks the views, the sizes and the scales: leave out --views, --sizes and --scales"}
+    if o.scales==nil {o.scales=slice.clone([]int{100})}
     return o,""
 }
 
@@ -456,12 +483,12 @@ render_plan_fast :: proc(plan:Render_Plan) -> Render_Plan {
     return fast
 }
 
-// The plan with only the views keys names at size.
-render_plan_only :: proc(plan:Render_Plan,keys:[]Render_Key,size:[2]int) -> Render_Plan {
+// The plan with only the views keys names at size and scale.
+render_plan_only :: proc(plan:Render_Plan,keys:[]Render_Key,size:[2]int,scale:int) -> Render_Plan {
     only:=plan
     views:=make([dynamic]Render_View)
     for view in plan.views {
-        if slice.contains(keys,Render_Key{view.name,size}) {append(&views,view)}
+        if slice.contains(keys,Render_Key{view.name,size,scale}) {append(&views,view)}
     }
     only.views=views[:]
     return only
@@ -501,23 +528,25 @@ render_plan_moved :: proc(root,relative,base:string,plan:Render_Plan) -> Render_
 }
 
 // What a report marked: the views of its regressions and those it could not
-// measure, and their sizes.
-render_flagged :: proc(report:Render_Report) -> (views:[]string,sizes:[][2]int) {
+// measure, and their sizes and scales.
+render_flagged :: proc(report:Render_Report) -> (views:[]string,sizes:[][2]int,scales:[]int) {
     names:=make([dynamic]string)
     list:=make([dynamic][2]int)
-    mark :: proc(names:^[dynamic]string,list:^[dynamic][2]int,view:string,size:[2]int) {
+    percents:=make([dynamic]int)
+    mark :: proc(names:^[dynamic]string,list:^[dynamic][2]int,percents:^[dynamic]int,view:string,size:[2]int,scale:int) {
         if !slice.contains(names[:],view) {append(names,view)}
         if !slice.contains(list[:],size) {append(list,size)}
+        if !slice.contains(percents[:],scale) {append(percents,scale)}
     }
     for v in report.verdicts {
-        if v.failed {mark(&names,&list,v.view,v.size)}
+        if v.failed {mark(&names,&list,&percents,v.view,v.size,v.scale)}
     }
     if head,found:=render_run_named(report,"head");found {
         for m in head.measures {
-            if m.failure!="" {mark(&names,&list,m.view,m.size)}
+            if m.failure!="" {mark(&names,&list,&percents,m.view,m.size,m.scale)}
         }
     }
-    return names[:],list[:]
+    return names[:],list[:],percents[:]
 }
 
 // The views whose cost the verdicts call a regression and that were not
@@ -525,7 +554,7 @@ render_flagged :: proc(report:Render_Report) -> (views:[]string,sizes:[][2]int) 
 render_repeat_list :: proc(report:Render_Report) -> []Render_Key {
     list:=make([dynamic]Render_Key)
     for v in report.verdicts {
-        if v.metric=="cost" && v.failed && !v.repeated && v.note=="" {append(&list,Render_Key{v.view,v.size})}
+        if v.metric=="cost" && v.failed && !v.repeated && v.note=="" {append(&list,Render_Key{v.view,v.size,v.scale})}
     }
     return list[:]
 }
@@ -550,18 +579,19 @@ render_saved_path :: proc(root,commit:string) -> string {
 }
 
 // What a measure of a build depends on besides its commit: the tool that
-// takes it, the project, the GPU, the view, its size and the frames of the
-// plan, and whether it was built dev. Two checks with the same key measure
-// the same images.
-render_base_key :: proc(project,device:string,plan:Render_Plan,view:Render_View,size:[2]int,dev:=false) -> string {
+// takes it, the project, the GPU, the view, its size and scale and the frames
+// of the plan, and whether it was built dev. Two checks with the same key
+// measure the same images.
+render_base_key :: proc(project,device:string,plan:Render_Plan,view:Render_View,size:[2]int,scale:int,dev:=false) -> string {
     Keyed :: struct {
         version:int,
         project,device:string,
         size:[2]int,
+        scale:int,
         warmup,frames,interval,captures:int,
         view:Render_View,
     }
-    keyed:=Keyed{RENDER_SAVED_VERSION,project,device,size,plan.warmup,plan.frames,plan.interval,plan.captures,view}
+    keyed:=Keyed{RENDER_SAVED_VERSION,project,device,size,scale,plan.warmup,plan.frames,plan.interval,plan.captures,view}
     text,_:=serial.text_encode(keyed,.Line,context.temp_allocator)
     return fmt.aprintf("%s%016x",dev?"dev-":"",hash.fnv64a(text))
 }
@@ -617,7 +647,7 @@ render_base_save :: proc(root:string,report:Render_Report,commit,device:string,p
             if m.failure!="" && !m.scene_missing {continue}
             for view in plan.views {
                 if view.name!=m.view {continue}
-                render_saved_merge(&saved,{key=render_base_key(report.project,device,plan,view,m.size,base.dev),date=now,quality=base.quality,measure=m})
+                render_saved_merge(&saved,{key=render_base_key(report.project,device,plan,view,m.size,m.scale,base.dev),date=now,quality=base.quality,measure=m})
                 count+=1
             }
         }
@@ -818,8 +848,8 @@ render_base_build :: proc(folder,what,project_folder:string,release:=false) -> (
 }
 
 @(private="file")
-render_log :: proc(out,name:string,size:[2]int) -> string {
-    return join(out,fmt.tprintf("%s-%dx%d.log",name,size.x,size.y))
+render_log :: proc(out,name:string,size:[2]int,scale:int) -> string {
+    return join(out,fmt.tprintf("%s-%s.log",name,render_size_name(size,scale)))
 }
 
 // Opens the editor of target at size, measures every view and closes it. A
@@ -827,7 +857,7 @@ render_log :: proc(out,name:string,size:[2]int) -> string {
 // alone among the checkouts of root: the measurement is taken once the editor
 // is open and held until it closes.
 @(private="file")
-render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Render_Target,plan:Render_Plan,size:[2]int,out:string,repeat:bool) -> bool {
+render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Render_Target,plan:Render_Plan,size:[2]int,scale:int,out:string,repeat:bool) -> bool {
     label:=repeat?fmt.tprintf("%s-repeat",target.name):target.name
     port:=RENDER_PORT
     e:=Render_Editor{run=r}
@@ -836,34 +866,40 @@ render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Re
     // Once its editor closed, the scenes it edited go with it.
     defer os.remove_all(render_copies(e.run.project))
     defer headless_close(&e)
-    if !headless_open(&e,"render",label,target.editor,target.project,target.checkout,render_log(out,label,size),size,&port) {return false}
+    if !headless_open(&e,"render",label,target.editor,target.project,target.checkout,render_log(out,label,size,scale),size,&port,scale=scale) {
+        if !e.scale_refused {return false}
+        append(&report.warnings,fmt.aprintf("%s is older than --render-scale: it is not measured at %d %%",label,scale))
+        return true
+    }
     // The load matters only to the cost.
     if !r.quality {
         measure=measure_lock(root,"render check")
-        if workspace.gpu_load(&report.warnings,{e.process.pid},fmt.tprintf("%s at %dx%d, at the start",label,size.x,size.y),true) {r.loaded=true}
+        if workspace.gpu_load(&report.warnings,{e.process.pid},fmt.tprintf("%s at %s, at the start",label,render_size_text(size,scale)),true) {r.loaded=true}
     }
-    defer if !r.quality && workspace.gpu_load(&report.warnings,{e.process.pid},fmt.tprintf("%s at %dx%d, at the end",label,size.x,size.y),false) {r.loaded=true}
+    defer if !r.quality && workspace.gpu_load(&report.warnings,{e.process.pid},fmt.tprintf("%s at %s, at the end",label,render_size_text(size,scale)),false) {r.loaded=true}
     measured:=time.now()
     defer if !r.quality && workspace.builds_since(target.checkout,measured) {
-        append(&report.warnings,fmt.aprintf("%s at %dx%d: a build ran at low priority while it measured: the CPU cost may be noisy",label,size.x,size.y))
+        append(&report.warnings,fmt.aprintf("%s at %s: a build ran at low priority while it measured: the CPU cost may be noisy",label,render_size_text(size,scale)))
         r.loaded=true
     }
-    folder:=join(out,label,fmt.tprintf("%dx%d",size.x,size.y))
+    folder:=join(out,label,render_size_name(size,scale))
     if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
     measures:=repeat?&r.repeats:&r.measures
     for view in plan.views {
         m:=render_measure(&e,plan,view,size,folder)
+        m.scale=scale
+        render_thermal_check(report,r,label,m)
         if !r.quality && m.memory_budget_mb>0 && m.memory_used_mb>RENDER_MEMORY_SHARE*m.memory_budget_mb {
-            append(&report.warnings,fmt.aprintf("%s %dx%d %s: the editor held %.0f MB of the GPU with a budget of %.0f MB: the system pages memory out and the cost does not count",label,size.x,size.y,view.name,m.memory_used_mb,m.memory_budget_mb))
+            append(&report.warnings,fmt.aprintf("%s %s %s: the editor held %.0f MB of the GPU with a budget of %.0f MB: the system pages memory out and the cost does not count",label,render_size_text(size,scale),view.name,m.memory_used_mb,m.memory_budget_mb))
             r.loaded=true
         }
         switch {
         case m.failure!="":
             fmt.eprintfln("mirai render: %s %s: %s",label,view.name,m.failure)
         case r.quality:
-            fmt.eprintfln("mirai render: %s %dx%d %s: stability %.3f (worst %.3f), luminance %.4f",label,size.x,size.y,view.name,m.stability,m.stability_worst,m.luma)
+            fmt.eprintfln("mirai render: %s %s %s: stability %.3f (worst %.3f), luminance %.4f",label,render_size_text(size,scale),view.name,m.stability,m.stability_worst,m.luma)
         case:
-            fmt.eprintfln("mirai render: %s %dx%d %s: frame %.2f ms, GPU %.2f ms, stability %.3f (worst %.3f), luminance %.4f",label,size.x,size.y,view.name,m.frame_ms,m.gpu_ms,m.stability,m.stability_worst,m.luma)
+            fmt.eprintfln("mirai render: %s %s %s: frame %.2f ms, GPU %.2f ms, stability %.3f (worst %.3f), luminance %.4f",label,render_size_text(size,scale),view.name,m.frame_ms,m.gpu_ms,m.stability,m.stability_worst,m.luma)
         }
         if report.device=="" {report.device,_=api.json_string(api.json_member(string(r.conditions),"device"))}
         append(measures,m)
@@ -872,7 +908,7 @@ render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Re
     status:Status
     if text,ok:=render_call(&e,"engine.status",struct{}{});ok {serial.text_decode(text,&status,skip_unknown=true)}
     if status.validation_errors>0 || status.asset_errors>0 {
-        append(&r.notes,fmt.aprintf("%dx%d: %d validation errors and %d asset errors (engine.diagnostics describes them)",size.x,size.y,status.validation_errors,status.asset_errors))
+        append(&r.notes,fmt.aprintf("%s: %d validation errors and %d asset errors (engine.diagnostics describes them)",render_size_text(size,scale),status.validation_errors,status.asset_errors))
     }
     return true
 }
@@ -965,7 +1001,7 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     m.region={region.x,region.y,region.w,region.h}
     if !measured {m.failure="the captures could not be read or compared";return}
     if !e.run.quality {
-        text,profiled:=render_call(e,"profile.capture",Profile_Capture{plan.frames,true,view.name,max(min(plan.frames/2,64),1)})
+        text,profiled:=render_call(e,"profile.capture",Profile_Capture{plan.frames,true,view.name,max(min(plan.frames/2,64),1),true})
         if !profiled {m.failure="profile.capture failed";return}
         summary:Bench_Summary
         if serial.text_decode(text,&summary,skip_unknown=true)!="" {m.failure="profile.capture gave no summary";return}
@@ -974,6 +1010,7 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
         passes:=make([]Render_Pass,len(summary.gpu))
         for pass,i in summary.gpu {passes[i]={pass.name,pass.mean_ms}}
         m.passes=passes
+        m.metrics=render_metrics_of(text)
         if e.run.conditions=="" {e.run.conditions=summary.conditions}
     }
     if view.fly.frames>0 {
@@ -1173,7 +1210,6 @@ render_images :: proc(m:^Render_Measure,window:[2]f64,bar,left,right,bottom:[4]f
     return region,true
 }
 
-@(private="file")
 render_run_named :: proc(report:Render_Report,name:string) -> (run:Render_Run,found:bool) {
     for r in report.runs {
         if r.name==name {return r,true}
@@ -1181,10 +1217,9 @@ render_run_named :: proc(report:Render_Report,name:string) -> (run:Render_Run,fo
     return
 }
 
-@(private="file")
-render_measure_find :: proc(list:[]Render_Measure,view:string,size:[2]int) -> (m:Render_Measure,found:bool) {
+render_measure_find :: proc(list:[]Render_Measure,view:string,size:[2]int,scale:int) -> (m:Render_Measure,found:bool) {
     for candidate in list {
-        if candidate.view==view && candidate.size==size {return candidate,true}
+        if candidate.view==view && candidate.size==size && candidate.scale==scale {return candidate,true}
     }
     return
 }
@@ -1211,38 +1246,38 @@ render_judge :: proc(report:^Render_Report) {
     stops :: proc(a,b:f64) -> f64 {return math.log2(max(b,1e-6)/max(a,1e-6))}
     stability :: proc(report:^Render_Report,m:Render_Measure,metric:string,base,head:f64,floor:f64=RENDER_STABILITY_FLOOR) {
         ratio:=head/max(base,1e-6)
-        add(report,{view=m.view,size=m.size,metric=metric,base=base,head=head,change=ratio,failed=ratio>RENDER_STABILITY_LIMIT && head-base>floor})
+        add(report,{view=m.view,size=m.size,scale=m.scale,metric=metric,base=base,head=head,change=ratio,failed=ratio>RENDER_STABILITY_LIMIT && head-base>floor})
     }
     head,has_head:=render_run_named(report^,"head")
     if !has_head {return}
     base,has_base:=render_run_named(report^,"base")
     for m in head.measures {
         if m.failure!="" {report.failed_views+=1;continue}
-        b,found:=render_measure_find(base.measures[:],m.view,m.size)
+        b,found:=render_measure_find(base.measures[:],m.view,m.size,m.scale)
         if m.luma_target>0 {
             change:=stops(m.luma_target,m.luma)
             // Off its art direction in the base too, it is not this change.
             inherited:=found && b.failure=="" && abs(stops(m.luma_target,b.luma))>RENDER_LUMA_LIMIT
-            add(report,{view=m.view,size=m.size,metric="art",base=m.luma_target,head=m.luma,change=change,failed=abs(change)>RENDER_LUMA_LIMIT && !inherited,note=inherited?"also in the base":""})
+            add(report,{view=m.view,size=m.size,scale=m.scale,metric="art",base=m.luma_target,head=m.luma,change=change,failed=abs(change)>RENDER_LUMA_LIMIT && !inherited,note=inherited?"also in the base":""})
         }
         if !has_base {continue}
         if !found || b.failure!="" {
             if found && !b.scene_missing {report.failed_views+=1}
-            add(report,{view=m.view,size=m.size,metric="base",note=found?fmt.aprintf("not measured in the base: %s",b.failure):"not measured: the base has no such view"})
+            add(report,{view=m.view,size=m.size,scale=m.scale,metric="base",note=found?fmt.aprintf("not measured in the base: %s",b.failure):"not measured: the base has no such view"})
             continue
         }
         if !head.quality && !base.quality && head.dev==base.dev {
             h,c:=m,b
-            again,head_again:=render_measure_find(head.repeats[:],m.view,m.size)
-            before,base_again:=render_measure_find(base.repeats[:],m.view,m.size)
+            again,head_again:=render_measure_find(head.repeats[:],m.view,m.size,m.scale)
+            before,base_again:=render_measure_find(base.repeats[:],m.view,m.size,m.scale)
             repeated:=head_again && base_again && again.failure=="" && before.failure==""
             if repeated {h,c=again,before}
             first:=repeated?[2]f64{b.frame_ms,m.frame_ms}:{}
             if c.render!=h.render {
-                add(report,{view=m.view,size=m.size,metric="cost",base=c.frame_ms,head=h.frame_ms,failed=true,note=fmt.aprintf("they drew %dx%d and %dx%d: not comparable",c.render.x,c.render.y,h.render.x,h.render.y),repeated=repeated,first=first})
+                add(report,{view=m.view,size=m.size,scale=m.scale,metric="cost",base=c.frame_ms,head=h.frame_ms,failed=true,note=fmt.aprintf("they drew %dx%d and %dx%d: not comparable",c.render.x,c.render.y,h.render.x,h.render.y),repeated=repeated,first=first})
             } else {
                 change:=h.frame_ms/max(c.frame_ms,1e-6)-1
-                add(report,{view=m.view,size=m.size,metric="cost",base=c.frame_ms,head=h.frame_ms,change=change,failed=change>RENDER_COST_LIMIT,repeated=repeated,first=first})
+                add(report,{view=m.view,size=m.size,scale=m.scale,metric="cost",base=c.frame_ms,head=h.frame_ms,change=change,failed=change>RENDER_COST_LIMIT,repeated=repeated,first=first})
             }
         }
         stability(report,m,"stability",b.stability,m.stability)
@@ -1256,7 +1291,7 @@ render_judge :: proc(report:^Render_Report) {
         change:=stops(b.luma,m.luma)
         // Back to its art direction from a base away from it: the change mends it.
         mended:=m.luma_target>0 && abs(stops(m.luma_target,m.luma))<=RENDER_LUMA_LIMIT && abs(stops(m.luma_target,b.luma))>RENDER_LUMA_LIMIT
-        add(report,{view=m.view,size=m.size,metric="luma",base=b.luma,head=m.luma,change=change,failed=abs(change)>RENDER_LUMA_LIMIT && !mended,note=mended?"back to its art direction":""})
+        add(report,{view=m.view,size=m.size,scale=m.scale,metric="luma",base=b.luma,head=m.luma,change=change,failed=abs(change)>RENDER_LUMA_LIMIT && !mended,note=mended?"back to its art direction":""})
     }
 }
 
@@ -1268,9 +1303,9 @@ render_montages :: proc(report:^Render_Report,out:string) {
     if !has_head || !has_base {return}
     for m in head.measures {
         for b in base.measures {
-            if b.view!=m.view || b.size!=m.size || len(b.images)==0 || len(m.images)==0 {continue}
+            if b.view!=m.view || b.size!=m.size || b.scale!=m.scale || len(b.images)==0 || len(m.images)==0 {continue}
             if !os.is_file(b.images[0]) || !os.is_file(m.images[0]) {continue}
-            path:=join(out,fmt.tprintf("%s-%dx%d.png",m.view,m.size.x,m.size.y))
+            path:=join(out,fmt.tprintf("%s-%s.png",m.view,render_size_name(m.size,m.scale)))
             _,_=img.image_montage({b.images[0],m.images[0]},path)
         }
     }
@@ -1288,9 +1323,9 @@ render_finish :: proc(report:^Render_Report,path:string) -> int {
     fmt.printfln("  head %s, built %s",head.commit,render_mode_name(!head.dev))
     if has_base {fmt.printfln("  base %s",base.commit!=""?base.commit:"(report)")}
     fmt.println()
-    fmt.printfln("%-16s %-10s %-34s %-30s %s","view","size","frame ms (p50)","stability (luma MAE)","mean luminance")
+    fmt.printfln("%-16s %-14s %-34s %-30s %s","view","size","frame ms (p50)","stability (luma MAE)","mean luminance")
     for m in head.measures {
-        if m.failure!="" {fmt.printfln("%-16s %-10s not measured: %s",m.view,fmt.tprintf("%dx%d",m.size.x,m.size.y),m.failure);continue}
+        if m.failure!="" {fmt.printfln("%-16s %-14s not measured: %s",m.view,render_size_text(m.size,m.scale),m.failure);continue}
         cells:[3]string
         art:string
         cells[0]=head.quality?"no cost":fmt.tprintf("%.2f",m.frame_ms)
@@ -1300,7 +1335,7 @@ render_finish :: proc(report:^Render_Report,path:string) -> int {
         pushed:=m.pushed?fmt.tprintf("; push %.3f from settled, settles 90 %% in %d and 99 %% in %d frames",m.push_error,m.push_settle[0],m.push_settle[1]):""
         cells[2]=fmt.tprintf("%.4f",m.luma)
         for v in report.verdicts {
-            if v.view!=m.view || v.size!=m.size {continue}
+            if v.view!=m.view || v.size!=m.size || v.scale!=m.scale {continue}
             mark:=v.failed?" REGRESSION":""
             switch v.metric {
             case "base":
@@ -1326,8 +1361,9 @@ render_finish :: proc(report:^Render_Report,path:string) -> int {
                 pushed=fmt.tprintf("; push %.3f → %.3f from settled (×%.1f)%s, settles 90 %% in %d and 99 %% in %d frames",v.base,v.head,v.change,mark,m.push_settle[0],m.push_settle[1])
             }
         }
-        fmt.printfln("%-16s %-10s %-34s %-30s %s%s%s%s%s",m.view,fmt.tprintf("%dx%d",m.size.x,m.size.y),cells[0],cells[1],cells[2],art,trail,mottle,pushed)
+        fmt.printfln("%-16s %-14s %-34s %-30s %s%s%s%s%s",m.view,render_size_text(m.size,m.scale),cells[0],cells[1],cells[2],art,trail,mottle,pushed)
     }
+    render_metrics_print(report^)
     for run in report.runs {
         for note in run.notes {fmt.printfln("  %s: %s",run.name,note)}
     }
@@ -1351,21 +1387,22 @@ render_summary :: proc(report:Render_Report) -> []string {
     base,_:=render_run_named(report,"base")
     regressed:=make([dynamic]Render_Key,context.temp_allocator)
     for v in report.verdicts {
-        if v.failed && !slice.contains(regressed[:],Render_Key{v.view,v.size}) {append(&regressed,Render_Key{v.view,v.size})}
+        key:=Render_Key{v.view,v.size,v.scale}
+        if v.failed && !slice.contains(regressed[:],key) {append(&regressed,key)}
     }
     for key in regressed {
         b:=strings.builder_make()
-        fmt.sbprintf(&b,"REGRESSION %s %dx%d:",key.view,key.size.x,key.size.y)
+        fmt.sbprintf(&b,"REGRESSION %s %s:",key.view,render_size_text(key.size,key.scale))
         first:=true
         for v in report.verdicts {
-            if !v.failed || v.view!=key.view || v.size!=key.size {continue}
+            if !v.failed || v.view!=key.view || v.size!=key.size || v.scale!=key.scale {continue}
             fmt.sbprintf(&b,"%s %s",first?"":";",render_verdict_text(v))
             first=false
         }
-        h,has_head:=render_measure_find(head.repeats[:],key.view,key.size)
-        if !has_head {h,has_head=render_measure_find(head.measures[:],key.view,key.size)}
-        c,has_base:=render_measure_find(base.repeats[:],key.view,key.size)
-        if !has_base {c,has_base=render_measure_find(base.measures[:],key.view,key.size)}
+        h,has_head:=render_measure_find(head.repeats[:],key.view,key.size,key.scale)
+        if !has_head {h,has_head=render_measure_find(head.measures[:],key.view,key.size,key.scale)}
+        c,has_base:=render_measure_find(base.repeats[:],key.view,key.size,key.scale)
+        if !has_base {c,has_base=render_measure_find(base.measures[:],key.view,key.size,key.scale)}
         if has_head && has_base {
             if name,before,after,changed:=render_pass_change(c.passes,h.passes);changed {
                 fmt.sbprintf(&b,"; the pass that changed most: %s, %.2f → %.2f ms (%+.2f)",name,before,after,after-before)
@@ -1374,10 +1411,10 @@ render_summary :: proc(report:Render_Report) -> []string {
         append(&lines,strings.to_string(b))
     }
     for v in report.verdicts {
-        if v.metric=="base" {append(&lines,fmt.aprintf("Not compared %s %dx%d: %s",v.view,v.size.x,v.size.y,v.note))}
+        if v.metric=="base" {append(&lines,fmt.aprintf("Not compared %s %s: %s",v.view,render_size_text(v.size,v.scale),v.note))}
     }
     for m in head.measures {
-        if m.failure!="" {append(&lines,fmt.aprintf("Not measured %s %dx%d: %s",m.view,m.size.x,m.size.y,m.failure))}
+        if m.failure!="" {append(&lines,fmt.aprintf("Not measured %s %s: %s",m.view,render_size_text(m.size,m.scale),m.failure))}
     }
     if head.quality {append(&lines,"Quality only (--quality): stability, luminance, trail and blotches; the cost was neither measured nor judged.")}
     switch {

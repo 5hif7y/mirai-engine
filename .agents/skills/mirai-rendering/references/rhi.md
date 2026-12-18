@@ -100,6 +100,13 @@ swapchains refuse pacing until toggled off.
   encoders and emits `memoryBarrierWithScope` before a dispatch that depends on an earlier one of
   the same encoder; encoders order themselves (tracked resources). `MIRAI_METAL_SERIAL=1` makes
   compute encoders serial for A/B checks. `Pass_Commands.barriers` counts the barriers.
+- **Counts and pressure of passes:** every `cmd_timestamp` pass keeps its `Pass_Commands` (draws,
+  indirect records, dispatches, binds, barriers, `render_passes`, Metal `encoders`; summed with
+  `pass_commands_add`) and the worst `Pipeline_Pressure` of the pipelines bound in it, counted at
+  record time with no allocation. `Device_Desc.pipeline_statistics` (or
+  `MIRAI_PIPELINE_STATISTICS=1`) makes Vulkan pipelines with `CAPTURE_STATISTICS` and reads the
+  driver's register count (`vk_pipeline_pressure`); Metal compute pipelines always give
+  `maxTotalThreadsPerThreadgroup`.
 - **Atomic counters:** `cmd_bind_buffer(..., atomic = true)` declares a slot whose shaders only
   update the buffer with atomics (`Access.Shader_Atomic`): consecutive atomic users take no barrier
   between them; the next other access waits for all of them.

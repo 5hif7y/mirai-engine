@@ -854,6 +854,7 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 			pSpecializationInfo = vk_specialization(&specialization, desc.shader, desc.constants)},
 		layout = p.layout,
 	}
+	if d.pipeline_statistics {info.flags += {.CAPTURE_STATISTICS_KHR}}
 	key := pipeline_key_compute(desc)
 	cache, batch := vk_pipeline_cache_open(d, key)
 	started := time.tick_now()
@@ -864,6 +865,7 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 	vk_pipeline_cache_close(d, key, cache, batch, created, p.kept, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
+	p.pressure = vk_pipeline_pressure(d, p.handle)
 	return vk_pipeline_add(d, &p)
 }
 
@@ -955,6 +957,7 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		pRasterizationState = &raster, pMultisampleState = &multisample, pDepthStencilState = &depth,
 		pColorBlendState = &blend, pDynamicState = &dynamic_info, layout = p.layout,
 	}
+	if d.pipeline_statistics {info.flags += {.CAPTURE_STATISTICS_KHR}}
 	key := pipeline_key_graphics(desc)
 	cache, batch := vk_pipeline_cache_open(d, key)
 	started := time.tick_now()
@@ -965,7 +968,51 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 	vk_pipeline_cache_close(d, key, cache, batch, created, p.kept, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
+	p.pressure = vk_pipeline_pressure(d, p.handle)
 	return vk_pipeline_add(d, &p)
+}
+
+// The registers a thread of the pipeline takes, the most of its stages, as
+// the statistics of the driver name them: "Register Count" (NVIDIA), "VGPRs"
+// (AMD) or another with "register" in its name. Zero without statistics.
+@(private)
+vk_pipeline_pressure :: proc(d: ^Device, pipeline: vk.Pipeline) -> (pressure: Pipeline_Pressure) {
+	if !d.pipeline_statistics || d.dvk.GetPipelineExecutablePropertiesKHR == nil || d.dvk.GetPipelineExecutableStatisticsKHR == nil {return}
+	info := vk.PipelineInfoKHR{sType = .PIPELINE_INFO_KHR, pipeline = pipeline}
+	executables: [4]vk.PipelineExecutablePropertiesKHR
+	count := u32(len(executables))
+	for &e in executables {e.sType = .PIPELINE_EXECUTABLE_PROPERTIES_KHR}
+	if result := d.dvk.GetPipelineExecutablePropertiesKHR(d.handle, &info, &count, &executables[0]); result != .SUCCESS && result != .INCOMPLETE {return}
+	for index in 0 ..< min(count, u32(len(executables))) {
+		executable := vk.PipelineExecutableInfoKHR{sType = .PIPELINE_EXECUTABLE_INFO_KHR, pipeline = pipeline, executableIndex = index}
+		statistics: [32]vk.PipelineExecutableStatisticKHR
+		for &statistic in statistics {statistic.sType = .PIPELINE_EXECUTABLE_STATISTIC_KHR}
+		found := u32(len(statistics))
+		if result := d.dvk.GetPipelineExecutableStatisticsKHR(d.handle, &executable, &found, &statistics[0]); result != .SUCCESS && result != .INCOMPLETE {continue}
+		for &statistic in statistics[:min(found, u32(len(statistics)))] {
+			if !vk_statistic_registers(string(cstring(&statistic.name[0]))) {continue}
+			value: u64
+			#partial switch statistic.format {
+			case .UINT64:  value = statistic.value.u64
+			case .INT64:   value = u64(max(statistic.value.i64, 0))
+			case .FLOAT64: value = u64(max(statistic.value.f64, 0))
+			case:          continue
+			}
+			pressure.registers = max(pressure.registers, u16(min(value, u64(max(u16)))))
+		}
+	}
+	return
+}
+
+// Whether a statistic of the driver counts the registers a thread holds, not those it spilled.
+@(private)
+vk_statistic_registers :: proc(name: string) -> bool {
+	if name == "VGPRs" {return true}
+	lower: [64]u8
+	n := min(len(name), len(lower))
+	for i in 0 ..< n {lower[i] = name[i] + 32 if name[i] >= 'A' && name[i] <= 'Z' else name[i]}
+	text := string(lower[:n])
+	return strings.contains(text, "register") && !strings.contains(text, "spill")
 }
 
 // Whether the driver confirmed that a pipeline came from those the device

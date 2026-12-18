@@ -111,7 +111,7 @@ settings_load :: proc(s:^Session) {
     all:=settings_all(s)
     layers:=project.settings_layers_of_process()
     if error,layer:=project.settings_load(all,s.project_root,s.engine_root,layers,machine=s.settings_machine);error.code!=.None {notify(s,settings_error_text(s,error,layer))}
-    if s.native_resolution {settings_apply_native(s,all)}
+    if s.render_scale>0 {settings_apply_scale(s,all)}
     if .Engine not_in layers {return}
     if misplaced:=project.settings_misplaced(all,s.project_root,s.engine_root);len(misplaced)>0 {
         notify(s,fmt.tprintf("%s: settings of the project, which %s does not read; move them to the settings of the project",strings.join(misplaced,", ",context.temp_allocator),project.settings_file(.Engine,s.project_root,s.engine_root,context.temp_allocator)))
@@ -153,8 +153,8 @@ machine_kept :: proc(s:^Session) -> bool {return !s.headless && !s.hidden && s.f
 // A person takes the editor (editor.show): the engine layer is the one of its
 // file again, and what the editor kept of it in memory ends.
 settings_machine_drop :: proc(s:^Session) {
-    had:=s.settings_machine!="" || s.native_resolution
-    s.native_resolution=false
+    had:=s.settings_machine!="" || s.render_scale>0
+    s.render_scale=0
     if !had {return}
     delete(s.settings_machine)
     s.settings_machine=""
@@ -162,11 +162,16 @@ settings_machine_drop :: proc(s:^Session) {
     settings_load(s)
 }
 
-// Applies --native-resolution in memory over all loaded settings layers so no
-// settings file is mutated and project Graphics_Settings overrides stay intact.
-settings_apply_native :: proc(s:^Session,all:[]project.Setting) {
+// Applies --render-scale (or --native-resolution, 100) in memory over all
+// loaded settings layers so no settings file is mutated and project
+// Graphics_Settings overrides stay intact: the resolution is Native, or Auto
+// at that render scale.
+settings_apply_scale :: proc(s:^Session,all:[]project.Setting) {
     for setting in all {
-        if setting.name=="Graphics_Settings" {(^erender.Graphics_Settings)(setting.value).resolution=gpu.RESOLUTION_NATIVE}
+        if setting.name!="Graphics_Settings" {continue}
+        g:=(^erender.Graphics_Settings)(setting.value)
+        if s.render_scale>=100 {g.resolution=gpu.RESOLUTION_NATIVE;continue}
+        g.resolution,g.render_scale=0,u32(s.render_scale)
     }
 }
 

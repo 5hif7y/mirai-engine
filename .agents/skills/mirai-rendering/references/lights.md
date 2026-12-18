@@ -130,7 +130,9 @@ sun-only, redrawn whole every frame from camera + sun alone (zero temporal state
   volume, caster size > `SHADOW_CASTER_TEXELS`, view-frustum shadow projection
   (`shadow_unseen_by_view`), and inner finer-level coverage (`shadow_level_inside`) — never by the
   camera depth pyramid (off-camera casters still cast shadows). Overflow drops casters for 1 frame
-  and grows lists.
+  and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a mask draw only faces toward the
+  sun (the first face a light line meets, so the depth is unchanged); open or tested ones draw
+  both.
 - **Reading (`shadow_map_seen`):** `SHADOW_TAPS` spiral taps rotated by screen pattern over world
   disc (`sun_radius * SHADOW_SUN_SOFT`, clamped `SHADOW_SOFT_MIN..MAX` texels, normal + slope
   offset, no blocker search). Read `Shadow_Stats` through `engine.status` with `detail:true`

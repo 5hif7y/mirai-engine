@@ -2418,6 +2418,82 @@ render_light_list_tiles_agree_across_a_depth_edge :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A pyramid 1 m across and 1.2 m high standing on its base, a flat face for
+// each side, closed; open: with a triangle inside it whose edges no other
+// face shares.
+@(private = "file")
+pyramid_mesh :: proc(r: ^Renderer, open: bool) -> (Mesh_Handle, bool) {
+	apex := Vec3{0, 1.2, 0}
+	corners := [4]Vec3{{-0.5, 0, -0.5}, {0.5, 0, -0.5}, {0.5, 0, 0.5}, {-0.5, 0, 0.5}}
+	vertices: [24]Mesh_Vertex
+	indices: [24]u32
+	count := 0
+	face :: proc(vertices: ^[24]Mesh_Vertex, indices: ^[24]u32, count: ^int, a, b, c: Vec3) {
+		n := linalg.normalize(linalg.cross(b - a, c - a))
+		for p in ([3]Vec3{a, b, c}) {
+			vertices[count^] = {position = p, normal = n, color = {1, 1, 1}}
+			indices[count^] = u32(count^)
+			count^ += 1
+		}
+	}
+	for i in 0 ..< 4 {face(&vertices, &indices, &count, corners[(i + 1) % 4], corners[i], apex)}
+	face(&vertices, &indices, &count, corners[0], corners[1], corners[2])
+	face(&vertices, &indices, &count, corners[0], corners[2], corners[3])
+	if open {face(&vertices, &indices, &count, {-0.2, 0.3, -0.2}, {0.2, 0.3, -0.2}, {0, 0.3, 0.2})}
+	return mesh_add(r, vertices[:count], indices[:count])
+}
+
+// The maps draw only the faces of a closed caster turned toward the sun, the
+// first a line of the light meets, and both faces of an open one: the closed
+// pyramid adds its four sides to the finest level that draws it and the open
+// one all seven triangles, and both cast the same shadow.
+@(test)
+render_closed_casters_draw_only_their_faces_toward_the_sun :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	closed, made := pyramid_mesh(r, false)
+	open, opened := pyramid_mesh(r, true)
+	if !testing.expect(t, made && opened) {return}
+	sun := Sun_Desc{direction = linalg.normalize(Vec3{0.3, 1, 0.1}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	camera := Camera{position = {0, 4, 5}, forward = {0, -4, -5}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	Case :: struct {mesh: Mesh_Handle, triangles: u32}
+	cases := [3]Case{{closed, 0}, {closed, 4}, {open, 7}} // the first: the floor alone
+	floor_rows: [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats
+	frames: [2][]u8
+	defer for frame in frames {delete(frame)}
+	for c, i in cases {
+		instances := [2]Instance_Desc{
+			{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {12, 0.2, 12}), tint = {0.8, 0.8, 0.8}},
+			{object_id = 2, mesh = c.mesh, transform = trs({0, 0, 0}, {1, 1, 1}), tint = {0.6, 0.6, 0.6}},
+		}
+		testing.expect(t, scene_given(r, instances[:1 if i == 0 else 2], nil, sun, {sky = {0.2, 0.25, 0.35}}))
+		for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		_, rows := shadow_stats(t, r)
+		if i == 0 {
+			floor_rows = rows
+			continue
+		}
+		found := false
+		for row, k in rows {
+			if row.instances[.Static] == floor_rows[k].instances[.Static] {continue}
+			drawn := row.rastered[.Static] - floor_rows[k].rastered[.Static]
+			testing.expectf(t, drawn == c.triangles, "pyramid %d: the finest level that draws it, %d, drew %d of its triangles, not %d", i, k, drawn, c.triangles)
+			found = true
+			break
+		}
+		testing.expectf(t, found, "pyramid %d: no level drew it", i)
+		frames[i - 1] = shadow_frame_read(t, r)
+	}
+	differ, alike := shadow_frames_alike(frames[0], frames[1])
+	testing.expectf(t, alike, "the closed and the open pyramid cast shadows that differ in %d of %d values", differ, len(frames[0]))
+	expect_clean(t, f.device)
+}
+
 // Where a point covers more of the ground than the penumbra at it, the sun
 // tells the share of the point that is lit. A scene that reaches high
 // towards the sun widens the search for blockers far past a narrow shadow:

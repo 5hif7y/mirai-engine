@@ -122,14 +122,17 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
 // The light pixel p of shading s sends: that of the local lights with nothing
 // in the way over its reflectance by the part of it that got there, and its
 // own of the sun by the part of it that did (sun), below 0 where none of its
-// points tells.
-float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact, out float visible) {
+// points tells. scatter: also the light a white Lambert reflector there takes
+// (shading_lambert), from the same lights in the same walk, in `lambert`.
+float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact, bool scatter, out float3 lambert, out float visible) {
     visible = 0.0;
 #ifndef MIRAI_HOOK_LIGHTS
     if (MIRAI_NO_LOCAL_LIGHTS) open = float3(0.0);
 #endif
     float3 reflectance = max(s.diffuse + specular_albedo(s), float3(0.02));
     float3 light = open * reflectance * part;
+    // Its reflectance and its response to every light are 1, and it lets none through.
+    lambert = open * part;
     // The light that got there, which the lights without shadows err against.
     float known = luminance(open) * part;
     float cosine = dot(s.normal, frame.sun_direction.xyz);
@@ -146,10 +149,21 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             visible = (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
             irradiance *= visible;
             if (visible > 0.0) light += irradiance * shading_response(s, frame.sun_direction.xyz);
+            lambert += irradiance;
             known += luminance(irradiance);
         }
     }
-    if (!MIRAI_NO_LIGHT_LISTS) light += light_list_lighting(s, known, light_list_of_pixel(p, depth_distance(depth)));
+    if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
+        int2 block = light_list_of_pixel(p, depth_distance(depth));
+        // One walk in the source, run again for the reflector, keeps the driver to one copy of it.
+        [loop]
+        for (uint walk = 0u; walk < (scatter ? 2u : 1u); walk++) {
+            float3 listed = light_list_lighting(walk == 0u ? s : shading_lambert(s), known, block);
+            if (walk == 0u) light += listed;
+            else lambert += listed;
+        }
+    }
+    lambert = finite_or_zero(lambert);
     // Only a layer lets light through: without layers in sight the pass holds no ray of its own.
     if (!MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s)) {
         float3 swayed = pixel_rest(p, depth);
@@ -269,19 +283,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     Shading s = gbuffer_shading(g, pixel);
     bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;
     float sun_contact = sun_lit && params.contact != 0u ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
-    // Keep a single light walk in the driver even for a subsurface pixel.
+    // The base keeps the share of its diffuse light its subsurface does not spread.
     bool scatter = !MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
-    [loop]
-    for (uint pass = scatter ? 0u : 1u; pass < 2u; pass++) {
-        float visible;
-        float3 direct = filter_light(p, pixel, pass == 0u ? shading_lambert(s) : s, depth,
-            normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, visible);
-        if (pass == 0u) {
-            out_scatter[p] = float4(direct, 1.0);
-            s.diffuse *= 1.0 - g.layers.subsurface;
-        } else {
-            out_direct[p] = float4(direct, visible);
-        }
-    }
+    if (scatter) s.diffuse *= 1.0 - g.layers.subsurface;
+    float visible;
+    float3 lambert;
+    float3 direct = filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, scatter, lambert, visible);
+    if (scatter) out_scatter[p] = float4(lambert, 1.0);
+    out_direct[p] = float4(direct, visible);
     out_marks[p] = marked ? 1.0 : 0.0;
 }

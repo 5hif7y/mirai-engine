@@ -1385,7 +1385,11 @@ simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Pa
     if pool.lit {
         survivors:=params
         survivors.parity~=1
+        erender.pass_timestamp(pass,"particle light")
+        erender.pass_surface_read(pass,7,.Shadow_Atlas)
         particle_work(sync,pass,&survivors,all,.Lit,p.light,0)
+        erender.pass_surface_read(pass,7,.Linear_Depth)
+        erender.pass_timestamp(pass,"particle show")
     }
     // Late events join the surviving particles before the draw list is built.
     params.step=pool.steps

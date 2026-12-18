@@ -88,6 +88,7 @@ Pass :: struct {
 	decals:         bool, // the scene has decals or an extension asks for the Decal stage: the view draws them and its resolve applies them (decals.odin)
 	decal_emission: bool, // and one of them emits: the view has the emission target
 	scattered:      bool, // the direct light of the view left the light of its subsurfaces in t.subsurface[0]
+	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
@@ -1594,6 +1595,13 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	} else {
 		t.hiz_valid = false
 	}
+	// The maps of the sun, before what moves on the GPU in this view reads
+	// them (pass_surface_read .Shadow_Atlas); the direct light takes them after.
+	if .Direct in p.plan.stages {
+		zone := render_zone_begin(r, "shadow maps")
+		p.maps = shadow_atlas_pass(p)
+		base.profile_end(zone)
+	}
 	if p.cost != 0 && p.draw {cost_pixels(p)}
 	if p.decals {pass_decals(p)}
 	rhi.cmd_timestamp(cmd, "resolve")
@@ -1812,9 +1820,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	}
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
-	zone := render_zone_begin(r, "shadow maps")
-	maps := shadow_atlas_pass(p)
-	base.profile_end(zone)
+	maps := p.maps
 	atlas := t.shadow_atlas.depth if maps else r.dummy_texture
 	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_SAMPLES_COMP_UNLAYERED}
 	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
@@ -1933,7 +1939,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 			rhi.cmd_dispatch(cmd, groups(points.x, DIRECT_SPREAD_RUN), DIRECT_SPREAD_RUN, groups(points.y, DIRECT_SPREAD_RUN))
 		}
 	}
-	zone = render_zone_begin(r, "light lists")
+	zone := render_zone_begin(r, "light lists")
 	lists, listed := light_lists_record(p, classify)
 	base.profile_end(zone)
 	if !listed {return false}

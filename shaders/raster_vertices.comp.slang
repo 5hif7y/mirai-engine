@@ -23,8 +23,9 @@
 // lists grow to (Stats_Block.raster_need). Of the maps, a cluster is placed
 // as its map draws it (at rest or as its pose and the vertex hook have it,
 // with its islands as the cut of its map sees them), and a triangle kept
-// where it covers a texel center of the square of its map, both faces; the
-// rounds share the same lists as the view (Stats_Block.shadow_need).
+// where it covers a texel center of the square of its map, of a closed mesh
+// the faces toward the sun alone, else both; the rounds share the same lists
+// as the view (Stats_Block.shadow_need).
 // The stage itself leaves out a cluster whose entry names the slot of a
 // program (raster_listed_slot: of an instance of a batch that the function
 // vertex of that program moves, batch_program_slot): the stage of that
@@ -204,8 +205,14 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Shadow_Map map = sun_level(entry.program);
     float4 window = shadow_atlas_window(map);
     float2 resolution = float2(SHADOW_ATLAS, SHADOW_ATLAS_HEIGHT);
-    // The maps draw both faces of every triangle.
-    bool two_sided = true;
+    // Along every line of the light the first face of a closed mesh it meets
+    // turns toward the sun, so the faces turned away add no depth the map
+    // keeps. An open mesh, or a tested one whose front its mask may cut away,
+    // draws both. The axes of a map turn the other way from those of a view
+    // (shadow_map_local), so a face toward the sun winds clockwise there,
+    // whether or not the view mirrors the world.
+    bool two_sided = (mesh.flags & MESH_FLAG_CLOSED) == 0u || (bin & RASTER_BIN_TESTED) != 0u;
+    bool turned = !view_mirrored();
     Gbuffer_Cluster k = (Gbuffer_Cluster)0;
     k.posed = INVALID;
     k.first_vertex = 0u;
@@ -227,6 +234,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     float4 window = float4(0.0, 0.0, frame.resolution);
     float2 resolution = frame.resolution;
     bool two_sided = (bin & RASTER_BIN_TWO_SIDED) != 0u;
+    bool turned = false;
     Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.instance)) k.moved = visible_moved[e * 2u];
@@ -261,7 +269,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (mirrored) corners = corners.xzy;
         if (corners.x == corners.y || corners.y == corners.z || corners.x == corners.z) continue;
         bool small;
-        bool shows = raster_triangle_shows(clips[corners.x], clips[corners.y], clips[corners.z], two_sided, window, resolution, params.margin, small);
+        uint3 wound = turned ? corners.xzy : corners;
+        bool shows = raster_triangle_shows(clips[wound.x], clips[wound.y], clips[wound.z], two_sided, window, resolution, params.margin, small);
         uint smalls = WaveActiveCountBits(small);
         if (WaveIsFirstLane() && smalls != 0u) InterlockedAdd(small_count, smalls);
         if (!shows) continue;

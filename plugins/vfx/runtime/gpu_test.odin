@@ -158,6 +158,7 @@ project :: proc(r: ^gpu.Renderer, c: gpu.Camera, p: [3]f32) -> [2]int {
 	aspect := f32(r.targets.width) / f32(r.targets.height)
 	depth := linalg.dot(d, forward)
 	ndc := [2]f32{linalg.dot(d, right) * focal / aspect / depth, linalg.dot(d, up) * focal / depth}
+	if c.projection == .Orthographic {ndc = {linalg.dot(d, right) * 2 / (c.height * aspect), linalg.dot(d, up) * 2 / c.height}}
 	return {int((ndc.x * 0.5 + 0.5) * f32(r.targets.width)), int((0.5 - ndc.y * 0.5) * f32(r.targets.height))}
 }
 
@@ -807,6 +808,40 @@ lit_ridge :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: bool)
 lit_mesh_particles_of_a_blending_material_shade_the_sun_by_their_normal :: proc(t: ^testing.T) {
 	f, initialized := gpu_fixture(t, 128, 128, taa = false)
 	if initialized {lit_ridge(t, f, test_camera({0, 0, 4}, fov = 50), sun = true)}
+}
+
+// A lit puff under a slab takes none of the sun, and one beside it takes it:
+// from the maps of the sun in a view that draws them, by a ray in one that
+// draws none (orthographic).
+@(test)
+lit_particles_in_the_shadow_of_the_sun_take_none_of_it :: proc(t: ^testing.T) {
+	for projection in ([2]gpu.Projection{.Perspective, .Orthographic}) {
+		f, initialized := gpu_fixture(t, 128, 64, taa = false, gi = false)
+		if !initialized {return}
+		r := &f.renderer
+		gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.05, 1, 0.02}), color = {1, 1, 1},
+			illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.005, 0.005, 0.005}})
+		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({-1, 1.2, 0}, {2, 0.2, 2}), tint = {0.5, 0.5, 0.5}}}, true)
+		camera := test_camera({0, 0, 5}, fov = 50)
+		camera.projection, camera.height = projection, 3
+		emitters := [2]Emitter_Desc{test_emitter(1, {-1, 0, 0}), test_emitter(2, {1, 0, 0})}
+		for &e in emitters {
+			e.info.blend, e.info.lit, e.info.lifetime, e.info.soft = .Alpha, true, {30, 30}, 0
+			e.spawns = test_burst(1)
+		}
+		DT :: f32(1.0 / 60)
+		for i in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, emitters[:], DT))
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
+			for &e in emitters {e.spawns = {}}
+		}
+		rhi.device_wait_idle(f.device)
+		testing.expectf(t, (r.targets.shadow_atlas.levels > 0) == (projection == .Perspective), "%v: %d sun levels", projection, r.targets.shadow_atlas.levels)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		shaded, open := pixel(pixels, w, project(r, camera, {-1, 0, 0})), pixel(pixels, w, project(r, camera, {1, 0, 0}))
+		testing.expectf(t, open[0] > 40 && shaded[0] < 0.5 * open[0], "%v: the puff under the slab %v, the one in the sun %v", projection, shaded, open)
+	}
 }
 
 @(test)

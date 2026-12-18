@@ -234,7 +234,9 @@ unrequested effects.
   material's mode.
 - Lit sprites/blended meshes sample half-rate center `lit` RGBE; blended meshes and sprites with a
   normal map, Surface program, or diffuse transmission shade per-fragment (`particle_shaded`) with
-  traced `SUN_SHIFT` sun visibility and `shading_back`.
+  `SUN_SHIFT` sun visibility and `shading_back`. `particle_light` reads near-view sun visibility
+  from the view's sun maps (`sun_shadow_seen`, drawn before `Simulate`) and traces a ray only
+  in views without maps.
 
 ### Distortion
 

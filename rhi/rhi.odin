@@ -22,10 +22,9 @@
 //     it begins. cmd_barrier_* declares the accesses nothing binds: the host
 //     reading a buffer, a texture sampled through the texture table or by
 //     another process. Vulkan emits pipeline barriers; Metal runs the
-//     dispatches of a compute encoder concurrently and emits a memory barrier
-//     between two of them that depend on each other (MIRAI_METAL_SERIAL=1 runs
-//     them one after another), while its resources stay tracked, which orders
-//     encoders.
+//     dispatches of a compute encoder serially and emits a memory barrier
+//     between two of them that depend on each other, while its resources stay
+//     tracked, which orders encoders.
 //   - Clip space is Y-up with depth in [0,1] on both backends (Vulkan uses a
 //     negative viewport height), so projection matrices are shared.
 //   - Textures a shader picks by index at run time (material maps) live in the

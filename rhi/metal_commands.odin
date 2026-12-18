@@ -26,10 +26,12 @@ Slot_Binding :: struct {
 // and ended when another kind is needed; a render encoder exists exactly
 // between cmd_begin_render_pass and cmd_end_render_pass. Bindings are recorded
 // per slot and applied to the encoder at the next draw or dispatch.
-// Dispatches of a compute encoder run concurrently: the shared hazard
-// tracker asks for a memory barrier before one that depends on an earlier
-// dispatch of the encoder (encoders order themselves, their resources are
-// tracked).
+// Compute encoders are serial: concurrent dispatch gained nothing on the M4,
+// where a barrier stalls its whole encoder. The shared hazard tracker still
+// asks for a memory barrier before a dispatch that depends on an earlier one
+// of the encoder, for the textures a shader reaches through the texture
+// table, which Metal does not track (encoders order themselves, their bound
+// resources are tracked).
 Command_List :: struct {
 	device:           ^Device,
 	cmd:              ^MTL.CommandBuffer,
@@ -166,7 +168,7 @@ mtl_compute_encoder :: proc(c: ^Command_List) -> ^MTL.ComputeCommandEncoder {
 	if c.encoder_kind == .Compute {return c.compute}
 	assert(!c.in_render_pass, "rhi: compute work inside a render pass")
 	mtl_end_encoder(c)
-	dispatch: MTL.DispatchType = .Serial if c.device.serial else .Concurrent
+	dispatch := MTL.DispatchType.Serial
 	if buffer, index, sampled := mtl_sample_slot(c); sampled {
 		desc := MTL.ComputePassDescriptor_computePassDescriptor()
 		MTL.ComputePassDescriptor_setDispatchType(desc, dispatch)
@@ -240,7 +242,7 @@ hazard_accel_read :: proc(c: ^Command_List, accel: Accel, stages: Shader_Stages)
 // encoder. One against earlier encoders Metal makes itself.
 @(private)
 mtl_dispatch_barrier :: proc(c: ^Command_List) {
-	if c.barrier && c.dispatches > 0 && !c.device.serial {
+	if c.barrier && c.dispatches > 0 {
 		mtl_count(c, .Barrier)
 		MTL.ComputeCommandEncoder_memoryBarrierWithScope(c.compute, {.Buffers, .Textures})
 	}

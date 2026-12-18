@@ -5,10 +5,10 @@ import "mirai:std/base"
 // The hazard tracker both backends share. Every resource keeps the last
 // access that wrote it and the reads made visible since; an access that
 // needs an order against them asks its backend for a barrier. Vulkan emits
-// pipeline barriers and image layout transitions from them; Metal, whose
-// dispatches of one compute encoder run concurrently, a memory barrier
-// between dispatches of that encoder (encoders order themselves: their
-// resources are tracked). The backend gives hazard_memory and hazard_image.
+// pipeline barriers and image layout transitions from them; Metal a memory
+// barrier between dispatches of one serial compute encoder, for what Metal
+// does not track (encoders order themselves: their bound resources are
+// tracked). The backend gives hazard_memory and hazard_image.
 
 // Where on the GPU an access runs.
 Gpu_Stage :: enum u8 {Vertex, Fragment, Compute, Index, Indirect, Color, Depth, Transfer, Accel_Build, Host, Present}

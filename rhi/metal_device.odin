@@ -235,7 +235,6 @@ Device :: struct {
 	name_buffer:    [256]u8,
 	device:         ^MTL.Device,
 	queue:          ^MTL.CommandQueue,
-	serial:         bool, // MIRAI_METAL_SERIAL=1: compute encoders run their dispatches one after another
 	frames:         [MAX_FRAMES_IN_FLIGHT]Mtl_Frame,
 	frame_number:   u64,
 	slot:           int,
@@ -428,7 +427,6 @@ mtl_create_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	if d.device == nil {d.device = MTL.CreateSystemDefaultDevice()}
 	if d.device == nil {set_error(d, "no Metal device"); return false}
 	d.queue = MTL.Device_newCommandQueue(d.device)
-	d.serial = env_flag("MIRAI_METAL_SERIAL") == "1"
 	if d.queue == nil {set_error(d, "newCommandQueue failed"); return false}
 
 	name := mtl_ns_string(MTL.Device_name(d.device))

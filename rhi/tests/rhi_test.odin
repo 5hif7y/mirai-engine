@@ -198,7 +198,7 @@ rhi_buffer_round_trip_and_compute :: proc(t: ^testing.T) {
 
 // Dispatches of one frame that each read what the one before wrote, after a
 // fill, see every write: the tracker orders them however the backend runs
-// the dispatches of a list (Metal: concurrently within an encoder). Each
+// the dispatches of a list. Each
 // invocation reads what the last invocations before it wrote.
 @(test)
 rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing.T) {

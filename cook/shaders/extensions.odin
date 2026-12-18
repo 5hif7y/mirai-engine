@@ -333,7 +333,10 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
     if cache!="" {
         configuration:=strings.concatenate({GENERATOR_CONTRACT,version,strings.join(SLANG_FLAGS," ",context.temp_allocator),strings.join(SPIRV_FLAGS," ",context.temp_allocator)},context.temp_allocator)
         bases:=[]Base{{"frame",temporary},{"generated/include",include},{"engine",root}}
-        digest:=fingerprint(wrapper,includes[:],bases,transmute([]u8)configuration,context.temp_allocator,files)
+        // Read apart: the wrapper is of no folder a stamp of the generation may name.
+        apart:Sources
+        sources_init(&apart,context.temp_allocator)
+        digest:=fingerprint(wrapper,includes[:],bases,transmute([]u8)configuration,context.temp_allocator,&apart)
         kept=path_join(cache,strings.concatenate({digest,".frame.json"},context.temp_allocator),allocator=context.temp_allocator)
         if data,read:=read_json(kept,context.temp_allocator);read {
             cache_touch(kept)

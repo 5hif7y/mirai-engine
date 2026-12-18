@@ -172,27 +172,31 @@ engine_shaders :: proc(root:string,turn_held:=false,backends:shaders.Backends={}
     return engine_shaders_report(result)
 }
 
-// The Odin bindings of each plugin of the engine with Slang sources and a runtime part, against
-// the shaders of the plugins it depends on, as a project that activates it writes them: those of
-// a plugin no project in this checkout builds do not drift. False, after saying why, when one
-// could not be written.
+// The Odin bindings of each plugin of the engine with Slang sources and a runtime part, as a
+// project that activates it writes them, in one reflection of all of them: those of a plugin no
+// project in this checkout builds do not drift. False, after saying why, when one could not be
+// written.
 @(private="file")
 engine_plugin_bindings :: proc(root:string) -> bool {
     plugins:=join(root,"plugins")
     entries,error:=os.read_all_directory_by_path(plugins,context.temp_allocator)
     if error!=nil {return true}
+    sources:=make([dynamic]shaders.Source,context.temp_allocator)
+    targets:=make([dynamic]shaders.Bindings_Target,context.temp_allocator)
     for entry in entries {
         source:=join(plugins,entry.name,"shaders")
         code:=join(plugins,entry.name,"runtime")
         if !base.is_folder(source) || !base.is_folder(code) {continue}
-        sources:=make([dynamic]shaders.Source,context.temp_allocator)
-        append(&sources,shaders.Source{name=entry.name,folder=source})
+        known:=false
+        for each in sources {known||=each.name==entry.name}
+        if !known {append(&sources,shaders.Source{name=entry.name,folder=source})}
         dependency_shaders(plugins,entry.name,&sources)
-        target:=[]shaders.Bindings_Target{{plugin=entry.name,folder=join(code,shaders.BINDINGS_FOLDER)}}
-        written,problem:=shaders.bindings_generate({root=root,sources=sources[:]},target,context.temp_allocator)
-        for file in written {fmt.printfln("shaders: %s written",file)}
-        if problem!="" {fmt.eprintfln("mirai shaders: the Odin bindings of plugins/%s: %s",entry.name,problem);return false}
+        append(&targets,shaders.Bindings_Target{plugin=entry.name,folder=join(code,shaders.BINDINGS_FOLDER)})
     }
+    if len(targets)==0 {return true}
+    written,problem:=shaders.bindings_generate({root=root,sources=sources[:]},targets[:],context.temp_allocator)
+    for file in written {fmt.printfln("shaders: %s written",file)}
+    if problem!="" {fmt.eprintfln("mirai shaders: the Odin bindings of the plugins: %s",problem);return false}
     return true
 }
 

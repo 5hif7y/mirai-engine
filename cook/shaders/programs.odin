@@ -893,11 +893,12 @@ probe_frame :: proc(b:^strings.Builder,binding:int) {
 // model folds into the constant they give. A masked material whose program
 // sets it is an error of the material (a mask map cuts it); a blended one
 // shows it. ok: the compiler ran; the reflection says why when it did not.
+// refused: it ran and refused the evaluation alone (surface_probe).
 @(private)
 alpha_probe :: proc(
     runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     plugins:[]string=nil,memory:=Memory{},
-) -> (coverage:bool,ok:bool) {
+) -> (coverage,ok,refused:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.alpha.slang",name),allocator=context.temp_allocator)
     compiled:=path_join(temporary,fmt.tprintf("%s.alpha.spv",name),allocator=context.temp_allocator)
     text:=strings.builder_make(context.temp_allocator)
@@ -935,10 +936,14 @@ alpha_probe :: proc(
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
-    if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
+    append(&command,SLANG_DIAGNOSTICS_FLAG)
+    if said,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {
+        refused=len(slang_diagnostics(said,context.temp_allocator))>0
+        return
+    }
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
-    return !probe_stores_constant(spirv,transmute(u32)PROBE_ALPHA),true
+    return !probe_stores_constant(spirv,transmute(u32)PROBE_ALPHA),true,false
 }
 
 // What the probe of a Surface program reads each class of its context from:
@@ -964,12 +969,14 @@ PROBE_FRAME :: PROBE_READS+2*PROBE_READ_CLASSES
 // asks for. The resolve of one without any evaluates no quad again
 // (vis_resolve.frag). Each class of the contexts (abi.Program_Read) comes from
 // a buffer of its own, which the optimized code still reads where the
-// program does. ok: the compiler ran.
+// program does. ok: the compiler ran. refused: it ran and refused the
+// evaluation alone (it names what only the stages declare), which the same
+// sources do again.
 @(private)
 surface_probe :: proc(
     runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     vertex:bool,plugins:[]string=nil,memory:=Memory{},
-) -> (derivatives:bool,reads,vertex_reads:abi.Program_Reads,ok:bool) {
+) -> (derivatives:bool,reads,vertex_reads:abi.Program_Reads,ok,refused:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.probe.slang",name),allocator=context.temp_allocator)
     compiled:=path_join(temporary,fmt.tprintf("%s.probe.spv",name),allocator=context.temp_allocator)
     text:=strings.builder_make(context.temp_allocator)
@@ -1030,12 +1037,16 @@ surface_probe :: proc(
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
-    if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
+    append(&command,SLANG_DIAGNOSTICS_FLAG)
+    if said,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {
+        refused=len(slang_diagnostics(said,context.temp_allocator))>0
+        return
+    }
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
     // The frame of its function vertex is the same: a read of it counts for both.
     return spirv_takes_derivatives(spirv),spirv_reads(spirv,PROBE_READS,PROBE_FRAME),
-        spirv_reads(spirv,PROBE_READS+PROBE_READ_CLASSES,PROBE_FRAME if vertex else -1),true
+        spirv_reads(spirv,PROBE_READS+PROBE_READ_CLASSES,PROBE_FRAME if vertex else -1),true,false
 }
 
 // Whether a Sky program reads the sun of its context (sun_direction and sun):
@@ -1324,18 +1335,19 @@ programs_reflect :: proc(r:^Program_Reflection,workers:int) {
                     write_file_atomic(e.caches[3],transmute([]u8)fmt.tprintf("%d",int(sun)))
                 }
             } else if !e.probed && e.error=="" {
-                coverage,ran:=alpha_probe(r.runner,r.slangc,r.root,r.copied,e.folder,
+                coverage,ran,alpha_refused:=alpha_probe(r.runner,r.slangc,r.root,r.copied,e.folder,
                     e.said.name,temporary,copied_source,r.plugins,r.memory)
-                derivatives,reads,vertex_reads,derived:=surface_probe(r.runner,r.slangc,r.root,
+                derivatives,reads,vertex_reads,derived,refused:=surface_probe(r.runner,r.slangc,r.root,
                     r.copied,e.folder,e.said.name,temporary,copied_source,e.said.vertex!=nil,
                     r.plugins,r.memory)
                 if ran {e.coverage=coverage}
                 // Without its probe a program counts as taking derivatives and reading everything.
                 e.derivatives,e.reads,e.vertex_reads=true,~abi.Program_Reads{},~abi.Program_Reads{}
                 if derived {e.derivatives,e.reads,e.vertex_reads=derivatives,reads,vertex_reads}
-                if ran && derived {
+                // A refused probe is kept too: the same sources refuse it again.
+                if (ran || alpha_refused) && (derived || refused) {
                     e.probed=true
-                    said:=fmt.tprintf("%d %d %x %x",int(coverage),int(derivatives),transmute(u8)reads,transmute(u8)vertex_reads)
+                    said:=fmt.tprintf("%d %d %x %x",int(coverage),int(e.derivatives),transmute(u8)e.reads,transmute(u8)e.vertex_reads)
                     write_file_atomic(e.caches[3],transmute([]u8)said)
                 }
             }

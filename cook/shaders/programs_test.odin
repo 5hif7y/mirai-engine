@@ -450,7 +450,8 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
 // plain uv or a derivative of its own does; one by a dual uv, by the
 // footprint of the point or by the standard model of its material does not.
 // And what it and its function vertex read of their contexts, a read behind a
-// branch a parameter turns off included; the cache keeps both.
+// branch a parameter turns off included; the cache keeps both, also of a probe
+// the compiler refuses.
 @(test)
 the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:^testing.T) {
     f:Programs_Fixture
@@ -477,6 +478,9 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
         {"Framed","s.emission=float3(ctx.particle_frame);","",false,{.Particle},{}},
         {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",false,{},{.Time}},
         {"Spread","s.base_color=p.tint;","v.position+=v.normal*mirai_noise(ctx,1.0)*0.1;",false,{},{.Place}},
+        // What only the stages declare refuses the probe, which the cache keeps: it takes
+        // derivatives and reads everything.
+        {"Staged","s.base_color=p.tint*staged_value(p.map);","",true,~abi.Program_Reads{},{}},
     }
     for c in cases {
         vertex,line:="",""
@@ -484,8 +488,9 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
             line="//! vertex reach 0.1\n"
             vertex=fmt.tprintf("Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {{Mirai_Vertex v=mirai_vertex_default(ctx);%sreturn v;}} ",c.vertex)
         }
-        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,line,c.name,vertex,c.body))
+        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%s%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,line,"#include \"staged_value.slang\"\n" if c.name=="Staged" else "",c.name,vertex,c.body))
     }
+    fixture_write(t,f.project,"shaders/staged_value.slang","float staged_value(uint map) {\n#ifdef MIRAI_MATERIAL_REFLECTION\n    return 0.0;\n#else\n    return material_has(map)?1.0:0.0;\n#endif\n}\n")
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
     f.runner.runs=0

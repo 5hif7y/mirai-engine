@@ -284,3 +284,36 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     _,problem=bindings_generate(options,targets,context.temp_allocator)
     testing.expect(t,strings.contains(problem,"`//! mirai shared <Struct>`"),problem)
 }
+
+// The bindings of a target are reflected again only when what its sources reach changes: an
+// edit of an include they do not reach, or of a function of it they never call, leaves them.
+@(test)
+bindings_follow_only_what_their_sources_reach :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"bindings-reach")
+    if root=="" {return}
+    HELPER :: "struct Row {float x;};\nfloat helper_unused(float x) {return x;}\n"
+    STAGE :: "#include \"helper.slang\"\n[[vk::binding(2,0)]] StructuredBuffer<Row> rows;\n[numthreads(1,1,1)] void main() {}\n"
+    Case :: struct {name,file,text:string,same:bool}
+    cases:=[]Case{
+        {"the body of a function no source calls","include/helper.slang","struct Row {float x;};\nfloat helper_unused(float x) {return x*2.0;}\n",true},
+        {"a new function no source calls","include/helper.slang",HELPER+"float helper_new() {return 1.0;}\n",true},
+        {"an include no source names","include/other.slang","struct Other {float y;};\n",true},
+        {"a struct a source binds","include/helper.slang","struct Row {float x; float y;};\nfloat helper_unused(float x) {return x;}\n",false},
+        {"the source itself","shaders/a.comp.slang",STAGE+"// a comment\n",false},
+    }
+    reach :: proc(root:string) -> string {
+        files:Sources
+        sources_init(&files,context.temp_allocator)
+        stage:=path_join(root,"shaders/a.comp.slang",allocator=context.temp_allocator)
+        includes:=[]string{path_join(root,"include",allocator=context.temp_allocator)}
+        return bindings_reach("configuration","project",{stage},nil,includes,nil,{{"fixture",root}},&files)
+    }
+    for c in cases {
+        fixture_write(t,root,"include/helper.slang",HELPER)
+        fixture_write(t,root,"include/other.slang","struct Other {float x;};\n")
+        fixture_write(t,root,"shaders/a.comp.slang",STAGE)
+        before:=reach(root)
+        fixture_write(t,root,c.file,c.text)
+        testing.expectf(t,(reach(root)==before)==c.same,"%s: the same reach is %v",c.name,c.same)
+    }
+}

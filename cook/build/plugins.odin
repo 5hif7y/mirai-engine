@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:cook/workspace"
@@ -130,6 +131,233 @@ plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocato
 	return list[:]
 }
 
+// The libraries a build of the project makes and links. In dev, the engine
+// plugins nobody is editing go into one library per part, a group: every
+// runtime part in one and every editor part in another. The hot plugins,
+// those that depend on them and those of the project keep a library per
+// part, so that an edit compiles its part alone and links what depends on it
+// again. A group is never swapped: an edit inside it makes that plugin hot
+// and the group builds once without it (plugins_seen says when it goes back).
+// seen: what to keep for the next build (plugins_seen_write); nil outside dev.
+plugin_libraries_built :: proc(p:^project.Project,dev:bool,allocator:=context.allocator,parsed:^Parsed=nil) -> (libraries:[]Plugin_Library,seen:[]Plugin_Seen) {
+	list:=plugin_libraries(p,dev,allocator,parsed)
+	if !dev || len(list)==0 {return list,nil}
+	seen=plugins_seen(p,list,plugins_seen_read(p.root,plugins_mode(p,dev),context.temp_allocator),allocator)
+	hot:=make([dynamic]string,context.temp_allocator)
+	for s in seen {
+		if s.hot {append(&hot,s.name)}
+	}
+	return plugins_group(p,list,hot[:],allocator),seen
+}
+
+// What a build saw of the sources of an active engine plugin (its non-test
+// Odin files): the listing of its folders, which tells cheaply that they
+// stand, and their content, which tells whether they changed.
+Plugin_Seen :: struct {
+	name:            string,
+	listing,content: u64,
+	hot:             bool,
+}
+
+// Which plugins are hot, from what the last build saw (before) and the
+// sources now. Whatever the files are versioned with: a plugin whose content
+// changed since the last build is hot; while every plugin that changes is
+// already hot, the hot ones stay so (also one whose edit was undone); when
+// one outside them changes, the hot ones become those that changed in this
+// build, and the others go back into the group as it builds without the new
+// one. What depends on a hot plugin is hot too (plugins_hot). Without a last
+// build, none is. Ordered as p.active.
+plugins_seen :: proc(p:^project.Project,list:[]Plugin_Library,before:[]Plugin_Seen,allocator:=context.allocator) -> []Plugin_Seen {
+	seen:=make([dynamic]Plugin_Seen,allocator)
+	was_hot,changed:=make([dynamic]string,context.temp_allocator),make([dynamic]string,context.temp_allocator)
+	now:=time.to_unix_nanoseconds(time.now())
+	for index in p.active {
+		plugin:=&p.plugins[index]
+		if plugin.origin!=.Engine {continue}
+		name:=base.text_get(plugin.manifest.name[:])
+		packages:=make([dynamic]string,context.temp_allocator)
+		root:string
+		for lib in list {
+			if lib.project || lib.name!=name {continue}
+			append(&packages,..lib.packages)
+			root=lib.root
+		}
+		if len(packages)==0 {continue}
+		s:=Plugin_Seen{name=strings.clone(name,allocator),listing=base.name_hash(name)}
+		for path in packages {
+			listing,_:=folder_listing(project.path(root,path,allocator=context.temp_allocator),now)
+			s.listing=base.hash_combine(s.listing,listing)
+		}
+		last:Plugin_Seen
+		for b in before {
+			if b.name==name {last=b;break}
+		}
+		if last.name!="" && last.listing==s.listing {
+			s.content=last.content
+		} else {
+			s.content,_=fingerprint(p.engine_root,"",nil,engine_sources(root,packages[:],listed_only=true))
+		}
+		if last.hot {append(&was_hot,s.name)}
+		if last.name!="" && last.content!=s.content {append(&changed,s.name)}
+		append(&seen,s)
+	}
+	hot:=plugins_hot(p,plugins_hot_seeds(was_hot[:],changed[:]),context.temp_allocator)
+	for &s in seen {s.hot=slice.contains(hot,s.name)}
+	return seen[:]
+}
+
+// The plugins hot by their own edits (plugins_seen): those that were, while
+// every plugin that changed is one of them; otherwise those that changed.
+plugins_hot_seeds :: proc(was_hot,changed:[]string) -> []string {
+	for name in changed {
+		if !slice.contains(was_hot,name) {return changed}
+	}
+	return was_hot
+}
+
+// The active engine plugins that keep a library per part: the seeds and every
+// one that depends on one of them, since a group cannot link against what
+// links against it. Sorted.
+plugins_hot :: proc(p:^project.Project,seeds:[]string,allocator:=context.allocator) -> []string {
+	hot:=make([dynamic]string,allocator)
+	// Dependencies come first, so a dependent finds its dependencies decided.
+	for index in p.active {
+		plugin:=&p.plugins[index]
+		if plugin.origin!=.Engine {continue}
+		name:=base.text_get(plugin.manifest.name[:])
+		is_hot:=slice.contains(seeds,name)
+		for &dependency in plugin.manifest.dependencies {
+			is_hot||=slice.contains(hot[:],base.text_get(dependency[:]))
+		}
+		if is_hot {append(&hot,strings.clone(name,allocator))}
+	}
+	slice.sort(hot[:])
+	return hot[:]
+}
+
+// Where what the last build of a mode saw of the engine plugins is kept:
+// a line per plugin, "<hot> <listing> <content> <name>".
+@(private)
+plugins_seen_file :: proc(root,mode:string) -> string {
+	return project.path(plugins_folder(root,mode,context.temp_allocator),"seen",allocator=context.temp_allocator)
+}
+
+@(private)
+plugins_seen_read :: proc(root,mode:string,allocator:=context.allocator) -> []Plugin_Seen {
+	data,error:=os.read_entire_file(plugins_seen_file(root,mode),allocator)
+	if error!=nil {return nil}
+	seen:=make([dynamic]Plugin_Seen,allocator)
+	text:=string(data)
+	for line in strings.split_lines_iterator(&text) {
+		fields:=strings.fields(line,context.temp_allocator)
+		if len(fields)!=4 {continue}
+		listing,listed:=strconv.parse_u64_of_base(fields[1],16)
+		content,read:=strconv.parse_u64_of_base(fields[2],16)
+		if !listed || !read {continue}
+		append(&seen,Plugin_Seen{name=fields[3],listing=listing,content=content,hot=fields[0]=="1"})
+	}
+	return seen[:]
+}
+
+@(private)
+plugins_seen_write :: proc(root,mode:string,seen:[]Plugin_Seen) -> bool {
+	b:=strings.builder_make(context.temp_allocator)
+	for s in seen {fmt.sbprintfln(&b,"%d %x %x %s",s.hot?1:0,s.listing,s.content,s.name)}
+	_,error:=write_changed(plugins_seen_file(root,mode),strings.to_string(b))
+	return error==nil
+}
+
+// What names the libraries of the groups: a '-' is in the name of no plugin.
+@(private)
+PLUGIN_GROUP :: "plugins-group"
+
+// The libraries of list with the parts of the engine plugins that are not hot
+// in a group per part, in the order they build: the runtime group, the hot
+// runtime parts, the editor group, the hot editor parts, then those of the
+// project. A group has the packages of its members and what they compile
+// against outside it, both sorted, so that its library is the same whatever
+// order a project names its plugins in. A part alone stays as it is.
+plugins_group :: proc(p:^project.Project,list:[]Plugin_Library,hot:[]string,allocator:=context.allocator) -> []Plugin_Library {
+	grouped :: proc(lib:Plugin_Library,part:project.Plugin_Part,hot:[]string) -> bool {
+		return !lib.project && lib.part==part && !slice.contains(hot,lib.name)
+	}
+	out:=make([dynamic]Plugin_Library,allocator)
+	parts:=project.PART_NAMES
+	for part in ([2]project.Plugin_Part{.Runtime,.Editor}) {
+		members:=0
+		packages:=make([dynamic]string,allocator)
+		for lib in list {
+			if !grouped(lib,part,hot) {continue}
+			append(&packages,..lib.packages)
+			members+=1
+		}
+		if members==1 {
+			for lib in list {
+				if grouped(lib,part,hot) {append(&out,lib)}
+			}
+		} else if members>1 {
+			needs:=make([dynamic]string,allocator)
+			for lib in list {
+				if !grouped(lib,part,hot) {continue}
+				for need in lib.needs {
+					if !slice.contains(packages[:],need) && !slice.contains(needs[:],need) {append(&needs,need)}
+				}
+			}
+			slice.sort(packages[:])
+			slice.sort(needs[:])
+			id:=fmt.tprintf("%s-%s",PLUGIN_GROUP,parts[part])
+			mode:=plugins_mode(p,true)
+			folder:=plugins_folder(p.root,mode,context.temp_allocator)
+			append(&out,Plugin_Library{
+				name=PLUGIN_GROUP,part=part,root=project.path(p.engine_root,"plugins",allocator=allocator),
+				packages=packages[:],needs=needs[:],
+				family=fmt.aprintf("plugin-%s-%s",id,mode,allocator=allocator),
+				stage=project.path(folder,fmt.tprintf("stage-%s",id),allocator=allocator),
+				stamp=project.path(folder,fmt.tprintf("%s.stamp",id),allocator=allocator),
+			})
+		}
+		for lib in list {
+			if !lib.project && lib.part==part && slice.contains(hot,lib.name) {append(&out,lib)}
+		}
+	}
+	for lib in list {
+		if lib.project {append(&out,lib)}
+	}
+	return out[:]
+}
+
+// What says which library each package is in: their families and packages.
+// When it changes, packages moved between libraries, and a library that
+// stands writes its declarations again, since another may have written them.
+@(private)
+plugins_cut :: proc(libraries:[]Plugin_Library) -> u64 {
+	key:=base.name_hash("cut")
+	for &lib in libraries {
+		key=base.hash_combine(key,base.name_hash(lib.family))
+		for path in lib.packages {key=base.hash_combine(key,base.name_hash(path))}
+	}
+	return key
+}
+
+// Where the cut the declarations of a mode were last written for is kept.
+@(private)
+plugins_cut_file :: proc(root,mode:string) -> string {
+	return project.path(plugins_folder(root,mode,context.temp_allocator),"cut",allocator=context.temp_allocator)
+}
+
+@(private)
+plugins_cut_read :: proc(root,mode:string) -> u64 {
+	data,error:=os.read_entire_file(plugins_cut_file(root,mode),context.temp_allocator)
+	if error!=nil {return 0}
+	value,_:=strconv.parse_u64_of_base(string(data),16)
+	return value
+}
+
+@(private)
+plugins_cut_write :: proc(root,mode:string,cut:u64) -> bool {
+	return os.write_entire_file(plugins_cut_file(root,mode),fmt.tprintf("%x",cut))==nil
+}
+
 // A blank import also links a package. Keep the dependency if the parse failed.
 @(private="file")
 editor_imports_game :: proc(root:string,packages:[]string,parsed:^Parsed) -> bool {
@@ -168,7 +396,7 @@ plugin_library_name :: proc(root:string,lib:^Plugin_Library,hash:u64,allocator:=
 	libraries:=plugins_libraries_folder(root,context.temp_allocator)
 	lib.file=fmt.aprintf("%s-%08x",lib.family,u32(hash~(hash>>32)),allocator=allocator)
 	lib.library=project.path(libraries,project.library_file(lib.file,context.temp_allocator),allocator=allocator)
-	lib.linked=project.path(libraries,library_import_file(lib.file,context.temp_allocator),allocator=allocator)
+	lib.linked=project.path(libraries,plugin_stub_file(lib.file,context.temp_allocator),allocator=allocator)
 }
 
 // Removes the libraries of the family of lib that are not lib: those of
@@ -180,6 +408,29 @@ plugin_library_retire :: proc(root:string,lib:^Plugin_Library) {
 	current:=strings.concatenate({project.LIBRARY_PREFIX,lib.file,"."},context.temp_allocator)
 	for entry in entries {
 		if !strings.has_prefix(entry.name,family) || strings.has_prefix(entry.name,current) {continue}
+		_=os.remove(entry.fullpath)
+	}
+}
+
+// Removes the libraries of engine plugins of a mode whose family is none of
+// libraries: those of parts that went into a group or of plugins no longer
+// active. One a program has loaded stays where the system keeps it.
+plugin_families_retire :: proc(root,mode:string,libraries:[]Plugin_Library) {
+	entries,error:=os.read_all_directory_by_path(plugins_libraries_folder(root,context.temp_allocator),context.temp_allocator)
+	if error!=nil {return}
+	outer: for entry in entries {
+		name:=entry.name
+		if !strings.has_prefix(name,project.LIBRARY_PREFIX) {continue}
+		name=name[len(project.LIBRARY_PREFIX):]
+		dot:=strings.index_byte(name,'.')
+		if dot<0 {continue}
+		dash:=strings.last_index_byte(name[:dot],'-')
+		if dash<0 || dot-dash!=9 {continue}
+		family:=name[:dash]
+		if !strings.has_prefix(family,"plugin-") || !strings.has_suffix(family,strings.concatenate({"-",mode},context.temp_allocator)) {continue}
+		for &lib in libraries {
+			if lib.family==family {continue outer}
+		}
 		_=os.remove(entry.fullpath)
 	}
 }
@@ -385,10 +636,11 @@ plugin_library_prepare :: proc(lib:^Plugin_Library,defines:[]string,parsed:^Pars
 	return nil
 }
 
-// The module definition its import library is made from (import_libraries_make).
+// The module definition its stub is made from (plugin_stubs_make), one per
+// family: what it names changes with every build.
 @(private)
 plugin_definition :: proc(lib:^Plugin_Library) -> string {
-	return project.path(lib.stage,fmt.tprintf("%s.def",lib.file),allocator=context.temp_allocator)
+	return project.path(lib.stage,fmt.tprintf("%s.def",lib.family),allocator=context.temp_allocator)
 }
 
 // The compiler's command for a library, which writes it to staged.
@@ -424,8 +676,9 @@ plugin_staged_pdb :: proc(staged,published:string) -> string {
 // without writing anything: a library whose declarations would change after
 // one it depends on is built again counts as standing until then.
 plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engine_Mode,parsed:^Parsed=nil) -> bool {
-	libraries:=plugin_libraries(p,dev,context.temp_allocator,parsed)
+	libraries,_:=plugin_libraries_built(p,dev,context.temp_allocator,parsed)
 	if len(libraries)==0 {return true}
+	if plugins_cut_read(p.root,plugins_mode(p,dev))!=plugins_cut(libraries) {return false}
 	flags:=plugin_flags(p,dev,context.temp_allocator)
 	paths:=project_engine(p,engine,context.temp_allocator)
 	declared:=declared_read(paths.declared,context.temp_allocator)
@@ -433,7 +686,7 @@ plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engin
 		saved,_,stamped:=stamp_read(lib.stamp)
 		hash,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared,parsed)
 		plugin_library_name(p.root,&lib,hash,context.temp_allocator)
-		if !stamped || !base.is_file(lib.library) || saved!=hash {return false}
+		if !stamped || !base.is_file(lib.library) || !base.is_file(lib.linked) || saved!=hash {return false}
 		plugin_library_declared(&lib,&declared)
 	}
 	return true
@@ -469,10 +722,22 @@ plugin_cache_store :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) {
 	cache_entry_commit(entry,staging)
 }
 
-// Keeps the PLUGIN_CACHE_ENTRIES libraries of the shared cache used last.
+// How many libraries of each group the shared cache keeps, the last used
+// first: the one each of two projects or checkouts builds and the one before,
+// to which going back from a switch of the hot plugins builds nothing. A
+// group weighs as much as tens of plugin libraries.
 @(private)
-plugin_cache_trim :: proc(engine_root:string) {
-	cache_trim(workspace.cache_folder(engine_root,"plugins",context.temp_allocator),PLUGIN_CACHE_ENTRIES)
+PLUGIN_GROUP_CACHE_ENTRIES :: 4
+
+// Keeps the PLUGIN_CACHE_ENTRIES libraries of the shared cache used last, and
+// of those of each group of libraries, PLUGIN_GROUP_CACHE_ENTRIES.
+@(private)
+plugin_cache_trim :: proc(engine_root:string,libraries:[]Plugin_Library) {
+	folder:=workspace.cache_folder(engine_root,"plugins",context.temp_allocator)
+	for &lib in libraries {
+		if lib.name==PLUGIN_GROUP {cache_trim(folder,PLUGIN_GROUP_CACHE_ENTRIES,suffix=fmt.tprintf("-%s",lib.family))}
+	}
+	cache_trim(folder,PLUGIN_CACHE_ENTRIES)
 }
 
 // Publishes the library of an entry. False when the cache has none or

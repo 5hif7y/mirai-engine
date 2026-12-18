@@ -158,6 +158,21 @@ Generator scans `core`, `engine/**`, active plugin `runtime/`, and `game/` for g
 `editor/`, compiles into its own shared library per optimization (`minimal` in dev, manifest's
 otherwise); the project library holds only the generated world.
 
+- **Groups (dev):** `plugin_libraries_built` puts the active engine plugins nobody edits into one
+  library per part, `plugin-plugins-group-runtime` and `plugin-plugins-group-editor`, with their
+  packages and outside needs sorted (one library whatever order a project names its plugins in;
+  worktrees share it through the cache). Hot plugins keep one library per part (`plugins_seen`,
+  any version control or none): a plugin whose non-test `.odin` content changed since the last
+  build becomes hot, and the hot ones stay hot (an undone edit too) until a plugin outside them
+  changes; then the hot set is what changed in that build and the rest rejoin as the group
+  builds without it. Every plugin depending on a hot one is hot (`plugins_hot`). What each
+  build saw is in `plugins/<opt>/seen` (listing first, content when the listing moved). Project
+  plugins, `game/` and `editor/` always keep their own. No setting; a group is never swapped;
+  outside dev every part keeps its library. The project keeps one library per family; the
+  shared cache keeps `PLUGIN_GROUP_CACHE_ENTRIES` (4) of each group. When packages
+  move between libraries (`plugins/<opt>/cut`), standing libraries write their declarations
+  again, and a successful build removes libraries of families that left the cut.
+
 - **Naming & staging:** Published to `project.PLUGIN_LIBRARIES` as
   `plugin|project-<name>-<part>-<opt>-<fingerprint>` (old copies delete once unloaded). Under
   `plugins/<opt>/`: `decl/`, `decl-project/`, `stage-<id>/` (`staged` collection), `<id>.stamp`.
@@ -165,8 +180,12 @@ otherwise); the project library holds only the generated world.
   exports. Private procs export only when referenced (`@(private="file")` exports as
   `mirai.<pkg>.<file>.<name>`).
 - **Currency & parallel build:** Fingerprints hash sources, imported plugin decls, referenced
-  [engine declarations](#engine-binaries), compiler, and flags. Windows builds import libs upfront
-  via `lld-link` so all libraries compile in parallel; macOS/Linux compile in dependency order.
+  [engine declarations](#engine-binaries), compiler, and flags. What links against a plugin
+  library links against its stub, made in the plan from the export list declare writes
+  (`cook/build/stubs.odin`, `<file>.lib` via `lld-link` on Windows, a text `.tbd` named
+  `lib<file>.stub.dylib` on macOS, an ELF `lib<file>.stub.so` with soname and symbols on Linux), so
+  every plugin library and the project library compile at once. Engine libraries do so only on
+  Windows (`IMPORT_LIBRARIES_AHEAD`); elsewhere they compile in dependency order.
   Engine and plugin libraries start by memory (`Compile_Room`): a core each (`MIRAI_COMPILERS`
   overrides the physical count), the sum of expected peaks (last recorded peak, else
   `COMPILER_MEMORY_EACH`) within physical memory less `COMPILER_MEMORY_RESERVE`, and what the

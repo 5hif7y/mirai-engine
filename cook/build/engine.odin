@@ -516,7 +516,7 @@ main :: proc() {os.exit(author.command(os.args[1:],os.to_writer(os.stdout),os.to
 @(private)
 engine_library_stage :: proc(root:string,paths:Engine_Paths,library:Engine_Library,parsed:^Parsed=nil) -> (errors:[]string,changed:Declare_Changed,ok:bool) {
     _,linked:=engine_library_files(paths,library,context.temp_allocator)
-    errors,changed=declare({root=root,packages=library.packages,binary="mirai",library=linked,stage=paths.stage,decl=paths.decl,staged=STAGE_COLLECTION,names=true,slots=paths.mode==.Dev,definition=engine_definition(paths,library),defines=paths.defines,parsed=parsed})
+    errors,changed=declare({root=root,packages=library.packages,binary="mirai",library=linked,stage=paths.stage,decl=paths.decl,staged=STAGE_COLLECTION,names=true,slots=paths.mode==.Dev,definition=engine_definition(paths,library) when IMPORT_LIBRARIES_AHEAD else "",defines=paths.defines,parsed=parsed})
     if len(errors)>0 {return errors,changed,true}
     entry,written:=entry_write(paths.stage,engine_library_entry(library,context.temp_allocator),entry_imports(STAGE_COLLECTION,library.packages)[:])
     changed.stage||=entry
@@ -1108,16 +1108,17 @@ cache_entry_commit :: proc(entry,staging:string,keep:=0) {
 }
 
 // Drops the entries of a folder of the cache used the longest ago, keeping
-// `keep`, and those a build that did not finish left half written.
+// `keep`, and those a build that did not finish left half written. suffix:
+// only the entries whose name ends with it count, and only those are dropped.
 @(private)
-cache_trim :: proc(folder:string,keep:int) {
+cache_trim :: proc(folder:string,keep:int,suffix:="") {
     entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
     if error!=nil {return}
     Used :: struct {path:string,at:time.Time}
     used:=make([dynamic]Used,context.temp_allocator)
     removed:=make([dynamic]string,context.temp_allocator)
     for found in entries {
-        if found.type!=.Directory {continue}
+        if found.type!=.Directory || !strings.has_suffix(found.name,suffix) {continue}
         stale:=time.diff(found.modification_time,time.now())>STALE_AFTER
         // One being removed (remove_later), whose removal did not finish when it is old.
         if strings.contains(found.name,TRASH) {

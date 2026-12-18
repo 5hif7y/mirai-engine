@@ -33,7 +33,8 @@ Plugin-domain methods live in their owning skills:
   saved `serial` after advancing to verify a fix. Opening a document or starting Play clears its
   problems.
 - `engine.step` advances a manual session by fixed `dt`. With `--no-gpu` it skips the editor loop
-  and rendering. Play still runs game UI.
+  and rendering. Play still runs game UI. `seconds` >= 0 first sets the window clock the renderer
+  draws by (also under a paused game), so the same frames from the same seconds draw the same time.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: triggers device loss on next submission to test
   [recovery](../../mirai-editor/references/editor.md#gpu-that-stops-working).

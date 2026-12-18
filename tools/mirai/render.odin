@@ -68,7 +68,7 @@ RENDER_PORT :: 7970           // the first port tried for the editors measured
 RENDER_TIMEOUT_MS :: 600000
 RENDER_FLY_EVENTS :: 200      // editor.input events per call, within the API_INPUT_EVENTS of the editor
 RENDER_SAVED :: "render-base" // the folder of the shared cache with the measures of the bases, a file per commit
-RENDER_SAVED_VERSION :: 3     // of how a measure is taken and what it holds: a saved one of another version is not read
+RENDER_SAVED_VERSION :: 4     // of how a measure is taken and what it holds: a saved one of another version is not read
 RENDER_SAVED_COST_HOURS :: 24 // a saved base gives the cost only this long after it was measured
 // Frame caps of --fast: fewer profile and capture frames per view for quick checks.
 RENDER_FAST_FRAMES :: 60
@@ -1002,7 +1002,10 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     // The captures come a fixed count of frames after the camera was set,
     // which restarts the jitter of the view: profile.capture runs frames by
     // the clock until they stop getting faster, so the cost is recorded after them.
-    if !headless_step(e,plan.warmup+plan.frames) {m.failure="engine.step failed";return}
+    // The first frame starts the clock of the window at zero, which what moves by
+    // itself draws by (waves, a paused game): each build shows the same time
+    // whatever the views before ran.
+    if _,stepped:=render_call(e,"engine.step",struct{frames:int,seconds:f64}{1,0});!stepped || !headless_step(e,plan.warmup+plan.frames-1) {m.failure="engine.step failed";return}
     Status :: struct {render_width,render_height:int,gpu_memory:struct {used_mb,budget_mb:f64}}
     status:Status
     if status_text,ok:=render_call(e,"engine.status",struct{}{});ok {serial.text_decode(status_text,&status,skip_unknown=true)}

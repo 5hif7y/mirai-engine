@@ -119,10 +119,21 @@ or the measured base FPS, `graphics_base_fps`, is under it, 90% of it while gene
 ## Extension stages
 
 Plugins access rendering strictly through `engine/render` (`extend.odin`, nil-safe headless),
-requesting passes each frame in `@(step="render")` via `frame_pass(renderer, stage, record, user)`
-(max `FRAME_PASS_CAPACITY` = 32, deduped). `Stage_Pass` provides dimensions, eye, unjittered
-view-projection, world key, origin, frame/time/dt, glass side, texture, camera, jitter, and
-history validity.
+requesting nodes each frame in `@(step="render")` via `frame_node(renderer, {stage, name, uses,
+record, user})` (max `FRAME_NODE_CAPACITY` = 32, deduped by stage, record and user; recorded in
+the order asked). `uses` (at most `RENDER_USE_CAPACITY` = 16 `Render_Use`) declares everything
+the node binds; `node_uses_valid` rejects what a stage may not declare. `Stage_Pass` provides
+dimensions, eye, unjittered view-projection, world key, origin, frame/time/dt, glass side,
+texture, camera, jitter, history validity and the uses of the node.
+
+`pass_resource(pass, slot, resource, previous, mip)` is the one binding call, over
+`Render_Resource` tokens: surfaces (`Depth`, `Albedo`, `Normal`, `Emission`, `Motion`,
+`Linear_Depth`, `Direct`, `Instance`, `Glass_Depth`, `Shadow_Atlas`), the stage image (`Image`;
+`Image_Next` in `Post`), `Media`, and `Extension0`..`Extension31` from
+`resource_declare(renderer, name)` (idempotent by name, renderer-wide: the same name is the same
+texture for every plugin, which is how one plugin reads another's). A bind the node did not
+declare is refused and sets the renderer error. Recording order is unchanged by uses (M1 of the
+render graph); they are the data a later scheduler orders by.
 
 ## Stages in frame order
 
@@ -131,20 +142,20 @@ history validity.
 | `Geometry` | 1x/frame / `Geometry` | Deformable vertices: `pass_vertices_begin`, `pass_deformable`, `pass_dispatch`. |
 | `Instances` | Per view pre-cull / `Geometry` | GPU-filled batches: `pass_batch_target` + `batch_instance_write` (`batch_instance.slang`). |
 | `Decal` | Per view / `Geometry` | Pre-resolve after scene decals: `pass_decal_targets`, `pass_decal_begin`, `frame_decal_emission`. |
-| `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, HW rays, probes, `pass_surface_read`, `pass_dynamic_lights_copy`. |
+| `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, HW rays, probes, surfaces via `pass_resource`, `pass_dynamic_lights_copy`. |
 | `Gbuffer` | Per view / `Geometry` | Custom lit geometry (`frame_gbuffer_mesh`, `pass_gbuffer_begin`/`pipeline`, `pass_depth_pyramid`, `pass_rest_write`). |
 | `Mask` | Per view / `Nested` | Nested views: `pass_nested_add`/`faces`, `pass_mask_begin`..`pass_end`. |
-| `Lit` | Per view (no inspect) / `Lit` | RW `rgba16f` opaque image (`pass_image_bind`), `Behind`/`Front` around glass. |
+| `Lit` | Per view (no inspect) / `Lit` | RW `rgba16f` opaque image (`Image`, declared `Write`), `Behind`/`Front` around glass. |
 | `Blend` | Per view (no inspect) / `Transparency` | Forward blend (`pass_blend_begin`, TAA coverage) & distortion (`pass_distortion_begin`), `Behind`/`Front`. |
-| `Post` | Per view (no inspect) / `Output` | Output-size resolved image (`pass_image_write` ping-pong, never in-place). |
+| `Post` | Per view (no inspect) / `Output` | Output-size resolved image: read `Image`, then bind `Image_Next` to write the next (ping-pong, never in-place). |
 | `Effect` | Per `effect_views` | Offscreen UI effects (`pass_blend_begin`, empty depth). |
-| `Custom` | Pipeline-placed | Compute over declared `pass_resource` slots (rejected by `frame_pass`). |
-| `Inspect` | `View_Inspection` | Debug `rgba16f` [0,1] overlay via `pass_image_bind` (rejected by `frame_pass`). |
+| `Custom` | Pipeline-placed | Compute over declared `pass_resource` slots (rejected by `frame_node`). |
+| `Inspect` | `View_Inspection` | Debug `rgba16f` [0,1] overlay via `Image` (`View_Inspection.uses`; rejected by `frame_node`). |
 
 ## Restrictions of the `pass_*`
 
 - `pass_params` and `pass_upload` return `false` on frame-memory exhaustion (skip draw).
-- `pass_surface_read(..., .Instance)` returns `instance + 1` only when shaders declare
+- `pass_resource(..., .Instance)` returns `instance + 1` only when shaders declare
   `//! mirai needs instance_ids` (else 0).
 - Single writers: `instance_wet_set` -> `water`; `colors_load`/`instance_colors_set` -> `paint`.
 - Renderer rebinds scene tables after each stage; plugins own no GPU objects (`pass_timestamp`
@@ -152,8 +163,8 @@ history validity.
 
 | Resource | API & capacity | Lifecycle & rules |
 | --- | --- | --- |
-| View texture | `pass_texture` / `_sample` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array, 3D, mips, `history` (`kept` false on cut/first/skip); freed after 1 idle frame. |
-| View media | `MEDIA_TEXTURE`, `pass_media`, `view_media`, `media_over` | Written in `Lit` by `fog`; sampled by `Blend` and forward blends (`SLOT_MEDIA`). |
+| View texture | `resource_declare` + `pass_texture_shape` (node declares it `Write`), bound by `pass_resource` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array, 3D, mips, `history` (`kept` false on cut/first/skip); freed after 1 idle frame; `pass_resource` is false while no node made it this frame. |
+| View media | `Render_Resource.Media`, `pass_media`, `view_media`, `media_over` | Made in `Lit` by `fog`; sampled by `Blend` and forward blends (`SLOT_MEDIA`). |
 | World buffer | `pass_buffer` / `_write` / `_fill` / `_held` (64) | Persists per `world` until `buffer_release` in `release`; supports indirect args. |
 | Dynamic texture | `texture_add_dynamic` / `pass_texture_copy` ([dynamic](scene.md#dynamic-textures)) | Plugin-owned; transaction to create/resize; `texture_remove` in `release`. |
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |

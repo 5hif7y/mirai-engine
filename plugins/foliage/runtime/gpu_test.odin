@@ -86,7 +86,7 @@ view_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: [3]
 	for _ in 0 ..< frames {
 		test_world_settle(&f.world)
 		trample_draw(&f.resident, core.read(&f.world.benders), core.read(&f.world.volumes), core.read(&f.world.worlds), core.FRAME_TIME_DEFAULT, {}, &f.renderer)
-		render.frame_pass(&f.renderer, .Mask, foliage_wind_record, &f.resident)
+		render.frame_node(&f.renderer,{stage=.Mask,name="foliage wind",record=foliage_wind_record,user=&f.resident})
 		// Wide enough that the levels of the sun near the eye are not its coarsest.
 		floor := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {600, 1, 600}}), tint = {0.05, 0.05, 0.05}}
 		gpu.scene_set_environment(&f.renderer, {direction = -sun, color = {1, 1, 1}, illuminance = illuminance, indirect = 1, scattering = 1, enabled = illuminance > 0}, {sky = {0.4, 0.5, 0.6}})
@@ -664,8 +664,8 @@ an_impostor_another_hides_is_not_drawn_and_shows_when_it_moves :: proc(t: ^testi
 	camera := gpu.Camera{position = {0, 1, 6}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	center := proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: int) -> (color: [3]i32, ok: bool) {
 		for _ in 0 ..< frames {
-			render.frame_pass(&f.renderer, .Gbuffer, foliage_impostors_record, &f.resident)
-			render.frame_pass(&f.renderer, .Gbuffer, impostor_draws_read)
+			render.frame_node(&f.renderer,{stage=.Gbuffer,name="foliage impostors",record=foliage_impostors_record,user=&f.resident})
+			render.frame_node(&f.renderer,{stage=.Gbuffer,name="impostor draws read",record=impostor_draws_read})
 			floor := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.05, 0.05, 0.05}}
 			// A sun that lights them from the first frame, whatever probes the light of the sky has reached.
 			gpu.scene_set_environment(&f.renderer, {direction = {-0.3, 1, 0.6}, color = {1, 1, 1}, illuminance = 3, enabled = true}, {sky = {0.4, 0.5, 0.6}})

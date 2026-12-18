@@ -215,7 +215,7 @@ float sun_level_inner(Shadow_Map m) {
 }
 
 #ifdef SUN_SHADOW_SLOT
-// Sun levels of the view (render.Surface_Source.Shadow_Atlas).
+// Sun levels of the view (render.Render_Resource.Shadow_Atlas).
 [[vk::binding(SUN_SHADOW_SLOT, 0)]] Texture2D<float4> view_shadow_atlas : register(MIRAI_REGISTER(t, SUN_SHADOW_SLOT), space0);
 
 // How far along map m the blocker a texel of it holds lies; false past its

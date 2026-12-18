@@ -122,8 +122,8 @@ scales with samples, never light count):
   and <= 0.25 m (reads full depth, not depth pyramid, so grass blades stay grounded).
 - **Tiles (`direct_maps`):** Indirectly dispatches 8x8 ray tiles (16x16 SW) and 64x64 spread
   blocks only where points need rays or wide filters; unsampled tiles keep `direct_maps` output.
-  Extensions sample the atlas via `erender.pass_surface_read(pass, slot, .Shadow_Atlas)` +
-  `shadow_maps.slang` (`sun_shadow_seen` returns -1 without levels).
+  Extensions sample the atlas via `erender.pass_resource(pass, slot, .Shadow_Atlas)` (declared in
+  the node's uses) + `shadow_maps.slang` (`sun_shadow_seen` returns -1 without levels).
 
 ## The shadow atlas
 

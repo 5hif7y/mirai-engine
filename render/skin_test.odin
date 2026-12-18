@@ -791,7 +791,7 @@ gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
     palette[1][1,3]=1.25
     testing.expect(t,skin_update(r,pose,palette[:],true))
     cc:=Chained_Check{pose=pose}
-    testing.expect(t,frame_pass(r,.Geometry,chained_pass,&cc))
+    testing.expect(t,frame_node(r,{stage=.Geometry,name="chained_pass",record=chained_pass,user=&cc}))
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     // Skin ran first in poses_record, so pass_pose_dirty is true AND pass_deformable hands input == written!
     testing.expect(t,cc.saw_dirty && cc.input_equals_written && cc.saw_count==u32(len(rest)) && cc.ran==1,"external deformer sees skin dirty and chains in-place (input == written)")
@@ -821,7 +821,7 @@ gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
     testing.expect(t,pose_skin_detach(r,pose))
     testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2}))
     cc2:=Chained_Check{pose=pose}
-    testing.expect(t,frame_pass(r,.Geometry,chained_pass,&cc2))
+    testing.expect(t,frame_node(r,{stage=.Geometry,name="chained_pass",record=chained_pass,user=&cc2}))
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     testing.expect(t,cc2.saw_dirty && !cc2.input_equals_written && cc2.saw_count==u32(len(rest)) && cc2.ran==1,"after skin detach, external deformer reads rest_word (input != written)")
     testing.expect(t,pose_remove(r,pose))

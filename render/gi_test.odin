@@ -152,7 +152,7 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		r := f.renderer
 		shift := distance
 		for _ in 0 ..< frames {
-			if distance > 0 {testing.expect(t, frame_pass(r, .Mask, mask, rawptr(&shift)))}
+			if distance > 0 {testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", record = mask, user = rawptr(&shift)}))}
 			if !testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = .Lighting}}), r.error) {return}
 			free_all(context.temp_allocator)
 		}
@@ -2105,14 +2105,14 @@ probe_visibility_keeps_small_weights :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	draw :: proc(s: ^Stage_Pass, user: rawptr) {
 		pipeline := pass_stage_pipeline(s, {stage = .Lit, shader = "probe_weights", name = "probe weights"})
-		if pipeline == 0 || !pass_image_bind(s, 0) {return}
+		if pipeline == 0 || !pass_resource(s, 0, .Image) {return}
 		pass_pipeline(s, pipeline)
 		weights := [4]f32{1, 1e-9, 1e-17, 1}
 		if pass_params(s, &weights, size_of(weights)) {pass_dispatch(s, 3)}
 	}
 	r := f.renderer
 	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = UNIT_EXPOSURE}
-	if !testing.expect(t, frame_pass(r, .Lit, draw, nil)) {return}
+	if !testing.expect(t, frame_node(r, {stage = .Lit, name = "draw", uses = {{resource = .Image, access = .Write}}, record = draw})) {return}
 	if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
 	image: [16 * 16][4]f16
 	if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image[:]))) {return}

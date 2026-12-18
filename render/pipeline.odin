@@ -28,11 +28,13 @@ Render_Stage :: enum u8 {
 	Output,       // PostProcess stack, tonemap, selection outline and what is drawn over the image
 }
 
-// What the passes of a pipeline read and write. Custom0 to Custom47 are made
-// by the pipeline that declares them, for each view drawn with it. Where the
-// linear depth is empty (nothing drawn), Albedo, Normal, Emission and
-// Reflectance hold nothing defined; the motion there is 0.
+// What the passes of a pipeline and the nodes of extensions (frame_node) read
+// and write. Custom0 to Custom47 are made by the pipeline that declares them,
+// for each view drawn with it. Where the linear depth is empty (nothing
+// drawn), Albedo, Normal, Emission and Reflectance hold nothing defined; the
+// motion there is 0. Those after Custom47 are of nodes alone (pass_resource).
 Render_Resource :: enum u8 {
+	None,
 	Depth,        // the depth buffer, reversed (1 nearest): stages write it, a custom pass reads it
 	Exposure,     // the buffer of the exposure of the view (Gpu_Exposure), as the Output stage of the frame before left it
 	Albedo,       // base color, metallic in alpha
@@ -57,8 +59,19 @@ Render_Resource :: enum u8 {
 	Custom24, Custom25, Custom26, Custom27, Custom28, Custom29, Custom30, Custom31,
 	Custom32, Custom33, Custom34, Custom35, Custom36, Custom37, Custom38, Custom39,
 	Custom40, Custom41, Custom42, Custom43, Custom44, Custom45, Custom46, Custom47,
+	Instance,     // the instance that drew each pixel + 1 (R32 uint; 0: none, or a surface of the Gbuffer stage) while the shaders in use ask for it (`//! mirai needs instance_ids`); 0 everywhere without
+	Glass_Depth,  // in Lit and Blend, the linear depth of the nearest layer of glass (0 where there is none): a pass behind it draws only behind, one in front only in front
+	Shadow_Atlas, // the depth of the shadow maps of the view
+	Image,        // Lit and Inspect: the image of the view to read and write (rgba16f), as pass_resource tells; Post: the image so far, to read
+	Image_Next,   // Post: the next image, to write, which is the image from then on (pass_resource)
+	Media,        // the media of the view (media.odin), which the extension that has media writes in Lit
+	Extension0, Extension1, Extension2, Extension3, Extension4, Extension5, Extension6, Extension7,
+	Extension8, Extension9, Extension10, Extension11, Extension12, Extension13, Extension14, Extension15,
+	Extension16, Extension17, Extension18, Extension19, Extension20, Extension21, Extension22, Extension23,
+	Extension24, Extension25, Extension26, Extension27, Extension28, Extension29, Extension30, Extension31,
 }
 
+// Write: the pass or node writes it, and may read what it wrote.
 Render_Access :: enum u8 {Read, Write}
 
 Render_Use :: struct {
@@ -314,7 +327,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 			return fail(buffer, "render pipeline: custom pass %s declares %d uses; it needs between 1 and %d", pass.name, len(pass.uses), RENDER_USE_CAPACITY)
 		}
 		for use in pass.uses {
-			if int(use.resource) > int(Render_Resource.Custom47) {return fail(buffer, "render pipeline: custom pass %s uses an unknown resource", pass.name)}
+			if use.resource == .None || int(use.resource) > int(Render_Resource.Custom47) {return fail(buffer, "render pipeline: custom pass %s uses an unknown resource", pass.name)}
 			if use.resource >= .Custom0 && custom_index(use.resource) not_in plan.declared {
 				return fail(buffer, "render pipeline: custom pass %s uses %v, which the pipeline does not declare in resources", pass.name, use.resource)
 			}
@@ -725,7 +738,7 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 	}
 	shown := [2]u32{p.t.output_width, p.t.output_height} if late else {p.t.resolved_width, p.t.resolved_height}
 	s := Stage_Pass{
-		stage = .Custom, pass = p, width = p.t.width, height = p.t.height, eye = p.frame.eye, view_projection = p.unjittered, uses = pass.uses[:pass.use_count],
+		stage = .Custom, pass = p, width = p.t.width, height = p.t.height, eye = p.frame.eye, view_projection = p.unjittered, uses = pass.uses[:pass.use_count], name = name,
 		origin = p.r.origin,
 		output_width = shown.x, output_height = shown.y,
 		jitter = p.jitter, previous_jitter = p.view.prev_jitter, jitter_phases = p.jitter_phases,
@@ -741,34 +754,10 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 	if .Taa in writes {p.shown = p.t.taa[p.current]} else if .Display in writes {p.shown = p.t.display}
 }
 
-// Binds a resource a pass of a pipeline declared at a slot of the pass
-// (CUSTOM_PASS_SLOTS): a texture it reads, or one or a buffer it writes; of
-// a texture with mips, one of them to write, or all of them to read (-1).
-// False when the pass did not declare it that way.
-pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, previous := false, mip: i32 = -1) -> bool {
-	binding, ok := pass_slot(s, slot)
-	if s.stage != .Custom || !ok {return false}
-	if _, use := custom_pass_use(s, resource, previous); use {
-		texture, buffer := pass_resource_of(s.pass, resource, previous)
-		if texture != 0 {rhi.cmd_bind_texture(s.pass.cmd, binding, texture, mip); return true}
-		if buffer != 0 {rhi.cmd_bind_buffer(s.pass.cmd, binding, buffer); return true}
-	}
-	return false
-}
-
-// How the pass declared a resource.
-@(private)
-custom_pass_use :: proc(s: ^Stage_Pass, resource: Render_Resource, previous: bool) -> (Render_Access, bool) {
-	for use in s.uses {
-		if use.resource == resource && use.previous == previous {return use.access, true}
-	}
-	return .Read, false
-}
-
 // Zeroes a resource of the pipeline the pass declares it writes: a texture's
 // first mip, or a buffer. False for another.
 pass_clear :: proc(s: ^Stage_Pass, resource: Render_Resource) -> bool {
-	access, used := custom_pass_use(s, resource, false)
+	access, used := pass_use(s, resource, false)
 	if s.stage != .Custom || resource < .Custom0 || !used || access != .Write {return false}
 	texture, buffer := pass_resource_of(s.pass, resource, false)
 	if texture != 0 {clear_textures(s.pass.cmd, texture)}
@@ -781,7 +770,7 @@ pass_clear :: proc(s: ^Stage_Pass, resource: Render_Resource) -> bool {
 // is written once, while !history. False when they do not fit in the buffer
 // or in the memory of the frame.
 pass_resource_write :: proc(s: ^Stage_Pass, resource: Render_Resource, offset: u64, data: rawptr, size: int) -> bool {
-	access, used := custom_pass_use(s, resource, false)
+	access, used := pass_use(s, resource, false)
 	if s.stage != .Custom || resource < .Custom0 || !used || access != .Write || data == nil || size <= 0 {return false}
 	_, buffer := pass_resource_of(s.pass, resource, false)
 	if buffer == 0 || offset + u64(size) > rhi.buffer_size(s.pass.r.device, buffer) {return false}

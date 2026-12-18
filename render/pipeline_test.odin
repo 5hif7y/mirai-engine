@@ -531,3 +531,72 @@ ui_pipelines_isolate_previews_and_programs :: proc(t: ^testing.T) {
 	r.ui_only = true
 	testing.expect(t, pipeline_later(r, .Ui_Thumbnail) && !pipeline_later(r, .Ui))
 }
+
+// A node declares all it reads and writes, and its passes bind those alone:
+// what a stage may declare, the names of the textures extensions share, and
+// a bind or a texture the node did not declare refused with an error.
+@(test)
+frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	shared := resource_declare(r, "test shared")
+	testing.expect(t, shared == .Extension0 && resource_declare(r, "test shared") == shared && resource_declare(r, "test other") == .Extension1)
+	testing.expect_value(t, resource_declare(r, ""), Render_Resource.None)
+	Case :: struct {stage: Frame_Stage, use: Render_Use, valid: bool}
+	cases := [?]Case{
+		{.Lit, {resource = .Linear_Depth}, true},
+		{.Gbuffer, {resource = .Shadow_Atlas}, true},
+		{.Lit, {resource = .Normal, access = .Write}, false},
+		{.Lit, {resource = .Direct, previous = true}, false},
+		{.Lit, {resource = .Image, access = .Write}, true},
+		{.Inspect, {resource = .Image}, true},
+		{.Post, {resource = .Image}, true},
+		{.Post, {resource = .Image, access = .Write}, false},
+		{.Blend, {resource = .Image}, false},
+		{.Post, {resource = .Image_Next, access = .Write}, true},
+		{.Lit, {resource = .Image_Next, access = .Write}, false},
+		{.Lit, {resource = .Media, access = .Write}, true},
+		{.Blend, {resource = shared, previous = true}, true},
+		{.Post, {resource = .Extension2}, false},
+		{.Lit, {resource = .Taa}, false},
+		{.Lit, {resource = .Custom0}, false},
+		{.Lit, {resource = .None}, false},
+	}
+	record :: proc(s: ^Stage_Pass, user: rawptr) {}
+	for c in cases {
+		r.error = ""
+		testing.expectf(t, node_uses_valid(r, c.stage, "test", {c.use}) == c.valid, "%v %v", c.stage, c.use)
+		testing.expectf(t, (r.error != "") == !c.valid, "%v %v: error %q", c.stage, c.use, r.error)
+		testing.expect_value(t, frame_node(r, {stage = c.stage, uses = {c.use}, record = record}), c.valid && c.stage != .Inspect)
+		r.node_count = 0
+	}
+	many: [RENDER_USE_CAPACITY + 1]Render_Use
+	for &use in many {use.resource = .Linear_Depth}
+	testing.expect(t, node_uses_valid(r, .Lit, "test", many[:RENDER_USE_CAPACITY]) && !node_uses_valid(r, .Lit, "test", many[:]))
+	// Asked again, a node is asked once; its uses are kept.
+	uses := []Render_Use{{resource = .Image, access = .Write}, {resource = shared, access = .Write}}
+	testing.expect(t, frame_node(r, {stage = .Lit, name = "test node", uses = uses, record = record}) && frame_node(r, {stage = .Lit, record = record}))
+	testing.expect(t, r.node_count == 1 && r.nodes[0].use_count == 2 && string(r.nodes[0].name[:r.nodes[0].name_size]) == "test node")
+	testing.expect(t, !frame_node(r, {stage = .Lit}) && !frame_node(r, {stage = .Custom, record = record}) && !frame_node(r, {stage = .Inspect, record = record}))
+	for _ in 1 ..< FRAME_NODE_CAPACITY {testing.expect(t, frame_node(r, {stage = .Blend, record = record, user = rawptr(uintptr(r.node_count))}))}
+	testing.expect(t, !frame_node(r, {stage = .Blend, record = record, user = r}))
+	// The binds of its passes: what it did not declare is an error, what it did binds nothing without a view.
+	p := Pass{r = r}
+	s := Stage_Pass{stage = .Lit, pass = &p, uses = r.nodes[0].uses[:r.nodes[0].use_count], name = "test node"}
+	r.error = ""
+	testing.expect(t, !pass_resource(&s, 0, .Image) && r.error == "")
+	testing.expect(t, !pass_resource(&s, 0, .Albedo) && strings.contains(r.error, "test node"))
+	r.error = ""
+	testing.expect(t, !pass_resource(&s, 0, shared, previous = true) && r.error != "")
+	r.error = ""
+	testing.expect(t, !pass_resource(&s, 10, .Image) && r.error == "", "past the slots of the stage")
+	ok, _ := pass_texture_shape(&s, {resource = shared, format = .R32_Float, width = 4, height = 4})
+	testing.expect(t, !ok && r.error == "", "no view")
+	ok, _ = pass_texture_shape(&s, {resource = .Media, format = .R32_Float, width = 4, height = 4})
+	testing.expect(t, !ok && r.error != "", "Media is not declared")
+	// Its names fill Extension0 to Extension31.
+	for at in 2 ..< EXTENSION_RESOURCE_CAPACITY {testing.expect(t, resource_declare(r, fmt.tprintf("test %d", at)) == Render_Resource(int(Render_Resource.Extension0) + at))}
+	r.error = ""
+	testing.expect(t, resource_declare(r, "test past") == .None && r.error != "")
+	testing.expect_value(t, resource_declare(r, "test shared"), shared)
+}

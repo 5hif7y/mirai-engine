@@ -13,10 +13,12 @@ import "mirai:std/base"
 // renderer nor the RHI: all it does to a frame is here.
 //
 // In its render step of each frame it asks for the pipelines of its stages
-// (stage_pipeline) and for its passes (frame_pass). The procedure of a pass
-// records it with the pass_ procedures, through the Pass it is given. The
-// renderer keeps the pipelines, the textures of each view a pass asks for
-// (pass_texture) and the buffers of each world (pass_buffer), and the rows of
+// (stage_pipeline) and for its nodes (frame_node), each with all it reads and
+// writes. The procedure of a node records its passes with the pass_
+// procedures, through the Pass it is given, and binds what it declared alone
+// (pass_resource). The renderer keeps the pipelines, the textures of each view
+// a node makes (resource_declare, pass_texture_shape) and the buffers of each
+// world (pass_buffer), and the rows of
 // a pass go in the memory of the frame (pass_upload, pass_rows_upload): a
 // plugin owns nothing of the GPU. It lets go of the buffers of a world when
 // the world goes (buffer_release).
@@ -34,7 +36,7 @@ EXTENSION_BUFFER_CAPACITY :: gpu.EXTENSION_BUFFER_CAPACITY
 Pass_Rows :: gpu.Pass_Rows
 Pass_Indices :: gpu.Pass_Indices
 Glass_Side :: gpu.Glass_Side
-Surface_Source :: gpu.Surface_Source
+Node_Desc :: gpu.Node_Desc
 Decal_Targets :: gpu.Decal_Targets
 Blend_Mode :: rhi.Blend_Mode
 Program :: gpu.Program
@@ -73,6 +75,7 @@ Render_Stage :: gpu.Render_Stage
 Render_Resource :: gpu.Render_Resource
 Render_Resource_Desc :: gpu.Render_Resource_Desc
 Render_Use :: gpu.Render_Use
+RENDER_USE_CAPACITY :: gpu.RENDER_USE_CAPACITY
 Render_Access :: gpu.Render_Access
 Render_Size :: gpu.Render_Size
 Render_Jitter :: gpu.Render_Jitter
@@ -159,12 +162,21 @@ antialiasing_offered :: proc(renderer:^Renderer) -> []Antialiasing_Desc {
     return renderer!=nil?gpu.renderer_antialiasing(renderer):nil
 }
 
-// Asks the next frame to call `record` at a stage: every view for Decal,
-// Mask and Lit, once for Geometry. False without room for another pass, and for
-// Inspect: the pass of a mode of inspection goes in the view that shows it,
-// which the editor names (editor.view_mode_declare).
-frame_pass :: proc(renderer:^Renderer,stage:Stage,record:Stage_Proc,user:rawptr=nil) -> bool {
-    return renderer!=nil && gpu.frame_pass(renderer,stage,record,user)
+// Asks the next frame to call `record` at a stage with what it reads and
+// writes (Node_Desc.uses): every view for Instances, Gbuffer, Decal, Mask,
+// Lit, Blend and Post, once for Geometry and Simulate. False without room for
+// another node, for uses it may not declare, and for Inspect: the pass of a
+// mode of inspection goes in the view that shows it, which the editor names
+// (editor.view_mode_declare).
+frame_node :: proc(renderer:^Renderer,desc:Node_Desc) -> bool {
+    return renderer!=nil && gpu.frame_node(renderer,desc)
+}
+
+// The resource of the textures plugins keep in each view under a name, the
+// same for each plugin that declares it: one writes it, another reads it.
+// None without a renderer or room for another name.
+resource_declare :: proc(renderer:^Renderer,name:string) -> Render_Resource {
+    return renderer!=nil?gpu.resource_declare(renderer,name):.None
 }
 
 // Tells the next frame that the eye of its camera (that of the View of the
@@ -206,11 +218,7 @@ pass_nested_add :: gpu.pass_nested_add
 pass_mask_begin :: gpu.pass_mask_begin
 pass_decal_begin :: gpu.pass_decal_begin
 pass_decal_targets :: gpu.pass_decal_targets
-pass_surface_read :: gpu.pass_surface_read
-pass_image_bind :: gpu.pass_image_bind
-pass_image_write :: gpu.pass_image_write
-pass_texture :: gpu.pass_texture
-pass_texture_sample :: gpu.pass_texture_sample
+pass_texture_shape :: gpu.pass_texture_shape
 pass_vertices_begin :: gpu.pass_vertices_begin
 pass_deformable :: gpu.pass_deformable
 pass_pose_dirty :: gpu.pass_pose_dirty

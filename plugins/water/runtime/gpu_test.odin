@@ -818,7 +818,7 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
 		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
-		erender.frame_pass(&f.renderer, .Geometry, record, rawptr(&read))
+		erender.frame_node(&f.renderer,{stage=.Geometry,name="record",record=record,user=rawptr(&read)})
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, ..f.app.extras.instances[:])
@@ -927,7 +927,7 @@ surface_heights :: proc(t: ^testing.T, f: ^Gpu_Fixture, desc: phys.Fluid_Desc, r
 		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_surface_test", name = "water surface test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
-		erender.frame_pass(&f.renderer, .Geometry, surface_run_record, run)
+		erender.frame_node(&f.renderer,{stage=.Geometry,name="surface run",record=surface_run_record,user=run})
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, ..f.app.extras.instances[:])
@@ -1065,7 +1065,7 @@ the_surface_reflects_as_fresnel_says :: proc(t: ^testing.T) {
 	for _ in 0 ..< 4 {
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_fresnel_test", name = "water fresnel test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
-		erender.frame_pass(&f.renderer, .Geometry, fresnel_run_record, &run)
+		erender.frame_node(&f.renderer,{stage=.Geometry,name="fresnel run",record=fresnel_run_record,user=&run})
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
 	}
 	rhi.device_wait_idle(f.device)
@@ -1370,7 +1370,7 @@ ocean_foam_after :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera, away: gpu.Camer
 	core.queue_clear(&f.media.queue)
 	phys.test_step(&f.world.physics, &f.host, 0)
 	water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
-	erender.frame_pass(&f.renderer, .Geometry, record, rawptr(&read))
+	erender.frame_node(&f.renderer,{stage=.Geometry,name="record",record=record,user=rawptr(&read)})
 	host.assets_commit(&f.assets)
 	instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 	append(&instances, ..f.app.extras.instances[:])

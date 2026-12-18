@@ -2,7 +2,6 @@ package render
 
 import gpu "mirai:render"
 
-MEDIA_TEXTURE :: gpu.MEDIA_TEXTURE
 MEDIA_DISTANCE :: gpu.MEDIA_DISTANCE
 MEDIA_FAR_REACH :: gpu.MEDIA_FAR_REACH
 MEDIA_SLICE_SCALE :: gpu.MEDIA_SLICE_SCALE

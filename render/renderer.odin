@@ -613,7 +613,7 @@ View_State :: struct {
 	resources_size:[6]u32, // the sizes of the targets the resources were made for
 	resources_made:bool, // some resource of that pipeline was made in this frame: those with history hold nothing of the frame before
 	resources_frames:u32, // the frames drawn since its resources hold a history
-	extension_textures:[EXTENSION_TEXTURE_CAPACITY]Extension_Texture, // of pass_texture
+	extension_textures:[EXTENSION_TEXTURE_CAPACITY]Extension_Texture, // of pass_texture_shape
 	prev_view_proj:Mat4, // from prev_eye, as Gpu_Frame.prev_view_proj
 	prev_eye:Vec3,
 	prev_jitter:Vec2,
@@ -770,8 +770,9 @@ Renderer :: struct {
 	shared_targets:  [SHARED_TARGET_CAPACITY]Shared_Target, // the targets of a frame of the views (targets_frame)
 	transients:      [TRANSIENT_HEAP_CAPACITY]Transient_Heap, // the heaps of the targets of a frame the stages of the views share (targets.odin)
 	shadow_state:    rhi.Buffer, // Gpu_Cull_State for the sun levels
-	passes:          [FRAME_PASS_CAPACITY]Frame_Pass, // what extensions record in the next frame
-	pass_count:      int,
+	nodes:           [FRAME_NODE_CAPACITY]Frame_Node, // what extensions record in the next frame (frame_node)
+	node_count:      int,
+	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
 	solid_top_count: int,

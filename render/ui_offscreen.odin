@@ -286,8 +286,10 @@ effect_views_record :: proc(p:^Pass,views:[]Effect_View) {
         t:=Targets{width=target.size.x,height=target.size.y,display=target.hdr,reactive=target.coverage,depth=target.depth,linear_depth=target.empty}
         p.t,p.glass,p.blended=&t,.All,true
         s:=Stage_Pass{stage=.Effect,width=t.width,height=t.height,eye=f.eye,view_projection=view_proj,camera=camera,world=r.world_key,frame=r.frame,time=r.time,pass=p,texture=view.texture}
-        for pass in r.passes[:r.pass_count] {
-            if pass.stage==.Effect {pass.record(&s,pass.user)}
+        for &node in r.nodes[:r.node_count] {
+            if node.stage!=.Effect {continue}
+            s.uses,s.name=node.uses[:node.use_count],string(node.name[:node.name_size])
+            node.record(&s,node.user)
         }
         resolve:=rhi.Render_Pass_Desc{color_count=1,name="effect view resolve"}
         resolve.colors[0]={texture=target.ldr,load=.Dont_Care,store=.Store}

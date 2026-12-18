@@ -48,8 +48,8 @@ particles_volumes :: proc(pass:^erender.Pass,user:rawptr) {
     media:=erender.pass_media(pass,MEDIA_SLOT)
     erender.pass_blend_begin(pass,"particle volumes")
     pool_bind_frame(pass,sync)
-    erender.pass_surface_read(pass,7,.Linear_Depth)
-    erender.pass_surface_read(pass,8,.Glass_Depth)
+    erender.pass_resource(pass,7,.Linear_Depth)
+    erender.pass_resource(pass,8,.Glass_Depth)
     erender.pass_pipeline(pass,sync.pipelines.volume)
     Params :: struct {volume,pass:u32,pad:[2]u32,media:erender.Media_Grid}
     for draw in draws[:count] {

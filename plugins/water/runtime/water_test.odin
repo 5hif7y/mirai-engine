@@ -286,9 +286,9 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
         // pattern, repeating as the detail waves do; no other medium does.
         patterned:=0
         for m in media.queue.items {
-            if m.pattern.texture.name=="" {continue}
+            if m.pattern.texture.width==0 {continue}
             patterned+=1
-            testing.expectf(t,m.pattern.side==DETAIL_SIZE && m.pattern.depths==CAUSTIC_DEPTHS && m.pattern.texture==caustic_pattern_desc(),"%s: the shafts read the caustic pattern",c.name)
+            testing.expectf(t,m.pattern.side==DETAIL_SIZE && m.pattern.depths==CAUSTIC_DEPTHS && m.pattern.texture==caustic_pattern_desc(&state),"%s: the shafts read the caustic pattern",c.name)
         }
         testing.expectf(t,patterned==(state.caustic && c.given>0 && c.media[0].body>=0?1:0),"%s: %d media lit by the caustics",c.name,patterned)
         testing.expectf(t,len(media.queue.items)==c.given,"%s: %d media, not %d",c.name,len(media.queue.items),c.given)
@@ -351,10 +351,10 @@ the_shafts_of_a_water_read_its_caustics_as_the_light_under_it :: proc(t:^testing
         if !testing.expectf(t,len(media.queue.items)==1,"%s: one medium",c.name) {continue}
         p:=media.queue.items[0].pattern
         if !c.patterned {
-            testing.expectf(t,p.texture.name=="","%s: the shafts are even",c.name)
+            testing.expectf(t,p.texture.width==0,"%s: the shafts are even",c.name)
             continue
         }
-        testing.expectf(t,p.texture==caustic_pattern_desc() && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
+        testing.expectf(t,p.texture==caustic_pattern_desc(&state) && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
     }
 }
 

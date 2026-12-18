@@ -79,9 +79,15 @@ change (never inside parallel subagents):
   Editors ignore machine presets (`project.SETTINGS_NO_MACHINE_ENV`).
 - **Metrics & verdicts (`tools/mirai/render.odin`):** Median/p95 frame/GPU/CPU/pass times, still
   luma MAE + worst block (boiling), mean luminance vs base and art-direction `luma`, trail/mottle,
-  and side-by-side diffs. Cost regressions auto-repeat in fresh alternating sessions before failing
-  (exit 1 on regression or unmeasured view). `mirai render compare <base.json> <report.json>`
-  re-evaluates saved reports.
+  and side-by-side diffs.
+- **Visual gate (FLIP):** after its captures each view is captured alone with `hdr`
+  (`<view>-scene.png` and `.exr`) and compared with the base by HDR-FLIP (LDR-FLIP of the PNGs
+  when a build wrote no EXR). Verdicts `flip` (mean) and `flip_p99` (error 1 % of pixels pass)
+  fail past `RENDER_FLIP_MEAN` / `RENDER_FLIP_P99`, or a view's own `"flip": {"mean": M, "p99":
+  P}` in `render_check.mirai` (raise it only for views whose GI or particles differ between two
+  captures of one build); a failing view writes `<view>-<WxH>-flip.png` (magma) beside the report.
+  Cost regressions auto-repeat in fresh alternating sessions before failing (exit 1 on regression or
+  unmeasured view). `mirai render compare <base.json> <report.json>` re-evaluates saved reports.
 - **Saved base & flags:** Clean base runs cache in `RENDER_SAVED` (quality permanent; cost valid
   for `RENDER_SAVED_COST_HOURS` as filter, `--fresh-base` bypasses). `--fast` caps capture/profile
   frames (`RENDER_FAST_FRAMES` 60) while keeping full GI/TAA settle (for batch integration);

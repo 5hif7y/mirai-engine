@@ -1,10 +1,12 @@
 package main
 
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 import img "mirai:cook/image"
+import "mirai:cook/movie"
 import "mirai:std/base"
 
 @(private="file")
@@ -490,4 +492,74 @@ headless_command_asks_for_native_resolution_only_when_told :: proc(t:^testing.T)
     older:=headless_command("editor","demo",7990,{1440,900},false)
     testing.expect(t,!slice.contains(older[:],"--native-resolution"))
     testing.expect_value(t,len(native),len(older)+1)
+}
+
+// The scene alone of each view against that of the base: HDR-FLIP where both
+// kept the image before the tonemap, FLIP of the PNGs where one did not, a
+// view past a limit of its own fails with its error map beside the report,
+// and one without a capture in the base is not compared.
+@(test)
+render_flip_judges_the_scene_of_each_view_against_the_base :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"render-flip")
+    if folder=="" {return}
+    W,H :: 64,48
+    write :: proc(t:^testing.T,folder,name:string,scale:f32,exr:bool) -> string {
+        pixels:=make([]u8,W*H*4)
+        linear:=make([]f32,W*H*4)
+        for y in 0..<H {
+            for x in 0..<W {
+                at:=(y*W+x)*4
+                v:=[3]f32{f32(x)/W,f32(y)/H,0.5}*scale
+                for c in 0..<3 {linear[at+c],pixels[at+c]=v[c],u8(min(v[c],1)*255)}
+                linear[at+3],pixels[at+3]=1,255
+            }
+        }
+        png:=join(folder,fmt.tprintf("%s.png",name))
+        testing.expect_value(t,img.image_write(png,{pixels=pixels,width=W,height=H}),img.Error.None)
+        if exr {testing.expect_value(t,movie.exr_write(join(folder,fmt.tprintf("%s.exr",name)),linear,W,H),movie.Error.None)}
+        return png
+    }
+    scene :: proc(view,image:string,limit:=Render_Flip_Limit{RENDER_FLIP_MEAN,RENDER_FLIP_P99}) -> Render_Measure {
+        m:=measured(view,2,0.04,0.1)
+        m.scene_image,m.flip.limit=image,limit
+        return m
+    }
+    report:Render_Report
+    head:=Render_Run{name="head"}
+    before:=Render_Run{name="base"}
+    reference:=write(t,folder,"reference",1,true)
+    append(&before.measures,scene("same",reference),scene("darker",reference),scene("lenient",reference),scene("png",write(t,folder,"png-base",1,false)),scene("missing",""))
+    append(&head.measures,scene("same",write(t,folder,"same",1,true)),scene("darker",write(t,folder,"darker",0.6,true)),scene("lenient",write(t,folder,"lenient",0.6,true),{0.5,0.9}),scene("png",write(t,folder,"png-head",0.6,true)),scene("missing",reference))
+    append(&report.runs,head,before)
+    render_flip(&report,folder)
+    render_judge(&report)
+    Case :: struct {view,metric:string,failed:bool,note:string}
+    cases:=[]Case{
+        {"same","flip",false,"HDR"},
+        {"same","flip_p99",false,"HDR"},
+        {"darker","flip",true,"HDR, error map "},
+        {"darker","flip_p99",true,"HDR, error map "},
+        {"lenient","flip",false,"HDR"},
+        {"png","flip",true,"LDR, error map "},
+        {"png","flip_p99",true,"LDR, error map "},
+        {"missing","flip",false,"the base has no capture of the scene alone"},
+    }
+    for c in cases {
+        v,found:=judged(report,c.view,c.metric)
+        testing.expectf(t,found && v.failed==c.failed && strings.has_prefix(v.note,c.note),"%s %s: %v",c.view,c.metric,v)
+    }
+    same,_:=judged(report,"same","flip")
+    testing.expectf(t,same.head==0 && same.base==RENDER_FLIP_MEAN,"identical scenes: %v",same)
+    testing.expect(t,os.is_file(join(folder,"darker-1440x900-flip.png")) && os.is_file(join(folder,"png-1440x900-flip.png")),"the error maps of the views that failed")
+    testing.expect(t,!os.is_file(join(folder,"same-1440x900-flip.png")) && !os.is_file(join(folder,"lenient-1440x900-flip.png")),"no error map of the views that passed")
+    testing.expect_value(t,report.regressions,4)
+    lines:=render_summary(report)
+    testing.expectf(t,strings.contains(lines[0],"REGRESSION darker 1440x900: FLIP mean") && strings.contains(lines[0],"error map"),"%v",lines)
+
+    // The limits of a view come from the plan.
+    write_plan :: proc(t:^testing.T,folder,text:string) {testing.expect(t,os.write_entire_file(join(folder,RENDER_PLAN_FILE),text)==nil)}
+    write_plan(t,folder,`{"sizes":[[1440,900]],"warmup":10,"frames":10,"interval":5,"captures":2,"views":[{"name":"water","scene":"w.scene","flip":{"mean":0.05}}]}`)
+    plan,loaded:=render_plan_load(folder,"","")
+    testing.expect(t,loaded && plan.views[0].flip==Render_Flip_Limit{0.05,0})
 }

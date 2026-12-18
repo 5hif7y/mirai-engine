@@ -15,6 +15,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
@@ -41,6 +42,10 @@ RENDER_USAGE :: "render check [project] [--base main|<ref>|<checkout>|<report.js
 // measured while something else loaded the GPU. A cost past the limit is measured again
 // alone, both builds alternating, before the verdict. The measures of a base
 // built from a commit are saved for the next checks against it (Render_Saved).
+// Each view is also captured alone, its image before the tonemap kept, and
+// compared with that of the base by FLIP (HDR-FLIP when both kept it): the
+// view regresses past its limits of the mean error and of the error 1 % of
+// its pixels pass (Render_Flip_Limit), and its error map goes beside the report.
 // --quality measures all but the cost, which needs no measurement lock: the headless editor draws every frame with the
 // same dt, so the images do not depend on the load. The report and the
 // captures go to --out.
@@ -58,7 +63,7 @@ RENDER_PORT :: 7970           // the first port tried for the editors measured
 RENDER_TIMEOUT_MS :: 600000
 RENDER_FLY_EVENTS :: 200      // editor.input events per call, within the API_INPUT_EVENTS of the editor
 RENDER_SAVED :: "render-base" // the folder of the shared cache with the measures of the bases, a file per commit
-RENDER_SAVED_VERSION :: 2     // of how a measure is taken and what it holds: a saved one of another version is not read
+RENDER_SAVED_VERSION :: 3     // of how a measure is taken and what it holds: a saved one of another version is not read
 RENDER_SAVED_COST_HOURS :: 24 // a saved base gives the cost only this long after it was measured
 // Frame caps of --fast: fewer profile and capture frames per view for quick checks.
 RENDER_FAST_FRAMES :: 60
@@ -73,7 +78,14 @@ Render_View :: struct {
     luma:f64,          // mean linear luminance its art direction gives the view; 0: none
     fly:Render_Fly,
     push:Render_Push,
+    flip:Render_Flip_Limit,
 }
+
+// The FLIP of a view against the base past which it regresses: of the mean
+// error, and of the error 1 % of its pixels pass. 0 takes RENDER_FLIP_MEAN or
+// RENDER_FLIP_P99: a view whose GI or particles differ from one capture to the
+// next more than they allow raises its own.
+Render_Flip_Limit :: struct {mean,p99:f64}
 
 // A call of play.step with its params; repeat: that many times, one without it.
 Render_Step :: struct {
@@ -142,6 +154,17 @@ Render_Measure :: struct {
     failure:string,          // why the view could not be measured
     scene_missing:bool,      // the build has no such scene
     memory_used_mb,memory_budget_mb:f64, // of the GPU, after the profile: what the editor holds and what the system lets it hold; 0: the driver does not say
+    scene_image:string,      // the scene alone after the captures, as capture writes it with hdr: a PNG, and the OpenEXR of the same name beside it
+    flip:Render_Flip,        // of head: its scene against that of the base
+}
+
+// The scene alone of a view of head against that of the base.
+Render_Flip :: struct {
+    limit:Render_Flip_Limit, // those of the view, the defaults filled in
+    compared,hdr:bool,       // hdr: both kept the image before the tonemap
+    mean,p99:f64,
+    error_map:string,     // the error map, beside the report, of a view past a limit
+    problem:string,          // why it was not compared
 }
 
 // Of its budget of memory of the GPU, what the editor may hold while it measures: past it the
@@ -370,6 +393,7 @@ render_check :: proc(root:string,args:[]string) -> int {
             append(&base.notes,fmt.aprintf("%d of its measures are the ones saved in %s",len(cached),render_saved_path(root,base_commit)))
         }
     }
+    render_flip(&report,out)
     render_judge(&report)
 
     // The cost of a view varies from one session to the next with what the
@@ -956,6 +980,7 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
         append(&images,path)
     }
     m.images=images[:]
+    render_scene_capture(e,view,folder,&m)
     Rects :: struct {window:struct {size:[2]f64},layout:struct {bar,left,right,bottom:[4]f64}}
     rects:Rects
     if inspect,ok:=render_call(e,"editor.inspect",struct{}{});ok {serial.text_decode(inspect,&rects,skip_unknown=true)}
@@ -1253,6 +1278,7 @@ render_judge :: proc(report:^Render_Report) {
             stability(report,m,"mottle_after",b.mottle_after,m.mottle_after,RENDER_MOTTLE_FLOOR)
         }
         if m.pushed && b.pushed {stability(report,m,"push",b.push_error,m.push_error)}
+        render_flip_verdicts(report,m)
         change:=stops(b.luma,m.luma)
         // Back to its art direction from a base away from it: the change mends it.
         mended:=m.luma_target>0 && abs(stops(m.luma_target,m.luma))<=RENDER_LUMA_LIMIT && abs(stops(m.luma_target,b.luma))>RENDER_LUMA_LIMIT
@@ -1298,6 +1324,7 @@ render_finish :: proc(report:^Render_Report,path:string) -> int {
         trail:=m.flown?fmt.tprintf("; trail %.3f",m.trail):""
         mottle:=m.flown?fmt.tprintf("; blotches %.2f %%, at %d frames %.2f %%",m.mottle,RENDER_MOTTLE_AFTER,m.mottle_after):""
         pushed:=m.pushed?fmt.tprintf("; push %.3f from settled, settles 90 %% in %d and 99 %% in %d frames",m.push_error,m.push_settle[0],m.push_settle[1]):""
+        flip:=""
         cells[2]=fmt.tprintf("%.4f",m.luma)
         for v in report.verdicts {
             if v.view!=m.view || v.size!=m.size {continue}
@@ -1324,9 +1351,11 @@ render_finish :: proc(report:^Render_Report,path:string) -> int {
                 mottle=fmt.tprintf("%s, at %d frames %.2f → %.2f %% (×%.1f)%s",strings.split(mottle,", at ",context.temp_allocator)[0],RENDER_MOTTLE_AFTER,v.base,v.head,v.change,mark)
             case "push":
                 pushed=fmt.tprintf("; push %.3f → %.3f from settled (×%.1f)%s, settles 90 %% in %d and 99 %% in %d frames",v.base,v.head,v.change,mark,m.push_settle[0],m.push_settle[1])
+            case "flip","flip_p99":
+                flip=fmt.tprintf("%s; %s%s",flip,render_verdict_text(v),mark)
             }
         }
-        fmt.printfln("%-16s %-10s %-34s %-30s %s%s%s%s%s",m.view,fmt.tprintf("%dx%d",m.size.x,m.size.y),cells[0],cells[1],cells[2],art,trail,mottle,pushed)
+        fmt.printfln("%-16s %-10s %-34s %-30s %s%s%s%s%s%s",m.view,fmt.tprintf("%dx%d",m.size.x,m.size.y),cells[0],cells[1],cells[2],art,trail,mottle,pushed,flip)
     }
     for run in report.runs {
         for note in run.notes {fmt.printfln("  %s: %s",run.name,note)}
@@ -1410,6 +1439,7 @@ render_verdict_text :: proc(v:Render_Verdict) -> string {
     case "push":            return fmt.tprintf("push %.3f → %.3f from settled (×%.1f)",v.base,v.head,v.change)
     case "luma":            return fmt.tprintf("luminance %.4f → %.4f (%+.2f stops)",v.base,v.head,v.change)
     case "art":             return fmt.tprintf("luminance %.4f against %.4f of its art direction (%+.2f stops)",v.head,v.base,v.change)
+    case "flip","flip_p99": return render_flip_text(v)
     }
     return v.metric
 }
@@ -1448,6 +1478,106 @@ render_compare_files :: proc(base_path,head_path:string) -> int {
     append(&report.warnings,..head.warnings[:])
     append(&report.warnings,..base.warnings[:])
     append(&report.runs,head_run,base_run)
+    render_flip(&report,filepath.dir(head_path))
     render_judge(&report)
     return render_finish(&report,join(filepath.dir(head_path),"compare.json"))
+}
+
+// The default limits of FLIP between head and base (Render_Flip_Limit).
+// Two captures of one build of a foggy view whose GI differs give a mean of
+// 0.017 and a 99th percentile of 0.095; 3 % less light over most of a view
+// gives a mean of 0.04, and 15 % more or less light over 3 % of it a 99th
+// percentile of 0.18 and above.
+RENDER_FLIP_MEAN :: 0.03
+RENDER_FLIP_P99 :: 0.15
+
+// The scene alone of the view after its captures, at the size of the
+// viewport, with its image before the tonemap; an older build that writes no
+// OpenEXR leaves only the PNG.
+@(private="file")
+render_scene_capture :: proc(e:^Render_Editor,view:Render_View,folder:string,m:^Render_Measure) {
+    m.flip.limit={view.flip.mean>0?view.flip.mean:RENDER_FLIP_MEAN,view.flip.p99>0?view.flip.p99:RENDER_FLIP_P99}
+    path,_:=strings.replace_all(join(folder,fmt.tprintf("%s-scene.png",view.name)),"\\","/")
+    if _,ok:=render_call(e,"capture",struct{path,of:string,frames:int,hdr:bool}{path,"Scene",1,true});ok {m.scene_image=path}
+}
+
+// FLIP of the scene alone of each view of head against that of the base,
+// HDR-FLIP when both kept their image before the tonemap; the error map of a
+// view past a limit goes to out.
+render_flip :: proc(report:^Render_Report,out:string) {
+    base,has_base:=render_run_named(report^,"base")
+    if !has_base {return}
+    head:^Render_Run
+    for &r in report.runs {if r.name=="head" {head=&r}}
+    if head==nil {return}
+    js:jobs.Job_System
+    if !jobs.system_init(&js,{threads=jobs.THREADS_AUTO}) {return}
+    defer jobs.system_destroy(&js)
+    for &m in head.measures {
+        b,found:=render_measure_find(base.measures[:],m.view,m.size)
+        if m.failure!="" || !found || b.failure!="" {continue}
+        path,_:=strings.replace_all(join(out,fmt.tprintf("%s-%dx%d-flip.png",m.view,m.size.x,m.size.y)),"\\","/")
+        m.flip=render_flip_pair(b.scene_image,m.scene_image,m.flip.limit,path,&js)
+    }
+}
+
+// FLIP between two scene captures, the base the reference; past a limit its
+// error map is written to map_path.
+@(private="file")
+render_flip_pair :: proc(base,head:string,limit:Render_Flip_Limit,map_path:string,js:^jobs.Job_System) -> (f:Render_Flip) {
+    f.limit=limit
+    if base=="" || head=="" {f.problem="the base has no capture of the scene alone: measure it again with --fresh-base";return}
+    exr :: proc(png:string) -> string {return fmt.tprintf("%s.exr",strings.trim_suffix(png,".png"))}
+    error_map:img.Image
+    defer img.image_destroy(&error_map)
+    result:img.Image_Flip
+    error:img.Error
+    if os.is_file(exr(base)) && os.is_file(exr(head)) {
+        images:[2]img.Image_Wide
+        defer for &image in images {img.image_wide_destroy(&image)}
+        for path,i in ([2]string{exr(base),exr(head)}) {
+            if images[i],error=img.image_wide_load(path);error!=.None {f.problem=fmt.aprintf("%s: %s",path,img.error_message(error));return}
+        }
+        result,error=img.image_flip_hdr(images[0],images[1],{},&error_map,js)
+    } else {
+        images:[2]img.Image
+        defer for &image in images {img.image_destroy(&image)}
+        for path,i in ([2]string{base,head}) {
+            if images[i],error=img.image_load(path);error!=.None {f.problem=fmt.aprintf("%s: %s",path,img.error_message(error));return}
+        }
+        result,error=img.image_flip(images[0],images[1],{},&error_map,js)
+    }
+    if error!=.None {f.problem=fmt.aprintf("against the base: %s",img.error_message(error));return}
+    f.compared,f.hdr,f.mean,f.p99=true,result.hdr,result.mean,result.p99
+    if (f.mean>limit.mean || f.p99>limit.p99) && img.image_write(map_path,error_map)==.None {f.error_map=strings.clone(map_path)}
+    return
+}
+
+// The verdicts of FLIP of m against the base: of its mean and of the error
+// 1 % of its pixels pass, each against its limit (base); a view not compared
+// says why and does not fail.
+@(private="file")
+render_flip_verdicts :: proc(report:^Render_Report,m:Render_Measure) {
+    f:=m.flip
+    if !f.compared {
+        if f.problem!="" {append(&report.verdicts,Render_Verdict{view=m.view,size=m.size,metric="flip",note=f.problem})}
+        return
+    }
+    kind:=f.hdr?"HDR":"LDR"
+    for v in ([2]Render_Verdict{
+        {view=m.view,size=m.size,metric="flip",base=f.limit.mean,head=f.mean,failed=f.mean>f.limit.mean,note=kind},
+        {view=m.view,size=m.size,metric="flip_p99",base=f.limit.p99,head=f.p99,failed=f.p99>f.limit.p99,note=kind},
+    }) {
+        verdict:=v
+        if verdict.failed && f.error_map!="" {verdict.note=fmt.aprintf("%s, error map %s",kind,f.error_map)}
+        append(&report.verdicts,verdict)
+        if verdict.failed {report.regressions+=1}
+    }
+}
+
+@(private="file")
+render_flip_text :: proc(v:Render_Verdict) -> string {
+    if v.metric=="flip" && v.head==0 && v.base==0 {return fmt.tprintf("FLIP not compared: %s",v.note)}
+    what:=v.metric=="flip"?"mean":"99th percentile"
+    return fmt.tprintf("FLIP %s %.4f (limit %.4f, %s)",what,v.head,v.base,v.note)
 }

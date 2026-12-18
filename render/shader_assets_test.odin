@@ -306,3 +306,36 @@ a_program_keeps_its_stages_under_the_id_it_has_in_the_next_catalog :: proc(t:^te
     testing.expect(t,table.codes[3]==&codes[0] && table.asked[3],"the stage of Grass is under its new id with the code of the next generation")
     testing.expect(t,table.pipelines[2]==0 && table.codes[2]==nil && !table.asked[2],"the id Dirt has now keeps nothing of Grass")
 }
+
+// A generation of a project that failed in part says what it does without, by
+// name, and a pass that asks for a stage the shaders lack names it, once, until
+// they are loaded again; a pipeline asked for ahead of the frames does not.
+@(test)
+shaders_in_use_say_what_they_do_without :: proc(t:^testing.T) {
+    folder:=generation_copy(t,proc(manifest:string)->string {
+        whole:=strings.trim_space(manifest)
+        return fmt.tprintf("%s,\"failed\":[{{\"name\":\"fog.comp\",\"problem\":\"fog.comp.slang(3): error\"}},{{\"name\":\"Glow\",\"problem\":\"Glow: error\",\"kept\":true}}]}}",whole[:len(whole)-1])
+    })
+    defer os.remove_all(folder)
+    assets,problem:=shader_assets_load(folder)
+    if !testing.expect_value(t,problem,"") {return}
+    testing.expect_value(t,assets.failed,"fog.comp, Glow (its last code)")
+    shader_assets_destroy(&assets)
+    r:=new(Renderer)
+    defer free(r)
+    Case :: struct {name:string,early:bool,missing:string}
+    cases:=[]Case{
+        {"fog.comp",true,""},
+        {"fog.comp",false,"fog.comp"},
+        {"fog.comp",false,"fog.comp"},
+        {"sparks.frag",false,"fog.comp, sparks.frag"},
+    }
+    for c in cases {
+        stage_missing(r,c.name,c.early)
+        _,missing:=renderer_shaders_missing(r)
+        testing.expectf(t,missing==c.missing,"%v: %q",c,missing)
+    }
+    stage_pipelines_destroy(r)
+    _,missing:=renderer_shaders_missing(r)
+    testing.expect_value(t,missing,"")
+}

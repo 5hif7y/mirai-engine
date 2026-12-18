@@ -43,6 +43,7 @@ EDITOR_SCENE :: 3   // the scene asked for could not be opened
 EDITOR_CAPTURE :: 4 // the capture could not be written
 EDITOR_API :: 5     // headless and manual, without the API it is driven by
 EDITOR_GPU_LOST :: 7 // the GPU stopped working again right after the editor started again for it
+EDITOR_SHADERS :: 8  // headless, it started with shaders that failed to generate or lack a stage a pass asks for: what it measured would not be the project
 
 ASSETS_FOLDER :: "assets"
 TOAST_SECONDS :: f32(2.5)
@@ -222,6 +223,7 @@ Session :: struct {
     gpu:Gpu_Turn,           // the turn of the GPU it holds and what it learns of the card (gpu_turn.odin)
     ready_ns:u64,           // platform.clock_ns when open finished
     gpu_failure:Gpu_Failure_Reaction, // what the editor did once its GPU stopped working (gpu_failure.odin)
+    shaders_failed:bool,    // headless, it ends with EDITOR_SHADERS (shaders_failure_react)
     open_path:[1024]u8,open_length:int,
     open_confirmed:bool, // the scene of open_path replaces the open one: the question was answered
     open_shown:bool,     // a frame drew the tab of open_path loading: the open runs at the end of the next
@@ -567,6 +569,10 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
             if deferred {s.start_select=strings.clone(options.select)} else {select_ids(s,options.select)}
         }
     }
+    if options.headless && shaders_failure_react(s) {
+        close(s,owner)
+        return nil,EDITOR_SHADERS
+    }
     // A headless editor is driven through its API: one that cannot open it ends.
     if !services_open(s,options,owner) && (options.headless || s.live!=nil) {
         close(s,owner)
@@ -632,6 +638,7 @@ editor_frame :: proc(s:^Session,interactive:bool) -> bool {
     host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s))
     between_frames(s)
     gpu_failure_react(s)
+    shaders_failure_react(s)
     services_poll(s)
     if s.frames>0 && int(s.frame)>=s.frames {s.quit=true}
     return !s.quit
@@ -677,6 +684,7 @@ close :: proc(s:^Session,owner:^Editor_Window=nil) -> int {
         code=EDITOR_CAPTURE
     }
     if s.gpu_failure==.Ended {code=EDITOR_GPU_LOST}
+    if s.shaders_failed {code=EDITOR_SHADERS}
     runs_stop(s)
     tools_release(s)
     preferences_close(s)

@@ -677,6 +677,8 @@ Renderer :: struct {
 	program_miss_count: int,
 	program_problem: string, // the last program drawn as what its stages were not compiled for, in program_problem_buffer
 	program_problem_buffer: [512]u8,
+	stages_missing: string, // the stages passes asked for that the shaders in use lack, in stages_missing_buffer, until the shaders are loaded again
+	stages_missing_buffer: [256]u8,
 	program_problem_names: [96]u8,
 	shader_codes:    [Shader_Id]rhi.Shader_Code,
 	shader_assets:   Shader_Assets,

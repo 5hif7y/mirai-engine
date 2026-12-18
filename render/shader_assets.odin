@@ -18,6 +18,7 @@ Shader_Assets :: struct {
     extensions:[]rhi.Shader_Code, // the stages the extensions of the generation bring, by name
     programs:[]rhi.Shader_Code,   // the stages of the engine compiled for one material program each, by name
     catalog:[]u8, // catalog.json of the generation: its material programs and the layout of its frame constants; empty when it has none
+    failed:string, // the programs and stages its manifest says it does without (abi.Shader_Failure), by name; "": none
     owned:bool,allocator:runtime.Allocator,
 }
 @(private)
@@ -36,6 +37,7 @@ shader_assets_destroy :: proc(assets:^Shader_Assets) {
         delete(assets.extensions,assets.allocator)
         delete(assets.programs,assets.allocator)
         delete(assets.catalog,assets.allocator)
+        delete(assets.failed,assets.allocator)
     }
     assets^={}
 }
@@ -313,6 +315,10 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
     if error=="" {
         catalog,_:=filepath.join({directory,abi.SHADER_CATALOG},context.temp_allocator)
         assets.catalog,_=os.read_entire_file(catalog,allocator)
+        names:=make([dynamic]string,context.temp_allocator)
+        for each in manifest.failed {append(&names,fmt.tprintf("%s%s",each.name," (its last code)" if each.kept else ""))}
+        no_names:runtime.Allocator_Error
+        if assets.failed,no_names=strings.join(names[:],", ",allocator);no_names!=nil {error="out of memory for the names of the shaders that failed"}
     }
     if error!="" {shader_assets_destroy(&assets)}
     return

@@ -134,6 +134,15 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
   comments preserves line numbers so metadata-only edits republish catalog without recompiling.
 - **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
+- **One compile per digest:** a miss takes `<entry>.lock` (`stage_flight`) before compiling; a
+  thread or process that waited reads the entry the holder wrote instead of compiling it again.
+- **Reused tool facts:** the Slang version (`slang-version.txt`, keyed on its files' size and
+  time), the frame reflection (`<digest>.frame.json`) and refused program probes (taken with
+  conservative reads and derivatives) are cached, so a no-op generation runs no compiler.
+- **Workers:** the default stays one per logical processor; 8 of 16 measured slower.
+- **Stage sizes:** `mirai shaders` lists the largest compiled stages by instructions after
+  inlining every call from the entry point and their `RayQuery` loops (`spirv_size`), and warns
+  above `STAGE_INSTRUCTIONS_BUDGET` or `STAGE_RAY_QUERIES_BUDGET` (reused stages are not parsed).
 
 ## Early stages and cancellation
 
@@ -190,7 +199,11 @@ rewrites on change so stage body edits never recompile Odin. Never hand-edit or 
   per-stage `<stem>_params`, `SLOT_<STEM>_<BINDING>`, `<stem>_upload_<binding>`,
   `<stem>_constants_<binding>` with scalar offsets, `pad_<offset>`, and `#assert` layout checks.
 - Cached via `.mirai/shader-cache/bindings/<owner>.digest` under `bindings.lock` (runs in parallel
-  with full shader generation).
+  with full shader generation). The stamp holds the digest of its files, a reach digest of only
+  the declarations its stages and `//! mirai frame|shared` sources reach (`reach_hash`, as stage
+  fingerprints) and that of its output: an edit that reaches nothing bound skips reflection.
+- `mirai shaders` without `--project` writes every engine plugin with `shaders/` and `runtime/`
+  in one `bindings_generate` call over the union of their sources and dependencies.
 
 ### Publication from the editor
 

@@ -8,6 +8,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "mirai:cook/workspace"
 import "mirai:std/base"
 import "mirai:project"
 
@@ -622,4 +623,41 @@ cancel_kills_the_tools_that_run_and_starts_no_other :: proc(t:^testing.T) {
     message,started_again:=tool_run(&runner,command,context.temp_allocator)
     testing.expect(t,!started_again && message!="","a cancelled runner starts nothing")
     testing.expect_value(t,runner.runs,1)
+}
+
+// One compilation of a digest at once, in any process or thread: a second one waits until the
+// first lets it go, and then holds it; a cancelled generation does not wait.
+@(test)
+a_compilation_of_a_digest_waits_for_the_one_that_runs :: proc(t:^testing.T) {
+    shared:=base.test_folder(t,"flight")
+    if shared=="" {return}
+    Flight :: struct {g:Generation,runner:Runner,lock:workspace.Lock,waited:bool,done:bool}
+    first,second:Flight
+    for f in ([]^Flight{&first,&second}) {
+        f.g.shared=shared
+        f.g.runner=&f.runner
+    }
+    held,waited:=stage_flight(&first.g,"digest",{.Vulkan})
+    first.lock=held
+    testing.expect(t,held.held && !waited,"the first takes it at once")
+    work :: proc(f:^Flight) {
+        f.lock,f.waited=stage_flight(&f.g,"digest",{.Vulkan})
+        sync.atomic_store(&f.done,true)
+    }
+    worker:=thread.create_and_start_with_poly_data(&second,work,init_context=context)
+    time.sleep(10*FLIGHT_POLL)
+    testing.expect(t,!sync.atomic_load(&second.done),"the second waits while the first holds it")
+    stage_flight_end(&first.lock)
+    thread.join(worker)
+    thread.destroy(worker)
+    testing.expect(t,second.lock.held && second.waited,"then it holds it, and says it waited")
+    stage_flight_end(&second.lock)
+
+    third:Flight
+    third.g.shared,third.g.runner=shared,&third.runner
+    held,_=stage_flight(&first.g,"digest",{.Vulkan})
+    runner_cancel(&third.runner)
+    lock,_:=stage_flight(&third.g,"digest",{.Vulkan})
+    testing.expect(t,!lock.held,"a cancelled generation does not wait")
+    stage_flight_end(&held)
 }

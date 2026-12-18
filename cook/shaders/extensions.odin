@@ -187,9 +187,10 @@ owned_constants_write :: proc(files:^Sources,include,project:string,sources:[]So
 
 // Reads what the sources of the folders ask for and writes the two includes
 // of the generation into `output`/include. The layout of the constants is
-// reflected with the flags the stages are compiled with. Everything returned
-// is in `allocator`.
-extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sources:[]Source,files:^Sources,allocator:=context.allocator) -> (extensions:Extensions,error:string) {
+// reflected with the flags the stages are compiled with; with cache (the
+// reflection cache, and version: of Slang) it is kept there by the digest of
+// what it is compiled from. Everything returned is in `allocator`.
+extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sources:[]Source,files:^Sources,allocator:=context.allocator,cache:="",version:="") -> (extensions:Extensions,error:string) {
     include:=path_join(output,"include",allocator=context.temp_allocator)
     fields:=make([dynamic]Frame_Field,allocator)
     lights:=make([dynamic]Light_Hook,allocator)
@@ -319,10 +320,37 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
     append(&command,slangc,wrapper)
     append(&command,..SLANG_FLAGS)
     append(&command,"-stage","compute","-I",include)
-    for folder in ENGINE_INCLUDES {append(&command,"-I",path_join(root,folder,allocator=context.temp_allocator))}
+    includes:=make([dynamic]string,context.temp_allocator)
+    append(&includes,include)
+    for folder in ENGINE_INCLUDES {
+        append(&includes,path_join(root,folder,allocator=context.temp_allocator))
+        append(&command,"-I",includes[len(includes)-1])
+    }
     append(&command,..SPIRV_FLAGS)
     append(&command,"-o",path_join(temporary,"frame.spv",allocator=context.temp_allocator),"-reflection-json",reflected)
+    // The reflection of the frame comes from the cache when one of the same sources was kept.
+    kept:string
+    if cache!="" {
+        configuration:=strings.concatenate({GENERATOR_CONTRACT,version,strings.join(SLANG_FLAGS," ",context.temp_allocator),strings.join(SPIRV_FLAGS," ",context.temp_allocator)},context.temp_allocator)
+        bases:=[]Base{{"frame",temporary},{"generated/include",include},{"engine",root}}
+        // Read apart: the wrapper is of no folder a stamp of the generation may name.
+        apart:Sources
+        sources_init(&apart,context.temp_allocator)
+        digest:=fingerprint(wrapper,includes[:],bases,transmute([]u8)configuration,context.temp_allocator,&apart)
+        kept=path_join(cache,strings.concatenate({digest,".frame.json"},context.temp_allocator),allocator=context.temp_allocator)
+        if data,read:=read_json(kept,context.temp_allocator);read {
+            cache_touch(kept)
+            if problem:=extensions_frame_read(&extensions,data);problem!="" {return {},strings.clone(problem,allocator)}
+            return extensions,""
+        }
+    }
     if result,ran:=slang_run(runner,command[:],context.temp_allocator);!ran {return {},fmt.aprintf("the frame constants of the extensions do not compile:\n%s",result,allocator=allocator)}
+    if kept!="" {
+        if bytes,error:=os.read_entire_file(reflected,context.temp_allocator);error==nil {
+            os.make_directory_all(cache)
+            write_file_atomic(kept,bytes)
+        }
+    }
     data,readable:=read_json(reflected,context.temp_allocator)
     if !readable {return {},strings.clone("Slang did not write the reflection of the frame",allocator)}
     if problem:=extensions_frame_read(&extensions,data);problem!="" {return {},strings.clone(problem,allocator)}

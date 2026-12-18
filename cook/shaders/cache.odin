@@ -328,7 +328,6 @@ fingerprint :: proc(
     source:string,include_dirs:[]string,bases:[]Base,configuration:[]u8,
     allocator:=context.allocator,sources:^Sources=nil,
 ) -> string {
-    Named :: struct {name,path:string,file:Source_File}
     local:Sources
     s:=sources
     if s==nil {
@@ -337,17 +336,31 @@ fingerprint :: proc(
     }
     root:=path_clean(source,context.temp_allocator)
     paths:=dependencies(root,include_dirs,context.temp_allocator,s)
-    named:=make([]Named,len(paths),context.temp_allocator)
-    for path,i in paths {
-        named[i]={stable_name(path,bases,context.temp_allocator),path,sources_file(s,path)}
-    }
-    slice.sort_by(named,proc(a,b:Named) -> bool {return a.name<b.name if a.name!=b.name else a.path<b.path})
+    names:=make([]string,len(paths),context.temp_allocator)
+    for path,i in paths {names[i]=stable_name(path,bases,context.temp_allocator)}
     hash:Sha256
     sha_begin(&hash)
     sha_bytes(&hash,configuration)
+    reach_hash(&hash,paths,names,{root},s)
+    return sha_hex(&hash,allocator)
+}
+
+// Hashes into hash, by name and in the order of the names, what roots reach
+// of each of paths (names: of each path): a root whole, and of the others
+// the unnamed declarations and each named one a name it takes names, until
+// no name is new (declarations.odin). A file the scan cannot read in
+// declarations (a binary module) is taken whole.
+@(private)
+reach_hash :: proc(hash:^Sha256,paths,names:[]string,roots:[]string,s:^Sources) {
+    Named :: struct {name,path:string,root:bool,file:Source_File}
+    named:=make([]Named,len(paths),context.temp_allocator)
+    for path,i in paths {
+        root:=false
+        for each in roots {root||=each==path}
+        named[i]={names[i],path,root,sources_file(s,path)}
+    }
+    slice.sort_by(named,proc(a,b:Named) -> bool {return a.name<b.name if a.name!=b.name else a.path<b.path})
     zero:=[1]u8{0}
-    // What the shader takes: the unnamed declarations and its own source, then
-    // each named one a name it takes names, until no name is new.
     taken:=make([][]bool,len(named),context.temp_allocator)
     by_name:=make(map[string][dynamic][2]int,context.temp_allocator)
     reached:=make(map[string]bool,context.temp_allocator)
@@ -364,7 +377,7 @@ fingerprint :: proc(
     for entry,f in named {
         taken[f]=make([]bool,len(entry.file.declarations),context.temp_allocator)
         for declaration,d in entry.file.declarations {
-            if declaration.name=="" || entry.path==root {continue}
+            if declaration.name=="" || entry.root {continue}
             list:=by_name[declaration.name] or_else make([dynamic][2]int,context.temp_allocator)
             append(&list,[2]int{f,d})
             by_name[declaration.name]=list
@@ -372,7 +385,7 @@ fingerprint :: proc(
     }
     for entry,f in named {
         for declaration,d in entry.file.declarations {
-            if declaration.name=="" || entry.path==root {take(taken,declaration,{f,d},&reached,&pending)}
+            if declaration.name=="" || entry.root {take(taken,declaration,{f,d},&reached,&pending)}
         }
     }
     for len(pending)>0 {
@@ -380,20 +393,19 @@ fingerprint :: proc(
         for at in by_name[name] {take(taken,named[at[0]].file.declarations[at[1]],at,&reached,&pending)}
     }
     for entry,f in named {
-        sha_text(&hash,entry.name)
-        sha_bytes(&hash,zero[:])
+        sha_text(hash,entry.name)
+        sha_bytes(hash,zero[:])
         if entry.file.declarations==nil {
-            sha_text(&hash,entry.file.compilation_hash)
-            sha_bytes(&hash,zero[:])
+            sha_text(hash,entry.file.compilation_hash)
+            sha_bytes(hash,zero[:])
             continue
         }
         for declaration,d in entry.file.declarations {
             if !taken[f][d] {continue}
-            sha_text(&hash,declaration.hash)
-            sha_bytes(&hash,zero[:])
+            sha_text(hash,declaration.hash)
+            sha_bytes(hash,zero[:])
         }
     }
-    return sha_hex(&hash,allocator)
 }
 
 // What one compiled stage is: an entry of the manifest of a generation and of

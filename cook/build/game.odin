@@ -116,9 +116,12 @@ job_ship :: proc(job:^Job) -> Failure {
             return .Shaders
         }
         copies:=make([dynamic]Copy,context.temp_allocator)
-        manifest:=shaders_copies(&copies,job.root,folder,context.temp_allocator,backend)
-        if !copies_run(copies[:]) {return .Copy_Failed}
-        if manifest!=nil && os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest)!=nil {return .Copy_Failed}
+        manifest,pack,read:=shaders_copies(&copies,job.root,folder,context.temp_allocator,backend)
+        if !read || !copies_run(copies[:]) {return .Copy_Failed}
+        if manifest!=nil {
+            if os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_PACK,allocator=context.temp_allocator),pack)!=nil {return .Copy_Failed}
+            if os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest)!=nil {return .Copy_Failed}
+        }
         features=abi.render_features_text(generation.result.features,context.temp_allocator)
     }
     if job.server && !game_cover_write(folder,nil) {return .Copy_Failed}

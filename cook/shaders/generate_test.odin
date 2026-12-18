@@ -1065,6 +1065,8 @@ frame_fields_and_nested_views_reach_only_the_stages_that_read_them :: proc(t:^te
         return string(data)
     }
     testing.expect(t,code(path_join(game,PROJECT_OUTPUT,allocator=context.temp_allocator),"frame.comp")==code(mini.output,"frame.comp"))
+    // What the reflection of the frame reads (and keeps) apart leaves the generation current.
+    testing.expect(t,current(options),"the generation with frame fields stays current")
 }
 
 @(test)

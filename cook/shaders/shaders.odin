@@ -193,6 +193,8 @@ Result :: struct {
     cpu:     f64,        // seconds of processor time of every compiler and tool the generation ran
     stages_cpu:f64,      // of that, of Slang compiling the stages
     at_once: int,        // the most compilations that ran at once
+    largest:[SLOWEST]Stage_Size, // the stages compiled that ask most of a driver (spirv_size), largest first; name "" past the last
+    over_budget:int,     // of the stages compiled, those past a budget (stage_size_over)
 }
 
 // What a stage took to compile, in seconds.
@@ -206,6 +208,7 @@ result_destroy :: proc(result:^Result,allocator:=context.allocator) {
     delete(result.error,allocator)
     diagnostics_destroy(result.diagnostics,allocator)
     for each in result.slowest {delete(each.name,allocator)}
+    for each in result.largest {delete(each.name,allocator)}
     result^={}
 }
 
@@ -277,6 +280,7 @@ Job :: struct {
     turn:     int, // its place in order, from 1: of the compilations that wait for memory, the earliest goes first
     waited:   time.Duration, // what it waited for memory
     cpu:      time.Duration, // the processor time Slang took to compile it
+    size:     Stage_Size, // of its SPIR-V when it compiled (spirv_size); name "" otherwise
     error:    string,
     diagnostics:[]Diagnostic,
 }
@@ -592,6 +596,21 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         }
     }
 
+    // One compilation of a digest at once, in this process or in another (a build of another
+    // checkout): the second waits for the first and takes what it left in the shared cache.
+    flight,waited:=stage_flight(g,digest,backends)
+    defer stage_flight_end(&flight)
+    if waited {
+        if stored,files,found:=cache_stage_read(g.shared,digest,backends,allocator);found && artifacts_stage(files,names,job.staging,backends) {
+            stored.id,stored.name,stored.spv,stored.msl=identifier(name,allocator),name,spv_name,msl_name
+            job.result=shader_trim(stored,backends)
+            job.reused=true
+            job.result.staged=true
+            job.result.constants=job.constants
+            return
+        }
+    }
+
     spv:=path_join(job.staging,spv_name,allocator=context.temp_allocator)
     msl:=path_join(job.staging,msl_name,allocator=context.temp_allocator)
     temporary,temporary_error:=os.make_directory_temp("","mirai-shader-*",context.temp_allocator)
@@ -708,12 +727,42 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         metal_bytes=metal_normalize(metal_source,context.temp_allocator)
         if !write_file(msl,metal_bytes) {job_fail(job,allocator,"%s: could not write %s",name,msl);return}
     }
+    if instructions,ray_queries,sized:=spirv_size(spirv);sized {job.size={name,instructions,ray_queries}}
     job.result={
         id=identifier(name,allocator),name=name,stage=stage,spv=spv_name,msl=msl_name,entry=strings.clone(entry,allocator),
         bindings=resources,constants=job.constants,group=group,fingerprint=digest,staged=true,
         spv_hash=sha_of(spirv,allocator) if vulkan else "",msl_hash=sha_of(metal_bytes,allocator) if metal else "",
     }
     cache_stage_write(g.shared,job.result,{.Vulkan=spirv,.Metal=metal_bytes},backends)
+}
+
+// How often a compilation that waits for another of its digest looks again.
+@(private)
+FLIGHT_POLL :: 25*time.Millisecond
+
+// Takes the lock of the compilation of a digest in the shared cache, waiting
+// while another holds it: waited says so, and the cache may then have what it
+// compiled. A lock that cannot be made, or a cancelled generation, does not
+// wait: the compilation goes on alone.
+@(private)
+stage_flight :: proc(g:^Generation,digest:string,backends:Backends) -> (flight:workspace.Lock,waited:bool) {
+    path:=strings.concatenate({cache_stage_path(g.shared,digest,backends),".lock"},context.temp_allocator)
+    for !runner_cancelled(g.runner) {
+        lock,taken,_,failed:=workspace.lock_take(path,fmt.tprintf("pid %d",os.get_pid()))
+        if taken || failed {return lock,waited}
+        waited=true
+        time.sleep(FLIGHT_POLL)
+    }
+    return
+}
+
+@(private)
+stage_flight_end :: proc(flight:^workspace.Lock) {
+    if !flight.held {return}
+    path:=strings.trim_suffix(flight.owner,".owner")
+    path=strings.clone(path,context.temp_allocator)
+    workspace.lock_release(flight)
+    os.remove(path)
 }
 
 // Identity of what the engine's own stages share with a build of the engine:
@@ -1173,6 +1222,7 @@ generate :: proc(options:Options,allocator:=context.allocator) -> (result:Result
     result.error=strings.clone(result.error,allocator)
     result.diagnostics=diagnostics_clone(result.diagnostics,allocator)
     for &each in result.slowest {each.name=strings.clone(each.name,allocator)}
+    for &each in result.largest {if each.name!="" {each.name=strings.clone(each.name,allocator)}}
     // Prune after the cache lock and staging folder are released.
     if result.error=="" && result.compiled>0 {
         cache_prune(workspace.cache_folder(path_clean(options.root,context.temp_allocator),CACHE_NAME,context.temp_allocator),time.now())
@@ -1452,6 +1502,15 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         if at==SLOWEST {continue}
         copy(result.slowest[at+1:],result.slowest[at:SLOWEST-1])
         result.slowest[at]={job.name,job.seconds,time.duration_seconds(job.cpu)}
+    }
+    for job in g.jobs {
+        if job.reused || job.size.name=="" {continue}
+        if stage_size_over(job.size) {result.over_budget+=1}
+        at:=SLOWEST
+        for at>0 && (result.largest[at-1].name=="" || result.largest[at-1].instructions<job.size.instructions) {at-=1}
+        if at==SLOWEST {continue}
+        copy(result.largest[at+1:],result.largest[at:SLOWEST-1])
+        result.largest[at]=job.size
     }
 
     for job,i in extension_jobs {

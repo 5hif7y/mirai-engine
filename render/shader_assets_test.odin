@@ -3,9 +3,11 @@ package mirai_render
 import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:render/abi"
 import "mirai:rhi"
 
 // The stages the executable embeds, with their code decoded into the temporary allocator.
@@ -218,6 +220,67 @@ shader_generation_with_a_broken_manifest_is_not_loaded :: proc(t:^testing.T) {
         assets,problem:=shader_assets_load(folder)
         testing.expectf(t,strings.contains(problem,c.expected) && !assets.owned,"%s: %s",c.expected,problem)
         os.remove_all(folder)
+    }
+}
+
+// A shipped game carries the code of its stages packed (abi.SHADER_PACK) in
+// place of a file each: it loads as the files do, and a pack of other stages
+// or one that does not decode is refused.
+@(test)
+a_generation_with_its_code_packed_loads_as_its_files :: proc(t:^testing.T) {
+    files,problem:=shader_assets_load(GENERATION)
+    if !testing.expect_value(t,problem,"") {return}
+    defer shader_assets_destroy(&files)
+    folder:=generation_copy(t,proc(manifest:string)->string {return manifest})
+    defer os.remove_all(folder)
+    manifest,read:=shader_manifest_read(folder)
+    if !testing.expect(t,read) {return}
+    count:=len(manifest.shaders)+len(manifest.program_stages)+len(manifest.extensions)
+    head:=make([dynamic]u8,4*(count+1),context.temp_allocator)
+    endian.unchecked_put_u32le(head[:],u32(count))
+    codes:=make([dynamic]u8,context.temp_allocator)
+    at:=0
+    for group in ([3][]abi.Shader_Entry{manifest.shaders,manifest.program_stages,manifest.extensions}) do for entry in group {
+        at+=1
+        name:=entry.msl if rhi.SHADER_FORMAT==.Msl else entry.spv
+        if name=="" {continue}
+        path:=fmt.tprintf("%s/%s",folder,name)
+        code,error:=os.read_entire_file(path,context.temp_allocator)
+        if !testing.expect(t,error==nil,name) {return}
+        os.remove(path)
+        endian.unchecked_put_u32le(head[4*at:],u32(len(code)))
+        append(&codes,..code)
+    }
+    packed:=make([]u8,asset.pack_bound(len(codes)),context.temp_allocator)
+    encoder:asset.Stream_Encoder
+    testing.expect(t,asset.stream_encoder_init(&encoder,context.temp_allocator)==.None)
+    written,pack_error:=asset.pack(&encoder,.Fast,.Compressed,codes[:],packed)
+    asset.stream_encoder_destroy(&encoder)
+    if !testing.expect_value(t,pack_error,asset.Error.None) {return}
+    pack_path:=fmt.tprintf("%s/%s",folder,abi.SHADER_PACK)
+    whole:=make([dynamic]u8,context.temp_allocator)
+    append(&whole,..head[:]);append(&whole,..packed[:written])
+    testing.expect(t,os.write_entire_file(pack_path,whole[:])==nil)
+    assets,loaded:=shader_assets_load(folder)
+    if testing.expect_value(t,loaded,"") {
+        defer shader_assets_destroy(&assets)
+        for code,id in assets.codes {testing.expectf(t,string(rhi.shader_code_bytes(code))==string(rhi.shader_code_bytes(files.codes[id])),"%v: the packed code is that of its file",id)}
+        testing.expect_value(t,len(assets.programs),len(files.programs))
+        for code,i in assets.programs {
+            if i<len(files.programs) {testing.expectf(t,string(rhi.shader_code_bytes(code))==string(rhi.shader_code_bytes(files.programs[i])),"%s: the packed code is that of its file",code.name)}
+        }
+    }
+    Case :: struct {name:string,edit:proc(whole:[]u8)->[]u8,expected:string}
+    cases:=[]Case{
+        {"another count",proc(whole:[]u8)->[]u8 {endian.unchecked_put_u32le(whole,endian.unchecked_get_u32le(whole)+1);return whole},"other stages"},
+        {"cut",proc(whole:[]u8)->[]u8 {return whole[:len(whole)-8]},"does not decode"},
+        {"no stream",proc(whole:[]u8)->[]u8 {return whole[:4]},"other stages"},
+    }
+    for c in cases {
+        broken:=slice.clone(whole[:],context.temp_allocator)
+        testing.expect(t,os.write_entire_file(pack_path,c.edit(broken))==nil)
+        refused,error:=shader_assets_load(folder)
+        testing.expectf(t,strings.contains(error,c.expected) && !refused.owned,"%s: %s",c.name,error)
     }
 }
 

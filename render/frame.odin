@@ -1912,9 +1912,9 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	}
 	// What the window of the pattern gives each point (single pass, no copy-back).
 	rhi.cmd_timestamp(cmd, "direct points")
-	Window :: struct {scale, samples, pad0, pad1: u32}
+	Window :: struct {scale, samples, traced, pad1: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Points])
-	window := Window{scale = scale, samples = params.rays}
+	window := Window{scale = scale, samples = params.rays, traced = 0 if back else params.traced}
 	set_params(cmd, &window)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

@@ -2509,7 +2509,8 @@ diffuse_transmission_takes_its_other_side_from_its_points :: proc(t: ^testing.T)
 			scene_world(r, u64(2 * i + pixels + 1), true)
 			scene_given(r, instances[:1 if c.between == 0 else 2], nil if c.sun else lamp, sun if c.sun else {}, {})
 			frames(t, &f, OVERHEAD, 4)
-			seen[pixels][i] = target_at(t, &f, r.targets.direct, OVERHEAD, {}).y
+			// In nits: the light scale of the scene follows its strongest light.
+			seen[pixels][i] = target_at(t, &f, r.targets.direct, OVERHEAD, {}).y / r.scene.light_scale
 		}
 		points, pixels := seen[0][i], seen[1][i]
 		testing.expectf(t, abs(points - pixels) <= 0.1 * pixels + 1e-3, "%s: from the points %v, from the pixels %v", c.what, points, pixels)

@@ -294,6 +294,10 @@ With `mirai play <project> --frames N`, the player measures the first frame sepa
 reports the mean, p95, p99, worst frame (one-based), count over 1000/60 ms and final process
 memory. The timed intervals include waits. Device startup before the loop is outside them.
 Use `--input <script>` to replay the same input. Compare runs of the same kind and build mode.
+A `presented` line follows. Only display times (Metal `presentedTime`, with `--show-window`)
+give p95, p99, worst, intervals over 1.5 target refreshes, the longest burst of them, images
+the display dropped, and the same for the final 1800 intervals. A headless run presents nothing.
+Vulkan and paced runs, timed when the CPU gives images, report only their count.
 
 ## Common commands
 

@@ -77,6 +77,17 @@ Presenter :: struct {
 	// Under mutex.
 	stats:         Present_Stats,
 	presented_ns:  i64, // when the last image went to the display
+	shown_last:    bool, // presented_ns came from the display, not from the CPU
+	record:        []f64, // of present_record, the caller's
+	recorded:      Present_Recorded,
+}
+
+// What present_record gathered. Only display times (Metal presentedTime) count:
+// an image timed when the CPU gave it adds nothing, nor the interval after it.
+Present_Recorded :: struct {
+	written: int, // intervals in ms at the start of the record, in order
+	full:    u64, // intervals shown once the record was full
+	dropped: u64, // images the display never showed: the next one shown spans them
 }
 
 // Presents through the thread from the next frame on, or stops. A frame that
@@ -94,6 +105,17 @@ swapchain_generated_texture :: proc(d: ^Device) -> Texture {
 	p := &d.presenter
 	if !d.in_frame || !p.active || p.pair < 0 {return 0}
 	return p.pairs[p.pair].textures[0]
+}
+
+// Records from now on the interval before each image the display reports it
+// showed, until intervals is full; nil stops. Gives what the record before
+// gathered. The caller keeps intervals until it stops the record.
+present_record :: proc(d: ^Device, intervals: []f64) -> Present_Recorded {
+	p := &d.presenter
+	sync.guard(&p.mutex)
+	before := p.recorded
+	p.record, p.recorded = intervals, {}
+	return before
 }
 
 present_stats :: proc(d: ^Device) -> Present_Stats {
@@ -332,16 +354,23 @@ present_count :: proc(p: ^Presenter, generated: bool, now: i64, latency_ns: i64)
 }
 
 // With the mutex held. An image timed out of order (a display time before a
-// swapchain time) adds no interval.
+// swapchain time) adds no interval. shown: now is a display time.
 @(private)
-present_interval_add :: proc(p: ^Presenter, now: i64) {
+present_interval_add :: proc(p: ^Presenter, now: i64, shown := false) {
 	if p.presented_ns > 0 && now > p.presented_ns {
 		interval := f64(now - p.presented_ns) / 1e6
 		p.stats.interval_ms = f32(interval)
 		p.stats.intervals += 1
 		p.stats.interval_total_ms += interval
 		p.stats.interval_square += interval * interval
+		if shown && p.shown_last && p.record != nil {
+			if p.recorded.written < len(p.record) {
+				p.record[p.recorded.written] = interval
+				p.recorded.written += 1
+			} else {p.recorded.full += 1}
+		}
 	}
+	if now >= p.presented_ns {p.shown_last = shown}
 	p.presented_ns = max(p.presented_ns, now)
 }
 
@@ -370,9 +399,12 @@ present_count_direct :: proc(d: ^Device, timed := false) {
 // next one shown spans the gap.
 @(private)
 present_count_shown :: proc(p: ^Presenter, shown_ns: i64) {
-	if shown_ns <= 0 {return}
 	sync.guard(&p.mutex)
-	present_interval_add(p, shown_ns)
+	if shown_ns <= 0 {
+		if p.record != nil {p.recorded.dropped += 1}
+		return
+	}
+	present_interval_add(p, shown_ns, shown = true)
 }
 
 // A display time on another clock (seconds) on the clock of present_now_ns,

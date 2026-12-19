@@ -120,7 +120,7 @@ player_options :: proc(args:[]string) -> (options:Player_Options,ok:bool) {
         case "--frames":
             text:=value(args,&i) or_return
             options.frames=strconv.parse_int(text,10) or_return
-            if options.frames<=0 || options.frames-1>max(int)/size_of(f64) {return options,false}
+            if options.frames<=0 || options.frames>max(int)/(2*size_of(f64)) {return options,false}
         case "--headless":   options.headless=true
         case "--no-gpu":     options.no_gpu=true
         case "--show-window": options.show_window=true
@@ -294,8 +294,9 @@ player_capture_problem :: proc(app:^App,path:string) -> string {
 // What a run with --frames says at its exit: how long a frame took and the
 // size it drew at, with the file of the player's options when one applied, so
 // that a run those options changed shows at once.
+// presents: the display intervals the device recorded, then as many of scratch.
 @(private)
-player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int) -> string {
+player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int,presents:[]f64=nil) -> string {
     size:[2]u32
     if app.renderer!=nil {size,_=render.renderer_window_views(app.renderer)}
     file:=project.settings_file(.Player,app.root,app.engine_root,context.temp_allocator,player=app.options)
@@ -319,8 +320,49 @@ player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int) -> s
         pipelines=fmt.tprintf("\n  pipelines: %d made (%d kept), %.0f ms in the driver, longest %.1f ms, store %v; %d frames late",
             s.pipelines_made,s.pipelines_kept,f64(s.pipeline_ns)/1e6,f64(s.pipeline_longest_ns)/1e6,s.pipeline_store,render.renderer_pipelines_late(app.renderer))
     }
-    return fmt.tprintf("mirai: player %v on %s, requested %d frames, first frame %.2f ms, %s, drawn at %vx%v%s, private %d bytes, resident %d bytes%s",
-        ODIN_OPTIMIZATION_MODE,device,requested,first_ms,measured,size.x,size.y,applied,memory.private,memory.resident,pipelines)
+    shown:=""
+    if app.device!=nil && len(presents)>0 {
+        recorded:=rhi.present_record(app.device,nil)
+        target:=platform.pacing_budget_ns(platform.pacing(app.platform),true,platform.window_refresh_rate(app.platform))
+        written:=presents[:recorded.written]
+        shown=player_present_summary(written,presents[len(presents)/2:][:len(written)],recorded,rhi.present_stats(app.device),f64(target)/1e6)
+    }
+    return fmt.tprintf("mirai: player %v on %s, requested %d frames, first frame %.2f ms, %s, drawn at %vx%v%s, private %d bytes, resident %d bytes%s%s",
+        ODIN_OPTIMIZATION_MODE,device,requested,first_ms,measured,size.x,size.y,applied,memory.private,memory.resident,pipelines,shown)
+}
+
+// The final display intervals a run with --frames also reports apart, once loading and approach are over.
+PLAYER_SETTLED_INTERVALS :: 1800
+
+// What a run with --frames says of when the display showed its images: the
+// spread of the intervals between them (scratch as long as intervals), those
+// over 1.5 target intervals and their longest burst, for the whole run and its
+// settled tail. Intervals timed when the CPU gave images are only counted.
+@(private)
+player_present_summary :: proc(intervals,scratch:[]f64,recorded:rhi.Present_Recorded,stats:rhi.Present_Stats,target_ms:f64) -> string {
+    if stats.presented==0 {return "\n  presented: nothing, no window"}
+    if len(intervals)==0 {
+        return fmt.tprintf("\n  presented: %d images, no display times: %d intervals timed when the CPU gave them%s",
+            stats.presented,stats.intervals," through the pacing thread" if stats.paced else "")
+    }
+    long_ms:=1.5*target_ms if target_ms>0 else max(f64)
+    part :: proc(intervals,scratch:[]f64,from:int,long_ms:f64) -> string {
+        copy(scratch,intervals)
+        s:=base.profile_times(scratch[:len(intervals)],long_ms)
+        text:=fmt.tprintf("p95 %.2f ms, p99 %.2f ms, worst %.2f ms",s.p95,s.p99,s.max)
+        if long_ms<max(f64) {
+            text=fmt.tprintf("%s, %d long",text,s.over.frames)
+            if s.over.frames>0 {text=fmt.tprintf("%s, longest burst %d (%.2f ms) from interval %d",text,s.over.block_frames,s.over.block_ms,from+s.over.block_first+1)}
+        }
+        return text
+    }
+    target:=fmt.tprintf("target %.2f ms, long over %.2f ms",target_ms,long_ms) if target_ms>0 else "no target interval"
+    text:=fmt.tprintf("\n  presented (display times): %d intervals, %s, %s, %d dropped, %d past the record",
+        len(intervals),target,part(intervals,scratch,0,long_ms),recorded.dropped,recorded.full)
+    if tail:=len(intervals)-PLAYER_SETTLED_INTERVALS;tail>0 {
+        text=fmt.tprintf("%s; final %d: %s",text,PLAYER_SETTLED_INTERVALS,part(intervals[tail:],scratch,tail,long_ms))
+    }
+    return text
 }
 
 // The icon of the window: a PNG, read as 8 bits per channel with alpha.
@@ -504,6 +546,18 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         if err!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
     }
     defer delete(times)
+    // The display intervals of the run, then as much scratch for their summary.
+    presents:[]f64
+    if options.frames>1 && app.device!=nil {
+        err:runtime.Allocator_Error
+        presents,err=make([]f64,2*options.frames)
+        if err!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+        rhi.present_record(app.device,presents[:options.frames])
+    }
+    defer if presents!=nil {
+        if app.device!=nil {rhi.present_record(app.device,nil)}
+        delete(presents)
+    }
     first_ms:f64
     timed_from:=time.tick_now()
     timed:=0
@@ -566,7 +620,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         }
         if options.frames>0 && frame>=options.frames {break}
     }
-    if options.frames>0 {fmt.println(player_run_summary(app,times[:timed],first_ms,options.frames))}
+    if options.frames>0 {fmt.println(player_run_summary(app,times[:timed],first_ms,options.frames,presents))}
     if code==PLAYER_OK && options.capture!="" {
         path:=project.path_absolute(options.capture,context.temp_allocator)
         if !app_capture(app,path) {

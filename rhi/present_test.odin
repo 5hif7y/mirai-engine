@@ -68,3 +68,36 @@ present_times_intervals_when_the_display_showed_the_images :: proc(t: ^testing.T
 	testing.expectf(t, abs(p.stats.interval_total_ms - 55.6) < 1e-6, "total %v ms", p.stats.interval_total_ms)
 	testing.expectf(t, abs(p.stats.interval_square - (13.9 * 13.9 + 27.8 * 27.8 + 13.9 * 13.9)) < 1e-6, "square %v", p.stats.interval_square)
 }
+
+// A record holds only intervals between two display times: one after an image
+// timed when the CPU gave it is no display interval. A dropped image spans the
+// next one shown.
+@(test)
+present_record_keeps_only_display_intervals :: proc(t: ^testing.T) {
+	d := new(Device)
+	defer free(d)
+	p := &d.presenter
+	record: [3]f64
+	testing.expect_value(t, present_record(d, record[:]), Present_Recorded{})
+	steps := []struct {shown: bool, ns: i64}{
+		{false, 100_000_000}, // given by the CPU
+		{true, 116_000_000},  // after a CPU time: not recorded
+		{true, 0},            // dropped
+		{true, 150_000_000},
+		{true, 166_000_000},
+		{true, 182_000_000},
+		{true, 198_000_000},  // the record is full
+		{false, 214_000_000},
+		{true, 230_000_000},  // after a CPU time: not recorded
+		{true, 220_000_000},  // out of order: no interval
+	}
+	for s in steps {
+		if s.shown {present_count_shown(p, s.ns)} else {present_count(p, false, s.ns, -1)}
+	}
+	testing.expect_value(t, present_record(d, nil), Present_Recorded{written = 3, full = 1, dropped = 1})
+	testing.expect_value(t, record, [3]f64{34, 16, 16})
+	testing.expect_value(t, p.stats.intervals, 7)
+	present_count_shown(p, 0)
+	present_count_shown(p, 246_000_000)
+	testing.expect_value(t, present_record(d, nil), Present_Recorded{})
+}

@@ -32,19 +32,27 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
 
 ## Contact occlusion
 
-`shaders/contact.comp.slang` (`pass_contact`): tight contact darkening probes miss.
+`shaders/contact.comp.slang` (`pass_contact`): tight contact darkening probes miss, in one point
+kernel with the probe light of each point of the direct light.
 
 - **Screen horizon (every level):** Per 2x2 or 1x1 point, `contact_horizon` searches linear depth
   along 2 lines rotated by 4x4 pattern (12 taps within 0.6 m near / 6% view height), seeing what
-  casts no rays (e.g., non-traced grass). `contact_pixels.comp` filters; `contact_light.comp`
-  evaluates diffuse/specular probe light.
+  casts no rays (e.g., non-traced grass). Each 16x16 group also searches its 3-point border into
+  groupshared and takes the bilateral mean of the 4x4 points around each, which hold every turn.
 - **Rays (`Settings.detail_rays`, Ultra light probes):** Adds short hemisphere rays (skipping thin
   transmissive surfaces via `trace_past_thin`, full-range sky rays beyond volume) and takes darker
   of rays and horizon.
-- **Back side and coat:** In views with layers (`pass_lets_through`), `contact_light.comp` +
-  `contact_pixels.comp` evaluate and filter the back-side irradiance and the light around the
-  coat into lazy `Targets.contact_back` (RG32, both packed). `composite.comp` reads the probes at
-  a pixel only without contact occlusion.
+- **Probe light:** The same kernel reads diffuse/specular (and coat) probe light at the point and
+  writes `Targets.contact` at points (RG32: occluded irradiance, specular, `light_pack`).
+  `composite.comp` takes the 2x2 points on its surface with the weights of the direct points
+  (`direct_surface`, nearest fallback). `Indirect` runs before `World`: it reads the atlases with
+  the place they hold (`Ddgi_State.prev_corners`, `ddgi_hold`), so the probes of the frame before.
+- **Back side and coat:** In views with layers (`pass_lets_through`), the kernel also writes the
+  back-side irradiance and the light around the coat into lazy `Targets.contact_back` (RG32 at
+  points, both packed). `composite.comp` reads the probes at a pixel only without contact
+  occlusion.
+- **A/B:** `MIRAI_CONTACT_POINTS=0` at init (`Renderer.contact_split`) keeps the passes apart:
+  `contact.comp` (occlusion only), `contact_light.comp` and `contact_pixels.comp` to each pixel.
 - **Small instances (< `SMALL_INSTANCE_REACH`):** `RAY_SMALL` — seen by contact and direct light,
   skipped by `MIRAI_TRACE_PROBES` (moves never wake probes).
 

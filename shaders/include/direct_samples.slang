@@ -1,6 +1,7 @@
 // How a pixel of a view takes its direct light from samples
 // (render/frame.odin pass_direct): what direct_rays.comp, direct_samples.comp
-// and direct_filter.comp share.
+// and direct_filter.comp share, and the points composite.comp takes the light
+// of the probe volume from; what weighs lights only after lighting.slang.
 //
 // Each point weighs its shadowed grid lights, extension lights and any sun
 // outside the view's maps. Samples lie one at each m-th of the total weight,
@@ -92,6 +93,7 @@ bool direct_surface(float3 center, float4 normal, float3 point, float3 point_nor
 #define DIRECT_SPREAD_MAX 16
 #define DIRECT_SPREAD_REACH 0.62
 
+#ifdef MIRAI_LIGHTING_SLANG
 // The width in metres of the penumbra a sample towards `light` (the sun for
 // INVALID), which reaches `reach` metres, casts with what hid it `near` metres
 // away: the angle of the sun, or the width of the light, by that distance over
@@ -101,6 +103,7 @@ float direct_penumbra(uint light, float reach, float near, float sun_radius) {
     float radius = light_extent(lights[light]);
     return 2.0 * radius * near / max(reach + radius - near, radius);
 }
+#endif
 
 // Whether a pixel traces one of its samples through the whole scene: one of
 // each 2x2, so that a group traces 16 rays.
@@ -127,11 +130,13 @@ float direct_spin(int2 p) {
     return float(h) * (2.0 * PI / 4294967296.0);
 }
 
+#ifdef MIRAI_LIGHTING_SLANG
 // The weight of the sun at a point: the luminance of its light on the surface;
 // none while it casts no shadows, when the pixels take all of it.
 float direct_sun_weight(float3 position, float3 normal) {
     if (frame.sun_direction.w < 0.5 || frame.sun_direction.w >= SUN_UNSHADOWED) return 0.0;
     return luminance(sun_light(position)) * saturate(dot(normal, frame.sun_direction.xyz));
 }
+#endif
 
 #endif

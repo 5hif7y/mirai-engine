@@ -11,7 +11,7 @@ import "mirai:rhi"
 Transient_Stage :: enum u8 {
 	Decals,  // drawn before the resolve, which reads them (decals.odin)
 	Direct,  // the direct light but its points, which a debug view reads after (pass_direct)
-	Contact, // the contact occlusion but what it gives the pixels (pass_contact)
+	Contact, // with Renderer.contact_split, the contact occlusion but what it gives the pixels (pass_contact)
 	Post,    // the effects of the PostProcess stack and the Post stage (postprocess.odin)
 }
 

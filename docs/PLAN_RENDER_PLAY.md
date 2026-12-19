@@ -148,6 +148,8 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
   ownership to glass where legal. Verify overflow, missing declarations, failure propagation,
   allocation-free warmed frames, multiple views and validation. The old transient pool change
   (50.6 to 18.75 MiB) is a memory result. Keep Metal serial until a trace supports concurrency.
+  Glass layers now take the transient heap from their declared uses; CPU placement at 965×603
+  saves 9.0 MiB, 17 MiB with an HDR effect. Captures, validation and the rhi report are pending.
 - Check shared motion, depth, exposure, jitter, reset, reactive and composition inputs for TAA,
   FSR and MetalFX. On failure display only completed output. Cover cuts, glass, moving water,
   fine wires, vegetation, UI and disocclusion. Isolate each history/filter change independently.

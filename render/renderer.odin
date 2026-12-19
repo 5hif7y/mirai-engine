@@ -479,7 +479,8 @@ Targets :: struct {
 	gi_given:                rhi.Texture, // what a custom pass writes as Gi in place of the Indirect stage (Render_Resource.Gi); made when one first does
 	needs_clear:             bool,
 	glass:                   [GLASS_LAYERS_MAX]Glass_Layer,
-	glass_count:             int, // of those, the ones made: the most the view draws (glass_layer_count)
+	glass_count:             int,  // of those, the ones backed (transient_key): the most the view drew (glass_layer_count)
+	glass_materials:         bool, // the layers back the material layers of blended instances (Glass_Layer.layers)
 	glass_zbuffer:           rhi.Texture,
 	glass_points:            rhi.Texture, // the light of a layer of glass at one point of each 2x2 pixels (glass_points.comp), while glass is in the scene
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
@@ -2300,8 +2301,8 @@ targets_frame :: proc(group: ^$T) -> []rhi.Texture {
 	return ([^]rhi.Texture)(group)[:size_of(T) / size_of(rhi.Texture)]
 }
 
-// The other textures of the targets of a view but those of its glass
-// (glass_textures), made or not: its own, which what frees them and what
+// The other textures of the targets of a view but the depth of its glass
+// (glass_zbuffer), made or not: its own, which what frees them and what
 // counts their memory read from this one list.
 @(private)
 TARGET_TEXTURES :: 32

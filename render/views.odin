@@ -137,7 +137,7 @@ texture_views_count :: proc(r:^Renderer) {
             heap_count+=1
             bytes+=rhi.heap_size(r.device,r.transients[at-1].heap)
         }
-        base,glass:=targets_textures(&state.targets),glass_textures(&state.targets)
+        base:=targets_textures(&state.targets)
         for texture in base {bytes+=rhi.texture_bytes(r.device,texture)}
         for texture in targets_frame(&state.targets.frame) {
             if texture==0 || slice.contains(counted[:count],texture) {continue}
@@ -145,7 +145,7 @@ texture_views_count :: proc(r:^Renderer) {
             count+=1
             bytes+=rhi.texture_bytes(r.device,texture)
         }
-        for texture in glass {bytes+=rhi.texture_bytes(r.device,texture)}
+        bytes+=rhi.texture_bytes(r.device,state.targets.glass_zbuffer)
         bytes+=rhi.texture_bytes(r.device,state.wide)
         for resource in state.resources {
             if !resource.owned {continue}

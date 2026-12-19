@@ -263,7 +263,7 @@ Heap_Desc :: struct {
 // The heaps a device holds at most.
 HEAP_CAPACITY :: 64
 // The textures one heap holds at most.
-HEAP_TEXTURES :: 32
+HEAP_TEXTURES :: 40
 
 // The texels of a new texture are undefined until an upload, a clear or a
 // pass writes them: nothing reads a texture it did not write.

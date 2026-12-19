@@ -69,40 +69,20 @@ ensure_glass_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 		}
 	}
 	if !present {return true}
-	t.glass_count = clamp(int(r.settings.glass_layers) + (1 if blends && refracts else 0), 1, GLASS_LAYERS_MAX)
-	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
-	for &layer in t.glass[:t.glass_count] {
-		if !target(r, nil, &layer.albedo, t.full_width, t.full_height, .RGBA8_Srgb, attachment, "glass albedo") ||
-		   !target(r, nil, &layer.normal, t.full_width, t.full_height, .RGBA16_Float, attachment, "glass normal") ||
-		   !target(r, nil, &layer.emission, t.full_width, t.full_height, .RGBA16_Float, attachment, "glass emission") ||
-		   !target(r, nil, &layer.ids, t.full_width, t.full_height, .RG32_Uint, attachment, "glass ids") ||
-		   !target(r, nil, &layer.depth, t.full_width, t.full_height, .R32_Float, attachment, "glass depth") ||
-		   !target(r, nil, &layer.surface, t.full_width, t.full_height, .RGBA8_Srgb, attachment, "glass surface") ||
-		   layered && !target(r, nil, &layer.layers, t.full_width, t.full_height, .RGBA32_Uint, attachment, "glass material layers") {
-			return false
-		}
-	}
+	// The layers take ranges of the heap of the transient targets of the view
+	// (transient_key), which keeps the most layers and materials it was asked for.
+	t.glass_count = max(t.glass_count, clamp(int(r.settings.glass_layers) + (1 if blends && refracts else 0), 1, GLASS_LAYERS_MAX))
+	t.glass_materials ||= layered
 	// Only what refracts reads the scene from a copy (glass_shade).
 	if refracts && !scene_copy_target(r, t) {return false}
 	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
 }
 
-// Every texture of the glass of a view, made or not, but scene_copy, which is of its frame.
-@(private)
-glass_textures :: proc(t: ^Targets) -> (all: [GLASS_LAYERS_MAX * 7 + 1]rhi.Texture) {
-	for layer, i in t.glass {
-		each := [7]rhi.Texture{layer.albedo, layer.normal, layer.emission, layer.ids, layer.depth, layer.surface, layer.layers}
-		copy(all[i * 7:], each[:])
-	}
-	all[GLASS_LAYERS_MAX * 7] = t.glass_zbuffer
-	return
-}
-
 @(private)
 destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
-	for tex in glass_textures(t) {if tex != 0 {rhi.texture_destroy(r.device, tex)}}
+	if t.glass_zbuffer != 0 {rhi.texture_destroy(r.device, t.glass_zbuffer)}
 	t.glass, t.glass_zbuffer = {}, 0
-	t.glass_count = 0
+	t.glass_count, t.glass_materials = 0, false
 	// The view that distorts keeps it.
 	if t.scene_copy != 0 && t.distortion == 0 {
 		shared_target_release(r, t.scene_copy)

@@ -115,10 +115,6 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 		check(&c, r.ddgi.irradiance, .Probes)
 		check(&c, r.ddgi.distance, .Probes)
 	}
-	for layer, k in t.glass {
-		check(&c, layer.depth, .Water_Depth if k == 0 else .Glass)
-		for texture in ([]rhi.Texture{layer.albedo, layer.normal, layer.emission, layer.ids, layer.surface, layer.layers}) {check(&c, texture, .Glass)}
-	}
 	check(&c, t.glass_zbuffer, .Glass)
 	check(&c, t.direct_tiles, .Light_Points)
 	if view != nil {

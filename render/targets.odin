@@ -10,6 +10,16 @@ Transient_Target :: enum u8 {
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread, Direct_Points, Direct,
 	Contact, Contact_Back, Glass_Points, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
+	Glass_Albedo, Glass_Normal, Glass_Emission, Glass_Ids, Glass_Depth, Glass_Surface, Glass_Layers,
+	Glass_Albedo_2, Glass_Normal_2, Glass_Emission_2, Glass_Ids_2, Glass_Depth_2, Glass_Surface_2, Glass_Layers_2,
+}
+
+// The targets of each layer of glass, in the order of Glass_Layer and of the
+// colors of its pass (glass_layers): the depth of the nearest is Water_Depth.
+@(private)
+GLASS_TARGETS :: [GLASS_LAYERS_MAX][7]Transient_Target{
+	{.Glass_Albedo, .Glass_Normal, .Glass_Emission, .Glass_Ids, .Glass_Depth, .Glass_Surface, .Glass_Layers},
+	{.Glass_Albedo_2, .Glass_Normal_2, .Glass_Emission_2, .Glass_Ids_2, .Glass_Depth_2, .Glass_Surface_2, .Glass_Layers_2},
 }
 
 // What a transient target is as large as: the scene, the points of the direct
@@ -52,8 +62,23 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
 	.Post_Ldr_2        = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
+	.Glass_Albedo      = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass albedo"},
+	.Glass_Normal      = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass normal"},
+	.Glass_Emission    = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass emission"},
+	.Glass_Ids         = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass ids"},
+	.Glass_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth"},
+	.Glass_Surface     = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass surface"},
+	.Glass_Layers      = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers"},
+	.Glass_Albedo_2    = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass albedo 2"},
+	.Glass_Normal_2    = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass normal 2"},
+	.Glass_Emission_2  = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass emission 2"},
+	.Glass_Ids_2       = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass ids 2"},
+	.Glass_Depth_2     = {.Glass, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth 2"},
+	.Glass_Surface_2   = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass surface 2"},
+	.Glass_Layers_2    = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers 2"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
+#assert(GLASS_LAYERS_MAX == 2)
 
 // What the transient targets of a view are made for: its sizes and the
 // pixels across a point of the direct light.
@@ -103,6 +128,13 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]
 	case .Post_Ldr_2:        return &t.post_ldr[1]
+	case .Glass_Albedo, .Glass_Albedo_2:     return &t.glass[0 if target == .Glass_Albedo else 1].albedo
+	case .Glass_Normal, .Glass_Normal_2:     return &t.glass[0 if target == .Glass_Normal else 1].normal
+	case .Glass_Emission, .Glass_Emission_2: return &t.glass[0 if target == .Glass_Emission else 1].emission
+	case .Glass_Ids, .Glass_Ids_2:           return &t.glass[0 if target == .Glass_Ids else 1].ids
+	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[0 if target == .Glass_Depth else 1].depth
+	case .Glass_Surface, .Glass_Surface_2:   return &t.glass[0 if target == .Glass_Surface else 1].surface
+	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[0 if target == .Glass_Layers else 1].layers
 	}
 	return nil
 }
@@ -127,6 +159,13 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		active += {.Contact}
 		if pass_lets_through(p) || .Nested in plan.stages && stage_asked(r, .Mask) {active += {.Contact_Back}}
 	}
+	// The layers of glass the view ever drew stay, so that a frame with fewer
+	// draws into the same heap (ensure_glass_targets).
+	glass := GLASS_TARGETS
+	for layer in glass[:t.glass_count] {
+		active += {layer[0], layer[1], layer[2], layer[3], layer[4], layer[5]}
+		if t.glass_materials {active += {layer[6]}}
+	}
 	if .Transparency in plan.stages {
 		if t.glass_count > 0 {active += {.Glass_Points}}
 		if t.glass_count > 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
@@ -136,14 +175,17 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	for desc, target in TRANSIENT_TARGETS {
 		key.lives[target] = plan.lifetime[desc.resource] if target in active else Lifetime{-1, -1}
 	}
+	// Only a pipeline that draws glass (Lit or Transparency) backs it, though
+	// Water_Depth, the nearest layer, lives on to the passes that read it.
+	if plan.lifetime[.Glass].first < 0 {
+		for layer in glass {for each in layer {key.lives[each] = {-1, -1}}}
+	}
 	if !p.shade && (.Direct in r.node_uses || .Direct in plan.custom_uses) {
 		key.lives[.Direct].last = max(key.lives[.Direct].last, plan.output)
 	}
 	return
 }
 
-// Place large targets first. Each conflict moves the start past at least
-// one earlier allocation. Equal endpoints mean both are used in that pass.
 @(private)
 transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transient_Target]rhi.Texture_Desc, size: u64, ok: bool) {
 	points := [2]u32{(key.width + key.scale - 1) / key.scale, (key.height + key.scale - 1) / key.scale}
@@ -152,15 +194,29 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 		.Half = {(key.width + 1) / 2, (key.height + 1) / 2},
 		.Resolved = {key.resolved_width, key.resolved_height}, .Output = {key.output_width, key.output_height},
 	}
-	order: [len(Transient_Target)]Transient_Target
 	length, alignment: [Transient_Target]u64
-	count := 0
 	for desc, target in TRANSIENT_TARGETS {
 		if key.lives[target].first < 0 {continue}
 		extent := extents[desc.extent]
 		descs[target] = {width = extent.x, height = extent.y, format = desc.format, usage = desc.usage, name = desc.name}
 		length[target], alignment[target] = rhi.texture_placement(d, descs[target])
 		if length[target] == 0 || alignment[target] == 0 {return}
+	}
+	offsets: [Transient_Target]u64
+	offsets, size = transient_place(key.lives, length, alignment)
+	for &desc, target in descs {desc.offset = offsets[target]}
+	return descs, size, true
+}
+
+// The offsets of the targets of positive length in one heap, and its size.
+// Large targets go first. Each conflict moves the start past at least one
+// earlier allocation. Equal endpoints mean both are used in that pass.
+@(private)
+transient_place :: proc "contextless" (lives: [Transient_Target]Lifetime, length, alignment: [Transient_Target]u64) -> (offsets: [Transient_Target]u64, size: u64) {
+	order: [len(Transient_Target)]Transient_Target
+	count := 0
+	for target in Transient_Target {
+		if length[target] == 0 || lives[target].first < 0 {continue}
 		at := count
 		for at > 0 && length[order[at - 1]] < length[target] {
 			order[at] = order[at - 1]
@@ -170,38 +226,35 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 		count += 1
 	}
 	for target, i in order[:count] {
-		offset, align := u64(0), alignment[target]
+		offset, align := u64(0), max(alignment[target], 1)
 		for {
 			start := offset
 			for earlier in order[:i] {
-				if !overlap(key.lives[target], key.lives[earlier]) {continue}
-				lo := descs[earlier].offset
+				if !overlap(lives[target], lives[earlier]) {continue}
+				lo := offsets[earlier]
 				hi := lo + length[earlier]
 				if offset < hi && lo < offset + length[target] {offset = (hi + align - 1) / align * align}
 			}
 			if start == offset {break}
 		}
-		descs[target].offset = offset
+		offsets[target] = offset
 		size = max(size, offset + length[target])
 	}
-	return descs, size, true
+	return
 }
 
 @(private)
 transient_targets :: proc(p: ^Pass) -> bool {
 	r, t, key := p.r, p.t, transient_key(p)
-	if t.transient > 0 {
-		if r.transients[t.transient - 1].key == key {return true}
-		transient_release(r, t)
-	}
+	if t.transient > 0 && r.transients[t.transient - 1].key != key {transient_release(r, t)}
 	free := -1
 	for &entry, i in r.transients {
+		if t.transient > 0 {break}
 		if entry.heap == 0 {
 			if free < 0 {free = i}
 		} else if entry.key == key {
 			entry.users += 1
 			t.transient = i + 1
-			break
 		}
 	}
 	if t.transient == 0 {
@@ -209,6 +262,7 @@ transient_targets :: proc(p: ^Pass) -> bool {
 		if !transient_heap_make(r, &r.transients[free], key) {return false}
 		t.transient = free + 1
 	}
+	// Every frame: a view whose glass went (destroy_glass_targets) finds it again in the heap it keeps.
 	for texture, target in r.transients[t.transient - 1].textures {transient_slot(t, target)^ = texture}
 	return true
 }

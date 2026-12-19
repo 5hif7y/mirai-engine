@@ -378,7 +378,7 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, Wave 5 prologue `kai/19`, banner `KAI0019` plus LF, and chunk transfers).
+  connection over TCP, Wave 5 prologue `kai/20`, banner `KAI0020` plus LF, and chunk transfers).
   It imports `std/*`, `store`, `net` (non-blocking connect and datagram size) and `core:`, never
   `core`, `asset`, `project`, `host`, `engine/*`, `cook/*` or `editor`. Kai gets a driver and a
   filter from `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). Only `cook/*`, `editor`

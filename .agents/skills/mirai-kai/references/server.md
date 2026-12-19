@@ -75,6 +75,8 @@ Sealed MPAK files separate repository metadata and data by org and repo, and DDC
 On a blank node, `pack_rebuild_index` lists one prefix, range-reads each footer and trailer,
 and checks the version, kind, digest, sorted hashes and contiguous offsets. It needs no payload
 reads to rebuild the index. `pack_read_chunk` checks BLAKE3 on each subsequent range read.
+Compaction reads the live chunks of a pack in merged ranges (dead gaps up to 1 MiB read through,
+16 MiB per read) and checks each chunk's BLAKE3.
 This restores chunk locations only. The pack helpers do not migrate local repositories or
 recover refs, accounts or membership. Restore the matching checkpoint before serving traffic.
 
@@ -191,11 +193,11 @@ live:
 
 ## Deployment
 
-Upgrade the Kai hub and clients together for release manifest v2. Back up the store first.
-The server preserves authenticated history. A v1 package lacks a signed build revision and
-cannot be reused, installed or selected for rollback by v2. Republish all three targets with
-the same game ID and publisher account to advance an old channel. Check the game ID in
-`project.mirai` before publishing.
+Upgrade the Kai hub and clients together for wire `kai/20` and release manifest v3. Back up
+the store first. The server preserves authenticated history. A v1 or v2 package lacks a signed
+tree and cannot be reused, installed or selected for rollback by v3. Republish all three
+targets with the same game ID and publisher account to advance an old channel. Check the game
+ID in `project.mirai` before publishing.
 
 - Build on Linux x86-64 with `mirai build kai` for `bin/mirai-kai`. Both Linux targets link
   embedded SQLite statically. For an org document v3 to v4 cutover follow the

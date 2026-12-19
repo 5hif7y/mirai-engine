@@ -7,8 +7,8 @@ Play have separate endpoints. Clients open TCP sessions on demand. See `kai/nois
 
 ## The connection
 
-- Wave 5 uses Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/19`
-  (`NOISE_PROLOGUE`) and banner `KAI0019` followed by LF (`WIRE_BANNER`, eight bytes).
+- Wave 5 uses Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/20`
+  (`NOISE_PROLOGUE`) and banner `KAI0020` followed by LF (`WIRE_BANNER`, eight bytes).
   The banner precedes handshake message 1 so wire mismatches fail
   immediately with `Error.Version` ("update Mirai") on both ends.
 - Mutual Ed25519 device-key authentication over the handshake hash; clients dial `host:port#<key>`

@@ -3,7 +3,7 @@
 ## Packs, frames and commits
 
 - Chunks are 1..`CHUNK_MAX` bytes addressed by standard BLAKE3 of their uncompressed bytes. Put
-  frames encode with MDC2 when smaller (recording the codec in the frame); nodes stay uncompressed
+  frames encode with MDC3 when smaller (recording the codec in the frame); nodes stay uncompressed
   so sweep walks them directly. Uncompressed frames return zero-copy slices of the mapped pack.
 - Received frames (`chunk_put_frame`, `receive_begin`/`receive_chunk`/`receive_end`) are decoded
   and verified against their address before keeping; invalid frames are refused.

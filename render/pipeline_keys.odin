@@ -439,6 +439,52 @@ renderer_pipeline_keys :: proc(r: ^Renderer, previous: string, today: i64, alloc
 	return strings.to_string(b)
 }
 
+// What a start with a list asks of the threads ahead of the frames
+// (pipeline_keys_ahead): asked by create_pipelines once each pipeline of the
+// start is taken, so those threads compile on the cores the last of the
+// start leave, else by renderer_init after the start.
+@(private)
+Start_Ahead :: struct {
+	extensions: []Stage_Pipeline_Desc,
+	tracer:     Pipeline_Rays,    // the one the start makes (tracer_wanted), taken for settled while it ends
+	later:      Render_Features,  // Renderer.later before it was asked
+	asked:      bool,
+}
+
+// Asks what a start leaves to the threads, with the tracer it makes, before
+// tracer_settle says which traces: the jobs of the other one, after a refusal,
+// leave a feature waiting for none (pipeline_ahead_settle).
+@(private)
+pipeline_ahead_ask :: proc(r: ^Renderer, ahead: ^Start_Ahead) {
+	if ahead.asked {return}
+	ahead.asked, ahead.later = true, r.later
+	r.hardware_rt = ahead.tracer == .Hardware
+	pipeline_keys_ahead(r, ahead.extensions)
+}
+
+// Settles the tracer after a start (tracer_settle), with what it asked ahead
+// of the threads left for later as it was, so the tracer lacks none of it;
+// then asks it now when the start asked nothing, or again for the tracer
+// settled when it is not the one it was asked for. False as tracer_settle.
+@(private)
+pipeline_ahead_settle :: proc(r: ^Renderer, ahead: ^Start_Ahead) -> bool {
+	left := r.later
+	if ahead.asked {r.later = ahead.later}
+	hardware, made := tracer_settle(r, r.settings, retry = false)
+	if ahead.asked {r.later = left}
+	if !made {return false}
+	r.hardware_rt = hardware
+	if !ahead.asked {
+		pipeline_keys_ahead(r, ahead.extensions)
+		return true
+	}
+	if hardware == (ahead.tracer == .Hardware) {return true}
+	r.later = ahead.later
+	r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
+	pipeline_keys_ahead(r, nil)
+	return true
+}
+
 // After the start, of the threads ahead of the frames: the stages of
 // extensions of the list, and the features left for later its keys hold
 // but those of tools (Previews, Debug), with the variants the runs bound of

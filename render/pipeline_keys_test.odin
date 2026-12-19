@@ -267,3 +267,58 @@ pipeline_keys_generics_left_for_later_go_last :: proc(t: ^testing.T) {
 	}
 	for c in cases {testing.expectf(t, pipeline_job_next(c.jobs) == c.next, "%s: %d", c.name, pipeline_job_next(c.jobs))}
 }
+
+// What a start with a list asks ahead of the threads while its last compiles
+// run (pipeline_ahead_ask) is of the tracer the start makes, before it is
+// settled. Settled the same, nothing is asked again and the tracer lacks none
+// of it; settled the other, the features are asked again for that one. A
+// start that asked nothing during its compiles asks once it is settled.
+@(test)
+pipeline_keys_ahead_of_a_start_take_the_tracer_it_makes :: proc(t: ^testing.T) {
+	r := keys_renderer(t)
+	defer keys_renderer_free(r)
+	r.hardware_rt_verified = true
+	front := r.shader_codes[.Glass_Light_Hw_Comp].constants[GLASS_LIGHT_COMP_FRONT]
+	text := fmt.tprintf("%s\n1 Glass_Light hardware - %s\n", PIPELINE_KEYS_HEADER, front)
+	hardware_jobs :: proc(r: ^Renderer, threads: ^Pipeline_Thread) -> (count: int) {
+		for job in threads.jobs {if job.state != .Free && job.featured && job.feature == .Glass && job.rays == .Hardware {count += 1}}
+		return
+	}
+	Case :: struct {
+		name:           string,
+		assumed:        Pipeline_Rays, // the tracer the start makes
+		during:         bool,          // its compiles were still running once each was taken
+		during_jobs:    bool,          // jobs of rays traced by hardware asked then
+	}
+	cases := []Case{
+		{"asked during the start for the hardware it makes", .Hardware, true, true},
+		{"asked during the start for software, settled on hardware", .Software, true, false},
+		{"the start ended before it asked", .Hardware, false, false},
+	}
+	for c in cases {
+		r.variants, r.variant_count, r.program_graphics, r.pipelines = {}, 0, {}, {}
+		r.later, r.hardware_rt = {.Glass}, false
+		r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
+		threads := new(Pipeline_Thread)
+		r.pipeline_thread = threads
+		keys, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator)
+		testing.expectf(t, listed, "%s: %s", c.name, problem)
+		r.pipeline_keys = keys
+		list: Pipeline_List
+		builds := make([dynamic]Pipeline_Build, context.temp_allocator)
+		deferred := make([dynamic]Pipeline_Build, context.temp_allocator)
+		testing.expect(t, pipeline_builds(r, &list, &builds, {.Any, .Hardware}, true, nil, keys = keys[:], deferred = &deferred), c.name)
+		for build in builds {build.target^ = 1}
+		ahead := Start_Ahead{tracer = c.assumed}
+		if c.during {pipeline_ahead_ask(r, &ahead)}
+		testing.expectf(t, (hardware_jobs(r, threads) > 0) == c.during_jobs, "%s: %d jobs of hardware rays during the start", c.name, hardware_jobs(r, threads))
+		asked := threads.busy
+		testing.expectf(t, pipeline_ahead_settle(r, &ahead), "%s: settled: %s", c.name, r.error)
+		testing.expectf(t, r.hardware_rt, "%s: rays traced by hardware", c.name)
+		testing.expectf(t, .Glass not_in r.later && .Glass in r.features_making, "%s: glass asked ahead of the frames", c.name)
+		testing.expectf(t, hardware_jobs(r, threads) > 0, "%s: its variant of hardware rays is asked", c.name)
+		if c.during && c.assumed == .Hardware {testing.expectf(t, threads.busy == asked, "%s: asked once, %d then %d", c.name, asked, threads.busy)}
+		r.pipeline_thread, r.pipeline_keys = nil, nil
+		free(threads)
+	}
+}

@@ -948,15 +948,14 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 		keys, listed, _ := pipeline_keys_resolve(r, desc.pipeline_keys, r.allocator, &extensions)
 		if listed {start_keys, r.pipeline_keys = keys[:], keys} else {delete(keys)}
 	}
-	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started, keys = start_keys, later = &deferred)
+	tracer := tracer_wanted(r, r.settings)
+	ahead := Start_Ahead{extensions = extensions[:], tracer = tracer}
+	created := create_pipelines(r, {.Any, tracer}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started, keys = start_keys, later = &deferred, ahead = &ahead if start_keys != nil else nil)
 	startup_screen_destroy(r)
 	if !created || !pipelines_init(r) {return false}
 	if !r.ui_only && (!dfg_build(r) || !ltc_build(r)) {return false}
-	hardware, made := tracer_settle(r, r.settings, retry = false)
-	if !made {return false}
-	r.hardware_rt = hardware
+	if !pipeline_ahead_settle(r, &ahead) {return false}
 	r.scene.tlas_off = r.hardware_rt
-	pipeline_keys_ahead(r, extensions[:])
 	pipelines_deferred_ask(r, deferred[:])
 	r.window_width = max(width, 1)
 	r.window_height = max(height, 1)
@@ -1607,10 +1606,13 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 // the features left for later are not made (pipeline_later); feature: those
 // of that one alone. started: how many it was to make. One the threads still
 // make (feature_ask) is left to them: it is not refused, and no call waits
-// here for the compiles of the threads.
+// here for the compiles of the threads. ahead: what a start with a list asks
+// of the threads once each of its own is taken (pipeline_ahead_ask), which
+// then share with these the compiles at once (Pipeline_Thread.memory): the
+// last of the start leave cores to them, and none is oversubscribed.
 @(private)
 create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil, asker := Pipeline_Asker.Start,
-	keys: Maybe([]Pipeline_Key) = nil, later: ^[dynamic]Pipeline_Build = nil) -> bool {
+	keys: Maybe([]Pipeline_Key) = nil, later: ^[dynamic]Pipeline_Build = nil, ahead: ^Start_Ahead = nil) -> bool {
 	who := Pipeline_Asker.Feature if feature != nil else asker
 	list: Pipeline_List
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), r.allocator)
@@ -1644,45 +1646,51 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 	// Threads of their own, owned by this call: a reload makes them on a
 	// thread that is not the owner of r.jobs. Each takes the costliest build
 	// left once there is room for it (Pipeline_Memory); this one watches what
-	// they take and reports.
+	// they take and reports. With ahead they take room from the memory of
+	// the threads of the renderer, under its lock.
 	Work :: struct {
 		r:      ^Renderer,
 		builds: []Pipeline_Build,
 		next:   int, // the build taken next (lock)
 		made:   int, // atomic
-		lock:   sync.Mutex,
-		room:   sync.Cond, // a compile ended or what they take was sampled
-		memory: Pipeline_Memory, // lock
+		lock:   ^sync.Mutex,
+		room:   ^sync.Cond, // a compile ended or what they take was sampled
+		memory: ^Pipeline_Memory, // lock
 		ended:  sync.Sema, // a thread ended
 		asker:   Pipeline_Asker, // as the record of each says
 		feature: Maybe(Render_Feature),
 	}
-	work := Work{r = r, builds = builds[:], memory = pipeline_memory_init(len(builds)), asker = who, feature = feature}
+	own_lock: sync.Mutex
+	own_room: sync.Cond
+	own_memory := pipeline_memory_init(len(builds))
+	work := Work{r = r, builds = builds[:], lock = &own_lock, room = &own_room, memory = &own_memory, asker = who, feature = feature}
+	shared := r.pipeline_thread if ahead != nil else nil
+	if shared != nil {work.lock, work.room, work.memory = &shared.mutex, &shared.asked, &shared.memory}
 	run :: proc(work: ^Work) {
 		r := work.r
-		sync.mutex_lock(&work.lock)
+		sync.mutex_lock(work.lock)
 		for work.next < len(work.builds) && !(r.reload_stop != nil && sync.atomic_load(r.reload_stop)) {
-			if !pipeline_memory_take(&work.memory, work.builds[work.next].cost) {
-				sync.cond_wait_with_timeout(&work.room, &work.lock, PIPELINE_MEMORY_POLL)
+			if !pipeline_memory_take(work.memory, work.builds[work.next].cost) {
+				sync.cond_wait_with_timeout(work.room, work.lock, PIPELINE_MEMORY_POLL)
 				continue
 			}
 			build := work.builds[work.next]
 			work.next += 1
-			sync.mutex_unlock(&work.lock)
+			sync.mutex_unlock(work.lock)
 			started := time.tick_now()
 			pipeline_make(r, build.target, build.graphics, build.compute, now = true, asker = work.asker, feature = work.feature)
 			took := time.tick_since(started)
 			sync.atomic_add(&work.made, 1)
-			sync.mutex_lock(&work.lock)
-			pipeline_memory_end(&work.memory, build.cost, took)
-			sync.cond_broadcast(&work.room)
+			sync.mutex_lock(work.lock)
+			pipeline_memory_end(work.memory, build.cost, took)
+			sync.cond_broadcast(work.room)
 		}
-		sync.mutex_unlock(&work.lock)
+		sync.mutex_unlock(work.lock)
 		sync.sema_post(&work.ended, 1)
 	}
 	threads: [PIPELINE_THREADS_MAX]^thread.Thread
 	count := 0
-	for _ in 0 ..< (work.memory.cores if len(builds) > 0 else 0) {
+	for _ in 0 ..< min(work.memory.cores, len(builds)) {
 		threads[count] = thread.create_and_start_with_poly_data(&work, run)
 		if threads[count] == nil {break}
 		count += 1
@@ -1693,10 +1701,12 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			ended += 1
 			continue
 		}
-		sync.mutex_lock(&work.lock)
-		pipeline_memory_watch(&work.memory)
-		sync.cond_broadcast(&work.room)
-		sync.mutex_unlock(&work.lock)
+		sync.mutex_lock(work.lock)
+		pipeline_memory_watch(work.memory)
+		sync.cond_broadcast(work.room)
+		taken := work.next == len(work.builds)
+		sync.mutex_unlock(work.lock)
+		if shared != nil && taken {pipeline_ahead_ask(r, ahead)}
 		if progress != nil {progress(progress_user, sync.atomic_load(&work.made), len(builds))}
 	}
 	for worker in threads[:count] {

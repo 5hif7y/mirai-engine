@@ -261,9 +261,12 @@ Declared via `//! vertex [reach <m>|<param>]` + `vertex(Mirai_Vertex_Context, Pa
   `Renderer_Desc.pipeline_keys` starts with the stage variants and program raster pipelines the
   keys name (each with the stage it is drawn for), then asks the threads ahead for keyed
   extension stages and later features (not Previews/Debug; `feature_ask` adds their keyed
-  variants). `MIRAI_PIPELINE_KEYS_PATH` (`project.PIPELINE_KEYS_PATH_ENV`) names the one list a
-  run reads and writes; a missing file starts without one. Generic stages reached only via
-  `pipeline_of` (`pipeline_deferrable`) that no key holds go to `pipeline_thread` last
+  variants). It asks them once every startup build is taken (`Start_Ahead`, `pipeline_ahead_ask`),
+  with the tracer it makes, so they fill the cores its last compiles leave; both share
+  `Pipeline_Thread.memory`. Settled on the other tracer, the features are asked again
+  (`pipeline_ahead_settle`). `MIRAI_PIPELINE_KEYS_PATH` (`project.PIPELINE_KEYS_PATH_ENV`) names the
+  one list a run reads and writes; a missing file starts without one. Generic stages reached only
+  via `pipeline_of` (`pipeline_deferrable`) that no key holds go to `pipeline_thread` last
   (`Pipeline_Asker.Deferred`): they start only while no other job waits or compiles, unless a frame
   needs one. A pass that takes one not yet made waits; one falling back to it waits for its own
   variant (`pipeline_stand_in`). Without a valid list startup is unchanged; stale keys are skipped

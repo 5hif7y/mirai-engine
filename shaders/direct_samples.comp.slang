@@ -16,6 +16,7 @@
 #define GBUFFER_ALBEDO SLOT_PASS3
 #define GBUFFER_NORMAL SLOT_PASS0
 #define DIRECT_TILES_SLOT SLOT_PASS4
+#define MIRAI_RECT_LOBES
 #include "lighting.slang"
 #include "gbuffer.slang"
 #include <extension_hooks.slang>

@@ -11,6 +11,7 @@ import "core:sync"
 import "core:testing"
 import engine_project "mirai:project"
 import "mirai:render/abi"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -313,6 +314,47 @@ generation_that_fails_keeps_the_previous_one_whole :: proc(t:^testing.T) {
     twice:=mini_generate(t,&mini,mini.options)
     testing.expect(t,strings.contains(twice.error,"point.vert") && strings.contains(twice.error,"twice"),twice.error)
     testing.expect(t,mini_read(&mini,"shaders/build/manifest.json")==published,"nothing is published of it")
+}
+
+// A stage that computes in half floats, and one that takes their bits.
+@(private="file")
+HALVES :: `#include "native.slang"
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> data : register(u0, space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {half3 v = half3(data[id.x], 0.5, 2.0); data[id.x] = float(dot(v, v) * half(0.25));}
+`
+@(private="file")
+HALF_BITS :: `#include "native.slang"
+[[vk::binding(0, 0)]] RWStructuredBuffer<uint> data : register(u0, space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {data[id.x] = f32tof16(asfloat(data[id.x]));}
+`
+
+// The code of a stage with half floats keeps them, since a device without
+// them widens it (rhi.spirv_widen_half) to code the generation checked; one
+// whose halves do not widen, as their bits, fails by name.
+@(test)
+generation_keeps_half_floats_only_where_they_widen :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/halves.comp.slang",HALVES)
+    first:=mini_generate(t,&mini,mini.options)
+    testing.expect_value(t,first.error,"")
+    if first.error!="" {return}
+    code:=mini_read(&mini,strings.concatenate({"shaders/build/halves.comp",HOST_CODE},context.temp_allocator))
+    when ODIN_OS==.Darwin {
+        testing.expect(t,rhi.msl_declares_half(code),"the Metal code computes in half")
+    } else {
+        words:=slice.reinterpret([]u32,transmute([]u8)code)
+        testing.expect(t,rhi.spirv_declares_half(words),"the SPIR-V computes in half")
+        _,problem:=rhi.spirv_widen_half(words,context.temp_allocator)
+        testing.expect_value(t,problem,"")
+    }
+    fixture_write(t,mini.root,"shaders/halves.comp.slang",HALF_BITS)
+    bits:=mini_generate(t,&mini,mini.options)
+    testing.expect(t,strings.contains(bits.error,"halves.comp") && strings.contains(bits.error,"bits of a 16-bit float"),bits.error)
 }
 
 // A stage of a project that a plugin adds, which writes what an include of the project gives.

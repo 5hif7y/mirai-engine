@@ -1,25 +1,15 @@
 package rhi
 
-import "core:strings"
 import "mirai:std/base"
 
 // A stage that computes colors, normals and the terms of a BRDF in half floats
 // (mhalf, shaders/include/base.slang) runs as it is on a device with
-// Features.fp16, and with every half a float on another: its SPIR-V widened
-// (spirv_widen_half), its MSL with its half types named float
-// (msl_widen_half). cook/shaders refuses a stage whose SPIR-V does not widen,
-// so a device without half floats runs every stage, and MIRAI_FP16=0 runs
-// them all as float on any device.
+// Features.fp16 (Metal, and Vulkan with shaderFloat16), and with its SPIR-V
+// widened to float (spirv_widen_half) on a Vulkan device without them.
+// cook/shaders refuses a stage whose SPIR-V does not widen, so such a device
+// runs every stage.
 
 SPIRV_MAGIC :: 0x07230203
-
-// Whether Vulkan computes the halves of shaders as half where the device has
-// them (shaderFloat16); false runs them as float on every Vulkan device.
-VULKAN_FP16 :: #config(MIRAI_VULKAN_FP16, true)
-
-// Whether a device computes the halves of its shaders as half: one that has
-// them, unless MIRAI_FP16 is "0".
-fp16_wanted :: proc "contextless" (supported: bool, setting: string) -> bool {return supported && setting != "0"}
 
 // The opcodes of SPIR-V the widening reads.
 @(private = "file")
@@ -241,49 +231,4 @@ spirv_widen_half :: proc(words: []u32, allocator := context.allocator) -> (widen
 		}
 	}
 	return out[:], ""
-}
-
-// Whether MSL names a half type.
-msl_declares_half :: proc(source: string) -> bool {
-	rest := source
-	for {
-		at := strings.index(rest, "half")
-		if at < 0 {return false}
-		if msl_half_at(rest, at) {return true}
-		rest = rest[at + 4:]
-	}
-}
-
-// Whether the half at in text starts a half type: half, half3, half4x4 or
-// packed_half3 as a whole identifier.
-@(private = "file")
-msl_half_at :: proc(text: string, at: int) -> bool {
-	word :: proc(c: u8) -> bool {return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'}
-	start := at
-	if start >= len("packed_") && text[start - len("packed_"):start] == "packed_" {start -= len("packed_")}
-	if start > 0 && word(text[start - 1]) {return false}
-	end := at + 4
-	size :: proc(c: u8) -> bool {return c >= '2' && c <= '4'}
-	if end < len(text) && size(text[end]) {
-		end += 1
-		if end + 1 < len(text) && text[end] == 'x' && size(text[end + 1]) {end += 2}
-	}
-	return end >= len(text) || !word(text[end])
-}
-
-// MSL with every half type named float: what a device without Features.fp16
-// compiles, the same as the SPIR-V spirv_widen_half gives. The string is
-// allocator's.
-msl_widen_half :: proc(source: string, allocator := context.allocator) -> string {
-	b := strings.builder_make(0, len(source) + len(source) / 8, allocator)
-	rest := source
-	for {
-		at := strings.index(rest, "half")
-		if at < 0 {break}
-		strings.write_string(&b, rest[:at])
-		strings.write_string(&b, "float" if msl_half_at(rest, at) else "half")
-		rest = rest[at + 4:]
-	}
-	strings.write_string(&b, rest)
-	return strings.to_string(b)
 }

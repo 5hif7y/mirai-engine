@@ -294,7 +294,7 @@ rhi_pipelines_of_one_shader_differ_by_their_constants :: proc(t: ^testing.T) {
 
 // A shader that computes in half floats rounds to halves on a device that
 // runs them (Features.fp16), and keeps floats where they run as float: the
-// code widened at its pipeline. Without fp16 the device widens every one.
+// code widened at its pipeline, which only Vulkan does: Metal always has them.
 @(test)
 rhi_halves_of_a_shader_are_half_or_float_as_the_device_runs_them :: proc(t: ^testing.T) {
 	d := test_device(t)
@@ -310,7 +310,7 @@ rhi_halves_of_a_shader_are_half_or_float_as_the_device_runs_them :: proc(t: ^tes
 	Value :: struct {value, half: f32}
 	values := [3]Value{{1 + 1.0 / 4096, 1}, {2049, 2048}, {3, 3}}
 	for fp16 in ([]bool{true, false}) {
-		if fp16 && !had {continue}
+		if fp16 && !had || !fp16 && ODIN_OS == .Darwin {continue}
 		info.features.fp16 = fp16
 		pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("half.comp"), name = "halves"})
 		testing.expect(t, pipeline != 0, rhi.device_error(d))

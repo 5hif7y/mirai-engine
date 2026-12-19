@@ -4,16 +4,6 @@ import "core:math"
 import "core:strings"
 import "core:testing"
 
-// The device computes halves as half where it has them and MIRAI_FP16 does
-// not say "0".
-@(test)
-fp16_is_what_the_device_has_unless_turned_off :: proc(t: ^testing.T) {
-	Case :: struct {supported: bool, setting: string, wanted: bool}
-	for c in ([]Case{{true, "", true}, {true, "1", true}, {true, "0", false}, {false, "", false}, {false, "1", false}}) {
-		testing.expectf(t, fp16_wanted(c.supported, c.setting) == c.wanted, "%v", c)
-	}
-}
-
 @(test)
 half_bits_become_the_float_of_the_same_value :: proc(t: ^testing.T) {
 	Case :: struct {half, float: u32}
@@ -168,22 +158,4 @@ spirv_halves_widen_to_floats :: proc(t: ^testing.T) {
 	module[0] = 0
 	_, said = spirv_widen_half(module, context.temp_allocator)
 	testing.expect(t, strings.contains(said, "not SPIR-V"), said)
-
-}
-
-// The MSL of a device without half floats names float every half type, as
-// whole identifiers alone.
-@(test)
-msl_half_types_widen_to_floats :: proc(t: ^testing.T) {
-	Case :: struct {source, widened: string}
-	for c in ([]Case{
-		{"half3 a = half3(x) * half(0.25);", "float3 a = float3(x) * float(0.25);"},
-		{"half4x4 m; half2x3 n; packed_half3 p; (half)y", "float4x4 m; float2x3 n; packed_float3 p; (float)y"},
-		{"spvUnsafeArray<half, 4> list;", "spvUnsafeArray<float, 4> list;"},
-		{"half", "float"},
-		{"halfway half_x pack_half_to_unorm2x16 half5 half2x spvHalf HALF_MAX", "halfway half_x pack_half_to_unorm2x16 half5 half2x spvHalf HALF_MAX"},
-	}) {
-		testing.expect_value(t, msl_widen_half(c.source, context.temp_allocator), c.widened)
-		testing.expectf(t, msl_declares_half(c.source) == (c.source != c.widened), "%q", c.source)
-	}
 }

@@ -18,10 +18,9 @@ public static const uint INVALID = 0xFFFFFFFFu;
 // GPUs that run them. Depth, positions, world-space math, distances, light
 // intensities and sums stay float. A half is only computed: buffers, textures
 // and what passes between stages stay float, and its bits are never taken
-// (cook/shaders refuses a stage that does). A device that runs no half float,
-// and any with MIRAI_FP16=0, runs the same code with every half a float
-// (rhi.Features.fp16, rhi/shader_half.odin); MIRAI_HALF_PRECISION 0 makes
-// them float in the source.
+// (cook/shaders refuses a stage that does). A device that runs no half float
+// runs the same code with every half a float (rhi.Features.fp16,
+// rhi/shader_half.odin); MIRAI_HALF_PRECISION 0 makes them float in the source.
 #ifndef MIRAI_HALF_PRECISION
 #define MIRAI_HALF_PRECISION 1
 #endif

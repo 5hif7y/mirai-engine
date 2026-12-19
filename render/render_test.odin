@@ -304,7 +304,8 @@ render_soft_shadow_leaves_with_its_caster :: proc(t: ^testing.T) {
 
 // The passes of the direct light after direct_maps.comp take only the tiles it
 // lists: in each case the image, the points and the light of the pixels are
-// those of every tile of rays and block listed, bit for bit, the same frame after frame, with
+// those of every tile of rays and block listed, bit for bit (the light within
+// direct_halves_near), the same frame after frame, with
 // the tiles the case asks for listed; the frame of a view without maps, of
 // two views side by side and of a view made again at another size too.
 @(test)
@@ -401,9 +402,10 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 			testing.expect(t, scene_given(r, instances, c.lights, c.sun, {sky = {0, 0, 0}}))
 			for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, c.frame), r.error)}
 			every, again, own := take(t, &f, c.frame, true), take(t, &f, c.frame, true), take(t, &f, c.frame, false)
-			for pair in ([2][2]Taken{{every, again}, {every, own}}) {
+			for pair, i in ([2][2]Taken{{every, again}, {every, own}}) {
 				a, b := pair[0], pair[1]
-				same := [4]bool{slice.equal(a.image[:], b.image[:]), slice.equal(a.direct[:], b.direct[:]), slice.equal(a.points[:], b.points[:]), slice.equal(a.sun[:], b.sun[:])}
+				light := slice.equal(a.direct[:], b.direct[:]) if i == 0 else direct_halves_near(a.direct[:], b.direct[:])
+				same := [4]bool{slice.equal(a.image[:], b.image[:]), light, slice.equal(a.points[:], b.points[:]), slice.equal(a.sun[:], b.sun[:])}
 				testing.expectf(t, same == {true, true, true, true}, "%s at %v: the image, the light, the points and their sun %v as with every tile listed", c.what, size, same)
 			}
 			expect_listed(t, c.samples, own.listed[0], own.tiles, c.what, "tiles of samples")
@@ -425,10 +427,27 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		every, own := take(t, &f, frame, true), take(t, &f, frame, false)
 		testing.expect(t, own.batches.x > 0 && own.batches.y > 0)
 		testing.expect_value(t, own.batches.x + own.batches.y, direct_tile_count(201, 123))
-		testing.expect(t, slice.equal(every.direct[:], own.direct[:]))
+		testing.expect(t, direct_halves_near(every.direct[:], own.direct[:]))
 		testing.expect(t, slice.equal(every.image[:], own.image[:]))
 	}
 	expect_clean(t, f.device)
+}
+
+// Whether two targets of half floats hold the same values within a unit in
+// their last place. The variant of direct_filter.comp a tile list picks
+// (unlayered) computes its halves (mhalf) as the driver specializes it, which
+// may round a value apart from the variant that takes every tile: a light
+// missing or added moves it far more.
+@(private = "file")
+direct_halves_near :: proc(a, b: []u8) -> bool {
+	if len(a) != len(b) {return false}
+	x, y := slice.reinterpret([]u16, a), slice.reinterpret([]u16, b)
+	for v, i in x {
+		w := y[i]
+		if v == w {continue}
+		if (v ~ w) & 0x8000 != 0 || abs(int(v & 0x7FFF) - int(w & 0x7FFF)) > 1 {return false}
+	}
+	return true
 }
 
 // Local shadows follow the light and the casters in the frame they move.

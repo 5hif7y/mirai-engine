@@ -258,6 +258,7 @@ Api_Project_Set_Params :: struct {
     version:string `mirai:"optional,label=of the game: major.minor.patch"`,
     identifier:string `mirai:"optional,label=a reverse domain name, as com.studio.game; empty: none"`,
     icon:string `mirai:"optional,label=a PNG of the window of the game, relative to the project; empty: none"`,
+    description:string `mirai:"optional,label=Short public description shown in Explore"`,
     thumbnail:string `mirai:"optional,label=a PNG the list of projects shows the project with, relative to the project; empty: the view of its start scene"`,
     start_scene:string `mirai:"optional,label=a .scene relative to the assets folder; empty: none"`,
     window:Api_Project_Set_Params_Window `mirai:"optional"`,
@@ -267,7 +268,7 @@ Api_Project_Set_Params :: struct {
 
 @(private)
 project_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="project.get",summary="project.mirai (name, version, identifier, icon, thumbnail, start scene, window and build) and every plugin the project can see, active or not.",result=type_info_of(Api_Project),flags={.Read_Only},run=api_project_get})
+    api_register(s,st,{name="project.get",summary="project.mirai (name, version, identifier, icon, thumbnail, description, start scene, window and build) and every plugin the project can see, active or not.",result=type_info_of(Api_Project),flags={.Read_Only},run=api_project_get})
     api_register(s,st,{name="project.set",params=type_info_of(Api_Project_Set_Params),summary="Changes the fields of project.mirai it names and activates or deactivates plugins; a change of the plugins or of build starts a build, which restarts the editor, and answers when it ends, with build_error when it failed.",result=type_info_of(Api_Project_Changed),run=api_project_set})
 }
 

@@ -356,7 +356,7 @@ billing_web_device_and_checkout_are_single_use :: proc(t:^testing.T) {
     headers :: "X-Kai-Billing: 1\r\n"
     buf:[kai.BILLING_CODE_SIZE]u8
     code:=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
-    play_request(t,&sv,BILLING_LOGIN,code,403,headers)
+    play_request(t,&sv,kai.BILLING_LOGIN,code,403,headers)
     _,e:=remote.account_register(&a.l,"alice","Alice","PC")
     if !testing.expect_value(t,e,kai.Error.None) {return}
     org,_,_:=rig_org(t,&a)
@@ -369,19 +369,19 @@ billing_web_device_and_checkout_are_single_use :: proc(t:^testing.T) {
         {sv.identity.key,time.time_add(time.now(),time.Minute)},
     }) {
         body:=kai.billing_code(&a.identity,c.server,c.at,&buf)
-        play_request(t,&sv,BILLING_LOGIN,body,403,headers)
+        play_request(t,&sv,kai.BILLING_LOGIN,body,403,headers)
     }
     code=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
-    play_request(t,&sv,BILLING_LOGIN,code,400)
-    play_request(t,&sv,BILLING_LOGIN,code,400,headers+headers)
-    play_request(t,&sv,BILLING_LOGIN,fmt.tprintf("%s0",code),400,headers)
+    play_request(t,&sv,kai.BILLING_LOGIN,code,400)
+    play_request(t,&sv,kai.BILLING_LOGIN,code,400,headers+headers)
+    play_request(t,&sv,kai.BILLING_LOGIN,fmt.tprintf("%s0",code),400,headers)
     buf[200]=buf[200]=='0'?'1':'0'
-    play_request(t,&sv,BILLING_LOGIN,code,403,headers)
+    play_request(t,&sv,kai.BILLING_LOGIN,code,403,headers)
     for i in 0..<3 {
         code=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
-        data:=play_request(t,&sv,BILLING_LOGIN,code,200,headers)
-        play_request(t,&sv,BILLING_LOGIN,code,403,headers)
-        info:struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
+        data:=play_request(t,&sv,kai.BILLING_LOGIN,code,200,headers)
+        play_request(t,&sv,kai.BILLING_LOGIN,code,403,headers)
+        info:kai.Billing_Login
         if !testing.expect(t,json.unmarshal(transmute([]u8)data,&info,
             allocator=context.temp_allocator)==nil && len(info.ticket)==64 &&
             len(info.orgs)==1 && info.sandbox) {return}
@@ -391,8 +391,8 @@ billing_web_device_and_checkout_are_single_use :: proc(t:^testing.T) {
             testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
         }
         request:=fmt.tprintf("%s%s",info.ticket,id_text(i==0?other:org))
-        play_request(t,&sv,BILLING_CHECKOUT,request,i==0?403:409,headers)
-        play_request(t,&sv,BILLING_CHECKOUT,request,403,headers)
+        play_request(t,&sv,kai.BILLING_CHECKOUT,request,i==0?403:409,headers)
+        play_request(t,&sv,kai.BILLING_CHECKOUT,request,403,headers)
     }
 }
 
@@ -418,9 +418,9 @@ billing_renewal_selection_tracks_verified_subscription :: proc(t:^testing.T) {
     headers :: "X-Kai-Billing: 1\r\n"
     buf:[kai.BILLING_CODE_SIZE]u8
     code:=kai.billing_code(&a.identity,sv.identity.key,time.now(),&buf)
-    data:=play_request(t,&sv,BILLING_LOGIN,code,200,headers)
+    data:=play_request(t,&sv,kai.BILLING_LOGIN,code,200,headers)
     testing.expect(t,!strings.contains(data,sub) && !strings.contains(data,"buyer"))
-    info:struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
+    info:kai.Billing_Login
     if !testing.expect(t,json.unmarshal(transmute([]u8)data,&info,
         allocator=context.temp_allocator)==nil && len(info.orgs)==1 &&
         len(info.orgs[0].renewals)==1) {return}
@@ -434,13 +434,13 @@ billing_renewal_selection_tracks_verified_subscription :: proc(t:^testing.T) {
     _,e=billing_renewals(&sv.accounts,org,ticket,now,row.ref,&selected)
     testing.expect(t,e==.None && selected==sub)
     request:=fmt.tprintf("%s%s%s",info.ticket,id_text(org),row.ref)
-    play_request(t,&sv,BILLING_CANCEL,request,400)
-    play_request(t,&sv,BILLING_CANCEL,request[:96],400,headers)
+    play_request(t,&sv,kai.BILLING_CANCEL,request,400)
+    play_request(t,&sv,kai.BILLING_CANCEL,request[:96],400,headers)
     ev.id,ev.name,ev.at,ev.status="stop","subscription.canceled",ev.at+1,.Cancelled
     _,e=billing_reconcile_org(&sv,&o,now,&ev)
     testing.expect(t,e==.None && o.plan==.Pro)
-    play_request(t,&sv,BILLING_CANCEL,request,409,headers)
-    play_request(t,&sv,BILLING_CANCEL,request,403,headers)
+    play_request(t,&sv,kai.BILLING_CANCEL,request,409,headers)
+    play_request(t,&sv,kai.BILLING_CANCEL,request,403,headers)
     rows,re:=billing_renewals(&sv.accounts,org,ticket,now)
     testing.expect(t,re==.None && len(rows)==1 && rows[0].state=="cancelled" && rows[0].ref=="")
     rows,re=billing_renewals(&sv.accounts,org,ticket,now+3600)

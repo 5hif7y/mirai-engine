@@ -1029,6 +1029,7 @@ sync_behind :: proc(sync:Workspace_Sync) -> bool {return sync==.Behind || sync==
 // What a project list row shows of a local Kai workspace's org link and
 // publish state, read without taking the workspace lock or hashing files.
 Project_Sync_State :: struct {
+    link:remote.Link,   // the shared repository for this working copy, zero when unlinked
     kai:string,         // what the workspace is on: a bookmark or the working change
     sync:Workspace_Sync,
     can_publish:bool,   // this machine writes in the linked org
@@ -1054,6 +1055,7 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Team,root:string,allocator:=
     if t==nil {return}
     l,linked:=remote.team_link_of(t,repo)
     if !linked {return}
+    state.link=l
     if role,_:=remote.team_role(t,l.org,l.repo);role>=.Writer {state.can_publish=true}
     // A working change that does not read is published by nobody this machine can tell.
     state.sync=.Unpublished

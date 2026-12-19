@@ -202,7 +202,7 @@ User_Icon :: enum u8 {
     Lock,          // a padlock: a file of the org someone holds
     Profiler,      // a pulse: the times of the frames
     Windows,Linux,MacOS,
-    Account,Teams,Compass,Gamepad,More,Block,
+    Account,Teams,Compass,Gamepad,More,Block,Laptop,Mail,Folder_Outline,
 }
 
 DRAWING_CAPACITY :: 16 // areas plugins draw in one frame
@@ -615,6 +615,17 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         ui.draw_ring(ctx,c+{0,-1.8*s},2.2*s,1.2,color)
         ui.draw_polyline(ctx,([][2]f32{c+{-4.5*s,4.8*s},c+{-3*s,2.5*s},
             c+{0,1.6*s},c+{3*s,2.5*s},c+{4.5*s,4.8*s}}),1.2,color)
+    case .Folder_Outline:
+        outline:=[11][2]f32{{-6.5,-4},{-5.5,-5},{-2,-5},{0,-3},{5.5,-3},{6.5,-2},
+                             {6.5,4},{5.5,5},{-5.5,5},{-6.5,4},{-6.5,-4}}
+        for &p in outline {p=c+p*s}
+        ui.draw_polyline(ctx,outline[:],1.2,color)
+    case .Laptop:
+        ui.draw_rounded_stroke(ctx,{c.x-5.5*s,c.y-5*s,11*s,8*s},s,1.2,color)
+        ui.draw_line(ctx,c+{-7*s,5*s},c+{7*s,5*s},1.4,color)
+    case .Mail:
+        ui.draw_rounded_stroke(ctx,{c.x-6*s,c.y-4.5*s,12*s,9*s},s,1.2,color)
+        ui.draw_polyline(ctx,([][2]f32{c+{-6*s,-3*s},c+{0,s},c+{6*s,-3*s}}),1.2,color)
     case .Teams:
         ui.draw_rounded_stroke(ctx,{c.x-6*s,c.y-6*s,7*s,12*s},s,1.2,color)
         ui.draw_polyline(ctx,([][2]f32{c+{s,-2*s},c+{6*s,-2*s},c+{6*s,6*s},c+{s,6*s}}),1.2,color)

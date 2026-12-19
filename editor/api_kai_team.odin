@@ -92,7 +92,7 @@ Api_Kai_Repo_Params :: struct {
 Api_Kai_Invite_Params :: struct {
     org:string `mirai:"label=The org, by its name or a prefix of its id; alone: lists its invites"`,
     role:string `mirai:"optional,label=Makes an invite of this role: none (a member that reads only the repositories that list it), reader, writer or admin"`,
-    person:string `mirai:"optional,label=With role: who it is for; none: whoever joins names itself"`,
+    person:string `mirai:"optional,label=Display name in the team. Leave empty to use the joining member’s name."`,
     hours:int `mirai:"optional,min=1,max=720,label=With role: how long it holds; none: 72"`,
     remove:string `mirai:"optional,label=Removes the invite of this id, as the list gives it"`,
 }

@@ -94,6 +94,7 @@ Account_Task :: struct {
     ticket:u64,
     identity:vcs.Identity,
     method:string,
+    billing:Team_Billing,
     params:Api_Account_Params,
     error:vcs.Error,
     why:string,
@@ -103,7 +104,8 @@ Account_Task :: struct {
     friends:Api_Friends,
     invites:Api_Match_Invites,
     labels:Account_Labels,
-    match_title,match_details:string,
+    match_game:Explore_Game,
+    match_details:string,
     match_installed:bool,
     games:[dynamic]Explore_Game,
     after,next,more_problem:string,
@@ -130,7 +132,7 @@ account_task_free :: proc(q:^Account_Task) {
     free(q)
 }
 
-account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64) -> string {
+account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64,billing:=Team_Billing{}) -> string {
     a:=&t.account
     directory:=method=="explore.list" || method=="explore.more" || method=="explore.uninstall"
     if a.codes!=nil && !directory {return "Save and confirm your recovery codes first"}
@@ -166,6 +168,7 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
             break
         }
     }
+    q.billing=billing
     q.method,q.params,q.ticket,q.identity=method,p,ticket,t.team.identity
     c:=runtime.default_context()
     c.allocator,c.logger=runtime.heap_allocator(),context.logger
@@ -181,6 +184,11 @@ account_worker :: proc(q:^Account_Task) {
     context.temp_allocator=vmem.arena_allocator(&q.arena)
     l:remote.Session
     defer remote.session_close(&l)
+    if q.method=="team.billing" {
+        q.why=billing_worker(q)
+        q.identity={}
+        return
+    }
     if q.method=="explore.uninstall" {
         q.identity={}
         q.why=explore_uninstall(build.release_default_root(),q.params.game_id)

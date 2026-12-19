@@ -1248,10 +1248,10 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	// alone (the additive blends), and what lies past the layers takes the
 	// variant lit when a frame first needs it (translucent_forward_pipelines):
 	// a program compiles no lighting for its blends until then.
-	translucent.fragment_constants = {TRANSLUCENT_FRAG_BLENDS} if blends else {TRANSLUCENT_FRAG_LIT}
+	drawn := rhi.Shader_Constants{TRANSLUCENT_FRAG_BLENDS} if blends else {TRANSLUCENT_FRAG_LIT}
 	for counting in ([]bool{false, true}) {
 		shaders := [2]Shader_Id{.Translucent_Frag, .Translucent_Hw_Frag}
-		translucent.fragment_constants = {TRANSLUCENT_FRAG_COST} if counting else {}
+		translucent.fragment_constants = drawn + {TRANSLUCENT_FRAG_COST} if counting else drawn
 		for rays, index in ([2]Pipeline_Rays{.Software, .Hardware}) {
 			translucent.fragment = &r.shader_codes[shaders[index]]
 			// Overflow glass emits zero alpha, so this adds its light too.

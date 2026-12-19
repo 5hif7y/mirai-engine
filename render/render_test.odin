@@ -944,49 +944,38 @@ render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_ligh
 	sun := Sun_Desc{direction = {0.02, 1, 0.01}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
 	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
 	camera := Camera{position = {0, 60, 0.001}, forward = {0.35, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
-	// With every square of every level read, each level draws the floor; with
-	// the squares the receivers of the view read, the levels past the
-	// farthest of them draw nothing, and the others what they drew then.
-	slabs: [2]bit_set[0 ..< SHADOW_SUN_LEVELS]
-	floors: [2]int
-	for every, mode in ([2]bool{true, false}) {
-		r.sun_every_square = every
-		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-		pixels := shadow_frame_read(t, r)
-		// Along the light from the slab, and beside it.
-		under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
-		shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
-		delete(pixels)
-		testing.expectf(t, open > 40 && shaded < 0.5 * open, "every square %v: the ground 55 m under the slab has %f against %f beside it", every, shaded, open)
-		_, rows := shadow_stats(t, r)
-		levels := int(r.main.targets.shadow_atlas.levels)
-		for row, k in rows[:levels] {
-			instances := row.instances[.Static]
-			testing.expectf(t, instances <= 2 && shadow_casters(row) == instances, "every square %v: level %d draws %v instances of the floor and the slab", every, k, row.instances)
-			if instances >= 1 {
-				testing.expectf(t, floors[mode] == k, "every square %v: level %d draws the floor after %d levels that do", every, k, floors[mode])
-				floors[mode] = k + 1
-			}
-			if instances == 2 {slabs[mode] += {k}}
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	pixels := shadow_frame_read(t, r)
+	defer delete(pixels)
+	// Along the light from the slab, and beside it.
+	under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
+	shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
+	testing.expectf(t, open > 40 && shaded < 0.5 * open, "the ground 55 m under the slab has %f against %f beside it", shaded, open)
+	// The levels the ground the view sees takes draw the floor, from the
+	// finest; those past the farthest of it draw nothing.
+	_, rows := shadow_stats(t, r)
+	levels := int(r.main.targets.shadow_atlas.levels)
+	floors, with_slab := 0, 0
+	for row, k in rows[:levels] {
+		instances := row.instances[.Static]
+		testing.expectf(t, instances <= 2 && shadow_casters(row) == instances, "level %d draws %v instances of the floor and the slab", k, row.instances)
+		if instances >= 1 {
+			testing.expectf(t, floors == k, "level %d draws the floor after %d levels that do", k, floors)
+			floors = k + 1
 		}
-		testing.expectf(t, levels >= 7 && card(slabs[mode]) >= 1 && card(slabs[mode]) <= 3, "every square %v: %v of %d levels draw the slab", every, slabs[mode], levels)
-		if every {
-			testing.expectf(t, floors[mode] == levels, "every square: %d of %d levels draw the floor", floors[mode], levels)
-		} else {
-			testing.expectf(t, floors[mode] >= 1 && floors[mode] < levels, "the receivers read %d of %d levels", floors[mode], levels)
-		}
+		if instances == 2 {with_slab += 1}
 	}
-	r.sun_every_square = false
-	testing.expectf(t, slabs[0] == slabs[1], "the slab is drawn into %v, %v with every square", slabs[1], slabs[0])
+	testing.expectf(t, levels >= 7 && floors >= 1 && floors < levels, "the receivers read %d of %d levels", floors, levels)
+	testing.expectf(t, with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
 	expect_clean(t, f.device)
 }
 
 // The maps of the sun draw only the casters whose footprint covers a square
-// a receiver of the view reads this frame, by its depth: what they leave out
-// shades nothing the view shows, so the image is the one every square gives
-// (Renderer.sun_every_square) wherever the view looks and however it turns,
-// as a cache kept from the frames before would not; and a caster behind a
-// wall, over ground the view does not see, is drawn into no level.
+// a receiver of the view reads this frame, by its depth, and nothing from
+// the frames before: a caster behind a wall, over ground the view does not
+// see, is drawn into no level and changes nothing of the image, and wherever
+// the view looks and however it turns, the ground in the shadows of the
+// casters near it, on the border of a level too, is in shadow.
 @(test)
 render_the_sun_maps_draw_the_casters_of_what_the_view_sees :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -1000,44 +989,63 @@ render_the_sun_maps_draw_the_casters_of_what_the_view_sees :: proc(t: ^testing.T
 	instances := []Instance_Desc{
 		box(&f, 1, {0, -0.1, 0}, {400, 0.2, 400}),
 		box(&f, 2, {0, 0, -10}, {40, 10, 1}),    // a wall 10 m before the eye, 5 m high
-		box(&f, 3, {0, 3, -25}, {2, 0.4, 2}),    // behind it, over ground it hides
 		box(&f, 4, {3, 1, 4}, {1, 2, 1}),        // near the eye, behind it
 		box(&f, 5, {-7.5, 1, 6}, {0.5, 2, 0.5}), // on the border of the second level
 		box(&f, 6, {60, 4, 60}, {4, 8, 4}),      // far away
+		box(&f, 3, {0, 3, -25}, {2, 0.4, 2}),    // behind the wall, over ground it hides
 	}
 	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
-	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
 	eye := Vec3{0, 2, 0}
-	Case :: struct {name: string, forward: Vec3, fewer: bool}
-	cases: [dynamic]Case
-	defer delete(cases)
-	append(&cases, Case{"at the wall", {0, 0, -1}, true})
+	view :: proc(eye, forward: Vec3) -> Camera {
+		return {position = eye, forward = forward, up = {0, 1, 0} if abs(linalg.normalize(forward).y) < 0.95 else {0, 0, -1}, fov_y = 60, near = 0.05, far = 500, exposure = UNIT_EXPOSURE}
+	}
+	drawn :: proc(t: ^testing.T, r: ^Renderer, camera: Camera) -> (pixels: []u8, casters: [SHADOW_SUN_LEVELS]u32) {
+		for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		pixels = shadow_frame_read(t, r)
+		_, rows := shadow_stats(t, r)
+		for row, k in rows[:r.main.targets.shadow_atlas.levels] {casters[k] = shadow_casters(row)}
+		return
+	}
+	// At the wall, with and without the caster behind it.
+	wall := view(eye, {0, 0, -1})
+	testing.expect(t, scene_given(r, instances[:5], nil, sun, {sky = {0, 0, 0}}))
+	without, without_casters := drawn(t, r, wall)
+	defer delete(without)
+	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
+	hidden, hidden_casters := drawn(t, r, wall)
+	defer delete(hidden)
+	differ, alike := shadow_frames_alike(hidden, without)
+	testing.expectf(t, alike && hidden_casters == without_casters, "the caster behind the wall: %d values differ, levels draw %v casters, %v without it", differ, hidden_casters, without_casters)
+	// The ground in the shadows of the casters near the eye, and beside them.
+	Pair :: struct {name: string, shaded, lit: Vec3}
+	pairs := []Pair{
+		{"near the eye", {2.2, 0.001, 3.3}, {2.2, 0.001, 5}},
+		{"on the border of the second level", {-8, 0.001, 5.55}, {-8, 0.001, 4.3}},
+	}
+	seen: [2]int
+	forwards: [dynamic]Vec3
+	defer delete(forwards)
 	// A view that turns, a step at a time.
-	for step in 1 ..< 8 {
+	for step in 0 ..< 8 {
 		angle := f32(step) * math.PI / 4
-		append(&cases, Case{"turning", {math.sin(angle), -0.1, -math.cos(angle)}, false})
+		append(&forwards, Vec3{math.sin(angle), -0.1, -math.cos(angle)})
 	}
-	append(&cases, Case{"down at the ground", {0.2, -1, 0.1}, false})
-	append(&cases, Case{"along the light, at its own shadow", -sun.direction, false})
-	append(&cases, Case{"up at the sky", {0.1, 1, -0.3}, false})
-	for c in cases {
-		camera := Camera{position = eye, forward = c.forward, up = {0, 1, 0} if abs(linalg.normalize(c.forward).y) < 0.95 else {0, 0, -1}, fov_y = 60, near = 0.05, far = 500, exposure = UNIT_EXPOSURE}
-		frames: [2][]u8
-		casters: [2]u32
-		for every, k in ([2]bool{true, false}) {
-			r.sun_every_square = every
-			for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-			frames[k] = shadow_frame_read(t, r)
-			_, rows := shadow_stats(t, r)
-			for row in rows[:r.main.targets.shadow_atlas.levels] {casters[k] += shadow_casters(row)}
+	append(&forwards, Vec3{0.2, -1, 0.1}, -sun.direction, Vec3{0.1, 1, -0.3})
+	for forward in forwards {
+		camera := view(eye, forward)
+		pixels, _ := drawn(t, r, camera)
+		defer delete(pixels)
+		for pair, i in pairs {
+			on := linalg.dot(pair.shaded - eye, linalg.normalize(forward)) > 0.5 && linalg.dot(pair.lit - eye, linalg.normalize(forward)) > 0.5
+			if !on {continue}
+			a, b := project(r, camera, pair.shaded), project(r, camera, pair.lit)
+			if a.x < 2 || a.y < 2 || b.x < 2 || b.y < 2 || a.x > 189 || a.y > 125 || b.x > 189 || b.y > 125 {continue}
+			seen[i] += 1
+			shaded, lit := pixel(pixels, 192, a)[0], pixel(pixels, 192, b)[0]
+			testing.expectf(t, lit > 40 && shaded < 0.6 * lit, "looking along %v, the ground %s: %f in its shadow against %f beside it", forward, pair.name, shaded, lit)
 		}
-		differ, alike := shadow_frames_alike(frames[0], frames[1])
-		testing.expectf(t, alike, "%s %v: %d values differ from every square", c.name, c.forward, differ)
-		testing.expectf(t, casters[1] <= casters[0] && (!c.fewer || casters[1] < casters[0]), "%s %v: %d casters drawn, %d with every square", c.name, c.forward, casters[1], casters[0])
-		delete(frames[0])
-		delete(frames[1])
 	}
-	r.sun_every_square = false
+	testing.expectf(t, seen[0] >= 1 && seen[1] >= 1, "the views saw the shadows %v times", seen)
 	expect_clean(t, f.device)
 }
 

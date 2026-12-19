@@ -157,8 +157,7 @@ frame from camera + sun + this frame's depth (zero temporal state):
   (`shadow_receivers_box`); and, when a node or extension pass uses `.Shadow_Atlas` (fog,
   particles), the air along view rays: per 32 px pyramid texel, its cone to 1.25x the farthest
   depth around it, below the scene top under a sun above, as the farthest reach per turn around
-  the eye. A level nobody reads draws nothing. All squares count with `MIRAI_SUN_RECEIVERS=0`
-  (`Renderer.sun_every_square`) or without this frame's pyramid.
+  the eye. A level nobody reads draws nothing.
 - **Independent cull & raster (`shadow_maps.comp`, `shadow_clusters.comp`):** Culls by level
   volume, caster size > `SHADOW_CASTER_TEXELS`, view-frustum shadow projection
   (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and the receiver

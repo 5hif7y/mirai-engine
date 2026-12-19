@@ -850,7 +850,7 @@ particles_under_a_slab :: proc(t: ^testing.T, lamp: bool) {
 			for &e in emitters {e.spawns = {}}
 		}
 		rhi.device_wait_idle(f.device)
-		testing.expectf(t, (r.targets.shadow_atlas.levels > 0) == (projection == .Perspective), "%v: %d sun levels", projection, r.targets.shadow_atlas.levels)
+		testing.expectf(t, (r.targets.shadow_atlas.levels > 0) == (!lamp && projection == .Perspective), "%v: %d sun levels", projection, r.targets.shadow_atlas.levels)
 		pixels, w, ok := capture_pixels(t, r)
 		if !ok {return}
 		shaded, open := pixel(pixels, w, project(r, camera, {-1, 0, 0})), pixel(pixels, w, project(r, camera, {1, 0, 0}))

@@ -5,8 +5,8 @@
 // cells draw from an alias table (Vose). The weights pass initializes the
 // allocation cursor after the records of the lights. Each cell also lists
 // the lights that cast no shadows that may reach some point of its box, with
-// any normal (light_cells.slang), into out_lists: counted and placed with the
-// rows, written with the entries.
+// any normal (light_cells.slang), into out_lists: walked once, counted,
+// placed and written with the rows.
 #define LIGHT_LISTS_WRITTEN
 #include "scene.slang"
 #include "lighting.slang"
@@ -54,10 +54,10 @@ struct Grid_Out : ILight_List_Out {
 // The word of out_lists that names where the list of a cell starts.
 uint grid_header(uint cell) { return LIGHT_GRID_LIST_HEADERS + cell; }
 
-// The list of the lights that cast no shadows of the cell whose lowest corner
-// is low, loose by a little past its sides: a point on the border of two
-// cells is in either.
-bool grid_cell_list<O : ILight_List_Out>(O list, float3 low, out uint count) {
+// Walks the list of the lights that cast no shadows of the cell whose lowest
+// corner is low, loose by a little past its sides: a point on the border of
+// two cells is in either (cell_list_walk).
+bool grid_cell_walk(float3 low) {
     float loose = params.cell * 1e-3;
     cell.low = low - loose;
     cell.high = low + params.cell + loose;
@@ -65,7 +65,7 @@ bool grid_cell_list<O : ILight_List_Out>(O list, float3 low, out uint count) {
     cell.normal_high = float3(1.0);
     cell.middle = 0.5 * (cell.low + cell.high);
     cell.radius = 0.5 * length(cell.high - cell.low);
-    return cell_list(list, count);
+    return cell_list_walk();
 }
 
 #if defined(MIRAI_LIGHT_GRID_WEIGHTS)
@@ -188,14 +188,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 low = params.origin + float3(place) * params.cell;
     float total;
 #ifdef MIRAI_LIGHT_GRID_FILL
-    uint start = out_lists[light_grid_texel(grid_header(cell))];
-    if (start >= grid_header(params.cells)) {
-        Grid_Out list;
-        list.first = start;
-        list.end = params.words;
-        uint listed;
-        grid_cell_list(list, low, listed);
-    }
     uint4 row = light_grid[cell];
     if (row.y == 0u) return;
     uint first = row.x;
@@ -261,8 +253,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // A list of n entries takes n + 1 words; one that does not fit what a
     // list holds, or the words left, walks.
     Light_List_Count counted;
-    uint listed;
-    bool fits = grid_cell_list(counted, low, listed);
+    bool fits = grid_cell_walk(low);
+    uint listed = fits ? cell_list_put(counted) : 0u;
     uint words = fits && listed > 0u ? listed + 1u : 0u;
     uint placed = WaveActiveSum(words);
     uint at = 0u;
@@ -271,6 +263,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     bool walks = !fits || words != 0u && first + words > params.words;
     uint start = walks ? LIGHT_GRID_LIST_WALK : words == 0u ? LIGHT_GRID_LIST_EMPTY : first;
     out_lists[light_grid_texel(grid_header(cell))] = start;
+    if (start == first) {
+        Grid_Out list;
+        list.first = first;
+        list.end = params.words;
+        cell_list_put(list);
+    }
     uint4 held = WaveActiveSum(uint4(walks || words != 0u ? 1u : 0u, walks ? 0u : listed, walks ? 1u : 0u, 0u));
     uint longest = WaveActiveMax(walks ? 0u : listed);
     if (WaveIsFirstLane()) {

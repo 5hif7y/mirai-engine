@@ -2,8 +2,8 @@
 // (light_lists.slang): a box of points and one of their normals, and what the
 // walks of the tree visit for any point in them, followed over the cell with
 // bounds in place of a point. The cells of the grid of the lights
-// (light_grid.comp) are the cells; the stage writes each list where it says
-// (ILight_List_Out).
+// (light_grid.comp) are the cells; the stage counts each list, then writes it
+// where it says (ILight_List_Out).
 #ifndef MIRAI_LIGHT_CELLS_SLANG
 #define MIRAI_LIGHT_CELLS_SLANG
 #include "light_lists.slang"
@@ -216,37 +216,34 @@ float rough_least() {
     return sums[0];
 }
 
-// Writes the list of the cell: how many entries, then the entries. False,
-// with LIGHT_LIST_WALK, when it would list more than a list holds: each of
-// its points walks.
-bool cell_list<O : ILight_List_Out>(O list, out uint count) {
-    count = 0u;
-    if (frame.shadowless_lights == 0u) {
-        list.put(0u, count);
-        return true;
-    }
-    uint rough[LIGHT_LIST_ROUGH];
-    bool fits = cell_walk(false, 0.0, LIGHT_LIST_ROUGH);
-    uint rough_count = walk_count;
-    if (fits) {
-        float least = rough_least();
-        for (uint i = 0u; i < rough_count; i++) rough[i] = walk_entries[i];
-        fits = cell_walk(true, max(least, 1e-8), LIGHT_LIST_FINE);
-    }
-    if (!fits) {
-        list.put(0u, LIGHT_LIST_WALK);
-        return false;
-    }
+// The rough walk of the cell, kept while the fine one lies in walk_entries.
+static uint walk_rough[LIGHT_LIST_ROUGH];
+static uint walk_rough_count;
 
-    // Both in one list, in the order of the tree, a node once.
-    uint i = 0u, j = 0u;
+// Walks the tree over the cell for both walks of its list (cell_list_put).
+// False when it would list more than a list holds: each of its points walks.
+bool cell_list_walk() {
+    walk_count = 0u;
+    walk_rough_count = 0u;
+    if (frame.shadowless_lights == 0u) return true;
+    if (!cell_walk(false, 0.0, LIGHT_LIST_ROUGH)) return false;
+    walk_rough_count = walk_count;
+    float least = rough_least();
+    for (uint i = 0u; i < walk_rough_count; i++) walk_rough[i] = walk_entries[i];
+    return cell_walk(true, max(least, 1e-8), LIGHT_LIST_FINE);
+}
+
+// Writes the list of the last cell_list_walk that fit: how many entries,
+// then both walks in one list, in the order of the tree, a node once.
+uint cell_list_put<O : ILight_List_Out>(O list) {
+    uint count = 0u, i = 0u, j = 0u;
     [loop]
-    while (i < rough_count || j < walk_count) {
-        uint a = i < rough_count ? rough[i] >> LIGHT_ENTRY_NODE : INVALID;
+    while (i < walk_rough_count || j < walk_count) {
+        uint a = i < walk_rough_count ? walk_rough[i] >> LIGHT_ENTRY_NODE : INVALID;
         uint b = j < walk_count ? walk_entries[j] >> LIGHT_ENTRY_NODE : INVALID;
         uint entry = min(a, b) << LIGHT_ENTRY_NODE;
         if (a <= b) {
-            entry |= (rough[i] & ((1u << LIGHT_ENTRY_ROUGH) - 1u)) << LIGHT_ENTRY_ROUGH;
+            entry |= (walk_rough[i] & ((1u << LIGHT_ENTRY_ROUGH) - 1u)) << LIGHT_ENTRY_ROUGH;
             i++;
         }
         if (b <= a) {
@@ -257,6 +254,6 @@ bool cell_list<O : ILight_List_Out>(O list, out uint count) {
         list.put(count, entry);
     }
     list.put(0u, count);
-    return true;
+    return count;
 }
 #endif

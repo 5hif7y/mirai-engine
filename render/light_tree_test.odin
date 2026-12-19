@@ -414,7 +414,7 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 // and words for the list of each cell they reach, no entry; without shadows
 // (Settings.local_shadows off) every light is listed. Two words of headers
 // and the word of the cell, then up to two entries for each light it lists,
-// after the count.
+// after the count. Fill runs only for a grid with entries.
 @(test)
 the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.T) {
 	lights: [2]Gpu_Light
@@ -427,6 +427,9 @@ the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.
 	}) {
 		grid := light_grid_place(lights[:], c.shadowless[:], c.shadows)
 		testing.expectf(t, grid.rows == c.rows && grid.words == c.words && grid.shadowed == c.shadowed, "%v: %d rows, %d words, shadowed %v", c, grid.rows, grid.words, grid.shadowed)
+		// Count writes the lists: Fill only builds the tables of the entries.
+		passes := light_grid_passes(grid)
+		testing.expectf(t, slice.contains(passes, Pipeline_Id.Light_Grid_Count) && slice.contains(passes, Pipeline_Id.Light_Grid_Fill) == c.shadowed, "%v: passes %v", c, passes)
 	}
 }
 

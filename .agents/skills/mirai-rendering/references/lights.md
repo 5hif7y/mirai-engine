@@ -77,8 +77,9 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   matching tree walks exactly (`estimate_node`/`local_node`, no seams; overflow falls back to the
   per-pixel walk, counted in `Stats.light_lists.walked`).
 - Each cell of the [light grid](#direct-light-of-a-view) lists, over its box and every normal,
-  the shadowless lights in `light_grid.comp` Count (sizes, wave allocation) and Fill (writes),
-  only when a light changes (a shadowless refit restales the grid). Words live in
+  the shadowless lights in `light_grid.comp` Count (one walk per cell sizes, allocates and
+  writes it; Fill only builds shadowed tables and is skipped without them), only when a light
+  changes (a shadowless refit restales the grid). Words live in
   `Scene_State.light_grid_lists` (R32, `LIGHT_GRID_LIST_WIDTH` across: empty and walk lists, a
   header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. `direct_filter` and forward
   blends read `grid_lights(position)` and add dynamic lights from their own hash grid

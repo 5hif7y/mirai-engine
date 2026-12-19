@@ -127,7 +127,16 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 	}
 }
 
-// The passes that fill the grid, after the lights and their tree reached the GPU.
+// The passes that fill the grid: Count also writes the lists of the cells, so
+// Fill, which only builds the tables of the lights that cast shadows, runs
+// only for a grid with some.
+light_grid_passes :: proc "contextless" (grid: Light_Grid) -> []Pipeline_Id {
+	return LIGHT_GRID_PASSES[:] if grid.shadowed else LIGHT_GRID_PASSES[:2]
+}
+@(private = "file", rodata)
+LIGHT_GRID_PASSES := [?]Pipeline_Id{.Light_Grid_Weights, .Light_Grid_Count, .Light_Grid_Fill}
+
+// Fills the grid, after the lights and their tree reached the GPU.
 @(private)
 light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	s := &r.scene
@@ -135,7 +144,7 @@ light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	if cells == 0 || s.light_grid_buffer == 0 || s.light_grid_lists == 0 {return}
 	Params :: struct {origin: Vec3, cell: f32, size: [3]u32, cells, lights, grow, rows, words: u32}
 	params := Params{origin = s.light_grid.origin, cell = s.light_grid.cell, size = s.light_grid.size, cells = cells, lights = u32(len(s.lights)), rows = u32(s.light_grid.rows), words = u32(s.light_grid.words)}
-	for id in ([]Pipeline_Id{.Light_Grid_Weights, .Light_Grid_Count, .Light_Grid_Fill}) {
+	for id in light_grid_passes(s.light_grid) {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
 		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.light_grid_buffer)

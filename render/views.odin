@@ -19,6 +19,7 @@ view_exposure_release :: proc(r:^Renderer,view:^View_State) {
     for b in view.exposure_readback {if b!=0 {rhi.buffer_destroy(r.device,b)}}
     if view.exposure!=0 {rhi.buffer_destroy(r.device,view.exposure)}
     if view.exposure_histogram!=0 {rhi.buffer_destroy(r.device,view.exposure_histogram)}
+    view.exposure,view.exposure_histogram,view.exposure_readback=0,0,{}
 }
 
 // An entry of the texture table for what a camera sees: a view of a frame

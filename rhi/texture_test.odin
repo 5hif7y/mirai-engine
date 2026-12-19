@@ -57,6 +57,19 @@ a_texture_copy_takes_two_textures_that_hold_the_same_bytes :: proc(t: ^testing.T
 	}
 }
 
+@(test)
+access_log_folds_repeated_accesses_and_reports_the_first_loss :: proc(t: ^testing.T) {
+	cmd := new(Command_List)
+	defer free(cmd)
+	log: Access_Log
+	cmd_access_log(cmd, &log)
+	for i in 0 ..< ACCESS_LOG_CAPACITY {access_note(cmd, Texture(i + 1), 0, false)}
+	access_note(cmd, 1, 0, true)
+	testing.expect(t, !log.overflow && log.count == len(log.entries) && log.entries[0].write)
+	access_note(cmd, 0, 1, false)
+	testing.expect(t, log.overflow && log.count == len(log.entries))
+}
+
 // Destroying textures looks at the table entries that name them: one entry for
 // a texture in one, the whole table only for one in several, none for one out
 // of it. Destroying N textures visits slots in proportion to N, not to N times

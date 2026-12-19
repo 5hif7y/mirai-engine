@@ -51,6 +51,36 @@ half_to_f32 :: proc(h: u16) -> f32 {
 	return f32(transmute(f16)h)
 }
 
+@(test)
+core_stage_contract_failure_rejects_the_frame :: proc(t: ^testing.T) {
+	when !USES_CHECKED {return}
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	frame := Frame_Desc{camera = {forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100}}
+	if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
+	_, plan := view_plan(r, 0, true)
+	output := &plan.passes[plan.order[plan.order_count - 1]]
+	testing.expect_value(t, output.stage, Render_Stage.Output)
+	before := r.main.frames
+	for &use in output.uses[:output.use_count] {
+		if use.resource != .Ldr {continue}
+		use.access = .Read
+		testing.expect(t, !renderer_frame(r, frame))
+		testing.expect(t, strings.contains(r.stats.problem, "Output writes Ldr"), r.stats.problem)
+		testing.expect_value(t, r.main.frames, before)
+		use.access = .Write
+	}
+	testing.expect(t, !r.main.has_previous)
+	overflow :: proc(s: ^Stage_Pass, user: rawptr) {s.pass.r.use_log.overflow = true}
+	testing.expect(t, frame_node(r, {stage = .Lit, name = "overflow", record = overflow}))
+	testing.expect(t, !renderer_frame(r, frame))
+	testing.expect(t, strings.contains(r.stats.problem, "access log"), r.stats.problem)
+	testing.expect_value(t, r.main.frames, before)
+	testing.expect(t, renderer_frame(r, frame), r.error)
+}
+
 // Two views of the same camera side by side: one with the standard pipeline,
 // the other with passes of its own between Composite and Transparency. Their
 // images differ by what those passes multiply, a resource with history counts

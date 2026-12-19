@@ -47,11 +47,13 @@ view_exposure_buffers :: proc(r: ^Renderer, cmd: ^rhi.Command_List, view: ^View_
 	view.exposure = rhi.buffer_create(d, {size = size_of(Gpu_Exposure), usage = {.Storage, .Transfer_Src}, name = "exposure"})
 	view.exposure_histogram = rhi.buffer_create(d, {size = (EXPOSURE_BINS + 1) * 4, usage = {.Storage}, name = "exposure histogram"})
 	for &b in view.exposure_readback {b = rhi.buffer_create(d, {size = size_of(Gpu_Exposure), memory = .Readback, name = "exposure readback"})}
-	if view.exposure == 0 || view.exposure_histogram == 0 {
+	made := view.exposure != 0 && view.exposure_histogram != 0
+	for b in view.exposure_readback {made &&= b != 0}
+	if !made {
 		set_error(r, "exposure: %s", rhi.device_error(d))
+		view_exposure_release(r, view)
 		return false
 	}
-	for b in view.exposure_readback {if b == 0 {set_error(r, "exposure: %s", rhi.device_error(d)); return false}}
 	rhi.cmd_fill_buffer(cmd, view.exposure, 0, size_of(Gpu_Exposure), 0)
 	rhi.cmd_fill_buffer(cmd, view.exposure_histogram, 0, (EXPOSURE_BINS + 1) * 4, 0)
 	for b in view.exposure_readback {
@@ -197,7 +199,6 @@ scene_set_display :: proc(r: ^Renderer, d: Display_Transform) {r.scene.display =
 @(private)
 exposure_meter :: proc(p: ^Pass) -> bool {
 	r, cmd, view := p.r, p.cmd, p.view
-	if !view_exposure_buffers(r, cmd, view) {return false}
 	e := exposure_of_camera(r, p.camera)
 	scale := r.scene.light_scale if r.scene.light_scale > 0 else 1
 	if e.mode == .Auto {
@@ -233,7 +234,6 @@ exposure_meter_stage :: proc "contextless" (plan: ^Render_Plan) -> Render_Stage 
 @(private)
 pass_exposure :: proc(p: ^Pass) -> bool {
 	r, cmd, view := p.r, p.cmd, p.view
-	if !view_exposure_buffers(r, cmd, view) {return false}
 	e := exposure_of_camera(r, p.camera)
 	scale := r.scene.light_scale if r.scene.light_scale > 0 else 1
 	rhi.cmd_timestamp(cmd, "exposure")

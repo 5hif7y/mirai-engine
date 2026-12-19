@@ -1029,8 +1029,8 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         case .Output:      ok=pass_output(&p,frame,ui_written,!generate);output=true
         }
         if ok && pass.stage==exposure_meter_stage(plan) {ok=exposure_meter(&p)}
-        if pass.stage!=.Custom {uses_check_end(&p,pass)}
-        if !ok {return false}
+        if pass.stage!=.Custom && !uses_check_end(&p,pass) {ok=false}
+        if !ok {view_camera_cut(state);return false}
     }
     if generate {overlays_pass(&p,frame,ui_written,shown)}
     state.generated=shown
@@ -1235,6 +1235,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	frame_constants_write(p)
 
 	rhi.cmd_timestamp(cmd, "upload")
+	if !view_exposure_buffers(r, cmd, p.view) {return false}
 	frame_exposure_copy(p, p.constants)
 	if t.needs_clear {
 		clear_textures(cmd, t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.reactive, r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views)

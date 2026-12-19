@@ -38,7 +38,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	{
 		full: Render_Plan
 		plan_compile(&full, {passes = standard_pipeline_passes(.Full)}, buffer[:])
-		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Depth, .Read, false}, {.Gi, .Write, false}}
+		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Depth, .Read, false}, {.Gi, .Write, false}}
 		for &pass in full.passes[:full.pass_count] {
 			if pass.stage == .Indirect {testing.expectf(t, slice.equal(pass.uses[:pass.use_count], want), "the Indirect stage uses %v", pass.uses[:pass.use_count])}
 		}
@@ -544,6 +544,35 @@ ui_pipelines_isolate_previews_and_programs :: proc(t: ^testing.T) {
 	}
 	r.ui_only = true
 	testing.expect(t, pipeline_later(r, .Ui_Thumbnail) && !pipeline_later(r, .Ui))
+}
+
+@(test)
+core_stages_check_view_buffers_and_the_last_extension_history :: proc(t: ^testing.T) {
+	when !USES_CHECKED {return}
+	r := new(Renderer)
+	defer free(r)
+	cmd := new(rhi.Command_List)
+	defer free(cmd)
+	p := Pass{r = r, cmd = cmd, view = &r.main, t = &r.main.targets, previous = 1}
+	p.view.exposure, p.t.direct_tiles = 1, 2
+	for &e, i in p.view.extension_textures {
+		e.resource, e.history = .Extension0, true
+		e.textures = {rhi.Texture(2*i + 1), rhi.Texture(2*i + 2)}
+	}
+	stage := Plan_Pass{stage = .Indirect}
+	stage_contract(stage.stage, &stage)
+	for a in ([]rhi.Access_Entry{
+		{buffer = p.view.exposure}, {buffer = p.view.exposure, write = true},
+		{buffer = p.t.direct_tiles}, {texture = rhi.Texture(2*EXTENSION_TEXTURE_CAPACITY)},
+	}) {
+		r.error = ""
+		uses_check_begin(&p)
+		r.use_log.entries[0], r.use_log.count = a, 1
+		want := a.buffer == p.view.exposure && !a.write
+		testing.expect_value(t, uses_check_end(&p, &stage), want)
+		testing.expect_value(t, r.error == "", want)
+		testing.expect(t, cmd.access_log == nil)
+	}
 }
 
 // A node declares all it reads and writes, and its passes bind those alone:

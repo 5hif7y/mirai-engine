@@ -8,12 +8,6 @@ import "mirai:rhi"
 // holds the stage that needs most and the others share its memory
 // (rhi.Heap). The views of one size share it, as they share the other
 // targets of the frame (shared_target), and record one after another.
-Transient_Stage :: enum u8 {
-	Decals,  // drawn before the resolve, which reads them (decals.odin)
-	Direct,  // the direct light but its points, which a debug view reads after (pass_direct)
-	Post,    // the effects of the PostProcess stack and the Post stage (postprocess.odin)
-}
-
 Transient_Target :: enum u8 {
 	Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread,
@@ -26,7 +20,7 @@ Transient_Target :: enum u8 {
 Transient_Extent :: enum u8 {Scene, Points, Resolved, Output}
 
 Transient_Desc :: struct {
-	stage:  Transient_Stage,
+	stage:  Render_Stage,
 	extent: Transient_Extent,
 	format: rhi.Format,
 	usage:  rhi.Texture_Usage,
@@ -39,20 +33,20 @@ TRANSIENT_DRAWN :: rhi.Texture_Usage{.Color_Target, .Sampled}
 TRANSIENT_WRITTEN :: rhi.Texture_Usage{.Sampled, .Storage}
 
 TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
-	.Decal_Color       = {.Decals, .Scene, DECAL_FORMATS[.Color], TRANSIENT_DRAWN, "decal color"},
-	.Decal_Normal      = {.Decals, .Scene, DECAL_FORMATS[.Normal], TRANSIENT_DRAWN, "decal normal"},
-	.Decal_Surface     = {.Decals, .Scene, DECAL_FORMATS[.Surface], TRANSIENT_DRAWN, "decal surface"},
-	.Decal_Emission    = {.Decals, .Scene, DECAL_FORMATS[.Emission], TRANSIENT_DRAWN, "decal emission"},
+	.Decal_Color       = {.Geometry, .Scene, DECAL_FORMATS[.Color], TRANSIENT_DRAWN, "decal color"},
+	.Decal_Normal      = {.Geometry, .Scene, DECAL_FORMATS[.Normal], TRANSIENT_DRAWN, "decal normal"},
+	.Decal_Surface     = {.Geometry, .Scene, DECAL_FORMATS[.Surface], TRANSIENT_DRAWN, "decal surface"},
+	.Decal_Emission    = {.Geometry, .Scene, DECAL_FORMATS[.Emission], TRANSIENT_DRAWN, "decal emission"},
 	.Direct_Blockers   = {.Direct, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
 	.Direct_Samples    = {.Direct, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
 	.Direct_Sun        = {.Direct, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
 	.Direct_Depth      = {.Direct, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct depth"},
 	.Direct_Sun_Points = {.Direct, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
 	.Direct_Spread     = {.Direct, .Points, .RG16_Float, TRANSIENT_WRITTEN, "direct spread"},
-	.Post_Hdr          = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
-	.Post_Hdr_2        = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
-	.Post_Ldr          = {.Post, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
-	.Post_Ldr_2        = {.Post, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
+	.Post_Hdr          = {.Output, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
+	.Post_Hdr_2        = {.Output, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
+	.Post_Ldr          = {.Output, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
+	.Post_Ldr_2        = {.Output, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
 
@@ -105,7 +99,7 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transient_Target]rhi.Texture_Desc, size: u64, ok: bool) {
 	points := [2]u32{(key.width + key.scale - 1) / key.scale, (key.height + key.scale - 1) / key.scale}
 	extents := [Transient_Extent][2]u32{.Scene = {key.width, key.height}, .Points = points, .Resolved = {key.resolved_width, key.resolved_height}, .Output = {key.output_width, key.output_height}}
-	for stage in Transient_Stage {
+	for stage in Render_Stage {
 		staged: [len(Transient_Target)]rhi.Texture_Desc
 		targets: [len(Transient_Target)]Transient_Target
 		count := 0

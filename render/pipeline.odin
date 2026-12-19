@@ -66,6 +66,8 @@ Render_Resource :: enum u8 {
 	Image_Next,   // Post: the next image, to write, which is the image from then on (pass_resource)
 	Media,        // the media of the view (media.odin), which the extension that has media writes in Lit
 	Glass,        // the layers of glass of the view but the depth of the nearest (Water_Depth): the stages alone
+	Glass_Dispatch, // indirect work for glass, from culling
+	Meter,          // exposure histogram
 	Change,       // 1 where the light changed without motion (a moving shadow caster), for a temporal resolve: the stages alone
 	Extension0, Extension1, Extension2, Extension3, Extension4, Extension5, Extension6, Extension7,
 	Extension8, Extension9, Extension10, Extension11, Extension12, Extension13, Extension14, Extension15,
@@ -211,9 +213,9 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 	#partial switch stage {
 	case .Geometry:
 		use(pass, .Hiz, .Read, previous = true)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Hiz, .Highlight, .Shadow_Atlas)
+		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Hiz, .Highlight, .Shadow_Atlas, .Glass_Dispatch)
 	case .Nested:
-		reads(pass, .Depth, .Motion, .Opaque_Depth)
+		reads(pass, .Depth, .Motion, .Opaque_Depth, .Exposure)
 		use(pass, .Hiz, .Read, previous = true, optional = true)
 		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance)
 	case .Direct:
@@ -225,7 +227,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 		optional(pass, .Normal, .Opaque_Depth, .Depth)
 		writes(pass, .Probes)
 	case .Indirect:
-		reads(pass, .Normal, .Opaque_Depth, .Motion)
+		reads(pass, .Normal, .Opaque_Depth, .Motion, .Exposure)
 		optional(pass, .Reflectance, .Probes, .Depth)
 		writes(pass, .Gi)
 	case .Composite:
@@ -241,7 +243,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 	case .Transparency:
 		reads(pass, .Depth, .Opaque_Depth, .Normal, .Direct, .Display)
 		optional(pass, .Probes, .Media, .Shadow_Atlas, .Reflectance, .Glass, .Water_Depth, .Albedo, .Emission, .Hiz)
-		writes(pass, .Depth, .Display, .Reactive, .Glass, .Water_Depth)
+		writes(pass, .Depth, .Display, .Reactive, .Glass, .Water_Depth, .Glass_Dispatch)
 	case .Resolve:
 		reads(pass, .Display, .Motion, .Opaque_Depth)
 		optional(pass, .Reactive, .Change, .Glass, .Water_Depth)
@@ -250,7 +252,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 	case .Output:
 		reads(pass, .Display, .Opaque_Depth, .Motion, .Normal)
 		optional(pass, .Taa, .Highlight, .Water_Depth)
-		writes(pass, .Ldr)
+		writes(pass, .Ldr, .Exposure, .Meter)
 	}
 }
 
@@ -431,6 +433,12 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 			if plan.first_use[index] < 0 {plan.first_use[index] = place}
 			plan.last_use[index] = place
 		}
+	}
+	for index in plan.order[:plan.order_count] {
+		pass := &plan.passes[index]
+		if pass.stage != exposure_meter_stage(plan) {continue}
+		pass.uses[pass.use_count] = {resource = .Meter, access = .Write}
+		pass.use_count += 1
 	}
 	return true, ""
 }
@@ -739,9 +747,6 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 		for texture in resource.textures {if texture != 0 {clear_textures(p.cmd, texture)}}
 		for buffer in resource.buffers {if buffer != 0 {rhi.cmd_fill_buffer(p.cmd, buffer, 0, rhi.buffer_size(p.r.device, buffer), 0)}}
 		resource.needs_clear = false
-	}
-	for use in pass.uses[:pass.use_count] {
-		if use.resource == .Exposure && !view_exposure_buffers(p.r, p.cmd, p.view) {return}
 	}
 	name := string(pass.name[:pass.name_size])
 	rhi.cmd_timestamp(p.cmd, name)

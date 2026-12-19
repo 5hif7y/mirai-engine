@@ -482,6 +482,54 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
     }
 }
 
+// Keep only the corner tangent live. Without a tangent consumer even its
+// vertex pool read must fold away, for both packed and posed vertices.
+@(test)
+resolve_decodes_tangents_only_for_materials_that_read_them :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    defer runner_close(&f.runner)
+    a:=context.temp_allocator
+    root:=path_clean(ENGINE_ROOT,a)
+    _,problem:=programs_generate(&f.runner,root,"",f.output,f.slangc,f.version,f.cache,allocator=a)
+    if !testing.expect(t,problem=="",problem) {return}
+    fixture_write(t,f.project,"corner.frag.slang",`#include "native.slang"
+#define MATERIAL_GRADIENTS
+#include "gbuffer_build.slang"
+[shader("fragment")] float4 main(float4 pixel:SV_Position):SV_Target {
+    Material m=(Material)0;
+    m.textures[MATERIAL_MAP_NORMAL]=INVALID;
+    m.textures[MATERIAL_MAP_COAT_NORMAL]=INVALID;
+    FEATURES
+    Gbuffer_Cluster k=(Gbuffer_Cluster)0;
+    k.posed=POSE;
+    return gbuffer_corner_place((Instance)0,(Mesh)0,(Cluster)0,(Cluster_Block)0,k,
+                                uint(pixel.x),material_tangents(m)).v.tangent;
+}`)
+    output:=path_join(f.output,"corner.spv",allocator=a)
+    for c in ([]struct{features,pose:string,reads:bool}{
+        {"","INVALID",false},
+        {"m.layers=MATERIAL_LAYER_COAT;","0u",false},
+        {"m.textures[MATERIAL_MAP_NORMAL]=0u;","INVALID",true},
+        {"m.layers=MATERIAL_LAYER_COAT;m.textures[MATERIAL_MAP_COAT_NORMAL]=0u;","0u",true},
+        {"m.layers=MATERIAL_LAYER_ANISOTROPY;","INVALID",true},
+        {"m.program_id=1u;","0u",true},
+    }) {
+        command:=make([dynamic]string,a)
+        append(&command,f.slangc,path_join(f.project,"corner.frag.slang",allocator=a))
+        append(&command,..SLANG_FLAGS)
+        append(&command,..PROBE_OPTIMIZATION)
+        append(&command,"-I",path_join(f.output,"include",allocator=a),"-I",path_join(root,"shaders/include",allocator=a))
+        append(&command,..SPIRV_FLAGS)
+        append(&command,fmt.tprintf("-DFEATURES=%s",c.features),fmt.tprintf("-DPOSE=%s",c.pose),"-o",output)
+        said,ran:=slang_run(&f.runner,command[:],a)
+        if !testing.expect(t,ran,said) {return}
+        code,err:=os.read_entire_file(output,a)
+        reads:=abi.Program_Read(0) in spirv_reads(code,abi.SLOT_VERTICES)
+        testing.expectf(t,err==nil && reads==c.reads,"%q pose %s reads tangents: %v",c.features,c.pose,reads)
+    }
+}
+
 // The probe of a Surface program says whether its evaluation takes
 // derivatives across the pixels of a quad (in its include): a sample by a
 // plain uv or a derivative of its own does; one by a dual uv, by the

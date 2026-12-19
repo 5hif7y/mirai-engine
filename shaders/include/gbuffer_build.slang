@@ -171,10 +171,14 @@ struct Gbuffer_Corner {
 
 // The same of the vertex `local` of the cluster. b: where the streams of the
 // cluster start (cluster_block).
-Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {
+Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local, bool tangents = true) {
     Gbuffer_Corner p;
     p.local = local;
-    p.v = block_point_at(mesh, c, b, p.local, k.posed, k.first_vertex);
+#ifdef GBUFFER_PROGRAMMED
+    // A vertex program sees the whole frame before the material does.
+    tangents = tangents || k.programmed;
+#endif
+    p.v = block_point_at(mesh, c, b, p.local, k.posed, k.first_vertex, tangents);
     p.v.color = instance_vertex_color(inst, c.vertex_first + p.local, p.v.color);
 #ifdef GBUFFER_PROGRAMMED
     p.normal = p.v.normal;
@@ -186,8 +190,8 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
     return p;
 }
-Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint corner) {
-    return gbuffer_local_place(inst, mesh, c, b, k, block_corner(b, gbuffer_corner(k.mirrored, corner)));
+Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint corner, bool tangents = true) {
+    return gbuffer_local_place(inst, mesh, c, b, k, block_corner(b, gbuffer_corner(k.mirrored, corner)), tangents);
 }
 
 // Where a corner of an instance rested in the world in the frame before,

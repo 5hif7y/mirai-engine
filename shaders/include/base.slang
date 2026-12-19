@@ -348,12 +348,17 @@ public int3 frame_direction(uint frame) {
     }
     return int3(x, y, z);
 }
-public float3 unpack_frame_normal(uint frame) { return normalize(float3(frame_direction(frame))); }
-public float4 unpack_frame_tangent(uint frame) {
-    int3 d = frame_direction(frame);
+public float3 unpack_frame_normal(uint frame, out int3 d) {
+    d = frame_direction(frame);
+    return normalize(float3(d));
+}
+public float3 unpack_frame_normal(uint frame) {
+    int3 d;
+    return unpack_frame_normal(frame, d);
+}
+public float4 unpack_frame_tangent(uint frame, int3 d, float3 n) {
     uint least = abs(d.y) < abs(d.x) ? 1u : 0u;
     if (abs(d.z) < abs(least == 0u ? d.x : d.y)) least = 2u;
-    float3 n = normalize(float3(d));
     float3 along = normalize(cross(float3(least == 0u ? 1.0 : 0.0, least == 1u ? 1.0 : 0.0, least == 2u ? 1.0 : 0.0), n));
     float3 across = cross(n, along);
     float turn = float((frame >> 22u) & 0x1ffu) * (2.0 * PI / 512.0);

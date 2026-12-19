@@ -327,14 +327,8 @@ float2 block_uv_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint set) 
     return float2(c.uv + int2(block_uv_steps(b, local))) * mesh.uv_step;
 }
 
-// The tangent of a vertex of a cluster (Mesh_Point.tangent), alone: what a
-// stage that needs it only for some materials reads where it does.
-float4 block_tangent_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
-    if (posed_word != INVALID) return unpack_tangent(posed_load(posed_word, c.vertex_first + local - first_vertex).tangent);
-    return unpack_frame_tangent(block_frame(b, local));
-}
 // A vertex of a cluster: posed at posed_word (relative to first_vertex), or at rest with INVALID.
-Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
+Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u, bool tangents = true) {
     uint4 w = block_vertex(b, local);
     Mesh_Point p;
     p.uv = float2(c.uv + int2(int(w.y >> 16u), int(w.z & 0xffffu))) * mesh.uv_step;
@@ -349,15 +343,19 @@ Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uin
         uint at_surface = b.surfaces + local * 2u;
         p.surface = uint2(vertex_words[at_surface] | MESH_SURFACE_SET, vertex_words[at_surface + 1u]);
     }
+    p.tangent = float4(0.0);
     if (posed_word != INVALID) {
         Posed_Vertex posed = posed_load(posed_word, c.vertex_first + local - first_vertex);
         p.position = posed.position;
         p.normal = unpack_normal(posed.normal);
+        if (tangents) p.tangent = unpack_tangent(posed.tangent);
     } else {
         p.position = float3(c.position + int3(int(w.x & 0xffffu), int(w.x >> 16u), int(w.y & 0xffffu))) * mesh.position_step;
-        p.normal = unpack_frame_normal(vertex_frame(w));
+        uint frame = vertex_frame(w);
+        int3 direction;
+        p.normal = unpack_frame_normal(frame, direction);
+        if (tangents) p.tangent = unpack_frame_tangent(frame, direction, p.normal);
     }
-    p.tangent = posed_word != INVALID ? block_tangent_at(mesh, c, b, local, posed_word, first_vertex) : unpack_frame_tangent(vertex_frame(w));
     return p;
 }
 Mesh_Point cluster_point_at(Mesh mesh, Cluster c, uint local, uint posed_word, uint first_vertex = 0u) { return block_point_at(mesh, c, cluster_block(mesh, c), local, posed_word, first_vertex); }

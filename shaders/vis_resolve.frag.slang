@@ -96,7 +96,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     Gbuffer_Corner corners[3];
     float4 clip[3];
     [unroll] for (uint c = 0u; c < 3u; c++) {
-        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c);
+        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c, tangents);
         clip[c] = view_clip(corners[c].world);
     }
     Visibility_Edges edges = visibility_edges(clip[0], clip[1], clip[2]);

@@ -836,7 +836,7 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		set_error(d, "device draws to %d color targets at once and the G-buffer needs %d", limits.maxColorAttachments, MAX_COLOR_TARGETS)
 		return false
 	}
-	d.info.features.fp16 = fp16_wanted(VULKAN_FP16 && bool(v12.shaderFloat16), env_flag("MIRAI_FP16"))
+	d.info.features.fp16 = bool(v12.shaderFloat16)
 	rt_env := env_flag("MIRAI_RT")
 	ray_query := rt_exts_present && bool(rq_features.rayQuery) && bool(as_features.accelerationStructure) && bool(v12.bufferDeviceAddress) && desc.allow_hardware_ray_tracing && rt_env != "software" && rt_env != "0"
 

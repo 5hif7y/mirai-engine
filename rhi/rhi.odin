@@ -706,7 +706,7 @@ Features :: struct {
 	clip_distance:       bool, // a vertex shader can clip by planes of its own
 	pipeline_statistics: bool, // Vulkan: pipelines say the registers the driver gave them (Device_Desc.pipeline_statistics); Metal answers maxTotalThreadsPerThreadgroup always
 	stop_place:          bool, // the GPU marks where it goes, so a loss (device_failure) and a hang (the watchdog) name where it stopped; Vulkan with VK_AMD_buffer_marker
-	fp16:                bool, // shaders compute their half floats as half (shader_half.odin): Vulkan with shaderFloat16, Metal always; MIRAI_FP16=0 runs them as float
+	fp16:                bool, // shaders compute their half floats as half: Vulkan with shaderFloat16, Metal always; else as float (shader_half.odin)
 }
 
 Device_Type :: enum u8 {Other, Integrated, Discrete, Virtual, CPU}

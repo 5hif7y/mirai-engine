@@ -629,7 +629,7 @@ vk_stage_flags :: proc "contextless" (stages: Shader_Stages) -> vk.ShaderStageFl
 }
 
 // The key of a pipeline in the store of the device: the pipelines of its code
-// run as float (MIRAI_FP16=0) are others than those of its code as it is.
+// run as float (Features.fp16 false) are others than those of its code as it is.
 @(private)
 vk_pipeline_key :: proc(d: ^Device, key: u64) -> u64 {
 	if d.info.features.fp16 {return key}

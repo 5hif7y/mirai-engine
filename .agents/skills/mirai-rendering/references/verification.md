@@ -13,8 +13,6 @@ specific test harnesses, image comparisons, GI benchmarks, and `mirai render che
   or `MTL_DEBUG_LAYER=1` (Metal). A single validation error fails the test.
 - **Ray tracing:** `_hw` variants require ray queries or Mesa lavapipe (`VK_DRIVER_FILES`).
   `MIRAI_RT=software` forces software BVH on Vulkan (Metal is hardware-only).
-- **Half floats:** `MIRAI_FP16=0` runs every `mhalf` as float (A/B of the half policy); without it
-  Vulkan computes halves as half with `shaderFloat16` and Metal always does.
 - **Shared device:** GPU tests use `shared_device.take_or_skip` (`rhi/shared_device`) and `render`
   tests use `fixture_init` (`render/fixture_test.odin`) — one shared device per RT variant, run
   serially, asserting zero leaks and zero validation errors. Tests exercising device creation/loss

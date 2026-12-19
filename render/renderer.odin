@@ -24,6 +24,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:sync"
@@ -420,10 +421,10 @@ Frame_Targets :: struct {
 	nested_depth:            rhi.Texture, // the depth buffer of the nested views, which draw only the pixels their mask gave them
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
-		contact_rays:            rhi.Texture, // at each point, its contact occlusion, linear depth and normal (contact.comp)
-		contact_points:          [4]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance / its light around the coat (contact_light.comp)
-		contact:                 rhi.Texture, // both at each pixel, packed (contact_pixels.comp)
-		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat at each pixel, packed; made when the view first shows what lets light through
+		contact_rays:            rhi.Texture, // with Renderer.contact_split, at each point, its contact occlusion, linear depth and normal (contact.comp)
+		contact_points:          [4]rhi.Texture, // with Renderer.contact_split, at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance / its light around the coat (contact_light.comp)
+		contact:                 rhi.Texture, // RG32 float: the irradiance of the probe volume by the contact occlusion and the light around the specular lobe at each point, packed (contact.comp); with Renderer.contact_split at each pixel (contact_pixels.comp)
+		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat, as contact; made when the view first shows what lets light through
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
 	using decal_targets: struct {
@@ -790,6 +791,7 @@ Renderer :: struct {
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,
 	main_pipeline:   Render_Pipeline_Handle, // of the views of the window in the next frame; 0: Full
 	direct_every:    bool, // direct_maps.comp lists every tile for the passes after it, the work the tests compare its lists with
+	contact_split:   bool, // the light of the probe volume goes through contact_light.comp and contact_pixels.comp after contact.comp, to the pixels, rather than contact.comp gathering it at its points; MIRAI_CONTACT_POINTS=0 at init
 	antialiasing:    [ANTIALIASING_CAPACITY]Antialiasing_Desc, // the techniques extensions offer for the next frame
 	antialiasing_count: int,
 	antialiasing_offered: [ANTIALIASING_CAPACITY]Antialiasing_Desc, // those they offered for the last frame
@@ -851,6 +853,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	scene_ready := scene_init(r)
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
+	r.contact_split = os.get_env("MIRAI_CONTACT_POINTS", context.temp_allocator) == "0"
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
 	r.later = desc.later

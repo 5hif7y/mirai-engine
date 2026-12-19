@@ -108,7 +108,7 @@ float3 probe_specular(float4 around, float3 direction, float roughness, bool ext
 #define INDIRECT_DIFFUSE (1u << PROBE_DIFFUSE)
 #define INDIRECT_SPECULAR (1u << PROBE_SPECULAR)
 #define INDIRECT_COAT (1u << PROBE_COAT)
-// Skip sampling back-side transmission irradiance when the caller supplies it (contact_pixels.comp).
+// Skip sampling back-side transmission irradiance when the caller supplies it (contact.comp).
 #define INDIRECT_NO_BACK (1u << 3u)
 
 // The light around a point of shading `s` for the lobes in `wants`, from one
@@ -146,7 +146,7 @@ Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading
 // A light in the bits of one float: 8 bits of each channel under an exponent
 // they share, of 5 bits over the range of a half float, and bit 29 set with
 // bit 30 clear, so that the float is a normal one, which a texture keeps as it
-// is (contact_pixels.comp takes two to the composition in one texel).
+// is (contact.comp takes two to the composition in one texel).
 float light_pack(float3 light) {
     light = clamp(finite_or_zero(light), 0.0, 65000.0);
     float most = max(light.r, max(light.g, light.b));

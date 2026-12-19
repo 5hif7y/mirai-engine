@@ -2508,6 +2508,55 @@ material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// The light of the probe volume a pixel takes from the 2x2 points of
+// contact.comp around it, darkened at each point by the mean contact
+// occlusion of the 4x4 around it, is what the pixels took when
+// contact_pixels.comp filtered both to each of them: on open ground, on the
+// ground beside a ball resting on it, where contact darkens it, and on the
+// ball, at half and full resolution, with a coat and without.
+@(test)
+render_contact_points_give_the_light_of_the_pixels :: proc(t: ^testing.T) {
+	Case :: struct {what: string, half: bool, coat: f32}
+	cases := []Case{{"half resolution", true, 0}, {"full resolution", false, 0}, {"half resolution, coated", true, 1}}
+	places := [?]Vec3{{-1.2, 0, 0.6}, {0.42, 0, 0.1}, {0, 0.64, 0.32}}
+	for c in cases {
+		f: Fixture
+		settings := layer_settings()
+		settings.gi_enabled = true
+		settings.direct_half_resolution = c.half
+		if !fixture_init(t, &f, 96, 96, settings) {return}
+		r := f.renderer
+		grey := DEFAULT_MATERIAL
+		grey.base_color, grey.roughness = {0.6, 0.6, 0.6}, 0.7
+		grey.coat.weight, grey.coat.roughness = c.coat, 0.3
+		materials_set(r, {grey})
+		quad, ball := ground_quad(r), unit_sphere(r)
+		ball_at := scale_matrix(0.4)
+		ball_at[1, 3] = 0.4
+		seen: [2][len(places)]Vec3
+		for split, k in ([2]bool{true, false}) {
+			rhi.device_wait_idle(f.device)
+			destroy_gi_targets(r, &r.targets)
+			r.contact_split = split
+			scene_world(r, u64(k + 1), true)
+			scene_given(r, {
+				{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
+				{object_id = 2, mesh = ball, transform = ball_at, material = 1, tint = {1, 1, 1}},
+			}, nil, {}, {sky = {1, 1, 1}})
+			frames(t, &f, OBLIQUE, 16)
+			for place, i in places {seen[k][i] = target_at(t, &f, r.targets.display, OBLIQUE, place)}
+		}
+		for place, i in places {
+			pixels, points := seen[0][i], seen[1][i]
+			testing.expectf(t, pixels.y > 0.01, "%s: %v is lit: %v", c.what, place, pixels)
+			testing.expectf(t, linalg.length(points - pixels) <= 0.06 * linalg.length(pixels) + 0.002, "%s at %v: from the points %v, from the pixels %v", c.what, place, points, pixels)
+		}
+		testing.expectf(t, seen[1][1].y < seen[1][0].y * 0.95, "%s: contact darkens the ground beside the ball: %v against %v", c.what, seen[1][1], seen[1][0])
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s, validation: %s", c.what, rhi.device_validation_message(f.device))
+		fixture_destroy(&f)
+	}
+}
+
 // Screen-space directional sun contact shadows ground shadowless foliage cards
 // (absent from shadow maps and shadow rays) onto the terrain behind them while
 // leaving open flat terrain free of self-shadowing artifacts.
@@ -2581,6 +2630,9 @@ contact_occlusion_shades_under_canopy_foliage_partially :: proc(t: ^testing.T) {
 		frames(t, f, cam, 4)
 		return target_at(t, f, r.targets.contact_rays, cam, {}).x
 	}
+	// The points of contact.comp leave the contact occlusion apart only so;
+	// render_contact_points_give_the_light_of_the_pixels holds the other way to it.
+	r.contact_split = true
 	floor := Instance_Desc{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}}
 	layer_a := scale_matrix(2); layer_a[1, 3] = 0.25
 	layer_b := scale_matrix(2); layer_b[1, 3] = 0.45

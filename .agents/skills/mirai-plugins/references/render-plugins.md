@@ -252,21 +252,24 @@ coverage. After applying that side, `pass_media_fields_applied` tells `Blend` wh
   occluded cells. `fog_medium.comp` writes each cell's medium of this frame (wisps from the 3D
   noise `fog_noise.comp` makes once) and classes each 4x4x4 block (medium, shadowed or local
   lights, glow, changed, volume mask); `fog_blocks.comp` sums extinction down each column and
-  marks blocks whose front lets through more than e^-6.9 (e^-11.5 with lights or glow) as seen.
+  marks blocks whose front lets through more than e^-6.9 (e^-11.5 with lights or glow) as seen,
+  lists the seen blocks (and those of them shadowed lights reach) for indirect dispatches and
+  zeroes the light of the others.
   `fog_rays.comp` traces the shadowed locals with the cell's phase, in the colour of those the
   rays reach (and the sun only where the view drew no sun map), at one visible cell per 2x2x1,
   with history. `fog_around.comp` reads the probe ambient (`media_ambient`) once at each corner
   of 2x2x1 cells of the seen blocks, kept in front of the depth. `fog_lit_cut.comp` evaluates
-  shadowed locals in the blocks they reach using the coloured ray ratio. `fog_lit.comp` lights
-  all seen blocks, adding that result to sun from the maps (1 sample with history, 4 on a miss
-  or change), ambient between those corners, shadowless locals from the world light grid lists
-  and dynamic lights. `fog_far_light.comp` lights the far slices. History (`FOG_HISTORY_WEIGHT`)
-  resets on a camera cut or in blocks whose lights, casters or sun changed. `fog_integrate.comp`
-  writes `render.Render_Resource.Media` (`render.media_grid`, shared with
+  shadowed locals in the listed blocks they reach using the coloured ray ratio. `fog_lit.comp`
+  lights the listed seen blocks, adding that result to sun from the maps (1 sample with history, 4
+  on a miss or change), ambient between those corners, shadowless locals from the world light grid
+  lists and dynamic lights. `fog_far_light.comp` lights the far slices. History
+  (`FOG_HISTORY_WEIGHT`) resets on a camera cut or in blocks whose lights, casters or sun changed.
+  `fog_integrate.comp` writes `render.Render_Resource.Media` (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
-  nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles
-  take the same media from that layer on (`media_over`). Cubic B-splines reconstruct columns while
-  linear depth interpolation keeps the same two slices at occlusion boundaries.
+  nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor) and leaves 8x8 tiles whose
+  B-spline columns end at (0, 0, 0, 1) untouched; forward blends and particles take the same media
+  from that layer on (`media_over`). Cubic B-splines reconstruct columns while linear depth
+  interpolation keeps the same two slices at occlusion boundaries.
 - **Limits:** World panels draw after without fog; only nearest glass splits fog; past
   `DISTANCE` no local lights/wisps and hard volume edges; point sun (no penumbra); portal lights
   excluded.

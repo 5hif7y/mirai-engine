@@ -1022,6 +1022,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         pass:=&plan.passes[index]
         ok:=true
         render_zone(r,stages[pass.stage])
+        if pass.stage!=.Custom {uses_check_begin(&p)}
         switch pass.stage {
         case .Custom:      if !output || generate {custom_pass_record(&p,pass)}
         case .Geometry:    ok=pass_gbuffer(&p)
@@ -1035,6 +1036,8 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         case .Resolve:     pass_taa(&p)
         case .Output:      ok=pass_output(&p,frame,ui_written,!generate);output=true
         }
+        if ok && pass.stage==exposure_meter_stage(plan) {ok=exposure_meter(&p)}
+        if pass.stage!=.Custom {uses_check_end(&p,pass)}
         if !ok {return false}
     }
     if generate {overlays_pass(&p,frame,ui_written,shown)}
@@ -2372,7 +2375,7 @@ update_stats :: proc(r: ^Renderer) {
 	waiting := fmt.tprintf("the pass of the stage %s is skipped while its pipeline is made", r.pipeline_waiting) if r.pipeline_waiting != "" else ""
 	failed := fmt.tprintf("the shaders in use were generated without what failed of them, which the log of their generation explains: %s", r.shader_assets.failed) if r.shader_assets.failed != "" else ""
 	missing := fmt.tprintf("passes are skipped for stages the shaders in use lack: %s", r.stages_missing) if r.stages_missing != "" else ""
-	for other in ([]string{failed, missing, r.tlas_problem, pages_problem(r), memory, r.pipeline_problem, r.program_problem, waiting}) {
+	for other in ([]string{r.error, failed, missing, r.tlas_problem, pages_problem(r), memory, r.pipeline_problem, r.program_problem, waiting}) {
 		if other == "" {continue}
 		if s.problem == "" {s.problem = string(r.problem_buffer[:copy(r.problem_buffer[:], other)]); continue}
 		// The problems before are at the start of problem_buffer: this one follows them.

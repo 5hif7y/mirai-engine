@@ -361,7 +361,7 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
     }
     t:=&state.textures
     always:=[?]render.Render_Use{
-        {resource=.Image,access=.Write},{resource=.Linear_Depth},{resource=.Glass_Depth},{resource=.Shadow_Atlas},{resource=.Media,access=.Write},
+        {resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Shadow_Atlas},{resource=.Media,access=.Write},
         {resource=t[.Far],access=.Write},{resource=t[.Far],previous=true},{resource=t[.Reach],access=.Write},
         {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},{resource=t[.No_Pattern],access=.Write},
     }
@@ -440,7 +440,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_timestamp(pass,"fog far")
     current,depth_kept:=render.pass_texture_shape(pass,far)
     if !current {return}
-    render.pass_resource(pass,0,.Linear_Depth)
+    render.pass_resource(pass,0,.Opaque_Depth)
     render.pass_resource(pass,1,far.resource)
     render.pass_pipeline(pass,state.pipelines[0])
     if !render.pass_params(pass,&params,size_of(params)) {return}
@@ -455,7 +455,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
         render.pass_resource(pass,3,reach.resource)
     } else {
         // Not read: every cell is lit.
-        render.pass_resource(pass,3,.Linear_Depth)
+        render.pass_resource(pass,3,.Opaque_Depth)
     }
     // The medium of each cell, and its light with what the frame before found where it was then.
     now,kept:=render.pass_texture_shape(pass,light)
@@ -483,7 +483,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     if state.pattern_volume>=0 {params.pattern_local.w=max(p.patches,0)}
     render.pass_timestamp(pass,"fog light")
     render.pass_resource(pass,5,.Shadow_Atlas)
-    render.pass_resource(pass,6,.Linear_Depth)
+    render.pass_resource(pass,6,.Opaque_Depth)
     render.pass_pipeline(pass,state.pipelines[2])
     volumes:=volumes_relative(state,pass.origin,pass.sun_direction)
     for &v,i in volumes[:state.count] {
@@ -510,8 +510,8 @@ fog_apply :: proc(pass:^render.Pass,state:^Fog_Gpu,params:^Gpu_Params,seen:rende
     render.pass_resource(pass,0,.Image)
     if ok,_:=render.pass_texture_shape(pass,seen);!ok {return}
     render.pass_resource(pass,1,seen.resource)
-    render.pass_resource(pass,2,.Linear_Depth)
-    render.pass_resource(pass,4,.Glass_Depth)
+    render.pass_resource(pass,2,.Opaque_Depth)
+    render.pass_resource(pass,4,.Water_Depth)
     render.pass_timestamp(pass,"fog over glass" if pass.glass==.Front else "fog apply")
     render.pass_pipeline(pass,state.pipelines[4])
     if !render.pass_params(pass,params,size_of(params^)) {return}

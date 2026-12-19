@@ -959,6 +959,73 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Each stage of a frame with two layers of glass, a medium, sun shadows and
+// the temporal resolve reaches only what it declares (uses.odin); a contract
+// without one of those uses, as each stage had before it declared them, is
+// told by the error of the frame.
+@(test)
+glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
+	when !USES_CHECKED {return}
+	f: Fixture
+	settings := glass_settings()
+	settings.taa = true
+	settings.glass_layers = 2
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	materials_set(r, {glass_material({1, 0.8, 0.8}, 0.5), glass_material({0.8, 1, 0.8}, 0.5)})
+	sheet, box := sheet_mesh(r), box_mesh(r)
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}},
+		{object_id = 2, mesh = box, transform = placed({0, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
+		{object_id = 3, mesh = sheet, transform = placed({0, 2, 0}, {3, 1, 3}), material = 1, tint = {1, 1, 1}},
+		{object_id = 4, mesh = sheet, transform = placed({0, 3, 0}, {3, 1, 3}), material = 2, tint = {1, 1, 1}},
+	}
+	scene_given(r, instances, nil, SUN, {})
+	camera := Camera{position = {0, 6, 2}, forward = {0, -6, -2}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// What a medium leaves for what is blended after it.
+	media :: proc(s: ^Stage_Pass, user: rawptr) {
+		grid := stage_media_grid(s)
+		pass_texture_shape(s, {resource = .Media, format = .RGBA16_Float, width = grid.cells.x, height = grid.cells.y, depth = grid.cells.z + grid.cells.w})
+	}
+	Case :: struct {stage: Render_Stage, without: Render_Resource, error: string}
+	cases := [?]Case{
+		{.Geometry, .None, ""},
+		{.Direct, .Shadow_Atlas, "stage Direct reads Shadow_Atlas"},
+		{.Lit, .Glass, "stage Lit writes Glass"},
+		{.Transparency, .Media, "stage Transparency reads Media"},
+		{.Resolve, .Change, "stage Resolve reads Change"},
+		{.Resolve, .Glass, "stage Resolve reads Glass"},
+		{.Output, .Taa, "stage Output reads Taa"},
+	}
+	plan := plan_find(r, r.standard_pipelines[.Full])
+	for c in cases {
+		pass: ^Plan_Pass
+		for &held in plan.passes[:plan.pass_count] {if held.stage == c.stage {pass = &held}}
+		kept := pass^
+		count := 0
+		for use, u in kept.uses[:kept.use_count] {
+			if use.resource == c.without {continue}
+			pass.uses[count], pass.optional[count] = use, kept.optional[u]
+			count += 1
+		}
+		pass.use_count = count
+		error: string
+		for _ in 0 ..< 3 {
+			frame_node(r, {stage = .Lit, name = "media", uses = {{resource = .Media, access = .Write}}, record = media})
+			testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+			if error == "" {error = strings.clone(r.error, context.temp_allocator)}
+		}
+		pass^ = kept
+		if c.error == "" {
+			testing.expectf(t, error == "", "%v as declared: %s", c.stage, error)
+		} else {
+			testing.expectf(t, strings.has_prefix(error, c.error), "%v without %v: %q", c.stage, c.without, error)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // The water grid shifts under a still view of a moving floor, then the
 // view pans. Thin windows retain the motion and depth of the floor.
 @(test)

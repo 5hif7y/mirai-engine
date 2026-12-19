@@ -177,7 +177,7 @@ plugin_overlays_compose_with_shading_and_survive_declaration_reordering :: proc(
     record :: proc(pass:^gpu.Stage_Pass,user:rawptr) {(^int)(user)^+=1+10*len(pass.uses)}
     mesh,senses:int
     layers:=[]View_Mode_Desc{
-        {name="navigation",overlay=true,record=record,user=&mesh,uses={{resource=.Image},{resource=.Linear_Depth}}},
+        {name="navigation",overlay=true,record=record,user=&mesh,uses={{resource=.Image},{resource=.Opaque_Depth}}},
         {name="perception",overlay=true,record=record,user=&senses},
         {name="objects",overlay=true},
     }

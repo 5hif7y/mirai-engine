@@ -76,7 +76,7 @@ terrain_view_modes :: proc(s:^editor.Session,view:^Terrain_View,renderer:^erende
         view.pipeline=erender.stage_pipeline(renderer,{stage=.Inspect,shader="terrain_view",name="terrain view"})
         if view.pipeline==0 {reason="The shaders in use have no terrain_view.comp: generate those of the project"}
     }
-    uses:=[]erender.Render_Use{{resource=.Image,access=.Write},{resource=.Linear_Depth},{resource=.Normal}}
+    uses:=[]erender.Render_Use{{resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Normal}}
     for desc,mode in TERRAIN_VIEW_MODES {
         editor.view_mode_declare(s,{
             name=desc.name,label=desc.label,title=desc.title,
@@ -96,7 +96,7 @@ terrain_view_record :: proc(pass:^erender.Pass,user:rawptr) {
     if view.pipeline==0 {return}
     erender.pass_pipeline(pass,view.pipeline)
     if !erender.pass_resource(pass,0,.Image) {return}
-    erender.pass_resource(pass,1,.Linear_Depth)
+    erender.pass_resource(pass,1,.Opaque_Depth)
     erender.pass_resource(pass,2,.Normal)
     params:=Terrain_View_Params{mode=u32(view.mode)}
     if !erender.pass_params(pass,&params,size_of(params)) {return}
@@ -110,7 +110,7 @@ terrain_view_lit :: proc(pass:^erender.Pass,user:rawptr) {
     if view.pipeline==0 {return}
     erender.pass_pipeline(pass,view.pipeline)
     if !erender.pass_resource(pass,0,.Image) {return}
-    erender.pass_resource(pass,1,.Linear_Depth)
+    erender.pass_resource(pass,1,.Opaque_Depth)
     erender.pass_resource(pass,2,.Normal)
     params:=Terrain_View_Params{mode=VIEW_EXPOSED}
     if !erender.pass_params(pass,&params,size_of(params)) {return}

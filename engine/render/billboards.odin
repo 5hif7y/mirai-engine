@@ -249,7 +249,7 @@ billboards_submit :: proc(given:^Billboards,drawn:^Billboards_Drawn,id:core.Worl
     }
     if app==nil || app.renderer==nil || drawn.quad_count+drawn.point_count==0 {return}
     drawn.renderer,drawn.world=app.renderer,id
-    frame_node(app.renderer,{stage=.Blend,name="billboards",uses={{resource=.Linear_Depth},{resource=.Glass_Depth}},record=billboards_record,user=drawn})
+    frame_node(app.renderer,{stage=.Blend,name="billboards",uses={{resource=.Opaque_Depth},{resource=.Water_Depth}},record=billboards_record,user=drawn})
 }
 
 // The quads, then the ribbons, of the world of the pass, on its side of glass.
@@ -268,8 +268,8 @@ billboards_record :: proc(pass:^Pass,user:rawptr) {
     ribbon_pipeline:=pass_stage_pipeline(pass,RIBBON_PIPELINE) if points else 0
     if quad_pipeline==0 && ribbon_pipeline==0 {return}
     Params :: struct {pass,count,pad0,pad1:u32}
-    pass_resource(pass,1,.Linear_Depth)
-    pass_resource(pass,2,.Glass_Depth)
+    pass_resource(pass,1,.Opaque_Depth)
+    pass_resource(pass,2,.Water_Depth)
     pass_blend_begin(pass,"billboards")
     if quad_pipeline!=0 {
         params:=Params{pass=u32(pass.glass),count=u32(drawn.quad_count)}

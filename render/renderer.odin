@@ -775,6 +775,7 @@ Renderer :: struct {
 	shadow_state:    rhi.Buffer, // Gpu_Cull_State for the sun levels
 	nodes:           [FRAME_NODE_CAPACITY]Frame_Node, // what extensions record in the next frame (frame_node)
 	node_count:      int,
+	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
 	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame

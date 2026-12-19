@@ -49,7 +49,8 @@ omit or interleave stages.
     `Targets.reactive` + shadow-change marks, depth in alpha, disocclusion reset). A thick open
     sheet in the nearest glass layer reprojects at its world position and depth. Thin panes
     retain the opaque motion beneath them.
-13. **exposure & HDR post:** Pre-TAA [exposure](display.md#exposure) meter, `Post` stage, ordered
+13. **exposure & HDR post:** Pre-TAA [exposure](display.md#exposure) meter (end of the last of
+    `Transparency`, `Lit`, `Composite`), `Post` stage, ordered
     HDR PostProcess stack (`renderer_set_view_postprocesses` / `renderer_set_postprocesses`,
     mid-gray 0.18).
 14. Exposure + [display transform](display.md#display-transform) + triangular 8-bit dither

@@ -31,7 +31,7 @@ Frame_Stage :: enum u8 {
 // draws. With glass in view each runs twice: behind it, after the layers are
 // drawn and before the glass reads what is behind; and in front, over the lit
 // glass. Without, once. A pass draws what is on its side
-// (Glass_Depth): a medium in Lit, what lies between the
+// (Water_Depth): a medium in Lit, what lies between the
 // nearest layer and the opaque scene behind it and what lies between the eye
 // and that layer in front.
 Glass_Side :: enum u8 {
@@ -156,7 +156,8 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 
 // What a node of a stage, or the pass of a mode of inspection, may declare:
 // to read, the surfaces of its view (Depth, Albedo, Normal, Emission, Motion,
-// Linear_Depth, Direct, Instance, Glass_Depth, Shadow_Atlas); the Image of
+// Opaque_Depth, Direct, Instance, Shadow_Atlas; Post neither Albedo nor
+// Emission), Water_Depth in Lit, Blend and Effect, Reactive in Post; the Image of
 // Lit and Inspect to read or write, and that of Post to read with Image_Next
 // to write; Media and the resources of resource_declare, to write (and read
 // back) or read, also as the frame before left them (previous).
@@ -168,8 +169,14 @@ node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []
 	for use in uses {
 		valid := false
 		#partial switch use.resource {
-		case .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Direct, .Instance, .Glass_Depth, .Shadow_Atlas:
+		case .Depth, .Normal, .Motion, .Opaque_Depth, .Direct, .Instance, .Shadow_Atlas:
 			valid = use.access == .Read && !use.previous
+		case .Albedo, .Emission:
+			valid = use.access == .Read && !use.previous && stage != .Post
+		case .Water_Depth:
+			valid = use.access == .Read && !use.previous && (stage == .Lit || stage == .Blend || stage == .Effect || stage == .Inspect)
+		case .Reactive:
+			valid = use.access == .Read && !use.previous && stage == .Post
 		case .Image:
 			valid = !use.previous && (stage == .Lit || stage == .Inspect || stage == .Post && use.access == .Read)
 		case .Image_Next:
@@ -444,7 +451,11 @@ stage_run :: proc(p: ^Pass, stage: Frame_Stage) {
 	for &node in p.r.nodes[:p.r.node_count] {
 		if node.stage != stage {continue}
 		s.uses, s.name = node.uses[:node.use_count], string(node.name[:node.name_size])
+		// What a node binds, pass_resource checks.
+		logged := p.cmd.access_log
+		rhi.cmd_access_log(p.cmd, nil)
 		node.record(&s, node.user)
+		rhi.cmd_access_log(p.cmd, logged)
 		ran = true
 	}
 	// The passes of an extension bind what they need over the tables of the scene.
@@ -457,7 +468,10 @@ stage_inspect :: proc(p: ^Pass) {
 	rhi.cmd_timestamp(p.cmd, "inspection")
 	s := stage_pass(p, .Inspect)
 	s.uses, s.name = p.inspection.uses[:clamp(p.inspection.use_count, 0, RENDER_USE_CAPACITY)], "inspection"
+	logged := p.cmd.access_log
+	rhi.cmd_access_log(p.cmd, nil)
 	p.inspection.record(&s, p.inspection.user)
+	rhi.cmd_access_log(p.cmd, logged)
 	bind_scene_table(p)
 }
 
@@ -477,8 +491,8 @@ stage_inspect :: proc(p: ^Pass) {
 //   output_height) to write, every pixel of it, which is the Image from then
 //   on: for the passes after it, the PostProcess stack and the tonemap. Bind
 //   the Image it reads before it. False without room for it.
-// - Post reads what the Output stage does (stage_contract): Linear_Depth,
-//   Motion, Albedo, Normal and Emission, at the size of the targets of the view.
+// - Post reads what the Output stage does (stage_contract): Opaque_Depth,
+//   Motion, Normal and Reactive, at the size of the targets of the view.
 // - Direct in Lit holds the reflected direct light in rgb and visibility of
 //   the sun on the front face in alpha. Depth (reversed: 1 nearest, 0 where
 //   nothing is) is what the Decal stage reads before the G-buffer is resolved.
@@ -508,10 +522,11 @@ pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, prev
 	case .Normal:       texture = t.normal
 	case .Emission:     texture = t.emission
 	case .Motion:       texture = t.motion
-	case .Linear_Depth: texture = t.linear_depth
+	case .Opaque_Depth: texture = t.linear_depth
 	case .Direct:       texture = t.direct
 	case .Instance:     texture = t.instance if t.instance != 0 && p.r.frame_layout.instance_ids else p.r.dummy_uint
-	case .Glass_Depth:  texture = t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else dummy
+	case .Water_Depth:  texture = t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else dummy
+	case .Reactive:     texture = t.reactive if t.reactive != 0 else dummy
 	case .Shadow_Atlas: texture = t.shadow_atlas.depth if p.frame.sun_maps.x != 0 else dummy
 	case .Image:
 		if s.stage == .Post {texture = p.shown} else if s.stage == .Lit || s.stage == .Inspect {texture = t.display}

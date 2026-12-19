@@ -101,9 +101,14 @@ view_media :: proc(p:^Pass) -> (rhi.Texture,Media_Grid) {
 
 // Binds the media of the view of a pass at SLOT_PASS0 + slot, before a pass
 // of the Blend stage begins, and gives its grid; in a view without media, an
-// empty volume there and a grid that is not valid.
+// empty volume there and a grid that is not valid. The node declares it reads
+// Media, as for pass_resource.
 pass_media :: proc(s:^Stage_Pass,slot:u32) -> Media_Grid {
     if slot>SLOT_PASS9-SLOT_PASS0 {return {}}
+    if _,used:=pass_use(s,.Media,false);!used {
+        set_error(s.pass.r,"%s binds Media, which it does not declare",s.name)
+        return {}
+    }
     texture,grid:=view_media(s.pass)
     rhi.cmd_bind_texture(s.pass.cmd,SLOT_PASS0+slot,texture if texture!=0 else s.pass.r.dummy_volume)
     return grid

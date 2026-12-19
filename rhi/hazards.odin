@@ -279,10 +279,12 @@ slot_mip_written :: proc "contextless" (written: []Slot_Write, texture: Texture,
 }
 
 cmd_barrier_buffer :: proc(c: ^Command_List, buffer: Buffer, access: Access) {
+	access_note(c, 0, buffer, access_is_write(access))
 	hazard_buffer(c, buffer, access, ANY_SHADER)
 }
 
 // mip: the one mip the access reaches, or -1 for all of them.
 cmd_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, mip: i32 = -1) {
+	access_note(c, texture, 0, access_is_write(access))
 	hazard_texture(c, texture, access, mip, ANY_SHADER)
 }

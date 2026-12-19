@@ -121,19 +121,29 @@ or the measured base FPS, `graphics_base_fps`, is under it, 90% of it while gene
 Plugins access rendering strictly through `engine/render` (`extend.odin`, nil-safe headless),
 requesting nodes each frame in `@(step="render")` via `frame_node(renderer, {stage, name, uses,
 record, user})` (max `FRAME_NODE_CAPACITY` = 32, deduped by stage, record and user; recorded in
-the order asked). `uses` (at most `RENDER_USE_CAPACITY` = 16 `Render_Use`) declares everything
+the order asked). `uses` (at most `RENDER_USE_CAPACITY` = 24 `Render_Use`) declares everything
 the node binds; `node_uses_valid` rejects what a stage may not declare. `Stage_Pass` provides
 dimensions, eye, unjittered view-projection, world key, origin, frame/time/dt, glass side,
 texture, camera, jitter, history validity and the uses of the node.
 
 `pass_resource(pass, slot, resource, previous, mip)` is the one binding call, over
 `Render_Resource` tokens: surfaces (`Depth`, `Albedo`, `Normal`, `Emission`, `Motion`,
-`Linear_Depth`, `Direct`, `Instance`, `Glass_Depth`, `Shadow_Atlas`), the stage image (`Image`;
-`Image_Next` in `Post`), `Media`, and `Extension0`..`Extension31` from
-`resource_declare(renderer, name)` (idempotent by name, renderer-wide: the same name is the same
-texture for every plugin, which is how one plugin reads another's). A bind the node did not
-declare is refused and sets the renderer error. Recording order is unchanged by uses (M1 of the
-render graph); they are the data a later scheduler orders by.
+`Opaque_Depth`, `Direct`, `Instance`, `Water_Depth`, `Shadow_Atlas`), the stage image (`Image`;
+`Image_Next` in `Post`), `Media`, `Reactive` (1 B/px TAA/upscaler mask, read in `Post`) and
+`Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
+renderer-wide: the same name is the same texture for every plugin, which is how one plugin reads
+another's). `Water_Depth` is the depth of the nearest glass layer on the side a `Lit`, `Blend` or
+`Effect` pass draws (read-only). `Post` reads no `Albedo`/`Emission`. A bind the node did not
+declare is refused and sets the renderer error; so does `pass_media` without a declared `Media`.
+Recording order is unchanged by uses (M1 of the render graph); they are the data a later scheduler
+orders by.
+
+Core stages declare their uses in `stage_contract` with the same tokens (`Glass` and `Change`
+are core-only). In development builds (`USES_CHECKED`, `render/uses.odin`) the RHI logs each
+texture a core stage binds, attaches, copies or barriers, and a texture of a token the stage does
+not declare (or a target private to another stage) sets the renderer error, shown by
+`engine.status` as `renderer_problem`. Not checked: buffers, the bindless texture table,
+acceleration structures and node records (checked by `pass_resource`).
 
 ## Stages in frame order
 

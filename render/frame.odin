@@ -1774,7 +1774,7 @@ DIRECT_TILES_SPREAD   :: abi.DIRECT_TILES_SPREAD
 DIRECT_TILES_SIMPLE   :: abi.DIRECT_TILES_SIMPLE
 DIRECT_TILES_LAYERED  :: abi.DIRECT_TILES_LAYERED
 DIRECT_TILES_HEADER   :: abi.DIRECT_TILES_HEADER
-#assert(DIRECT_TILE == LIGHT_LIST_TILE && DIRECT_TILES_REGIONS >= 4)
+#assert(DIRECT_TILES_REGIONS >= 4)
 DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 
 // Shadow rays at a hit of a ray of the probe volume: what it gathers is
@@ -1837,9 +1837,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	back_samples := rhi.Shader_Constants{DIRECT_SAMPLES_COMP_BACK_PIXELS} if back else {}
 	tiles := t.direct_tiles
 	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
-	// The light list pass already visits every normal. At half resolution the
-	// five point regions still fit the pixel tiles (at most four per point tile).
-	// Indirect X must fit the portable workgroup limit.
+	// At half resolution the five point regions still fit the pixel tiles (at
+	// most four per point tile). Indirect X must fit the portable workgroup limit.
 	classify := pass_lets_through(p) && lights_listed(p.frame) && !r.direct_every &&
 	            direct_tile_count(t.width, t.height) <= 65535
 	if maps || classify {
@@ -1950,24 +1949,32 @@ pass_direct :: proc(p: ^Pass) -> bool {
 			rhi.cmd_dispatch(cmd, groups(points.x, DIRECT_SPREAD_RUN), DIRECT_SPREAD_RUN, groups(points.y, DIRECT_SPREAD_RUN))
 		}
 	}
-	zone := render_zone_begin(r, "light lists")
-	lists, listed := light_lists_record(p, classify)
-	base.profile_end(zone)
-	if !listed {return false}
+	// The class of each tile of pixels (direct_classify.comp), for the batches of the pixels.
+	if classify {
+		rhi.cmd_timestamp(cmd, "direct classify")
+		Classify :: struct {tiles: [2]u32, pad0, pad1: u32}
+		classes := Classify{tiles = {groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE)}}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Classify])
+		set_params(cmd, &classes)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
+		rhi.cmd_dispatch(cmd, groups(classes.tiles.x, 8), groups(classes.tiles.y, 8))
+	}
 	rhi.cmd_timestamp(cmd, "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({DIRECT_FILTER_COMP_BACK_PIXELS} if back else {})
 	// A nested view can see lights outside the main frustum.
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
 	}
-	// The cells of the grid whose lists the pixels take; none while it lists none.
+	// The cells of the grid whose lists the pixels take.
 	Filter :: struct {scale, hard, contact, mapped: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, batch: u32}
 	pixels := Filter{
 		scale = scale, hard = params.hard, contact = params.contact,
 		mapped = u32(maps && !r.settings.detail_rays),
-		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell,
-		grid_size = s.light_grid.size if s.light_grid.words > 0 && !s.tile_lists else {},
+		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell, grid_size = s.light_grid.size,
 	}
+	lists := light_grid_lists(r)
 	for batch in 0 ..< (2 if classify else 1) {
 		constants := filter
 		if classify && batch == 0 {

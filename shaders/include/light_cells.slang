@@ -2,9 +2,8 @@
 // (light_lists.slang): a box of points and one of their normals, and what the
 // walks of the tree visit for any point in them, followed over the cell with
 // bounds in place of a point. The cells of the grid of the lights
-// (light_grid.comp), the screen tiles of a view (light_lists.comp) and the
-// blended instances it draws (translucent_draws.comp) are cells. The stage
-// that includes it declares out_lists, the texture of the lists it writes.
+// (light_grid.comp) are the cells; the stage writes each list where it says
+// (ILight_List_Out).
 #ifndef MIRAI_LIGHT_CELLS_SLANG
 #define MIRAI_LIGHT_CELLS_SLANG
 #include "light_lists.slang"
@@ -19,11 +18,6 @@ interface ILight_List_Out {
 // A list that is only counted.
 struct Light_List_Count : ILight_List_Out {
     void put(uint word, uint value) {}
-}
-// The list in the block of out_lists that starts at `block`.
-struct Tile_Out : ILight_List_Out {
-    int2 block;
-    void put(uint word, uint value) { out_lists[light_list_texel(block, word)] = value; }
 }
 
 // The points the list of the thread serves: the box that holds them, the
@@ -222,55 +216,12 @@ float rough_least() {
     return sums[0];
 }
 
-// Whether a light the GPU wrote (dynamic_light), a sphere of `radius` at
-// `center` that reaches `range` from it, may reach some point of the cell
-// and rise over its plane.
-bool cell_reaches_light(float3 center, float range, float radius) {
-    if (!(length(clamp(center, cell.low, cell.high) - center) < range)) return false;
-    float3 from = center - cell.high, to = center - cell.low;
-    float3 a = from * cell.normal_low, b = from * cell.normal_high, c = to * cell.normal_low, d = to * cell.normal_high;
-    float3 high = max(max(a, b), max(c, d));
-    return high.x + high.y + high.z > -radius;
-}
-
-// Lists dynamic light k after the `count` entries, if it may reach the
-// cell. False, with LIGHT_LIST_WALK, when it does not fit.
-bool cell_dynamic_add<O : ILight_List_Out>(O list, inout uint count, uint k, float4 sphere) {
-    if (!(length(clamp(sphere.xyz, cell.low, cell.high) - sphere.xyz) < sphere.w)) return true;
-    Light light = dynamic_light(k);
-    if (!cell_reaches_light(light.position_range.xyz, light.position_range.w, light.size.x)) return true;
-    if (count + 1u >= LIGHT_LIST_WORDS) {
-        list.put(0u, LIGHT_LIST_WALK);
-        return false;
-    }
-    count++;
-    list.put(count, LIGHT_ENTRY_DYNAMIC | k);
-    return true;
-}
-
-// Lists after the `count` entries the lights the GPU wrote that may reach the
-// cell. The threads of a wave read each light together and pass over those
-// whose sphere misses the box of their cells. False, with LIGHT_LIST_WALK,
-// when they do not fit.
-bool cell_dynamic<O : ILight_List_Out>(O list, inout uint count) {
-    uint lights = dynamic_light_count();
-    if (lights == 0u) return true;
-    float3 low = WaveActiveMin(cell.low), high = WaveActiveMax(cell.high);
-    [loop]
-    for (uint k = 0u; k < lights; k++) {
-        float4 sphere = dynamic_light(k).position_range;
-        if (dynamic_sphere_meets(sphere, low, high) && !cell_dynamic_add(list, count, k, sphere)) return false;
-    }
-    return true;
-}
-
-// Writes the list of the cell: how many entries, then the entries, with the
-// lights the GPU wrote while `dynamic`. False, with LIGHT_LIST_WALK, when it
-// would list more than a list holds: each of its points walks.
-bool cell_list<O : ILight_List_Out>(O list, bool dynamic, out uint count) {
+// Writes the list of the cell: how many entries, then the entries. False,
+// with LIGHT_LIST_WALK, when it would list more than a list holds: each of
+// its points walks.
+bool cell_list<O : ILight_List_Out>(O list, out uint count) {
     count = 0u;
     if (frame.shadowless_lights == 0u) {
-        if (dynamic && !cell_dynamic(list, count)) return false;
         list.put(0u, count);
         return true;
     }
@@ -305,7 +256,6 @@ bool cell_list<O : ILight_List_Out>(O list, bool dynamic, out uint count) {
         count++;
         list.put(count, entry);
     }
-    if (dynamic && !cell_dynamic(list, count)) return false;
     list.put(0u, count);
     return true;
 }

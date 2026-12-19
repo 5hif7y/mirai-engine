@@ -1975,7 +1975,7 @@ lights_field :: proc(f: ^Cube_Fixture, count: int, range: f32, height: f32 = 3.5
 }
 
 // How much more an image differs from another across the borders of the
-// tiles of the lists of the lights (LIGHT_LIST_TILE pixels a side) than in
+// tiles of the direct light (DIRECT_TILE pixels a side) than in
 // the middle of them: the mean, over the pairs of neighbours along x and y
 // either image lights, of how far the step from one to the other is from that
 // of the reference, in levels of the 255 of a channel.
@@ -1986,10 +1986,10 @@ tile_steps :: proc(image, reference: []u8, width, height: int) -> (across, withi
 	for y in 0 ..< height {for x in 0 ..< width {
 		for axis in 0 ..< 2 {
 			at := x if axis == 0 else y
-			if at == 0 || (at % LIGHT_LIST_TILE != 0 && at % LIGHT_LIST_TILE != LIGHT_LIST_TILE / 2) {continue}
+			if at == 0 || (at % DIRECT_TILE != 0 && at % DIRECT_TILE != DIRECT_TILE / 2) {continue}
 			a, b := (y * width + x) * 4, (y * width + x - 1) * 4 if axis == 0 else ((y - 1) * width + x) * 4
 			if max(reference[a], reference[a + 1], reference[a + 2], image[a], image[a + 1], image[a + 2]) < 8 {continue}
-			which := 0 if at % LIGHT_LIST_TILE == 0 else 1
+			which := 0 if at % DIRECT_TILE == 0 else 1
 			for c in 0 ..< 3 {
 				sums[which] += abs((f64(image[a + c]) - f64(image[b + c])) - (f64(reference[a + c]) - f64(reference[b + c])))
 			}
@@ -2408,11 +2408,11 @@ render_dynamic_lights_reach_only_the_cells_of_their_spheres :: proc(t: ^testing.
 // A foreground object casts no shadow from lights without shadows: every
 // unobstructed floor pixel inside an 8x8 tile straddling the object's depth
 // silhouette must receive the same direct light as without the object (no 8x8
-// blocky discontinuity when a depth-edge tile overflows to a per-pixel walk),
-// and the walk must stay close to the exact per-light reference without
-// blowing up near un-opened groups.
+// blocky discontinuity where the cells of the grid near it overflow to a
+// per-pixel walk), and the walk must stay close to the exact per-light
+// reference without blowing up near un-opened groups.
 @(test)
-render_light_list_tiles_agree_across_a_depth_edge :: proc(t: ^testing.T) {
+render_lights_without_shadows_agree_across_a_depth_edge :: proc(t: ^testing.T) {
 	f: Cube_Fixture
 	settings := test_settings()
 	settings.gi_enabled = false
@@ -2424,11 +2424,9 @@ render_light_list_tiles_agree_across_a_depth_edge :: proc(t: ^testing.T) {
 	lights := make([dynamic]Light_Desc, context.temp_allocator)
 	// Deterministic mix of shadowless lights centered around the floor behind
 	// the foreground post (z in [-4, 5]): bright orange wall lights spanning
-	// the alley with a wide group radius, mid-alley fill lights so flat-floor
-	// tiles stay under 64 listed entries while exceeding LIGHT_WALK_MAX visits
-	// on a per-pixel walk, plus short-range lights near the foreground post
-	// (z = 8.5) so 8x8 tiles straddling the post silhouette overflow to
-	// LIGHT_LIST_WALK.
+	// the alley with a wide group radius, mid-alley fill lights that exceed
+	// LIGHT_WALK_MAX visits on a per-pixel walk, plus short-range lights near
+	// the foreground post (z = 8.5), where cells overflow to LIGHT_LIST_WALK.
 	for i in 0 ..< 8 {
 		side := f32(-1) if i % 2 == 0 else f32(1)
 		append(&lights, Light_Desc{
@@ -2542,8 +2540,8 @@ render_light_list_tiles_agree_across_a_depth_edge :: proc(t: ^testing.T) {
 			if x >= x0 && x <= x1 {continue}
 			// Check floor pixels in the tiles straddling the post silhouette
 			// and one tile beside them.
-			tx := x / LIGHT_LIST_TILE
-			if tx < x0 / LIGHT_LIST_TILE - 1 || tx > x1 / LIGHT_LIST_TILE + 1 {continue}
+			tx := x / DIRECT_TILE
+			if tx < x0 / DIRECT_TILE - 1 || tx > x1 / DIRECT_TILE + 1 {continue}
 			idx := (y * w + x) * 4
 			if max(exact[idx], exact[idx + 1], exact[idx + 2]) < 4 {continue}
 			checked += 1

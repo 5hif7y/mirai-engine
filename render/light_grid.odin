@@ -23,10 +23,10 @@ import "mirai:rhi"
 // it keeps it, and the chance of drawing that light in the cell (the bits of
 // f32s).
 //
-// Unless Scene_State.tile_lists, each cell also lists the lights that cast no
-// shadows that may reach a point of it, with any normal, as the walks of their
-// tree visit them (shaders/include/light_cells.slang), filled with the rest:
-// a pixel sums its cell's list with no walk (light_lists.slang). The lists are
+// Each cell also lists the lights that cast no shadows that may reach a point
+// of it, with any normal, as the walks of their tree visit them
+// (shaders/include/light_cells.slang), filled with the rest: a pixel sums its
+// cell's list with no walk (shaders/include/light_lists.slang). The lists are
 // words of Scene_State.light_grid_lists; one that does not fit what a list
 // holds, or the words placed, has its points walk the tree.
 Light_Grid :: struct {
@@ -34,7 +34,7 @@ Light_Grid :: struct {
 	cell:   f32,    // metres a side
 	size:   [3]u32, // cells along each axis; none when no light reaches anywhere
 	rows:   int,    // cells, light records, allocation cursor and upper bound on entries
-	words:  int,    // of the lists of the lights without shadows: the first LIGHT_GRID_LIST_HEADERS, a word for each cell and room for the lists; 0: none
+	words:  int,    // of the lists of the lights without shadows: the first LIGHT_GRID_LIST_HEADERS, a word for each cell and room for the lists
 	shadowed: bool, // some light has entries: without, the samples of a point find none in its cell
 }
 
@@ -47,6 +47,20 @@ LIGHT_GRID_WEIGHT_ROWS :: abi.LIGHT_WEIGHT_ROWS
 // The farthest a light reaches for the grid, metres: past it the cells hold it whole.
 LIGHT_GRID_REACH_MAX :: f32(1e9)
 
+// What the lists of the cells held (Gpu_Cull_Stats.lists).
+Light_List_Stats :: struct {
+	cells:   u32, // with a list
+	entries: u32, // of all their lists
+	walked:  u32, // cells with more to list than a list holds, whose points walk the tree
+	longest: u32, // the entries of the longest list
+}
+
+// Whether a frame has lights without shadows: of the scene, which the lists
+// of the cells hold, or those extensions write on the GPU
+// (frame_dynamic_lights).
+@(private)
+lights_listed :: proc "contextless" (f: Gpu_Frame) -> bool {return f.shadowless_lights != 0 || f.dynamic_lights.x != 0}
+
 // The most words the lists of the cells take: past them a cell walks.
 LIGHT_GRID_WORDS_MAX :: 1 << 22
 LIGHT_GRID_LIST_WIDTH :: abi.LIGHT_GRID_LIST_WIDTH
@@ -56,20 +70,21 @@ LIGHT_GRID_LIST_HEADERS :: abi.LIGHT_GRID_LIST_HEADERS
 // rays (shadowed), or its place in the lists of the cells (listed). Without
 // shadows (Settings.local_shadows off) every light casts none.
 @(private = "file")
-light_grid_holds :: proc "contextless" (l: Gpu_Light, i: int, shadowless: []bool, shadows, lists: bool) -> (shadowed, listed: bool) {
+light_grid_holds :: proc "contextless" (l: Gpu_Light, i: int, shadowless: []bool, shadows: bool) -> (shadowed, listed: bool) {
 	if !light_placed(l) || !(l.position_range.w > 0) {return}
 	shadowed = shadows && !(i < len(shadowless) && shadowless[i])
-	return shadowed, lists && !shadowed
+	return shadowed, !shadowed
 }
 
 // The grid around the ranges of the lights, each with its record: the lights
-// whose samples trace rays, and with lists those that cast no shadows, which
-// take no entries. The lights of shadowless that are true cast none.
-light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true, lists := false) -> (grid: Light_Grid) {
+// whose samples trace rays, and those that cast no shadows, which take no
+// entries but the lists of the cells. The lights of shadowless that are true
+// cast none.
+light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true) -> (grid: Light_Grid) {
 	lo, hi := Vec3{max(f32), max(f32), max(f32)}, Vec3{-max(f32), -max(f32), -max(f32)}
 	any_listed := false
 	for l, i in lights {
-		shadowed, listed := light_grid_holds(l, i, shadowless, shadows, lists)
+		shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 		any_listed ||= listed
 		grid.shadowed ||= shadowed
 		if !shadowed && !listed {continue}
@@ -95,7 +110,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 		reached := 0
 		last := Vec3{f32(grid.size.x - 1), f32(grid.size.y - 1), f32(grid.size.z - 1)}
 		for l, i in lights {
-			shadowed, listed := light_grid_holds(l, i, shadowless, shadows, lists)
+			shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 			if !shadowed && !listed {continue}
 			range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
 			a := linalg.clamp(linalg.floor((l.position_range.xyz - range - grid.origin) / grid.cell), Vec3{}, last)
@@ -103,13 +118,11 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 			box := b - a + 1
 			if shadowed {grid.rows += int(box.x) * int(box.y) * int(box.z)} else {reached += int(box.x) * int(box.y) * int(box.z)}
 		}
-		grid.words = 0
-		if any_listed {
-			grid.words = min(LIGHT_GRID_LIST_HEADERS + cells + min(abi.LIGHT_LIST_WORDS * cells, cells + 2 * reached), LIGHT_GRID_WORDS_MAX)
-		}
+		room := min(abi.LIGHT_LIST_WORDS * cells, cells + 2 * reached) if any_listed else 0
+		grid.words = min(LIGHT_GRID_LIST_HEADERS + cells + room, LIGHT_GRID_WORDS_MAX)
 		// One cell that holds every light is as far as it goes. The words of
 		// the cells take at most half of those of the lists.
-		if grid.rows <= LIGHT_GRID_ROWS_MAX && (grid.words == 0 || LIGHT_GRID_LIST_HEADERS + 2 * cells <= LIGHT_GRID_WORDS_MAX) || cells == 1 {return}
+		if grid.rows <= LIGHT_GRID_ROWS_MAX && LIGHT_GRID_LIST_HEADERS + 2 * cells <= LIGHT_GRID_WORDS_MAX || cells == 1 {return}
 		grid.cell *= 1.26
 	}
 }
@@ -134,12 +147,19 @@ light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	}
 }
 
-// What the lists of the cells hold, into the stats of the view
-// (Gpu_Cull_Stats.lists): while the views list no tile, theirs.
+// The texture of the lists of the cells for the passes that read them
+// (SLOT_LIGHT_LISTS): a dummy while there is no grid, whose size is then none.
+@(private)
+light_grid_lists :: proc(r: ^Renderer) -> rhi.Texture {
+	s := &r.scene
+	return s.light_grid_lists if s.light_grid.rows > 0 && s.light_grid_lists != 0 else r.dummy_uint
+}
+
+// What the lists of the cells hold, into the stats of the view (Gpu_Cull_Stats.lists).
 @(private)
 light_grid_stats_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	s := &r.scene
-	if s.tile_lists || s.light_grid.words == 0 || s.light_grid_buffer == 0 {return}
+	if s.light_grid.rows == 0 || s.light_grid_buffer == 0 {return}
 	cells := int(s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z)
 	row := cells + LIGHT_GRID_WEIGHT_ROWS * len(s.lights) + 1
 	rhi.cmd_copy_buffer(cmd, s.light_grid_buffer, u64(row * size_of([4]u32)), r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, lists)), size_of(Light_List_Stats))
@@ -151,7 +171,7 @@ light_grid_stats_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 light_grid_update :: proc(r: ^Renderer) -> bool {
 	s := &r.scene
 	if s.light_grid_stale {
-		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:], r.settings.local_shadows, !s.tile_lists)
+		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:], r.settings.local_shadows)
 		s.light_grid_stale = false
 		s.light_grid_dirty = true
 		s.light_grid_placed += 1
@@ -159,8 +179,7 @@ light_grid_update :: proc(r: ^Renderer) -> bool {
 	if s.light_grid.rows == 0 {return true}
 	ok, recreated := ensure_buffer(r, &s.light_grid_buffer, u64(s.light_grid.rows * size_of([4]u32)), {.Storage}, "light grid")
 	if recreated {s.light_grid_dirty = true}
-	// A row at least, which the passes of the grid bind without lists.
-	rows := u32(max(s.light_grid.words, 1) + LIGHT_GRID_LIST_WIDTH - 1) / LIGHT_GRID_LIST_WIDTH
+	rows := u32(s.light_grid.words + LIGHT_GRID_LIST_WIDTH - 1) / LIGHT_GRID_LIST_WIDTH
 	if s.light_grid_lists == 0 || s.light_grid_list_rows < rows {
 		if s.light_grid_lists != 0 {rhi.texture_destroy(r.device, s.light_grid_lists)}
 		s.light_grid_list_rows = min(rows + rows / 2, (LIGHT_GRID_WORDS_MAX + LIGHT_GRID_LIST_WIDTH - 1) / LIGHT_GRID_LIST_WIDTH)

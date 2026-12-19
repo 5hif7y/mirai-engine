@@ -5,7 +5,6 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "mirai:render/abi"
 import "mirai:rhi"
 import mm "mirai:std/math"
 
@@ -1378,11 +1377,11 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 }
 
 // A blended sheet among many lights, with and without shadows, takes the
-// light of every one that reaches each of its points: the same whether the
-// lists of its instance hold them (translucent_draws.comp) or, a wide sheet
-// whose box reaches more than a list holds, those of the cells it is split into.
+// light of every one that reaches each of its points from the lists of the
+// cells of the grid of the lights: the same light at a point whether the box
+// of its instance is small or reaches far more lights than a list holds.
 @(test)
-blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_cells :: proc(t: ^testing.T) {
+blended_light_is_the_same_whatever_the_box_of_its_instance :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
 	defer fixture_destroy(&f)
@@ -1403,44 +1402,16 @@ blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_ce
 	camera := Camera{position = {0, 4, 0.01}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 40, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	at := Vec3{0.3, 0.5, 0.2}
 	seen: [2]Vec3
-	lists, sides: [2]u32
 	for side, i in ([2]f32{2, 40}) {
 		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {30, 1, 30}), tint = {1, 1, 1}}
 		blended := Instance_Desc{object_id = 2, mesh = sheet, transform = placed(at, {side, 1, side}), material = 1, tint = {1, 1, 1}}
 		testing.expect(t, scene_given(r, {floor, blended}, lights[:], {}, {}), r.error)
 		seen[i] = shown(t, &f, camera, at, 4)
-		words := make([]u32, (abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE) * (u32(r.scene.translucent_draws_capacity + abi.TRANSLUCENT_CELLS) / abi.TRANSLUCENT_LIST_COLUMNS) * LIGHT_LIST_ROWS, context.temp_allocator)
-		if !testing.expect(t, rhi.texture_read(f.device, r.scene.translucent_lists, mem.slice_data_cast([]u8, words))) {return}
-		lists[i] = words[0]
-		cells: [2][2]u32
-		testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.translucent_entries, 0, cells[:]))
-		sides[i] = cells[1].y
-
-		// cell_list writes a count and its entries. The other texels retain unrelated GPU data.
-		// This flat sheet splits into 8 x 1 x 8 cells when the instance list overflows.
-		if !testing.expect_value(t, sides[i], u32(0x080108 if i == 1 else 0x010101)) {return}
-		WIDTH :: abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE
-		used := make([dynamic]u32, 0, 65 * abi.LIGHT_LIST_WORDS, context.temp_allocator)
-		for k in 0 ..< (65 if i == 1 else 1) {
-			block := 0 if k == 0 else int(cells[1].x) + k - 1
-			if !testing.expect(t, block < len(words) / abi.LIGHT_LIST_WORDS) {return}
-			row, col := block / abi.TRANSLUCENT_LIST_COLUMNS, block % abi.TRANSLUCENT_LIST_COLUMNS
-			start := row * WIDTH * LIGHT_LIST_ROWS + col * LIGHT_LIST_TILE
-			count := words[start]
-			if count == max(u32) {count = 0}
-			if !testing.expect(t, count < abi.LIGHT_LIST_WORDS) {return}
-			for j in 0 ..= int(count) {
-				append(&used, words[start + j / LIGHT_LIST_TILE * WIDTH + j % LIGHT_LIST_TILE])
-			}
-		}
-		golden_check(mem.slice_data_cast([]u8, used[:]), .R32_Uint)
+		lists := r.stats.light_lists
+		testing.expectf(t, lists.cells > 0 && lists.entries > 0, "the cells list the lights without shadows: %v", lists)
 	}
-	WALK :: 0xFFFFFFFF
-	testing.expectf(t, lists[0] != WALK && lists[0] > 0, "the list of the sheet alone holds its shadowless lights: %v", lists[0])
-	testing.expectf(t, lists[1] == WALK && sides[0] == 0x010101 && sides[1] != 0x010101,
-		"the box of the wide sheet reaches more than a list holds (%v) and is split (%x), the other not (%x)", lists[1], sides[1], sides[0])
 	delta := seen[0] - seen[1]
-	testing.expectf(t, seen[0].x > 0 && max(abs(delta.x), abs(delta.y), abs(delta.z)) <= 1e-3 * seen[0].x, "the same light from the lists of the sheet and of a cell: %v and %v", seen[0], seen[1])
+	testing.expectf(t, seen[0].x > 0 && max(abs(delta.x), abs(delta.y), abs(delta.z)) <= 1e-3 * seen[0].x, "the same light from a small sheet and a wide one: %v and %v", seen[0], seen[1])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

@@ -1,37 +1,25 @@
-// The lists of the lights that cast no shadows (render/light_lists.odin,
-// light_lists.comp): what the walks of their tree (lighting.slang) visit for
-// the points of a cell, decided once for the cell, so that each point sums a
-// short list with no walk. A list holds the nodes either walk, the estimate
-// or the light, takes anything from at some point of the cell, in the order
-// of the tree: a light, a group that stands for its lights at every point of
-// the cell, or a group that may open at some of them, with what lies under
-// it after it. A point weighs each as its own walk would, so what it sums is
-// what the walk gives it, the same on both sides of the border of a cell.
+// The lists of the lights that cast no shadows of the cells of the grid of
+// the lights (render/light_grid.odin, light_grid.comp, light_cells.slang):
+// what the walks of their tree (lighting.slang) visit for the points of a
+// cell, decided once for the cell when a light changes, so that each point
+// sums a short list with no walk. A list holds the nodes either walk, the
+// estimate or the light, takes anything from at some point of the cell, in
+// the order of the tree: a light, a group that stands for its lights at every
+// point of the cell, or a group that may open at some of them, with what lies
+// under it after it. A point weighs each as its own walk would, so what it
+// sums is what the walk gives it, the same on both sides of the border of a
+// cell. The lights the GPU writes come from their own grid.
 //
-// A list is a block of the texture of the lists, LIGHT_LIST_TILE texels
-// across and LIGHT_LIST_WORDS in all: how many entries, then the entries. An
-// entry: the node from bit LIGHT_ENTRY_NODE, then a field for the estimate
-// (from LIGHT_ENTRY_ROUGH) and one for the light (from 0): LIGHT_ENTRY_IN,
-// the sum takes the node; LIGHT_ENTRY_STANDS, a light, or a group that stands
-// for its lights whatever a point makes of it; and in LIGHT_ENTRY_UNDER how
-// many groups listed before it that may open lie over it, the last of which
-// hands it the share it opens by.
-//
-// After the nodes, the lights extensions write on the GPU that may reach a
-// point of the cell (dynamic_lights_lighting): each an entry of
-// LIGHT_ENTRY_DYNAMIC and the light, which a point takes whole.
-//
-// A cell of the grid of the lights (render/light_grid.odin, light_grid.comp)
-// holds a list made with the grid, of every point and normal of its box, with
-// no lights the GPU wrote: they come from their own grid. Its lists are words
-// of the texture of the lists in a row of LIGHT_GRID_LIST_WIDTH: the empty
-// list, the count of a list that walks, a word for each cell that names where
-// its list starts, then the lists one after another.
-//
-// A screen tile of a view holds two lists (light_lists.comp): of its points
-// nearer than the linear depth it splits at, and of the others; the blocks of
-// the far ones follow those of the near ones, and after both a row of texels a
-// row of tiles holds each split (FLT_MAX: the near list holds every point).
+// The lists are words of the texture of the lists, LIGHT_GRID_LIST_WIDTH a
+// row: the empty list, the count of a list that walks, a word for each cell
+// that names where its list starts, then the lists one after another. A list:
+// how many entries, then the entries. An entry: the node from bit
+// LIGHT_ENTRY_NODE, then a field for the estimate (from LIGHT_ENTRY_ROUGH) and
+// one for the light (from 0): LIGHT_ENTRY_IN, the sum takes the node;
+// LIGHT_ENTRY_STANDS, a light, or a group that stands for its lights whatever
+// a point makes of it; and in LIGHT_ENTRY_UNDER how many groups listed before
+// it that may open lie over it, the last of which hands it the share it opens
+// by.
 //
 // A list keeps up to LIGHT_LIST_ROUGH nodes of the estimate and
 // LIGHT_LIST_FINE of the light, and only while each cell walk visits at most
@@ -54,91 +42,36 @@
 #define LIGHT_GRID_LIST_EMPTY 0u
 #define LIGHT_GRID_LIST_WALK 1u
 
-// The texels of a block, and the texel of a word of the list whose block starts at `block`.
-static const int2 LIGHT_LIST_BLOCK = int2(int(LIGHT_LIST_TILE), int(LIGHT_LIST_WORDS / LIGHT_LIST_TILE));
-int2 light_list_texel(int2 block, uint word) { return block + int2(int(word % LIGHT_LIST_TILE), int(word / LIGHT_LIST_TILE)); }
-// Of a screen tile of a view `rows` tiles down: the block of its near (0) or
-// far (1) list, and the texel of the depth it splits at.
-int2 light_list_half(int2 tile, uint far, uint rows) { return tile * LIGHT_LIST_BLOCK + int2(0, int(far * rows) * LIGHT_LIST_BLOCK.y); }
-int2 light_list_split_texel(int2 tile, uint rows) { return int2(tile.x, int(2u * rows) * LIGHT_LIST_BLOCK.y + tile.y); }
-// The blocks of the lists of the blended instances of a view
-// (translucent_draws.comp): where the n-th starts; the word of how many cells
-// split an instance along each side, and back; and the block of the cell of
-// an instance, whose first block and that word are `cells`, that holds a
-// point of its box.
-int2 light_list_block(uint n) { return int2(int(n % TRANSLUCENT_LIST_COLUMNS), int(n / TRANSLUCENT_LIST_COLUMNS)) * LIGHT_LIST_BLOCK; }
-uint translucent_cells_word(uint3 sides) { return sides.x | (sides.y << 8u) | (sides.z << 16u); }
-uint3 translucent_cells_sides(uint word) { return max(uint3(word & 255u, (word >> 8u) & 255u, (word >> 16u) & 255u), uint3(1u)); }
-uint translucent_cell_block(uint2 cells, float3 position, float3 low, float3 high) {
-    uint3 sides = translucent_cells_sides(cells.y);
-    uint3 at = uint3(clamp(floor((position - low) / max(high - low, 1e-6) * float3(sides)), 0.0, float3(sides - 1u)));
-    return cells.x + at.x + sides.x * (at.y + sides.y * at.z);
-}
-
-// The texel of word `at` of the lists of the grid of the lights.
+// The texel of word `at` of the lists.
 int2 light_grid_texel(uint at) { return int2(int(at % LIGHT_GRID_LIST_WIDTH), int(at / LIGHT_GRID_LIST_WIDTH)); }
 
 #ifndef LIGHT_LISTS_WRITTEN
 [[vk::binding(SLOT_LIGHT_LISTS, 0)]] Texture2D<uint> light_lists : register(MIRAI_REGISTER(t, SLOT_LIGHT_LISTS), space0);
 
-// Where a list is read: word 0 its count, then its entries; and whether it
-// holds the lights the GPU wrote.
-interface ILight_List {
-    uint word(uint i);
-    bool dynamic();
-}
+uint light_grid_word(uint at) { return light_lists.Load(int3(light_grid_texel(at), 0)); }
 
-// The list of the block of a screen tile or of a cell of a blended instance;
-// with x below 0, none: its points walk.
-struct Tile_List : ILight_List {
-    int2 block;
-    uint word(uint i) {
-        if (block.x < 0) return LIGHT_LIST_WALK;
-        return light_lists.Load(int3(light_list_texel(block, i), 0));
-    }
-    bool dynamic() { return true; }
-}
-
-// The list of a cell of the grid of the lights, whose count is word `first`.
-struct Grid_List : ILight_List {
-    uint first;
-    uint word(uint i) { return light_lists.Load(int3(light_grid_texel(first + i), 0)); }
-    bool dynamic() { return false; }
-}
-
-// The list of the cell of the grid of the lights that holds a point, of a
-// grid whose first cell has its lowest corner at origin.xyz, origin.w metres
-// a side and size cells along each axis; outside it, or without it, the
-// empty list.
-Grid_List grid_lights(float3 position, float4 origin, uint3 size) {
-    Grid_List list;
-    list.first = LIGHT_GRID_LIST_EMPTY;
-    if (any(size == 0u) || !(origin.w > 0.0)) return list;
+// The first word of the list of the cell of the grid of the lights that holds
+// a point, of a grid whose first cell has its lowest corner at origin.xyz,
+// origin.w metres a side and size cells along each axis; outside it, or
+// without it, the empty list.
+uint grid_lights(float3 position, float4 origin, uint3 size) {
+    if (any(size == 0u) || !(origin.w > 0.0)) return LIGHT_GRID_LIST_EMPTY;
     float3 at = floor((position - origin.xyz) / origin.w);
-    if (!all(at >= 0.0 && at < float3(size))) return list;
+    if (!all(at >= 0.0 && at < float3(size))) return LIGHT_GRID_LIST_EMPTY;
     uint3 c = uint3(at);
-    list.first = light_lists.Load(int3(light_grid_texel(LIGHT_GRID_LIST_HEADERS + c.x + size.x * (c.y + size.y * c.z)), 0));
-    return list;
+    return light_grid_word(LIGHT_GRID_LIST_HEADERS + c.x + size.x * (c.y + size.y * c.z));
 }
 
-// The block of the list of the screen tile of pixel p, of linear depth `away`.
-int2 light_list_of_pixel(int2 p, float away) {
-    int2 tile = p / int(LIGHT_LIST_TILE);
-    uint rows = (uint(frame.resolution.y) + LIGHT_LIST_TILE - 1u) / LIGHT_LIST_TILE;
-    float split = asfloat(light_lists.Load(int3(light_list_split_texel(tile, rows), 0)));
-    return light_list_half(tile, away >= split ? 1u : 0u, rows);
-}
-
-// shadowless_lighting from the list of a cell that holds the point and its
-// normal: the same light, with no walk. The estimate takes every node in one
-// pass, which also takes the light of each node whose share does not wait
-// for the estimate: one that stands with no group that may open over it. A
-// second pass takes the others, where there are any. A list without the
-// lights the GPU wrote leaves them out, as does the walk of one that walks.
-float3 light_list_lighting<L : ILight_List>(Shading s, float known, L list, uint share = LIGHT_SHARE_ALL) {
-    if (!shadowless_lights_any()) return float3(0.0);
-    uint count = list.word(0u);
-    if (count == LIGHT_LIST_WALK) return list.dynamic() ? shadowless_lighting(s, known, share) : shadowless_tree_lighting(s, known, share);
+// shadowless_tree_lighting from the list that starts at word `first`, of a
+// cell that holds the point and its normal: the same light, with no walk. The
+// estimate takes every node in one pass, which also takes the light of each
+// node whose share does not wait for the estimate: one that stands with no
+// group that may open over it. A second pass takes the others, where there
+// are any.
+float3 light_list_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
+    if (frame.shadowless_lights == 0u) return float3(0.0);
+    uint count = light_grid_word(first);
+    if (count == LIGHT_LIST_WALK) return shadowless_tree_lighting(s, known, share);
     count = min(count, LIGHT_LIST_WORDS - 1u);
     // What each group that may open, of those over the entry at hand, leaves to what lies under it.
     float shares[LIGHT_LIST_DEPTH];
@@ -148,41 +81,36 @@ float3 light_list_lighting<L : ILight_List>(Shading s, float known, L list, uint
     const uint SETTLED = LIGHT_ENTRY_IN | LIGHT_ENTRY_STANDS;
     [loop]
     for (uint i = 0u; i < count; i++) {
-        uint entry = list.word(1u + i);
-        // A light of extensions and a leaf share one call of its lobes: a
-        // second would be a second copy of them in every stage.
-        bool dynamic = (entry & LIGHT_ENTRY_DYNAMIC) != 0u;
-        Light light = (Light)0;
-        bool lit = false;
-        float shared = 0.0;
+        uint entry = light_grid_word(first + 1u + i);
         uint rough = entry >> LIGHT_ENTRY_ROUGH;
-        bool settled = !dynamic && (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
-        if (!dynamic && (entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
-        bool estimated = !dynamic && (rough & LIGHT_ENTRY_IN) != 0u;
+        bool settled = (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
+        if ((entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
+        bool estimated = (rough & LIGHT_ENTRY_IN) != 0u;
         uint under = rough & LIGHT_ENTRY_UNDER;
         float weight = !estimated ? 0.0 : under > 0u ? shares[under - 1u] : 1.0;
         float opened = 0.0;
         uint at = entry >> LIGHT_ENTRY_NODE;
-        if (dynamic) {
-            uint k = entry & ~LIGHT_ENTRY_DYNAMIC;
-            if (k < dynamic_light_count()) {
-                light = dynamic_light(k);
-                shared = light_share_of(light, share);
-                lit = shared > 0.0;
-            }
-        } else if ((weight > 0.0 || settled) && at < frame.light_nodes) {
+        if ((weight > 0.0 || settled) && at < frame.light_nodes) {
             Light_Node node = light_nodes[at];
             float distance_squared;
             if (node_reaches(node, s.position, s.normal, distance_squared, share)) {
-                shared = node_share(node, share);
+                float shared = node_share(node, share);
+                float3 direction;
+                float distance;
                 if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
-                    light = lights[node.child];
-                    lit = true;
+                    Light light = lights[node.child];
+                    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s));
+                    // The estimate of the walks takes the image of a light at its finest level.
+                    float3 estimated = light_projects(light) ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
+                    total += luminance(estimated) * (weight * shared);
+                    if (settled) {
+                        float3 diffuse, specular;
+                        light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
+                        result += (diffuse + specular) * shared;
+                    }
                 } else {
                     if ((rough & LIGHT_ENTRY_STANDS) == 0u) opened = estimate_opened(node, distance_squared);
                     if (opened < 1.0 || settled) {
-                        float3 direction;
-                        float distance;
                         float doubt;
                         float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
                         total += luminance(irradiance) * (weight * (1.0 - opened) * shared);
@@ -191,28 +119,13 @@ float3 light_list_lighting<L : ILight_List>(Shading s, float known, L list, uint
                 }
             }
         }
-        if (lit) {
-            float3 direction;
-            float distance;
-            float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s));
-            if (!dynamic) {
-                // The estimate of the walks takes the image of a light at its finest level.
-                float3 finest = light_projects(light) ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
-                total += luminance(finest) * (weight * shared);
-            }
-            if (dynamic || settled) {
-                float3 diffuse, specular;
-                light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
-                result += (diffuse + specular) * shared;
-            }
-        }
         if (estimated) shares[under] = weight * opened;
     }
     if (waiting == 0u) return result;
     total = max(total, 1e-8);
     for (uint i = 0u; i < count; i++) {
-        uint entry = list.word(1u + i);
-        if ((entry & LIGHT_ENTRY_DYNAMIC) != 0u || (entry & LIGHT_ENTRY_IN) == 0u || (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED) continue;
+        uint entry = light_grid_word(first + 1u + i);
+        if ((entry & LIGHT_ENTRY_IN) == 0u || (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED) continue;
         uint under = entry & LIGHT_ENTRY_UNDER;
         float weight = under > 0u ? shares[under - 1u] : 1.0;
         float opened = 0.0;
@@ -226,11 +139,11 @@ float3 light_list_lighting<L : ILight_List>(Shading s, float known, L list, uint
     return result;
 }
 
-// The lights without shadows at a point: those of the scene from the list of
-// its cell of the grid of the lights, and those the GPU wrote from theirs
-// (dynamic_lights_lighting).
-float3 grid_lights_lighting(Shading s, float known, Grid_List list, uint share = LIGHT_SHARE_ALL) {
-    return dynamic_lights_lighting(s, share) + light_list_lighting(s, known, list, share);
+// The lights without shadows at a point: those of the scene from the list
+// that starts at word `first` (grid_lights), and those the GPU wrote from
+// their own grid (dynamic_lights_lighting).
+float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
+    return dynamic_lights_lighting(s, share) + light_list_lighting(s, known, first, share);
 }
 #endif
 #endif

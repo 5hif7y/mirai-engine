@@ -79,22 +79,6 @@ float3 media_ambient(float3 position, float3 to_eye_ray) {
     return (0.5 * frame.indirect) * sum;
 }
 
-// The light around a point of a medium as media_ambient gives it, by one
-// read of the probe volume for both sides: the probes around the point and
-// their weights are found once, and each side costs only its irradiance.
-// Both sides are irradiance reads, so the sky past the probes comes down
-// through the bodies of media to the point as for media_ambient.
-float3 media_around(float3 position, float3 to_eye_ray) {
-    float3 up = float3(0.0, 1.0, 0.0);
-    if (!indirect_cached()) return (0.5 * frame.indirect) * (sky_irradiance(up) + sky_irradiance(-up)) * medium_through(position, up, FLT_MAX, true);
-    Probe_Directions directions = probe_directions(-up);
-    directions.at[1] = up;
-    directions.wants = 3u;
-    float4 light[PROBE_READS];
-    sample_probes_around(position, float3(0.0), to_eye_ray, directions, light, -1.0, false);
-    return (0.5 * frame.indirect) * (light[0].rgb + light[1].rgb);
-}
-
 // What of the sun reaches a point of a medium through the bodies of media
 // (sun_through), with their sun pattern unless the frame keeps the shafts of
 // the sun even (MEDIA_SHAFTS_EVEN).

@@ -155,11 +155,16 @@ entry_write :: proc(e:^Entry,file,path:string,mode:=os.Permissions_All) -> (ok:b
 
 // The entry was read: its ref is set again when it is stale (store.cache_stale),
 // in touched when given, for one commit of them all (store.refs_set), else now.
+// A set in touched holds its names in the allocator of touched: they outlive
+// the entry.
 entry_used :: proc(e:^Entry,touched:^[dynamic]store.Ref_Set=nil,now:Maybe(time.Time)=nil) {
     at:=now.? or_else time.now()
     if e.s==nil || !store.cache_stale(e.set,at) {return}
     if touched!=nil {
-        append(touched,store.Ref_Set{e.namespace,e.ref,e.hash})
+        allocator:=touched.allocator if touched.allocator.procedure!=nil else context.allocator
+        namespace,_:=strings.clone(e.namespace,allocator)
+        ref,_:=strings.clone(e.ref,allocator)
+        append(touched,store.Ref_Set{namespace,ref,e.hash})
         return
     }
     _=store.ref_set(e.s,e.namespace,e.ref,e.hash,at)

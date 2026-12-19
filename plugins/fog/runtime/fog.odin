@@ -193,12 +193,13 @@ Fog_Gpu :: struct {
 // The textures the fog keeps in each view besides the media of the view:
 // the farthest depth of each column and of those around it, the light of
 // the cells, their medium, the word of each block of them (BLOCK_*), the
-// noise of the wisps, and the rays at a cell for each 2 x 2 x 2 of them.
+// noise of the wisps, and the rays at a cell for each 2 x 2 x 2 of them, of
+// the lights with shadows and of the sun.
 @(private)
-Fog_Texture :: enum u8 {Far, Reach, Light, Medium, Blocks, Noise, Rays}
+Fog_Texture :: enum u8 {Far, Reach, Light, Medium, Blocks, Noise, Rays, Sun_Rays}
 
 @(private)
-FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium",.Blocks="fog blocks",.Noise="fog noise",.Rays="fog rays"}
+FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium",.Blocks="fog blocks",.Noise="fog noise",.Rays="fog rays",.Sun_Rays="fog sun rays"}
 
 // The passes of each view: the farthest depth of each column and of those
 // around it; then the passes of the cells, which give each block of cells
@@ -322,6 +323,7 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
         {resource=t[.Far],access=.Write},{resource=t[.Far],previous=true},{resource=t[.Reach],access=.Write},
         {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},
         {resource=t[.Blocks],access=.Write},{resource=t[.Noise],access=.Write},{resource=t[.Rays],access=.Write},{resource=t[.Rays],previous=true},
+        {resource=t[.Sun_Rays],access=.Write},{resource=t[.Sun_Rays],previous=true},
     }
     render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=uses[:11] if state.old else uses[:],record=fog_record,user=state})
 }
@@ -387,6 +389,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     noise:=render.Pass_Texture_Desc{resource=t[.Noise],format=.R8_Unorm,width=NOISE_SIDE,height=NOISE_SIDE,depth=NOISE_SIDE}
     coarse:=[3]u32{(grid.x+1)/2,(grid.y+1)/2,(grid.z+1)/2}
     rays:=render.Pass_Texture_Desc{resource=t[.Rays],format=.RGBA16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
+    sun_rays:=render.Pass_Texture_Desc{resource=t[.Sun_Rays],format=.RG16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
     // The farthest depth of each column, kept for the frame after, and that of the columns around it.
     render.pass_timestamp(pass,"fog far")
     current,depth_kept:=render.pass_texture_shape(pass,far)
@@ -438,9 +441,12 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_dispatch(pass,blocks.x,blocks.y)
     // The rays, at a cell for each 2 x 2 x 2.
     if ok,_:=render.pass_texture_shape(pass,rays);!ok {return}
+    if ok,_:=render.pass_texture_shape(pass,sun_rays);!ok {return}
     render.pass_timestamp(pass,"fog rays")
     render.pass_resource(pass,0,rays.resource)
     if !render.pass_resource(pass,1,rays.resource,previous=true) {return}
+    render.pass_resource(pass,4,sun_rays.resource)
+    if !render.pass_resource(pass,7,sun_rays.resource,previous=true) {return}
     render.pass_resource(pass,3,words.resource)
     render.pass_resource(pass,5,.Shadow_Atlas)
     render.pass_resource(pass,6,.Opaque_Depth)
@@ -461,6 +467,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     // The light of the cells: that of the lights with shadows where one reaches, then all of it.
     render.pass_resource(pass,4,rays.resource)
     render.pass_resource(pass,6,.Opaque_Depth)
+    render.pass_resource(pass,7,sun_rays.resource)
     for lit in ([2]Fog_Pipeline{.Lit_Cut,.Lit}) {
         render.pass_pipeline(pass,state.pipelines[lit])
         if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,2,&volumes,state.count*size_of(Gpu_Volume)) {return}

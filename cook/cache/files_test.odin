@@ -1,7 +1,9 @@
 package cache
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:testing"
 import "core:time"
 import "mirai:std/base"
@@ -64,6 +66,18 @@ an_entry_gives_back_its_files_by_name_and_as_files :: proc(t:^testing.T) {
     touched:=make([dynamic]store.Ref_Set,context.temp_allocator)
     entry_used(&stale,&touched)
     testing.expect(t,len(touched)==1 && touched[0].name=="lib-a","a stale ref goes to touched")
+    // Its names outlive the entry and the memory it was read into.
+    buffer:[4096]u8
+    arena:mem.Arena
+    mem.arena_init(&arena,buffer[:])
+    held,held_found:=entry_open(&reader,"libs","lib-a",mem.arena_allocator(&arena))
+    kept:=make([dynamic]store.Ref_Set,context.temp_allocator)
+    if held_found {
+        entry_used(&held,&kept)
+        entry_close(&held)
+    }
+    slice.fill(buffer[:],0)
+    testing.expect(t,held_found && len(kept)==1 && kept[0].name=="lib-a" && kept[0].namespace!="","the names of a touched ref outlive the entry")
     entry_used(&stale)
     entry_close(&stale)
     listed=entries_of(&reader,"libs","lib-")

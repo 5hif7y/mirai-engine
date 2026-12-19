@@ -307,6 +307,19 @@ pipeline_jobs_go_by_need_and_count_while_the_last_frame_went_without :: proc(t: 
 	r.frame += 1
 	testing.expect_value(t, renderer_pipelines_pending(r), 0)
 
+	// A job keeps the name it was asked by: what named it (a plugin library
+	// loaded again) may be gone when a thread makes it.
+	{
+		code := rhi.Shader_Code{name = "fog_lit"}
+		when rhi.SHADER_FORMAT == .Msl {code.msl = "kernel"} else {code.spirv = {3, 2, 35, 7}}
+		asked := [?]u8{'f', 'o', 'g', ' ', 'l', 'i', 't'}
+		testing.expect(t, pipeline_make(r, &owners[1], compute = {shader = &code, name = string(asked[:])}))
+		asked = {}
+		testing.expect_value(t, threads.jobs[0].compute.name, "fog lit")
+		threads.jobs = {}
+		threads.busy = 0
+	}
+
 	// Without scratch space a feature stays retryable. Only a visible
 	// request fails the frame and reports the reason to a readback.
 	r.later += {.Glass}

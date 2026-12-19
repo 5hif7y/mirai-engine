@@ -43,7 +43,13 @@ Pipeline_Job :: struct {
 	featured: bool,
 	rays:     Pipeline_Rays, // the tracer it is made for (pipeline_rays): a feature waits for none of the tracer the rays are not traced by
 	last:     bool, // asked by Pipeline_Asker.Deferred: after every other no frame needs
+	// The name of the pipeline, kept here: what the asker named it by may be
+	// gone when a thread makes it (a plugin library loaded again).
+	name:      [PIPELINE_JOB_NAME]u8,
+	name_size: u8,
 }
+@(private)
+PIPELINE_JOB_NAME :: 64
 @(private)
 Pipeline_Job_State :: enum u8 {Free, Asked, Making, Made}
 
@@ -309,6 +315,9 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 			record = pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = false)}
 		job.feature, job.featured = feature.?
 		job.rays, job.last = pipeline_rays(r, owner), who == .Deferred
+		job.name_size = u8(copy(job.name[:], compute.name if compute.shader != nil else graphics.name))
+		job.compute.name = string(job.name[:job.name_size])
+		job.graphics.name = job.compute.name
 		sync.atomic_add(&t.busy, 1)
 		sync.cond_broadcast(&t.asked)
 		return true

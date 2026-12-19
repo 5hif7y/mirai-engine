@@ -59,7 +59,7 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
     float3 sun = sun_on ? sun_light(middle) * frame.sun_shares.y * water * through : float3(0.0);
     // The probes hold the light around through the bodies of media; the sky that stands for them comes down
     // through them to the middle of the slice.
-    float3 ambient = indirect_cached() ? around : fog.old != 0u ? media_ambient(middle, -eye_ray) : media_around(middle, -eye_ray);
+    float3 ambient = indirect_cached() ? around : media_ambient(middle, -eye_ray);
     float cosine = dot(eye_ray, sun_dir);
     float length = distance(a, b);
     float depth = 0.0;
@@ -136,7 +136,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     float3 eye_ray = view_direction(uv);
     float3 end = position_from_depth(uv, fog.distance);
-    float3 around = fog.old != 0u ? media_ambient(end, -eye_ray) : media_around(end, -eye_ray);
+    float3 around = media_ambient(end, -eye_ray);
     float3 a = position_from_depth(uv, fog.distance);
     for (uint j = 0u; j < fog.far; j++) {
         float3 b = j + 1u < fog.far ? position_from_depth(uv, fog_far_depth(j)) : a + eye_ray * FOG_ENDLESS;

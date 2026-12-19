@@ -125,7 +125,7 @@ void main(uint3 c : SV_DispatchThreadID) {
             float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
             float4 mean, field_loss;
             float3 shafts, local_shafts, glow;
-            fog_medium(middle, fog_dry_at(middle, volumes), footprint, position_from_depth(middle_uv, near),
+            fog_medium(middle, footprint, position_from_depth(middle_uv, near),
                        view_ray(middle_uv) * (far - near), volumes, false, mean, shafts, local_shafts, glow, g, field_loss);
             sum += fog_rays_at(at, view_direction(uv), g, width, changed);
         }

@@ -13,14 +13,12 @@ struct Fog_Dry_Boxes : IDry_Boxes {
     bool dry_holds(uint i, float3 position) { return fog_volume_share(fog_volumes[i], position) > 0.0; }
 };
 
-// The priority of the dry boxes a point is in (dry_priority): what fog_taken reads.
+// The priority of the dry boxes a point is in (dry_priority).
 float fog_dry_at(float3 position, uint volumes) {
     if ((volumes & fog.dry) == 0u) return DRY_NONE;
     Fog_Dry_Boxes boxes;
     return dry_priority(boxes, position);
 }
-
-bool fog_taken(Fog_Volume v, float taken) { return fog_carve(v, FOG_CARVE_CARVED) && dry_takes(taken, v.carve.x); }
 
 // Intervals are in units of ray, metres for a column and fractions for
 // a cell. Count overlapping dry volumes only once, even from outside.

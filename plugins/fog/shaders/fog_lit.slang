@@ -119,7 +119,7 @@ Fog_Lit_Cell fog_lit_cell_of(uint3 id, uint word) {
     media_across = c.width;
     media_set_froxel_filter(radius, c.width);
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
-    float4 medium = fog_medium(c.center, fog_dry_at(c.center, volumes), footprint, position_from_depth(c.uv, near),
+    float4 medium = fog_medium(c.center, footprint, position_from_depth(c.uv, near),
                view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss);
     c.amount = fog_amount(medium);
     return c;

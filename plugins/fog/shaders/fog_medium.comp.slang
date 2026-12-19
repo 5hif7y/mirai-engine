@@ -88,7 +88,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
             float3 shafts, local_shafts, glow;
             float4 field_loss;
             float g;
-            medium = fog_medium(center, fog_dry_at(center, volumes), footprint, position_from_depth(uv, near),
+            medium = fog_medium(center, footprint, position_from_depth(uv, near),
                                 view_ray(uv) * (far - near), volumes, true, mean, shafts, local_shafts, glow, g, field_loss);
 #ifdef FOG_FIELDS
             medium.rgb = float3(fog_amount(medium), field_loss.a, 0.0);

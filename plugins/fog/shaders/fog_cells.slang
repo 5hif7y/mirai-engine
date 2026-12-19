@@ -112,14 +112,14 @@ Field_Grid fog_field(Fog_Volume v) {
 #endif
 
 // The media of the volumes at a point, without what dry boxes take out
-// (taken, fog_dry_at), for a cell footprint metres across: rgb what they
+// (fog_dry_at), for a cell footprint metres across: rgb what they
 // scatter in a metre, a what they stop, with the wisps of the variable ones
 // when wisps. mean: the same by the mean density of each. shafts: what the
 // sun alone or the glass of a surface lights (fog.Medium), local_shafts those
 // of it the local lights light too; glow what they give off; g their phase.
 // field_loss: rgb the scattering lost to self-shadowing, a the extinction
 // of the fields alone, for their coverage in the temporal resolve.
-float4 fog_medium(float3 position, float taken, float footprint, float3 a, float3 span, uint volumes, bool wisps,
+float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint volumes, bool wisps,
                   out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g,
                   out float4 field_loss) {
     float4 sum = float4(0.0);
@@ -128,6 +128,8 @@ float4 fog_medium(float3 position, float taken, float footprint, float3 a, float
     field_loss = float4(0.0);
     float turned = 0.0;
     float sun_turned = 0.0;
+    float taken = DRY_NONE;
+    bool tested = false;
     mean = float4(0.0);
     shafts = local_shafts = float3(0.0);
     for (uint mask = volumes & ~fog.dry; mask != 0u; mask &= mask - 1u) {
@@ -160,7 +162,13 @@ float4 fog_medium(float3 position, float taken, float footprint, float3 a, float
             // would switch its entire shaft on or off as the view moves.
             w = wet_length(wet_path(i, a, span, 1.0, volumes), 1.0, a, span);
         } else {
-            if (fog_taken(v, taken)) continue;
+            // Glass carves the segment above. Only other carved media need
+            // the dry priority at the centre, shared by all of them.
+            if (fog_carve(v, FOG_CARVE_CARVED)) {
+                if (!tested) taken = fog_dry_at(position, volumes);
+                tested = true;
+                if (dry_takes(taken, v.carve.x)) continue;
+            }
             Fog_Outlines outlines;
             w = volume_weight(v.volume, position, outlines) * fog_start_share(v, position, footprint);
         }

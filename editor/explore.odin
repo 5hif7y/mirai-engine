@@ -309,9 +309,8 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32) -> bool {
                             color=ui.tone(ctx,"text"),ellipsis=true},ui.FIT,ui.fixed(20))
                     ui.text(ctx,row.author,{size=12,color=LAUNCHER_DIM,ellipsis=true},ui.GROW,ui.fixed(16))
                 }
-                body :: ui.Color{0xca,0xcb,0xd6,255}
                 id:=ui.id(ctx,row.params.game_id,8)
-                style:=ui.Text_Style{size=13,wrap=.Words,line_height=18.0/13,ellipsis=true,color=body}
+                style:=ui.Text_Style{size=13,wrap=.Words,line_height=18.0/13,ellipsis=true,color=LAUNCHER_BODY}
                 ui.text(ctx,row.description,style,ui.GROW,ui.fit(max=36),id)
                 if rect,ok:=ui.widget_rect(ctx,id);ok && ui.rect_contains(rect,ctx.pointer) &&
                    ui.text_height(ctx,row.description,style,rect.w,false)>rect.h {
@@ -331,6 +330,7 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32) -> bool {
                         for target in row.platforms {tip=fmt.tprintf("%s   ·   %s",tip,names[target])}
                     }
                     play=launcher_button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
+                        icon_color=row.installed?LAUNCHER_FOCUS:LAUNCHER_BODY,
                         icon_size=14,height=32,width=90,center=true,variant="field",tip=tip,disabled=busy}).clicked
                 }
                 if row.download_size!="" {ui.label(ctx,row.download_size,12,LAUNCHER_DIM)}

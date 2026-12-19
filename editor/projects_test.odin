@@ -1179,6 +1179,14 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
     inside :: proc(r:ui.Rect,vp:[2]f32) -> bool {
         return r.w>0 && r.h>0 && r.x>=0 && r.y>=0 && r.x+r.w<=vp.x && r.y+r.h<=vp.y
     }
+    for side in ([2]f32{28,30}) {
+        ui.frame_begin(&ctx,{size={220,200},pointer_absent=true})
+        id:=ui.id(&ctx,"download")
+        kai_repo_pull_button(s,&ka.Org_View{},&ka.Repo_View{name="Remote"},id,side)
+        ui.frame_end(&ctx)
+        rect,ok:=ui.widget_rect(&ctx,id)
+        testing.expectf(t,ok && rect.w==side && rect.h==side,"Icon-only download %v",rect)
+    }
     catalog:=Account_Task{params={server="hub.example:7350#00"}}
     catalog.games=make([dynamic]Explore_Game,context.temp_allocator)
     append(&catalog.games,Explore_Game{

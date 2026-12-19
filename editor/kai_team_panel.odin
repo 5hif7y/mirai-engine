@@ -626,7 +626,7 @@ kai_repos_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,launcher:bool
                 art:ui.Quad
                 if row!=nil {art=projects_thumbnail(s,id,row,base.text_get(row.path[:]))}
                 launcher_cover(ctx,78,47,art,.Cube,radius=5)
-                subtitle:=row!=nil?"On this device":repo.main_state==.Unpublished?"Not published yet":"Available to download"
+                subtitle:="Not published yet" if row==nil && repo.main_state==.Unpublished else ""
                 launcher_identity(ctx,r.name,subtitle)
                 kai_repo_pull_button(s,o,repo,ui.id(ctx,"pull"),30)
             }
@@ -745,8 +745,6 @@ kai_pending_row :: proc(s:^Session,line:^Kai_Pending_Line,k:int,method:string,o:
     }
 }
 
-// An admin's invites: those nobody used yet, then the role, who it is for and
-// Make invite; the invite made shows once with its clipboard button.
 @(private)
 kai_invite_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,launcher:bool) {
     ctx:=s.gui.ctx
@@ -760,8 +758,7 @@ kai_invite_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,launcher:boo
 
 @(private)
 kai_invite_create :: proc(s:^Session,o:^ka.Org_View,role:vcs.Role) {
-    f:=&s.kai.team.fields
-    params,message:=kai_invite_params(o.id,role,kai_typed(f.person[:],f.person_length),0)
+    params,message:=kai_invite_params(o.id,role,"",0)
     params.copy=true
     if message=="" {message=kai_request_start(s,params,0)}
     if message!="" {notify(s,fmt.tprintf("Kai: %s",message))}
@@ -774,36 +771,36 @@ kai_invite_dialog :: proc(s:^Session,o:^ka.Org_View,detail:^Kai_Team_Org) {
     closed:=false
     if ui.modal(ctx,ui.id(ctx,"invite_dialog"),{width=378,padding=20,gap=15,
        close=&closed,own_cross=true,fill=LAUNCHER_CARD}) {
-        ui.label(ctx,fmt.tprintf("Invite to %s",o.name),17,ui.tone(ctx,"text"),0,
+        ui.label(ctx,fmt.tprintf("Invite code for %s",o.name),17,ui.tone(ctx,"text"),0,
                  font=ui.FONT_SEMIBOLD,fade=true)
-        roles:=[3]vcs.Role{.Writer,.Reader,.Admin}
-        selected:=0
-        for r,i in roles {if f.role==r {selected=i}}
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=11}) {
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6}) {
-                ui.label(ctx,"Team display name (optional)",13)
-                ui.text_field(ctx,ui.id(ctx,"kai_invite_person"),f.person[:],&f.person_length,
-                              {placeholder="Use their own name",live=true,height=35})
-            }
-            if ui.box(ctx,{width=ui.fixed(105),height=ui.FIT,direction=.Column,gap=6}) {
-                ui.label(ctx,"Role",13)
+        ready:=t.secret_length>0 && !t.secret_token && t.secret_org==o.id
+        if ready {
+            kai_secret_build(s,o,false)
+        } else {
+            roles:=[3]vcs.Role{.Writer,.Reader,.Admin}
+            selected:=0
+            for r,i in roles {if f.role==r {selected=i}}
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center}) {
+                ui.label(ctx,"Role",14)
+                ui.spacer(ctx)
                 if ui.dropdown(ctx,ui.id(ctx,"kai_invite_role"),{list={"Writer","Reader","Admin"}},
-                               &selected,{width=105,height=35}) {f.role=roles[selected]}
+                               &selected,{width=128,height=32}) {f.role=roles[selected]}
             }
+            ui.text(ctx,"The first person to use this code joins the team.",
+                    ui.prose(ctx,13,LAUNCHER_BODY))
         }
-        ui.text(ctx,"Anyone with this one-time code can join. Share it only with the person you want to invite.",
-                ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
-        kai_secret_build(s,o,false)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_x=.End,gap=8}) {
-            if launcher_button(ctx,ui.id(ctx,"invite_cancel"),{label="Cancel",variant="ghost",height=32}).clicked {closed=true}
-            if launcher_button(ctx,ui.id(ctx,"kai_invite",0),{label="Create invite",variant="accent",height=32}).clicked {
-                kai_invite_create(s,o,roles[selected])
+            if launcher_button(ctx,ui.id(ctx,"invite_cancel"),{label=ready?"Done":"Cancel",
+               variant=ready?"field":"ghost"}).clicked {closed=true}
+            if !ready && launcher_button(ctx,ui.id(ctx,"kai_invite",0),{label="Create code",
+               variant="accent",disabled=kai_request_busy(s)}).clicked {
+                kai_invite_create(s,o,f.role)
             }
         }
     }
     if closed {
         detail.inviting=false
-        f.person_length,f.role=0,.Writer
+        f.role=.Writer
         if !t.secret_token && t.secret_org==o.id {t.secret,t.secret_length={},0}
     }
 }
@@ -817,8 +814,7 @@ kai_invite_form :: proc(s:^Session,o:^ka.Org_View) {
         active:=0
         for r,i in roles {if f.role==r {active=i}}
         if pick:=kai_buttons(s,"kai_invite_role",labels,active=active);pick>=0 {f.role=roles[pick]}
-        launcher_field(ctx,"kai_invite_person",f.person[:],&f.person_length,"Team display name (optional)")
-        if kai_buttons(s,"kai_invite",{"Make invite"},accent=0)==0 {
+        if kai_buttons(s,"kai_invite",{"Create invite code"},accent=0)==0 {
             kai_invite_create(s,o,roles[active])
         }
         kai_secret_build(s,o,false)

@@ -987,14 +987,13 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
     p,ctx:=s.projects,s.gui.ctx
     active:=p.view==view || view==.Recent && (p.view==.All || p.view==.New_Project)
     compact:=projects_compact(ctx)
-    inactive :: ui.Color{0xbd,0xbe,0xc9,255}
     chosen :: ui.Color{0xe8,0xe3,0xff,255}
     key:=ui.id(ctx,id)
     disabled:=projects_opening(p) || p.next
     states:=ui.widget_states(ctx,key,active,disabled)
     look:=ui.Node_Style{radius=ui.padding_all(7)}
     if active {look.fill=LAUNCHER_ACTIVE}
-    if .Hovered in states {look.fill=ui.tone(ctx,"field_hover")}
+    if .Hovered in states {look.fill=LAUNCHER_FIELD}
     if .Focused in states {look.stroke,look.stroke_width=LAUNCHER_FOCUS,1}
     tone:=active?LAUNCHER_FOCUS:LAUNCHER_DIM
     if disabled {tone=ui.color_faded(tone)}
@@ -1006,14 +1005,14 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
         if ui.box(ctx,{width=ui.fixed(18),height=ui.fixed(18),direction=.Grid,
            columns=2,padding=ui.padding_all(2),gap=3}) {
             for _ in 0..<4 {
-                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(5.5),stroke=tone,stroke_width=1.25}) {}
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(5.5),stroke=tone,stroke_width=1.25,radius=1}) {}
             }
         }
     } else {ui.icon(ctx,icon,tone,18)}
     if !compact {
-        color:=active?chosen:inactive
+        color:=active?chosen:LAUNCHER_BODY
         ui.label(ctx,label,14,disabled?ui.color_faded(color):color,
-                 font=active?ui.FONT_SEMIBOLD:ui.FONT_MEDIUM)
+                 font=active?ui.FONT_MEDIUM:ui.FONT_REGULAR)
     }
     if view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil && account_signed_in(s.kai.team) {
         notices:=&s.kai.team.account.view.labels.notices
@@ -1217,7 +1216,7 @@ projects_content :: proc(s:^Session,popup:bool) {
     }
     if launcher_header(ctx,titles[p.view]) {
         if list {
-            if launcher_button(ctx,ui.id(ctx,"projects_folder"),{label="Open folder",icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",height=34,disabled=busy}).clicked {
+            if launcher_button(ctx,ui.id(ctx,"projects_folder"),{label="Open folder",icon=ui.icon_user(u8(User_Icon.Folder_Outline)),variant="field",height=34,disabled=busy}).clicked {
                 if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_FOLDER}) {notify(s,"A file dialog is already open")}
             }
             if launcher_button(ctx,ui.id(ctx,"projects_new"),{label="New project",icon=.Plus,variant="accent",height=34,disabled=busy || p.template_count==0}).clicked {
@@ -1333,7 +1332,7 @@ projects_content :: proc(s:^Session,popup:bool) {
             projects_rows_read(s)
         }
         if !any_result {
-            icon:=ui.icon_user(u8(User_Icon.Folder))
+            icon:=ui.icon_user(u8(User_Icon.Folder_Outline))
             empty:=p.view==.All?"No projects yet":"No recent projects"
             if needle!="" {empty,icon="No matching projects",ui.icon_user(u8(User_Icon.Search))}
             launcher_empty(ctx,icon,empty)
@@ -1599,7 +1598,7 @@ projects_new_build :: proc(s:^Session) {
                 if ctx.edit.id==id || ctx.edit_request==id || folder=="" {
                     ui.text_field(ctx,id,p.location[:],&p.location_length,{live=true,height=34,text={size=size}})
                 } else if launcher_button(ctx,id,{label=projects_path_shown(p,folder),tip=folder,variant="field",width=-1,height=34}).clicked {ui.edit_request(ctx,id)}
-                if launcher_icon_button(ctx,ui.id(ctx,"new_project_browse"),ui.icon_user(u8(User_Icon.Folder)),"Choose project folder",variant="field",size=34).clicked {
+                if launcher_icon_button(ctx,ui.id(ctx,"new_project_browse"),ui.icon_user(u8(User_Icon.Folder_Outline)),"Choose project folder",variant="field",size=34).clicked {
                     if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION,location=os.is_dir(folder)?folder:""}) {notify(s,"A file dialog is already open")}
                 }
             }

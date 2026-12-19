@@ -112,8 +112,6 @@ Kai_Fields :: struct {
     server_length:int,
     operator:[128]u8,    // the secret of who runs that server, in hex; none on a server open to anyone
     operator_length:int,
-    person:[vcs.NAME_MAX]u8, // who the next invite is for; none: whoever has it
-    person_length:int,
     role:vcs.Role,       // of the next invite
     public:bool,         // the first publish makes the repository public
     token_label:[vcs.NAME_MAX]u8, // what the next token is for
@@ -341,8 +339,8 @@ kai_team_read :: proc(s:^Session) {
         for &n,k in o.invites {
             hours:=max(n.expires-now,0)/i64(time.Hour)
             x.invites[k]={
-                name=n.name!=""?fmt.aprintf("For %s",n.name,allocator=a):"For whoever joins",
-                rest=fmt.aprintf("%s · %dh left",ka.role_text(n.role),hours,allocator=a),
+                name=fmt.aprintf("%s invite code",ka.role_text(n.role),allocator=a),
+                rest=fmt.aprintf("%dh left",hours,allocator=a),
                 hex=ka.hex(n.hash[:8],a),
             }
         }

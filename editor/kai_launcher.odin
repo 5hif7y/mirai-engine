@@ -133,26 +133,25 @@ projects_unpulled_count :: proc(s:^Session) -> int {
 // pulled there; disabled, it says why on hover.
 kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,height:f32) {
     ctx:=s.gui.ctx
-    row:=projects_repository_local(s,o,x)
-    pulled:=row!=nil
-    folder:=base.text_get(row.path[:]) if pulled else kai_clone_folder(s,o.id,x.id,x.name)
+    if row:=projects_repository_local(s,o,x);row!=nil {
+        folder:=base.text_get(row.path[:])
+        if launcher_button(ctx,id,{label="Open",variant="field",height=height,
+           tip=fmt.tprintf("Open %s",folder)}).clicked {
+            if message:=projects_open(s,folder);message!="" {notify(s,message)}
+        }
+        return
+    }
+    folder:=kai_clone_folder(s,o.id,x.id,x.name)
     why:=""
     switch {
-    case pulled:
     case x.main_state==.Unpublished: why="This project hasn't been published yet"
     case folder=="": why="Choose a team project folder in Settings"
     case kai_job_busy(&s.kai.team.job): why="Wait for the current transfer or cancel it"
     case s.projects!=nil && (projects_opening(s.projects) || s.projects.next): why="A project is opening"
     }
-    tip:=why
-    if why=="" {tip=fmt.tprintf("%s %s",pulled?"Open":"Download to",folder)}
-    if launcher_button(ctx,id,{label=pulled?"Open":"Download",variant="field",
-       icon=pulled?.None:.Import,height=height,center=true,disabled=why!="",tip=tip}).clicked {
-        if pulled {
-            if message:=projects_open(s,folder);message!="" {notify(s,message)}
-        } else {
-            kai_ask(s,"kai.clone",`{{"org":%s,"repository":%s,"folder":%s}}`,kai_quote(org_hex(o.id)),kai_quote(x.name),kai_quote(folder))
-        }
+    tip:=why if why!="" else fmt.tprintf("Download to %s",folder)
+    if launcher_icon_button(ctx,id,.Import,"Download",size=height,tip=tip,disabled=why!="").clicked {
+        kai_ask(s,"kai.clone",`{{"org":%s,"repository":%s,"folder":%s}}`,kai_quote(org_hex(o.id)),kai_quote(x.name),kai_quote(folder))
     }
 }
 
@@ -167,8 +166,9 @@ projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,offli
         launcher_cover(ctx,1.7,1,{},.Cube,fluid=true)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(29),align_y=.Center,padding={0,9,0,0}}) {
             projects_card_title(ctx,x.name)
+            if !running {kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),28)}
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_y=.Center,gap=5}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(pulling?28:23),align_y=.Center,gap=5}) {
             if running {
                 kai_progress_build(ctx,j,ui.grow(0,220))
                 if launcher_button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",
@@ -191,7 +191,6 @@ projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,offli
                 else if bytes,sized:=x.size.?;sized {detail=fmt.tprintf("%s · %s",o.name,base.bytes_text(bytes))}
                 ui.label(ctx,detail,12,LAUNCHER_DIM,0,fade=true)
             }
-            kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),28)
         }
     }
 }

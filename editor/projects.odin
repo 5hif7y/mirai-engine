@@ -1571,13 +1571,13 @@ projects_plugin_find :: proc(p:^Projects,name:project.Name) -> int {
     return -1
 }
 
-// A plugin on that brings the one of row i, which cannot go off; -1: none.
+// Dependencies follow the current selection, including unsaved changes in the launcher.
 @(private)
-projects_plugin_needed_by :: proc(p:^Projects,i:int) -> int {
+projects_plugin_row :: proc(p:^Projects,i:int) -> (visible:bool,needed:int) {
     for k in 0..<p.plugin_count {
-        if k!=i && p.plugins[k].on && i in p.plugins[k].needs {return k}
+        if k!=i && p.plugins[k].on && i in p.plugins[k].needs {return p.plugins[i].on,k}
     }
-    return -1
+    return true,-1
 }
 
 // The plugins project.mirai of the new project names: those the template
@@ -1638,10 +1638,11 @@ projects_new_plugins :: proc(s:^Session) {
         launcher_divider(ctx)
         if ui.scroll_area(ctx,ui.id(ctx,"new_project_plugins"),&p.plugins_scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,padding={8,4,8,6},fade=ui.tone(ctx,"well")}) {
             for i in 0..<p.plugin_count {
-                row,needed:=&p.plugins[i],projects_plugin_needed_by(p,i)
+                visible,needed:=projects_plugin_row(p,i)
+                if !visible {continue}
+                row:=&p.plugins[i]
                 if ui.box(ctx,row_box) {
-                    forced:=true
-                    ui.checkbox(ctx,ui.id(ctx,"new_project_plugin",i),needed>=0?&forced:&row.on,disabled=needed>=0)
+                    ui.checkbox(ctx,ui.id(ctx,"new_project_plugin",i),&row.on,disabled=needed>=0)
                     plugin_icon_draw(s,&row.icon,base.text_get(row.icon_file[:]))
                     ui.label(ctx,base.text_get(row.name[:]),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"))
                     if needed>=0 {ui.label(ctx,fmt.tprintf("needed by %s",base.text_get(p.plugins[needed].name[:])),ui.metric(ctx,"font_label"),ui.tone(ctx,"text_faint"),0,fade=true)}

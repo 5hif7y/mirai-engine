@@ -156,7 +156,6 @@ constants: `label`, `color`, `icon` (`editor.asset_kind_color`, `asset_icon`, `a
 Decals_Cards :: struct {provider: editor.Card_Provider}
 
 decals_cards_default :: proc() -> (cards: Decals_Cards) {
-    cards.provider.count = 1
     cards.provider.cards[0] = {
         recipe = "decal", group = "Logic", color = {245, 170, 120, 255},
         component = decals.Decal, surface = true,

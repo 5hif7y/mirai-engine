@@ -45,7 +45,8 @@ Rules:
   the generator rejects it. What lasts between editing and Play lives in `World` components.
 - In development the build groups unedited engine plugins by part and keeps the last two
   edited plugins and their dependents separate. This is independent of which plugins the
-  project selects. See [plugin libraries](../../mirai-projects/references/projects.md#plugin-libraries).
+  project selects. See
+  [plugin libraries](../../mirai-projects/references/projects.md#plugin-libraries).
 - Each library has its own type table: the engine does not find with `type_info_of` the `typeid`
   of a type that a plugin declares. A `typeid` crosses libraries to be compared; what the engine
   walks by reflection (rows, values, schemas) it receives as `^runtime.Type_Info`

@@ -214,7 +214,36 @@ settings_project_card :: proc(s:^Session,title,needle:string,every:bool) {
     if c.changed {p.unsaved=true}
 }
 
+// An integration follows its dependencies. Only a regular plugin can keep a switch on.
+@(private)
+Plugin_Choice :: struct {
+    active,named,hidden:bool,
+    needed_by:project.Name,
+}
+
+@(private)
+plugin_choice :: proc(p:^project.Project,i:int) -> (c:Plugin_Choice) {
+    plugin:=&p.plugins[i].manifest
+    c.active=slice.contains(p.active,i)
+    c.named=slice.contains(p.manifest.plugins[:],plugin.name)
+    c.hidden=plugin.automatic || c.active && !c.named
+    if c.active {
+        for index in p.active {
+            owner:=&p.plugins[index].manifest
+            if !owner.automatic && slice.contains(owner.dependencies[:],plugin.name) {
+                c.needed_by=owner.name
+                break
+            }
+        }
+    }
+    return
+}
+
 // ---------------------------------------------------------------- API
+
+Api_Project_Get_Params :: struct {
+    detail:bool `mirai:"optional,label=Include dependencies and automatic integrations"`,
+}
 
 Api_Project_Plugin :: struct {
     name:project.Name `mirai:"text"`,
@@ -230,14 +259,14 @@ Api_Project_Plugin :: struct {
 Api_Project :: struct {
     file:string `mirai:"label=The project.mirai it reads and writes"`,
     manifest:project.Manifest `mirai:"label=project.mirai"`,
-    plugins:[]Api_Project_Plugin `mirai:"label=Every plugin the project can see"`,
+    plugins:[]Api_Project_Plugin `mirai:"label=Plugin choices or the complete list with detail"`,
 }
 
 // What project.set writes.
 Api_Project_Changed :: struct {
     building:bool `mirai:"label=A build of the project still runs: the plugins or the options of the build changed and its wait ran out"`,
     build_error:string `mirai:"label=Empty; or the first error of the build the change started and that failed"`,
-    active_plugins:[]string `mirai:"label=The plugins on after the change; project.get gives the manifest and every plugin"`,
+    selected_plugins:[]string `mirai:"label=Plugins selected in project.mirai after this change"`,
 }
 
 Api_Project_Set_Params_Window_Mode :: enum u8 {Maximized,Fullscreen,Windowed}
@@ -267,15 +296,12 @@ Api_Project_Set_Params :: struct {
 
 @(private)
 project_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="project.get",summary="project.mirai (name, version, identifier, icon, thumbnail, start scene, window and build) and every plugin the project can see, active or not.",result=type_info_of(Api_Project),flags={.Read_Only},run=api_project_get})
+    api_register(s,st,{name="project.get",params=type_info_of(Api_Project_Get_Params),summary="The project manifest and plugin choices. Set detail to include dependencies and automatic integrations.",result=type_info_of(Api_Project),flags={.Read_Only},run=api_project_get})
     api_register(s,st,{name="project.set",params=type_info_of(Api_Project_Set_Params),summary="Changes the fields of project.mirai it names and activates or deactivates plugins; a change of the plugins or of build starts a build, which restarts the editor, and answers when it ends, with build_error when it failed.",result=type_info_of(Api_Project_Changed),run=api_project_set})
 }
 
 @(private)
-api_project_get :: proc(s:^Session,call:^api.Call) {api_project_write(s,call)}
-
-@(private)
-api_project_write :: proc(s:^Session,call:^api.Call) {
+api_project_get :: proc(s:^Session,call:^api.Call) {
     if !s.has_project {
         api.call_fail(call,api.SERVER_ERROR,"There is no project: open a folder with a project.mirai")
         return
@@ -289,19 +315,20 @@ api_project_write :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Api_Project)
     r.file=file
     r.manifest=opened.manifest
+    detail:=api.call_params(call,Api_Project_Get_Params).detail
     plugins:=make([]Api_Project_Plugin,len(opened.plugins),call.allocator)
+    count:=0
     for &plugin,i in opened.plugins {
-        name:=base.text_get(plugin.manifest.name[:])
-        shown:=&plugins[i]
-        shown^={name=plugin.manifest.name,active=slice.contains(opened.active,i),automatic=plugin.manifest.automatic,development=plugin.manifest.development,origin=plugin.origin==.Engine?"engine":"project",version=plugin.manifest.version}
-        for index in opened.active {
-            for &dependency in opened.plugins[index].manifest.dependencies {
-                if base.text_get(dependency[:])==name {shown.needed_by=opened.plugins[index].manifest.name}
-            }
+        c:=plugin_choice(&opened,i)
+        if c.hidden && !detail {continue}
+        plugins[count]={
+            name=plugin.manifest.name,active=c.active,named=c.named,needed_by=c.needed_by,
+            automatic=plugin.manifest.automatic,development=plugin.manifest.development,
+            origin=plugin.origin==.Engine?"engine":"project",version=plugin.manifest.version,
         }
-        for &entry in opened.manifest.plugins {shown.named|=base.text_get(entry[:])==name}
+        count+=1
     }
-    r.plugins=plugins
+    r.plugins=plugins[:count]
 }
 
 // Nothing is written unless all of it is valid.
@@ -387,16 +414,18 @@ api_project_build_state :: proc(s:^Session) -> (building:bool,error:string) {
     return false,""
 }
 
-// What project.set answers: whether a build still runs, what failed and which plugins are on.
+// A build can restart the editor before the reply. Read the current selection from disk.
 @(private)
 api_project_set_write :: proc(s:^Session,call:^api.Call,building:bool,build_error:string) {
-    opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
+    file:=project.path(s.project_root,project.PROJECT_FILE,allocator=context.temp_allocator)
+    manifest,error:=project.manifest_read(file)
     if error.code!=.None {
         api.call_fail(call,api.SERVER_ERROR,project.error_text(s.project_root,error,context.temp_allocator))
         return
     }
-    active:=make([]string,len(opened.active),call.allocator)
-    for index,i in opened.active {active[i]=strings.clone(base.text_get(opened.plugins[index].manifest.name[:]),call.allocator)}
-    api.call_result(call,Api_Project_Changed)^={building,build_error,active}
+    selected:=make([dynamic]string,0,len(manifest.plugins),call.allocator)
+    for &name in manifest.plugins {
+        if name!={} {append(&selected,strings.clone(base.text_get(name[:]),call.allocator))}
+    }
+    api.call_result(call,Api_Project_Changed)^={building,build_error,selected[:]}
 }
-

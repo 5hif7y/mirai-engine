@@ -259,8 +259,10 @@ Instance operations target `root`; `prefab.apply {target:"Base"}` fails `-32602`
 - `build.start`: hot-reloads compatible project libraries in place keeping scene, Play, history and
   turns (`restarting:true` if migration requires restart); `target:"shaders"` publishes project
   shaders; one build/player job runs at a time.
-- `project.set`: validates atomically; changing `plugins` or `build` triggers editor
-  rebuild/restart.
+- `project.get` lists selected and available plugins. Use `detail=true` to diagnose dependencies
+  and automatic integrations, or `mirai rpc describe <plugin>` for an exact name.
+- `project.set` validates atomically and returns `selected_plugins` in manifest order. Changing
+  `plugins` or `build` rebuilds or restarts the editor.
 - `settings.set` (`"project"` default or `"engine"` for `machine` sections) applies immediately and
   validates atomically (`-32602`). `preferences.set` is in-memory only when headless without
   `--preferences`.

@@ -32,14 +32,11 @@ SETTINGS_SECTION_INDENT :: f32(14) // of the sections of a category in the list,
 SETTINGS_GROUP_SPACE :: f32(18)    // above the name of a group of the list but the first
 SETTINGS_GLIDE :: 0.15             // seconds a card takes to glide to the top when its section is clicked
 
-// The plugins the settings dialog lists: every one the project can see, the
-// ones the project names and the ones their dependencies bring.
+// Keep hidden entries for settings ownership and the installed catalog.
 Settings_Plugins :: struct {
     names:[SETTINGS_PLUGINS]project.Name,
-    named:[SETTINGS_PLUGINS]bool,       // project.mirai names it
-    needed_by:[SETTINGS_PLUGINS]project.Name, // an active plugin that depends on it; empty: none
+    choices:[SETTINGS_PLUGINS]Plugin_Choice,
     development:[SETTINGS_PLUGINS]bool,
-    automatic:[SETTINGS_PLUGINS]bool,   // active when its dependencies are: not listed
     icon_file:[SETTINGS_PLUGINS][project.RECENT_PATH]u8,
     icons:[SETTINGS_PLUGINS]Plugin_Icon,
     origin:[SETTINGS_PLUGINS]project.Origin,
@@ -56,10 +53,11 @@ settings_plugins_load :: proc(s:^Session) {
     if !s.has_project {return}
     p,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return}
-    for &plugin in p.plugins {
+    for &plugin,i in p.plugins {
         if list.count>=SETTINGS_PLUGINS {break}
         list.names[list.count]=plugin.manifest.name
-        list.development[list.count],list.automatic[list.count]=plugin.manifest.development,plugin.manifest.automatic
+        list.development[list.count]=plugin.manifest.development
+        list.choices[list.count]=plugin_choice(&p,i)
         base.text_set(list.icon_file[list.count][:],plugin_icon_file(plugin.folder,base.text_get(plugin.manifest.icon[:])))
         list.origin[list.count]=plugin.origin
         if source:=project.source_find(&p.manifest,base.text_get(plugin.manifest.name[:]));source!=nil && plugin.origin==.Project {
@@ -69,16 +67,6 @@ settings_plugins_load :: proc(s:^Session) {
         if parts:=strings.split(strings.trim_prefix(plugin.folder,p.root),"/",context.temp_allocator);plugin.origin==.Project && len(parts)==5 {
             list.companion[list.count]=true
             list.from_git[list.count]=project.source_find(&p.manifest,parts[2])!=nil
-        }
-        for named in p.manifest.plugins {
-            if named==plugin.manifest.name {list.named[list.count]=true}
-        }
-        for index in p.active {
-            // An automatic plugin follows its dependencies: it does not hold them on.
-            if p.plugins[index].manifest.automatic {continue}
-            for dependency in p.plugins[index].manifest.dependencies {
-                if dependency==plugin.manifest.name {list.needed_by[list.count]=p.plugins[index].manifest.name}
-            }
         }
         list.count+=1
     }
@@ -353,7 +341,7 @@ settings_categories :: proc(s:^Session) -> []Settings_Category {
     if s.settings_layer==.Project && s.settings_plugins.count>0 {
         plugins:=Settings_Category{storage=SETTINGS_CATEGORY_PLUGINS,name="Plugins",group="Project"}
         found:=needle=="" || base.contains_fold("Plugins",needle) || base.contains_fold("Git",needle) || base.contains_fold("Catalog",needle)
-        for i in 0..<s.settings_plugins.count {found|=!s.settings_plugins.automatic[i] && base.contains_fold(base.text_get(s.settings_plugins.names[i][:]),needle)}
+        for i in 0..<s.settings_plugins.count {found|=settings_plugin_visible(&s.settings_plugins,i) && base.contains_fold(base.text_get(s.settings_plugins.names[i][:]),needle)}
         if found {append(&list,plugins)}
     }
     if s.settings_layer==.Project && s.has_project {
@@ -487,43 +475,48 @@ settings_section_fields :: proc(s:^Session,info:^runtime.Type_Info,title,needle:
     return
 }
 
-// A row per plugin the project can see but the automatic ones, under where
-// it comes from, each with its switch: the ones an active plugin needs are
-// on and cannot go off.
-// Those from git have their update and removal; under them, adding more.
+// A repository still has update and removal actions even when it has no switch.
+@(private)
+settings_plugin_visible :: proc(list:^Settings_Plugins,i:int) -> bool {
+    return !list.choices[i].hidden || list.from_git[i] && !list.companion[i]
+}
+
 @(private)
 settings_plugins_rows :: proc(s:^Session,needle:string) {
     ctx:=s.gui.ctx
     list:=&s.settings_plugins
     ui.id_push(ctx,ui.id(ctx,"plugins"))
     defer ui.id_pop(ctx)
-    Group :: enum u8 {Project,Git,Engine}
-    titles:=[Group]string{.Project="Project",.Git="Git",.Engine="Engine"}
+    Group :: enum u8 {Project,Git,Enabled,Available}
+    titles:=[Group]string{.Project="Project",.Git="Git",.Enabled="Enabled",.Available="Available"}
+    enabled:=false
     for group in Group {
         titled,open:=false,true
         defer if titled && open {fold_band_end(s)}
         for i in 0..<list.count {
             name:=base.text_get(list.names[i][:])
-            in_group:Group=list.origin[i]==.Engine?.Engine:list.from_git[i]?.Git:.Project
-            if in_group!=group || list.automatic[i] || needle!="" && !base.contains_fold(name,needle) && !base.contains_fold("Plugins",needle) {continue}
+            choice:=&list.choices[i]
+            in_group:Group=list.from_git[i]?.Git:list.origin[i]==.Project?.Project:choice.named?.Enabled:.Available
+            if in_group!=group || !settings_plugin_visible(list,i) || needle!="" && !base.contains_fold(name,needle) && !base.contains_fold("Plugins",needle) {continue}
             if !titled {
-                open=fold_section(s,ui.id(ctx,"origin",int(group)+1),base.hash_combine(0x706c7567696e73,u64(group)),titles[group])
+                enabled|=group==.Enabled
+                open=fold_section(s,ui.id(ctx,"origin",int(group)+1),base.hash_combine(0x706c7567696e73,u64(group)),titles[group],folded=group==.Available && enabled,searching=needle!="")
                 if open {fold_band_begin(s)}
                 titled=true
             }
             if !open {break}
-            needed:=base.text_get(list.needed_by[i][:])
-            on:=list.named[i] || needed!=""
+            needed:=base.text_get(choice.needed_by[:])
+            on:=choice.named
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center}) {
                 plugin_icon_draw(s,&list.icons[i],base.text_get(list.icon_file[i][:]))
                 ui.label(ctx,name,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"))
                 if list.development[i] {
                     if ui.box(ctx,{width=ui.FIT,height=ui.fixed(18),padding={6,0,6,0},align_y=.Center,fill={242,184,75,20},stroke={242,184,75,85},radius=ui.metric(ctx,"radius_control")}) {ui.label(ctx,"dev",ui.metric(ctx,"font_caption"),{242,184,75,255})}
                 }
-                if needed!="" {ui.label(ctx,fmt.tprintf("needed by %s",needed),ui.metric(ctx,"font_label"),ui.tone(ctx,"text_faint"))}
+                if !choice.hidden && needed!="" {ui.label(ctx,fmt.tprintf("needed by %s",needed),ui.metric(ctx,"font_label"),ui.tone(ctx,"text_faint"))}
                 ui.spacer(ctx)
                 if group==.Git && !list.companion[i] {plugins_git_row_actions(s,i)}
-                if kit.toggle_switch(ctx,ui.id(ctx,name),&on,disabled=needed!="" || s.build.phase==.Running || plugins_git_busy(s)) {settings_plugin_set(s,list.names[i],on)}
+                if !choice.hidden && kit.toggle_switch(ctx,ui.id(ctx,name),&on,disabled=needed!="" || s.build.phase==.Running || plugins_git_busy(s)) {settings_plugin_set(s,list.names[i],on)}
             }
         }
     }

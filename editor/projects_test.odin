@@ -59,7 +59,7 @@ launcher_transfer_messages_preserve_offline_and_conflict_warnings :: proc(t:^tes
 }
 
 @(test)
-a_new_project_offers_every_plugin_but_the_automatic_ones :: proc(t:^testing.T) {
+a_new_project_offers_choices_and_tracks_dependencies_as_the_selection_changes :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"projects")
     if folder=="" {return}
     root:=project.path_absolute(folder,context.temp_allocator)
@@ -90,10 +90,20 @@ a_new_project_offers_every_plugin_but_the_automatic_ones :: proc(t:^testing.T) {
     Row :: struct {name:string,on:bool,needed_by:string}
     rows:=make([dynamic]Row,context.temp_allocator)
     for i in 0..<p.plugin_count {
-        by:=projects_plugin_needed_by(p,i)
+        visible,by:=projects_plugin_row(p,i)
+        if !visible {continue}
         append(&rows,Row{base.text_get(p.plugins[i].name[:]),p.plugins[i].on,by<0?"":base.text_get(p.plugins[by].name[:])})
     }
-    testing.expect(t,slice.equal(rows[:],[]Row{{"sample",true,""},{"destruct",true,""},{"physics",false,"destruct"},{"vfx",false,""}}),fmt.tprint(rows))
+    testing.expect(t,slice.equal(rows[:],[]Row{{"sample",true,""},{"destruct",true,""},{"vfx",false,""}}),fmt.tprint(rows))
+    destruct,physics:=1,2
+    p.plugins[destruct].on=false
+    visible,needed:=projects_plugin_row(p,physics)
+    testing.expect(t,visible && needed<0)
+    p.plugins[physics].on=true
+    p.plugins[destruct].on=true
+    visible,needed=projects_plugin_row(p,physics)
+    testing.expect(t,visible && needed==destruct)
+    p.plugins[physics].on=false
     // What the template names and is still on keeps its order; the rest turned on follows.
     sample,vfx:=0,3
     p.plugins[sample].on,p.plugins[vfx].on=false,true
@@ -101,6 +111,43 @@ a_new_project_offers_every_plugin_but_the_automatic_ones :: proc(t:^testing.T) {
     testing.expect_value(t,base.text_get(named[0][:]),"destruct")
     testing.expect_value(t,base.text_get(named[1][:]),"vfx")
     testing.expect_value(t,base.text_len(named[2][:]),0)
+    m.plugins=named
+    testing.expect_value(t,project.manifest_write(project.path(template,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
+    s:=Session{project_root=template,engine_root=engine,has_project=true}
+    settings_plugins_load(&s)
+    list:=&s.settings_plugins
+    for i in 0..<list.count {
+        name:=base.text_get(list.names[i][:])
+        shown:=name!="physics" && name!="destruct_vfx"
+        testing.expect_value(t,settings_plugin_visible(list,i),shown)
+        testing.expect(t,list.choices[i].needed_by=={} || name=="physics")
+        if name=="physics" {
+            list.from_git[i]=true
+            testing.expect(t,settings_plugin_visible(list,i) && list.choices[i].hidden)
+            list.companion[i]=true
+            testing.expect(t,!settings_plugin_visible(list,i))
+        }
+    }
+}
+
+@(test)
+an_active_runtime_plugin_gives_the_browser_its_asset_kind :: proc(t:^testing.T) {
+    engine,found:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
+    if !testing.expect(t,found) {return}
+    root:=base.test_folder(t,"runtime-kind")
+    if root=="" {return}
+    path:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
+    m:=project.manifest_default("Game")
+    base.text_set(m.plugins[0][:],"destruct")
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None) {return}
+    s:=Session{engine_root=engine,project_root=root,has_project=true}
+    kind:=asset_plugin_kind_of_extension(&s,".fracture")
+    if !testing.expect(t,kind!=nil) {return}
+    testing.expect(t,kind.label=="Fracture" && kind.icon==.Collider)
+    m.plugins={}
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None) {return}
+    s.library_generation+=1
+    testing.expect(t,asset_plugin_kind_of_extension(&s,".fracture")==nil)
 }
 
 @(test)

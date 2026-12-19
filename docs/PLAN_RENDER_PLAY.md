@@ -54,6 +54,51 @@ Four focused ASUS views passed against f527e5fb4, including underwater and swell
 in-motion lamp test covered the pilot only at fixed 67%. Next compare bounded light selection
 with the current grid and repeat the matched cabin, pilot, surface and Dreamscape matrix.
 
+## Integrated candidate and outstanding evidence
+
+At aca1346ee the moving grid covers the world. For only shadowless lamps it is limited to
+262,144 cells. The extra traversal for a lower bound across all possible normals is gone.
+The smaller camera grid lost some of its benefit to more expensive off-grid lighting.
+Keep the world grid. Static shots do not exercise this cost.
+
+| M4 pilot, fixed TAA | State | GPU ms | Frame p95 | Frame p99 | Late |
+|---|---|---:|---:|---:|---:|
+| Original with counters, 67% | Nominal | 25.719 | 26.558 | 26.911 | 118/120 |
+| First batch, 67% | Nominal | 23.144 | 23.871 | 24.185 | 118/120 |
+| Integrated, 67% | Nominal | 21.092 | 21.637 | 21.993 | 118/120 |
+| Integrated, 50% | Fair | 15.767 | 16.310 | 17.441 | 9/300 |
+| Integrated, 40% | Nominal | 13.024 | 13.478 | 15.063 | 1/300 |
+
+The 67% GPU reduction is 18.0% in these short runs. Grid fell from 4.724 to 0.381 ms and
+caustics from 1.171 to 0.705. Shade rose from 5.570 to 5.719. Mean FLIP against the first
+batch was 0.000131 in one pilot capture. The 15 ms goal still requires 6.09 ms at 67%.
+The lower scales override Medium, draw 720x450 and 576x360 respectively and keep TAA.
+At 40%, three successive blocks of 600 frames missed 0, 4 and 1 deadlines. The worst
+block p99 was 15.447 ms. Over the replay there were no dropped simulation ticks.
+A fixed small target has different allocation and dispatch costs from a subregion at the
+dynamic floor. No paced window or thermally sustained result follows from these tests.
+
+- Implemented shared light evaluation, glass probe reuse, glass heap lifetimes, fog work lists,
+  clear-tile skipping and local shadows for particles. The glass trial reduced combined ASUS
+  surface glass markers from 3.117 to 2.479 ms. The total frame was noisy. Attribute fog,
+  particle, glass and memory costs again with the combined candidate.
+- Kept the existing contact group, raster test, material resolve and texture feedback policy.
+  In Dreamscape the smaller triangle lists did not reduce shadow time. Splitting plain rows
+  saved under 0.01 ms on the ASUS. Sparse tile feedback missed small surfaces in the Metal
+  test. These trials do not evaluate far forms, cached shadows or compute material bins.
+- Recorded TAA, FSR and MetalFX on the M4 with a private copy of Hadal at both scales.
+  The MetalFX temporal marker was 0.513 ms at 67% and 0.448 ms at 50%. All six warm runs
+  missed budget. Measure real display intervals and compare motion quality before adoption.
+- Started keyed compiles earlier. One ASUS cold pair reached residency at 41.551 and 26.408 s
+  with the same 172 pipelines. CPU contention may have affected the control. Late material
+  frames remain. Warm residency was 456 and 452 ms. The terrain plugin owns its debris.
+- The static port uses a corrected procedural cook. Tangent splitting used to lose triangle
+  slots in 37 meshes. Keep the game copy separate. The installed executable is UE 5.9.0.
+  UE6 ce23224a14ff is a source reference. It reorganizes light culling data, groups water
+  mask reads and keeps front-layer lighting stable when no MegaLights remain visible.
+  Both versions already classify materials. Comparing executable timings requires calibrated
+  content, exposure, fog and equivalent shading. Neither version establishes a Bevy ranking.
+
 ## Execution order
 
 Start with observability and three independent candidates on the same base. Profile changes
@@ -149,7 +194,7 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
   allocation-free warmed frames, multiple views and validation. The old transient pool change
   (50.6 to 18.75 MiB) is a memory result. Keep Metal serial until a trace supports concurrency.
   Glass layers now take the transient heap from their declared uses; CPU placement at 965×603
-  saves 9.0 MiB, 17 MiB with an HDR effect. Captures, validation and the rhi report are pending.
+  estimated 9.0 MiB saved before adding the probe target. Device memory remains unmeasured.
 - Check shared motion, depth, exposure, jitter, reset, reactive and composition inputs for TAA,
   FSR and MetalFX. On failure display only completed output. Cover cuts, glass, moving water,
   fine wires, vegetation, UI and disocclusion. Isolate each history/filter change independently.

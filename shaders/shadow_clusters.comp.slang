@@ -7,13 +7,15 @@
 // its clusters. A cluster in the cut of its map, at the detail of its texel,
 // that the map draws (shadow_map_draws: its box, at rest or posed by the skin
 // this frame, reaches the volume of the map, is wide enough for its texels
-// and, of a level of the sun, casts into the view) goes to the list the lists
+// and, of a level of the sun, covers a square of it a receiver of the view
+// reads and casts into the view) goes to the list the lists
 // of the raster draw into the atlas (raster_lists.slang): in the tested
 // raster bin those of masked materials, which their coverage decides, all of
 // them two-sided, with the slot of the program whose stage places them
 // (batch_program_slot) where the map shows what it moves. One past the room
 // of the list is left out and counted, and the list grows for the frames
 // after.
+#define SHADOW_RECEIVERS_SLOT SLOT_PASS6
 #include "trace.slang"
 #include "cut.slang"
 #include "shadow_maps.slang"
@@ -68,7 +70,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (posed_bounds(pose_at(inst.pose_slot), k, pose)) instance_world_box(inst, pose.low, pose.high, low, high);
         else { low = inst.bounds_min.xyz; high = inst.bounds_max.xyz; }
     }
-    if (!shadow_map_draws(m, low, high)) return;
+    if (!shadow_map_draws(map, m, low, high)) return;
     bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u;
     Cluster_Block b = cluster_block(mesh, c);
     Visible_Cluster entry;

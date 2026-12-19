@@ -116,10 +116,35 @@ a_plugin_library_is_the_same_in_every_project :: proc(t:^testing.T) {
                 plugin_library_name(p.root,&lib,base.name_hash(lib.family),context.temp_allocator)
             }
             if !testing.expectf(t,found>=0 && len(libraries[found].needs)>0,"%s is a library of the project",c.library) {return}
-            hash,_=plugin_library_hashes(&p,libraries,found,"odin",plugin_flags(&p,true),engine,nil)
+            hash,_,_=plugin_library_hashes(&p,libraries,found,"odin",plugin_flags(&p,true),engine,nil)
         }
         testing.expectf(t,hashes[1]==hashes[0],"%s: %x and %x",c.library,hashes[0],hashes[1])
     }
+}
+
+// A library keeps the name its stamp gives while that is of its family, and
+// is named by what is compiled against it: not by its sources, unless it
+// keeps what a newer build would not have.
+@(test)
+a_plugin_library_is_named_by_what_it_declares :: proc(t:^testing.T) {
+    lib:=Plugin_Library{family="plugin-thing-runtime-minimal"}
+    file :: proc(name:string,allocator:=context.allocator) -> string {return project.library_file(name,allocator)}
+    cases:=[]struct{path,file:string,named:bool}{
+        {fmt.tprintf("/p/.mirai/plugins/lib/%s",file("plugin-thing-runtime-minimal-0a1b2c3d",context.temp_allocator)),"plugin-thing-runtime-minimal-0a1b2c3d",true},
+        {fmt.tprintf("/p/%s",file("plugin-thing-runtime-minimal-0a1b2c3",context.temp_allocator)),"",false},
+        {fmt.tprintf("/p/%s",file("plugin-other-runtime-minimal-0a1b2c3d",context.temp_allocator)),"",false},
+        {fmt.tprintf("/p/%s",file("plugin-thing-runtime-minimal-0a1b2c3g",context.temp_allocator)),"",false},
+        {"/p/plugin-thing-runtime-minimal-0a1b2c3d.stub","",false},
+    }
+    for c in cases {
+        named:=lib
+        testing.expectf(t,plugin_library_named("/p",&named,c.path,context.temp_allocator)==c.named && (!c.named || named.file==c.file),"%s: %v %s",c.path,c.named,named.file)
+    }
+    body:=plugin_name_hash(1,2,{declared=3})
+    testing.expect_value(t,plugin_name_hash(1,9,{declared=3}),body)
+    testing.expect(t,plugin_name_hash(1,2,{declared=4})!=body,"what it declares names it")
+    testing.expect(t,plugin_name_hash(5,2,{declared=3})!=body,"and what is compiled against it")
+    testing.expect_value(t,plugin_name_hash(1,2,{declared=3,pinned="variable:thing.count"}),u64(2))
 }
 
 // What links against a plugin library links against a stub made from the
@@ -143,7 +168,7 @@ a_plugin_library_is_linked_against_a_stub_made_ahead :: proc(t:^testing.T) {
     lib:=Plugin_Library{name="thing",path="thing/runtime",packages={"thing/runtime"},root=sources,file=file,
         stage=project.path(folder,"a folder","minimal","stage-thing-runtime"),linked=project.path(libraries,plugin_stub_file(file)),
         library=project.path(libraries,project.library_file(file))}
-    if failed:=plugin_library_prepare(&lib,nil);!testing.expectf(t,len(failed)==0,"%v",failed) {return}
+    if failed,_:=plugin_library_prepare(&lib,nil);!testing.expectf(t,len(failed)==0,"%v",failed) {return}
     testing.expect_value(t,plugin_stubs_make(compiler,{{plugin_definition(&lib),lib.linked,lib.library}}),"")
     stub,read:=os.read_entire_file(lib.linked,context.temp_allocator)
     name:=strings.concatenate({file,".dll"}) when ODIN_OS==.Windows else project.library_file(file)
@@ -601,7 +626,7 @@ read :: proc() -> i32 {return data.answer()}
         {independent,1,2,0},
         {independent,2,1,0},
         {dependent,2,1,0},
-        {dependent,3,2,1},
+        {dependent,3,1,0},
         {independent,3,1,0},
         {independent,4,1,0},
     }
@@ -681,13 +706,13 @@ a_plugin_library_follows_the_declarations_of_the_packages_it_reaches :: proc(t:^
         .Tool={part=.Editor,root=sources,packages={"tool/editor"},stage=project.path(plugins,"stage-tool-editor")},
     }
     // drawn declares what over compiles against, as its build does.
-    if errors:=plugin_library_prepare(&libraries[.Drawn],nil);!testing.expectf(t,len(errors)==0,"drawn declares: %v",errors) {return}
+    if errors,_:=plugin_library_prepare(&libraries[.Drawn],nil);!testing.expectf(t,len(errors)==0,"drawn declares: %v",errors) {return}
     built:=project.path(folder,"built")
     engine:=Engine_Paths{decl=project.path(built,"decl"),declared=project.path(built,"engine.declared"),stamp=project.path(built,ENGINE_STAMP)}
     keys :: proc(p:^project.Project,libraries:^[Part]Plugin_Library,engine:Engine_Paths) -> (keys:[Part]u64) {
         declared:=declared_read(engine.declared,context.temp_allocator)
         for &lib,part in libraries {
-            keys[part],_=plugin_library_hashes(p,slice.enumerated_array(libraries),int(part),"",nil,engine,declared)
+            keys[part],_,_=plugin_library_hashes(p,slice.enumerated_array(libraries),int(part),"",nil,engine,declared)
             plugin_library_declared(&lib,&declared)
         }
         return
@@ -1022,7 +1047,7 @@ the_shared_cache_keeps_a_few_libraries_of_each_group :: proc(t:^testing.T) {
 @(private="file")
 plugin_library_hashes_any :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,engine:Engine_Paths) -> u64 {
     for &lib in libraries {plugin_library_name(p.root,&lib,base.name_hash(lib.family),context.temp_allocator)}
-    hash,_:=plugin_library_hashes(p,libraries,index,"odin",plugin_flags(p,true),engine,nil)
+    hash,_,_:=plugin_library_hashes(p,libraries,index,"odin",plugin_flags(p,true),engine,nil)
     return hash
 }
 

@@ -200,6 +200,7 @@ Session :: struct {
     program:string,      // the executable it started from, as named then, with forward slashes: a build that moves the running binaries aside (build.engine_unlock) leaves the new ones there
     engine_stamp:string, // of the binaries of the engine it runs (build.engine_stamp_of): a build of the engine afterwards changes the one beside them
     library_stamp:string, // of the library of the project it loaded last (build.target_stamp_of)
+    plugins_stamp:u64,    // of the list of the plugin libraries it runs the builds of (plugins_stamp_here)
     assets_root:string,
     // The machine store whose caches imports keep their built textures and
     // meshes in (--store, else the machine's); its root is "" when the
@@ -504,6 +505,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     s.program=strings.clone(forward)
     s.engine_stamp=engine_stamp_here(s)
     s.library_stamp=library_stamp_here(s)
+    s.plugins_stamp=plugins_stamp_here(s)
     s.assets_root=strings.clone(assets)
     if store_box!=nil {
         s.store_box=store_box

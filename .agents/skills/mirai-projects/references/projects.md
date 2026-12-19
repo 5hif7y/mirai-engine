@@ -174,8 +174,20 @@ otherwise); the project library holds only the generated world.
   again, and a successful build removes libraries of families that left the cut.
 
 - **Naming & staging:** Published to `project.PLUGIN_LIBRARIES` as
-  `plugin|project-<name>-<part>-<opt>-<fingerprint>` (old copies delete once unloaded). Under
-  `plugins/<opt>/`: `decl/`, `decl-project/`, `stage-<id>/` (`staged` collection), `<id>.stamp`.
+  `plugin|project-<name>-<part>-<opt>-<hash>` (old copies delete once unloaded). The hash is of
+  what is compiled against the library (`plugin_name_hash`: its declarations, those of others it
+  names, the names of the libraries it links and its flags), not of its sources: a body
+  edit of `game/` compiles that library alone, under the same name, and nothing links again. A
+  library that keeps a C library or a variable (`pinned`) is named by its whole fingerprint.
+  Under `plugins/<opt>/`: `decl/`, `decl-project/`, `stage-<id>/` (`staged` collection),
+  `<id>.stamp` (with the published name, which a standing library keeps).
+- **Taken in place:** exports call through per-package tables (`Declare_Desc.slots`) and each
+  library exports its build (`project.LIBRARY_BUILD`, its compile fingerprint). Every editor
+  build writes `.mirai/editor.plugins` beside the project library (`job_plugins_list`: file,
+  build, collection, packages). `host.project_library_load` and the editor's `plugins_take`
+  run `host.plugin_libraries_take`: a running library whose build differs from the list is
+  swapped from a copy (`host.library_swap`), so procedures run the new bodies with the scene,
+  Play and history kept. A swap that fails restarts the editor.
 - **Declarations:** `#force_inline`, generic, and `where` procs copy bodies; others are foreign
   exports. Private procs export only when referenced (`@(private="file")` exports as
   `mirai.<pkg>.<file>.<name>`).

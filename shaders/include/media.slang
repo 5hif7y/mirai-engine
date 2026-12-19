@@ -66,8 +66,15 @@ bool media_local_changed(float3 position) {
 float3 media_ambient(float3 position, float3 to_eye_ray) {
     float3 up = float3(0.0, 1.0, 0.0);
     if (!indirect_cached()) return (0.5 * frame.indirect) * (sky_irradiance(up) + sky_irradiance(-up)) * medium_through(position, up, FLT_MAX, true);
-    // A point of a medium is on no surface: every probe around it gives it light.
-    return (0.5 * frame.indirect) * (sample_probes_towards(position, up, to_eye_ray, up, -1.0, false) + sample_probes_towards(position, -up, to_eye_ray, -up, -1.0, false));
+    // A point of a medium is on no surface: every probe around it gives it
+    // light. Both sides read in one call in the source.
+    float3 sum = float3(0.0);
+    [loop]
+    for (uint side = 0u; side < 2u; side++) {
+        float3 n = side == 0u ? up : -up;
+        sum += sample_probes_towards(position, n, to_eye_ray, n, -1.0, false);
+    }
+    return (0.5 * frame.indirect) * sum;
 }
 
 // What of the sun reaches a point of a medium through the bodies of media

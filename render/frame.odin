@@ -1806,7 +1806,9 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		s.light_grid_dirty = false
 	}
 	if lights_listed(p.frame) {light_grid_stats_record(r, cmd)}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
+	// traced: thin surfaces that let light through take the sun by the rays of
+	// their points, which take what they cross, also where the maps hold it.
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32, traced, pad4, pad5, pad6: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
@@ -1821,6 +1823,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		grid_cell   = s.light_grid.cell,
 		grid_size   = s.light_grid.size,
 		cells       = cells if s.light_grid_buffer != 0 && s.light_grid.shadowed else 0,
+		traced      = 1 if settings.detail_rays else 0,
 	}
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
@@ -1828,6 +1831,10 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	atlas := t.shadow_atlas.depth if maps else r.dummy_texture
 	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_SAMPLES_COMP_UNLAYERED}
 	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
+	// The other side of a thin surface comes with the points, or with Renderer.back_pixels
+	// the pixels trace it: every pass of the chain takes it alike.
+	back := r.back_pixels && pass_lets_through(p)
+	back_samples := rhi.Shader_Constants{DIRECT_SAMPLES_COMP_BACK_PIXELS} if back else {}
 	tiles := t.direct_tiles
 	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
 	// The light list pass already visits every normal. At half resolution the
@@ -1855,7 +1862,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		}
 		rhi.cmd_fill_buffer(cmd, tiles, DIRECT_TILES_HEADER * size_of(u32) + region, u64(groups(tiles_across.x, run) * groups(tiles_across.y, run)) * size_of(u32), 0)
 		rhi.cmd_timestamp(cmd, "direct maps")
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Maps])
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Maps, {DIRECT_MAPS_COMP_BACK_PIXELS} if back else {})^)
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1873,7 +1880,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	squares := (points.x + 1) / 2
 	if !r.hardware_rt {
 		rhi.cmd_timestamp(cmd, "direct rays")
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Rays])
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Rays, {DIRECT_RAYS_COMP_BACK_PIXELS} if back else {})^)
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1887,7 +1894,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		}
 	}
 	rhi.cmd_timestamp(cmd, "direct samples")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Samples, unlayered, {DIRECT_SAMPLES_COMP_UNLAYERED})^)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Samples, unlayered + back_samples, {DIRECT_SAMPLES_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1948,7 +1955,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	base.profile_end(zone)
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
-	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED})
+	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({DIRECT_FILTER_COMP_BACK_PIXELS} if back else {})
 	// A nested view can see lights outside the main frustum.
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
@@ -1965,6 +1972,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		constants := filter
 		if classify && batch == 0 {
 			constants += {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNSCATTERED}
+			constants -= {DIRECT_FILTER_COMP_BACK_PIXELS}
 		}
 		offset := u32(DIRECT_TILES_SIMPLE if batch == 0 else DIRECT_TILES_LAYERED)
 		pixels.batch = offset if classify else 0

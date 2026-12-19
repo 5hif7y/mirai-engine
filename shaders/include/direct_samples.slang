@@ -131,12 +131,35 @@ float direct_spin(int2 p) {
 }
 
 #ifdef MIRAI_LIGHTING_SLANG
-// The weight of the sun at a point: the luminance of its light on the surface;
-// none while it casts no shadows, when the pixels take all of it.
+// The weight of the sun at a point: the luminance of its light on the surface,
+// all of it for a normal of zero (direct_thin); none while it casts no
+// shadows, when the pixels take all of it.
 float direct_sun_weight(float3 position, float3 normal) {
     if (frame.sun_direction.w < 0.5 || frame.sun_direction.w >= SUN_UNSHADOWED) return 0.0;
-    return luminance(sun_light(position)) * saturate(dot(normal, frame.sun_direction.xyz));
+    float facing = dot(normal, normal) > 0.5 ? saturate(dot(normal, frame.sun_direction.xyz)) : 1.0;
+    return luminance(sun_light(position)) * facing;
 }
 #endif
+
+// Whether a point of G-buffer bits `bits` is a thin surface that lets light
+// through whose samples take the lights of both of its sides: it weighs them
+// with a normal of zero (light_weight_at), and the ray of a sample towards its
+// other side leaves from there through the thin surfaces in the way
+// (direct_samples.comp), so that the pixels take that light from the points as
+// they take the rest (direct_filter.comp). Of the sun, its points say what
+// reaches the side that faces it. MIRAI_BACK_PIXELS: the pixels trace the
+// other side themselves.
+bool direct_thin(uint bits) {
+#ifdef MIRAI_BACK_PIXELS
+    if (MIRAI_BACK_PIXELS) return false;
+#endif
+    return (bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;
+}
+
+// Whether the samples of a point take the sun: where the maps of the view do
+// not hold it (covered), and at a thin surface that lets light through
+// (direct_thin) also where they do while its rays take what they cross
+// (traced: Settings.detail_rays), which the maps do not.
+bool direct_sun_sampled(bool covered, bool thin, uint traced) { return !covered || thin && traced != 0u; }
 
 #endif

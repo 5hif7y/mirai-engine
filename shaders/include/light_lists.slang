@@ -149,46 +149,61 @@ float3 light_list_lighting<L : ILight_List>(Shading s, float known, L list, uint
     [loop]
     for (uint i = 0u; i < count; i++) {
         uint entry = list.word(1u + i);
-        if ((entry & LIGHT_ENTRY_DYNAMIC) != 0u) {
-            uint k = entry & ~LIGHT_ENTRY_DYNAMIC;
-            if (k < dynamic_light_count()) result += dynamic_light_lighting(k, s, share);
-            continue;
-        }
+        // A light of extensions and a leaf share one call of its lobes: a
+        // second would be a second copy of them in every stage.
+        bool dynamic = (entry & LIGHT_ENTRY_DYNAMIC) != 0u;
+        Light light = (Light)0;
+        bool lit = false;
+        float shared = 0.0;
         uint rough = entry >> LIGHT_ENTRY_ROUGH;
-        bool settled = (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
-        if ((entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
-        bool estimated = (rough & LIGHT_ENTRY_IN) != 0u;
+        bool settled = !dynamic && (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
+        if (!dynamic && (entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
+        bool estimated = !dynamic && (rough & LIGHT_ENTRY_IN) != 0u;
         uint under = rough & LIGHT_ENTRY_UNDER;
         float weight = !estimated ? 0.0 : under > 0u ? shares[under - 1u] : 1.0;
         float opened = 0.0;
         uint at = entry >> LIGHT_ENTRY_NODE;
-        if ((weight > 0.0 || settled) && at < frame.light_nodes) {
+        if (dynamic) {
+            uint k = entry & ~LIGHT_ENTRY_DYNAMIC;
+            if (k < dynamic_light_count()) {
+                light = dynamic_light(k);
+                shared = light_share_of(light, share);
+                lit = shared > 0.0;
+            }
+        } else if ((weight > 0.0 || settled) && at < frame.light_nodes) {
             Light_Node node = light_nodes[at];
             float distance_squared;
             if (node_reaches(node, s.position, s.normal, distance_squared, share)) {
-                float shared = node_share(node, share);
-                float3 direction;
-                float distance;
+                shared = node_share(node, share);
                 if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
-                    Light light = lights[node.child];
-                    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s));
-                    // The estimate of the walks takes the image of a light at its finest level.
-                    float3 estimated = light_projects(light) ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
-                    total += luminance(estimated) * (weight * shared);
-                    if (settled) {
-                        float3 diffuse, specular;
-                        light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
-                        result += (diffuse + specular) * shared;
-                    }
+                    light = lights[node.child];
+                    lit = true;
                 } else {
                     if ((rough & LIGHT_ENTRY_STANDS) == 0u) opened = estimate_opened(node, distance_squared);
                     if (opened < 1.0 || settled) {
+                        float3 direction;
+                        float distance;
                         float doubt;
                         float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
                         total += luminance(irradiance) * (weight * (1.0 - opened) * shared);
                         if (settled) result += group_radiance_of(node, s, irradiance, direction, distance) * shared;
                     }
                 }
+            }
+        }
+        if (lit) {
+            float3 direction;
+            float distance;
+            float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s));
+            if (!dynamic) {
+                // The estimate of the walks takes the image of a light at its finest level.
+                float3 finest = light_projects(light) ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
+                total += luminance(finest) * (weight * shared);
+            }
+            if (dynamic || settled) {
+                float3 diffuse, specular;
+                light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
+                result += (diffuse + specular) * shared;
             }
         }
         if (estimated) shares[under] = weight * opened;

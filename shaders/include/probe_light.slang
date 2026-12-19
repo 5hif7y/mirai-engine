@@ -113,33 +113,48 @@ float3 probe_specular(float4 around, float3 direction, float roughness, bool ext
 
 // The light around a point of shading `s` for the lobes in `wants`, from one
 // read of the probe volume, or without it from the sky, by frame.indirect;
-// zero for the others. A point that lets light through also gets the irradiance around its other
-// side unless INDIRECT_NO_BACK is set.
+// zero for the others. A point that lets light through also gets the
+// irradiance around its other side unless INDIRECT_NO_BACK is set. Both sides
+// read in one call in the source: a second would be a second copy of the read
+// in every stage, whatever `wants` asks at run time.
 Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading s, uint wants, float occlusion, bool exterior = false) {
     Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
     light.coat_radiance = float3(0.0);
-    if ((wants & INDIRECT_NO_BACK) == 0u && shading_transmits(s)) light.back_irradiance = indirect_irradiance(position, -normal, view_dir);
+    bool back = (wants & INDIRECT_NO_BACK) == 0u && shading_transmits(s);
     wants &= ~INDIRECT_NO_BACK;
-    if (wants == 0u) return light;
-    Probe_Directions directions;
-    directions.at[PROBE_DIFFUSE] = normal;
-    directions.at[PROBE_SPECULAR] = (wants & INDIRECT_SPECULAR) != 0u ? dominant_direction(s) : normal;
-    directions.at[PROBE_COAT] = (wants & INDIRECT_COAT) != 0u ? coat_dominant_direction(s) : normal;
-    directions.rough[PROBE_DIFFUSE] = 1.0;
-    directions.rough[PROBE_SPECULAR] = s.roughness;
-    directions.rough[PROBE_COAT] = s.coat_roughness;
-    directions.wants = wants;
-    if (!indirect_cached()) {
-        if ((wants & INDIRECT_DIFFUSE) != 0u) light.irradiance = sky_irradiance(normal) * frame.indirect * medium_through(position, float3(0, 1, 0), FLT_MAX, true);
-        if ((wants & INDIRECT_SPECULAR) != 0u) light.radiance = sky_reflected(directions.at[PROBE_SPECULAR], s.roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_SPECULAR], FLT_MAX, true));
-        if ((wants & INDIRECT_COAT) != 0u) light.coat_radiance = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_COAT], FLT_MAX, true));
-        return light;
+    [loop]
+    for (uint side = 0u; side < 2u; side++) {
+        uint asked = side == 0u ? wants : (back ? INDIRECT_DIFFUSE : 0u);
+        if (asked == 0u) continue;
+        float3 n = side == 0u ? normal : -normal;
+        Probe_Directions directions;
+        directions.at[PROBE_DIFFUSE] = n;
+        directions.at[PROBE_SPECULAR] = (asked & INDIRECT_SPECULAR) != 0u ? dominant_direction(s) : n;
+        directions.at[PROBE_COAT] = (asked & INDIRECT_COAT) != 0u ? coat_dominant_direction(s) : n;
+        directions.rough[PROBE_DIFFUSE] = 1.0;
+        directions.rough[PROBE_SPECULAR] = s.roughness;
+        directions.rough[PROBE_COAT] = s.coat_roughness;
+        directions.wants = asked;
+        float3 irradiance = float3(0.0), radiance = float3(0.0), coat = float3(0.0);
+        if (!indirect_cached()) {
+            if ((asked & INDIRECT_DIFFUSE) != 0u) irradiance = sky_irradiance(n) * frame.indirect * medium_through(position, float3(0, 1, 0), FLT_MAX, true);
+            if ((asked & INDIRECT_SPECULAR) != 0u) radiance = sky_reflected(directions.at[PROBE_SPECULAR], s.roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_SPECULAR], FLT_MAX, true));
+            if ((asked & INDIRECT_COAT) != 0u) coat = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_COAT], FLT_MAX, true));
+        } else {
+            float4 around[PROBE_READS];
+            sample_probes_around(position, n, view_dir, directions, around);
+            irradiance = around[PROBE_DIFFUSE].rgb * frame.indirect;
+            radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR], s.roughness, exterior) * frame.indirect;
+            coat = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT], s.coat_roughness, exterior) * frame.indirect;
+        }
+        if (side != 0u) {
+            light.back_irradiance = irradiance;
+            continue;
+        }
+        light.irradiance = irradiance;
+        light.radiance = radiance;
+        light.coat_radiance = coat;
     }
-    float4 around[PROBE_READS];
-    sample_probes_around(position, normal, view_dir, directions, around);
-    light.irradiance = around[PROBE_DIFFUSE].rgb * frame.indirect;
-    light.radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR], s.roughness, exterior) * frame.indirect;
-    light.coat_radiance = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT], s.coat_roughness, exterior) * frame.indirect;
     return light;
 }
 

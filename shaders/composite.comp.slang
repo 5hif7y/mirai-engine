@@ -154,9 +154,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 diffuse = s.diffuse;
     if (scatters) s.diffuse *= 1.0 - g.layers.subsurface;
     float3 direct = direct_light.Load(int3(p, 0)).rgb;
-    bool given = (frame.flags & (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN)) == (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN);
-    bool gathered = params.gathered != 0u;
-    uint wants = gathered ? INDIRECT_NO_BACK : (s.coat > 0.0 ? INDIRECT_COAT : 0u) | INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE);
+    // The view of the probes reads them here, in the one read of the pass.
+    bool probes = frame.debug_view == DEBUG_PROBES;
+    bool given = !probes && (frame.flags & (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN)) == (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN);
+    bool gathered = !probes && params.gathered != 0u;
+    uint wants = probes ? INDIRECT_DIFFUSE | INDIRECT_NO_BACK : gathered ? INDIRECT_NO_BACK : (s.coat > 0.0 ? INDIRECT_COAT : 0u) | INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE);
     Indirect light = indirect_lobes(s.position, s.normal, s.view, s, wants, g.occlusion);
     if (given) light.irradiance = indirect_input.Load(int3(p, 0)).rgb * frame.indirect;
     if (gathered) {
@@ -177,7 +179,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     case DEBUG_NORMAL: color = s.normal * 0.5 + 0.5; break;
     case DEBUG_DIRECT: color = direct; break;
     case DEBUG_INDIRECT: color = indirect; break;
-    case DEBUG_PROBES: color = sample_probes(s.position, s.normal, s.view); break;
+    case DEBUG_PROBES: color = light.irradiance; break;
     case DEBUG_MOTION: color = float3(abs(g_motion.Load(int3(p, 0)).rg) * 50.0, 0.0); break;
     case DEBUG_DEPTH: color = float3(1.0 / (1.0 + depth_distance(depth) * 0.1)); break;
     case DEBUG_ROUGHNESS: color = float3(g.roughness); break;

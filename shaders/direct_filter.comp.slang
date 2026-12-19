@@ -14,6 +14,9 @@
 // no_local: no shadowed local light reaches the view. Shadowless lights
 // still illuminate both sides, and extensions may supply their own light.
 //! constant no_local MIRAI_NO_LOCAL_LIGHTS
+// back_pixels: the pixels take the other side of a thin surface themselves,
+// tracing its rays (Renderer.back_pixels, direct_thin).
+//! constant back_pixels MIRAI_BACK_PIXELS
 // The last pass of the direct light of a view (direct_samples.slang): each
 // pixel takes what its points hold (direct_points.comp, direct_spread.comp),
 // with a point for each 2x2 pixels from the four around it of its surface.
@@ -23,12 +26,16 @@
 // got there: its shape is that of the pixels, not of the points. Then the
 // lights that cast no shadows as they are, from the list of its cell of the
 // grid of the lights, or of its tile (light_lists.slang), with those the GPU
-// wrote, those of extensions each through its ray, and the
-// other side of a surface that lets light through: the sun by the maps of the
-// sun where the view drew them (params.mapped != 0u), which hold no color of what
-// it crosses, else by its ray, and the local lights by their own rays
-// (direct_lighting). It also leaves 1 where a sample met what changed, for
-// TAA. Of a pixel with a subsurface it leaves the light of the share its base
+// wrote, those of extensions each through its ray, and the other side of a
+// surface that lets light through: the sun by what its points or the maps of
+// the sun say of the side of it that faces the sun, which hold no color of
+// what it crosses; the local lights and those of extensions come with the
+// points (direct_thin), and those without shadows from the same list, or from
+// a walk of the tree for the list of a tile, which holds the normals of the
+// tile alone. It traces no ray. With MIRAI_BACK_PIXELS, the sun by its ray
+// where the view drew no maps or params.mapped is 0u, and the other lights
+// each by its own ray (direct_lighting). It also leaves 1 where a sample met
+// what changed, for TAA. Of a pixel with a subsurface it leaves the light of the share its base
 // does not spread, and apart the light a white Lambert reflector there takes
 // (shading_lambert), which subsurface.comp spreads.
 #define GBUFFER_ALBEDO SLOT_PASS3
@@ -167,6 +174,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             known += luminance(irradiance);
         }
     }
+    bool through = !MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s);
     if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
 #ifdef MIRAI_LIGHT_LISTS
         Tile_List list;
@@ -174,22 +182,28 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
 #else
         Grid_List list = grid_lights(pixel.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
 #endif
-        // One walk in the source, run again for the reflector, keeps the driver to one copy of it.
+        // One walk in the source, run again for the reflector and for the
+        // other side, keeps the driver to one copy of it.
+        uint walks = 1u | (scatter ? 2u : 0u) | (through && !MIRAI_BACK_PIXELS ? 4u : 0u);
         [loop]
-        for (uint walk = 0u; walk < (scatter ? 2u : 1u); walk++) {
-            Shading lit = walk == 0u ? s : shading_lambert(s);
+        for (uint walk = 0u; walk < 3u; walk++) {
+            if ((walks & (1u << walk)) == 0u) continue;
+            Shading lit = walk == 0u ? s : walk == 1u ? shading_lambert(s) : shading_back(s);
 #ifdef MIRAI_LIGHT_LISTS
-            float3 listed = light_list_lighting(lit, known, list);
+            // The list of a tile holds the normals of the tile alone.
+            Tile_List from = list;
+            if (walk == 2u) from.block = int2(-1);
+            float3 listed = light_list_lighting(lit, known, from);
 #else
             float3 listed = grid_lights_lighting(lit, known, list);
 #endif
-            if (walk == 0u) light += listed;
-            else lambert += listed;
+            if (walk == 1u) lambert += listed;
+            else light += listed;
         }
     }
     lambert = finite_or_zero(lambert);
-    // Only a layer lets light through: without layers in sight the pass holds no ray of its own.
-    if (!MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s)) {
+    // Only a layer lets light through; only MIRAI_BACK_PIXELS traces its rays here.
+    if (through) {
         float3 swayed = pixel_rest(p, depth);
         float bias = view_bias(pixel.distance);
         if (frame.sun_direction.w > 0.5) {
@@ -197,31 +211,33 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             if (luminance(transmit) > light_cutoff()) {
                 // Offset toward the sun-facing hemisphere so upward-facing foliage does not self-intersect.
                 float3 side = cosine > 0.0 ? normal : -normal;
-                float3 through;
-                if (params.mapped != 0u) {
+                float3 seen;
+                if (params.mapped != 0u || !MIRAI_BACK_PIXELS) {
                     // Reuse the front sun map sample when side == normal (upward-facing foliage).
-                    float seen = (cosine > 0.0 && front_sampled) ? front_seen : (sun < 0.0 ? sun_shadow_seen(pixel.position, side, false) : sun);
-                    through = float3(seen < 0.0 ? 1.0 : seen);
+                    float known_seen = (cosine > 0.0 && front_sampled) ? front_seen : (sun < 0.0 ? sun_shadow_seen(pixel.position, side, false) : sun);
+                    seen = float3(known_seen < 0.0 ? 1.0 : known_seen);
                 } else {
                     float3 origin = offset_origin(pixel.position - swayed, side, bias);
                     uint crossed;
-                    through = trace_through(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), s.transmit, crossed);
+                    seen = trace_through(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), s.transmit, crossed);
                 }
-                light += transmit * through;
+                light += transmit * seen;
             }
         }
-        // Without shadowed lights there is no known local radiance to weigh against.
+        if (MIRAI_BACK_PIXELS) {
+            // Without shadowed lights there is no known local radiance to weigh against.
 #ifdef MIRAI_HOOK_LIGHTS
-        light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
-#else
-        if (MIRAI_NO_LOCAL_LIGHTS) {
-            if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
-                light += point_shadowless_lighting(shading_back(s), 0.0, LIGHT_SHARE_ALL);
-            }
-        } else {
             light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
-        }
+#else
+            if (MIRAI_NO_LOCAL_LIGHTS) {
+                if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
+                    light += point_shadowless_lighting(shading_back(s), 0.0, LIGHT_SHARE_ALL);
+                }
+            } else {
+                light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
+            }
 #endif
+        }
     }
     return finite_or_zero(light);
 }

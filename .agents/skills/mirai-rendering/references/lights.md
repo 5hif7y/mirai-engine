@@ -121,10 +121,19 @@ scales with samples, never light count):
   lights take up to `DIRECT_LIGHT_RAYS_MAX` (4) deterministic strata; extension lights trace both
   segments.
 - **Filter & transmission:** `direct_points` averages 3x3; `direct_spread` filters penumbra;
-  `direct_filter` applies shadowless lists and back-side lighting (`DIRECT_FILTER_COMP_NO_LOCAL`
-  strips back-side ray walk when no shadowed locals reach frustum). Diffuse sun transmission reads
-  sun maps below Ultra `detail_rays`, tracing `trace_through` without maps or at Ultra. A uniform
-  keeps the choice stable while pipelines compile.
+  `direct_filter` applies shadowless lists and traces no ray. Thin transmissive points
+  (`direct_thin`) weigh lights with a zero normal and add the back lobe (`shading_back`) to the
+  same samples; rays toward the back leave from there through thin sheets (`direct_hit` thin
+  mode), and extension lights are asked from both sides. Their sun visibility is that of the side
+  facing the sun, from the maps or from the rays (also over the maps with Ultra `detail_rays`,
+  `params.traced`, so stacked leaves dim it), which diffuse sun transmission reads at each pixel.
+  The back side's shadowless lights walk the tree (tile lists hold front normals only), in the
+  same `light_list_lighting` call site as the surface and subsurface reflector.
+- **A/B (`MIRAI_BACK_LOBE=0`, `Renderer.back_pixels`, under measurement):** the
+  `back_pixels` constant of `direct_maps`, `direct_rays`, `direct_samples` and `direct_filter`
+  restores the per-pixel back side: `direct_lighting(shading_back)` rays and `trace_through` for
+  the sun without maps or at Ultra `detail_rays` (`params.mapped` keeps that choice stable while
+  pipelines compile).
 - On layered views with shadowless lists and up to 65535 tiles, `light_lists` combines material
   flags of the tile. Two indirect `direct_filter` dispatches reuse the spread buffer.
   Empty tiles clear their outputs on the simple path. Any layer or thin transmission selects

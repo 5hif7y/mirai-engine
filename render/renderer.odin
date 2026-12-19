@@ -77,7 +77,7 @@ Settings :: struct {
 	contact_occlusion:    bool, // the light of the probe volume is darkened where surfaces meet (contact.comp) and gathered at the points of the direct light; off, each pixel takes the volume as it is (composite.comp)
 	subsurface:           bool, // the light under a surface with a subsurface spreads across the view (subsurface.comp); off, no pass of it runs and it is lit as its base
 	subsurface_coarse:    bool, // the spread takes half the taps over the same width
-	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact.comp), and the sun through what lets light through traces rays, which take the color of what it crosses; off, the depth of the view alone and the maps of the sun (direct_filter.comp), at a cost that does not grow with the scene
+	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact.comp), and the sun through what lets light through traces rays at its points (at each pixel with Renderer.back_pixels), which take what it crosses; off, the depth of the view alone and the maps of the sun (direct_filter.comp), at a cost that does not grow with the scene
 }
 
 // Outlines drawn after tonemapping around instances with an outline level:
@@ -792,6 +792,7 @@ Renderer :: struct {
 	main_pipeline:   Render_Pipeline_Handle, // of the views of the window in the next frame; 0: Full
 	direct_every:    bool, // direct_maps.comp lists every tile for the passes after it, the work the tests compare its lists with
 	contact_split:   bool, // the light of the probe volume goes through contact_light.comp and contact_pixels.comp after contact.comp, to the pixels, rather than contact.comp gathering it at its points; MIRAI_CONTACT_POINTS=0 at init
+	back_pixels:     bool, // the pixels trace the other side of a thin surface that lets light through, not its points (direct_thin); MIRAI_BACK_LOBE=0 at init
 	antialiasing:    [ANTIALIASING_CAPACITY]Antialiasing_Desc, // the techniques extensions offer for the next frame
 	antialiasing_count: int,
 	antialiasing_offered: [ANTIALIASING_CAPACITY]Antialiasing_Desc, // those they offered for the last frame
@@ -855,6 +856,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
 	r.contact_split = os.get_env("MIRAI_CONTACT_POINTS", context.temp_allocator) == "0"
+	r.back_pixels = os.get_env("MIRAI_BACK_LOBE", context.temp_allocator) == "0"
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
 	r.later = desc.later

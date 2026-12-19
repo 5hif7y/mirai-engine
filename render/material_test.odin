@@ -2466,6 +2466,63 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
+// The other side of a thin card that lets light through takes a shadowed lamp
+// or the sun below it from its points (direct_thin) as the pixels take it with
+// rays of their own (Renderer.back_pixels): the light through a card between
+// falls by what the card lets through, and an opaque card between leaves none.
+// The sun through a card goes by the rays of the points where the maps hold it
+// too (detail_rays), so the card between dims it as for the lamp.
+@(test)
+diffuse_transmission_takes_its_other_side_from_its_points :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 32, 32, layer_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	card :: proc(weight: f32) -> Material_Desc {
+		m := DEFAULT_MATERIAL
+		m.base_color = {1, 1, 1}
+		m.roughness = 0.5
+		m.alpha_mode = .Mask
+		m.two_sided = true
+		m.diffuse_transmission = {weight = weight, color = {1, 1, 1}}
+		return m
+	}
+	materials_set(r, {card(0.5), card(0)})
+	quad := ground_quad(r)
+	// between: the material of a card 0.3 m below the one seen; 0, none.
+	Case :: struct {what: string, sun: bool, between: Material_Handle}
+	cases := [?]Case{
+		{"a lamp below", false, 0}, {"a lamp below a card", false, 1}, {"a lamp below an opaque card", false, 2},
+		{"the sun below", true, 0}, {"the sun below a card", true, 1}, {"the sun below an opaque card", true, 2},
+	}
+	seen: [2][len(cases)]f32
+	for c, i in cases {
+		instances: [2]Instance_Desc
+		instances[0] = {object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}}
+		below := scale_matrix(12)
+		below[1, 3] = -0.3
+		instances[1] = {object_id = 2, mesh = quad, transform = below, material = c.between, tint = {1, 1, 1}}
+		lamp := []Light_Desc{{position = {0, -1, 0}, color = {1, 1, 1}, intensity = 4 * math.PI, range = 30, indirect = 1, scattering = 1}}
+		sun := Sun_Desc{direction = {0, -1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
+		for pixels in 0 ..< 2 {
+			r.back_pixels = pixels == 1
+			scene_world(r, u64(2 * i + pixels + 1), true)
+			scene_given(r, instances[:1 if c.between == 0 else 2], nil if c.sun else lamp, sun if c.sun else {}, {})
+			frames(t, &f, OVERHEAD, 4)
+			seen[pixels][i] = target_at(t, &f, r.targets.direct, OVERHEAD, {}).y
+		}
+		points, pixels := seen[0][i], seen[1][i]
+		testing.expectf(t, abs(points - pixels) <= 0.1 * pixels + 1e-3, "%s: from the points %v, from the pixels %v", c.what, points, pixels)
+	}
+	r.back_pixels = false
+	for side in 0 ..< 2 {
+		lamp, sun := seen[side][0:3], seen[side][3:6]
+		testing.expectf(t, lamp[0] > lamp[1] && lamp[1] > 0.01 && lamp[2] < 1e-3, "the lamp through nothing, a card and an opaque card: %v", lamp)
+		testing.expectf(t, sun[0] > sun[1] && sun[1] > 0.01 && sun[2] < 1e-3, "the sun through nothing, a card and an opaque card: %v", sun)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A coated black floor under a white sky shows only what its coat reflects of
 // the sky, and the same whether the coat takes that light from the probe volume
 // at each pixel, without contact occlusion, or from the points of

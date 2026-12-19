@@ -1121,7 +1121,7 @@ taa_follows_the_water_surface_across_grid_recentres :: proc(t: ^testing.T) {
 	water := glass_material(1, 1, 0.02)
 	water.thickness, water.attenuation_distance, water.attenuation_color = 1, 1, {0.01, 0.02, 0.03}
 	testing.expect(t, materials_set(r, {water, glass_material(1, 1, 0.02)}), r.error)
-	frames := make([]f16, 2 * W * H, context.temp_allocator)
+	frames := make([]f16, W * H, context.temp_allocator)
 	color := make([]f16, W * H * 4, context.temp_allocator)
 	centre :: H / 2 * W + W / 2
 	for thin in ([2]bool{false, true}) {
@@ -1138,7 +1138,7 @@ taa_follows_the_water_surface_across_grid_recentres :: proc(t: ^testing.T) {
 		turn := (r.main.frames - 1) % 2
 		testing.expect(t, golden_read_texture(f.device, r.main.targets.taa[turn], mem.slice_data_cast([]u8, color)))
 		testing.expect(t, golden_read_texture(f.device, r.main.targets.taa_frames[turn], mem.slice_data_cast([]u8, frames)))
-		depth, kept := f32(color[4 * centre + 3]), f32(frames[2 * centre])
+		depth, kept := f32(color[4 * centre + 3]), f32(frames[centre])
 		testing.expectf(t, depth == (5 if thin else 2) && (kept < 9 if thin else kept > 14),
 			"thin %v: depth %v, frames %v", thin, depth, kept)
 		if thin {continue}
@@ -1146,7 +1146,7 @@ taa_follows_the_water_surface_across_grid_recentres :: proc(t: ^testing.T) {
 		testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
 		rhi.device_wait_idle(f.device)
 		testing.expect(t, golden_read_texture(f.device, r.main.targets.taa_frames[1 - turn], mem.slice_data_cast([]u8, frames)))
-		testing.expectf(t, f32(frames[2 * centre]) < 9, "the camera moves relative to the water: %v", frames[2 * centre])
+		testing.expectf(t, f32(frames[centre]) < 9, "the camera moves relative to the water: %v", frames[centre])
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

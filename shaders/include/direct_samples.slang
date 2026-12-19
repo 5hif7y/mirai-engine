@@ -18,11 +18,9 @@
 #define DIRECT_CHANGED 0x80000000u
 
 // The place of a pixel in the pattern of 3x3: consecutive places stand apart,
-// as in an ordered dither, so that a window of 3x3 holds each once. Each
-// frame moves every place four on (direct_turn), which keeps that and takes
-// a pixel through all nine, far apart, in nine frames.
+// as in an ordered dither, so that a window of 3x3 holds each once.
 static const uint DIRECT_PLACES[9] = {0u, 7u, 3u, 6u, 5u, 2u, 4u, 1u, 8u};
-uint direct_place(int2 p) { return (DIRECT_PLACES[uint(p.x) % 3u + 3u * (uint(p.y) % 3u)] + 4u * (direct_turn() % 9u)) % 9u; }
+uint direct_place(int2 p) { return DIRECT_PLACES[uint(p.x) % 3u + 3u * (uint(p.y) % 3u)]; }
 
 // Where its samples start among the m-ths of the sum of the weights.
 float direct_start(uint place) { return (float(place) + 0.5) / 9.0; }
@@ -118,17 +116,17 @@ bool direct_traces(int2 p) { return ((p.x | p.y) & 1) == 0; }
 uint direct_traced(int2 p, uint m) {
     if (!direct_traces(p)) return INVALID;
     uint2 square = uint2(p) >> 1u;
-    uint at = ((square.x & 3u) + 4u * (square.y & 3u) + direct_turn()) & 15u;
+    uint at = (square.x & 3u) + 4u * (square.y & 3u);
     return (at * m) / 16u % m;
 }
 
 // Sample k of the m of a pixel: the point of its light, of sixteen across it
 // (light_point, sun_ray), so that the samples of a window of the pattern spread
 // over the light; how the disc is turned, another for each square of the
-// pattern, by the golden angle more each frame (direct_turn).
+// pattern.
 float direct_point(uint place, uint m, uint k) { return 16.0 * (float(place + 9u * k) + 0.5) / float(9u * m); }
 float direct_spin(int2 p) {
-    uint h = hash_u32(uint(p.x / 3) * 73856093u ^ uint(p.y / 3) * 19349663u) + direct_turn() * 2654435769u;
+    uint h = hash_u32(uint(p.x / 3) * 73856093u ^ uint(p.y / 3) * 19349663u);
     return float(h) * (2.0 * PI / 4294967296.0);
 }
 

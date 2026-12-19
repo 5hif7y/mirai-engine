@@ -16,12 +16,12 @@
 // lens.Gpu_Params.
 struct Lens_Params {
     float4 image;   // xy size of the image, zw its inverse
-    float4 target;  // xy size of what the dispatch writes, zw its inverse
+    float4 target;  // xy size of what the dispatch writes, zw its inverse; of the layers of the depth of field, a texel of the texture they are drawn in, which may be larger
     float4 dof;     // x radius of the circle of confusion of what is infinitely far, pixels of the image; y focus distance, m; z the largest radius, pixels
     float4 motion;  // x the share of the motion of a frame the shutter sees; y the largest radius and the side of a tile, pixels; zw tiles
     float4 effects; // x bloom, y its levels, z vignette, w distortion
     float4 optics;  // x chromatic aberration, y tan of half the vertical field, z aspect, w the scale that keeps the image filling the view
-    uint4 level;    // x the mip written, y 1 when it is read from the image, z 1 when the pass writes the image it reads (in place)
+    uint4 level;    // x the mip written, y 1 when it is read from the image
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Lens_Params> lens : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
@@ -38,6 +38,10 @@ float lens_distance(Texture2D<float4> linear_depth, float2 uv) {
     float depth = linear_depth.Load(int3(lens_texel(linear_depth, uv), 0)).r;
     return depth == 0.0 ? 1e30 : abs(depth);
 }
+
+// Where to sample a layer of the depth of field at a place in its texels:
+// inside what is drawn of it (lens.target).
+float2 lens_layer_uv(float2 place) { return clamp(place, 0.5, lens.target.xy - 0.5) * lens.target.zw; }
 
 // The radius of the circle of confusion at a distance, pixels of the image:
 // below 0 in front of the focus.

@@ -19,16 +19,6 @@
 // rate so thin foliage and shadow borders stay stable while moving. A pixel
 // whose shadow changed because its caster moved (direct_marks) suppresses
 // extra accumulation so moving shadows leave no trail.
-//
-// Light that changes without motion (caustics, shafts, wisps, a light turned
-// up) leaves no mark. Its history is told apart at low frequency: the history
-// blurred over the footprint of the samples around the pixel is clamped to the
-// box of their 2x2 means, and what the clamp removes of the difference between
-// the two is the share of the history that is rejected. A change whose sign
-// flips from the frame before is flicker, which the history averages instead.
-// A thin feature (a ridge of luminance one sample wide) locks the history of
-// its pixel, which then keeps its own value past the box, until the shading
-// changes, something reactive covers it or it fades.
 #include "scene.slang"
 #include "grid.slang"
 #include "pixel.slang"
@@ -44,8 +34,8 @@ struct Params_Block {
     float reactive;      // 1: reactive holds where the Blend stage drew this frame
     float shadows;       // 1: direct_marks holds the marks of the direct light of this frame
     uint glass;          // the nearest glass layer was drawn this frame
-    float shading;       // 1: shading changes reject history and thin features lock it; 0: neither
-    float pad;
+    float pad1;
+    float pad2;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> current_color : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -55,12 +45,9 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 // The share of each render pixel the Blend stage covered: it moves with no motion vectors, so the history keeps less of it.
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> reactive : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-// Of the history of each pixel, of the last frame and of this one: x the
-// frames it holds; y its detail (taa_detail): the lock of a thin feature (0
-// to 1) and the sign of the change of its shading at low frequency, while
-// that rejected some of it.
-[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float2> previous_frames : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-[[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rg16f")]] RWTexture2D<float2> out_frames : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
+// The frames the history of each pixel holds: of the last frame, and of this one.
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float> previous_frames : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+[[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("r16f")]] RWTexture2D<float> out_frames : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 // 1 where a sample of the direct light of the pixel met what changed.
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> direct_marks : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> glass_normal : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
@@ -78,24 +65,6 @@ static const float TAA_STILL_GAMMA = 3.0;
 static const float TAA_STILL_WIDEN = 16.0;
 // Maximum negative neighbor weight for contrast-adaptive sharpening during motion.
 static const float TAA_SHARPEN = 0.14;
-// The box of the shading widens by this share of the range of the samples
-// around and by TAA_REJECT_FLOOR (compressed units): the jitter of a still
-// edge and the quantization of the image reject nothing.
-static const float TAA_REJECT_SPREAD = 0.25;
-static const float TAA_REJECT_FLOOR = 0.004;
-// Of the rejection of a change whose sign flips from the frame before (flicker), what is kept.
-static const float TAA_FLICKER_REJECT = 0.25;
-// A change that rejects more of the history than this keeps its sign for the next frame.
-static const float TAA_CHANGE_KEPT = 0.1;
-// A neighbour of the sample at the pixel within this share of the range of
-// the 3x3 around of its luminance is like it; a thin feature has no 2x2 of
-// samples alike that holds it.
-static const float TAA_LOCK_ALIKE = 0.9;
-// The 2x2 squares of a 3x3 (row by row) that hold its middle, a bit each.
-static const uint TAA_SQUARES[4] = {0x1Bu, 0x36u, 0xD8u, 0x1B0u};
-// Of a lock (0 to 1), what a frame takes away while nothing kills it: a full
-// one fades in 320 frames, twenty rounds of the jitter. Past half it holds.
-static const float TAA_LOCK_FADE = 0.1 / 32.0;
 
 float3 compress(float3 c) { c = max(c, float3(0.0)) * frame.exposure; return c / (1.0 + luminance(c)); }
 float3 expand(float3 c) { return c / (max(1.0 - luminance(c), 1e-4) * frame.exposure); }
@@ -130,51 +99,6 @@ float3 sample_catmull_rom(float2 uv, float2 size) {
     float3 tap_max = max(max(max(s0, s1), max(s3, s4)), s2);
     return clamp(filtered, tap_min, tap_max);
 }
-
-// The history blurred over the footprint of the 3x3 samples about the pixel
-// (render pixels around uv), in compressed YCoCg: four bilinear taps half a
-// sample off each way, a tent over the samples as their 2x2 means are.
-float3 history_blurred(float2 uv) {
-    float2 o = 0.5 * frame.inv_resolution;
-    float3 sum = compress(history.SampleLevel(linear_sampler, uv + float2(-o.x, -o.y), 0.0).rgb);
-    sum += compress(history.SampleLevel(linear_sampler, uv + float2(o.x, -o.y), 0.0).rgb);
-    sum += compress(history.SampleLevel(linear_sampler, uv + float2(-o.x, o.y), 0.0).rgb);
-    sum += compress(history.SampleLevel(linear_sampler, uv + float2(o.x, o.y), 0.0).rgb);
-    return to_ycocg(0.25 * sum);
-}
-
-// How thin the feature at the middle of a 3x3 of luminances is (row by row,
-// the middle at 4): 0 unless it stands out of the samples unlike it, above or
-// below them all, and no 2x2 of samples like it holds it; else its contrast.
-float thin_feature(float l[9]) {
-    float low = l[0], high = l[0];
-    for (int i = 1; i < 9; i++) { low = min(low, l[i]); high = max(high, l[i]); }
-    if (!(high - low > 1e-4)) return 0.0;
-    uint alike = 1u << 4u;
-    float unlike_low = 1e30, unlike_high = 0.0;
-    for (int i = 0; i < 9; i++) {
-        if (i == 4) continue;
-        if (abs(l[i] - l[4]) / (high - low) < TAA_LOCK_ALIKE) {
-            alike |= 1u << uint(i);
-        } else {
-            unlike_low = min(unlike_low, l[i]);
-            unlike_high = max(unlike_high, l[i]);
-        }
-    }
-    if (!(l[4] > unlike_high || l[4] < unlike_low)) return 0.0;
-    for (int k = 0; k < 4; k++) {
-        if ((alike & TAA_SQUARES[k]) == TAA_SQUARES[k]) return 0.0;
-    }
-    return 1.0 - low / max(high, 1e-6);
-}
-
-// The detail of a pixel is its lock where its shading kept still, and the
-// lock moved two on, positive or negative as its shading went, where it
-// changed: so linear filtering is never needed, the history reads it at the
-// nearest pixel.
-float taa_detail(float lock, float turn) { return turn == 0.0 ? lock : turn * (2.0 + lock); }
-float taa_detail_lock(float detail) { float a = abs(detail); return saturate(a >= 1.5 ? a - 2.0 : a); }
-float taa_detail_turn(float detail) { return abs(detail) >= 1.5 ? sign(detail) : 0.0; }
 
 float3 clip_to_box(float3 history_value, float3 box_min, float3 box_max) {
     float3 center = 0.5 * (box_max + box_min);
@@ -241,7 +165,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     float3 y_min_3x3 = float3(1e30), y_max_3x3 = float3(-1e30);
     float3 y_min_cross = float3(1e30), y_max_cross = float3(-1e30);
     float3 c_center = float3(0.0);
-    float3 taps[9];
     float3 cardinal_sum = float3(0.0);
     float cardinal_luma_min = 1e30;
     float cardinal_luma_max = 0.0;
@@ -260,7 +183,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
             weight_sum += w;
             peak = max(peak, w);
             float3 y = to_ycocg(c);
-            taps[(dy + 1) * 3 + dx + 1] = y;
             m1 += y;
             m2 += y * y;
             y_min_3x3 = min(y_min_3x3, y);
@@ -314,7 +236,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     float held = follows ? closest : center;
     float seen = held >= 1e28 ? 0.0 : min(held, 6e4);
     float frames = 1.0;
-    float detail = 0.0;
     if (params.history_valid > 0.5 && inside) {
         float2 moved = motion * float2(out_size);
         float speed = length(moved);
@@ -323,36 +244,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         float stillness = shadow_changed ? 0.0 : (1.0 - motion_t);
         float clamp_tight = shadow_changed ? 1.0 : motion_t;
 
-        float before_frames = max(previous_frames.SampleLevel(linear_sampler, previous_uv, 0.0).x, 0.0);
-
-        // The shading at low frequency: this frame's 2x2 means about the
-        // pixel and their tent against the history blurred alike.
-        float change = 0.0;
-        float turn = 0.0;
-        float before_detail = previous_frames.SampleLevel(point_sampler, previous_uv, 0.0).y;
-        float lock = params.shading > 0.5 ? taa_detail_lock(before_detail) : 0.0;
-        if (params.shading > 0.5) {
-            float3 q0 = 0.25 * (taps[0] + taps[1] + taps[3] + taps[4]);
-            float3 q1 = 0.25 * (taps[1] + taps[2] + taps[4] + taps[5]);
-            float3 q2 = 0.25 * (taps[3] + taps[4] + taps[6] + taps[7]);
-            float3 q3 = 0.25 * (taps[4] + taps[5] + taps[7] + taps[8]);
-            float3 now = 0.25 * (q0 + q1 + q2 + q3);
-            float3 widen = TAA_REJECT_FLOOR + TAA_REJECT_SPREAD * (y_max_3x3 - y_min_3x3);
-            float3 low = min(min(q0, q1), min(q2, q3)) - widen;
-            float3 high = max(max(q0, q1), max(q2, q3)) + widen;
-            float3 then = history_blurred(previous_uv);
-            float3 removed = abs(clamp(then, low, high) - then);
-            float3 apart = max(abs(now - then), 0.25 * (high - low));
-            float3 kept = saturate(1.0 - removed / max(apart, 1e-6));
-            change = 1.0 - min(kept.x, min(kept.y, kept.z));
-            float went = now.x >= then.x ? 1.0 : -1.0;
-            float before_turn = taa_detail_turn(before_detail);
-            if (before_turn != 0.0 && went != before_turn) change *= TAA_FLICKER_REJECT;
-            turn = change > TAA_CHANGE_KEPT ? went : 0.0;
-            before_frames *= 1.0 - change;
-            stillness *= 1.0 - change;
-            clamp_tight = max(clamp_tight, change);
-        }
+        float before_frames = max(previous_frames.SampleLevel(linear_sampler, previous_uv, 0.0), 0.0);
         float gamma = lerp(params.clip_gamma, TAA_STILL_GAMMA, stillness * saturate(before_frames / TAA_STILL_WIDEN));
         float3 mean = m1 / 9.0;
         float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, float3(0.0)));
@@ -370,6 +262,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         float3 previous_raw = sample_catmull_rom(previous_uv, float2(out_size));
         float3 prev_ycocg = to_ycocg(previous_raw);
         float3 clipped_ycocg = clip_to_box(prev_ycocg, box_min, box_max);
+        float3 previous = from_ycocg(clipped_ycocg);
 
         // Confidence that reprojected history matches the current neighborhood.
         float clip_dist = length(prev_ycocg - clipped_ycocg) / max(length(sigma) + 0.02, 0.02);
@@ -398,20 +291,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // reprojection is exact. Respond only where history leaves the box.
         reactive_weight = max(reactive_weight, 0.5 * own.z * (1.0 - in_box));
         if (reactive_weight > 0.0) alpha = max(alpha, 0.85 * reactive_weight);
-        // What the shading rejected is replaced by this frame.
-        alpha = max(alpha, change);
-
-        // A locked thin feature keeps its history past the box. Shading
-        // changes and what is reactive take its lock away; the feature found
-        // at the sample nearest the pixel gives it more.
-        lock = max(lock - max(change, reactive_weight), 0.0);
-        float3 previous = from_ycocg(lerp(clipped_ycocg, prev_ycocg, saturate(2.0 * lock - 1.0)));
-        if (params.shading > 0.5) {
-            float l[9];
-            for (int i = 0; i < 9; i++) l[i] = taps[i].x;
-            float fresh = thin_feature(l) * peak * (1.0 - reactive_weight);
-            lock = saturate(lock + 0.5 * fresh - TAA_LOCK_FADE * (1.0 - max(change, reactive_weight)));
-        }
 
         bool disoccluded = false;
         float kept = history.SampleLevel(point_sampler, previous_uv, 0.0).a;
@@ -437,7 +316,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 if (across && along) {
                     alpha = 1.0;
                     disoccluded = true;
-                    lock = 0.0;
                 }
             }
         }
@@ -462,8 +340,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
 
         result = lerp(previous, sharpened_current, alpha);
         frames = min(frames, 1.0 / alpha);
-        detail = params.shading > 0.5 ? taa_detail(lock, turn) : 0.0;
     }
     out_color[p] = float4(finite_or_zero(expand(result)), seen);
-    out_frames[p] = float2(frames, detail);
+    out_frames[p] = frames;
 }

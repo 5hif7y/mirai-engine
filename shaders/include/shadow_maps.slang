@@ -256,12 +256,10 @@ float2 shadow_tap(uint i, uint count, float spin, float2 radii, float2 axis) {
     return axis * disc.x + float2(-axis.y, axis.x) * disc.y;
 }
 
-// How the taps of a point are turned: a pattern of the screen whose
-// neighbours differ most, so that the spread over a penumbra evens them out,
-// turned by the golden angle more each frame (direct_turn).
+// How the taps of a point are turned: a fixed pattern of the screen whose
+// neighbours differ most, so that the spread over a penumbra evens them out.
 float shadow_spin(int2 p) {
-    float turn = float(direct_turn() & 0xFFFFu) * 0.61803398875;
-    return 2.0 * PI * frac(52.9829189 * frac(0.06711056 * float(p.x) + 0.00583715 * float(p.y)) + turn);
+    return 2.0 * PI * frac(52.9829189 * frac(0.06711056 * float(p.x) + 0.00583715 * float(p.y)));
 }
 
 // What map m of a light says of a point: the share of the taps of its disc

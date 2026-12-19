@@ -1213,7 +1213,6 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
-	if !r.direct_old {f.flags |= FRAME_FLAG_DIRECT_TURNS}
 	if r.specular_cone_old {f.flags |= FRAME_FLAG_SPECULAR_CONE_OLD}
 	if r.area_old {f.flags |= FRAME_FLAG_AREA_OLD}
 	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
@@ -2119,7 +2118,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if through else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if through else r.dummy_back)
 	rhi.cmd_dispatch(cmd, groups(points.x, CONTACT_GROUP), groups(points.y, CONTACT_GROUP))
 	if held {rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)}
 	p.gi, p.gathered = t.contact, true
@@ -2220,13 +2219,12 @@ pass_taa :: proc(p: ^Pass) {
 		return
 	}
 	rhi.cmd_timestamp(cmd, "taa")
-	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, glass: u32, shading, pad: f32}
+	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, glass: u32, pad: [2]f32}
 	// Of the Direct stage of this frame: a custom pass in its place leaves none.
 	marks := .Direct in p.plan.stages && t.direct_marks != 0
 	glass := .Transparency in p.plan.stages && p.draw_glass
 	params := Params{history_valid = 1 if t.taa_valid else 0, feedback = 0.1, clip_gamma = 1.25, reactive = 1 if p.blended else 0, shadows = 1 if marks else 0}
 	params.glass = 1 if glass else 0
-	params.shading = 0 if r.taa_old else 1
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Taa])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)

@@ -379,6 +379,13 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 	rhi.cmd_end_render_pass(cmd)
 }
 
+// Dry cuts can keep a medium active well above its surface. Only a camera
+// near or below that surface can see a back face as an exit.
+@(private)
+glass_can_exit :: proc "contextless" (p: ^Pass) -> bool {
+	return p.glass_medium != 0 && p.frame.camera_position.y <= p.glass_medium_top + GLASS_MEDIUM_NEAR
+}
+
 @(private)
 glass_layers :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -395,8 +402,8 @@ glass_layers :: proc(p: ^Pass) {
 		// From the depth of the opaque scene: what it hides fails the test before its fragment runs.
 		rhi.cmd_copy_texture(cmd, t.depth, t.glass_zbuffer)
 		pass.depth = {texture = t.glass_zbuffer, load = .Load, store = .Store}
-		Params :: struct {peeled, medium, pad1: u32, medium_top: f32, cuts: Solid_Cuts}
-		params := Params{peeled = u32(k), medium = p.glass_medium, medium_top = p.glass_medium_top, cuts = p.glass_cuts}
+		Params :: struct {peeled, medium, can_exit, pad: u32, cuts: Solid_Cuts}
+		params := Params{peeled = u32(k), medium = p.glass_medium, can_exit = u32(glass_can_exit(p)), cuts = p.glass_cuts}
 		target := &r.pipelines[.Glass_Layer_Layers if layered else .Glass_Layer]
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
@@ -505,6 +512,13 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	rhi.cmd_end_render_pass(cmd)
 }
 
+// A mapped front always gets a shadow answer, even past the last map. The back
+// may still trace through thin occluders. Keep medium crossings on the general path.
+@(private)
+glass_mapped :: proc "contextless" (p: ^Pass, transmits: bool) -> bool {
+	return p.frame.sun_maps.x != 0 && !transmits && p.glass_refracts && !glass_can_exit(p)
+}
+
 @(private)
 glass_shade :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -522,7 +536,8 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	transmits := false
 	for entry in p.translucent {transmits ||= translucent_in_layers(entry) && entry.transmits}
 	front := rhi.Shader_Constants{} if transmits else {GLASS_LIGHT_COMP_FRONT}
-	light := pipeline_of(r, .Glass_Light, front, front)^
+	mapped := glass_mapped(p, transmits)
+	light := pipeline_of(r, .Glass_Mapped)^ if mapped else pipeline_of(r, .Glass_Light, front, front)^
 	points := pipeline_of(r, .Glass_Points, front, front)^
 	maps := p.frame.sun_maps.x != 0
 	// What refracts, or lies in a medium, reads the scene from a copy; a blend

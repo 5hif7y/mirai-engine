@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "mirai:cook/cache"
 import "mirai:project"
 import "mirai:std/base"
 
@@ -67,7 +68,6 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
     }
     defer for &p in projects {project.close(&p)}
     if !testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
-    cache:=project.path(engine,".mirai","cache",TARGET_CACHE)
 
     Damage :: enum {None,Library,List,Objects}
     Case :: struct {
@@ -104,17 +104,25 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
         defer job_destroy(job)
         if c.forget {testing.expect(t,os.remove(job.stamp_file)==nil)}
         if c.damage!=.None {
-            entries,_:=os.read_all_directory_by_path(cache,context.temp_allocator)
-            testing.expect(t,len(entries)>0)
-            for entry in entries {
-                // Not one being removed.
-                if strings.contains(entry.name,".") {continue}
-                name:=TARGET_CACHE_SOURCES if c.damage==.List else os.base(job.published)
-                if c.damage==.Objects {name="objects"}
-                data,read_error:=os.read_entire_file(project.path(entry.fullpath,name),context.temp_allocator)
-                if !testing.expect(t,read_error==nil && len(data)>64,entry.fullpath) {return}
-                if c.damage==.List {data=data[:len(data)-8]} else {data[len(data)/2]~=0xff}
-                testing.expect(t,os.write_entire_file(project.path(entry.fullpath,name),data)==nil)
+            s:=job_store(job)
+            refs:=cache.entries_of(s,TARGET_CACHE,"")
+            testing.expect(t,len(refs)>0)
+            damaged:=[Damage]string{.None="",.Library=TARGET_CACHE_LIBRARY,.List=TARGET_CACHE_SOURCES,.Objects=TARGET_CACHE_OBJECTS}
+            // The oldest first, so they keep their order.
+            #reverse for x in refs {
+                e,found:=cache.entry_open(s,TARGET_CACHE,x.name)
+                if !testing.expect(t,found,x.name) {return}
+                files:=make([dynamic]cache.Entry_File,context.temp_allocator)
+                for name in e.names {
+                    data,read:=cache.entry_read(&e,name,context.temp_allocator)
+                    if !testing.expect(t,read && len(data)>64,name) {return}
+                    if name==damaged[c.damage] {
+                        if c.damage==.List {data=data[:len(data)-8]} else {data[len(data)/2]~=0xff}
+                    }
+                    append(&files,cache.Entry_File{name,data})
+                }
+                cache.entry_close(&e)
+                testing.expect(t,cache.entry_put(s,TARGET_CACHE,x.name,files[:]))
             }
         }
         failure:=job_plugins_plan(job,p,{project=p,target=.Editor,dev=true,engine=.Dev,asset_skip=true})
@@ -198,8 +206,13 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
         append(&outside,project.path(folder,"elsewhere","more.odin"))
         target_cache_store(job,1,outside[:])
         target_cache_store(job,2,entry.sources)
-        testing.expect(t,!os.exists(project.path(cache,fmt.tprintf("%s%016x",target_cache_prefix(job),1))),"a source elsewhere keeps the build out of the cache")
-        testing.expect(t,cache_entry_complete(project.path(cache,fmt.tprintf("%s%016x",target_cache_prefix(job),2))))
+        kept :: proc(job:^Job,hash:u64) -> bool {
+            e,found:=cache.entry_open(job_store(job),TARGET_CACHE,fmt.tprintf("%s%016x",target_cache_prefix(job),hash))
+            cache.entry_close(&e)
+            return found
+        }
+        testing.expect(t,!kept(job,1),"a source elsewhere keeps the build out of the cache")
+        testing.expect(t,kept(job,2))
     }
 }
 

@@ -9,10 +9,12 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "mirai:cook/cache"
 import engine_project "mirai:project"
 import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 @(private="file")
 FILL :: `#include "native.slang"
@@ -131,8 +133,18 @@ mini_make :: proc(t:^testing.T,mini:^Mini) -> bool {
     mini.output=path_join(mini.root,"shaders/build",allocator=context.temp_allocator)
     // Each Surface program is drawn as an opaque material: compiled for the stages of that use.
     options.root,options.odin,options.workers,options.every=mini.root,true,2,{.Opaque}
+    options.store_root=path_join(mini.root,"store",allocator=context.temp_allocator)
     mini.options=options
     return true
+}
+
+// The refs of the stages the store of the fixture keeps.
+@(private="file")
+mini_stages :: proc(t:^testing.T,mini:^Mini) -> []store.Ref {
+    s,error:=store.open(mini.options.store_root,context.temp_allocator)
+    if !testing.expect_value(t,error,store.Error.None) {return nil}
+    defer store.close(&s)
+    return cache.entries_of(&s,STAGES_CACHE,"")
 }
 
 @(private="file")
@@ -242,12 +254,12 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
     testing.expect_value(t,fourth.compiled,0)
     testing.expect_value(t,fourth.reused,6)
     testing.expect(t,os.is_file(path_join(mini.output,strings.concatenate({"point.vert",HOST_CODE},context.temp_allocator),allocator=context.temp_allocator)))
-    // The cache of the checkout keeps the stamp alone; the shared one, an
-    // entry and its code per digest: the six stages and the first color.frag.
+    // The cache of the checkout keeps the stamp alone; the store, an entry
+    // with its code per digest: the six stages and the first color.frag.
     own:=files_in(path_join(mini.root,".mirai/shader-cache",allocator=context.temp_allocator))
     testing.expect(t,len(own)==1 && own[0].name==STAMP_FILE,"the cache of a checkout holds its stamp")
-    stages:=files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
-    testing.expectf(t,len(stages)==14,"seven entries, each with the code of this system: %d files",len(stages))
+    stages:=mini_stages(t,&mini)
+    testing.expectf(t,len(stages)==7,"seven entries: %d",len(stages))
 
     // A stage binds another buffer: the engine binds what its table says, so the table and what names it are others.
     bound,_:=strings.replace(POINT,"struct Stage_Output","[[vk::binding(1, 0)]] StructuredBuffer<Corner> others : register(t1, space0);\nstruct Stage_Output",1,context.temp_allocator)
@@ -273,7 +285,7 @@ adding_metal_translates_the_cached_vulkan_stages :: proc(t:^testing.T) {
     testing.expect_value(t,both.stages_cpu,0)
     metal:=mini_read(&mini,"shaders/build/fill.comp.metal")
     testing.expect(t,len(metal)>0)
-    os.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
+    os.remove_all(mini.options.store_root)
     os.remove_all(mini.output)
     fresh:=mini_generate(t,&mini,options)
     testing.expect_value(t,fresh.error,"")
@@ -597,7 +609,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     options.backends={.Metal}
     options.output=path_join(mini.root,"metal-only",allocator=context.temp_allocator)
     options.cache=path_join(mini.root,"metal-cache",allocator=context.temp_allocator)
-    os.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
+    os.remove_all(mini.options.store_root)
     alone:=mini_generate(t,&mini,options)
     testing.expect_value(t,alone.error,"")
     testing.expect_value(t,alone.compiled,8+surfaces)
@@ -622,7 +634,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     testing.expect_value(t,string(reflected),string(taken))
     testing.expect(t,!strings.contains(manifest,"trace.comp.metal"))
     apart:=false
-    for file in files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator)) {apart||=strings.has_suffix(file.name,REFLECTED+".json")}
+    for x in mini_stages(t,&mini) {apart||=strings.has_suffix(x.name,REFLECTED)}
     testing.expect(t,apart,"what was compiled only to be reflected is kept apart in the shared cache")
 }
 

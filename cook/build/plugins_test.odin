@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:cook/cache"
 import "mirai:cook/workspace"
 import "mirai:kai"
 import "mirai:project"
@@ -216,7 +217,14 @@ plugin_job :: proc(p:^project.Project,compiler:string) -> ^Job {
     job.prefix="play-test"
     job.stream_files={project.path(job.work,"play-test.err",allocator=a),project.path(job.work,"play-test.out",allocator=a)}
     job.compiles=make([dynamic]Compile,a)
+    job.store_root=project.path(p.engine_root,".mirai","store",allocator=a)
     return job
+}
+
+// Ends a job of plugin_job that was not scheduled.
+plugin_job_end :: proc(job:^Job) {
+    store.close(&job.store)
+    virtual.arena_destroy(&job.arena)
 }
 
 // Makes every engine plugin of a project hot, as though each was being
@@ -255,7 +263,7 @@ a_part_with_folders_is_one_library_that_the_shared_cache_keeps :: proc(t:^testin
     testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
 
     job:=plugin_job(&p,compiler)
-    defer virtual.arena_destroy(&job.arena)
+    defer plugin_job_end(job)
     if !testing.expect_value(t,job_plugins_plan(job,&p,{project=&p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
     if !testing.expect_value(t,len(job.plugin_queue),1) {return}
     job_plugins_start(job)
@@ -267,7 +275,9 @@ a_part_with_folders_is_one_library_that_the_shared_cache_keeps :: proc(t:^testin
     lib:=&job.plugins[0]
     linked,_:=os.read_entire_file(lib.linked,context.temp_allocator)
     testing.expect(t,strings.contains(string(linked),"plugins.thing.runtime.sim.answer"),"the package of the folder is in the library")
-    testing.expect(t,cache_entry_complete(plugin_cache_entry(engine,lib,job.plugin_hashes[0])),"the library is kept in the shared cache")
+    kept,stored:=cache.entry_open(job_store(job),PLUGIN_CACHE,plugin_cache_entry(lib,job.plugin_hashes[0]))
+    cache.entry_close(&kept)
+    testing.expect(t,stored,"the library is kept in the machine store")
 
     // A program that imports the packages through the declarations links against the library.
     program:=project.path(folder,"program")
@@ -288,7 +298,7 @@ a_part_with_folders_is_one_library_that_the_shared_cache_keeps :: proc(t:^testin
     // A checkout that has not built it copies it.
     testing.expect(t,os.remove_all(project.folder_path(p.root,.Generated))==nil)
     again:=plugin_job(&p,compiler)
-    defer virtual.arena_destroy(&again.arena)
+    defer plugin_job_end(again)
     if !testing.expect_value(t,job_plugins_plan(again,&p,{project=&p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
     testing.expect_value(t,len(again.plugin_queue),0)
     testing.expect_value(t,again.result.plugins_restored,1)
@@ -306,42 +316,17 @@ a_part_with_folders_is_one_library_that_the_shared_cache_keeps :: proc(t:^testin
     declared_before,_:=os.read_entire_file(declaration,context.temp_allocator)
     testing.expect(t,os.write_entire_file(source,strings.concatenate({string(before),"\nmore :: proc() -> i32 {return 1}\n"}))==nil)
     changed:=plugin_job(&p,compiler)
-    defer virtual.arena_destroy(&changed.arena)
+    defer plugin_job_end(changed)
     testing.expect_value(t,job_plugins_plan(changed,&p,{project=&p,target=.Editor,dev=true,engine=.Dev}),Failure.None)
     testing.expect_value(t,len(changed.plugin_queue),1)
     testing.expect(t,os.write_entire_file(source,before)==nil)
     testing.expect(t,!plugins_current(&p,compiler,true,.Dev),"what was declared and not built does not stand")
     back:=plugin_job(&p,compiler)
-    defer virtual.arena_destroy(&back.arena)
+    defer plugin_job_end(back)
     testing.expect_value(t,job_plugins_plan(back,&p,{project=&p,target=.Editor,dev=true,engine=.Dev}),Failure.None)
     declared_after,_:=os.read_entire_file(declaration,context.temp_allocator)
     testing.expect(t,string(declared_after)==string(declared_before),"the declarations are those of the library that stands")
     testing.expect(t,plugins_current(&p,compiler,true,.Dev))
-}
-
-// The cache keeps the entries used last and writes a whole one once.
-@(test)
-the_shared_cache_keeps_the_entries_used_last :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
-    folder:=base.test_folder(t,"plugin-cache")
-    if folder=="" {return}
-    entries:=[3]string{project.path(folder,"a"),project.path(folder,"b"),project.path(folder,"c")}
-    for entry,i in entries {
-        staging,fresh:=cache_entry_begin(entry)
-        if !testing.expect(t,fresh) {return}
-        testing.expect(t,os.write_entire_file(project.path(staging,"library"),"library")==nil)
-        cache_entry_commit(entry,staging,2)
-        time.sleep(20*time.Millisecond)
-        // Used again after the second was written, the first is newer than it.
-        if i==1 {
-            cache_entry_used(entries[0])
-            time.sleep(20*time.Millisecond)
-        }
-    }
-    _,fresh:=cache_entry_begin(entries[2])
-    testing.expect(t,!fresh,"a whole entry is not written again")
-    testing.expect(t,cache_entry_complete(entries[0]) && cache_entry_complete(entries[2]))
-    testing.expect(t,!os.exists(entries[1]),"the entry used the longest ago goes")
 }
 
 // A plugin imports only itself and the plugins it depends on, also through
@@ -429,7 +414,7 @@ a_plugin_step_receives_a_params_struct_through_its_library :: proc(t:^testing.T)
     testing.expect(t,strings.contains(string(core_decl),"@(params)\nProber :: struct"),"the declarations keep the attribute")
 
     job:=plugin_job(&p,compiler)
-    defer virtual.arena_destroy(&job.arena)
+    defer plugin_job_end(job)
     if !testing.expect_value(t,job_plugins_plan(job,&p,{project=&p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
     if !testing.expect_value(t,len(job.plugin_queue),1) {return}
     job_plugins_start(job)
@@ -537,7 +522,7 @@ plugin_libraries_compile_at_once_against_their_stubs :: proc(t:^testing.T) {
     plugins_hot_all(t,&p)
 
     job:=plugin_job(&p,compiler)
-    defer virtual.arena_destroy(&job.arena)
+    defer plugin_job_end(job)
     if !testing.expect_value(t,job_plugins_plan(job,&p,{project=&p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
     if !testing.expect_value(t,len(job.plugin_queue),3) {return}
     index_of :: proc(job:^Job,path:string) -> int {
@@ -611,7 +596,7 @@ read :: proc() -> i32 {return data.answer()}
             {"game/editor/tool/tool.odin",c.tool},
         })
         job:=plugin_job(&p,compiler)
-        defer virtual.arena_destroy(&job.arena)
+        defer plugin_job_end(job)
         job.prefix=fmt.tprintf("editor-links-%d",i)
         desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev}
         if !testing.expect_value(t,job_plugins_plan(job,&p,desc),Failure.None) {return}
@@ -635,7 +620,7 @@ read :: proc() -> i32 {return data.answer()}
             other,opened:=project.open(copy,engine)
             if !testing.expect_value(t,opened.code,project.Error_Code.None) {return}
             restored:=plugin_job(&other,compiler)
-            defer virtual.arena_destroy(&restored.arena)
+            defer plugin_job_end(restored)
             desc.project=&other
             if !testing.expect_value(t,job_plugins_plan(restored,&other,desc),Failure.None) {return}
             testing.expect_value(t,restored.result.plugins_restored,2)
@@ -989,36 +974,6 @@ the_plugins_nobody_edits_build_as_one_library_per_part :: proc(t:^testing.T) {
     testing.expect_value(t,group_hash(t,&other,root),changed)
 }
 
-// The shared cache keeps PLUGIN_GROUP_CACHE_ENTRIES libraries of each group,
-// those used last, and every other library within PLUGIN_CACHE_ENTRIES.
-@(test)
-the_shared_cache_keeps_a_few_libraries_of_each_group :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
-    engine:=base.test_folder(t,"plugin-group-cache")
-    if engine=="" {return}
-    cache:=workspace.cache_folder(engine,"plugins")
-    family:="plugin-plugins-group-runtime-minimal"
-    other:="plugin-water-runtime-minimal"
-    entry :: proc(t:^testing.T,cache,family:string,at:int) -> string {
-        folder:=project.path(cache,fmt.tprintf("%x-%s",at,family))
-        complete:=project.path(folder,CACHE_COMPLETE)
-        testing.expect(t,base.make_directory_all(folder)==nil && os.write_entire_file(complete,"")==nil)
-        when_used:=time.time_add(time.now(),time.Duration(at-100)*time.Second)
-        testing.expect(t,os.change_times(complete,when_used,when_used)==nil)
-        return folder
-    }
-    groups,others:=make([dynamic]string),make([dynamic]string)
-    for at in 1..=PLUGIN_GROUP_CACHE_ENTRIES+3 {
-        append(&groups,entry(t,cache,family,at))
-        append(&others,entry(t,cache,other,at))
-    }
-    plugin_cache_trim(engine,{{name=PLUGIN_GROUP,family=family},{name="water",family=other}})
-    for folder,at in groups {
-        testing.expectf(t,os.exists(folder)==(at>=len(groups)-PLUGIN_GROUP_CACHE_ENTRIES),"%s used %d",folder,at)
-    }
-    for folder in others {testing.expectf(t,os.exists(folder),"%s stays",folder)}
-}
-
 @(private="file")
 plugin_library_hashes_any :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,engine:Engine_Paths) -> u64 {
     for &lib in libraries {plugin_library_name(p.root,&lib,base.name_hash(lib.family),context.temp_allocator)}
@@ -1048,7 +1003,7 @@ a_plugin_that_changes_leaves_the_group_and_goes_back :: proc(t:^testing.T) {
     Built :: struct {compiled,restored:int,families:[]string,group:string}
     build :: proc(t:^testing.T,p:^project.Project,compiler,prefix:string) -> (built:Built,ok:bool) {
         job:=plugin_job(p,compiler)
-        defer virtual.arena_destroy(&job.arena)
+        defer plugin_job_end(job)
         job.prefix=prefix
         if !testing.expect_value(t,job_plugins_plan(job,p,{project=p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
         built.restored=job.result.plugins_restored

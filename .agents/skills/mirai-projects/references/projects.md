@@ -168,8 +168,7 @@ otherwise); the project library holds only the generated world.
   builds without it. Every plugin depending on a hot one is hot (`plugins_hot`). What each
   build saw is in `plugins/<opt>/seen` (listing first, content when the listing moved). Project
   plugins, `game/` and `editor/` always keep their own. No setting; a group is never swapped;
-  outside dev every part keeps its library. The project keeps one library per family; the
-  shared cache keeps `PLUGIN_GROUP_CACHE_ENTRIES` (4) of each group. When packages
+  outside dev every part keeps its library. The project keeps one library per family. When packages
   move between libraries (`plugins/<opt>/cut`), standing libraries write their declarations
   again, and a successful build removes libraries of families that left the cut.
 
@@ -200,17 +199,17 @@ otherwise); the project library holds only the generated world.
   line per phase: compiles, processor time, largest peak, time at each count of compilers at once
   and the longest compile. The project editor depends on the game library when its packages import
   game code. A blank import counts. Unreadable sources keep the dependency.
-- **Shared cache:** `<main>/.mirai/cache/plugins/` (`PLUGIN_CACHE_ENTRIES` LRU) shares engine
-  plugin libs across projects/worktrees when `build.debug` is false, and
-  `<main>/.mirai/cache/targets/` the project library across folders with the same sources
-  ([fingerprint](build.md#fingerprint)). Each library isolates Odin's
+- **Library caches:** the machine store's `cache-plugins` shares plugin libraries across
+  projects/worktrees when `build.debug` is false, and `cache-targets` the project library across
+  folders with the same sources ([fingerprint](build.md#fingerprint),
+  [machine caches](build.md#machine-caches)). Each library isolates Odin's
   per-thread cleaner array (`-unexported_symbol` on macOS, `-Bsymbolic` on Linux; Windows uses
   `SetDllDirectoryW`).
 
 ## Engine binaries
 
-`build.engine_build({engine_root, mode, defines, force})` generates engine shaders (`.Shaders` on
-failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
+`build.engine_build({engine_root, mode, defines, force, store_root})` generates engine shaders
+(`.Shaders` on failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
 
 - **Defines:** Project defines read by engine `#config` (`engine_defines`) isolate binaries in
   `<mode>-<hash>/`. Installed engines refuse them; mismatching a running editor fails
@@ -225,9 +224,9 @@ failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
 - **Programs:** `mirai-editor`, `mirai-player`, `mirai-import` (`import`/`share`/`join`), and
   `mirai-author` (`ui`/`scene`) keep `mirai` CLI free of renderer/importers.
 - **Mode & cache:** Dev (`-o:minimal`) by default; `--release` (`-o:speed`) when requested
-  (`package engine` always `--release`). `build.engine_current` checks without locking. Shared
-  cache: `<main>/.mirai/cache/engine-libraries/` (`ENGINE_CACHE_ENTRIES`). SDL3 flags combine into a
-  single `-extra-linker-flags`.
+  (`package engine` always `--release`). `build.engine_current` checks without locking. Libraries
+  come from and go to the machine store's `cache-engine` ([machine
+  caches](build.md#machine-caches)). SDL3 flags combine into a single `-extra-linker-flags`.
 - **In-place hot-swap (dev only):** Exports dispatch through `Declare_Desc.slots`
   (`host.engine_library_swap`). `mirai build editor` pushes rebuilt libraries + shaders to the
   open session (`build.start` `built`); `build.engine_swap` restarts the editor if decls/layouts,

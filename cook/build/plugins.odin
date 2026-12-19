@@ -692,63 +692,30 @@ plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engin
 	return true
 }
 
-// How many plugin libraries the shared cache keeps, the last used first: those
-// of a few builds of every part and optimization of the branches being worked on.
+// The cache of the machine store that keeps plugin libraries
+// (cache.entry_put), for every checkout of the machine.
 @(private)
-PLUGIN_CACHE_ENTRIES :: 256
+PLUGIN_CACHE :: "plugins"
 
-// A plugin library in the cache every checkout of the repository shares, by
-// what it is built from (plugin_library_hashes): built once, by whichever
-// checkout gets there first. Its stage, its declarations and the
-// declarations it compiles against are written by every checkout, from the
-// same sources.
+// The entry of a plugin library in the cache, by what it is built from
+// (plugin_library_hashes): built once, by whichever checkout gets there
+// first. Its stage, its declarations and the declarations it compiles
+// against are written by every checkout, from the same sources.
 @(private)
-plugin_cache_entry :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) -> string {
-	return project.path(workspace.cache_folder(engine_root,"plugins",context.temp_allocator),fmt.tprintf("%x-%s",hash,lib.family),allocator=context.temp_allocator)
+plugin_cache_entry :: proc(lib:^Plugin_Library,hash:u64) -> string {
+	return strings.to_lower(fmt.tprintf("%x-%s",hash,lib.family),context.temp_allocator)
 }
 
 // Keeps a library just built in the cache; what links against it on Windows
 // is made from its declarations (import_libraries_make).
 @(private)
-plugin_cache_store :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) {
-	entry:=plugin_cache_entry(engine_root,lib,hash)
-	staging,fresh:=cache_entry_begin(entry)
-	if !fresh {return}
-	if !cache_binary_copy(project.path(staging,os.base(lib.library),allocator=context.temp_allocator),lib.library) {
-		_=os.remove_all(staging)
-		return
-	}
-	// The job trims the cache once it ends (plugin_cache_trim).
-	cache_entry_commit(entry,staging)
-}
-
-// How many libraries of each group the shared cache keeps, the last used
-// first: the one each of two projects or checkouts builds and the one before,
-// to which going back from a switch of the hot plugins builds nothing. A
-// group weighs as much as tens of plugin libraries.
-@(private)
-PLUGIN_GROUP_CACHE_ENTRIES :: 4
-
-// Keeps the PLUGIN_CACHE_ENTRIES libraries of the shared cache used last, and
-// of those of each group of libraries, PLUGIN_GROUP_CACHE_ENTRIES.
-@(private)
-plugin_cache_trim :: proc(engine_root:string,libraries:[]Plugin_Library) {
-	folder:=workspace.cache_folder(engine_root,"plugins",context.temp_allocator)
-	for &lib in libraries {
-		if lib.name==PLUGIN_GROUP {cache_trim(folder,PLUGIN_GROUP_CACHE_ENTRIES,suffix=fmt.tprintf("-%s",lib.family))}
-	}
-	cache_trim(folder,PLUGIN_CACHE_ENTRIES)
+plugin_cache_store :: proc(job:^Job,lib:^Plugin_Library,hash:u64) {
+	binary_cache_put(job_store(job),PLUGIN_CACHE,plugin_cache_entry(lib,hash),lib.library)
 }
 
 // Publishes the library of an entry. False when the cache has none or
-// it cannot be copied.
+// it cannot be published.
 @(private)
-plugin_cache_take :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) -> bool {
-	entry:=plugin_cache_entry(engine_root,lib,hash)
-	if !cache_entry_complete(entry) {return false}
-	name:=project.library_file(lib.file,context.temp_allocator)
-	from:=project.path(entry,name,allocator=context.temp_allocator)
-	if !cached_binary_publish(lib.library,from) {return false}
-	cache_entry_used(entry)
-	return true
+plugin_cache_take :: proc(job:^Job,lib:^Plugin_Library,hash:u64) -> bool {
+	return binary_cache_publish(job_store(job),PLUGIN_CACHE,plugin_cache_entry(lib,hash),lib.library)
 }

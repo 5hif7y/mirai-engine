@@ -68,7 +68,7 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
   - **Deferred (dev):** a project generation for development (`build.shaders_deferred`) runs no
     compiler for `cost` variants (`cost`, `*_cost`, `cost_*`) nor, where the last runs of the
     project (`pipelines.keys`) traced by hardware alone (always on Metal), software-ray stages,
-    unless the shared cache or prior output has them. An engine stage keeps the engine's entry
+    unless the stage cache or prior output has them. An engine stage keeps the engine's entry
     without code, others leave the manifest, which names the kinds (`deferred`). A request
     (`render.renderer_stages_lack`: `profile.cost`, or a software tracer, traced by hardware
     meanwhile or, on a device without, no scene drawn) makes the editor compile them from then
@@ -127,11 +127,17 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 
 ## Cache and fingerprints
 
-- **Shared cache (`cache.odin`):** `<main checkout>/.mirai/cache/shaders` shared across worktrees/
-  projects (atomic writes, hash-verified reads, 30-day pruning). Project stamps store project-
-  relative paths and content hashes of published outputs + tools (survives moves and coarse
-  timestamps). Adding Metal after Vulkan translates the cached, validated SPIR-V and reuses
-  its reflection. Reflection-only entries never supply executable code.
+- **Stage cache (`cache.odin`):** compiled stages live in the machine store's `cache-stages`
+  namespace (`STAGES_CACHE`, `cook/cache.entry_put`; `Options.store_root`, default the machine
+  store): one object per digest with its entry and the code of each backend, MDC3-compressed and
+  shared by every checkout and project of the machine. Code is hash-verified on read; hits set
+  their refs again in one commit at the end, and the machine sweep forgets entries unread for
+  14 days ([store caches](../../mirai-store/references/store.md#caches)).
+- **Shared cache folder:** `<main checkout>/.mirai/cache/shaders` keeps reflection, embedded
+  packs, flight locks, `peaks.txt` and the ledger (atomic writes, 30-day pruning). Project stamps
+  store project-relative paths and content hashes of published outputs + tools (survives moves
+  and coarse timestamps). Adding Metal after Vulkan translates the cached, validated SPIR-V and
+  reuses its reflection. Reflection-only entries never supply executable code.
 - **Declaration-level fingerprint (`declarations.odin`):** Hashes tools, flags, ABI,
   `GENERATOR_CONTRACT`, own source, and reachable transitive declarations only (`__LINE__`/
   `__COUNTER__`/raw strings/binary modules hash full file).
@@ -142,8 +148,9 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
   comments preserves line numbers so metadata-only edits republish catalog without recompiling.
 - **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
-- **One compile per digest:** a miss takes `<entry>.lock` (`stage_flight`) before compiling; a
-  thread or process that waited reads the entry the holder wrote instead of compiling it again.
+- **One compile per digest:** a miss takes `flights/<digest>.lock` (`stage_flight`) before
+  compiling; a thread or process that waited reads the entry the holder committed instead of
+  compiling it again.
 - **Reused tool facts:** the Slang version (`slang-version.txt`, keyed on its files' size and
   time), the frame reflection (`<digest>.frame.json`) and refused program probes (taken with
   conservative reads and derivatives) are cached, so a no-op generation runs no compiler.

@@ -54,7 +54,22 @@ worktree):
 
 - `deps_folder(root)`: `<root>/.deps`, else main checkout's `.deps`.
 - `cache_folder(root, name)`: `<main>/.mirai/cache/<name>` (FreeType keyed by `<library>.key`,
-  engine/plugin/project libraries, shader stages). New worktrees copy nothing.
+  shader reflection, locks). New worktrees copy nothing.
+
+### Machine caches
+
+Engine, plugin and project libraries and compiled shader stages live in the machine store
+(`cook/cache.entry_put`, `cook/build/machine_cache.odin`; `Desc.store_root`,
+`Engine_Desc.store_root`, `shaders.Options.store_root`, default `store.default_root`). An entry is
+one object under `cache-engine`, `cache-plugins`, `cache-targets` or `cache-stages` holding its
+files back to back, names and sizes in the object's meta, MDC3-compressed and deduplicated by
+chunk. A hit decodes the library into a temporary file beside its destination and renames it into
+place: a library always loads from a file of its own, never a link to or clone of the store.
+Retired cache folders (`engine-libraries`, `plugins`, `targets`, `shaders/stages`) are removed
+when an engine build sees them. The one collection is the machine sweep
+([store caches](../../mirai-store/references/store.md#caches)): a build closing its store sweeps it
+with Kai's live set (`cook/kai.sweep`) at most once a day (the `swept` file in the store's machine
+root); `MIRAI_CACHE_SWEEP=0` leaves it to `mirai kai workspace prune`.
 
 ### Turns between processes
 
@@ -138,21 +153,20 @@ identity, flags except `-thread-count:N`, engine-relative paths, and CR-stripped
   executable name, size and modification time) and `.mirai/cache/game.cook` (per-asset keys).
   The project's last compile record locates a candidate for copying. The build checks that
   candidate's own stamp before copying it and stamps the destination after publishing.
-- The shared plugin cache includes the project's game, editor and plugin libraries. A checkout
+- The plugin cache includes the project's game, editor and plugin libraries. A checkout
   rebuilds declarations from its own sources before taking a matching local binary. It keys on
   compiler, flags, sources, referenced declarations and linked libraries. A build with debug
   info on platforms other than Windows keeps its libraries within the project. A relinked
   library is stored only when it is the project's: a folder that took the previous one from the
-  cache has no objects to link. Binaries enter and leave the caches as clones that share blocks
-  where the volume can (`file_clone_or_copy`, `base.file_clone`), else as copies.
+  cache has no objects to link.
 - **Project library cache** (`cook/build/target_cache.odin`): every stamped build of the `Editor`
-  library, compiled or relinked, stores it in
-  `<main>/.mirai/cache/targets/<target>-<key>-<fingerprint>/` (`TARGET_CACHE_ENTRIES` LRU).
+  library, compiled or relinked, stores it with its objects and source list as the entry
+  `<target>-<key>-<fingerprint>` of `cache-targets`.
   The key hashes compiler, flags and the names of the linked
   plugin libraries. The entry lists the sources its compile read as `<project>/...`, `<root>/...`
   or relative to `.deps`, the compiler folder or `ODIN_ROOT`. A folder whose own files under
   those names give the entry's fingerprint copies the library before any relink, with its own
-  source list and stamp (`Result.restored`, "copied from the shared cache"). A matching local
+  source list and stamp (`Result.restored`, "copied from the cache"). A matching local
   link record keeps its objects. Otherwise the build restores the cached objects in a fresh
   project-local folder and rebases the linker command to that folder, project and engine.
   - Location independence: the generated world names sources relative to the project or the

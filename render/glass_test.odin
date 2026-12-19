@@ -1600,7 +1600,8 @@ blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
 // draws it: an opaque floor, a blended pane and a glass pane take what the water over them takes of each
 // colour and the share its surface lets in; a floor in a dry room under the sea loses only the water over
 // the room; a sun pattern scales it by 1 + (pattern - 1) strength; a band of flat waves over the sea,
-// whether a point is in it or under it, changes nothing; and the first 25 cm under the surface fade in.
+// whether a point is in it or under it, changes nothing; within the reach of waves past their map a surface
+// is at the surface, as the sheet of the water far away; and the first 25 cm under the surface fade in.
 @(test)
 the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc(t: ^testing.T) {
 	f: Fixture
@@ -1627,17 +1628,19 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 		water:   f32, // metres of water the sun crosses down to it
 		pattern: f32, // strength of a sun pattern of a half at every depth; 0: none
 		band:    f32, // how far from the still surface a band of flat waves over the sea reaches; 0: none
+		away:    bool, // the map of that band lies away from the point
 	}
 	cases := []Case{
-		{"an opaque floor two metres down", 0, {sea}, {1, 0, 0.5}, 2, 0, 0},
-		{"a blended pane a metre down", 1, {sea}, {0, 1, 0}, 1, 0, 0},
-		{"a glass pane a metre down", 2, {sea}, {0, 1, 0}, 1, 0, 0},
-		{"a floor in a dry room under the sea", 0, {room, sea}, {1, 0, 0.5}, 0.5, 0, 0},
-		{"an opaque floor under a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 1, 0},
-		{"a blended pane under half that pattern", 1, {sea}, {0, 1, 0}, 1, 0.5, 0},
-		{"an opaque floor under a band of waves it is out of", 0, {sea}, {1, 0, 0.5}, 2, 0, 1},
-		{"a blended pane in a band of flat waves", 1, {sea}, {0, 1, 0}, 1, 0, 1.5},
-		{"a blended pane a tenth of a metre down", 1, {shallow}, {0, 1, 0}, 0.1, 0, 0},
+		{"an opaque floor two metres down", 0, {sea}, {1, 0, 0.5}, 2, 0, 0, false},
+		{"a blended pane a metre down", 1, {sea}, {0, 1, 0}, 1, 0, 0, false},
+		{"a glass pane a metre down", 2, {sea}, {0, 1, 0}, 1, 0, 0, false},
+		{"a floor in a dry room under the sea", 0, {room, sea}, {1, 0, 0.5}, 0.5, 0, 0, false},
+		{"an opaque floor under a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 1, 0, false},
+		{"a blended pane under half that pattern", 1, {sea}, {0, 1, 0}, 1, 0.5, 0, false},
+		{"an opaque floor under a band of waves it is out of", 0, {sea}, {1, 0, 0.5}, 2, 0, 1, false},
+		{"a blended pane in a band of flat waves", 1, {sea}, {0, 1, 0}, 1, 0, 1.5, false},
+		{"a blended pane a tenth of a metre down", 1, {shallow}, {0, 1, 0}, 0.1, 0, 0, false},
+		{"a blended pane within the reach of waves whose map lies away", 1, {sea}, {0, 1, 0}, 0, 0, 1.5, true},
 	}
 	// A pattern of a half: planes 0 to 3 in one texture, plane 4 in the red of another.
 	halves: [4 * 4 * 4]f16
@@ -1662,14 +1665,14 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 		for bodies, i in ([2][]Media_Body{nil, c.bodies}) {
 			for _ in 0 ..< 3 {
 				pattern := Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = c.pattern} if c.pattern > 0 else {}
-				frame_media(r, bodies, pattern, {texture = band, low = {-10, -10}, side = 20, reach = c.band} if c.band > 0 else {})
+				frame_media(r, bodies, pattern, {texture = band, low = {50, 50} if c.away else {-10, -10}, side = 20, reach = c.band} if c.band > 0 else {})
 				testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
 			}
 			lit[i] = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, c.at))
 		}
 		for k in 0 ..< 3 {
 			// Under the first MEDIA_SURFACE_FADE (0.25 m) of water the sun fades in from all of it.
-			expected := math.lerp(f32(1), entering * math.exp(-loss[k] * c.water) * (1 - 0.5 * c.pattern), min(c.water / 0.25, 1))
+			expected := math.lerp(f32(1), (1 if c.away else entering) * math.exp(-loss[k] * c.water) * (1 - 0.5 * c.pattern), min(c.water / 0.25, 1))
 			testing.expectf(t, lit[0][k] > 0.02 && abs(lit[1][k] / lit[0][k] - expected) < 0.03 * expected, "%s: the sun through the water %v of %v, expected %v", c.name, lit[1] / lit[0], lit[0], expected)
 		}
 	}

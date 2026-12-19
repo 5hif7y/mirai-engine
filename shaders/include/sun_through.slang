@@ -170,9 +170,14 @@ struct Sun_Through {
 // body it crosses takes (the highest-priority one at each point), the share
 // the surface it leaves lets in (Fresnel, eq. 61-62) and the sun pattern
 // where it crossed the surface of the body the pattern is of. Under the band
-// of the waves a body reaches, the mean surface; in it, the displaced surface
-// of frame.media.band. patterned: with the pattern.
-Sun_Through sun_through(float3 position, bool patterned = true) {
+// of the waves a body reaches, the mean surface, the displaced surface of
+// frame.media.band placing the crossing (its pattern and Fresnel); in the
+// band, that displaced surface; past the square of that map but within the
+// reach of its waves, a surface (the sheet of the water far away, what floats
+// there) is where its surface is, and a point of a medium under the mean
+// surface.
+// patterned: with the pattern. surface: of a surface, not of a medium.
+Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true) {
     Sun_Through r;
     float3 sun = frame.sun_direction.xyz;
     r.beam = float3(1.0);
@@ -188,8 +193,7 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     float3 band_normal = float3(0.0, 1.0, 0.0);
     bool reached = band >= 0 && abs(position.y - frame.media.bodies[band].surface.x) <= frame.media.band.w;
     bool banded = reached && media_band_at(position.xz, band_top, band_normal);
-    // Out of the band, its body's mean surface.
-    if (!banded && band >= 0) band_top = frame.media.bodies[band].surface.x;
+    if (!banded && band >= 0) band_top = reached && surface ? position.y : frame.media.bodies[band].surface.x;
     for (uint i = 0u; i < count; i++) {
         Media_Body b = frame.media.bodies[i];
         float top = int(i) == band ? band_top : b.surface.x;
@@ -210,14 +214,18 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     }
     float3 toward = -refract(-sun, float3(0.0, 1.0, 0.0), 1.0 / ior);
     float rise = max(toward.y, 0.2);
-    // In the band, the surface where the way back crosses it.
-    if (banded) {
+    // Over the map of the band, the surface where the way back crosses it:
+    // in the band the top the way leaves; under it, where the pattern and the
+    // Fresnel of the crossing are read, the way keeping the mean surface.
+    float crossing_top = band_top;
+    if (band >= 0 && (banded || held == band)) {
         float under = band_top - position.y;
         float3 normal;
         float height;
         if (media_band_at(position.xz + toward.xz * (under / rise), height, normal)) {
-            band_top = height;
+            crossing_top = height;
             band_normal = normal;
+            if (banded) band_top = height;
         }
     }
     // The way through each body, once; the walk below reads them.
@@ -262,17 +270,14 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     if (!media_dry(frame.media.bodies[held])) r.down = entering * max(exp(-diffuse * toward.y) - kept, 0.0);
     int patterned_body = int(frame.media.counts.y) - 1;
     if (patterned && left >= 0 && left == patterned_body) {
-        float under = (left == band ? band_top : frame.media.bodies[left].surface.x) - position.y;
+        float under = (left == band ? crossing_top : frame.media.bodies[left].surface.x) - position.y;
         r.beam *= media_pattern(position.xz + toward.xz * (under / rise), under);
     }
     // From the surface down MEDIA_SURFACE_FADE, from all of it to what the
     // way lets through: the sheet of the water, a little off the surface the
-    // light sees, and what crosses the surface stay steady. Past the map of
-    // the band but within the reach of its waves the surface over the point is
-    // anywhere in that reach (the sheet far away is in it): over that reach.
+    // light sees, and what crosses the surface stay steady.
     if (!media_dry(frame.media.bodies[held])) {
-        bool unknown = reached && !banded && held == band;
-        float fade = saturate(depth / (unknown ? max(frame.media.band.w, MEDIA_SURFACE_FADE) : MEDIA_SURFACE_FADE));
+        float fade = saturate(depth / MEDIA_SURFACE_FADE);
         r.beam = lerp(float3(1.0), r.beam, fade);
         r.down *= fade;
     }

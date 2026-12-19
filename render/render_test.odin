@@ -4406,6 +4406,7 @@ Stages_Seen :: struct {
 	image:         bool,
 	lit_image:     bool,
 	kept:          [4]bool, // of the texture with history, frame by frame
+	flat_kept:     [4]bool, // of the one without history, which keeps what it holds
 	textures:      bool,    // every texture asked for was bound
 	refused:       bool,    // a description no compute shader writes was refused
 	worlds:        [2]u64,  // of the Simulate pass, frame by frame
@@ -4462,13 +4463,13 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			// The texture of the third frame is another size: it is made again and keeps nothing.
 			kept_ok, kept := pass_texture_shape(s, {resource = seen.light, format = .RGBA16_Float, width = 4, height = 4, depth = 3 if at == 2 else 2, history = true})
 			bound := pass_resource(s, 1, seen.light) && pass_resource(s, 2, seen.light, previous = true)
-			flat_ok, _ := pass_texture_shape(s, {resource = seen.flat, format = .R32_Float, width = 8, height = 2})
+			flat_ok, flat_kept := pass_texture_shape(s, {resource = seen.flat, format = .R32_Float, width = 8, height = 2})
 			refused, _ := pass_texture_shape(s, {resource = seen.depth, format = .D32_Float, width = 8, height = 2})
 			seen.textures = (at == 0 || seen.textures) && kept_ok && bound && flat_ok && pass_resource(s, 3, seen.flat)
 			seen.refused = !refused && !pass_resource(s, 4, seen.depth)
 			_, pyramid := pass_depth_pyramid(s, 5)
 			seen.pyramid &&= !pyramid && !pass_depth_pyramid_build(s)
-			if at < len(seen.kept) {seen.kept[at] = kept}
+			if at < len(seen.kept) {seen.kept[at], seen.flat_kept[at] = kept, flat_kept}
 		case .Simulate:
 			at := seen.runs[.Simulate] - 1
 			if at < len(seen.worlds) {seen.worlds[at] = s.world}
@@ -4560,6 +4561,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	testing.expect(t, !buffer_release(r, r.world_key, "test state"))
 	// The texture with history keeps the frame before, until it is made again.
 	testing.expect_value(t, seen.kept, [4]bool{false, true, false, false})
+	// One without history is kept too while it keeps its size.
+	testing.expect_value(t, seen.flat_kept, [4]bool{false, true, true, false})
 	held := 0
 	for entry in r.main.extension_textures {if entry.resource != .None {held += 1}}
 	testing.expect_value(t, held, 2)

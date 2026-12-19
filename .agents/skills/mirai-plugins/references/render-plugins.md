@@ -214,9 +214,10 @@ for c in crossings.items {
 `anisotropy` (Henyey-Greenstein ±0.95), height `falloff` above `base`, and `variable` wisps
 (`WISP_OCTAVES`, `WISP_DRIFT`, `WISP_CHANGE`, mean = `density`, f64 `wisp_lattice` on CPU). Cap:
 `CAPACITY` (16) visible volumes including plugin media (lowest world priorities drop first).
-`Fog_Settings.turns`: `Every_Fourth` (default; cells with moved lights/casters/sun relight
-immediately) or `Every_Frame`. The previous depth of a column limits the history taps at a
-newly uncovered wall. A zero-density `Replace` volume clears lower priorities at its pose.
+Every cell the eye sees is lit every frame; `Fog_Settings.turns` only paces the
+`MIRAI_FOG_OLD=1` measurement path (`fog_light.comp`). The previous depth of a column limits the
+history taps at a newly uncovered wall. A zero-density `Replace` volume clears lower priorities at
+its pose.
 
 ### Media from other plugins
 
@@ -241,14 +242,17 @@ fog.medium_add(media, {
   `Graphics_Settings.volumetric_fog`, [media
   grid](../../mirai-rendering/references/settings.md#media-grid))
   + far slices to `MEDIA_FAR_REACH` and sky. `fog_far.comp` / `fog_reach.comp` cull
-  occluded cells (skipped on `Every_Frame`). `fog_light.comp` evaluates sun (maps + rays via
-  `shaders/include/media.slang`), local lights (`MEDIA_LIGHT_BUDGET`), and probe ambient, blending
-  temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay
-  crisp). Groups reject unreachable local trees and moving solar shadows before testing cells.
-  Each wave bounds the 4x4x4 block against volume axes. The ordered candidate mask includes
-  the previous slice for depth-constrained samples. Full column integration uses every volume.
-  A separate mask covers both the old and new ranges of lights that scatter, including changes
-  in place. More than 16 distinct ranges invalidate the local grid for one frame.
+  occluded cells. `fog_medium.comp` writes each cell's medium of this frame (wisps from the 3D
+  noise `fog_noise.comp` makes once) and classes each 4x4x4 block (medium, shadowed or local
+  lights, glow, changed, volume mask); `fog_blocks.comp` sums extinction down each column and
+  marks blocks whose front lets through more than e^-6.9 (e^-11.5 with lights or glow) as seen.
+  `fog_rays.comp` traces the shadowed locals (and the sun only where the view drew no sun map)
+  at one cell per 2x2x2, with history. `fog_lit.comp` lights seen blocks without shadowed
+  locals: sun from the maps (1 sample with history, 4 on a miss or change), probe ambient
+  (`media_around`, one read for both hemispheres), shadowless locals from the world light grid
+  lists and dynamic lights; `fog_lit_cut.comp` adds the shadowed light cut scaled by the ray
+  ratio. `fog_far_light.comp` lights the far slices. History (`HISTORY`) resets on a cut or
+  a block whose lights, casters or sun changed; wisps stay crisp.
   `fog_integrate.comp` writes `render.Render_Resource.Media` (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
   nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles

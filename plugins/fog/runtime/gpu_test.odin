@@ -777,7 +777,7 @@ a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
 
 // A spotlight beam seen both from the side and from above has neither cell-noise
 // asymmetry nor slice stair-stepping, and converges cleanly on frame 1 (camera cut)
-// via 4x history-miss supersampling as well as over frames under default turns = 4.
+// via 4x history-miss supersampling as well as over frames.
 @(test)
 a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -878,7 +878,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	testing.expectf(t, side_mean > 8 && side_cut_diff < 0.12 * side_mean + 2, "side frame-1 supersampling vs settled: diff %.2f of mean %.1f", side_cut_diff, side_mean)
 
 	// No camera cut. A changed share, a light moved out of view, and removal of
-	// the last light must each clear the old cone even between lighting turns.
+	// the last light must each clear the old cone in the frame they happen.
 	for i in 0 ..< 3 {
 		if i == 2 {
 			gpu.scene_light_remove(r, 0)
@@ -1047,11 +1047,10 @@ fog_dynamic_lights_pass :: proc(s: ^gpu.Stage_Pass, user: rawptr) {
 }
 
 // The cells a lamp of particles reaches take its light and lose it as soon as
-// it goes, also in the frame after the last that has it, while those it does
-// not reach keep what they had between their turns: a glow the fog takes on
-// shows in them only on their turn.
+// it goes, also in the frame after the last that has it, and every cell is lit
+// every frame: a glow the fog takes on shows in all of them at once.
 @(test)
-fog_cells_no_dynamic_light_reaches_keep_their_light :: proc(t: ^testing.T) {
+fog_cells_take_a_lamp_of_particles_and_a_glow_at_once :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
@@ -1106,17 +1105,65 @@ fog_cells_no_dynamic_light_reaches_keep_their_light :: proc(t: ^testing.T) {
 	glowing.glow = {0.5, 0.5, 0.5}
 	changed := frames(t, f, camera, glowing, places, poses, there[:], 1)
 	if held == nil || changed == nil {return}
-	lit_cells, kept := 0, 0
+	lit_cells, rose := 0, 0
 	for cell, i in held {
 		if cell.a < 1 || cell.g < 1e-3 {continue}
 		lit_cells += 1
-		kept += int(changed[i] == cell)
+		rose += int(changed[i].a >= 1 && changed[i].g > cell.g * 1.001)
 	}
-	testing.expectf(t, lit_cells > 1000 && kept * 2 > lit_cells, "between their turns cells no lamp reaches keep their light: %d of %d", kept, lit_cells)
+	testing.expectf(t, lit_cells > 1000 && rose * 20 >= lit_cells * 19, "the frame a glow starts the cells take it: %d of %d", rose, lit_cells)
 	far := reached(held, dark)
 	gone := frames(t, f, camera, haze, places, poses, nil, 1)
 	if gone == nil {return}
 	testing.expectf(t, len(far) > 20 && apart(gone, dark, far[:]) < 0.05, "the frame after the last with the lamp the %d cells it lit lose its light: %.3f apart", len(far), apart(gone, dark, far[:]))
+	expect_clean(t, f.device)
+}
+
+// Behind a bank of fog that lets through less than e^-6.9 of the light, the
+// cells of a thin haze are not lit: a 0 from the first block past it, from the
+// medium of this frame and whatever the frame before found; in front of it
+// they are.
+@(test)
+fog_cells_behind_a_bank_the_eye_cannot_see_through_are_not_lit :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	gpu.scene_set_environment(&f.renderer, {}, {})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{density = 0.02, color = {1, 1, 1}}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}, {shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	Case :: struct {
+		name:   string,
+		bank:   f32,  // 1/m, over the 2 m from 4 m to 6 m along the view
+		behind: bool, // the cells past 12 m are lit
+	}
+	cases := []Case{{"a haze alone", 0, true}, {"a bank 0.5 thick", 0.5, true}, {"a bank 12 thick", 6, false}}
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
+	slice_of :: proc(grid: gpu.Media_Grid, depth: f32) -> int {
+		return int(f32(grid.cells.z) * math.log2(1 + depth / grid.scale) / math.log2(1 + grid.distance / grid.scale))
+	}
+	front, back := slice_of(grid, 3), slice_of(grid, 12) + 1
+	for c in cases {
+		bank := Fog_Volume{density = c.bank, color = {1, 1, 1}}
+		poses := []mm.Transform{{position = {0, 0, -100}, rotation = 1, scale = {400, 400, 400}}, {position = {0, 0, -5}, rotation = 1, scale = {400, 400, 2}}}
+		for frame in 0 ..< 3 {fog_frame(t, f, camera, f32(frame) / 60, {haze, bank}, places, poses, cut = frame == 0)}
+		cells := fog_grid_read(t, f)
+		if cells == nil {return}
+		near_lit, far_lit, far_cells := 0, 0, 0
+		for z in 0 ..< d {
+			for y in h / 4 ..< h * 3 / 4 {
+				for x in w / 4 ..< w * 3 / 4 {
+					a := cells[(z * h + y) * w + x].a
+					if z < front {near_lit += int(a >= 1)}
+					if z >= back {far_cells += 1; far_lit += int(a > 0)}
+				}
+			}
+		}
+		testing.expectf(t, near_lit == front * (h * 3 / 4 - h / 4) * (w * 3 / 4 - w / 4), "%s: the cells in front of the bank are lit: %d", c.name, near_lit)
+		testing.expectf(t, far_cells > 0 && (far_lit == far_cells) == c.behind && (far_lit == 0) == !c.behind, "%s: %d of %d cells past it are lit", c.name, far_lit, far_cells)
+	}
 	expect_clean(t, f.device)
 }
 

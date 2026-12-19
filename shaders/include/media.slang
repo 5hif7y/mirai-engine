@@ -54,11 +54,13 @@ float3 media_local_light(float3 position, float3 eye_ray, float g) {
     return media_local_light(position, eye_ray, g, changed);
 }
 
+#ifndef MIRAI_NO_SHADOW_RAYS
 // Whether what media_local_light gives a point may have changed since the
 // frame before, without taking it.
 bool media_local_changed(float3 position) {
     return (frame.light_nodes != 0u || frame.dynamic_lights.x != 0u) && lights_changed(position, float3(0.0), 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED);
 }
+#endif
 
 // The light around a point of a medium: the mean of what reaches a surface
 // facing up and one facing down. The probes hold it through the bodies of
@@ -77,6 +79,22 @@ float3 media_ambient(float3 position, float3 to_eye_ray) {
     return (0.5 * frame.indirect) * sum;
 }
 
+// The light around a point of a medium as media_ambient gives it, by one
+// read of the probe volume for both sides: the probes around the point and
+// their weights are found once, and each side costs only its irradiance.
+// Both sides are irradiance reads, so the sky past the probes comes down
+// through the bodies of media to the point as for media_ambient.
+float3 media_around(float3 position, float3 to_eye_ray) {
+    float3 up = float3(0.0, 1.0, 0.0);
+    if (!indirect_cached()) return (0.5 * frame.indirect) * (sky_irradiance(up) + sky_irradiance(-up)) * medium_through(position, up, FLT_MAX, true);
+    Probe_Directions directions = probe_directions(-up);
+    directions.at[1] = up;
+    directions.wants = 3u;
+    float4 light[PROBE_READS];
+    sample_probes_around(position, float3(0.0), to_eye_ray, directions, light, -1.0, false);
+    return (0.5 * frame.indirect) * (light[0].rgb + light[1].rgb);
+}
+
 // What of the sun reaches a point of a medium through the bodies of media
 // (sun_through), with their sun pattern unless the frame keeps the shafts of
 // the sun even (MEDIA_SHAFTS_EVEN).
@@ -90,6 +108,7 @@ float3 media_sun_light(float3 position) {
     return sun_light(position) * frame.sun_shares.y * media_sun_media(position).beam;
 }
 
+#ifndef MIRAI_NO_SHADOW_RAYS
 // Whether what of the sun reaches a point of a medium (media_sun_through)
 // may have changed since the frame before.
 bool media_sun_changed(float3 position) {
@@ -126,4 +145,5 @@ float3 media_sun(float3 position, float3 eye_ray, float g) {
     bool changed = false;
     return media_sun(position, eye_ray, g, changed);
 }
+#endif
 #endif

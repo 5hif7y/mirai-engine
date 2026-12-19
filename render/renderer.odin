@@ -24,6 +24,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:sync"
@@ -339,7 +340,7 @@ Pipeline_Id :: enum {
 	Cull_Cost, Raster_Vertices_Cost, Raster_Vertices_Shadow_Cost, Shadow_Clusters_Cost,
 	Cost_Pixels, Translucent_Cost,
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
-	Light_Lists, // the lists of the lights without shadows of the tiles of a view (light_lists.comp)
+	Light_Lists, // the lists of the lights without shadows of the tiles of a view, or without Scene_State.tile_lists only their classes (light_lists.comp)
 	Dynamic_Lights, // the grid of the lights extensions write on the GPU (dynamic_lights.comp)
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
@@ -845,6 +846,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.device = device
 	r.allocator = desc.allocator if desc.allocator.procedure != nil else context.allocator
 	scene_ready := scene_init(r)
+	r.scene.tile_lists = os.get_env("MIRAI_LIGHT_LISTS", context.temp_allocator) == "1"
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
 	pipeline_thread_start(r)
@@ -1108,14 +1110,18 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Light_Grid_Count, .Light_Grid_Comp)
 	compute(list, r, .Light_Grid_Fill, .Light_Grid_Fill_Comp)
 	compute(list, r, .Light_Grid_Weights, .Light_Grid_Weights_Comp)
-	compute(list, r, .Light_Lists, .Light_Lists_Comp)
+	compute(list, r, .Light_Lists, .Light_Lists_Comp if r.scene.tile_lists else .Light_Lists_Classify_Comp)
 	compute(list, r, .Dynamic_Lights, .Dynamic_Lights_Comp)
 	compute(list, r, .Direct_Maps, .Direct_Maps_Comp)
 	compute(list, r, .Direct_Rays, .Direct_Rays_Comp, .Software)
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)
 	compute(list, r, .Direct_Points, .Direct_Points_Comp)
 	compute(list, r, .Direct_Spread, .Direct_Spread_Comp)
-	traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
+	if r.scene.tile_lists {
+		traced(list, r, .Direct_Filter, .Direct_Filter_Lists_Comp, .Direct_Filter_Lists_Hw_Comp)
+	} else {
+		traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
+	}
 	traced(list, r, .Ddgi_Trace, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp)
 	traced(list, r, .Ddgi_Light, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp)
 	traced(list, r, .Ground_Bake, .Ground_Bake_Comp, .Ground_Bake_Hw_Comp)

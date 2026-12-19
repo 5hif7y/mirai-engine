@@ -2051,9 +2051,10 @@ reference_image :: proc(t: ^testing.T, f: ^Cube_Fixture, camera: Camera, frames:
 // Many more lights reach a pixel than it traces, and they have a size: what
 // it shows is what every light gives through rays of its own to every point
 // of it, and the same from a frame to the next. Without shadows, many more
-// reach most tiles of the screen than a list holds, over posts whose edges
-// the tiles straddle: the pixels show what every light gives, with no step
-// where a tile ends, whether its pixels sum its list or walk the tree.
+// reach most cells of the grid of the lights than a list holds, over posts
+// whose edges the tiles of the screen straddle: the pixels show what every
+// light gives, with no step where a tile ends, whether its pixels sum the list
+// of their cell or walk the tree.
 @(test)
 render_many_lights_match_their_reference :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -2088,7 +2089,7 @@ render_many_lights_match_their_reference :: proc(t: ^testing.T) {
 		testing.expectf(t, flicker < 1.5, "without shadows %v: and the same from a frame to the next: %v of 255", shadowless, flicker)
 		if shadowless {
 			lists := r.stats.light_lists
-			testing.expectf(t, lists.walked > 0 && lists.walked < lists.cells && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "some tiles list the lights and others walk them: %v", lists)
+			testing.expectf(t, lists.walked > 0 && lists.walked < lists.cells && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "some cells of the grid list the lights and others walk them: %v", lists)
 			across, within := tile_steps(lit, reference, w, h)
 			testing.expectf(t, across < 1.25 * within + 0.5, "the steps across the borders of the tiles are %v of 255 from those of the reference, within the tiles %v", across, within)
 		}
@@ -2142,9 +2143,10 @@ render_lights_that_few_reach_at_a_time_are_each_lit :: proc(t: ^testing.T) {
 // downlights, rectangles and tubes without them. Those without shadows also from a view across
 // the floor, whose tiles span far and near ground and, where a post stands,
 // the edges of it: the tiles give what the lights give, with no step where
-// one ends. The few lights fit the lists of the tiles, which their pixels
-// sum; the many downlights are more than a list holds, and the pixels of
-// those tiles walk the tree (Stats.light_lists counts them).
+// one ends. The few lights fit the lists of the cells of the grid of the
+// lights, which their pixels sum; the many downlights are more than a list
+// holds, and the pixels of those cells walk the tree (Stats.light_lists
+// counts them).
 @(test)
 render_groups_of_lights_give_what_their_lights_give :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -2252,11 +2254,11 @@ render_groups_of_lights_give_what_their_lights_give :: proc(t: ^testing.T) {
 			lists := r.stats.light_lists
 			#partial switch c {
 			case .Reaches, .Lamps:
-				testing.expectf(t, lists.walked == 0 && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: every tile lists its lights: %v", c, v, lists)
+				testing.expectf(t, lists.walked == 0 && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: every cell lists its lights: %v", c, v, lists)
 			case .Crowd:
-				testing.expectf(t, lists.walked < lists.cells && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: tiles list their lights: %v", c, v, lists)
+				testing.expectf(t, lists.walked < lists.cells && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: cells list their lights: %v", c, v, lists)
 			case .Spots:
-				testing.expectf(t, lists.walked > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: tiles with more lights than a list holds are counted: %v", c, v, lists)
+				testing.expectf(t, lists.walked > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: cells with more lights than a list holds are counted: %v", c, v, lists)
 			}
 		}
 		free_all(context.temp_allocator)
@@ -2816,6 +2818,37 @@ render_an_edge_takes_no_light_from_the_face_beyond_it :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, floor > 100, "the sun lights the floor before the box: %f", floor)
 	testing.expectf(t, brightest < 24, "the edge of the box stays dark: %f of 255 at its brightest", brightest)
+	expect_clean(t, f.device)
+}
+
+// A light without shadows that moves refits its tree, and the cells of the
+// grid of the lights list it again: its light follows it, with none left
+// where it was.
+@(test)
+render_a_moving_light_without_shadows_is_listed_where_it_went :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	if !cube_fixture_init(t, &f, 64, 48, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {12, 0.2, 12}), tint = {1, 1, 1}}
+	camera := Camera{position = {0, 6, 0.01}, forward = {0, -6, -0.01}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for x in ([2]f32{-2, 2}) {
+		lamp := Light_Desc{position = {x, 0.6, 0}, color = {1, 1, 1}, intensity = 4 * math.PI, range = 1.5, indirect = 1, scattering = 1, shadowless = true}
+		scene_given(r, []Instance_Desc{floor}, []Light_Desc{lamp}, {}, {})
+		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Direct}}), r.error)}
+		rhi.device_wait_idle(f.device)
+		pixels, w, _, ok := golden_capture(r)
+		testing.expect(t, ok, r.error)
+		if !ok {return}
+		defer delete(pixels)
+		under := pixel(pixels, w, project(r, camera, {x, 0.001, 0}))
+		away := pixel(pixels, w, project(r, camera, {-x, 0.001, 0}))
+		testing.expectf(t, under[0] > 40, "at %v the floor under the light is lit: %v", x, under)
+		testing.expectf(t, away[0] < 4, "at %v the floor where it is not stays dark: %v", x, away)
+		testing.expectf(t, r.stats.light_lists.cells > 0 && r.stats.light_lists.walked == 0, "at %v the cells list it: %v", x, r.stats.light_lists)
+	}
 	expect_clean(t, f.device)
 }
 

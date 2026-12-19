@@ -565,7 +565,7 @@ Gpu_Cull_Stats :: struct {
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
 	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
 	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
-	lists: Light_List_Stats, // of the lists of the lights without shadows (light_lists.comp)
+	lists: Light_List_Stats, // of the lists of the lights without shadows: of the cells of the grid (light_grid.comp), or of the tiles (light_lists.comp)
 	raster_need: [2]u32, // the most vertices and triangles the view would hold in a round of the raster (Gpu_Cull_State.raster_need)
 	shadow: Shadow_Stats,
 	probe:  [2]u32, // how the cull treated the instance it probes (abi.CULL_PROBE_*), and the finest level of its cut + 1 (0: none)

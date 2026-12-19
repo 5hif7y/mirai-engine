@@ -21,6 +21,13 @@
 // point of the cell (dynamic_lights_lighting): each an entry of
 // LIGHT_ENTRY_DYNAMIC and the light, which a point takes whole.
 //
+// A cell of the grid of the lights (render/light_grid.odin, light_grid.comp)
+// holds a list made with the grid, of every point and normal of its box, with
+// no lights the GPU wrote: they come from their own grid. Its lists are words
+// of the texture of the lists in a row of LIGHT_GRID_LIST_WIDTH: the empty
+// list, the count of a list that walks, a word for each cell that names where
+// its list starts, then the lists one after another.
+//
 // A screen tile of a view holds two lists (light_lists.comp): of its points
 // nearer than the linear depth it splits at, and of the others; the blocks of
 // the far ones follow those of the near ones, and after both a row of texels a
@@ -44,6 +51,8 @@
 #define LIGHT_LIST_ROUGH 63
 #define LIGHT_LIST_FINE 64
 #define LIGHT_LIST_WALK 0xFFFFFFFFu
+#define LIGHT_GRID_LIST_EMPTY 0u
+#define LIGHT_GRID_LIST_WALK 1u
 
 // The texels of a block, and the texel of a word of the list whose block starts at `block`.
 static const int2 LIGHT_LIST_BLOCK = int2(int(LIGHT_LIST_TILE), int(LIGHT_LIST_WORDS / LIGHT_LIST_TILE));
@@ -66,8 +75,51 @@ uint translucent_cell_block(uint2 cells, float3 position, float3 low, float3 hig
     return cells.x + at.x + sides.x * (at.y + sides.y * at.z);
 }
 
+// The texel of word `at` of the lists of the grid of the lights.
+int2 light_grid_texel(uint at) { return int2(int(at % LIGHT_GRID_LIST_WIDTH), int(at / LIGHT_GRID_LIST_WIDTH)); }
+
 #ifndef LIGHT_LISTS_WRITTEN
 [[vk::binding(SLOT_LIGHT_LISTS, 0)]] Texture2D<uint> light_lists : register(MIRAI_REGISTER(t, SLOT_LIGHT_LISTS), space0);
+
+// Where a list is read: word 0 its count, then its entries; and whether it
+// holds the lights the GPU wrote.
+interface ILight_List {
+    uint word(uint i);
+    bool dynamic();
+}
+
+// The list of the block of a screen tile or of a cell of a blended instance;
+// with x below 0, none: its points walk.
+struct Tile_List : ILight_List {
+    int2 block;
+    uint word(uint i) {
+        if (block.x < 0) return LIGHT_LIST_WALK;
+        return light_lists.Load(int3(light_list_texel(block, i), 0));
+    }
+    bool dynamic() { return true; }
+}
+
+// The list of a cell of the grid of the lights, whose count is word `first`.
+struct Grid_List : ILight_List {
+    uint first;
+    uint word(uint i) { return light_lists.Load(int3(light_grid_texel(first + i), 0)); }
+    bool dynamic() { return false; }
+}
+
+// The list of the cell of the grid of the lights that holds a point, of a
+// grid whose first cell has its lowest corner at origin.xyz, origin.w metres
+// a side and size cells along each axis; outside it, or without it, the
+// empty list.
+Grid_List grid_lights(float3 position, float4 origin, uint3 size) {
+    Grid_List list;
+    list.first = LIGHT_GRID_LIST_EMPTY;
+    if (any(size == 0u) || !(origin.w > 0.0)) return list;
+    float3 at = floor((position - origin.xyz) / origin.w);
+    if (!all(at >= 0.0 && at < float3(size))) return list;
+    uint3 c = uint3(at);
+    list.first = light_lists.Load(int3(light_grid_texel(LIGHT_GRID_LIST_HEADERS + c.x + size.x * (c.y + size.y * c.z)), 0));
+    return list;
+}
 
 // The block of the list of the screen tile of pixel p, of linear depth `away`.
 int2 light_list_of_pixel(int2 p, float away) {
@@ -77,15 +129,16 @@ int2 light_list_of_pixel(int2 p, float away) {
     return light_list_half(tile, away >= split ? 1u : 0u, rows);
 }
 
-// shadowless_lighting from the list at `block` of a cell that holds the
-// point and its normal: the same light, with no walk. The estimate takes
-// every node in one pass, which also takes the light of each node whose
-// share does not wait for the estimate: one that stands with no group that
-// may open over it. A second pass takes the others, where there are any.
-float3 light_list_lighting(Shading s, float known, int2 block, uint share = LIGHT_SHARE_ALL) {
+// shadowless_lighting from the list of a cell that holds the point and its
+// normal: the same light, with no walk. The estimate takes every node in one
+// pass, which also takes the light of each node whose share does not wait
+// for the estimate: one that stands with no group that may open over it. A
+// second pass takes the others, where there are any. A list without the
+// lights the GPU wrote leaves them out, as does the walk of one that walks.
+float3 light_list_lighting<L : ILight_List>(Shading s, float known, L list, uint share = LIGHT_SHARE_ALL) {
     if (!shadowless_lights_any()) return float3(0.0);
-    uint count = block.x < 0 ? LIGHT_LIST_WALK : light_lists.Load(int3(block, 0));
-    if (count == LIGHT_LIST_WALK) return shadowless_lighting(s, known, share);
+    uint count = list.word(0u);
+    if (count == LIGHT_LIST_WALK) return list.dynamic() ? shadowless_lighting(s, known, share) : shadowless_tree_lighting(s, known, share);
     count = min(count, LIGHT_LIST_WORDS - 1u);
     // What each group that may open, of those over the entry at hand, leaves to what lies under it.
     float shares[LIGHT_LIST_DEPTH];
@@ -95,7 +148,7 @@ float3 light_list_lighting(Shading s, float known, int2 block, uint share = LIGH
     const uint SETTLED = LIGHT_ENTRY_IN | LIGHT_ENTRY_STANDS;
     [loop]
     for (uint i = 0u; i < count; i++) {
-        uint entry = light_lists.Load(int3(light_list_texel(block, 1u + i), 0));
+        uint entry = list.word(1u + i);
         if ((entry & LIGHT_ENTRY_DYNAMIC) != 0u) {
             uint k = entry & ~LIGHT_ENTRY_DYNAMIC;
             if (k < dynamic_light_count()) result += dynamic_light_lighting(k, s, share);
@@ -143,7 +196,7 @@ float3 light_list_lighting(Shading s, float known, int2 block, uint share = LIGH
     if (waiting == 0u) return result;
     total = max(total, 1e-8);
     for (uint i = 0u; i < count; i++) {
-        uint entry = light_lists.Load(int3(light_list_texel(block, 1u + i), 0));
+        uint entry = list.word(1u + i);
         if ((entry & LIGHT_ENTRY_DYNAMIC) != 0u || (entry & LIGHT_ENTRY_IN) == 0u || (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED) continue;
         uint under = entry & LIGHT_ENTRY_UNDER;
         float weight = under > 0u ? shares[under - 1u] : 1.0;
@@ -156,6 +209,13 @@ float3 light_list_lighting(Shading s, float known, int2 block, uint share = LIGH
         shares[under] = weight * opened;
     }
     return result;
+}
+
+// The lights without shadows at a point: those of the scene from the list of
+// its cell of the grid of the lights, and those the GPU wrote from theirs
+// (dynamic_lights_lighting).
+float3 grid_lights_lighting(Shading s, float known, Grid_List list, uint share = LIGHT_SHARE_ALL) {
+    return dynamic_lights_lighting(s, share) + light_list_lighting(s, known, list, share);
 }
 #endif
 #endif

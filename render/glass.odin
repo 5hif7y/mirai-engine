@@ -465,7 +465,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 		light_budget = r.settings.light_budget,
 		near_layer = 1 if near_layer != 0 else 0, far_layer = 1 if far_layer != 0 else 0,
 		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell,
-		grid_size = s.light_grid.size, cells = cells if s.light_grid_buffer != 0 else 0,
+		grid_size = s.light_grid.size, cells = cells if s.light_grid_buffer != 0 && s.light_grid.shadowed else 0,
 		media = media_cells,
 	}
 	bind_light_maps(p, p.frame.sun_maps.x != 0)

@@ -572,6 +572,9 @@ Scene_State :: struct {
 	light_tree_buffer:    rhi.Buffer,
 	light_grid:           Light_Grid,
 	light_grid_buffer:    rhi.Buffer,
+	light_grid_lists:     rhi.Texture, // R32 uint: the lists of the lights that cast no shadows of its cells (light_lists.slang)
+	light_grid_list_rows: u32,         // of light_grid_lists, of LIGHT_GRID_LIST_WIDTH words
+	tile_lists:           bool,        // the lights that cast no shadows are listed for each screen tile of each view (light_lists.odin), not in the cells of the grid; MIRAI_LIGHT_LISTS=1 at init
 	light_grid_stale:     bool, // a light changed since the grid was placed
 	light_grid_placed:    u64,  // counts the times the grid was placed
 	light_grid_dirty:     bool, // the grid was placed again and the GPU fills it in the next frame (light_grid_record)
@@ -2987,7 +2990,8 @@ scene_light_update :: proc(r: ^Renderer, index: u32, desc: Light_Desc) -> bool {
 @(private = "file")
 light_refit :: proc(s: ^Scene_State, index: u32) {
 	if s.lights_stale {return}
-	s.light_grid_stale ||= !s.light_shadowless[index]
+	// The cells list those without shadows too, down their tree.
+	s.light_grid_stale ||= !s.light_shadowless[index] || !s.tile_lists
 	s.light_refits += 1
 	if s.light_refits > LIGHT_REFITS_MAX {s.lights_dirty = true;return}
 	if !s.lights_dirty {range_add(&s.light_ranges, {index, 1})}
@@ -3564,6 +3568,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
 	pages_destroy(r)
 	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
+	if s.light_grid_lists != 0 {rhi.texture_destroy(d, s.light_grid_lists)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}

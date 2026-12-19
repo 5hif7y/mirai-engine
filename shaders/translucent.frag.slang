@@ -109,8 +109,9 @@ uint point_light_item(uint i) {
 float3 point_shadowless_lighting(Shading s, float known, uint share) {
     if (MIRAI_TRANSLUCENT_UNLISTED) return float3(0.0);
     bool held = share == LIGHT_SHARE_ALL && all(s.position >= given_low) && all(s.position <= given_high);
-    int2 block = held ? light_list_block(translucent_cell_block(entries[given_instance], s.position, given_low, given_high)) : int2(-1, -1);
-    return light_list_lighting(s, known, block, share);
+    Tile_List list;
+    list.block = held ? light_list_block(translucent_cell_block(entries[given_instance], s.position, given_low, given_high)) : int2(-1, -1);
+    return light_list_lighting(s, known, list, share);
 }
 
 struct Stage_Output {

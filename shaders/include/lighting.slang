@@ -1062,6 +1062,15 @@ bool dynamic_lights_moved_near(float3 low, float3 high) {
     return dynamic_lights_reach(low, high) || dynamic_lights_reach(low, high, true);
 }
 
+// The light the local lights of the scene that cast no shadows send from the
+// point towards its viewer, down their tree (shadowless_lighting).
+float3 shadowless_tree_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
+    uint root = frame.shadowless_lights;
+    if (root == 0u) return float3(0.0);
+    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
+    return local_lighting_of(s, total, root, share);
+}
+
 // The light the local lights that cast no shadows send from the point
 // towards its viewer, with those extensions write (dynamic_lights_lighting):
 // whatever stands in their way, with no rays and out of the budgets of
@@ -1069,11 +1078,7 @@ bool dynamic_lights_moved_near(float3 low, float3 high) {
 // lights_estimate sums it, which a group may err against with theirs.
 // `share`: as for local_lighting.
 float3 shadowless_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
-    float3 result = dynamic_lights_lighting(s, share);
-    uint root = frame.shadowless_lights;
-    if (root == 0u) return result;
-    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
-    return result + local_lighting_of(s, total, root, share);
+    return dynamic_lights_lighting(s, share) + shadowless_tree_lighting(s, known, share);
 }
 
 // Whether a node is one of the lights that cast no shadows.

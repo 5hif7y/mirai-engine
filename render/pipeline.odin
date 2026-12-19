@@ -41,10 +41,10 @@ Render_Resource :: enum u8 {
 	Normal,       // world normal, roughness in alpha
 	Emission,     // emission, occlusion in alpha
 	Motion,       // motion vectors: the offset of each pixel to the previous frame in UV
-	Linear_Depth, // distance along the view; negative in a nested view
+	Opaque_Depth, // distance along the view to the opaque scene; negative in a nested view: what fog, absorption, refraction and occlusion measure against
 	Reflectance,  // F0 and F90 of surfaces that reflect unlike the default
 	Hiz,          // the depth pyramid
-	Reactive,     // the share of each pixel the Blend stage and additive materials drew over; zero without them
+	Reactive,     // the mask of each pixel (R8) whose motion does not describe it: the share the Blend stage and additive materials drew over; zero without them. A temporal resolve keeps less of its history there (FSR: reactive and transparency-and-composition, MetalFX: reactive)
 	Highlight,    // the selection mask
 	Direct,       // reflected direct light
 	Gi,           // the light of the probe volume at each pixel: around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
@@ -60,11 +60,13 @@ Render_Resource :: enum u8 {
 	Custom32, Custom33, Custom34, Custom35, Custom36, Custom37, Custom38, Custom39,
 	Custom40, Custom41, Custom42, Custom43, Custom44, Custom45, Custom46, Custom47,
 	Instance,     // the instance that drew each pixel + 1 (R32 uint; 0: none, or a surface of the Gbuffer stage) while the shaders in use ask for it (`//! mirai needs instance_ids`); 0 everywhere without
-	Glass_Depth,  // in Lit and Blend, the linear depth of the nearest layer of glass (0 where there is none): a pass behind it draws only behind, one in front only in front
+	Water_Depth,  // from Lit on, the linear depth of the nearest layer of water or glass (0 where there is none; nothing without them in view): a pass of Lit or Blend behind it draws only behind, one in front only in front; what depth of field focuses on
 	Shadow_Atlas, // the depth of the shadow maps of the view
 	Image,        // Lit and Inspect: the image of the view to read and write (rgba16f), as pass_resource tells; Post: the image so far, to read
 	Image_Next,   // Post: the next image, to write, which is the image from then on (pass_resource)
 	Media,        // the media of the view (media.odin), which the extension that has media writes in Lit
+	Glass,        // the layers of glass of the view but the depth of the nearest (Water_Depth): the stages alone
+	Change,       // 1 where the light changed without motion (a moving shadow caster), for a temporal resolve: the stages alone
 	Extension0, Extension1, Extension2, Extension3, Extension4, Extension5, Extension6, Extension7,
 	Extension8, Extension9, Extension10, Extension11, Extension12, Extension13, Extension14, Extension15,
 	Extension16, Extension17, Extension18, Extension19, Extension20, Extension21, Extension22, Extension23,
@@ -141,7 +143,7 @@ Standard_Pipeline :: enum u8 {
 
 RENDER_PIPELINE_CAPACITY :: 16
 RENDER_PASS_CAPACITY :: 40
-RENDER_USE_CAPACITY :: 16
+RENDER_USE_CAPACITY :: 24
 CUSTOM_RESOURCE_CAPACITY :: 48
 RENDER_PASS_NAME_CAPACITY :: 32
 
@@ -187,6 +189,10 @@ plan_pass_name :: proc(pass: ^Plan_Pass) -> string {
 @(private)
 custom_index :: proc "contextless" (id: Render_Resource) -> int {return int(id) - int(Render_Resource.Custom0)}
 
+// Of Custom0 to Custom47.
+@(private)
+custom_resource :: proc "contextless" (id: Render_Resource) -> bool {return id >= .Custom0 && id <= .Custom47}
+
 // The resources with a copy of the previous frame.
 @(private)
 builtin_history :: proc "contextless" (id: Render_Resource) -> bool {return id == .Taa || id == .Hiz}
@@ -201,43 +207,49 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 	}
 	reads :: proc(pass: ^Plan_Pass, resources: ..Render_Resource) {for resource in resources {use(pass, resource, .Read)}}
 	writes :: proc(pass: ^Plan_Pass, resources: ..Render_Resource) {for resource in resources {use(pass, resource, .Write)}}
+	optional :: proc(pass: ^Plan_Pass, resources: ..Render_Resource) {for resource in resources {use(pass, resource, .Read, optional = true)}}
 	#partial switch stage {
 	case .Geometry:
 		use(pass, .Hiz, .Read, previous = true)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Reflectance, .Hiz, .Highlight)
+		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Hiz, .Highlight, .Shadow_Atlas)
 	case .Nested:
-		reads(pass, .Depth, .Motion, .Linear_Depth)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Reflectance)
+		reads(pass, .Depth, .Motion, .Opaque_Depth)
+		use(pass, .Hiz, .Read, previous = true, optional = true)
+		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance)
 	case .Direct:
-		reads(pass, .Normal, .Linear_Depth, .Albedo, .Motion)
-		use(pass, .Reflectance, .Read, optional = true)
-		writes(pass, .Direct)
+		reads(pass, .Normal, .Opaque_Depth, .Albedo, .Motion)
+		// Depth: which nested view each pixel is of.
+		optional(pass, .Reflectance, .Shadow_Atlas, .Depth)
+		writes(pass, .Direct, .Change)
 	case .World:
+		optional(pass, .Normal, .Opaque_Depth, .Depth)
 		writes(pass, .Probes)
 	case .Indirect:
-		reads(pass, .Normal, .Linear_Depth, .Motion)
-		use(pass, .Probes, .Read, optional = true)
+		reads(pass, .Normal, .Opaque_Depth, .Motion)
+		optional(pass, .Reflectance, .Probes, .Depth)
 		writes(pass, .Gi)
 	case .Composite:
-		reads(pass, .Albedo, .Normal, .Emission, .Linear_Depth, .Motion, .Direct)
-		for resource in ([]Render_Resource{.Reflectance, .Gi, .Probes}) {use(pass, resource, .Read, optional = true)}
-		writes(pass, .Display)
+		reads(pass, .Albedo, .Normal, .Emission, .Opaque_Depth, .Motion, .Direct)
+		optional(pass, .Reflectance, .Gi, .Probes, .Depth, .Instance, .Change, .Shadow_Atlas)
+		// The light of subsurfaces spread across the view is direct light.
+		writes(pass, .Display, .Direct)
 	case .Lit:
-		reads(pass, .Linear_Depth, .Display)
-		writes(pass, .Display)
+		reads(pass, .Opaque_Depth, .Display)
+		optional(pass, .Depth, .Normal, .Reflectance, .Albedo, .Emission, .Hiz)
+		// With glass in view its layers are drawn first, which the Lit stage runs on each side of.
+		writes(pass, .Display, .Glass, .Water_Depth)
 	case .Transparency:
-		reads(pass, .Depth, .Linear_Depth, .Normal, .Direct, .Display)
-		use(pass, .Probes, .Read, optional = true)
-		writes(pass, .Depth, .Display, .Reactive)
+		reads(pass, .Depth, .Opaque_Depth, .Normal, .Direct, .Display)
+		optional(pass, .Probes, .Media, .Shadow_Atlas, .Reflectance, .Glass, .Water_Depth, .Albedo, .Emission, .Hiz)
+		writes(pass, .Depth, .Display, .Reactive, .Glass, .Water_Depth)
 	case .Resolve:
-		reads(pass, .Display, .Motion, .Linear_Depth)
-		use(pass, .Reactive, .Read, optional = true)
+		reads(pass, .Display, .Motion, .Opaque_Depth)
+		optional(pass, .Reactive, .Change, .Glass, .Water_Depth)
 		use(pass, .Taa, .Read, previous = true, optional = true)
 		writes(pass, .Taa)
 	case .Output:
-		reads(pass, .Display, .Linear_Depth, .Motion, .Normal, .Emission, .Albedo)
-		use(pass, .Taa, .Read, optional = true)
-		use(pass, .Highlight, .Read, optional = true)
+		reads(pass, .Display, .Opaque_Depth, .Motion, .Normal)
+		optional(pass, .Taa, .Highlight, .Water_Depth)
 		writes(pass, .Ldr)
 	}
 }
@@ -331,7 +343,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 			if use.resource >= .Custom0 && custom_index(use.resource) not_in plan.declared {
 				return fail(buffer, "render pipeline: custom pass %s uses %v, which the pipeline does not declare in resources", pass.name, use.resource)
 			}
-			if use.resource == .Depth && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Depth, which only stages write; read it, or write Linear_Depth in a resource of its own", pass.name)}
+			if use.resource == .Depth && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Depth, which only stages write; read it, or write Opaque_Depth in a resource of its own", pass.name)}
 			if use.resource == .Exposure && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Exposure, which the Output stage measures; read it", pass.name)}
 			if use.access == .Write && !custom_writable(use.resource) {
 				return fail(buffer, "render pipeline: custom pass %s writes %v, which a custom pass can only read; it may write Direct, Gi, Display, Taa, Generated or a resource of its own", pass.name, use.resource)
@@ -370,7 +382,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 	for &pass, at in plan.passes[:plan.pass_count] {
 		for use, u in pass.uses[:pass.use_count] {
 			if use.access != .Read || use.previous || use.resource == .Probes || use.resource == .Exposure || pass.optional[u] {continue}
-			if use.resource >= .Custom0 && plan.resources[custom_index(use.resource)].kept {continue}
+			if custom_resource(use.resource) && plan.resources[custom_index(use.resource)].kept {continue}
 			if plan_writer(plan, use.resource, at) < 0 {
 				return fail(buffer, "render pipeline: pass %d (%s) reads %v, which no pass before it writes; declare a pass that writes it earlier", at, plan_pass_name(&pass), use.resource)
 			}
@@ -394,7 +406,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 	for &pass, at in plan.passes[:plan.pass_count] {
 		if at not_in needed {continue}
 		for use in pass.uses[:pass.use_count] {
-			kept := use.resource >= .Custom0 && plan.resources[custom_index(use.resource)].kept
+			kept := custom_resource(use.resource) && plan.resources[custom_index(use.resource)].kept
 			if use.access == .Read && (use.previous || kept) {
 				if writer := plan_writer(plan, use.resource, plan.pass_count); writer >= 0 {needed += {writer}}
 			}
@@ -414,7 +426,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 		}
 		if plan.gi_given && .Indirect in seen {return fail(buffer, "render pipeline: custom pass %s writes Gi and the pipeline has the Indirect stage, which writes it too; leave the Indirect stage out to give Gi", plan_pass_name(&pass))}
 		for use in pass.uses[:pass.use_count] {
-			if use.resource < .Custom0 {continue}
+			if !custom_resource(use.resource) {continue}
 			index := custom_index(use.resource)
 			if plan.first_use[index] < 0 {plan.first_use[index] = place}
 			plan.last_use[index] = place
@@ -697,7 +709,7 @@ view_resource :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, resou
 	case .Normal:       return t.normal, 0
 	case .Emission:     return t.emission, 0
 	case .Motion:       return t.motion, 0
-	case .Linear_Depth: return t.linear_depth, 0
+	case .Opaque_Depth: return t.linear_depth, 0
 	case .Reflectance:  return t.surface, 0
 	case .Hiz:          return t.hiz[at], 0
 	case .Reactive:     return t.reactive, 0
@@ -710,7 +722,7 @@ view_resource :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, resou
 	case .Ldr:          return t.ldr, 0
 	case .Generated:    return t.generated, 0
 	}
-	if resource < .Custom0 {return 0, 0}
+	if !custom_resource(resource) {return 0, 0}
 	index := custom_index(resource)
 	if !plan.resources[index].history {at = 0}
 	own := &view.resources[index]

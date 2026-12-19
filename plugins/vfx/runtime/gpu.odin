@@ -1267,7 +1267,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
     }
     world_textures_make(sync,app.renderer)
     if pool.made && pool.stateful_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="particles shift",record=particles_shift,user=sync})}
-    erender.frame_node(app.renderer,{stage=.Simulate,name="particles simulate",uses={{resource=.Linear_Depth},{resource=.Normal},{resource=.Shadow_Atlas}},record=particles_simulate,user=sync})
+    erender.frame_node(app.renderer,{stage=.Simulate,name="particles simulate",uses={{resource=.Opaque_Depth},{resource=.Normal},{resource=.Shadow_Atlas}},record=particles_simulate,user=sync})
     if sync.world_texture_count>0 || sync.world_shown.names!={} {erender.frame_node(app.renderer,{stage=.Mask,name="vfx world textures",record=world_textures_frame,user=sync})}
     erender.frame_node(app.renderer,{stage=.Gbuffer,name="particles meshes",record=particles_meshes,user=sync})
     // The G-buffer of each view needs the targets those meshes write.
@@ -1278,9 +1278,9 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
             erender.frame_gbuffer_mesh(app.renderer,choice.handle,s.desc.material)
         }
     }
-    erender.frame_node(app.renderer,{stage=.Blend,name="particles volumes",uses={{resource=.Linear_Depth},{resource=.Glass_Depth}},record=particles_volumes,user=sync})
-    erender.frame_node(app.renderer,{stage=.Blend,name="particles sprites",uses={{resource=.Linear_Depth},{resource=.Glass_Depth}},record=particles_sprites,user=sync})
-    if pool.views {erender.frame_node(app.renderer,{stage=.Effect,name="particles sprites",uses={{resource=.Linear_Depth},{resource=.Glass_Depth}},record=particles_sprites,user=sync})}
+    erender.frame_node(app.renderer,{stage=.Blend,name="particles volumes",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_volumes,user=sync})
+    erender.frame_node(app.renderer,{stage=.Blend,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})
+    if pool.views {erender.frame_node(app.renderer,{stage=.Effect,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})}
     return true
 }
 
@@ -1336,7 +1336,7 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
 simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Params) {
     pool,p:=&sync.pool,&sync.pipelines
     params:=input^
-    erender.pass_resource(pass,7,.Linear_Depth)
+    erender.pass_resource(pass,7,.Opaque_Depth)
     erender.pass_resource(pass,8,.Normal)
     // An interval of the profiler per kind of pass, each to the next mark: those of the first
     // step, then the steps after it together.
@@ -1388,7 +1388,7 @@ simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Pa
         erender.pass_timestamp(pass,"particle light")
         erender.pass_resource(pass,7,.Shadow_Atlas)
         particle_work(sync,pass,&survivors,all,.Lit,p.light,0)
-        erender.pass_resource(pass,7,.Linear_Depth)
+        erender.pass_resource(pass,7,.Opaque_Depth)
         erender.pass_timestamp(pass,"particle show")
     }
     // Late events join the surviving particles before the draw list is built.
@@ -1777,8 +1777,8 @@ sprites_bind :: proc(pass:^erender.Pass,sync:^Particle_Sync) -> (state:erender.B
     pool_bind_frame(pass,sync)
     erender.pass_buffer(pass,3,pool_buffer(pool,.Lists))
     erender.pass_buffer(pass,9,pool_buffer(pool,.Data))
-    erender.pass_resource(pass,7,.Linear_Depth)
-    erender.pass_resource(pass,8,.Glass_Depth)
+    erender.pass_resource(pass,7,.Opaque_Depth)
+    erender.pass_resource(pass,8,.Water_Depth)
     state=pool_buffer(pool,.State)
     erender.pass_buffer(pass,2,state)
     return

@@ -791,7 +791,7 @@ water_render :: proc(
         render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_ripple_caustics",name="water ripple focus"}),
     }
     if state.wet && state.pipelines[0]!=0 && state.pipelines[1]!=0 {render.frame_node(app.renderer,{stage=.Lit,name="water under",uses={
-        {resource=.Image,access=.Write},{resource=.Linear_Depth},{resource=.Direct},{resource=.Albedo},{resource=.Normal},
+        {resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Direct},{resource=.Albedo},{resource=.Normal},
         {resource=state.textures[.Caustics],access=.Write},{resource=state.textures[.Ripple_Focus],access=.Write},
     },record=under_record,user=state})}
     // Over the glass: the line of a surface the near plane may cross.
@@ -912,7 +912,7 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
     }
     render.pass_resource(pass,0,.Image)
     render.pass_resource(pass,1,pattern.resource)
-    render.pass_resource(pass,2,.Linear_Depth)
+    render.pass_resource(pass,2,.Opaque_Depth)
     render.pass_resource(pass,3,.Direct)
     render.pass_resource(pass,5,.Albedo)
     render.pass_resource(pass,7,.Normal)

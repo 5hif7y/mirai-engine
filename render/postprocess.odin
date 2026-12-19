@@ -61,7 +61,7 @@ postprocess_next :: proc(r:^Renderer,t:^Targets,current:rhi.Texture,after:bool)-
 // records its GPU time by its side and its place in the list ("postprocess hdr 1").
 postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
     r,cmd,t:=p.r,p.cmd,p.t
-    depth,_:=pass_resource_of(p,.Linear_Depth,false)
+    depth,_:=pass_resource_of(p,.Opaque_Depth,false)
     normal,_:=pass_resource_of(p,.Normal,false)
     mask,_:=pass_resource_of(p,.Highlight,false)
     // The mask holds this frame only when the frame outlined something.

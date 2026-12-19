@@ -165,7 +165,7 @@ lens_render :: proc(
 @(private)
 lens_node :: proc(renderer:^render.Renderer,state:^Lens_Gpu) -> bool {
     names:=LENS_TEXTURE_NAMES
-    uses:=[len(Lens_Texture)+4]render.Render_Use{0={resource=.Image},1={resource=.Image_Next,access=.Write},2={resource=.Linear_Depth},3={resource=.Motion}}
+    uses:=[len(Lens_Texture)+4]render.Render_Use{0={resource=.Image},1={resource=.Image_Next,access=.Write},2={resource=.Opaque_Depth},3={resource=.Motion}}
     for &texture,at in state.textures {
         texture=render.resource_declare(renderer,names[at])
         if texture==.None {return false}
@@ -255,7 +255,7 @@ lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,wid
         if ok,_:=render.pass_texture_shape(pass,desc);!ok {return false}
     }
     render.pass_resource(pass,0,.Image)
-    render.pass_resource(pass,1,.Linear_Depth)
+    render.pass_resource(pass,1,.Opaque_Depth)
     render.pass_resource(pass,2,layer.resource)
     if !dispatch(pass,state.pipelines[.Dof_Prefilter],params,groups(half_width),groups(half_height)) {return false}
     render.pass_resource(pass,0,layer.resource)
@@ -270,7 +270,7 @@ lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,wid
     render.pass_resource(pass,0,.Image)
     if !render.pass_resource(pass,1,.Image_Next) {return false}
     render.pass_resource(pass,2,layer.resource)
-    render.pass_resource(pass,3,.Linear_Depth)
+    render.pass_resource(pass,3,.Opaque_Depth)
     params.target=params.image
     return dispatch(pass,state.pipelines[.Dof_Apply],params,groups(width),groups(height))
 }
@@ -292,7 +292,7 @@ lens_motion :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,share:f
         if ok,_:=render.pass_texture_shape(pass,desc);!ok {return false}
     }
     render.pass_resource(pass,0,.Motion)
-    render.pass_resource(pass,1,.Linear_Depth)
+    render.pass_resource(pass,1,.Opaque_Depth)
     render.pass_resource(pass,2,tiles.resource)
     if !dispatch(pass,state.pipelines[.Motion_Tiles],params,tiles_x,tiles_y) {return false}
     render.pass_resource(pass,0,tiles.resource)
@@ -301,7 +301,7 @@ lens_motion :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,share:f
     render.pass_resource(pass,0,.Image)
     if !render.pass_resource(pass,1,.Image_Next) {return false}
     render.pass_resource(pass,2,.Motion)
-    render.pass_resource(pass,3,.Linear_Depth)
+    render.pass_resource(pass,3,.Opaque_Depth)
     render.pass_resource(pass,4,neighbors.resource)
     params.target=params.image
     return dispatch(pass,state.pipelines[.Motion_Blur],params,groups(width),groups(height))

@@ -38,7 +38,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	{
 		full: Render_Plan
 		plan_compile(&full, {passes = standard_pipeline_passes(.Full)}, buffer[:])
-		want := []Render_Use{{.Normal, .Read, false}, {.Linear_Depth, .Read, false}, {.Motion, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
+		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Depth, .Read, false}, {.Gi, .Write, false}}
 		for &pass in full.passes[:full.pass_count] {
 			if pass.stage == .Indirect {testing.expectf(t, slice.equal(pass.uses[:pass.use_count], want), "the Indirect stage uses %v", pass.uses[:pass.use_count])}
 		}
@@ -544,7 +544,7 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	testing.expect_value(t, resource_declare(r, ""), Render_Resource.None)
 	Case :: struct {stage: Frame_Stage, use: Render_Use, valid: bool}
 	cases := [?]Case{
-		{.Lit, {resource = .Linear_Depth}, true},
+		{.Lit, {resource = .Opaque_Depth}, true},
 		{.Gbuffer, {resource = .Shadow_Atlas}, true},
 		{.Lit, {resource = .Normal, access = .Write}, false},
 		{.Lit, {resource = .Direct, previous = true}, false},
@@ -561,6 +561,15 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Lit, {resource = .Taa}, false},
 		{.Lit, {resource = .Custom0}, false},
 		{.Lit, {resource = .None}, false},
+		{.Post, {resource = .Albedo}, false},
+		{.Post, {resource = .Emission}, false},
+		{.Lit, {resource = .Albedo}, true},
+		{.Post, {resource = .Water_Depth}, true},
+		{.Gbuffer, {resource = .Water_Depth}, false},
+		{.Post, {resource = .Reactive}, true},
+		{.Blend, {resource = .Reactive}, false},
+		{.Lit, {resource = .Glass}, false},
+		{.Post, {resource = .Change}, false},
 	}
 	record :: proc(s: ^Stage_Pass, user: rawptr) {}
 	for c in cases {
@@ -571,7 +580,7 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		r.node_count = 0
 	}
 	many: [RENDER_USE_CAPACITY + 1]Render_Use
-	for &use in many {use.resource = .Linear_Depth}
+	for &use in many {use.resource = .Opaque_Depth}
 	testing.expect(t, node_uses_valid(r, .Lit, "test", many[:RENDER_USE_CAPACITY]) && !node_uses_valid(r, .Lit, "test", many[:]))
 	// Asked again, a node is asked once; its uses are kept.
 	uses := []Render_Use{{resource = .Image, access = .Write}, {resource = shared, access = .Write}}

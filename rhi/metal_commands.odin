@@ -50,6 +50,7 @@ Command_List :: struct {
 	cull:             MTL.CullMode, // of cmd_set_cull, in place of the pipeline's while cull_set
 	cull_set:         bool,
 	slots:            [MAX_BINDING_SLOTS]Slot_Binding,
+	access_log:       ^Access_Log, // cmd_access_log
 	dirty:            Mtl_Slots, // slots to apply to the current encoder
 	table:            Shader_Stages, // stages of the current encoder that have the texture table
 	index_buffer:     Buffer,
@@ -270,6 +271,7 @@ mtl_store_action :: proc "contextless" (op: Store_Op) -> MTL.StoreAction {
 cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 	d := c.device
 	assert(!c.in_render_pass, "rhi: nested render pass")
+	access_note_pass(c, desc)
 	mtl_end_encoder(c)
 	rpd := MTL.RenderPassDescriptor.alloc()->init()
 	defer mtl_release(rpd)
@@ -499,6 +501,7 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 	for slot, i in p.slots {
 		if slot.used && !c.slots[i].set {set_error(d, "pipeline %s: slot %d is not bound", p.name, i); return false}
 	}
+	access_note_bound(c)
 	if compute {
 		hazard_dispatch(c)
 		encoder := mtl_compute_encoder(c)
@@ -725,6 +728,7 @@ mtl_words :: proc(c: ^Command_List, source, target: Buffer, params: Words_Params
 
 // On macOS blit buffer copies need 4-byte aligned offsets and sizes.
 cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buffer, dst_offset: u64, size: u64) {
+	access_note(c, 0, src, false); access_note(c, 0, dst, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	s := pool_get(&d.buffers, base.Handle(src))
@@ -739,6 +743,7 @@ cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buf
 
 // Sets every byte of the range to value: Metal fills bytes, not words.
 cmd_fill_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64, size: u64, value: u8) {
+	access_note(c, 0, buffer, true)
 	assert(!c.in_render_pass)
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil || size == 0 || offset >= b.size {return}
@@ -753,6 +758,7 @@ cmd_fill_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64, size: u64
 // Copies tightly packed rows from a buffer into a region of one mip of a
 // texture (texture_region_resolve), layer after layer: each one a slice.
 cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Texture, mip: u32 = 0, region := Texture_Region{}) {
+	access_note(c, 0, src, false); access_note(c, dst, 0, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	b := pool_get(&d.buffers, base.Handle(src))
@@ -775,6 +781,7 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 
 // Copies mip 0 into a buffer as tightly packed rows, slice after slice of a 3D texture.
 cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, dst_offset: u64) {
+	access_note(c, src, 0, false); access_note(c, 0, dst, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	t := pool_get(&d.textures, base.Handle(src))
@@ -793,6 +800,7 @@ cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, 
 // the sRGB encodings of the two. What it copies between: texture_copy_problem;
 // neither is the image of the swapchain.
 cmd_copy_texture :: proc(c: ^Command_List, src: Texture, dst: Texture, src_mip: u32 = 0, dst_mip: u32 = 0, mips: u32 = 1) {
+	access_note(c, src, 0, false); access_note(c, dst, 0, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	s := pool_get(&d.textures, base.Handle(src))

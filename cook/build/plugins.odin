@@ -139,19 +139,18 @@ plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocato
 // plugins nobody is editing go into one library per part, a group: every
 // runtime part in one and every editor part in another. The hot plugins,
 // those that depend on them and those of the project keep a library per
-// part, so that an edit compiles its part alone and links what depends on it
-// again. A group is never swapped: an edit inside it makes that plugin hot
-// and the group builds once without it (plugins_seen says when it goes back).
+// part, so that a change inside a procedure compiles its part alone. An edit
+// to a grouped plugin builds the group once without it.
 // seen: what to keep for the next build (plugins_seen_write); nil outside dev.
 plugin_libraries_built :: proc(p:^project.Project,dev:bool,allocator:=context.allocator,parsed:^Parsed=nil) -> (libraries:[]Plugin_Library,seen:[]Plugin_Seen) {
 	list:=plugin_libraries(p,dev,allocator,parsed)
 	if !dev || len(list)==0 {return list,nil}
-	seen=plugins_seen(p,list,plugins_seen_read(p.root,plugins_mode(p,dev),context.temp_allocator),allocator)
-	hot:=make([dynamic]string,context.temp_allocator)
+	seen=plugins_seen(p,list,plugins_seen_read(p,context.temp_allocator),allocator)
+	seeds:=make([dynamic]string,context.temp_allocator)
 	for s in seen {
-		if s.hot {append(&hot,s.name)}
+		if s.recent!=0 {append(&seeds,s.name)}
 	}
-	return plugins_group(p,list,hot[:],allocator),seen
+	return plugins_group(p,list,plugins_hot(p,seeds[:],context.temp_allocator),allocator),seen
 }
 
 // What a build saw of the sources of an active engine plugin (its non-test
@@ -160,20 +159,20 @@ plugin_libraries_built :: proc(p:^project.Project,dev:bool,allocator:=context.al
 Plugin_Seen :: struct {
 	name:            string,
 	listing,content: u64,
-	hot:             bool,
+	recent:          int, // 1 for the last direct edit, 2 for the previous plugin, 0 otherwise
 }
 
-// Which plugins are hot, from what the last build saw (before) and the
-// sources now. Whatever the files are versioned with: a plugin whose content
-// changed since the last build is hot; while every plugin that changes is
-// already hot, the hot ones stay so (also one whose edit was undone); when
-// one outside them changes, the hot ones become those that changed in this
-// build, and the others go back into the group as it builds without the new
-// one. What depends on a hot plugin is hot too (plugins_hot). Without a last
-// build, none is. Ordered as p.active.
+// Switching between two plugins should not rebuild both groups at every
+// switch. Only direct edits use a place. The dependency closure can change
+// independently of those edits and is computed anew by plugins_hot.
+Plugin_Edits :: [2]string
+
+// A new plugin has no previous content and a removed one leaves no history.
+// Rewriting the same text changes only the listing. Undoing an edit counts.
 plugins_seen :: proc(p:^project.Project,list:[]Plugin_Library,before:[]Plugin_Seen,allocator:=context.allocator) -> []Plugin_Seen {
 	seen:=make([dynamic]Plugin_Seen,allocator)
-	was_hot,changed:=make([dynamic]string,context.temp_allocator),make([dynamic]string,context.temp_allocator)
+	previous:Plugin_Edits
+	changed:=make([dynamic]string,context.temp_allocator)
 	now:=time.to_unix_nanoseconds(time.now())
 	for index in p.active {
 		plugin:=&p.plugins[index]
@@ -201,22 +200,32 @@ plugins_seen :: proc(p:^project.Project,list:[]Plugin_Library,before:[]Plugin_Se
 		} else {
 			s.content,_=fingerprint(p.engine_root,"",nil,engine_sources(root,packages[:],listed_only=true))
 		}
-		if last.hot {append(&was_hot,s.name)}
+		if last.recent!=0 {previous[last.recent-1]=s.name}
 		if last.name!="" && last.content!=s.content {append(&changed,s.name)}
 		append(&seen,s)
 	}
-	hot:=plugins_hot(p,plugins_hot_seeds(was_hot[:],changed[:]),context.temp_allocator)
-	for &s in seen {s.hot=slice.contains(hot,s.name)}
+	recent:=plugins_hot_seeds(previous,changed[:])
+	for &s in seen {
+		for name,i in recent {
+			if name==s.name {s.recent=i+1}
+		}
+	}
 	return seen[:]
 }
 
-// The plugins hot by their own edits (plugins_seen): those that were, while
-// every plugin that changed is one of them; otherwise those that changed.
-plugins_hot_seeds :: proc(was_hot,changed:[]string) -> []string {
-	for name in changed {
-		if !slice.contains(was_hot,name) {return changed}
+// A larger batch is a bulk update. Keep it grouped instead of building
+// separate libraries for an arbitrary subset of it.
+plugins_hot_seeds :: proc(previous:Plugin_Edits,changed:[]string) -> (recent:Plugin_Edits) {
+	if len(changed)>len(recent) {return}
+	n:=copy(recent[:],changed)
+	for name in previous {
+		if n==len(recent) {break}
+		if name!="" && !slice.contains(recent[:n],name) {
+			recent[n]=name
+			n+=1
+		}
 	}
-	return was_hot
+	return
 }
 
 // The active engine plugins that keep a library per part: the seeds and every
@@ -240,34 +249,43 @@ plugins_hot :: proc(p:^project.Project,seeds:[]string,allocator:=context.allocat
 }
 
 // Where what the last build of a mode saw of the engine plugins is kept:
-// a line per plugin, "<hot> <listing> <content> <name>".
+// a line per plugin, "<recent> <listing> <content> <name>".
 @(private)
 plugins_seen_file :: proc(root,mode:string) -> string {
 	return project.path(plugins_folder(root,mode,context.temp_allocator),"seen",allocator=context.temp_allocator)
 }
 
 @(private)
-plugins_seen_read :: proc(root,mode:string,allocator:=context.allocator) -> []Plugin_Seen {
-	data,error:=os.read_entire_file(plugins_seen_file(root,mode),allocator)
+plugins_seen_header :: proc(p:^project.Project) -> string {
+	return fmt.tprintf("edits-2 %x\n",base.name_hash(p.engine_root))
+}
+
+@(private)
+plugins_seen_read :: proc(p:^project.Project,allocator:=context.allocator) -> []Plugin_Seen {
+	data,error:=os.read_entire_file(plugins_seen_file(p.root,plugins_mode(p,true)),allocator)
 	if error!=nil {return nil}
 	seen:=make([dynamic]Plugin_Seen,allocator)
-	text:=string(data)
+	header:=plugins_seen_header(p)
+	if !strings.has_prefix(string(data),header) {return nil}
+	text:=string(data)[len(header):]
 	for line in strings.split_lines_iterator(&text) {
 		fields:=strings.fields(line,context.temp_allocator)
 		if len(fields)!=4 {continue}
+		recent,ranked:=strconv.parse_int(fields[0],10)
 		listing,listed:=strconv.parse_u64_of_base(fields[1],16)
 		content,read:=strconv.parse_u64_of_base(fields[2],16)
-		if !listed || !read {continue}
-		append(&seen,Plugin_Seen{name=fields[3],listing=listing,content=content,hot=fields[0]=="1"})
+		if !ranked || recent<0 || recent>len(Plugin_Edits{}) || !listed || !read {continue}
+		append(&seen,Plugin_Seen{name=fields[3],listing=listing,content=content,recent=recent})
 	}
 	return seen[:]
 }
 
 @(private)
-plugins_seen_write :: proc(root,mode:string,seen:[]Plugin_Seen) -> bool {
+plugins_seen_write :: proc(p:^project.Project,seen:[]Plugin_Seen) -> bool {
 	b:=strings.builder_make(context.temp_allocator)
-	for s in seen {fmt.sbprintfln(&b,"%d %x %x %s",s.hot?1:0,s.listing,s.content,s.name)}
-	_,error:=write_changed(plugins_seen_file(root,mode),strings.to_string(b))
+	fmt.sbprint(&b,plugins_seen_header(p))
+	for s in seen {fmt.sbprintfln(&b,"%d %x %x %s",s.recent,s.listing,s.content,s.name)}
+	_,error:=write_changed(plugins_seen_file(p.root,plugins_mode(p,true)),strings.to_string(b))
 	return error==nil
 }
 

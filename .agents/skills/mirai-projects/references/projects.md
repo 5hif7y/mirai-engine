@@ -161,16 +161,17 @@ otherwise); the project library holds only the generated world.
 - **Groups (dev):** `plugin_libraries_built` puts the active engine plugins nobody edits into one
   library per part, `plugin-plugins-group-runtime` and `plugin-plugins-group-editor`, with their
   packages and outside needs sorted (one library whatever order a project names its plugins in;
-  worktrees share it through the cache). Hot plugins keep one library per part (`plugins_seen`,
-  any version control or none): a plugin whose non-test `.odin` content changed since the last
-  build becomes hot, and the hot ones stay hot (an undone edit too) until a plugin outside them
-  changes; then the hot set is what changed in that build and the rest rejoin as the group
-  builds without it. Every plugin depending on a hot one is hot (`plugins_hot`). What each
-  build saw is in `plugins/<opt>/seen` (listing first, content when the listing moved). Project
-  plugins, `game/` and `editor/` always keep their own. No setting; a group is never swapped;
-  outside dev every part keeps its library. The project keeps one library per family. When packages
-  move between libraries (`plugins/<opt>/cut`), standing libraries write their declarations
-  again, and a successful build removes libraries of families that left the cut.
+  worktrees share it through the cache). The two most recently edited engine plugins keep
+  separate libraries per part. A change to non-test `.odin` content counts, including an undo.
+  A third plugin replaces the less recent one. Editing more than two plugins in a single
+  build clears the pair. Every dependent stays separate without taking a place
+  (`plugins_hot`). The project records edits and source listings in `plugins/<opt>/seen`.
+  A different engine root starts fresh. Newly activated plugins start cold. Changes to core
+  or gameplay leave the pair alone. Project plugins, `game/` and `editor/` always keep their
+  own libraries. Outside dev every part keeps its library. The project keeps one library per
+  family. When packages move between libraries (`plugins/<opt>/cut`), standing libraries write
+  their declarations again, and a successful build removes libraries of families that left
+  the cut.
 
 - **Naming & staging:** Published to `project.PLUGIN_LIBRARIES` as
   `plugin|project-<name>-<part>-<opt>-<hash>` (old copies delete once unloaded). The hash is of

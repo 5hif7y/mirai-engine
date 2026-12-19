@@ -429,6 +429,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     for folder in folders {
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return .Write_Failed}
     }
+    if desc.dev && len(seen)==0 && !plugins_seen_write(p,nil) {return .Write_Failed}
     if len(job.plugins)==0 {return .None}
     job.plugin_flags=plugin_flags(p,desc.dev,a)
     job.plugin_cache=ODIN_OS==.Windows || !p.manifest.build.debug
@@ -488,7 +489,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         }
         append(&job.plugin_queue,i)
     }
-    if len(seen)>0 && !plugins_seen_write(p.root,mode,seen) {return .Write_Failed}
+    if len(seen)>0 && !plugins_seen_write(p,seen) {return .Write_Failed}
     if moved {
         if !plugins_cut_write(p.root,mode,cut) {return .Write_Failed}
         job.plugins_moved=strings.clone(mode,a)

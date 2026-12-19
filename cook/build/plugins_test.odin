@@ -252,13 +252,15 @@ plugin_job_end :: proc(job:^Job) {
     virtual.arena_destroy(&job.arena)
 }
 
-// Makes every engine plugin of a project hot, as though each was being
-// edited: in dev each part keeps its library.
+// The fixtures have base_thing, its dependent middle, and optionally lone.
+// Editing base_thing leaves at most one cold plugin, so every part is separate.
 plugins_hot_all :: proc(t:^testing.T,p:^project.Project) {
     testing.expect(t,base.make_directory_all(plugins_folder(p.root,"minimal"))==nil)
     seen:=plugins_seen(p,plugin_libraries(p,true),nil)
-    for &s in seen {s.hot=true}
-    testing.expect(t,plugins_seen_write(p.root,"minimal",seen))
+    for &s in seen {
+        if s.name=="base_thing" {s.recent=1}
+    }
+    testing.expect(t,plugins_seen_write(p,seen))
 }
 
 // Every folder with sources under a part is a package of its library: it is
@@ -808,8 +810,7 @@ plugin_libraries_queue_the_longest_first_and_are_charged_their_last_peak :: proc
 
 // The hot plugins are those hot by their own edits and every one that depends
 // on them, however far; those of the project, which always keep their
-// libraries, are never named. Those hot by their own edits stay so while every
-// plugin that changes is one of them, and become those that changed otherwise.
+// libraries, are never named.
 @(test)
 the_hot_plugins_are_the_changed_ones_and_what_depends_on_them :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
@@ -848,19 +849,23 @@ the_hot_plugins_are_the_changed_ones_and_what_depends_on_them :: proc(t:^testing
         hot:=plugins_hot(&p,c.seeds)
         testing.expectf(t,slice.equal(hot,c.hot),"%v: %v, not %v",c.seeds,hot,c.hot)
     }
-    Seeds :: struct {was_hot,changed,seeds:[]string}
+    Seeds :: struct {before:Plugin_Edits,changed:[]string,seeds:Plugin_Edits}
     seeds:=[]Seeds{
-        {nil,nil,nil},
-        {nil,{"a"},{"a"}},
-        {{"a"},nil,{"a"}},
-        {{"a"},{"a"},{"a"}},
-        {{"a","b"},{"b"},{"a","b"}},
-        {{"a"},{"b"},{"b"}},
-        {{"a"},{"a","b"},{"a","b"}},
+        {{},nil,{}},
+        {{},{"a"},{"a",""}},
+        {{"a",""},nil,{"a",""}},
+        {{"a",""},{"b"},{"b","a"}},
+        {{"b","a"},{"b"},{"b","a"}},
+        {{"b","a"},{"a"},{"a","b"}},
+        {{"a","b"},{"c"},{"c","a"}},
+        {{"","a"},{"c"},{"c","a"}},
+        {{"","a"},nil,{"a",""}},
+        {{"b","a"},{"c","d"},{"c","d"}},
+        {{"a","b"},{"a","b","c"},{}},
     }
     for c in seeds {
-        got:=plugins_hot_seeds(c.was_hot,c.changed)
-        testing.expectf(t,slice.equal(got,c.seeds),"%v then %v: %v, not %v",c.was_hot,c.changed,got,c.seeds)
+        got:=plugins_hot_seeds(c.before,c.changed)
+        testing.expectf(t,got==c.seeds,"%v then %v: expected %v, got %v",c.before,c.changed,c.seeds,got)
     }
 }
 
@@ -907,16 +912,77 @@ libraries_text :: proc(list:[]Plugin_Library) -> string {
 libraries_planned :: proc(t:^testing.T,p:^project.Project) -> []Plugin_Library {
     testing.expect(t,base.make_directory_all(plugins_folder(p.root,"minimal"))==nil)
     built,seen:=plugin_libraries_built(p,true)
-    testing.expect(t,plugins_seen_write(p.root,"minimal",seen))
+    testing.expect(t,plugins_seen_write(p,seen))
     return built
+}
+
+@(test)
+plugin_edit_history_tracks_only_active_plugins_of_the_same_engine :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"plugin-edit-history")
+    if folder=="" {return}
+    engine,game,ok:=grouped_engine_write(t,folder,`"middle", "lone"`)
+    if !ok {return}
+    _,_=fixture_write(t,folder,{{"game/game/play.odin","package game\n"}})
+    p,problem:=project.open(game,engine)
+    if !testing.expect_value(t,problem.code,project.Error_Code.None) {return}
+    change :: proc(t:^testing.T,path:string) {
+        src,err:=os.read_entire_file(path,context.temp_allocator)
+        if !testing.expect(t,err==nil,path) {return}
+        testing.expect(t,os.write_entire_file(path,fmt.tprintf("%s\n// edit\n",string(src)))==nil,path)
+    }
+    plan :: proc(t:^testing.T,p:^project.Project,expected:Plugin_Edits) -> u64 {
+        libs:=libraries_planned(t,p)
+        got:Plugin_Edits
+        for s in plugins_seen_read(p) {
+            if s.recent!=0 {got[s.recent-1]=s.name}
+        }
+        testing.expectf(t,got==expected,"expected recent edits %v, got %v",expected,got)
+        return plugins_cut(libs)
+    }
+    lone:=project.path(engine,"plugins/lone/runtime/lone.odin")
+    middle:=project.path(engine,"plugins/middle/runtime/middle.odin")
+    base_part:=project.path(engine,"plugins/base_thing/runtime/base.odin")
+    cold:=plan(t,&p,{})
+    change(t,lone)
+    _=plan(t,&p,{"lone",""})
+    change(t,middle)
+    pair:=plan(t,&p,{"middle","lone"})
+    for path in ([]string{project.path(game,"game/play.odin"),project.path(engine,"core/data.odin")}) {
+        change(t,path)
+        testing.expect_value(t,plan(t,&p,{"middle","lone"}),pair)
+    }
+    change(t,lone)
+    testing.expect_value(t,plan(t,&p,{"lone","middle"}),pair)
+    change(t,base_part)
+    _=plan(t,&p,{"base_thing","lone"})
+    // Middle follows base_thing. Removing both leaves just the edited lone.
+    only_lone:=p
+    only_lone.active=p.active[2:]
+    _=plan(t,&only_lone,{"lone",""})
+    change(t,middle)
+    _=plan(t,&p,{"lone",""})
+    for path in ([]string{base_part,middle,lone}) {change(t,path)}
+    testing.expect_value(t,plan(t,&p,{}),cold)
+    change(t,middle)
+    _=plan(t,&p,{"middle",""})
+    // The other checkout has the same plugin names, but its files are unrelated.
+    other_folder:=base.test_folder(t,"plugin-edit-history-other")
+    if other_folder=="" {return}
+    other_engine,_,written:=grouped_engine_write(t,other_folder,`"middle", "lone"`)
+    if !written {return}
+    other,other_problem:=project.open(game,other_engine)
+    if !testing.expect_value(t,other_problem.code,project.Error_Code.None) {return}
+    testing.expect_value(t,len(plugins_seen_read(&other)),0)
+    testing.expect_value(t,plan(t,&other,{}),cold)
 }
 
 // In dev, the engine plugins nobody edits build as one library per part, with
 // what they compile against outside it, whatever the sources are versioned
 // with (here Kai). One whose sources change between builds keeps its parts,
-// and so do those that depend on it, until a plugin that was not hot changes:
-// then the others go back into the group. A test, or a file written again as
-// it was, changes nothing, and a part alone is not grouped. A group is named
+// and so do those that depend on either of the two most recent edits.
+// A test, or a file written again as it was, changes nothing, and a part
+// alone is not grouped. A group is named
 // by what it is built from, whatever order the project names its plugins in.
 @(test)
 the_plugins_nobody_edits_build_as_one_library_per_part :: proc(t:^testing.T) {
@@ -933,7 +999,7 @@ the_plugins_nobody_edits_build_as_one_library_per_part :: proc(t:^testing.T) {
     GROUP_EDITOR :: "plugin-plugins-group-editor base_thing/editor,lone/editor"
     MIDDLE_HOT :: "plugin-plugins-group-runtime base_thing/runtime,lone/runtime\nplugin-middle-runtime middle/runtime\n"+GROUP_EDITOR
     BASE_HOT :: "plugin-lone-runtime lone/runtime\nplugin-base_thing-runtime base_thing/runtime\nplugin-middle-runtime middle/runtime\nplugin-lone-editor lone/editor\nplugin-base_thing-editor base_thing/editor"
-    LONE_HOT :: "plugin-plugins-group-runtime base_thing/runtime,middle/runtime\nplugin-lone-runtime lone/runtime\nplugin-base_thing-editor base_thing/editor\nplugin-lone-editor lone/editor"
+    PAIR_HOT :: "plugin-base_thing-runtime base_thing/runtime\nplugin-middle-runtime middle/runtime\nplugin-lone-runtime lone/runtime\nplugin-base_thing-editor base_thing/editor\nplugin-lone-editor lone/editor"
     Step :: enum {Edit,Undo,Rewrite}
     Case :: struct {step:Step,file,libraries:string}
     cases:=[]Case{
@@ -942,11 +1008,13 @@ the_plugins_nobody_edits_build_as_one_library_per_part :: proc(t:^testing.T) {
         {.Rewrite,"plugins/lone/runtime/lone.odin",GROUP_RUNTIME+"\n"+GROUP_EDITOR},
         {.Edit,"plugins/middle/runtime/middle.odin",MIDDLE_HOT},
         {.Edit,"plugins/middle/runtime/middle.odin",MIDDLE_HOT},
-        // Undone, it stays hot until another plugin changes.
+        // Undo counts as an edit. Editing middle again promotes it ahead of base_thing.
         {.Undo,"plugins/middle/runtime/middle.odin",MIDDLE_HOT},
         {.Edit,"plugins/base_thing/editor/tool.odin",BASE_HOT},
         {.Edit,"plugins/middle/runtime/middle.odin",BASE_HOT},
-        {.Edit,"plugins/lone/runtime/lone.odin",LONE_HOT},
+        {.Edit,"plugins/lone/runtime/lone.odin",PAIR_HOT},
+        {.Edit,"plugins/middle/runtime/middle.odin",PAIR_HOT},
+        {.Edit,"plugins/lone/editor/tool.odin",PAIR_HOT},
     }
     for c,at in cases {
         if c.file!="" {
@@ -1006,10 +1074,9 @@ plugin_library_hashes_any :: proc(p:^project.Project,libraries:[]Plugin_Library,
     return hash
 }
 
-// A plugin that starts changing leaves the group, which builds once without it,
-// and stays out of it, also when its change is undone, until another plugin
-// changes: then it goes back in and the other leaves. Going back to a cut built
-// before takes its libraries from the cache. Each time the declarations of its
+// The two edited plugins stay separate while switching between them. A plugin
+// deactivated and added again starts cold. Going back to a cut built before
+// takes its libraries from the cache. Each time the declarations of its
 // packages name the library they are in, also when that library stood from
 // before, and the project keeps one library of each family it links.
 @(test)
@@ -1106,20 +1173,25 @@ a_plugin_that_changes_leaves_the_group_and_goes_back :: proc(t:^testing.T) {
     testing.expect_value(t,undone.group,hot.group)
     testing.expect_value(t,undone.compiled,1)
 
-    // Another plugin changes: middle goes back into the group and lone leaves it.
+    // A second plugin changes. Both stay out and each remaining part stands alone.
     testing.expect(t,os.write_entire_file(lone_path,strings.concatenate({string(lone),"\nmore :: proc() -> i32 {return 2}\n"}))==nil)
     switched,switched_ok:=build(t,&p,compiler,"play-d")
     if !switched_ok {return}
-    testing.expect_value(t,fmt.tprint(switched.families),`["plugin-plugins-group-runtime", "plugin-lone-runtime", "plugin-base_thing-editor", "plugin-lone-editor"]`)
-    testing.expect(t,strings.contains(named(&p,"middle/runtime"),switched.group),"middle is declared in the group again")
+    testing.expect_value(t,fmt.tprint(switched.families),`["plugin-base_thing-runtime", "plugin-middle-runtime", "plugin-lone-runtime", "plugin-base_thing-editor", "plugin-lone-editor"]`)
+    testing.expect(t,strings.contains(named(&p,"middle/runtime"),"plugin-middle-runtime"))
+    testing.expect(t,strings.contains(named(&p,"lone/runtime"),"plugin-lone-runtime"))
 
-    // Undone, lone stays out; then middle changes as in play-b, and that cut
-    // comes back with nothing compiled: the runtime libraries from the cache,
-    // the editor group linked again from its objects.
+    // Undoing lone keeps the same cut.
     testing.expect(t,os.write_entire_file(lone_path,lone)==nil)
     lone_undone,lone_undone_ok:=build(t,&p,compiler,"play-e")
     if !lone_undone_ok {return}
     testing.expect_value(t,fmt.tprint(lone_undone.families),fmt.tprint(switched.families))
+    // Disable lone for one plan. When it returns cold and middle changes as in
+    // play-b, both runtime libraries come from the cache. The editor group
+    // links against them again from its objects.
+    without_lone:=p
+    without_lone.active=p.active[:2]
+    _=libraries_planned(t,&without_lone)
     testing.expect(t,os.write_entire_file(middle_path,middle_changed)==nil)
     again,again_ok:=build(t,&p,compiler,"play-f")
     if !again_ok {return}
@@ -1130,5 +1202,5 @@ a_plugin_that_changes_leaves_the_group_and_goes_back :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(named(&p,"middle/runtime"),"plugin-middle-runtime"),"middle is declared in its own library again")
     testing.expect(t,plugins_current(&p,compiler,true,.Dev))
     testing.expect(t,os.write_entire_file(lone_path,strings.concatenate({string(lone),"\n"}))==nil)
-    testing.expect(t,!plugins_current(&p,compiler,true,.Dev),"a plugin out of the hot ones changes the cut")
+    testing.expect(t,!plugins_current(&p,compiler,true,.Dev),"a new edit of lone changes the cut")
 }

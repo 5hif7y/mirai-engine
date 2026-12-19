@@ -43,11 +43,9 @@ Rules:
   document.
 - An editor package cannot ask for the `game` loop or receive editor types in a `fixed` function:
   the generator rejects it. What lasts between editing and Play lives in `World` components.
-- Each part of an active engine plugin is compiled once into its own library
-  ([plugin libraries](../../mirai-projects/references/projects.md#plugin-libraries)): a game
-  change does not recompile the plugins, and a change in a plugin recompiles that library (and the
-  ones that depend on its declarations) and restarts the editor. Project plugins are compiled with
-  the project library, and the shipped game compiles all of them from their sources.
+- In development the build groups unedited engine plugins by part and keeps the last two
+  edited plugins and their dependents separate. This is independent of which plugins the
+  project selects. See [plugin libraries](../../mirai-projects/references/projects.md#plugin-libraries).
 - Each library has its own type table: the engine does not find with `type_info_of` the `typeid`
   of a type that a plugin declares. A `typeid` crosses libraries to be compared; what the engine
   walks by reflection (rows, values, schemas) it receives as `^runtime.Type_Info`
@@ -62,6 +60,8 @@ Rules:
   [manifests](../../mirai-projects/references/projects.md#manifests).
 - A plugin that only joins two others is `automatic`: it is enabled by itself when its
   dependencies are there, and neither of the two knows the other.
+- The picker lists explicit choices. Dependencies and automatic integrations need no action.
+  For diagnostics, use `mirai rpc project.get detail=true` or `mirai rpc describe <plugin>`.
 - A plugin imports only its `dependencies` and theirs: the generator rejects any other import and
   names the dependency to declare. Those that use physics name `physics`, which is also what
   breaks things; only what works on `Destructible` entities names `destruct`.

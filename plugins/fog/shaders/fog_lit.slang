@@ -1,0 +1,158 @@
+// The light of the cells of the grid (fog.fog_record), after their medium and
+// the blocks the eye sees (fog_medium.comp, fog_blocks.comp), neither tracing
+// a ray. fog_lit_cut.comp, with FOG_LIT_CUT, runs first, in the blocks a light
+// with shadows reaches: the cut of their tree at a cell as if nothing stood in
+// their way, times what of them fog_rays.comp found reaches the cells around
+// it. fog_lit.comp then lights every block the eye sees, adding that, and gives
+// none to the others. A cell takes, for each metre of what its medium
+// scatters, the light of the sun at one of eight places of it over eight
+// frames, by the maps of the view (where the view drew none, by the rays of
+// fog_rays.comp); the light around, by one read of the probes for both sides;
+// the local lights without shadows from the lists of the grid of the lights
+// and those an extension writes from their own grid. It keeps fog.HISTORY of
+// what the frame before found where it was, and nothing in a block where what
+// lights it changed, which takes four places of the sun as a miss does. Wisps
+// take its light as they drift, with no trail: their medium is of this frame
+// (fog_integrate).
+#define SUN_SHADOW_SLOT SLOT_PASS5
+#define MIRAI_NO_SHADOW_RAYS
+#include "media.slang"
+#include <extension_hooks.slang>
+#include "light_lists.slang"
+#define FOG_VOLUMES_SLOT SLOT_PASS2
+#define FOG_DEPTH
+#define FOG_HISTORY
+[[vk::binding(SLOT_PASS1, 0)]] Texture3D<float4> light_before : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float> depth_before : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+#include "fog_cells.slang"
+#define MIRAI_GROUP_X 4
+#define MIRAI_GROUP_Y 4
+#define MIRAI_GROUP_Z 4
+
+// rgb the light towards the eye for each unit of fog_amount of the medium
+// there, times a: 1 where there is a medium the eye sees, 0 elsewhere.
+// fog_lit_cut leaves in rgb, for fog_lit, the light of the lights with
+// shadows in the cells of a block one reaches.
+[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> light_now : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+[[vk::binding(SLOT_PASS3, 0)]] Texture3D<uint> blocks : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+// fog_rays.comp, at a cell for each 2 x 2 x 2 of these.
+[[vk::binding(SLOT_PASS4, 0)]] Texture3D<float4> rays : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
+
+// What fog_rays found around a cell: x the share of the light of the lights
+// with shadows their rays let through, y what of the sun reaches it; 1 where
+// it took none.
+float2 fog_rays_read(uint3 id) {
+    float3 size = float3((fog.grid.xyz + 1u) / 2u) * 2.0;
+    float4 r = rays.SampleLevel(linear_sampler, (float3(id) + 0.5) / size, 0.0);
+    return float2(r.y > 1e-12 ? saturate(r.x / r.y) : 1.0, r.w > 1e-6 ? saturate(r.z / r.w) : 1.0);
+}
+
+// A cell of a block the eye sees: where it is, how wide, and its medium
+// without wisps (fog_medium).
+struct Fog_Lit_Cell {
+    float3 center;
+    float2 uv;
+    float3 eye_ray;
+    float width;
+    float4 mean;
+    float3 shafts, local_shafts, glow;
+    float g;
+    float amount; // fog_amount of what it scatters: 0 without a medium
+};
+
+Fog_Lit_Cell fog_lit_cell_of(uint3 id, uint word) {
+    Fog_Lit_Cell c;
+    uint volumes = word >> FOG_BLOCK_VOLUMES;
+    float depth;
+    c.center = fog_cell_center(id, c.uv, depth);
+    c.eye_ray = view_direction(c.uv);
+    float radius, footprint;
+    fog_cell_size(id, c.uv, depth, c.center, c.width, radius, footprint);
+    media_across = c.width;
+    media_set_froxel_filter(radius, c.width);
+    float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
+    fog_medium(c.center, fog_dry_at(c.center, volumes), footprint, position_from_depth(c.uv, near),
+               view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g);
+    c.amount = fog_amount(float4(c.mean.rgb + c.shafts, c.mean.a));
+    return c;
+}
+
+// Where in a cell its local lights are taken, the same each frame, as a
+// point of its medium.
+Shading fog_lit_lamps_at(uint3 id, Fog_Lit_Cell c) {
+    float2 at_uv;
+    float3 at = fog_cell_sample(id, fog_steady_offset(), at_uv);
+    return shading_medium(at, -view_direction(at_uv), c.g, c.width);
+}
+
+#ifdef FOG_LIT_CUT
+// The light of the lights with shadows of a cell for each unit of fog_amount
+// of its medium.
+float3 fog_cut_cell(uint3 id, uint word) {
+    Fog_Lit_Cell c = fog_lit_cell_of(id, word);
+    float3 local = c.mean.rgb + c.local_shafts;
+    if (!(c.amount > 0.0) || !any(local > 0.0)) return float3(0.0);
+    float3 lamps = direct_lighting(fog_lit_lamps_at(id, c), 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED);
+    return finite_or_zero(lamps * fog_rays_read(id).x * local / c.amount);
+}
+#else
+// The light of the sun a point of a medium scatters towards the eye: through
+// the bodies of media, by the maps of the view, or `traced` where the view
+// drew none, with the phase of the way it goes there.
+float3 fog_sun_at(float3 at, float3 eye_ray, float g, float traced) {
+    Sun_Through media = media_sun_media(at);
+    float seen = sun_shadow_seen(at, float3(0.0));
+    if (seen < 0.0) seen = traced;
+    return sun_light(at) * frame.sun_shares.y * media.beam * seen * media_phase(dot(eye_ray, media.toward), g);
+}
+
+// The light of a cell of a block the eye sees, for each unit of fog_amount
+// of its medium, times 1; none without a medium. cut: fog_lit_cut left the
+// light of the lights with shadows there.
+float4 fog_lit_cell(uint3 id, uint word, bool cut) {
+    Fog_Lit_Cell c = fog_lit_cell_of(id, word);
+    if (!(c.amount > 0.0)) return float4(0.0);
+    float3 scattered = c.mean.rgb + c.shafts;
+    float4 before;
+    bool held = fog_before(id, before) && before.a >= 0.99;
+    bool changed = (word & FOG_BLOCK_CHANGED) != 0u;
+    float3 light = render_units(c.glow);
+    if (fog_sun_lights() && any(scattered > 0.0)) {
+        float traced = fog_rays_read(id).y;
+        uint count = held && !changed ? 1u : FOG_SUN_POINTS;
+        float3 sun = float3(0.0);
+        [loop]
+        for (uint k = 0u; k < count; k++) {
+            float2 at_uv;
+            float3 at = fog_cell_sample(id, fog_sun_offset(k, count), at_uv);
+            sun += fog_sun_at(at, view_direction(at_uv), c.g, traced);
+        }
+        light += sun / float(count) * scattered;
+    }
+    if (any(c.mean.rgb > 0.0)) light += c.mean.rgb * media_around(c.center, -c.eye_ray);
+    float3 local = c.mean.rgb + c.local_shafts;
+    if ((word & FOG_BLOCK_LOCAL) != 0u && any(local > 0.0)) {
+        Shading s = fog_lit_lamps_at(id, c);
+        light += grid_lights_lighting(s, 0.0, grid_lights(s.position, fog.light_grid, fog.light_cells.xyz), LIGHT_SHARE_SCATTERED) * local;
+    }
+    float4 now = float4(light / c.amount, 1.0);
+    if (cut) now.rgb += light_now[id].rgb;
+    if (held && !changed) now = lerp(now, before, FOG_HISTORY_WEIGHT);
+    return float4(finite_or_zero(now.rgb), saturate(now.a));
+}
+#endif
+
+[shader("compute")]
+[numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID) {
+    uint word = blocks.Load(int4(int3(group), 0));
+    bool lit = (word & (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN)) == (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN);
+    bool cut = lit && (word & FOG_BLOCK_SHADOWED) != 0u && frame.light_nodes != 0u;
+    if (any(id.xy >= fog.grid.xy) || id.z >= fog.grid.z) return;
+#ifdef FOG_LIT_CUT
+    if (cut) light_now[id] = float4(fog_cut_cell(id, word), 0.0);
+#else
+    light_now[id] = lit ? fog_lit_cell(id, word, cut) : float4(0.0);
+#endif
+}

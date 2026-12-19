@@ -1381,6 +1381,12 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 #define LIGHTS_SCATTERED 16u
 #define LIGHTS_CHANGES 32u
 #define LIGHTS_THROUGH 64u
+// LIGHTS_SHADOWED: of the local lights, only those with shadows (the cut),
+// without those that cast none. LIGHTS_UNSHADOWED: each as if nothing stood
+// in its way, with no ray: what a pass that takes the shadows apart weighs
+// them by (the fog, at fewer points than it lights).
+#define LIGHTS_SHADOWED 128u
+#define LIGHTS_UNSHADOWED 256u
 
 // Whether any light of a tree that gives some of `share` reaches the sphere
 // (center, radius), without tracing shadow rays.
@@ -1638,7 +1644,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #ifndef MIRAI_NO_SHADOW_RAYS
         // Every shadow ray of the point in one call: the light of an
         // extension may go on beyond its gate along a second one.
-        bool traced = (SHADOW_RAYS || item > local_items && EXTENSION_RAYS) && (thin ? mapped < 1.0 : mapped < 0.0);
+        bool traced = (SHADOW_RAYS || item > local_items && EXTENSION_RAYS) && (which & LIGHTS_UNSHADOWED) == 0u && (thin ? mapped < 1.0 : mapped < 0.0);
         float3 from = origin;
         [loop]
         for (uint segment = 0u; segment < 2u && traced; segment++) {
@@ -1672,7 +1678,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #ifdef MIRAI_HOOK_LIGHTS
         known += extension;
 #endif
-        if (shadowless_lights_any()) {
+        if (shadowless_lights_any() && (which & LIGHTS_SHADOWED) == 0u) {
             float3 reflectance = s.diffuse;
 #ifndef MIRAI_LAMBERT_LIGHTING
             reflectance += specular_albedo(s);

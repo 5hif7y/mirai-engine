@@ -965,6 +965,13 @@ mtl_lay_passes :: proc "contextless" (spans: [][2]u64, bounds: [][2]u64) -> bool
 	return true
 }
 
+// Latency spans the entire buffer. Throughput charges the overlap with the
+// preceding buffer once, even when no pass counters are requested.
+@(private)
+mtl_frame_begin_seconds :: proc "contextless" (begun, ended, previous: f64) -> f64 {
+	return min(max(begun, previous), ended)
+}
+
 // The timings of the slot's completed command buffer, its passes laid end to
 // end by mtl_lay_passes. The first encoders may start while the frame before
 // still runs and wait for it: that stretch is the other frame's. Samples
@@ -986,7 +993,7 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	previous := d.timing_previous_end
 	if ended > begun && begun > 0 {
 		present_latency(d, f.begun_ns, f.submitted_ns, i64((ended - begun) * 1e9))
-		d.timing_previous_end = ended
+		d.timing_previous_end = max(previous, ended)
 	}
 	cpu, gpu: MTL.Timestamp
 	MTL.Device_sampleTimestamps(d.device, &cpu, &gpu)
@@ -1036,12 +1043,11 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 		return
 	}
 	// The command buffer's times are seconds of the host clock the CPU timestamps count in.
-	start_seconds := MTL.CommandBuffer_GPUStartTime(f.cmd)
-	end_seconds := MTL.CommandBuffer_GPUEndTime(f.cmd)
-	if end_seconds > start_seconds && start_seconds > 0 {
+	if ended > begun && begun > 0 {
+		start_seconds := mtl_frame_begin_seconds(begun, ended, previous)
 		start_ns := now + i64(start_seconds * 1e9) - i64(cpu)
-		end_ns := now + i64(end_seconds * 1e9) - i64(cpu)
-		d.timings[0] = {name = "frame", ms = f32((end_seconds - start_seconds) * 1000), start_ns = start_ns, end_ns = end_ns}
+		end_ns := now + i64(ended * 1e9) - i64(cpu)
+		d.timings[0] = {name = "frame", ms = f32((ended - start_seconds) * 1000), start_ns = start_ns, end_ns = end_ns}
 		d.timing_count = 1
 	} else if f.submitted {
 		// A command buffer without work has no times: it kept the GPU busy for none.

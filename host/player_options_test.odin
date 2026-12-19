@@ -104,7 +104,7 @@ player_reports_display_intervals_apart_from_cpu_times :: proc(t:^testing.T) {
             "worst 40.00 ms, 2 long, longest burst 2 (70.00 ms) from interval 3","1 dropped, 2 past the record"},"final"},
         {{16.7,40},{presented=3,intervals=2},0,{"no target interval","worst 40.00 ms, 1 dropped"},"long"},
         {settled,{presented=2001,intervals=2000},16.67,{"2000 intervals","2 long, longest burst 2 (80.00 ms) from interval 11",
-            "final 1800: p95 16.70 ms, p99 16.70 ms, worst 16.70 ms, 0 long"},"from interval 201"},
+            "final 1800: mean 16.700 ms (59.88 fps), p95 16.70 ms, p99 16.70 ms, worst 16.70 ms, 0 long"},"from interval 201"},
     }
     for c in cases {
         source:=slice.clone(c.intervals)

@@ -349,7 +349,8 @@ player_present_summary :: proc(intervals,scratch:[]f64,recorded:rhi.Present_Reco
     part :: proc(intervals,scratch:[]f64,from:int,long_ms:f64) -> string {
         copy(scratch,intervals)
         s:=base.profile_times(scratch[:len(intervals)],long_ms)
-        text:=fmt.tprintf("p95 %.2f ms, p99 %.2f ms, worst %.2f ms",s.p95,s.p99,s.max)
+        text:=fmt.tprintf("mean %.3f ms (%.2f fps), p95 %.2f ms, p99 %.2f ms, worst %.2f ms",
+            s.mean,1000/s.mean if s.mean>0 else 0,s.p95,s.p99,s.max)
         if long_ms<max(f64) {
             text=fmt.tprintf("%s, %d long",text,s.over.frames)
             if s.over.frames>0 {text=fmt.tprintf("%s, longest burst %d (%.2f ms) from interval %d",text,s.over.block_frames,s.over.block_ms,from+s.over.block_first+1)}

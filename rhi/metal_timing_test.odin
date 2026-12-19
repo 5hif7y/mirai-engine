@@ -3,6 +3,20 @@ package rhi
 
 import "core:testing"
 
+@(test)
+metal_whole_frames_charge_each_busy_interval_once :: proc(t: ^testing.T) {
+	for c in ([]struct {begun, ended, previous, charged: f64} {
+		{10, 31, 0, 21},
+		{33, 45, 31, 12},
+		{40, 61, 45, 16},
+		{56, 60, 61, 0},
+		{61, 78, 61, 17},
+	}) {
+		start := mtl_frame_begin_seconds(c.begun, c.ended, c.previous)
+		testing.expectf(t, c.ended - start == c.charged, "%v: charged from %v", c, start)
+	}
+}
+
 // The passes of a timed frame never overlap and sum to at most the span of its
 // encoders, even when Metal writes the start of a small encoder before the wait
 // it comes after (seen on an M4 as starts copied from earlier encoders).

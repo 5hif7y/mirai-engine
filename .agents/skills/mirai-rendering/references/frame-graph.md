@@ -86,8 +86,9 @@ TLAS rebuild.
   only at encoder boundaries, so a timed frame ends the encoder and waits for the prior work at each
   mark (event signal/wait); a pass runs from the previous pass's end to its last encoder end
   (small encoders' start samples precede the wait), so passes never overlap or exceed the frame.
-  Timed frames lose the overlap between passes (measured within noise on M4); overlap inside a pass
-  stays and frames without timings keep all of it (`profile.capture` with `frame_only:true`).
+  Timing each pass prevents overlap across marks. `profile.capture` with `frame_only:true` keeps
+  the normal command stream. Both modes count time shared with the preceding buffer once. The
+  latency of a single submission still includes the overlap. Use display times for frame pacing.
 - **Commands & kinds:** RHI counts draws, indirects, dispatches, and pipeline binds per pass on CPU
   (`rhi.Pass_Commands`, zero queries). Counts split by `Draw_Kind` (`Static`, `Skinned`, `Terrain`,
   `Foliage`, `Impostor`, `Grass`): `tested_kinds` vs `visible_kinds`, plus sub-pixel

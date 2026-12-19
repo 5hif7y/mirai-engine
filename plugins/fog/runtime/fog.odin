@@ -193,35 +193,36 @@ Fog_Gpu :: struct {
 // The textures the fog keeps in each view besides the media of the view:
 // the farthest depth of each column and of those around it, the light of
 // the cells, their medium, the word of each block of them (BLOCK_*), the
-// noise of the wisps, and the rays at a cell for each 2 x 2 x 2 of them, of
-// the lights with shadows and of the sun.
+// noise of the wisps, the rays at a cell for each 2 x 2 x 1 of them, of the
+// lights with shadows and of the sun, and the light around at the corners of
+// each 2 x 2 x 1.
 @(private)
-Fog_Texture :: enum u8 {Far, Reach, Light, Medium, Blocks, Noise, Rays, Sun_Rays}
+Fog_Texture :: enum u8 {Far, Reach, Light, Medium, Blocks, Noise, Rays, Sun_Rays, Around}
 
 @(private)
-FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium",.Blocks="fog blocks",.Noise="fog noise",.Rays="fog rays",.Sun_Rays="fog sun rays"}
+FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium",.Blocks="fog blocks",.Noise="fog noise",.Rays="fog rays",.Sun_Rays="fog sun rays",.Around="fog around"}
 
 // The passes of each view: the farthest depth of each column and of those
 // around it; then the passes of the cells, which give each block of cells
 // only what it needs (fog_lit.slang): the noise of the wisps the first time,
 // the medium of the cells and the words of their blocks, the blocks the eye
-// sees through what lies before them, the rays at a cell for each 2 x 2 x 2,
+// sees through what lies before them, the rays at a cell for each 2 x 2 x 1,
 // the sun past the grid, the light of the blocks no light with shadows
 // reaches and of those one does; then integrating them along each column and
 // laying them over the image. Light is the pass of the cells before them
 // (MIRAI_FOG_OLD), which lit every cell in one, by turns.
 @(private)
-Fog_Pipeline :: enum u8 {Far, Reach, Light, Noise, Medium, Blocks, Rays, Far_Light, Lit, Lit_Cut, Integrate, Apply}
+Fog_Pipeline :: enum u8 {Far, Reach, Light, Noise, Medium, Blocks, Rays, Around, Far_Light, Lit, Lit_Cut, Integrate, Apply}
 
 @(private)
 FOG_PIPELINE_SHADERS :: [Fog_Pipeline]string{
     .Far="fog_far",.Reach="fog_reach",.Light="fog_light",.Noise="fog_noise",.Medium="fog_medium",.Blocks="fog_blocks",
-    .Rays="fog_rays",.Far_Light="fog_far_light",.Lit="fog_lit",.Lit_Cut="fog_lit_cut",.Integrate="fog_integrate",.Apply="fog_apply",
+    .Rays="fog_rays",.Around="fog_around",.Far_Light="fog_far_light",.Lit="fog_lit",.Lit_Cut="fog_lit_cut",.Integrate="fog_integrate",.Apply="fog_apply",
 }
 @(private)
 FOG_PIPELINE_NAMES :: [Fog_Pipeline]string{
     .Far="fog far",.Reach="fog reach",.Light="fog light",.Noise="fog noise",.Medium="fog medium",.Blocks="fog blocks",
-    .Rays="fog rays",.Far_Light="fog far light",.Lit="fog lit",.Lit_Cut="fog lit cut",.Integrate="fog integrate",.Apply="fog apply",
+    .Rays="fog rays",.Around="fog around",.Far_Light="fog far light",.Lit="fog lit",.Lit_Cut="fog lit cut",.Integrate="fog integrate",.Apply="fog apply",
 }
 
 // The cells of a block of the passes of the cells, along each axis
@@ -323,7 +324,7 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
         {resource=t[.Far],access=.Write},{resource=t[.Far],previous=true},{resource=t[.Reach],access=.Write},
         {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},
         {resource=t[.Blocks],access=.Write},{resource=t[.Noise],access=.Write},{resource=t[.Rays],access=.Write},{resource=t[.Rays],previous=true},
-        {resource=t[.Sun_Rays],access=.Write},{resource=t[.Sun_Rays],previous=true},
+        {resource=t[.Sun_Rays],access=.Write},{resource=t[.Sun_Rays],previous=true},{resource=t[.Around],access=.Write},
     }
     render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=uses[:11] if state.old else uses[:],record=fog_record,user=state})
 }
@@ -387,9 +388,10 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     medium:=render.Pass_Texture_Desc{resource=t[.Medium],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z}
     words:=render.Pass_Texture_Desc{resource=t[.Blocks],format=.R32_Uint,width=blocks.x,height=blocks.y,depth=blocks.z+far_blocks}
     noise:=render.Pass_Texture_Desc{resource=t[.Noise],format=.R8_Unorm,width=NOISE_SIDE,height=NOISE_SIDE,depth=NOISE_SIDE}
-    coarse:=[3]u32{(grid.x+1)/2,(grid.y+1)/2,(grid.z+1)/2}
+    coarse:=[3]u32{(grid.x+1)/2,(grid.y+1)/2,grid.z}
     rays:=render.Pass_Texture_Desc{resource=t[.Rays],format=.RGBA16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
     sun_rays:=render.Pass_Texture_Desc{resource=t[.Sun_Rays],format=.RG16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
+    around:=render.Pass_Texture_Desc{resource=t[.Around],format=.RGBA16_Float,width=coarse.x+1,height=coarse.y+1,depth=grid.z+1}
     // The farthest depth of each column, kept for the frame after, and that of the columns around it.
     render.pass_timestamp(pass,"fog far")
     current,depth_kept:=render.pass_texture_shape(pass,far)
@@ -439,7 +441,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,state.pipelines[.Blocks])
     if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,3,&volumes,state.count*size_of(Gpu_Volume)) {return}
     render.pass_dispatch(pass,blocks.x,blocks.y)
-    // The rays, at a cell for each 2 x 2 x 2.
+    // The rays, at a cell for each 2 x 2 x 1.
     if ok,_:=render.pass_texture_shape(pass,rays);!ok {return}
     if ok,_:=render.pass_texture_shape(pass,sun_rays);!ok {return}
     render.pass_timestamp(pass,"fog rays")
@@ -453,8 +455,16 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,state.pipelines[.Rays])
     if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,2,&volumes,state.count*size_of(Gpu_Volume)) {return}
     render.pass_dispatch(pass,(coarse.x+3)/4,(coarse.y+3)/4,(coarse.z+3)/4)
+    // The light around at the corners of each 2 x 2 x 1 (fog_around_cells).
+    if ok,_:=render.pass_texture_shape(pass,around);!ok {return}
+    render.pass_timestamp(pass,"fog around")
+    render.pass_resource(pass,0,around.resource)
+    render.pass_resource(pass,6,.Opaque_Depth)
+    render.pass_pipeline(pass,state.pipelines[.Around])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,2,&volumes,state.count*size_of(Gpu_Volume)) {return}
+    render.pass_dispatch(pass,(coarse.x+4)/4,(coarse.y+4)/4,(grid.z+4)/4)
     // The sun past the grid.
-    render.pass_timestamp(pass,"fog lit")
+    render.pass_timestamp(pass,"fog far light")
     render.pass_resource(pass,0,light.resource)
     if !render.pass_resource(pass,1,light.resource,previous=true) {return}
     render.pass_resource(pass,3,words.resource)
@@ -468,7 +478,9 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_resource(pass,4,rays.resource)
     render.pass_resource(pass,6,.Opaque_Depth)
     render.pass_resource(pass,7,sun_rays.resource)
+    render.pass_resource(pass,8,around.resource)
     for lit in ([2]Fog_Pipeline{.Lit_Cut,.Lit}) {
+        render.pass_timestamp(pass,"fog lit cut" if lit==.Lit_Cut else "fog lit")
         render.pass_pipeline(pass,state.pipelines[lit])
         if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,2,&volumes,state.count*size_of(Gpu_Volume)) {return}
         render.pass_dispatch(pass,blocks.x,blocks.y,blocks.z)

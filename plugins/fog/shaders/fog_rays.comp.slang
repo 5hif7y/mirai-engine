@@ -2,15 +2,16 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
 // The shadows the cells of the grid take through rays (fog.fog_record), at
-// a cell of these for each 2 x 2 x 2 of the grid, of the blocks the eye sees
-// that a light with shadows reaches, or that the sun lights in a view that
-// drew no level of its maps: at one of its cells in each frame, the eight
-// over eight frames, kept over frames by fog.HISTORY where it was, what the
+// a cell of these for each 2 x 2 across and 1 along the view of the grid, of
+// the blocks the eye sees that a light with shadows reaches, or that the sun
+// lights in a view that drew no level of its maps: at one of its cells in
+// each frame, the four over four frames, kept over frames by fog.HISTORY where it was, what the
 // lights with shadows give it through their rays and what they would give it
 // with nothing in their way, and what of the sun reaches it. fog_lit_cut
 // weighs the light of those lights at each cell of the grid by the first
 // over the second, read between these cells, so that each cell keeps the
-// shape of their light and the shadows come from a ray for eight cells.
+// shape of their light and the shadows come from a ray for four cells:
+// along the view, where a cell is deepest, each keeps its own.
 // Where what casts their shadows or the lights changed, a cell keeps nothing
 // and takes two places.
 #define SUN_SHADOW_SLOT SLOT_PASS5
@@ -36,8 +37,8 @@
 [[vk::binding(SLOT_PASS7, 0)]] Texture3D<float2> sun_rays_before : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture3D<uint> blocks : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 
-// The cells of these: one for each 2 x 2 x 2 of the grid.
-uint3 fog_rays_size() { return (fog.grid.xyz + 1u) / 2u; }
+// The cells of these: one for each 2 x 2 x 1 of the grid.
+uint3 fog_rays_size() { return uint3((fog.grid.xy + 1u) / 2u, fog.grid.z); }
 
 // What the frame before left where the middle of a cell of these was then;
 // false when the view keeps none or it was outside them.
@@ -45,9 +46,9 @@ bool fog_rays_before(uint3 c, out float4 before, out float sun) {
     before = float4(0.0);
     sun = 0.0;
     if (fog.kept == 0u) return false;
-    float3 cells = float3(fog_rays_size()) * 2.0;
+    float3 cells = float3(fog_rays_size()) * float3(2.0, 2.0, 1.0);
     float2 uv = (float2(c.xy) * 2.0 + 1.0) / float2(fog.grid.xy);
-    float3 middle = position_from_depth(uv, fog_slice_depth(float(c.z) * 2.0 + 1.0));
+    float3 middle = position_from_depth(uv, fog_slice_depth(float(c.z) + 0.5));
     float4 clip = view_clip_previous(middle);
     if (!(clip.w > 1e-6)) return false;
     float depth = dot(frame.prev_depth_plane.xyz, middle) + frame.prev_depth_plane.w;
@@ -77,7 +78,7 @@ float4 fog_rays_at(float3 at, float3 eye_ray, float g, float width, inout bool c
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 c : SV_DispatchThreadID) {
     if (any(c >= fog_rays_size())) return;
-    uint word = blocks.Load(int4(int3(c / 2u), 0));
+    uint word = blocks.Load(int4(int3(c / uint3(2u, 2u, 4u)), 0));
     bool lit = (word & (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN)) == (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN);
     bool shadowed = lit && (word & FOG_BLOCK_SHADOWED) != 0u && frame.light_nodes != 0u;
     bool sun = lit && fog_sun_traced();
@@ -93,13 +94,13 @@ void main(uint3 c : SV_DispatchThreadID) {
     float4 sum = float4(0.0);
     float sun_sum = 0.0;
     uint count = 1u;
-    uint stratum = frame.frame_index & 7u;
-    // The cells of the eight whose sample the eye may see: one behind what is
+    uint stratum = frame.frame_index & 3u;
+    // The cells of the four whose sample the eye may see: one behind what is
     // drawn would take the shadow of what hides it to those around it.
     uint seen = 0u;
     [unroll]
-    for (uint k = 0u; k < 8u; k++) {
-        uint3 id = min(c * 2u + uint3(k & 1u, (k >> 1u) & 1u, k >> 2u), fog.grid.xyz - 1u);
+    for (uint k = 0u; k < 4u; k++) {
+        uint3 id = min(c * uint3(2u, 2u, 1u) + uint3(k & 1u, k >> 1u, 0u), fog.grid.xyz - 1u);
         if (fog_sample_seen(id, fog_steady_offset())) seen |= 1u << k;
     }
     if (seen == 0u) {
@@ -109,11 +110,11 @@ void main(uint3 c : SV_DispatchThreadID) {
     }
     [loop]
     for (uint k = 0u; k < count; k++) {
-        // The cell of the eight this frame, and on a miss the one across from
+        // The cell of the four this frame, and on a miss the one across from
         // it: the next the eye may see from there.
-        uint s = k == 0u ? stratum : 7u - stratum;
-        while ((seen & (1u << s)) == 0u) s = (s + 1u) & 7u;
-        uint3 id = min(c * 2u + uint3(s & 1u, (s >> 1u) & 1u, s >> 2u), fog.grid.xyz - 1u);
+        uint s = k == 0u ? stratum : 3u - stratum;
+        while ((seen & (1u << s)) == 0u) s = (s + 1u) & 3u;
+        uint3 id = min(c * uint3(2u, 2u, 1u) + uint3(s & 1u, s >> 1u, 0u), fog.grid.xyz - 1u);
         float2 uv;
         float3 at = fog_cell_sample(id, fog_steady_offset(), uv);
         float2 middle_uv;

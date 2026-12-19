@@ -247,11 +247,13 @@ fog.medium_add(media, {
   lights, glow, changed, volume mask); `fog_blocks.comp` sums extinction down each column and
   marks blocks whose front lets through more than e^-6.9 (e^-11.5 with lights or glow) as seen.
   `fog_rays.comp` traces the shadowed locals with the cell's phase, in the colour of those the
-  rays reach (and the sun only where the view drew no sun map), at one visible cell per 2x2x2,
-  with history. `fog_lit.comp` lights seen blocks without shadowed locals: sun from the maps (1
-  sample with history, 4 on a miss or change), probe ambient (`media_ambient`), shadowless
-  locals from the world light grid lists and dynamic lights; `fog_lit_cut.comp` adds the
-  shadowed light cut: its luminance by the coloured ray ratio. `fog_far_light.comp` lights the
+  rays reach (and the sun only where the view drew no sun map), at one visible cell per 2x2x1,
+  with history. `fog_around.comp` reads the probe ambient (`media_ambient`) once at each corner
+  of 2x2x1 cells of the seen blocks, kept in front of the depth. `fog_lit.comp` lights seen
+  blocks without shadowed locals: sun from the maps (1 sample with history, 4 on a miss or
+  change), the ambient between those corners, shadowless locals from the world light grid lists
+  and dynamic lights; `fog_lit_cut.comp` adds the shadowed light cut: its luminance by the
+  coloured ray ratio. `fog_far_light.comp` lights the
   far slices. History (`HISTORY`) resets on a cut or a block whose lights, casters or sun
   changed; wisps stay crisp. `fog_integrate.comp` writes `render.Render_Resource.Media`
   (`render.media_grid`, shared with

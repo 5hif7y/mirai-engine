@@ -28,10 +28,13 @@ static const float FOG_HISTORY_WEIGHT = 0.9;
 // The block of a cell, and how many blocks hold a number of cells.
 uint3 fog_block_of(uint3 id) { return id / FOG_BLOCK; }
 uint fog_blocks_along(uint cells) { return (cells + FOG_BLOCK - 1u) / FOG_BLOCK; }
+// The spans of cells fog_around.comp takes the light around at the corners
+// of: 2 x 2 across the view, 1 along it, where it changes most over a cell.
+uint3 fog_around_cells() { return uint3((fog.grid.xy + 1u) / 2u, fog.grid.z); }
 
 bool fog_sun_lights() { return frame.sun_direction.w > 0.5 && frame.sun_shares.y > 0.0; }
 
-// The sun reaches the cells through rays at 2 x 2 x 2 of them (fog_rays):
+// The sun reaches the cells through rays at 2 x 2 x 1 of them (fog_rays):
 // a view that drew no level of its maps.
 bool fog_sun_traced() { return fog_sun_lights() && frame.sun_maps.x == 0u; }
 

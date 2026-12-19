@@ -90,6 +90,17 @@ SLOT_FOG_APPLY_SEEN :: 1 // Texture3D
 SLOT_FOG_APPLY_LINEAR_DEPTH :: 2 // Texture2D
 SLOT_FOG_APPLY_GLASS_DEPTH :: 4 // Texture2D
 
+// fog_around.comp.slang
+fog_around_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_FOG_AROUND_AROUND_NOW :: 0 // RWTexture3D
+SLOT_FOG_AROUND_FOG_VOLUMES :: 2 // StructuredBuffer
+fog_around_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_AROUND_FOG_VOLUMES,raw_data(rows),len(rows)*size_of(Fog_Volume))}
+SLOT_FOG_AROUND_BLOCKS :: 3 // Texture3D
+SLOT_FOG_AROUND_LINEAR_DEPTH :: 6 // Texture2D
+
 // fog_blocks.comp.slang
 fog_blocks_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
     params:=params
@@ -162,6 +173,7 @@ SLOT_FOG_LIT_RAYS :: 4 // Texture3D
 SLOT_FOG_LIT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_LIT_LINEAR_DEPTH :: 6 // Texture2D
 SLOT_FOG_LIT_SUN_RAYS :: 7 // Texture3D
+SLOT_FOG_LIT_AROUND :: 8 // Texture3D
 SLOT_FOG_LIT_DEPTH_BEFORE :: 9 // Texture2D
 
 // fog_lit_cut.comp.slang
@@ -178,6 +190,7 @@ SLOT_FOG_LIT_CUT_RAYS :: 4 // Texture3D
 SLOT_FOG_LIT_CUT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_LIT_CUT_LINEAR_DEPTH :: 6 // Texture2D
 SLOT_FOG_LIT_CUT_SUN_RAYS :: 7 // Texture3D
+SLOT_FOG_LIT_CUT_AROUND :: 8 // Texture3D
 SLOT_FOG_LIT_CUT_DEPTH_BEFORE :: 9 // Texture2D
 
 // fog_medium.comp.slang

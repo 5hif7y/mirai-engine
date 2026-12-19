@@ -7,7 +7,8 @@
 // none to the others. A cell takes, for each metre of what its medium
 // scatters, the light of the sun at one of eight places of it over eight
 // frames, by the maps of the view (where the view drew none, by the rays of
-// fog_rays.comp); the light around, by one read of the probes for both sides;
+// fog_rays.comp); the light around between the corners of each 2 x 2 x 1 of
+// them (fog_around.comp);
 // the local lights without shadows from the lists of the grid of the lights
 // and those an extension writes from their own grid. It keeps fog.HISTORY of
 // what the frame before found where it was, and nothing in a block where what
@@ -36,12 +37,14 @@
 // shadows in the cells of a block one reaches.
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> light_now : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture3D<uint> blocks : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
-// fog_rays.comp, at a cell for each 2 x 2 x 2 of these.
+// fog_rays.comp, at a cell for each 2 x 2 x 1 of these.
 [[vk::binding(SLOT_PASS4, 0)]] Texture3D<float4> rays : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] Texture3D<float2> sun_rays : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+// fog_around.comp, at the corners of each 2 x 2 x 1 of these.
+[[vk::binding(SLOT_PASS8, 0)]] Texture3D<float4> around : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
 // Where a cell of these falls on those of fog_rays.
-float3 fog_rays_place(uint3 id) { return (float3(id) + 0.5) / (float3((fog.grid.xyz + 1u) / 2u) * 2.0); }
+float3 fog_rays_place(uint3 id) { return (float3(id) + 0.5) / float3(float2((fog.grid.xy + 1u) / 2u) * 2.0, float(fog.grid.z)); }
 
 // The light of the lights with shadows of a cell, `lamps` with nothing in
 // their way, by what fog_rays found around it: of its luminance, the share
@@ -61,8 +64,8 @@ float fog_rays_sun(uint3 id) {
 // changed this frame: what casts the shadows of the lights or of the sun it
 // traces.
 bool fog_rays_changed(uint3 id) {
-    int3 last = int3((fog.grid.xyz + 1u) / 2u) - 1;
-    int3 low = (int3(id) - 1) >> 1;
+    int3 last = int3(int2((fog.grid.xy + 1u) / 2u), int(fog.grid.z)) - 1;
+    int3 low = int3((int2(id.xy) - 1) >> 1, int(id.z));
     [unroll]
     for (uint k = 0u; k < 8u; k++) {
         int3 at = clamp(low + int3(int(k & 1u), int((k >> 1u) & 1u), int(k >> 2u)), int3(0), last);
@@ -130,6 +133,13 @@ float3 fog_sun_at(float3 at, float3 eye_ray, float g, float traced) {
     return sun_light(at) * frame.sun_shares.y * media.beam * seen * media_phase(dot(eye_ray, media.toward), g);
 }
 
+// What a cell takes of the light around between the corners around it
+// (fog_around.comp).
+float3 fog_around_read(uint3 id) {
+    float3 corners = float3(fog_around_cells() + 1u);
+    return around.SampleLevel(linear_sampler, ((float3(id) + 0.5) / float3(2.0, 2.0, 1.0) + 0.5) / corners, 0.0).rgb;
+}
+
 // The light of a cell of a block the eye sees, for each unit of fog_amount
 // of its medium, times 1; none without a medium. cut: fog_lit_cut left the
 // light of the lights with shadows there.
@@ -153,7 +163,7 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
         }
         light += sun / float(count) * scattered;
     }
-    if (any(c.mean.rgb > 0.0)) light += c.mean.rgb * media_ambient(c.center, -c.eye_ray);
+    if (any(c.mean.rgb > 0.0)) light += c.mean.rgb * fog_around_read(id);
     float3 local = c.mean.rgb + c.local_shafts;
     if ((word & FOG_BLOCK_LOCAL) != 0u && any(local > 0.0)) {
         Shading s = fog_lit_lamps_at(id, c);

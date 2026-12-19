@@ -56,6 +56,14 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
     `render/abi`, `asset`, `rhi`) are generated — no `.slang` file may redefine them.
   - Plugin/project constants: `//! mirai constant <NAME> <int|uint|float> <file.odin>` generates
     `include/constants/plugins/<name>.slang` (or `project`).
+- **Half precision (`mhalf`, `include/base.slang`):** colors, directions and BRDF terms a stage
+  holds in registers (the color, direction and term fields of `Shading`) are `mhalf`/`mhalfN`,
+  `half` unless `MIRAI_HALF_PRECISION` is 0; depth, positions, world-space math, alphas a lobe
+  squares, light intensities and sums stay `float`. Assign with an explicit `mhalfN(...)` (Slang
+  warns on implicit narrowing). A half is computed only: no 16-bit buffers, textures, stage
+  inputs/outputs or bit casts (`f32tof16`/`asuint16`; `halves.slang` packs bits without them). Each
+  compiled stage with `Float16` is widened (`rhi.spirv_widen_half`) and the result re-validated, so
+  a stage whose halves do not widen fails the generation by name.
 - **Local memory:** Dynamic-indexed local arrays inflate driver `outside_bytes` across all threads;
   share non-nested scratch via `static` arrays or read from buffers.
 - **Constants vs variants:**

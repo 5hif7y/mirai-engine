@@ -107,6 +107,13 @@ swapchains refuse pacing until toggled off.
   `MIRAI_PIPELINE_STATISTICS=1`) makes Vulkan pipelines with `CAPTURE_STATISTICS` and reads the
   driver's register count (`vk_pipeline_pressure`); Metal compute pipelines always give
   `maxTotalThreadsPerThreadgroup`.
+- **Half floats (`rhi/shader_half.odin`):** `Features.fp16` is `shaderFloat16` (enabled when
+  present; `VULKAN_FP16` false turns it off on every Vulkan device) on Vulkan and always true on
+  Metal, false on both with `MIRAI_FP16=0`. Without it a
+  shader that declares `Float16` runs widened: Vulkan rewrites the SPIR-V (`spirv_widen_half`:
+  half types merged into the float ones, constants converted, `OpFConvert` between equal widths
+  made copies) and Metal names every half type float in the MSL (`msl_widen_half`, skipping a
+  metallib). Module sharing, the Metal shader cache and the Vulkan pipeline store key on it.
 - **Atomic counters:** `cmd_bind_buffer(..., atomic = true)` declares a slot whose shaders only
   update the buffer with atomics (`Access.Shader_Atomic`): consecutive atomic users take no barrier
   between them; the next other access waits for all of them.

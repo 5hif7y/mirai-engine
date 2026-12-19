@@ -152,7 +152,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     Shading s = gbuffer_shading(g, pixel);
     bool scatters = !MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
     float3 diffuse = s.diffuse;
-    if (scatters) s.diffuse *= 1.0 - g.layers.subsurface;
+    if (scatters) s.diffuse *= mhalf(1.0 - g.layers.subsurface);
     float3 direct = direct_light.Load(int3(p, 0)).rgb;
     // The view of the probes reads them here, in the one read of the pass.
     bool probes = frame.debug_view == DEBUG_PROBES;

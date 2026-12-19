@@ -276,7 +276,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float sun_contact = sun_lit && params.contact != 0u ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
     // The base keeps the share of its diffuse light its subsurface does not spread.
     bool scatter = !MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
-    if (scatter) s.diffuse *= 1.0 - g.layers.subsurface;
+    if (scatter) s.diffuse *= mhalf(1.0 - g.layers.subsurface);
     float visible;
     float3 lambert;
     float3 direct = filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, scatter, lambert, visible);

@@ -47,7 +47,7 @@ Shading glass_shading(Material m, Glass g) {
     }
     shading_layers(s, g.layers, g.metallic);
     s.footprint = frame.footprint.x + frame.footprint.y * max(view_depth(g.position), 0.0);
-    s.transmit *= diffused;
+    s.transmit *= mhalf(diffused);
     return s;
 }
 

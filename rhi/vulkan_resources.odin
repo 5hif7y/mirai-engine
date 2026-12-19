@@ -628,6 +628,15 @@ vk_stage_flags :: proc "contextless" (stages: Shader_Stages) -> vk.ShaderStageFl
 	return flags
 }
 
+// The key of a pipeline in the store of the device: the pipelines of its code
+// run as float (MIRAI_FP16=0) are others than those of its code as it is.
+@(private)
+vk_pipeline_key :: proc(d: ^Device, key: u64) -> u64 {
+	if d.info.features.fp16 {return key}
+	salted := key
+	return base.hash64(([^]u8)(&salted)[:size_of(salted)], 0x6670_3332) // "fp32"
+}
+
 @(private)
 vk_shader_module :: proc(d: ^Device, code: ^Shader_Code) -> vk.ShaderModule {
 	if len(code.spirv) == 0 || len(code.spirv) % 4 != 0 {set_error(d, "shader %s has no SPIR-V", code.name); return 0}
@@ -644,7 +653,15 @@ vk_shader_module :: proc(d: ^Device, code: ^Shader_Code) -> vk.ShaderModule {
 		mem.copy(raw_data(aligned), raw_data(code.spirv), len(code.spirv))
 		words = raw_data(aligned)
 	}
-	info := vk.ShaderModuleCreateInfo{sType = .SHADER_MODULE_CREATE_INFO, codeSize = len(code.spirv), pCode = words}
+	size := len(code.spirv)
+	// A device without half floats runs the halves of the code as floats.
+	if !d.info.features.fp16 && spirv_declares_half(words[:size / 4]) {
+		widened, problem := spirv_widen_half(words[:size / 4], d.allocator)
+		if problem != "" {set_error(d, "shader %s computes in half floats, which this device runs as float, and %s", code.name, problem); return 0}
+		delete(aligned, d.allocator)
+		aligned, words, size = widened, raw_data(widened), len(widened) * 4
+	}
+	info := vk.ShaderModuleCreateInfo{sType = .SHADER_MODULE_CREATE_INFO, codeSize = size, pCode = words}
 	module: vk.ShaderModule
 	if !vk_check(d, d.dvk.CreateShaderModule(d.handle, &info, nil, &module), "vkCreateShaderModule") {return 0}
 	return module
@@ -665,6 +682,7 @@ Vk_Module :: struct {
 @(private)
 vk_module_take :: proc(d: ^Device, code: ^Shader_Code) -> (module: vk.ShaderModule, key: u64) {
 	id := base.hash128(code.spirv)
+	if !d.info.features.fp16 {id[0] = vk_pipeline_key(d, id[0])} // a module of its halves widened
 	sync.guard(&d.module_lock)
 	if m := base.hash_map_ptr(&d.modules, id[0]); m != nil && m.id == id {
 		m.refs += 1
@@ -869,7 +887,7 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 		layout = p.layout,
 	}
 	if d.pipeline_statistics {info.flags += {.CAPTURE_STATISTICS_KHR}}
-	key := pipeline_key_compute(desc)
+	key := vk_pipeline_key(d, pipeline_key_compute(desc))
 	cache, batch := vk_pipeline_cache_open(d, key)
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateComputePipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
@@ -972,7 +990,7 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		pColorBlendState = &blend, pDynamicState = &dynamic_info, layout = p.layout,
 	}
 	if d.pipeline_statistics {info.flags += {.CAPTURE_STATISTICS_KHR}}
-	key := pipeline_key_graphics(desc)
+	key := vk_pipeline_key(d, pipeline_key_graphics(desc))
 	cache, batch := vk_pipeline_cache_open(d, key)
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateGraphicsPipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
@@ -1048,7 +1066,7 @@ pipeline_bound :: proc(d: ^Device, pipeline: Pipeline) -> time.Tick {
 // compiling it, so who asks for it need not go on without it meanwhile.
 pipeline_desc_kept :: proc(d: ^Device, graphics: Graphics_Pipeline_Desc, compute: Compute_Pipeline_Desc) -> bool {
 	if d.kept_forgotten {return false}
-	return pipeline_store_has(&d.pipelines_kept, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics))
+	return pipeline_store_has(&d.pipelines_kept, vk_pipeline_key(d, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics)))
 }
 
 // Makes pipeline_desc_kept say no, as with a device that keeps none (a first

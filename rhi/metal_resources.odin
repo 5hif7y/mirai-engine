@@ -441,6 +441,9 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 	sha2.update(&hash,transmute([]u8)code.msl)
 	sha2.update(&hash,code.metallib)
 	sha2.update(&hash,transmute([]u8)code.msl_entry)
+	// Its halves run as float (mtl_library) on a device without fp16.
+	fp16:=[1]u8{u8(d.info.features.fp16)}
+	sha2.update(&hash,fp16[:])
 	fingerprint:[32]u8
 	sha2.final(&hash,fingerprint[:])
 	library:^MTL.Library
@@ -484,7 +487,13 @@ mtl_function :: proc(d: ^Device, code: ^Shader_Code, constants: Shader_Constants
 // compiled from its MSL; nil with the error of the device.
 @(private)
 mtl_library :: proc(d:^Device,code:^Shader_Code) -> ^MTL.Library {
-	if len(code.metallib)>0 {
+	// Run as float (MIRAI_FP16=0), the halves of the code are floats: the
+	// library compiled ahead has them as half.
+	msl:=code.msl
+	widened:=!d.info.features.fp16 && msl_declares_half(msl)
+	if widened {msl=msl_widen_half(msl,d.allocator)}
+	defer if widened {delete(msl,d.allocator)}
+	if len(code.metallib)>0 && !widened {
 		// Without a destructor, dispatch_data_create copies the bytes.
 		if data:=CF.dispatch_data_create(raw_data(code.metallib),len(code.metallib),nil,nil);data!=nil {
 			library,_:=MTL.Device_newLibraryWithData(d.device,data)
@@ -492,7 +501,7 @@ mtl_library :: proc(d:^Device,code:^Shader_Code) -> ^MTL.Library {
 			if library!=nil {return library}
 		}
 	}
-	source := mtl_string(code.msl)
+	source := mtl_string(msl)
 	defer mtl_release(source)
 	options := MTL.CompileOptions.alloc()->init()
 	defer mtl_release(options)

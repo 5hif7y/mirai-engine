@@ -10,6 +10,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
+import "mirai:cook/migrate"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
@@ -280,7 +281,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     mode:=Build_Mode.Release if o.release else Build_Mode.Dev
     report:=Bench_Report{release=o.release,project=inside?relative:folder,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,scale=o.scale,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
     head:=Bench_Build{name="head",checkout=root,project=bench_copy(root,folder)}
-    if problem:=session_mirror(folder,head.project,read_only_assets=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+    if problem:=bench_mirror(root,folder,head.project,head=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
     head.editor=project_engine_paths(root,head.project,mode).editor_program
     base:=Bench_Build{name="base",checkout=project.path_absolute(o.base)}
@@ -294,7 +295,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     }
     base.project=join(base.checkout,relative) if inside else bench_copy(base.checkout,folder)
     if !inside {
-        if problem:=session_mirror(folder,base.project,read_only_assets=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+        if problem:=bench_mirror(root,folder,base.project,head=false);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     }
     built:bool
     if base.editor,built=render_base_build(base.checkout,what,base.project,o.release);!built {return 1}
@@ -395,6 +396,19 @@ bench_compare :: proc(root:string,args:[]string) -> int {
 // what the project asks for; one who sets SETTINGS_NO_MACHINE_ENV to 0 keeps it.
 bench_settings_isolate :: proc() {
     if _,found:=os.lookup_env(project.SETTINGS_NO_MACHINE_ENV,context.temp_allocator);!found {_=os.set_env(project.SETTINGS_NO_MACHINE_ENV,"1")}
+}
+
+// Brings the project at folder into the copy that an engine measures. The
+// copy of the head has assets of its own, brought to the asset versions of its
+// engine (cook/migrate), so that a comparison spans a change of asset version
+// the base still reads; the copy of the base shares the project's assets.
+bench_mirror :: proc(root,folder,copy:string,head:bool) -> (problem:string) {
+    if problem=session_mirror(folder,copy,read_only_assets=!head);problem!="" || !head {return}
+    p,error:=project.open(copy,root)
+    if error.code!=.None {return project_error_text(copy,error)}
+    defer project.close(&p)
+    _,problem=migrate.run(&p)
+    return
 }
 
 // <checkout>/.mirai/bench/<name>-<hash of its path>: the copy of the project

@@ -11,9 +11,12 @@ Ship one renderer that sustains 60 real frames per second in Hadal at Medium on 
 image quality and also improves Vulkan. Measure Dreamscape as a second workload. Keep engine
 changes generic. Leave game-specific content and the Unreal comparison in separate projects.
 
-Target 1440×900 output. Start at 67% linear scale (965×603), with TAA and hardware rays.
-Measure fixed 50% as an intermediate milestone. Preserve preset defaults while testing. Dynamic
-resolution, lower settings and frame generation cannot establish a fixed-scale win.
+For 1440×900 output, require at least 67% linear scale (965×603), TAA and hardware rays.
+The existing 40% and 50% runs diagnose cost only. They do not meet the quality requirement.
+Evaluate lower percentages separately when upscaling a full 1080p image to a larger output
+such as 4K. Record actual input and output dimensions. Keep the fixed-scale test separate
+from dynamic resolution, display pacing and frame generation. This is an acceptance criterion.
+The current Medium preset still permits the controller to drop below it.
 
 | Baseline | Mean GPU ms | Frame p95 ms | Late frames | Mean reduction to 15 ms |
 |---|---:|---:|---:|---:|
@@ -129,9 +132,15 @@ After each batch, replace the cost ranking with measurements of the integrated r
 | Contact, 2.8 | Share the search halo over four points per thread with the same inputs and sample sequence. | Check odd dimensions, screen edges, hardware and software rays, GI, thin geometry, shared memory and time on both GPUs. |
 | Caustics, 3.3 | Share half-step edge samples and the common central refraction across depths. | Check the five planes, seams, sharp and soft sun, animated waves and barriers. Reject slower synchronization even if fetches fall. |
 
-The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent work
-(including 1.16 caustics), 1.92 in fog, 1.81 in resolve, 1.79 in DDGI, 1.04 in contact and
-0.95 in TAA. Even removing all grid work leaves 20.84 ms. Track the remaining gap after each win.
+At aca1346ee the M4 pilot at 67% spends 0.381 ms in grid work, 5.719 in shade, 1.807 in
+resolve, 1.047 in contact and 0.944 in TAA. The five glass markers sum to 2.779 ms and
+water caustics cost 0.705 ms. The four shadow atlas markers sum to 0.838 ms. These exclude
+shadow sampling in other passes. The 15 ms GPU target requires savings across several passes.
+
+Metal compiler events for the same workload at 3558b024c report up to 1,872 spilled bytes
+in shade, 1,088 in resolve and 848 in glass light. Live register counts, occupancy and time
+spent servicing spills remain unknown. The group size hint did not change spill sizes.
+Keep shader variants and filtering fixed when attributing a cost to register pressure.
 
 ### 2. Bounded light selection and shading
 
@@ -151,9 +160,20 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
 5. Isolate DDGI trace, hit lighting, relocation, update budget and contact reads. Test the RTX
    contact/TAA bursts with repeated identical routes and a resource control. Compare full
    frames and event frequency. A single peak cannot identify a faulty kernel.
+6. Count list entries and second walks per visible pixel. Cell averages count tree nodes
+   across the world and cannot predict the work seen by the camera. Test a direct sum for
+   lists of independent leaves first. Compare dense-cell sampling against it only where
+   enough pixels hit dense cells. Check moving lights for flicker, bias and lost highlights.
+   Omitting the whole list at 2340e9d2d changed the image and selected a different shader.
+   Its 6.400 to 1.683 ms shade change is diagnostic only.
 
 ### 3. Surface materials, water and glass
 
+- Count actual glass shadow rays by side and presence of sun maps. With maps the ordinary
+  front uses the atlas. The transmitted side may trace. The g1 trial changed the sun filter
+  from four taps to one, removed ray code and shortened the light stack together. Isolate
+  the ray code with identical filtering and the original stack before assigning a saving.
+  Glass probe reuse at 2x2 is in the candidate. A front water layer remains untested.
 - Profile the heavy native cameras separately. M4 surface transparency alone costs 20.35 ms,
   10.21 at 67%. The pilot's 4.23 ms is a different budget. Split copies, mip generation,
   layer raster, decode, overflow, probes, through-light and specular before further fusion.
@@ -198,7 +218,7 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
 - Check shared motion, depth, exposure, jitter, reset, reactive and composition inputs for TAA,
   FSR and MetalFX. On failure display only completed output. Cover cuts, glass, moving water,
   fine wires, vegetation, UI and disocclusion. Isolate each history/filter change independently.
-- Time TAA, FSR and MetalFX at 67% and 50% on supported hardware with matched output and quality.
+- Compare TAA, FSR and MetalFX at 67% or higher with matched output and quality.
   Include post placement, DOF and optional lens effects. Measure reconstruction plus the savings
   it enables. Check saved 720-line player overrides, resize, dynamic bounds and pacing on real
   refresh rates. Keep generated frames separate. Do not reopen the existing HDR investigation.
@@ -227,13 +247,23 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
 
 ### 7. External comparison
 
-Use the ASUS UE6 source at ce23224a14 as a design reference for world grids, Nanite material
-bins, Substrate classification, Single Layer Water and MegaLights. Compare Bevy 2dd36e6
+Before each UE6 comparison on the ASUS, fast-forward ue6-main with
+`git pull --ff-only origin ue6-main`. Verify HEAD against the remote branch and record the
+hash. Report a blocked update before citing an older checkout. On December 19 the remote
+was d24b059802cb. The earlier audit used ce23224a14ff. In that range MegaLights changed
+inline dispatch group selection in 87c7549c0a. Its sampling and denoising were unchanged.
+Use the updated source for world grids, Nanite material bins, Substrate classification,
+Single Layer Water and MegaLights. Compare Bevy 2dd36e6
 clusters and meshlets, Godot a7f39f7 clusters and volumes, meshoptimizer LOD and AMD variable
 shading. Consult clustered shading, decoupled sampling, stochastic transparency and volumetric
 lighting research for the matching experiment. Record provenance for any derived code.
 
-Keep an Unreal benchmark in a separate project. Verify access to a prebuilt 5.9 Linux editor.
+The UE 5.9 import ran without rendering. The owner cancelled the graphical comparison.
+There is no Unreal GPU result. The study disabled static lighting. UE6 can select a base
+pass without lightmaps and omit static-lighting permutations. Compare equivalent lighting
+policies and actual passes rather than counting the features an engine supports.
+
+The original static comparison protocol follows for reference.
 Export the 49 procedural meshes before quantization plus transforms, materials, terrain, PCG,
 lights, water, exposure, fog and cameras from Odin. Calibrate scale and orientation with test
 cards. Freeze wave phase and add a moving light rig. Use the same ASUS, matched build class,

@@ -462,6 +462,36 @@ a_capture_exports_as_a_trace_event_file :: proc(t:^testing.T) {
 }
 
 @(test)
+a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    // Per frame: editor 6 ms holds a 4 ms (holding job 1 ms) and b 1 ms; pacing 2 ms; a worker job 2 ms.
+    // Self times summed over the two frames, in ns.
+    text,paths:=profile_folded(&c)
+    testing.expect_value(t,paths,6)
+    testing.expect_value(t,text,
+        "main;editor 2000000\n"+
+        "main;editor;a 6000000\n"+
+        "main;editor;a;job 2000000\n"+
+        "main;editor;b 2000000\n"+
+        "main;pacing 4000000\n"+
+        "worker 1;job 4000000\n")
+
+    // Without its parent a zone still lands under the outer zone that held it.
+    kept:=make([dynamic]Profile_Zone_Record,context.temp_allocator)
+    for zone in c.zones {
+        if c.names[zone.name]!="a" {append(&kept,zone)}
+    }
+    all:=c.zones
+    c.zones=kept[:]
+    lost,_:=profile_folded(&c)
+    c.zones=all
+    testing.expect(t,strings.contains(lost,"main;editor;?;job 2000000\n"),lost)
+    testing.expect(t,!strings.contains(lost,";a"),lost)
+}
+
+@(test)
 a_manual_editor_leaves_the_wait_between_frames_out :: proc(t:^testing.T) {
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,4,manual=true)) {return}

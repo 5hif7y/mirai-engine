@@ -216,7 +216,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         uint waits = (probes[index].cell.w & PROBE_PASSING) != 0 ? uint(probes[index].cell.w & PROBE_WAITS) / uint(PROBE_WAIT) : 0u;
         uint keep = max(used ? PROBE_SLOT_KEEP_USED : PROBE_SLOT_KEEP, 2u << waits);
         if (held != INVALID) probe_slots[held * PROBE_SLOT_WORDS + 1u] = params.frame_number + keep;
-        probes[index].cell.w |= PROBE_CHOSEN;
+        // Irradiance wakes neighbors via frames.z. Snapshot noise alongside the
+        // hit stamps so even a vector load of it skips the concurrent writes.
+        probes[index].hits.w = probes[index].frames.w;
+        int marked = probes[index].frames.z > params.frame_number ? PROBE_MARKED : 0;
+        probes[index].cell.w = (probes[index].cell.w & ~PROBE_MARKED) | marked;
     } else {
         if (index != 0u) return;
         uint count = min(chosen[0], params.budget);

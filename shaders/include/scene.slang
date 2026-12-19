@@ -1789,14 +1789,14 @@ int3 probe_slot_cell(uint index, out uint cascade) {
     return corner + select(delta < 0, delta + counts, delta);
 }
 // Whether a probe holds the light of the cell its slot stands for.
-bool probe_holds(Probe probe, int3 cell) { return all(probe.cell.xyz == cell) && (probe.cell.w & PROBE_VALID) != 0; }
+bool probe_holds(int4 stored, int3 cell) { return all(stored.xyz == cell) && (stored.w & PROBE_VALID) != 0; }
+bool probe_holds(Probe probe, int3 cell) { return probe_holds(probe.cell, cell); }
 // Where the probe of a slot traces from: its cell, moved out of geometry when
 // it was traced for that cell before.
 float3 probe_world_position(uint index) {
     uint cascade;
     int3 cell = probe_slot_cell(index, cascade);
-    Probe probe = probes[index];
-    float3 offset = all(probe.cell.xyz == cell) ? probe.offset.xyz : float3(0.0);
+    float3 offset = all(probes[index].cell.xyz == cell) ? probes[index].offset.xyz : float3(0.0);
     return probe_cell_position(cascade, cell) + offset;
 }
 // The tile of a probe in the atlases, in tiles.

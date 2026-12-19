@@ -111,8 +111,8 @@ float4 probe_neighbor(int3 cell, uint cascade, int3 step, uint self_index, float
     int3 corner = probe_corner_cell(cascade);
     if (any(other_cell < corner) || any(other_cell >= corner + int3(frame.volume_counts.xyz))) return float4(0.0, 0.0, 0.0, -1.0);
     uint other = probe_slot(cascade, other_cell);
-    Probe probe = probes[other];
-    if (!probe_holds(probe, other_cell) || (probe.cell.w & PROBE_BURIED) != 0) return float4(0.0, 0.0, 0.0, -1.0);
+    int4 probe = probes[other].cell;
+    if (!probe_holds(probe, other_cell) || (probe.w & PROBE_BURIED) != 0) return float4(0.0, 0.0, 0.0, -1.0);
     uint per_row = frame.volume_atlas.x;
     int2 tile = int2(int(other % per_row), int(other / per_row));
     float2 oct = oct_encode(dir) * 0.5 + 0.5;
@@ -155,7 +155,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     GroupMemoryBarrierWithGroupSync();
     uint cascade;
     int3 cell = probe_slot_cell(probe, cascade);
-    Probe state = probes[probe];
+    int4 state = probes[probe].cell;
     bool held = probe_holds(state, cell);
     bool buried = backfaces * 4u > rays;
     // Buried, it keeps what it had.
@@ -225,9 +225,8 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     }
     GroupMemoryBarrierWithGroupSync();
     float share = float(tile_moved) / max(float(tile_light), 1.0);
-    float noise = asfloat(state.frames.w);
-    // Kept awake by a change of the scene, not by its own light moving (frame + 1).
-    bool marked = state.frames.z > params.frame_number;
+    float noise = asfloat(probes[probe].hits.w);
+    bool marked = (state.w & PROBE_MARKED) != 0;
     bool change = !held || marked || share > max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise);
     if (interior && !change) tile_values[local.y][local.x] = probe_blend(stored, before, tile_values[local.y][local.x], PROBE_BLEND);
     for (int j = int(local_index); j < across * across; j += THREADS) {
@@ -252,7 +251,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (held && !marked && (share <= 0.5 * PROBE_SETTLED || seen <= PROBE_UNSEEN)) chosen[chosen_traced(slot)] |= CHOSEN_STILL;
     if (held && share <= max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise)) return;
     bool passing = (chosen[chosen_traced(slot)] & CHOSEN_PASSING) != 0u;
-    if (!passing || !held || marked) probes[probe].frames.z = max(probes[probe].frames.z, params.frame_number + 1u);
+    if (!passing || !held || marked) InterlockedMax(probes[probe].frames.z, params.frame_number + 1u);
     // What the probes beside it read of it moved: they are traced again next
     // frame, and a change spreads through the volume while it moves them.
     int3 corner = probe_corner_cell(cascade);
@@ -261,8 +260,8 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
         int3 other_cell = cell + steps[k];
         if (any(other_cell < corner) || any(other_cell >= corner + int3(frame.volume_counts.xyz))) continue;
         uint other = probe_slot(cascade, other_cell);
-        Probe beside = probes[other];
-        if (!probe_holds(beside, other_cell) || (passing && (beside.cell.w & PROBE_PASSING) != 0)) continue;
+        int4 beside = probes[other].cell;
+        if (!probe_holds(beside, other_cell) || (passing && (beside.w & PROBE_PASSING) != 0)) continue;
         InterlockedMax(probes[other].frames.z, params.frame_number + 1u);
     }
 }

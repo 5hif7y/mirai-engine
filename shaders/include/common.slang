@@ -171,8 +171,8 @@ struct Frame_Data {
 #define RASTER_FADE_SHIFT 16u
 
 // Probe.cell.w flags: traced for its cell and seeing out of geometry; inside
-// geometry; chosen to be traced this frame (ddgi_select.comp, until
-// ddgi_relocate.comp); what is kept of its rays is what they found from where
+// geometry; marked before its chosen update (ddgi_select.comp);
+// what is kept of its rays is what they found from where
 // it is (probe_hits.slang); the times it moved in its cell, PROBE_MOVE each;
 // and one of its rays met what changes with nothing that says so (a program
 // that reads the time, the gate or a light of an extension), which keeps it
@@ -181,7 +181,7 @@ struct Frame_Data {
 // was (ddgi_relocate.comp).
 #define PROBE_VALID 1
 #define PROBE_BURIED 2
-#define PROBE_CHOSEN 4
+#define PROBE_MARKED 4
 #define PROBE_KEPT 8
 #define PROBE_MOVE 16
 #define PROBE_MOVES 0x70

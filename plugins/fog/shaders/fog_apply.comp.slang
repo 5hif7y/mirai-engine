@@ -41,10 +41,37 @@ void field_coverage(int2 p, float2 uv, float near, float far) {
 // Of what an rgba16f image holds.
 #define FOG_IMAGE_MOST 65000.0
 
+groupshared uint fog_tile_clear;
+
+// Whether every column the pixels of the group read between (media_seen:
+// the four of a cubic B-spline around each) lets everything through to the
+// end of the view and turns no light towards the eye: integration only adds
+// light and takes away what is let through, so its last slice being
+// (0, 0, 0, 1) means each slice is, and the fog would leave the image as it
+// is. The whole group answers together.
+bool fog_tile_empty(uint2 group, uint index) {
+    if (index == 0u) fog_tile_clear = 1u;
+    GroupMemoryBarrierWithGroupSync();
+    float2 size = float2(fog.grid.xy);
+    float2 first = (float2(group * uint2(MIRAI_GROUP_X, MIRAI_GROUP_Y)) + 0.5) * frame.inv_resolution;
+    float2 last = (float2(group * uint2(MIRAI_GROUP_X, MIRAI_GROUP_Y) + uint2(MIRAI_GROUP_X - 1u, MIRAI_GROUP_Y - 1u)) + 0.5) * frame.inv_resolution;
+    int2 low = clamp(int2(floor(first * size - 0.5)) - 1, int2(0), int2(fog.grid.xy) - 1);
+    int2 high = clamp(int2(floor(last * size - 0.5)) + 2, int2(0), int2(fog.grid.xy) - 1);
+    uint2 span = uint2(high - low) + 1u;
+    int end = int(fog.grid.z + fog.far) - 1;
+    for (uint i = index; i < span.x * span.y; i += MIRAI_GROUP_X * MIRAI_GROUP_Y) {
+        float4 column = seen.Load(int4(low + int2(int(i % span.x), int(i / span.x)), end, 0));
+        if (any(column.rgb != 0.0) || column.a != 1.0) fog_tile_clear = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return fog_tile_clear != 0u;
+}
+
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 id : SV_DispatchThreadID) {
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+    if (fog_tile_empty(group.xy, index)) return;
     int2 p = int2(id.xy);
     if (any(p >= int2(frame.resolution))) return;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;

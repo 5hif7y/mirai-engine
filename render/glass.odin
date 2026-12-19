@@ -10,6 +10,11 @@ import mm "mirai:std/math"
 
 GLASS_LAYERS_MAX :: 2
 
+// The indirect dispatches of the glass passes of a view (cull.comp): one
+// thread for each pixel, then one for each point of glass_points.comp.
+GLASS_DISPATCH_SIZE :: 32
+GLASS_DISPATCH_POINTS :: 16
+
 Glass_Layer :: struct {
 	albedo:   rhi.Texture, // rgb base color, a metallic
 	normal:   rhi.Texture, // xyz shading normal, a roughness
@@ -44,6 +49,7 @@ ensure_glass_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 		}
 	}
 	if !scene_copy_target(r, t) {return false}
+	if !target(r, nil, &t.glass_points, (t.width + 1) / 2, (t.height + 1) / 2, .RGBA16_Float, {.Sampled, .Storage}, "glass points", shared = true) {return false}
 	return target(r, nil, &t.glass_zbuffer, t.width, t.height, .D32_Float, {.Depth_Target}, "glass z")
 }
 
@@ -62,6 +68,8 @@ glass_textures :: proc(t: ^Targets) -> (all: [GLASS_LAYERS_MAX * 7 + 1]rhi.Textu
 destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
 	for tex in glass_textures(t) {if tex != 0 {rhi.texture_destroy(r.device, tex)}}
 	t.glass, t.glass_zbuffer = {}, 0
+	if t.glass_points != 0 {shared_target_release(r, t.glass_points)}
+	t.glass_points = 0
 	// The view that distorts keeps it.
 	if t.scene_copy != 0 && t.distortion == 0 {
 		shared_target_release(r, t.scene_copy)
@@ -543,6 +551,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	for entry in p.translucent {transmits ||= entry.glass && entry.transmits}
 	front := rhi.Shader_Constants{} if transmits else {GLASS_LIGHT_COMP_FRONT}
 	light := pipeline_of(r, .Glass_Light, front, front)^
+	points := pipeline_of(r, .Glass_Points, front, front)^
 	maps := p.frame.sun_maps.x != 0
 	for k := layers - 1; k >= 0; k -= 1 {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
@@ -551,7 +560,8 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		params.deeper = u32(k + 1 < layers)
 		rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[k + 1].depth if k + 1 < layers else r.dummy_texture)
 		// The layer reads the scene from a copy and writes over its own pixels: its own light
-		// (glass_light.comp, with the maps of the view), then what it lets through.
+		// (glass_points.comp at one point of each 2x2, then glass_light.comp, with the maps of
+		// the view), then what it lets through.
 		params.snapshot = 1
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display)
@@ -560,10 +570,16 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		if p.glass_rough {glass_scene_levels_record(p)}
 		glass_layer_bind(p, k)
 		params.snapshot = 0
+		rhi.cmd_timestamp(cmd, "glass points")
+		rhi.cmd_bind_pipeline(cmd, points)
+		set_params(cmd, &params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
 		rhi.cmd_timestamp(cmd, "glass light")
 		rhi.cmd_bind_pipeline(cmd, light)
 		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
 		rhi.cmd_timestamp(cmd, "glass through")

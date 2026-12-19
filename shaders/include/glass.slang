@@ -84,26 +84,38 @@ Glass fragment_glass(Fragment f, float3 position) {
 }
 #endif
 
+// The parts of the light of a surface glass_light gives: the sun, the
+// emission and the probe volume (GLASS_LIGHT_PIXEL), and the local lights and
+// those of extensions (GLASS_LIGHT_POINT).
+#define GLASS_LIGHT_PIXEL 1u
+#define GLASS_LIGHT_POINT 2u
+#define GLASS_LIGHT_ALL 3u
+
 // Light the surface `s` (glass_shading) sends to the viewer by itself, where
 // it covers: direct light, the probe volume for the indirect part, and its
-// emission. A surface that shows less than `faint` of what is around does not
-// read the probes for its specular lobes; their share comes in between that
-// and twice as much, so no edge shows where the reflectance of a pane crosses it.
+// emission, those of `parts`. A surface that shows less than `faint` of what
+// is around does not read the probes for its specular lobes; their share
+// comes in between that and twice as much, so no edge shows where the
+// reflectance of a pane crosses it.
 // front: a surface is lit on its front alone, as one that does not transmit is. A pass that knows no surface
 // of its glass transmits (glass_light.comp, MIRAI_GLASS_LIGHT_FRONT) compiles without the back: the same light,
 // in fewer registers.
-float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false, bool exterior = false) {
+float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false, bool exterior = false, uint parts = GLASS_LIGHT_ALL) {
     float covered = saturate(g.alpha);
     if (!(covered > 0.0)) return float3(0.0);
-    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
+    bool pixel = (parts & GLASS_LIGHT_PIXEL) != 0u;
+    uint which = (pixel ? LIGHTS_SUN : 0u) | ((parts & GLASS_LIGHT_POINT) != 0u ? LIGHTS_LOCAL | LIGHTS_EXTENSION : 0u);
+    float3 emission = pixel ? g.emission : float3(0.0);
+    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return emission * covered;
     float bias = view_bias(eye_distance(g.position));
     float3 color = float3(0.0);
     uint sides = shading_transmits(s) && !front ? 2u : 1u;
     // One direct_lighting call site in the loop so Slang does not inline it twice.
     [loop]
     for (uint side = 0u; side < sides; side++) {
-        color += direct_lighting(side == 0u ? s : shading_back(s), bias, light_budget, side == 0u ? LIGHTS_ALL : (LIGHTS_ALL | LIGHTS_THROUGH));
+        color += direct_lighting(side == 0u ? s : shading_back(s), bias, light_budget, side == 0u ? which : (which | LIGHTS_THROUGH));
     }
+    if (!pixel) return color * covered;
     float3 specular = specular_albedo(s) * covered;
     float shown = faint > 0.0 ? smoothstep(faint, 2.0 * faint, max(specular.r, max(specular.g, specular.b))) : 1.0;
     bool diffuse = max(s.diffuse.r, max(s.diffuse.g, s.diffuse.b)) > 0.0 || s.fuzz > 0.0;
@@ -112,7 +124,7 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool fron
     light.radiance *= shown;
     light.coat_radiance *= shown;
     color += indirect_compose(s, light);
-    return (color + g.emission) * covered;
+    return (color + emission) * covered;
 }
 
 // What a solid with a scatter color sends towards the eye from `path` of it

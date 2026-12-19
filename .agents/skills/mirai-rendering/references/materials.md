@@ -309,6 +309,10 @@ LODs arrive prebuilt from import
   The extension supplies oriented cuts around the eye. The farthest exit starts the wet path,
   even with the surface outside the frustum. When a pane lies on that path, `glass.comp`
   attenuates the background behind it and `glass_inside` handles the segment in front.
+- **Light of a layer:** `glass_light.comp` lights the sun, emission and probes per pixel;
+  `glass_points.comp` lights the local and extension lights at one point of each 2x2 (its first
+  lit pixel, lobes widened by the normal spread), over its reflectance. Each pixel takes the
+  points of its instance on its surface (`direct_surface`), as the opaque direct points do.
 - **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs); deeper surfaces
   filter forward. Culling the layers leaves the path through an enclosing medium active.
   `glass.comp` and `translucent.frag` apply aerial perspective (`SLOT_AERIAL`) and view media

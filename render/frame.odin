@@ -1539,7 +1539,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	keep_depth := occlusion || p.decals || p.draw_glass || p.draw_overlays || p.blend ||
 	              stage_asked(r, .Gbuffer) || r.node_count > 0 && .Nested in p.plan.stages || detailed && s.programmed_rows > 0
 	clip := p.camera.clip_plane != {}
-	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), 0, 0} if p.draw_glass else {}
+	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), groups((t.width + 1) / 2, 8), groups((t.height + 1) / 2, 8)} if p.draw_glass else {}
 	p.pyramid_previous = t.hiz_valid
 	if r.probe.instance > 0 {r.probe.eye = p.camera.position}
 	// The batches the GPU fills draw what the Instances stage of this view writes alone.
@@ -1551,7 +1551,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	// What the view before counted, before this one counts its own.
 	cull_stats_fold(r, cmd)
 	rhi.cmd_fill_buffer(cmd, r.stats_buffer, 0, u64(offset_of(Gpu_Cull_Stats, most_dropped)), 0)
-	rhi.cmd_fill_buffer(cmd, p.view.glass_dispatch, 0, 16, 0)
+	rhi.cmd_fill_buffer(cmd, p.view.glass_dispatch, 0, GLASS_DISPATCH_SIZE, 0)
 	if !cull_reset(r, cmd, p.instance_count) {return false}
 	if threads > 0 {
 		cull_record(p, {phase = 0, occlusion = 1 if occlusion && t.hiz_valid else 0, hiz_levels = t.hiz_levels, glass_groups = glass_groups}, t.hiz[p.previous], r.stats_buffer, p.view.glass_dispatch, p.cost, viewmodel = true)

@@ -786,6 +786,86 @@ glass_pane_shows_what_a_ray_through_it_finds :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// The local lights of a layer come from one point of each 2x2 pixels: moved
+// by one pixel down and across, the view puts a point where it had a pixel
+// between four, which shows within 3 % of the peak what the point gives of a
+// pane that diffuses; and a pane takes none of the light of the points of
+// another in front of it.
+@(test)
+glass_takes_its_local_light_from_points_on_its_surface :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	// It diffuses most of the light, the same whichever way it is seen from.
+	coat := glass_material({1, 1, 1}, 1, 1)
+	coat.transmission = 0.25
+	materials_set(r, {coat, glass_material({1, 1, 1}, 1, 1)})
+	sheet := sheet_mesh(r)
+	wall := Instance_Desc{object_id = 1, mesh = sheet, transform = standing({0, 0, -8}, 40, 40), tint = {0, 0, 0}}
+	pane := Instance_Desc{object_id = 2, mesh = sheet, transform = standing({}, 3, 3), material = 1, tint = {1, 1, 1}}
+	lamp := Light_Desc{position = {0.6, 0.4, 1}, color = {1, 1, 1}, intensity = 4, range = 6, indirect = 1, scattering = 1}
+	image :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> []Vec3 {
+		r := f.renderer
+		for _ in 0 ..< 3 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
+		rhi.device_wait_idle(f.device)
+		count := int(r.targets.width * r.targets.height)
+		halves := make([]f16, count * 4, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, halves)), rhi.device_error(f.device))
+		pixels := make([]Vec3, count, context.temp_allocator)
+		for &c, i in pixels {c = {f32(halves[i * 4]), f32(halves[i * 4 + 1]), f32(halves[i * 4 + 2])}}
+		return pixels
+	}
+	W, H :: 96, 64
+	camera := Camera{position = {0, 0, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 45, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	step := 2 * 3 * math.tan(f32(math.PI) / 8) / H // a pixel at the pane
+	moved := camera
+	moved.position += {step, -step, 0}
+	testing.expect(t, scene_given(r, {wall, pane}, {lamp}, {}, {}), r.error)
+	before := image(t, &f, camera)
+	after := image(t, &f, moved)
+	peak, low, worst := f32(0), max(f32), f32(0)
+	// Inside the pane, which spans 9 to 87 pixels across.
+	for y := 2; y < H - 2; y += 2 {
+		for x := 16; x < W - 16; x += 2 {
+			between, point := before[(y + 1) * W + x + 1].x, after[y * W + x].x
+			peak, low = max(peak, point), min(low, point)
+			worst = max(worst, abs(between - point))
+		}
+	}
+	testing.expectf(t, peak > 0.05 && peak > 3 * low, "the lamp lights the pane unevenly: %v to %v", low, peak)
+	testing.expectf(t, worst <= 0.03 * peak, "a pixel between points is %v off what a point there gives, of a peak of %v", worst, peak)
+
+	// A small pane in front, by the lamp, over one behind beyond its reach.
+	near := Instance_Desc{object_id = 3, mesh = sheet, transform = standing({0, 0, 0.5}, 0.8, 0.8), material = 2, tint = {1, 1, 1}}
+	behind := pane
+	behind.transform = standing({0, 0, -2.5}, 6, 6)
+	lamp = {position = {0, 0, 1.5}, color = {1, 1, 1}, intensity = 4, range = 2.5, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, {wall, behind, near}, {lamp}, {}, {}), r.error)
+	for shift in 0 ..< 2 {
+		view := camera
+		view.position.x += f32(shift) * step
+		seen := image(t, &f, view)
+		ids := make([][2]u32, W * H, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.glass[0].ids, mem.slice_data_cast([]u8, ids)), rhi.device_error(f.device))
+		edges := 0
+		for y in 8 ..< H - 8 {
+			for x in 4 ..< W - 5 {
+				if ids[y * W + x].y == ids[y * W + x + 1].y {continue}
+				// The side of the near pane is the lit one.
+				lit, dark := x, x + 1
+				if seen[y * W + x + 4].x > seen[y * W + x - 3].x {lit, dark = x + 1, x}
+				inward := lit + (lit - dark) * 3
+				edges += 1
+				testing.expectf(t, seen[y * W + dark].x <= 0.02 * seen[y * W + lit].x, "shift %d, row %d: the pane behind takes %v at the edge of one lit %v", shift, y, seen[y * W + dark], seen[y * W + lit])
+				testing.expectf(t, seen[y * W + lit].x >= 0.6 * seen[y * W + inward].x, "shift %d, row %d: the near pane keeps its light at its edge: %v, %v inside", shift, y, seen[y * W + lit], seen[y * W + inward])
+			}
+		}
+		testing.expectf(t, edges >= 2 * (H - 16) - 4, "shift %d: the near pane has two edges in each row: %d", shift, edges)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 @(test)
 glass_rough_scatters_what_shows_through :: proc(t: ^testing.T) {
 	f: Fixture

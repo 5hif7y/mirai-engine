@@ -153,6 +153,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         InterlockedMax(glass_dispatch[0], params.glass_groups.x);
         InterlockedMax(glass_dispatch[1], params.glass_groups.y);
         InterlockedMax(glass_dispatch[2], 1u);
+        InterlockedMax(glass_dispatch[4], params.glass_groups.z);
+        InterlockedMax(glass_dispatch[5], params.glass_groups.w);
+        InterlockedMax(glass_dispatch[6], 1u);
     }
     if (!visible || blended) return;
     InterlockedAdd(stats[0].visible_instances, 1u);

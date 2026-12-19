@@ -339,7 +339,9 @@ LODs arrive prebuilt from import
   its surface (`direct_surface`), as the opaque direct points do, and reflects their probe
   light by its own lobes, with the sky share along its own direction (`probe_specular`), so foam
   and crest glints stay per pixel. A coat, diffuse back transmission or no point on its surface
-  reads the volume at the pixel.
+  reads the volume at the pixel. Refracting fronts with sun maps, no transmitting back
+  and no visible medium exit use the same filtered sunlight without a ray query
+  (`glass_mapped`, `MIRAI_FILTERED_SUN`).
 - **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs; only views with
   refracting glass or a medium copy it); deeper surfaces filter forward. Culling the layers leaves
   the path through an enclosing medium active.

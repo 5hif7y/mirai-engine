@@ -399,7 +399,8 @@ pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (
 		glass += 1
 		waited += int(record.waited != {} && record.waited == record.asked)
 		name := pipeline_record_name(&record)
-		traced += int(strings.has_prefix(name, "glass_light") || name == "translucent")
+		traced += int(strings.has_prefix(name, r.shader_codes[.Glass_Light_Hw_Comp].name) ||
+		              strings.has_prefix(name, r.shader_codes[.Glass_Light_Comp].name) || name == "translucent")
 	}
 	return
 }

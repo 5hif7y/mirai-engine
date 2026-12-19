@@ -1641,7 +1641,11 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             if (changes) changed = changed || (frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
 #ifdef MIRAI_LIGHT_MAPS
+#ifdef MIRAI_FILTERED_SUN
+            mapped = sun_shadow_seen(s.position, s.normal, true);
+#else
             mapped = sun_shadow_seen(s.position, s.normal, SHADOW_RAYS);
+#endif
 #endif
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);

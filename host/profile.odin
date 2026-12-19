@@ -127,6 +127,7 @@ Profiler :: struct {
     recording:bool,
     starting:bool,    // wait for the next frame boundary, even when started inside a live zone
     memory:bool,      // the recording samples the memory at the end of each frame, in the zone memory
+    frame_only:bool,  // the recording times the GPU by whole frame, not by pass, so Metal keeps its encoders merged
     memory_world:rawptr, // the World of the frame that ran last
     late:int,         // >0: the frames asked for were recorded and the recording waits for the GPU times of the last ones, this many frames at most
     requested:u8,     // frames profile_request keeps the zones and the GPU passes on
@@ -168,14 +169,14 @@ Profile_Recording :: struct {
 }
 
 // Starts recording the next frames, at most PROFILE_FRAMES_MAX, and with
-// memory what they hold at their end. False while another recording runs,
-// or when the memory cannot be reserved.
-profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
+// memory what they hold at their end; frame_only times the GPU by whole frame.
+// False while another recording runs, or when the memory cannot be reserved.
+profile_start :: proc(app:^App,frames:int,memory:=false,frame_only:=false) -> bool {
     p:=&app.profiler
     if !base.PROFILE_COMPILED || p.recording || frames<=0 {return false}
     if !p.reserved && !profile_reserve(app) {return false}
     p.wanted=min(frames,PROFILE_FRAMES_MAX)
-    p.memory=memory
+    p.memory,p.frame_only=memory,frame_only
     p.first_camera={}
     p.camera_recorded=false
     p.frame_count,p.zone_count,p.pass_count,p.lost,p.gpu_next,p.late=0,0,0,0,0,0
@@ -200,7 +201,7 @@ profile_stop :: proc(app:^App) {
         }
     }
     base.profile_set_enabled(&p.profile,false)
-    p.recording,p.starting,p.late=false,false,0
+    p.recording,p.starting,p.late,p.frame_only=false,false,0,false
 }
 
 profile_recording :: proc(app:^App) -> Profile_Recording {
@@ -343,10 +344,16 @@ profile_frame_close :: proc(app:^App) {
     p.frame_zone={}
 }
 
-// Whether the frame about to be drawn records the GPU time of each pass.
+// Whether the frame about to be drawn records the GPU time of each pass. A
+// frame_only recording keeps the one interval of the whole frame, also for a
+// live reader of the same frames.
+profile_gpu_passes :: proc "contextless" (app:^App) -> bool {
+    return profile_active(app) && !(app.profiler.recording && app.profiler.frame_only)
+}
+
 @(private)
 profile_gpu_want :: proc(app:^App) {
-    if app.device!=nil {rhi.timestamps_want(app.device,profile_active(app))}
+    if app.device!=nil {rhi.timestamps_want(app.device,profile_gpu_passes(app))}
 }
 
 // Closes the frame, keeps what the renderer measured and drains the rings.

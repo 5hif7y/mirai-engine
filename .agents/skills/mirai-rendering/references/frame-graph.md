@@ -87,7 +87,7 @@ TLAS rebuild.
   mark (event signal/wait); a pass runs from the previous pass's end to its last encoder end
   (small encoders' start samples precede the wait), so passes never overlap or exceed the frame.
   Timed frames lose the overlap between passes (measured within noise on M4); overlap inside a pass
-  stays and frames without timings keep all of it.
+  stays and frames without timings keep all of it (`profile.capture` with `frame_only:true`).
 - **Commands & kinds:** RHI counts draws, indirects, dispatches, and pipeline binds per pass on CPU
   (`rhi.Pass_Commands`, zero queries). Counts split by `Draw_Kind` (`Static`, `Skinned`, `Terrain`,
   `Foliage`, `Impostor`, `Grass`): `tested_kinds` vs `visible_kinds`, plus sub-pixel

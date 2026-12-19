@@ -204,7 +204,7 @@ profile_find :: proc(s:^Session,id:int) -> ^Profile_Capture {
 
 // Starts recording frames into a new capture, which replaces the oldest when
 // all are taken. Fails while another records.
-profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^Profile_Capture,error:string) {
+profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,frame_only:=false) -> (c:^Profile_Capture,error:string) {
     profile_collect(s)
     ps:=&s.profiles
     if ps.recording!=0 {return nil,fmt.tprintf("Capture %d is still recording; profile.stop ends it",ps.recording)}
@@ -221,7 +221,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
     c.run=profile_run(s)
-    if !host.profile_start(s.app,frames,memory) {
+    if !host.profile_start(s.app,frames,memory,frame_only) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
     }

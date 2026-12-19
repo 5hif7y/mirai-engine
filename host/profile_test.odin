@@ -319,3 +319,30 @@ transfer_events_are_bounded_by_the_recording_and_owned_by_their_frame :: proc(t:
     profile_frame_end(&app,false)
     testing.expect_value(t,profile_recording(&app).frames[0].transfers.events[0].handle,u32(3))
 }
+
+// frame_only keeps the whole-frame GPU interval for its recording alone: a
+// live request, a stop and the next recording time each pass again.
+@(test)
+a_frame_only_recording_times_whole_frames_until_it_ends :: proc(t:^testing.T) {
+    app:=App{allocator=context.allocator}
+    defer profile_release(&app)
+    p:=&app.profiler
+    testing.expect(t,!profile_gpu_passes(&app))
+    if !testing.expect(t,profile_start(&app,1,frame_only=true)) {return}
+    testing.expect(t,p.frame_only)
+    testing.expect(t,profile_active(&app) && !profile_gpu_passes(&app))
+    testing.expect(t,profile_request(&app))
+    testing.expect(t,!profile_gpu_passes(&app),"a live reader of a frame_only recording gets whole frames")
+    profile_frame_open(&app)
+    profile_frame_end(&app,false)
+    recording:=profile_recording(&app)
+    testing.expect(t,recording.complete && len(recording.frames)==1)
+    testing.expect(t,!p.recording && !p.frame_only,"the end of the recording resets the mode")
+    testing.expect(t,profile_active(&app) && profile_gpu_passes(&app),"the live request times passes again")
+    if !testing.expect(t,profile_start(&app,2,frame_only=true)) {return}
+    profile_stop(&app)
+    testing.expect(t,!p.frame_only,"a stop resets the mode")
+    if !testing.expect(t,profile_start(&app,1)) {return}
+    testing.expect(t,!p.frame_only && profile_gpu_passes(&app))
+    profile_stop(&app)
+}

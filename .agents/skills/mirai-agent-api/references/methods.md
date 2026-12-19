@@ -112,6 +112,12 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   (`Cold` loss when inter-frame gaps exceed `PROFILE_SETTLE_GAP`). Validation, VSync or frame
   limits are refused unless `allow_limited:true` (`comparable:false`). Leave `memory:false` for
   timing comparisons.
+- **Whole frames (`frame_only:true`):** that capture alone times the GPU with the one coarse
+  `frame` interval (`rhi.timestamps_want(false)`), so Metal keeps the overlap that
+  [pass times](../../mirai-rendering/references/frame-graph.md#statistics) give up. `gpu_ms`,
+  percentiles, CPU zones, frame counts and late frames stay; per-pass times, `commands` and
+  `pressure` do not, and a live Profiler panel shows whole frames meanwhile. Compare it only with
+  another `frame_only` capture: the summary does not mark the mode.
 - **Comparisons (`profile.save` / `profile.compare`):** baselines live under
   `.mirai/profiles/baselines` (version 5). Any loss (`losses[]`) or mismatched scene/device/length/
   memory sampling yields `comparable:false` and `verdict:"Invalid"`. Verdict checks mean, longest

@@ -36,6 +36,7 @@ Api_Profile_Capture_Params :: struct {
     wait:int `mirai:"optional,min=0,max=900,unit=s,label=With advance: how long to queue for a compilation or another measurement that runs and for what the frames draw to be made (the pending of engine.status); past it the call fails"`,
     memory:bool `mirai:"optional,label=Also sample the memory at the end of each frame, in a zone memory of the frame: what the tables and storages of the World hold (the one Play runs, else the scene's), the process and the GPU"`,
     details:bool `mirai:"optional,label=Include the GPU command counts of each pass and of a frame (commands), what the pipelines of each pass ask of a core (pressure), the analytic bytes of the passes (traffic) and uncapped allocation_sources in the summary"`,
+    frame_only:bool `mirai:"optional,label=Time the GPU by whole frame (one pass named frame) instead of by pass, which on Metal splits encoders; gpu_ms then compares whole frames. Only this capture"`,
     allow_limited:bool `mirai:"optional,label=Measure with VSync or a frame limit or graphics validation on, or without advance while the frames draw stand-ins for what is being made; the call refuses otherwise and says how to turn them off. The summary says comparable:false"`,
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
@@ -484,7 +485,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
         // What the frames of the warmup found being made.
         if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
     }
-    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory)
+    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory,p.frame_only)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
     c.warmup,c.unsettled=warmup,!settled
     profile_loaded_set(c,loaded[:])

@@ -85,7 +85,6 @@ agx_shows_the_card_as_the_display_gray_and_what_godot_shows :: proc(t: ^testing.
 	if !fixture_init(t, &f, 96, 64, settings, hardware_rt = false) {return}
 	defer fixture_destroy(&f)
 	r, device := f.renderer, f.device
-	r.agx_old = false
 	scene_given(r, nil, nil, {}, {})
 	scene_set_display(r, .AgX)
 	card := MIDDLE_GRAY * math.pow(f32(2), EXPOSURE_BIAS)

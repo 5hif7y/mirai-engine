@@ -66,6 +66,6 @@ screen pattern and the inverse triangular CDF. Black and white stay exact. Both 
   contrast 1.25 and white 6.5 stops over gray, outset with its purity restored). Highlights roll
   off over more stops and bright saturated lights (fire, neon, magic, sunsets) keep their hue
   toward white, with slightly darker/desaturated midtones. The card enters the curve as
-  `AGX_CARD`. `MIRAI_AGX_OLD=1` shows the earlier fit (`agx_old`, measurement switch).
+  `AGX_CARD`.
 - **Grading & HDR:** Built-in PostProcess `ColorGrade` grades shadows/midtones/highlights over
   either transform. Swapchain is SDR sRGB (HDR PQ/scRGB pending, issue #53).

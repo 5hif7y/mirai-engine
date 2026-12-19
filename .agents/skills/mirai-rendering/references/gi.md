@@ -51,7 +51,7 @@ kernel with the probe light of each point of the direct light.
   (at least `PROBE_GLOSS_ROUGHNESS` wide) inside the open cone around the bent normal, relative to
   its share in the open hemisphere (`specular_cone_occlusion`). Open ground keeps it whole.
   Creases and interiors lose the probe light that leaks past near walls. It only darkens, so it
-  adds no reflection. `MIRAI_SPEC_OCC_OLD=1` turns it off (measurement switch).
+  adds no reflection.
   `composite.comp` takes the 2x2 points on its surface with the weights of the direct points
   (`direct_surface`, nearest fallback). `Indirect` runs before `World`: it reads the atlases with
   the place they hold (`Ddgi_State.prev_corners`, `ddgi_hold`), so the probes of the frame before.

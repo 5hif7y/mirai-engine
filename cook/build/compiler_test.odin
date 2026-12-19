@@ -159,6 +159,9 @@ tool_refresh_ignores_newer_tests_and_tracks_runtime_and_loaded_files :: proc(t:^
     if !testing.expect(t,os.change_times(tests,time.unix(300,0),time.unix(300,0))==nil) {return}
     newer,known:=sources_newer(dependencies,output,folder)
     testing.expect(t,known && !newer)
+    // The dependency list can still name the checkout before a move or its old symlink.
+    newer,known=sources_newer(dependencies,output,project.path(folder,"elsewhere",allocator=context.temp_allocator))
+    testing.expect(t,known && newer,"a list without this checkout cannot prove the tool is current")
 
     for file in ([]string{source,loaded}) {
         if !testing.expect(t,os.change_times(file,time.unix(300,0),time.unix(300,0))==nil) {return}

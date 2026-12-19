@@ -368,6 +368,8 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
             return true,true
         }
     }
+    // A moved checkout or a symlink used by the bootstrap can put every source outside root.
+    if len(folders)==0 {return true,true}
     for folder in folders {
         entries,error:=base.source_list(folder,context.temp_allocator)
         if error!=nil {return true,true}

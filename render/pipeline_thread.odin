@@ -280,6 +280,8 @@ pipeline_thread_destroy :: proc(r: ^Renderer) {
 @(private)
 pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}, now := false, early := false, spare := false,
 	asker: Maybe(Pipeline_Asker) = nil, feature: Maybe(Render_Feature) = nil) -> bool {
+	// A stage without code makes none: its pass goes without, as without the pipeline.
+	if !pipeline_coded(graphics, compute) {return true}
 	t := r.pipeline_thread
 	who := asker.? or_else (Pipeline_Asker.Readback if now else .Ahead if early else .Frame)
 	needed := !early && !spare && who != .Start && who != .Tracer && who != .Deferred

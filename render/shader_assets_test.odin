@@ -362,10 +362,11 @@ shaders_in_use_say_what_they_left_without_code :: proc(t:^testing.T) {
     testing.expect_value(t,renderer_stages_lack(r,{.Software_Rays}),abi.Deferred_Stages{})
     testing.expect(t,renderer_cost_ask(r)!="","the count is refused while its stages have no code")
     testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{.Cost})
-    item:=Pipeline_Make{id=.Cost_Pixels,shaders={.Cost_Pixels_Comp,.Cost_Pixels_Comp}}
-    testing.expect(t,pipeline_coded(r,item),"a stage with code makes its pipeline")
+    testing.expect(t,pipeline_coded({},{shader=&r.shader_codes[.Cost_Pixels_Comp]}),"a stage with code makes its pipeline")
     r.shader_codes[.Cost_Pixels_Comp]={name="cost_pixels.comp"}
-    testing.expect(t,!pipeline_coded(r,item),"a stage without code makes none")
+    testing.expect(t,!pipeline_coded({},{shader=&r.shader_codes[.Cost_Pixels_Comp]}),"a stage without code makes none")
+    owner:rhi.Pipeline
+    testing.expect(t,pipeline_make(r,&owner,compute={shader=&r.shader_codes[.Cost_Pixels_Comp]},now=true) && owner==0,"asked for, it is left out without reaching the device")
 }
 
 // A device without hardware rays whose shaders were generated without the

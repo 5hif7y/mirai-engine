@@ -1,7 +1,9 @@
 // What the stages of the lens share (lens.lens_record): its parameters, the
 // depth and the motion of a pixel of the image and its circle of confusion.
-// The image is at the size the view is shown at; the targets of the view may
-// be smaller, and are read at the same place.
+// The image is at the size the view is shown at, but that of the depth of
+// field, which is at the size the view is drawn at, before the temporal
+// resolve; the targets of the view may be smaller, and are read at the same
+// place.
 #ifndef LENS_SLANG
 #define LENS_SLANG
 #include "scene.slang"
@@ -19,7 +21,7 @@ struct Lens_Params {
     float4 motion;  // x the share of the motion of a frame the shutter sees; y the largest radius and the side of a tile, pixels; zw tiles
     float4 effects; // x bloom, y its levels, z vignette, w distortion
     float4 optics;  // x chromatic aberration, y tan of half the vertical field, z aspect, w the scale that keeps the image filling the view
-    uint4 level;    // x the mip written, y 1 when it is read from the image
+    uint4 level;    // x the mip written, y 1 when it is read from the image, z 1 when the pass writes the image it reads (in place)
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Lens_Params> lens : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 

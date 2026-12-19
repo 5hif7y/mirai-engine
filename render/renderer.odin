@@ -454,7 +454,7 @@ Targets :: struct {
 	resolved_height:         u32,
 	using frame:              Frame_Targets,
 	taa:                     [2]rhi.Texture, // history at the resolved size
-	taa_frames:              [2]rhi.Texture, // the frames the history of each of its pixels holds
+	taa_frames:              [2]rhi.Texture, // of the history of each of its pixels, the frames it holds and its detail (taa.comp)
 	taa_valid:               bool,
 	hiz:                     [2]rhi.Texture, // depth pyramids: this frame / last frame
 	hiz_levels:              u32,
@@ -694,6 +694,11 @@ Renderer :: struct {
 	programs:        Program_Catalog, // of the shaders in use, read when first asked for
 	program_details: rhi.Buffer, // f32 metres of each Surface program by its id, POINTS_PROGRAM_CAPACITY of them (program_details)
 	time,previous_time,delta_time:f32,
+	// Measurement switches, read once (plan 6.2, 6.3). MIRAI_TAA_OLD=1: the
+	// temporal resolve neither rejects history by shading change nor locks
+	// thin features. MIRAI_DIRECT_OLD=1: the samples of the direct light keep
+	// one pattern of the screen in every frame.
+	taa_old, direct_old: bool,
 	blit_format:     rhi.Format,
 	linear_sampler:  rhi.Sampler,
 	point_sampler:   rhi.Sampler,
@@ -871,6 +876,8 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	info := rhi.device_info(device)
 	if s, ok := settings.?; ok {r.settings = s} else {r.settings = CPU_DEVICE_SETTINGS if info.type == .CPU else DEFAULT_SETTINGS}
 	r.highlight = DEFAULT_HIGHLIGHT_STYLE
+	r.taa_old = os.get_env("MIRAI_TAA_OLD", context.temp_allocator) == "1"
+	r.direct_old = os.get_env("MIRAI_DIRECT_OLD", context.temp_allocator) == "1"
 	r.linear_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, name = "linear clamp"})
 	r.point_sampler = rhi.sampler_create(device, {filter = .Nearest, mip_filter = .Nearest, name = "point clamp"})
 	r.material_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, address = .Repeat, anisotropy = MATERIAL_ANISOTROPY, name = "material"})
@@ -2605,7 +2612,7 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	ok &&= full(r, t, &t.display, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "display") // copied into scene_copy
 	if !ok {return false}
 	for i in 0 ..< 2 {t.taa[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .RGBA16_Float, usage = HISTORY_USAGE, name = "taa history"})}
-	for i in 0 ..< 2 {t.taa_frames[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .R16_Float, usage = HISTORY_USAGE, name = "taa frames"})}
+	for i in 0 ..< 2 {t.taa_frames[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .RG16_Float, usage = HISTORY_USAGE, name = "taa frames"})}
 	t.taa_valid = false
 	// Level 0 covers the view in texels of 2x2 pixels, each level above it
 	// those of the one below, to a single texel (hiz.comp): levels of powers

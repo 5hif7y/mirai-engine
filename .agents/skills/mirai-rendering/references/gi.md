@@ -9,7 +9,9 @@
   `scene_set_indirect` (`Bounce_Light`) scales volume/sky output at read time (probes gather
   unscaled so edits show immediately).
 - **Deterministic sampling:** Probes, contact occlusion, and direct samples use fixed patterns — no
-  per-frame random directions/lights, no screen-space GI history, no SSR/ReSTIR.
+  per-frame random directions/lights, no screen-space GI history, no SSR/ReSTIR. The screen
+  patterns of the direct samples (`direct_place`, `direct_traced`, `direct_spin`, `shadow_spin`)
+  turn with `frame_index` (`FRAME_FLAG_DIRECT_TURNS`) so a still camera's TAA averages them.
 
 ### BVH and acceleration structures
 

@@ -1203,6 +1203,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
+	if !r.direct_old {f.flags |= FRAME_FLAG_DIRECT_TURNS}
 	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
 	// A mode of inspection shows each pixel as the G-buffer and the lights give it.
 	p.subsurface &&= p.inspection.mode == .None && settings.subsurface
@@ -2179,6 +2180,7 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 		if p.blend {side_run(p, .Blend, .All)}
 	}
 	p.t.distorted = p.distortion_drawn
+	if p.r.node_count > 0 && !view_inspected(p.inspection) {stage_run(p, .Blended)}
 	// Without a Blend pass the mask of the frame is zero, as a pass that replaces the Resolve stage reads it.
 	if p.blended {p.t.reactive_drawn = true} else if p.t.reactive_drawn {
 		clear_textures(p.cmd, p.t.reactive)
@@ -2204,12 +2206,13 @@ pass_taa :: proc(p: ^Pass) {
 		return
 	}
 	rhi.cmd_timestamp(cmd, "taa")
-	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, glass: u32, pad: [2]f32}
+	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, glass: u32, shading, pad: f32}
 	// Of the Direct stage of this frame: a custom pass in its place leaves none.
 	marks := .Direct in p.plan.stages && t.direct_marks != 0
 	glass := .Transparency in p.plan.stages && p.draw_glass
 	params := Params{history_valid = 1 if t.taa_valid else 0, feedback = 0.1, clip_gamma = 1.25, reactive = 1 if p.blended else 0, shadows = 1 if marks else 0}
 	params.glass = 1 if glass else 0
+	params.shading = 0 if r.taa_old else 1
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Taa])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)

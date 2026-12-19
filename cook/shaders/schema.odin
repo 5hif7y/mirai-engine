@@ -226,7 +226,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     f(&b,"MATERIAL_SUBSURFACE_RADIUS_MAX",asset.MATERIAL_SUBSURFACE_RADIUS_MAX)
 
     u(&b,"CLUSTER_WORDS",abi.CLUSTER_WORDS)
-    u(&b,"VERTEX_WORDS",abi.VERTEX_WORDS)
+    u(&b,"VERTEX_HALVES",abi.VERTEX_HALVES)
     u(&b,"POSED_WORDS",abi.POSED_WORDS)
     u(&b,"PAGE_ENTRY_WORDS",abi.PAGE_ENTRY_WORDS)
     u(&b,"LEVEL_WORDS",abi.LEVEL_WORDS)
@@ -236,7 +236,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"DRAW_VERTEX_BITS",abi.DRAW_VERTEX_BITS)
     u(&b,"CLUSTER_CONE",asset.CLUSTER_CONE)
     u(&b,"PRIMITIVE_TRIANGLE_BITS",abi.PRIMITIVE_TRIANGLE_BITS)
-    u(&b,"PAGE_SLOT_WORDS",abi.PAGE_SLOT_WORDS)
+    u(&b,"PAGE_UNIT_WORDS",abi.PAGE_UNIT_WORDS)
     u(&b,"PAGE_REQUEST_FIRST",abi.PAGE_REQUEST_FIRST)
     u(&b,"BATCH_GROUP",abi.BATCH_GROUP)
     u(&b,"BATCH_WORDS",abi.BATCH_WORDS)

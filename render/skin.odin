@@ -455,10 +455,10 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 				v := g.vertices[c.vertex_first + local]
 				dir := geo_n[v_idx]
 				dir2 := linalg.dot(dir, dir)
-				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.normal_unpack(v.normal)
+				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.frame_normal(v.frame)
 				qpos := [3]i64{i64(c.position.x) + i64(v.xy & 0xffff), i64(c.position.y) + i64(v.xy >> 16), i64(c.position.z) + i64(v.z_u & 0xffff)}
-				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v_tangent & 0xffff)}
-				nk := Normal_Key{level = level, pos = qpos, normal = v.normal}
+				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v)}
+				nk := Normal_Key{level = level, pos = qpos, normal = v.frame & 0x3fffff}
 				slot, n_found := nmap[nk]
 				ni: u32
 				side: u8
@@ -478,7 +478,7 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 				} else {
 					ni = slot.front_idx
 				}
-				tk := Tangent_Key{level = level, pos = qpos, normal = v.normal, uv = quv, side = side}
+				tk := Tangent_Key{level = level, pos = qpos, normal = v.frame & 0x3fffff, uv = quv, side = side}
 				ti, t_found := tmap[tk]
 				if !t_found {ti = t_next; t_next += 1; tmap[tk] = ti}
 				welds[v_idx] = {ni, ti}

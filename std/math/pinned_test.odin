@@ -110,13 +110,12 @@ pin_sweeps :: proc(allocator:=context.allocator) -> []Pin {
     begin(&h)
     for i in 0..<N {
         n:=linalg.normalize(Vec3{sweep(i,-1,1),sweep((i*3)%N,-1,1),0.4})
-        packed:=normal_pack(n)
         tangent:=linalg.normalize(linalg.cross(n,Vec3{0,1,0.1}))
-        a:=tangent_angle_pack(packed,tangent,1)
-        u,sign:=tangent_angle_unpack(packed,a)
-        put(&h,f32(a),u.x,u.y,u.z,sign)
+        frame:=frame_pack(n,tangent,1)
+        m,u,sign:=frame_unpack(frame)
+        put(&h,f32(frame&0xffff),f32(frame>>16),m.x,m.y,m.z,u.x,u.y,u.z,sign)
     }
-    append(&pins,Pin{"tangent_angle_pack, tangent_angle_unpack",h})
+    append(&pins,Pin{"frame_pack, frame_unpack",h})
     begin(&h)
     r:=rng_make(17,1)
     for i in 0..<N {
@@ -178,6 +177,6 @@ PINNED :: []Pinned{
     {"quat_slerp, quat_nlerp, quat_angle",0,true,{{"Darwin_arm64",0x75c00181b79fc1cd},{"Windows_amd64",0xddd6bc6efd15e3a9}}},
     {"euler, axis angle, yaw",0xf1bfff9408dc28ea,false,nil},
     {"perspective",0x99ea8069d6712e78,false,nil},
-    {"tangent_angle_pack, tangent_angle_unpack",0,true,{{"Darwin_arm64",0xa4d4ac3caab993a3},{"Windows_amd64",0x9c98367902fdf720}}},
+    {"frame_pack, frame_unpack",0,true,nil},
     {"random_gaussian, random_in_cone",0x44c7d95320f5a5be,false,nil},
 }

@@ -171,7 +171,7 @@ pages_round_trip_through_a_file_and_decode_one_by_one :: proc(t:^testing.T) {
         testing.expect(t,mesh_page_gather(g,g.pages[at],want))
         layout:=mesh_page_layout(view.flags,page.vertex_count,page.triangle_words)
         testing.expect(t,same(block[:page.words],want[:page.words]))
-        testing.expect(t,same(block[layout.vertices:layout.uv1s],mem.slice_data_cast([]u32,g.vertices[page.first_vertex:][:page.vertex_count])))
+        testing.expect(t,same(mem.slice_to_bytes(block[layout.vertices:layout.uv1s])[:page.vertex_count*size_of(Cluster_Vertex)],mem.slice_to_bytes(g.vertices[page.first_vertex:][:page.vertex_count])))
         testing.expect(t,same(block[layout.colors:layout.surfaces],g.colors[page.first_vertex:][:page.vertex_count]))
         testing.expect(t,same(block[layout.triangles:layout.words],g.triangles[page.first_triangle:][:page.triangle_words]))
     }

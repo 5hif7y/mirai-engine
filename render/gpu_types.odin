@@ -140,7 +140,7 @@ Gpu_Vertex :: struct {
 
 // The geometry of the scene is in two pools of u32 words. The vertex pool
 // holds the block of each page of each mesh (asset.mesh_page_layout: the
-// vertices of its clusters, VERTEX_WORDS each, then its uv1, colors and
+// vertices of its clusters, VERTEX_HALVES halves of words each, then its uv1, colors and
 // surfaces, then the words of its triangles, three u8 indices a triangle)
 // and the posed vertices of skinned and deformed meshes (POSED_WORDS each,
 // Gpu_Posed_Vertex, by the index of the vertex in its mesh). The index pool
@@ -150,7 +150,7 @@ Gpu_Vertex :: struct {
 // and triangle of a cluster is read through the entry of its page.
 Gpu_Cluster :: asset.Cluster
 CLUSTER_WORDS :: abi.CLUSTER_WORDS
-VERTEX_WORDS :: abi.VERTEX_WORDS
+VERTEX_HALVES :: abi.VERTEX_HALVES
 CLUSTER_TRIANGLES :: asset.CLUSTER_TRIANGLES
 // The vertices a draw gives every cluster: the corners of as many triangles as one has.
 CLUSTER_DRAW_VERTICES :: abi.CLUSTER_DRAW_VERTICES

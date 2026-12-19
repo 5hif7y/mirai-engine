@@ -65,7 +65,7 @@ Settings :: struct {
 	direct_half_resolution: bool, // the samples of the direct light are taken at one pixel of each 2x2 and the filter takes them to the others by their surfaces
 	texture_max_size:     u32,    // larger images are loaded at the first mip level that fits
 	texture_pool_megabytes: u32,  // GPU memory for textures; past it they load without their largest levels (0: device limit only)
-	page_pool_bytes:      u64,    // the most the slots of the vertex pool for the pages of streamed meshes out of their root take as they grow to what the views ask for (pages.odin); 0: they keep their root alone
+	page_pool_bytes:      u64,    // the most the region of the vertex pool for the pages of streamed meshes out of their root takes as it grows to what the views ask for (pages.odin); 0: they keep their root alone
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
 	local_shadows:         bool, // local lights trace shadows. Off puts them in the shadowless lists.
 	contact_shadows:       bool, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (direct_filter.comp)
@@ -288,9 +288,10 @@ Stats :: struct {
 	geometry_free:     u64, // of the pools: the bytes of the free ranges between their meshes
 	geometry_free_largest: u64, // the bytes of the largest of those ranges
 	ray_bytes:         u64, // the GPU memory of the acceleration structures
-	page_slots:        u32, // of the pages of streamed meshes (pages.odin); 0: no region
-	page_region_bytes: u64, // the part of the vertex pool they take
-	pages_resident:    u32, // slots that hold a page
+	page_units:        u32, // of the region of the pages of streamed meshes (pages.odin); 0: no region
+	page_units_held:   u32, // units that hold a page
+	page_region_bytes: u64, // the part of the vertex pool the region takes
+	pages_resident:    u32, // pages in the region
 	pages_requested:   u32, // of the last frame: the pages the cull and the ray cuts asked for, once each
 	pages_loaded:      u32, // the pages it loaded
 	pages_evicted:     u32, // the pages that left their slot to others

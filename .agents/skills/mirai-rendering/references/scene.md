@@ -34,13 +34,15 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   over row 0 and stream like paged meshes. Visibility raster lists grow to `RASTER_LIST_SHARE`
   (1/3) of peak demand and spill across multiple rounds.
 - **Streamed pages (`render/pages.odin`):** `MESH_FLAG_STREAMED` meshes load root pages only;
-  non-root pages occupy `MESH_PAGE_WORDS` slots up to `Settings.page_pool_bytes` (OOM draws root
-  and sets `Stats.problem`). Invariant: a page is resident iff all parent pages are resident
-  (missing parents load topmost missing ancestor first). `cull_clusters` requests `child_page` by
-  error priority; frames load up to `PAGE_LOAD_WORDS` and evict LRU leaves unstamped for
-  `PAGE_KEEP` frames and outside traced ray cuts. `renderer_pages_settling` follows cull feedback
-  through successive refinements. Call it after each draw, reset the tracked frame to zero on a
-  new view and bound the wait at the caller.
+  non-root pages take whole `PAGE_UNIT_WORDS` (64 KiB) units inside 4-unit blocks of a GPU-only
+  region up to `Settings.page_pool_bytes` (OOM draws root and sets `Stats.problem`). Loads decode
+  into `Pages_State.staged` and publish as copies; growth moves the old region on the GPU
+  (`pages_move_record`); CPU readers decode non-root pages from their blocks. Invariant: a page is
+  resident iff all parent pages are resident (missing parents load topmost missing ancestor first).
+  `cull_clusters` requests `child_page` by error priority; frames load up to `PAGE_LOAD_WORDS` and
+  evict LRU leaves unstamped for `PAGE_KEEP` frames and outside traced ray cuts.
+  `renderer_pages_settling` follows cull feedback through successive refinements. Call it after each
+  draw, reset the tracked frame to zero on a new view and bound the wait at the caller.
 
 ## Partial scene changes
 

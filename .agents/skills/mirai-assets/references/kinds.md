@@ -20,14 +20,16 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 ## Mesh
 
 - **Clusters**: `Cluster` holds <= `CLUSTER_TRIANGLES` triangles of 1 slot (`u8` indices).
-  `Cluster_Vertex` (16 B) quantizes pos/uv on whole-mesh power-of-two grids (`position_step`,
-  `uv_step`, `uv1_step`) from cluster min corner (crack-free across seams), oct normal,
-  `math.tangent_angle_pack`; `uv1`/`color` streams gated by `Has_Uv1`/`Has_Colors`. Finite check
-  (`vertices_finite`) rejects NaN/Inf.
+  `Cluster_Vertex` (14 B, `#packed`) quantizes pos/uv on whole-mesh power-of-two grids
+  (`position_step`, `uv_step`, `uv1_step`) from cluster min corner (crack-free across seams) and
+  one 32-bit frame (`math.frame_pack`: 11+11-bit oct normal, 9-bit tangent angle about it, sign;
+  <= 0.08 deg normal, <= 0.36 deg tangent); `uv1`/`color` streams gated by
+  `Has_Uv1`/`Has_Colors`. Finite check (`vertices_finite`) rejects NaN/Inf.
 - **Pages**: `Mesh_Page` packs whole DAG groups of 1 level (<= `MESH_PAGE_WORDS`, contiguous
   finest->coarsest). `mesh_page_layout` matches GPU words; `mesh_page_decode` decodes bit-exact
   with zero allocs (`MESH_PAGE_SCRATCH_BYTES`). `page_data` codes each page
-  (`asset/mesh_page_code.odin`, `coded_bytes` 0 = raw; `Codecs.None` still codes if valid). Pages
+  (`asset/mesh_page_code.odin`: bit fields of each stream into byte planes, then LZ; `coded_bytes`
+  0 = raw; `Codecs.None` still codes if valid). Pages
   from `root_page` stay resident (`MESH_ROOT_WORDS`; skin/morphs/islands are all root).
   `mesh_pages_pack` writes `page_data`.
 - **Builders & LOD**: `mesh_build` takes `Mesh_Source` (`Vertex` with MikkTSpace tangent + slot

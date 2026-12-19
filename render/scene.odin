@@ -602,7 +602,7 @@ Scene_State :: struct {
 	ray_cut_frame:        u64,  // and the frame
 	ray_cuts_stale:       bool, // the instances changed since
 	tested_stale:         bool, // a row changed how rays see it since the meshes were laid out by the slots their rows test (meshes_tested_update)
-	pages:                Pages_State, // the slots of the pages of streamed meshes
+	pages:                Pages_State, // the region of the pages of streamed meshes
 	uploads:              Geometry_Uploads, // meshes whose geometry goes to the GPU over frames (geometry_uploads.odin)
 }
 
@@ -1724,7 +1724,7 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
             at+=u64(len(copy.bytes))
         }
     }
-    if len(copies)==0 && len(pending)==0 && !pool_moves_pending(s) {return true}
+    if len(copies)==0 && len(pending)==0 && !pool_moves_pending(s) && s.pages.move.words==0 {return true}
     immediate:=cmd==nil
     list:=immediate?rhi.immediate_begin(r.device):cmd
     if list==nil {set_error(r,"geometry publication: %s",rhi.device_error(r.device));return false}
@@ -1733,6 +1733,7 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
         rhi.cmd_timestamp(list,"pool moves")
         pool_moves_record(r,list)
     }
+    pages_move_record(r,list)
     if len(copies)>0 {rhi.cmd_timestamp(list,"geometry copies")}
     at:u64
     for copy in copies {
@@ -1809,6 +1810,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	}
 	copies:=make([dynamic]Geometry_Copy,context.temp_allocator)
 	if !geometry_copies_add(r,&copies,s.vertex_buffer,s.vertices[:held[.Vertex]],s.pool_dirty[.Vertex][:]) ||
+	   !pages_copies_add(r,&copies,held[.Vertex]) ||
 	   !geometry_copies_add(r,&copies,s.index_buffer,s.indices[:held[.Index]],s.pool_dirty[.Index][:]) ||
 	   !geometry_mesh_copies_add(r,&copies) ||
 	   !geometry_copies_add(r,&copies,s.blas_node_buffer,s.blas_nodes[:held[.Node]],s.pool_dirty[.Node][:]) ||
@@ -1855,6 +1857,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 		}
 	}
 	clear(&s.mesh_dirty)
+	pages_copies_sent(r, held[.Vertex])
 	for &ranges, pool in s.pool_dirty {
 		// What lies past the buffer of a pool that could not grow waits for room.
 		_, count, _, _, _ := pool_gpu(s, pool)
@@ -3248,7 +3251,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	if s.program_draws == 0 {
 		s.program_draws = rhi.buffer_create(d, {size = POINTS_PROGRAM_CAPACITY * size_of(Gpu_Program_Draw), usage = {.Storage, .Indirect}, name = "resolve draws of programs"})
 	}
-	// The slots of the pages grow for those that found none.
+	// The region of the pages grows for those that found no room.
 	pages_region_need(r)
 	start, most := CULL_START, CULL_MOST
 	for list in Cull_List {

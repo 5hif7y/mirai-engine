@@ -162,7 +162,7 @@ a_far_mesh_keeps_the_faces_of_a_mirrored_part_facing_out :: proc(t:^testing.T) {
             corners:=cluster_triangle(far.triangles,c,k)
             a,b,d:=cluster_position(far,c,corners[0]),cluster_position(far,c,corners[1]),cluster_position(far,c,corners[2])
             face:=linalg.cross(b-a,d-a)
-            normal:=mm.normal_unpack(far.vertices[c.vertex_first+corners[0]].normal)
+            normal:=mm.frame_normal(far.vertices[c.vertex_first+corners[0]].frame)
             if linalg.dot(face,normal)>0 {up+=1}
         }
     }

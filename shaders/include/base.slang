@@ -309,27 +309,32 @@ public uint pack_tangent(float3 tangent, float sign) {
     int2 q = int2(round(clamp(oct_encode(tangent), -1.0, 1.0) * 16383.0)) + 16384;
     return uint(q.x) | (uint(q.y) << 15u) | (sign < 0.0 ? (1u << 30u) : 0u);
 }
-// The tangent of a vertex of a cluster about its packed normal: its angle in
-// bits 0-14 and the sign of its bitangent in bit 15 (std/math
-// tangent_angle_pack). The axis the angle turns from is decided on the
-// integers of the normal, as the CPU decides it.
-public float4 unpack_tangent_angle(uint normal_packed, uint angle) {
-    int x = max(int(normal_packed << 16u) >> 16, -32767);
-    int y = max(int(normal_packed) >> 16, -32767);
-    int z = 32767 - abs(x) - abs(y);
+// The normal and tangent of a vertex of a cluster (std/math frame_pack): its
+// normal octahedral, 11 bits per axis (the value times 1023, plus 1023), and
+// its tangent as an angle in bits 22-30 about it, from the axis it is
+// furthest from, with the sign of its bitangent in bit 31. That axis is
+// decided on the integers of the normal, as the CPU decides it.
+public int3 frame_direction(uint frame) {
+    int x = min(int(frame & 0x7ffu) - 1023, 1023);
+    int y = min(int((frame >> 11u) & 0x7ffu) - 1023, 1023);
+    int z = 1023 - abs(x) - abs(y);
     if (z < 0) {
-        int folded = (32767 - abs(y)) * (x >= 0 ? 1 : -1);
-        y = (32767 - abs(x)) * (y >= 0 ? 1 : -1);
+        int folded = (1023 - abs(y)) * (x >= 0 ? 1 : -1);
+        y = (1023 - abs(x)) * (y >= 0 ? 1 : -1);
         x = folded;
     }
-    uint least = abs(y) < abs(x) ? 1u : 0u;
-    if (abs(z) < abs(least == 0u ? x : y)) least = 2u;
-    // The normal of those integers (unpack_normal), folded already.
-    float3 n = normalize(float3(x, y, z));
+    return int3(x, y, z);
+}
+public float3 unpack_frame_normal(uint frame) { return normalize(float3(frame_direction(frame))); }
+public float4 unpack_frame_tangent(uint frame) {
+    int3 d = frame_direction(frame);
+    uint least = abs(d.y) < abs(d.x) ? 1u : 0u;
+    if (abs(d.z) < abs(least == 0u ? d.x : d.y)) least = 2u;
+    float3 n = normalize(float3(d));
     float3 along = normalize(cross(float3(least == 0u ? 1.0 : 0.0, least == 1u ? 1.0 : 0.0, least == 2u ? 1.0 : 0.0), n));
     float3 across = cross(n, along);
-    float turn = float(angle & 0x7fffu) * (2.0 * PI / 32768.0);
-    return float4(along * cos(turn) + across * sin(turn), (angle & 0x8000u) != 0u ? -1.0 : 1.0);
+    float turn = float((frame >> 22u) & 0x1ffu) * (2.0 * PI / 512.0);
+    return float4(along * cos(turn) + across * sin(turn), (frame >> 31u) != 0u ? -1.0 : 1.0);
 }
 
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

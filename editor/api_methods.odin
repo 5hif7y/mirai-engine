@@ -126,7 +126,8 @@ Api_Status :: struct {
     probes_traced:int `mirai:"optional,label=Two frames ago"`,
     probe_rays_traced:int `mirai:"optional,label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
     probe_hits_lit:int `mirai:"optional,label=Hits they took the direct light of"`,
-    light_lists:Api_Light_Lists `mirai:"optional,label=The lists of the lights without shadows of the cells of the grid of the lights two frames ago"`,
+    light_grid:Api_Light_Grid `mirai:"optional,label=Current world light grid on the CPU"`,
+    light_lists:Api_Light_Lists `mirai:"optional,label=Shadowless light lists on the GPU two frames ago"`,
     shadow_maps:Api_Shadow_Maps `mirai:"optional,label=What the shadow maps of the views of a frame drew, two frames ago"`,
     gpu_timings:[API_TIMINGS]Api_Pass_Timing `mirai:"trim,label=Top 5 costliest GPU passes by default; all passes in frame order when detail is true"`,
     counters:[API_COUNTERS]Api_Counter `mirai:"trim,optional,label=What the passes of extensions counted two frames ago by name"`,
@@ -182,11 +183,18 @@ api_kind_counts :: proc(from:[gpu.Draw_Kind]u32) -> Api_Kind_Counts {
     return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Impostor]),int(from[.Grass])}
 }
 
+Api_Light_Grid :: struct {
+    size:[3]u32 `mirai:"label=Cells along each world axis including empty cells"`,
+    cell_m:f32 `mirai:"label=Length of a cell edge in metres"`,
+    words:int `mirai:"label=32-bit words available for list headers and entries"`,
+    placements:u64 `mirai:"label=CPU placements since scene initialization including empty grids"`,
+}
+
 Api_Light_Lists :: struct {
-    cells:int `mirai:"label=Tiles with a surface in them"`,
+    cells:int `mirai:"label=Cells with a list or a tree walk"`,
     entries:int `mirai:"label=Lights and groups in all of them"`,
     longest:int `mirai:"label=Of the longest list"`,
-    walked:int `mirai:"label=Tiles with more to list than a list holds, whose pixels walk the tree of the lights each by itself"`,
+    walked:int `mirai:"label=Cells whose lists did not fit and require a tree walk at shading time"`,
 }
 
 Api_Shadow_Maps :: struct {
@@ -646,6 +654,8 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.cpu.render_prepare_ms,r.cpu.render_begin_ms=stats.cpu_prepare_ms,stats.cpu_begin_ms
         r.cpu.render_record_ms,r.cpu.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
         if detail {
+            grid,placements:=gpu.renderer_light_grid(renderer)
+            r.light_grid={grid.size,grid.cell,grid.words,placements}
             r.light_sets=int(stats.light_sets)
             r.tlas_instances=int(stats.tlas_instances)
             for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}

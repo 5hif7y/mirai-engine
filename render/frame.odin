@@ -2541,6 +2541,11 @@ update_stats :: proc(r: ^Renderer) {
 
 renderer_stats :: proc(r: ^Renderer) -> ^Stats {return &r.stats}
 
+// Current CPU placement. The list counters in Stats are delayed GPU readbacks.
+renderer_light_grid :: proc(r: ^Renderer) -> (grid: Light_Grid, placements: u64) {
+	return r.scene.light_grid, r.scene.light_grid_placed
+}
+
 RENDER_GPU_SUBMISSIONS :: 8   // whose timings wait between two renderer_gpu_clear
 RENDER_GPU_TIMINGS :: 1024
 

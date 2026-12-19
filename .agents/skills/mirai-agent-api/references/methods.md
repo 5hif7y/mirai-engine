@@ -23,6 +23,10 @@ Plugin-domain methods live in their owning skills:
     full render counter breakdowns (`tested_kinds`, `visible_kinds`, `rastered_triangles`,
     `small_triangles`, `shadow_maps`, `counters`, `cull_dropped`), all GPU passes with per-pass
     `commands`, and up to 16 loop functions.
+  - With `detail:true`, `light_grid` describes the current CPU placement. Multiply the three
+    `size` dimensions for total cells. Compare `placements` across steps in the same scene to
+    detect repeated placement. GPU `light_lists.cells` counts cells with lists or tree walks
+    two frames earlier. `walked` counts overflow cells, not the number of affected pixels.
   - Always includes `gpu_memory` (`used_mb`, `budget_mb`, `host_memory` = GPU-local resources
     spilled to system RAM). Wait for stand-ins with
     `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`.

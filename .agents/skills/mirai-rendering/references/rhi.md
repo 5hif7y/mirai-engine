@@ -68,6 +68,9 @@ with zero virtual dispatch. `render` never sees native handles.
 - Metal acquires <= 1 drawable ahead (no-VSync renders offscreen if busy). Vulkan without
   `VK_EXT_swapchain_maintenance1` recycles present semaphores via `vkDeviceWaitIdle` and recreates
   lost surfaces up to `VK_SURFACE_TRIES`.
+- `present_stats` counts images when given. Direct Metal presents take their intervals from
+  when the display showed them (`MTLDrawable.presentedTime`; a dropped drawable spans no
+  interval). Vulkan and the presenter thread time images when given to the swapchain.
 
 ## Paced presentation
 

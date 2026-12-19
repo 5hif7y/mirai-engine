@@ -293,6 +293,8 @@ Device :: struct {
 	refuse:         Pipeline_Refusal,
 	presenter:      Presenter,
 	present:        Mtl_Present,
+	shown:          ^Mtl_Shown, // made with the first drawable presented without the thread
+	shown_refused:  bool,       // it could not be made: their intervals count when given
 	watchdog:       Watchdog,
 	watchdog_event: ^MTL.SharedEvent, // what the GPU signals as it finishes each command buffer, while the watchdog runs
 	watchdog_value: u64,
@@ -704,6 +706,7 @@ device_destroy :: proc(d: ^Device) {
 		mtl_release(f.marks)
 		f.marks = nil
 	}
+	mtl_shown_destroy(d)
 	watchdog_stop(d)
 	mtl_release(d.watchdog_event)
 	// Resources the caller did not destroy are released here.
@@ -1154,15 +1157,18 @@ frame_end :: proc(d: ^Device, cmd: ^Command_List, generated := false) -> bool {
 	open := mtl_labels_text(cmd.labels[:cmd.label_count], open_buffer[:]) if d.lose_asked else ""
 	mtl_release_labels(cmd)
 	presented := d.swapchain.drawable != nil
+	timed := false
 	if presented {
-		MTL.CommandBuffer_presentDrawable(f.cmd, cast(^MTL.Drawable)d.swapchain.drawable)
+		drawable := cast(^MTL.Drawable)d.swapchain.drawable
+		timed = mtl_shown_watch(d, drawable)
+		MTL.CommandBuffer_presentDrawable(f.cmd, drawable)
 	}
 	serial := mtl_watchdog_signal(d, f.cmd)
 	MTL.CommandBuffer_commit(f.cmd)
 	if serial > 0 {watchdog_sent(d, serial, d.frame_number, d.slot)}
 	f.submitted_ns = present_now_ns()
 	f.number, f.submitted = d.frame_number, true
-	if presented {present_count_direct(d)}
+	if presented {present_count_direct(d, timed)}
 	mtl_release_drawable(d)
 	if f.paced {
 		// The thread waits for the frame on its own reference.
@@ -1185,6 +1191,74 @@ frame_end :: proc(d: ^Device, cmd: ^Command_List, generated := false) -> bool {
 }
 
 frame_number :: proc(d: ^Device) -> u64 {return d.frame_number}
+
+// When the display showed each drawable a frame presented without the thread
+// (MTLDrawable.presentedTime) reaches the presenter through this, apart from
+// the device: a report after device_destroy finds no device. It may outlive
+// the device and its allocator, so it comes from the heap.
+@(private)
+Mtl_Shown :: struct {
+	lock:    sync.Mutex,
+	device:  ^Device,   // nil once destroyed
+	pending: int,       // drawables given with the handler whose report has not come
+	block:   ^NS.Block, // global: the drawables take it without copying it
+}
+
+// Asks the display to report when it shows the drawable; false when it cannot
+// be asked, and the interval of the image counts when given.
+@(private)
+mtl_shown_watch :: proc(d: ^Device, drawable: ^MTL.Drawable) -> bool {
+	if d.shown_refused {return false}
+	if d.shown == nil {
+		heap := runtime.heap_allocator()
+		shown, err := new(Mtl_Shown, heap)
+		if err != nil {d.shown_refused = true; return false}
+		block, block_err := NS.Block_createGlobalWithParam(rawptr(shown), mtl_shown_report, heap)
+		if block_err != nil || block == nil {free(shown, heap); d.shown_refused = true; return false}
+		shown.device, shown.block = d, block
+		d.shown = shown
+	}
+	s := d.shown
+	sync.mutex_lock(&s.lock)
+	s.pending += 1
+	sync.mutex_unlock(&s.lock)
+	MTL.Drawable_addPresentedHandler(drawable, transmute(MTL.DrawablePresentedHandler)rawptr(s.block))
+	return true
+}
+
+// On a thread of the system, once the display showed the drawable or dropped it.
+@(private)
+mtl_shown_report :: proc "c" (user: rawptr, drawable: ^MTL.Drawable) {
+	context = runtime.default_context()
+	s := cast(^Mtl_Shown)user
+	shown := present_shown_ns(f64(MTL.Drawable_presentedTime(drawable)), f64(CA.CurrentMediaTime()), present_now_ns())
+	sync.guard(&s.lock)
+	s.pending -= 1
+	if s.device != nil {present_count_shown(&s.device.presenter, shown)}
+}
+
+// Waits briefly for the reports still due. Past that, they keep the block
+// and the record, which are then never freed.
+@(private)
+mtl_shown_destroy :: proc(d: ^Device) {
+	s := d.shown
+	if s == nil {return}
+	d.shown = nil
+	SETTLE_NS :: 100_000_000
+	start := present_now_ns()
+	for {
+		sync.mutex_lock(&s.lock)
+		pending := s.pending
+		late := pending > 0 && present_now_ns() - start >= SETTLE_NS
+		if pending == 0 || late {s.device = nil}
+		sync.mutex_unlock(&s.lock)
+		if late {return}
+		if pending == 0 {break}
+		time.sleep(time.Millisecond)
+	}
+	free(rawptr(s.block), runtime.heap_allocator())
+	free(s, runtime.heap_allocator())
+}
 
 // ---------------------------------------------------------------- immediate transactions
 

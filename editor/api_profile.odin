@@ -149,7 +149,7 @@ Api_Profile_Presentation :: struct {
     generated_frames:int `mirai:"label=Frames that drew an image shown before their own (frame generation)"`,
     images:int `mirai:"label=Given to the display"`,
     images_per_second:f32 `mirai:"label=Images given to the display over the time of the frames"`,
-    interval_mean_ms:f32 `mirai:"label=Between two images given to the display"`,
+    interval_mean_ms:f32 `mirai:"label=Between two images given to the display: on Metal without frame generation, when the display showed them, an image it dropped spanning no interval of its own; otherwise when the swapchain took them"`,
     interval_deviation_ms:f32 `mirai:"label=Standard deviation of those intervals: the evenness of the pacing"`,
     latency_mean_ms:f32 `mirai:"label=From the start of a frame to its own image going to the display with its GPU work done; without frame generation the GPU is taken to start each frame once it is submitted and the one before is done"`,
     latency_p95_ms:f32,

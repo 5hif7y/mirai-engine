@@ -7,6 +7,7 @@ import "core:strings"
 import "mirai:core"
 import "mirai:editor/kit"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
@@ -229,6 +230,8 @@ Live_Profiler :: struct {
     category_open:bit_set[Profiler_Category;u16],
     filter:[PROFILER_FILTER]u8, // the zones and passes listed are those whose names hold it, their parts and categories open
     filter_length:int,
+    menu_pass:bool, // the row a right click opened the menu of: a pass, else a zone
+    menu_index:int, // of passes or zones
     workers:int,          // threads that ran jobs in the frames kept
     // The live feed.
     cursors:[PROFILER_THREADS]u64, // of host.profile_read, one per ring
@@ -1875,6 +1878,7 @@ Profiler_Row :: struct {
     foldable,open:bool,
     over:string,     // frozen: what it took over its usual time; "": nothing to say
     tip:string,      // what it says more under the pointer
+    right:^bool,     // set when a right click went down on it
 }
 
 // A row of the breakdown: a bar from its left edge behind its name and its
@@ -1885,8 +1889,10 @@ profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) 
     if r.foldable {
         it:=ui.interact(ctx,id,{.Focusable})
         clicked,hot=it.clicked,it.hot
-    } else if r.tip!="" && ui.interact(ctx,id,{}).hot {
-        ui.tooltip(ctx,r.tip)
+    } else if r.tip!="" {
+        it:=ui.interact(ctx,id,{})
+        if it.hot {ui.tooltip(ctx,r.tip)}
+        if r.right!=nil {r.right^=it.right}
     }
     small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
     if ui.box(ctx,{id=id if r.foldable || r.tip!="" else 0,width=ui.GROW,height=ui.fixed(PROFILER_ROW),direction=.Stack,fill=ui.tone(ctx,"chip") if hot else {},radius=4}) {
@@ -2038,11 +2044,40 @@ profiler_gpu_rows :: proc(s:^Session) {
         }
         for i in passes[:listed] {
             pass:=&p.passes[i]
-            profiler_row(ctx,ui.id(ctx,"profiler_pass",i+1),{name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
+            right:bool
+            profiler_row(ctx,ui.id(ctx,"profiler_pass",i+1),{right=&right,name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
                 bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i]),tip=profiler_pass_text(p,i)})
+            if right {profiler_row_menu_open(p,ctx,true,i)}
         }
     }
     if !any {profiler_filter_none(ctx,"No pass matches the filter")}
+    profiler_row_menu(s)
+}
+
+@(private)
+profiler_row_menu_open :: proc(p:^Live_Profiler,ctx:^ui.Context,pass:bool,index:int) {
+    p.menu_pass,p.menu_index=pass,index
+    ui.popup_open(ctx,ui.id(ctx,"profiler_row_menu"),{ctx.pointer.x,ctx.pointer.y,0,0})
+}
+
+// What a right click on a zone or a pass offers: the row as a line of text
+// on the clipboard, for an issue or an agent, or the filter set to its name.
+@(private)
+profiler_row_menu :: proc(s:^Session) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    if ui.popup(ctx,ui.id(ctx,"profiler_row_menu"),{min_width=180}) {
+        count:=p.pass_count if p.menu_pass else p.zone_count
+        if p.menu_index>=count {ui.popup_close(ctx);return}
+        name:=profiler_pass_name(&p.passes[p.menu_index]) if p.menu_pass else profiler_zone_name(&p.zones[p.menu_index])
+        if ui.menu_item(ctx,ui.id(ctx,"profiler_row_copy"),"Copy",{icon=.Copy}) {
+            text:=profiler_pass_text(p,p.menu_index) if p.menu_pass else profiler_zone_text(p,p.menu_index)
+            if s.app==nil || !platform.clipboard_set(s.app.platform,text) {notify(s,"The row does not fit in the clipboard")}
+        }
+        if ui.menu_item(ctx,ui.id(ctx,"profiler_row_filter"),"Filter to this name",{icon=.Filter}) {
+            p.filter_length=copy(p.filter[:],name)
+        }
+    }
 }
 
 // A pass of the frame shown as a line of text: its time, its share of the GPU and what it sent.
@@ -2179,6 +2214,7 @@ profiler_zone_rows :: proc(s:^Session) {
         if open {profiler_zones_of(p,ctx,-1,largest,"" if whole else filter)}
     }
     if !any {profiler_filter_none(ctx,"No zone matches the filter")}
+    profiler_row_menu(s)
 }
 
 // The rows of the zones that ran under a part in the frame shown, by their
@@ -2209,10 +2245,12 @@ profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32,
         name:=profiler_zone_name(zone)
         // A wait for a job counter is no work of the zone around it.
         idle:=name==jobs.WAIT_ZONE
-        profiler_row(ctx,ui.id(ctx,"profiler_zone",i+1),{name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),tip=profiler_zone_text(p,i),
+        right:bool
+        profiler_row(ctx,ui.id(ctx,"profiler_zone",i+1),{right=&right,name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),tip=profiler_zone_text(p,i),
             value="" if idle else profiler_ms_text(shown.zone_self[i]),share=profiler_ms_text(shown.zone_total[i]),
             bar=(shown.zone_total[i] if idle else shown.zone_self[i])/largest,color=series,indent=2+clamp(int(zone.depth)-2,0,2),idle=idle,
             over="" if idle else profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i])})
+        if right {profiler_row_menu_open(p,ctx,false,i)}
     }
 }
 

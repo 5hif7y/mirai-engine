@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:io"
 import "core:mem"
 import vmem "core:mem/virtual"
 import "core:os"
@@ -448,12 +449,45 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     testing.expect(t,compare_of(&free,&free).comparable)
 }
 
+// What an exporter writes, as text.
+@(private="file")
+export_text :: proc(c:^Profile_Capture,write:proc(c:^Profile_Capture,w:io.Writer) -> int) -> (text:string,count:int) {
+    b:=strings.builder_make(context.temp_allocator)
+    count=write(c,strings.to_writer(&b))
+    return strings.to_string(b),count
+}
+
+// The file profile.export writes, as it writes it, is what the exporter makes.
+@(test)
+the_export_writes_the_file_as_it_makes_it :: proc(t:^testing.T) {
+    s:Session
+    defer for &c in s.profiles.captures {profile_capture_free(&c)}
+    c:=&s.profiles.captures[0]
+    if !testing.expect(t,capture_fixture(c,1,12)) {return}
+    folder,_:=os.make_directory_temp("","mirai-export-*",context.temp_allocator)
+    defer os.remove_all(folder)
+    for format in Profile_Export_Format {
+        params:=Api_Profile_Export_Params{id=1,format=format}
+        path:=fmt.tprintf("%s/out",folder)
+        copy(params.path[:],path)
+        method:=api.Method{params_id=Api_Profile_Export_Params,result_id=Api_Profile_Export}
+        result:Api_Profile_Export
+        call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+        api_profile_export(&s,&call)
+        if !testing.expectf(t,!call.failed,"%v: %s",format,call.error.message) {continue}
+        written,_:=os.read_entire_file(path,context.temp_allocator)
+        writers:=[Profile_Export_Format]proc(c:^Profile_Capture,w:io.Writer) -> int{.Chrome=profile_trace,.Folded=profile_folded,.Dot=profile_dot}
+        text,count:=export_text(c,writers[format])
+        testing.expectf(t,string(written)==text && result.bytes==len(text) && result.events==count,"%v: %d bytes written, %d made",format,result.bytes,len(text))
+    }
+}
+
 @(test)
 a_capture_exports_as_a_trace_event_file :: proc(t:^testing.T) {
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,4)) {return}
     defer profile_capture_free(&c)
-    text,events:=profile_trace(&c)
+    text,events:=export_text(&c,profile_trace)
     // Two thread names, two events per frame and every zone that is not a frame.
     testing.expect_value(t,events,2+2*2+len(c.zones))
     testing.expect(t,strings.contains(text,`"name":"a","ph":"X","pid":1,"tid":0`))
@@ -484,7 +518,7 @@ a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,12)) {return}
     defer profile_capture_free(&c)
-    text,nodes:=profile_dot(&c)
+    text,nodes:=export_text(&c,profile_dot)
     testing.expect_value(t,nodes,6) // editor, a, b, job, pacing; the job of the worker apart
     testing.expect_value(t,strings.count(text," -> "),3) // editor to a and b, a to job
     testing.expect(t,strings.has_prefix(text,"digraph \"capture 1\" {\n") && strings.has_suffix(text,"}\n"))
@@ -493,7 +527,7 @@ a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
     testing.expectf(t,strings.count(text,"style=dotted")==2,"b and the job inside a carry 1 ms a frame each:\n%s",text)
     // A name keeps its quotes inside the label.
     c.names[c.zones[0].name]=`say "hi"`
-    text,_=profile_dot(&c)
+    text,_=export_text(&c,profile_dot)
     testing.expect(t,strings.contains(text,`say \"hi\"`))
 }
 
@@ -504,7 +538,7 @@ a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
     defer profile_capture_free(&c)
     // Per frame: editor 6 ms holds a 4 ms (holding job 1 ms) and b 1 ms; pacing 2 ms; a worker job 2 ms.
     // Self times summed over the two frames, in ns.
-    text,paths:=profile_folded(&c)
+    text,paths:=export_text(&c,profile_folded)
     testing.expect_value(t,paths,6)
     testing.expect_value(t,text,
         "main;editor 2000000\n"+
@@ -521,7 +555,7 @@ a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
     }
     all:=c.zones
     c.zones=kept[:]
-    lost,_:=profile_folded(&c)
+    lost,_:=export_text(&c,profile_folded)
     c.zones=all
     testing.expect(t,strings.contains(lost,"main;editor;?;job 2000000\n"),lost)
     testing.expect(t,!strings.contains(lost,";a"),lost)

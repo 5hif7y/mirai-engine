@@ -1,6 +1,8 @@
 package editor
 
+import "core:bufio"
 import "core:fmt"
+import "core:io"
 import "core:math"
 import vmem "core:mem/virtual"
 import "core:os"
@@ -1081,70 +1083,76 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
         extensions:=PROFILE_EXPORT_EXTENSIONS
         path=project.path(folder,fmt.tprintf("profile-%d.%s",c.id,extensions[p.format]),allocator=context.temp_allocator)
     }
-    text:string
+    // Written as it is made: a capture of 262144 zones is tens of MB of text.
+    file,open_error:=os.create(path)
+    if open_error!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
+    defer os.close(file)
+    out:bufio.Writer
+    bufio.writer_init(&out,os.to_writer(file),1<<16,context.temp_allocator)
+    w:=bufio.writer_to_writer(&out)
     events:int
     switch p.format {
-    case .Chrome:text,events=profile_trace(c)
-    case .Folded:text,events=profile_folded(c)
-    case .Dot:text,events=profile_dot(c)
+    case .Chrome:events=profile_trace(c,w)
+    case .Folded:events=profile_folded(c,w)
+    case .Dot:events=profile_dot(c,w)
     }
-    if os.write_entire_file(path,transmute([]u8)text)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
+    if bufio.writer_flush(&out)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
+    size,_:=os.file_size(file)
     r:=api.call_result(call,Api_Profile_Export)
-    r.id,r.events,r.bytes=c.id,events,len(text)
+    r.id,r.events,r.bytes=c.id,events,int(size)
     base.text_set(r.path[:],path)
 }
 
 // The capture in the Trace Event Format: a complete event per zone, a thread
 // per ring, one per GPU pass where it ran, and counters with the time of
 // each frame and of the GPU.
-profile_trace :: proc(c:^Profile_Capture) -> (text:string,events:int) {
-    b:=strings.builder_make(context.temp_allocator)
-    strings.write_string(&b,`{"displayTimeUnit":"ms","traceEvents":[`)
+profile_trace :: proc(c:^Profile_Capture,w:io.Writer) -> (events:int) {
+    io.write_string(w,`{"displayTimeUnit":"ms","traceEvents":[`)
     first:=true
-    event :: proc(b:^strings.Builder,first:^bool) {
-        if !first^ {strings.write_byte(b,',')}
+    event :: proc(w:io.Writer,first:^bool) {
+        if !first^ {io.write_byte(w,',')}
         first^=false
-        strings.write_byte(b,'\n')
+        io.write_byte(w,'\n')
     }
     for thread in 0..<max(c.threads,1) {
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"%s"}}}}`,thread,thread==0?"main":fmt.tprintf("worker %d",thread))
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"%s"}}}}`,thread,thread==0?"main":fmt.tprintf("worker %d",thread))
         events+=1
     }
     gpu_thread:=max(c.threads,1)
     if len(c.passes)>0 {
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"GPU"}}}}`,gpu_thread)
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"GPU"}}}}`,gpu_thread)
         events+=1
     }
     for pass in c.passes {
-        event(&b,&first)
-        strings.write_string(&b,`{"name":`)
-        strings.write_string(&b,serial.text_quote(c.pass_names[pass.name]))
-        fmt.sbprintf(&b,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,gpu_thread,f64(pass.start_ns)/1e3,f64(pass.ns)/1e3)
+        event(w,&first)
+        io.write_string(w,`{"name":`)
+        io.write_string(w,serial.text_quote(c.pass_names[pass.name]))
+        fmt.wprintf(w,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,gpu_thread,f64(pass.start_ns)/1e3,f64(pass.ns)/1e3)
         events+=1
     }
     for f,i in c.frames {
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"frame %d","ph":"X","pid":1,"tid":0,"ts":%.3f,"dur":%.3f}}`,i,f64(f.start_ns)/1e3,f64(f.ns)/1e3)
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"ms","ph":"C","pid":1,"ts":%.3f,"args":{{"frame":%.3f,"gpu":%.3f,"wait":%.3f}}}}`,f64(f.start_ns)/1e3,profile_frame_ms(f),f64(f.gpu_ms),f64(f.wait_ms))
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"frame %d","ph":"X","pid":1,"tid":0,"ts":%.3f,"dur":%.3f}}`,i,f64(f.start_ns)/1e3,f64(f.ns)/1e3)
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"ms","ph":"C","pid":1,"ts":%.3f,"args":{{"frame":%.3f,"gpu":%.3f,"wait":%.3f}}}}`,f64(f.start_ns)/1e3,profile_frame_ms(f),f64(f.gpu_ms),f64(f.wait_ms))
         events+=2
         if c.memory {
-            event(&b,&first)
-            fmt.sbprintf(&b,`{{"name":"MB","ph":"C","pid":1,"ts":%.3f,"args":{{"world":%.2f,"private":%.2f,"gpu":%.2f}}}}`,f64(f.start_ns)/1e3,profile_mb(f.memory.world),profile_mb(i64(f.memory.process.private)),profile_mb(i64(f.memory.gpu)))
+            event(w,&first)
+            fmt.wprintf(w,`{{"name":"MB","ph":"C","pid":1,"ts":%.3f,"args":{{"world":%.2f,"private":%.2f,"gpu":%.2f}}}}`,f64(f.start_ns)/1e3,profile_mb(f.memory.world),profile_mb(i64(f.memory.process.private)),profile_mb(i64(f.memory.gpu)))
             events+=1
         }
     }
     for zone in c.zones {
-        event(&b,&first)
-        strings.write_string(&b,`{"name":`)
-        strings.write_string(&b,serial.text_quote(c.names[zone.name]))
-        fmt.sbprintf(&b,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,zone.thread,f64(zone.start_ns)/1e3,f64(zone.ns)/1e3)
+        event(w,&first)
+        io.write_string(w,`{"name":`)
+        io.write_string(w,serial.text_quote(c.names[zone.name]))
+        fmt.wprintf(w,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,zone.thread,f64(zone.start_ns)/1e3,f64(zone.ns)/1e3)
         events+=1
     }
-    strings.write_string(&b,"\n]}\n")
-    return strings.to_string(b),events
+    io.write_string(w,"\n]}\n")
+    return
 }
 
 // The capture as collapsed stacks: a line "thread;outer;...;zone ns" per call
@@ -1153,7 +1161,7 @@ profile_trace :: proc(c:^Profile_Capture) -> (text:string,events:int) {
 // the last zone one level up on its thread that was still open when it began,
 // and from "?" when that one was lost. The frame zone of the main thread is
 // not in a capture, so main paths begin at its parts.
-profile_folded :: proc(c:^Profile_Capture) -> (text:string,paths:int) {
+profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
     Open :: struct {name:int,end_ns:i64}
     zones:=slice.clone(c.zones,context.temp_allocator)
     slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
@@ -1193,9 +1201,8 @@ profile_folded :: proc(c:^Profile_Capture) -> (text:string,paths:int) {
     }
     keys,_:=slice.map_keys(totals,context.temp_allocator)
     slice.sort(keys)
-    b:=strings.builder_make(context.temp_allocator)
-    for key in keys {fmt.sbprintf(&b,"%s %d\n",key,totals[key])}
-    return strings.to_string(b),len(keys)
+    for key in keys {fmt.wprintf(w,"%s %d\n",key,totals[key])}
+    return len(keys)
 }
 
 PROFILE_EXPORT_EXTENSIONS :: [Profile_Export_Format]string{.Chrome="json",.Folded="folded",.Dot="dot"}
@@ -1205,7 +1212,7 @@ PROFILE_EXPORT_EXTENSIONS :: [Profile_Export_Format]string{.Chrome="json",.Folde
 // zone right inside another with its calls and time per frame. As the call
 // graph of Luke Stackwalker, both take a hue from green to red by their share
 // of the mean frame, and an arrow under PROFILE_DOT_FAINT of it is dotted.
-profile_dot :: proc(c:^Profile_Capture) -> (text:string,nodes:int) {
+profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
     Node :: struct {name:int,worker:bool}
     Edge :: struct {from,to:Node}
     Sum :: struct {calls:int,ns,self_ns:i64}
@@ -1240,23 +1247,22 @@ profile_dot :: proc(c:^Profile_Capture) -> (text:string,nodes:int) {
     ids:=make(map[Node]int,len(sums),context.temp_allocator)
     keys,_:=slice.map_keys(sums,context.temp_allocator)
     slice.sort_by(keys,proc(a,b:Node) -> bool {return a.worker!=b.worker?!a.worker:a.name<b.name})
-    b:=strings.builder_make(context.temp_allocator)
-    fmt.sbprintf(&b,"digraph \"capture %d\" {{\n",c.id)
-    fmt.sbprintf(&b,"    label=\"capture %d: %d frames, %.2f ms a frame\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),frame)
-    strings.write_string(&b,"    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    fmt.wprintf(w,"digraph \"capture %d\" {{\n",c.id)
+    fmt.wprintf(w,"    label=\"capture %d: %d frames, %.2f ms a frame\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),frame)
+    io.write_string(w,"    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
     for worker in ([2]bool{false,true}) {
-        fmt.sbprintf(&b,"    subgraph cluster_%s {{\n        label=\"%s\";\n","workers" if worker else "main","workers" if worker else "main thread")
+        fmt.wprintf(w,"    subgraph cluster_%s {{\n        label=\"%s\";\n","workers" if worker else "main","workers" if worker else "main thread")
         for key in keys {
             if key.worker!=worker {continue}
             ids[key]=len(ids)
             sum:=sums[key]
             ms,own:=f64(sum.ns)/1e6/n,f64(sum.self_ns)/1e6/n
             h:=heat(ms,frame)
-            fmt.sbprintf(&b,"        n%d [label=\"",ids[key])
-            dot_name(&b,c.names[key.name])
-            fmt.sbprintf(&b,"\\nself %.3f ms, total %.3f ms\\n%.1f%% of the frame\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f];\n",own,ms,h*100,hue(h),0.33*(1-h),1+2*h)
+            fmt.wprintf(w,"        n%d [label=\"",ids[key])
+            dot_name(w,c.names[key.name])
+            fmt.wprintf(w,"\\nself %.3f ms, total %.3f ms\\n%.1f%% of the frame\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f];\n",own,ms,h*100,hue(h),0.33*(1-h),1+2*h)
         }
-        strings.write_string(&b,"    }\n")
+        io.write_string(w,"    }\n")
     }
     edge_keys,_:=slice.map_keys(edges,context.temp_allocator)
     slice.sort_by(edge_keys,proc(a,b:Edge) -> bool {
@@ -1267,22 +1273,22 @@ profile_dot :: proc(c:^Profile_Capture) -> (text:string,nodes:int) {
         e:=edges[key]
         ms:=f64(e.ns)/1e6/n
         h:=heat(ms,frame)
-        fmt.sbprintf(&b,"    n%d -> n%d [label=\"%.2f calls, %.3f ms\", color=\"%s\", penwidth=%.1f%s];\n",ids[key.from],ids[key.to],f64(e.calls)/n,ms,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
+        fmt.wprintf(w,"    n%d -> n%d [label=\"%.2f calls, %.3f ms\", color=\"%s\", penwidth=%.1f%s];\n",ids[key.from],ids[key.to],f64(e.calls)/n,ms,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
     }
-    strings.write_string(&b,"}\n")
-    return strings.to_string(b),len(keys)
+    io.write_string(w,"}\n")
+    return len(keys)
 }
 
 PROFILE_DOT_FAINT :: 0.08 // of the mean frame: an arrow that carries less is dotted
 
 // A name inside the quotes of a DOT label.
 @(private="file")
-dot_name :: proc(b:^strings.Builder,name:string) {
+dot_name :: proc(w:io.Writer,name:string) {
     for r in name {
         switch r {
-        case '"','\\': strings.write_byte(b,'\\');strings.write_rune(b,r)
-        case '\n','\r': strings.write_byte(b,' ')
-        case: strings.write_rune(b,r)
+        case '"','\\': io.write_byte(w,'\\');io.write_rune(w,r)
+        case '\n','\r': io.write_byte(w,' ')
+        case: io.write_rune(w,r)
         }
     }
 }

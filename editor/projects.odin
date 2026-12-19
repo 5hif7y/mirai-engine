@@ -64,6 +64,7 @@ Projects_Row :: struct {
     missing:bool,       // the folder or its project.mirai is gone
     kai:[64]u8,         // what its workspace is on: a bookmark or the working change
     link:remote.Link,
+    team_name:[vcs.NAME_MAX+1]u8,
     sync:ka.Workspace_Sync, // its Kai workspace against its org's shared main
     can_publish:bool,   // this machine has write permission in its linked org
     main_here:bool,     // when behind: every object of shared main is in the store, so Pull can start
@@ -371,6 +372,11 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {team=&s.kai.team.team}
         state:=ka.project_sync_state(&s.store,team,folder)
         row.link=state.link
+        if team!=nil && row.link.org!={} {
+            for &org in s.kai.team.view.orgs {
+                if org.id==row.link.org {base.text_set(row.team_name[:],org.name);break}
+            }
+        }
         base.text_set(row.kai[:],state.kai)
         row.sync,row.can_publish,row.main_here,row.conflicts=state.sync,state.can_publish,state.main_here,state.conflicts
         if bytes,sized:=state.size.?;sized {
@@ -992,10 +998,10 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
     disabled:=projects_opening(p) || p.next
     states:=ui.widget_states(ctx,key,active,disabled)
     look:=ui.Node_Style{radius=ui.padding_all(7)}
-    if active {look.fill=LAUNCHER_ACTIVE}
+    if active {look.fill=ui.color_alpha(MARK_ARM,56)}
     if .Hovered in states {look.fill=LAUNCHER_FIELD}
-    if .Focused in states {look.stroke,look.stroke_width=LAUNCHER_FOCUS,1}
-    tone:=active?LAUNCHER_FOCUS:LAUNCHER_DIM
+    if .Focused in states {look.stroke,look.stroke_width=ui.tone(ctx,"focus"),1}
+    tone:=active?chosen:LAUNCHER_DIM
     if disabled {tone=ui.color_faded(tone)}
     layout:=ui.Layout{width=ui.GROW,height=ui.fixed(37),align_y=.Center,gap=11}
     if compact {layout.align_x=.Center} else {layout.padding={11,0,11,0}}
@@ -1021,7 +1027,7 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
             badge:=ui.id(ctx,"pending",int(view))
             if ai_pointer_on(ctx,badge) {ui.tooltip(ctx,view==.Friends?"Friend requests and match invitations":"Device approvals")}
             corner:=ui.Float{to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={5,-5}} if compact else {}
-            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(17),float=corner,padding={5,0,5,0},align_y=.Center,fill=LAUNCHER_ACCENT,radius=9}) {
+            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(17),float=corner,padding={5,0,5,0},align_y=.Center,fill=MARK_ARM,radius=9}) {
                 ui.label(ctx,count>99?"99+":launcher_count_text(count),11,ui.tone(ctx,"on_accent"),font=ui.FONT_SEMIBOLD)
             }
         }
@@ -1146,6 +1152,7 @@ projects_title :: proc(p:^Projects,folder:string) -> string {
 @(private)
 projects_matches :: proc(row:^Projects_Row,needle:string) -> bool {
     return needle=="" || base.contains_fold(base.text_get(row.name[:]),needle) ||
+           base.contains_fold(base.text_get(row.team_name[:]),needle) ||
            base.contains_fold(base.text_get(row.path[:]),needle)
 }
 
@@ -1487,14 +1494,9 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,
             if launcher_button(ctx,ui.id(ctx,"project_job_cancel"),{label="Cancel",variant="field",
                height=30,tip="Keep the progress so far"}).clicked {kai_ask(s,"kai.cancel","{{}}")}
         } else {
-            if row.kai[0]!=0 && !row.missing {
-                projects_sync(s,row,folder,index,busy)
-                if detail!="" {
-                    dot :: ui.Color{0x6e,0x6f,0x79,255}
-                    if ui.box(ctx,{width=ui.fixed(3),height=ui.fixed(3),radius=1.5,fill=dot}) {}
-                }
-            }
-            if detail!="" {ui.label(ctx,detail,12,LAUNCHER_DIM,0,fade=true)}
+            tracked:=row.kai[0]!=0 && !row.missing
+            if tracked {projects_sync(s,row,folder,index,busy)}
+            projects_card_detail(ctx,detail,tracked)
         }
         ui.box_end(ctx,{})
     }
@@ -1502,12 +1504,30 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,
 }
 
 @(private)
+projects_team_label :: proc(ctx:^ui.Context,team:string,tone:ui.Color) {
+    ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),tone,14)
+    if team!="" {
+        ui.text(ctx,team,{size=12,color=tone,font=ui.FONT_MEDIUM,ellipsis=true,align_y=.Center},
+                ui.fit(max=96),ui.fixed(18))
+    }
+}
+
+@(private)
+projects_card_detail :: proc(ctx:^ui.Context,detail:string,tracked:bool) {
+    if detail=="" {return}
+    if tracked {
+        dot :: ui.Color{0x6e,0x6f,0x79,255}
+        if ui.box(ctx,{width=ui.fixed(3),height=ui.fixed(3),radius=1.5,fill=dot}) {}
+    }
+    ui.label(ctx,detail,12,LAUNCHER_DIM,0,fade=true)
+}
+
+@(private)
 projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:bool) {
     ctx:=s.gui.ctx
-    synced :: ui.Color{0xc4,0xc5,0xd0,255}
-    tone:=synced
+    tone:=LAUNCHER_BODY
     id:=ui.id(ctx,"project_sync",index)
-    action:="Kai"
+    action:string
     arrow:=ui.Icon.None
     switch row.sync {
     case .Unlinked: action="Local workspace"
@@ -1515,24 +1535,25 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
     case .Behind,.Diverged:
         id=ui.id(ctx,"project_pull",index)
         action=row.sync==.Diverged?"Pull and merge":"Pull changes"
-        arrow,tone=ui.icon_user(u8(User_Icon.Down)),LAUNCHER_FOCUS
+        arrow,tone=ui.icon_user(u8(User_Icon.Down)),ui.tone(ctx,"focus")
     case .Unpublished,.Ahead:
         if row.conflicts>0 {
             action,tone="Open the project and resolve conflicts before publishing",ui.tone(ctx,"danger")
         } else if row.can_publish {
             id=ui.id(ctx,"project_publish",index)
             action="Publish"
-            arrow,tone=ui.icon_user(u8(User_Icon.Up)),LAUNCHER_FOCUS
+            arrow,tone=ui.icon_user(u8(User_Icon.Up)),ui.tone(ctx,"focus")
         } else {
-            action,tone="Only team members with write access can publish",LAUNCHER_FOCUS
+            action,tone="Only team members with write access can publish",ui.tone(ctx,"focus")
         }
     }
+    team:=base.text_get(row.team_name[:])
+    if ctx.hot==id && team!="" {action=fmt.tprintf("%s · %s",team,action)}
     layout:=ui.Layout{width=ui.FIT,height=ui.fixed(22),padding={3,0,3,0},gap=4,align_y=.Center}
     look:=ui.Node_Style{radius=ui.padding_all(7)}
     if ctx.hot==id {look.fill=ui.tone(ctx,"field_hover")}
     it:=ui.button_begin(ctx,id,{holds=true,look=&look,layout=&layout,tip=action,disabled=busy})
-    ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),tone,14)
-    ui.label(ctx,"Kai",12,tone,font=ui.FONT_MEDIUM)
+    projects_team_label(ctx,team,tone)
     if arrow!=.None {ui.icon(ctx,arrow,tone,14)}
     ui.button_end(ctx)
     if it.clicked {

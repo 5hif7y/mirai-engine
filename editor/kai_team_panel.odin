@@ -195,18 +195,12 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
 
 // This machine as its orgs name it, with Edit, or the fields that name it.
 @(private)
-kai_profile_build :: proc(s:^Session,launcher:=false) {
+kai_profile_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
-        if launcher {
-            ui.icon(ctx,ui.icon_user(u8(User_Icon.Laptop)),LAUNCHER_DIM,16)
-            ui.label(ctx,"This machine ·",12,LAUNCHER_DIM)
-            ui.label(ctx,t.view.machine,12,LAUNCHER_DIM)
-        } else {
-            ui.label(ctx,"THIS MACHINE",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"))
-            ui.spacer(ctx)
-        }
+        ui.label(ctx,"THIS MACHINE",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"))
+        ui.spacer(ctx)
         if !t.profile_open && ui.button(ctx,ui.id(ctx,"kai_profile_edit"),{icon=.Edit,variant="ghost",height=KAI_HEAD-2,tip="Edit name and device"}).clicked {
             f:=&t.fields
             f.name_length=copy(f.name[:],t.team.name)
@@ -218,7 +212,6 @@ kai_profile_build :: proc(s:^Session,launcher:=false) {
         kai_profile_fields(s)
         return
     }
-    if launcher {return}
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
         ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
         kai_row_names(ctx,t.view.machine,"",ui.tone(ctx,"text"))
@@ -407,10 +400,6 @@ kai_team_launcher_build :: proc(s:^Session) {
             if _,ok:=t.screen.(Kai_Team_Org);!ok {return}
             kai_job_build(s,false)
             kai_org_build(s,selected,true)
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6}) {
-                launcher_divider(ctx)
-                kai_profile_build(s,true)
-            }
             return
         }
         t.screen=Kai_Team_Cards{} // the org is gone
@@ -530,7 +519,7 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
                 ui.label(ctx,strings.trim_prefix(x.storage,"Storage  "),13,ui.tone(ctx,x.storage_tone),0,fade=true)
                 ratio:=clamp(f32(o.plan.repo_bytes)/f32(o.plan.repo_limit),0,1)
                 ui.progress(ctx,{width=ui.GROW,height=ui.fixed(4),value=ratio,radius=2,
-                    fill=ratio>=1?ui.tone(ctx,"danger"):LAUNCHER_FOCUS,track=LAUNCHER_FIELD})
+                    fill=ratio>=1?ui.tone(ctx,"danger"):MARK_ARM,track=LAUNCHER_FIELD})
                 ui.box_end(ctx,{})
             }
             popup:=ui.id(ctx,"team_menu")

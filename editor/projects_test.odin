@@ -424,6 +424,7 @@ the_launcher_excludes_its_controls_from_the_window_drag_region :: proc(t:^testin
     base.text_set(p.rows[0].name[:],"Hadal")
     base.text_set(p.rows[0].path[:],"Hadal")
     base.text_set(p.rows[0].kai[:],"Test")
+    base.text_set(p.rows[0].team_name[:],"Studio")
     p.rows[0].sync=.Behind
     p.rows[1]=p.rows[0]
     base.text_set(p.rows[1].path[:],"Other")
@@ -833,8 +834,11 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     defer s.projects=nil
     defer projects_cancel(s)
     project.recent_add(&p.recent,second,100)
+    kai_team_read(s)
     projects_rows_read(s)
     if !testing.expect_value(t,p.row_count,1) {return}
+    testing.expect_value(t,base.text_get(p.rows[0].team_name[:]),"studio")
+    testing.expect(t,projects_matches(&p.rows[0],"STUDIO"))
     testing.expect(t,p.rows[0].sync==.Behind && p.rows[0].main_here,"the row is behind main, which is here")
     size:=[2]f32{f32(PROJECTS_WINDOW.x),f32(PROJECTS_WINDOW.y)}
     frame :: proc(t:^testing.T,ctx:^ui.Context,s:^Session,input:ui.Input) {
@@ -1158,6 +1162,7 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
     base.text_set(p.rows[0].name[:],"Hadal")
     base.text_set(p.rows[0].path[:],"Hadal")
     base.text_set(p.rows[0].kai[:],"main")
+    base.text_set(p.rows[0].team_name[:],"An unusually long team name that needs truncation")
     p.rows[0].sync=.Behind
     p.rows[1]=p.rows[0]
     base.text_set(p.rows[1].path[:],"Other")

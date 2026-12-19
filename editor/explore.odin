@@ -330,7 +330,7 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32) -> bool {
                         for target in row.platforms {tip=fmt.tprintf("%s   ·   %s",tip,names[target])}
                     }
                     play=launcher_button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
-                        icon_color=row.installed?LAUNCHER_FOCUS:LAUNCHER_BODY,
+                        icon_color=row.installed?ui.tone(ctx,"text"):LAUNCHER_BODY,
                         icon_size=14,height=32,width=90,center=true,variant="field",tip=tip,disabled=busy}).clicked
                 }
                 if row.download_size!="" {ui.label(ctx,row.download_size,12,LAUNCHER_DIM)}

@@ -862,6 +862,8 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     launcher_frame=launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
     testing.expect(t,!launcher_frame.overflow && ctx.stats.layout_errors==0,"launcher Team org detail lays out")
     _,has_back:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_org_back"))
+    _,has_machine_edit:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_profile_edit"))
+    testing.expect(t,!has_machine_edit,"The launcher keeps machine settings out of team details")
     shown,on_org:=team.screen.(Kai_Team_Org)
     testing.expect(t,has_back && on_org && shown.org==team.view.orgs[0].id,"clicking org card opens org detail with Back")
 

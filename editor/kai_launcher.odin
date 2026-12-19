@@ -168,7 +168,7 @@ projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,offli
             projects_card_title(ctx,x.name)
             if !running {kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),28)}
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(pulling?28:23),align_y=.Center,gap=5}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(pulling?28:23),align_y=.Center,gap=7}) {
             if running {
                 kai_progress_build(ctx,j,ui.grow(0,220))
                 if launcher_button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",
@@ -185,11 +185,14 @@ projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,offli
                     kai_ask(s,"kai.cancel","{{}}")
                 }
             } else {
-                detail:=o.name
-                if offline {detail=fmt.tprintf("%s · Offline",o.name)}
+                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),padding={3,0,3,0},gap=4,align_y=.Center}) {
+                    projects_team_label(ctx,o.name,LAUNCHER_BODY)
+                }
+                detail:=""
+                if offline {detail="Offline"}
                 else if x.main_state==.Unpublished {detail="Not published yet"}
-                else if bytes,sized:=x.size.?;sized {detail=fmt.tprintf("%s · %s",o.name,base.bytes_text(bytes))}
-                ui.label(ctx,detail,12,LAUNCHER_DIM,0,fade=true)
+                else if bytes,sized:=x.size.?;sized {detail=base.bytes_text(bytes)}
+                projects_card_detail(ctx,detail,true)
             }
         }
     }

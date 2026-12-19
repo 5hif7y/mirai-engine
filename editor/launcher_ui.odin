@@ -22,10 +22,7 @@ LAUNCHER_WELL   :: ui.Color{0x0d,0x0e,0x14,255}
 LAUNCHER_LINE   :: ui.Color{0x25,0x28,0x33,255}
 LAUNCHER_CARD   :: ui.Color{0x1b,0x1d,0x26,255}
 LAUNCHER_FIELD  :: ui.Color{0x26,0x28,0x32,255}
-LAUNCHER_ACCENT :: ui.Color{0x74,0x54,0xee,255}
 LAUNCHER_DIM    :: ui.Color{0x9f,0xa6,0xba,255}
-LAUNCHER_ACTIVE :: ui.Color{0x28,0x23,0x43,255}
-LAUNCHER_FOCUS  :: ui.Color{0xba,0xaa,0xff,255}
 LAUNCHER_AVATAR :: ui.Color{0xbe,0xc4,0xd5,255}
 LAUNCHER_RING   :: ui.Color{0x35,0x3a,0x4a,255}
 LAUNCHER_HOVER  :: ui.Color{0x31,0x35,0x46,255}
@@ -49,14 +46,13 @@ launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction 
             look.fill=.Hovered in states?LAUNCHER_HOVER:LAUNCHER_FIELD
             look.stroke,look.stroke_width=ui.color_alpha(ui.WHITE,16),1
         } else if b.variant=="accent" {
-            hover :: ui.Color{0x81,0x65,0xfa,255}
-            look.fill=.Hovered in states?hover:LAUNCHER_ACCENT
+            look.fill=.Hovered in states?ui.tone(ctx,"accent_hover"):MARK_ARM
             look.text.color=ui.WHITE
         } else if b.variant=="ghost" {
-            if b.active {look.fill=LAUNCHER_ACTIVE}
+            if b.active {look.fill=ui.color_alpha(MARK_ARM,56)}
             else if .Hovered in states {look.fill=LAUNCHER_FIELD}
         }
-        if .Focused in states || .Pressed in states {look.stroke,look.stroke_width=LAUNCHER_FOCUS,1}
+        if .Focused in states || .Pressed in states {look.stroke,look.stroke_width=ui.tone(ctx,"focus"),1}
     }
     b.look=&look
     return ui.button(ctx,id,b)
@@ -74,7 +70,7 @@ launcher_tab :: proc(ctx:^ui.Context,id:ui.Id,label:string,active:bool,count:=-1
             ui.label(ctx,label,14,color,font=active?ui.FONT_MEDIUM:ui.FONT_REGULAR)
             if count>=0 {ui.label(ctx,fmt.tprintf("%d",count),12,LAUNCHER_DIM)}
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(2),fill=active?LAUNCHER_FOCUS:ui.Color{}}) {}
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(2),fill=active?MARK_ARM:ui.Color{}}) {}
     }
     return it.clicked
 }
@@ -84,7 +80,7 @@ launcher_search :: proc(ctx:^ui.Context,id:ui.Id,buffer:[]u8,length:^int,placeho
                         keep_caret:=false,width:f32=LAUNCHER_SEARCH_WIDTH) -> ui.Text_Result {
     focused:=ctx.edit.id==id || ctx.edit_request==id
     if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(32),
-       fill=LAUNCHER_WELL,stroke=focused?LAUNCHER_FOCUS:LAUNCHER_RING,stroke_width=1,
+       fill=LAUNCHER_WELL,stroke=focused?ui.tone(ctx,"focus"):LAUNCHER_RING,stroke_width=1,
        radius=7,align_y=.Center}) {
         if ui.box(ctx,{width=ui.fixed(17),height=ui.fixed(17),
            float={to=.Parent,offset={11,7}}}) {
@@ -124,7 +120,7 @@ launcher_field :: proc(ctx:^ui.Context,name:string,buffer:[]u8,length:^int,label
         ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_MEDIUM)
         id:=ui.id(ctx,name)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(35),fill=LAUNCHER_WELL,radius=6,
-           stroke=ctx.edit.id==id?LAUNCHER_FOCUS:LAUNCHER_RING,stroke_width=1}) {
+           stroke=ctx.edit.id==id?ui.tone(ctx,"focus"):LAUNCHER_RING,stroke_width=1}) {
             ui.text_field(ctx,id,buffer,length,{placeholder=hint,live=true,height=35,
                           password=password,bare=true,padding=10,text={size=14}})
         }
@@ -197,14 +193,14 @@ launcher_cover :: proc(ctx:^ui.Context,width,height:f32,image:ui.Quad,fallback:u
     if ui.box(ctx,frame) {
         if image.kind==.Solid {
             if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center,
-               fill=LAUNCHER_CARD,stroke=active?LAUNCHER_FOCUS:LAUNCHER_LINE,stroke_width=active?2:1,radius=radius}) {
+               fill=LAUNCHER_CARD,stroke=active?MARK_ARM:LAUNCHER_LINE,stroke_width=active?2:1,radius=radius}) {
                 ui.icon(ctx,fallback,empty,fluid?30:min(30,height*0.47))
             }
         } else {
             if ui.box(ctx,{width=ui.GROW,height=ui.GROW,image=image,image_fit=.Cover,
                image_size={1,1},fill=ui.WHITE,layer={enabled=true,opacity=1,radius=radius}}) {
                 if ui.box(ctx,{width=ui.GROW,height=ui.GROW,radius=radius,
-                   stroke=active?LAUNCHER_FOCUS:ui.color_alpha(ui.WHITE,14),
+                   stroke=active?MARK_ARM:ui.color_alpha(ui.WHITE,14),
                    stroke_width=active?2:1}) {}
             }
         }

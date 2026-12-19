@@ -214,7 +214,7 @@ Session :: struct {
     settings_engine:[]project.Setting,     // the settings dialog: the values of the code and of the file of the engine (settings.odin)
     settings_machine:string,               // the engine layer an editor no person drives keeps in place of its file (machine_kept); "": the file
     render_scale:int,                      // --render-scale (100: --native-resolution): headless views draw at that share of their lines over any settings layer; 0: none; cleared by editor.show
-    settings_plugins:Settings_Plugins,     // the settings dialog: the plugins the project can activate (settings.odin)
+    settings_plugins:[dynamic]Settings_Plugin,     // the settings dialog: the plugins the project can activate (settings.odin)
     settings_project:Settings_Project,     // the settings dialog: project.mirai as it edits it (project_settings.odin)
     plugins_git:Plugins_Git,               // plugins from git and the catalog: what git does for them (plugins_git.odin)
     settings_dialog:Settings_Dialog,       // what the settings dialog shows: its category, section and search

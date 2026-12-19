@@ -645,10 +645,15 @@ api_plugins_set :: proc(s:^Session,st:^Api_State) {
     if !s.has_project {return}
     p,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return}
+    api_plugin_choices(st,&p)
+}
+
+@(private)
+api_plugin_choices :: proc(st:^Api_State,p:^project.Project) {
     plugins:=make([]api.Plugin,len(p.plugins),context.temp_allocator)
     count:=0
     for &plugin,i in p.plugins {
-        choice:=plugin_choice(&p,i)
+        choice:=plugin_choice(p,i)
         if choice.hidden {continue}
         plugins[count]={base.text_get(plugin.manifest.name[:]),choice.named}
         count+=1

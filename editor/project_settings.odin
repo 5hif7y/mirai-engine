@@ -80,13 +80,18 @@ project_manifest_store :: proc(s:^Session,m:^project.Manifest) -> (message:strin
     if read_error.code!=.None {return project.error_text(s.project_root,read_error,context.temp_allocator),false}
     rebuild:=written.plugins!=m.plugins || written.sources!=m.sources || written.build!=m.build
     if written.plugins!=m.plugins {
-        if problem:=project_plugins_check(s,m);problem!="" {return problem,false}
+        opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
+        if error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator),false}
+        if problem:=project_plugins_check(&opened,m);problem!="" {return problem,false}
     }
     if error:=project.manifest_write(file,m);error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator),false}
     p:=&s.settings_project
     if p.loaded {
         // What the dialog shows follows the file, except the fields it is editing.
-        if !p.unsaved {p.manifest=m^}
+        if p.unsaved {
+            // These lists are edited outside the form, even while it holds a field.
+            p.manifest.plugins,p.manifest.sources=m.plugins,m.sources
+        } else {p.manifest=m^}
         p.written=m^
     }
     settings_plugins_load(s)
@@ -97,9 +102,7 @@ project_manifest_store :: proc(s:^Session,m:^project.Manifest) -> (message:strin
 // Whether the plugins a manifest names make a project: each exists, none is
 // automatic, their dependencies are found and they work with this engine.
 @(private)
-project_plugins_check :: proc(s:^Session,m:^project.Manifest) -> string {
-    opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
-    if error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator)}
+project_plugins_check :: proc(opened:^project.Project,m:^project.Manifest) -> string {
     wanted:=make([dynamic]string,context.temp_allocator)
     for &entry in m.plugins {
         name:=base.text_get(entry[:])
@@ -111,15 +114,8 @@ project_plugins_check :: proc(s:^Session,m:^project.Manifest) -> string {
         }
         append(&wanted,name)
     }
-    order,order_error:=project.plugins_order(opened.plugins,wanted[:],context.temp_allocator)
-    if order_error.code!=.None {return project.error_text(s.project_root,order_error,context.temp_allocator)}
-    for index in order {
-        plugin:=&opened.plugins[index]
-        if engine_error:=project.plugin_engine_check(&plugin.manifest);engine_error.code!=.None {
-            engine_error.plugin,engine_error.origin=plugin.manifest.name,plugin.origin
-            return project.error_text(s.project_root,engine_error,context.temp_allocator)
-        }
-    }
+    _,order_error:=project.plugins_order(opened.plugins,wanted[:],context.temp_allocator)
+    if order_error.code!=.None {return project.error_text(opened.root,order_error,context.temp_allocator)}
     return ""
 }
 
@@ -149,35 +145,28 @@ project_plugins_switch :: proc(s:^Session,m:^project.Manifest,on,off:[]string) -
     count:=0
     for &named in m.plugins {
         name:=base.text_get(named[:])
-        if name=="" || slice.contains(off,name) || slice.contains(on,name) {continue}
+        if name=="" || slice.contains(off,name) {continue}
         kept[count]=named
         count+=1
     }
     for name in on {
-        if count>=project.MAX_PLUGINS {return fmt.tprintf("A project names at most %d plugins",project.MAX_PLUGINS)}
-        if !base.text_set(kept[count][:],name) {return fmt.tprintf("%s is not a plugin name",name)}
+        entry:project.Name
+        if !base.text_set(entry[:],name) {return fmt.tprintf("%s is not a plugin name",name)}
+        if slice.contains(kept[:count],entry) {continue}
+        if count==len(kept) {return fmt.tprintf("A project names at most %d plugins",project.MAX_PLUGINS)}
+        kept[count]=entry
         count+=1
     }
     m.plugins=kept
     if len(off)==0 {return ""}
     opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator)}
-    wanted:=make([dynamic]string,context.temp_allocator)
-    for &named in m.plugins {
-        if name:=base.text_get(named[:]);name!="" {append(&wanted,name)}
-    }
-    order,order_error:=project.plugins_order(opened.plugins,wanted[:],context.temp_allocator)
-    if order_error.code!=.None {return ""}
     for name in off {
         index,found:=project.plugin_find(opened.plugins,name)
         if !found {return fmt.tprintf("%s is not a plugin of the project or of the engine: they are %s",name,project_plugin_names(opened.plugins))}
-        if !slice.contains(order,index) {continue}
-        for other in order {
-            for &dependency in opened.plugins[other].manifest.dependencies {
-                if base.text_get(dependency[:])==name {
-                    return fmt.tprintf("%s is needed by %s, which stays active: deactivate %s too",name,base.text_get(opened.plugins[other].manifest.name[:]),base.text_get(opened.plugins[other].manifest.name[:]))
-                }
-            }
+        if owner:=plugin_required_by(opened.plugins,m.plugins[:],index);owner!={} {
+            by:=base.text_get(owner[:])
+            return fmt.tprintf("%s is needed by %s, which stays active: deactivate %s too",name,by,by)
         }
     }
     return ""
@@ -214,7 +203,18 @@ settings_project_card :: proc(s:^Session,title,needle:string,every:bool) {
     if c.changed {p.unsaved=true}
 }
 
-// An integration follows its dependencies. Only a regular plugin can keep a switch on.
+// Explain the switch with a choice the user can actually turn off.
+@(private)
+plugin_required_by :: proc(plugins:[]project.Plugin,selected:[]project.Name,i:int) -> project.Name {
+    name:=base.text_get(plugins[i].manifest.name[:])
+    for &owner in selected {
+        if owner=={} || owner==plugins[i].manifest.name {continue}
+        at,found:=project.plugin_find(plugins,base.text_get(owner[:]))
+        if found && project.plugin_reaches(plugins,at,name,false) {return owner}
+    }
+    return {}
+}
+
 @(private)
 Plugin_Choice :: struct {
     active,named,hidden:bool,
@@ -227,15 +227,7 @@ plugin_choice :: proc(p:^project.Project,i:int) -> (c:Plugin_Choice) {
     c.active=slice.contains(p.active,i)
     c.named=slice.contains(p.manifest.plugins[:],plugin.name)
     c.hidden=plugin.automatic || c.active && !c.named
-    if c.active {
-        for index in p.active {
-            owner:=&p.plugins[index].manifest
-            if !owner.automatic && slice.contains(owner.dependencies[:],plugin.name) {
-                c.needed_by=owner.name
-                break
-            }
-        }
-    }
+    if c.active && !plugin.automatic {c.needed_by=plugin_required_by(p.plugins,p.manifest.plugins[:],i)}
     return
 }
 
@@ -249,7 +241,7 @@ Api_Project_Plugin :: struct {
     name:project.Name `mirai:"text"`,
     active:bool,
     named:bool `mirai:"label=project.mirai names it; an active one that is not named is a dependency or automatic"`,
-    needed_by:project.Name `mirai:"text,label=An active plugin that depends on it; empty: none"`,
+    needed_by:project.Name `mirai:"text,label=A selected plugin that requires it; empty: none"`,
     automatic:bool `mirai:"label=Active exactly when its dependencies are: it cannot be activated by name"`,
     development:bool `mirai:"label=A tool for making the game: never in a published game"`,
     origin:string `mirai:"label=project or engine"`,

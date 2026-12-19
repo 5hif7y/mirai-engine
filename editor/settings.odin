@@ -26,49 +26,49 @@ import "mirai:ui"
 // goes to the file of its layer when the gesture that makes it ends; a Play
 // and the game read the files when they make their worlds.
 
-SETTINGS_PLUGINS :: 64
 SETTINGS_CATEGORY_INDENT :: f32(8) // of the categories of the list, under the name of their group
 SETTINGS_SECTION_INDENT :: f32(14) // of the sections of a category in the list, under its name
 SETTINGS_GROUP_SPACE :: f32(18)    // above the name of a group of the list but the first
 SETTINGS_GLIDE :: 0.15             // seconds a card takes to glide to the top when its section is clicked
 
 // Keep hidden entries for settings ownership and the installed catalog.
-Settings_Plugins :: struct {
-    names:[SETTINGS_PLUGINS]project.Name,
-    choices:[SETTINGS_PLUGINS]Plugin_Choice,
-    development:[SETTINGS_PLUGINS]bool,
-    icon_file:[SETTINGS_PLUGINS][project.RECENT_PATH]u8,
-    icons:[SETTINGS_PLUGINS]Plugin_Icon,
-    origin:[SETTINGS_PLUGINS]project.Origin,
-    from_git:[SETTINGS_PLUGINS]bool,    // of the project, a checkout its project.mirai names a source for (plugins_git.odin), or a companion in one
-    companion:[SETTINGS_PLUGINS]bool,   // comes and goes with the plugin whose companions folder has it
-    count:int,
+Settings_Plugin :: struct {
+    name:project.Name,
+    choice:Plugin_Choice,
+    development:bool,
+    icon_file:[project.RECENT_PATH]u8,
+    icon:Plugin_Icon,
+    origin:project.Origin,
+    from_git:bool, // a checkout of a project source, or a companion in one
+    companion:bool,
 }
 
-// Reads the plugins of the project as project.mirai and the plugins found say now.
+// Discovery includes automatic and available plugins beyond the limit on named ones.
 @(private)
 settings_plugins_load :: proc(s:^Session) {
-    list:=&s.settings_plugins
-    list^={}
+    clear(&s.settings_plugins)
     if !s.has_project {return}
     p,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return}
+    if st:=api_state(s);st!=nil {api_plugin_choices(st,&p)}
+    if s.app!=nil && s.app.allocator.procedure!=nil {context.allocator=s.app.allocator}
+    if failure:=reserve(&s.settings_plugins,len(p.plugins));failure!=nil {
+        notify(s,"Out of memory loading plugins")
+        return
+    }
     for &plugin,i in p.plugins {
-        if list.count>=SETTINGS_PLUGINS {break}
-        list.names[list.count]=plugin.manifest.name
-        list.development[list.count]=plugin.manifest.development
-        list.choices[list.count]=plugin_choice(&p,i)
-        base.text_set(list.icon_file[list.count][:],plugin_icon_file(plugin.folder,base.text_get(plugin.manifest.icon[:])))
-        list.origin[list.count]=plugin.origin
-        if source:=project.source_find(&p.manifest,base.text_get(plugin.manifest.name[:]));source!=nil && plugin.origin==.Project {
-            list.from_git[list.count]=true
+        row:=Settings_Plugin{name=plugin.manifest.name,choice=plugin_choice(&p,i),development=plugin.manifest.development,origin=plugin.origin}
+        base.text_set(row.icon_file[:],plugin_icon_file(plugin.folder,base.text_get(plugin.manifest.icon[:])))
+        if plugin.origin==.Project {
+            name:=base.text_get(row.name[:])
+            // <root>/plugins/<plugin>/plugins/<name>
+            if parts:=strings.split(strings.trim_prefix(plugin.folder,p.root),"/",context.temp_allocator);len(parts)==5 {
+                row.companion=true
+                name=parts[2]
+            }
+            row.from_git=project.source_find(&p.manifest,name)!=nil
         }
-        // <root>/plugins/<plugin>/plugins/<name>
-        if parts:=strings.split(strings.trim_prefix(plugin.folder,p.root),"/",context.temp_allocator);plugin.origin==.Project && len(parts)==5 {
-            list.companion[list.count]=true
-            list.from_git[list.count]=project.source_find(&p.manifest,parts[2])!=nil
-        }
-        list.count+=1
+        append(&s.settings_plugins,row)
     }
 }
 
@@ -338,10 +338,10 @@ settings_categories :: proc(s:^Session) -> []Settings_Category {
         manifest.sections=settings_sections(s,type_info_of(project.Manifest),manifest.name,needle)
         if len(manifest.sections)>0 {append(&list,manifest)}
     }
-    if s.settings_layer==.Project && s.settings_plugins.count>0 {
+    if s.settings_layer==.Project && len(s.settings_plugins)>0 {
         plugins:=Settings_Category{storage=SETTINGS_CATEGORY_PLUGINS,name="Plugins",group="Project"}
         found:=needle=="" || base.contains_fold("Plugins",needle) || base.contains_fold("Git",needle) || base.contains_fold("Catalog",needle)
-        for i in 0..<s.settings_plugins.count {found|=settings_plugin_visible(&s.settings_plugins,i) && base.contains_fold(base.text_get(s.settings_plugins.names[i][:]),needle)}
+        for &row in s.settings_plugins {found|=settings_plugin_visible(&row) && base.contains_fold(base.text_get(row.name[:]),needle)}
         if found {append(&list,plugins)}
     }
     if s.settings_layer==.Project && s.has_project {
@@ -431,8 +431,8 @@ settings_section_title :: proc(s:^Session,c:Settings_Category,k:int) -> string {
 @(private)
 settings_group :: proc(s:^Session,info:^core.Storage_Info) -> string {
     if info.plugin!="" {return "Plugins"}
-    for i in 0..<s.settings_plugins.count {
-        if base.text_get(s.settings_plugins.names[i][:])==info.library {return "Plugins"}
+    for &row in s.settings_plugins {
+        if base.text_get(row.name[:])==info.library {return "Plugins"}
     }
     for &t in s.info.tables {
         if t.library==info.library && t.game {return "Game"}
@@ -477,14 +477,13 @@ settings_section_fields :: proc(s:^Session,info:^runtime.Type_Info,title,needle:
 
 // A repository still has update and removal actions even when it has no switch.
 @(private)
-settings_plugin_visible :: proc(list:^Settings_Plugins,i:int) -> bool {
-    return !list.choices[i].hidden || list.from_git[i] && !list.companion[i]
+settings_plugin_visible :: proc(row:^Settings_Plugin) -> bool {
+    return !row.choice.hidden || row.from_git && !row.companion
 }
 
 @(private)
 settings_plugins_rows :: proc(s:^Session,needle:string) {
     ctx:=s.gui.ctx
-    list:=&s.settings_plugins
     ui.id_push(ctx,ui.id(ctx,"plugins"))
     defer ui.id_pop(ctx)
     Group :: enum u8 {Project,Git,Enabled,Available}
@@ -493,11 +492,11 @@ settings_plugins_rows :: proc(s:^Session,needle:string) {
     for group in Group {
         titled,open:=false,true
         defer if titled && open {fold_band_end(s)}
-        for i in 0..<list.count {
-            name:=base.text_get(list.names[i][:])
-            choice:=&list.choices[i]
-            in_group:Group=list.from_git[i]?.Git:list.origin[i]==.Project?.Project:choice.named?.Enabled:.Available
-            if in_group!=group || !settings_plugin_visible(list,i) || needle!="" && !base.contains_fold(name,needle) && !base.contains_fold("Plugins",needle) {continue}
+        for &row in s.settings_plugins {
+            name:=base.text_get(row.name[:])
+            choice:=&row.choice
+            in_group:Group=row.from_git?.Git:row.origin==.Project?.Project:choice.named?.Enabled:.Available
+            if in_group!=group || !settings_plugin_visible(&row) || needle!="" && !base.contains_fold(name,needle) && !base.contains_fold("Plugins",needle) {continue}
             if !titled {
                 enabled|=group==.Enabled
                 open=fold_section(s,ui.id(ctx,"origin",int(group)+1),base.hash_combine(0x706c7567696e73,u64(group)),titles[group],folded=group==.Available && enabled,searching=needle!="")
@@ -508,15 +507,15 @@ settings_plugins_rows :: proc(s:^Session,needle:string) {
             needed:=base.text_get(choice.needed_by[:])
             on:=choice.named
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center}) {
-                plugin_icon_draw(s,&list.icons[i],base.text_get(list.icon_file[i][:]))
+                plugin_icon_draw(s,&row.icon,base.text_get(row.icon_file[:]))
                 ui.label(ctx,name,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"))
-                if list.development[i] {
+                if row.development {
                     if ui.box(ctx,{width=ui.FIT,height=ui.fixed(18),padding={6,0,6,0},align_y=.Center,fill={242,184,75,20},stroke={242,184,75,85},radius=ui.metric(ctx,"radius_control")}) {ui.label(ctx,"dev",ui.metric(ctx,"font_caption"),{242,184,75,255})}
                 }
                 if !choice.hidden && needed!="" {ui.label(ctx,fmt.tprintf("needed by %s",needed),ui.metric(ctx,"font_label"),ui.tone(ctx,"text_faint"))}
                 ui.spacer(ctx)
-                if group==.Git && !list.companion[i] {plugins_git_row_actions(s,i)}
-                if !choice.hidden && kit.toggle_switch(ctx,ui.id(ctx,name),&on,disabled=needed!="" || s.build.phase==.Running || plugins_git_busy(s)) {settings_plugin_set(s,list.names[i],on)}
+                if group==.Git && !row.companion {plugins_git_row_actions(s,name)}
+                if !choice.hidden && kit.toggle_switch(ctx,ui.id(ctx,name),&on,disabled=needed!="" || s.build.phase==.Running || plugins_git_busy(s)) {settings_plugin_set(s,row.name,on);return}
             }
         }
     }

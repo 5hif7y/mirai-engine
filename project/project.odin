@@ -91,10 +91,6 @@ open :: proc(
     for &name in p.manifest.plugins {
         text:=base.text_get(name[:])
         if text=="" {continue}
-        if index,known:=plugin_find(found[:],text);known && found[index].manifest.automatic {
-            error=error_about(.Automatic_Named,text)
-            return
-        }
         append(&wanted,text)
     }
     if engine_plugin_parts!={} {
@@ -109,25 +105,6 @@ open :: proc(
         return
     }
     if p.active,error=plugins_order(found[:],wanted[:],allocator);error.code!=.None {return}
-    // An automatic plugin joins once all its dependencies are active, after
-    // them; one that joins can complete the dependencies of another.
-    for joined:=true;joined; {
-        joined=false
-        for &plugin,i in found {
-            if !plugin.manifest.automatic || slice.contains(p.active,i) || !dependencies_active(found[:],p.active,&plugin.manifest) {continue}
-            append(&wanted,base.text_get(plugin.manifest.name[:]))
-            delete(p.active,allocator)
-            if p.active,error=plugins_order(found[:],wanted[:],allocator);error.code!=.None {return}
-            joined=true
-        }
-    }
-    for index in p.active {
-        plugin:=&found[index]
-        if error=plugin_engine_check(&plugin.manifest);error.code!=.None {
-            error.plugin,error.origin=plugin.manifest.name,plugin.origin
-            return
-        }
-    }
     shrink(&found)
     p.plugins=found[:]
     return
@@ -168,40 +145,33 @@ import_plugin :: proc(path:string) -> string {
 // Whether the code of plugins[from] may import the plugin named name: itself,
 // a dependency or one of theirs; its tests also a test dependency and theirs.
 plugin_reaches :: proc(plugins:[]Plugin,from:int,name:string,tests:bool) -> bool {
-    seen:=make([]bool,len(plugins),context.temp_allocator)
-    reach :: proc(plugins:[]Plugin,seen:[]bool,at:int,name:string) -> bool {
-        if at<0 || seen[at] {return false}
-        seen[at]=true
-        m:=&plugins[at].manifest
-        if base.text_get(m.name[:])==name {return true}
-        for &entry in m.dependencies {
-            dependency:=base.text_get(entry[:])
-            if dependency=="" {continue}
-            index,_:=plugin_find(plugins,dependency)
-            if reach(plugins,seen,index,name) {return true}
-        }
-        return false
-    }
-    if reach(plugins,seen,from,name) {return true}
+    seen,err:=make([]bool,len(plugins),context.temp_allocator)
+    if err!=nil || from<0 || from>=len(plugins) {return false}
+    if plugin_mark(plugins,from,seen,name) {return true}
     if !tests {return false}
     for &entry in plugins[from].manifest.test_dependencies {
         dependency:=base.text_get(entry[:])
         if dependency=="" {continue}
         index,_:=plugin_find(plugins,dependency)
-        if reach(plugins,seen,index,name) {return true}
+        if plugin_mark(plugins,index,seen,name) {return true}
     }
     return false
 }
 
-@(private="file")
-dependencies_active :: proc(plugins:[]Plugin,active:[]int,m:^Plugin_Manifest) -> bool {
+// Mark the plugin and all its dependencies in a mask indexed by discovery order.
+// With a target, stop as soon as it is reached.
+plugin_mark :: proc(plugins:[]Plugin,from:int,seen:[]bool,target:="") -> bool {
+    if from<0 || from>=len(plugins) || len(seen)!=len(plugins) || seen[from] {return false}
+    seen[from]=true
+    m:=&plugins[from].manifest
+    if target!="" && base.text_get(m.name[:])==target {return true}
     for &entry in m.dependencies {
-        name:=base.text_get(entry[:])
-        if name=="" {continue}
-        index,found:=plugin_find(plugins,name)
-        if !found || !slice.contains(active,index) {return false}
+        dependency:=base.text_get(entry[:])
+        if dependency=="" {continue}
+        index,_:=plugin_find(plugins,dependency)
+        if plugin_mark(plugins,index,seen,target) {return true}
     }
-    return true
+    return false
 }
 
 // Appends the plugins of a plugins/ folder, sorted by name: every folder in
@@ -245,9 +215,8 @@ plugins_discover_in :: proc(folder:string,origin:Origin,companions:bool,out:^[dy
     return
 }
 
-// The plugins to build and load for the names wanted: those and everything
-// they depend on, each after its dependencies and otherwise in the order
-// they are wanted.
+// Opening and editing a project use the same order and engine requirements.
+// An automatic plugin joins as soon as all its dependencies are active.
 plugins_order :: proc(plugins:[]Plugin,wanted:[]string,allocator:=context.allocator) -> (order:[]int,error:Error) {
     Visit :: enum u8 {None,Open,Done}
     Walk :: struct {plugins:[]Plugin,state:[]Visit,order:[dynamic]int}
@@ -276,14 +245,38 @@ plugins_order :: proc(plugins:[]Plugin,wanted:[]string,allocator:=context.alloca
     }
     listed,allocation:=make([dynamic]int,0,len(plugins),allocator)
     if allocation!=nil {return nil,{code=.Out_Of_Memory}}
-    walk:=Walk{plugins,make([]Visit,len(plugins),context.temp_allocator),listed}
+    state,failed:=make([]Visit,len(plugins),context.temp_allocator)
+    if failed!=nil {delete(listed);return nil,{code=.Out_Of_Memory}}
+    walk:=Walk{plugins,state,listed}
+    defer if error.code!=.None {delete(walk.order)}
     for name in wanted {
         index,found:=plugin_find(plugins,name)
         if !found {error=error_about(.Plugin_Missing,name)}
+        else if plugins[index].manifest.automatic {error=error_about(.Automatic_Named,name)}
         else {error=visit(&walk,index)}
-        if error.code!=.None {
-            delete(walk.order)
-            return nil,error
+        if error.code!=.None {return}
+    }
+    // No second walk is needed. An integration can complete the inputs of another.
+    for added:=true;added; {
+        added=false
+        candidates: for &plugin,i in plugins {
+            if !plugin.manifest.automatic || state[i]==.Done {continue}
+            for &entry in plugin.manifest.dependencies {
+                name:=base.text_get(entry[:])
+                if name=="" {continue}
+                index,found:=plugin_find(plugins,name)
+                if !found || state[index]!=.Done {continue candidates}
+            }
+            state[i]=.Done
+            append(&walk.order,i)
+            added=true
+        }
+    }
+    for i in walk.order {
+        plugin:=&plugins[i]
+        if error=plugin_engine_check(&plugin.manifest);error.code!=.None {
+            error.plugin,error.origin=plugin.manifest.name,plugin.origin
+            return
         }
     }
     return walk.order[:],{}

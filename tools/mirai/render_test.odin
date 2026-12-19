@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -503,9 +504,13 @@ headless_command_asks_for_native_resolution_only_when_told :: proc(t:^testing.T)
 // and one without a capture in the base is not compared.
 @(test)
 render_flip_judges_the_scene_of_each_view_against_the_base :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
     folder:=base.test_folder(t,"render-flip")
     if folder=="" {return}
+    // FLIP workers allocate concurrently. The test thread's temporary arena is local to it.
+    arena:virtual.Arena
+    if !testing.expect(t,virtual.arena_init_growing(&arena)==nil) {return}
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
     W,H :: 64,48
     write :: proc(t:^testing.T,folder,name:string,scale:f32,exr:bool) -> string {
         pixels:=make([]u8,W*H*4)

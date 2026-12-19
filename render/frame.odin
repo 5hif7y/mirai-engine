@@ -2107,7 +2107,9 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	constants := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
 	if !through {constants += {CONTACT_COMP_UNLAYERED}}
 	if split {constants += {CONTACT_COMP_SPLIT}}
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_SCREEN, CONTACT_COMP_UNLAYERED})^)
+	// Without its rays a point sees less, so the screen search waits for its
+	// own pipeline: a stand-in with rays would cost what they do meanwhile.
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

@@ -506,7 +506,8 @@ ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame, held := false) {
 	}
 	f.volume_counts = {g.counts[0], g.counts[1], g.counts[2], g.levels}
 	f.volume_atlas = {g.per_row, IRRADIANCE_TILE, DISTANCE_TILE, ddgi_rows(&g.atlas) * IRRADIANCE_TILE}
-	if held && cascades == 0 {f.volume_atlas = {}}
+	// Nothing to read, nor cascades to be beyond.
+	if held && cascades == 0 {f.volume_atlas, f.volume_counts.w = {}, 0}
 }
 
 // The rendering origin moved by d: the cascades and the place the atlases

@@ -11,19 +11,17 @@ import "mirai:rhi"
 Transient_Stage :: enum u8 {
 	Decals,  // drawn before the resolve, which reads them (decals.odin)
 	Direct,  // the direct light but its points, which a debug view reads after (pass_direct)
-	Contact, // with Renderer.contact_split, the contact occlusion but what it gives the pixels (pass_contact)
 	Post,    // the effects of the PostProcess stack and the Post stage (postprocess.odin)
 }
 
 Transient_Target :: enum u8 {
 	Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread,
-	Contact_Rays, Contact_Light, Contact_Specular, Contact_Back, Contact_Coat,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 }
 
 // What a transient target is as large as: the scene, the points of the direct
-// light and of the contact occlusion (a point for each scale x scale pixels),
+// light (a point for each scale x scale pixels),
 // the image TAA resolves (Targets.resolved_width) or what the view shows.
 Transient_Extent :: enum u8 {Scene, Points, Resolved, Output}
 
@@ -51,11 +49,6 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Direct_Depth      = {.Direct, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct depth"},
 	.Direct_Sun_Points = {.Direct, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
 	.Direct_Spread     = {.Direct, .Points, .RG16_Float, TRANSIENT_WRITTEN, "direct spread"},
-	.Contact_Rays      = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact rays"},
-	.Contact_Light     = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact light"},
-	.Contact_Specular  = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact specular"},
-	.Contact_Back      = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact back"},
-	.Contact_Coat      = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact coat"},
 	.Post_Hdr          = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
 	.Post_Hdr_2        = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
@@ -64,7 +57,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
 
 // What the transient targets of a view are made for: its sizes and the
-// pixels across a point of the direct light and of the contact occlusion.
+// pixels across a point of the direct light.
 Transient_Key :: struct {width, height, resolved_width, resolved_height, output_width, output_height, scale: u32}
 
 // A heap of the transient targets of the views of one key, with the views that hold it.
@@ -79,7 +72,7 @@ Transient_Heap :: struct {
 @(private)
 TRANSIENT_HEAP_CAPACITY :: 1 + VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY
 
-// The pixels across a point of the direct light and of the contact occlusion.
+// The pixels across a point of the direct light.
 @(private)
 transient_scale :: proc "contextless" (r: ^Renderer) -> u32 {return 2 if r.settings.direct_half_resolution else 1}
 
@@ -97,11 +90,6 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Direct_Depth:      return &t.direct_depth
 	case .Direct_Sun_Points: return &t.direct_sun_points
 	case .Direct_Spread:     return &t.direct_spread
-	case .Contact_Rays:      return &t.contact_rays
-	case .Contact_Light:     return &t.contact_points[0]
-	case .Contact_Specular:  return &t.contact_points[1]
-	case .Contact_Back:      return &t.contact_points[2]
-	case .Contact_Coat:      return &t.contact_points[3]
 	case .Post_Hdr:          return &t.post_hdr[0]
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]

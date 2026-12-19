@@ -51,8 +51,6 @@ kernel with the probe light of each point of the direct light.
   back-side irradiance and the light around the coat into lazy `Targets.contact_back` (RG32 at
   points, both packed). `composite.comp` reads the probes at a pixel only without contact
   occlusion.
-- **A/B:** `MIRAI_CONTACT_POINTS=0` at init (`Renderer.contact_split`) keeps the passes apart:
-  `contact.comp` (occlusion only), `contact_light.comp` and `contact_pixels.comp` to each pixel.
 - **Small instances (< `SMALL_INSTANCE_REACH`):** `RAY_SMALL` — seen by contact and direct light,
   skipped by `MIRAI_TRACE_PROBES` (moves never wake probes).
 

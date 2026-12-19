@@ -345,7 +345,7 @@ Pipeline_Id :: enum {
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Composite, Subsurface, Taa, Hiz,
+	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Composite, Subsurface, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
@@ -421,9 +421,7 @@ Frame_Targets :: struct {
 	nested_depth:            rhi.Texture, // the depth buffer of the nested views, which draw only the pixels their mask gave them
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
-		contact_rays:            rhi.Texture, // with Renderer.contact_split, at each point, its contact occlusion, linear depth and normal (contact.comp)
-		contact_points:          [4]rhi.Texture, // with Renderer.contact_split, at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance / its light around the coat (contact_light.comp)
-		contact:                 rhi.Texture, // RG32 float: the irradiance of the probe volume by the contact occlusion and the light around the specular lobe at each point, packed (contact.comp); with Renderer.contact_split at each pixel (contact_pixels.comp)
+		contact:                 rhi.Texture, // RG32 float: the irradiance of the probe volume by the contact occlusion and the light around the specular lobe at each point, packed (contact.comp)
 		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat, as contact; made when the view first shows what lets light through
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
@@ -459,7 +457,7 @@ Targets :: struct {
 	hiz:                     [2]rhi.Texture, // depth pyramids: this frame / last frame
 	hiz_levels:              u32,
 	hiz_valid:               bool, // the previous pyramid holds last frame's depth
-	contact_scale:           u32, // the pixels across a point of contact_points
+	contact_scale:           u32, // the pixels across a point of contact
 	transient:               int, // 1 + the heap of Renderer.transients its transient targets are in (targets.odin); 0: none
 	ldr:                     rhi.Texture,
 	generated:               rhi.Texture, // the image shown before ldr, while the pipeline generates frames: made with the first one
@@ -790,7 +788,6 @@ Renderer :: struct {
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,
 	main_pipeline:   Render_Pipeline_Handle, // of the views of the window in the next frame; 0: Full
 	direct_every:    bool, // direct_maps.comp lists every tile for the passes after it, the work the tests compare its lists with
-	contact_split:   bool, // the light of the probe volume goes through contact_light.comp and contact_pixels.comp after contact.comp, to the pixels, rather than contact.comp gathering it at its points; MIRAI_CONTACT_POINTS=0 at init
 	back_pixels:     bool, // the pixels trace the other side of a thin surface that lets light through, not its points (direct_thin); MIRAI_BACK_LOBE=0 at init
 	antialiasing:    [ANTIALIASING_CAPACITY]Antialiasing_Desc, // the techniques extensions offer for the next frame
 	antialiasing_count: int,
@@ -853,7 +850,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	scene_ready := scene_init(r)
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
-	r.contact_split = os.get_env("MIRAI_CONTACT_POINTS", context.temp_allocator) == "0"
 	r.back_pixels = os.get_env("MIRAI_BACK_LOBE", context.temp_allocator) == "0"
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
@@ -1136,8 +1132,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Ddgi_Touch, .Ddgi_Touch_Comp)
 	compute(list, r, .Ddgi_Mark, .Ddgi_Mark_Comp)
 	traced(list, r, .Contact, .Contact_Comp, .Contact_Hw_Comp)
-	compute(list, r, .Contact_Light, .Contact_Light_Comp)
-	compute(list, r, .Contact_Pixels, .Contact_Pixels_Comp)
 	compute(list, r, .Rest, .Rest_Comp)
 	compute(list, r, .Composite, .Composite_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)

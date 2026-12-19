@@ -1479,13 +1479,15 @@ pipelines_destroy :: proc(r: ^Renderer) {
 	r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
 }
 
-// Whether the stages of an item have code in the shaders in use: a shipped
-// game has none of those of the tools, and a generation for development
-// leaves some for when they are asked for (renderer_stages_lack).
+// Whether the stages of a pipeline have code in the shaders in use (an absent
+// stage has none to need): a shipped game has none of those of the tools, and
+// a generation for development leaves some for when they are asked for
+// (renderer_stages_lack). pipeline_make makes none without.
 @(private)
-pipeline_coded :: proc(r: ^Renderer, item: Pipeline_Make) -> bool {
-	for id in item.shaders {
-		when rhi.SHADER_FORMAT == .Msl {if len(r.shader_codes[id].msl) == 0 {return false}} else {if len(r.shader_codes[id].spirv) == 0 {return false}}
+pipeline_coded :: proc "contextless" (graphics: rhi.Graphics_Pipeline_Desc, compute: rhi.Compute_Pipeline_Desc) -> bool {
+	for code in ([3]^rhi.Shader_Code{compute.shader, graphics.vertex, graphics.fragment}) {
+		if code == nil {continue}
+		when rhi.SHADER_FORMAT == .Msl {if len(code.msl) == 0 {return false}} else {if len(code.spirv) == 0 {return false}}
 	}
 	return true
 }
@@ -1528,7 +1530,7 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 	}
 	listed, keyed := keys.?
 	for item in list.items[:list.count] {
-		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || !pipeline_coded(r, item) || pipeline_asked(r, item.target) {continue}
+		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
 		graphics, compute := pipeline_desc(r, item)
 		into := builds
 		if keyed && deferred != nil && item.constants == {} && pipeline_deferrable(item.id) && !pipeline_stage_listed(listed, item.id, pipeline_item_rays(r, item), {}) {into = deferred}

@@ -161,56 +161,20 @@ cost_pixels :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }
 
-// Only shadow-casting lights reaching a visible blend need rays. With no sun or
-// an unshadowed sun the view also needs no fallback ray.
-@(private)
-translucent_no_rays :: proc "contextless" (local: bool, sun: f32, levels: u32) -> bool {
-	return !local && (sun != 1 || levels != 0)
-}
-
 // The stages of the passes of translucent_forward: the filter of the glass
-// beyond the layers and its light, then the forward blends; nil for a pass not
-// drawn. Those of translucent.frag take the constants that spare work:
-// unlayered where nothing in sight they draw has layers, unlisted where the
-// frame has no shadowless lights, and quiet off a program's feedback turn.
-// Where the layers draw the lit blends (Renderer.blends_forward false), the
-// forward blends are additive and take the stage itself, which sends their
-// emission alone, and what lies past the layers takes Glass_Overflow, made
-// with the glass; counting, the variant lit of the stage that counts.
+// beyond the layers and its light (Glass_Overflow, made with the glass), then
+// the additive blends, which the stage itself draws by their emission alone;
+// nil for a pass not drawn. Counting, the stage that counts, lit past the layers.
 @(private)
-translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]Translucent_Stage) {
+translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]^rhi.Pipeline) {
 	r := p.r
 	counting := p.cost != 0
 	cost_bind(r, p.cmd, SLOT_PASS7, p.cost)
-	shadowless := lights_listed(p.frame)
-	fewer := rhi.Shader_Constants{}
-	if translucent_no_rays(p.local_blend_shadows, p.frame.sun_direction.w, p.frame.sun_maps.x) {
-		fewer += {TRANSLUCENT_FRAG_NO_RAYS}
-	}
-	if !shadowless {fewer += {TRANSLUCENT_FRAG_UNLISTED}}
-	spared :: proc(r: ^Renderer, id: Pipeline_Id, layered: bool, common: rhi.Shader_Constants) -> Translucent_Stage {
-		fewer := common
-		if !layered {fewer += {TRANSLUCENT_FRAG_UNLAYERED}}
-		// Translucent programs are large enough that a separate +quiet variant doubles
-		// cold driver compile time for negligible runtime savings over the base path.
-		target := pipeline_of(r, id, fewer, optional = fewer)
-		return {pipeline_of(r, id, waits = false), target, target}
-	}
-	id := Pipeline_Id.Translucent_Cost if counting else .Translucent
 	if overflow {
-		filter := &r.pipelines[.Glass_Filter]
-		stages[0] = {filter, filter, filter}
-		if r.blends_forward {stages[1] = spared(r, id, p.glass_material_layers, fewer)} else {
-			lit := pipeline_of(r, id, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow)
-			stages[1] = {lit, lit, lit}
-		}
+		stages[0] = &r.pipelines[.Glass_Filter]
+		stages[1] = pipeline_of(r, .Translucent_Cost, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow)
 	}
-	if p.draw_forward && r.blends_forward {
-		stages[2] = spared(r, id, p.forward_material_layers, fewer)
-	} else if p.draw_forward {
-		emission := pipeline_of(r, id)
-		stages[2] = {emission, emission, emission}
-	}
+	if p.draw_forward {stages[2] = pipeline_of(r, .Translucent_Cost if counting else .Translucent)}
 	return
 }
 

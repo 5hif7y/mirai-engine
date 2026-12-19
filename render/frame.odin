@@ -97,8 +97,6 @@ Pass :: struct {
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	translucent_drawn: bool,    // their indirect draws are written (translucent_draws_record)
 	glass_material_layers: bool,
-	local_blend_shadows:     bool, // a shadowed light reaches a visible blend or overflow glass
-	forward_material_layers: bool, // a forward blend in sight has material layers
 	forward_additive: bool,        // a forward blend in sight is additive and writes the reactive target
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
 	glass_layers: int,          // the layers of glass it draws (glass_layer_count)

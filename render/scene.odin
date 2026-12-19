@@ -170,7 +170,6 @@ Translucent :: struct {
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
 	layered:         bool, // a material of it the glass layers may draw has layers: they keep them in a target
 	transmits:       bool, // a material of it the glass layers may draw may transmit diffusely (its own layers or its program's): glass_light lights its back
-	forward_layered: bool, // a forward blended material of it has layers
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
 	// Every material of it the glass layers (the forward pass) may draw shows
 	// only its front faces (fragment_blended): the raster leaves their back
@@ -1230,7 +1229,6 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 } else {
                     a.translucent.forward = true
                     a.translucent.forward_front &&= values.two_sided == 0
-                    a.translucent.forward_layered ||= lit != {}
                     a.translucent.additive ||= m == .Additive
                     if m == .Blend {
                         a.translucent.lit_blend = true

@@ -665,10 +665,6 @@ Renderer :: struct {
 	allocator:       runtime.Allocator,
 	profile:         ^base.Profile, // Renderer_Desc.profile
 	settings:        Settings,
-	// The lit blends are drawn by the forward pass, with its rays, and not in
-	// the glass layers (translucent_in_layers): MIRAI_BLEND_FORWARD=1 when the
-	// renderer is made, to compare with what the layers draw.
-	blends_forward:  bool,
 	highlight:       Highlight_Style, // the editor's outline levels
 	outlines:        Highlight_Style, // the game's outline styles: none drawn until it sets them
 	probe:           Instance_Probe,  // the instance whose cull the frames read back (renderer_probe_set)
@@ -871,7 +867,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	info := rhi.device_info(device)
 	if s, ok := settings.?; ok {r.settings = s} else {r.settings = CPU_DEVICE_SETTINGS if info.type == .CPU else DEFAULT_SETTINGS}
 	r.highlight = DEFAULT_HIGHLIGHT_STYLE
-	if forward, found := os.lookup_env("MIRAI_BLEND_FORWARD", context.temp_allocator); found {r.blends_forward = forward == "1"}
 	r.linear_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, name = "linear clamp"})
 	r.point_sampler = rhi.sampler_create(device, {filter = .Nearest, mip_filter = .Nearest, name = "point clamp"})
 	r.material_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, address = .Repeat, anisotropy = MATERIAL_ANISOTROPY, name = "material"})
@@ -1220,52 +1215,38 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
 	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
 	compute(list, r, .Glass_Inside, .Glass_Inside_Comp)
-	// Where the layers draw the lit blends too, their stages are made with the constant blends.
-	blends := !r.blends_forward
 	graphics(list, r, .Glass_Layer, {
 		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Layer_Frag],
-		fragment_constants = {GLASS_LAYER_FRAG_BLENDS} if blends else {},
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer",
 	})
 	graphics(list, r, .Glass_Layer_Layers, {
 		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
-		fragment_constants = {GLASS_LAYER_FRAG_BLENDS} if blends else {},
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb, 6 = .RGBA32_Uint}, color_count = 7,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer with layers",
 	})
 	translucent := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Filter_Frag],
-		fragment_constants = {GLASS_FILTER_FRAG_BLENDS} if blends else {},
 		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm}, color_count = 2, blend = {0 = .Multiply, 1 = .Additive},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal,
 		cull = .None, name = "translucent",
 	}
 	graphics(list, r, .Glass_Filter, translucent)
 	translucent.vertex, translucent.vertex_constants = &r.shader_codes[.Translucent_Vert], {}
-	// Where the layers draw the lit blends, the stage itself sends emission
-	// alone (the additive blends), and what lies past the layers is lit with
-	// the glass (Glass_Overflow): a program compiles no lighting for its
-	// additive blends.
-	drawn := rhi.Shader_Constants{TRANSLUCENT_FRAG_BLENDS} if blends else {TRANSLUCENT_FRAG_LIT}
-	for counting in ([]bool{false, true}) {
-		shaders := [2]Shader_Id{.Translucent_Frag, .Translucent_Hw_Frag}
-		translucent.fragment_constants = drawn + {TRANSLUCENT_FRAG_COST} if counting else drawn
-		for rays, index in ([2]Pipeline_Rays{.Software, .Hardware}) {
-			translucent.fragment = &r.shader_codes[shaders[index]]
-			// Overflow glass emits zero alpha, so this adds its light too.
-			translucent.blend = {0 = .Premultiplied, 1 = .Additive}
-			graphics(list, r, .Translucent_Cost if counting else .Translucent, translucent, rays = rays, required = !counting)
-			if blends && !counting {
-				overflow := translucent
-				overflow.fragment_constants += {TRANSLUCENT_FRAG_LIT}
-				overflow.name = "glass overflow"
-				graphics(list, r, .Glass_Overflow, overflow, rays = rays)
-			}
-		}
-	}
+	// The stage itself sends emission alone (the additive blends), and what
+	// lies past the layers is lit with the glass (Glass_Overflow): a program
+	// compiles no lighting for its additive blends. Overflow glass emits zero
+	// alpha, so the target adds its light too.
+	translucent.fragment = &r.shader_codes[.Translucent_Frag]
+	translucent.blend = {0 = .Premultiplied, 1 = .Additive}
+	graphics(list, r, .Translucent, translucent)
+	overflow := translucent
+	overflow.fragment_constants, overflow.name = {TRANSLUCENT_FRAG_LIT}, "glass overflow"
+	graphics(list, r, .Glass_Overflow, overflow)
+	translucent.fragment_constants = {TRANSLUCENT_FRAG_COST}
+	graphics(list, r, .Translucent_Cost, translucent, required = false)
 	compute(list, r, .Decal_Draws, .Decal_Draws_Comp)
 	decal := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Decal_Vert], fragment = &r.shader_codes[.Decal_Frag],

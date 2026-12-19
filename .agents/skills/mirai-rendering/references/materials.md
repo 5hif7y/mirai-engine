@@ -169,12 +169,12 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   medium `glass.comp` composites it from the copy). The layers keep per-pixel order with the
   `Blend` stage (smoke behind a pane stays behind it). A view with lit blends and refracting glass
   peels one more layer, so a blend never takes the layer of glass behind it. Past the layers it is
-  overflow: `translucent.frag` with constant `lit`, made on first need, sun from the maps, local
-  lights unshadowed, no ray. Skips casting, G-buffer writes and bounces. `MIRAI_BLEND_FORWARD=1`
-  at renderer creation (`Renderer.blends_forward`) draws blends forward with rays, as before.
+  overflow: `Glass_Overflow` (`translucent.frag` with constant `lit`), made with the glass, sun
+  from the maps, local lights unshadowed, no ray. A layer with no refracting glass skips the copy
+  of the scene and `glass through`. Skips casting, G-buffer writes and bounces.
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
-  `translucent.frag` (constant `blends`) has no lighting, so a program compiles no lighting for it.
+  `translucent.frag` has no lighting, so a program compiles no lighting for it.
   Blended batch slots enter `batches_translucent` per instance; glass never draws via batches.
 - **Decal (`decal`):** Modifies receiver surface before lighting ([decals](#decals)); excluded from
   visibility raster, shadows, rays, and glass.

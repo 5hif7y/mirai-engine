@@ -1503,15 +1503,10 @@ bool lights_changed(float3 position, float3 normal, float bias, uint budget, uin
 }
 #endif
 
-// Extensions may cast shadows even when the scene has only a mapped sun; the
-// forward blends trace none of them where the glass layers draw the lit ones
-// (translucent.frag).
+// Extensions may cast shadows even when the scene has only a mapped sun.
 #ifdef MIRAI_NO_SHADOW_RAYS
 static const bool SHADOW_RAYS = false;
 static const bool EXTENSION_RAYS = false;
-#elif defined(MIRAI_FORWARD_BLEND)
-#define SHADOW_RAYS (!MIRAI_TRANSLUCENT_NO_RAYS && !MIRAI_BLENDS_LAYERED)
-#define EXTENSION_RAYS (!MIRAI_BLENDS_LAYERED)
 #else
 static const bool SHADOW_RAYS = true;
 static const bool EXTENSION_RAYS = true;

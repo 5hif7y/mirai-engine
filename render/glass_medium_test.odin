@@ -157,9 +157,7 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 }
 
 // The glass layers draw glass and the lit blends, the forward pass the
-// additive ones, which send their emission alone; with blends_forward
-// (MIRAI_BLEND_FORWARD=1) the forward pass draws every blend that lets no
-// light through. A lit blend is Glass for the pipelines a game makes first
+// additive ones, which send their emission alone. A lit blend is Glass for the pipelines a game makes first
 // (abi.material_features), an additive one is not.
 @(test)
 the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
@@ -173,16 +171,16 @@ the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
 	Case :: struct {
 		name:             string,
 		a, b:             Material_Desc,
-		layers, forward:  [2]bool, // by blends_forward false, true
+		layers, forward:  bool,
 		refracts:         bool,
 	}
 	cases := []Case{
-		{"glass", glass, glass, {true, true}, {false, false}, true},
-		{"lit blend", blend, blend, {true, false}, {false, true}, false},
-		{"additive", additive, additive, {false, false}, {true, true}, false},
-		{"lit blend beside an additive one", blend, additive, {true, false}, {true, true}, false},
-		{"glass beside a lit blend", glass, blend, {true, true}, {false, true}, true},
-		{"opaque beside a lit blend", opaque, blend, {true, false}, {false, true}, false},
+		{"glass", glass, glass, true, false, true},
+		{"lit blend", blend, blend, true, false, false},
+		{"additive", additive, additive, false, true, false},
+		{"lit blend beside an additive one", blend, additive, true, true, false},
+		{"glass beside a lit blend", glass, blend, true, false, true},
+		{"opaque beside a lit blend", opaque, blend, true, false, false},
 	}
 	vertices, indices := edit_grid(2, 1)
 	defer delete(vertices)
@@ -198,12 +196,8 @@ the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		entry := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE).translucent
 		testing.expectf(t, entry.glass == c.refracts, "%s: refracts %v", c.name, entry.glass)
-		for forward, i in ([2]bool{false, true}) {
-			r.blends_forward = forward
-			layers, drawn := translucent_in_layers(r, entry), translucent_in_forward(r, entry)
-			testing.expectf(t, layers == c.layers[i] && drawn == c.forward[i],
-				"%s, blends forward %v: in the layers %v, forward %v", c.name, forward, layers, drawn)
-		}
+		layers, drawn := translucent_in_layers(entry), translucent_in_forward(entry)
+		testing.expectf(t, layers == c.layers && drawn == c.forward, "%s: in the layers %v, forward %v", c.name, layers, drawn)
 	}
 	for mode in asset.Alpha_Mode {
 		info := asset.MATERIAL_DEFAULTS

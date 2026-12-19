@@ -126,45 +126,6 @@ only_sun_levels_occupy_the_shadow_atlas :: proc(t: ^testing.T) {
 }
 
 @(test)
-forward_blends_need_rays_only_for_reaching_lights_or_an_unmapped_sun :: proc(t: ^testing.T) {
-	leaf := Gpu_Light_Node{power_reach = {1, 1, 1, 5}, flags = GPU_LIGHT_NODE_LEAF | 1 << GPU_LIGHT_NODE_COUNT_SHIFT}
-	near := mm.Aabb{{4, -1, -1}, {6, 1, 1}}
-	far := mm.Aabb{{6, -1, -1}, {8, 1, 1}}
-	away := leaf
-	away.center_radius.x = 20
-	root := Gpu_Light_Node{power_reach = {2, 2, 2, 25}, flags = 2 << GPU_LIGHT_NODE_COUNT_SHIFT}
-	outside := mm.Frustum{}
-	outside.planes[.Left] = {{1, 0, 0}, -5.5}
-	testing.expect(t, !shadowed_lights_reach({leaf}, outside, &near))
-	for &c in ([]struct {tree: []Gpu_Light_Node, box: mm.Aabb, sun: f32, levels: u32, skip: bool}{
-		{nil, near, 0, 0, true},
-		{{LIGHT_NODE_NONE, leaf}, near, SUN_UNSHADOWED, 0, true},
-		{{away, leaf}, near, 1, 0, false},
-		{{away, leaf}, near, 1, 4, true},
-		{{root, away, leaf}, near, 1, 4, false},
-		{{root, away, leaf}, far, 1, 4, true},
-		{{leaf}, near, 0, 0, false},
-	}) {
-		local := shadowed_lights_reach(c.tree, {}, &c.box)
-		testing.expect_value(t, translucent_no_rays(local, c.sun, c.levels), c.skip)
-	}
-}
-
-@(test)
-forward_program_variants_keep_their_tracer_and_shadow_constants :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	for rays in ([2]Pipeline_Rays{.Software, .Hardware}) {
-		target := pipeline_slot(r, .Translucent, rays, {TRANSLUCENT_FRAG_NO_RAYS})
-		desc, ok := pipeline_desc_of(r, target)
-		testing.expect(t, ok)
-		shader := Shader_Id.Translucent_Hw_Frag if rays == .Hardware else .Translucent_Frag
-		testing.expect(t, desc.fragment == &r.shader_codes[shader])
-		testing.expect(t, TRANSLUCENT_FRAG_NO_RAYS in desc.fragment_constants)
-	}
-}
-
-@(test)
 the_extruded_view_retains_offscreen_casters_only_along_the_sun :: proc(t: ^testing.T) {
 	box := [6]Vec4{{1,0,0,1}, {-1,0,0,1}, {0,1,0,1}, {0,-1,0,1}, {0,0,1,1}, {0,0,-1,1}}
 	for c in ([]struct {sun, point: Vec3, casts: bool}{

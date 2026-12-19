@@ -201,7 +201,7 @@ Exposure :: struct {
 // either; they differ in its colors (display.md#display-transform).
 Display_Transform :: enum u8 {
 	PBR_Neutral, // Khronos PBR Neutral: the colors of materials as authored up to their highlights, which roll off toward white
-	AgX,         // Sobotka's AgX: bright saturated light keeps its hue and more of its chroma on its way to white; midtones lose contrast and chroma
+	AgX,         // AgX as Blender shows it by default: highlights roll off to white over more stops, bright saturated light keeping its hue on its way there; midtones lose contrast and chroma
 }
 
 // From dim interiors to snow under the sun.
@@ -213,6 +213,8 @@ DYNAMIC_LIGHTS_MAX :: abi.DYNAMIC_LIGHTS_MAX
 // The linear light the display shows for a card its meter takes as average,
 // exposed with EXPOSURE_BIAS: the gray the brightness of scenes is calibrated to.
 DISPLAY_GRAY :: f32(0.20894)
+// The input of the AgX curve the card takes (agx of display.slang).
+AGX_CARD :: abi.AGX_CARD
 // What PBR Neutral takes from a midtone (pbr_neutral of display.slang).
 DISPLAY_NEUTRAL_OFFSET :: f32(0.04)
 // EV a view is exposed above what its meter or its camera gives, a bias of the
@@ -714,6 +716,7 @@ Renderer :: struct {
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
 	dummy_volume:    rhi.Texture, // in place of a volume (the aerial perspective) while there is none
 	dfg:             rhi.Texture, // the split-sum table of the specular lobe, in the entry DFG_TEXTURE of the texture table
+	ltc:             rhi.Texture, // the inverse transforms of the GGX lobe (ltc_build), in the entry LTC_TEXTURE of the texture table
 	air:             Air_State,   // the tables of the air of an atmosphere (air.odin)
 	font:            rhi.Texture,
 	font_size:       [2]int,
@@ -835,6 +838,12 @@ Renderer :: struct {
 	stats:           Stats,
 	pipelines_compiled: int, // of rhi.Device_Stats, those made but not kept, at the last update_stats
 	resolve_counted: bool, // the resolve counts what it shades (Stats.resolved_pixels), an atomic per wave
+	// Measurement switches, read once (plan 7.1-7.3). MIRAI_SPEC_OCC_OLD=1: the
+	// light around the specular lobes is darkened by the occlusion of the
+	// material alone (FRAME_FLAG_SPECULAR_CONE_OLD). MIRAI_AREA_OLD=1: a
+	// rectangle lights the specular lobes from one point of it
+	// (FRAME_FLAG_AREA_OLD). MIRAI_AGX_OLD=1: AgX is the earlier fit (agx_old).
+	specular_cone_old, area_old, agx_old: bool,
 	submissions:     Gpu_Submissions,
 	error_buffer:    [512]u8,
 	error:           string,
@@ -903,6 +912,9 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	feedback := textures_feedback_reserve(r, rhi.TEXTURE_TABLE_FIRST)
 	r.kept_count = clamp(desc.worlds if desc.worlds > 0 else WORLDS_DEFAULT, 1, WORLDS_MAX) - 1
 	r.light_frame, r.gi_warm = 1, true
+	r.specular_cone_old = os.get_env("MIRAI_SPEC_OCC_OLD", context.temp_allocator) == "1"
+	r.area_old = os.get_env("MIRAI_AREA_OLD", context.temp_allocator) == "1"
+	r.agx_old = os.get_env("MIRAI_AGX_OLD", context.temp_allocator) == "1"
 	for &b in r.stats_readback {b = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), memory = .Readback, name = "stats readback"})}
 	r.ui_capacity = desc.ui_vertex_capacity if desc.ui_vertex_capacity > 0 else UI_VERTEX_CAPACITY
 	for &b in r.ui_buffers {b = rhi.buffer_create(device, {size = u64(r.ui_capacity * size_of(Ui_Vertex)), usage = {.Storage}, memory = .Upload, name = "ui vertices"})}
@@ -946,7 +958,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started, keys = start_keys, later = &deferred)
 	startup_screen_destroy(r)
 	if !created || !pipelines_init(r) {return false}
-	if !r.ui_only && !dfg_build(r) {return false}
+	if !r.ui_only && (!dfg_build(r) || !ltc_build(r)) {return false}
 	hardware, made := tracer_settle(r, r.settings, retry = false)
 	if !made {return false}
 	r.hardware_rt = hardware
@@ -1000,7 +1012,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	cost_destroy(r)
 	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state, r.shadow_receivers}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
-	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_volume, r.dfg, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}

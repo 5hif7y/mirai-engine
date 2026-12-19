@@ -2614,6 +2614,55 @@ render_contact_points_give_the_light_of_the_pixels :: proc(t: ^testing.T) {
 	}
 }
 
+// The light around the specular lobe of a point of contact.comp keeps the
+// share of the cone of the lobe that the cone its horizon leaves open takes
+// in (MIRAI_SPEC_OCC_OLD turns it off): open ground and the top of a ball
+// show what they show without it; the ground before the ball, which a lobe
+// sees it from, loses some of the light that leaked past it; and nothing is
+// brighter than without it, smooth or rough.
+@(test)
+render_specular_cone_hides_what_stands_near_from_the_lobe :: proc(t: ^testing.T) {
+	Case :: struct {what: string, roughness, before_most: f32}
+	cases := []Case{{"smooth", 0.2, 0.9}, {"rough", 0.8, 1.0}}
+	// Open ground, the top of the ball and the ground before it, towards the eye.
+	places := [?]Vec3{{-1.2, 0, 0.6}, {0, 0.8, 0}, {0, 0, 0.5}}
+	for c in cases {
+		f: Fixture
+		settings := layer_settings()
+		settings.gi_enabled = true
+		if !fixture_init(t, &f, 96, 96, settings) {return}
+		r := f.renderer
+		metal := DEFAULT_MATERIAL
+		metal.base_color, metal.metallic, metal.roughness = {0.9, 0.9, 0.9}, 1, c.roughness
+		materials_set(r, {metal})
+		quad, ball := ground_quad(r), unit_sphere(r)
+		ball_at := scale_matrix(0.4)
+		ball_at[1, 3] = 0.4
+		scene_world(r, 1, true)
+		scene_given(r, {
+			{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
+			{object_id = 2, mesh = ball, transform = ball_at, material = 1, tint = {1, 1, 1}},
+		}, nil, {}, {sky = {1, 1, 1}})
+		seen: [2][len(places)]Vec3
+		for old, k in ([2]bool{true, false}) {
+			r.specular_cone_old = old
+			frames(t, &f, OBLIQUE, 16)
+			for place, i in places {seen[k][i] = target_at(t, &f, r.targets.display, OBLIQUE, place)}
+		}
+		r.specular_cone_old = false
+		for place, i in places {
+			without, with := seen[0][i], seen[1][i]
+			testing.expectf(t, without.y > 0.01, "%s: %v is lit: %v", c.what, place, without)
+			testing.expectf(t, with.y <= without.y * 1.01 + 0.002, "%s at %v: brighter with the cone, %v, than without, %v", c.what, place, with, without)
+			if i < 2 {testing.expectf(t, linalg.length(with - without) <= 0.02 * linalg.length(without) + 0.002, "%s at %v, where nothing stands near: %v with the cone, %v without", c.what, place, with, without)}
+		}
+		kept := seen[1][2].y / max(seen[0][2].y, 1e-6)
+		testing.expectf(t, kept < c.before_most, "%s: the ground before the ball keeps %v of the light around its lobe, at most %v", c.what, kept, c.before_most)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s, validation: %s", c.what, rhi.device_validation_message(f.device))
+		fixture_destroy(&f)
+	}
+}
+
 // Screen-space directional sun contact shadows ground shadowless foliage cards
 // (absent from shadow maps and shadow rays) onto the terrain behind them while
 // leaving open flat terrain free of self-shadowing artifacts.

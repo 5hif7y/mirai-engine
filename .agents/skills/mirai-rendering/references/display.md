@@ -62,7 +62,10 @@ screen pattern and the inverse triangular CDF. Black and white stay exact. Both 
 - **PBR Neutral** (`pbr_neutral`, default): preserves authored material colors up to 0.76 and rolls
   highlights toward white (bleaches bright saturated emitters). Always used by previews, thumbnails,
   and UI studio (`display_encode`).
-- **AgX** (`agx`): inset/outset primaries preserving hue and chroma on bright saturated lights
-  (fire, neon, magic, sunsets), with slightly darker/desaturated midtones.
+- **AgX** (`agx`): Blender's default AgX in Godot's SDR form (Rec.2020 inset, allenwp curve with
+  contrast 1.25 and white 6.5 stops over gray, outset with its purity restored). Highlights roll
+  off over more stops and bright saturated lights (fire, neon, magic, sunsets) keep their hue
+  toward white, with slightly darker/desaturated midtones. The card enters the curve as
+  `AGX_CARD`. `MIRAI_AGX_OLD=1` shows the earlier fit (`agx_old`, measurement switch).
 - **Grading & HDR:** Built-in PostProcess `ColorGrade` grades shadows/midtones/highlights over
   either transform. Swapchain is SDR sRGB (HDR PQ/scRGB pending, issue #53).

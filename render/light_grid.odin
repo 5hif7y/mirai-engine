@@ -196,5 +196,9 @@ light_grid_update :: proc(r: ^Renderer) -> bool {
 		if s.light_grid_lists == 0 {s.light_grid_list_rows = 0}
 		s.light_grid_dirty = true
 	}
-	return ok && s.light_grid_lists != 0
+	if s.light_grid_lists == 0 {return false}
+	// A light tree can list groups beyond the estimate. Give it the spare
+	// words of the allocated texture before making pixels walk the tree.
+	s.light_grid.words = min(int(s.light_grid_list_rows) * LIGHT_GRID_LIST_WIDTH, LIGHT_GRID_WORDS_MAX)
+	return ok
 }

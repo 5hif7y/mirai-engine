@@ -2992,6 +2992,7 @@ render_a_moving_light_without_shadows_is_listed_where_it_went :: proc(t: ^testin
 		testing.expectf(t, under[0] > 40, "at %v the floor under the light is lit: %v", x, under)
 		testing.expectf(t, away[0] < 4, "at %v the floor where it is not stays dark: %v", x, away)
 		testing.expectf(t, r.stats.light_lists.cells > 0 && r.stats.light_lists.walked == 0, "at %v the cells list it: %v", x, r.stats.light_lists)
+		testing.expect_value(t, r.scene.light_grid.words, int(r.scene.light_grid_list_rows) * LIGHT_GRID_LIST_WIDTH)
 	}
 	expect_clean(t, f.device)
 }

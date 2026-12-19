@@ -23,11 +23,6 @@ struct Params_Block { uint peeled; uint medium; uint pad1; float medium_top; Sol
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> nearer_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0); // the layer before this one
-// render.Gpu_Glass_Dispatch: a fragment of glass that refracts turns on the
-// copy of the scene and the way through of its layer (glass_shade), from word
-// GLASS_DISPATCH_THROUGH / 4, a dispatch of 4 words for each layer.
-[[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> glass_dispatch : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
-#define GLASS_DISPATCH_THROUGH_WORD 8u
 
 struct Stage_Output {
     [[vk::location(0)]] float4 out_albedo : SV_Target0;
@@ -60,13 +55,6 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         if (frame.camera_position.y > params.medium_top + 0.25) discard;
         if (params.peeled != 0u && params.cuts.count == 0u) discard;
         bits = GBUFFER_GLASS_EXIT;
-    }
-    uint through = GLASS_DISPATCH_THROUGH_WORD + 4u * params.peeled;
-    if (WaveActiveAnyTrue(m.transmission > 0.0) && WaveIsFirstLane() && glass_dispatch[through + 2u] == 0u) {
-        uint2 groups = (uint2(frame.resolution) + 7u) / 8u;
-        InterlockedMax(glass_dispatch[through], groups.x);
-        InterlockedMax(glass_dispatch[through + 1u], groups.y);
-        InterlockedMax(glass_dispatch[through + 2u], 1u);
     }
     Fragment f = fragment_evaluate(input, m, opaque);
     bits |= f.values.layers.bits;

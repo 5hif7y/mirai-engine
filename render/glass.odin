@@ -12,9 +12,10 @@ GLASS_LAYERS_MAX :: 2
 // The indirect dispatches of the glass passes of a view (cull.comp): one
 // thread for each pixel, then one for each point of glass_points.comp; then
 // for each layer, one thread for each pixel where it holds glass that
-// refracts (glass_layer.frag), for its copy of the scene and its way through.
+// refracts (glass_points.comp), for its copy of the scene and its way through,
+// at an offset any device binds a storage buffer at.
 GLASS_DISPATCH_POINTS :: 16
-GLASS_DISPATCH_THROUGH :: 32
+GLASS_DISPATCH_THROUGH :: 256
 GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_THROUGH + 16 * GLASS_LAYERS_MAX
 
 Glass_Layer :: struct {
@@ -435,7 +436,6 @@ glass_layers :: proc(p: ^Pass) {
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, nearer)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, p.view.glass_dispatch)
 		textures_feedback_bind(r, cmd)
 		glass_raster(p, &pass, target)
 	}
@@ -578,30 +578,34 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
 		params.deeper = u32(k + 1 < layers)
 		rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[k + 1].depth if k + 1 < layers else r.dummy_texture)
-		// The layer reads the scene from a copy and writes over its own pixels: its own light
-		// (glass_points.comp at one point of each 2x2, then glass_light.comp, with the maps of
-		// the view), then what it lets through.
+		// The light of the local lights at one point of each 2x2 (glass_points.comp, which
+		// marks whether the layer refracts); then, where it does, the layer reads the scene
+		// from a copy and writes over its own pixels: its own light (glass_light.comp, with
+		// the maps of the view), then what it lets through.
+		glass_layer_bind(p, k)
+		params.layer = u32(k)
+		rhi.cmd_timestamp(cmd, "glass points")
+		rhi.cmd_bind_pipeline(cmd, points)
+		set_params(cmd, &params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH, 16 * GLASS_LAYERS_MAX, atomic = true)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
 		if through {
 			rhi.cmd_bind_pipeline(cmd, pipeline)
-			glass_layer_bind(p, k)
 			params.snapshot = 1
 			set_params(cmd, &params)
 			rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display)
 			rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.scene_copy, 0)
 			rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, layer_through)
 			if p.glass_rough {glass_scene_levels_record(p)}
+			glass_layer_bind(p, k)
+			params.snapshot = 0
 		}
-		glass_layer_bind(p, k)
-		params.snapshot = 0
-		rhi.cmd_timestamp(cmd, "glass points")
-		rhi.cmd_bind_pipeline(cmd, points)
-		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
-		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
 		rhi.cmd_timestamp(cmd, "glass light")
 		rhi.cmd_bind_pipeline(cmd, light)
 		set_params(cmd, &params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
@@ -652,6 +656,8 @@ Glass_Params :: struct {
 	deeper: u32,
 	medium_row: u32,
 	medium_top: f32,
+	layer: u32, // of the layer the pass is of (glass_points.comp)
+	pad: [3]u32,
 	cuts: Solid_Cuts,
 	media: Media_Grid,
 }

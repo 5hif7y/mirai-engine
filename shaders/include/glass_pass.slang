@@ -19,6 +19,7 @@
 struct Params_Block {
     uint light_budget; uint layered; float max_distance; uint snapshot;
     uint medium; uint deeper; uint medium_row; float medium_top;
+    uint layer; uint pad0; uint pad1; uint pad2;
     Solid_Cuts cuts;
     Media_Grid media;
 };

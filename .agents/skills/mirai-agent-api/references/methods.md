@@ -98,6 +98,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
+- **Zone graph:** `profile.zone` with `depth:N` (up to 8) lists the zones around and inside one
+  that many levels; each child names its `parent`. `profile.export` writes `format:"Chrome"`
+  (trace), `"Folded"` (flame graph) or `"Dot"`: the call graph of every zone with calls and ms per
+  frame, hue and width by share of the frame, dotted under 8%; draw it with `dot -Tsvg`.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

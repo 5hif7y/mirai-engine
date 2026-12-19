@@ -461,6 +461,42 @@ a_capture_exports_as_a_trace_event_file :: proc(t:^testing.T) {
     testing.expect(t,strings.has_suffix(text,"]}\n"))
 }
 
+// profile.zone follows the zones around and inside one as many levels as asked,
+// and each inside names the zone it is right inside.
+@(test)
+a_zone_answers_the_levels_around_and_inside_it :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    near,error:=profile_zone_detail(&c,"editor","main")
+    testing.expect(t,error=="" && len(near.children)==2 && near.children[0].name=="a" && near.children[0].parent=="editor" && near.children[0].depth==1 && near.children[1].name=="b")
+    testing.expect_value(t,len(near.parents),0) // a part of the frame: the frame zone bounds the frames and is none
+    deep,_:=profile_zone_detail(&c,"editor","main",2)
+    testing.expect(t,len(deep.children)==3 && deep.children[2].name=="job" && deep.children[2].parent=="a" && deep.children[2].depth==2 && deep.children[2].total_ms==1)
+    job,_:=profile_zone_detail(&c,"job","main",3)
+    testing.expect(t,len(job.parents)==2 && job.parents[0].name=="a" && job.parents[0].depth==1 && job.parents[1].name=="editor" && job.parents[1].depth==2 && job.parents[0].calls_per_frame==1)
+}
+
+// The call graph of a capture: a box a zone and kind of thread, an arrow a
+// zone right inside another, and those that carry little of the frame dotted.
+@(test)
+a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    text,nodes:=profile_dot(&c)
+    testing.expect_value(t,nodes,6) // editor, a, b, job, pacing; the job of the worker apart
+    testing.expect_value(t,strings.count(text," -> "),3) // editor to a and b, a to job
+    testing.expect(t,strings.has_prefix(text,"digraph \"capture 1\" {\n") && strings.has_suffix(text,"}\n"))
+    testing.expect(t,strings.contains(text,"subgraph cluster_main {") && strings.contains(text,"subgraph cluster_workers {"))
+    testing.expect(t,strings.contains(text,"a\\nself 7.000 ms, total 8.000 ms"),"a takes 7 ms of its own and 8 in all a frame")
+    testing.expectf(t,strings.count(text,"style=dotted")==2,"b and the job inside a carry 1 ms a frame each:\n%s",text)
+    // A name keeps its quotes inside the label.
+    c.names[c.zones[0].name]=`say "hi"`
+    text,_=profile_dot(&c)
+    testing.expect(t,strings.contains(text,`say \"hi\"`))
+}
+
 @(test)
 a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
     c:Profile_Capture

@@ -98,6 +98,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
+- **`profile.ignore`:** leaves zones and parts of the main thread out of the totals, shared with
+  the Profiler's *Ignore in totals* (up to 16 names). `summary`, `zone` and `compare` drop their own
+  time from `share`/`total_share` and their lists and echo them in `ignored`; frame times keep it.
+  `clear:true` takes all back.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

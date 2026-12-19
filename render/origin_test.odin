@@ -86,7 +86,7 @@ the_probes_are_read_with_the_place_the_atlases_hold :: proc(t: ^testing.T) {
 	f: Gpu_Frame
 	ddgi_grid(r, 0, {})
 	ddgi_frame_constants(r, &f, held = true)
-	testing.expect_value(t, f.volume_atlas, [4]u32{})
+	testing.expect(t, f.volume_atlas == {} && f.volume_counts.w == 0, "before any update the atlases hold nothing to read")
 	ddgi_hold(g)
 	held := g.corners
 	ddgi_grid(r, 0, {5, 0, -3})

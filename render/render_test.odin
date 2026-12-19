@@ -1285,15 +1285,17 @@ render_probes_trace_and_light_only_what_a_change_crosses :: proc(t: ^testing.T) 
 	beside := project(r, camera, {4.2, -0.39, -2})
 	was := pixel(before, width, beside)
 
-	// The box comes before the wall: the frame that follows shows its glow on the floor beside it.
+	// The box comes before the wall: the second frame after shows its glow on
+	// the floor beside it, as the contact pass reads the probes the frame
+	// before updated (pass_contact).
 	testing.expect(t, scene_move(r, {2}, {trs({2.65, 0.35, -2}, {1.5, 1.5, 1.5})}))
-	testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error)}
 	rhi.device_wait_idle(f.device)
 	after, _, _, captured := golden_capture(r)
 	testing.expect(t, captured, r.error)
 	if captured {
 		now := pixel(after, width, beside)
-		testing.expectf(t, now[1] > was[1] + 20 && now[1] > now[0] * 1.5, "the floor takes the glow of the box in the frame it comes: %v, before %v", now, was)
+		testing.expectf(t, now[1] > was[1] + 20 && now[1] > now[0] * 1.5, "the floor takes the glow of the box in the frame after it comes: %v, before %v", now, was)
 		delete(after)
 	}
 	settle(t, r, camera)

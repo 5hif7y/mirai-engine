@@ -341,6 +341,8 @@ translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: ^rhi.Pipe
 	for program, j in programs[:count] {
 		draw := entry.draw + u32(j)
 		pipeline := program_graphics(p.r, stage, program)
+		if pipeline == 0 {pipeline = pipeline_drawn(p.r, stage, program)}
+		if pipeline == 0 {continue}
 		if run.count > 0 && (run.pipeline != pipeline || run.cull != cull || run.first + run.count != draw) {
 			translucent_run_end(p, run)
 			flushed += RUN_COMMANDS

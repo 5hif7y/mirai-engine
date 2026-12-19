@@ -226,26 +226,42 @@ pipeline_keys_resolve :: proc(r: ^Renderer, texts: []string, allocator := contex
 	return
 }
 
-// Whether keys hold a stage or variant, by itself or as what a program is
-// drawn for.
+// Whether keys hold a stage or variant by itself, not only as what a
+// program is drawn for.
 @(private)
 pipeline_stage_listed :: proc(keys: []Pipeline_Key, id: Pipeline_Id, rays: Pipeline_Rays, constants: rhi.Shader_Constants) -> bool {
-	for key in keys {if key.id == id && key.rays == rays && key.constants == constants {return true}}
+	for key in keys {if key.id == id && key.rays == rays && key.constants == constants && key.program == 0 {return true}}
 	return false
 }
 
 // The stages frames reach through pipeline_of alone, which waits for one not
-// made yet: with a list, renderer_init leaves their
-// generic pipeline to the threads, behind what frames go without, unless a
-// run bound it. A stage a pass binds straight from r.pipelines is made with
-// the renderer.
+// made yet: with a list, renderer_init and feature_ask leave their generic
+// pipeline to the threads, behind what frames go without, unless a run bound
+// it (pipeline_generic_left). A stage a pass binds straight from r.pipelines
+// is made with the renderer. The blends a program draws take its pipeline,
+// and the stage itself only for a row without one, or while that of its
+// program is not made (pipeline_drawn).
 @(private)
 pipeline_deferrable :: proc "contextless" (id: Pipeline_Id) -> bool {
 	#partial switch id {
 	case .Translucent, .Direct_Samples, .Direct_Filter, .Shade, .Contact, .Composite, .Subsurface,
-	     .Overlay_Alpha, .Overlay_Additive, .Overlay_Multiply, .Ground_Bake, .Ddgi_Trace, .Ddgi_Light:
+	     .Overlay_Alpha, .Overlay_Additive, .Overlay_Multiply, .Ground_Bake, .Ddgi_Trace, .Ddgi_Light,
+	     .Glass_Light, .Glass_Points, .Glass_Overflow:
 		return true
 	}
+	return false
+}
+
+// Whether a list leaves the generic pipeline of a stage, with the rays of its
+// slot, to the threads behind every other job: one pipeline_deferrable names
+// that no run bound by itself. Of a feature left for later, only when the keys
+// hold a variant or a program of it, which the feature brings and its frames
+// bind (feature_ask): without one, they would wait for the driver at once.
+@(private)
+pipeline_generic_left :: proc(keys: []Pipeline_Key, id: Pipeline_Id, rays: Pipeline_Rays) -> bool {
+	if !pipeline_deferrable(id) || pipeline_stage_listed(keys, id, rays, {}) {return false}
+	if _, optional := pipeline_feature(id); !optional {return true}
+	for key in keys {if key.id == id && key.rays == rays {return true}}
 	return false
 }
 

@@ -165,6 +165,8 @@ cost_pixels :: proc(p: ^Pass) {
 // beyond the layers and its light (Glass_Overflow, made with the glass), then
 // the additive blends, which the stage itself draws by their emission alone;
 // nil for a pass not drawn. Counting, the stage that counts, lit past the layers.
+// The stages themselves are not waited for here: a draw takes that of its
+// program, and the stage only when it draws it (pipeline_drawn).
 @(private)
 translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]^rhi.Pipeline) {
 	r := p.r
@@ -172,9 +174,9 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]^
 	cost_bind(r, p.cmd, SLOT_PASS7, p.cost)
 	if overflow {
 		stages[0] = &r.pipelines[.Glass_Filter]
-		stages[1] = pipeline_of(r, .Translucent_Cost, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow)
+		stages[1] = pipeline_of(r, .Translucent_Cost, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow, waits = false)
 	}
-	if p.draw_forward {stages[2] = pipeline_of(r, .Translucent_Cost if counting else .Translucent)}
+	if p.draw_forward {stages[2] = pipeline_of(r, .Translucent_Cost) if counting else pipeline_of(r, .Translucent, waits = false)}
 	return
 }
 

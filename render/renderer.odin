@@ -1511,6 +1511,20 @@ pipeline_stand_in :: proc(r: ^Renderer, id: Pipeline_Id, target: ^rhi.Pipeline, 
 	return target if target^ != 0 else pipeline_of(r, id, fewer, lacking = lacking if spare else {})
 }
 
+// The pipeline a draw of a program, 0 for none, takes with the stage kept in
+// target when neither that of the program nor the stage is made, as a pass
+// that took the stage with waits false finds it: that of the program, waited
+// for, else the stage, as pipeline_of waits for a generic left for later
+// (pipeline_deferrable). 0 when the device refused both.
+@(private)
+pipeline_drawn :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
+	if made := program_graphics(r, target, program, now = true); made != 0 {return made}
+	if at := uintptr(target) - uintptr(&r.pipelines); at < size_of(r.pipelines) {
+		return pipeline_of(r, Pipeline_Id(int(min(Pipeline_Id)) + int(at / size_of(rhi.Pipeline))))^
+	}
+	return target^
+}
+
 // The variant whose pipeline is kept in target; nil for one kept elsewhere.
 @(private)
 variant_of :: proc(r: ^Renderer, target: ^rhi.Pipeline) -> ^Pipeline_Variant {
@@ -1576,8 +1590,8 @@ pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 // programs of `only` alone when it is given. One the threads were asked for
 // and have not put in place is not among them. With keys (pipeline_keys.odin)
 // the stages of programs are those of the keys, with the variants they hold,
-// and the generic pipelines of the stages pipeline_deferrable names that no
-// key holds go into deferred instead. False without memory for them: what is
+// and the generic pipelines they leave to the threads (pipeline_generic_left)
+// go into deferred instead. False without memory for them: what is
 // in builds and deferred is listed, and nothing else (pipeline_unlisted).
 @(private)
 pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build, wanted: bit_set[Pipeline_Rays], programs: bool, feature: Maybe(Render_Feature),
@@ -1593,7 +1607,7 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
 		graphics, compute := pipeline_desc(r, item)
 		into := builds
-		if keyed && deferred != nil && item.constants == {} && pipeline_deferrable(item.id) && !pipeline_stage_listed(listed, item.id, pipeline_item_rays(r, item), {}) {into = deferred}
+		if keyed && deferred != nil && item.constants == {} && pipeline_generic_left(listed, item.id, pipeline_item_rays(r, item)) {into = deferred}
 		if _, error := append(into, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
 			return false
 		}
@@ -1897,6 +1911,8 @@ feature_ready :: proc(r: ^Renderer, feature: Render_Feature, tracer: Pipeline_Ra
 	for item in list.items[:list.count] {
 		of, optional := pipeline_feature(item.id)
 		if !optional || of != feature || !item.required || item.rays != .Any && item.rays != tracer || !pipeline_possible(info, item) {continue}
+		// A generic its keys leave to the threads, which a pass that takes it waits for (pipeline_of).
+		if item.constants == {} && len(r.pipeline_keys) > 0 && pipeline_generic_left(r.pipeline_keys[:], item.id, pipeline_item_rays(r, item)) {continue}
 		if item.target == nil || item.target^ == 0 {return false}
 	}
 	r.features_ready += {feature}
@@ -1925,9 +1941,13 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), context.temp_allocator)
 	only := feature_programs(r, feature)
 	wanted := bit_set[Pipeline_Rays]{.Any, .Hardware if r.hardware_rt else .Software}
-	listed := no_builds == nil && pipeline_builds(r, &list, &builds, wanted, true, feature, &only)
-	// What the runs bound of it (pipeline_keys.odin) comes with it.
-	listed &&= len(r.pipeline_keys) == 0 || pipeline_keys_listed(r, &list, &builds, wanted, r.pipeline_keys[:])
+	// What the runs bound of it (pipeline_keys.odin) comes with it, and the
+	// generics its keys leave to the threads go behind every other job, not
+	// waited for by the feature (feature_ready).
+	keys: Maybe([]Pipeline_Key)
+	if len(r.pipeline_keys) > 0 {keys = r.pipeline_keys[:]}
+	left := make([dynamic]Pipeline_Build, context.temp_allocator)
+	listed := no_builds == nil && pipeline_builds(r, &list, &builds, wanted, true, feature, &only, keys = keys, deferred = &left)
 	listed &&= feature != .Decals || resolve_decals_listed(r, &list, &builds)
 	asked := 0
 	if listed {
@@ -1937,8 +1957,12 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 		}
 	}
 	// What was listed and not asked for is as it was before, the last listed
-	// first: whoever lists it again asks for it.
+	// first: whoever lists it again asks for it. A generic left without a job
+	// free is made when a pass first takes it (pipeline_of).
 	#reverse for build in builds[asked:] {pipeline_unlisted(r, build.target)}
+	for build in left {
+		if !listed || !pipeline_make(r, build.target, build.graphics, build.compute, early = true, asker = .Deferred) {pipeline_unlisted(r, build.target)}
+	}
 	if !listed {
 		if !early {
 			r.pipeline_thread.unqueued = r.frame + 1

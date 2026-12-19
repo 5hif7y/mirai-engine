@@ -265,11 +265,15 @@ Declared via `//! vertex [reach <m>|<param>]` + `vertex(Mirai_Vertex_Context, Pa
   `Pipeline_Thread.memory`. Settled on the other tracer, the features are asked again
   (`pipeline_ahead_settle`). `MIRAI_PIPELINE_KEYS_PATH` (`project.PIPELINE_KEYS_PATH_ENV`) names the
   one list a run reads and writes; a missing file starts without one. Generic stages reached only
-  via `pipeline_of` (`pipeline_deferrable`) that no key holds go to `pipeline_thread` last
-  (`Pipeline_Asker.Deferred`): they start only while no other job waits or compiles, unless a frame
-  needs one. A pass that takes one not yet made waits; one falling back to it waits for its own
-  variant (`pipeline_stand_in`). Without a valid list startup is unchanged; stale keys are skipped
-  and a corrupt list is ignored with a warning.
+  via `pipeline_of` (`pipeline_deferrable`, incl. glass light/points/overflow) that no key holds by
+  itself go to `pipeline_thread` last (`Pipeline_Asker.Deferred`, `pipeline_generic_left`): a key
+  of a program alone does not hold its stage, and a feature's generic goes last only behind a
+  keyed variant or program of it, which `feature_ask` brings and `feature_ready` waits for instead.
+  They start only while no other job waits or compiles, unless a frame needs one. A pass that takes
+  one not yet made waits; one falling back to it waits for its own variant (`pipeline_stand_in`);
+  blends take the stage without waiting and a draw waits for its program's pipeline, else the stage
+  (`pipeline_drawn`). Without a valid list startup is unchanged; stale keys are skipped and a
+  corrupt list is ignored with a warning.
 - **Optional features (`abi.Render_Feature`: Previews, Debug, Glass, Decals, Nested, Distortion):**
   `Renderer_Desc.later` omits tagged features from startup (`Nested` omitted without nested views;
   `Distortion` always lazy; editor/player defer Previews, Debug, Glass, Decals; shipped games

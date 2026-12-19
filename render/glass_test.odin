@@ -943,8 +943,10 @@ the_passes_of_instances_drawn_by_themselves_list_the_clusters_that_show :: proc(
 		copy(indices[quad * 6:], []u32{a, a + SIDE + 1, a + SIDE + 2, a, a + SIDE + 2, a + 1})
 	}
 	above := Camera{position = {0, 2.5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// The view reaches 2.5 tan 30 * 96 / 64 = 2.17 to each side of the camera at the grid: from
+	// x = 2.4 the half of the grid under x = 0.23 is out of it.
 	aside := above
-	aside.position.x = 1.4
+	aside.position.x = 2.4
 	Case :: struct {
 		name:      string,
 		camera:    Camera,

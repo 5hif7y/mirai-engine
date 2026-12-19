@@ -44,6 +44,9 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
 - **Back side:** For transmitting surfaces (`pass_lets_through`), `contact_light.comp` +
   `contact_pixels.comp` evaluate and filter back-side probe irradiance into lazy
   `Targets.contact_back`.
+- **Coat (`MIRAI_COAT_POINTS=1`, under measurement):** The `coat` variants of `contact_light`,
+  `contact_pixels` and `composite` take the light around the coat from the points, packed with
+  the back side in an RG32 `contact_back`, instead of a probe read at each coated pixel.
 - **Small instances (< `SMALL_INSTANCE_REACH`):** `RAY_SMALL` — seen by contact and direct light,
   skipped by `MIRAI_TRACE_PROBES` (moves never wake probes).
 

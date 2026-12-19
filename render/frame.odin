@@ -2056,10 +2056,12 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	through := pass_lets_through(p)
+	// Coat is a layer: a view without layers has none.
+	coat := r.coat_points && through
 	ok := transient_targets(r, t)
 	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
 	// Made when the view first shows what lets light through, and kept.
-	if through {ok &&= target(r, cmd, &t.contact_back, t.width, t.height, .RGBA16_Float, {.Sampled, .Storage}, "contact back", shared = true)}
+	if through {ok &&= target(r, cmd, &t.contact_back, t.width, t.height, .RG32_Float if r.coat_points else .RGBA16_Float, {.Sampled, .Storage}, "contact back", shared = true)}
 	if !ok {return false}
 	Params :: struct {scale, pad0, pad1, pad2: u32}
 	params := Params{scale = scale}
@@ -2074,16 +2076,17 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_timestamp(cmd, "contact light")
 	unlayered := rhi.Shader_Constants{} if through else {CONTACT_LIGHT_COMP_UNLAYERED}
 	#assert(CONTACT_LIGHT_COMP_UNLAYERED == CONTACT_PIXELS_COMP_UNLAYERED)
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light, unlayered, {CONTACT_LIGHT_COMP_UNLAYERED})^)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light_Coat if coat else .Contact_Light, unlayered, {CONTACT_LIGHT_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_points[0])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
+	if coat {rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_points[3])}
 	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 	rhi.cmd_timestamp(cmd, "contact pixels")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels_Coat if coat else .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -2093,6 +2096,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_back if through else r.dummy_texture)
+	if coat {rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.contact_points[3])}
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	p.gi, p.gathered = t.contact, true
 	return true
@@ -2105,7 +2109,9 @@ pass_composite :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "composite")
 	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if p.subsurface else {COMPOSITE_COMP_UNSCATTERED})
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
+	// The contact back of a view with coat points holds them (pass_contact).
+	coat := r.coat_points && p.gathered && pass_lets_through(p)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite_Coat if coat else .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
 	Params :: struct {gathered, scattered, pad1, pad2: u32}
 	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered)}
 	set_params(cmd, &params)

@@ -316,9 +316,12 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         if (light_is_rect(light) || light_is_capsule(light)) {
             base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
             if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
-            // A rectangle lights the lobes through their transformed cosines,
+            // In the stages that light the G-buffer (MIRAI_RECT_LOBES), a
+            // rectangle lights the lobes through their transformed cosines,
             // whatever the shape of the highlight it leaves; an anisotropic
-            // base, from its point nearest the mirror direction.
+            // base, and the blends, glass, particles, media and probes of the
+            // other stages, from its point nearest the mirror direction.
+#ifdef MIRAI_RECT_LOBES
             if (light_is_rect(light) && (frame.flags & FRAME_FLAG_AREA_OLD) == 0u) {
                 float3 corners[4];
                 rect_corners(light, light.position_range.xyz - s.position, corners);
@@ -328,12 +331,17 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
                     if (s.coat > 0.0) coat.area = ltc_rect(corners, s.coat_normal, s.view, s.coat_nov, sqrt(s.coat_alpha), seen);
                 }
             }
+#endif
         } else if (distance > 0.0) {
             sphere_highlights(s, direction * distance, light.size.x, base, coat);
         }
     }
     float3 d, sp;
-    shading_lobes(s, direction, base, coat, d, sp);
+#ifdef MIRAI_RECT_LOBES
+    shading_lobes<true>(s, direction, base, coat, d, sp);
+#else
+    shading_lobes<false>(s, direction, base, coat, d, sp);
+#endif
     diffuse = irradiance * d;
     specular = irradiance * sp;
 #endif
@@ -1392,7 +1400,7 @@ void extension_lobes(Shading s, Extension_Light light, out float3 diffuse, out f
     diffuse = s.diffuse;
     specular = float3(0.0);
 #else
-    shading_lobes(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
+    shading_lobes<false>(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
 #endif
     diffuse *= light.irradiance;
     specular *= light.irradiance;

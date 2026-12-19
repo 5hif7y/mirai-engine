@@ -31,6 +31,7 @@
 #define GBUFFER_ALBEDO SLOT_PASS3
 #define GBUFFER_NORMAL SLOT_PASS0
 #define SUN_SHADOW_SLOT SLOT_PASS8
+#define MIRAI_RECT_LOBES
 #include "light_lists.slang"
 #include "shadow_maps.slang"
 #include "gbuffer.slang"

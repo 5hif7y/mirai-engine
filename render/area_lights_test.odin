@@ -213,16 +213,17 @@ rectangles_light_one_side_and_far_away_are_points :: proc(t: ^testing.T) {
 
 // The highlight a rectangle leaves on a glossy floor, a smooth and a rough
 // one, is that of its reference, the mean of its points: through the
-// transformed cosine of the lobe nearer to it than from the point of the
-// rectangle nearest the mirror direction (MIRAI_AREA_OLD).
+// transformed cosine of the lobe within a few percent of it, less than half
+// as far as from the point of the rectangle nearest the mirror direction
+// (MIRAI_AREA_OLD), whose highlight keeps the hard edges of the rectangle.
 @(test)
 rectangles_light_glossy_floors_as_their_points_do :: proc(t: ^testing.T) {
 	f: Area_Fixture
 	if !area_init(t, &f) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	cases := [?]struct {name: string, roughness, mean: f32}{{"smooth", 0.3, 0.06}, {"rough", 0.6, 0.05}}
-	light := Light_Desc{position = {0.2, 1, -0.3}, color = {1, 1, 1}, intensity = 3 * math.PI, range = 20, direction = {0, -1, 0}, axis = {0, 0, 1}, size = {1.6, 0.5}, indirect = 1, scattering = 1}
+	cases := [?]struct {name: string, roughness, mean: f32}{{"smooth", 0.3, 0.1}, {"rough", 0.6, 0.07}}
+	light := Light_Desc{position = {0.2, 1, -0.3}, color = {1, 1, 1}, intensity = 3 * math.PI, range = 20, direction = {0, -1, 0}, axis = {0, 0, 1}, size = {2, 1}, indirect = 1, scattering = 1}
 	floor := Mat4(1)
 	floor[0, 0], floor[1, 1], floor[2, 2], floor[1, 3] = 10, 0.1, 10, -0.05
 	for c in cases {
@@ -242,7 +243,7 @@ rectangles_light_glossy_floors_as_their_points_do :: proc(t: ^testing.T) {
 		}
 		r.area_old = false
 		area_dump(&f, reference, fmt.tprintf("glossy %s reference", c.name))
-		testing.expectf(t, means[1] < c.mean && means[1] < means[0], "%s: the highlight is %.1f%% from its reference on average, from its nearest point %.1f%%", c.name, means[1] * 100, means[0] * 100)
+		testing.expectf(t, means[1] < c.mean && means[1] < 0.5 * means[0], "%s: the highlight is %.1f%% from its reference on average, from its nearest point %.1f%%", c.name, means[1] * 100, means[0] * 100)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }

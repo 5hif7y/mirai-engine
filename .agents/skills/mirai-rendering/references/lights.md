@@ -10,10 +10,11 @@
 - **Analytic shading:** Horizon-clipped sphere diffuse (Snyder; Lagarde-de Rousiers), nearest-point
   sphere and capsule specular with energy-normalized widening (Karis). Rectangles light the
   isotropic base and the coat through the GGX linearly transformed cosine (Heitz et al. 2016,
-  `ltc_rect`). It uses the 64x64 half-float table of `render/ltc_ggx.bin` in `LTC_TEXTURE`, with
-  the DFG albedo and its energy for Fresnel. `MIRAI_AREA_OLD=1` keeps the nearest point
-  (measurement switch). Spots fade smoothly from `inner` to
-  `angle` (`inner == 1` hard edge, packed in `Gpu_Light.size.z`).
+  `ltc_rect`) in the stages that light the G-buffer (`MIRAI_RECT_LOBES`: `direct_samples`,
+  `direct_filter`); blends, glass, particles, media and probes keep the nearest point. It uses the
+  64x64 half-float table of `render/ltc_ggx.bin` in `LTC_TEXTURE`, with the DFG albedo and its
+  energy for Fresnel. `MIRAI_AREA_OLD=1` keeps the nearest point (measurement switch). Spots fade
+  smoothly from `inner` to `angle` (`inner == 1` hard edge, packed in `Gpu_Light.size.z`).
 - **Projected textures (`Spot_Light.texture`, `Rect_Light.texture`):** Multiplies light color
   across cone (`texture_axis` +X) or rect face (overrides `Light_Emission`; points ignore).
   Evaluated once in `light_contribution` across direct, media, glass, overlays, probes, particles,

@@ -657,8 +657,10 @@ public float stylized_terminator(Shading s, float3 light) {
 // per unit of Lambert-normalized irradiance from `light` (unit, towards the
 // center of the light): its specular lobes take theirs from where their
 // highlights are. The fuzz, a wide lobe, is part of the diffuse one. A
-// stylized point has its diffuse lobe alone, across its terminator.
-public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coat, out float3 diffuse, out float3 specular) {
+// stylized point has its diffuse lobe alone, across its terminator. AREA
+// compiles the lobes lit through `area` (ltc_rect) in, for the stages that
+// light rectangles so; the others leave it false and keep the lobe alone.
+public void shading_lobes<let AREA : bool>(Shading s, float3 light, Highlight base, Highlight coat, out float3 diffuse, out float3 specular) {
     diffuse = s.diffuse;
     specular = float3(0.0);
     if (s.transmission) {
@@ -677,7 +679,7 @@ public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coa
         float nol = saturate(dot(s.normal, base.towards));
         float3 fresnel = shading_fresnel(s, saturate(dot(s.view, h)));
         float lobe = (s.layers & MATERIAL_LAYER_ANISOTROPY) != 0u ? ggx_anisotropic(s, h, base.towards) : ggx_distribution(s.normal, h, s.alpha) * ggx_visibility(nol, s.nov, s.alpha);
-        specular = (base.area >= 0.0 ? environment_reflectance(s) * base.area : fresnel * (lobe * base.keep * PI) * s.energy) * base.tint;
+        specular = (AREA && base.area >= 0.0 ? environment_reflectance(s) * base.area : fresnel * (lobe * base.keep * PI) * s.energy) * base.tint;
     }
     if (s.layers == 0u) return;
     if (s.coat > 0.0) {
@@ -688,7 +690,7 @@ public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coa
         float nol = saturate(dot(s.coat_normal, coat.towards));
         float fresnel = s.coat_f0 + (1.0 - s.coat_f0) * pow(1.0 - saturate(dot(s.view, h)), 5.0);
         float lobe = ggx_distribution(s.coat_normal, h, s.coat_alpha) * ggx_visibility(nol, s.coat_nov, s.coat_alpha);
-        specular += coat.tint * (coat.area >= 0.0 ? coat_reflectance(s) * coat.area : float3(s.coat * fresnel * lobe * coat.keep * PI * s.coat_energy));
+        specular += coat.tint * (AREA && coat.area >= 0.0 ? coat_reflectance(s) * coat.area : float3(s.coat * fresnel * lobe * coat.keep * PI * s.coat_energy));
     }
     if (s.fuzz > 0.0) {
         diffuse = diffuse * (1.0 - s.fuzz) + fuzz_response(s, light);
@@ -713,7 +715,7 @@ public float3 shading_response(Shading s, float3 light, float distance = 0.0, fl
     Highlight base = highlight_at(light), coat = highlight_at(light);
     if (radius > 0.0 && distance > 0.0) sphere_highlights(s, light * distance, radius, base, coat);
     float3 diffuse, specular;
-    shading_lobes(s, light, base, coat, diffuse, specular);
+    shading_lobes<false>(s, light, base, coat, diffuse, specular);
     return diffuse + specular;
 }
 

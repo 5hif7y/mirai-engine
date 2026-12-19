@@ -120,6 +120,13 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool fron
     uint which = ((parts & GLASS_LIGHT_SUN) != 0u ? LIGHTS_SUN : 0u) | ((parts & GLASS_LIGHT_POINT) != 0u ? LIGHTS_LOCAL | LIGHTS_EXTENSION : 0u);
     float3 emission = (parts & GLASS_LIGHT_SUN) != 0u ? g.emission : float3(0.0);
     if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return emission * covered;
+#ifdef MIRAI_GLASS_MAPPED
+    // This pass lights only the front with the sun. The atlas always answers
+    // it. Keep the four-tap filter even without a compiled shadow ray.
+    float3 sun;
+    if (direct_sun(s, 1.0, true, sun)) emission += sun * sun_shadow_seen(s.position, s.normal, true);
+    return emission * covered;
+#else
     float bias = view_bias(eye_distance(g.position));
     float3 color = float3(0.0);
     uint sides = shading_transmits(s) && !front ? 2u : 1u;
@@ -130,6 +137,7 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool fron
     }
     if ((parts & GLASS_LIGHT_PROBES) != 0u) color += glass_indirect(g, s, faint, covered, exterior);
     return (color + emission) * covered;
+#endif
 }
 
 // What a solid with a scatter color sends towards the eye from `path` of it

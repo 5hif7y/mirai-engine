@@ -1597,6 +1597,11 @@ float3 point_shadowless_lighting(Shading s, float known, uint share) {
 #endif
 }
 
+bool direct_sun(Shading s, float share, bool patterned, out float3 radiance) {
+    radiance = sun_radiance(s, share, patterned);
+    return luminance(radiance) > light_cutoff();
+}
+
 // The direct light a point reflects towards its viewer: the sun, the local
 // lights and those of extensions, each through its shadow ray. The local
 // lights are the nodes of the cut of the point, at most `budget`: the lights
@@ -1637,19 +1642,14 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         float mapped = -1.0;
         if (item == 0u) {
             // The probes gather the sun under water without its pattern, which a cached hit would keep.
-            radiance = sun_radiance(s, sun_share, (which & LIGHTS_BOUNCED) == 0u);
-            if (!(luminance(radiance) > light_cutoff())) continue;
+            if (!direct_sun(s, sun_share, (which & LIGHTS_BOUNCED) == 0u, radiance)) continue;
             direction = frame.sun_direction.xyz;
             reach = sun_reach(origin, direction);
 #ifndef MIRAI_NO_SHADOW_RAYS
             if (changes) changed = changed || (frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
 #ifdef MIRAI_LIGHT_MAPS
-#ifdef MIRAI_FILTERED_SUN
-            mapped = sun_shadow_seen(s.position, s.normal, true);
-#else
             mapped = sun_shadow_seen(s.position, s.normal, SHADOW_RAYS);
-#endif
 #endif
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);

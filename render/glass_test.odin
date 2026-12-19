@@ -1643,6 +1643,32 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, reddish == 0, "%d pixels of the water around the block over it take its color", reddish)
+
+	// A cut outside the view keeps the medium active above the surface.
+	// Requesting back lighting forces the ray-capable pipeline on the same front.
+	if !testing.expect(t, len(r.scene.translucent) == 1 && r.targets.shadow_atlas.levels > 0) {return}
+	cut := [3]Vec4{{1, 0, 0, 10}, {0, 1, 0, 0}, {0, 0, 1, 0}}
+	colors := make([]f16, len(halves), context.temp_allocator)
+	masks := make([]u8, len(halves) / 2, context.temp_allocator)
+	separate := make([]u8, len(masks), context.temp_allocator)
+	for split in ([2]bool{false, true}) {
+		r.scene.translucent[0].transmits = split
+		frame_solid_top(r, 1, 0, camera.position, 0, {cut})
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+		rhi.device_wait_idle(f.device)
+		image := colors if split else halves
+		mask := separate if split else masks
+		ok := golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, image))
+		ok &&= golden_read_texture(f.device, r.targets.composition, mask)
+		if !testing.expect(t, ok, rhi.device_error(f.device)) {return}
+	}
+	testing.expect(t, string(masks) == string(separate), "the sheet keeps both coverage channels")
+	for value, i in halves {
+		a, b := f32(value), f32(colors[i])
+		if abs(a - b) <= 0.002 * max(1, abs(b)) {continue}
+		testing.expectf(t, false, "channel %d: mapped front %v, ray-capable pipeline %v", i, a, b)
+		break
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

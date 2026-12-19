@@ -506,11 +506,11 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	rhi.cmd_end_render_pass(cmd)
 }
 
-// A mapped front always gets a shadow answer, even past the last map. The back
-// may still trace through thin occluders. Keep medium crossings on the general path.
+// The maps always answer for a front. Only diffuse back lighting may also
+// trace. Refraction and leaving a medium are handled by the through pass.
 @(private)
 glass_mapped :: proc "contextless" (p: ^Pass, transmits: bool) -> bool {
-	return p.frame.sun_maps.x != 0 && !transmits && p.glass_refracts && !glass_can_exit(p)
+	return p.frame.sun_maps.x != 0 && !transmits
 }
 
 @(private)

@@ -207,29 +207,31 @@ the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
 	}
 }
 
-// Only a front with sun maps can omit all shadow rays. A back may trace even
-// with maps, and a medium can put an exit in place of the ordinary surface.
+// The medium can put an exit in place of the surface. It does not ask
+// the lighting pass for the transmission ray of a diffuse back.
 @(test)
-glass_mapped_requires_a_refracting_front_in_air_with_maps :: proc(t: ^testing.T) {
+the_sun_maps_answer_for_a_glass_front_on_either_side_of_a_medium :: proc(t: ^testing.T) {
 	Case :: struct {
 		name: string,
 		maps, medium: u32,
 		height: f32,
-		refracts, transmits, mapped: bool,
+		refracts, transmits, mapped, exit: bool,
 	}
 	for c in ([]Case{
-		{"sheet", 1, 0, 0, true, false, true},
-		{"unmapped", 0, 0, 0, true, false, false},
-		{"back light", 3, 0, 0, true, true, false},
-		{"crossing", 3, 1, 0, true, false, false},
-		{"at the limit", 3, 1, GLASS_MEDIUM_NEAR, true, false, false},
-		{"above dry cuts", 3, 1, GLASS_MEDIUM_NEAR + 0.01, true, false, true},
-		{"blends alone", 3, 0, 0, false, false, false},
+		{"sheet", 1, 0, 0, true, false, true, false},
+		{"unmapped", 0, 0, 0, true, false, false, false},
+		{"back light", 3, 0, 0, true, true, false, false},
+		{"crossing", 3, 1, 0, true, false, true, true},
+		{"at the limit", 3, 1, GLASS_MEDIUM_NEAR, true, false, true, true},
+		{"above dry cuts", 3, 1, GLASS_MEDIUM_NEAR + 0.01, true, false, true, false},
+		{"blends alone", 3, 0, 0, false, false, true, false},
+		{"back under water", 3, 1, -1, true, true, false, true},
 	}) {
 		p := Pass{glass_medium = c.medium, glass_refracts = c.refracts}
 		p.frame.sun_maps.x = c.maps
 		p.glass_medium_top = 5
 		p.frame.camera_position.y = p.glass_medium_top + c.height
 		testing.expectf(t, glass_mapped(&p, c.transmits) == c.mapped, "%s", c.name)
+		testing.expectf(t, glass_can_exit(&p) == c.exit, "%s: medium exit", c.name)
 	}
 }

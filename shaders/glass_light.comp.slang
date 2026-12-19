@@ -1,6 +1,6 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
-//! variant mapped MIRAI_FILTERED_SUN=1 MIRAI_NO_SHADOW_RAYS=1
+//! variant mapped MIRAI_GLASS_MAPPED=1 MIRAI_NO_SHADOW_RAYS=1
 // front: while no glass in sight may transmit diffusely (Translucent.transmits), the back of none is lit.
 //! constant front MIRAI_GLASS_LIGHT_FRONT
 // The light of each pixel of a layer of glass itself, before glass.comp adds
@@ -101,12 +101,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     bool exterior = (gbuffer_bits_unpack(normal) & GBUFFER_GLASS_SHEET) != 0u;
     Shading s = glass_shading(m, g);
     float covered = saturate(g.alpha);
-#ifdef MIRAI_FILTERED_SUN
-    const bool front = true;
-#else
-    bool front = MIRAI_GLASS_LIGHT_FRONT;
-#endif
-    float3 light = glass_light(g, s, 0.0, params.light_budget, front, exterior, GLASS_LIGHT_SUN);
+    float3 light = glass_light(g, s, 0.0, params.light_budget, MIRAI_GLASS_LIGHT_FRONT, exterior, GLASS_LIGHT_SUN);
     if ((s.layers & MATERIAL_LAYER_UNLIT) == 0u && covered > 0.0) {
         Points_Seen seen = glass_points_at(p, g, ids.y);
         float3 around;

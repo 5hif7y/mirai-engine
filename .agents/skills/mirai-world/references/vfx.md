@@ -247,7 +247,9 @@ unrequested effects.
   normal map, Surface program, or diffuse transmission shade per-fragment (`particle_shaded`) with
   `SUN_SHIFT` sun visibility and `shading_back`. `particle_light` reads near-view sun visibility
   from the view's sun maps (`sun_shadow_seen`, drawn before `Simulate`) and traces a ray only
-  in views without maps.
+  in views without maps. Near the view it also traces the cut of shadowed lamps against the same
+  cut unshadowed (as fog does): puffs scale their lamps by that share; shaded particles keep it
+  in `LAMPS_SHIFT` (3 bits) and weigh the lamps each fragment walks by it.
 
 ### Distortion
 

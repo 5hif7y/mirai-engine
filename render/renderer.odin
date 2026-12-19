@@ -709,6 +709,7 @@ Renderer :: struct {
 	dummy_uint:      rhi.Texture, // in place of a one-channel uint texture (instance ids, the lists of the lights) while there is none
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
+	dummy_back:      rhi.Texture, // in place of contact_back (RG32 float storage) while no layers are drawn
 	dummy_volume:    rhi.Texture, // in place of a volume (the aerial perspective) while there is none
 	dfg:             rhi.Texture, // the split-sum table of the specular lobe, in the entry DFG_TEXTURE of the texture table
 	ltc:             rhi.Texture, // the inverse transforms of the GGX lobe (ltc_build), in the entry LTC_TEXTURE of the texture table
@@ -895,6 +896,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.dummy_uint = rhi.texture_create(device, {width = 1, height = 1, format = .R32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy uint"})
 	r.dummy_views = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Uint, usage = {.Sampled, .Color_Target}, name = "dummy views"})
 	r.dummy_rest = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Uint, usage = {.Sampled, .Storage}, name = "dummy rest"})
+	r.dummy_back = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Float, usage = {.Sampled, .Storage}, name = "dummy back"})
 	r.dummy_volume = rhi.texture_create(device, {width = 1, height = 1, depth = 2, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "dummy volume"})
 	r.stats_buffer = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), usage = {.Storage}, name = "cull stats"})
 	// Also the counts of a cull no frame reads (the nested views).
@@ -916,7 +918,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	for &b in r.ui_shape_buffers {b=rhi.buffer_create(device,{size=u64(r.ui_shape_capacity*size_of(Ui_Shape)),usage={.Storage},memory=.Upload,name="ui shapes"})}
 	r.debug_capacity = desc.debug_vertex_capacity if desc.debug_vertex_capacity > 0 else DEBUG_VERTEX_CAPACITY
 	for &b in r.debug_buffers {b = rhi.buffer_create(device, {size = u64(r.debug_capacity * size_of(Debug_Vertex)), usage = {.Storage}, memory = .Upload, name = "debug lines"})}
-	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
+	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_back == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -1005,7 +1007,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	cost_destroy(r)
 	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state, r.shadow_receivers}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
-	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_back, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}

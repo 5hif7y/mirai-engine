@@ -3309,6 +3309,7 @@ split_screen_preserves_views_and_composes_global_ui :: proc(t:^testing.T) {
     viewport:=Frame_Desc{views=views[:1],ui=layers,on_demand=true}
     for _ in 0..<40 {if !renderer_frame(r,viewport) {break}}
     before,turn:=r.frame,r.views[0].turn
+    generation:=r.views[0].exposure_generation
     testing.expect(t,!renderer_frame(r,viewport) && r.error=="" && r.frame==before)
     for &v in ui_vertices {v.color={1,1,0,1}}
     testing.expect(t,renderer_frame(r,viewport),r.error)
@@ -3322,7 +3323,14 @@ split_screen_preserves_views_and_composes_global_ui :: proc(t:^testing.T) {
     }
     testing.expect(t,!renderer_frame(r,viewport) && r.error=="")
     views[0].camera=cameras[1]
-    testing.expect(t,renderer_frame(r,viewport) && r.views[0].turn>turn)
+    testing.expect(t,renderer_frame(r,viewport),r.error)
+    testing.expect_value(t,r.views[0].turn,turn+1)
+    testing.expect_value(t,r.views[0].exposure_generation,generation)
+    // A frame without the scene or its kept image breaks continuity.
+    testing.expect(t,renderer_frame(r,{ui_only=true,views=viewport.views,ui=layers}),r.error)
+    testing.expect(t,renderer_frame(r,viewport),r.error)
+    testing.expect_value(t,r.views[0].turn,u64(1))
+    testing.expect_value(t,r.views[0].exposure_generation,generation+1)
     views[0].camera=cameras[0]
     for &v in ui_vertices {v.color={0,0,1,1}}
     settings.gi_enabled=true

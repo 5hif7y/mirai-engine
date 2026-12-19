@@ -553,6 +553,7 @@ Frame_Demand :: struct {
     view:Kept_View,
     ui,ui_revision:u64,
     ui_valid:bool,
+    composed:bool, // the last submission kept the first window view for an overlay
     still:int,
 }
 
@@ -976,9 +977,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
 	// A queue with no room drains. A failed request has nothing for a readback to wait for.
 	if r.error != "" && r.pipeline_thread != nil && r.pipeline_thread.unqueued == r.frame {return false}
 	if ok && recorded_ok && renderer_pipelines_pending(r) > 0 {r.pipeline_thread.late_frames += 1}
+	r.demand.composed=ok && recorded_ok && work==.Compose
 	if ok && recorded_ok {
 		r.demand.still,r.demand.ui_valid=still,valid
-		if work==.Compose {r.stats.views_reused+=1}
+		if r.demand.composed {r.stats.views_reused+=1}
 	}
 	return ok && recorded_ok
 }
@@ -1018,7 +1020,8 @@ histories_rescale :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 @(private)
 record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Frame_View,frame:Frame_Desc,slot:int,ui_written:^int,first:bool,index:=0) -> bool {
     render_zone(r,"view")
-    if view.camera_cut || !state.has_previous || state.last_frame+1!=r.frame || state.prev_slot!=view.camera.slot {view_camera_cut(state)}
+    continuous:=state.last_frame+1==r.frame || r.demand.composed && state==&r.views[0]
+    if view.camera_cut || !state.has_previous || !continuous || state.prev_slot!=view.camera.slot {view_camera_cut(state)}
     // A camera carried with what it sees keeps its histories: its last frame
     // is taken as seen from where the camera would have been.
     if view.carried!={} && state.has_previous {

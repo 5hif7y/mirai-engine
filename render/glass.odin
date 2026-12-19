@@ -407,7 +407,7 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 			rhi.cmd_begin_render_pass(cmd, pass)
 			commands = 0
 		}
-		commands += translucent_entry_draw(p, &run, {target, target, target}, k, translucent_cull(entry, true, p.glass_medium), plain)
+		commands += translucent_entry_draw(p, &run, target, k, translucent_cull(entry, true, p.glass_medium), plain)
 	}
 	translucent_run_end(p, &run, plain)
 	rhi.cmd_end_render_pass(cmd)

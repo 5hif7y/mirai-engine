@@ -292,6 +292,8 @@ portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: i
 		{object_id = 3, mesh = f.cube, transform = trs({0, 0.6, -1}, {0.15, 1.2, 0.15}), tint = {0.8, 0.8, 0.8}},
 	}
 	gpu.scene_set_environment(r, {}, {sky = {0, 0, 0}})
+	// With no sun, sky, emission or indirect light, the HDR image holds only the lamp's light.
+	gpu.scene_set_indirect(r, 0)
 	gpu.scene_update(r, 0, instances[:pole ? 3 : 2], true)
 	if !testing.expect(t, gpu.scene_light_update(r, 0, lamp), r.error) {return}
 	state := new(Portals_Gpu)
@@ -315,7 +317,7 @@ portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: i
 		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 		rhi.device_wait_idle(f.device)
-		if !testing.expect(t, rhi.texture_read(f.device, targets.direct, ([^]u8)(raw_data(texels))[:count * 8]), rhi.device_error(f.device)) {return}
+		if !testing.expect(t, rhi.texture_read(f.device, targets.display, ([^]u8)(raw_data(texels))[:count * 8]), rhi.device_error(f.device)) {return}
 		for &sum, i in light {sum += (0.2126 * f32(texels[i * 4]) + 0.7152 * f32(texels[i * 4 + 1]) + 0.0722 * f32(texels[i * 4 + 2])) / f32(frames)}
 	}
 	return light, depths, testing.expect(t, rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))

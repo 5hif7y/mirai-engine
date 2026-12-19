@@ -781,9 +781,9 @@ kai_invite_dialog :: proc(s:^Session,o:^ka.Org_View,detail:^Kai_Team_Org) {
         for r,i in roles {if f.role==r {selected=i}}
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=11}) {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6}) {
-                ui.label(ctx,"Name (optional)",13)
+                ui.label(ctx,"Team display name (optional)",13)
                 ui.text_field(ctx,ui.id(ctx,"kai_invite_person"),f.person[:],&f.person_length,
-                              {placeholder="For your reference",live=true,height=35})
+                              {placeholder="Use their own name",live=true,height=35})
             }
             if ui.box(ctx,{width=ui.fixed(105),height=ui.FIT,direction=.Column,gap=6}) {
                 ui.label(ctx,"Role",13)
@@ -791,7 +791,7 @@ kai_invite_dialog :: proc(s:^Session,o:^ka.Org_View,detail:^Kai_Team_Org) {
                                &selected,{width=105,height=35}) {f.role=roles[selected]}
             }
         }
-        ui.text(ctx,"Share the invitation code with the person joining your team.",
+        ui.text(ctx,"Anyone with this one-time code can join. Share it only with the person you want to invite.",
                 ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
         kai_secret_build(s,o,false)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_x=.End,gap=8}) {
@@ -817,7 +817,7 @@ kai_invite_form :: proc(s:^Session,o:^ka.Org_View) {
         active:=0
         for r,i in roles {if f.role==r {active=i}}
         if pick:=kai_buttons(s,"kai_invite_role",labels,active=active);pick>=0 {f.role=roles[pick]}
-        launcher_field(ctx,"kai_invite_person",f.person[:],&f.person_length,"Who it is for (optional)")
+        launcher_field(ctx,"kai_invite_person",f.person[:],&f.person_length,"Team display name (optional)")
         if kai_buttons(s,"kai_invite",{"Make invite"},accent=0)==0 {
             kai_invite_create(s,o,roles[active])
         }

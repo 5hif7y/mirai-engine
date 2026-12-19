@@ -1025,13 +1025,15 @@ explore_rows_use_full_width_and_keep_actions_inside :: proc(t:^testing.T) {
     f.gui.ctx,f.gui.begun=&ctx,true
     card:=Explore_Game{title="Pilot",author="@alice",available=true,params={release_id="release"},
         platforms={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64}}
-    card.description="Pilot a ship between floating islands and return before sunset."
+    card.download_size="41.3 MB"
     for width in ([3]f32{400,583,900}) {
         for _ in 0..<2 {
             ui.frame_begin(&ctx,{size={width,360},pointer_absent=true})
             if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
                 for i in 0..<2 {
                     card.params.game_id=fmt.tprintf("id%d-0",i)
+                    card.installed,card.has_copies=i==0,i==0
+                    card.description=i==0?"Pilot a ship between floating islands and return before sunset. Collect the charts as you fly.":""
                     explore_card(&f.s,&card,false,width)
                 }
             }
@@ -1039,9 +1041,19 @@ explore_rows_use_full_width_and_keep_actions_inside :: proc(t:^testing.T) {
             testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
         }
         r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0"))
-        expected:=width
-        testing.expectf(t,ok && abs(r.w-expected)<2,"last card %v, expected width %v",r,expected)
+        first,_:=ui.widget_rect(&ctx,ui.id(&ctx,"id0-0"))
+        testing.expectf(t,ok && abs(r.w-width)<2 && r.h<=84 && first.h==r.h,
+                        "compact rows with and without a description at %v: %v %v",width,first,r)
+        play,_:=ui.widget_rect(&ctx,ui.id(&ctx,"id0-0",4))
+        about,visible:=ui.widget_rect(&ctx,ui.id(&ctx,"id0-0",8))
+        _,empty:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0",8))
+        testing.expectf(t,visible && !empty && about.h>0 && about.h<=36 &&
+                        about.x+about.w<=play.x && about.y+about.h<=first.y+first.h,
+                        "only published descriptions occupy up to two lines: %v",about)
+        more,_:=ui.widget_rect(&ctx,ui.id(&ctx,"id0-0",5))
         button,present:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0",4))
+        testing.expectf(t,play.x==button.x && play.w==button.w && play.y-first.y==button.y-r.y &&
+                        more.x>=play.x+play.w && more.y==play.y,"Play %v Install %v More %v",play,button,more)
         testing.expectf(t,present && button.x>=r.x && button.x+button.w<=r.x+r.w &&
                         button.y>=r.y && button.y+button.h<=r.y+r.h,
                         "action %v must fit inside card %v",button,r)

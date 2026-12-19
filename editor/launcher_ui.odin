@@ -18,13 +18,13 @@ LAUNCHER_HEADER_HEIGHT  :: f32(35)
 LAUNCHER_ROW_HEIGHT     :: f32(52)
 
 LAUNCHER_PANEL  :: ui.Color{0x16,0x17,0x1b,255}
-LAUNCHER_WELL   :: ui.Color{0x10,0x11,0x15,255}
+LAUNCHER_WELL   :: ui.Color{0x0e,0x0f,0x13,255}
 LAUNCHER_LINE   :: ui.Color{0x2c,0x2d,0x33,255}
 LAUNCHER_CARD   :: ui.Color{0x1f,0x20,0x26,255}
-LAUNCHER_FIELD  :: ui.Color{0x28,0x2a,0x31,255}
+LAUNCHER_FIELD  :: ui.Color{0x30,0x31,0x3a,255}
 LAUNCHER_ACCENT :: ui.Color{0x78,0x5b,0xea,255}
-LAUNCHER_DIM    :: ui.Color{0xa6,0xa7,0xb2,255}
-LAUNCHER_ACTIVE :: ui.Color{0x26,0x23,0x38,255}
+LAUNCHER_DIM    :: ui.Color{0xaf,0xb0,0xbe,255}
+LAUNCHER_ACTIVE :: ui.Color{0x2e,0x28,0x46,255}
 LAUNCHER_FOCUS  :: ui.Color{0xc1,0xb3,0xff,255}
 LAUNCHER_AVATAR :: ui.Color{0xb7,0xb8,0xc2,255}
 LAUNCHER_RING   :: ui.Color{0x3b,0x3c,0x43,255}
@@ -43,8 +43,9 @@ launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction 
     look.radius,look.text.font=ui.padding_all(7),ui.FONT_MEDIUM
     if .Disabled not_in states {
         if b.variant=="field" {
-            if .Hovered not_in states {look.fill=LAUNCHER_FIELD}
-            look.stroke,look.stroke_width=ui.tone(ctx,"chip"),1
+            hover :: ui.Color{0x3b,0x3c,0x47,255}
+            look.fill=.Hovered in states?hover:LAUNCHER_FIELD
+            look.stroke,look.stroke_width=ui.color_alpha(ui.WHITE,17),1
         } else if b.variant=="accent" && .Hovered not_in states {look.fill=LAUNCHER_ACCENT}
         else if b.variant=="ghost" && b.active {look.fill=LAUNCHER_ACTIVE}
         if .Focused in states || .Pressed in states {look.stroke,look.stroke_width=LAUNCHER_FOCUS,1}

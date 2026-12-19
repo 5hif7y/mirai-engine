@@ -231,7 +231,7 @@ projects_explore :: proc(s:^Session,width:f32) {
             if !base.contains_fold(row.title,needle) && !base.contains_fold(row.author,needle) &&
                !base.contains_fold(row.description,needle) {continue}
             if shown {launcher_divider(ctx)}
-            if explore_card(s,&row,busy,width,!shown) {
+            if explore_card(s,&row,busy,width) {
                 if why:=account_start(t,explore_action(&row),row.params,0);why!="" {notify(s,why)}
             }
             shown=true
@@ -292,23 +292,36 @@ explore_label :: proc(row:^Explore_Game) -> string {
 }
 
 @(private)
-explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32,first:=false) -> bool {
+explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32) -> bool {
     ctx:=s.gui.ctx
     card:=ui.id(ctx,row.params.game_id)
     action:=ui.id(ctx,row.params.game_id,4)
     play:=false
-    if ui.box(ctx,{id=card,track=true,width=ui.GROW,height=ui.FIT,align_y=.Center,
-       gap=17,padding={0,first?3:15,0,15}}) {
-        art:=clamp(width*0.245,76,164)
-        launcher_cover(ctx,art,art/1.79,explore_art(s,card,row),ui.icon_user(u8(User_Icon.Gamepad)))
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=7}) {
-            launcher_identity(ctx,row.title,row.author,title_size=17)
-            if row.description!="" {
-                ui.text(ctx,row.description,ui.prose(ctx,13,ui.tone(ctx,"text_muted")),ui.grow(0,380))
+    if ui.box(ctx,{id=card,track=true,width=ui.GROW,height=ui.fixed(82),align_y=.Center,gap=14}) {
+        art:=clamp(width*0.17,72,108)
+        launcher_cover(ctx,art,art/1.8,explore_art(s,card,row),ui.icon_user(u8(User_Icon.Gamepad)),radius=6)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4}) {
+            if row.description=="" {
+                launcher_identity(ctx,row.title,row.author,title_size=16)
+            } else {
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=9,align_y=.Baseline}) {
+                    ui.text(ctx,row.title,{size=16,font=ui.FONT_SEMIBOLD,letter_spacing=-0.22/16,
+                            color=ui.tone(ctx,"text"),ellipsis=true},ui.FIT,ui.fixed(20))
+                    ui.text(ctx,row.author,{size=12,color=LAUNCHER_DIM,ellipsis=true},ui.GROW,ui.fixed(16))
+                }
+                body :: ui.Color{0xca,0xcb,0xd6,255}
+                id:=ui.id(ctx,row.params.game_id,8)
+                style:=ui.Text_Style{size=13,wrap=.Words,line_height=18.0/13,ellipsis=true,color=body}
+                ui.text(ctx,row.description,style,ui.GROW,ui.fit(max=36),id)
+                if rect,ok:=ui.widget_rect(ctx,id);ok && ui.rect_contains(rect,ctx.pointer) &&
+                   ui.text_height(ctx,row.description,style,rect.w,false)>rect.h {
+                    ui.tooltip(ctx,row.description)
+                }
             }
         }
-        if ui.box(ctx,{width=ui.FIT,height=ui.FIT,direction=.Column,gap=6,align_x=.Center}) {
-            if ui.box(ctx,{width=ui.FIT,height=ui.fixed(32),gap=4,align_y=.Center}) {
+        // Reserve the same menu column even when this release has no local copies.
+        if ui.box(ctx,{width=ui.fixed(90+4+LAUNCHER_ICON_BUTTON),height=ui.FIT,align_y=.Start,gap=4}) {
+            if ui.box(ctx,{width=ui.fixed(90),height=ui.FIT,direction=.Column,gap=4,align_x=.Center}) {
                 if row.params.release_id!="" && !row.available {
                     ui.label(ctx,explore_label(row),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
                 } else if row.params.release_id!="" {
@@ -320,18 +333,18 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32,first:=fal
                     play=launcher_button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
                         icon_size=14,height=32,width=90,center=true,variant="field",tip=tip,disabled=busy}).clicked
                 }
-                if row.has_copies {
-                    popup:=ui.id(ctx,row.params.game_id,6)
-                    launcher_overflow_button(ctx,ui.id(ctx,row.params.game_id,5),popup,"Game options",disabled=busy)
-                    if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
-                        if ui.menu_item(ctx,ui.id(ctx,row.params.game_id,7),"Uninstall game",
-                           {icon=ui.icon_user(u8(User_Icon.Trash)),danger=true,disabled=busy}) {
-                            s.kai.team.account.catalog.removing=row
-                        }
+                if row.download_size!="" {ui.label(ctx,row.download_size,12,LAUNCHER_DIM)}
+            }
+            if row.has_copies {
+                popup:=ui.id(ctx,row.params.game_id,6)
+                launcher_overflow_button(ctx,ui.id(ctx,row.params.game_id,5),popup,"Game options",disabled=busy)
+                if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
+                    if ui.menu_item(ctx,ui.id(ctx,row.params.game_id,7),"Uninstall game",
+                       {icon=ui.icon_user(u8(User_Icon.Trash)),danger=true,disabled=busy}) {
+                        s.kai.team.account.catalog.removing=row
                     }
                 }
             }
-            if row.download_size!="" {ui.label(ctx,row.download_size,12,LAUNCHER_DIM)}
         }
     }
     return play

@@ -26,23 +26,50 @@
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> planes : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> deepest : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 
-// Where the light that crosses the surface at xz lands on the plane under it.
+// A texel measures its area across its edges, which its neighbours measure too: the group crosses each
+// edge of its texels once a tap, the left ones of 9 columns by 8 rows, then the near ones of 8 by 9.
+#define CAUSTIC_EDGES (2u * (MIRAI_GROUP_X + 1u) * MIRAI_GROUP_Y)
+groupshared float3 centre_under[CAUSTIC_EDGES]; // the centre tap, the same at every depth
+groupshared float3 ring_under[CAUSTIC_EDGES];
+
 float2 caustic_slope(float2 xz) {
     if (water.caustic_body < 0) return water_detail_slope(xz, frame.time.x);
     return water_ocean_map(bodies[water.caustic_body], water.caustic_cascade, 1u, xz / water.caustic_side, 0.0).xy;
 }
 
-float2 landing(float2 xz, float3 sun, float depth) {
+// The way the light that crosses the surface at xz goes under it.
+float3 caustic_under(float2 xz, float3 sun) {
     float2 slope = caustic_slope(xz);
     float3 normal = normalize(float3(-slope.x, 1.0, -slope.y));
-    float3 under = refract(-sun, normal, 1.0 / water.ior);
+    return refract(-sun, normal, 1.0 / water.ior);
+}
+
+// Where it lands on the plane at a depth.
+float2 landing(float2 xz, float3 under, float depth) {
     return xz + under.xz * (depth / max(-under.y, 0.2));
 }
 
-// The pattern at a texel of a plane at a depth.
-float caustic_plane(uint2 id, float depth, float3 sun) {
-    float step = (water.caustic_body < 0 ? WATER_DETAIL_SIZE : water.caustic_side) / float(water.texels);
-    float2 xz = (float2(id) + 0.5) * step;
+float2 caustic_edge(uint edge, uint2 first, float2 off, float step) {
+    uint half_edges = CAUSTIC_EDGES / 2u;
+    bool left = edge < half_edges;
+    uint k = left ? edge : edge - half_edges;
+    uint2 texel = first + (left ? uint2(k % (MIRAI_GROUP_X + 1u), k / (MIRAI_GROUP_X + 1u)) : uint2(k % MIRAI_GROUP_X, k / MIRAI_GROUP_X));
+    return ((float2(texel) + 0.5) * step + off) - (left ? float2(0.5 * step, 0.0) : float2(0.0, 0.5 * step));
+}
+
+float caustic_focus(bool centre, uint2 local, uint2 first, float2 off, float step, float depth) {
+    uint west = local.x + (MIRAI_GROUP_X + 1u) * local.y, south = CAUSTIC_EDGES / 2u + local.x + MIRAI_GROUP_X * local.y;
+    uint east = west + 1u, north = south + MIRAI_GROUP_X;
+    float3 w = centre ? centre_under[west] : ring_under[west], e = centre ? centre_under[east] : ring_under[east];
+    float3 s = centre ? centre_under[south] : ring_under[south], n = centre ? centre_under[north] : ring_under[north];
+    float2 dx = landing(caustic_edge(east, first, off, step), e, depth) - landing(caustic_edge(west, first, off, step), w, depth);
+    float2 dz = landing(caustic_edge(north, first, off, step), n, depth) - landing(caustic_edge(south, first, off, step), s, depth);
+    float area = abs(dx.x * dz.y - dx.y * dz.x) / (step * step);
+    return clamp(1.0 / max(area, 1e-3), 0.0, 6.0);
+}
+
+// The pattern at a texel of a plane at a depth. Every texel takes the same taps.
+float caustic_plane(uint2 local, uint2 first, uint lane, float step, float depth, float3 sun) {
     // The radius of the disc of the sun at this depth: its angular radius shrinks by the index going in.
     float way = depth / max(-water_sun_under(water.ior).y, 0.2);
     float radius = way * tan(water.sun_radius / water.ior);
@@ -53,31 +80,33 @@ float caustic_plane(uint2 id, float depth, float3 sun) {
         radius = sqrt(radius * radius + spread * spread);
     }
     uint taps = (water.flags & WATER_CAUSTICS_SHARP) == 0u && radius > step ? 13u : 1u;
-    float sum = 0.0;
-    for (uint t = 0u; t < taps; t++) {
-        // The centre, then six at half the radius and six at the radius turned half a step from them.
-        float2 off = float2(0.0, 0.0);
-        if (t > 0u) {
-            uint ring = (t - 1u) / 6u;
-            float angle = (float((t - 1u) % 6u) + 0.5 * float(ring)) * 1.0471976;
-            off = float2(cos(angle), sin(angle)) * radius * (ring == 0u ? 0.5 : 1.0);
-        }
-        float2 at = xz + off;
-        float2 dx = landing(at + float2(0.5 * step, 0.0), sun, depth) - landing(at - float2(0.5 * step, 0.0), sun, depth);
-        float2 dz = landing(at + float2(0.0, 0.5 * step), sun, depth) - landing(at - float2(0.0, 0.5 * step), sun, depth);
-        float area = abs(dx.x * dz.y - dx.y * dz.x) / (step * step);
-        sum += clamp(1.0 / max(area, 1e-3), 0.0, 6.0);
+    float sum = caustic_focus(true, local, first, float2(0.0, 0.0), step, depth);
+    for (uint t = 1u; t < taps; t++) {
+        // Six at half the radius and six at the radius turned half a step from them.
+        uint ring = (t - 1u) / 6u;
+        float angle = (float((t - 1u) % 6u) + 0.5 * float(ring)) * 1.0471976;
+        float2 off = float2(cos(angle), sin(angle)) * radius * (ring == 0u ? 0.5 : 1.0);
+        GroupMemoryBarrierWithGroupSync();
+        for (uint edge = lane; edge < CAUSTIC_EDGES; edge += MIRAI_GROUP_X * MIRAI_GROUP_Y) ring_under[edge] = caustic_under(caustic_edge(edge, first, off, step), sun);
+        GroupMemoryBarrierWithGroupSync();
+        sum += caustic_focus(false, local, first, off, step, depth);
     }
     return sum / float(taps);
 }
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= uint2(water.texels))) return;
+void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID, uint3 group : SV_GroupID) {
     float3 sun = frame.sun_direction.w > 0.5 ? frame.sun_direction.xyz : float3(0.0, 1.0, 0.0);
+    float step = (water.caustic_body < 0 ? WATER_DETAIL_SIZE : water.caustic_side) / float(water.texels);
+    uint2 first = group.xy * uint2(MIRAI_GROUP_X, MIRAI_GROUP_Y);
+    uint lane = local.x + MIRAI_GROUP_X * local.y;
+    for (uint edge = lane; edge < CAUSTIC_EDGES; edge += MIRAI_GROUP_X * MIRAI_GROUP_Y) centre_under[edge] = caustic_under(caustic_edge(edge, first, float2(0.0, 0.0), step), sun);
+    GroupMemoryBarrierWithGroupSync();
     float4 four;
-    [loop] for (uint plane = 0u; plane < 4u; plane++) four[plane] = caustic_plane(id.xy, WATER_CAUSTIC_DEPTHS[plane], sun);
+    [loop] for (uint plane = 0u; plane < 4u; plane++) four[plane] = caustic_plane(local.xy, first, lane, step, WATER_CAUSTIC_DEPTHS[plane], sun);
+    float last = caustic_plane(local.xy, first, lane, step, WATER_CAUSTIC_DEPTHS[4], sun);
+    if (any(id.xy >= uint2(water.texels))) return;
     planes[id.xy] = four;
-    deepest[id.xy] = float4(caustic_plane(id.xy, WATER_CAUSTIC_DEPTHS[4], sun), 0.0, 0.0, 1.0);
+    deepest[id.xy] = float4(last, 0.0, 0.0, 1.0);
 }

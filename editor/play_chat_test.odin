@@ -30,16 +30,22 @@ play_waits_for_a_scene_click_after_a_desktop_capture :: proc(t:^testing.T) {
         platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position=point})
         platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position=point})
     }
-    for pair in ([][2]platform.Window_Event_Kind{
-        {.Focus_Lost,.Focus_Gained},{.Mouse_Left,.Mouse_Entered},{.Minimized,.Restored},
-        {.Hidden,.Shown},{.Occluded,.Exposed},
+    Window :: platform.Window_Event
+    Key :: platform.Key_Event
+    for pair in ([][2]platform.Input_Event{
+        {Window{kind=.Focus_Lost},Window{kind=.Focus_Gained}},
+        {Window{kind=.Mouse_Left},Window{kind=.Mouse_Entered}},
+        {Window{kind=.Minimized},Window{kind=.Restored}},
+        {Window{kind=.Hidden},Window{kind=.Shown}},
+        {Window{kind=.Occluded},Window{kind=.Exposed}},
+        {Key{key=.Left_Super,down=true},Key{key=.Left_Super}},
     }) {
         platform.window_set_relative_mouse(p,true)
-        platform.input_inject(p,platform.Key_Event{key=.Left_Super,down=true})
-        platform.input_inject(p,platform.Key_Event{key=.Left_Shift,down=true})
+        platform.input_inject(p,Key{key=.Left_Shift,down=true})
         update(&s)
         testing.expect(t,!s.play_input_released && platform.window_relative_mouse(p))
-        for kind in pair {platform.input_inject(p,platform.Window_Event{kind=kind})}
+        for event in pair {platform.input_inject(p,event)}
+        platform.input_inject(p,Key{key=.Left_Shift})
         click(p,{20,85})
         update(&s)
         testing.expect(t,s.play_input_released && app.game_input_blocked && !platform.window_relative_mouse(p))

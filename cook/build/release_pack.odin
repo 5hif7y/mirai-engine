@@ -411,9 +411,9 @@ Release_Plan :: struct {
     tree:[]u8,
     entry:int,
     files:[]Release_File,
-    chunks:[]kai.Release_Chunk,
-    frame_of:[]u32, // per chunk
-    frames:[]Release_Frame_At,
+    chunks:[dynamic]kai.Release_Chunk,
+    frame_of:[dynamic]u32, // per chunk
+    frames:[dynamic]Release_Frame_At,
 }
 
 @(private)
@@ -446,14 +446,9 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
     if !src.read(src.data,0,p.tree) {return p,.IO}
     if blake3.hash(p.tree)!=tree {return p,.Digest_Mismatch}
     if p.files,e=make([]Release_File,int(h.files));e!=nil {return p,.Out_Of_Memory}
-    chunks:[dynamic]kai.Release_Chunk
-    frame_of:[dynamic]u32
-    frames:[dynamic]Release_Frame_At
+    chunks,frame_of,frames:=&p.chunks,&p.frame_of,&p.frames
     index:map[store.Hash]u32
     defer delete(index)
-    defer {
-        p.chunks,p.frame_of,p.frames=chunks[:],frame_of[:],frames[:]
-    }
     r:=kai.Reader{data=p.tree,at=size_of(h)}
     remaining:=limit
     previous:string
@@ -470,7 +465,7 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
         previous=f.path
         if u64(f.record.size)>u64(remaining) {return p,.Limit}
         remaining-=i64(f.record.size)
-        f.chunks[0]=len(chunks)
+        f.chunks[0]=len(chunks^)
         sum:u64
         for _ in 0..<int(f.record.chunks) {
             c:=kai.read_value(&r,kai.Release_Chunk)
@@ -479,26 +474,26 @@ release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
             if sum>u64(f.record.size) {return p,.Corrupt}
             k,known:=index[c.address]
             if !known {
-                k=u32(len(frames))
+                k=u32(len(frames^))
                 if _,me:=map_insert(&index,c.address,k);me!=nil {return p,.Out_Of_Memory}
-                if _,ae:=append(&frames,Release_Frame_At{address=c.address,raw=u32(c.size)});ae!=nil {
+                if _,ae:=append(frames,Release_Frame_At{address=c.address,raw=u32(c.size)});ae!=nil {
                     return p,.Out_Of_Memory
                 }
-            } else if frames[k].raw!=u32(c.size) {return p,.Corrupt}
-            if _,ae:=append(&chunks,c);ae!=nil {return p,.Out_Of_Memory}
-            if _,ae:=append(&frame_of,k);ae!=nil {return p,.Out_Of_Memory}
+            } else if p.frames[k].raw!=u32(c.size) {return p,.Corrupt}
+            if _,ae:=append(chunks,c);ae!=nil {return p,.Out_Of_Memory}
+            if _,ae:=append(frame_of,k);ae!=nil {return p,.Out_Of_Memory}
         }
         if sum!=u64(f.record.size) {return p,.Corrupt}
-        f.chunks[1]=len(chunks)
+        f.chunks[1]=len(chunks^)
         f.tree={start,r.at}
     }
-    if r.at!=len(p.tree) || len(frames)!=int(h.chunks) {return p,.Corrupt}
-    entries,te:=make([]kai.Release_Frame,len(frames))
+    if r.at!=len(p.tree) || len(frames^)!=int(h.chunks) {return p,.Corrupt}
+    entries,te:=make([]kai.Release_Frame,len(frames^))
     if te!=nil {return p,.Out_Of_Memory}
     defer delete(entries)
     if len(entries)>0 && !src.read(src.data,src.size-table,mem.slice_to_bytes(entries)) {return p,.IO}
     at:=i64(h.tree)
-    for &frame,k in frames {
+    for &frame,k in frames^ {
         x:=entries[k]
         switch x.codec {
         case store.CODEC_NONE: if u32(x.stored)!=frame.raw {return p,.Corrupt}
@@ -637,7 +632,8 @@ release_unpack :: proc(p:^Release_Plan,src:Release_Source,local:^map[store.Hash]
     return .None
 }
 
-// Checks every file of an archive against its tree, extracting into stage when given.
+// Checks every file of an archive against its tree, then extracts it into dest when given,
+// checking each chunk again so a file changed meanwhile never installs.
 @(private)
 release_archive_read :: proc(archive_path:string,tree:blake3.Hash,limit:i64,count:int,
                              dest:="",proof:^Game_Proof=nil) -> Release_Pack_Error {
@@ -650,7 +646,8 @@ release_archive_read :: proc(archive_path:string,tree:blake3.Hash,limit:i64,coun
     src:=Release_Source{file,release_file_read,size}
     p:=release_plan(src,tree,limit,count) or_return
     defer release_plan_destroy(&p)
-    if dest=="" {return release_unpack(&p,src,nil,"",proof)}
+    release_unpack(&p,src,nil,"",proof) or_return
+    if dest=="" {return .None}
     if _,err:=os.lstat(dest,context.temp_allocator);err!=.Not_Exist {return .Already_Installed}
     parent:=os.dir(dest)
     if parent=="" {parent="."}

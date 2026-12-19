@@ -36,6 +36,24 @@ Different sessions and revisions. Surface on M4 was Fair. No original active Pla
 Never add estimated savings across views or nested passes. A marker includes adjacent work.
 Metal timestamps can split encoders. Use frame totals and compare against repeat noise.
 
+## First batch status
+
+Implemented on perf/render-play-60 through 29eb6627e. Detailed grid status, single traversal,
+reuse of allocated list space and shared caustic samples are in the candidate. The larger
+contact group is isolated on trial/play60-shaders. Its 29.4 kB shared memory requirement and
+inconclusive Vulkan gain need separate evaluation. No preset or game setting changed.
+
+In an initial pair of Nominal M4 pilot runs with lamps on, mean GPU went from 25.719 to
+23.144 ms, grid from 4.724 to 2.602 and caustics from 1.171 to 0.700. Frame p95 fell from
+26.558 to 23.871 ms. Both missed 118 of 120 frames. The candidate still needs 8.14 ms less
+GPU work to hit the 15 ms target. With lamps off, using spare texture capacity reduced
+overflow to zero at the sampled points on both machines. The placement counter still advances
+every moving frame. Warm Mac runs were slower. These short tests do not prove sustained gains.
+
+Four focused ASUS views passed against f527e5fb4, including underwater and swell. The
+in-motion lamp test covered the pilot only at fixed 67%. Next compare bounded light selection
+with the current grid and repeat the matched cabin, pilot, surface and Dreamscape matrix.
+
 ## Execution order
 
 Start with observability and three independent candidates on the same base. Profile changes
@@ -193,5 +211,4 @@ port and relative engine performance are outside what a static slice can demonst
    render check and the dev bench against main at close. Separate inherited failures by base.
 5. Before claiming sustained 60, verify paced standalone gameplay with GPU headroom (15 ms),
    frame p95 and p99 within 16.67 ms, actual present intervals and late bursts. Check thermal
-   stability in an approved sustained run. Short captures qualify candidates only.
-
+   stability under sustained load. Short captures qualify candidates only.

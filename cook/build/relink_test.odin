@@ -38,7 +38,7 @@ a_change_inside_a_procedure_links_what_links_against_it_again :: proc(t:^testing
     Built :: struct {compiled,relinked:int,middle:string,base:string}
     build :: proc(t:^testing.T,p:^project.Project,compiler,prefix:string) -> (built:Built,ok:bool) {
         job:=plugin_job(p,compiler)
-        defer virtual.arena_destroy(&job.arena)
+        defer plugin_job_end(job)
         job.prefix=prefix
         if !testing.expect_value(t,job_plugins_plan(job,p,{project=p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
         job.plugin_cache=false

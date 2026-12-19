@@ -20,23 +20,7 @@ binary_pdb :: proc(binary:string,program:=false) -> string {
     return fmt.tprintf("%s%s",stem,"-program.pdb" if program else ".pdb")
 }
 
-// A cache entry already stages all its files in a directory published together.
-@(private)
-cache_binary_copy :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
-    if !file_clone_or_copy(to,from) {return false}
-    if !symbols {return true}
-    pdb:=binary_pdb(from)
-    return !os.is_file(pdb) || file_clone_or_copy(binary_pdb(to),pdb)
-}
-
-// Copies from to to, which does not exist, sharing its blocks where the volume can.
-@(private)
-file_clone_or_copy :: proc(to,from:string) -> bool {
-    info,error:=os.stat(from,context.temp_allocator)
-    if error!=nil || info.type!=.Regular {return false}
-    return base.file_clone(from,to,info.mode&os.Permissions_All) || os.copy_file(to,from)==nil
-}
-
+// Publishes a copy of the binary at from at to, with its symbols when symbols.
 @(private)
 cached_binary_publish :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
     if !os.is_file(from) {return false}

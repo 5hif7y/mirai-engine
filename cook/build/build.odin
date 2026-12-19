@@ -85,7 +85,7 @@ Desc :: struct {
     action:Action,               // Check, Test and Program: of the Editor target
     package_folder:string,       // Test and Program, and Check of one package: its folder, absolute
     test:Test_Options,           // Test: how its executable runs
-    store_root:string,           // Game: the store whose texture cache its cook uses; "": the machine's (store.default_root)
+    store_root:string,           // the store that keeps the libraries it builds and, of a Game, the textures its cook makes; "": the machine's (store.default_root)
     asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
     org_cache:cache.Org_Cache_Open, // Game: what gives its cook what the machines of the project's org built, through the org's cache on its server, and gives it what it builds (cook/kai.org_cache_open); nil: none
     cache_source:cache.Source,   // Game: the same through a team its caller keeps open (cook/kai.shared_source), which outlives the job; org_cache is then not opened
@@ -149,7 +149,8 @@ Job :: struct {
     server:bool,
     settings:string,            // Game: its settings file: those of the engine and of the project merged, since it ships without the engine
     cook:Cook_Desc,             // Game: the assets it ships; without assets, a project that has none
-    store:store.Store,          // Game: the store of store_root, which cook.store names; unopened: none
+    store_tried:bool,           // job_store opened store, or could not
+    store:store.Store,          // of store_root, opened once a cache needs it (job_store), which cook.store names for a Game; unopened: none
     asset_folders:[]project.Asset_Folder, // project.asset_folders: what asset_refs name; Game: those of its plugins are in cook.plugins
     asset_refs:[]Asset_Ref,     // the paths of assets the code names that it checks (asset_check); Game: those of the code it ships, the roots of its cook too
     asset_check:bool,           // a build, once it stands; a check of the project, once its code checks
@@ -166,8 +167,7 @@ Job :: struct {
     link_limit:int,              // how many of them link again at once: a linker takes little memory
     plugin_flags:[]string,
     plugins_moved:string,        // the mode whose packages went to other libraries: once built, the libraries left out go
-    plugin_cache:bool,           // the libraries go to and come from the shared cache
-    plugin_stored:bool,          // it stored libraries in the shared cache, which it trims once it ends
+    plugin_cache:bool,           // the libraries go to and come from the cache (PLUGIN_CACHE)
     project_started:bool,        // the target was looked at (job_project_start)
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
     engine_decl:string,
@@ -328,12 +328,7 @@ job_start :: proc(desc:Desc) -> ^Job {
                 server=desc.server,quick=desc.dev,allocator=a,
             }
             job.cook.codecs=asset.project_codecs(p.root)
-            if job.store_root!="" {
-                if opened,error:=store.open(job.store_root,a);error==.None {
-                    job.store=opened
-                    job.cook.store=&job.store
-                }
-            }
+            if s:=job_store(job);s.state!=nil {job.cook.store=s}
             // The project's own folder comes first.
             job.cook.plugins=cook_plugins(p,job.asset_folders[1:],a)
             roots:=make([dynamic]string,0,len(job.asset_refs),a)
@@ -524,7 +519,7 @@ job_plugins_order :: proc(job:^Job) {
 @(private)
 job_plugin_restore :: proc(job:^Job,index:int) -> bool {
     lib:=&job.plugins[index]
-    if !plugin_cache_take(job.engine_root,lib,job.plugin_hashes[index]) {return false}
+    if !plugin_cache_take(job,lib,job.plugin_hashes[index]) {return false}
     job_plugin_stamp(job,index)
     job.plugin_published[index]=true
     job.result.plugins_built+=1
@@ -973,10 +968,7 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     // compiled as: linking it again takes less than storing it. Not a
     // library of the project: a folder that took the one before from the
     // cache has no objects to link, and would compile it.
-    if job.plugin_cache && (!compile.relink || lib.project) {
-        plugin_cache_store(job.engine_root,lib,job.plugin_hashes[compile.library])
-        job.plugin_stored=true
-    }
+    if job.plugin_cache && (!compile.relink || lib.project) {plugin_cache_store(job,lib,job.plugin_hashes[compile.library])}
     job.result.plugins_built+=1
 }
 
@@ -1141,6 +1133,17 @@ job_wait :: proc(job:^Job) -> ^Result {
     return &job.result
 }
 
+// The store of the job's caches, opened the first time it is asked for
+// (machine_store_open); unopened when it does not open.
+@(private)
+job_store :: proc(job:^Job) -> ^store.Store {
+    if job.store.state==nil && !job.store_tried {
+        job.store_tried=true
+        job.store=machine_store_open(job.store_root)
+    }
+    return &job.store
+}
+
 // Stops the children of a running job. What the target had built stands.
 job_cancel :: proc(job:^Job) {
     if job.result.status!=.Running {return}
@@ -1150,6 +1153,7 @@ job_cancel :: proc(job:^Job) {
 job_destroy :: proc(job:^Job) {
     if job==nil {return}
     job_cancel(job)
+    machine_store_close(&job.store,job.engine_root)
     virtual.arena_destroy(&job.arena)
     free(job,job.allocator)
 }
@@ -1175,10 +1179,6 @@ job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
 
 @(private)
 job_done :: proc(job:^Job) -> ^Job {
-    if job.plugin_stored {
-        plugin_cache_trim(job.engine_root,job.plugins)
-        job.plugin_stored=false
-    }
     job.result.seconds=time.duration_seconds(time.tick_since(job.tick))
     return job
 }

@@ -13,6 +13,7 @@ import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:store"
 
 // The binaries of the engine, each built once per version of what it is
 // built from, under <engine>/.mirai/engine/<mode>: those of dev and of
@@ -319,6 +320,7 @@ Engine_Desc :: struct {
     mode:Engine_Mode,
     defines:[]string, // engine_defines of the project the binaries are for
     force:bool,
+    store_root:string, // the store that keeps the libraries built (ENGINE_CACHE); "": the machine's (store.default_root)
 }
 
 Engine_Result :: struct {
@@ -634,7 +636,8 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     mode:=desc.mode
     // Generated, not versioned: render embeds them and its table names them.
-    done.shaders=shaders.generate({root=root,odin=true,ship=mode==.Release,backends=desc.backends})
+    retired_caches_remove(root)
+    done.shaders=shaders.generate({root=root,odin=true,ship=mode==.Release,backends=desc.backends,store_root=desc.store_root})
     if done.shaders.error!="" {
         result.status,result.failure,result.step,result.text=.Failed,.Shaders,"shaders of the engine",done.shaders.error
         return
@@ -734,11 +737,14 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
         append(&made,[2]string{engine_definition(paths,library),linked})
     }
     if failed:=import_libraries_make(compiler,made[:]);failed!="" {return engine_fail(.Write_Failed,failed,"it could not be made from its module definition")}
+    kept:store.Store
+    if slice.contains(compile,true) {kept=machine_store_open(desc.store_root)}
+    defer machine_store_close(&kept,root)
     entries:=make([]string,len(libraries),context.temp_allocator)
     for library,which in libraries {
         if !compile[which] {continue}
-        entries[which]=engine_cache_entry(root,library,mode,plan.libraries[which],against[which])
-        if !desc.force && engine_cache_take(entries[which],paths,library) {
+        entries[which]=engine_cache_entry(library,mode,plan.libraries[which],against[which])
+        if !desc.force && engine_cache_take(&kept,entries[which],paths,library) {
             compile[which]=false
             done.restored+=1
         }
@@ -812,8 +818,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     built:=make([]Library_Stamp,len(libraries),context.temp_allocator)
     for &library,which in built {library={plan.libraries[which].sources,plan.libraries[which].tools,against[which]}}
-    failed,ok:=engine_tasks_run(root,paths,libraries,tasks[:],&stamp,built,entries,compiled,&done.compiles)
-    if len(compiled)>0 {cache_trim(workspace.cache_folder(root,ENGINE_CACHE,context.temp_allocator),ENGINE_CACHE_ENTRIES)}
+    failed,ok:=engine_tasks_run(root,paths,libraries,tasks[:],&stamp,built,&kept,entries,compiled,&done.compiles)
     if !ok {return failed}
     done.programs=build_programs
     if copy:=sdl_copy(root,paths.folder,compiler,context.temp_allocator);copy.from!="" {
@@ -848,11 +853,11 @@ engine_streams :: proc(paths:Engine_Paths,name:string) -> [2]string {
 // Runs the pending tasks, the longest of their last compiles first, as many
 // at once as the room admits (compile_room_admits), each once the libraries it needs stand (none where what it links against was made ahead,
 // IMPORT_LIBRARIES_AHEAD). A library that ends well is stamped as built, named in compiled
-// and kept in its entry of the shared cache, with what its compile took
+// and kept in its entry of the cache once what waited for it started, with what its compile took
 // (engine_usage_file). The first task that fails ends the build once the ones
 // running end. summary: what the compilers took together.
 @(private)
-engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,entries:[]string,compiled:^[dynamic]string,summary:^Compile_Summary) -> (failed:Engine_Result,ok:bool) {
+engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,kept:^store.Store,entries:[]string,compiled:^[dynamic]string,summary:^Compile_Summary) -> (failed:Engine_Result,ok:bool) {
     if os.make_directory_all(paths.work)!=nil && !os.is_dir(paths.work) {return engine_fail(.Write_Failed,paths.work,""),false}
     room:=compile_room()
     // The longest first; those that never compiled before, in their order.
@@ -864,6 +869,7 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
         order[i]={i,usage.wall if recorded else max(time.Duration)}
     }
     slice.stable_sort_by(order,proc(a,b:Order) -> bool {return a.wall>b.wall})
+    storing:=make([dynamic]int,context.temp_allocator)
     ok=true
     for {
         running:=0
@@ -899,6 +905,8 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
             compile_summary_change(summary,1)
         }
         summary.budget=room.budget
+        for which in storing {engine_cache_store(kept,entries[which],paths,libraries[which])}
+        clear(&storing)
         if running==0 {break}
         waited:=false
         for &task in tasks {
@@ -933,7 +941,7 @@ engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Libra
                     stamp.libraries[which]=built[which]
                     _=engine_stamp_write(paths.stamp,stamp^,libraries)
                     append(compiled,strings.clone(libraries[which].file,compiled.allocator))
-                    engine_cache_store(entries[which],paths,libraries[which])
+                    append(&storing,which)
                 }
                 continue
             }
@@ -1019,123 +1027,37 @@ engine_installed_present :: proc(root:string) -> bool {
     return present
 }
 
-// The folder of the libraries of the engine in the cache every checkout of the repository shares.
+// The cache of the machine store that keeps the libraries of the engine
+// (cache.entry_put), for every checkout of the machine.
 @(private)
-ENGINE_CACHE :: "engine-libraries"
+ENGINE_CACHE :: "engine"
 
-// How many libraries of the engine the shared cache keeps, the last used
-// first: those of a few builds of each mode for every branch being worked on.
-// Builds that differ in a few packages share the rest.
+// The entry of a library of the engine in the cache, by what it is built
+// from: its sources, the compiler, the flags and what it embeds
+// (Library_Stamp), the declarations of other libraries it names and what
+// declare writes. Built once, by whichever checkout gets there first; its
+// stage and its declarations are written by every checkout, from the same
+// sources.
 @(private)
-ENGINE_CACHE_ENTRIES :: 1024
-
-// A library of the engine in the shared cache, by what it is built from: its
-// sources, the compiler, the flags and what it embeds (Library_Stamp), the
-// declarations of other libraries it names and what declare writes. Built
-// once, by whichever checkout gets there first; its stage and its
-// declarations are written by every checkout, from the same sources.
-@(private)
-engine_cache_entry :: proc(root:string,library:Engine_Library,mode:Engine_Mode,built_from:Library_Stamp,against:u64) -> string {
+engine_cache_entry :: proc(library:Engine_Library,mode:Engine_Mode,built_from:Library_Stamp,against:u64) -> string {
     key:=base.hash_combine(base.hash_combine(base.hash_combine(DECLARE_VERSION,built_from.sources),built_from.tools),against)
     when ODIN_OS==.Windows {key=base.hash_combine(key,CACHE_PDB_VERSION)}
-    return project.path(workspace.cache_folder(root,ENGINE_CACHE,context.temp_allocator),fmt.tprintf("%s-%v-%x",library.file,mode,key),allocator=context.temp_allocator)
+    return strings.to_lower(fmt.tprintf("%s-%v-%x",library.file,mode,key),context.temp_allocator)
 }
 
-// Copies the library of an entry into the folder of the engine; false when
-// the cache has none or it cannot be copied whole, and then it is compiled.
+// Publishes the library of an entry in the folder of the engine; false when
+// the cache has none or it cannot be published whole, and then it is compiled.
 @(private)
-engine_cache_take :: proc(entry:string,paths:Engine_Paths,library:Engine_Library) -> bool {
-    if !cache_entry_complete(entry) {return false}
+engine_cache_take :: proc(s:^store.Store,entry:string,paths:Engine_Paths,library:Engine_Library) -> bool {
     binary,_:=engine_library_files(paths,library,context.temp_allocator)
-    if !cached_binary_publish(binary,project.path(entry,os.base(binary),allocator=context.temp_allocator)) {return false}
-    cache_entry_used(entry)
-    return true
+    return binary_cache_publish(s,ENGINE_CACHE,entry,binary)
 }
 
-// Keeps a library just built in the cache. The caller trims the cache once
-// (cache_trim) after the libraries of a build are stored.
+// Keeps a library just built in the cache.
 @(private)
-engine_cache_store :: proc(entry:string,paths:Engine_Paths,library:Engine_Library) {
-    staging,fresh:=cache_entry_begin(entry)
-    if !fresh {return}
+engine_cache_store :: proc(s:^store.Store,entry:string,paths:Engine_Paths,library:Engine_Library) {
     binary,_:=engine_library_files(paths,library,context.temp_allocator)
-    if !cache_binary_copy(project.path(staging,os.base(binary),allocator=context.temp_allocator),binary) {
-        _=os.remove_all(staging)
-        return
-    }
-    cache_entry_commit(entry,staging)
-}
-
-// The mark of a whole entry of a shared cache, written last; its date is when
-// the entry was last used.
-@(private)
-CACHE_COMPLETE :: "complete"
-
-// Whether an entry of a shared cache is whole.
-@(private)
-cache_entry_complete :: proc(entry:string) -> bool {
-    return base.is_file(project.path(entry,CACHE_COMPLETE,allocator=context.temp_allocator))
-}
-
-// The entry was used: it stays before the ones that were not.
-@(private)
-cache_entry_used :: proc(entry:string) {
-    _=os.write_entire_file(project.path(entry,CACHE_COMPLETE,allocator=context.temp_allocator),"")
-}
-
-// The folder where an entry of a shared cache is written aside, so a reader
-// never sees half of one. fresh: the cache has no such entry and the folder was made.
-@(private)
-cache_entry_begin :: proc(entry:string) -> (staging:string,fresh:bool) {
-    if cache_entry_complete(entry) {return "",false}
-    staging=fmt.tprintf("%s.part-%d",entry,os.get_pid())
-    _=os.remove_all(staging)
-    if base.make_directory_all(staging)!=nil {return "",false}
-    return staging,true
-}
-
-// Renames what staging holds into place with its mark and, with keep, drops
-// the entries of the cache used the longest ago, keeping `keep`. Without it
-// the caller trims the folder once (cache_trim): looking at every entry
-// takes longer than storing one.
-@(private)
-cache_entry_commit :: proc(entry,staging:string,keep:=0) {
-    if os.write_entire_file(project.path(staging,CACHE_COMPLETE,allocator=context.temp_allocator),"")!=nil || os.rename(staging,entry)!=nil {
-        _=os.remove_all(staging)
-        return
-    }
-    if keep>0 {cache_trim(entry[:strings.last_index_byte(entry,'/')],keep)}
-}
-
-// Drops the entries of a folder of the cache used the longest ago, keeping
-// `keep`, and those a build that did not finish left half written. suffix:
-// only the entries whose name ends with it count, and only those are dropped.
-@(private)
-cache_trim :: proc(folder:string,keep:int,suffix:="") {
-    entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-    if error!=nil {return}
-    Used :: struct {path:string,at:time.Time}
-    used:=make([dynamic]Used,context.temp_allocator)
-    removed:=make([dynamic]string,context.temp_allocator)
-    for found in entries {
-        if found.type!=.Directory || !strings.has_suffix(found.name,suffix) {continue}
-        stale:=time.diff(found.modification_time,time.now())>STALE_AFTER
-        // One being removed (remove_later), whose removal did not finish when it is old.
-        if strings.contains(found.name,TRASH) {
-            if stale {append(&removed,found.fullpath)}
-            continue
-        }
-        at,stat_error:=base.file_modified(project.path(found.fullpath,CACHE_COMPLETE,allocator=context.temp_allocator))
-        if stat_error!=nil {
-            // An entry left half written by a build that did not finish.
-            if strings.contains(found.name,".part-") && stale {append(&removed,found.fullpath)}
-            continue
-        }
-        append(&used,Used{found.fullpath,at})
-    }
-    slice.sort_by(used[:],proc(a,b:Used) -> bool {return time.diff(b.at,a.at)>0})
-    for old in used[min(len(used),keep):] {append(&removed,old.path)}
-    remove_later(removed[:])
+    binary_cache_put(s,ENGINE_CACHE,entry,binary)
 }
 
 // What the stamp of the binaries in folder says they were built from, to tell

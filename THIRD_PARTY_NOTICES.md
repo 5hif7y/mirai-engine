@@ -154,8 +154,10 @@ are kept here and, where the license asks for it, in the header of the file.
   Ariel Manzur), <https://github.com/godotengine/godot>. The Hermite resampling of
   `audio/mix.odin`, the loop points of `audio/wav.odin`, the limiter, the solo and the meters
   of `audio/bus.odin`, the steady ticks of `host/frame.odin`, the floor between two slopes of
-  `plugins/physics/runtime/sim/character.odin` and the start of a process of
-  `std/subprocess/subprocess_posix.odin`, altered. Game.
+  `plugins/physics/runtime/sim/character.odin`, the start of a process of
+  `std/subprocess/subprocess_posix.odin`, the AgX of `shaders/include/display.slang` (its
+  matrices and the allenwp curve, after the AgX base of Eary Chow that Blender uses, for an SDR
+  display) and the cone-cone specular occlusion of `shaders/include/brdf.slang`, altered. Game.
 - **Terrain3D 1.1** (MIT; © 2023-2026 Cory Petkovsek, Roope Palmroos, and Contributors),
   <https://github.com/TokisanGames/Terrain3D>. The layers of a point blended from those of the
   four texels around it of `plugins/terrain/shaders/terrain_surface.slang`, and the color and
@@ -185,8 +187,13 @@ are kept here and, where the license asks for it, in the header of the file.
 - **Minimal AgX** (MIT; © 2024 Missing Deadlines, Benjamin Wrensch), the fit of the default
   contrast curve of Troy Sobotka's AgX (<https://github.com/sobotka/AgX>), with its inset
   matrix as Bevy writes it and the outset as its inverse,
-  <https://github.com/MissingDeadlines/iolite>. `agx` of `shaders/include/display.slang`,
+  <https://github.com/MissingDeadlines/iolite>. `agx_old` of `shaders/include/display.slang`,
   altered: its log2 window is centred on the card the view is exposed for. Game.
+- **Linearly Transformed Cosines** (© 2016-2017 Eric Heitz, Jonathan Dupuy, Stephen Hill and
+  David Neubelt), <https://github.com/selfshadow/ltc_code>. The fitted inverse transforms of the
+  GGX lobe (`fit/results/ltc.js`), taken from three.js (MIT; © 2010-2026 three.js authors,
+  `examples/jsm/lights/RectAreaLightTexturesLib.js`, <https://github.com/mrdoob/three.js>), as
+  Bevy also ships them. `render/ltc_ggx.bin`, stored as half floats. Game.
 - **AMD FidelityFX Super Resolution 3.1.4** (MIT; © 2024 Advanced Micro Devices, Inc.),
   <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>. `plugins/fsr/shaders/fsr3` (the
   upscaler, optical flow, frame interpolation and SPD headers, altered: reduced to the one

@@ -76,11 +76,12 @@ TEXTURE_FEEDBACK_CODES :: 64 * TEXTURE_FEEDBACK_STEPS
 MATERIAL_ANISOTROPY    :: 8
 
 // The texture table: its first entries hold the tables of the renderer.
-TEXTURE_RESERVED          :: 4
+TEXTURE_RESERVED          :: 5
 DFG_TEXTURE               :: 0
 AIR_TRANSMITTANCE_TEXTURE :: 1
 AIR_SCATTERING_TEXTURE    :: 2
 AIR_SKY_TEXTURE           :: 3
+LTC_TEXTURE               :: 4
 
 // The color of the ground (render/ground.odin): the samples a chunk holds along a side, a texel
 // each, and the chunks along a side of the table that names the texture of each.
@@ -113,6 +114,11 @@ FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.res
 FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
 FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
+// Measurement switches (Renderer.quality_old): the specular lobe of a point is
+// darkened by the material's occlusion alone, not by the cone of contact.comp;
+// a rectangle lights a lobe from one point of it, not through LTC_TEXTURE.
+FRAME_FLAG_SPECULAR_CONE_OLD :: 1 << 16
+FRAME_FLAG_AREA_OLD          :: 1 << 17
 
 // Gpu_Instance.meta: the mesh and the cut rays trace in x, the flags in w.
 INSTANCE_MESH_MASK          :: u32(0xffffff)
@@ -311,6 +317,7 @@ CONTACT_RAYS  :: 2
 
 // The tables of the lobe and of the air, and the display.
 DFG_SIZE               :: 64
+LTC_SIZE               :: 64
 AIR_TRANSMITTANCE_SIZE :: [2]u32{256, 64}
 AIR_SCATTERING_SIZE    :: 32
 AIR_SKY_SIZE           :: [2]u32{256, 128}
@@ -321,6 +328,9 @@ MIDDLE_GRAY            :: f32(0.18)
 // EV a view is exposed above what its meter or its camera gives:
 // log2((render.DISPLAY_GRAY + render.DISPLAY_NEUTRAL_OFFSET) / MIDDLE_GRAY).
 EXPOSURE_BIAS          :: f32(0.467801064)
+// The input of the AgX curve the card a view is exposed for takes, so that
+// it shows as render.DISPLAY_GRAY, as with PBR Neutral (display.slang).
+AGX_CARD               :: f32(0.209264323)
 EXPOSURE_BINS          :: 128
 // Exposure_State.source: the exposure of a view's generation is an estimate
 // until a frame of it meters something.

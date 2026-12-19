@@ -160,6 +160,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"AIR_TRANSMITTANCE_TEXTURE",abi.AIR_TRANSMITTANCE_TEXTURE)
     u(&b,"AIR_SCATTERING_TEXTURE",abi.AIR_SCATTERING_TEXTURE)
     u(&b,"AIR_SKY_TEXTURE",abi.AIR_SKY_TEXTURE)
+    u(&b,"LTC_TEXTURE",abi.LTC_TEXTURE)
     u(&b,"TEXTURE_FEEDBACK_FIRST",abi.TEXTURE_FEEDBACK_FIRST)
     i(&b,"TEXTURE_FEEDBACK_SLOT",abi.TEXTURE_FEEDBACK_SLOT)
     f(&b,"TEXTURE_FEEDBACK_LOW",abi.TEXTURE_FEEDBACK_LOW)
@@ -190,6 +191,8 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"FRAME_FLAG_REFLECTANCE",abi.FRAME_FLAG_REFLECTANCE)
     u(&b,"FRAME_FLAG_SWAY",abi.FRAME_FLAG_SWAY)
     u(&b,"FRAME_FLAG_NESTED",abi.FRAME_FLAG_NESTED)
+    u(&b,"FRAME_FLAG_SPECULAR_CONE_OLD",abi.FRAME_FLAG_SPECULAR_CONE_OLD)
+    u(&b,"FRAME_FLAG_AREA_OLD",abi.FRAME_FLAG_AREA_OLD)
 
     u(&b,"INSTANCE_MESH_MASK",abi.INSTANCE_MESH_MASK)
     u(&b,"INSTANCE_RAY_SHIFT",abi.INSTANCE_RAY_SHIFT)
@@ -310,6 +313,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"PROBE_CHANGE_MEDIUM",abi.PROBE_CHANGE_MEDIUM)
 
     i(&b,"DFG_SIZE",abi.DFG_SIZE)
+    i(&b,"LTC_SIZE",abi.LTC_SIZE)
     size(&b,"AIR_TRANSMITTANCE_SIZE",abi.AIR_TRANSMITTANCE_SIZE)
     f(&b,"AIR_SCATTERING_SIZE",abi.AIR_SCATTERING_SIZE)
     size(&b,"AIR_SKY_SIZE",abi.AIR_SKY_SIZE)
@@ -318,6 +322,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"AIR_AERIAL_SLICES",abi.AIR_AERIAL_SLICES)
     f(&b,"MIDDLE_GRAY",abi.MIDDLE_GRAY)
     f(&b,"EXPOSURE_BIAS",abi.EXPOSURE_BIAS)
+    f(&b,"AGX_CARD",abi.AGX_CARD)
     u(&b,"EXPOSURE_BINS",abi.EXPOSURE_BINS)
     u(&b,"EXPOSURE_ESTIMATED",abi.EXPOSURE_ESTIMATED)
     u(&b,"EXPOSURE_METERED",abi.EXPOSURE_METERED)

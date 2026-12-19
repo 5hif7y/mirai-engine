@@ -591,17 +591,22 @@ public float ggx_anisotropic(Shading s, float3 h, float3 light) {
 
 // Where the highlight of a specular lobe comes from for one light, what of
 // its energy it keeps there and the color of the light there over the
-// color its diffuse light took (a rectangle with an image).
+// color its diffuse light took (a rectangle with an image). For a rectangle
+// lit through the transformed cosine of the lobe (ltc_rect), `area` is what
+// of the albedo of the lobe its light reflects per unit of its irradiance,
+// in place of the lobe at towards; below 0, none.
 public struct Highlight {
     public float3 towards;
     public float keep;
     public float3 tint;
+    public float area;
 };
 public Highlight highlight_at(float3 towards) {
     Highlight h;
     h.towards = towards;
     h.keep = 1.0;
     h.tint = float3(1.0);
+    h.area = -1.0;
     return h;
 }
 
@@ -631,6 +636,10 @@ public void sphere_highlights(Shading s, float3 center, float radius, out Highli
         coat.keep = highlight_keep(s.coat_alpha, radius, distance);
     }
 }
+
+// What the lobe of the coat reflects of light that comes evenly from around
+// it, its weight included.
+public float3 coat_reflectance(Shading s) { return float3(s.coat * (s.coat_f0 * s.coat_dfg.x + s.coat_dfg.y) * s.coat_energy); }
 
 // What a stylized point takes of a light from `light` (unit) over what Lambert
 // does, whose cosine is part of the irradiance: it rises across the cosine
@@ -666,7 +675,7 @@ public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coa
         float nol = saturate(dot(s.normal, base.towards));
         float3 fresnel = shading_fresnel(s, saturate(dot(s.view, h)));
         float lobe = (s.layers & MATERIAL_LAYER_ANISOTROPY) != 0u ? ggx_anisotropic(s, h, base.towards) : ggx_distribution(s.normal, h, s.alpha) * ggx_visibility(nol, s.nov, s.alpha);
-        specular = fresnel * (lobe * base.keep * PI) * s.energy * base.tint;
+        specular = (base.area >= 0.0 ? environment_reflectance(s) * base.area : fresnel * (lobe * base.keep * PI) * s.energy) * base.tint;
     }
     if (s.layers == 0u) return;
     if (s.coat > 0.0) {
@@ -677,7 +686,7 @@ public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coa
         float nol = saturate(dot(s.coat_normal, coat.towards));
         float fresnel = s.coat_f0 + (1.0 - s.coat_f0) * pow(1.0 - saturate(dot(s.view, h)), 5.0);
         float lobe = ggx_distribution(s.coat_normal, h, s.coat_alpha) * ggx_visibility(nol, s.coat_nov, s.coat_alpha);
-        specular += coat.tint * (s.coat * fresnel * lobe * coat.keep * PI * s.coat_energy);
+        specular += coat.tint * (coat.area >= 0.0 ? coat_reflectance(s) * coat.area : float3(s.coat * fresnel * lobe * coat.keep * PI * s.coat_energy));
     }
     if (s.fuzz > 0.0) {
         diffuse = diffuse * (1.0 - s.fuzz) + fuzz_response(s, light);
@@ -719,9 +728,32 @@ public float specular_occlusion(float nov, float roughness, float occlusion) {
     return saturate(pow(nov + occlusion, exp2(-16.0 * alpha - 1.0)) - 1.0 + occlusion);
 }
 
-// What the lobe of the coat reflects of light that comes evenly from around
-// it, its weight included.
-public float3 coat_reflectance(Shading s) { return float3(s.coat * (s.coat_f0 * s.coat_dfg.x + s.coat_dfg.y) * s.coat_energy); }
+// What of the whole sphere, over 2 pi, two spherical caps of cosines a and b
+// share with their axes at cosine `apart`: all of the narrower while it lies
+// within the other, none once they part, smoothly between (Oat and Sander
+// 2006, as Jimenez et al. 2016 take it).
+public float caps_overlap(float a, float b, float apart) {
+    float r1 = acos(saturate(a)), r2 = acos(saturate(b)), d = acos(clamp(apart, -1.0, 1.0));
+    float delta = abs(r1 - r2);
+    float inner = 1.0 - max(a, b);
+    if (d <= delta) return inner;
+    if (d >= r1 + r2) return 0.0;
+    float x = 1.0 - saturate((d - delta) / (r1 + r2 - delta));
+    return x * x * (3.0 - 2.0 * x) * inner;
+}
+
+// What the light around a specular lobe of a perceptual roughness, about
+// `reflected`, keeps where what stands near leaves open only a cone about
+// `bent`, as wide as its cosine-weighted `visibility` says: the share of the
+// cone of the lobe within it, over its share within the hemisphere of
+// `normal`, so that what nothing hides keeps it whole (the cones of Jimenez
+// et al. 2016).
+public float specular_cone_occlusion(float3 normal, float3 bent, float visibility, float3 reflected, float roughness) {
+    float lobe = exp2(-3.321928 * roughness * roughness);
+    float open = caps_overlap(0.0, lobe, dot(normal, reflected));
+    if (!(open > 0.0)) return 1.0;
+    return saturate(caps_overlap(sqrt(saturate(1.0 - visibility)), lobe, dot(bent, reflected)) / open);
+}
 
 // What a point reflects of light that comes evenly from around it as its
 // specular lobes (the base and the coat), roughly.

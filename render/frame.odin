@@ -1185,7 +1185,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	air_view(p, &f)
 	tint := exposure_of_camera(r, camera).tint
 	f.tint = {1, 1, 1, 0} if tint == {} else {tint.x, tint.y, tint.z, 0}
-	f.tint.w = f32(s.display)
+	f.tint.w = 2 if s.display == .AgX && r.agx_old else f32(s.display)
 	orientation := s.environment.sky_orientation
 	if orientation == {} {orientation = 1}
 	f.sky_orientation = {imag(orientation), jmag(orientation), kmag(orientation), real(orientation)}
@@ -1203,6 +1203,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
+	if r.specular_cone_old {f.flags |= FRAME_FLAG_SPECULAR_CONE_OLD}
+	if r.area_old {f.flags |= FRAME_FLAG_AREA_OLD}
 	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
 	// A mode of inspection shows each pixel as the G-buffer and the lights give it.
 	p.subsurface &&= p.inspection.mode == .None && settings.subsurface

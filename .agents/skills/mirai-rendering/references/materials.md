@@ -56,8 +56,9 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 - OpenPBR albedo scaling (`base_diffuse_share`) weights diffuse and diffuse transmission by
   `1 - max(directional_albedo)` for direct and indirect light.
 - Startup `dfg.comp` builds `DFG_TEXTURE` (entry 0) for Kulla-Conty rough-metal multiple
-  scattering. Light irradiance is stored divided by pi (specular multiplies by pi;
-  [units](display.md#units)); emission is luminance in nits.
+  scattering; `ltc_build` uploads the rectangle-light table into `LTC_TEXTURE` (entry 4). Light
+  irradiance is stored divided by pi (specular multiplies by pi; [units](display.md#units));
+  emission is luminance in nits.
 
 ## Layers (OpenPBR)
 
@@ -106,8 +107,9 @@ normalization, tangent provenance, and types against `mirai_material.slang`.
 `indirect_compose(Shading, Indirect)` (`brdf.slang`) is the single indirect formula across
 composite, overlays, glass, and studio previews (`indirect_lobes` reads the probe volume once per
 lobe with DFG multiple scattering, Lagarde-de Rousiers specular occlusion, and `occlusion_bounced`
-diffuse AO). Reflections stay soft from DDGI probes (no mirror-sharp SSR; explicit mirrors use
-`plugins/portals` or `use_background`).
+diffuse AO; the contact points add the [cone occlusion](gi.md#contact-occlusion)). Reflections stay
+soft from DDGI probes (no mirror-sharp SSR; explicit mirrors use `plugins/portals` or
+`use_background`).
 
 ## Textures
 
@@ -122,7 +124,8 @@ diffuse AO). Reflections stay soft from DDGI probes (no mirror-sharp SSR; explic
   [texture view](views.md#texture-views) targets (`Stats.view_target_bytes`);
   `host.assets_textures_reload` reloads smallest-to-largest on budget/size change. Shared trilinear
   repeat anisotropic sampler; G-buffer biases mip by `log2(render / output)`. Table index is
-  `TEXTURE_RESERVED + handle - 1` (0 = DFG, then air; [table](rhi.md#bindings-and-texture-table)).
+  `TEXTURE_RESERVED + handle - 1` (0 = DFG, then air, then LTC;
+  [table](rhi.md#bindings-and-texture-table)).
 
 ## Residency by sampling
 

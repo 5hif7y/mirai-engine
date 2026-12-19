@@ -321,16 +321,34 @@ library_file :: proc(name:string,allocator:=context.allocator) -> string {
     return file
 }
 
-// What each package of a library of the engine built to be taken in place
-// exports, after its link name (mirai.core.__slots): the table its exports
-// call through, and the hash of what its slots are.
+// What each package of a library built to be taken in place (a dev library of
+// the engine, a library of a plugin) exports, after its link name
+// (mirai.core.__slots, plugins.physics.runtime.__slots): the table its
+// exports call through, and the hash of what its slots are.
 LIBRARY_SLOTS :: ".__slots"
 Library_Slots :: #type proc "contextless" () -> (slots:[]rawptr,key:u64)
+
+// What a library of a plugin exports to say which build of it it is: the hash
+// of what its objects were compiled from.
+LIBRARY_BUILD :: "mirai.__build"
+Library_Build :: #type proc "contextless" () -> u64
 
 // A library of the project, in .mirai: editor, which the editor loads, or
 // play, which the player loads.
 project_library :: proc(root,name:string,allocator:=context.allocator) -> string {
     return path(folder_path(root,.Generated,context.temp_allocator),library_file(name,context.temp_allocator),allocator=allocator)
+}
+
+// Beside a library of the project (.mirai/editor.plugins), the libraries of
+// plugins its last build linked, a line each: the file, the build
+// (LIBRARY_BUILD) in hex, the collection and the packages, separated by
+// spaces. "" without memory for it.
+library_plugins_file :: proc(library:string,allocator:=context.allocator) -> string {
+    cut:=strings.last_index_byte(library,'/')+1
+    name:=strings.trim_suffix(strings.trim_prefix(library[cut:],LIBRARY_PREFIX),LIBRARY_SUFFIX)
+    file,error:=strings.concatenate({library[:cut],name,".plugins"},allocator)
+    if error!=nil {return ""}
+    return file
 }
 
 // A file or folder of the caches of a project, under its generated folder.

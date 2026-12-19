@@ -11,12 +11,13 @@ import "mirai:std/base"
 import "mirai:std/subprocess"
 
 // Linking again instead of compiling. A library of a plugin is named after
-// what it is built from (plugin_library_name), so that a program that loaded
-// the previous one loads the new one beside it, and what links against it
-// names it in its imports. When a library changes only inside procedures its
-// declarations do not carry, its declarations change only in that name, and
-// what links against it would compile to the same objects: it only has to
-// link them again against the new name. A compile of a plugin library or of
+// what is compiled against it (plugin_name_hash), so that a program that
+// loaded the previous one loads the new one beside it, and what links against
+// it names it in its imports. A change inside its procedures keeps the name
+// and links nothing again. When what it declares changes in what another
+// library does not name, the declarations of that one change only in the
+// name, and it would compile to the same objects: it only has to link them
+// again against the new name. A compile of a plugin library or of
 // the library of a project keeps its objects and the command of its linker
 // (Link_Record); a later build that finds its sources and the declarations
 // it reads the same but for those names runs the command again with the

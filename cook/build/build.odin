@@ -102,7 +102,7 @@ Result :: struct {
     text:string,              // what the compiler printed besides its diagnostics
     engine_time:[]string,     // .Engine_Time_Code: the folders of the engine-time packages the game reached
     cook:Cook_Report,         // Game: the assets it ships (cook.odin)
-    plugins_built:int,        // libraries of plugins it compiled or copied from the shared cache: a program that loaded the previous ones starts again to use them
+    plugins_built:int,        // libraries of plugins it compiled or copied from the shared cache: a program that loaded the previous ones takes them (host.plugin_libraries_take)
     plugins_restored:int,     // of those, the ones copied from the cache
     plugins_relinked:int,     // of those, the ones whose objects were linked again (relink.odin)
     relinked:bool,            // the output was linked again from the objects of its last compile
@@ -442,9 +442,12 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     cut:=plugins_cut(job.plugins)
     moved:=plugins_cut_read(p.root,mode)!=cut
     for &lib,i in job.plugins {
-        job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
-        plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
-        saved,_,stamped:=stamp_read(lib.stamp)
+        named:u64
+        job.plugin_hashes[i],job.plugin_compile_hashes[i],named=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
+        lib.build=job.plugin_compile_hashes[i]
+        // The name the last build gave it, which its declarations keep while they stand.
+        saved,built,stamped:=stamp_read(lib.stamp)
+        if !stamped || !plugin_library_named(p.root,&lib,built,a) {plugin_library_name(p.root,&lib,named,a)}
         stands:=!desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library) && base.is_file(lib.linked)
         if stands && !moved {
             job.plugin_published[i]=true
@@ -454,9 +457,14 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         // Its declarations are about to name the library of these sources: until
         // that one is published, no stamp says the part stands.
         if !stands {_=os.remove(lib.stamp)}
-        if errors:=plugin_library_prepare(&lib,manifest_defines(&p.manifest,context.temp_allocator),parsed);len(errors)>0 {
+        was:=lib.file
+        if errors:=plugin_library_declare(p.root,&lib,manifest_defines(&p.manifest,context.temp_allocator),named,job.plugin_hashes[i],parsed,a);len(errors)>0 {
             job.result.text=strings.join(errors,"\n",a)
             return .Generate
+        }
+        if stands && lib.file!=was {
+            stands=false
+            _=os.remove(lib.stamp)
         }
         // What compiles against it after it follows the declarations just written.
         if !plugin_library_declared(&lib,&declared) {complete=false}
@@ -1172,9 +1180,28 @@ job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
         job.cook.keys=project.cache_path(os.dir(job.published),"game.cook",allocator=virtual.arena_allocator(&job.arena))
         if failure:=job_ship(job);failure!=.None {return job_fail(job,failure)}
     }
+    if job.target!=.Game && job.action==.Build && !job_plugins_list(job) {return job_fail(job,.Write_Failed)}
     job.result.status=compiled
     if job.action==.Build && job.plugins_moved!="" {plugin_families_retire(job.root,job.plugins_moved,job.plugins)}
     return job_done(job)
+}
+
+// Writes beside the library of the project the plugin libraries it links and
+// the build of each (project.library_plugins_file): a program that runs one of
+// them takes the one built again under the same name in place
+// (host.plugin_libraries_take), as the library of the project stands.
+@(private)
+job_plugins_list :: proc(job:^Job) -> bool {
+    b:=strings.builder_make(context.temp_allocator)
+    for &lib,i in job.plugins {
+        fmt.sbprintf(&b,"%s %x %s",lib.file,job.plugin_compile_hashes[i],plugin_collection(&lib))
+        for path in lib.packages {fmt.sbprintf(&b," %s",path)}
+        strings.write_byte(&b,'\n')
+    }
+    file:=project.library_plugins_file(job.published,context.temp_allocator)
+    text:=strings.to_string(b)
+    if data,error:=os.read_entire_file(file,context.temp_allocator);error==nil && string(data)==text {return true}
+    return serial.file_write_atomic(file,transmute([]u8)text)==.None
 }
 
 @(private)

@@ -1071,7 +1071,7 @@ engine_stamp_of :: proc(folder:string,allocator:=context.allocator) -> string {
 // What a program that started from the binaries of one stamp does with those
 // of another, which a build left since. The libraries of a dev build call
 // each other through tables (Declare_Desc.slots), so one built again that
-// declares what it did is taken in place (host.engine_library_swap): only the
+// declares what it did is taken in place (host.library_swap): only the
 // bodies of its procedures are other. restart says in a line what keeps the
 // program from going on with the ones it runs: a declaration that changed,
 // and with it the layouts, the constants and the inline bodies whatever names

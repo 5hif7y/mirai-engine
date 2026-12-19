@@ -184,6 +184,31 @@ render_checks_use_the_named_cameras_unless_a_render_plan_is_present :: proc(t:^t
 }
 
 @(test)
+render_preload_restarts_only_a_view_that_needed_stand_ins :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    status :: proc(assets,programs,pipelines:int) -> string {
+        return fmt.tprintf(`{{"pending":{{"assets":%d,"programs":%d,"pipelines":%d}}}}`,assets,programs,pipelines)
+    }
+    ready:=status(0,0,0)
+    for c in ([]struct {text:string,frames:int,prior:bool,step:int,clear,failed:bool}{
+        {ready,0,false,0,true,false},
+        {status(301,0,0),0,false,10,false,false},
+        {ready,10,false,10,true,false},
+        {status(0,1,0),20,true,10,false,false},
+        {status(0,0,2),30,false,10,false,false},
+        {ready,40,false,5,true,false},
+        {ready,45,true,0,true,false},
+        {status(1,0,0),45,false,0,false,true},
+        {"{}",0,false,0,false,true},
+        {status(0,-1,0),0,false,0,false,true},
+    }) {
+        step,clear,problem:=render_load_step(c.text,c.frames,45,c.prior)
+        testing.expectf(t,step==c.step && clear==c.clear && (problem!="")==c.failed,
+                        "%v at frame %d: %d %v %s",c.text,c.frames,step,clear,problem)
+    }
+}
+
+@(test)
 render_projects_follow_the_checkout_only_when_inside_it :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     folder:=base.test_folder(t,"render-external")

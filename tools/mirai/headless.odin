@@ -9,6 +9,11 @@ import "mirai:editor/api"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
+MEASURE_SETTLE_CHUNK :: 10 // frames between looks at pending work
+
+// The jobs for which a view still draws stand-ins, reported by engine.status.
+Measure_Pending :: struct {programs,pipelines,assets:int}
+
 // A measurement needs the compiled stages even when the editor can open without them.
 measure_build_editor :: proc(root,folder:string,mode:Build_Mode) -> int {
     code,_,shaders_failed:=build_project(root,.Editor,{folder},mode)

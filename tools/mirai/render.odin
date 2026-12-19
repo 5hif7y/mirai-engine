@@ -69,7 +69,7 @@ RENDER_PORT :: 7970           // the first port tried for the editors measured
 RENDER_TIMEOUT_MS :: 600000
 RENDER_FLY_EVENTS :: 200      // editor.input events per call, within the API_INPUT_EVENTS of the editor
 RENDER_SAVED :: "render-base" // the folder of the shared cache with the measures of the bases, a file per commit
-RENDER_SAVED_VERSION :: 4     // of how a measure is taken and what it holds: a saved one of another version is not read
+RENDER_SAVED_VERSION :: 5     // of how a measure is taken and what it holds: a saved one of another version is not read
 RENDER_SAVED_COST_HOURS :: 24 // a saved base gives the cost only this long after it was measured
 // Frame caps of --fast: fewer profile and capture frames per view for quick checks.
 RENDER_FAST_FRAMES :: 60
@@ -139,6 +139,7 @@ Render_Measure :: struct {
     size:[2]int,
     scale:int,               // percent of the lines the view spans it drew the scene at; 100: Native
     render:[2]int,           // pixels the renderer drew
+    preload_frames:int,      // frames spent loading before reopening the scene for the take
     frame_ms,frame_p95_ms:f64, // median and 95th percentile of the frame
     gpu_ms,cpu_ms:f64,       // means
     passes:[]Render_Pass,
@@ -999,6 +1000,37 @@ render_capture :: proc(e:^Render_Editor,path:string,frames:int) -> bool {
     return ok
 }
 
+// A warm view starts immediately. After loading, check twice so a completed
+// asset can request its programs and pipelines. Mip selection continues during warmup.
+render_load_step :: proc(text:string,frames,limit:int,was_clear:bool) -> (step:int,clear:bool,problem:string) {
+    pending:=Measure_Pending{-1,-1,-1}
+    if serial.text_decode(api.json_member(text,"pending"),&pending,skip_unknown=true)!="" ||
+       min(pending.assets,pending.programs,pending.pipelines)<0 {
+        return 0,false,"could not read pending work from engine.status"
+    }
+    clear=pending=={}
+    if clear && (frames==0 || was_clear) {return}
+    if frames>=limit {
+        return 0,clear,fmt.aprintf("scene did not settle in %d frames: %v",frames,pending)
+    }
+    return min(MEASURE_SETTLE_CHUNK,limit-frames),clear,""
+}
+
+// Indirect light must start with the scene's geometry, not its stand-ins.
+@(private="file")
+render_preload :: proc(e:^Render_Editor,limit:int) -> (frames:int,problem:string) {
+    clear:=false
+    for {
+        text,ok:=render_call(e,"engine.status",struct{}{})
+        if !ok {return frames,"engine.status failed while loading the scene"}
+        n:int
+        n,clear,problem=render_load_step(text,frames,limit,clear)
+        if n==0 {return}
+        if !headless_step(e,n) {return frames,"engine.step failed while loading the scene"}
+        frames+=n
+    }
+}
+
 // A view of the plan: its scene (and its Play), its camera with the exposure
 // of the scene, the frames that settle it, a profile, the captures and what
 // they say.
@@ -1017,35 +1049,43 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
         }
         if scene==view.scene {m.failure="could not copy the scene for the push";return}
     }
-    if _,ok:=render_call(e,"scene.open",struct{path:string}{scene});!ok {
-        m.scene_missing=!os.is_file(project.path(project.folder_path(e.run.project,.Assets,context.temp_allocator),view.scene,allocator=context.temp_allocator))
-        m.failure=m.scene_missing?fmt.aprintf("this build has no scene %s",view.scene):"scene.open failed"
-        return
-    }
     playing:=false
     defer if playing {_,_=render_call(e,"play.stop",struct{}{})}
-    if len(view.play)>0 {
-        if _,ok:=render_call(e,"play.start",struct{}{});!ok {m.failure="play.start failed";return}
-        playing=true
-        for step in view.play {
-            for _ in 0..<max(step.repeat,1) {
-                if _,ok:=render_call(e,"play.step",step.step);!ok {m.failure="play.step failed";return}
+    for {
+        if _,ok:=render_call(e,"scene.open",struct{path:string}{scene});!ok {
+            m.scene_missing=!os.is_file(project.path(project.folder_path(e.run.project,.Assets,context.temp_allocator),view.scene,allocator=context.temp_allocator))
+            m.failure=m.scene_missing?fmt.aprintf("this build has no scene %s",view.scene):"scene.open failed"
+            return
+        }
+        if len(view.play)>0 {
+            if _,ok:=render_call(e,"play.start",struct{}{});!ok {m.failure="play.start failed";return}
+            playing=true
+            for step in view.play {
+                for _ in 0..<max(step.repeat,1) {
+                    if _,ok:=render_call(e,"play.step",step.step);!ok {m.failure="play.step failed";return}
+                }
             }
         }
+        if len(view.position)==3 {
+            if _,ok:=render_call(e,"camera.set",Camera_Set{position=view.position,target=view.target,fov=view.fov,exposure="scene"});!ok {m.failure="camera.set failed";return}
+        }
+        // A camera cut restarts jitter. Start the clock for waves and paused games too.
+        if _,stepped:=render_call(e,"engine.step",struct{frames:int,seconds:f64}{1,0});!stepped {m.failure="engine.step failed";return}
+        // Play steps are stateful. Run their script only once.
+        if playing || m.preload_frames!=0 {break}
+        m.preload_frames,m.failure=render_preload(e,max(BENCH_WARMUP,plan.warmup+plan.frames))
+        if m.failure!="" {return}
+        if m.preload_frames==0 {break}
     }
-    if len(view.position)==3 {
-        if _,ok:=render_call(e,"camera.set",Camera_Set{position=view.position,target=view.target,fov=view.fov,exposure="scene"});!ok {m.failure="camera.set failed";return}
-    }
-    // The captures come a fixed count of frames after the camera was set,
-    // which restarts the jitter of the view: profile.capture runs frames by
-    // the clock until they stop getting faster, so the cost is recorded after them.
-    // The first frame starts the clock of the window at zero, which what moves by
-    // itself draws by (waves, a paused game): each build shows the same time
-    // whatever the views before ran.
-    if _,stepped:=render_call(e,"engine.step",struct{frames:int,seconds:f64}{1,0});!stepped || !headless_step(e,plan.warmup+plan.frames-1) {m.failure="engine.step failed";return}
-    Status :: struct {render_width,render_height:int,gpu_memory:struct {used_mb,budget_mb:f64}}
+    // Keep the measured take a fixed length. profile.capture runs by the clock and comes last.
+    if !headless_step(e,plan.warmup+plan.frames-1) {m.failure="engine.step failed";return}
+    Status :: struct {render_width,render_height:int,gpu_memory:struct {used_mb,budget_mb:f64},pending:Measure_Pending}
     status:Status
-    if status_text,ok:=render_call(e,"engine.status",struct{}{});ok {serial.text_decode(status_text,&status,skip_unknown=true)}
+    if status_text,ok:=render_call(e,"engine.status",struct{}{});!ok || serial.text_decode(status_text,&status,skip_unknown=true)!="" {
+        m.failure="could not read engine.status before the captures"
+        return
+    }
+    if status.pending!={} {m.failure=fmt.aprintf("stand-ins after warmup: %v",status.pending);return}
     m.render={status.render_width,status.render_height}
     m.memory_used_mb,m.memory_budget_mb=status.gpu_memory.used_mb,status.gpu_memory.budget_mb
     images:=make([dynamic]string)

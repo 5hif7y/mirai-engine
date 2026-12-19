@@ -72,6 +72,9 @@ compare against `main` by default (`--base <ref|checkout|report.json|none>`), ta
   uses the named views and scene size in `captures.mirai`, fitting the window around the scene.
   It waits at least the camera plan's frame count. Reference SSIM thresholds belong to
   `mirai capture`. The check compares the two builds by FLIP.
+- **Streaming:** When an Edit view first draws stand-ins, the check waits for assets, programs
+  and pipelines, then reopens the scene before starting the fixed take. The report records
+  the extra frames as `preload_frames`. Play scripts run once.
 
 - **Mode selection:**
   - *No GPU input/work change* (asset storage, UI, tools): skip render check; use `mirai capture`.

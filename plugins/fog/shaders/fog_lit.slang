@@ -75,6 +75,12 @@ float fog_rays_sun(uint3 id) {
 // changed this frame: what casts the shadows of the lights or of the sun it
 // traces.
 bool fog_rays_changed(uint3 id) {
+    // A neighbour can contribute even outside this block. With no traced sun
+    // and no scattering at the shadowed root, fog_rays writes zero everywhere.
+    if (!fog_sun_traced()) {
+        if (frame.light_nodes == 0u) return false;
+        if (!(light_nodes[0].scattering > 0.0)) return false;
+    }
     int3 last = int3(int2((fog.grid.xy + 1u) / 2u), int(fog.grid.z)) - 1;
     int3 low = int3((int2(id.xy) - 1) >> 1, int(id.z));
     [unroll]
@@ -167,7 +173,8 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     bool changed = (word & FOG_BLOCK_CHANGED) != 0u || fog_rays_changed(id);
     float3 light = render_units(c.glow);
     if (fog_sun_lights() && any(scattered > 0.0)) {
-        float traced = fog_rays_sun(id);
+        float traced = 1.0;
+        if (fog_sun_traced()) traced = fog_rays_sun(id);
         uint count = held && !changed ? 1u : FOG_SUN_POINTS;
         float3 sun = float3(0.0);
         [loop]

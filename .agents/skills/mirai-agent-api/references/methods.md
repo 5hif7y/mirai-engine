@@ -116,10 +116,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   `frame` interval (`rhi.timestamps_want(false)`), so Metal keeps the overlap that
   [pass times](../../mirai-rendering/references/frame-graph.md#statistics) give up. `gpu_ms`,
   percentiles, CPU zones, frame counts and late frames stay; per-pass times, `commands` and
-  `pressure` do not, and a live Profiler panel shows whole frames meanwhile. Compare it only with
-  another `frame_only` capture: the summary does not mark the mode.
+  `pressure` do not, and a live Profiler panel shows whole frames meanwhile. The summary records
+  `conditions.frame_only`. Comparisons require the same timing mode on both sides.
 - **Comparisons (`profile.save` / `profile.compare`):** baselines live under
-  `.mirai/profiles/baselines` (version 5). Any loss (`losses[]`) or mismatched scene/device/length/
+  `.mirai/profiles/baselines` (version 7). Any loss (`losses[]`) or mismatched scene/device/length/
   memory sampling yields `comparable:false` and `verdict:"Invalid"`. Verdict checks mean, longest
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;

@@ -782,6 +782,7 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     defer profile_capture_free(&c)
     context.allocator=context.temp_allocator
     c.memory=true
+    c.conditions.frame_only=true
     digest:=profile_digest(&c)
     digest.run={engine="abc",project="123",camera={position={9,8,7},fov_deg=30},tick_before=70}
     path,error:=profile_baseline_save(root,"before",digest)
@@ -791,7 +792,12 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     loaded,load_error:=profile_baseline_load(root,"before")
     if !testing.expect_value(t,load_error,"") {return}
     testing.expect_value(t,loaded.run,digest.run)
-    testing.expect(t,loaded.memory && loaded.version==PROFILE_BASELINE_VERSION)
+    testing.expect(t,loaded.memory && loaded.conditions.frame_only && loaded.version==PROFILE_BASELINE_VERSION)
+    detailed:=digest
+    detailed.conditions.frame_only=false
+    mismatch:=profile_compare(&loaded,&detailed,8)
+    testing.expect(t,!mismatch.comparable && mismatch.verdict==.Invalid && mismatch.mean_ms=={})
+    testing.expect(t,len(mismatch.differences)==1 && mismatch.differences[0].field=="frame_only" && mismatch.differences[0].blocking)
     plain:=digest
     plain.memory=false
     plain.mean_ms*=0.8

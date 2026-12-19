@@ -43,6 +43,7 @@ Profile_Conditions :: struct {
     debug:bool,
     write_checks:bool,   // MIRAI_CHECK_WRITES: every function of the loops checks what it writes
     validation:bool,     // of the graphics API
+    frame_only:bool,     // one GPU interval for the frame, without timing individual passes
     backend,device,device_type:string,
     mode:string,
     headless,manual:bool,
@@ -220,6 +221,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,frame_onl
     context.allocator=vmem.arena_allocator(&c.arena)
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
+    c.conditions.frame_only=frame_only
     c.run=profile_run(s)
     if !host.profile_start(s.app,frames,memory,frame_only) {
         profile_capture_free(c)

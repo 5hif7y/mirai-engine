@@ -245,21 +245,17 @@ shadow_receivers_air :: proc(p: ^Pass) -> bool {
 // alone: the squares the points of its surfaces read, by the depth of this
 // frame; those of the boxes of its glass and forward blends; and with
 // something lit through the air (shadow_receivers_air), those along its rays
-// below the top of what casts. Every square without the depth pyramid of this
-// frame, and with Renderer.sun_every_square.
+// below the top of what casts. False when the transient ring has no room
+// for them.
 @(private)
-shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) {
+shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	SIZE :: u64(abi.SHADOW_RECEIVER_WORDS * size_of(u32))
 	RAYS :: u64(abi.SHADOW_RECEIVER_RAYS * size_of(u32))
 	words: [abi.SHADOW_RECEIVER_RAYS]u32
 	for &entry in p.translucent {shadow_receivers_box(&words, maps, entry.box.min, entry.box.max)}
-	pipeline := r.pipelines[.Shadow_Receivers]
-	if r.sun_every_square || !p.pyramid || t.hiz_levels == 0 || pipeline == 0 || !upload_transient(r, cmd, words[:], r.shadow_receivers) {
-		rhi.cmd_fill_buffer(cmd, r.shadow_receivers, 0, SIZE, 0xFF)
-		return
-	}
+	if !upload_transient(r, cmd, words[:], r.shadow_receivers) {return false}
 	rhi.cmd_fill_buffer(cmd, r.shadow_receivers, RAYS, SIZE - RAYS, 0)
 	air := shadow_receivers_air(p)
 	low, high := scene_box(r)
@@ -269,13 +265,13 @@ shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) {
 		moved = max(moved, record.desc.reach + record.desc.sway * record.scale)
 	}
 	params := Receiver_Params{air = u32(air), level = min(SHADOW_RECEIVER_PYRAMID, t.hiz_levels - 1), top = high.y + moved + SHADOW_SUN_MARGIN if low.y <= high.y else math.F32_MAX}
-	rhi.cmd_bind_pipeline(cmd, pipeline)
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shadow_Receivers])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, r.shadow_receivers)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.hiz[p.current], i32(params.level))
 	rhi.cmd_dispatch(cmd, groups(t.width, 16), groups(t.height, 16))
-	if !air {return}
+	if !air {return true}
 	side := u32(2) << params.level
 	params.phase = 1
 	set_params(cmd, &params)
@@ -283,6 +279,7 @@ shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) {
 	params.phase = 2
 	set_params(cmd, &params)
 	rhi.cmd_dispatch(cmd, u32(len(maps)), 1)
+	return true
 }
 
 // Bridge two readback intervals after a spike. Multiple views and captures
@@ -353,7 +350,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	}
 	params.plane_count = shadow_caster_planes(p.frame.frustum, sun.direction, &params.planes)
 	rhi.cmd_timestamp(cmd, "shadow receivers")
-	shadow_receivers_record(p, maps[:a.levels])
+	if !shadow_receivers_record(p, maps[:a.levels]) {set_error(r, "transient ring exhausted with the receivers of the shadow maps"); return true}
 	rhi.cmd_timestamp(cmd, "shadow cull")
 	bind :: proc(p: ^Pass, pipeline: Pipeline_Id, params: ^Shadow_Params) {
 		r, cmd := p.r, p.cmd

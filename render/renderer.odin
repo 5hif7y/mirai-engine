@@ -799,7 +799,6 @@ Renderer :: struct {
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,
 	main_pipeline:   Render_Pipeline_Handle, // of the views of the window in the next frame; 0: Full
 	direct_every:    bool, // direct_maps.comp lists every tile for the passes after it, the work the tests compare its lists with
-	sun_every_square: bool, // every square of every sun level counts as read, as before receivers were marked (MIRAI_SUN_RECEIVERS=0 at init, to measure against)
 	antialiasing:    [ANTIALIASING_CAPACITY]Antialiasing_Desc, // the techniques extensions offer for the next frame
 	antialiasing_count: int,
 	antialiasing_offered: [ANTIALIASING_CAPACITY]Antialiasing_Desc, // those they offered for the last frame
@@ -862,7 +861,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	scene_ready := scene_init(r)
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
-	r.sun_every_square = os.get_env("MIRAI_SUN_RECEIVERS", context.temp_allocator) == "0"
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
 	r.later = desc.later

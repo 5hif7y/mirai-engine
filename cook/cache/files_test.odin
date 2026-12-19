@@ -27,7 +27,9 @@ an_entry_gives_back_its_files_by_name_and_as_files :: proc(t:^testing.T) {
     big:=make([]u8,3*store.CHUNK_MAX+17,context.temp_allocator)
     for &b,i in big {b=u8(i*31>>3)}
     small:=transmute([]u8)string("entry")
-    testing.expect(t,entry_put(&writer,"libs","lib-a",{{"binary",big},{"symbols",small},{"empty",nil}}))
+    // A ref only moves forward in time: the stale ones are written stale.
+    long_ago:=time.time_add(time.now(),-2*store.CACHE_TOUCH)
+    testing.expect(t,entry_put(&writer,"libs","lib-a",{{"binary",big},{"symbols",small},{"empty",nil}},long_ago))
     testing.expect(t,!entry_put(&writer,"libs","Not A Ref",{{"binary",small}}),"a name the store refuses")
     testing.expect(t,!entry_put(&writer,"libs","lib-none",{}),"an entry of no file")
 
@@ -53,15 +55,8 @@ an_entry_gives_back_its_files_by_name_and_as_files :: proc(t:^testing.T) {
     testing.expect(t,!os.exists(fmt.tprintf("%s/missing.so",folder)),"nothing is left of a write that failed")
 
     // The last set or read first; a read sets a stale ref again, in touched when given.
-    long_ago:=time.time_add(time.now(),-2*store.CACHE_TOUCH)
-    testing.expect(t,entry_put(&writer,"libs","lib-b",{{"binary",small}}))
+    testing.expect(t,entry_put(&writer,"libs","lib-b",{{"binary",small}},time.time_add(long_ago,time.Second)))
     testing.expect(t,entry_put(&writer,"libs","other-c",{{"binary",small}}))
-    namespace:[store.NAME_MAX]u8
-    for name in ([]string{"lib-a","lib-b"}) {
-        hash,_:=store.ref_get(&writer,folder_namespace("libs",&namespace),name)
-        at:=time.time_add(long_ago,time.Second) if name=="lib-b" else long_ago
-        testing.expect_value(t,store.ref_set(&writer,folder_namespace("libs",&namespace),name,hash,at),store.Error.None)
-    }
     listed:=entries_of(&reader,"libs","lib-")
     testing.expectf(t,len(listed)==2 && listed[0].name=="lib-b" && listed[1].name=="lib-a","%v",listed)
     stale,stale_found:=entry_open(&reader,"libs","lib-a")

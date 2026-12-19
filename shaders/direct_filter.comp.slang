@@ -155,31 +155,40 @@ float3 filter_light(Pixel pixel, Shading s, float3 normal, float3 open, float pa
     // The light that got there, which the lights without shadows err against.
     float known = luminance(open) * part;
     float cosine = dot(s.normal, frame.sun_direction.xyz);
+    bool sun_on = frame.sun_direction.w > 0.5;
+    float3 sunlight = sun_on ? sun_light(pixel.position) : float3(0.0);
+    bool through = !MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s);
     float front_seen = sun;
     bool front_sampled = sun >= 0.0;
+    // How much of the sun its front sees, before what the media let through
+    // of it: where it sees none and lets none through, the beam goes unread.
+    bool facing = sun_on && cosine > 0.0 && luminance(sunlight) > 0.0;
+    if (facing) {
+        // Where no point of its surface tells, its map does, as it tells the points.
+        if (!front_sampled) {
+            front_seen = sun_shadow_seen(pixel.position, normal, false);
+            front_sampled = true;
+        }
+        visible = (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
+    }
     // What reaches the pixel of the sun through the bodies of media: of its beam, and what water scatters
     // ahead of it that comes down around the pixel, which no shadow takes (on a surface facing up).
-    Sun_Through through_media = sun_through(pixel.position);
-    float3 sunlight = frame.sun_direction.w > 0.5 ? sun_light(pixel.position) : float3(0.0);
+    Sun_Through through_media = (Sun_Through)0;
+    if (sun_on) through_media = sun_through(pixel.position, true, true, visible > 0.0 || through);
     float3 down = sunlight * (max(frame.sun_direction.y, 0.0) * through_media.down);
     light += s.diffuse * down;
     lambert += down;
-    if (frame.sun_direction.w > 0.5 && cosine > 0.0) {
+    if (facing) {
         float3 irradiance = sunlight * through_media.beam * cosine;
         if (luminance(irradiance) > 0.0) {
-            // Where no point of its surface tells, its map does, as it tells the points.
-            if (!front_sampled) {
-                front_seen = sun_shadow_seen(pixel.position, normal, false);
-                front_sampled = true;
-            }
-            visible = (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
             irradiance *= visible;
             if (visible > 0.0) light += irradiance * shading_response(s, frame.sun_direction.xyz);
             lambert += irradiance;
             known += luminance(irradiance);
+        } else {
+            visible = 0.0;
         }
     }
-    bool through = !MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s);
     if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
         uint list = grid_lights(pixel.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
         // One walk in the source, run again for the reflector and for the

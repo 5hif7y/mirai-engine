@@ -296,8 +296,9 @@ void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular
     light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
 }
 // The same from what light_contribution gave the point: the irradiance, the
-// direction and the distance.
-void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction, float distance, out float3 diffuse, out float3 specular) {
+// direction and the distance. Undamped: a point of a medium takes the phase of
+// its anisotropy whole however near, as group_radiance_of gives it.
+void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction, float distance, out float3 diffuse, out float3 specular, bool damped = true) {
     diffuse = float3(0.0);
     specular = float3(0.0);
     if (!(luminance(irradiance) > 0.0)) return;
@@ -307,7 +308,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
 #else
     if (s.medium) {
         // A froxel close to a light subtends a wide angle from it: damp anisotropy toward isotropic.
-        float g = media_distance_bias_sqr > 0.0 ? s.anisotropy * distance * rsqrt(distance * distance + media_distance_bias_sqr) : s.anisotropy;
+        float g = damped && media_distance_bias_sqr > 0.0 ? s.anisotropy * distance * rsqrt(distance * distance + media_distance_bias_sqr) : s.anisotropy;
         diffuse = irradiance * media_phase(dot(-s.view, direction), g);
         return;
     }
@@ -839,23 +840,39 @@ float3 group_radiance(Light_Node node, Shading s, out float doubt) {
     float3 direction;
     float distance;
     float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
-    // A group can deliver the right irradiance but scatter it at the wrong
-    // angle. Bound the relative slope of the Henyey-Greenstein phase by
-    // 3 |g| / (1 - g²) per radian, over the angular spread of the group.
-    if (s.medium) {
-        float g = abs(s.anisotropy);
-        float angular = node.spread / max(distance, 1e-6);
-        doubt += luminance(irradiance) * angular * (3.0 * g / max(1.0 - g*g, 1e-4));
-    }
+    doubt += group_phase_doubt(node, s, irradiance, distance);
     return group_radiance_of(node, s, irradiance, direction, distance);
+}
+// A group can deliver the right irradiance but scatter it at the wrong
+// angle. Bound the relative slope of the Henyey-Greenstein phase by
+// 3 |g| / (1 - g²) per radian, over the angular spread of the group.
+float group_phase_doubt(Light_Node node, Shading s, float3 irradiance, float distance) {
+    if (!s.medium) return 0.0;
+    float g = abs(s.anisotropy);
+    float angular = node.spread / max(distance, 1e-6);
+    return luminance(irradiance) * angular * (3.0 * g / max(1.0 - g*g, 1e-4));
+}
+// The curvature correction of the irradiance of a group: it holds while the
+// point lies outside the group; an un-opened group left by a cut walk must
+// not diverge near its center.
+float group_bent(Light_Node node, float distance) {
+    float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
+    return 1.0 + bend * bend;
+}
+// A group as the one sphere of light it stands for, for light_lobes_of
+// (undamped), with its irradiance by group_bent: the radiance of
+// group_radiance_of.
+Light group_sphere(Light_Node node) {
+    Light light = (Light)0;
+    light.position_range = float4(node.center_radius.xyz, node.power_reach.w);
+    light.direction_cone.w = LIGHT_POINT;
+    light.size.x = node.spread;
+    return light;
 }
 // The same from what group_contribution gave the point.
 float3 group_radiance_of(Light_Node node, Shading s, float3 irradiance, float3 direction, float distance) {
     if (!(luminance(irradiance) > 0.0)) return float3(0.0);
-    // The curvature correction holds while the point lies outside the group;
-    // an un-opened group left by a cut walk must not diverge near its center.
-    float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
-    irradiance *= (1.0 + bend * bend) * medium_through(s.position, direction, distance);
+    irradiance *= group_bent(node, distance) * medium_through(s.position, direction, distance);
     return irradiance * light_response(s, direction, distance, node.spread);
 }
 

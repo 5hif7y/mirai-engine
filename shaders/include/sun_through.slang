@@ -177,7 +177,9 @@ struct Sun_Through {
 // there) is where its surface is, and a point of a medium under the mean
 // surface.
 // patterned: with the pattern. surface: of a surface, not of a medium.
-Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true) {
+// beam: with the beam; without it, only what comes down, so the pattern goes
+// unread and a point in a dry room walks no way to the sun.
+Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true, bool beam = true) {
     Sun_Through r;
     float3 sun = frame.sun_direction.xyz;
     r.beam = float3(1.0);
@@ -204,7 +206,8 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
             break;
         }
     }
-    if (held < 0) return r;
+    if (held < 0 || (!beam && media_dry(frame.media.bodies[held]))) return r;
+    patterned = patterned && beam;
     // Bent by the top of the body, or of the first wet body over a dry room.
     float ior = frame.media.bodies[held].surface.w;
     for (uint i = 0u; i < count && !(ior > 0.0); i++) ior = frame.media.bodies[i].surface.w;

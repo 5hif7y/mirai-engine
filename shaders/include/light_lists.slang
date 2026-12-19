@@ -64,10 +64,12 @@ uint grid_lights(float3 position, float4 origin, uint3 size) {
 
 // shadowless_tree_lighting from the list that starts at word `first`, of a
 // cell that holds the point and its normal: the same light, with no walk. The
-// estimate takes every node in one pass, which also takes the light of each
-// node whose share does not wait for the estimate: one that stands with no
-// group that may open over it. A second pass takes the others, where there
-// are any.
+// first pass takes every node of the estimate, and the light of each node
+// whose share does not wait for it: one that stands with no group that may
+// open over it. A second pass takes the others, where there are any. Both
+// passes are one loop, and a light and a group one sphere of light
+// (group_sphere) its response takes in one place, so the driver keeps one
+// copy of it and lanes on lights and lanes on groups take it together.
 float3 light_list_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
     if (frame.shadowless_lights == 0u) return float3(0.0);
     uint count = light_grid_word(first);
@@ -79,65 +81,79 @@ float3 light_list_lighting(Shading s, float known, uint first, uint share = LIGH
     float3 result = float3(0.0);
     uint waiting = 0u;
     const uint SETTLED = LIGHT_ENTRY_IN | LIGHT_ENTRY_STANDS;
+    // A point of a medium takes a light near it as light_lobes does.
+    float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
+    float soft_fade = s.medium ? media_soft_fade : 0.0;
     [loop]
-    for (uint i = 0u; i < count; i++) {
-        uint entry = light_grid_word(first + 1u + i);
-        uint rough = entry >> LIGHT_ENTRY_ROUGH;
-        bool settled = (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
-        if ((entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
-        bool estimated = (rough & LIGHT_ENTRY_IN) != 0u;
-        uint under = rough & LIGHT_ENTRY_UNDER;
-        float weight = !estimated ? 0.0 : under > 0u ? shares[under - 1u] : 1.0;
-        float opened = 0.0;
-        uint at = entry >> LIGHT_ENTRY_NODE;
-        if ((weight > 0.0 || settled) && at < frame.light_nodes) {
-            Light_Node node = light_nodes[at];
-            float distance_squared;
-            if (node_reaches(node, s.position, s.normal, distance_squared, share)) {
-                float shared = node_share(node, share);
-                float3 direction;
-                float distance;
-                if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
-                    Light light = lights[node.child];
-                    // A point of a medium takes a light near it as light_lobes does.
-                    float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
-                    float soft_fade = s.medium ? media_soft_fade : 0.0;
-                    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
-                    // The estimate of the walks takes the image of a light at its finest level.
-                    float3 estimated = light_projects(light) ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
-                    total += luminance(estimated) * (weight * shared);
-                    if (settled) {
-                        float3 diffuse, specular;
-                        light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
-                        result += (diffuse + specular) * shared;
+    for (uint pass = 0u; pass < 2u; pass++) {
+        bool estimating = pass == 0u;
+        if (!estimating) {
+            if (waiting == 0u) break;
+            total = max(total, 1e-8);
+        }
+        [loop]
+        for (uint i = 0u; i < count; i++) {
+            uint entry = light_grid_word(first + 1u + i);
+            bool settled = (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
+            // The field of the walk this pass follows: the estimate, then the light.
+            uint field = estimating ? entry >> LIGHT_ENTRY_ROUGH : entry;
+            bool listed = (field & LIGHT_ENTRY_IN) != 0u;
+            if (estimating) {
+                if ((entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
+            } else if (!listed || settled) {
+                continue;
+            }
+            // Whether this pass takes its light.
+            bool lit = !estimating || settled;
+            uint under = field & LIGHT_ENTRY_UNDER;
+            float weight = !listed ? 0.0 : under > 0u ? shares[under - 1u] : 1.0;
+            float opened = 0.0;
+            uint at = entry >> LIGHT_ENTRY_NODE;
+            if ((weight > 0.0 || (estimating && settled)) && at < frame.light_nodes) {
+                Light_Node node = light_nodes[at];
+                float distance_squared;
+                if (node_reaches(node, s.position, s.normal, distance_squared, share)) {
+                    float shared = node_share(node, share);
+                    bool leaf = (node.flags & LIGHT_NODE_LEAF) != 0u;
+                    Light light = (Light)0;
+                    float3 irradiance = float3(0.0), direction = float3(0.0);
+                    float distance = 0.0;
+                    float scale = estimating ? shared : weight * shared;
+                    if (leaf) {
+                        light = lights[node.child];
+                        bool projects = light_projects(light);
+                        if (lit || !projects) irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
+                        if (estimating && weight > 0.0) {
+                            // The estimate of the walks takes the image of a light at its finest level.
+                            float3 estimated = projects ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
+                            total += luminance(estimated) * (weight * shared);
+                        }
+                    } else {
+                        bool stands = (field & LIGHT_ENTRY_STANDS) != 0u;
+                        if (!stands && weight > 0.0) opened = estimating ? estimate_opened(node, distance_squared) : smoothstep(GROUP_NEAR, GROUP_INSIDE, node.center_radius.w * rsqrt(max(distance_squared, 1e-12)));
+                        if (opened < 1.0 || (estimating && settled)) {
+                            float doubt;
+                            irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
+                            if (estimating) {
+                                total += luminance(irradiance) * (weight * (1.0 - opened) * shared);
+                            } else {
+                                doubt += group_phase_doubt(node, s, irradiance, distance);
+                                if (!stands) opened = max(opened, smoothstep(LIGHTS_GROUPED, LIGHTS_OPENED, doubt / total));
+                                scale *= 1.0 - opened;
+                            }
+                            irradiance *= group_bent(node, distance);
+                            light = group_sphere(node);
+                        }
                     }
-                } else {
-                    if ((rough & LIGHT_ENTRY_STANDS) == 0u) opened = estimate_opened(node, distance_squared);
-                    if (opened < 1.0 || settled) {
-                        float doubt;
-                        float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
-                        total += luminance(irradiance) * (weight * (1.0 - opened) * shared);
-                        if (settled) result += group_radiance_of(node, s, irradiance, direction, distance) * shared;
+                    if (lit) {
+                        float3 diffuse, specular;
+                        light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular, leaf);
+                        result += (diffuse + specular) * scale;
                     }
                 }
             }
+            if (listed) shares[under] = weight * opened;
         }
-        if (estimated) shares[under] = weight * opened;
-    }
-    if (waiting == 0u) return result;
-    total = max(total, 1e-8);
-    for (uint i = 0u; i < count; i++) {
-        uint entry = light_grid_word(first + 1u + i);
-        if ((entry & LIGHT_ENTRY_IN) == 0u || (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED) continue;
-        uint under = entry & LIGHT_ENTRY_UNDER;
-        float weight = under > 0u ? shares[under - 1u] : 1.0;
-        float opened = 0.0;
-        uint at = entry >> LIGHT_ENTRY_NODE;
-        if (weight > 0.0 && at < frame.light_nodes) {
-            float distance_squared;
-            result += weight * local_node(light_nodes[at], s, total, share, (entry & LIGHT_ENTRY_STANDS) != 0u, opened, distance_squared);
-        }
-        shares[under] = weight * opened;
     }
     return result;
 }

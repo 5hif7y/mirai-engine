@@ -603,6 +603,11 @@ session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock
 // otherwise a folder of its own, whichever of both it was before. folder is
 // only read; problem says what failed.
 session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:string) {
+    // The source may be open. Only the destination is written, even before a migration.
+    writer,taken,holder,failed:=workspace.lock_take(workspace.writer_path(copy),"mirai project copy")
+    if failed {return fmt.tprintf("cannot create the workspace lock in %s",copy)}
+    if !taken {return fmt.tprintf("the project copy %s is in use by %s",copy,holder)}
+    defer workspace.lock_release(&writer)
     fresh:=!os.is_file(project.path(copy,project.PROJECT_FILE,allocator=context.temp_allocator))
     if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
     assets:=project.FOLDER_NAMES[.Assets]

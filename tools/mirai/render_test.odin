@@ -192,6 +192,15 @@ render_projects_follow_the_checkout_only_when_inside_it :: proc(t:^testing.T) {
     game:=join(folder,"engine-games","Dreamscape")
     id,inside:=measure_project_path(root,game)
     testing.expect(t,!inside && id==game)
+    if !testing.expect(t,base.make_directory_all(game)==nil) {return}
+    for checkout in ([]string{game,join(game,"assets"),root}) {
+        _,built:=render_other_checkout("base",checkout,id,false)
+        testing.expect(t,!built && !os.exists(join(checkout,".mirai")))
+    }
+    if !testing.expect(t,base.make_directory_all(join(root,"tools","mirai"))==nil) {return}
+    for name in ([2]string{"AGENTS.md","mirai"}) {testing.expect(t,os.write_entire_file(join(root,name),"")==nil)}
+    testing.expect_value(t,measure_checkout_problem(root,game),"")
+    testing.expect(t,measure_checkout_problem(root,game,root)!="")
     id,inside=measure_project_path(root,join(root,"templates","game"))
     testing.expect(t,inside && id=="templates/game")
 }
@@ -525,12 +534,14 @@ render_plan_moved_opens_a_moved_scene_where_the_base_has_it :: proc(t:^testing.T
 // flag is opened without it.
 @(test)
 headless_command_asks_for_native_resolution_only_when_told :: proc(t:^testing.T) {
-    native:=headless_command("editor","demo",7990,{1440,900},100)
+    native:=headless_command("editor","demo","base",7990,{1440,900},100)
+    args:=strings.join(native[:]," ",context.temp_allocator)
+    testing.expect(t,strings.contains(args," --engine base "),args)
     testing.expect(t,slice.contains(native[:],"--native-resolution") && slice.contains(native[:],"--headless"),strings.join(native[:]," ",context.temp_allocator))
-    older:=headless_command("editor","demo",7990,{1440,900},0)
+    older:=headless_command("editor","demo","base",7990,{1440,900},0)
     testing.expect(t,!slice.contains(older[:],"--native-resolution"))
     testing.expect_value(t,len(native),len(older)+1)
-    scaled:=headless_command("editor","demo",7990,{1440,900},67)
+    scaled:=headless_command("editor","demo","base",7990,{1440,900},67)
     testing.expect_value(t,strings.join(scaled[len(older):]," ",context.temp_allocator),"--render-scale 67")
 }
 

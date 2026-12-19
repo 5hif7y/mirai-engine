@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -305,6 +306,9 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     }
     files:=[]string{project.PROJECT_FILE,"game/game.odin","assets/a.scene","assets/old.tex",".mirai/api.json",".mirai/editor.dll"}
     for file in files {write(t,folder,file,file)}
+    original,held,_,_:=workspace.lock_take(workspace.writer_path(folder),"editor of the project")
+    if !testing.expect(t,held) {return}
+    defer workspace.lock_release(&original)
     before:=listing(folder)
 
     copies:=[2]string{bench_copy(head,folder),bench_copy(base_checkout,folder)}
@@ -327,6 +331,14 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     write(t,folder,".mirai/build/editor.stamp","built against the engine of the user")
     testing.expect(t,os.remove(project.path(folder,"assets/old.tex"))==nil)
     changed:=listing(folder)
+    {
+        editor,taken,_,_:=workspace.lock_take(workspace.writer_path(copies[0]),"editor of the copy")
+        if !testing.expect(t,taken) {return}
+        defer workspace.lock_release(&editor)
+        testing.expect(t,session_mirror(folder,copies[0])!="")
+        testing.expect_value(t,read(copies[0],"assets/a.scene"),"assets/a.scene")
+        testing.expect_value(t,read(copies[0],"assets/old.tex"),"assets/old.tex")
+    }
     for copy in copies {
         if !testing.expect_value(t,session_mirror(folder,copy),"") {return}
         testing.expect_value(t,read(copy,"assets/a.scene"),"edited")

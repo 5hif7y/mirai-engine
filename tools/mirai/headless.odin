@@ -9,6 +9,12 @@ import "mirai:editor/api"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
+// A measurement needs the compiled stages even when the editor can open without them.
+measure_build_editor :: proc(root,folder:string,mode:Build_Mode) -> int {
+    code,_,shaders_failed:=build_project(root,.Editor,{folder},mode)
+    return code!=0?code:shaders_failed?1:0
+}
+
 // An editor that mirai bench or mirai render opens headless to measure, and
 // closes. tool and label name it in messages.
 Headless_Editor :: struct {
@@ -29,9 +35,12 @@ HEADLESS_EDITOR_USAGE :: 2
 // (--native-resolution), 0 what the settings say. An editor older than
 // --native-resolution draws at its default, Native, and refuses it
 // (headless_open).
-headless_command :: proc(editor,project:string,port:int,size:[2]int,scale:int) -> [dynamic]string {
+headless_command :: proc(editor,project,checkout:string,port:int,size:[2]int,scale:int) -> [dynamic]string {
     command:=make([dynamic]string,context.temp_allocator)
-    append(&command,editor,"--project",project,"--headless","--api-port",fmt.tprintf("%d",port),"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y))
+    // Otherwise the caller's MIRAI_ROOT overrides the checkout of the editor.
+    append(&command,editor,"--project",project,"--engine",checkout,"--headless")
+    append(&command,"--api-port",fmt.tprintf("%d",port),"--width",fmt.tprintf("%d",size.x),
+           "--height",fmt.tprintf("%d",size.y))
     switch {
     case scale>=100: append(&command,"--native-resolution")
     case scale>0:    append(&command,"--render-scale",fmt.tprintf("%d",scale))
@@ -55,7 +64,7 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
         if !turned {return false}
     }
     defer workspace.lock_release(&turn)
-    command:=headless_command(editor,project,port^,size,scale)
+    command:=headless_command(editor,project,checkout,port^,size,scale)
     append(&command,..gpu_turn_args(&turn))
     process,error:=detached_logged(command[:],log,checkout,gpu_turn_inherit(&turn))
     if error!=nil {fmt.eprintfln("mirai %s: could not open %s: %v",tool,editor,error);return false}

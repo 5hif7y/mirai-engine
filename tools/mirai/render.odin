@@ -306,7 +306,7 @@ render_check :: proc(root:string,args:[]string) -> int {
             if problem:=bench_mirror(root,folder,head.project,head=true);problem!="" {fmt.eprintfln("mirai render: %s",problem);return 1}
         }
         mode:=Build_Mode.Release if o.release else .Dev
-        if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
+        if code:=measure_build_editor(root,head.project,mode);code!=0 {return code}
         head.editor=project_engine_paths(root,head.project,mode).editor_program
     }
     // A commit identifies the base assets only for a project in that tree.
@@ -332,7 +332,7 @@ render_check :: proc(root:string,args:[]string) -> int {
         }
     case os.is_dir(o.base):
         prepared:bool
-        base_target,prepared=render_other_checkout("base",project.path_absolute(o.base),relative,o.release)
+        base_target,prepared=render_other_checkout("base",project.path_absolute(o.base),relative,o.release,other=head.checkout)
         if !prepared {return 1}
     case:
         commit,resolved,same:=render_base_resolve(root,o.base)
@@ -845,10 +845,13 @@ render_base_prepare :: proc(root,ref,relative:string,release:=false) -> (target:
 // An existing checkout may already have built its own project. External
 // assets move independently of the checkout. Give that build its own copy,
 // in its source format, even if the head migrates its copy.
-@(private="file")
-render_other_checkout :: proc(name,checkout,id:string,release:bool,what:="") -> (target:Render_Target,ok:bool) {
+render_other_checkout :: proc(name,checkout,id:string,release:bool,what:="",other:="") -> (target:Render_Target,ok:bool) {
     target.name,target.checkout=name,checkout
     if filepath.is_abs(id) {
+        if problem:=measure_checkout_problem(checkout,id,other);problem!="" {
+            fmt.eprintfln("mirai render: %s",problem)
+            return
+        }
         target.project=bench_copy(checkout,id)
         if problem:=session_mirror(id,target.project);problem!="" {fmt.eprintfln("mirai render: %s",problem);return}
     } else {
@@ -859,7 +862,7 @@ render_other_checkout :: proc(name,checkout,id:string,release:bool,what:="") -> 
             return target,target.editor!=""
         }
     }
-    target.editor,ok=render_base_build(checkout,what if what!="" else checkout,target.project,release)
+    target.editor,ok=render_base_build(checkout,what if what!="" else checkout,target.project,release,migrate_copy=name=="head" && filepath.is_abs(id))
     return
 }
 
@@ -887,7 +890,7 @@ render_base_checkout :: proc(root,ref:string) -> (folder,commit:string,ok,same:b
 // The editor of the checkout at folder, with the project at project (relative
 // to it, or absolute) built by the checkout's own tool in the mode of the
 // check: it rebuilds nothing that is current. what names the checkout.
-render_base_build :: proc(folder,what,project_folder:string,release:=false) -> (editor:string,ok:bool) {
+render_base_build :: proc(folder,what,project_folder:string,release:=false,migrate_copy:=false) -> (editor:string,ok:bool) {
     launcher:=join(folder,"mirai")
     if !os.is_file(launcher) {
         fmt.eprintfln("mirai render: %s has no ./mirai; build it by hand and pass its report or its checkout (--checkout)",what)
@@ -896,6 +899,7 @@ render_base_build :: proc(folder,what,project_folder:string,release:=false) -> (
     shell,_:=shell_executable()
     fmt.eprintfln("mirai render: building %s in %s",what,folder)
     slashed,_:=strings.replace_all(launcher,"\\","/",context.temp_allocator)
+    if migrate_copy && run(folder,{shell,slashed,"migrate",project_folder})!=0 {return}
     if run(folder,{shell,slashed,"build","editor",project_folder,"--release"} if release else {shell,slashed,"build","editor",project_folder})!=0 {fmt.eprintfln("mirai render: could not build the editor of %s",what);return}
     editor=render_editor_program(folder,release)
     return editor,editor!=""

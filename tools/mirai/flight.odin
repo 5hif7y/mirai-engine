@@ -660,7 +660,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     scratch_sweep_say(folder,"bench")
     copy,copy_lock,copy_problem:=session_copy(folder,read_only_assets=true)
     if copy_problem!="" {fmt.eprintfln("mirai bench: %s",copy_problem);return 1}
-    if code,_,_:=build_project(root,.Editor,{copy},mode);code!=0 {
+    if code:=measure_build_editor(root,copy,mode);code!=0 {
         workspace.lock_release(&copy_lock)
         session_copy_remove(copy,"bench flight")
         return code

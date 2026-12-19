@@ -280,7 +280,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     report:=Bench_Report{release=o.release,project=relative,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,scale=o.scale,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
     head:=Bench_Build{name="head",checkout=root,project=bench_copy(root,folder)}
     if problem:=bench_mirror(root,folder,head.project,head=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
-    if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
+    if code:=measure_build_editor(root,head.project,mode);code!=0 {return code}
     head.editor=project_engine_paths(root,head.project,mode).editor_program
     base:=Bench_Build{name="base",checkout=project.path_absolute(o.base)}
     what:=base.checkout
@@ -293,7 +293,11 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     }
     base.project=join(base.checkout,relative) if inside else bench_copy(base.checkout,folder)
     if !inside {
-        if problem:=bench_mirror(root,folder,base.project,head=false);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+        if problem:=measure_checkout_problem(base.checkout,folder,head.checkout);problem!="" {
+            fmt.eprintfln("mirai bench: %s",problem)
+            return 2
+        }
+        if problem:=bench_mirror(base.checkout,folder,base.project,head=false);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     }
     built:bool
     if base.editor,built=render_base_build(base.checkout,what,base.project,o.release);!built {return 1}
@@ -404,6 +408,18 @@ measure_project_path :: proc(root,folder:string) -> (name:string,inside:bool) {
     if error!=nil {return folder,false}
     relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
     return relative,true
+}
+
+// Check the destination before creating anything. A mistaken --base . can name the game.
+measure_checkout_problem :: proc(checkout,game:string,other:="") -> string {
+    if project.path_same(checkout,other) {return "the two builds need separate checkouts for their project copies"}
+    if project.path_same(checkout,game) || path_inside(checkout,game) {
+        return "the engine checkout cannot be the game or a folder inside it"
+    }
+    if !project.engine_root_is(checkout) || !os.is_file(join(checkout,"mirai")) {
+        return fmt.tprintf("%s is not an engine checkout with a mirai launcher",checkout)
+    }
+    return ""
 }
 
 // Brings the project at folder into the copy that an engine measures. The

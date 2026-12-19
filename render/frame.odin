@@ -92,7 +92,8 @@ Pass :: struct {
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
-	draw, draw_forward, draw_glass, draw_overlays: bool,
+	draw, draw_forward, draw_glass, draw_overlays: bool, // draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
+	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	translucent_drawn: bool,    // their indirect draws are written (translucent_draws_record)
 	glass_material_layers: bool,
@@ -100,6 +101,7 @@ Pass :: struct {
 	forward_material_layers: bool, // a forward blend in sight has material layers
 	forward_additive: bool,        // a forward blend in sight is additive and writes the reactive target
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
+	glass_layers: int,          // the layers of glass it draws (glass_layer_count)
 	blend:   bool,       // the view runs the Blend stage of extensions
 	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded

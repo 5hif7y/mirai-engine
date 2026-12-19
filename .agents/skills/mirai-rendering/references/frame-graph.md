@@ -39,8 +39,8 @@ omit or interleave stages.
    glass is visible).
 9. **overlay:** Up to 4 Surface materials/instance over opaque/masked (depth-equal, no write, out
    of BVH/TLAS).
-10. **translucent:** Peels nearest glass layers; draws forward blends + overflow glass back-to-front
-    (additive feeds `Targets.reactive`).
+10. **translucent:** Peels the nearest layers of glass and lit blends; draws additive blends and
+    overflow (past the layers) back-to-front (additive feeds `Targets.reactive`).
 11. After rear `Blend`, shade [glass](materials.md#glass) layers back-to-front. Run front
     `Lit`, integrate the eye path in `glass_inside`, then run front `Blend`. With no layers,
     `glass_inside` preserves the fog already integrated over the path. Distortion uses

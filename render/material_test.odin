@@ -1677,8 +1677,9 @@ material_blend_shows_the_scene_through_and_casts_no_shadow :: proc(t: ^testing.T
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// An additive surface adds its light to the scene behind it by its opacity
-// and hides none of it, lit or unlit: it is out of the G-buffer and casts no
+// An additive surface adds its emission to the scene behind it by its
+// opacity and hides none of it: the lights of the scene do not light it, so
+// one without emission adds nothing. It is out of the G-buffer and casts no
 // shadow, lets no light through as glass and marks its coverage for TAA.
 @(test)
 material_additive_adds_light_and_hides_nothing :: proc(t: ^testing.T) {
@@ -1710,7 +1711,7 @@ material_additive_adds_light_and_hides_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, bare.r > 40 && bare.r < 200, "the floor is lit below white: %v", bare)
 
 	Case :: struct {mode: asset.Alpha_Mode, row: Material_Handle, adds: [3]bool}
-	cases := [?]Case{{.Additive, 1, {false, true, false}}, {.Additive, 2, {true, false, false}}, {.Blend, 1, {false, true, false}}}
+	cases := [?]Case{{.Additive, 1, {false, true, false}}, {.Additive, 2, {false, false, false}}, {.Blend, 1, {false, true, false}}}
 	for c in cases {
 		glow.alpha_mode, lit.alpha_mode = c.mode, c.mode
 		materials_set(r, {glow, lit})

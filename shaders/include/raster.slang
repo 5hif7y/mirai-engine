@@ -129,12 +129,20 @@ bool fragment_blended(Raster_Input input, Material m) {
     return material_blended(m) && (back || !raster_back(input));
 }
 
-bool fragment_forward(Raster_Input input, Material m, bool overflow) {
-    return fragment_blended(input, m) && (m.transmission > 0.0) == overflow;
+// Whether the glass layers draw a blended material: glass, and the lit blends
+// where blends (MIRAI_BLENDS_LAYERED of the stages that draw them) says they do.
+bool material_layered(Material m, bool blends) {
+    return m.transmission > 0.0 || blends && m.alpha_mode == ALPHA_BLEND;
 }
 
-bool fragment_forward(Raster_Input input, Material m, float opaque, bool overflow) {
-    return fragment_forward(input, m, overflow)
+// Whether a pass of the forward blends draws a fragment: of what the layers
+// draw, those past them (overflow), else the others.
+bool fragment_forward(Raster_Input input, Material m, bool overflow, bool blends) {
+    return fragment_blended(input, m) && material_layered(m, blends) == overflow;
+}
+
+bool fragment_forward(Raster_Input input, Material m, float opaque, bool overflow, bool blends) {
+    return fragment_forward(input, m, overflow, blends)
         && (depth_empty(opaque) || fragment_depth(input) < depth_distance(opaque));
 }
 

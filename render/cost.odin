@@ -166,6 +166,11 @@ translucent_no_rays :: proc "contextless" (local: bool, sun: f32, levels: u32) -
 // drawn. Those of translucent.frag take the constants that spare work:
 // unlayered where nothing in sight they draw has layers, unlisted where the
 // frame has no shadowless lights, and quiet off a program's feedback turn.
+// Where the layers draw the lit blends (Renderer.blends_forward false), the
+// forward blends are additive and take the stage itself, which sends their
+// emission alone, and what lies past the layers the variant lit alone, made
+// when a frame first needs it: until then they send their emission alone,
+// and those of a program are drawn as their rows until its own is made.
 @(private)
 translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]Translucent_Stage) {
 	r := p.r
@@ -189,10 +194,16 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]T
 	if overflow {
 		filter := &r.pipelines[.Glass_Filter]
 		stages[0] = {filter, filter, filter}
-		stages[1] = spared(r, id, p.glass_material_layers, fewer)
+		if r.blends_forward {stages[1] = spared(r, id, p.glass_material_layers, fewer)} else {
+			lit := pipeline_of(r, id, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT})
+			stages[1] = {lit, lit, lit}
+		}
 	}
-	if p.draw_forward {
+	if p.draw_forward && r.blends_forward {
 		stages[2] = spared(r, id, p.forward_material_layers, fewer)
+	} else if p.draw_forward {
+		emission := pipeline_of(r, id)
+		stages[2] = {emission, emission, emission}
 	}
 	return
 }

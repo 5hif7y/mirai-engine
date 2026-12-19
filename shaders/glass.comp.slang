@@ -111,6 +111,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float4 normal = layer_normal.Load(int3(p, 0));
     uint2 ids = layer_ids.Load(int3(p, 0));
     Material m = material_row(ids.x, material_values_of(ids.y));
+    if (glass_composed_here(m)) return;
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
     if ((gbuffer_bits_unpack(normal) & GBUFFER_GLASS_EXIT) != 0u) {
         out_color[p] = float4(finite_or_zero(glass_leave(p, uv, depth, g, m, ids.y)), 1.0);

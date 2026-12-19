@@ -78,10 +78,12 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. `direct_filter` and forward
   blends read `grid_lights(position)` and add dynamic lights from their own hash grid
   (`grid_lights_lighting`); one texture serves every view.
-- **Forward blends (`translucent.frag`):** Shadowed lights come from the same grid, tracing up
-  to `min(light_budget, TRANSLUCENT_LIGHTS)` brightest lights (sun uses 1 map texel or ray).
-  `TRANSLUCENT_FRAG_NO_RAYS` compiles out grid/traversal when no shadowed light reaches visible
-  blends and sun needs no ray (extension light hooks still force traversal).
+- **Forward blends (`translucent.frag`):** Lit blends go through the glass layers; what is
+  forward (overflow past the layers, constant `blends`) takes up to
+  `min(light_budget, TRANSLUCENT_LIGHTS)` brightest lights of the same grid unshadowed and the sun
+  from 1 map texel, tracing no ray. With `MIRAI_BLEND_FORWARD=1` it traces them (sun by ray where
+  the maps do not hold); `TRANSLUCENT_FRAG_NO_RAYS` compiles out grid/traversal when no shadowed
+  light reaches visible blends and sun needs no ray (extension light hooks still force traversal).
 
 ### Cutoff of a point that traces its own rays
 

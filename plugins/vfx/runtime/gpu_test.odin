@@ -2326,6 +2326,38 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(solid[0] - solid[1]) < 12 && abs(solid[0] - wall[0]) > 8, "the opaque cube %v is drawn as a gray surface, not as the wall %v", solid, wall)
 }
 
+// Smoke behind a blended pane stays behind it, pixel by pixel: the glass
+// layers hold the pane, the Blend stage draws the smoke on the side of it the
+// smoke is on, and the pane covers the smoke by its opacity where it lies in
+// front of it, as it does not where it ends.
+@(test)
+particle_sprites_behind_a_blended_mesh_stay_behind_it :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
+	r := &f.renderer
+	pane := gpu.DEFAULT_MATERIAL
+	pane.base_color, pane.opacity, pane.alpha_mode, pane.unlit = {1, 0, 0}, 0.6, .Blend, true
+	pane.emission, pane.emission_mode = {1, 0, 0}, .Relative
+	gpu.materials_set(r, {pane})
+	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -2}, {12, 12, 0.2}), tint = {0.05, 0.05, 0.05}},
+		{object_id = 2, mesh = f.cube, transform = trs({-0.75, 0, 1}, {1.5, 3, 0.05}), material = 1},
+	}, true)
+	smoke := test_emitter(1, {0, 0, 0})
+	smoke.info.blend, smoke.info.lifetime, smoke.info.size, smoke.info.soft = .Alpha, {10, 10}, {2, 2}, 0
+	smoke.info.colors, smoke.info.intensity, smoke.info.emission_mode = {{0.5, 0.5, 0.5, 1}, {0.5, 0.5, 0.5, 1}}, 1, .Relative
+	emitters := [1]Emitter_Desc{smoke}
+	frames_of_one(t, f, emitters[:], 6, FRONT)
+	pixels, w, ok := capture_pixels(t, r)
+	if !ok {return}
+	behind := pixel(pixels, w, project(r, FRONT, {-0.4, 0, 0}))
+	alone := pixel(pixels, w, project(r, FRONT, {0.4, 0, 0}))
+	testing.expectf(t, alone[1] > 40, "the smoke shows where the pane ends: %v", alone)
+	testing.expectf(t, behind[0] > behind[1] + 30, "the pane is drawn over the smoke behind it: %v", behind)
+	testing.expectf(t, behind[1] < 0.85 * alone[1] && behind[1] > 10, "and covers it by its opacity: %v behind it, %v beside it", behind, alone)
+}
+
 // A sprite that multiplies darkens what is behind it by its color and adds nothing.
 @(test)
 particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {

@@ -4,6 +4,8 @@
 // scene behind it, multiplied into the color target; translucent.frag then
 // adds the light of the surface. It adds nothing to the reactive target of
 // the pass.
+// blends: the layers draw the lit blends too (Renderer.blends_forward false).
+//! constant blends MIRAI_BLENDS_LAYERED
 #include "raster.slang"
 #include "glass.slang"
 
@@ -21,7 +23,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     int2 p = int2(pixel_position.xy);
     float opaque = g_depth.Load(int3(p, 0)).r;
     if (!behind_layer(fragment_depth(input), last_layer_depth.Load(int3(p, 0)).r)
-        || !fragment_forward(input, fragment_material(input), opaque, true)) discard;
+        || !fragment_forward(input, fragment_material(input), opaque, true, MIRAI_BLENDS_LAYERED)) discard;
     Fragment f = fragment_evaluate(input, opaque);
     output.out_filter = float4(glass_filter(f.material, fragment_glass(f, input.in_world)), 1.0);
     output.out_reactive = 0.0;

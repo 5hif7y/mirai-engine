@@ -1,6 +1,8 @@
 package mirai_render
 
 import "core:testing"
+import "mirai:asset"
+import "mirai:render/abi"
 import "mirai:rhi"
 import mm "mirai:std/math"
 
@@ -84,10 +86,10 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 }
 
 // The raster of the blends leaves out in hardware the back faces fragment_blended
-// would discard: of an instance whose every glass (forward) material shows only
-// its front, turned for one that mirrors its mesh. A thin sheet, a two-sided
-// blend, a slot of either beside one-sided ones and the solid the camera may be
-// in keep both faces.
+// would discard: of an instance whose every material the layers (the forward
+// pass) may draw shows only its front, turned for one that mirrors its mesh. A
+// thin sheet, a two-sided blend, a slot of either beside one-sided ones and the
+// solid the camera may be in keep both faces.
 @(test)
 glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: proc(t: ^testing.T) {
 	solid := DEFAULT_MATERIAL
@@ -108,8 +110,8 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 		{"thin sheet", sheet, sheet, false, true},
 		{"solid beside a sheet", solid, sheet, false, true},
 		{"one-sided blend", blend, blend, true, true},
-		{"two-sided blend", sided_blend, sided_blend, true, false},
-		{"one-sided beside a two-sided blend", blend, sided_blend, true, false},
+		{"two-sided blend", sided_blend, sided_blend, false, false},
+		{"one-sided beside a two-sided blend", blend, sided_blend, false, false},
 		{"solid glass beside a one-sided blend", solid, blend, true, true},
 	}
 	vertices, indices := edit_grid(2, 1)
@@ -152,4 +154,61 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 	mirror := [3]Vec4{{-2, 0, 0, 1}, {0, 1, 0, 0}, {0, 0, 3, 0}}
 	turned := [3]Vec4{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}}
 	testing.expect(t, rows_mirrored(mirror) && !rows_mirrored(turned), "a scale of -1 mirrors, a turn does not")
+}
+
+// The glass layers draw glass and the lit blends, the forward pass the
+// additive ones, which send their emission alone; with blends_forward
+// (MIRAI_BLEND_FORWARD=1) the forward pass draws every blend that lets no
+// light through. A lit blend is Glass for the pipelines a game makes first
+// (abi.material_features), an additive one is not.
+@(test)
+the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
+	glass := DEFAULT_MATERIAL
+	glass.alpha_mode, glass.transmission = .Blend, 1
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode = .Blend
+	additive := DEFAULT_MATERIAL
+	additive.alpha_mode = .Additive
+	opaque := DEFAULT_MATERIAL
+	Case :: struct {
+		name:             string,
+		a, b:             Material_Desc,
+		layers, forward:  [2]bool, // by blends_forward false, true
+		refracts:         bool,
+	}
+	cases := []Case{
+		{"glass", glass, glass, {true, true}, {false, false}, true},
+		{"lit blend", blend, blend, {true, false}, {false, true}, false},
+		{"additive", additive, additive, {false, false}, {true, true}, false},
+		{"lit blend beside an additive one", blend, additive, {true, false}, {true, true}, false},
+		{"glass beside a lit blend", glass, blend, {true, true}, {false, true}, true},
+		{"opaque beside a lit blend", opaque, blend, {true, false}, {false, true}, false},
+	}
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	for c in cases {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		materials_set(r, {c.a, c.b})
+		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
+		entry := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE).translucent
+		testing.expectf(t, entry.glass == c.refracts, "%s: refracts %v", c.name, entry.glass)
+		for forward, i in ([2]bool{false, true}) {
+			r.blends_forward = forward
+			layers, drawn := translucent_in_layers(r, entry), translucent_in_forward(r, entry)
+			testing.expectf(t, layers == c.layers[i] && drawn == c.forward[i],
+				"%s, blends forward %v: in the layers %v, forward %v", c.name, forward, layers, drawn)
+		}
+	}
+	for mode in asset.Alpha_Mode {
+		info := asset.MATERIAL_DEFAULTS
+		info.alpha_mode = mode
+		wanted := abi.Render_Features{.Decals} if mode == .Decal else {.Glass} if mode == .Blend else {}
+		testing.expectf(t, abi.material_features(info) == wanted, "%v: features %v", mode, abi.material_features(info))
+	}
 }

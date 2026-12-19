@@ -1114,10 +1114,10 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	if !b.bounds_stale {b.bounds_min, b.bounds_max = linalg.min(b.bounds_min, low), linalg.max(b.bounds_max, high)}
 	record.classes, record.tested = classes, a.tested
 	record.reflective, record.layered, record.transmits, record.subsurface = a.reflectance && !a.glass && layers != 0, a.layered, a.transmits, a.subsurface
-	// Its blends are drawn forward; glass, which needs the layers of a solid, is not.
+	// Its blends are drawn as those of an instance; glass, which needs the layers of a solid, is not.
 	record.blended = a.translucent.forward && layers != 0 && !record.filled
 	record.translucent = a.translucent
-	record.translucent.glass, record.translucent.medium, record.translucent.layered, record.translucent.transmits = false, 0, false, false
+	record.translucent.glass, record.translucent.medium = false, 0
 	batch_hooked(b, record, desc.vertex != {})
 	batch_programmed(b, record, programmed)
 	batch_lists(b, u32(index), r.hardware_rt)

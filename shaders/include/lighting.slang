@@ -1497,13 +1497,18 @@ bool lights_changed(float3 position, float3 normal, float bias, uint budget, uin
 }
 #endif
 
-// Extensions may cast shadows even when the scene has only a mapped sun.
+// Extensions may cast shadows even when the scene has only a mapped sun; the
+// forward blends trace none of them where the glass layers draw the lit ones
+// (translucent.frag).
 #ifdef MIRAI_NO_SHADOW_RAYS
 static const bool SHADOW_RAYS = false;
+static const bool EXTENSION_RAYS = false;
 #elif defined(MIRAI_FORWARD_BLEND)
-#define SHADOW_RAYS (!MIRAI_TRANSLUCENT_NO_RAYS)
+#define SHADOW_RAYS (!MIRAI_TRANSLUCENT_NO_RAYS && !MIRAI_BLENDS_LAYERED)
+#define EXTENSION_RAYS (!MIRAI_BLENDS_LAYERED)
 #else
 static const bool SHADOW_RAYS = true;
+static const bool EXTENSION_RAYS = true;
 #endif
 
 // The cut of the lights with shadows and the light of those without that a
@@ -1633,7 +1638,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #ifndef MIRAI_NO_SHADOW_RAYS
         // Every shadow ray of the point in one call: the light of an
         // extension may go on beyond its gate along a second one.
-        bool traced = (SHADOW_RAYS || item > local_items) && (thin ? mapped < 1.0 : mapped < 0.0);
+        bool traced = (SHADOW_RAYS || item > local_items && EXTENSION_RAYS) && (thin ? mapped < 1.0 : mapped < 0.0);
         float3 from = origin;
         [loop]
         for (uint segment = 0u; segment < 2u && traced; segment++) {

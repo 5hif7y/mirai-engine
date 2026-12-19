@@ -662,10 +662,11 @@ render_features_parse :: proc(text:string) -> (features:Render_Features) {
 
 // What a material draws of the optional parts of the renderer by its values,
 // as the renderer takes them (gpu_material_values): a decal is a decal, and a
-// transmissive one that is opaque or blended is glass.
+// transmissive one that is opaque or blended is glass, as is a blended one,
+// which the layers of glass draw too.
 material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Features {
     if m.alpha_mode==.Decal {return {.Decals}}
-    if m.transmission>0 && (m.alpha_mode==.Opaque || m.alpha_mode==.Blend) {return {.Glass}}
+    if m.transmission>0 && m.alpha_mode==.Opaque || m.alpha_mode==.Blend {return {.Glass}}
     return {}
 }
 

@@ -79,16 +79,15 @@ float3 media_ambient(float3 position, float3 to_eye_ray) {
 
 // What of the sun reaches a point of a medium through the bodies of media
 // (sun_through), with their sun pattern unless the frame keeps the shafts of
-// the sun even (MEDIA_SHAFTS_EVEN) or the point stands for a long way of the
-// view (patterned false), where the pattern would only alias.
-Sun_Through media_sun_media(float3 position, bool patterned = true) {
-    return sun_through(position, patterned && (frame.media.counts.w & MEDIA_SHAFTS_EVEN) == 0u, false);
+// the sun even (MEDIA_SHAFTS_EVEN).
+Sun_Through media_sun_media(float3 position) {
+    return sun_through(position, (frame.media.counts.w & MEDIA_SHAFTS_EVEN) == 0u, false);
 }
 
 // The light of the sun at a point that media scatter: its share of sun_light,
 // through the bodies of media (media_sun_media).
-float3 media_sun_light(float3 position, bool patterned = true) {
-    return sun_light(position) * frame.sun_shares.y * media_sun_media(position, patterned).beam;
+float3 media_sun_light(float3 position) {
+    return sun_light(position) * frame.sun_shares.y * media_sun_media(position).beam;
 }
 
 // Whether what of the sun reaches a point of a medium (media_sun_through)

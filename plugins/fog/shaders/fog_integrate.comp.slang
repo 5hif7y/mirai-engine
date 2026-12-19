@@ -50,9 +50,10 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
     float3 sun_dir = frame.sun_direction.xyz;
     bool sun_on = frame.sun_direction.w > 0.5;
     float3 middle = 0.5 * (a + b);
-    // The middle of a slice past the grid stands for all of it: the sun without the pattern of the water,
-    // which only flickers there.
-    float3 sun = sun_on ? media_sun_light(middle, false) * through : float3(0.0);
+    // The middle of a slice past the grid stands for all of it, hundreds of metres: the sun without the
+    // pattern of the water, which would only flicker there, and all of it within the reach of the waves past
+    // their band, where the slice is about as much over the waves as in them; through the water under that.
+    float3 sun = sun_on ? sun_light(middle) * frame.sun_shares.y * sun_through(middle, false, true).beam * through : float3(0.0);
     // The probes hold the light around through the bodies of media; the sky that stands for them comes down
     // through them to the middle of the slice.
     float3 ambient = indirect_cached() ? around : media_ambient(middle, -eye_ray);

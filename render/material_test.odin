@@ -2524,7 +2524,7 @@ diffuse_transmission_takes_its_other_side_from_its_points :: proc(t: ^testing.T)
 // A coated black floor under a white sky shows only what its coat reflects of
 // the sky, and the same whether the coat takes that light from the probe volume
 // at each pixel, without contact occlusion, or from the points of
-// contact_light.comp, at each roughness of the coat; the floor without coat
+// contact.comp, at each roughness of the coat; the floor without coat
 // shows none.
 @(test)
 material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
@@ -2565,15 +2565,15 @@ material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
 
 // The light of the probe volume a pixel takes from the 2x2 points of
 // contact.comp around it, darkened at each point by the mean contact
-// occlusion of the 4x4 around it, is what the pixels took when
-// contact_pixels.comp filtered both to each of them: on open ground, on the
-// ground beside a ball resting on it, where contact darkens it, and on the
-// ball, at half and full resolution, with a coat and without.
+// occlusion of the 4x4 around it, is what each pixel reads of the probes where
+// nothing stands near (open ground, the top of a ball), and darker on the
+// ground beside the ball resting on it, at half and full resolution, with a
+// coat and without.
 @(test)
 render_contact_points_give_the_light_of_the_pixels :: proc(t: ^testing.T) {
 	Case :: struct {what: string, half: bool, coat: f32}
 	cases := []Case{{"half resolution", true, 0}, {"full resolution", false, 0}, {"half resolution, coated", true, 1}}
-	places := [?]Vec3{{-1.2, 0, 0.6}, {0.42, 0, 0.1}, {0, 0.64, 0.32}}
+	places := [?]Vec3{{-1.2, 0, 0.6}, {0, 0.64, 0.32}, {0.42, 0, 0.1}}
 	for c in cases {
 		f: Fixture
 		settings := layer_settings()
@@ -2588,25 +2588,23 @@ render_contact_points_give_the_light_of_the_pixels :: proc(t: ^testing.T) {
 		quad, ball := ground_quad(r), unit_sphere(r)
 		ball_at := scale_matrix(0.4)
 		ball_at[1, 3] = 0.4
+		scene_world(r, 1, true)
+		scene_given(r, {
+			{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
+			{object_id = 2, mesh = ball, transform = ball_at, material = 1, tint = {1, 1, 1}},
+		}, nil, {}, {sky = {1, 1, 1}})
 		seen: [2][len(places)]Vec3
-		for split, k in ([2]bool{true, false}) {
-			rhi.device_wait_idle(f.device)
-			destroy_gi_targets(r, &r.targets)
-			r.contact_split = split
-			scene_world(r, u64(k + 1), true)
-			scene_given(r, {
-				{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
-				{object_id = 2, mesh = ball, transform = ball_at, material = 1, tint = {1, 1, 1}},
-			}, nil, {}, {sky = {1, 1, 1}})
+		for occluded, k in ([2]bool{false, true}) {
+			r.settings.contact_occlusion = occluded
 			frames(t, &f, OBLIQUE, 16)
 			for place, i in places {seen[k][i] = target_at(t, &f, r.targets.display, OBLIQUE, place)}
 		}
-		for place, i in places {
+		for place, i in places[:2] {
 			pixels, points := seen[0][i], seen[1][i]
 			testing.expectf(t, pixels.y > 0.01, "%s: %v is lit: %v", c.what, place, pixels)
 			testing.expectf(t, linalg.length(points - pixels) <= 0.06 * linalg.length(pixels) + 0.002, "%s at %v: from the points %v, from the pixels %v", c.what, place, points, pixels)
 		}
-		testing.expectf(t, seen[1][1].y < seen[1][0].y * 0.95, "%s: contact darkens the ground beside the ball: %v against %v", c.what, seen[1][1], seen[1][0])
+		testing.expectf(t, seen[1][2].y < seen[0][2].y * 0.95, "%s: contact darkens the ground beside the ball: %v against %v", c.what, seen[1][2], seen[0][2])
 		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s, validation: %s", c.what, rhi.device_validation_message(f.device))
 		fixture_destroy(&f)
 	}
@@ -2678,16 +2676,20 @@ contact_occlusion_shades_under_canopy_foliage_partially :: proc(t: ^testing.T) {
 	quad := ground_quad(r)
 	// View the ground center from an oblique angle underneath the canopy cards.
 	cam := Camera{position = {0, 0.15, 1.5}, forward = {0, -0.15, -1.5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// The contact occlusion: the light around the ground with it over the light without it.
 	measure :: proc(t: ^testing.T, f: ^Fixture, instances: []Instance_Desc, cam: Camera, world_id: u64) -> f32 {
 		r := f.renderer
 		scene_world(r, world_id, true)
 		scene_given(r, instances, nil, {}, {sky = {1, 1, 1}})
-		frames(t, f, cam, 4)
-		return target_at(t, f, r.targets.contact_rays, cam, {}).x
+		light: [2]f32
+		for occluded, k in ([2]bool{true, false}) {
+			r.settings.contact_occlusion = occluded
+			frames(t, f, cam, 16, .Indirect)
+			light[k] = target_at(t, f, r.targets.display, cam, {}).y
+		}
+		r.settings.contact_occlusion = true
+		return light[0] / max(light[1], 1e-6)
 	}
-	// The points of contact.comp leave the contact occlusion apart only so;
-	// render_contact_points_give_the_light_of_the_pixels holds the other way to it.
-	r.contact_split = true
 	floor := Instance_Desc{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}}
 	layer_a := scale_matrix(2); layer_a[1, 3] = 0.25
 	layer_b := scale_matrix(2); layer_b[1, 3] = 0.45

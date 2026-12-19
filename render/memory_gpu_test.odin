@@ -86,7 +86,7 @@ gpu_transient_targets_share_one_heap_of_the_stage_that_needs_most :: proc(t: ^te
 		alone += bytes
 	}
 	heap := rhi.heap_size(device, entry.heap)
-	most := max(staged[.Decals], staged[.Direct], staged[.Contact], staged[.Post])
+	most := max(staged[.Decals], staged[.Direct], staged[.Post])
 	testing.expectf(t, heap >= most && 2 * heap < alone, "the heap holds %d bytes for stages of %v, %d alone", heap, staged, alone)
 	fmt.printfln("transient targets at 1440x900: a heap of %.1f MiB in place of %.1f MiB", f64(heap) / (1 << 20), f64(alone) / (1 << 20))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))

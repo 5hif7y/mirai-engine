@@ -373,7 +373,7 @@ CANOPY_LEAVES :: 400
 // light, reflections and contact occlusion).
 @(private = "file")
 canopy_cost :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera) -> (resolve, lighting: f64) {
-	LIGHTING :: [?]string{"direct maps", "direct rays", "direct samples", "direct points", "direct spread", "direct pixels", "reflect", "contact", "contact light", "contact pixels"}
+	LIGHTING :: [?]string{"direct maps", "direct rays", "direct samples", "direct points", "direct spread", "direct pixels", "reflect", "contact"}
 	// The device writes the timestamps of each pass only while asked to.
 	rhi.timestamps_want(f.device, true)
 	defer rhi.timestamps_want(f.device, false)

@@ -2057,9 +2057,7 @@ pass_indirect :: proc(p: ^Pass) -> bool {
 
 // The light of the probe volume at each point of the direct light by its
 // contact occlusion (contact.comp), which the composition takes to the pixels
-// in p.gi: with Renderer.contact_split, contact.comp leaves the occlusion
-// alone, contact_light.comp the light and contact_pixels.comp both at each
-// pixel. It reads the probes as the atlases hold them, with the place of the
+// in p.gi. It reads the probes as the atlases hold them, with the place of the
 // cascades they were updated for (ddgi_frame_constants), which before the
 // update of the frame are those of the frame before.
 // Rays of each point.
@@ -2075,13 +2073,10 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
-	split := r.contact_split
-	size := [2]u32{t.width, t.height} if split else points
 	through := pass_lets_through(p)
-	ok := transient_targets(r, t)
-	ok &&= target(r, cmd, &t.contact, size.x, size.y, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
+	ok := target(r, cmd, &t.contact, points.x, points.y, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
 	// Made when the view first shows what lets light through, and kept.
-	if through {ok &&= target(r, cmd, &t.contact_back, size.x, size.y, .RG32_Float, {.Sampled, .Storage}, "contact back", shared = true)}
+	if through {ok &&= target(r, cmd, &t.contact_back, points.x, points.y, .RG32_Float, {.Sampled, .Storage}, "contact back", shared = true)}
 	if !ok {return false}
 	held := p.use_probes && r.ddgi.valid
 	if held {
@@ -2100,48 +2095,16 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_timestamp(cmd, "contact")
 	constants := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
 	if !through {constants += {CONTACT_COMP_UNLAYERED}}
-	if split {constants += {CONTACT_COMP_SPLIT}}
 	// Without its rays a point sees less, so the screen search waits for its
 	// own pipeline: a stand-in with rays would cost what they do meanwhile.
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_rays)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_back if through else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if through else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(points.x, CONTACT_GROUP), groups(points.y, CONTACT_GROUP))
-	if split {
-		rhi.cmd_timestamp(cmd, "contact light")
-		unlayered := rhi.Shader_Constants{} if through else {CONTACT_LIGHT_COMP_UNLAYERED}
-		#assert(CONTACT_LIGHT_COMP_UNLAYERED == CONTACT_PIXELS_COMP_UNLAYERED)
-		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light, unlayered, {CONTACT_LIGHT_COMP_UNLAYERED})^)
-		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_points[0])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_points[3])
-		rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
-	}
 	if held {rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)}
-	if split {
-		rhi.cmd_timestamp(cmd, "contact pixels")
-		unlayered := rhi.Shader_Constants{} if through else {CONTACT_PIXELS_COMP_UNLAYERED}
-		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
-		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.contact_rays)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_points[0])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_back if through else r.dummy_texture)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.contact_points[3])
-		rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-	}
 	p.gi, p.gathered = t.contact, true
 	return true
 }
@@ -2158,7 +2121,7 @@ pass_composite :: proc(p: ^Pass) {
 	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if p.subsurface else {COMPOSITE_COMP_UNSCATTERED})
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
 	Params :: struct {gathered, scattered, scale, pad: u32}
-	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered), scale = 1 if r.contact_split else max(t.contact_scale, 1)}
+	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered), scale = max(t.contact_scale, 1)}
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)

@@ -2104,7 +2104,6 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 	update_gi := p.first && (!p.offscreen || p.settle_gi)
 	if p.first {ground_bake(p)}
 	if update_gi && p.use_gi {
-		if changes.count > 0 && !changes.all && !upload_transient(r, cmd, changes.spheres[:changes.count], r.light_changes) {return false}
 		if r.gi_warm {r.gi_warm_spread = max(r.gi_warm_spread, ddgi_warm_frames(g, GI_WARM_UPDATES))}
 		r.gi_warm = false
 		warm := r.gi_warm_spread > 0

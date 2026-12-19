@@ -29,10 +29,9 @@ IRRADIANCE_TILE :: 8
 DISTANCE_TILE   :: abi.DISTANCE_TILE
 VOLUME_CASCADES_MAX :: abi.VOLUME_CASCADES_MAX
 PROBE_GRID_MAX :: 32
-// Buckets of the priority of the probes, and the words of the histogram: the
-// count of each, how many of each are taken and how many were (ddgi_select.comp).
+// Each priority has a total, quota, cutoff and counts by range (ddgi_select.comp).
 PROBE_BUCKETS :: abi.PROBE_BUCKETS
-PROBE_HISTOGRAM_WORDS :: 3 * PROBE_BUCKETS
+PROBE_HISTOGRAM_WORDS :: (3 + abi.PROBE_RANGES) * PROBE_BUCKETS
 // The indirect dispatches of the update passes, in words: the trace, the
 // passes per probe and the passes per 32 probes.
 PROBE_DISPATCH_WORDS :: 12
@@ -538,7 +537,8 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	h := &r.probe_hits
 	settings := &r.settings
 	reset_light := g.needs_clear == .Light
-	if g.needs_clear == .All {clear_textures(cmd, g.irradiance, g.kept, g.distance)}
+	fresh := g.needs_clear == .All
+	if fresh {clear_textures(cmd, g.irradiance, g.kept, g.distance)}
 	g.needs_clear = .None
 	frame_number := u32(r.light_frame)
 	// Frames a change keeps the probes it reaches traced: until the bounces
@@ -567,7 +567,9 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 			h.dirty = false
 		}
 	}
-	if changes.count > 0 && !changes.all {
+	// A new volume has no earlier samples for local scene changes to invalidate.
+	if !fresh && changes.count > 0 && !changes.all {
+		if !upload_transient(r, cmd, changes.spheres[:changes.count], r.light_changes) {return false}
 		Params :: struct {count, frame_number, total, awake: u32}
 		params := Params{count = u32(changes.count), frame_number = frame_number, total = g.total, awake = awake}
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ddgi_Touch])

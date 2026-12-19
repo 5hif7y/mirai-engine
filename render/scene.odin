@@ -3116,7 +3116,8 @@ scene_set_indirect :: proc(r: ^Renderer, scale: f32) {r.scene.indirect = light_s
 // Changes the view environment without uploading geometry or rebuilding the
 // TLAS. A preview lighting toggle can discard radiance history in-place.
 scene_set_environment :: proc(r:^Renderer,sun:Sun_Desc,environment:Environment,reset_history:bool=false) {
-    scene_light_scale(r,sun,environment)
+    // The previous world's strongest local light is stale until scene_lights_settle.
+    if !r.scene.lights_changed {scene_light_scale(r,sun,environment)}
     normalized:=sun
     if linalg.length(normalized.direction)>1e-6 {normalized.direction=linalg.normalize(normalized.direction)} else {normalized.enabled=false}
     normalized.indirect,normalized.scattering=light_share(sun.indirect),light_share(sun.scattering)

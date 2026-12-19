@@ -1705,6 +1705,38 @@ render_a_circular_tree_cuts_the_walk_of_a_ray_short :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A camera cut restarts view sampling. Absolute probe ages still advance across worlds.
+@(test)
+a_fresh_view_gathers_the_same_probes_after_other_views :: proc(t: ^testing.T) {
+	BUDGET :: 37
+	settings := test_settings()
+	settings.probe_grid, settings.probe_budget = 16, BUDGET
+	f: Cube_Fixture
+	if !cube_fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	floor := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {60, 0.2, 60}), tint = 1}
+	camera := Camera{position = {0, 2, 4}, forward = {0, -1, -5}, up = {0, 1, 0},
+	                 fov_y = 60, near = 0.05, far = 200, exposure = UNIT_EXPOSURE}
+	sets: [3][1 + BUDGET]u32
+	start := r.light_frame
+	for take in 0 ..< 3 {
+		scene_world(r, 1, true)
+		if !testing.expect(t, scene_given(r, {floor}, nil, {}, {sky = {1, 1, 1}}), r.error) {return}
+		for &first, frame in sets {
+			if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+			current: [1 + BUDGET]u32
+			if !testing.expect(t, rhi.buffer_read_slice(r.device, r.ddgi.chosen, 0, current[:])) {return}
+			if !testing.expect_value(t, current[0], u32(BUDGET)) {return}
+			slice.sort(current[1:])
+			if take == 0 {first = current}
+			testing.expectf(t, current == first, "different probes on take %d, frame %d", take, frame)
+		}
+	}
+	testing.expect_value(t, r.light_frame, start + 3 * len(sets))
+	expect_clean(t, f.device)
+}
+
 // When the volume moves with the camera, the new probes a pixel reads are
 // gathered in the frame they come, and those none reads wait behind them,
 // taking at most an eighth of the budget a frame while it moves; once it

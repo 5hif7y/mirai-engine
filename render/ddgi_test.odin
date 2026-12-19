@@ -23,6 +23,20 @@ probe_work_fits_the_storage_binding :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_fresh_scene_chooses_units_after_its_own_lights_are_known :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.scene.lights_scale = 1
+	for key in ([3]f32{1024, 256, 0}) {
+		r.scene.light_key = key
+		scene_world(r, 1, true)
+		scene_set_environment(r, {}, {sky = {512, 512, 512}})
+		if !testing.expect(t, scene_lights_settle(r)) {return}
+		testing.expect_value(t, r.scene.light_scale, f32(1.0 / 512))
+	}
+}
+
+@(test)
 only_large_drops_in_scene_flux_discard_the_probe_light :: proc(t: ^testing.T) {
 	Case :: struct {
 		name: string,

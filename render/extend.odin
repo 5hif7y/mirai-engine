@@ -1,11 +1,13 @@
 package mirai_render
 
 import "core:fmt"
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:strings"
 import "mirai:rhi"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:render/abi"
 
 // What an extension of the renderer records with. A plugin reaches all of it
@@ -267,6 +269,107 @@ frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32, o
 	}
 	r.solid_tops[r.solid_top_count] = {object, owner, eye, top, cuts}
 	r.solid_top_count += 1
+}
+
+// The bodies of media of the next frame, highest priority first: water under
+// its surface, which takes of the light that crosses it, and the dry rooms
+// that take it out of where they are (a cabin under the sea, of a higher
+// priority than the sea). Every surface, medium and particle the sun lights
+// takes what of the sun they let reach it (sun_through.slang), and the rays of
+// lamps and probes what they let through on their way (medium_through). The
+// pattern says how the surface of one of them gathers and spreads the light of
+// the sun under it (its caustics), and the band where the waves of a plane
+// displace its surface around the camera: under the band, the still surface.
+// Past MEDIA_BODIES, or with places that are not finite, ignored; a pattern or
+// a band without its textures or of a body not given, none. Ask in each frame
+// they last.
+MEDIA_BODIES :: abi.MEDIA_BODIES
+MEDIA_PATTERN_PLANES :: abi.MEDIA_PATTERN_PLANES
+Media_Body :: struct {
+	to_box:        [3]Vec4, // rows: from the world to its box, whose sides are 1
+	still:         f32,     // y of its still surface in the world
+	plane:         bool,    // everything under still: the box bounds it only sideways
+	ior:           f32,     // of its top, over 0; 0: a dry body, which takes the bodies of lower priority out of itself
+	loss:          Vec3,    // 1/m it takes of each colour of light that crosses it
+	diffuse_share: f32,     // of loss, what diffuse light coming down takes (K / c)
+}
+Media_Pattern :: struct {
+	body:       int,               // the body it lies under, in the order frame_media takes them
+	planes:     [2]Texture_Handle, // square RGBA16F textures that repeat with the world: planes 0 to 3 in rgba, plane 4 in r
+	depths:     [MEDIA_PATTERN_PLANES]f32, // m under the still surface of each plane, deeper each
+	side:       f32,               // m of the world across one repeat, anchored at the origin of the world
+	strength:   f32,               // what it changes of the sun: by 1 + (pattern - 1) strength
+	patches:    f32,               // m of the patches that choose between it and a second reading turned by the angle of a 3-4-5 triangle; 0: one reading
+	focus:      [2]Texture_Handle, // what scales it over a square of the world, laid out as planes; 0: nothing
+	focus_low:  [2]f64,            // m: x and z of the lowest corner of that square in the world
+	focus_side: f32,               // m across it
+	shafts_even: bool,             // the media the sun lights take it without the pattern (the shafts of the sun under water)
+}
+Media_Band :: struct {
+	body:    int,            // the plane whose waves it holds, in the order frame_media takes them
+	texture: Texture_Handle, // RGBA16F over the square: r the height of the surface over its still height, gb x and z of its normal
+	low:     [2]f64,         // m: x and z of the lowest corner of the square in the world
+	side:    f32,            // m across it
+	reach:   f32,            // m the waves reach over and under the still surface
+}
+frame_media :: proc(r: ^Renderer, bodies: []Media_Body, pattern: Media_Pattern = {}, band: Media_Band = {}) {
+	r.media_count = 0
+	for b in bodies {
+		if r.media_count >= MEDIA_BODIES {break}
+		finite := b.still - b.still == 0 && b.loss - b.loss == {} && b.ior - b.ior == 0 && b.diffuse_share - b.diffuse_share == 0
+		for row in b.to_box {finite &&= row - row == {}}
+		if !finite {continue}
+		r.media[r.media_count] = b
+		r.media_count += 1
+	}
+	r.media_pattern, r.media_band = pattern, band
+	if pattern.body < 0 || pattern.body >= r.media_count || !(pattern.side > 0) || pattern.planes[0] == 0 || pattern.planes[1] == 0 {r.media_pattern = {}}
+	if band.body < 0 || band.body >= r.media_count || !r.media[band.body].plane || !(band.side > 0) || band.texture == 0 {r.media_band = {}}
+}
+
+// The bodies of media of a frame for the constants of its views, relative to the origin.
+@(private)
+media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
+	origin := r.origin
+	for b, i in r.media[:r.media_count] {
+		dry := !(b.ior > 0)
+		m.bodies[i] = {
+			to_box  = origin_from_world(b.to_box, origin),
+			surface = {origin_point({0, b.still, 0}, origin).y, 1 if b.plane else 0, 1 if dry else mm.fresnel_diffuse_transmittance(b.ior), 0 if dry else b.ior},
+			loss    = {} if dry else {b.loss.x, b.loss.y, b.loss.z, b.diffuse_share},
+		}
+	}
+	m.counts.x = u32(r.media_count)
+	if p := r.media_pattern; p.planes[0] != 0 {
+		texels := f32(texture_size(r, p.planes[0]).x)
+		if texels > 0 && texture_size(r, p.planes[1]).x > 0 {
+			// The texel of the origin where the world repeats the texture, in f64.
+			x, z := f64(origin.x) / f64(p.side), f64(origin.z) / f64(p.side)
+			m.pattern_map = {texels / p.side, f32(x - math.floor(x)) * texels, f32(z - math.floor(z)) * texels, p.strength}
+			// Of the second reading, the texel of the origin where the turned grid repeats (5 repeats), and the
+			// origin in turns of the patches.
+			if p.patches > 0 {
+				tx, tz := x / 5, z / 5
+				px, pz := f64(origin.x) / f64(p.patches), f64(origin.z) / f64(p.patches)
+				m.pattern_varied = {f32(tx - math.floor(tx)) * 5 * texels, f32(tz - math.floor(tz)) * 5 * texels, f32(px - math.floor(px)), f32(pz - math.floor(pz))}
+			}
+			m.pattern_depths = {p.depths[0], p.depths[1], p.depths[2], p.depths[3]}
+			m.pattern_more = {p.depths[4], max(p.patches, 0), texels, 0}
+			m.pattern_textures.xy = {texture_index(r, p.planes[0]), texture_index(r, p.planes[1])}
+			if p.focus_side > 0 && texture_size(r, p.focus[0]).x > 0 && texture_size(r, p.focus[1]).x > 0 {
+				m.pattern_textures.zw = {texture_index(r, p.focus[0]), texture_index(r, p.focus[1])}
+				m.pattern_local = {f32(p.focus_low.x - f64(origin.x)), f32(p.focus_low.y - f64(origin.z)), p.focus_side, 0}
+			}
+			m.counts.y = u32(p.body + 1)
+			if p.shafts_even {m.counts.w |= abi.MEDIA_SHAFTS_EVEN}
+		}
+	}
+	if b := r.media_band; texture_size(r, b.texture).x > 0 {
+		m.band = {f32(b.low.x - f64(origin.x)), f32(b.low.y - f64(origin.z)), b.side, max(b.reach, 0)}
+		m.band_texture.x = texture_index(r, b.texture)
+		m.counts.z = u32(b.body + 1)
+	}
+	return
 }
 
 // The targets of the G-buffer a view has only while a surface needs them:

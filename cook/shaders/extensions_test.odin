@@ -22,7 +22,6 @@ the_probe_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     }
 
     fixture_write(t,folder,"gates_probes.slang","//! mirai hook probes gate_probes\nfloat gate_probes(float3 p, float3 d, out float3 b, out float3 f, out float4 m[3]) { return 0.0; }\n")
-    fixture_write(t,folder,"medium.slang","//! mirai hook medium light_filter\n")
     files:Sources
     sources_init(&files,context.temp_allocator)
     extensions,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&files,context.temp_allocator)
@@ -34,8 +33,6 @@ the_probe_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(probes,`#include "programs/plugins/gates/gates_probes.slang"`),probes)
     testing.expect(t,strings.contains(probes,"return gate_probes(position,direction,beyond,front,through);"),probes)
     testing.expect(t,!strings.contains(read(output,HOOKS_INCLUDE),"gates_probes"))
-    testing.expect(t,strings.contains(read(output,EXTENSIONS_INCLUDE),"#define MIRAI_HOOK_MEDIUM 1"))
-    testing.expect(t,strings.contains(probes,"return light_filter(origin,direction,reach,ambient);"),probes)
 
     fixture_write(t,folder,"gates_probes.slang","//! mirai hook probes gate_probes\n//! mirai hook ray gate_ray\n")
     again:Sources
@@ -136,7 +133,7 @@ the_frame_reflection_places_the_nested_views_after_what_the_renderer_mirrors :: 
     reflection :: proc(t:^testing.T,nested:int) -> json.Object {
         text:=fmt.tprintf(`{{"parameters":[{{"name":"mirai_frame","type":{{"kind":"constantBuffer","elementType":{{"kind":"struct","name":"Frame_Data","fields":[`+
             `{{"name":"frame_index","binding":{{"kind":"uniform","offset":0,"size":4}}}},`+
-            `{{"name":"sun_map_rows","binding":{{"kind":"uniform","offset":16,"size":64}}}},`+
+            `{{"name":"media","binding":{{"kind":"uniform","offset":16,"size":64}}}},`+
             `{{"name":"nested","binding":{{"kind":"uniform","offset":%d,"size":32}}}},`+
             `{{"name":"portals","binding":{{"kind":"uniform","offset":%d,"size":16}}}}],"sizes":[{{"kind":"uniform","value":%d}}]}}}}}}]}}`,nested,nested+32,nested+48)
         value,error:=json.parse_string(text,parse_integers=true,allocator=context.temp_allocator)

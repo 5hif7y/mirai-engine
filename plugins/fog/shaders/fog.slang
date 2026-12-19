@@ -15,19 +15,12 @@ struct Fog_Params {
     float history;  // the weight of what the frames before found, in a cell lit by its turn
     uint turns;     // a cell whose light nothing changed is lit one frame in this many
     uint dry;       // bit per dry box in the frame
-    uint shade;     // bit per volume that attenuates or refracts sunlight
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint glass;          // bit per volume whose surface absorbs the background
     float history_frame; // the weight of what the frames before found, in a cell lit every frame
-    float4 pattern_map;    // of the sun pattern: x texels a metre, yz the texel of the origin of the render, w y of its surface
-    float4 pattern_depths; // m under the surface of its layers 0 to 3
-    float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
-    float4 pattern_local;  // of the square its local texture scales it over: xy its lowest corner (x, z), z m across (0 none); w m of the patches of its second reading (0 none)
-    float4 pattern_varied; // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
-    float4 pattern_look;   // x strength; yzw none
-    float4 pattern_crossing; // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w layers of its local texture
+    uint pad0;
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -49,11 +42,10 @@ struct Fog_Volume {
     Gpu_Volume volume;
     float4 medium; // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     float4 params; // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    float4 carve;  // x priority, y FOG_CARVE_* bits, z the most of shade.rgb (over 0: it takes of the sun), w the index of the surface over it (0 none)
-    float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w of shade, what diffuse light coming down takes (0: as the sun)
-    float4 shade;  // rgb 1/m it takes of each colour of the light of the sun that crosses it; w the height of the still surface over it (FOG_CARVE_SURFACE)
-    float4 start;  // x metres from the eye where its medium begins; y of the light of the sky, the share its surface lets in (1 without one)
-    float4 light;  // of the sun this frame: xyz toward it at a point inside, bent by the surface over it; w the share that surface lets in (1 without one)
+    float4 carve;  // x priority, y FOG_CARVE_* bits, z the most of shade.rgb (over 0: its glass takes each colour by shade), w 0
+    float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
+    float4 shade;  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
+    float4 start;  // x metres from the eye where its medium begins; yzw 0
     int4 cells[FOG_WISP_OCTAVES];    // xyz the cell of each layer of its wisps at the origin of the render now
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, 0 to 1
 };
@@ -62,7 +54,6 @@ struct Fog_Volume {
 #define FOG_CARVE_SUN_ONLY 4u
 // The glass of its surface takes what it stops of the view (fog.Medium.glass).
 #define FOG_CARVE_GLASS 8u
-#define FOG_CARVE_SURFACE 64u   // fog.CARVE_SURFACE
 bool fog_carve(Fog_Volume v, uint bit) { return (uint(v.carve.y) & bit) != 0u; }
 
 // What the light of a cell is given for each unit of (fog_light.comp): of a

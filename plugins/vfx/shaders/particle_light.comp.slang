@@ -50,7 +50,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         float seen = near_view ? sun_shadow_seen(from, float3(0.0)) : 1.0;
         if (seen < 0.0) seen = trace_visible(from, frame.sun_direction.xyz, sun_reach(from, frame.sun_direction.xyz), false) ? 1.0 : 0.0;
         if (shaded) p.flags |= seen >= 0.5 ? 1u << SUN_SHIFT : 0u;
-        else light += sun_light(point.xyz) * 0.8 * seen;
+        else light += sun_light(point.xyz) * sun_through(point.xyz).beam * 0.8 * seen;
     }
     if (!shaded) {
         Shading around = shading_diffuse(point.xyz, float3(0.0), float3(1.0));

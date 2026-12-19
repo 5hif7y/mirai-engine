@@ -1,16 +1,24 @@
 // The cells of the lists of the lights that cast no shadows
 // (light_lists.slang): a box of points and one of their normals, and what the
 // walks of the tree visit for any point in them, followed over the cell with
-// bounds in place of a point. The screen tiles of a view
-// (light_lists.comp) and the blended instances it draws
-// (translucent_draws.comp) are cells. The stage that includes it declares
-// out_lists, the texture of the lists it writes.
+// bounds in place of a point. The cells of the grid of the lights
+// (light_grid.comp) are the cells; the stage writes each list where it says
+// (ILight_List_Out).
 #ifndef MIRAI_LIGHT_CELLS_SLANG
 #define MIRAI_LIGHT_CELLS_SLANG
 #include "light_lists.slang"
 #if LIGHT_LIST_ROUGH + LIGHT_LIST_FINE >= LIGHT_LIST_WORDS
 #error a list holds its count and the nodes of both walks
 #endif
+
+// Where a list goes: word 0 its count, then its entries.
+interface ILight_List_Out {
+    void put(uint word, uint value);
+}
+// A list that is only counted.
+struct Light_List_Count : ILight_List_Out {
+    void put(uint word, uint value) {}
+}
 
 // The points the list of the thread serves: the box that holds them, the
 // sphere around it, and the box that holds their normals.
@@ -208,56 +216,13 @@ float rough_least() {
     return sums[0];
 }
 
-// Whether a light the GPU wrote (dynamic_light), a sphere of `radius` at
-// `center` that reaches `range` from it, may reach some point of the cell
-// and rise over its plane.
-bool cell_reaches_light(float3 center, float range, float radius) {
-    if (!(length(clamp(center, cell.low, cell.high) - center) < range)) return false;
-    float3 from = center - cell.high, to = center - cell.low;
-    float3 a = from * cell.normal_low, b = from * cell.normal_high, c = to * cell.normal_low, d = to * cell.normal_high;
-    float3 high = max(max(a, b), max(c, d));
-    return high.x + high.y + high.z > -radius;
-}
-
-// Lists dynamic light k after the `count` entries in the block, if it may
-// reach the cell. False, with LIGHT_LIST_WALK, when it does not fit.
-bool cell_dynamic_add(int2 block, inout uint count, uint k, float4 sphere) {
-    if (!(length(clamp(sphere.xyz, cell.low, cell.high) - sphere.xyz) < sphere.w)) return true;
-    Light light = dynamic_light(k);
-    if (!cell_reaches_light(light.position_range.xyz, light.position_range.w, light.size.x)) return true;
-    if (count + 1u >= LIGHT_LIST_WORDS) {
-        out_lists[block] = LIGHT_LIST_WALK;
-        return false;
-    }
-    count++;
-    out_lists[light_list_texel(block, count)] = LIGHT_ENTRY_DYNAMIC | k;
-    return true;
-}
-
-// Lists after the `count` entries in the block the lights the GPU wrote that
-// may reach the cell. The threads of a wave read each light together and pass
-// over those whose sphere misses the box of their cells. False, with
-// LIGHT_LIST_WALK, when they do not fit.
-bool cell_dynamic(int2 block, inout uint count) {
-    uint lights = dynamic_light_count();
-    if (lights == 0u) return true;
-    float3 low = WaveActiveMin(cell.low), high = WaveActiveMax(cell.high);
-    [loop]
-    for (uint k = 0u; k < lights; k++) {
-        float4 sphere = dynamic_light(k).position_range;
-        if (dynamic_sphere_meets(sphere, low, high) && !cell_dynamic_add(block, count, k, sphere)) return false;
-    }
-    return true;
-}
-
-// Writes the list of the cell into the block of out_lists that starts at
-// `block`: how many entries, then the entries. False, with LIGHT_LIST_WALK,
-// when it would list more than a list holds: each of its points walks.
-bool cell_list(int2 block, out uint count) {
+// Writes the list of the cell: how many entries, then the entries. False,
+// with LIGHT_LIST_WALK, when it would list more than a list holds: each of
+// its points walks.
+bool cell_list<O : ILight_List_Out>(O list, out uint count) {
     count = 0u;
     if (frame.shadowless_lights == 0u) {
-        if (!cell_dynamic(block, count)) return false;
-        out_lists[block] = count;
+        list.put(0u, count);
         return true;
     }
     uint rough[LIGHT_LIST_ROUGH];
@@ -269,7 +234,7 @@ bool cell_list(int2 block, out uint count) {
         fits = cell_walk(true, max(least, 1e-8), LIGHT_LIST_FINE);
     }
     if (!fits) {
-        out_lists[block] = LIGHT_LIST_WALK;
+        list.put(0u, LIGHT_LIST_WALK);
         return false;
     }
 
@@ -289,10 +254,9 @@ bool cell_list(int2 block, out uint count) {
             j++;
         }
         count++;
-        out_lists[light_list_texel(block, count)] = entry;
+        list.put(count, entry);
     }
-    if (!cell_dynamic(block, count)) return false;
-    out_lists[block] = count;
+    list.put(0u, count);
     return true;
 }
 #endif

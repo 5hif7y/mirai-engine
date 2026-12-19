@@ -101,10 +101,13 @@ Ddgi_State :: struct {
 	centers:            [2]Vec3,
 	other:              Vec3, // requested center of a distant view this frame
 	requested:          bool,
-	prev_center:        Vec3, // set 0 before ddgi_place, for warm handoff when stepping backwards into a distant view
-	prev_corners:       [VOLUME_CASCADES_MAX]Vec4,
-	prev_cells:         [VOLUME_CASCADES_MAX][4]i32,
-	has_prev:           bool,
+	// The place of the cascades the atlases hold, of their last update: what
+	// a pass that reads them before the update of a frame reads them with
+	// (pass_contact), and what a distant view stepped back into takes again.
+	prev_centers:       [2]Vec3,
+	prev_corners:       [2 * VOLUME_CASCADES_MAX]Vec4,
+	prev_cells:         [2 * VOLUME_CASCADES_MAX][4]i32,
+	prev_cascades:      u32, // 0: the atlases hold no update yet
 	counts:             [3]u32, // probes of a cascade along each axis
 	cascades:           u32,
 	spacing:            f32,    // of the first cascade
@@ -209,6 +212,7 @@ ddgi_ensure :: proc(r: ^Renderer) -> bool {
 		return false
 	}
 	g.needs_clear = .All
+	g.prev_cascades = 0
 	g.valid = true
 	return true
 }
@@ -385,14 +389,6 @@ ddgi_place :: proc(r: ^Renderer, focus: Vec3, views: []Frame_View) {
 	center := focus - Vec3{0, g.spacing, 0}
 	if g.cascades > g.levels {
 		g.primary = 1 if linalg.length2(center - g.centers[1]) < linalg.length2(center - g.centers[0]) else 0
-		g.has_prev = false
-	} else if g.needs_clear != .All {
-		g.prev_center = g.centers[0]
-		copy(g.prev_corners[:g.levels], g.corners[:g.levels])
-		copy(g.prev_cells[:g.levels], g.cells[:g.levels])
-		g.has_prev = true
-	} else {
-		g.has_prev = false
 	}
 	g.requested, g.moved = false, false
 	ddgi_grid(r, g.primary, center)
@@ -432,7 +428,9 @@ ddgi_resize :: proc(p: ^Pass) -> bool {
 	count := g.counts[0] * g.counts[1] * g.counts[2] * g.levels
 	next: Ddgi_Atlas
 	if !ddgi_atlas_make(r, &next, 2 * count if g.requested else count) {return false}
-	keep_secondary := g.requested && g.cascades == g.levels && g.has_prev && linalg.length2(g.other - g.prev_center) < linalg.length2(g.centers[0] - g.prev_center)
+	// One focus held before, not cleared since: where its cascades stood.
+	held := g.prev_cascades == g.levels && g.needs_clear != .All
+	keep_secondary := g.requested && g.cascades == g.levels && held && linalg.length2(g.other - g.prev_centers[0]) < linalg.length2(g.centers[0] - g.prev_centers[0])
 	first := u32(0) if keep_secondary else g.primary * count
 	dst_first := count if keep_secondary else u32(0)
 	bytes := u64(count) * size_of(Gpu_Probe)
@@ -452,7 +450,7 @@ ddgi_resize :: proc(p: ^Pass) -> bool {
 		rhi.cmd_dispatch(cmd, groups(next.per_row * DISTANCE_TILE, 8), groups(groups(count, next.per_row) * DISTANCE_TILE, 8))
 	}
 	if keep_secondary {
-		g.centers[1] = g.prev_center
+		g.centers[1] = g.prev_centers[0]
 		copy(g.corners[g.levels:2 * g.levels], g.prev_corners[:g.levels])
 		copy(g.cells[g.levels:2 * g.levels], g.prev_cells[:g.levels])
 		r.probe_hits.clear = true
@@ -486,21 +484,46 @@ ddgi_focus_views :: proc(p: ^Pass) -> bool {
 	return true
 }
 
+// The constants of the probe volume of a view: with the place of the
+// cascades this frame, or `held`, the one the atlases hold (prev_corners),
+// none before their first update.
 @(private)
-ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame) {
+ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame, held := false) {
 	g := &r.ddgi
 	if !g.valid {return}
-	f.volume_cascades = g.corners
-	f.volume_cells = g.cells
-	f.volume_center.xyz = g.centers[0]
+	centers, cascades := g.centers, g.cascades
+	f.volume_cascades, f.volume_cells = g.corners, g.cells
+	if held {
+		centers, cascades = g.prev_centers, g.prev_cascades
+		f.volume_cascades, f.volume_cells = g.prev_corners, g.prev_cells
+	}
+	f.volume_center.xyz = centers[0]
 	f.volume_split, f.volume_second = {}, {}
-	if g.cascades > g.levels {
-		f.volume_second.xyz, f.volume_second.w = g.centers[1], 1
-		n := g.centers[1] - g.centers[0]
-		f.volume_split = {n.x, n.y, n.z, -linalg.dot(n, (g.centers[0] + g.centers[1]) * 0.5)}
+	if cascades > g.levels {
+		f.volume_second.xyz, f.volume_second.w = centers[1], 1
+		n := centers[1] - centers[0]
+		f.volume_split = {n.x, n.y, n.z, -linalg.dot(n, (centers[0] + centers[1]) * 0.5)}
 	}
 	f.volume_counts = {g.counts[0], g.counts[1], g.counts[2], g.levels}
 	f.volume_atlas = {g.per_row, IRRADIANCE_TILE, DISTANCE_TILE, ddgi_rows(&g.atlas) * IRRADIANCE_TILE}
+	// Nothing to read, nor cascades to be beyond.
+	if held && cascades == 0 {f.volume_atlas, f.volume_counts.w = {}, 0}
+}
+
+// The rendering origin moved by d: the cascades and the place the atlases
+// hold stay where they are in the world.
+@(private)
+ddgi_origin_moved :: proc "contextless" (g: ^Ddgi_State, d: Vec3) {
+	for &corner in g.corners[:g.cascades] {corner.xyz -= d}
+	for &center in g.centers {center -= d}
+	for &corner in g.prev_corners[:g.prev_cascades] {corner.xyz -= d}
+	for &center in g.prev_centers {center -= d}
+}
+
+// The atlases hold the place of the cascades of this update.
+@(private)
+ddgi_hold :: proc "contextless" (g: ^Ddgi_State) {
+	g.prev_centers, g.prev_corners, g.prev_cells, g.prev_cascades = g.centers, g.corners, g.cells, g.cascades
 }
 
 // The probes of the frame: marked by the changes the scene lists and the

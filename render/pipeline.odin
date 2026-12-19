@@ -47,7 +47,7 @@ Render_Resource :: enum u8 {
 	Reactive,     // the mask of each pixel (R8) whose motion does not describe it: the share the Blend stage and additive materials drew over; zero without them. A temporal resolve keeps less of its history there (FSR: reactive and transparency-and-composition, MetalFX: reactive)
 	Highlight,    // the selection mask
 	Direct,       // reflected direct light
-	Gi,           // the light of the probe volume at each pixel: around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
+	Gi,           // the light of the probe volume at each point of the direct light (a point for each scale x scale pixels): around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
 	Probes,       // the irradiance of the probe volume, shared by every view
 	Display,      // the image before temporal resolve
 	Taa,          // the resolved image at output size, kept for the next frame
@@ -517,8 +517,9 @@ renderer_pipeline :: proc(r: ^Renderer, desc: Render_Pipeline_Desc) -> (Render_P
 // The passes of a standard pipeline.
 standard_pipeline_passes :: proc(kind: Standard_Pipeline) -> []Render_Pass_Desc {
 	@(static, rodata) full := [?]Render_Pass_Desc{
-		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .World},
-		{stage = .Indirect}, {stage = .Composite}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
+		// Indirect reads the probes before the update of the frame, which waits on no part of it.
+		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .Indirect},
+		{stage = .World}, {stage = .Composite}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
 	}
 	@(static, rodata) light := [?]Render_Pass_Desc{
 		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .World},

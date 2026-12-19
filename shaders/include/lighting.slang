@@ -1062,6 +1062,15 @@ bool dynamic_lights_moved_near(float3 low, float3 high) {
     return dynamic_lights_reach(low, high) || dynamic_lights_reach(low, high, true);
 }
 
+// The light the local lights of the scene that cast no shadows send from the
+// point towards its viewer, down their tree (shadowless_lighting).
+float3 shadowless_tree_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
+    uint root = frame.shadowless_lights;
+    if (root == 0u) return float3(0.0);
+    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
+    return local_lighting_of(s, total, root, share);
+}
+
 // The light the local lights that cast no shadows send from the point
 // towards its viewer, with those extensions write (dynamic_lights_lighting):
 // whatever stands in their way, with no rays and out of the budgets of
@@ -1069,11 +1078,7 @@ bool dynamic_lights_moved_near(float3 low, float3 high) {
 // lights_estimate sums it, which a group may err against with theirs.
 // `share`: as for local_lighting.
 float3 shadowless_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
-    float3 result = dynamic_lights_lighting(s, share);
-    uint root = frame.shadowless_lights;
-    if (root == 0u) return result;
-    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
-    return result + local_lighting_of(s, total, root, share);
+    return dynamic_lights_lighting(s, share) + shadowless_tree_lighting(s, known, share);
 }
 
 // Whether a node is one of the lights that cast no shadows.
@@ -1366,7 +1371,7 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 // light through (shading_back, its diffuse what it lets through): where the
 // sun or a light is hidden from it, what of it comes through the thin
 // surfaces that let light through in the way, each taken as one of its kind
-// (trace_through), so that a leaf under leaves gets a share that falls with
+// (trace_shadow), so that a leaf under leaves gets a share that falls with
 // each leaf above, and none under anything else.
 #define LIGHTS_SUN 1u
 #define LIGHTS_LOCAL 2u
@@ -1376,21 +1381,6 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 #define LIGHTS_SCATTERED 16u
 #define LIGHTS_CHANGES 32u
 #define LIGHTS_THROUGH 64u
-
-#ifndef MIRAI_NO_SHADOW_RAYS
-// The share of a light that reaches the other side of a thin surface that
-// the maps see `seen` of (mapped), or that they do not hold: through the thin
-// surfaces that let light through in the way, each leaving `each`
-// (trace_through). With the maps, the ray opens only what they hide and only
-// where it crossed such a surface: where it met nothing, what hides the light
-// from the maps is what the ray passed beside (the edge of a penumbra).
-float3 light_through(float seen, bool mapped, float3 origin, float3 direction, float reach, float3 each) {
-    uint crossed;
-    float3 through = trace_through(origin, direction, reach, each, crossed);
-    if (!mapped) return through;
-    return seen + (1.0 - seen) * (crossed != 0u ? through : float3(0.0));
-}
-#endif
 
 // Whether any light of a tree that gives some of `share` reaches the sphere
 // (center, radius), without tracing shadow rays.
@@ -1566,8 +1556,8 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         float reach = 0.0;
         float mapped = -1.0;
         if (item == 0u) {
-            radiance = sun_radiance(s, sun_share);
-            if ((which & LIGHTS_BOUNCED) != 0u) radiance *= medium_through(s.position, frame.sun_direction.xyz);
+            // The probes gather the sun under water without its pattern, which a cached hit would keep.
+            radiance = sun_radiance(s, sun_share, (which & LIGHTS_BOUNCED) == 0u);
             if (!(luminance(radiance) > light_cutoff())) continue;
             direction = frame.sun_direction.xyz;
             reach = sun_reach(origin, direction);
@@ -1611,14 +1601,18 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #endif
 
         }
-        // The other side of a thin surface: its ray, where the maps hide the light or tell nothing, is that of light_through.
+        // The other side of a thin surface: its ray, where the maps hide the
+        // light or tell nothing, goes through the thin surfaces in the way
+        // (trace_shadow); with the maps, it opens only what they hide and
+        // only where it crossed such a surface: where it met nothing, what
+        // hides the light from the maps is what the ray passed beside (the
+        // edge of a penumbra).
 #ifdef MIRAI_FORWARD_BLEND
         bool thin = false;
 #else
         bool thin = (which & LIGHTS_THROUGH) != 0u && item <= local_items;
 #endif
 #ifdef MIRAI_HOOK_LIGHTS
-        float3 from = origin;
         float3 beyond_origin = float3(0.0), beyond_direction = float3(0.0);
         float beyond_reach = 0.0;
         if (item > local_items) {
@@ -1634,33 +1628,34 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             beyond_direction = light.beyond_direction;
             beyond_reach = light.beyond_reach;
         }
-        float through = 1.0;
+#endif
+        float3 through = float3(mapped >= 0.0 ? mapped : 1.0);
 #ifndef MIRAI_NO_SHADOW_RAYS
-        for (uint segment = 0u; segment < 2u && mapped < 0.0 && !thin && (SHADOW_RAYS || item > local_items); segment++) {
-            if (!trace_visible(from, direction, reach, item <= local_items)) through = 0.0;
-            if (segment != 0u || beyond_reach <= 0.0 || through <= 0.0) break;
+        // Every shadow ray of the point in one call: the light of an
+        // extension may go on beyond its gate along a second one.
+        bool traced = (SHADOW_RAYS || item > local_items) && (thin ? mapped < 1.0 : mapped < 0.0);
+        float3 from = origin;
+        [loop]
+        for (uint segment = 0u; segment < 2u && traced; segment++) {
+            uint crossed;
+            float3 got = trace_shadow(from, direction, reach, item <= local_items, thin, s.diffuse, crossed);
+            through = !thin ? got : mapped < 0.0 ? got : mapped + (1.0 - mapped) * (crossed != 0u ? got : float3(0.0));
+#ifdef MIRAI_HOOK_LIGHTS
+            if (segment != 0u || beyond_reach <= 0.0 || !(through.x > 0.0)) break;
             from = beyond_origin;
             direction = beyond_direction;
             reach = beyond_reach;
+#else
+            break;
+#endif
         }
 #endif
-        if (mapped >= 0.0 || thin && SHADOW_RAYS) through = mapped;
+        radiance *= through;
+#ifdef MIRAI_HOOK_LIGHTS
         if (item > local_items) {
-            extension += radiance * through;
+            extension += radiance;
             continue;
         }
-#else
-#ifndef MIRAI_NO_SHADOW_RAYS
-        float through = mapped >= 0.0 ? mapped : !SHADOW_RAYS ? 1.0 : thin ? mapped : float(trace_visible(origin, direction, reach));
-#else
-        float through = mapped >= 0.0 ? mapped : 1.0;
-#endif
-#endif
-#if !defined(MIRAI_NO_SHADOW_RAYS) && !defined(MIRAI_FORWARD_BLEND)
-        if (thin && through < 1.0 && SHADOW_RAYS) radiance *= light_through(through, mapped >= 0.0, origin, direction, reach, s.diffuse);
-        else radiance *= through;
-#else
-        radiance *= through;
 #endif
         if (item == 0u) sun = radiance;
         else local += radiance;

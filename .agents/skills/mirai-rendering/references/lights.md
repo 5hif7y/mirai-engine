@@ -66,17 +66,20 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
 
 ### Lists of a cell
 
-`render/light_lists.odin`, `light_lists.comp`, `light_lists.slang`:
+`light_cells.slang`, `light_lists.slang`, `render/light_grid.odin`, `light_grid.comp`:
 
-- Screen tiles build per-frame lists of shadowless tree entries (leaf, grouped, or maybe-open) so
-  pixels sum linearly while matching tree walks exactly (`estimate_node`/`local_node`, no seams;
-  overflow falls back to per-pixel walk in `Stats.light_lists.walked`). Tiles whose max/min depth
-  >= `LIGHT_LIST_APART` (1.25) split at geometric mean depth into near/far lists.
-- Appends reaching `LIGHT_ENTRY_DYNAMIC | k` dynamic lights: each wave reads every light once and
-  skips those whose sphere misses the box of its cells (overflow falls back to walk).
-- **Blended cells (`translucent_draws.comp`, `light_cells.slang`):** Per-blended-instance cells
-  hold shadowless/dynamic lists; shadowed forward blends read the world light grid and trace up to
-  `min(light_budget, TRANSLUCENT_LIGHTS)` brightest lights (sun uses 1 map texel or ray).
+- A list holds shadowless tree entries (leaf, grouped, or maybe-open) so pixels sum linearly while
+  matching tree walks exactly (`estimate_node`/`local_node`, no seams; overflow falls back to the
+  per-pixel walk, counted in `Stats.light_lists.walked`).
+- Each cell of the [light grid](#direct-light-of-a-view) lists, over its box and every normal,
+  the shadowless lights in `light_grid.comp` Count (sizes, wave allocation) and Fill (writes),
+  only when a light changes (a shadowless refit restales the grid). Words live in
+  `Scene_State.light_grid_lists` (R32, `LIGHT_GRID_LIST_WIDTH` across: empty and walk lists, a
+  header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. `direct_filter` and forward
+  blends read `grid_lights(position)` and add dynamic lights from their own hash grid
+  (`grid_lights_lighting`); one texture serves every view.
+- **Forward blends (`translucent.frag`):** Shadowed lights come from the same grid, tracing up
+  to `min(light_budget, TRANSLUCENT_LIGHTS)` brightest lights (sun uses 1 map texel or ray).
   `TRANSLUCENT_FRAG_NO_RAYS` compiles out grid/traversal when no shadowed light reaches visible
   blends and sun needs no ray (extension light hooks still force traversal).
 
@@ -99,7 +102,8 @@ sampled ray per cut group. Lit particles sum omnidirectional unshadowed estimate
 scales with samples, never light count):
 
 - **Light grid (`render/light_grid.odin`, `light_grid.comp`):** World cells list reaching shadowed
-  lights (alias table past `DIRECT_FEW`), rebuilt on GPU when lights change (`light_weight.slang`).
+  lights (alias table past `DIRECT_FEW`) and the [shadowless lists](#lists-of-a-cell), rebuilt on
+  GPU when lights change (`light_weight.slang`).
 - **Systematic spread:** 3x3 screen-pattern systematic sampling over light weights evaluates exact
   analytic shading once per chosen light times visible ratio.
 - **Sun:** Points store visibility only; pixels shade with full-res normals. Views with sun levels
@@ -110,12 +114,16 @@ scales with samples, never light count):
   lights take up to `DIRECT_LIGHT_RAYS_MAX` (4) deterministic strata; extension lights trace both
   segments.
 - **Filter & transmission:** `direct_points` averages 3x3; `direct_spread` filters penumbra;
-  `direct_filter` applies shadowless lists and back-side lighting (`DIRECT_FILTER_COMP_NO_LOCAL`
-  strips back-side ray walk when no shadowed locals reach frustum). Diffuse sun transmission reads
-  sun maps below Ultra `detail_rays`, tracing `trace_through` without maps or at Ultra. A uniform
-  keeps the choice stable while pipelines compile.
-- On layered views with shadowless lists and up to 65535 tiles, `light_lists` combines material
-  flags from both depth cells. Two indirect `direct_filter` dispatches reuse the spread buffer.
+  `direct_filter` applies shadowless lists and traces no ray. Thin transmissive points
+  (`direct_thin`) weigh lights with a zero normal and add the back lobe (`shading_back`) to the
+  same samples; rays toward the back leave from there through thin sheets (`direct_hit` thin
+  mode), and extension lights are asked from both sides. Their sun visibility is that of the side
+  facing the sun, from the maps or from the rays (also over the maps with Ultra `detail_rays`,
+  `params.traced`, so stacked leaves dim it), which diffuse sun transmission reads at each pixel.
+  The back side's shadowless lights read the same cell list (it holds every normal), in the
+  same `grid_lights_lighting` call site as the surface and subsurface reflector.
+- On layered views with shadowless lights and up to 65535 tiles, `direct_classify` combines
+  material flags of the tile. Two indirect `direct_filter` dispatches reuse the spread buffer.
   Empty tiles clear their outputs on the simple path. Any layer or thin transmission selects
   the full path for all 8x8 pixels.
 - **Sun contact shadow (`sun_contact_shadow`):** 5 full-res depth steps toward sun within 24 px

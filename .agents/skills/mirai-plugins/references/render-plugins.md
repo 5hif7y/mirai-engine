@@ -221,22 +221,18 @@ newly uncovered wall. A zero-density `Replace` volume clears lower priorities at
 ### Media from other plugins
 
 Enqueue boxes into `Fog_Media` via `medium_add` before `fog_render` (used by
-[water](../../mirai-world/references/water.md)): `dry` carves lower-priority `carved` media and
-their sun shade; `sun_only` receives sun shafts only; `shade` (1/m of red, green and blue)
-attenuates sun/ambient along the exit path (`fog_shade`), ambient by `diffuse_share` of it.
-`top_ior` > 1 puts a still surface over the medium at `surface` (world y): the sun's 1 - R and the
-sky's hemispherical 1 - R come off (none of a sun at or under the horizon comes in), the sun
-goes down refracted (path and phase), and its path starts at that surface. `glass`: the glass of the
-surface takes what it stops of the view. Its RGB optical depth up to each scattering cell
-attenuates shafts, glow and local light. Dry segments anywhere along the view ray contribute
-no water depth. Overlapping dry volumes cut their union out of the path once.
-With a medium hook and active probes, the probe radiance already includes this absorption.
+[water](../../mirai-world/references/water.md)): `dry` carves lower-priority `carved` media;
+`sun_only` receives sun shafts only; `glass`: the glass of the surface takes what it stops of the
+view, by `shade` (1/m of red, green and blue) on the way to the eye. What of the sun and the sky
+reaches a cell is not the medium's: it comes from the bodies the frame publishes
+([`frame_media`](../../mirai-rendering/references/views.md#extension-hooks-and-constants)), the same
+for surfaces, glass, particles and fog. Dry segments anywhere along the view ray contribute no water
+depth. Overlapping dry volumes cut their union out of the path once.
 
 ```odin
 fog.medium_add(media, {
     box = water_xform, density = 0.25, color = {0.2, 0.6, 0.7}, anisotropy = 0.6,
-    priority = 10, carved = true, glass = true, shade = {0.3, 0.09, 0.07},
-    top_ior = 1.333, surface = 0, diffuse_share = 0.78,
+    priority = 10, carved = true, sun_only = true, glass = true, shade = {0.3, 0.09, 0.07},
 })
 ```
 

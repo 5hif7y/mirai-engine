@@ -110,8 +110,8 @@ Pass :: struct {
 	glass_medium_row: u32, // the row of the material of its medium
 	glass_medium_top: f32, // the height of its surface over the camera: the top of its box, or what frame_solid_top said
 	glass_cuts: Solid_Cuts, // from the frame's origin into the air spaces around the camera
-	gi:    rhi.Texture, // the light of the probe volume at each pixel, or what a custom pass writes as Gi
-	gathered: bool, // gi holds the light of the probe volume (contact_pixels.comp)
+	gi:    rhi.Texture, // the light of the probe volume at each point of contact.comp, or what a custom pass writes as Gi
+	gathered: bool, // gi holds the light of the probe volume (pass_contact)
 	shown: rhi.Texture, // the image so far: the Display or the Taa a pass last wrote, which the Output stage finishes
 	nested:       [NESTED_VIEW_CAPACITY]Nested_View,
 	nested_count: int,
@@ -664,6 +664,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // What the extensions asked of this frame lasts for it alone.
     defer {
         r.node_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.media_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
         r.antialiasing_offered_count=r.antialiasing_count
@@ -1154,6 +1155,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	}
 	f.origin = origin_cells(r.origin)
 	f.ground, f.ground_table = ground_frame(r)
+	f.media = media_frame(r)
 	f.scene_box = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
 	if !p.view.has_previous {p.view.prev_view_proj, p.view.prev_depth_plane, p.view.prev_eye = unjittered, f.depth_plane, camera.position}
 	f.prev_view_proj, f.prev_depth_plane = p.view.prev_view_proj, p.view.prev_depth_plane
@@ -1772,7 +1774,7 @@ DIRECT_TILES_SPREAD   :: abi.DIRECT_TILES_SPREAD
 DIRECT_TILES_SIMPLE   :: abi.DIRECT_TILES_SIMPLE
 DIRECT_TILES_LAYERED  :: abi.DIRECT_TILES_LAYERED
 DIRECT_TILES_HEADER   :: abi.DIRECT_TILES_HEADER
-#assert(DIRECT_TILE == LIGHT_LIST_TILE && DIRECT_TILES_REGIONS >= 4)
+#assert(DIRECT_TILES_REGIONS >= 4)
 DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 
 // Shadow rays at a hit of a ray of the probe volume: what it gathers is
@@ -1803,7 +1805,10 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
+	if lights_listed(p.frame) {light_grid_stats_record(r, cmd)}
+	// traced: thin surfaces that let light through take the sun by the rays of
+	// their points, which take what they cross, also where the maps hold it.
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32, traced, pad4, pad5, pad6: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
 		every       = 1 if r.direct_every else 0,
@@ -1817,7 +1822,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		grid_origin = s.light_grid.origin,
 		grid_cell   = s.light_grid.cell,
 		grid_size   = s.light_grid.size,
-		cells       = cells if s.light_grid_buffer != 0 else 0,
+		cells       = cells if s.light_grid_buffer != 0 && s.light_grid.shadowed else 0,
+		traced      = 1 if settings.detail_rays else 0,
 	}
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
@@ -1827,9 +1833,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	tiles := t.direct_tiles
 	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
-	// The light list pass already visits every normal. At half resolution the
-	// five point regions still fit the pixel tiles (at most four per point tile).
-	// Indirect X must fit the portable workgroup limit.
+	// At half resolution the five point regions still fit the pixel tiles (at
+	// most four per point tile). Indirect X must fit the portable workgroup limit.
 	classify := pass_lets_through(p) && lights_listed(p.frame) && !r.direct_every &&
 	            direct_tile_count(t.width, t.height) <= 65535
 	if maps || classify {
@@ -1902,9 +1907,9 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	}
 	// What the window of the pattern gives each point (single pass, no copy-back).
 	rhi.cmd_timestamp(cmd, "direct points")
-	Window :: struct {scale, samples, pad0, pad1: u32}
+	Window :: struct {scale, samples, traced, pad1: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Points])
-	window := Window{scale = scale, samples = params.rays}
+	window := Window{scale = scale, samples = params.rays, traced = params.traced}
 	set_params(cmd, &window)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1940,21 +1945,31 @@ pass_direct :: proc(p: ^Pass) -> bool {
 			rhi.cmd_dispatch(cmd, groups(points.x, DIRECT_SPREAD_RUN), DIRECT_SPREAD_RUN, groups(points.y, DIRECT_SPREAD_RUN))
 		}
 	}
-	zone := render_zone_begin(r, "light lists")
-	lists, listed := light_lists_record(p, classify)
-	base.profile_end(zone)
-	if !listed {return false}
+	// The class of each tile of pixels (direct_classify.comp), for the batches of the pixels.
+	if classify {
+		rhi.cmd_timestamp(cmd, "direct classify")
+		Classify :: struct {tiles: [2]u32, pad0, pad1: u32}
+		classes := Classify{tiles = {groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE)}}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Classify])
+		set_params(cmd, &classes)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
+		rhi.cmd_dispatch(cmd, groups(classes.tiles.x, 8), groups(classes.tiles.y, 8))
+	}
 	rhi.cmd_timestamp(cmd, "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED})
 	// A nested view can see lights outside the main frustum.
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
 	}
-	Filter :: struct {scale, hard, contact, mapped, batch: u32}
+	// The cells of the grid whose lists the pixels take.
+	Filter :: struct {scale, hard, contact, pad0: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, batch: u32}
 	pixels := Filter{
 		scale = scale, hard = params.hard, contact = params.contact,
-		mapped = u32(maps && !r.settings.detail_rays),
+		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell, grid_size = s.light_grid.size,
 	}
+	lists := light_grid_lists(r)
 	for batch in 0 ..< (2 if classify else 1) {
 		constants := filter
 		if classify && batch == 0 {
@@ -2011,6 +2026,7 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 		if p.use_probes && g.valid {
 			rhi.cmd_timestamp(cmd, "ddgi")
 			if !ddgi_focus_views(p) || !ddgi_update(p, warm) {return false}
+			ddgi_hold(g)
 		}
 		r.light_frame += 1
 	}
@@ -2039,9 +2055,13 @@ pass_indirect :: proc(p: ^Pass) -> bool {
 	return pass_contact(p)
 }
 
-// The contact occlusion of each point (contact.comp) and the light of the
-// probe volume there (contact_light.comp), which contact_pixels.comp takes to
-// the pixels: the composition takes it in p.gi.
+// The light of the probe volume at each point of the direct light by its
+// contact occlusion (contact.comp), which the composition takes to the pixels
+// in p.gi: with Renderer.contact_split, contact.comp leaves the occlusion
+// alone, contact_light.comp the light and contact_pixels.comp both at each
+// pixel. It reads the probes as the atlases hold them, with the place of the
+// cascades they were updated for (ddgi_frame_constants), which before the
+// update of the frame are those of the frame before.
 // Rays of each point.
 CONTACT_RAYS :: abi.CONTACT_RAYS
 @(private)
@@ -2055,50 +2075,79 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
+	split := r.contact_split
+	size := [2]u32{t.width, t.height} if split else points
 	through := pass_lets_through(p)
 	ok := transient_targets(r, t)
-	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
+	ok &&= target(r, cmd, &t.contact, size.x, size.y, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
 	// Made when the view first shows what lets light through, and kept.
-	if through {ok &&= target(r, cmd, &t.contact_back, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact back", shared = true)}
+	if through {ok &&= target(r, cmd, &t.contact_back, size.x, size.y, .RG32_Float, {.Sampled, .Storage}, "contact back", shared = true)}
 	if !ok {return false}
+	held := p.use_probes && r.ddgi.valid
+	if held {
+		constants := rhi.frame_alloc(r.device, u64(r.frame_layout.size), 256)
+		if constants.ptr == nil {
+			set_error(r, "contact constants: %s", rhi.device_error(r.device))
+			return false
+		}
+		mem.copy(constants.ptr, p.constants.ptr, r.frame_layout.size)
+		ddgi_frame_constants(r, (^Gpu_Frame)(constants.ptr), held = true)
+		frame_exposure_copy(p, constants)
+		rhi.cmd_bind_transient(cmd, SLOT_FRAME, constants)
+	}
 	Params :: struct {scale, pad0, pad1, pad2: u32}
 	params := Params{scale = scale}
 	rhi.cmd_timestamp(cmd, "contact")
-	screen := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, screen, {CONTACT_COMP_SCREEN})^)
+	constants := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
+	if !through {constants += {CONTACT_COMP_UNLAYERED}}
+	if split {constants += {CONTACT_COMP_SPLIT}}
+	// Without its rays a point sees less, so the screen search waits for its
+	// own pipeline: a stand-in with rays would cost what they do meanwhile.
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_rays)
-	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
-	rhi.cmd_timestamp(cmd, "contact light")
-	unlayered := rhi.Shader_Constants{} if through else {CONTACT_LIGHT_COMP_UNLAYERED}
-	#assert(CONTACT_LIGHT_COMP_UNLAYERED == CONTACT_PIXELS_COMP_UNLAYERED)
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light, unlayered, {CONTACT_LIGHT_COMP_UNLAYERED})^)
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_points[0])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_points[3])
-	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
-	rhi.cmd_timestamp(cmd, "contact pixels")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.contact_rays)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_points[0])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_back if through else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.contact_points[3])
-	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_back if through else r.dummy_texture)
+	rhi.cmd_dispatch(cmd, groups(points.x, CONTACT_GROUP), groups(points.y, CONTACT_GROUP))
+	if split {
+		rhi.cmd_timestamp(cmd, "contact light")
+		unlayered := rhi.Shader_Constants{} if through else {CONTACT_LIGHT_COMP_UNLAYERED}
+		#assert(CONTACT_LIGHT_COMP_UNLAYERED == CONTACT_PIXELS_COMP_UNLAYERED)
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light, unlayered, {CONTACT_LIGHT_COMP_UNLAYERED})^)
+		set_params(cmd, &params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_points[0])
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
+		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
+		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_points[3])
+		rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
+	}
+	if held {rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)}
+	if split {
+		rhi.cmd_timestamp(cmd, "contact pixels")
+		unlayered := rhi.Shader_Constants{} if through else {CONTACT_PIXELS_COMP_UNLAYERED}
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
+		set_params(cmd, &params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.contact_rays)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_points[0])
+		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
+		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
+		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_back if through else r.dummy_texture)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.contact_points[3])
+		rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
+	}
 	p.gi, p.gathered = t.contact, true
 	return true
 }
+
+// The points across a group of contact.comp.
+CONTACT_GROUP :: 16
 
 // The lit image of the opaque scene, in t.display, where the mode
 // of inspection of the view replaces it.
@@ -2108,8 +2157,8 @@ pass_composite :: proc(p: ^Pass) {
 	rhi.cmd_timestamp(cmd, "composite")
 	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if p.subsurface else {COMPOSITE_COMP_UNSCATTERED})
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
-	Params :: struct {gathered, scattered, pad1, pad2: u32}
-	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered)}
+	Params :: struct {gathered, scattered, scale, pad: u32}
+	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered), scale = 1 if r.contact_split else max(t.contact_scale, 1)}
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)

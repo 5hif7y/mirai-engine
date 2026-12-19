@@ -546,11 +546,7 @@ Scene_State :: struct {
 	cull_wanted:          [Cull_List]u32, // what a frame that dropped asked for since the marks were set (renderer_capacity_marks_set): they grow to it
 	candidate_buffer:     rhi.Buffer, // per instance and slot of a batch: rejected by the phase 0 occlusion test; then the groups of slots the cull lists
 	translucent_draws:    rhi.Buffer, // rhi.Draw_Indexed_Indirect of each entry of translucent a view draws (translucent_draws.comp)
-	translucent_lists:    rhi.Texture, // the lists of the lights without shadows of each, then of the cells they are split into, a block as a tile's (light_lists.slang)
-	translucent_cell_jobs: rhi.Buffer, // the cells listed by the second pass, the first counting them
 	translucent_draws_capacity: int,
-	translucent_entries:  rhi.Buffer, // of each instance, the cells a view drew it with last (translucent_cells_word)
-	translucent_entries_capacity: int,
 	batch:                Batch_State,
 	tlas:                 rhi.Accel,
 	tlas_capacity:        u32,
@@ -572,6 +568,8 @@ Scene_State :: struct {
 	light_tree_buffer:    rhi.Buffer,
 	light_grid:           Light_Grid,
 	light_grid_buffer:    rhi.Buffer,
+	light_grid_lists:     rhi.Texture, // R32 uint: the lists of the lights that cast no shadows of its cells (light_lists.slang)
+	light_grid_list_rows: u32,         // of light_grid_lists, of LIGHT_GRID_LIST_WIDTH words
 	light_grid_stale:     bool, // a light changed since the grid was placed
 	light_grid_placed:    u64,  // counts the times the grid was placed
 	light_grid_dirty:     bool, // the grid was placed again and the GPU fills it in the next frame (light_grid_record)
@@ -2987,7 +2985,8 @@ scene_light_update :: proc(r: ^Renderer, index: u32, desc: Light_Desc) -> bool {
 @(private = "file")
 light_refit :: proc(s: ^Scene_State, index: u32) {
 	if s.lights_stale {return}
-	s.light_grid_stale ||= !s.light_shadowless[index]
+	// The cells list those without shadows too, down their tree.
+	s.light_grid_stale = true
 	s.light_refits += 1
 	if s.light_refits > LIGHT_REFITS_MAX {s.lights_dirty = true;return}
 	if !s.lights_dirty {range_add(&s.light_ranges, {index, 1})}
@@ -3300,28 +3299,10 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	// The blended instances of the scene and of the batches drawn (batches_blended).
 	blended := len(s.translucent) + s.batch.blended
 	if blended > s.translucent_draws_capacity || s.translucent_draws == 0 {
-		capacity := max(blended + blended / 2, abi.TRANSLUCENT_LIST_COLUMNS)
-		capacity = (capacity + abi.TRANSLUCENT_LIST_COLUMNS - 1) / abi.TRANSLUCENT_LIST_COLUMNS * abi.TRANSLUCENT_LIST_COLUMNS
+		capacity := max(blended + blended / 2, 128)
 		if s.translucent_draws != 0 {rhi.buffer_destroy(d, s.translucent_draws)}
-		if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
-		blocks := capacity + abi.TRANSLUCENT_CELLS
 		s.translucent_draws = rhi.buffer_create(d, {size = u64(capacity * size_of(rhi.Draw_Indexed_Indirect)), usage = {.Storage, .Indirect}, name = "draws of the blended instances"})
-		s.translucent_lists = rhi.texture_create(d, {
-			width = abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE, height = u32(blocks / abi.TRANSLUCENT_LIST_COLUMNS) * LIGHT_LIST_ROWS,
-			format = .R32_Uint, usage = {.Sampled, .Storage}, name = "light lists of the blended instances",
-		})
-		if s.translucent_cell_jobs == 0 {
-			s.translucent_cell_jobs = rhi.buffer_create(d, {size = (1 + abi.TRANSLUCENT_CELLS) * size_of([2]u32), usage = {.Storage}, name = "light cells of the blended instances"})
-		}
-		made := s.translucent_draws != 0 && s.translucent_lists != 0 && s.translucent_cell_jobs != 0
-		s.translucent_draws_capacity = capacity if made else 0
-	}
-	// By instance index: those of the slots of the batches too while one of them blends.
-	if entries := len(s.instances) + (int(s.batch.slots) if s.batch.blended > 0 else 0); entries > s.translucent_entries_capacity || s.translucent_entries == 0 {
-		capacity := max(entries + entries / 2, 64)
-		if s.translucent_entries != 0 {rhi.buffer_destroy(d, s.translucent_entries)}
-		s.translucent_entries = rhi.buffer_create(d, {size = u64(capacity * size_of([2]u32)), usage = {.Storage}, name = "cells of the blended instances"})
-		s.translucent_entries_capacity = capacity if s.translucent_entries != 0 else 0
+		s.translucent_draws_capacity = capacity if s.translucent_draws != 0 else 0
 	}
 	// The native TLAS holds the instances and those of the batches rays meet.
 	if r.hardware_rt && !tlas_room(r, s.batch.reserved_rays) && s.batch.reserved_rays > 0 {
@@ -3346,7 +3327,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3563,11 +3544,11 @@ scene_destroy :: proc(r: ^Renderer) {
 	skin_pool_destroy(d, &s.tangent_welds)
 	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
 	pages_destroy(r)
-	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
+	if s.light_grid_lists != 0 {rhi.texture_destroy(d, s.light_grid_lists)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}
-	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.translucent_draws, s.translucent_cell_jobs, s.translucent_entries, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
+	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.translucent_draws, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
 	if s.pool_regions[.Vertex].data != nil {base.region_release(&s.pool_regions[.Vertex])} else {delete(s.vertices)}

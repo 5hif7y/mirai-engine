@@ -188,9 +188,23 @@ frame_eye_medium :: proc(renderer:^Renderer,taken:[3]f32) {
     if renderer!=nil {gpu.frame_eye_medium(renderer,taken)}
 }
 
-// Relight cached hits when the medium hook changes. The optional
-// world-space bounds enclose both the old and new positions.
+// Relight cached hits when the bodies of media (frame_media) change. The
+// optional world-space bounds enclose both the old and new positions.
 frame_medium_changed :: gpu.frame_medium_changed
+
+// The bodies of media of the next frame, highest priority first (water under its surface, the dry rooms that
+// take it out of where they are), the pattern the sun takes under the surface of one (its caustics) and the
+// band where the waves of a plane displace its surface around the camera: what every surface, medium and
+// particle the sun lights takes of it, and the rays of lamps and probes on their way (render.frame_media).
+// Ask in each frame they last.
+MEDIA_BODIES :: gpu.MEDIA_BODIES
+MEDIA_PATTERN_PLANES :: gpu.MEDIA_PATTERN_PLANES
+Media_Body :: gpu.Media_Body
+Media_Pattern :: gpu.Media_Pattern
+Media_Band :: gpu.Media_Band
+frame_media :: proc(renderer:^Renderer,bodies:[]Media_Body,pattern:Media_Pattern={},band:Media_Band={}) {
+    if renderer!=nil {gpu.frame_media(renderer,bodies,pattern,band)}
+}
 
 // The height of the surface of a solid of glass over an eye of the next frame, as the plugin that shapes it
 // knows it (water on its waves): a pass whose camera is at that eye takes it to be in it while under that

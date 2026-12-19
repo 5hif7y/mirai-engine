@@ -13,7 +13,7 @@
 #define BLEND_PASSES  0u
 // With it: each thin surface that lets light through (diffuse
 // transmission) multiplies ray_through by ray_through_each and lets the ray
-// on, until nothing is left of it (trace_through).
+// on, until nothing is left of it (trace_shadow).
 #define BLEND_THIN 4u
 static float3 ray_through = float3(1.0);
 static float3 ray_through_each = float3(1.0);
@@ -22,7 +22,7 @@ static uint ray_through_crossed = 0u;
 static uint ray_through_instance = INVALID;
 static float ray_through_t = 0.0;
 
-// Whether a ray of trace_through goes on through a covered surface of
+// Whether a thin ray of trace_shadow goes on through a covered surface of
 // material m, which it meets at distance t in an instance: a thin surface
 // that lets light through leaves it ray_through_each of what reaches it,
 // once. A ray along an edge two triangles share meets both, and a tracer may
@@ -468,7 +468,7 @@ Hit trace_ray(float3 origin, float3 direction, float t_min, float t_max, bool an
 }
 
 // A surface along a ray that is not a thin surface that lets light through,
-// which it goes past as trace_through does, losing nothing.
+// which it goes past as a thin ray of trace_shadow does, losing nothing.
 Hit trace_past_thin(float3 origin, float3 direction, float t_max, out Ray_Path path) {
     ray_through = float3(1.0);
     ray_through_each = float3(1.0);
@@ -476,40 +476,38 @@ Hit trace_past_thin(float3 origin, float3 direction, float t_max, out Ray_Path p
     return trace_ray(origin, direction, 0.0, t_max, true, path, BLEND_PASSES | BLEND_THIN);
 }
 
-// Whether light gets from origin to t_max along direction: the shadow ray of
-// both tracing providers, the terminating query, which never visits glass.
-// gated: a gate of an extension the ray would leave through stops it; false
-// for the ray of a light that comes through one.
-bool trace_visible(float3 origin, float3 direction, float t_max, bool gated = true) {
-    if (t_max <= 0.0) return true;
-#ifdef MIRAI_HOOK_RAY
-    float gate;
-    if (gated && ray_gated(origin, direction, t_max, gate)) return false;
-#endif
-    return trace_ray_impl(origin, direction, 0.0, t_max, true, BLEND_PASSES, RAY_SHADOWS).instance == INVALID;
-}
-
-// What of the light along the shadow ray of trace_visible gets to origin when
-// each thin surface that lets light through (diffuse transmission) leaves
-// `each` of what reaches it: 1 where nothing is in the way, 0 where anything
-// else is, and how many of them it crossed. Light that went through a leaf
-// leaves it diffuse; under a canopy the leaves above cover the sky of a point
-// and send it about that share. Only the slots an instance tests (masked,
-// fading) are crossed: the others stop the ray.
-float3 trace_through(float3 origin, float3 direction, float t_max, float3 each, out uint crossed) {
+// What of the light along a shadow ray gets to origin from t_max along
+// direction: 1 where nothing is in the way and 0 where anything is, the
+// terminating query of both tracing providers, which never visits glass; with
+// `thin`, each thin surface that lets light through (diffuse transmission)
+// leaves `each` of what reaches it, and `crossed` says how many of them it
+// crossed. Light that went through a leaf leaves it diffuse; under a canopy
+// the leaves above cover the sky of a point and send it about that share. Only
+// the slots an instance tests (masked, fading) are crossed: the others stop
+// the ray. gated: a gate of an extension the ray would leave through stops it;
+// false for the ray of a light that comes through one. Both kinds of ray share
+// this one traversal in the source: a second call would be a second copy of it
+// in every stage.
+float3 trace_shadow(float3 origin, float3 direction, float t_max, bool gated, bool thin, float3 each, out uint crossed) {
     crossed = 0u;
     if (t_max <= 0.0) return float3(1.0);
 #ifdef MIRAI_HOOK_RAY
     float gate;
-    if (ray_gated(origin, direction, t_max, gate)) return float3(0.0);
+    if (gated && ray_gated(origin, direction, t_max, gate)) return float3(0.0);
 #endif
     ray_through = float3(1.0);
-    ray_through_each = each;
+    ray_through_each = thin ? each : float3(1.0);
     ray_through_crossed = 0u;
     ray_through_instance = INVALID;
-    bool stopped = trace_ray_impl(origin, direction, 0.0, t_max, true, BLEND_PASSES | BLEND_THIN, RAY_SHADOWS).instance != INVALID;
+    bool stopped = trace_ray_impl(origin, direction, 0.0, t_max, true, thin ? BLEND_PASSES | BLEND_THIN : BLEND_PASSES, RAY_SHADOWS).instance != INVALID;
     crossed = ray_through_crossed;
     return stopped ? float3(0.0) : ray_through;
+}
+
+// Whether light gets from origin to t_max along direction (trace_shadow).
+bool trace_visible(float3 origin, float3 direction, float t_max, bool gated = true) {
+    uint crossed;
+    return trace_shadow(origin, direction, t_max, gated, false, float3(1.0), crossed).x > 0.0;
 }
 
 // Whether a shadow ray from origin, `reach` along direction, met what casts

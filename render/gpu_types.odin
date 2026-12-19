@@ -80,6 +80,28 @@ Gpu_Frame :: struct {
 	vertex_programs:  [abi.VERTEX_PROGRAM_TABLE][4]u32, // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_table); w 0
 	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none
 	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
+	media:            Gpu_Media, // the bodies of media of the frame (frame_media), relative to the origin
+}
+
+// A body of a medium in the constants of a view (Media_Body of common.slang).
+Gpu_Media_Body :: struct {
+	to_box:  [3]Vec4, // rows: from the place of the frame to its box, whose sides are 1
+	surface: Vec4,    // x the height of its still surface; y 1 for a plane; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+	loss:    Vec4,    // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+}
+
+// The bodies of media of a view and the pattern the sun takes under them (Media_Frame of common.slang).
+Gpu_Media :: struct {
+	counts:           [4]u32, // x bodies, in priority order; y 1 + the body the pattern lies under, z 1 + the body of the band, 0 none; w MEDIA_SHAFTS_EVEN
+	pattern_textures: [4]u32, // in the texture table: the planes 0 to 3 and 4 of the pattern, then of what scales it over a square
+	pattern_map:      Vec4,   // x texels a metre, yz the texel of the origin, w strength
+	pattern_varied:   Vec4,   // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
+	pattern_depths:   Vec4,   // m under the surface of its planes 0 to 3
+	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across
+	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
+	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
+	band_texture:     [4]u32, // x in the texture table
+	bodies:           [abi.MEDIA_BODIES]Gpu_Media_Body,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
 MOVED_SUN        :: abi.MOVED_SUN // the sun moved further than its radius, or came on
@@ -565,7 +587,7 @@ Gpu_Cull_Stats :: struct {
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
 	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
 	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
-	lists: Light_List_Stats, // of the lists of the lights without shadows (light_lists.comp)
+	lists: Light_List_Stats, // of the lists of the lights without shadows of the cells of the grid (light_grid.comp)
 	raster_need: [2]u32, // the most vertices and triangles the view would hold in a round of the raster (Gpu_Cull_State.raster_need)
 	shadow: Shadow_Stats,
 	probe:  [2]u32, // how the cull treated the instance it probes (abi.CULL_PROBE_*), and the finest level of its cut + 1 (0: none)

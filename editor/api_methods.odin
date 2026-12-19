@@ -126,7 +126,7 @@ Api_Status :: struct {
     probes_traced:int `mirai:"optional,label=Two frames ago"`,
     probe_rays_traced:int `mirai:"optional,label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
     probe_hits_lit:int `mirai:"optional,label=Hits they took the direct light of"`,
-    light_lists:Api_Light_Lists `mirai:"optional,label=The lists of the lights without shadows of the tiles of the last view two frames ago"`,
+    light_lists:Api_Light_Lists `mirai:"optional,label=The lists of the lights without shadows of the cells of the grid of the lights two frames ago"`,
     shadow_maps:Api_Shadow_Maps `mirai:"optional,label=What the shadow maps of the views of a frame drew, two frames ago"`,
     gpu_timings:[API_TIMINGS]Api_Pass_Timing `mirai:"trim,label=Top 5 costliest GPU passes by default; all passes in frame order when detail is true"`,
     counters:[API_COUNTERS]Api_Counter `mirai:"trim,optional,label=What the passes of extensions counted two frames ago by name"`,

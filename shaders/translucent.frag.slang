@@ -47,7 +47,6 @@ struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint o
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> far_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
-[[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<uint2> entries : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);
 [[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
 #include "direct_grid.slang"
@@ -57,8 +56,6 @@ struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint o
 // trigger an unbounded per-fragment scan.
 #define TRANSLUCENT_LIGHTS 8u
 static uint given_lights[TRANSLUCENT_LIGHTS];
-static uint given_instance;
-static float3 given_low, given_high;
 
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
     if (MIRAI_TRANSLUCENT_NO_RAYS) return 0u;
@@ -108,9 +105,9 @@ uint point_light_item(uint i) {
 
 float3 point_shadowless_lighting(Shading s, float known, uint share) {
     if (MIRAI_TRANSLUCENT_UNLISTED) return float3(0.0);
-    bool held = share == LIGHT_SHARE_ALL && all(s.position >= given_low) && all(s.position <= given_high);
-    int2 block = held ? light_list_block(translucent_cell_block(entries[given_instance], s.position, given_low, given_high)) : int2(-1, -1);
-    return light_list_lighting(s, known, block, share);
+    // A list holds the whole light of each of its lights: another share walks.
+    uint list = share == LIGHT_SHARE_ALL ? grid_lights(s.position, float4(params.grid_origin, params.grid_cell), params.grid_size) : LIGHT_GRID_LIST_WALK;
+    return grid_lights_lighting(s, known, list, share);
 }
 
 struct Stage_Output {
@@ -164,11 +161,6 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Fragment f = fragment_evaluate(input, material, inst, g_depth.Load(int3(p, 0)).r);
     Glass g = fragment_glass(f, input.in_world);
     if (!overflow && !(g.alpha > 0.0)) discard;
-    if (!MIRAI_TRANSLUCENT_UNLISTED) {
-        given_instance = input.in_instance;
-        given_low = inst.bounds_min.xyz;
-        given_high = inst.bounds_max.xyz;
-    }
     float3 color = glass_light(g, glass_shading(f.material, g), overflow ? 0.08 : 0.0, params.light_budget);
     return translucent_output(material, color, overflow ? 0.0 : saturate(g.alpha), medium, air);
 }

@@ -5,8 +5,8 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "mirai:render/abi"
 import "mirai:rhi"
+import mm "mirai:std/math"
 
 // No jitter and no probes: a pixel shows one surface point, lit by the sun
 // alone. Shadows are checked ray by ray, at single pixels of small images:
@@ -1377,11 +1377,11 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 }
 
 // A blended sheet among many lights, with and without shadows, takes the
-// light of every one that reaches each of its points: the same whether the
-// lists of its instance hold them (translucent_draws.comp) or, a wide sheet
-// whose box reaches more than a list holds, those of the cells it is split into.
+// light of every one that reaches each of its points from the lists of the
+// cells of the grid of the lights: the same light at a point whether the box
+// of its instance is small or reaches far more lights than a list holds.
 @(test)
-blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_cells :: proc(t: ^testing.T) {
+blended_light_is_the_same_whatever_the_box_of_its_instance :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
 	defer fixture_destroy(&f)
@@ -1402,44 +1402,16 @@ blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_ce
 	camera := Camera{position = {0, 4, 0.01}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 40, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	at := Vec3{0.3, 0.5, 0.2}
 	seen: [2]Vec3
-	lists, sides: [2]u32
 	for side, i in ([2]f32{2, 40}) {
 		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {30, 1, 30}), tint = {1, 1, 1}}
 		blended := Instance_Desc{object_id = 2, mesh = sheet, transform = placed(at, {side, 1, side}), material = 1, tint = {1, 1, 1}}
 		testing.expect(t, scene_given(r, {floor, blended}, lights[:], {}, {}), r.error)
 		seen[i] = shown(t, &f, camera, at, 4)
-		words := make([]u32, (abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE) * (u32(r.scene.translucent_draws_capacity + abi.TRANSLUCENT_CELLS) / abi.TRANSLUCENT_LIST_COLUMNS) * LIGHT_LIST_ROWS, context.temp_allocator)
-		if !testing.expect(t, rhi.texture_read(f.device, r.scene.translucent_lists, mem.slice_data_cast([]u8, words))) {return}
-		lists[i] = words[0]
-		cells: [2][2]u32
-		testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.translucent_entries, 0, cells[:]))
-		sides[i] = cells[1].y
-
-		// cell_list writes a count and its entries. The other texels retain unrelated GPU data.
-		// This flat sheet splits into 8 x 1 x 8 cells when the instance list overflows.
-		if !testing.expect_value(t, sides[i], u32(0x080108 if i == 1 else 0x010101)) {return}
-		WIDTH :: abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE
-		used := make([dynamic]u32, 0, 65 * abi.LIGHT_LIST_WORDS, context.temp_allocator)
-		for k in 0 ..< (65 if i == 1 else 1) {
-			block := 0 if k == 0 else int(cells[1].x) + k - 1
-			if !testing.expect(t, block < len(words) / abi.LIGHT_LIST_WORDS) {return}
-			row, col := block / abi.TRANSLUCENT_LIST_COLUMNS, block % abi.TRANSLUCENT_LIST_COLUMNS
-			start := row * WIDTH * LIGHT_LIST_ROWS + col * LIGHT_LIST_TILE
-			count := words[start]
-			if count == max(u32) {count = 0}
-			if !testing.expect(t, count < abi.LIGHT_LIST_WORDS) {return}
-			for j in 0 ..= int(count) {
-				append(&used, words[start + j / LIGHT_LIST_TILE * WIDTH + j % LIGHT_LIST_TILE])
-			}
-		}
-		golden_check(mem.slice_data_cast([]u8, used[:]), .R32_Uint)
+		lists := r.stats.light_lists
+		testing.expectf(t, lists.cells > 0 && lists.entries > 0, "the cells list the lights without shadows: %v", lists)
 	}
-	WALK :: 0xFFFFFFFF
-	testing.expectf(t, lists[0] != WALK && lists[0] > 0, "the list of the sheet alone holds its shadowless lights: %v", lists[0])
-	testing.expectf(t, lists[1] == WALK && sides[0] == 0x010101 && sides[1] != 0x010101,
-		"the box of the wide sheet reaches more than a list holds (%v) and is split (%x), the other not (%x)", lists[1], sides[1], sides[0])
 	delta := seen[0] - seen[1]
-	testing.expectf(t, seen[0].x > 0 && max(abs(delta.x), abs(delta.y), abs(delta.z)) <= 1e-3 * seen[0].x, "the same light from the lists of the sheet and of a cell: %v and %v", seen[0], seen[1])
+	testing.expectf(t, seen[0].x > 0 && max(abs(delta.x), abs(delta.y), abs(delta.z)) <= 1e-3 * seen[0].x, "the same light from a small sheet and a wide one: %v and %v", seen[0], seen[1])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -1619,6 +1591,89 @@ blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
 				                "%v transmission=%v two-sided=%v width=%v front=%v back=%v",
 				                desc.alpha_mode, desc.transmission, both, width, a, b)
 			}
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Under the water a frame publishes (frame_media), the sun reaches what it lights by one way down whatever
+// draws it: an opaque floor, a blended pane and a glass pane take what the water over them takes of each
+// colour and the share its surface lets in; a floor in a dry room under the sea loses only the water over
+// the room; a sun pattern scales it by 1 + (pattern - 1) strength; a band of flat waves over the sea,
+// whether a point is in it or under it, changes nothing; within the reach of waves past their map a surface
+// is at the surface, as the sheet of the water far away; and the first 25 cm under the surface fade in.
+@(test)
+the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode, blend.base_color, blend.opacity = .Blend, {0.8, 0.8, 0.8}, 0.7
+	materials_set(r, {blend, glass_material({0.8, 0.8, 0.8}, 0.6)})
+	sheet := sheet_mesh(r)
+	camera := Camera{position = {0, 6, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	SURFACE :: f32(2)
+	LOSS :: Vec3{0.3, 0.1, 0.05}
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = SURFACE, plane = true, ior = 1.333, loss = LOSS, diffuse_share = 1}
+	shallow := sea
+	shallow.still = 1.1
+	// A room from y -0.5 to 1.5 around the floor, which takes the water out of where it is.
+	room := Media_Body{to_box = {{1.0 / 30, 0, 0, 0}, {0, 0.5, 0, -0.25}, {0, 0, 1.0 / 30, 0}}}
+	Case :: struct {
+		name:    string,
+		pane:    Material_Handle, // material of a pane a metre down over a black floor; 0: a grey floor alone
+		bodies:  []Media_Body,
+		at:      Vec3,
+		water:   f32, // metres of water the sun crosses down to it
+		pattern: f32, // strength of a sun pattern of a half at every depth; 0: none
+		band:    f32, // how far from the still surface a band of flat waves over the sea reaches; 0: none
+		away:    bool, // the map of that band lies away from the point
+	}
+	cases := []Case{
+		{"an opaque floor two metres down", 0, {sea}, {1, 0, 0.5}, 2, 0, 0, false},
+		{"a blended pane a metre down", 1, {sea}, {0, 1, 0}, 1, 0, 0, false},
+		{"a glass pane a metre down", 2, {sea}, {0, 1, 0}, 1, 0, 0, false},
+		{"a floor in a dry room under the sea", 0, {room, sea}, {1, 0, 0.5}, 0.5, 0, 0, false},
+		{"an opaque floor under a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 1, 0, false},
+		{"a blended pane under half that pattern", 1, {sea}, {0, 1, 0}, 1, 0.5, 0, false},
+		{"an opaque floor under a band of waves it is out of", 0, {sea}, {1, 0, 0.5}, 2, 0, 1, false},
+		{"a blended pane in a band of flat waves", 1, {sea}, {0, 1, 0}, 1, 0, 1.5, false},
+		{"a blended pane a tenth of a metre down", 1, {shallow}, {0, 1, 0}, 0.1, 0, 0, false},
+		{"a blended pane within the reach of waves whose map lies away", 1, {sea}, {0, 1, 0}, 0, 0, 1.5, true},
+	}
+	// A pattern of a half: planes 0 to 3 in one texture, plane 4 in the red of another.
+	halves: [4 * 4 * 4]f16
+	for &h in halves {h = 0.5}
+	planes: [2]Texture_Handle
+	for &plane, i in planes {
+		ok: bool
+		plane, ok = texture_add_dynamic(r, 4, 4, .RGBA16F, false, "test sun pattern" if i == 0 else "test sun pattern deepest", mem.slice_data_cast([]u8, halves[:]))
+		if !testing.expect(t, ok, r.error) {return}
+	}
+	// A band of waves as flat as the still surface: no height over it, a normal straight up.
+	flat: [4 * 4 * 4]f16
+	band, band_ok := texture_add_dynamic(r, 4, 4, .RGBA16F, false, "test band", mem.slice_data_cast([]u8, flat[:]))
+	if !testing.expect(t, band_ok, r.error) {return}
+	sun := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, scattering = 1}
+	entering, loss := 1 - mm.fresnel_dielectric(1, 1.333), LOSS
+	for c in cases {
+		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = 0.5 if c.pane == 0 else 0}
+		pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {3, 1, 3}), material = c.pane, tint = {1, 1, 1}}
+		scene_given(r, {floor, pane} if c.pane != 0 else {floor}, nil, sun, {})
+		lit: [2]Vec3
+		for bodies, i in ([2][]Media_Body{nil, c.bodies}) {
+			for _ in 0 ..< 3 {
+				pattern := Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = c.pattern} if c.pattern > 0 else {}
+				frame_media(r, bodies, pattern, {texture = band, low = {50, 50} if c.away else {-10, -10}, side = 20, reach = c.band} if c.band > 0 else {})
+				testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+			}
+			lit[i] = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, c.at))
+		}
+		for k in 0 ..< 3 {
+			// Under the first MEDIA_SURFACE_FADE (0.25 m) of water the sun fades in from all of it.
+			expected := math.lerp(f32(1), (1 if c.away else entering) * math.exp(-loss[k] * c.water) * (1 - 0.5 * c.pattern), min(c.water / 0.25, 1))
+			testing.expectf(t, lit[0][k] > 0.02 && abs(lit[1][k] / lit[0][k] - expected) < 0.03 * expected, "%s: the sun through the water %v of %v, expected %v", c.name, lit[1] / lit[0], lit[0], expected)
 		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

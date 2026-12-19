@@ -27,8 +27,8 @@ omit or interleave stages.
    stage) apply in resolve (`decals` constant). Post-resolve `rest.comp` writes swaying batch
    displacement (zero hook clears pixel without rebuilding triangle).
 5. **direct:** Light grid, `direct_maps` (over the sun atlas drawn in step 4), SW-only
-   `direct_rays`, `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless
-   `light_lists` ([direct light](lights.md#direct-light-of-a-view)).
+   `direct_rays`, `direct_samples`, `direct_points`, `direct_spread`, tile classes
+   (`direct_classify`), `direct_filter` ([direct light](lights.md#direct-light-of-a-view)).
 6. **ddgi:** First window view updates [probe volume](gi.md#probe-volume) by priority (still scenes
    update only time-reading Surface programs).
 7. **contact:** [Contact occlusion](gi.md#contact-occlusion) screen horizon (+ short rays with

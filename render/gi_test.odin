@@ -193,6 +193,22 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		                linalg.length(v - settled[i]) < v.z * 0.05,
 		                "patch %d nested %v, first frame %v, settled %v", i, v, arrival[i], settled[i])
 	}
+	// Reprojection and overlay occlusion use the ray of each nested pixel.
+	camera.position.x = 0
+	shift := 100
+	storage: [2]Debug_Vertex
+	line := debug_lines_make(storage[:])
+	debug_line(&line, {-1, 2, -1}, {1, 2, -1}, {0, 1, 0, 1})
+	for scale in ([2]f32{1, 0.67}) {
+		settings.taa, settings.resolution, settings.render_scale = true, 0, scale
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		for _ in 0 ..< 2 {
+			testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", record = mask, user = &shift}))
+			if !testing.expect(t, fixture_frame(&f, {camera = camera, debug = {line}}), r.error) {return}
+			testing.expect(t, r.main.targets.taa_valid)
+		}
+		testing.expect_value(t, r.main.targets.width < r.main.targets.output_width, scale < 1)
+	}
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 

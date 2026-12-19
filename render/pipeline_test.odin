@@ -38,7 +38,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	{
 		full: Render_Plan
 		plan_compile(&full, {passes = standard_pipeline_passes(.Full)}, buffer[:])
-		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Depth, .Read, false}, {.Gi, .Write, false}}
+		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
 		for &pass in full.passes[:full.pass_count] {
 			if pass.stage == .Indirect {testing.expectf(t, slice.equal(pass.uses[:pass.use_count], want), "the Indirect stage uses %v", pass.uses[:pass.use_count])}
 		}

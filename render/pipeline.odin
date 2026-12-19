@@ -238,19 +238,18 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Visibility, .Decals)
 	case .Direct:
 		reads(pass, .Normal, .Opaque_Depth, .Albedo, .Motion)
-		// Depth: which nested view each pixel is of.
-		optional(pass, .Reflectance, .Shadow_Atlas, .Depth)
+		optional(pass, .Reflectance, .Shadow_Atlas)
 		writes(pass, .Direct, .Change, .Direct_Work, .Light_Points)
 	case .World:
-		optional(pass, .Normal, .Opaque_Depth, .Depth)
+		optional(pass, .Normal, .Opaque_Depth)
 		writes(pass, .Probes)
 	case .Indirect:
 		reads(pass, .Normal, .Opaque_Depth, .Motion, .Exposure)
-		optional(pass, .Reflectance, .Probes, .Depth)
+		optional(pass, .Reflectance, .Probes)
 		writes(pass, .Gi)
 	case .Composite:
 		reads(pass, .Albedo, .Normal, .Emission, .Opaque_Depth, .Motion, .Direct)
-		optional(pass, .Reflectance, .Gi, .Probes, .Depth, .Instance, .Shadow_Atlas, .Light_Points)
+		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points)
 		// The light of subsurfaces spread across the view is direct light.
 		writes(pass, .Display, .Direct, .Change)
 	case .Lit:

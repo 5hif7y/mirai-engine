@@ -403,9 +403,10 @@ reflections :: proc(catalog:Catalog,probes:=true) -> (runs:int) {
 // A Surface program has coverage when it sets alpha, whatever it reads it
 // from: not when it keeps the alpha of the default material or of the
 // standard model it builds on. A masked material whose program has it is an
-// error of the material.
+// error of the material. After coverage, the opaque resolve only samples
+// the maps its program needs.
 @(test)
-the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) {
+surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^testing.T) {
     f:Programs_Fixture
     if !programs_fixture(t,&f) {return}
     Case :: struct {name,body:string,coverage:bool}
@@ -443,6 +444,42 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
     testing.expect_value(t,f.runner.runs,0)
     mapped,_:=program_named(warm,"Mapped")
     testing.expect(t,mapped.coverage)
+
+    // Isolate evaluation after the normal map. A classified program only needs
+    // the material sampler for its own samples or an explicit standard surface.
+    defer runner_close(&f.runner)
+    fixture_write(t,f.project,"sample.frag.slang",`#include "native.slang"
+#define MATERIAL_GRADIENTS
+#include "material_raster.slang"
+[shader("fragment")] float4 main(float4 pixel:SV_Position):SV_Target {
+    Mirai_Surface_Context ctx=(Mirai_Surface_Context)0;
+    float3 n=float3(0,1,0);
+    Material_Sample s=material_sample(material_row(uint(pixel.x)),ctx,float3(1),float3(0),n);
+    return float4(s.base_color,s.alpha);
+}`)
+    a:=context.temp_allocator
+    include:=path_join(f.output,"include",allocator=a)
+    output:=path_join(f.output,"sample.spv",allocator=a)
+    for c in ([]struct{name:string,samples:bool}{
+        {"",true},          // row alone
+        {"Folded",false},   // default surface
+        {"Built",true},     // standard surface
+        {"Untouched",true}, // parameter texture
+    }) {
+        command:=make([dynamic]string,a)
+        append(&command,f.slangc,path_join(f.project,"sample.frag.slang",allocator=a))
+        append(&command,..SLANG_FLAGS)
+        append(&command,..SLANG_OPTIMIZATION)
+        if c.name!="" {append(&command,"-I",path_join(include,SURFACE_FOLDER,c.name,allocator=a))}
+        append(&command,"-I",include,"-I",path_join(path_clean(ENGINE_ROOT,a),"shaders/include",allocator=a))
+        append(&command,..SPIRV_FLAGS)
+        append(&command,"-o",output)
+        said,ran:=slang_run(&f.runner,command[:],a)
+        if !testing.expect(t,ran,said) {return}
+        code,err:=os.read_entire_file(output,a)
+        samples:=abi.Program_Read(0) in spirv_reads(code,abi.SLOT_MATERIAL_SAMPLER)
+        testing.expectf(t,err==nil && samples==c.samples,"%q reads the material sampler: %v",c.name,samples)
+    }
 }
 
 // The probe of a Surface program says whether its evaluation takes

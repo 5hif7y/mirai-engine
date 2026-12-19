@@ -1324,7 +1324,9 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
 bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal) {
     values = (Material_Sample)0;
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
+#ifndef MATERIAL_GRADIENTS
     if (m.program_id == 0u) return false;
+#endif
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
     float4 parameters[16];
@@ -1374,7 +1376,13 @@ Material_Sample material_sample_finish(Material_Sample values, Material m, Mirai
 }
 Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal) {
     Material_Sample values;
+#if defined(MATERIAL_GRADIENTS) && defined(MIRAI_HAS_SURFACE_PROGRAM)
+    // Program depth already selected this program, even for the triangles helpers
+    // borrow. Only mirai_surface_standard needs the rest of the row's maps.
+    material_program(m, ctx, tint, added_emission, values, normal);
+#else
     if (!material_program(m, ctx, tint, added_emission, values, normal)) values = material_evaluate(m, ctx, tint, added_emission);
+#endif
     return material_sample_finish(values, m, ctx);
 }
 // The same where the program's stage gave what the program gives (given).

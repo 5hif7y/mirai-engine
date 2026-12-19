@@ -871,7 +871,7 @@ the_hot_plugins_are_the_changed_ones_and_what_depends_on_them :: proc(t:^testing
 
 // An engine of a test whose plugins are in a workspace of Kai: base_thing with
 // both parts, middle that depends on it, and lone with both parts.
-@(private="file")
+@(private)
 grouped_engine_write :: proc(t:^testing.T,folder:string,plugins:string) -> (engine,game:string,ok:bool) {
     engine,game=fixture_write(t,folder,{
         {"engine/core/data.odin","package core\n"},

@@ -170,8 +170,9 @@ otherwise); the project library holds only the generated world.
   or gameplay leave the pair alone. Project plugins, `game/` and `editor/` always keep their
   own libraries. Outside dev every part keeps its library. The project keeps one library per
   family. When packages move between libraries (`plugins/<opt>/cut`), standing libraries write
-  their declarations again, and a successful build removes libraries of families that left
-  the cut.
+  their declarations again. The generated world and dependents recompile when the families
+  they link change. A saved link command can follow a rename within a family. A successful
+  build removes libraries of families that left the cut.
 
 - **Naming & staging:** Published to `project.PLUGIN_LIBRARIES` as
   `plugin|project-<name>-<part>-<opt>-<hash>` (old copies delete once unloaded). The hash is of

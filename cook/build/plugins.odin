@@ -655,7 +655,6 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	append(&hashed,fmt.tprintf("<declare %d>",DECLARE_VERSION),fmt.tprintf("<declarations %v %x>",engine.mode,declared_key(declared,names)))
 	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,texts=texts)
 	when ODIN_OS==.Windows {compile=base.hash_combine(compile,CACHE_PDB_VERSION)}
-	hash=compile
 	// As the fingerprint reads them: the same in every checkout, so the cache gives each the same file.
 	engine_root,project_root:=slashes(p.engine_root,context.temp_allocator),slashes(p.root,context.temp_allocator)
 	for text in hashed {
@@ -663,19 +662,26 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 		named=base.hash_combine(named,base.name_hash(root_relative(text,engine_root,project_root)))
 	}
 	// In the order of their names: a project lists its plugins in its own.
-	linked:=make([dynamic]string,context.temp_allocator)
+	linked:=make([dynamic]^Plugin_Library,context.temp_allocator)
 	for &other in libraries[:index] {
 		needs:=lib.project_needs if other.project else lib.needs
 		for path in other.packages {
 			if !slice.contains(needs,path) {continue}
-			append(&linked,other.file)
+			append(&linked,&other)
 			break
 		}
 	}
-	slice.sort(linked[:])
-	for file in linked {
-		hash=base.hash_combine(hash,base.name_hash(file))
-		named=base.hash_combine(named,base.name_hash(file))
+	slice.sort_by(linked[:],proc(a,b:^Plugin_Library) -> bool {return a.family<b.family})
+	// The objects and their saved command can follow a rename within each
+	// family. A different set of families needs the compiler's new command.
+	families:=base.name_hash(lib.family)
+	for other in linked {families=base.hash_combine(families,base.name_hash(other.family))}
+	compile=base.hash_combine(compile,families)
+	named=base.hash_combine(named,families)
+	hash=compile
+	for other in linked {
+		hash=base.hash_combine(hash,base.name_hash(other.file))
+		named=base.hash_combine(named,base.name_hash(other.file))
 	}
 	return
 }

@@ -61,8 +61,6 @@ bool grid_cell_walk(float3 low) {
     float loose = params.cell * 1e-3;
     cell.low = low - loose;
     cell.high = low + params.cell + loose;
-    cell.normal_low = float3(-1.0);
-    cell.normal_high = float3(1.0);
     cell.middle = 0.5 * (cell.low + cell.high);
     cell.radius = 0.5 * length(cell.high - cell.low);
     return cell_list_walk();

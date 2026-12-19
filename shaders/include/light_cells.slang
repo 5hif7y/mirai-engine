@@ -1,9 +1,6 @@
 // The cells of the lists of the lights that cast no shadows
-// (light_lists.slang): a box of points and one of their normals, and what the
-// walks of the tree visit for any point in them, followed over the cell with
-// bounds in place of a point. The cells of the grid of the lights
-// (light_grid.comp) are the cells; the stage counts each list, then writes it
-// where it says (ILight_List_Out).
+// (light_lists.slang). The list includes the nodes the walks of the tree
+// visit for any point and any normal in the cell.
 #ifndef MIRAI_LIGHT_CELLS_SLANG
 #define MIRAI_LIGHT_CELLS_SLANG
 #include "light_lists.slang"
@@ -20,28 +17,21 @@ struct Light_List_Count : ILight_List_Out {
     void put(uint word, uint value) {}
 }
 
-// The points the list of the thread serves: the box that holds them, the
-// sphere around it, and the box that holds their normals.
+// The box of points the list serves and the sphere around it.
 struct Cell {
     float3 low;
     float3 high;
     float3 middle;
     float radius;
-    float3 normal_low;
-    float3 normal_high;
 };
 static Cell cell;
 
-// What a node is to the points of a cell: how near and how far its center
-// lies; the least and the most cosine between their normals and the direction
-// to it; the most its center rises over the plane of any of them; and the
-// most and the least of its light that reaches them by the directions its
-// lights face (node_aims).
+// Distance to the node center and bounds on the fraction of light aimed
+// at the cell (node_aims). Every cell admits every normal, including one
+// facing the light, one grazing it and one facing away.
 struct Span {
     float near;
     float far;
-    float cosine_low;
-    float cosine_high;
     float rise;
     float most;
     float least;
@@ -52,14 +42,9 @@ Span cell_span(Light_Node node) {
     float3 center = node.center_radius.xyz;
     span.near = length(clamp(center, cell.low, cell.high) - center);
     if (span.near >= node.power_reach.w) return span;
-    span.far = length(max(abs(center - cell.low), abs(center - cell.high)));
-    float3 from = center - cell.high, to = center - cell.low;
-    float3 a = from * cell.normal_low, b = from * cell.normal_high, c = to * cell.normal_low, d = to * cell.normal_high;
-    float3 low = min(min(a, b), min(c, d)), high = max(max(a, b), max(c, d));
-    float rise_low = low.x + low.y + low.z;
-    span.rise = high.x + high.y + high.z;
-    span.cosine_high = min(span.rise / max(span.rise > 0.0 ? span.near : span.far, 1e-6), 1.0);
-    span.cosine_low = max(rise_low / max(rise_low > 0.0 ? span.far : span.near, 1e-6), -1.0);
+    float3 farthest = max(abs(center - cell.low), abs(center - cell.high));
+    span.far = length(farthest);
+    span.rise = farthest.x + farthest.y + farthest.z;
     span.most = 1.0;
     span.least = 1.0;
     float inner = min(node_inner(node), node.cone.w);
@@ -87,28 +72,6 @@ bool span_reaches(Light_Node node, Span span) {
     return span.near < node.power_reach.w && span.rise > -node.center_radius.w && span.most > 0.0;
 }
 
-// The least irradiance a sphere of unit intensity gives the points of the
-// cell: none unless all of it is above the horizon of every one.
-float span_irradiance_least(Span span, float r) {
-    if (!(span.cosine_low * span.near > r)) return 0.0;
-    return span.cosine_low / max(span.far * span.far, r * r);
-}
-
-// The least a node adds to the estimate of a point of the cell where it
-// stands for its lights (node_contribution): of a light, while it is a
-// sphere that projects no texture and the cell lies where it shines whole.
-float span_least(Light_Node node, Span span) {
-    float power = luminance(node.power_reach.rgb);
-    if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
-        Light light = lights[node.child];
-        if (light_is_rect(light) || light_is_capsule(light) || light_projects(light) || span.least < 1.0) return 0.0;
-        return power * span_irradiance_least(span, light.size.x) * light_window(span.far, light.position_range.w);
-    }
-    float deviation = node.spread * 0.57735027;
-    float window = 0.5 * (node_window(node, span.far - deviation) + node_window(node, span.far + deviation));
-    return power * span_irradiance_least(span, node.spread) * span.least * window;
-}
-
 // The most the window of a group bends at a point of the cell (node_bend).
 float span_bend(Light_Node node, Span span) {
     return light_window(span.near - node.center_radius.w, node.range_high) - light_window(span.far + node.center_radius.w, node.range_low);
@@ -116,13 +79,11 @@ float span_bend(Light_Node node, Span span) {
 
 // The most a group may err at a point of the cell (the doubt of group_contribution).
 float span_doubt(Light_Node node, Span span) {
-    float unaimed = luminance(node.power_reach.rgb) * sphere_irradiance(span.cosine_high, span.near, node.spread);
+    float unaimed = luminance(node.power_reach.rgb) * sphere_irradiance(1.0, span.near, node.spread);
     float spread = node.spread / max(span.near, 1e-6);
-    float cosine = span.cosine_low > 0.0 ? span.cosine_low : span.cosine_high < 0.0 ? -span.cosine_high : 0.0;
-    float horizon = saturate(1.0 - cosine / max(spread, 1e-6));
     float deviation = node.spread * 0.57735027;
     float window = 0.5 * (node_window(node, span.near - deviation) + node_window(node, span.near + deviation));
-    return unaimed * span.most * ((3.0 * spread * spread + horizon) * window + 0.5 * span_bend(node, span)) + unaimed * (span.most - span.least) * window;
+    return unaimed * span.most * ((3.0 * spread * spread + 1.0) * window + 0.5 * span_bend(node, span)) + unaimed * (span.most - span.least) * window;
 }
 
 // What a group is to every point of a cell: it stands for its lights, it
@@ -138,11 +99,12 @@ uint rough_group(Light_Node node, Span span) {
     if (radius <= ESTIMATE_GROUPED * span.near && span_bend(node, span) <= ESTIMATE_GROUPED) return GROUP_STANDS;
     return GROUP_MAY_OPEN;
 }
-// For the light (local_node). `total`: the least light the estimate gives a point of the cell.
-uint fine_group(Light_Node node, Span span, float total) {
+// The estimate has a lower bound of zero for unrestricted normals.
+// Use the same floor as the per-point walk (local_node).
+uint fine_group(Light_Node node, Span span) {
     float radius = node.center_radius.w;
     if (radius >= GROUP_INSIDE * span.far) return GROUP_OPENS;
-    if (radius <= GROUP_NEAR * span.near && span_doubt(node, span) <= LIGHTS_GROUPED * total) return GROUP_STANDS;
+    if (radius <= GROUP_NEAR * span.near && span_doubt(node, span) <= LIGHTS_GROUPED * 1e-8) return GROUP_STANDS;
     return GROUP_MAY_OPEN;
 }
 
@@ -160,7 +122,7 @@ static uint walk_under[LIGHT_TREE_DEPTH];
 // first child and what lies under that before its second. False when they
 // are more than `room` or the walk would visit more than LIGHT_WALK_MAX
 // nodes, so no cell lists a walk that would cut short at a point of it.
-bool cell_walk(bool fine, float total, uint room) {
+bool cell_walk(bool fine, uint room) {
     walk_count = 0u;
     uint depth = 0u;
     uint at = frame.shadowless_lights;
@@ -172,7 +134,7 @@ bool cell_walk(bool fine, float total, uint room) {
         Span span = cell_span(node);
         if (span_reaches(node, span)) {
             bool leaf = (node.flags & LIGHT_NODE_LEAF) != 0u;
-            uint group = leaf || !light_node_opens(node, at) ? GROUP_STANDS : fine ? fine_group(node, span, total) : rough_group(node, span);
+            uint group = leaf || !light_node_opens(node, at) ? GROUP_STANDS : fine ? fine_group(node, span) : rough_group(node, span);
             if (group != GROUP_OPENS) {
                 if (walk_count >= room) return false;
                 walk_entries[walk_count] = (at << LIGHT_ENTRY_NODE) | LIGHT_ENTRY_IN | (group == GROUP_STANDS ? LIGHT_ENTRY_STANDS : 0u) | under;
@@ -198,24 +160,6 @@ bool cell_walk(bool fine, float total, uint room) {
     return true;
 }
 
-// The least the estimate gives a point of the cell, from what its walk
-// listed: each node that stands, the least it adds; a group that may open,
-// the lesser of that and what lies under it.
-float rough_least() {
-    float sums[LIGHT_LIST_DEPTH + 1];
-    for (uint i = 0u; i <= LIGHT_LIST_DEPTH; i++) sums[i] = 0.0;
-    for (uint i = walk_count; i > 0u; i--) {
-        uint entry = walk_entries[i - 1u];
-        uint under = entry & LIGHT_ENTRY_UNDER;
-        Light_Node node = light_nodes[entry >> LIGHT_ENTRY_NODE];
-        float least = span_least(node, cell_span(node));
-        if ((entry & LIGHT_ENTRY_STANDS) == 0u) least = min(least, sums[under + 1u]);
-        sums[under + 1u] = 0.0;
-        sums[under] += least;
-    }
-    return sums[0];
-}
-
 // The rough walk of the cell, kept while the fine one lies in walk_entries.
 static uint walk_rough[LIGHT_LIST_ROUGH];
 static uint walk_rough_count;
@@ -226,11 +170,10 @@ bool cell_list_walk() {
     walk_count = 0u;
     walk_rough_count = 0u;
     if (frame.shadowless_lights == 0u) return true;
-    if (!cell_walk(false, 0.0, LIGHT_LIST_ROUGH)) return false;
+    if (!cell_walk(false, LIGHT_LIST_ROUGH)) return false;
     walk_rough_count = walk_count;
-    float least = rough_least();
     for (uint i = 0u; i < walk_rough_count; i++) walk_rough[i] = walk_entries[i];
-    return cell_walk(true, max(least, 1e-8), LIGHT_LIST_FINE);
+    return cell_walk(true, LIGHT_LIST_FINE);
 }
 
 // Writes the list of the last cell_list_walk that fit: how many entries,

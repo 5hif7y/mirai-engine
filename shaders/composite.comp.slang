@@ -10,7 +10,8 @@
 // indirect light while it is on; the specular lobe takes the probe volume
 // around its dominant direction. contact_pixels.comp leaves both lights of the
 // probe volume at each pixel and the irradiance on the other side of what lets
-// light through; the coat reads it here. Under an atmosphere, the image shown takes the air
+// light through and the light around the coat; without it the coat reads the
+// probe volume here. Under an atmosphere, the image shown takes the air
 // between the eye and each pixel (its aerial perspective, aerial.slang).
 // A pixel with a subsurface shows the share of its diffuse light its base
 // does not spread, and leaves the light a white Lambert reflector there takes
@@ -37,7 +38,8 @@ struct Params_Block { uint gathered; uint scattered; uint pad1; uint pad2; };
 // contact occlusion and around the specular lobe, packed (contact_pixels.comp);
 // rgb with FRAME_FLAG_GI_GIVEN: the diffuse indirect light a custom pass of the pipeline gives.
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> indirect_input : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-// With params.gathered, rgb: the irradiance on the other side of what lets light through.
+// With params.gathered, x: the irradiance on the other side of what lets light
+// through and y: the light around the coat, packed (contact_pixels.comp).
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> back_input : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
 // rgb: of a pixel with a subsurface, the light a white Lambert reflector there
 // takes, of the lights in, then with the light around, as the air keeps it; a:
@@ -80,14 +82,18 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 direct = direct_light.Load(int3(p, 0)).rgb;
     bool given = (frame.flags & (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN)) == (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN);
     bool gathered = params.gathered != 0u;
-    uint wants = (s.coat > 0.0 ? INDIRECT_COAT : 0u) | (gathered ? INDIRECT_NO_BACK : INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE));
+    uint wants = gathered ? INDIRECT_NO_BACK : (s.coat > 0.0 ? INDIRECT_COAT : 0u) | INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE);
     Indirect light = indirect_lobes(s.position, s.normal, s.view, s, wants, g.occlusion);
     float4 around = indirect_input.Load(int3(p, 0));
     if (given) light.irradiance = around.rgb * frame.indirect;
     if (gathered) {
         light.irradiance = light_unpack(around.x);
         light.radiance = light_unpack(around.y);
-        if (!MIRAI_GBUFFER_NO_LAYERS) light.back_irradiance = back_input.Load(int3(p, 0)).rgb;
+        if (!MIRAI_GBUFFER_NO_LAYERS) {
+            float2 back = back_input.Load(int3(p, 0)).xy;
+            light.back_irradiance = light_unpack(back.x);
+            if (s.coat > 0.0) light.coat_radiance = light_unpack(back.y);
+        }
     }
     float3 indirect = light.irradiance;
     float3 color = finite_or_zero(direct + indirect_compose(s, light) + g.emission);

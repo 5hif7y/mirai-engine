@@ -41,9 +41,10 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
 - **Rays (`Settings.detail_rays`, Ultra light probes):** Adds short hemisphere rays (skipping thin
   transmissive surfaces via `trace_past_thin`, full-range sky rays beyond volume) and takes darker
   of rays and horizon.
-- **Back side:** For transmitting surfaces (`pass_lets_through`), `contact_light.comp` +
-  `contact_pixels.comp` evaluate and filter back-side probe irradiance into lazy
-  `Targets.contact_back`.
+- **Back side and coat:** In views with layers (`pass_lets_through`), `contact_light.comp` +
+  `contact_pixels.comp` evaluate and filter the back-side irradiance and the light around the
+  coat into lazy `Targets.contact_back` (RG32, both packed). `composite.comp` reads the probes at
+  a pixel only without contact occlusion.
 - **Small instances (< `SMALL_INSTANCE_REACH`):** `RAY_SMALL` — seen by contact and direct light,
   skipped by `MIRAI_TRACE_PROBES` (moves never wake probes).
 

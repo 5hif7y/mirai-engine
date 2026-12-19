@@ -2466,6 +2466,48 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
+// A coated black floor under a white sky shows only what its coat reflects of
+// the sky, and the same whether the coat takes that light from the probe volume
+// at each pixel, without contact occlusion, or from the points of
+// contact_light.comp, at each roughness of the coat; the floor without coat
+// shows none.
+@(test)
+material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := layer_settings()
+	settings.gi_enabled = true
+	settings.direct_half_resolution = false
+	if !fixture_init(t, &f, 64, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	black := DEFAULT_MATERIAL
+	black.base_color, black.specular_factor = {0, 0, 0}, 0
+	smooth, rough := black, black
+	smooth.coat.weight, smooth.coat.roughness = 1, 0.1
+	rough.coat.weight, rough.coat.roughness = 1, 0.5
+	materials_set(r, {black, smooth, rough})
+	quad := ground_quad(r)
+	seen :: proc(t: ^testing.T, f: ^Fixture, quad: Mesh_Handle, material: Material_Handle, points: bool, world: u64) -> f32 {
+		r := f.renderer
+		r.settings.contact_occlusion = points
+		scene_world(r, world, true)
+		scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(12), material = material, tint = {1, 1, 1}}}, nil, {}, {sky = {1, 1, 1}})
+		frames(t, f, OBLIQUE, 16)
+		return target_at(t, f, r.targets.display, OBLIQUE, {}).y
+	}
+	Case :: struct {what: string, material: Material_Handle}
+	cases := []Case{{"a smooth coat", 2}, {"a rough coat", 3}}
+	for c, i in cases {
+		pixels := seen(t, &f, quad, c.material, false, u64(2 * i + 1))
+		points := seen(t, &f, quad, c.material, true, u64(2 * i + 2))
+		testing.expectf(t, pixels > 0.02, "%s reflects the sky: %v", c.what, pixels)
+		testing.expectf(t, abs(points - pixels) <= 0.05 * pixels, "%s from its points %v, from the probes at each pixel %v", c.what, points, pixels)
+	}
+	bare := seen(t, &f, quad, 1, true, 5)
+	testing.expectf(t, bare < 0.005, "the floor without coat shows no sky: %v", bare)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // Screen-space directional sun contact shadows ground shadowless foliage cards
 // (absent from shadow maps and shadow rays) onto the terrain behind them while
 // leaving open flat terrain free of self-shadowing artifacts.

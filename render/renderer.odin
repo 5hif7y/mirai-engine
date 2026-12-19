@@ -483,6 +483,7 @@ Targets :: struct {
 	glass_materials:         bool, // the layers back the material layers of blended instances (Glass_Layer.layers)
 	glass_zbuffer:           rhi.Texture,
 	glass_points:            rhi.Texture, // the light of a layer of glass at one point of each 2x2 pixels (glass_points.comp), while glass is in the scene
+	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the layers
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
 	direct_scale:            u32, // the pixels across a point of the direct targets
 	direct_tiles:            rhi.Buffer, // the tiles of points the passes of the direct light take after direct_maps.comp (DIRECT_TILES_REGIONS)

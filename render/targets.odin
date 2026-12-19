@@ -8,7 +8,7 @@ import "mirai:rhi"
 Transient_Target :: enum u8 {
 	Visibility, Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread, Direct_Points, Direct,
-	Contact, Contact_Back, Glass_Points, Composition,
+	Contact, Contact_Back, Glass_Points, Glass_Probes, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 	Glass_Albedo, Glass_Normal, Glass_Emission, Glass_Ids, Glass_Depth, Glass_Surface, Glass_Layers,
 	Glass_Albedo_2, Glass_Normal_2, Glass_Emission_2, Glass_Ids_2, Glass_Depth_2, Glass_Surface_2, Glass_Layers_2,
@@ -25,7 +25,7 @@ GLASS_TARGETS :: [GLASS_LAYERS_MAX][7]Transient_Target{
 // What a transient target is as large as: the scene, the points of the direct
 // light (a point for each scale x scale pixels),
 // the image TAA resolves (Targets.resolved_width) or what the view shows.
-Transient_Extent :: enum u8 {Scene, Points, Half, Resolved, Output}
+Transient_Extent :: enum u8 {Scene, Points, Half, Probe_Pair, Resolved, Output}
 
 Transient_Desc :: struct {
 	resource: Render_Resource,
@@ -58,6 +58,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Contact_Back      = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact back"},
 	.Composition       = {.Composition, .Scene, .RG8_Unorm, TRANSIENT_DRAWN + {.Storage}, "composition"},
 	.Glass_Points      = {.Glass_Points, .Half, .RGBA16_Float, TRANSIENT_WRITTEN, "glass points"},
+	.Glass_Probes      = {.Glass_Points, .Probe_Pair, .RGBA16_Float, TRANSIENT_WRITTEN, "glass probes"},
 	.Post_Hdr          = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
 	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
@@ -114,6 +115,7 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Contact_Back:      return &t.contact_back
 	case .Composition:       return &t.composition
 	case .Glass_Points:      return &t.glass_points
+	case .Glass_Probes:      return &t.glass_probes
 	case .Decal_Color:       return &t.decal_color
 	case .Decal_Normal:      return &t.decal_normal
 	case .Decal_Surface:     return &t.decal_surface
@@ -167,7 +169,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		if t.glass_materials {active += {layer[6]}}
 	}
 	if .Transparency in plan.stages {
-		if t.glass_count > 0 {active += {.Glass_Points}}
+		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
 		if t.glass_count > 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
 	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}
@@ -192,6 +194,7 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 	extents := [Transient_Extent][2]u32{
 		.Scene = {key.width, key.height}, .Points = points,
 		.Half = {(key.width + 1) / 2, (key.height + 1) / 2},
+		.Probe_Pair = {2 * ((key.width + 1) / 2), (key.height + 1) / 2},
 		.Resolved = {key.resolved_width, key.resolved_height}, .Output = {key.output_width, key.output_height},
 	}
 	length, alignment: [Transient_Target]u64

@@ -93,7 +93,9 @@ transient_placement_shares_only_disjoint_lifetimes :: proc(t: ^testing.T) {
 			switch desc.extent {
 			case .Scene:    pixels = u64(key.width) * u64(key.height)
 			case .Points:   pixels = points.x * points.y
-			case .Half:     pixels = u64(key.width + 1) / 2 * u64(key.height + 1) / 2
+			case .Half, .Probe_Pair:
+				pixels = (u64(key.width + 1) / 2) * (u64(key.height + 1) / 2)
+				if desc.extent == .Probe_Pair {pixels *= 2}
 			case .Resolved: pixels = u64(key.resolved_width) * u64(key.resolved_height)
 			case .Output:   pixels = u64(key.output_width) * u64(key.output_height)
 			}

@@ -5,8 +5,7 @@
 //! variant shadow MIRAI_RASTER_SHADOW=1
 // cost: counts by mesh and material too (cost.slang), in the frame of a
 // request alone, of the view and of the maps.
-//! variant cost MIRAI_COST=1
-//! variant shadow_cost MIRAI_RASTER_SHADOW=1 MIRAI_COST=1
+//! constant cost MIRAI_COST
 // The vertices a round of the raster of the visibility target draws
 // (raster_lists.slang), a group a cluster of those the round takes that no
 // round listed yet: each of its vertices is placed once, where
@@ -38,9 +37,7 @@
 #include "visibility.slang"
 #include "raster_lists.slang"
 #include "cull_stats.slang"
-#ifdef MIRAI_COST
 #include "cost.slang"
-#endif
 #ifdef MIRAI_RASTER_SHADOW
 #include "shadow_cull.slang"
 #endif
@@ -141,7 +138,6 @@ void cluster_left(uint e, uint vertices, uint triangles) {
 #endif
 }
 
-#ifdef MIRAI_COST
 // What the count of a request adds of a cluster as its round decides it: of
 // the view, the cluster and its triangles once it is drawn or left out for
 // good, and the triangles that show of one drawn; of the maps, the triangles
@@ -156,7 +152,6 @@ void raster_cost(Visible_Cluster entry, uint mesh, bool listed, uint shown, uint
     if (listed) cost_add(mesh, entry.material, COST_RASTER_TRIANGLES, shown);
 #endif
 }
-#endif
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -310,9 +305,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
                 cluster_left(e, room ? 0u : vertices, room_triangles ? 0u : triangles);
             }
         }
-#ifdef MIRAI_COST
-        raster_cost(entry, instance_mesh(inst), listed, triangles, triangle_count);
-#endif
+        if (MIRAI_COST) raster_cost(entry, instance_mesh(inst), listed, triangles, triangle_count);
         // Once: a cluster left to the next round is tested again there.
         uint kind = draw_kind(inst);
 #ifdef MIRAI_RASTER_SHADOW

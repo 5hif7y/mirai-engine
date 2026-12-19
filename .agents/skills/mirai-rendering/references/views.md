@@ -132,9 +132,10 @@ texture, camera, jitter, history validity and the uses of the node.
 `Image_Next` in `Post`), `Media`, `Reactive` (1 B/px TAA/upscaler mask, read in `Post`) and
 `Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
 renderer-wide: the same name is the same texture for every plugin, which is how one plugin reads
-another's). `Water_Depth` is the depth of the nearest glass layer on the side a `Lit`, `Blend` or
-`Effect` pass draws (read-only). `Post` reads no `Albedo`/`Emission`. A bind the node did not
-declare is refused and sets the renderer error; so does `pass_media` without a declared `Media`.
+another's). `Water_Depth` is the depth of the nearest layer of glass or lit blend on the side a
+`Lit`, `Blend` or `Effect` pass draws (read-only). `Post` reads no `Albedo`/`Emission`. A bind the
+node did not declare is refused and sets the renderer error; so does `pass_media` without a
+declared `Media`.
 Recording order is unchanged by uses (M1 of the render graph); they are the data a later scheduler
 orders by.
 

@@ -1951,9 +1951,10 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
         float trilinear = tri.x * tri.y * tri.z;
         if (!probe_holds(probe, cell)) {
-#ifdef MIRAI_FORWARD_BLEND
-            // Blends have no depth in ddgi_mark. Keep the sky for the weight
-            // still waiting for its first trace, never for a buried probe.
+#if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_LIGHT)
+            // Blends and glass layers have no depth in ddgi_mark. Keep the sky
+            // for the weight still waiting for its first trace, never for a
+            // buried probe.
             if (any(probe.cell.xyz != cell) || (probe.cell.w & PROBE_BURIED) == 0) pending += trilinear;
 #endif
             continue;

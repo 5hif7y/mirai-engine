@@ -7,12 +7,16 @@
 // volume at each pixel, and the local lights from the points around it (glass_points.comp) by its
 // own reflectance. The sun takes its shadows from the maps of the view where
 // these hold the point (MIRAI_LIGHT_MAPS of lighting.slang), and traces them
-// where they do not.
+// where they do not. A blend that lets nothing through (transmission 0) is
+// composed here over what is behind it, through the air in front of it, as
+// the forward blends are: but in a medium (params.medium), whose way behind
+// it glass.comp takes from the copy of the scene.
 #define GLASS_LIGHT
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #include "glass_pass.slang"
 #include "direct_samples.slang"
+#include "aerial.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -73,5 +77,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     Shading s = glass_shading(m, g);
     float3 light = glass_light(g, s, 0.0, params.light_budget, MIRAI_GLASS_LIGHT_FRONT, exterior, GLASS_LIGHT_PIXEL);
     if ((s.layers & MATERIAL_LAYER_UNLIT) == 0u) light += glass_points_at(p, g, ids.y) * glass_point_reflectance(s) * saturate(g.alpha);
+    if (glass_composed_here(m)) {
+        Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
+        float covered = saturate(g.alpha);
+        light = light * air.kept + (1.0 - covered) * out_color[p].rgb + covered * air.sent;
+    }
     out_color[p] = float4(finite_or_zero(light), 1.0);
 }

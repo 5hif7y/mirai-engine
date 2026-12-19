@@ -78,10 +78,10 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     }
 }
 
-// The setting of the machine of a plugin, as the Fog_Settings of fog are.
+// A setting of the machine of a plugin.
 @(private="file")
-Graphics_Test_Fog :: struct {
-    turns:enum u8 {Every_Frame,Every_Fourth} `mirai:"section=Lighting,graphics=Fog updates,choices=Every frame|1 in 4"`,
+Graphics_Test_Plugin :: struct {
+    rate:enum u8 {Every_Frame,Every_Fourth} `mirai:"section=Lighting,graphics=Plugin updates,choices=Every frame|1 in 4"`,
 }
 
 // A row of a plugin that names a section goes to its card, among the rows of
@@ -90,7 +90,7 @@ Graphics_Test_Fog :: struct {
 a_plugin_row_goes_to_the_section_it_names :: proc(t:^testing.T) {
     storages:=[2]core.Storage_Info{
         {name="Graphics_Settings",type=erender.Graphics_Settings,info=type_info_of(erender.Graphics_Settings),setting=.Machine},
-        {name="Graphics_Test_Fog",type=Graphics_Test_Fog,info=type_info_of(Graphics_Test_Fog),setting=.Machine},
+        {name="Graphics_Test_Plugin",type=Graphics_Test_Plugin,info=type_info_of(Graphics_Test_Plugin),setting=.Machine},
     }
     info:=core.World_Info{storages=storages[:]}
     s:=Session{info=&info}
@@ -98,12 +98,12 @@ a_plugin_row_goes_to_the_section_it_names :: proc(t:^testing.T) {
     rows:=graphics_rows_of(&s)
     if !testing.expect_value(t,len(rows),23) {return}
     at:=-1
-    for row,i in rows {if row.label=="Fog updates" {at=i}}
-    if !testing.expect(t,at>0,"a row Fog updates") {return}
+    for row,i in rows {if row.label=="Plugin updates" {at=i}}
+    if !testing.expect(t,at>0,"a row Plugin updates") {return}
     testing.expect(t,rows[at].section=="Lighting" && rows[at-1].section=="Lighting" && rows[at+1].section!="Lighting","after the last row of the Lighting card")
     testing.expect(t,len(rows[at].choices)==2 && rows[at].choices[0]=="Every frame" && rows[at].choices[1]=="1 in 4")
-    fog:=Graphics_Test_Fog{turns=.Every_Fourth}
-    testing.expect_value(t,graphics_row_choice(&rows[at],&fog),1)
+    plugin:=Graphics_Test_Plugin{rate=.Every_Fourth}
+    testing.expect_value(t,graphics_row_choice(&rows[at],&plugin),1)
 }
 
 // Under the choices of the Render resolution, the row says what the views of

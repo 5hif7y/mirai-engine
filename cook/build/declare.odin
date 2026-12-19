@@ -32,7 +32,7 @@ import "mirai:std/base"
 // With Declare_Desc.slots an export calls its procedure through a table of
 // its package, filled as the library loads: a program takes a newer build of
 // the library by loading it beside the one it runs and copying its tables
-// over the ones every caller reaches (host.engine_library_swap). The
+// over the ones every caller reaches (host.library_swap). The
 // declarations are the same either way.
 
 Declare_Desc :: struct {

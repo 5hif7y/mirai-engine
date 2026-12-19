@@ -162,10 +162,19 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   (writing alpha raises `Coverage` error; no visibility/shadow/ray traversal runs a program for
   coverage). Only `Gpu_Instance.tested` slots pay for mask reads; native BLAS isolates tested
   slots.
-- Forward `blend` composites premultiplied color over the lit scene. It receives filtered sun
-  shadows and skips casting, G-buffer writes and bounces.
-- **Additive (`additive`):** Same forward blend pipeline writing alpha 0 (order-independent, feeds
-  `Targets.reactive`, ignores `transmission`). Unlit glows combine `additive` with `Unlit`/emission.
+- **Blend (`blend`):** Drawn in the [glass](#glass) layers like glass without transmission
+  (`translucent_in_layers`): the program evaluates the material into a layer and the shared
+  `glass_light.comp` lights it (sun and probes per pixel, local lights at one point of each 2x2)
+  and composites it in place over what is behind (no `scene_copy`, no `glass through`; inside a
+  medium `glass.comp` composites it from the copy). The layers keep per-pixel order with the
+  `Blend` stage (smoke behind a pane stays behind it). A view with lit blends and refracting glass
+  peels one more layer, so a blend never takes the layer of glass behind it. Past the layers it is
+  overflow: `Glass_Overflow` (`translucent.frag` with constant `lit`), made with the glass, sun
+  from the maps, local lights unshadowed, no ray. A layer with no refracting glass skips the copy
+  of the scene and `glass through`. Skips casting, G-buffer writes and bounces.
+- **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
+  `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
+  `translucent.frag` has no lighting, so a program compiles no lighting for it.
   Blended batch slots enter `batches_translucent` per instance; glass never draws via batches.
 - **Decal (`decal`):** Modifies receiver surface before lighting ([decals](#decals)); excluded from
   visibility raster, shadows, rays, and glass.
@@ -313,8 +322,9 @@ LODs arrive prebuilt from import
   `glass_points.comp` lights the local and extension lights at one point of each 2x2 (its first
   lit pixel, lobes widened by the normal spread), over its reflectance. Each pixel takes the
   points of its instance on its surface (`direct_surface`), as the opaque direct points do.
-- **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs); deeper surfaces
-  filter forward. Culling the layers leaves the path through an enclosing medium active.
+- **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs; only views with
+  refracting glass or a medium copy it); deeper surfaces filter forward. Culling the layers leaves
+  the path through an enclosing medium active.
   `glass.comp` and `translucent.frag` apply aerial perspective (`SLOT_AERIAL`) and view media
   (`SLOT_MEDIA`, split at `SLOT_GLASS_DEPTH` behind/in front of nearest glass).
 - TAA reprojects an open, absorbing sheet at its own depth using the previous view. A thin

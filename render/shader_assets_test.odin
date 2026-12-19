@@ -3,6 +3,7 @@ package mirai_render
 import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
+import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -33,13 +34,55 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
             testing.expect(t,item.rays==.Any && item.shaders[1]==.Overlay_Multiply_Frag)
             testing.expect(t,item.desc.blend[0]==.Multiply)
         }
-        if item.id==.Translucent || item.id==.Translucent_Cost {
+        if item.id==.Translucent || item.id==.Translucent_Cost || item.id==.Glass_Overflow {
             testing.expect(t,item.desc.blend[0]==.Premultiplied && item.desc.blend[1]==.Additive)
         }
     }
     testing.expect_value(t,multiply,1)
     glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1})
-    testing.expect(t,n==3 && glass[2]==.Translucent)
+    testing.expect(t,n==3 && glass[0]==.Glass_Layer && glass[2]==.Glass_Overflow)
+    lit,m:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend)})
+    testing.expect(t,m==3 && lit[0]==.Glass_Layer && lit[2]==.Glass_Overflow)
+    additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)})
+    testing.expect(t,a==1 && additive[0]==.Translucent)
+}
+
+// The stages that count the cost of a frame are those of the frame with their
+// constant cost, made on request: a generation compiles no stage of its own
+// for them but cost_pixels.comp, and the pipelines of every frame leave it off.
+@(test)
+the_stages_that_count_are_those_of_the_frame_with_their_constant_cost :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    list:Pipeline_List
+    pipelines_list(r,&list)
+    Case :: struct {counts,plain:Pipeline_Id,cost:int}
+    for c in ([]Case{
+        {.Cull_Cost,.Cull,CULL_COMP_COST},
+        {.Raster_Vertices_Cost,.Raster_Vertices,RASTER_VERTICES_COMP_COST},
+        {.Raster_Vertices_Shadow_Cost,.Raster_Vertices_Shadow,RASTER_VERTICES_COMP_COST},
+        {.Shadow_Clusters_Cost,.Shadow_Clusters,SHADOW_CLUSTERS_COMP_COST},
+        {.Translucent_Cost,.Translucent,TRANSLUCENT_FRAG_COST},
+    }) {
+        counted,plain:=0,0
+        for item in list.items[:list.count] {
+            constants:=item.fixed+item.constants+item.desc.fragment_constants
+            if item.id==c.plain {
+                plain+=1
+                testing.expectf(t,c.cost not_in constants,"%v counts nothing: %v",c.plain,constants)
+            }
+            if item.id!=c.counts {continue}
+            counted+=1
+            testing.expectf(t,c.cost in constants && !item.required,"%v counts with the constant cost, on request: %v",c.counts,constants)
+            for other in list.items[:list.count] {
+                if other.id==c.plain && other.rays==item.rays && other.constants=={} {testing.expectf(t,other.shaders==item.shaders,"%v is the stage of %v: %v, not %v",c.counts,c.plain,item.shaders,other.shaders)}
+            }
+        }
+        testing.expectf(t,counted>0 && plain>0,"%v and %v are listed",c.counts,c.plain)
+    }
+    for name in reflect.enum_field_names(Shader_Id) {
+        testing.expectf(t,!strings.contains(name,"Cost") || name=="Cost_Pixels_Comp","%s: a stage compiled to count",name)
+    }
 }
 
 // Both halves use the same indirect ray dispatch and invalidate the probe history.
@@ -347,21 +390,22 @@ shaders_in_use_say_what_they_do_without :: proc(t:^testing.T) {
 shaders_in_use_say_what_they_left_without_code :: proc(t:^testing.T) {
     folder:=generation_copy(t,proc(manifest:string)->string {
         whole:=strings.trim_space(manifest)
-        return fmt.tprintf("%s,\"deferred\":[\"cost\"]}}",whole[:len(whole)-1])
+        return fmt.tprintf("%s,\"deferred\":[\"software_rays\"]}}",whole[:len(whole)-1])
     })
     defer os.remove_all(folder)
     assets,problem:=shader_assets_load(folder)
     if !testing.expect_value(t,problem,"") {return}
-    testing.expect_value(t,assets.deferred,abi.Deferred_Stages{.Cost})
+    testing.expect_value(t,assets.deferred,abi.Deferred_Stages{.Software_Rays})
     r:=new(Renderer)
     defer free(r)
     r.shader_assets=assets
     r.shader_codes=assets.codes
     defer shader_assets_destroy(&r.shader_assets)
     testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{})
-    testing.expect_value(t,renderer_stages_lack(r,{.Software_Rays}),abi.Deferred_Stages{})
-    testing.expect(t,renderer_cost_ask(r)!="","the count is refused while its stages have no code")
-    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{.Cost})
+    testing.expect_value(t,renderer_stages_lack(r,{}),abi.Deferred_Stages{})
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{})
+    testing.expect_value(t,renderer_stages_lack(r,{.Software_Rays}),abi.Deferred_Stages{.Software_Rays})
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{.Software_Rays})
     testing.expect(t,pipeline_coded({},{shader=&r.shader_codes[.Cost_Pixels_Comp]}),"a stage with code makes its pipeline")
     r.shader_codes[.Cost_Pixels_Comp]={name="cost_pixels.comp"}
     testing.expect(t,!pipeline_coded({},{shader=&r.shader_codes[.Cost_Pixels_Comp]}),"a stage without code makes none")
@@ -379,7 +423,7 @@ a_tracer_left_without_code_is_asked_for_and_waited_for :: proc(t:^testing.T) {
     Case :: struct {name:string,deferred:abi.Deferred_Stages,lacking,waiting:bool}
     for c in ([]Case{
         {"the software tracer left without code",{.Software_Rays},true,true},
-        {"only the cost left without code",{.Cost},false,false},
+        {"nothing left without code",{},false,false},
     }) {
         r:=new(Renderer)
         defer free(r)

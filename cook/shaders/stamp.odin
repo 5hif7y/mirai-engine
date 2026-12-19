@@ -114,14 +114,14 @@ request_digest :: proc(
         sha_text(&hash,stamp_path(g.project,path_clean(source.folder,context.temp_allocator)))
         sha_bytes(&hash,zero[:])
     }
-    sha_text(&hash,fmt.tprint(transmute(u8)every))
+    sha_text(&hash,fmt.tprint(transmute(u16)every))
     sha_bytes(&hash,zero[:])
     sha_text(&hash,"unlayered" if unlayered else "")
     sha_bytes(&hash,zero[:])
     sha_text(&hash,fmt.tprint(transmute(u8)deferred))
     sha_bytes(&hash,zero[:])
     for each in uses {
-        sha_text(&hash,fmt.tprintf("%s %d",each.program,transmute(u8)each.uses))
+        sha_text(&hash,fmt.tprintf("%s %d",each.program,transmute(u16)each.uses))
         sha_bytes(&hash,zero[:])
     }
     return sha_hex(&hash,allocator)

@@ -543,17 +543,16 @@ Shader_Manifest :: struct {
 }
 
 // The stages a generation of a project for development compiles only when
-// something asks for them (cook/build.shaders_deferred): Cost, the variants
-// that count what a frame costs (render.renderer_cost_ask); Software_Rays,
+// something asks for them (cook/build.shaders_deferred): Software_Rays,
 // those of the rays traced by software, while the runs of the project trace
 // them by hardware. One the shared cache holds is taken all the same; one
 // left out has no code: a stage of the engine keeps the entry the engine
 // builds, without its code, and the others are not in the manifest. A
 // shipped game and the generation of the engine compile all.
-Deferred_Stage :: enum u8 {Cost,Software_Rays}
+Deferred_Stage :: enum u8 {Software_Rays}
 Deferred_Stages :: bit_set[Deferred_Stage;u8]
-DEFERRED_STAGE_NAMES :: [Deferred_Stage]string{.Cost="cost",.Software_Rays="software_rays"}
-DEFERRED_ALL :: Deferred_Stages{.Cost,.Software_Rays}
+DEFERRED_STAGE_NAMES :: [Deferred_Stage]string{.Software_Rays="software_rays"}
+DEFERRED_ALL :: Deferred_Stages{.Software_Rays}
 
 deferred_stages_parse :: proc(names:[]string) -> (kinds:Deferred_Stages) {
     for name in names {for text,kind in DEFERRED_STAGE_NAMES {if text==name {kinds+={kind}}}}
@@ -605,15 +604,16 @@ Shader_Catalog :: struct {
 // source marked `//! per surface program <uses>`), which a generation
 // compiles for a program only when it is built for one of their uses: by the
 // assets of the project that draw it so, or by `//! use <uses>` in its source.
-// Opaque: the rows of opaque and masked materials; Blend: those of blended
-// ones; Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
+// Opaque: the rows of opaque and masked materials; Blend: those of additive
+// ones; Glass: those the layers of glass draw, transmissive ones, opaque or
+// blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
 // Mesh: the mesh instances a plugin draws into the G-buffer (the meshes of an
 // effect, the micro layers of a pcg graph); Preview: the previews and
 // thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the
 // rows of decal materials.
-Program_Use :: enum u8 {Opaque,Blend,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
-Program_Uses :: bit_set[Program_Use;u8]
-PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
+Program_Use :: enum u8 {Opaque,Blend,Glass,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
+Program_Uses :: bit_set[Program_Use;u16]
+PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Glass="glass",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
 
 program_use_named :: proc(name:string) -> (use:Program_Use,ok:bool) {
     for text,each in PROGRAM_USE_NAMES {if text==name {return each,true}}
@@ -662,10 +662,11 @@ render_features_parse :: proc(text:string) -> (features:Render_Features) {
 
 // What a material draws of the optional parts of the renderer by its values,
 // as the renderer takes them (gpu_material_values): a decal is a decal, and a
-// transmissive one that is opaque or blended is glass.
+// transmissive one that is opaque or blended is glass, as is a blended one,
+// which the layers of glass draw too.
 material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Features {
     if m.alpha_mode==.Decal {return {.Decals}}
-    if m.transmission>0 && (m.alpha_mode==.Opaque || m.alpha_mode==.Blend) {return {.Glass}}
+    if m.transmission>0 && m.alpha_mode==.Opaque || m.alpha_mode==.Blend {return {.Glass}}
     return {}
 }
 
@@ -673,9 +674,7 @@ material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Featur
 // the manifest: a shipped game carries neither them nor what they were
 // compiled for a Surface program as (<stem>__<program>[_<variant>]).
 TOOL_STAGES :: [?]string{
-    "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag","debug_views.comp",
-    "cost_pixels.comp","cull_cost.comp","raster_vertices_cost.comp","raster_vertices_shadow_cost.comp",
-    "shadow_clusters_cost.comp","translucent_cost.frag","translucent_cost_hw.frag",
+    "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag","debug_views.comp","cost_pixels.comp",
 }
 
 // A stage compiled for each Surface program built for one of its uses, by

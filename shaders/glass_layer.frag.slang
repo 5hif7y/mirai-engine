@@ -1,7 +1,7 @@
 #include "native.slang"
-//! per surface program blend
-// One layer of blended surfaces, for the pass that lights glass once per
-// pixel: the nearest one in front of the opaque scene, or the nearest one
+//! per surface program glass
+// One layer of glass and lit blends, which let nothing through but where they
+// do not cover, for the pass that lights them once per pixel: the nearest one in front of the opaque scene, or the nearest one
 // behind the layer before it. The nearest one can also be a back face of the
 // solid the camera may be in (params.medium): with nothing of it nearer, the
 // camera is inside it and the view leaves it there (GBUFFER_GLASS_EXIT).
@@ -48,7 +48,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (params.peeled != 0u && !behind_layer(depth, nearer_depth.Load(int3(p, 0)).r)) discard;
     uint bits = 0u;
     Material m = fragment_material(input);
-    if (!(m.transmission > 0.0)) discard;
+    if (!material_layered(m)) discard;
     if (input.in_instance + 1u == params.medium && solid_cut_contains(params.cuts, input.in_world)) discard;
     if (!fragment_blended(input, m)) {
         if (input.in_instance + 1u != params.medium || m.alpha_mode != ALPHA_BLEND || !material_solid(m)) discard;

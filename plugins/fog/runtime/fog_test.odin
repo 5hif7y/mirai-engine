@@ -1,6 +1,5 @@
 package fog
 
-import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import volume "mirai:engine/volume"
@@ -110,21 +109,5 @@ fog_wisps_stay_in_the_world_whatever_the_origin :: proc(t:^testing.T) {
         later:=at(later_cell,later_within,place,{-179200,0,90112},size)
         moved:=f64(drift.x)*f64(shares[k])+f64(changes[k].x)*1.5
         testing.expectf(t,abs((a.x-later.x)*size-moved)<1e-3,"layer %d moves %v m in a second along x",k,(a.x-later.x)*size)
-    }
-}
-
-// Single-frame history stays HISTORY for cells updated every frame (including local-lit
-// cells under Every_Fourth), while turn-skipped cells use HISTORY^turns.
-@(test)
-fog_history_weights_match_every_frame_and_turn_rates :: proc(t:^testing.T) {
-    for turns in ([2]u32{1,4}) {
-        params:=Gpu_Params{history=math.pow(HISTORY,f32(turns)),turns=turns,history_frame=HISTORY}
-        testing.expect_value(t,params.history_frame,HISTORY)
-        testing.expectf(t,abs(params.history-math.pow(HISTORY,f32(turns)))<1e-6,"turns=%d: history=%v",turns,params.history)
-        if turns==1 {
-            testing.expect_value(t,params.history,params.history_frame)
-        } else {
-            testing.expect(t,params.history<params.history_frame)
-        }
     }
 }

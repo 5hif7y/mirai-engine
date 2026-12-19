@@ -10,7 +10,7 @@
 // density of each volume, thinned by its blend, stops between where the slice
 // enters and leaves it,
 // and what it scatters of the sun, by what of it reaches the slice through
-// the scene (fog_light.comp, by the same tent), and of the light around where
+// the scene (fog_far_light.comp), and of the light around where
 // the grid ends, with its phase. The light of the end of the grid and that of
 // the slices past it are the same terms, so the fog goes on with no seam.
 #include "media.slang"
@@ -20,7 +20,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// fog_light.comp: the light of the cells of the grid, and past it what of the sun reaches each slice.
+// fog_lit and fog_far_light.comp: the light of the cells of the grid, and past it what of the sun reaches each slice.
 [[vk::binding(SLOT_PASS0, 0)]] Texture3D<float4> light_now : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 // rgb the light that reaches the eye from the far side of the cell on, a the share it lets through.
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> seen : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
@@ -91,24 +91,6 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
     return float4(sent, depth);
 }
 
-float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
-    return path.loss * wet_length(path, at, origin, ray);
-}
-
-// The common case of one ocean only intersects its bounds once per column.
-struct Fog_Ray {
-    float3 origin, direction;
-    Wet_Path first;
-    uint others;
-};
-
-float3 glass_depth_to(Fog_Ray ray, float at) {
-    float3 depth = wet_depth(ray.first, at, ray.origin, ray.direction);
-    for (uint mask = ray.others; mask != 0u; mask &= mask - 1u)
-        depth += wet_depth(wet_path(firstbitlow(mask), ray.origin, ray.direction), at, ray.origin, ray.direction);
-    return depth;
-}
-
 // The scalar channel governs the background, whose RGB absorption is
 // already applied by the surface. All scattered light travels through both
 // media. Keep that path out of the history of the lighting in world space.
@@ -133,15 +115,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 uv = (float2(id.xy) + 0.5) / float2(fog.grid.xy);
     // Metres along the ray of the column for each metre of depth.
     float stretch = length(view_ray(uv));
-    Fog_Ray ray;
-    ray.origin = view_origin(uv);
-    ray.direction = view_direction(uv);
-    ray.first = (Wet_Path)0;
-    ray.others = fog.glass;
-    if (ray.others != 0u) {
-        ray.first = wet_path(firstbitlow(ray.others), ray.origin, ray.direction);
-        ray.others &= ray.others - 1u;
-    }
+    Fog_Ray ray = fog_ray(uv);
     float4 integrated = float4(0.0, 0.0, 0.0, 1.0);
     float near = 0.0;
     for (uint z = 0u; z < fog.grid.z; z++) {
@@ -161,7 +135,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         seen[int3(id.xy, z)] = integrated;
     }
     float3 eye_ray = view_direction(uv);
-    float3 around = media_ambient(position_from_depth(uv, fog.distance), -eye_ray);
+    float3 end = position_from_depth(uv, fog.distance);
+    float3 around = media_ambient(end, -eye_ray);
     float3 a = position_from_depth(uv, fog.distance);
     for (uint j = 0u; j < fog.far; j++) {
         float3 b = j + 1u < fog.far ? position_from_depth(uv, fog_far_depth(j)) : a + eye_ray * FOG_ENDLESS;

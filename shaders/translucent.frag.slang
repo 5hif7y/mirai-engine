@@ -1,11 +1,11 @@
 #include "native.slang"
-//! per surface program blend
-//! variant hw MIRAI_HW_RT=1
-//! variant cost MIRAI_COST=1
-//! variant cost_hw MIRAI_COST=1 MIRAI_HW_RT=1
-// Blends and overflow glass take the sun from the view's levels and trace
-// local shadows. With no local light in reach and no need for a sun ray, no_rays
-// removes the grid walk and traversal. Extension lights keep their own rays.
+//! per surface program blend glass
+// The blends the glass layers do not draw, in front of and between them, and
+// what of those they draw lies past them (overflow). The layers draw the lit
+// blends, so this stage draws the additive ones, which send their emission
+// alone; lit (Glass_Overflow): it lights what lies past the layers, with the
+// sun from the view's levels and the local lights without shadows. It traces
+// no ray.
 // [earlydepthstencil] lets hardware reject fragments hidden behind the opaque
 // depth buffer before running lighting or storage-buffer atomics.
 // The target blends premultiplied: an additive surface gives its light with an
@@ -16,15 +16,11 @@
 // the scene behind holds those in front of it, as the opaque scene does. Behind
 // the glass the media go from its nearest layer, as fog_apply lays those from
 // the eye to it over it all later.
-//
-// unlayered: no blended instance in sight has material layers.
-// quiet: off the feedback turn of the program, texture feedback is skipped.
-// unlisted: the frame has no shadowless lights, compiling out the shadowless
-// list walk and its thread-private arrays.
-//! constant unlayered MIRAI_MATERIAL_NO_LAYERS
-//! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
-//! constant unlisted MIRAI_TRANSLUCENT_UNLISTED
-//! constant no_rays MIRAI_TRANSLUCENT_NO_RAYS
+// cost: counts the fragments by mesh and material (cost.slang), in the frame
+// of a request alone.
+//! constant cost MIRAI_COST
+//! constant lit MIRAI_TRANSLUCENT_LIT
+#define MIRAI_NO_SHADOW_RAYS
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_TEXTURE_FEEDBACK
@@ -36,10 +32,8 @@
 #include "aerial.slang"
 #include "media_grid.slang"
 #include <extension_hooks.slang>
-#ifdef MIRAI_COST
 #define COST_SLOT SLOT_PASS7
 #include "cost.slang"
-#endif
 
 struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -58,7 +52,6 @@ struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint o
 static uint given_lights[TRANSLUCENT_LIGHTS];
 
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
-    if (MIRAI_TRANSLUCENT_NO_RAYS) return 0u;
     budget = min(budget, TRANSLUCENT_LIGHTS);
     if (budget == 0u || params.cells == 0u) return 0u;
     uint4 row = direct_cell(position);
@@ -104,7 +97,6 @@ uint point_light_item(uint i) {
 }
 
 float3 point_shadowless_lighting(Shading s, float known, uint share) {
-    if (MIRAI_TRANSLUCENT_UNLISTED) return float3(0.0);
     // A list holds the whole light of each of its lights: another share walks.
     uint list = share == LIGHT_SHARE_ALL ? grid_lights(s.position, float4(params.grid_origin, params.grid_cell), params.grid_size) : LIGHT_GRID_LIST_WALK;
     return grid_lights_lighting(s, known, list, share);
@@ -141,14 +133,13 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (!fragment_forward(input, material, overflow)) discard;
     Air_Between air = air_between(pixel_position.xy * frame.inv_resolution, length(input.in_world - frame.camera_position.xyz));
     float4 medium = media_over(view_media, params.media, input.in_world, params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0);
-#ifdef MIRAI_COST
-    if (!IsHelperLane()) {
+    if (MIRAI_COST && !IsHelperLane()) {
         uint mesh = cost_instance_mesh(input.in_instance);
         cost_add(mesh, input.in_material, COST_TRANSLUCENT_FRAGMENTS, 1u);
     }
-#endif
     // Unlit non-program forward blends need no normal map, PBR, lights, shadows or probes.
-    if (!overflow && material.program_id == 0u && (material.layers & MATERIAL_LAYER_UNLIT) != 0u) {
+    bool emissive = !MIRAI_TRANSLUCENT_LIT;
+    if (!overflow && material.program_id == 0u && (emissive || (material.layers & MATERIAL_LAYER_UNLIT) != 0u)) {
         float2 bias = float2(frame.texturing.x);
         float covered = saturate(material_base_color(material, input.in_uv, input.in_uv1, bias, input.in_color, false).a);
         if (!(covered > 0.0)) discard;
@@ -161,6 +152,6 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Fragment f = fragment_evaluate(input, material, inst, g_depth.Load(int3(p, 0)).r);
     Glass g = fragment_glass(f, input.in_world);
     if (!overflow && !(g.alpha > 0.0)) discard;
-    float3 color = glass_light(g, glass_shading(f.material, g), overflow ? 0.08 : 0.0, params.light_budget);
+    float3 color = emissive ? g.emission * saturate(g.alpha) : glass_light(g, glass_shading(f.material, g), overflow ? 0.08 : 0.0, params.light_budget);
     return translucent_output(material, color, overflow ? 0.0 : saturate(g.alpha), medium, air);
 }

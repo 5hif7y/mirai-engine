@@ -236,7 +236,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	bind(p, .Shadow_Clusters_Cost if p.cost != 0 else .Shadow_Clusters, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.shadow_entries)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.shadow_raster_entries)
-	if p.cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, p.cost)}
+	cost_bind(r, cmd, SLOT_PASS8, p.cost)
 	rhi.cmd_dispatch_indirect(cmd, r.shadow_state, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
 	// Only large shadow draws need extra rounds. Each consumes the entries
 	// the preceding one left pending, preserving the depth it drew.

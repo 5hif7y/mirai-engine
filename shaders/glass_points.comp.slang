@@ -14,6 +14,10 @@
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #include "glass_pass.slang"
+// render.Gpu_Glass_Dispatch from GLASS_DISPATCH_THROUGH, a dispatch of 4
+// words for each layer: a point on glass that refracts turns on the copy of
+// the scene and the way through of its layer (glass_shade).
+[[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> layer_through : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -47,6 +51,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     uint2 ids = layer_ids.Load(int3(p, 0));
     Material m = material_row(ids.x, material_values_of(ids.y));
+    uint through = 4u * params.layer;
+    if (WaveActiveAnyTrue(m.transmission > 0.0) && WaveIsFirstLane() && layer_through[through + 2u] == 0u) {
+        uint2 groups = (uint2(frame.resolution) + 7u) / 8u;
+        InterlockedMax(layer_through[through], groups.x);
+        InterlockedMax(layer_through[through + 1u], groups.y);
+        InterlockedMax(layer_through[through + 2u], 1u);
+    }
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
     // What it sends where it covers: each pixel weighs it by its own cover.
     g.alpha = 1.0;

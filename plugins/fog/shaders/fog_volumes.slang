@@ -62,4 +62,39 @@ float wet_length(Wet_Path path, float at, float3 origin, float3 ray) {
     return max(wet, 0.0);
 }
 
+float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
+    return path.loss * wet_length(path, at, origin, ray);
+}
+
+// The ray of a column of the grid from the eye, with the volumes whose glass
+// takes what they stop of the view: the common case of one ocean meets its
+// bounds once per column.
+struct Fog_Ray {
+    float3 origin, direction;
+    Wet_Path first;
+    uint others;
+};
+
+Fog_Ray fog_ray(float2 uv) {
+    Fog_Ray ray;
+    ray.origin = view_origin(uv);
+    ray.direction = view_direction(uv);
+    ray.first = (Wet_Path)0;
+    ray.others = fog.glass;
+    if (ray.others != 0u) {
+        ray.first = wet_path(firstbitlow(ray.others), ray.origin, ray.direction);
+        ray.others &= ray.others - 1u;
+    }
+    return ray;
+}
+
+// What the glass of those volumes stops of each colour along the ray, to
+// `at` metres from its origin.
+float3 glass_depth_to(Fog_Ray ray, float at) {
+    float3 depth = wet_depth(ray.first, at, ray.origin, ray.direction);
+    for (uint mask = ray.others; mask != 0u; mask &= mask - 1u)
+        depth += wet_depth(wet_path(firstbitlow(mask), ray.origin, ray.direction), at, ray.origin, ray.direction);
+    return depth;
+}
+
 #endif

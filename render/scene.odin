@@ -164,15 +164,16 @@ Translucent :: struct {
 	slots:           u8,  // mesh slots, capped at MESH_MAX_SLOTS, for render-pass command budget
 	multi_program:   bool, // more than one blended Surface program across its slots
 	glass_smooth:    bool, // every glass slot is a thin smooth pane (no blurred mips of scene_copy needed)
-	forward, glass:  bool,
+	forward, glass:  bool, // a blended material of it lets no light through (lit or additive); one does (refracts)
+	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the glass layers draw it (translucent_in_layers)
 	before:          bool, // of the view drawing it: nearer than every glass where it covers, so in front of the nearest layer
 	medium:          u32,  // the row plus one of a blended material of it with a medium (material_solid), 0 none: the camera can be in it
-	layered:         bool, // a blended material of it has layers: the glass layers keep them in a target
-	transmits:       bool, // a glass material of it may transmit diffusely (its own layers or its program's): glass_light lights its back
-	forward_layered: bool, // a forward blended material of it has layers
+	layered:         bool, // a material of it the glass layers may draw has layers: they keep them in a target
+	transmits:       bool, // a material of it the glass layers may draw may transmit diffusely (its own layers or its program's): glass_light lights its back
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
-	// Every glass (forward) material of it shows only its front faces
-	// (fragment_blended): the raster leaves their back faces out (translucent_cull).
+	// Every material of it the glass layers (the forward pass) may draw shows
+	// only its front faces (fragment_blended): the raster leaves their back
+	// faces out (translucent_cull).
 	glass_front, forward_front: bool,
 	mirrored:        bool, // of the view drawing it: its transform mirrors its mesh, which turns the winding of its faces
 }
@@ -1228,8 +1229,13 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 } else {
                     a.translucent.forward = true
                     a.translucent.forward_front &&= values.two_sided == 0
-                    a.translucent.forward_layered ||= lit != {}
                     a.translucent.additive ||= m == .Additive
+                    if m == .Blend {
+                        a.translucent.lit_blend = true
+                        a.translucent.glass_front &&= values.two_sided == 0
+                        a.translucent.layered ||= lit != {}
+                        a.translucent.transmits ||= .Diffuse_Transmission in lit
+                    }
                 }
             } else if decal {
                 a.decals |= 1 << u32(k)
@@ -1264,11 +1270,12 @@ alpha_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
 	return (INSTANCE_FLAG_ALPHA_TESTED if a.tested != 0 else 0) | (INSTANCE_FLAG_TRANSLUCENT if a.blended else 0) | (INSTANCE_FLAG_BLENDED if a.glass else 0)
 }
 
-// The flags of Gpu_Instance.meta.x its materials give an instance: a blended
-// one of them lets light through; one of them is a decal.
+// The flags of Gpu_Instance.meta.x its materials give an instance: the glass
+// layers may draw one of them (glass or a lit blend), whose sight turns on
+// their passes (cull.comp); one of them is a decal.
 @(private)
 instance_word_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
-	return (INSTANCE_FLAG_GLASS if a.translucent.glass else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
+	return (INSTANCE_FLAG_GLASS if a.translucent.glass || a.translucent.lit_blend else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
 }
 
 // Whether an instance whose mesh box is low to high is small under a

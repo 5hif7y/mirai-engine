@@ -18,8 +18,11 @@ import "mirai:std/base"
 // <project>/.mirai/plugins/lib, with their stages and declarations under
 // plugins/<mode>/, one set per optimization so that going from one to the
 // other builds nothing. The library of the project compiles only the
-// generated world against those declarations, so a change inside the
-// procedures of the game compiles the game alone and links the world again.
+// generated world against those declarations. A library is named by what is
+// compiled against it and its exports call through tables (Declare_Desc.slots),
+// so a change inside the procedures of the game compiles the game alone,
+// nothing links again, and a program that runs the library takes the new one
+// in place (host.plugin_libraries_take).
 // A part is compiled again when its sources, the declarations it compiles
 // against (the engine's and those of the parts it depends on), the compiler
 // or the flags change. The game that ships compiles every plugin from its
@@ -40,6 +43,7 @@ Plugin_Library :: struct {
 	linked:  string,   // what links against it: the library, or its import library on Windows
 	stage:   string,   // the copy it is built from, beside the declarations so their relative paths stand
 	stamp:   string,
+	build:   u64,      // what its objects are compiled from (plugin_library_hashes), which the library exports (project.LIBRARY_BUILD)
 }
 
 @(private)
@@ -389,14 +393,52 @@ part_path :: proc(p:^project.Project,plugin:^project.Plugin,part:project.Plugin_
 	return root,fmt.aprintf("%s/%s",plugin.folder[len(root)+1:],parts[part],allocator=allocator)
 }
 
-// A library is named by what it is built from (plugin_library_hashes): a
-// program that loaded one loads the one built after it beside it, as the
-// editor does when a build changes a plugin.
+// A library is named by a hash of what is compiled against it
+// (plugin_name_hash): a program that loaded one loads beside it the one built
+// after it whose declarations are others, as the editor does when a build
+// changes what a plugin declares, and takes in place the one with the same
+// name (host.plugin_libraries_take).
 plugin_library_name :: proc(root:string,lib:^Plugin_Library,hash:u64,allocator:=context.allocator) {
 	libraries:=plugins_libraries_folder(root,context.temp_allocator)
 	lib.file=fmt.aprintf("%s-%08x",lib.family,u32(hash~(hash>>32)),allocator=allocator)
 	lib.library=project.path(libraries,project.library_file(lib.file,context.temp_allocator),allocator=allocator)
 	lib.linked=project.path(libraries,plugin_stub_file(lib.file,context.temp_allocator),allocator=allocator)
+}
+
+// Names lib as the library at path, which a stamp of it names; false when that
+// is not a library of its family.
+@(private)
+plugin_library_named :: proc(root:string,lib:^Plugin_Library,path:string,allocator:=context.allocator) -> bool {
+	file:=strings.trim_suffix(strings.trim_prefix(os.base(path),project.LIBRARY_PREFIX),project.LIBRARY_SUFFIX)
+	if len(file)!=len(lib.family)+9 || !strings.has_prefix(file,lib.family) || file[len(lib.family)]!='-' {return false}
+	hash,parsed:=strconv.parse_u64_of_base(file[len(lib.family)+1:],16)
+	if !parsed {return false}
+	plugin_library_name(root,lib,hash,allocator)
+	return true
+}
+
+// The hash a library is named by: named (plugin_library_hashes) and what its
+// packages declare, so that a change inside its procedures keeps the name and
+// nothing that links against it links again. A library that keeps what a
+// newer build of it would not have (a C library, a variable) is never taken
+// in place: it is named by everything it is built from, hash, and loads
+// beside the one before.
+@(private)
+plugin_name_hash :: proc(named,hash:u64,changed:Declare_Changed) -> u64 {
+	return hash if changed.pinned!="" else base.hash_combine(named,changed.declared)
+}
+
+// Declares a library (plugin_library_prepare) and names it by what it
+// declares: under the name it had when that stands, else again under the new one.
+@(private)
+plugin_library_declare :: proc(root:string,lib:^Plugin_Library,defines:[]string,named,hash:u64,parsed:^Parsed=nil,allocator:=context.allocator) -> []string {
+	errors,changed:=plugin_library_prepare(lib,defines,parsed)
+	if len(errors)>0 {return errors}
+	file:=lib.file
+	plugin_library_name(root,lib,plugin_name_hash(named,hash,changed),allocator)
+	if lib.file==file {return nil}
+	errors,_=plugin_library_prepare(lib,defines,parsed)
+	return errors
 }
 
 // Removes the libraries of the family of lib that are not lib: those of
@@ -532,7 +574,8 @@ plugin_folder_of :: proc(lib:^Plugin_Library) -> (folder,decl:string) {
 	return folder,project.path(folder,"decl-project" if lib.project else "decl",allocator=context.temp_allocator)
 }
 
-@(private="file")
+// The collection of a library, which the link names of its exports start with.
+@(private)
 plugin_collection :: proc(lib:^Plugin_Library) -> string {return "project" if lib.project else "plugins"}
 
 // What a library is built from: its sources, the declarations its parsed
@@ -545,11 +588,12 @@ plugin_collection :: proc(lib:^Plugin_Library) -> string {return "project" if li
 // flags, every project of an engine shares its libraries through the cache,
 // and those a package of the engine brings. compile is what its objects are
 // compiled from; hash adds the names of the plugin libraries it links
-// against, which its link names, and names the library (plugin_library_name):
-// one whose hash moves and whose compile does not is linked again
-// (relink.odin). libraries: those of the project, named up to index.
+// against, which its link names: one whose hash moves and whose compile does
+// not is linked again (relink.odin). named: all of it but its own sources,
+// which with what it declares names the library (plugin_name_hash).
+// libraries: those of the project, named up to index.
 @(private)
-plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,compiler:string,flags:[]string,engine:Engine_Paths,declared:Declared,parsed:^Parsed=nil) -> (hash,compile:u64) {
+plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,compiler:string,flags:[]string,engine:Engine_Paths,declared:Declared,parsed:^Parsed=nil) -> (hash,compile,named:u64) {
 	lib:=&libraries[index]
 	collection:=plugin_collection(lib)
 	skip:=make([]string,len(lib.packages),context.temp_allocator)
@@ -594,6 +638,12 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,texts=texts)
 	when ODIN_OS==.Windows {compile=base.hash_combine(compile,CACHE_PDB_VERSION)}
 	hash=compile
+	// As the fingerprint reads them: the same in every checkout, so the cache gives each the same file.
+	engine_root,project_root:=slashes(p.engine_root,context.temp_allocator),slashes(p.root,context.temp_allocator)
+	for text in hashed {
+		if strings.has_prefix(text,"-thread-count:") {continue}
+		named=base.hash_combine(named,base.name_hash(root_relative(text,engine_root,project_root)))
+	}
 	// In the order of their names: a project lists its plugins in its own.
 	linked:=make([dynamic]string,context.temp_allocator)
 	for &other in libraries[:index] {
@@ -605,7 +655,10 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 		}
 	}
 	slice.sort(linked[:])
-	for file in linked {hash=base.hash_combine(hash,base.name_hash(file))}
+	for file in linked {
+		hash=base.hash_combine(hash,base.name_hash(file))
+		named=base.hash_combine(named,base.name_hash(file))
+	}
 	return
 }
 
@@ -626,14 +679,22 @@ plugin_link_file :: proc(lib:^Plugin_Library) -> string {
 // and names (DECLARED_NAMES), and its module definition on Windows, which
 // names it by the file it is published as. The stage is compiled as
 // STAGE_COLLECTION, through which its packages import each other, while the
-// others are their declarations. The errors say what keeps a source from being declared.
+// others are their declarations. Its exports call through tables
+// (Declare_Desc.slots) and it says which build it is (project.LIBRARY_BUILD),
+// so that a program that runs it takes one built again in place. The errors
+// say what keeps a source from being declared; changed, what it declares.
 @(private)
-plugin_library_prepare :: proc(lib:^Plugin_Library,defines:[]string,parsed:^Parsed=nil) -> []string {
+plugin_library_prepare :: proc(lib:^Plugin_Library,defines:[]string,parsed:^Parsed=nil) -> (errors:[]string,changed:Declare_Changed) {
 	_,decl:=plugin_folder_of(lib)
-	errors,_:=declare({root=lib.root,packages=lib.packages,binary=plugin_collection(lib),library=lib.linked,stage=lib.stage,decl=decl,staged=STAGE_COLLECTION,names=true,definition=plugin_definition(lib),defines=defines,parsed=parsed})
-	if len(errors)>0 {return errors}
+	errors,changed=declare({root=lib.root,packages=lib.packages,binary=plugin_collection(lib),library=lib.linked,stage=lib.stage,decl=decl,staged=STAGE_COLLECTION,names=true,slots=true,definition=plugin_definition(lib),defines=defines,parsed=parsed})
+	if len(errors)>0 {return}
 	entry_write(lib.stage,PLUGIN_ENTRY,entry_imports(STAGE_COLLECTION,lib.packages)[:])
-	return nil
+	build:=fmt.tprintf("package %s\n\n@(export,link_name=%q) __mirai_build :: proc \"contextless\" () -> u64 {{return 0x%x}}\n",PLUGIN_ENTRY,project.LIBRARY_BUILD,lib.build)
+	if _,error:=write_changed(project.path(lib.stage,PLUGIN_ENTRY,"build.odin",allocator=context.temp_allocator),build);error!=nil {
+		errors=make([]string,1)
+		errors[0]=fmt.aprintf("%s: the build of the library could not be written",lib.stage)
+	}
+	return
 }
 
 // The module definition its stub is made from (plugin_stubs_make), one per
@@ -683,72 +744,39 @@ plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engin
 	paths:=project_engine(p,engine,context.temp_allocator)
 	declared:=declared_read(paths.declared,context.temp_allocator)
 	for &lib,i in libraries {
-		saved,_,stamped:=stamp_read(lib.stamp)
-		hash,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared,parsed)
-		plugin_library_name(p.root,&lib,hash,context.temp_allocator)
-		if !stamped || !base.is_file(lib.library) || !base.is_file(lib.linked) || saved!=hash {return false}
+		saved,built,stamped:=stamp_read(lib.stamp)
+		if !stamped || !plugin_library_named(p.root,&lib,built,context.temp_allocator) {return false}
+		hash,_,_:=plugin_library_hashes(p,libraries,i,compiler,flags,paths,declared,parsed)
+		if !base.is_file(lib.library) || !base.is_file(lib.linked) || saved!=hash {return false}
 		plugin_library_declared(&lib,&declared)
 	}
 	return true
 }
 
-// How many plugin libraries the shared cache keeps, the last used first: those
-// of a few builds of every part and optimization of the branches being worked on.
+// The cache of the machine store that keeps plugin libraries
+// (cache.entry_put), for every checkout of the machine.
 @(private)
-PLUGIN_CACHE_ENTRIES :: 256
+PLUGIN_CACHE :: "plugins"
 
-// A plugin library in the cache every checkout of the repository shares, by
-// what it is built from (plugin_library_hashes): built once, by whichever
-// checkout gets there first. Its stage, its declarations and the
-// declarations it compiles against are written by every checkout, from the
-// same sources.
+// The entry of a plugin library in the cache, by what it is built from
+// (plugin_library_hashes): built once, by whichever checkout gets there
+// first. Its stage, its declarations and the declarations it compiles
+// against are written by every checkout, from the same sources.
 @(private)
-plugin_cache_entry :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) -> string {
-	return project.path(workspace.cache_folder(engine_root,"plugins",context.temp_allocator),fmt.tprintf("%x-%s",hash,lib.family),allocator=context.temp_allocator)
+plugin_cache_entry :: proc(lib:^Plugin_Library,hash:u64) -> string {
+	return strings.to_lower(fmt.tprintf("%x-%s",hash,lib.family),context.temp_allocator)
 }
 
 // Keeps a library just built in the cache; what links against it on Windows
 // is made from its declarations (import_libraries_make).
 @(private)
-plugin_cache_store :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) {
-	entry:=plugin_cache_entry(engine_root,lib,hash)
-	staging,fresh:=cache_entry_begin(entry)
-	if !fresh {return}
-	if !cache_binary_copy(project.path(staging,os.base(lib.library),allocator=context.temp_allocator),lib.library) {
-		_=os.remove_all(staging)
-		return
-	}
-	// The job trims the cache once it ends (plugin_cache_trim).
-	cache_entry_commit(entry,staging)
-}
-
-// How many libraries of each group the shared cache keeps, the last used
-// first: the one each of two projects or checkouts builds and the one before,
-// to which going back from a switch of the hot plugins builds nothing. A
-// group weighs as much as tens of plugin libraries.
-@(private)
-PLUGIN_GROUP_CACHE_ENTRIES :: 4
-
-// Keeps the PLUGIN_CACHE_ENTRIES libraries of the shared cache used last, and
-// of those of each group of libraries, PLUGIN_GROUP_CACHE_ENTRIES.
-@(private)
-plugin_cache_trim :: proc(engine_root:string,libraries:[]Plugin_Library) {
-	folder:=workspace.cache_folder(engine_root,"plugins",context.temp_allocator)
-	for &lib in libraries {
-		if lib.name==PLUGIN_GROUP {cache_trim(folder,PLUGIN_GROUP_CACHE_ENTRIES,suffix=fmt.tprintf("-%s",lib.family))}
-	}
-	cache_trim(folder,PLUGIN_CACHE_ENTRIES)
+plugin_cache_store :: proc(job:^Job,lib:^Plugin_Library,hash:u64) {
+	binary_cache_put(job_store(job),PLUGIN_CACHE,plugin_cache_entry(lib,hash),lib.library)
 }
 
 // Publishes the library of an entry. False when the cache has none or
-// it cannot be copied.
+// it cannot be published.
 @(private)
-plugin_cache_take :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) -> bool {
-	entry:=plugin_cache_entry(engine_root,lib,hash)
-	if !cache_entry_complete(entry) {return false}
-	name:=project.library_file(lib.file,context.temp_allocator)
-	from:=project.path(entry,name,allocator=context.temp_allocator)
-	if !cached_binary_publish(lib.library,from) {return false}
-	cache_entry_used(entry)
-	return true
+plugin_cache_take :: proc(job:^Job,lib:^Plugin_Library,hash:u64) -> bool {
+	return binary_cache_publish(job_store(job),PLUGIN_CACHE,plugin_cache_entry(lib,hash),lib.library)
 }

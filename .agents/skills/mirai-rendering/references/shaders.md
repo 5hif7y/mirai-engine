@@ -61,18 +61,19 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
 - **Constants vs variants:**
   - `//! constant <name> <DEFINE>` (`native.slang`): specialization boolean (`pipeline_of`, zero
     extra shader compiles; bound resources need stand-ins when off). Mandatory sets build at
-    startup; `optional` sets (`unlayered`, `color`) build on first use.
+    startup; `optional` sets (`unlayered`, `color`) build on first use. `cost` (cull, raster,
+    shadow clusters, translucent) adds the per-mesh count of `profile.cost`; off, the stages bind
+    `Cost_State.stand_in` (`cost_bind`).
   - `//! variant <name> <DEFINE>...`: separate compilation only when device interface changes
     (`hw`, `clip`, `plain`/`layers`/`values`/`impostor`, `batches`, `sharpen`). Non-`hw` bases of
     `hw` stages and `//! software rays` skip Metal codegen (reflection-only cache).
   - **Deferred (dev):** a project generation for development (`build.shaders_deferred`) runs no
-    compiler for `cost` variants (`cost`, `*_cost`, `cost_*`) nor, where the last runs of the
-    project (`pipelines.keys`) traced by hardware alone (always on Metal), software-ray stages,
-    unless the shared cache or prior output has them. An engine stage keeps the engine's entry
-    without code, others leave the manifest, which names the kinds (`deferred`). A request
-    (`render.renderer_stages_lack`: `profile.cost`, or a software tracer, traced by hardware
-    meanwhile or, on a device without, no scene drawn) makes the editor compile them from then
-    on. Game builds, `--whole`, `--backends all` and the engine generation compile all.
+    compiler for software-ray stages where the last runs of the project (`pipelines.keys`) traced
+    by hardware alone (always on Metal), unless the stage cache or prior output has them. An
+    engine stage keeps the engine's entry without code, others leave the manifest, which names
+    the kind (`deferred`). A software tracer asks for them (`render.renderer_stages_lack`; traced
+    by hardware meanwhile or, on a device without, no scene drawn), and the editor compiles them
+    from then on. Game builds, `--whole`, `--backends all` and the engine generation compile all.
 
 ## Backends of a generation
 
@@ -101,10 +102,12 @@ sets Details card); parameters pack into a fixed reflected block.
   program writes alpha error with `Coverage`.
 - **Dual overloads:** Engine stages import `mirai_dual` only; `PROGRAM_LIBRARY` imports
   `mirai_dual_ops` only in program headers/probes (avoids Slang overload overhead on engine stages).
-- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `overlay`, `mesh`,
-  `particle_sprite`, `preview`, `impostor`, `decal`), `//! per vertex program [only]`, and
-  `//! per sky program`. `Options.unlayered` skips `layers` variants when no project material/
-  program uses layers. Editing one program recompiles only its domain stages.
+- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `glass`, `overlay`,
+  `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is what the glass layers
+  draw, transmissive and blended, with `glass_layer`/`glass_filter` of its own, `blend` additive),
+  `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips `layers`
+  variants when no project material/program uses layers. Editing one program recompiles only its
+  domain stages.
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses`, `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain
   stage and reports `Stats.problem` with the `//! use` directive to add.
@@ -127,11 +130,17 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 
 ## Cache and fingerprints
 
-- **Shared cache (`cache.odin`):** `<main checkout>/.mirai/cache/shaders` shared across worktrees/
-  projects (atomic writes, hash-verified reads, 30-day pruning). Project stamps store project-
-  relative paths and content hashes of published outputs + tools (survives moves and coarse
-  timestamps). Adding Metal after Vulkan translates the cached, validated SPIR-V and reuses
-  its reflection. Reflection-only entries never supply executable code.
+- **Stage cache (`cache.odin`):** compiled stages live in the machine store's `cache-stages`
+  namespace (`STAGES_CACHE`, `cook/cache.entry_put`; `Options.store_root`, default the machine
+  store): one object per digest with its entry and the code of each backend, MDC3-compressed and
+  shared by every checkout and project of the machine. Code is hash-verified on read; hits set
+  their refs again in one commit at the end, and the machine sweep forgets entries unread for
+  14 days ([store caches](../../mirai-store/references/store.md#caches)).
+- **Shared cache folder:** `<main checkout>/.mirai/cache/shaders` keeps reflection, embedded
+  packs, flight locks, `peaks.txt` and the ledger (atomic writes, 30-day pruning). Project stamps
+  store project-relative paths and content hashes of published outputs + tools (survives moves
+  and coarse timestamps). Adding Metal after Vulkan translates the cached, validated SPIR-V and
+  reuses its reflection. Reflection-only entries never supply executable code.
 - **Declaration-level fingerprint (`declarations.odin`):** Hashes tools, flags, ABI,
   `GENERATOR_CONTRACT`, own source, and reachable transitive declarations only (`__LINE__`/
   `__COUNTER__`/raw strings/binary modules hash full file).
@@ -142,8 +151,9 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
   comments preserves line numbers so metadata-only edits republish catalog without recompiling.
 - **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
-- **One compile per digest:** a miss takes `<entry>.lock` (`stage_flight`) before compiling; a
-  thread or process that waited reads the entry the holder wrote instead of compiling it again.
+- **One compile per digest:** a miss takes `flights/<digest>.lock` (`stage_flight`) before
+  compiling; a thread or process that waited reads the entry the holder committed instead of
+  compiling it again.
 - **Reused tool facts:** the Slang version (`slang-version.txt`, keyed on its files' size and
   time), the frame reflection (`<digest>.frame.json`) and refused program probes (taken with
   conservative reads and derivatives) are cached, so a no-op generation runs no compiler.

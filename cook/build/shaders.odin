@@ -198,15 +198,14 @@ shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.all
 }
 
 // What a generation of the project for development leaves without code
-// until something asks for it (abi.Deferred_Stage): the variants that count
-// the cost of a frame, and the stages of the rays traced by software when
-// this machine traces them by hardware: always on Metal, and on Vulkan when
-// the last runs of the project bound pipelines of rays traced by hardware
-// and none traced by software (render/pipeline_keys.odin). Without a list of
-// pipelines, the stages of both tracers are compiled.
+// until something asks for it (abi.Deferred_Stage): the stages of the rays
+// traced by software when this machine traces them by hardware: always on
+// Metal, and on Vulkan when the last runs of the project bound pipelines of
+// rays traced by hardware and none traced by software
+// (render/pipeline_keys.odin). Without a list of pipelines, the stages of
+// both tracers are compiled.
 shaders_deferred :: proc(p:^project.Project) -> (deferred:abi.Deferred_Stages) {
-    deferred={.Cost}
-    when shaders.HOST_BACKEND==.Metal {return deferred+{.Software_Rays}}
+    when shaders.HOST_BACKEND==.Metal {return {.Software_Rays}}
     text,error:=os.read_entire_file(project.cache_path(p.root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator),context.temp_allocator)
     if error!=nil {return}
     hardware,software:=false,false

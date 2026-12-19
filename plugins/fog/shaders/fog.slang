@@ -12,15 +12,13 @@ struct Fog_Params {
     uint kept;      // the light of the frame before is there
     float distance; // metres along the view the grid reaches
     float scale;    // metres: about where slices start growing with the distance
-    float history;  // the weight of what the frames before found, in a cell lit by its turn
-    uint turns;     // a cell whose light nothing changed is lit one frame in this many
     uint dry;       // bit per dry box in the frame
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint glass;          // bit per volume whose surface absorbs the background
-    float history_frame; // the weight of what the frames before found, in a cell lit every frame
-    uint pad0;
+    float4 light_grid;   // the grid of the lights of the scene (light_lists.slang grid_lights): xyz the corner of its first cell, w metres a side
+    uint4 light_cells;   // xyz its cells along each axis, none without it; w 0
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -56,7 +54,7 @@ struct Fog_Volume {
 #define FOG_CARVE_GLASS 8u
 bool fog_carve(Fog_Volume v, uint bit) { return (uint(v.carve.y) & bit) != 0u; }
 
-// What the light of a cell is given for each unit of (fog_light.comp): of a
+// What the light of a cell is given for each unit of (fog_lit.comp): of a
 // medium, rgb what it scatters and a what it stops, a measure of both that
 // grows with its density. A cell sends its light times this of its medium.
 float fog_amount(float4 medium) { return luminance(medium.rgb) + medium.a; }
@@ -73,7 +71,7 @@ Media_Grid fog_grid() {
 }
 float fog_slice_depth(float s) { return media_slice_depth(fog_grid(), s); }
 float fog_far_depth(uint j) { return media_far_depth(fog_grid(), j); }
-// Of the cells of the grid and those past it (fog_light.comp keeps the light of both).
+// Of the cells of the grid and those past it (fog_lit and fog_far_light keep the light of both).
 float fog_cell_depth(float s) { return media_cell_depth(fog_grid(), s); }
 
 // Metres along the view taken for without end: what a medium there lets through is none.
@@ -95,6 +93,17 @@ float fog_hash(int3 cell, uint layer) {
     h ^= h >> 15u;
     return float(h >> 8u) * (1.0 / 16777215.0);
 }
+
+// The noise the wisps of the passes of the cells read (fog_noise.comp,
+// fog_cells.slang): value noise of FOG_NOISE_PERIOD cells a side, which
+// repeats, FOG_NOISE_STEP texels a cell and a texel more on each side, so
+// that it is read between texels anywhere in the period.
+#define FOG_NOISE_PERIOD 16u
+#define FOG_NOISE_STEP 4.0
+#define FOG_NOISE_SIDE 66.0
+// Where each layer of the wisps reads the noise, in its cells: the layers
+// do not repeat each other.
+static const uint3 FOG_NOISE_LAYER = uint3(5u, 11u, 3u);
 
 // Value noise of a layer, 0 to 1, whose mean is 1/2 and whose values are as
 // often above it as below.

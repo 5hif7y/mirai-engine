@@ -54,11 +54,13 @@ float3 media_local_light(float3 position, float3 eye_ray, float g) {
     return media_local_light(position, eye_ray, g, changed);
 }
 
+#ifndef MIRAI_NO_SHADOW_RAYS
 // Whether what media_local_light gives a point may have changed since the
 // frame before, without taking it.
 bool media_local_changed(float3 position) {
     return (frame.light_nodes != 0u || frame.dynamic_lights.x != 0u) && lights_changed(position, float3(0.0), 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED);
 }
+#endif
 
 // The light around a point of a medium: the mean of what reaches a surface
 // facing up and one facing down. The probes hold it through the bodies of
@@ -90,6 +92,7 @@ float3 media_sun_light(float3 position) {
     return sun_light(position) * frame.sun_shares.y * media_sun_media(position).beam;
 }
 
+#ifndef MIRAI_NO_SHADOW_RAYS
 // Whether what of the sun reaches a point of a medium (media_sun_through)
 // may have changed since the frame before.
 bool media_sun_changed(float3 position) {
@@ -126,4 +129,5 @@ float3 media_sun(float3 position, float3 eye_ray, float g) {
     bool changed = false;
     return media_sun(position, eye_ray, g, changed);
 }
+#endif
 #endif

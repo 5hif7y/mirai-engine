@@ -19,6 +19,7 @@
 struct Params_Block {
     uint light_budget; uint layered; float max_distance; uint snapshot;
     uint medium; uint deeper; uint medium_row; float medium_top;
+    uint layer; uint pad0; uint pad1; uint pad2;
     Solid_Cuts cuts;
     Media_Grid media;
 };
@@ -30,6 +31,11 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> layer_specular : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // rgb F0, a F90
+
+// Whether glass_light.comp composes the layer over what is behind it at a
+// pixel of a surface of material m: one that lets nothing through, outside a
+// medium; glass.comp composes the others.
+bool glass_composed_here(Material m) { return !(m.transmission > 0.0) && params.medium == 0u; }
 
 // The surface of the layer at a pixel.
 Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, float4 emission) {

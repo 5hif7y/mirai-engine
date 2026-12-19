@@ -9,10 +9,12 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "mirai:cook/cache"
 import engine_project "mirai:project"
 import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 @(private="file")
 FILL :: `#include "native.slang"
@@ -131,8 +133,18 @@ mini_make :: proc(t:^testing.T,mini:^Mini) -> bool {
     mini.output=path_join(mini.root,"shaders/build",allocator=context.temp_allocator)
     // Each Surface program is drawn as an opaque material: compiled for the stages of that use.
     options.root,options.odin,options.workers,options.every=mini.root,true,2,{.Opaque}
+    options.store_root=path_join(mini.root,"store",allocator=context.temp_allocator)
     mini.options=options
     return true
+}
+
+// The refs of the stages the store of the fixture keeps.
+@(private="file")
+mini_stages :: proc(t:^testing.T,mini:^Mini) -> []store.Ref {
+    s,error:=store.open(mini.options.store_root,context.temp_allocator)
+    if !testing.expect_value(t,error,store.Error.None) {return nil}
+    defer store.close(&s)
+    return cache.entries_of(&s,STAGES_CACHE,"")
 }
 
 @(private="file")
@@ -242,12 +254,12 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
     testing.expect_value(t,fourth.compiled,0)
     testing.expect_value(t,fourth.reused,6)
     testing.expect(t,os.is_file(path_join(mini.output,strings.concatenate({"point.vert",HOST_CODE},context.temp_allocator),allocator=context.temp_allocator)))
-    // The cache of the checkout keeps the stamp alone; the shared one, an
-    // entry and its code per digest: the six stages and the first color.frag.
+    // The cache of the checkout keeps the stamp alone; the store, an entry
+    // with its code per digest: the six stages and the first color.frag.
     own:=files_in(path_join(mini.root,".mirai/shader-cache",allocator=context.temp_allocator))
     testing.expect(t,len(own)==1 && own[0].name==STAMP_FILE,"the cache of a checkout holds its stamp")
-    stages:=files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
-    testing.expectf(t,len(stages)==14,"seven entries, each with the code of this system: %d files",len(stages))
+    stages:=mini_stages(t,&mini)
+    testing.expectf(t,len(stages)==7,"seven entries: %d",len(stages))
 
     // A stage binds another buffer: the engine binds what its table says, so the table and what names it are others.
     bound,_:=strings.replace(POINT,"struct Stage_Output","[[vk::binding(1, 0)]] StructuredBuffer<Corner> others : register(t1, space0);\nstruct Stage_Output",1,context.temp_allocator)
@@ -273,7 +285,7 @@ adding_metal_translates_the_cached_vulkan_stages :: proc(t:^testing.T) {
     testing.expect_value(t,both.stages_cpu,0)
     metal:=mini_read(&mini,"shaders/build/fill.comp.metal")
     testing.expect(t,len(metal)>0)
-    os.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
+    os.remove_all(mini.options.store_root)
     os.remove_all(mini.output)
     fresh:=mini_generate(t,&mini,options)
     testing.expect_value(t,fresh.error,"")
@@ -597,7 +609,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     options.backends={.Metal}
     options.output=path_join(mini.root,"metal-only",allocator=context.temp_allocator)
     options.cache=path_join(mini.root,"metal-cache",allocator=context.temp_allocator)
-    os.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
+    os.remove_all(mini.options.store_root)
     alone:=mini_generate(t,&mini,options)
     testing.expect_value(t,alone.error,"")
     testing.expect_value(t,alone.compiled,8+surfaces)
@@ -622,7 +634,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     testing.expect_value(t,string(reflected),string(taken))
     testing.expect(t,!strings.contains(manifest,"trace.comp.metal"))
     apart:=false
-    for file in files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator)) {apart||=strings.has_suffix(file.name,REFLECTED+".json")}
+    for x in mini_stages(t,&mini) {apart||=strings.has_suffix(x.name,REFLECTED)}
     testing.expect(t,apart,"what was compiled only to be reflected is kept apart in the shared cache")
 }
 
@@ -889,8 +901,10 @@ stage_per_surface_program_leaves_out_its_layers_while_no_material_draws_them :: 
     }
 }
 
+// A stage of rays traced by software: the source itself of one with the
+// variant hw, whatever that defines.
 @(private="file")
-SHADE_COST :: "//! per surface program opaque\n//! variant cost MIRAI_COST=1\n" + SHADE
+SHADE_RAYS :: "//! per surface program opaque\n//! variant hw MIRAI_TEST_HW=1\n" + SHADE
 
 // A generation of a project for development (Options.deferred) leaves
 // without code the stages it compiles only when asked for: those of a
@@ -898,16 +912,17 @@ SHADE_COST :: "//! per surface program opaque\n//! variant cost MIRAI_COST=1\n" 
 // shared cache holds is taken all the same. Asked for, they compile once, and
 // a generation that defers them again takes them from the cache.
 @(test)
-generation_of_a_project_defers_the_stages_that_count_the_cost_until_asked_for :: proc(t:^testing.T) {
+generation_of_a_project_defers_the_stages_of_software_rays_until_asked_for :: proc(t:^testing.T) {
     mini:Mini
     if !mini_make(t,&mini) {return}
-    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_COST)
+    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_RAYS)
     engine_options:=mini.options
     engine_options.odin=false
+    // SPIR-V on every system: Metal gets no code of the stages of software rays.
+    engine_options.backends={.Vulkan}
     engine:=mini_generate(t,&mini,engine_options)
     testing.expect_value(t,engine.error,"")
     if engine.error!="" {return}
-    host:=HOST_CODE
     project:=path_join(mini.root,"game",allocator=context.temp_allocator)
     output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
     fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
@@ -915,24 +930,24 @@ generation_of_a_project_defers_the_stages_that_count_the_cost_until_asked_for ::
     options.project=project
     Case :: struct {name:string,deferred:abi.Deferred_Stages,compiled,left:int,lacks:bool}
     for c in ([]Case{
-        {"for development",{.Cost},1,1,true},
+        {"for development",{.Software_Rays},1,1,true},
         {"asked for",{},1,0,false},
-        {"for development once compiled",{.Cost},0,0,false},
+        {"for development once compiled",{.Software_Rays},0,0,false},
     }) {
         options.deferred=c.deferred
         result:=mini_generate(t,&mini,options)
         testing.expectf(t,result.error=="" && !result.current,"%s: generated (%s)",c.name,result.error)
         testing.expectf(t,result.compiled==c.compiled && result.deferred==c.left,"%s: %d compiled and %d left, %d and %d expected",c.name,result.compiled,result.deferred,c.compiled,c.left)
-        testing.expectf(t,os.is_file(path_join(output,strings.concatenate({"shade_cost.frag",host},context.temp_allocator),allocator=context.temp_allocator)),"%s: the stage of the engine is taken from the cache",c.name)
-        testing.expectf(t,os.is_file(path_join(output,strings.concatenate({"shade__Tint.frag",host},context.temp_allocator),allocator=context.temp_allocator)),"%s: the program has its stage",c.name)
-        coded:=os.is_file(path_join(output,strings.concatenate({"shade__Tint_cost.frag",host},context.temp_allocator),allocator=context.temp_allocator))
-        testing.expectf(t,coded!=c.lacks,"%s: the program has its cost stage: %v",c.name,coded)
+        testing.expectf(t,os.is_file(path_join(output,"shade.frag.spv",allocator=context.temp_allocator)),"%s: the stage of the engine is taken from the cache",c.name)
+        testing.expectf(t,os.is_file(path_join(output,"shade__Tint_hw.frag.spv",allocator=context.temp_allocator)),"%s: the program has its stage of rays traced by hardware",c.name)
+        coded:=os.is_file(path_join(output,"shade__Tint.frag.spv",allocator=context.temp_allocator))
+        testing.expectf(t,coded!=c.lacks,"%s: the program has its stage of software rays: %v",c.name,coded)
         manifest:abi.Shader_Manifest
         decoded:=serial.text_decode(mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/",abi.SHADER_MANIFEST},context.temp_allocator)),&manifest,context.temp_allocator)
         testing.expectf(t,decoded=="","%s: the manifest reads (%s)",c.name,decoded)
         listed:=false
-        for entry in manifest.program_stages {listed||=entry.name=="shade__Tint_cost.frag"}
-        testing.expectf(t,listed!=c.lacks && (abi.deferred_stages_parse(manifest.deferred)=={.Cost})==c.lacks,"%s: the manifest lists the stage %v and names its kind %v",c.name,listed,manifest.deferred)
+        for entry in manifest.program_stages {listed||=entry.name=="shade__Tint.frag"}
+        testing.expectf(t,listed!=c.lacks && (abi.deferred_stages_parse(manifest.deferred)=={.Software_Rays})==c.lacks,"%s: the manifest lists the stage %v and names its kind %v",c.name,listed,manifest.deferred)
     }
 }
 
@@ -1382,4 +1397,26 @@ cancelled_generation_publishes_nothing :: proc(t:^testing.T) {
     for entry in leftovers {testing.expectf(t,!strings.has_prefix(entry.name,".mirai-shaders-"),"the staging folder %s is removed",entry.name)}
     next:=mini_generate(t,&mini,mini.options)
     testing.expect(t,next.error=="" && !next.cancelled && next.compiled==1,"the next generation runs as usual")
+}
+
+// The stages of the engine the rows of blended materials draw with are
+// compiled for what draws them (render.row_stages): the layers of glass and
+// their filter for glass alone, the forward blend and the selection mask for
+// every blend, glass too, whose overflow is drawn forward.
+@(test)
+the_layers_of_glass_are_compiled_for_glass_alone :: proc(t:^testing.T) {
+    Case :: struct {source:string,uses:abi.Program_Uses}
+    for c in ([]Case{
+        {"glass_layer.frag.slang",{.Glass}},
+        {"glass_filter.frag.slang",{.Glass}},
+        {"translucent.frag.slang",{.Blend,.Glass}},
+        {"highlight.frag.slang",{.Blend,.Glass}},
+    }) {
+        data,error:=os.read_entire_file(path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders",c.source,allocator=context.temp_allocator),context.temp_allocator)
+        if !testing.expectf(t,error==nil,"%s reads",c.source) {continue}
+        for variant in variants(string(data),context.temp_allocator) {
+            uses:=surface_variant_uses(string(data),variant.name)
+            testing.expectf(t,uses==c.uses,"%s %s: %v, not %v",c.source,variant.name,uses,c.uses)
+        }
+    }
 }

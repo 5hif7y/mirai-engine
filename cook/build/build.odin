@@ -85,7 +85,7 @@ Desc :: struct {
     action:Action,               // Check, Test and Program: of the Editor target
     package_folder:string,       // Test and Program, and Check of one package: its folder, absolute
     test:Test_Options,           // Test: how its executable runs
-    store_root:string,           // Game: the store whose texture cache its cook uses; "": the machine's (store.default_root)
+    store_root:string,           // the store that keeps the libraries it builds and, of a Game, the textures its cook makes; "": the machine's (store.default_root)
     asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
     org_cache:cache.Org_Cache_Open, // Game: what gives its cook what the machines of the project's org built, through the org's cache on its server, and gives it what it builds (cook/kai.org_cache_open); nil: none
     cache_source:cache.Source,   // Game: the same through a team its caller keeps open (cook/kai.shared_source), which outlives the job; org_cache is then not opened
@@ -102,7 +102,7 @@ Result :: struct {
     text:string,              // what the compiler printed besides its diagnostics
     engine_time:[]string,     // .Engine_Time_Code: the folders of the engine-time packages the game reached
     cook:Cook_Report,         // Game: the assets it ships (cook.odin)
-    plugins_built:int,        // libraries of plugins it compiled or copied from the shared cache: a program that loaded the previous ones starts again to use them
+    plugins_built:int,        // libraries of plugins it compiled or copied from the shared cache: a program that loaded the previous ones takes them (host.plugin_libraries_take)
     plugins_restored:int,     // of those, the ones copied from the cache
     plugins_relinked:int,     // of those, the ones whose objects were linked again (relink.odin)
     relinked:bool,            // the output was linked again from the objects of its last compile
@@ -149,7 +149,8 @@ Job :: struct {
     server:bool,
     settings:string,            // Game: its settings file: those of the engine and of the project merged, since it ships without the engine
     cook:Cook_Desc,             // Game: the assets it ships; without assets, a project that has none
-    store:store.Store,          // Game: the store of store_root, which cook.store names; unopened: none
+    store_tried:bool,           // job_store opened store, or could not
+    store:store.Store,          // of store_root, opened once a cache needs it (job_store), which cook.store names for a Game; unopened: none
     asset_folders:[]project.Asset_Folder, // project.asset_folders: what asset_refs name; Game: those of its plugins are in cook.plugins
     asset_refs:[]Asset_Ref,     // the paths of assets the code names that it checks (asset_check); Game: those of the code it ships, the roots of its cook too
     asset_check:bool,           // a build, once it stands; a check of the project, once its code checks
@@ -166,8 +167,7 @@ Job :: struct {
     link_limit:int,              // how many of them link again at once: a linker takes little memory
     plugin_flags:[]string,
     plugins_moved:string,        // the mode whose packages went to other libraries: once built, the libraries left out go
-    plugin_cache:bool,           // the libraries go to and come from the shared cache
-    plugin_stored:bool,          // it stored libraries in the shared cache, which it trims once it ends
+    plugin_cache:bool,           // the libraries go to and come from the cache (PLUGIN_CACHE)
     project_started:bool,        // the target was looked at (job_project_start)
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
     engine_decl:string,
@@ -328,12 +328,7 @@ job_start :: proc(desc:Desc) -> ^Job {
                 server=desc.server,quick=desc.dev,allocator=a,
             }
             job.cook.codecs=asset.project_codecs(p.root)
-            if job.store_root!="" {
-                if opened,error:=store.open(job.store_root,a);error==.None {
-                    job.store=opened
-                    job.cook.store=&job.store
-                }
-            }
+            if s:=job_store(job);s.state!=nil {job.cook.store=s}
             // The project's own folder comes first.
             job.cook.plugins=cook_plugins(p,job.asset_folders[1:],a)
             roots:=make([dynamic]string,0,len(job.asset_refs),a)
@@ -447,9 +442,12 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     cut:=plugins_cut(job.plugins)
     moved:=plugins_cut_read(p.root,mode)!=cut
     for &lib,i in job.plugins {
-        job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
-        plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
-        saved,_,stamped:=stamp_read(lib.stamp)
+        named:u64
+        job.plugin_hashes[i],job.plugin_compile_hashes[i],named=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
+        lib.build=job.plugin_compile_hashes[i]
+        // The name the last build gave it, which its declarations keep while they stand.
+        saved,built,stamped:=stamp_read(lib.stamp)
+        if !stamped || !plugin_library_named(p.root,&lib,built,a) {plugin_library_name(p.root,&lib,named,a)}
         stands:=!desc.force && stamped && saved==job.plugin_hashes[i] && base.is_file(lib.library) && base.is_file(lib.linked)
         if stands && !moved {
             job.plugin_published[i]=true
@@ -459,9 +457,14 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         // Its declarations are about to name the library of these sources: until
         // that one is published, no stamp says the part stands.
         if !stands {_=os.remove(lib.stamp)}
-        if errors:=plugin_library_prepare(&lib,manifest_defines(&p.manifest,context.temp_allocator),parsed);len(errors)>0 {
+        was:=lib.file
+        if errors:=plugin_library_declare(p.root,&lib,manifest_defines(&p.manifest,context.temp_allocator),named,job.plugin_hashes[i],parsed,a);len(errors)>0 {
             job.result.text=strings.join(errors,"\n",a)
             return .Generate
+        }
+        if stands && lib.file!=was {
+            stands=false
+            _=os.remove(lib.stamp)
         }
         // What compiles against it after it follows the declarations just written.
         if !plugin_library_declared(&lib,&declared) {complete=false}
@@ -524,7 +527,7 @@ job_plugins_order :: proc(job:^Job) {
 @(private)
 job_plugin_restore :: proc(job:^Job,index:int) -> bool {
     lib:=&job.plugins[index]
-    if !plugin_cache_take(job.engine_root,lib,job.plugin_hashes[index]) {return false}
+    if !plugin_cache_take(job,lib,job.plugin_hashes[index]) {return false}
     job_plugin_stamp(job,index)
     job.plugin_published[index]=true
     job.result.plugins_built+=1
@@ -973,10 +976,7 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     // compiled as: linking it again takes less than storing it. Not a
     // library of the project: a folder that took the one before from the
     // cache has no objects to link, and would compile it.
-    if job.plugin_cache && (!compile.relink || lib.project) {
-        plugin_cache_store(job.engine_root,lib,job.plugin_hashes[compile.library])
-        job.plugin_stored=true
-    }
+    if job.plugin_cache && (!compile.relink || lib.project) {plugin_cache_store(job,lib,job.plugin_hashes[compile.library])}
     job.result.plugins_built+=1
 }
 
@@ -1141,6 +1141,17 @@ job_wait :: proc(job:^Job) -> ^Result {
     return &job.result
 }
 
+// The store of the job's caches, opened the first time it is asked for
+// (machine_store_open); unopened when it does not open.
+@(private)
+job_store :: proc(job:^Job) -> ^store.Store {
+    if job.store.state==nil && !job.store_tried {
+        job.store_tried=true
+        job.store=machine_store_open(job.store_root)
+    }
+    return &job.store
+}
+
 // Stops the children of a running job. What the target had built stands.
 job_cancel :: proc(job:^Job) {
     if job.result.status!=.Running {return}
@@ -1150,6 +1161,7 @@ job_cancel :: proc(job:^Job) {
 job_destroy :: proc(job:^Job) {
     if job==nil {return}
     job_cancel(job)
+    machine_store_close(&job.store,job.engine_root)
     virtual.arena_destroy(&job.arena)
     free(job,job.allocator)
 }
@@ -1168,17 +1180,32 @@ job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
         job.cook.keys=project.cache_path(os.dir(job.published),"game.cook",allocator=virtual.arena_allocator(&job.arena))
         if failure:=job_ship(job);failure!=.None {return job_fail(job,failure)}
     }
+    if job.target!=.Game && job.action==.Build && !job_plugins_list(job) {return job_fail(job,.Write_Failed)}
     job.result.status=compiled
     if job.action==.Build && job.plugins_moved!="" {plugin_families_retire(job.root,job.plugins_moved,job.plugins)}
     return job_done(job)
 }
 
+// Writes beside the library of the project the plugin libraries it links and
+// the build of each (project.library_plugins_file): a program that runs one of
+// them takes the one built again under the same name in place
+// (host.plugin_libraries_take), as the library of the project stands.
+@(private)
+job_plugins_list :: proc(job:^Job) -> bool {
+    b:=strings.builder_make(context.temp_allocator)
+    for &lib,i in job.plugins {
+        fmt.sbprintf(&b,"%s %x %s",lib.file,job.plugin_compile_hashes[i],plugin_collection(&lib))
+        for path in lib.packages {fmt.sbprintf(&b," %s",path)}
+        strings.write_byte(&b,'\n')
+    }
+    file:=project.library_plugins_file(job.published,context.temp_allocator)
+    text:=strings.to_string(b)
+    if data,error:=os.read_entire_file(file,context.temp_allocator);error==nil && string(data)==text {return true}
+    return serial.file_write_atomic(file,transmute([]u8)text)==.None
+}
+
 @(private)
 job_done :: proc(job:^Job) -> ^Job {
-    if job.plugin_stored {
-        plugin_cache_trim(job.engine_root,job.plugins)
-        job.plugin_stored=false
-    }
     job.result.seconds=time.duration_seconds(time.tick_since(job.tick))
     return job
 }

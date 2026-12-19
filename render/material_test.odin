@@ -1662,8 +1662,11 @@ material_blend_shows_the_scene_through_and_casts_no_shadow :: proc(t: ^testing.T
 	second := screen_color(t, &f, above, {0, 1, 0})
 	testing.expectf(t, first.r > first.b + 30, "the red sheet, nearer the camera, is drawn over the blue one: %v", first)
 	testing.expectf(t, abs(first.r - second.r) < 4 && abs(first.b - second.b) < 4, "the order of the instances does not matter: %v and %v", first, second)
+	// Seen from below, sheets that show both of their sides.
 	from_below := Camera{position = {0, -5, 0}, forward = {0, 5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	sun.direction = {0, -1, 0}
+	red.two_sided, blue.two_sided = true, true
+	materials_set(r, {red, blue})
 	scene_given(r, {glass, lower}, nil, sun, {})
 	below := screen_color(t, &f, from_below, {0, 0.5, 0})
 	testing.expectf(t, below.b > below.r + 30, "from the other side the blue sheet is the near one: %v", below)
@@ -1677,8 +1680,9 @@ material_blend_shows_the_scene_through_and_casts_no_shadow :: proc(t: ^testing.T
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// An additive surface adds its light to the scene behind it by its opacity
-// and hides none of it, lit or unlit: it is out of the G-buffer and casts no
+// An additive surface adds its emission to the scene behind it by its
+// opacity and hides none of it: the lights of the scene do not light it, so
+// one without emission adds nothing. It is out of the G-buffer and casts no
 // shadow, lets no light through as glass and marks its coverage for TAA.
 @(test)
 material_additive_adds_light_and_hides_nothing :: proc(t: ^testing.T) {
@@ -1710,7 +1714,7 @@ material_additive_adds_light_and_hides_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, bare.r > 40 && bare.r < 200, "the floor is lit below white: %v", bare)
 
 	Case :: struct {mode: asset.Alpha_Mode, row: Material_Handle, adds: [3]bool}
-	cases := [?]Case{{.Additive, 1, {false, true, false}}, {.Additive, 2, {true, false, false}}, {.Blend, 1, {false, true, false}}}
+	cases := [?]Case{{.Additive, 1, {false, true, false}}, {.Additive, 2, {false, false, false}}, {.Blend, 1, {false, true, false}}}
 	for c in cases {
 		glow.alpha_mode, lit.alpha_mode = c.mode, c.mode
 		materials_set(r, {glow, lit})

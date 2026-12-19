@@ -43,7 +43,7 @@ pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^tes
 		built, deferred:   []Pipeline_Key, // targets among the builds and among those left for later
 		not_built:         []Pipeline_Key,
 	}
-	translucent := Pipeline_Key{id = .Translucent, rays = .Hardware}
+	translucent := Pipeline_Key{id = .Translucent}
 	filter := Pipeline_Key{id = .Direct_Filter, rays = .Hardware}
 	variant := Pipeline_Key{id = .Direct_Filter, rays = .Hardware, constants = {DIRECT_FILTER_COMP_UNLAYERED}}
 	composite := Pipeline_Key{id = .Composite}
@@ -54,7 +54,7 @@ pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^tes
 		{"a list that is no list", {"mirai pipeline keys 0\n0 Composite any -\n"}, {translucent, filter, composite, cull}, {}, {variant}},
 		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, filter, composite}, {translucent, filter, composite}},
 		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Composite any -\n"}, {variant, composite, cull}, {translucent, filter}, {translucent, filter}},
-		{"keys of what the shaders lack", {PIPELINE_KEYS_HEADER + "\n1 No_Such_Stage any -\n1 Direct_Filter hardware - no_such_constant\n1 Translucent hardware No_Such_Program\n1 Direct_Filter any -\n"},
+		{"keys of what the shaders lack", {PIPELINE_KEYS_HEADER + "\n1 No_Such_Stage any -\n1 Direct_Filter hardware - no_such_constant\n1 Translucent any No_Such_Program\n1 Direct_Filter any -\n"},
 		 {cull}, {translucent, filter, composite}, {translucent, filter, composite, variant}},
 	}
 	for c in cases {
@@ -119,11 +119,11 @@ pipeline_keys_a_pass_waits_for_a_generic_left_for_later :: proc(t: ^testing.T) {
 
 	// Who only looks at a traced generic left for later does not make the
 	// frames wait for it.
-	traced := pipeline_slot(r, .Translucent, .Software)
+	traced := pipeline_slot(r, .Contact, .Software)
 	variant_of(r, traced).state = .Asked
 	threads.jobs[2] = {owner = traced, state = .Asked}
 	threads.busy = 2
-	testing.expect_value(t, pipeline_of(r, .Translucent, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Contact, waits = false)^, 0)
 	testing.expect_value(t, threads.jobs[2].needed, 0)
 }
 

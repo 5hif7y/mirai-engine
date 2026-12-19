@@ -249,8 +249,7 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Decal, .Decal_Draws, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
-	rays := Pipeline_Rays.Hardware if r.hardware_rt else .Software
-	testing.expect(t, pipeline_slot(r, .Translucent, rays)^ != 0, "translucency is ready for the active tracer")
+	testing.expect(t, r.pipelines[.Translucent] != 0, "translucency is ready")
 	for id in ([]Pipeline_Id{.Highlight, .Impostor, .Resolve, .Composite}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
@@ -1591,6 +1590,43 @@ blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
 				                "%v transmission=%v two-sided=%v width=%v front=%v back=%v",
 				                desc.alpha_mode, desc.transmission, both, width, a, b)
 			}
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A layer copies the scene and lets it through only where it holds glass that
+// refracts: under a lit blend that covers the glass, the nearest layer holds
+// the blend alone and its dispatch of the way through stays empty.
+@(test)
+a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode, blend.opacity = .Blend, 0.5
+	materials_set(r, {glass_material({1, 1, 1}, 0.5), blend})
+	sheet := sheet_mesh(r)
+	floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
+	pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 1, tint = {1, 1, 1}}
+	over := Instance_Desc{object_id = 3, mesh = sheet, transform = placed({0, 2, 0}, {6, 1, 6}), material = 2, tint = {1, 1, 1}}
+	under := Instance_Desc{object_id = 3, mesh = sheet, transform = placed({0, 0.5, 0}, {1, 1, 1}), material = 2, tint = {1, 1, 1}}
+	above := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	Case :: struct {name: string, scene: []Instance_Desc, through: [GLASS_LAYERS_MAX]bool}
+	for c in ([]Case{
+		{"glass alone", {floor, pane}, {true, false}},
+		{"a blend over the glass", {floor, pane, over}, {false, true}},
+		{"a blend under the glass", {floor, pane, under}, {true, false}},
+	}) {
+		testing.expect(t, scene_given(r, c.scene, nil, SUN, {}), r.error)
+		shown(t, &f, above, {})
+		rhi.device_wait_idle(f.device)
+		words: [GLASS_DISPATCH_SIZE / 4]u32
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {continue}
+		for k in 0 ..< GLASS_LAYERS_MAX {
+			at := (GLASS_DISPATCH_THROUGH + 16 * k) / 4
+			testing.expectf(t, (words[at] != 0 && words[at + 2] == 1) == c.through[k], "%s: layer %d lets the scene through: %v", c.name, k, words[at:at + 3])
 		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

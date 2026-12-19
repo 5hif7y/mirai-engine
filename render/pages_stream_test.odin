@@ -129,7 +129,7 @@ page_feedback_must_cover_the_last_refinement :: proc(t: ^testing.T) {
 	testing.expect(t, renderer_pages_settling(r, &draw), "the region can still grow")
 	r.settings.page_pool_bytes = PAGE_BLOCK_UNITS * PAGE_UNIT_WORDS * 4
 	testing.expect(t, !renderer_pages_settling(r, &draw), "no space left at the budget")
-	st.short, st.dropped, st.pages_out = 0, 0, 1
+	st.short, st.dropped, st.pages_out, st.pages_held = 0, 0, 1, 1
 	testing.expect(t, !renderer_pages_settling(r, &draw), "all pages resident")
 }
 
@@ -258,20 +258,30 @@ pages_load_the_most_wanted_once_into_free_then_least_recent_units :: proc(t: ^te
 	s := &r.scene
 	s1, s2 := s.meshes[h1].stream, s.meshes[h2].stream
 	m1, m2 := u32(h1), u32(h2)
-	// A page whose parents are in the root, a page of as many units whose one
-	// parent is that one, and one whose one parent is that other.
+	// A page, a page of no more units whose one parent is that one (it takes
+	// the units that one gives up), and one whose one parent is that other.
 	a, b, c := PAGE_UNIT_NONE, PAGE_UNIT_NONE, PAGE_UNIT_NONE
-	search: for first in pages_under(s1, in_root) {
+	only :: proc(stream: ^Mesh_Stream, page, parent: u32) -> bool {
+		parents := page_parents(stream, page)
+		return len(parents) == 1 && parents[0] == parent
+	}
+	search: for first in 0 ..< s1.root {
 		for page in 0 ..< s1.root {
-			parents := page_parents(s1, page)
-			if len(parents) != 1 || parents[0] != first || page_units(s1.pages[page].words) != page_units(s1.pages[first].words) {continue}
-			for child in 0 ..< s1.root {
-				above := page_parents(s1, child)
-				if len(above) == 1 && above[0] == page {a, b, c = first, page, child;break search}
-			}
+			if !only(s1, page, first) || page_units(s1.pages[page].words) > page_units(s1.pages[first].words) {continue}
+			for child in 0 ..< s1.root {if only(s1, child, page) {a, b, c = first, page, child;break search}}
 		}
 	}
-	if !testing.expect(t, c != PAGE_UNIT_NONE, "a chain of three pages, the first two of as many units") {return}
+	if !testing.expect(t, c != PAGE_UNIT_NONE, "a chain of three pages, the second of no more units than the first") {return}
+	// The ancestors of the first are in the pools of both meshes: with
+	// children there, they give their units up to none of these pages.
+	for m in ([2]u32{m1, m2}) {
+		for _ in 0 ..< s1.root {
+			if page_parents_resident(s.meshes[m].stream, a) {break}
+			pages_load(r, []Page_Request{{m, a, 1, 0}})
+		}
+	}
+	if !testing.expect(t, page_parents_resident(s1, a) && page_parents_resident(s2, a) && !page_resident(s1, a), "the ancestors of the first page are in the pools") {return}
+	s.pages.requested = 0
 	resident :: proc(r: ^Renderer, mesh, page: u32) -> bool {return page_resident(r.scene.meshes[mesh].stream, page)}
 	stamp :: proc(r: ^Renderer, mesh, page: u32, frame: u64) {r.scene.pages.units[r.scene.meshes[mesh].stream.units[page]].stamp = frame}
 
@@ -443,8 +453,7 @@ a_page_whose_parents_are_missing_brings_its_parents_first :: proc(t: ^testing.T)
 a_mesh_drawn_whole_loads_every_page_and_keeps_them :: proc(t: ^testing.T) {
 	g, built := streamed_sheet(160)
 	if !testing.expect(t, built, "the sheet has pages out of its root") {return}
-	units: u32
-	for page in g.pages[:g.root_page] {units += page_units_most_of(page.words)}
+	units := pages_units_out(g.pages[:g.root_page])
 	r:=new(Renderer);defer free(r)
 	streamed_renderer(r, int(units) + 2 * PAGE_BLOCK_UNITS)
 	defer scene_destroy(r)

@@ -203,6 +203,13 @@ page_units_most_of :: #force_inline proc "contextless" (words: u32) -> u32 {
 	return PAGE_BLOCK_UNITS if units == PAGE_BLOCK_UNITS - 1 else units
 }
 
+// The units pages take at most from a region that holds them all.
+@(private)
+pages_units_out :: proc "contextless" (pages: []asset.Mesh_Page) -> (units: u32) {
+	for page in pages {units += page_units_most_of(page.words)}
+	return
+}
+
 // Where in a block, of mask the units taken, a page of units fits: at an
 // offset of a multiple of them first, which keeps runs of two whole. PAGE_BLOCK_UNITS: nowhere.
 @(private)
@@ -505,7 +512,7 @@ mesh_stream_build :: proc(g: asset.Mesh_Geometry, rays: ^Mesh_Rays, a: mem.Alloc
 	copy(stream.data, g.page_data)
 	slice.fill(stream.units, PAGE_UNIT_NONE)
 	stream.flags, stream.root = g.flags, g.root_page
-	for page in g.pages[:g.root_page] {stream.units_out += page_units_most_of(page.words)}
+	stream.units_out = pages_units_out(g.pages[:g.root_page])
 	// The clusters come by page: a page names a parent page once, the first
 	// time one of its clusters holds it as its children's.
 	last := make([]u32, count, context.temp_allocator)

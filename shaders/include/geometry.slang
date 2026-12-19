@@ -259,10 +259,33 @@ uint4 block_vertex(Cluster_Block b, uint local) {
 // Its normal and tangent (unpack_frame_normal, unpack_frame_tangent).
 uint vertex_frame(uint4 w) { return (w.z >> 16u) | (w.w << 16u); }
 
+// Each part of a vertex alone, from the two words that hold it: its steps
+// of the grid of places, of the grid of uvs, and its frame.
+uint3 block_position_steps(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint xy = vertex_words[at], zu = vertex_words[at + 1u];
+    if ((first & 1u) != 0u) return uint3(xy >> 16u, zu & 0xffffu, zu >> 16u);
+    return uint3(xy & 0xffffu, xy >> 16u, zu & 0xffffu);
+}
+uint2 block_uv_steps(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint vf = vertex_words[at + 2u];
+    if ((first & 1u) != 0u) return uint2(vf & 0xffffu, vf >> 16u);
+    return uint2(vertex_words[at + 1u] >> 16u, vf & 0xffffu);
+}
+uint block_frame(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint high = vertex_words[at + 3u];
+    if ((first & 1u) != 0u) return high;
+    return (vertex_words[at + 2u] >> 16u) | (high << 16u);
+}
+
 // The place of a vertex of a cluster at rest, on the grid of its mesh.
 float3 block_rest_position(Mesh mesh, Cluster c, Cluster_Block b, uint local) {
-    uint4 w = block_vertex(b, local);
-    return float3(c.position + int3(int(w.x & 0xffffu), int(w.x >> 16u), int(w.y & 0xffffu))) * mesh.position_step;
+    return float3(c.position + int3(block_position_steps(b, local))) * mesh.position_step;
 }
 float3 cluster_rest_position(Mesh mesh, Cluster c, uint local) { return block_rest_position(mesh, c, cluster_block(mesh, c), local); }
 
@@ -301,15 +324,14 @@ float2 block_uv_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint set) 
         uint w = vertex_words[b.uv1s + local];
         return float2(c.uv1 + int2(int(w & 0xffffu), int(w >> 16u))) * mesh.uv1_step;
     }
-    uint4 w = block_vertex(b, local);
-    return float2(c.uv + int2(int(w.y >> 16u), int(w.z & 0xffffu))) * mesh.uv_step;
+    return float2(c.uv + int2(block_uv_steps(b, local))) * mesh.uv_step;
 }
 
 // The tangent of a vertex of a cluster (Mesh_Point.tangent), alone: what a
 // stage that needs it only for some materials reads where it does.
 float4 block_tangent_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
     if (posed_word != INVALID) return unpack_tangent(posed_load(posed_word, c.vertex_first + local - first_vertex).tangent);
-    return unpack_frame_tangent(vertex_frame(block_vertex(b, local)));
+    return unpack_frame_tangent(block_frame(b, local));
 }
 // A vertex of a cluster: posed at posed_word (relative to first_vertex), or at rest with INVALID.
 Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {

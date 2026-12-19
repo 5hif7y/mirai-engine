@@ -145,8 +145,9 @@ mesh_grids_keep_places_uvs_and_tangents_within_half_a_step :: proc(t:^testing.T)
         // A vertex two clusters share is the same place in both: no cracks.
         if place,known:=seen[origin];known {testing.expect(t,place==got.position)} else {seen[origin]=got.position}
     }
-    // tangent_pack itself rounds to 15 bits of an octahedron; the angle adds at most 0.006 degrees.
-    testing.expect(t,worst_angle<math.to_radians(f32(0.05)),"tangents keep their direction")
+    // The frame keeps a tangent within a step of its angle (0.36 degrees)
+    // about a normal within 0.08 degrees (math.frame_pack).
+    testing.expect(t,worst_angle<math.to_radians(f32(0.45)),"tangents keep their direction")
     testing.expect(t,g.position_step<=0.001 && g.uv_step<=0.004,"the grids of strips of 24 m stay under a millimetre")
 }
 

@@ -169,7 +169,7 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
         if (wd.x == INVALID) {
             if (posed_n.x == 0 && posed_n.y == 0 && posed_n.z == 0 && acc_t.x == 0 && acc_t.y == 0 && acc_t.z == 0) continue;
             uint at = job.posed_word + (v_global - job.first_vertex) * POSED_WORDS;
-            float3 imported_n = unpack_frame_normal(vertex_frame(block_vertex(block, local)));
+            float3 imported_n = unpack_frame_normal(block_frame(block, local));
             float3 n;
             if (!resolve_recomputed_normal(float3(rest_n), float3(posed_n), imported_n, n)) {
                 n = unpack_normal(vertex_words[at + 3u]);

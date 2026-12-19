@@ -114,7 +114,7 @@ the_root_holds_the_coarsest_levels_and_what_nothing_replaces :: proc(t:^testing.
     // Skinned, a mesh is root whole; so is one of level 0 alone, which nothing replaces.
     skinned:=page_sheet(160,skinned=true)
     testing.expect(t,len(skinned.pages)>1 && skinned.root_page==0)
-    vertices,indices:=test_grid(4000,context.temp_allocator)
+    vertices,indices:=test_grid(5000,context.temp_allocator)
     alone:Mesh_Geometry
     testing.expect(t,mesh_build({vertices=vertices},indices,&alone,context.temp_allocator))
     testing.expect(t,len(alone.levels)==1 && len(alone.pages)>1 && alone.root_page==0)

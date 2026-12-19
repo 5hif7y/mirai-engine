@@ -64,10 +64,12 @@ exposure, tonemap or pass-cost changes. Only the integrator runs it. The windowl
 compare against `main` by default (`--base <ref|checkout|report.json|none>`), taking the
 `mirai measure` turn for cost measurements.
 
-- **External games:** Pass the project folder directly. Each checkout builds a separate copy.
-  The head migrates its copy. Pick a base that can read the source assets. An open editor may
-  keep the original. Each copy must be free for writing. The game changes independently of
-  engine commits, so the check measures a base checkout again each time.
+- **External games:** From an engine checkout, run `./mirai render check /path/to/game`.
+  The installed CLI lacks the source history needed for comparisons. Each checkout builds a
+  separate copy. The head migrates its copy. Pick a base that can read the source assets or
+  use `--base none` to check the current build alone. An open editor may keep the original.
+  Each copy must be free for writing. The game changes independently of engine commits, so
+  the check measures a base checkout again each time.
 - **Cameras:** A project's `render_check.mirai` defines the full check. Without it, the check
   uses the named views and scene size in `captures.mirai`, fitting the window around the scene.
   It waits at least the camera plan's frame count. Reference SSIM thresholds belong to

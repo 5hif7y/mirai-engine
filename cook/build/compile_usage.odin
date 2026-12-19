@@ -103,4 +103,3 @@ compile_summary_text :: proc(s:Compile_Summary,allocator:=context.allocator) -> 
     if s.retried>0 {fmt.sbprintf(&b,"; %d ran out of memory or crashed and ran again alone",s.retried)}
     return strings.to_string(b)
 }
-

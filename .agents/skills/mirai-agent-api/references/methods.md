@@ -96,7 +96,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   materials, BVH, shadow maps, light lists), repeated reads, overdraw, caches, compression and
   stages that skip their work; compare it across commits and GPUs, not against hardware counters.
 - **Heat:** `conditions.thermal` is the hottest macOS state seen at the start or end
-  (`Unknown` elsewhere); past `Nominal` a note says the clocks were lowered.
+  (`Unknown` elsewhere). Past `Nominal` a note says the clocks were lowered. In a paired
+  comparison a missing reading matches `Unknown`. A different measured state rejects the pair.
 - **`profile.gpu_memory`** reports buffers, textures and BLAS by name plus `host_memory` without
   advancing a frame. `baseline:"save"` replaces the session snapshot. `baseline:"diff"` compares
   GPU resource `bytes` and `host_bytes` with that snapshot. The CPU delta measures live tracked

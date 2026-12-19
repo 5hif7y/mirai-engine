@@ -2032,7 +2032,6 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	thin := medium
 	thin.density = 0.3
 	state := fog.Fog_Gpu{}
-	settings_fog := fog.Fog_Settings{turns = .Every_Frame}
 	media: fog.Fog_Media
 	defer delete(media.queue.items)
 	volumes: core.Table(fog.Fog_Volume)
@@ -2051,7 +2050,7 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 			front.spawns = behind.spawns
 			testing.expect(t, frame_emitters(f, &f.sync, {behind, front}, DT))
 			if foggy == 1 {fog.medium_add(&media, run == 1 ? medium : thin)}
-			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, core.ref(&settings_fog), &f.app, nil, {}, {})
+			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
 			seconds += DT
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error)
 		}

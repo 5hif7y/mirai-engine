@@ -254,7 +254,7 @@ fog.medium_add(media, {
   change), the ambient between those corners, shadowless locals from the world light grid lists
   and dynamic lights; `fog_lit_cut.comp` adds the shadowed light cut: its luminance by the
   coloured ray ratio. `fog_far_light.comp` lights the
-  far slices. History (`HISTORY`) resets on a cut or a block whose lights, casters or sun
+  far slices. History (`FOG_HISTORY_WEIGHT`) resets on a cut or a block whose lights, casters or sun
   changed; wisps stay crisp. `fog_integrate.comp` writes `render.Render_Resource.Media`
   (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the

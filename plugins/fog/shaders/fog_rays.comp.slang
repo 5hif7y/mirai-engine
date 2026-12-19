@@ -5,8 +5,8 @@
 // a cell of these for each 2 x 2 across and 1 along the view of the grid, of
 // the blocks the eye sees that a light with shadows reaches, or that the sun
 // lights in a view that drew no level of its maps: at one of its cells in
-// each frame, the four over four frames, kept over frames by fog.HISTORY where it was, what the
-// lights with shadows give it through their rays and what they would give it
+// each frame, the four over four frames, kept over frames by FOG_HISTORY_WEIGHT where it was,
+// what the lights with shadows give it through their rays and what they would give it
 // with nothing in their way, and what of the sun reaches it. fog_lit_cut
 // weighs the light of those lights at each cell of the grid by the first
 // over the second, read between these cells, so that each cell keeps the

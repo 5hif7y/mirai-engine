@@ -12,15 +12,11 @@ struct Fog_Params {
     uint kept;      // the light of the frame before is there
     float distance; // metres along the view the grid reaches
     float scale;    // metres: about where slices start growing with the distance
-    float history;  // the weight of what the frames before found, in a cell lit by its turn
-    uint turns;     // a cell whose light nothing changed is lit one frame in this many
     uint dry;       // bit per dry box in the frame
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint glass;          // bit per volume whose surface absorbs the background
-    float history_frame; // the weight of what the frames before found, in a cell lit every frame
-    uint old;            // 1: the cells are lit by fog_light.comp, as before the passes of the cells (MIRAI_FOG_OLD)
     float4 light_grid;   // the grid of the lights of the scene (light_lists.slang grid_lights): xyz the corner of its first cell, w metres a side
     uint4 light_cells;   // xyz its cells along each axis, none without it; w 0
     Gpu_Outlines outlines; // of the volumes
@@ -75,7 +71,7 @@ Media_Grid fog_grid() {
 }
 float fog_slice_depth(float s) { return media_slice_depth(fog_grid(), s); }
 float fog_far_depth(uint j) { return media_far_depth(fog_grid(), j); }
-// Of the cells of the grid and those past it (fog_light.comp keeps the light of both).
+// Of the cells of the grid and those past it (fog_lit and fog_far_light keep the light of both).
 float fog_cell_depth(float s) { return media_cell_depth(fog_grid(), s); }
 
 // Metres along the view taken for without end: what a medium there lets through is none.

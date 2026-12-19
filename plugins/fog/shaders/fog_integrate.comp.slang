@@ -10,7 +10,7 @@
 // density of each volume, thinned by its blend, stops between where the slice
 // enters and leaves it,
 // and what it scatters of the sun, by what of it reaches the slice through
-// the scene (fog_light.comp, by the same tent), and of the light around where
+// the scene (fog_far_light.comp), and of the light around where
 // the grid ends, with its phase. The light of the end of the grid and that of
 // the slices past it are the same terms, so the fog goes on with no seam.
 #include "media.slang"
@@ -20,7 +20,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// fog_light.comp: the light of the cells of the grid, and past it what of the sun reaches each slice.
+// fog_lit and fog_far_light.comp: the light of the cells of the grid, and past it what of the sun reaches each slice.
 [[vk::binding(SLOT_PASS0, 0)]] Texture3D<float4> light_now : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 // rgb the light that reaches the eye from the far side of the cell on, a the share it lets through.
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> seen : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);

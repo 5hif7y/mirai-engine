@@ -22,7 +22,7 @@
 #define FOG_BLOCK_SEEN 32u    // the eye sees it through what lies before it (fog_blocks.comp)
 #define FOG_BLOCK_VOLUMES 16u
 
-// The weight of what the frames before found, in each frame (fog.HISTORY).
+// The weight of what the frames before found, in each frame.
 static const float FOG_HISTORY_WEIGHT = 0.9;
 
 // The block of a cell, and how many blocks hold a number of cells.

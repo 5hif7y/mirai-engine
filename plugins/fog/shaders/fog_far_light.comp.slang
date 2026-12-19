@@ -9,7 +9,7 @@
 // too. In each frame two places along the part of the ray of the cell in the
 // slice that the volumes with a medium hold, the four over two frames, by the
 // maps of the view and a ray where none holds the place, kept over frames by
-// fog.HISTORY where the cell was; on a miss the four. Where what casts
+// FOG_HISTORY_WEIGHT where the cell was; on a miss the four. Where what casts
 // shadows changed on their way, it keeps nothing.
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #include "media.slang"

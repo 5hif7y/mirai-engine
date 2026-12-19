@@ -10,7 +10,7 @@
 // fog_rays.comp); the light around between the corners of each 2 x 2 x 1 of
 // them (fog_around.comp);
 // the local lights without shadows from the lists of the grid of the lights
-// and those an extension writes from their own grid. It keeps fog.HISTORY of
+// and those an extension writes from their own grid. It keeps FOG_HISTORY_WEIGHT of
 // what the frame before found where it was, and nothing in a block where what
 // lights it changed, which takes four places of the sun as a miss does. Wisps
 // take its light as they drift, with no trail: their medium is of this frame

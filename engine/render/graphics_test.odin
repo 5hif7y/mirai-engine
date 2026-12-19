@@ -515,7 +515,7 @@ each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T)
     cases:=[]Case{
         {.Low,50,7,.Off,.Low,.Low,.Low,false,.Low},
         {.Medium,67,7,.Screen,.Low,.Medium,.Medium,true,.Medium},
-        {.High,77,7,.Screen,.High,.High,.High,true,.High},
+        {.High,77,15,.Screen,.High,.High,.High,true,.High},
         {.Ultra,100,31,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},
     }
     for c in cases {

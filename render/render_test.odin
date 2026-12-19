@@ -266,40 +266,6 @@ render_a_soft_shadow_is_as_wide_far_from_its_caster_as_near_it :: proc(t: ^testi
 	testing.expectf(t, widths[1] > 1.8 * widths[0] && widths[1] > 0.2 && widths[1] < 0.9, "a wider sun casts a softer shadow: %f m against %f m", widths[1], widths[0])
 }
 
-// The samples of the direct light of a still penumbra follow patterns of the
-// screen that turn each frame, so that the temporal resolve averages them;
-// with the patterns kept still (MIRAI_DIRECT_OLD) two frames are alike.
-@(test)
-render_the_patterns_of_a_penumbra_turn_each_frame :: proc(t: ^testing.T) {
-	Case :: struct {old: bool, alike: bool}
-	for c in ([]Case{{old = false, alike = false}, {old = true, alike = true}}) {
-		f: Cube_Fixture
-		settings := test_settings()
-		settings.sun_radius = 0.1
-		settings.gi_enabled = false
-		settings.taa = false
-		if !cube_fixture_init(t, &f, 256, 192, settings) {return}
-		defer fixture_destroy(&f)
-		r := f.renderer
-		r.direct_old = c.old
-		instances := []Instance_Desc{
-			{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {14, 0.2, 14}), tint = {0.8, 0.8, 0.8}},
-			{object_id = 2, mesh = f.cube, transform = trs({0, 2, 0}, {0.2, 4, 6}), tint = {0.5, 0.5, 0.5}},
-		}
-		scene_given(r, instances, nil, {direction = {1, 1, 0}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0, 0, 0}})
-		camera := Camera{position = {-2, 7, 0.001}, forward = {0, -7, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-		before := shadow_frame_read(t, r)
-		defer delete(before)
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		after := shadow_frame_read(t, r)
-		defer delete(after)
-		differ, alike := shadow_frames_alike(before, after)
-		testing.expectf(t, alike == c.alike, "old %v: %d bytes of two still frames differ", c.old, differ)
-		expect_clean(t, f.device)
-	}
-}
-
 @(test)
 render_soft_shadow_leaves_with_its_caster :: proc(t: ^testing.T) {
 	f: Cube_Fixture

@@ -114,7 +114,6 @@ FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.res
 FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
 FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
-FRAME_FLAG_DIRECT_TURNS :: 1024 // the patterns of the samples of the direct light turn with frame_index, which the temporal resolve averages
 // Measurement switches (Renderer.quality_old): the specular lobe of a point is
 // darkened by the material's occlusion alone, not by the cone of contact.comp;
 // a rectangle lights a lobe from one point of it, not through LTC_TEXTURE.

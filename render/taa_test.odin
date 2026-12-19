@@ -45,17 +45,11 @@ taa_project :: proc(r: ^Renderer, camera: Camera, world: Vec3) -> [2]int {
 	return {int((ndc.x * 0.5 + 0.5) * f32(r.targets.output_width)), int((0.5 - ndc.y * 0.5) * f32(r.targets.output_height))}
 }
 
-// The frames the history of each pixel holds (x of taa_frames); with detail,
-// its detail (y) instead.
 @(private = "file")
-taa_read_frames :: proc(t: ^testing.T, f: ^Fixture, out: []f16, detail := false) -> bool {
+taa_read_frames :: proc(t: ^testing.T, f: ^Fixture, out: []f16) -> bool {
 	r := f.renderer
 	rhi.device_wait_idle(f.device)
-	both := make([]f16, 2 * len(out))
-	defer delete(both)
-	if !golden_read_texture(f.device, r.main.targets.taa_frames[(r.main.frames - 1) % 2], mem.slice_data_cast([]u8, both)) {return false}
-	for &v, i in out {v = both[2 * i + (1 if detail else 0)]}
-	return true
+	return golden_read_texture(f.device, r.main.targets.taa_frames[(r.main.frames - 1) % 2], mem.slice_data_cast([]u8, out))
 }
 
 @(private = "file")
@@ -360,120 +354,4 @@ taa_preserves_thin_wire_disocclusion_reactive_and_shadow_marks :: proc(t: ^testi
 	testing.expectf(t, after_shadow_frames <= 10.5, "direct_marks drops shadow-changed pixel out of still accumulation: %f", after_shadow_frames)
 
 	taa_expect_clean(t, f.device)
-}
-
-// Light that changes without motion (a sun turned up over a still striped
-// wall, as caustics over a still floor) leaves the history inside the box of
-// the samples around: without rejection by shading change it fades in over
-// the still frames; with it, within a few.
-@(test)
-taa_rejects_history_whose_shading_changed_without_motion :: proc(t: ^testing.T) {
-	W :: 128
-	H :: 96
-	Case :: struct {old: bool, settles: bool}
-	for c in ([]Case{{old = false, settles = true}, {old = true, settles = false}}) {
-		f: Fixture
-		settings := DEFAULT_SETTINGS
-		settings.gi_enabled = false
-		settings.taa = true
-		if !fixture_init(t, &f, W, H, settings) {return}
-		defer fixture_destroy(&f)
-		r := f.renderer
-		r.taa_old = c.old
-
-		TEX :: 64
-		texels := make([]u8, TEX * TEX * 4)
-		defer delete(texels)
-		for y in 0 ..< TEX {
-			for x in 0 ..< TEX {
-				v := u8(195) if (x / 2) % 2 == 0 else u8(135)
-				i := (y * TEX + x) * 4
-				texels[i], texels[i + 1], texels[i + 2], texels[i + 3] = v, v, v, 255
-			}
-		}
-		stripes, made := texture_add(r, {pixels = texels, width = TEX, height = TEX, srgb = true, name = "taa shading stripes"})
-		testing.expect(t, made, r.error)
-		striped := DEFAULT_MATERIAL
-		striped.roughness = 0.9
-		striped.textures[.Base_Color] = stripes
-		materials_set(r, {striped})
-		vertices, indices := taa_cube_mesh(1)
-		mesh, added := mesh_add(r, vertices[:], indices[:])
-		testing.expect(t, added, r.error)
-		wall := Instance_Desc{object_id = 1, mesh = mesh, transform = taa_trs({0, 0, -0.5}, {3, 2, 1}), tint = {1, 1, 1}}
-		sun := Sun_Desc{direction = {0, 0.3, 1}, color = {1, 1, 1}, illuminance = 1.5 * math.PI, enabled = true, indirect = 1, scattering = 1}
-		cam := Camera{position = {0, 0, 5}, forward = {0, 0, -5}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-
-		color := make([]f16, W * H * 4)
-		defer delete(color)
-		// The mean green of the middle of the wall, as the history holds it.
-		mean :: proc(t: ^testing.T, f: ^Fixture, color: []f16) -> f32 {
-			testing.expect(t, taa_read_color(t, f, color))
-			sum := f32(0)
-			for y in H / 2 - 8 ..< H / 2 + 8 {
-				for x in W / 2 - 16 ..< W / 2 + 16 {sum += f32(color[(y * W + x) * 4 + 1])}
-			}
-			return sum / (16 * 32)
-		}
-		testing.expect(t, scene_given(r, {wall}, nil, sun, {sky = {0.05, 0.05, 0.05}}))
-		for _ in 0 ..< 70 {if !testing.expect(t, fixture_frame(&f, {camera = cam}), r.error) {return}}
-		before := mean(t, &f, color)
-		sun.illuminance *= 4
-		testing.expect(t, scene_given(r, {wall}, nil, sun, {sky = {0.05, 0.05, 0.05}}))
-		for _ in 0 ..< 4 {if !testing.expect(t, fixture_frame(&f, {camera = cam}), r.error) {return}}
-		soon := mean(t, &f, color)
-		for _ in 0 ..< 120 {if !testing.expect(t, fixture_frame(&f, {camera = cam}), r.error) {return}}
-		after := mean(t, &f, color)
-		left := abs(after - soon) / max(abs(after - before), 1e-4)
-		testing.expectf(t, after > 2 * before, "old %v: the wall is lit four times as much: %f then %f", c.old, before, after)
-		testing.expectf(t, (left < 0.3) == c.settles, "old %v: four frames after the sun changed, %f of the change is still to come", c.old, left)
-		taa_expect_clean(t, f.device)
-	}
-}
-
-// A thin feature, a wire one sample wide over a flat backdrop, locks the
-// history of its pixels while the camera is still; the backdrop locks
-// nothing, and with the old resolve no pixel keeps a detail at all.
-@(test)
-taa_locks_the_history_of_thin_features :: proc(t: ^testing.T) {
-	W :: 128
-	H :: 96
-	Case :: struct {old: bool, place: Vec3, locked: bool}
-	cases := []Case{
-		{old = false, place = {0, 0.3, 1.5}, locked = true},
-		{old = false, place = {-1.5, 0.3, -2}, locked = false},
-		{old = true, place = {0, 0.3, 1.5}, locked = false},
-	}
-	for c in cases {
-		f: Fixture
-		settings := DEFAULT_SETTINGS
-		settings.gi_enabled = false
-		settings.taa = true
-		if !fixture_init(t, &f, W, H, settings) {return}
-		defer fixture_destroy(&f)
-		r := f.renderer
-		r.taa_old = c.old
-		vertices, indices := taa_cube_mesh()
-		mesh, added := mesh_add(r, vertices[:], indices[:])
-		testing.expect(t, added, r.error)
-		backdrop := Instance_Desc{object_id = 1, mesh = mesh, transform = taa_trs({0, 0, -2.0}, {14, 10, 0.5}), tint = {0.1, 0.1, 0.1}}
-		wire := Instance_Desc{object_id = 2, mesh = mesh, transform = taa_trs({0.0, 0, 1.5}, {0.03, 3.0, 0.03}), tint = {1, 1, 1}, emission = {3, 3, 3}}
-		sun := Sun_Desc{direction = {0.1, 0.4, 1}, color = {1, 1, 1}, illuminance = 1.5 * math.PI, enabled = true, indirect = 1, scattering = 1}
-		cam := Camera{position = {0, 0, 5}, forward = {0, 0, -5}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		testing.expect(t, scene_given(r, {backdrop, wire}, nil, sun, {sky = {0.1, 0.1, 0.1}}))
-		for _ in 0 ..< 32 {if !testing.expect(t, fixture_frame(&f, {camera = cam}), r.error) {return}}
-		detail := make([]f16, W * H)
-		defer delete(detail)
-		testing.expect(t, taa_read_frames(t, &f, detail, detail = true))
-		at := taa_project(r, cam, c.place)
-		lock := f32(0)
-		for dx in -1 ..= 1 {
-			x := clamp(at.x + dx, 0, W - 1)
-			// As taa_detail_lock of taa.comp.
-			a := abs(f32(detail[at.y * W + x]))
-			lock = max(lock, a - 2 if a >= 1.5 else a)
-		}
-		testing.expectf(t, (lock > 0.5) == c.locked, "old %v at %v: lock %f", c.old, c.place, lock)
-		taa_expect_clean(t, f.device)
-	}
 }

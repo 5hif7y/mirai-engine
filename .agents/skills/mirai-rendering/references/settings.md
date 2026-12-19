@@ -33,9 +33,8 @@
   applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
   preset's `render_scale` (Low 50, Medium 67, High 77, Ultra 100 %). Antialiasing techniques have
   no independent scale.
-- **Presets scale per-pixel work:** besides the render scale, Low to High take 7 light samples
-  (Ultra 31; turning patterns that TAA averages), Medium coarse subsurface, Low also drops the
-  contact occlusion pass.
+- **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
+  coarse subsurface, Low also drops the contact occlusion pass.
 - **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
   `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
   Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,

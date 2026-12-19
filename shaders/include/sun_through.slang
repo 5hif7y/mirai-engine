@@ -171,8 +171,11 @@ struct Sun_Through {
 // the surface it leaves lets in (Fresnel, eq. 61-62) and the sun pattern
 // where it crossed the surface of the body the pattern is of. Under the band
 // of the waves a body reaches, the mean surface; in it, the displaced surface
-// of frame.media.band. patterned: with the pattern.
-Sun_Through sun_through(float3 position, bool patterned = true) {
+// of frame.media.band; past the square of that map but within the reach of
+// its waves, a surface (the sheet of the water far away, what floats there)
+// is where its surface is, and a point of a medium under the mean surface.
+// patterned: with the pattern. surface: of a surface, not of a medium.
+Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true) {
     Sun_Through r;
     float3 sun = frame.sun_direction.xyz;
     r.beam = float3(1.0);
@@ -188,8 +191,7 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     float3 band_normal = float3(0.0, 1.0, 0.0);
     bool reached = band >= 0 && abs(position.y - frame.media.bodies[band].surface.x) <= frame.media.band.w;
     bool banded = reached && media_band_at(position.xz, band_top, band_normal);
-    // Out of the band, its body's mean surface.
-    if (!banded && band >= 0) band_top = frame.media.bodies[band].surface.x;
+    if (!banded && band >= 0) band_top = reached && surface ? position.y : frame.media.bodies[band].surface.x;
     for (uint i = 0u; i < count; i++) {
         Media_Body b = frame.media.bodies[i];
         float top = int(i) == band ? band_top : b.surface.x;
@@ -267,12 +269,9 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     }
     // From the surface down MEDIA_SURFACE_FADE, from all of it to what the
     // way lets through: the sheet of the water, a little off the surface the
-    // light sees, and what crosses the surface stay steady. Past the map of
-    // the band but within the reach of its waves the surface over the point is
-    // anywhere in that reach (the sheet far away is in it): over that reach.
+    // light sees, and what crosses the surface stay steady.
     if (!media_dry(frame.media.bodies[held])) {
-        bool unknown = reached && !banded && held == band;
-        float fade = saturate(depth / (unknown ? max(frame.media.band.w, MEDIA_SURFACE_FADE) : MEDIA_SURFACE_FADE));
+        float fade = saturate(depth / MEDIA_SURFACE_FADE);
         r.beam = lerp(float3(1.0), r.beam, fade);
         r.down *= fade;
     }

@@ -81,7 +81,7 @@ float3 media_ambient(float3 position, float3 to_eye_ray) {
 // (sun_through), with their sun pattern unless the frame keeps the shafts of
 // the sun even (MEDIA_SHAFTS_EVEN).
 Sun_Through media_sun_media(float3 position) {
-    return sun_through(position, (frame.media.counts.w & MEDIA_SHAFTS_EVEN) == 0u);
+    return sun_through(position, (frame.media.counts.w & MEDIA_SHAFTS_EVEN) == 0u, false);
 }
 
 // The light of the sun at a point that media scatter: its share of sun_light,

@@ -17,7 +17,7 @@ import "mirai:rhi"
 // it is made, the stage itself draws those materials as their rows. The
 // resolve of the visibility target draws the pixels of one program
 // (resolve_programs_draw); a draw of the clusters of an instance, the clusters
-// of the materials of one program (instance_programs_draw).
+// of the materials of one program (instance_programs, cluster_draws.odin).
 
 PROGRAM_GRAPHICS_CAPACITY :: 4096 // pipelines of raster stages of programs at once, a power of two: past them a program draws as its rows
 PROGRAM_MISSES :: 32 // programs drawn as what their stages were not compiled for, kept until the shaders are loaded again
@@ -472,8 +472,8 @@ ui_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: ^rhi.Pipe
 
 // The Surface programs of the blended materials of an instance, each once in
 // order of id, 0 for those without one: the draws of the passes of its blended
-// triangles, whose vertices (gbuffer.vert, blended) collapse the clusters of
-// the other materials.
+// triangles, each of the clusters of the materials of its program
+// (cluster_draws.odin).
 @(private)
 instance_blended_programs :: proc(s: ^Scene_State, instance: u32) -> (programs: [asset.MESH_MAX_SLOTS]u32, count: int) {
 	inst := scene_row(s, instance)
@@ -496,44 +496,29 @@ instance_blended_programs :: proc(s: ^Scene_State, instance: u32) -> (programs: 
 	return
 }
 
-// Draws the clusters of an instance for a pass whose stage has its pipeline
-// in target: those of its materials without a program with that pipeline,
-// and those of each Surface program of its materials with the stage of the
-// program. Each draw names its program to gbuffer.vert, which collapses the
-// clusters of the others. blended: only the program of a blended material is
-// drawn with its stage (the highlight, whose stage reads the coverage of the
-// others from their mask maps alone), as gbuffer.vert takes it.
+// The Surface programs of the materials of a scene instance, each once in
+// order of id, 0 first for those without one: a draw of the instance by
+// itself for each (cluster_draws.odin), with the stage of its program.
+// blended: 0 too for a material that does not blend (the highlight, whose
+// stage reads the coverage of the others from their mask maps alone).
 @(private)
-instance_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: ^rhi.Pipeline,
-	instance: u32, level0: bool, blended := false, plain_constants: rhi.Transient = {}) {
-	s := &r.scene
+instance_programs :: proc(s: ^Scene_State, instance: u32, blended := false) -> (programs: [asset.MESH_MAX_SLOTS + 1]u32, count: int) {
 	inst := &s.instances[instance]
 	mesh := inst.meta.x & INSTANCE_MESH_MASK
 	if int(mesh) >= len(s.meshes) {return}
 	m := &s.meshes[mesh]
-	program_of :: proc(s: ^Scene_State, inst: ^Gpu_Instance, packed: u32, blended: bool) -> u32 {
-		row := instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))
-		if int(row) >= len(s.materials) {return 0}
-		material := &s.materials[row]
-		return 0 if blended && !alpha_blended(material.alpha_mode) else material.program_id
-	}
 	slots := s.indices[m.slot_word:][:m.slot_count]
-	plain := len(slots) == 0
-	for packed in slots {plain ||= program_of(s, inst, packed, blended) == 0}
-	if plain {
-		rhi.cmd_bind_pipeline(cmd, target^)
-		instance_clusters_draw(r, cmd, instance, level0, 0, plain_constants)
+	if len(slots) == 0 {return {}, 1}
+	for packed in slots {
+		row := instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))
+		program := u32(0)
+		if int(row) < len(s.materials) && !(blended && !alpha_blended(s.materials[row].alpha_mode)) {program = s.materials[row].program_id}
+		at := 0
+		for at < count && programs[at] < program {at += 1}
+		if at < count && programs[at] == program {continue}
+		copy(programs[at + 1:count + 1], programs[at:count])
+		programs[at] = program
+		count += 1
 	}
-	// The programs of its materials, in order of id, each once.
-	last := u32(0)
-	for {
-		next := max(u32)
-		for packed in slots {
-			if program := program_of(s, inst, packed, blended); program > last && program < next {next = program}
-		}
-		if next == max(u32) {return}
-		rhi.cmd_bind_pipeline(cmd, program_graphics(r, target, next))
-		instance_clusters_draw(r, cmd, instance, level0, next)
-		last = next
-	}
+	return
 }

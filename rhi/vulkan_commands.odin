@@ -226,6 +226,15 @@ vk_flush_barriers :: proc(c: ^Command_List) {
 	c.memory_pending = false
 }
 
+// The native command buffer of the list, for a platform service that records
+// into it: its VkCommandBuffer, the barriers asked for so far recorded. The
+// hazard tracker knows nothing of what the service records. Outside a render pass.
+cmd_native :: proc(c: ^Command_List) -> rawptr {
+	assert(!c.in_render_pass, "rhi: native commands inside a render pass")
+	vk_flush_barriers(c)
+	return rawptr(c.cmd)
+}
+
 // ---------------------------------------------------------------- render passes
 
 cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
@@ -332,8 +341,9 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 	if desc.name != "" {vk_label_push(c, desc.name)}
 	vk_count(c, .Render_Pass)
 	d.dvk.CmdBeginRendering(c.cmd, &info)
-	vk_viewport(c, 0, 0, f32(c.pass_extent.x), f32(c.pass_extent.y))
-	vk_scissor(c, 0, 0, c.pass_extent.x, c.pass_extent.y)
+	area := pass_area(desc.area, c.pass_extent)
+	vk_viewport(c, 0, 0, f32(area.x), f32(area.y))
+	vk_scissor(c, 0, 0, area.x, area.y)
 	c.pipeline, c.slots, c.dirty = c.pass_pipeline, c.pass_slots, true
 	for &command in c.commands[:c.command_count] {
 		switch command.kind {

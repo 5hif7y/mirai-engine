@@ -253,18 +253,15 @@ game_receipt_write :: proc(folder,inputs:string,target:kai.Release_Target,optimi
     if base.make_directory_all(os.dir(file))!=nil {return false}
     info,e:=release_build(folder,"","","",target==.Windows_X86_64,omit_receipt=true)
     if e!=.None {return false}
-    text:=game_receipt(inputs,target,optimized,info.digest)
+    text:=game_receipt(inputs,target,optimized,info.tree)
     return serial.file_write_atomic(file,transmute([]u8)text)==.None
 }
 
 // Validate the bytes being signed, including platforms supplied by another machine.
-game_archive_check :: proc(archive:string,digest:blake3.Hash,entry,game_id,inputs:string,
+game_archive_check :: proc(archive:string,tree:blake3.Hash,entry,game_id,inputs:string,
                            target:kai.Release_Target,public:bool,mode:^bool=nil) -> string {
-    file,e:=os.open(archive)
-    if e!=nil {return "Cannot read game archive"}
-    defer os.close(file)
     proof:Game_Proof
-    if err:=release_scan(file,digest,"",kai.RELEASE_BYTES_MAX,1000000,&proof);err!=.None {
+    if err:=release_archive_read(archive,tree,kai.RELEASE_BYTES_MAX,1000000,proof=&proof);err!=.None {
         return fmt.tprintf("Invalid game archive: %v",err)
     }
     m,err:=project.manifest_parse(proof.manifest)

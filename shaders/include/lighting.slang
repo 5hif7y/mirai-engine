@@ -77,8 +77,6 @@ float rect_irradiance(Light light, float3 position, float3 normal, float distanc
     float3 center = light.position_range.xyz - position;
     float behind = dot(center, facing);
     if (behind >= 0.0) return 0.0;
-    float3 width = light.axis.xyz * light.size.y;
-    float3 height = cross(facing, light.axis.xyz) * light.size.z;
     float area = 4.0 * light.size.y * light.size.z;
     float distance2 = dot(center, center);
     if (dot(normal, normal) < 0.5) {
@@ -86,8 +84,40 @@ float rect_irradiance(Light light, float3 position, float3 normal, float distanc
         return fade * (-behind) * rsqrt(max(distance2, 1e-12)) / (max(distance2, area) + distance_bias_sqr);
     }
     if (area < 1e-4 * distance2) return saturate(dot(normal, center) * rsqrt(distance2)) * (-behind * rsqrt(distance2)) / distance2;
-    float3 corners[4] = {center - width - height, center + width - height, center + width + height, center - width + height};
+    float3 corners[4];
+    rect_corners(light, center, corners);
     return polygon_projected_angle(corners, normal) / area;
+}
+
+// The corners of a rectangle in order around it, from a point that sees its
+// center at `center`.
+void rect_corners(Light light, float3 center, out float3 corners[4]) {
+    float3 width = light.axis.xyz * light.size.y;
+    float3 height = cross(light.direction_cone.xyz, light.axis.xyz) * light.size.z;
+    corners[0] = center - width - height;
+    corners[1] = center + width - height;
+    corners[2] = center + width + height;
+    corners[3] = center - width + height;
+}
+
+// What of the albedo of the GGX lobe of a perceptual roughness, about that
+// normal and seen from `view` at cosine nov, the rectangle of `corners`
+// reflects towards the view, over `seen` (polygon_projected_angle of it
+// about the normal of the irradiance): the rectangle through the inverse of
+// the transformed cosine that stands for the lobe (Heitz et al. 2016, the
+// table of ltc_build in LTC_TEXTURE), where its integral is that of the cosine.
+float ltc_rect(float3 corners[4], float3 normal, float3 view, float nov, float roughness, float seen) {
+    float2 uv = (float2(saturate(roughness), sqrt(saturate(1.0 - nov))) * (LTC_SIZE - 1.0) + 0.5) / LTC_SIZE;
+    float4 m = material_textures[LTC_TEXTURE].SampleLevel(linear_sampler, uv, 0.0);
+    float3x3 inverse = float3x3(m.x, 0.0, m.z, 0.0, 1.0, 0.0, m.y, 0.0, m.w);
+    // The lobe is the same on both sides of the plane of the view and the normal.
+    float3 across = view - normal * dot(view, normal);
+    float3 x = dot(across, across) > 1e-8 ? normalize(across) : normalize(abs(normal.y) < 0.99 ? cross(normal, float3(0.0, 1.0, 0.0)) : cross(normal, float3(1.0, 0.0, 0.0)));
+    float3 y = cross(normal, x);
+    float3 lobe[4];
+    [unroll]
+    for (uint i = 0u; i < 4u; i++) lobe[i] = mul(inverse, float3(dot(corners[i], x), dot(corners[i], y), dot(corners[i], normal)));
+    return polygon_projected_angle(lobe, float3(0.0, 0.0, 1.0)) / seen;
 }
 
 // The irradiance of a capsule of unit intensity: that of its segment, cut
@@ -286,12 +316,32 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         if (light_is_rect(light) || light_is_capsule(light)) {
             base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
             if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
+            // In the stages that light the G-buffer (MIRAI_RECT_LOBES), a
+            // rectangle lights the lobes through their transformed cosines,
+            // whatever the shape of the highlight it leaves; an anisotropic
+            // base, and the blends, glass, particles, media and probes of the
+            // other stages, from its point nearest the mirror direction.
+#ifdef MIRAI_RECT_LOBES
+            if (light_is_rect(light)) {
+                float3 corners[4];
+                rect_corners(light, light.position_range.xyz - s.position, corners);
+                float seen = polygon_projected_angle(corners, s.normal);
+                if (seen > 0.0) {
+                    if ((s.layers & MATERIAL_LAYER_ANISOTROPY) == 0u) base.area = ltc_rect(corners, s.normal, s.view, s.nov, sqrt(s.alpha), seen);
+                    if (s.coat > 0.0) coat.area = ltc_rect(corners, s.coat_normal, s.view, s.coat_nov, sqrt(s.coat_alpha), seen);
+                }
+            }
+#endif
         } else if (distance > 0.0) {
             sphere_highlights(s, direction * distance, light.size.x, base, coat);
         }
     }
     float3 d, sp;
-    shading_lobes(s, direction, base, coat, d, sp);
+#ifdef MIRAI_RECT_LOBES
+    shading_lobes<true>(s, direction, base, coat, d, sp);
+#else
+    shading_lobes<false>(s, direction, base, coat, d, sp);
+#endif
     diffuse = irradiance * d;
     specular = irradiance * sp;
 #endif
@@ -1350,7 +1400,7 @@ void extension_lobes(Shading s, Extension_Light light, out float3 diffuse, out f
     diffuse = s.diffuse;
     specular = float3(0.0);
 #else
-    shading_lobes(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
+    shading_lobes<false>(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
 #endif
     diffuse *= light.irradiance;
     specular *= light.irradiance;

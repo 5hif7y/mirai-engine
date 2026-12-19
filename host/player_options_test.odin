@@ -161,7 +161,7 @@ the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^
     w.frame.awaiting_view=true
     app.first_view=w.id
     st:=&r.scene.pages
-    st.pages_out,st.slot_count,st.request_capacity=3,1,1
+    st.pages_out,st.unit_count,st.request_capacity=3,render.PAGE_BLOCK_UNITS,1
     r.frame=10
     first_view_drawn(&app,true,0)
     testing.expect(t,!w.frame.view_ready && player_opening_step(&app))

@@ -138,3 +138,22 @@ texture_staging_validates_each_level_before_recording :: proc(t: ^testing.T) {
 		testing.expect(t, cmd == nil && staging.ptr == nil && staging.buffer == 0)
 	}
 }
+
+// A render pass draws the corner of its attachments its area names: all of
+// them without one, never past them.
+@(test)
+a_render_pass_draws_the_corner_its_area_names :: proc(t: ^testing.T) {
+	Case :: struct {
+		area, extent, drawn: [2]u32,
+	}
+	cases := []Case {
+		{{0, 0}, {1920, 1080}, {1920, 1080}},
+		{{960, 540}, {1920, 1080}, {960, 540}},
+		{{960, 0}, {1920, 1080}, {1920, 1080}},
+		{{4096, 540}, {1920, 1080}, {1920, 540}},
+		{{1920, 1080}, {1920, 1080}, {1920, 1080}},
+	}
+	for c in cases {
+		testing.expectf(t, pass_area(c.area, c.extent) == c.drawn, "%v over %v: %v", c.area, c.extent, pass_area(c.area, c.extent))
+	}
+}

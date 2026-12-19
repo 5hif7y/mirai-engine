@@ -558,6 +558,14 @@ Render_Pass_Desc :: struct {
 	color_count: int,
 	depth:       Depth_Attachment, // texture 0 = no depth
 	name:        string,
+	area:        [2]u32, // width and height from the top-left corner the viewport and scissor start at, within the attachments; zero: the smallest attachment. Clears still clear all of them
+}
+
+// What the viewport and scissor of a render pass start at (Render_Pass_Desc.area)
+// over attachments of that extent.
+pass_area :: proc "contextless" (area, extent: [2]u32) -> [2]u32 {
+	if area.x == 0 || area.y == 0 {return extent}
+	return {min(area.x, extent.x), min(area.y, extent.y)}
 }
 
 // Matches VkDrawIndexedIndirectCommand and MTLDrawIndexedPrimitivesIndirectArguments.
@@ -698,6 +706,7 @@ Features :: struct {
 	clip_distance:       bool, // a vertex shader can clip by planes of its own
 	pipeline_statistics: bool, // Vulkan: pipelines say the registers the driver gave them (Device_Desc.pipeline_statistics); Metal answers maxTotalThreadsPerThreadgroup always
 	stop_place:          bool, // the GPU marks where it goes, so a loss (device_failure) and a hang (the watchdog) name where it stopped; Vulkan with VK_AMD_buffer_marker
+	fp16:                bool, // shaders compute their half floats as half: Vulkan with shaderFloat16, Metal always; else as float (shader_half.odin)
 }
 
 Device_Type :: enum u8 {Other, Integrated, Discrete, Virtual, CPU}

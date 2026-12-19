@@ -56,8 +56,9 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 - OpenPBR albedo scaling (`base_diffuse_share`) weights diffuse and diffuse transmission by
   `1 - max(directional_albedo)` for direct and indirect light.
 - Startup `dfg.comp` builds `DFG_TEXTURE` (entry 0) for Kulla-Conty rough-metal multiple
-  scattering. Light irradiance is stored divided by pi (specular multiplies by pi;
-  [units](display.md#units)); emission is luminance in nits.
+  scattering; `ltc_build` uploads the rectangle-light table into `LTC_TEXTURE` (entry 4). Light
+  irradiance is stored divided by pi (specular multiplies by pi; [units](display.md#units));
+  emission is luminance in nits.
 
 ## Layers (OpenPBR)
 
@@ -106,8 +107,9 @@ normalization, tangent provenance, and types against `mirai_material.slang`.
 `indirect_compose(Shading, Indirect)` (`brdf.slang`) is the single indirect formula across
 composite, overlays, glass, and studio previews (`indirect_lobes` reads the probe volume once per
 lobe with DFG multiple scattering, Lagarde-de Rousiers specular occlusion, and `occlusion_bounced`
-diffuse AO). Reflections stay soft from DDGI probes (no mirror-sharp SSR; explicit mirrors use
-`plugins/portals` or `use_background`).
+diffuse AO; the contact points add the [cone occlusion](gi.md#contact-occlusion)). Reflections stay
+soft from DDGI probes (no mirror-sharp SSR; explicit mirrors use `plugins/portals` or
+`use_background`).
 
 ## Textures
 
@@ -122,7 +124,8 @@ diffuse AO). Reflections stay soft from DDGI probes (no mirror-sharp SSR; explic
   [texture view](views.md#texture-views) targets (`Stats.view_target_bytes`);
   `host.assets_textures_reload` reloads smallest-to-largest on budget/size change. Shared trilinear
   repeat anisotropic sampler; G-buffer biases mip by `log2(render / output)`. Table index is
-  `TEXTURE_RESERVED + handle - 1` (0 = DFG, then air; [table](rhi.md#bindings-and-texture-table)).
+  `TEXTURE_RESERVED + handle - 1` (0 = DFG, then air, then LTC;
+  [table](rhi.md#bindings-and-texture-table)).
 
 ## Residency by sampling
 
@@ -181,12 +184,13 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 
 ## Decals
 
-`render/decals.odin`, `decal_draws.comp`, `decal.vert`/`frag`, `include/decal_buffer.slang`:
+`render/decals.odin`, `cluster_draws.comp`, `decal.vert`/`frag`, `include/decal_buffer.slang`:
 
 - `Material_Info.decal` chooses `writes` (`Color`, `Normal`, `Surface`, `Emission`) and 16-bit
   `order`; coverage is `opacity * alpha` (program-writable).
 - `Scene_State.decals` sorts `(order, program, instance, slot)` once on change (identical across
-  views; `decal_draws.comp` culls per frame into multi-draws per program).
+  views; each view lists the clusters of the decal slot that show, `Cluster_Pick.Decal`, into
+  multi-draws per program).
 - Draws after depth pyramid, before resolve against `t.depth` (`Greater_Equal`, no write, vertex
   bias `DECAL_SLACK` px) into premultiplied `Targets.decal_targets` (emission target lazy). Resolve
   applies via `decal_apply` (constant `decals`; skipped in nested views).

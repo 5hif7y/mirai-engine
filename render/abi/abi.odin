@@ -60,7 +60,8 @@ SLOT_DIRECT_BLOCKERS  :: 39
 // The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
 SLOT_MEDIA            :: 40
 SLOT_GLASS_DEPTH      :: 41
-SLOT_DRAW             :: SLOT_PASS9
+// The clusters of the draws of the passes that draw instances by themselves (render/cluster_draws.odin).
+SLOT_DRAW_CLUSTERS    :: SLOT_PASS9
 
 // The finest level the passes that shade surfaces sample of each texture
 // (render/texture_residency.odin): words before the first texture (the first
@@ -76,11 +77,12 @@ TEXTURE_FEEDBACK_CODES :: 64 * TEXTURE_FEEDBACK_STEPS
 MATERIAL_ANISOTROPY    :: 8
 
 // The texture table: its first entries hold the tables of the renderer.
-TEXTURE_RESERVED          :: 4
+TEXTURE_RESERVED          :: 5
 DFG_TEXTURE               :: 0
 AIR_TRANSMITTANCE_TEXTURE :: 1
 AIR_SCATTERING_TEXTURE    :: 2
 AIR_SKY_TEXTURE           :: 3
+LTC_TEXTURE               :: 4
 
 // The color of the ground (render/ground.odin): the samples a chunk holds along a side, a texel
 // each, and the chunks along a side of the table that names the texture of each.
@@ -166,17 +168,21 @@ Gpu_Mesh_Page :: struct {
 	base, first_vertex, vertex_count, first_triangle: u32,
 }
 CLUSTER_WORDS           :: size_of(asset.Cluster) / 4
-VERTEX_WORDS            :: size_of(asset.Cluster_Vertex) / 4
+VERTEX_HALVES           :: asset.CLUSTER_VERTEX_HALVES
 POSED_WORDS             :: size_of(Gpu_Posed_Vertex) / 4
 PAGE_ENTRY_WORDS        :: size_of(Gpu_Mesh_Page) / 4
 LEVEL_WORDS             :: 5
 CLUSTER_DRAW_VERTICES   :: asset.CLUSTER_TRIANGLES * 3
-// An index of the list a mesh is drawn indexed with (render.Mesh_Draw_List):
-// its cluster << DRAW_VERTEX_BITS | the vertex in it.
-DRAW_VERTEX_BITS        :: 8
-#assert(1 << DRAW_VERTEX_BITS == asset.CLUSTER_VERTICES)
+// What a pass that draws instances by themselves takes of the clusters of each
+// (render.Cluster_Pick, cluster_draws.comp).
+CLUSTER_PICK_BLENDED    :: 0
+CLUSTER_PICK_DECAL      :: 1
+CLUSTER_PICK_CUT        :: 2
+CLUSTER_PICK_FINEST     :: 3
+// Groups of cluster_draws.comp in a row, an entry each.
+CLUSTER_DRAWS_ROW       :: 32768
 PRIMITIVE_TRIANGLE_BITS :: 7
-PAGE_SLOT_WORDS         :: asset.MESH_PAGE_WORDS
+PAGE_UNIT_WORDS         :: asset.MESH_PAGE_WORDS / 4
 PAGE_REQUEST_FIRST      :: 4
 BATCH_GROUP             :: 64
 BATCH_WORDS             :: 6
@@ -270,14 +276,24 @@ DIRECT_TILES_RAYS_LIST     :: 3
 DIRECT_TILES_SPREAD_LIST   :: 4
 DIRECT_TILES_REGIONS       :: 5
 
-// The view constants hold one row set per sun level. The levels fill the D32 atlas.
+// The view constants hold one row set per sun level. The levels fill the D32
+// atlas, as many squares as the settings of the view let it take
+// (render.shadow_atlas_shape).
 SHADOW_MAP_ROWS            :: 6
 SHADOW_SUN_MAPS            :: 12
 SHADOW_SUN_SIDE            :: u32(1024)
 SUN_MAP_ROWS               :: SHADOW_SUN_MAPS * SHADOW_MAP_ROWS
-SHADOW_ATLAS               :: u32(4096)
-SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_MAPS * SHADOW_SUN_SIDE / SHADOW_ATLAS * SHADOW_SUN_SIDE
-#assert(SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
+// What the receivers of a view read of the levels of the sun
+// (shadow_receivers.comp): of each level a bit for each of its
+// SHADOW_RECEIVER_TILES x SHADOW_RECEIVER_TILES squares, two rows of them a
+// word, then the farthest a ray of the view reaches across the light in each
+// of SHADOW_RECEIVER_BINS turns around the eye, as the bits of a float.
+SHADOW_RECEIVER_TILES      :: 16
+SHADOW_RECEIVER_LEVEL      :: SHADOW_RECEIVER_TILES * SHADOW_RECEIVER_TILES / 32
+SHADOW_RECEIVER_BINS       :: 256
+SHADOW_RECEIVER_RAYS       :: SHADOW_SUN_MAPS * SHADOW_RECEIVER_LEVEL
+SHADOW_RECEIVER_WORDS      :: SHADOW_RECEIVER_RAYS + SHADOW_RECEIVER_BINS
+#assert(SHADOW_RECEIVER_TILES <= 16 && SHADOW_SUN_SIDE % SHADOW_RECEIVER_TILES == 0)
 
 // The bodies of media the view constants hold (render.frame_media), and the
 // depths of the pattern the sun takes under the surface of one of them.
@@ -311,6 +327,7 @@ CONTACT_RAYS  :: 2
 
 // The tables of the lobe and of the air, and the display.
 DFG_SIZE               :: 64
+LTC_SIZE               :: 64
 AIR_TRANSMITTANCE_SIZE :: [2]u32{256, 64}
 AIR_SCATTERING_SIZE    :: 32
 AIR_SKY_SIZE           :: [2]u32{256, 128}
@@ -321,6 +338,9 @@ MIDDLE_GRAY            :: f32(0.18)
 // EV a view is exposed above what its meter or its camera gives:
 // log2((render.DISPLAY_GRAY + render.DISPLAY_NEUTRAL_OFFSET) / MIDDLE_GRAY).
 EXPOSURE_BIAS          :: f32(0.467801064)
+// The input of the AgX curve the card a view is exposed for takes, so that
+// it shows as render.DISPLAY_GRAY, as with PBR Neutral (display.slang).
+AGX_CARD               :: f32(0.209264323)
 EXPOSURE_BINS          :: 128
 // Exposure_State.source: the exposure of a view's generation is an estimate
 // until a frame of it meters something.

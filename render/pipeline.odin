@@ -589,7 +589,7 @@ view_resources_free :: proc(r: ^Renderer, view: ^View_State) {
 @(private)
 view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pipeline_Handle, plan: ^Render_Plan) -> bool {
 	t := &view.targets
-	size := [6]u32{t.width, t.height, t.resolved_width, t.resolved_height, t.output_width, t.output_height}
+	size := [6]u32{t.full_width, t.full_height, t.resolved_width, t.resolved_height, t.output_width, t.output_height}
 	view.resources_made = false
 	if view.pipeline != handle || view.resources_size != size {
 		view_resources_free(r, view)
@@ -663,7 +663,7 @@ plan_late :: proc "contextless" (plan: ^Render_Plan, place: i8) -> bool {
 resource_size :: proc "contextless" (t: ^Targets, desc: Render_Resource_Desc, late := false) -> (width, height: u32) {
 	width, height = desc.width, desc.height
 	switch desc.size {
-	case .Full:   width, height = t.width, t.height
+	case .Full:   width, height = t.full_width, t.full_height
 	case .Output:
 		width, height = t.resolved_width, t.resolved_height
 		if late {width, height = t.output_width, t.output_height}
@@ -757,6 +757,7 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 		jitter = p.jitter, previous_jitter = p.view.prev_jitter, jitter_phases = p.jitter_phases,
 		camera = p.camera, delta_time = p.r.delta_time,
 	}
+	stage_pass_targets(&s, p)
 	if p.view.has_previous && !p.view.resources_made {s.history, s.history_frames = true, p.view.resources_frames}
 	pass.record(&s, pass.user)
 	bind_scene_table(p)
@@ -766,6 +767,30 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 	for use in pass.uses[:pass.use_count] {if use.access == .Write {writes += {use.resource}}}
 	if .Taa in writes {p.shown = p.t.taa[p.current]} else if .Display in writes {p.shown = p.t.display}
 }
+
+// For a platform service that records a pass of a pipeline itself (MetalFX):
+// the native command buffer of the frame, with no encoder open
+// (rhi.cmd_native); nil outside a Custom pass. The renderer binds its tables
+// again after the pass.
+pass_native :: proc(s: ^Stage_Pass) -> rawptr {
+	if s.stage != .Custom || s.pass == nil {return nil}
+	return rhi.cmd_native(s.pass.cmd)
+}
+
+// The native object of a texture the pass declares (rhi.texture_native); nil
+// for one it does not declare, a buffer or none.
+pass_native_texture :: proc(s: ^Stage_Pass, resource: Render_Resource, previous := false) -> rawptr {
+	if s.stage != .Custom || s.pass == nil {return nil}
+	if _, used := pass_use(s, resource, previous); !used {
+		set_error(s.pass.r, "%s takes %v%s, which it does not declare", s.name, resource, " of the frame before" if previous else "")
+		return nil
+	}
+	texture, _ := pass_resource_of(s.pass, resource, previous)
+	return rhi.texture_native(s.pass.r.device, texture) if texture != 0 else nil
+}
+
+// The native device of the renderer, for a platform service (rhi.device_native).
+renderer_native_device :: proc(r: ^Renderer) -> rawptr {return rhi.device_native(r.device)}
 
 // Zeroes a resource of the pipeline the pass declares it writes: a texture's
 // first mip, or a buffer. False for another.

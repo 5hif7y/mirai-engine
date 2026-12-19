@@ -34,7 +34,6 @@ EXTENSION_TEXTURE_CAPACITY :: gpu.EXTENSION_TEXTURE_CAPACITY
 Buffer_Desc :: gpu.Extension_Buffer_Desc
 EXTENSION_BUFFER_CAPACITY :: gpu.EXTENSION_BUFFER_CAPACITY
 Pass_Rows :: gpu.Pass_Rows
-Pass_Indices :: gpu.Pass_Indices
 Glass_Side :: gpu.Glass_Side
 Node_Desc :: gpu.Node_Desc
 Decal_Targets :: gpu.Decal_Targets
@@ -144,6 +143,11 @@ stage_light_grid :: gpu.stage_light_grid
 pass_constants :: gpu.pass_constants
 pass_clear :: gpu.pass_clear
 pass_resource_write :: gpu.pass_resource_write
+// A platform service of a plugin that records a pass itself, as MetalFX: the
+// native command buffer and textures of the pass, and the native device.
+pass_native :: gpu.pass_native
+pass_native_texture :: gpu.pass_native_texture
+renderer_native_device :: proc(renderer:^Renderer) -> rawptr {return gpu.renderer_native_device(renderer) if renderer!=nil else nil}
 
 Antialiasing_Desc :: gpu.Antialiasing_Desc
 ANTIALIASING_NAME_BYTES :: gpu.ANTIALIASING_NAME_BYTES
@@ -262,7 +266,7 @@ pass_buffer_fill :: gpu.pass_buffer_fill
 pass_dispatch_indirect :: gpu.pass_dispatch_indirect
 pass_draw_indexed_indirect :: gpu.pass_draw_indexed_indirect
 pass_draw_indirect :: gpu.pass_draw_indirect
-pass_indices :: gpu.pass_indices
+pass_quad_indices :: gpu.pass_quad_indices
 pass_rows_upload :: gpu.pass_rows_upload
 pass_rows :: gpu.pass_rows
 pass_counters :: gpu.pass_counters
@@ -285,12 +289,6 @@ frame_dynamic_lights :: proc(renderer:^Renderer,capacity:u32) {
 }
 DYNAMIC_LIGHTS_MAX :: gpu.DYNAMIC_LIGHTS_MAX
 pass_dynamic_lights_copy :: gpu.pass_dynamic_lights_copy
-// Tells the frame that the plugin draws every cluster of level 0 of a mesh
-// (the meshes of particles): a mesh that streams loads its pages and keeps
-// them. Ask in each frame that draws it.
-frame_mesh_whole :: proc(renderer:^Renderer,mesh:Mesh_Handle) {
-    if renderer!=nil {gpu.frame_mesh_whole(renderer,mesh)}
-}
 pass_gbuffer_pipeline :: gpu.pass_gbuffer_pipeline
 pass_material_program :: gpu.pass_material_program
 material_program :: gpu.material_program

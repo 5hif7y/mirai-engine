@@ -109,6 +109,16 @@ mtl_release_labels :: proc(c: ^Command_List) {
 	c.label_overflow = 0
 }
 
+// The native command buffer of the list, for a platform service that records
+// into it (MetalFX): no encoder is open, and the next command of the list
+// opens its own. Tracked hazards order what the service records against the
+// encoders before and after it. Outside a render pass.
+cmd_native :: proc(c: ^Command_List) -> rawptr {
+	assert(!c.in_render_pass, "rhi: native commands inside a render pass")
+	mtl_end_encoder(c)
+	return c.cmd
+}
+
 // ---------------------------------------------------------------- encoders
 
 @(private)
@@ -347,8 +357,9 @@ cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 	c.pass_height = height
 	// Counter-clockwise front faces in the shared Y-up clip space, as on Vulkan.
 	MTL.RenderCommandEncoder_setFrontFacingWinding(c.render, .CounterClockwise)
-	cmd_set_viewport(c, 0, 0, f32(width), f32(height))
-	cmd_set_scissor(c, 0, 0, width, height)
+	area := pass_area(desc.area, {width, height})
+	cmd_set_viewport(c, 0, 0, f32(area.x), f32(area.y))
+	cmd_set_scissor(c, 0, 0, area.x, area.y)
 }
 
 cmd_end_render_pass :: proc(c: ^Command_List) {

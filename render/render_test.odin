@@ -304,7 +304,8 @@ render_soft_shadow_leaves_with_its_caster :: proc(t: ^testing.T) {
 
 // The passes of the direct light after direct_maps.comp take only the tiles it
 // lists: in each case the image, the points and the light of the pixels are
-// those of every tile of rays and block listed, bit for bit, the same frame after frame, with
+// those of every tile of rays and block listed, bit for bit (the light within
+// direct_halves_near), the same frame after frame, with
 // the tiles the case asks for listed; the frame of a view without maps, of
 // two views side by side and of a view made again at another size too.
 @(test)
@@ -401,9 +402,10 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 			testing.expect(t, scene_given(r, instances, c.lights, c.sun, {sky = {0, 0, 0}}))
 			for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, c.frame), r.error)}
 			every, again, own := take(t, &f, c.frame, true), take(t, &f, c.frame, true), take(t, &f, c.frame, false)
-			for pair in ([2][2]Taken{{every, again}, {every, own}}) {
+			for pair, i in ([2][2]Taken{{every, again}, {every, own}}) {
 				a, b := pair[0], pair[1]
-				same := [4]bool{slice.equal(a.image[:], b.image[:]), slice.equal(a.direct[:], b.direct[:]), slice.equal(a.points[:], b.points[:]), slice.equal(a.sun[:], b.sun[:])}
+				light := slice.equal(a.direct[:], b.direct[:]) if i == 0 else direct_halves_near(a.direct[:], b.direct[:])
+				same := [4]bool{slice.equal(a.image[:], b.image[:]), light, slice.equal(a.points[:], b.points[:]), slice.equal(a.sun[:], b.sun[:])}
 				testing.expectf(t, same == {true, true, true, true}, "%s at %v: the image, the light, the points and their sun %v as with every tile listed", c.what, size, same)
 			}
 			expect_listed(t, c.samples, own.listed[0], own.tiles, c.what, "tiles of samples")
@@ -425,10 +427,27 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		every, own := take(t, &f, frame, true), take(t, &f, frame, false)
 		testing.expect(t, own.batches.x > 0 && own.batches.y > 0)
 		testing.expect_value(t, own.batches.x + own.batches.y, direct_tile_count(201, 123))
-		testing.expect(t, slice.equal(every.direct[:], own.direct[:]))
+		testing.expect(t, direct_halves_near(every.direct[:], own.direct[:]))
 		testing.expect(t, slice.equal(every.image[:], own.image[:]))
 	}
 	expect_clean(t, f.device)
+}
+
+// Whether two targets of half floats hold the same values within a unit in
+// their last place. The variant of direct_filter.comp a tile list picks
+// (unlayered) computes its halves (mhalf) as the driver specializes it, which
+// may round a value apart from the variant that takes every tile: a light
+// missing or added moves it far more.
+@(private = "file")
+direct_halves_near :: proc(a, b: []u8) -> bool {
+	if len(a) != len(b) {return false}
+	x, y := slice.reinterpret([]u16, a), slice.reinterpret([]u16, b)
+	for v, i in x {
+		w := y[i]
+		if v == w {continue}
+		if (v ~ w) & 0x8000 != 0 || abs(int(v & 0x7FFF) - int(w & 0x7FFF)) > 1 {return false}
+	}
+	return true
 }
 
 // Local shadows follow the light and the casters in the frame they move.
@@ -932,15 +951,101 @@ render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_ligh
 	under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
 	shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
 	testing.expectf(t, open > 40 && shaded < 0.5 * open, "the ground 55 m under the slab has %f against %f beside it", shaded, open)
+	// The levels the ground the view sees takes draw the floor, from the
+	// finest; those past the farthest of it draw nothing.
 	_, rows := shadow_stats(t, r)
 	levels := int(r.main.targets.shadow_atlas.levels)
-	with_slab := 0
+	floors, with_slab := 0, 0
 	for row, k in rows[:levels] {
 		instances := row.instances[.Static]
-		testing.expectf(t, instances >= 1 && instances <= 2 && shadow_casters(row) == instances, "level %d draws %v instances of the floor and the slab", k, row.instances)
+		testing.expectf(t, instances <= 2 && shadow_casters(row) == instances, "level %d draws %v instances of the floor and the slab", k, row.instances)
+		if instances >= 1 {
+			testing.expectf(t, floors == k, "level %d draws the floor after %d levels that do", k, floors)
+			floors = k + 1
+		}
 		if instances == 2 {with_slab += 1}
 	}
-	testing.expectf(t, levels >= 7 && with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
+	testing.expectf(t, levels >= 7 && floors >= 1 && floors < levels, "the receivers read %d of %d levels", floors, levels)
+	testing.expectf(t, with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
+	expect_clean(t, f.device)
+}
+
+// The maps of the sun draw only the casters whose footprint covers a square
+// a receiver of the view reads this frame, by its depth, and nothing from
+// the frames before: a caster behind a wall, over ground the view does not
+// see, is drawn into no level and changes nothing of the image, and wherever
+// the view looks and however it turns, the ground in the shadows of the
+// casters near it, on the border of a level too, is in shadow.
+@(test)
+render_the_sun_maps_draw_the_casters_of_what_the_view_sees :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	box :: proc(f: ^Cube_Fixture, id: u64, at, size: Vec3) -> Instance_Desc {return {object_id = id, mesh = f.cube, transform = trs(at, size), tint = {0.6, 0.6, 0.6}}}
+	instances := []Instance_Desc{
+		box(&f, 1, {0, -0.1, 0}, {400, 0.2, 400}),
+		box(&f, 2, {0, 0, -10}, {40, 10, 1}),    // a wall 10 m before the eye, 5 m high
+		box(&f, 4, {3, 1, 4}, {1, 2, 1}),        // near the eye, behind it
+		box(&f, 5, {-7.5, 1, 6}, {0.5, 2, 0.5}), // on the border of the second level
+		box(&f, 6, {60, 4, 60}, {4, 8, 4}),      // far away
+		box(&f, 3, {0, 3, -25}, {2, 0.4, 2}),    // behind the wall, over ground it hides
+	}
+	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	eye := Vec3{0, 2, 0}
+	view :: proc(eye, forward: Vec3) -> Camera {
+		return {position = eye, forward = forward, up = {0, 1, 0} if abs(linalg.normalize(forward).y) < 0.95 else {0, 0, -1}, fov_y = 60, near = 0.05, far = 500, exposure = UNIT_EXPOSURE}
+	}
+	drawn :: proc(t: ^testing.T, r: ^Renderer, camera: Camera) -> (pixels: []u8, casters: [SHADOW_SUN_LEVELS]u32) {
+		for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		pixels = shadow_frame_read(t, r)
+		_, rows := shadow_stats(t, r)
+		for row, k in rows[:r.main.targets.shadow_atlas.levels] {casters[k] = shadow_casters(row)}
+		return
+	}
+	// At the wall, with and without the caster behind it.
+	wall := view(eye, {0, 0, -1})
+	testing.expect(t, scene_given(r, instances[:5], nil, sun, {sky = {0, 0, 0}}))
+	without, without_casters := drawn(t, r, wall)
+	defer delete(without)
+	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
+	hidden, hidden_casters := drawn(t, r, wall)
+	defer delete(hidden)
+	differ, alike := shadow_frames_alike(hidden, without)
+	testing.expectf(t, alike && hidden_casters == without_casters, "the caster behind the wall: %d values differ, levels draw %v casters, %v without it", differ, hidden_casters, without_casters)
+	// The ground in the shadows of the casters near the eye, and beside them.
+	Pair :: struct {name: string, shaded, lit: Vec3}
+	pairs := []Pair{
+		{"near the eye", {2.2, 0.001, 3.3}, {2.2, 0.001, 5}},
+		{"on the border of the second level", {-7.95, 0.001, 5.7}, {-8, 0.001, 4.3}},
+	}
+	seen: [2]int
+	forwards: [dynamic]Vec3
+	defer delete(forwards)
+	// A view that turns, a step at a time.
+	for step in 0 ..< 8 {
+		angle := f32(step) * math.PI / 4
+		append(&forwards, Vec3{math.sin(angle), -0.1, -math.cos(angle)})
+	}
+	append(&forwards, Vec3{0.2, -1, 0.1}, -sun.direction, Vec3{0.1, 1, -0.3})
+	for forward in forwards {
+		camera := view(eye, forward)
+		pixels, _ := drawn(t, r, camera)
+		defer delete(pixels)
+		for pair, i in pairs {
+			on := linalg.dot(pair.shaded - eye, linalg.normalize(forward)) > 0.5 && linalg.dot(pair.lit - eye, linalg.normalize(forward)) > 0.5
+			if !on {continue}
+			a, b := project(r, camera, pair.shaded), project(r, camera, pair.lit)
+			if a.x < 2 || a.y < 2 || b.x < 2 || b.y < 2 || a.x > 189 || a.y > 125 || b.x > 189 || b.y > 125 {continue}
+			seen[i] += 1
+			shaded, lit := pixel(pixels, 192, a)[0], pixel(pixels, 192, b)[0]
+			testing.expectf(t, lit > 40 && shaded < 0.6 * lit, "looking along %v, the ground %s: %f in its shadow against %f beside it", forward, pair.name, shaded, lit)
+		}
+	}
+	testing.expectf(t, seen[0] >= 1 && seen[1] >= 1, "the views saw the shadows %v times", seen)
 	expect_clean(t, f.device)
 }
 
@@ -4419,6 +4524,7 @@ Stages_Seen :: struct {
 	effect:        Texture_Handle, // the texture of the effect view the Effect pass drew
 	effect_size:   [2]u32,
 	post:          bool,   // the Post pass read the image and wrote the next one
+	blended:       bool,   // the Blended pass bound the image at the size of the targets of the view
 	post_size:     [2]u32,
 	mips:          bool,   // a texture with mips bound one of them and refused one past them
 	distortion:    bool,   // the Blend pass began one into the distortion target
@@ -4508,6 +4614,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			seen.mips = made && pass_resource(s, 2, seen.chain, mip = 3) && !pass_resource(s, 3, seen.chain, mip = 4)
 			seen.undeclared = !pass_resource(s, 4, .Albedo) && s.pass.r.error != ""
 			s.pass.r.error = ""
+		case .Blended:
+			seen.blended = pass_resource(s, 0, .Image) && s.pass.shown == s.pass.t.display && s.width == s.pass.t.width
 		case .Instances, .Custom:
 		case .Inspect:
 			seen.width, seen.height = s.width, s.height
@@ -4517,8 +4625,9 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	seen := Stages_Seen{light = resource_declare(r, "test light"), flat = resource_declare(r, "test flat"), depth = resource_declare(r, "test depth"), chain = resource_declare(r, "test chain")}
 	lit := []Render_Use{{resource = .Image, access = .Write}, {resource = seen.light, access = .Write}, {resource = seen.light, previous = true}, {resource = seen.flat, access = .Write}, {resource = seen.depth, access = .Write}}
 	post := []Render_Use{{resource = .Image}, {resource = .Image_Next, access = .Write}, {resource = seen.chain, access = .Write}}
-	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Post, .Effect}) {
-		uses := lit if stage == .Lit else post if stage == .Post else nil
+	blended := []Render_Use{{resource = .Image, access = .Write}}
+	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Blended, .Post, .Effect}) {
+		uses := lit if stage == .Lit else post if stage == .Post else blended if stage == .Blended else nil
 		testing.expect(t, frame_node(r, {stage = stage, name = "test", uses = uses, record = record, user = &seen}), r.error)
 	}
 	testing.expect(t, !frame_node(r, {stage = .Mask}))
@@ -4542,8 +4651,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	rhi.device_wait_idle(f.device)
 	expect_clean(t, f.device)
 	rhi.device_wait_idle(f.device)
-	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
-	testing.expect(t, seen.post && seen.mips && seen.undeclared)
+	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Blended = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
+	testing.expect(t, seen.post && seen.blended && seen.mips && seen.undeclared)
 	testing.expect_value(t, seen.decal_targets, Decal_Targets{.Color, .Normal, .Surface})
 	testing.expect_value(t, seen.post_size, [2]u32{r.main.targets.output_width, r.main.targets.output_height})
 	testing.expect_value(t, seen.effect, effect)

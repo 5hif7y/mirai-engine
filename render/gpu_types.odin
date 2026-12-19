@@ -41,6 +41,7 @@ Gpu_Frame :: struct {
 	ground:          [3]f32, // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (ground.odin)
 	jitter:          Vec4, // xy current jitter (render pixels), zw previous
 	texturing:       Vec4, // x mip bias of rasterized material textures
+	screen:          Vec4, // xy what the view draws of its targets at the internal resolution, resolution over their size (target_share); zw the resolution the frame before drew
 	time: Vec4, // current seconds, previous seconds, frame dt, reserved
 	// The ray of the pixel at uv: a point at linear depth d along it is
 	// (eye_origin + eye_du * u + eye_dv * v) + d * (ray_origin + ray_du * u + ray_dv * v).
@@ -140,7 +141,7 @@ Gpu_Vertex :: struct {
 
 // The geometry of the scene is in two pools of u32 words. The vertex pool
 // holds the block of each page of each mesh (asset.mesh_page_layout: the
-// vertices of its clusters, VERTEX_WORDS each, then its uv1, colors and
+// vertices of its clusters, VERTEX_HALVES halves of words each, then its uv1, colors and
 // surfaces, then the words of its triangles, three u8 indices a triangle)
 // and the posed vertices of skinned and deformed meshes (POSED_WORDS each,
 // Gpu_Posed_Vertex, by the index of the vertex in its mesh). The index pool
@@ -150,11 +151,10 @@ Gpu_Vertex :: struct {
 // and triangle of a cluster is read through the entry of its page.
 Gpu_Cluster :: asset.Cluster
 CLUSTER_WORDS :: abi.CLUSTER_WORDS
-VERTEX_WORDS :: abi.VERTEX_WORDS
+VERTEX_HALVES :: abi.VERTEX_HALVES
 CLUSTER_TRIANGLES :: asset.CLUSTER_TRIANGLES
 // The vertices a draw gives every cluster: the corners of as many triangles as one has.
 CLUSTER_DRAW_VERTICES :: abi.CLUSTER_DRAW_VERTICES
-DRAW_VERTEX_BITS :: abi.DRAW_VERTEX_BITS
 // A level of a mesh in the index pool (asset.Mesh_Level): its first cluster,
 // how many, their triangles, their error and that of what replaces them.
 LEVEL_WORDS :: abi.LEVEL_WORDS
@@ -285,8 +285,6 @@ Gpu_Mesh :: struct {
 	bounds_min:      Vec4,
 	bounds_max:      Vec4,
 	rays:            [asset.MESH_RAY_LEVELS]Gpu_Mesh_Ray,
-	draw_first:      u32, // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws.odin); GPU_NONE: not there
-	pad2, pad3, pad4: u32,
 }
 #assert(size_of(Gpu_Mesh) % 16 == 0)
 
@@ -680,7 +678,11 @@ raster_round_share :: proc "contextless" (need: u32) -> u32 {
 	return min(need / RASTER_LIST_SHARE + u32(need % RASTER_LIST_SHARE != 0), CULL_MARK_MAX)
 }
 
-// The indices of the meshes drawn whole (Scene_State.mesh_draws) at first: 8 MB,
-// 5,461 clusters, all the levels of a mesh of about 250,000 triangles, or as
-// many glass, overlaid, highlighted and particle meshes as a frame draws.
-MESH_DRAWS_START :: u32(1) << 21
+// The room of the list of the clusters of the passes that draw instances by
+// themselves (Scene_State.draw_clusters) at first, 1 MB: every cluster of the
+// meshes of as many blended, decal, overlaid and highlighted instances as a
+// view draws. It grows to no more than keeps the first vertex of a draw,
+// CLUSTER_DRAW_VERTICES a cluster, in 32 bits.
+DRAW_CLUSTERS_START :: u32(1) << 18
+DRAW_CLUSTERS_MAX   :: u32(1) << 23
+#assert(u64(DRAW_CLUSTERS_MAX) * CLUSTER_DRAW_VERTICES < 1 << 32)

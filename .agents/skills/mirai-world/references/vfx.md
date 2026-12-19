@@ -257,8 +257,8 @@ length). `ribbon_axis` `Emitter_Up` widens along pose +Y, else camera-facing.
 ## Mesh particles
 
 Opaque/masked meshes draw in `Gbuffer` via `particle_mesh.vert` (1 draw/mesh/program); blended and
-`.Distort` meshes draw in `Blend` via `particle_mesh_blend.vert`. `frame_mesh_whole` keeps level-0
-pages resident. Motion vectors use previous emitter pose (and re-evaluated previous age for
+`.Distort` meshes draw in `Blend` via `particle_mesh_blend.vert`; a streamed mesh draws its
+always-resident root. Motion vectors use previous emitter pose (and re-evaluated previous age for
 stateless meshes; 0 elapsed when paused).
 
 ## Verification

@@ -27,6 +27,7 @@ Frame_Stage :: enum u8 {
 	Effect,   // each effect view of the frame (Effect_View) after Simulate: what goes into a texture an interface shows, over nothing (pass_blend_begin); Stage_Pass.texture names it
 	Custom,   // a pass of a render pipeline, where the pipeline puts it: dispatches over the resources it declares (pass_resource)
 	Inspect,  // the view whose View_Inspection names it, after composite: dispatches over its image (Image)
+	Blended,  // each view, after what is blended and before the temporal resolve: dispatches over the image at the size it is drawn (Image, read and written in place), which the resolve and what takes its place read
 }
 
 // Which side of the nearest layer of glass a pass of the Lit or Blend stage
@@ -47,7 +48,10 @@ Glass_Side :: enum u8 {
 // no view: its size and its matrix are zero.
 Stage_Pass :: struct {
 	stage:           Frame_Stage,
-	width, height:   u32,  // of the targets of the view, in pixels
+	width, height:   u32,  // what the view draws this frame of its targets at the internal resolution, in pixels, from their top-left corner: dispatch over these
+	target_width, target_height: u32, // what those targets are made at, the most a frame draws (dynamic resolution): sample them at a uv of what is drawn times width / target_width
+	previous_width, previous_height: u32, // what the frame before drew of them; the same while !history
+	target_scale_min: f32, // of the targets, the least share of their width a frame of the view may draw: 1 without dynamic resolution
 	sun_direction:   Vec3, // unit direction towards the sun in this view, zero when unlit
 	eye:             Vec4, // where the view looks from; with w 0, the direction an orthographic one looks along
 	view_projection: Mat4, // of the view, without its jitter, from its eye: it takes a place minus camera.position
@@ -160,8 +164,8 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 // to read, the surfaces of its view (Depth, Albedo, Normal, Emission, Motion,
 // Opaque_Depth, Direct, Instance, Shadow_Atlas; Post neither Albedo nor
 // Emission), Water_Depth in Lit, Blend and Effect, Reactive in Post; the Image of
-// Lit and Inspect to read or write, and that of Post to read with Image_Next
-// to write; Media and the resources of resource_declare, to write (and read
+// Lit, Blended and Inspect to read or write, and that of Post to read with
+// Image_Next to write; Media and the resources of resource_declare, to write (and read
 // back) or read, also as the frame before left them (previous).
 node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []Render_Use) -> bool {
 	if len(uses) > RENDER_USE_CAPACITY {
@@ -180,7 +184,7 @@ node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []
 		case .Reactive:
 			valid = use.access == .Read && !use.previous && stage == .Post
 		case .Image:
-			valid = !use.previous && (stage == .Lit || stage == .Inspect || stage == .Post && use.access == .Read)
+			valid = !use.previous && (stage == .Lit || stage == .Blended || stage == .Inspect || stage == .Post && use.access == .Read)
 		case .Image_Next:
 			valid = stage == .Post && use.access == .Write && !use.previous
 		case .Media:
@@ -485,15 +489,6 @@ dynamic_lights_grid :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, 1, 1, 1)
 }
 
-// Tells the frame that an extension draws every cluster of level 0 of a mesh
-// of the scene, where the cull of the scene does not see it (the meshes of
-// particles): a mesh whose pages stream loads them all, and keeps them while
-// it asks, and the frame lists its indices (pass_indices .Meshes). Ask in
-// each frame that draws it.
-frame_mesh_whole :: proc(r: ^Renderer, mesh: Mesh_Handle) {
-	if int(mesh) < len(r.scene.meshes) {r.scene.meshes[mesh].whole = r.frame + 1}
-}
-
 // A technique of anti-aliasing an extension resolves, by a pipeline whose
 // pass stands in place of the Resolve stage: a choice of the graphics settings.
 Antialiasing_Desc :: struct {
@@ -533,11 +528,22 @@ stage_pass :: proc(p: ^Pass, stage: Frame_Stage) -> (s: Stage_Pass) {
 	s = {stage = stage, pass = p, world = p.r.world_key, origin = p.r.origin, frame = p.r.frame, time = p.r.time, glass = p.glass}
 	if p.view != nil {
 		s.width, s.height, s.eye, s.view_projection, s.camera = p.t.width, p.t.height, p.frame.eye, p.unjittered, p.camera
+		stage_pass_targets(&s, p)
 		s.output_width, s.output_height, s.delta_time = p.t.resolved_width, p.t.resolved_height, p.r.delta_time
 		s.jitter = p.jitter
 		if p.frame.sun_direction.w > 0 && p.frame.sun_color.xyz != {} {s.sun_direction = p.frame.sun_direction.xyz}
 	}
 	return
+}
+
+// The sizes of the targets of the view of a pass, and those the frame before drew of them.
+@(private)
+stage_pass_targets :: proc(s: ^Stage_Pass, p: ^Pass) {
+	t := p.t
+	s.target_width, s.target_height = t.full_width, t.full_height
+	s.previous_width, s.previous_height = t.width, t.height
+	if p.view.has_previous {s.previous_width, s.previous_height = u32(p.view.prev_resolution.x), u32(p.view.prev_resolution.y)}
+	s.target_scale_min = view_scale_min(p.r, p.view)
 }
 
 // Whether an extension asked for a node of the stage in this frame.
@@ -604,7 +610,8 @@ stage_inspect :: proc(p: ^Pass) {
 // - Image in Lit: the lit image of the opaque scene in render units, before
 //   exposure, which glass, the Blend stage and the temporal resolve take next;
 //   in front of glass (Glass_Side), that image with the lit glass over it. In
-//   Inspect, that image or the one of View_Inspection.mode, in linear values
+//   Blended, that image with all that is blended over it, as the temporal
+//   resolve takes it, at the size of the targets of the view. In Inspect, that image or the one of View_Inspection.mode, in linear values
 //   shown clamped to [0, 1], without exposure or display transform. In Post,
 //   the image so far, to read: at first the resolved image, in render units
 //   before exposure, which the temporal resolve keeps as its history.
@@ -650,7 +657,7 @@ pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, prev
 	case .Reactive:     texture = t.reactive if t.reactive != 0 else dummy
 	case .Shadow_Atlas: texture = t.shadow_atlas.depth if p.frame.sun_maps.x != 0 else dummy
 	case .Image:
-		if s.stage == .Post {texture = p.shown} else if s.stage == .Lit || s.stage == .Inspect {texture = t.display}
+		if s.stage == .Post {texture = p.shown} else if s.stage == .Lit || s.stage == .Blended || s.stage == .Inspect {texture = t.display}
 	case .Image_Next:
 		if s.stage != .Post {return false}
 		texture = postprocess_next(p.r, p.t, p.shown, false)
@@ -884,7 +891,7 @@ pass_nested_add :: proc(s: ^Stage_Pass, nested: Nested_View) -> u32 {
 	t := p.t
 	if p.view == nil || p.nested_count >= NESTED_VIEW_CAPACITY || !renderer_feature(p.r, .Nested) {return 0}
 	if p.nested_count == 0 {
-		if !target(p.r, nil, &t.views, t.width, t.height, .R8_Uint, {.Color_Target, .Sampled}, "nested views", shared = true) {return 0}
+		if !target(p.r, nil, &t.views, t.full_width, t.full_height, .R8_Uint, {.Color_Target, .Sampled}, "nested views", shared = true) {return 0}
 		clear_textures(p.cmd, t.views)
 		p.frame.flags |= FRAME_FLAG_NESTED
 		if p.constants.ptr != nil {(^Gpu_Frame)(p.constants.ptr).flags = p.frame.flags}
@@ -931,7 +938,7 @@ pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 	t := p.t
 	if p.nested_count == 0 {return false}
 	rhi.cmd_timestamp(p.cmd, name)
-	pass := rhi.Render_Pass_Desc{color_count = 3, name = name}
+	pass := rhi.Render_Pass_Desc{color_count = 3, name = name, area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.motion, load = .Load, store = .Store}
 	pass.colors[1] = {texture = t.linear_depth, load = .Load, store = .Store}
 	pass.colors[2] = {texture = t.views, load = .Load, store = .Store}
@@ -963,13 +970,13 @@ frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 
 // Begins the pass in which an extension draws surfaces into the G-buffer of
 // the view, in the Gbuffer stage, with the depth buffer of the view: the
-// pipelines of pass_gbuffer_pipeline, the index buffer of pass_indices and
+// pipelines of pass_gbuffer_pipeline, the index buffer of pass_quad_indices and
 // draws of pass_draw_indexed_indirect. Ends with pass_end.
 pass_gbuffer_begin :: proc(s: ^Stage_Pass, name := "extension surfaces") {
 	p := s.pass
 	rhi.cmd_timestamp(p.cmd, name)
 	targets, count := gbuffer_targets(p)
-	pass := rhi.Render_Pass_Desc{color_count = count, name = name}
+	pass := rhi.Render_Pass_Desc{color_count = count, name = name, area = {p.t.width, p.t.height}}
 	for target, i in targets[:count] {pass.colors[i] = {texture = target, load = .Load, store = .Store}}
 	pass.depth = {texture = p.t.depth, load = .Load, store = .Store}
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
@@ -1082,7 +1089,7 @@ pass_blend_begin :: proc(s: ^Stage_Pass, name := "blended") {
 	p := s.pass
 	t := p.t
 	rhi.cmd_timestamp(p.cmd, name)
-	target := rhi.Render_Pass_Desc{color_count = 2, name = name}
+	target := rhi.Render_Pass_Desc{color_count = 2, name = name, area = {t.width, t.height}}
 	target.colors[0] = {texture = t.display, load = .Load, store = .Store}
 	target.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
 	target.depth = {texture = t.depth, load = .Load, store = .Store}
@@ -1099,7 +1106,7 @@ pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 	p := s.pass
 	textures, targets := decal_textures(p)
 	rhi.cmd_timestamp(p.cmd, name)
-	pass := rhi.Render_Pass_Desc{name = name}
+	pass := rhi.Render_Pass_Desc{name = name, area = {p.t.width, p.t.height}}
 	for texture, target in textures {
 		if target not_in targets {continue}
 		pass.colors[pass.color_count] = {texture = texture, load = .Load, store = .Store}

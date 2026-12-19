@@ -334,8 +334,8 @@ depth_probes_record :: proc(p:^Pass) {
     o:=&r.ui_offscreen
     count:=o.asked_count[p.slot]
     if count==0 || p.texture {return}
-    Params :: struct {count,view:u32,scale:Vec2,pixels:[DEPTH_PROBE_CAPACITY]Vec4}
-    params:=Params{count=u32(count),view=u32(p.index),scale={f32(t.width)/f32(max(t.output_width,1)),f32(t.height)/f32(max(t.output_height,1))}}
+    Params :: struct {count,view:u32,scale:Vec2,size,pad:[2]u32,pixels:[DEPTH_PROBE_CAPACITY]Vec4}
+    params:=Params{count=u32(count),view=u32(p.index),scale={f32(t.width)/f32(max(t.output_width,1)),f32(t.height)/f32(max(t.output_height,1))},size={t.width,t.height}}
     for probe,i in o.asked[p.slot][:count] {params.pixels[i]={probe.pixel.x,probe.pixel.y,f32(probe.view),0}}
     rhi.cmd_bind_pipeline(cmd,r.pipelines[.Depth_Probe])
     set_params(cmd,&params)

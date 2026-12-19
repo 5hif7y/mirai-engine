@@ -15,16 +15,33 @@ RELEASE_TARGETS :: [Release_Target]string{
     .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
 }
 
-// MREL v1. Each record is followed by its UTF-8 path and raw file bytes.
-// The signed release manifest carries the digest of the entire stream.
+// MREL v2, a tree of content-defined chunks: the header, then each file's record, its UTF-8
+// path and its chunks; the frames of the distinct chunks in order of first use; then a
+// Release_Frame per frame. The header and records are the tree the manifest signs, the same
+// bytes whether read from the archive or rebuilt from installed files.
+RELEASE_FORMAT :: 2
+
 Release_Header :: struct #packed {
     magic: [4]u8,
     version, files, entry: u32le,
+    chunks: u32le, // distinct chunks, one frame each
+    tree: u64le,   // bytes of the header and the records
 }
 
 Release_Record :: struct #packed {
     length, executable: u16le,
+    chunks: u32le,
     size: u64le,
+}
+
+Release_Chunk :: struct #packed {
+    address: store.Hash, // BLAKE3 of the chunk's bytes
+    size: u32le,
+}
+
+Release_Frame :: struct #packed {
+    codec: u8, // store.CODEC_NONE or store.CODEC_MDC3
+    stored: u32le,
 }
 
 RELEASE_MAGIC :: [4]u8{'M','R','E','L'}
@@ -33,25 +50,24 @@ RELEASE_COVER :: ".mirai/cache/art.png"
 COVER_SIDE :: 128
 COVER_LIMIT :: 64<<10
 
-// The cover sorts before the game files. Inspect only the prefix already read by
-// object verification. Never unpack a game or decode an image on the server.
+// The cover is the first file and its chunks the first frames, stored as they are. Inspect
+// only the prefix already read by object verification. Never unpack a game or decode an
+// image on the server.
 release_cover :: proc(prefix:[]u8) -> []u8 {
     r:=Reader{data=prefix}
     h:=read_value(&r,Release_Header)
-    if h.magic!=RELEASE_MAGIC || h.version!=1 || h.entry>=h.files {return nil}
-    for _ in 0..<h.files {
-        f:=read_value(&r,Release_Record)
-        path:=string(read_bytes(&r,int(f.length)))
-        if r.short || path=="" || path>RELEASE_COVER || u64(f.size)>u64(len(prefix)-r.at) {
-            return nil
-        }
-        bytes:=read_bytes(&r,int(f.size))
-        if path!=RELEASE_COVER {continue}
-        if len(bytes)<8 || len(bytes)>COVER_LIMIT || f.executable!=0 ||
-           string(bytes[:8])!="\x89PNG\r\n\x1a\n" {return nil}
-        return bytes
-    }
-    return nil
+    if h.magic!=RELEASE_MAGIC || h.version!=RELEASE_FORMAT || h.entry>=h.files ||
+       h.tree>u64le(len(prefix)) {return nil}
+    f:=read_value(&r,Release_Record)
+    path:=string(read_bytes(&r,int(f.length)))
+    if r.short || path!=RELEASE_COVER || f.executable!=0 || f.size<8 || f.size>COVER_LIMIT ||
+       u64(f.size)>u64(len(prefix))-u64(h.tree) {return nil}
+    sum:u64
+    for _ in 0..<min(int(f.chunks),COVER_LIMIT) {sum+=u64(read_value(&r,Release_Chunk).size)}
+    if r.short || sum!=u64(f.size) {return nil}
+    bytes:=prefix[h.tree:][:f.size]
+    if string(bytes[:8])!="\x89PNG\r\n\x1a\n" {return nil}
+    return bytes
 }
 
 // The HTTPS directory names only public heads. Installation uses the signed native manifest.
@@ -77,7 +93,7 @@ Public_Game_Detail :: struct {
     artifacts:[]Public_Artifact,
 }
 
-RELEASE_VERSION :: 2
+RELEASE_VERSION :: 3
 RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers
 RELEASE_BYTES_MAX :: 16<<30
 
@@ -85,7 +101,8 @@ Release_Artifact :: struct #packed {
     target:Release_Target,
     digest:store.Hash, // BLAKE3 of the uploaded bytes
     size:i64le,
-    entry:[256]u8,
+    entry:[224]u8,
+    tree:store.Hash, // BLAKE3 of the archive's tree, which installed files rebuild
     revision:store.Hash, // The same game sources, engine revision and build mode across targets.
 }
 
@@ -129,7 +146,7 @@ release_text :: proc(bytes:[]u8) -> string {
 @(private)
 release_check :: proc(m:^Release_Manifest,history:=false) -> Error {
     if m==nil || m.domain!=RELEASE_DOMAIN {return .Corrupt}
-    if m.version!=RELEASE_VERSION && !(history && m.version==1) {return .Version}
+    if m.version!=RELEASE_VERSION && !(history && (m.version==1 || m.version==2)) {return .Version}
     if m.game_id=={} || m.release_id=={} || m.publisher=={} || m.signing_key=={} ||
        m.created_at<=0 || m.visibility>.Public || m.net_version==0 ||
        m.artifact_count==0 || int(m.artifact_count)>len(m.artifacts) {return .Corrupt}
@@ -141,7 +158,8 @@ release_check :: proc(m:^Release_Manifest,history:=false) -> Error {
             if a!={} {return .Corrupt}
             continue
         }
-        if m.version==RELEASE_VERSION && a.revision!=m.artifacts[0].revision {return .Corrupt}
+        if m.version>=2 && a.revision!=m.artifacts[0].revision {return .Corrupt}
+        if m.version==RELEASE_VERSION && a.tree=={} {return .Corrupt}
         if a.target>.Darwin_Arm64 || i>0 && a.target<=m.artifacts[i-1].target ||
            a.size<=0 || a.size>RELEASE_BYTES_MAX || a.digest=={} || a.revision=={} ||
            !path_valid(release_text(a.entry[:])) {return .Corrupt}

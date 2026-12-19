@@ -132,7 +132,7 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 // again when the key changes.
 @(private)
 transient_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	key := Transient_Key{t.width, t.height, t.resolved_width, t.resolved_height, t.output_width, t.output_height, transient_scale(r)}
+	key := Transient_Key{t.full_width, t.full_height, t.resolved_width, t.resolved_height, t.output_width, t.output_height, transient_scale(r)}
 	if t.transient > 0 && r.transients[t.transient - 1].key != key {transient_release(r, t)}
 	if t.transient == 0 {
 		free := -1

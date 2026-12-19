@@ -142,7 +142,8 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 
 @(test)
 pipeline_resources_follow_the_view_by_shift_align_and_pixels :: proc(t: ^testing.T) {
-	targets := Targets{width = 1001, height = 563, resolved_width = 1920, resolved_height = 1080, output_width = 3840, output_height = 2160}
+	// A frame of dynamic resolution draws a share of the targets: the resources follow those as allocated.
+	targets := Targets{full_width = 1001, full_height = 563, width = 640, height = 360, resolved_width = 1920, resolved_height = 1080, output_width = 3840, output_height = 2160}
 	w, h := resource_size(&targets, {size = .Full, shift = 1, align = 32})
 	testing.expect_value(t, w, u32(512))
 	testing.expect_value(t, h, u32(288))
@@ -566,6 +567,9 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Post, {resource = .Image}, true},
 		{.Post, {resource = .Image, access = .Write}, false},
 		{.Blend, {resource = .Image}, false},
+		{.Blended, {resource = .Image, access = .Write}, true},
+		{.Blended, {resource = .Image_Next, access = .Write}, false},
+		{.Blended, {resource = .Opaque_Depth}, true},
 		{.Post, {resource = .Image_Next, access = .Write}, true},
 		{.Lit, {resource = .Image_Next, access = .Write}, false},
 		{.Lit, {resource = .Media, access = .Write}, true},

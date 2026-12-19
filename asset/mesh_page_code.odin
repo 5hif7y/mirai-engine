@@ -9,10 +9,10 @@ import "mirai:std/base"
 // How page_data stores the block of a page (mesh_page_layout): a stream over
 // its words as they are (Mesh_Page.coded_bytes 0) or over a coding of them,
 // whichever compresses smaller. The coding writes every field of the words
-// as whole bytes and gathers the bytes of each field in a slot of its own,
-// its low bytes and then its high bytes, so that the compressor meets values of one
-// kind together. The runs are the clusters of the page, one shorter than
-// PAGE_RUN_MERGE with the next.
+// (of up to 16 bits, anywhere in its element) in whole bytes and gathers the
+// bytes of each field in a slot of its own, its low bytes and then its high
+// bytes, so that the compressor meets values of one kind together. The runs
+// are the clusters of the page, one shorter than PAGE_RUN_MERGE with the next.
 //
 //   u16 run count, and of each run u16 vertices and u16 words of triangles
 //   u32 bytes of the headers, and of each slot u32 low bytes and u32 high bytes
@@ -22,18 +22,16 @@ import "mirai:std/base"
 //     bit 1) and its base (1 byte for a field of 8 bits, else 2)
 //   the slots: the refs of every set, then the fields of each stream
 //   the bytes of the triangles of each run, coded
-//   the tangent and normal of each vertex as they are, PAGE_KEPT bytes
 //
 // A value is the base plus its code, modulo the size of the field; with
 // PAGE_DELTA, the value before it (the base for the first) plus the code
-// unzigzagged. With PAGE_SHARED, a set (position, uv) has values only for
-// its distinct vertices in the run, and a vertex refs the one it repeats: 0
-// for a new one, else how many distinct ones back. A byte of a triangle is
-// the zero codes met so far in the run less its code, so a vertex used for
-// the first time codes as 0. The tangent and normal of a vertex are kept as
-// they are: they repeat across the clusters of a page, which the compressor finds in
-// those 6 bytes and loses in codes of steps. The fields and the kept bytes
-// cover every bit of the words: any words code back bit for bit.
+// unzigzagged. With PAGE_SHARED, a set (position, uv, frame) has values only
+// for its distinct vertices in the run, and a vertex refs the one it
+// repeats: 0 for a new one, else how many distinct ones back. A byte of a
+// triangle is the zero codes met so far in the run less its code, so a
+// vertex used for the first time codes as 0. The fields cover every bit of
+// the elements, and the words past the last vertex to a whole word are zero:
+// any block gathered (mesh_page_gather) codes back bit for bit.
 
 // The scratch mesh_page_decode needs: a coding is at most this long, else
 // the page keeps its words.
@@ -41,50 +39,55 @@ MESH_PAGE_SCRATCH_BYTES :: MESH_PAGE_WORDS*4+(MESH_PAGE_WORDS/(4*PAGE_RUN_MERGE)
 
 @(private="file") PAGE_RUN_VERTICES :: 512 // the most vertices of a run
 @(private="file") PAGE_RUN_MERGE :: 32     // a run of fewer vertices takes the next cluster
-@(private="file") PAGE_RUN_BYTES :: 64     // the most a run adds in the run count and the headers
+@(private="file") PAGE_RUN_BYTES :: 80     // the most a run adds in the run count and the headers
 @(private="file") PAGE_DELTA :: 1          // of a field header: its codes are steps
 @(private="file") PAGE_SHARED :: 1         // of a set header: values of distinct vertices
-@(private="file") PAGE_FIELDS_MAX :: 5     // of a stream
-@(private="file") PAGE_KEPT :: 6           // bytes a vertex keeps: bits 16-31 of v_tangent, normal
+@(private="file") PAGE_FIELDS_MAX :: 8     // of a stream
 @(private="file") PAGE_SLOTS_MAX :: 1+len(PAGE_FIELDS)
 @(private="file") PAGE_TABLE_BYTES :: 2+4+PAGE_SLOTS_MAX*8
 
-// A field of the words of an element of a stream: its word, its lowest bit,
-// its size (8 or 16, on a whole byte) and its set, the fields a vertex
-// repeats together.
+// A field of an element of a stream: its lowest bit in the element, its
+// size (1 to 16 bits) and its set, the fields a vertex repeats together.
 @(private)
-Page_Field :: struct {word,shift,bits,set:u8}
+Page_Field :: struct {bit,bits,set:u8}
 
-// The vertices (position xyz; uv), uv1, colors, surfaces (roughness,
-// metallic, the rest; emission) and islands (center xyz and fate, the same
-// for every vertex of one).
+// The vertices (position xyz; uv; the normal xy and the tangent of the
+// frame), uv1, colors, surfaces (roughness, metallic, the rest; emission)
+// and islands (center xyz and fate, the same for every vertex of one).
 @(private)
 PAGE_FIELDS :: [?]Page_Field{
-    {0,0,16,0},{0,16,16,0},{1,0,16,0},{1,16,16,1},{2,0,16,1},
-    {0,0,16,0},{0,16,16,0},
-    {0,0,8,0},{0,8,8,0},{0,16,8,0},{0,24,8,0},
-    {0,0,8,0},{0,8,8,0},{0,16,16,0},{1,0,16,1},{1,16,16,1},
-    {0,0,16,0},{0,16,16,0},{1,0,16,0},{1,16,16,0},
+    {0,16,0},{16,16,0},{32,16,0},{48,16,1},{64,16,1},{80,11,2},{91,11,2},{102,10,2},
+    {0,16,0},{16,16,0},
+    {0,8,0},{8,8,0},{16,8,0},{24,8,0},
+    {0,8,0},{8,8,0},{16,16,0},{32,16,1},{48,16,1},
+    {0,16,0},{16,16,0},{32,16,0},{48,16,0},
 }
 
-// A stream of a block: its first word, the words of an element, its fields
-// in PAGE_FIELDS, whether it keeps the last PAGE_KEPT bytes of each element
-// as they are (the tangent and normal of a vertex) and whether it is the
-// triangles, coded as bytes.
+// A stream of a block: its first word, the bits of an element, its fields
+// in PAGE_FIELDS and whether it is the triangles, coded as bytes.
 @(private)
-Page_Stream :: struct {first,element_words:u32,field_first,field_count:u8,kept,triangles:bool}
+Page_Stream :: struct {first,element_bits:u32,field_first,field_count:u8,triangles:bool}
 
 @(private)
 page_streams :: proc "contextless" (flags:Mesh_Flags,layout:Mesh_Page_Layout) -> (streams:[6]Page_Stream,count:int) {
-    streams[0]={layout.vertices,4,0,5,true,false}
+    streams[0]={layout.vertices,size_of(Cluster_Vertex)*8,0,8,false}
     count=1
-    if .Has_Uv1 in flags {streams[count]={layout.uv1s,1,5,2,false,false};count+=1}
-    if .Has_Colors in flags {streams[count]={layout.colors,1,7,4,false,false};count+=1}
-    if .Has_Surface in flags {streams[count]={layout.surfaces,2,11,5,false,false};count+=1}
-    if .Has_Islands in flags {streams[count]={layout.islands,2,16,4,false,false};count+=1}
-    streams[count]={layout.triangles,1,0,0,false,true}
+    if .Has_Uv1 in flags {streams[count]={layout.uv1s,32,8,2,false};count+=1}
+    if .Has_Colors in flags {streams[count]={layout.colors,32,10,4,false};count+=1}
+    if .Has_Surface in flags {streams[count]={layout.surfaces,64,14,5,false};count+=1}
+    if .Has_Islands in flags {streams[count]={layout.islands,64,19,4,false};count+=1}
+    streams[count]={layout.triangles,0,0,0,true}
     count+=1
     return
+}
+
+// The value of a field of bits bits at bit `at` of words, within two words.
+@(private="file")
+field_get :: #force_inline proc "contextless" (words:[]u32,at:u32,bits:u8) -> u32 {
+    word,shift:=at>>5,at&31
+    value:=words[word]>>shift
+    if shift+u32(bits)>32 {value|=words[word+1]<<(32-shift)}
+    return value&(u32(1)<<bits-1)
 }
 
 // Decodes the block of a page from page_data, the blocks of every page of
@@ -130,14 +133,10 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
     if vertices!=page.vertex_count || triangles!=page.triangle_words {return false}
     streams,count:=page_streams(flags,mesh_page_layout(flags,page.vertex_count,page.triangle_words))
     slots:=1
-    kept:=0
-    for stream in streams[:count] {
-        slots+=int(stream.field_count)
-        if stream.kept {kept+=PAGE_KEPT*int(page.vertex_count)}
-    }
-    // The headers, the low and high bytes of each slot, the triangles and the kept bytes.
+    for stream in streams[:count] {slots+=int(stream.field_count)}
+    // The headers, the low and high bytes of each slot and the triangles.
     if at+4+slots*8>size {return false}
-    parts:[2+2*PAGE_SLOTS_MAX+1]Page_Part
+    parts:[1+2*PAGE_SLOTS_MAX+1]Page_Part
     end:=at+4+slots*8
     for k in 0..<1+2*slots {
         bytes:=int(u32_at(c,at+4*k))
@@ -147,13 +146,14 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
     }
     tail:=1+2*slots
     parts[tail]={end,end+int(page.triangle_words)*4}
-    parts[tail+1]={parts[tail].end,parts[tail].end+kept}
-    if parts[tail+1].end!=size {return false}
+    if parts[tail].end!=size {return false}
     all:=PAGE_FIELDS
     headers:=&parts[0]
     // The refs and the values of each field of a run.
     refs,values:[PAGE_RUN_VERTICES]u16
     words:=raw_data(out)
+    // The fields go into the words with or.
+    for &w in out[:page.words] {w=0}
     slots=1
     for stream in streams[:count] {
         slot_first:=slots
@@ -190,19 +190,11 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
                 for f in first..<last {
                     slot:=slot_first+f
                     field_expand(c,headers,&parts[2*slot+1],&parts[2*slot+2],count,fields[f].bits,raw_data(&values)) or_return
-                    field_place(raw_data(&values),raw_data(&refs) if shared else nil,n,fields[f],([^]u8)(&words[stream.first+element*stream.element_words]),int(stream.element_words)*4)
+                    field_place(raw_data(&values),raw_data(&refs) if shared else nil,n,fields[f],words[stream.first:],element*stream.element_bits,stream.element_bits)
                 }
                 first=last
             }
             element+=u32(n)
-        }
-        if stream.kept {
-            src:=c[parts[tail+1].at:]
-            for i in 0..<int(page.vertex_count) {
-                vertex:=words[stream.first+u32(i)*stream.element_words:]
-                vertex[2]=vertex[2]&0xffff|u32(intrinsics.unaligned_load((^u16)(&src[i*PAGE_KEPT])))<<16
-                vertex[3]=intrinsics.unaligned_load((^u32)(&src[i*PAGE_KEPT+2]))
-            }
         }
     }
     for part in parts[:tail] {
@@ -211,25 +203,18 @@ page_expand :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,coded:[]u8,ou
     return true
 }
 
-// The values of a field into each of n elements from base, stride bytes
-// apart. With index, element i takes values[index[i]].
+// The values of a field or-ed into each of n elements of words, the first
+// at bit first, element_bits apart. With index, element i takes
+// values[index[i]].
 @(private="file")
-field_place :: #force_inline proc "contextless" (values,index:[^]u16,n:int,f:Page_Field,base:[^]u8,stride:int) #no_bounds_check {
-    if f.bits==8 {
-        dst:=base[int(f.word)*4+int(f.shift)/8:]
-        if index==nil {
-            for i in 0..<n {dst[i*stride]=u8(values[i])}
-        } else {
-            for i in 0..<n {dst[i*stride]=u8(values[index[i]])}
-        }
-        return
-    }
-    dst:=([^]u16)(base[int(f.word)*4+int(f.shift)/8:])
-    step:=stride/2
-    if index==nil {
-        for i in 0..<n {dst[i*step]=values[i]}
-    } else {
-        for i in 0..<n {dst[i*step]=values[index[i]]}
+field_place :: #force_inline proc "contextless" (values,index:[^]u16,n:int,f:Page_Field,words:[^]u32,first,element_bits:u32) #no_bounds_check {
+    at:=first+u32(f.bit)
+    for i in 0..<n {
+        value:=u32(values[index[i]] if index!=nil else values[i])
+        word,shift:=at>>5,at&31
+        words[word]|=value<<shift
+        if shift+u32(f.bits)>32 {words[word+1]|=value>>(32-shift)}
+        at+=element_bits
     }
 }
 
@@ -243,7 +228,7 @@ field_expand :: #force_inline proc "contextless" (c:[^]u8,headers,low,high:^Page
     base:=u32(c[headers.at+1])|(u32(c[headers.at+2])<<8 if wide else 0)
     headers.at+=need
     bytes:=int(header>>1)
-    if header&~u8(PAGE_DELTA|6)!=0 || bytes>int(bits/8) || base>>bits!=0 {return false}
+    if header&~u8(PAGE_DELTA|6)!=0 || bytes>int(bits+7)/8 || base>>bits!=0 {return false}
     if header&PAGE_DELTA!=0 {return codes_expand(c,low,high,m,bytes,base,u32(1)<<bits-1,out,true)}
     return codes_expand(c,low,high,m,bytes,base,u32(1)<<bits-1,out,false)
 }
@@ -299,7 +284,7 @@ Page_Coder :: struct {
     values:[PAGE_FIELDS_MAX][dynamic]u32,
     unique,sorted,offsets,steps,refs:[dynamic]u32,
     first:[dynamic]int, // of each distinct vertex of a set, the first vertex with it
-    headers,triangles,kept:[dynamic]u8,
+    headers,triangles:[dynamic]u8,
     slots:[PAGE_SLOTS_MAX][2][dynamic]u8, // low and high bytes
 }
 
@@ -316,7 +301,6 @@ page_coder_make :: proc(allocator:=context.allocator) -> Page_Coder {
     coder.first=make([dynamic]int,allocator)
     coder.headers=make([dynamic]u8,allocator)
     coder.triangles=make([dynamic]u8,allocator)
-    coder.kept=make([dynamic]u8,allocator)
     for &slot in coder.slots {for &bytes in slot {bytes=make([dynamic]u8,allocator)}}
     return coder
 }
@@ -326,7 +310,7 @@ page_coder_destroy :: proc(coder:^Page_Coder) {
     delete(coder.runs)
     for v in coder.values {delete(v)}
     delete(coder.unique);delete(coder.sorted);delete(coder.offsets);delete(coder.steps);delete(coder.refs);delete(coder.first)
-    delete(coder.headers);delete(coder.triangles);delete(coder.kept)
+    delete(coder.headers);delete(coder.triangles)
     for slot in coder.slots {for bytes in slot {delete(bytes)}}
     coder^={}
 }
@@ -377,7 +361,7 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
         }
     }
     if len(runs)>0xffff {return}
-    clear(&coder.headers);clear(&coder.triangles);clear(&coder.kept)
+    clear(&coder.headers);clear(&coder.triangles)
     for &slot in coder.slots {for &bytes in slot {clear(&bytes)}}
     streams,count:=page_streams(g.flags,mesh_page_layout(g.flags,page.vertex_count,page.triangle_words))
     all:=PAGE_FIELDS
@@ -402,7 +386,7 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
             if n>PAGE_RUN_VERTICES {return}
             for f,k in fields {
                 if resize(&coder.values[k],n)!=nil {return}
-                for i in 0..<n {coder.values[k][i]=block[stream.first+(element+u32(i))*stream.element_words+u32(f.word)]>>f.shift&(u32(1)<<f.bits-1)}
+                for i in 0..<n {coder.values[k][i]=field_get(block[stream.first:],(element+u32(i))*stream.element_bits+u32(f.bit),f.bits)}
             }
             for first:=0;first<len(fields); {
                 last:=first+1
@@ -436,12 +420,6 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
             }
             element+=u32(n)
         }
-        if stream.kept {
-            for vertex in mem.slice_data_cast([]Cluster_Vertex,block[stream.first:][:page.vertex_count*4]) {
-                bytes:=transmute([size_of(Cluster_Vertex)]u8)vertex
-                if _,error:=append(&coder.kept,..bytes[size_of(Cluster_Vertex)-PAGE_KEPT:]);error!=nil {return}
-            }
-        }
     }
     w:=Page_Writer{out=out}
     put(&w,u32(len(runs)),2) or_return
@@ -455,7 +433,6 @@ page_code :: proc(coder:^Page_Coder,g:Mesh_Geometry,page:Mesh_Page,block:[]u32,o
         for bytes in slot {put_bytes(&w,bytes[:]) or_return}
     }
     put_bytes(&w,coder.triangles[:]) or_return
-    put_bytes(&w,coder.kept[:]) or_return
     return w.at,true
 }
 

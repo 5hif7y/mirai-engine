@@ -41,12 +41,13 @@ import "mirai:std/serial"
 // Positions and texture coordinates are integers of grids of the whole mesh
 // (position_step, uv_step, uv1_step), stored in each cluster from its lowest
 // corner in 16 bits: a vertex two clusters share decodes the same in both,
-// and neighbours meet without cracks.
+// and neighbours meet without cracks. Its normal and tangent take 32 bits
+// (math.frame_pack).
 //
 // Skin vertices are immutable bind-space geometry. The palette transforms them
 // by inverse(mesh_node_world) * joint_world * inverse_bind.
 
-MESH_VERSION :: 15
+MESH_VERSION :: 16
 MESH_MAX_SLOTS :: 32
 MESH_MAX_LEVELS :: 32
 MESH_RAY_LEVELS :: 4 // the level 0 rays trace near, and up to three coarser cuts of the DAG for far away
@@ -83,14 +84,17 @@ Cluster :: struct {
 }
 #assert(size_of(Cluster)==96)
 
-// A vertex of a cluster: 16 bytes, the layout of the geometry pool.
-Cluster_Vertex :: struct {
-    xy:u32,        // position x and y, steps of the grid from the corner of the cluster
-    z_u:u32,       // position z, and u in bits 16-31 from the lowest uv of the cluster
-    v_tangent:u32, // v, and the tangent in bits 16-31 (math.tangent_angle_pack)
-    normal:u32,    // octahedral, two snorm16 (math.normal_pack)
+// A vertex of a cluster: 14 bytes, the layout of the geometry pool, where
+// the vertices of a page follow one another without padding, CLUSTER_VERTEX_HALVES
+// halves of 16 bits each.
+Cluster_Vertex :: struct #packed {
+    xy:u32,    // position x and y, steps of the grid from the corner of the cluster
+    z_u:u32,   // position z, and u in bits 16-31 from the lowest uv of the cluster
+    v:u16,     // v from the lowest uv of the cluster
+    frame:u32, // normal and tangent (math.frame_pack)
 }
-#assert(size_of(Cluster_Vertex)==16)
+#assert(size_of(Cluster_Vertex)==14)
+CLUSTER_VERTEX_HALVES :: size_of(Cluster_Vertex)/2
 
 // The vertex importers and generators give, at full precision: what a
 // cluster encodes, and what decoding one gives back.
@@ -180,7 +184,7 @@ Mesh_Page :: struct {
 }
 
 // Where each stream of the block of a page starts, in words: its vertices
-// (Cluster_Vertex), then uv1 with Has_Uv1, colors with Has_Colors and
+// (Cluster_Vertex, one after another, to a whole word), then uv1 with Has_Uv1, colors with Has_Colors and
 // surfaces (Surface_Vertex) with Has_Surface, islands (Island_Vertex) with
 // Has_Islands, one each a vertex, then its
 // words of triangles. A stream the mesh has not takes no words.
@@ -324,13 +328,12 @@ cluster_box :: proc "contextless" (step:f32,c:Cluster) -> (low,high:[3]f32) {
 cluster_vertex :: proc "contextless" (g:Mesh_Geometry,c:Cluster,local:u32) -> Vertex {
     at:=c.vertex_first+local
     v:=g.vertices[at]
-    out:=Vertex{position=cluster_position(g,c,local),normal=v.normal,color=0xffffffff,material=cluster_slot(c)}
-    out.uv={f32(c.uv.x+i32(v.z_u>>16)),f32(c.uv.y+i32(v.v_tangent&0xffff))}*g.uv_step
+    normal,tangent,sign:=mm.frame_unpack(v.frame)
+    out:=Vertex{position=cluster_position(g,c,local),normal=mm.normal_pack(normal),tangent=mm.tangent_pack(tangent,sign),color=0xffffffff,material=cluster_slot(c)}
+    out.uv={f32(c.uv.x+i32(v.z_u>>16)),f32(c.uv.y+i32(v.v))}*g.uv_step
     out.uv1=out.uv
     if len(g.uv1s)>0 {out.uv1={f32(c.uv1.x+i32(g.uv1s[at]&0xffff)),f32(c.uv1.y+i32(g.uv1s[at]>>16))}*g.uv1_step}
     if len(g.colors)>0 {out.color=g.colors[at]}
-    tangent,sign:=mm.tangent_angle_unpack(v.normal,u16(v.v_tangent>>16))
-    out.tangent=mm.tangent_pack(tangent,sign)
     return out
 }
 
@@ -356,7 +359,7 @@ mesh_level_decode :: proc(g:Mesh_Geometry,level:int,vertices:^[dynamic]Vertex,in
 // The streams of the block of a page of vertex_count vertices and
 // triangle_words words of triangles. Both at most MESH_PAGE_WORDS.
 mesh_page_layout :: proc "contextless" (flags:Mesh_Flags,vertex_count,triangle_words:u32) -> (layout:Mesh_Page_Layout) {
-    at:=vertex_count*size_of(Cluster_Vertex)/4
+    at:=(vertex_count*size_of(Cluster_Vertex)+3)/4
     layout.uv1s=at
     if .Has_Uv1 in flags {at+=vertex_count}
     layout.colors=at
@@ -375,7 +378,9 @@ mesh_page_gather :: proc(g:Mesh_Geometry,page:Mesh_Page,out:[]u32) -> bool {
     layout:=mesh_page_layout(g.flags,page.vertex_count,page.triangle_words)
     if len(out)<int(layout.words) {return false}
     words :: proc(values:[]$T,first,count:u32) -> []u32 {return mem.slice_data_cast([]u32,values[first:][:count])}
-    copy(out[layout.vertices:],words(g.vertices,page.first_vertex,page.vertex_count))
+    vertices:=mem.slice_to_bytes(out[layout.vertices:layout.uv1s])
+    copy(vertices,mem.slice_to_bytes(g.vertices[page.first_vertex:][:page.vertex_count]))
+    for &b in vertices[page.vertex_count*size_of(Cluster_Vertex):] {b=0}
     if .Has_Uv1 in g.flags {copy(out[layout.uv1s:],g.uv1s[page.first_vertex:][:page.vertex_count])}
     if .Has_Colors in g.flags {copy(out[layout.colors:],g.colors[page.first_vertex:][:page.vertex_count])}
     if .Has_Surface in g.flags {copy(out[layout.surfaces:],words(g.surfaces,page.first_vertex,page.vertex_count))}
@@ -399,7 +404,7 @@ page_block_valid :: proc "contextless" (flags:Mesh_Flags,page:Mesh_Page,size:int
 page_scatter :: proc(g:^Mesh_Geometry,page:Mesh_Page,block:[]u32) {
     layout:=mesh_page_layout(g.flags,page.vertex_count,page.triangle_words)
     words :: proc(values:[]$T,first,count:u32) -> []u32 {return mem.slice_data_cast([]u32,values[first:][:count])}
-    copy(words(g.vertices,page.first_vertex,page.vertex_count),block[layout.vertices:layout.uv1s])
+    copy(mem.slice_to_bytes(g.vertices[page.first_vertex:][:page.vertex_count]),mem.slice_to_bytes(block[layout.vertices:layout.uv1s]))
     if .Has_Uv1 in g.flags {copy(g.uv1s[page.first_vertex:][:page.vertex_count],block[layout.uv1s:layout.colors])}
     if .Has_Colors in g.flags {copy(g.colors[page.first_vertex:][:page.vertex_count],block[layout.colors:layout.surfaces])}
     if .Has_Surface in g.flags {copy(words(g.surfaces,page.first_vertex,page.vertex_count),block[layout.surfaces:layout.islands])}
@@ -470,9 +475,19 @@ mesh_tables :: proc(doc:^Document,types:^Types,info:^Mesh_Info,view:Mesh_View,de
         document_resize(doc,vertices,len(view.skin)) or_return
         document_column_put(doc,types,vertices,"skin",view.skin,{},MESH_BULK_ALIGNMENT) or_return
     }
-    pages,data:=pages_compress(view.geometry,.Fast,doc.codecs,doc.allocator) or_return
+    return mesh_pages_put(doc,types,view.geometry)
+}
+
+// The pages of g and their blocks, coded and compressed as the codecs of the
+// document allow, in place of those the document has: what mesh_document
+// writes, and what cook/migrate writes again for blocks of another version.
+mesh_pages_put :: proc(doc:^Document,types:^Types,g:Mesh_Geometry) -> Error {
+    for name in ([]string{"pages","page_data"}) {
+        if table,found:=document_table(doc,name);found {document_table_remove(doc,table)}
+    }
+    pages,data:=pages_compress(g,.Fast,doc.codecs,doc.allocator) or_return
     defer {delete(pages,doc.allocator);delete(data)}
-    bulk(doc,types,"pages",pages) or_return
+    document_put(doc,types,"pages",pages,{.Bulk},MESH_BULK_ALIGNMENT) or_return
     _,error:=document_put(doc,types,"page_data",data[:],{.Bulk},MESH_BULK_ALIGNMENT)
     return error
 }

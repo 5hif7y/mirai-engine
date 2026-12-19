@@ -718,6 +718,22 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         _,ok:=run(g,job,allocator,command[:])
         return ok
     }
+    // A stage with half floats runs as float on a device without them
+    // (rhi.spirv_widen_half): its SPIR-V widened is checked as its own is.
+    widens :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator,module,temporary:string) -> bool {
+        bytes,read_error:=os.read_entire_file(module,context.temp_allocator)
+        if read_error!=nil {job_fail(job,allocator,"%s: Slang did not write the SPIR-V",job.name);return false}
+        words:=slice.reinterpret([]u32,bytes[:len(bytes)&~3])
+        if !rhi.spirv_declares_half(words) {return true}
+        widened,problem:=rhi.spirv_widen_half(words,context.temp_allocator)
+        if problem!="" {
+            job_fail(job,allocator,"%s: it computes in half floats (mhalf), which a device without them runs as float, and %s",job.name,problem)
+            return false
+        }
+        wide:=path_join(temporary,"float.spv",allocator=context.temp_allocator)
+        if !write_file(wide,slice.to_bytes(widened)) {job_fail(job,allocator,"%s: could not write %s",job.name,wide);return false}
+        return validate(g,job,allocator,wide)
+    }
     reflect :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator,name,reflection:string,shared:bool) -> (data:json.Object,resources:[]Binding,ok:bool) {
         readable:bool
         data,readable=read_json(reflection,context.temp_allocator)
@@ -747,6 +763,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     if spirv==nil {
         if !slang(g,job,allocator,name,slang_stages[stage],module,reflection,true) {return}
         if !validate(g,job,allocator,module) {return}
+        if !reflected_only(job.backends) && !widens(g,job,allocator,module,temporary) {return}
         shared:=path_parent(job.source)!=g.tests_folder
         data,bindings,reflected:=reflect(g,job,allocator,name,reflection,shared)
         if !reflected {return}

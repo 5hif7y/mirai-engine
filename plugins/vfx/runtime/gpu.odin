@@ -172,7 +172,7 @@ Gpu_Emitter :: struct {
     birth_limit:f32,
     ribbon_axis:u32,    // effect.Particle_Ribbon_Axis
     beam:[4]f32,
-    mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes, whose indices the frame lists (erender.frame_mesh_whole)
+    mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes
     scale:[4]f32,       // of every particle (effect.particle_scale); w: metres a ribbon repeats its texture over, 0 once over its length
     ribbons:[2][4]u32,  // the ribbon each group of births joins
     light:[4]f32,       // of effect.Particle_Light: its color (0: that of each particle), intensity (cd)
@@ -1772,7 +1772,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
 @(private)
 sprites_bind :: proc(pass:^erender.Pass,sync:^Particle_Sync) -> (state:erender.Buffer_Desc) {
     pool:=&sync.pool
-    erender.pass_indices(pass,.Quad)
+    erender.pass_quad_indices(pass)
     erender.pass_buffer(pass,0,pool_buffer(pool,.Particles))
     pool_bind_frame(pass,sync)
     erender.pass_buffer(pass,3,pool_buffer(pool,.Lists))

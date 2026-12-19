@@ -348,6 +348,39 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     }
 }
 
+// The copy of the head owns its assets, which migrate can rewrite, and the copy
+// of the base links the project's; neither writes the project.
+@(test)
+the_head_copy_owns_its_assets_and_the_base_copy_shares_them :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    scratch:=base.test_folder(t,"bench-assets")
+    if scratch=="" {return}
+    folder:=join(scratch,"games","dream")
+    files:=[?][2]string{
+        {project.PROJECT_FILE,`{"name": "Dream", "start_scene": "a.scene", "plugins": []}`},
+        {"assets/a.scene","scene"},
+    }
+    for file in files {
+        path:=project.path(folder,file[0])
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)))
+        testing.expect(t,os.write_entire_file(path,file[1])==nil)
+    }
+    cases:=[?]struct {checkout:string,head:bool,assets:os.File_Type}{
+        {join(scratch,"head"),true,.Directory},
+        {join(scratch,"base"),false,.Symlink},
+    }
+    for c in cases {
+        copy:=bench_copy(c.checkout,folder)
+        if !testing.expect_value(t,bench_mirror(c.checkout,folder,copy,c.head),"") {continue}
+        assets,_:=os.lstat(project.path(copy,"assets"),context.temp_allocator)
+        testing.expect_value(t,assets.type,c.assets)
+        data,_:=os.read_entire_file(project.path(copy,"assets/a.scene"),context.temp_allocator)
+        testing.expect_value(t,string(data),"scene")
+    }
+    data,_:=os.read_entire_file(project.path(folder,"assets/a.scene"),context.temp_allocator)
+    testing.expect_value(t,string(data),"scene")
+}
+
 // A comparison measures the size asked in both editors, or fails saying how they differ.
 @(test)
 a_bench_whose_editors_render_different_sizes_fails :: proc(t:^testing.T) {

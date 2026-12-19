@@ -16,7 +16,7 @@ struct Params_Block {
     uint visible_capacity;   // of the visible list, both phases together
     uint candidate_capacity; // of the clusters phase 0 found hidden
     uint probe;              // the instance whose cull the stats keep (Stats_Block.probe), plus one; 0: none
-    // The slots of the pages of streamed meshes (render.Pages_State): x their
+    // The units of the pages of streamed meshes (render.Pages_State): x their
     // first word in the vertex pool, y how many (0: none), z the stamp of the
     // frame, w the capacity of the list of requests (0: none).
     uint4 pages;
@@ -51,8 +51,8 @@ void box_before(Instance inst, float3 low, float3 high, out float3 before_low, o
 }
 
 // True when the box is entirely behind the farthest depth the pyramid of the
-// pass holds over its footprint (pyramid.slang).
-bool occluded(float3 bmin, float3 bmax, float4x4 view_proj, float3 eye) {
-    return pyramid_hides(hiz, params.hiz_levels, bmin, bmax, view_proj, eye);
+// pass holds over its footprint (pyramid.slang), drawn at resolution.
+bool occluded(float3 bmin, float3 bmax, float4x4 view_proj, float3 eye, float2 resolution) {
+    return pyramid_hides(hiz, params.hiz_levels, bmin, bmax, view_proj, eye, resolution);
 }
 #endif

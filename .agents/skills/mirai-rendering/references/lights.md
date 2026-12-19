@@ -8,8 +8,13 @@
   ([components](../../mirai-gameplay/references/libraries.md#render)). Color ignores mesh tint; a
   smooth window zeros intensity at `range`.
 - **Analytic shading:** Horizon-clipped sphere diffuse (Snyder; Lagarde-de Rousiers), nearest-point
-  sphere specular with energy-normalized widening (Karis). Spots fade smoothly from `inner` to
-  `angle` (`inner == 1` hard edge, packed in `Gpu_Light.size.z`).
+  sphere and capsule specular with energy-normalized widening (Karis). Rectangles light the
+  isotropic base and the coat through the GGX linearly transformed cosine (Heitz et al. 2016,
+  `ltc_rect`) in the stages that light the G-buffer (`MIRAI_RECT_LOBES`: `direct_samples`,
+  `direct_filter`); blends, glass, particles, media and probes keep the nearest point. It uses the
+  64x64 half-float table of `render/ltc_ggx.bin` in `LTC_TEXTURE`, with the DFG albedo and its
+  energy for Fresnel. Spots fade
+  smoothly from `inner` to `angle` (`inner == 1` hard edge, packed in `Gpu_Light.size.z`).
 - **Projected textures (`Spot_Light.texture`, `Rect_Light.texture`):** Multiplies light color
   across cone (`texture_axis` +X) or rect face (overrides `Light_Emission`; points ignore).
   Evaluated once in `light_contribution` across direct, media, glass, overlays, probes, particles,
@@ -135,8 +140,10 @@ scales with samples, never light count):
 
 ## The shadow atlas
 
-One 4096 x 3072 D32 atlas (48 MiB, up to 12 1024² sun levels) per view drawing sun levels —
-sun-only, redrawn whole every frame from camera + sun alone (zero temporal state):
+One D32 atlas per view drawing sun levels, sized to the levels `Settings.sun_distance` reaches
+(`shadow_atlas_shape`: Low 6 levels 24 MiB, Medium 8 / 32 MiB, High 9 / 36 MiB, Ultra 10 / 40 MiB,
+0 = all 12 / 48 MiB; each `Shadow_Map.rect.w` packs the atlas size). Sun-only, redrawn every
+frame from camera + sun + this frame's depth (zero temporal state):
 
 - **Levels (`shadow_sun_levels`):** Up to `SHADOW_SUN_MAPS` doubling squares around the eye
   reaching scene, far plane, and `Settings.sun_distance` (128/512/1024/2048 m). World-texel-snapped
@@ -144,10 +151,18 @@ sun-only, redrawn whole every frame from camera + sun alone (zero temporal state
 - **Picking (`sun_pick`):** Selects finest level by cross-light distance (`sun_across`), blends
   over outer `SHADOW_LEVEL_BAND` with growing bias (`Sun_Pick.grow`); past last level sun is
   unshadowed.
+- **Receiver mask (`shadow_receivers.comp`, `shadow_receivers_record`):** Before the cull, marks
+  per level the 16x16 squares receivers read: every depth pixel at its `sun_pick` level (+ band
+  level) grown by `shadow_filter_reach`; CPU boxes of visible glass/forward blends
+  (`shadow_receivers_box`); and, when a node or extension pass uses `.Shadow_Atlas` (fog,
+  particles), the air along view rays: per 32 px pyramid texel, its cone to 1.25x the farthest
+  depth around it, below the scene top under a sun above, as the farthest reach per turn around
+  the eye. A level nobody reads draws nothing.
 - **Independent cull & raster (`shadow_maps.comp`, `shadow_clusters.comp`):** Culls by level
   volume, caster size > `SHADOW_CASTER_TEXELS`, view-frustum shadow projection
-  (`shadow_unseen_by_view`), and inner finer-level coverage (`shadow_level_inside`) — never by the
-  camera depth pyramid (off-camera casters still cast shadows). Overflow drops casters for 1 frame
+  (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and the receiver
+  mask (`shadow_received`) — never by the camera depth pyramid as an occluder (off-camera casters
+  still cast shadows). Overflow drops casters for 1 frame
   and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a mask draw only faces toward the
   sun (the first face a light line meets, so the depth is unchanged); open or tested ones draw
   both.

@@ -13,6 +13,31 @@ public static const float INV_PI = 0.31830988618379;
 public static const float FLT_MAX = 3.402823e+38;
 public static const uint INVALID = 0xFFFFFFFFu;
 
+// The precision of the colors, normals and terms of a BRDF a stage holds in
+// its registers: half floats, which take half the registers of a float on the
+// GPUs that run them. Depth, positions, world-space math, distances, light
+// intensities and sums stay float. A half is only computed: buffers, textures
+// and what passes between stages stay float, and its bits are never taken
+// (cook/shaders refuses a stage that does). A device that runs no half float
+// runs the same code with every half a float (rhi.Features.fp16,
+// rhi/shader_half.odin); MIRAI_HALF_PRECISION 0 makes them float in the source.
+#ifndef MIRAI_HALF_PRECISION
+#define MIRAI_HALF_PRECISION 1
+#endif
+#if MIRAI_HALF_PRECISION
+public typealias mhalf = half;
+public typealias mhalf2 = half2;
+public typealias mhalf3 = half3;
+public typealias mhalf4 = half4;
+#else
+public typealias mhalf = float;
+public typealias mhalf2 = float2;
+public typealias mhalf3 = float3;
+public typealias mhalf4 = float4;
+#endif
+// Past this a half is infinite: what a half holds is clamped below it first.
+public static const float MHALF_MAX = 65504.0;
+
 
 // The air of an atmosphere (render.Gpu_Air), in metres. Its density falls
 // with altitude: Rayleigh and Mie by e every scale height, ozone as a tent
@@ -112,8 +137,6 @@ public struct Mesh {
     public float4 bounds_min;   // object space
     public float4 bounds_max;
     public Mesh_Ray rays[MESH_RAY_LEVELS];
-    public uint draw_first;     // where its clusters start in the indices of the meshes drawn whole this frame (render/mesh_draws.odin), CLUSTER_DRAW_VERTICES each; INVALID: not there
-    public uint pad2; public uint pad3; public uint pad4;
 };
 
 
@@ -309,27 +332,32 @@ public uint pack_tangent(float3 tangent, float sign) {
     int2 q = int2(round(clamp(oct_encode(tangent), -1.0, 1.0) * 16383.0)) + 16384;
     return uint(q.x) | (uint(q.y) << 15u) | (sign < 0.0 ? (1u << 30u) : 0u);
 }
-// The tangent of a vertex of a cluster about its packed normal: its angle in
-// bits 0-14 and the sign of its bitangent in bit 15 (std/math
-// tangent_angle_pack). The axis the angle turns from is decided on the
-// integers of the normal, as the CPU decides it.
-public float4 unpack_tangent_angle(uint normal_packed, uint angle) {
-    int x = max(int(normal_packed << 16u) >> 16, -32767);
-    int y = max(int(normal_packed) >> 16, -32767);
-    int z = 32767 - abs(x) - abs(y);
+// The normal and tangent of a vertex of a cluster (std/math frame_pack): its
+// normal octahedral, 11 bits per axis (the value times 1023, plus 1023), and
+// its tangent as an angle in bits 22-30 about it, from the axis it is
+// furthest from, with the sign of its bitangent in bit 31. That axis is
+// decided on the integers of the normal, as the CPU decides it.
+public int3 frame_direction(uint frame) {
+    int x = min(int(frame & 0x7ffu) - 1023, 1023);
+    int y = min(int((frame >> 11u) & 0x7ffu) - 1023, 1023);
+    int z = 1023 - abs(x) - abs(y);
     if (z < 0) {
-        int folded = (32767 - abs(y)) * (x >= 0 ? 1 : -1);
-        y = (32767 - abs(x)) * (y >= 0 ? 1 : -1);
+        int folded = (1023 - abs(y)) * (x >= 0 ? 1 : -1);
+        y = (1023 - abs(x)) * (y >= 0 ? 1 : -1);
         x = folded;
     }
-    uint least = abs(y) < abs(x) ? 1u : 0u;
-    if (abs(z) < abs(least == 0u ? x : y)) least = 2u;
-    // The normal of those integers (unpack_normal), folded already.
-    float3 n = normalize(float3(x, y, z));
+    return int3(x, y, z);
+}
+public float3 unpack_frame_normal(uint frame) { return normalize(float3(frame_direction(frame))); }
+public float4 unpack_frame_tangent(uint frame) {
+    int3 d = frame_direction(frame);
+    uint least = abs(d.y) < abs(d.x) ? 1u : 0u;
+    if (abs(d.z) < abs(least == 0u ? d.x : d.y)) least = 2u;
+    float3 n = normalize(float3(d));
     float3 along = normalize(cross(float3(least == 0u ? 1.0 : 0.0, least == 1u ? 1.0 : 0.0, least == 2u ? 1.0 : 0.0), n));
     float3 across = cross(n, along);
-    float turn = float(angle & 0x7fffu) * (2.0 * PI / 32768.0);
-    return float4(along * cos(turn) + across * sin(turn), (angle & 0x8000u) != 0u ? -1.0 : 1.0);
+    float turn = float((frame >> 22u) & 0x1ffu) * (2.0 * PI / 512.0);
+    return float4(along * cos(turn) + across * sin(turn), (frame >> 31u) != 0u ? -1.0 : 1.0);
 }
 
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

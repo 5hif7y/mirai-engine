@@ -14,9 +14,11 @@ import volume "mirai:engine/volume"
 // takes them from the Lens of its camera or, without one, from the
 // Lens_Volume where it is; aperture and shutter are those of the Exposure the
 // view takes, so the image keeps the depth of field and the blur of the
-// exposure it shows. The passes run on the resolved image of each view,
-// before the PostProcess stack and the tonemap (the Post stage), and cost
-// nothing while every effect is off.
+// exposure it shows. The depth of field runs on the image of each view at
+// the size it is drawn at, before the temporal resolve (the Blended stage),
+// which resolves the edges of its blur with the rest; the others on the
+// resolved image, before the PostProcess stack and the tonemap (the Post
+// stage). They cost nothing while every effect is off.
 
 // The largest radius of a circle of confusion, as a share of the height of
 // the image: what is further off focus blurs as much.
@@ -161,16 +163,19 @@ lens_render :: proc(
     lens_node(renderer,state)
 }
 
-// The node of the lens in the next frame, with the textures it keeps.
+// The nodes of the lens in the next frame, with the textures they keep: the
+// depth of field before the temporal resolve, the rest after it.
 @(private)
 lens_node :: proc(renderer:^render.Renderer,state:^Lens_Gpu) -> bool {
     names:=LENS_TEXTURE_NAMES
-    uses:=[len(Lens_Texture)+4]render.Render_Use{0={resource=.Image},1={resource=.Image_Next,access=.Write},2={resource=.Opaque_Depth},3={resource=.Motion}}
     for &texture,at in state.textures {
         texture=render.resource_declare(renderer,names[at])
         if texture==.None {return false}
-        uses[4+int(at)]={resource=texture,access=.Write}
     }
+    t:=state.textures
+    focus:=[?]render.Render_Use{{resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=t[.Dof],access=.Write},{resource=t[.Dof_Tiles],access=.Write},{resource=t[.Bokeh],access=.Write}}
+    if !render.frame_node(renderer,{stage=.Blended,name="lens focus",uses=focus[:],record=lens_focus_record,user=state}) {return false}
+    uses:=[?]render.Render_Use{{resource=.Image},{resource=.Image_Next,access=.Write},{resource=.Opaque_Depth},{resource=.Motion},{resource=t[.Tiles],access=.Write},{resource=t[.Neighbors],access=.Write},{resource=t[.Bloom],access=.Write},{resource=t[.Blur],access=.Write}}
     return render.frame_node(renderer,{stage=.Post,name="lens",uses=uses[:],record=lens_record,user=state})
 }
 
@@ -225,54 +230,62 @@ lens_record :: proc(pass:^render.Pass,user:rawptr) {
     width,height:=pass.output_width,pass.output_height
     if width<2 || height<2 {return}
     params:=Gpu_Params{image=sizes(width,height)}
-    if l.depth_of_field && pass.camera.projection==.Perspective {
-        radius:=coc_infinity(pass.camera.fov_y,l.sensor,max(v.aperture,0.5),l.focus,height)
-        // What is nearest, at the near plane, blurs most: past the focus by focus/near - 1 times what is infinitely far.
-        widest:=min(radius*max(1,l.focus/max(pass.camera.near,0.01)-1),COC_MAX*f32(height))
-        if widest>=0.5 && !lens_dof(pass,state,&params,radius,widest,l.focus) {return}
-    }
     if l.motion_blur && v.shutter>0 && pass.delta_time>0 {
         if !lens_motion(pass,state,&params,v.shutter/pass.delta_time) {return}
     }
     if final_used(l) {lens_final(pass,state,&params,l)}
 }
 
-// Depth of field: a layer of half the size gathers what each pixel sees off
-// focus, behind it and in front, and the image takes it where its own circle
-// of confusion is wider than a pixel or what is in front blurs over it.
+// Depth of field, before the temporal resolve, over the image at the size the
+// view draws: a layer of half the size gathers what each pixel sees off
+// focus, behind it and in front, and the image takes it in place where its
+// own circle of confusion is wider than a pixel or what is in front blurs
+// over it. Its textures are of half the size the targets are made at, so
+// that dynamic resolution makes none again.
 @(private)
-lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,widest,focus:f32) -> bool {
-    width,height:=pass.output_width,pass.output_height
+lens_focus_record :: proc(pass:^render.Pass,user:rawptr) {
+    state:=cast(^Lens_Gpu)user
+    slot:=int(pass.camera.slot)
+    if slot>=len(state.views) || !state.views[slot].used {return}
+    v:=state.views[slot]
+    l:=v.lens
+    width,height:=pass.width,pass.height
+    if !l.depth_of_field || pass.camera.projection!=.Perspective || width<2 || height<2 {return}
+    radius:=coc_infinity(pass.camera.fov_y,l.sensor,max(v.aperture,0.5),l.focus,height)
+    // What is nearest, at the near plane, blurs most: past the focus by focus/near - 1 times what is infinitely far.
+    widest:=min(radius*max(1,l.focus/max(pass.camera.near,0.01)-1),COC_MAX*f32(height))
+    if widest<0.5 {return}
+    params:=Gpu_Params{image=sizes(width,height),dof={radius,l.focus,widest,0}}
     half_width,half_height:=(width+1)/2,(height+1)/2
-    tiles_x,tiles_y:=(half_width+DOF_TILE-1)/DOF_TILE,(half_height+DOF_TILE-1)/DOF_TILE
-    params.dof={radius,focus,widest,0}
-    layer:=render.Pass_Texture_Desc{resource=state.textures[.Dof],format=.RGBA16_Float,width=half_width,height=half_height}
+    made_width,made_height:=(max(pass.target_width,width)+1)/2,(max(pass.target_height,height)+1)/2
+    tiles_x,tiles_y:=(made_width+DOF_TILE-1)/DOF_TILE,(made_height+DOF_TILE-1)/DOF_TILE
+    layer:=render.Pass_Texture_Desc{resource=state.textures[.Dof],format=.RGBA16_Float,width=made_width,height=made_height}
     tiles:=render.Pass_Texture_Desc{resource=state.textures[.Dof_Tiles],format=.R16_Float,width=tiles_x,height=tiles_y}
-    bokeh:=render.Pass_Texture_Desc{resource=state.textures[.Bokeh],format=.RGBA16_Float,width=half_width,height=half_height}
-    params.target=sizes(half_width,half_height)
+    bokeh:=render.Pass_Texture_Desc{resource=state.textures[.Bokeh],format=.RGBA16_Float,width=made_width,height=made_height}
+    // xy what is drawn of the layers, zw a texel of them.
+    params.target={f32(half_width),f32(half_height),1/f32(made_width),1/f32(made_height)}
     render.pass_timestamp(pass,"lens dof")
     for desc in ([]render.Pass_Texture_Desc{layer,tiles,bokeh}) {
-        if ok,_:=render.pass_texture_shape(pass,desc);!ok {return false}
+        if ok,_:=render.pass_texture_shape(pass,desc);!ok {return}
     }
     render.pass_resource(pass,0,.Image)
     render.pass_resource(pass,1,.Opaque_Depth)
     render.pass_resource(pass,2,layer.resource)
-    if !dispatch(pass,state.pipelines[.Dof_Prefilter],params,groups(half_width),groups(half_height)) {return false}
+    if !dispatch(pass,state.pipelines[.Dof_Prefilter],&params,groups(half_width),groups(half_height)) {return}
     render.pass_resource(pass,0,layer.resource)
     render.pass_resource(pass,1,tiles.resource)
-    if !dispatch(pass,state.pipelines[.Dof_Tiles],params,tiles_x,tiles_y) {return false}
+    if !dispatch(pass,state.pipelines[.Dof_Tiles],&params,(half_width+DOF_TILE-1)/DOF_TILE,(half_height+DOF_TILE-1)/DOF_TILE) {return}
     render.pass_resource(pass,1,bokeh.resource)
     render.pass_resource(pass,2,tiles.resource)
-    if !dispatch(pass,state.pipelines[.Dof_Bokeh],params,groups(half_width),groups(half_height)) {return false}
+    if !dispatch(pass,state.pipelines[.Dof_Bokeh],&params,groups(half_width),groups(half_height)) {return}
     render.pass_resource(pass,0,bokeh.resource)
     render.pass_resource(pass,1,layer.resource)
-    if !dispatch(pass,state.pipelines[.Dof_Filter],params,groups(half_width),groups(half_height)) {return false}
-    render.pass_resource(pass,0,.Image)
-    if !render.pass_resource(pass,1,.Image_Next) {return false}
+    if !dispatch(pass,state.pipelines[.Dof_Filter],&params,groups(half_width),groups(half_height)) {return}
+    render.pass_resource(pass,1,.Image)
     render.pass_resource(pass,2,layer.resource)
     render.pass_resource(pass,3,.Opaque_Depth)
     params.target=params.image
-    return dispatch(pass,state.pipelines[.Dof_Apply],params,groups(width),groups(height))
+    dispatch(pass,state.pipelines[.Dof_Apply],&params,groups(width),groups(height))
 }
 
 // Motion blur: the largest motion of each tile and of the tiles around it

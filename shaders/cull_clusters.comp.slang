@@ -9,8 +9,9 @@
 // cull_bins.comp sorts them by into the visible list the draws of the phase
 // read, an instance of a draw a cluster. Phase 0 tests against last frame's
 // pyramid and lists the clusters it hides as candidates of phase 1; phase 1
-// against this frame's. A posed mesh has no boxes of its clusters: the
-// instance stands for them. Blended clusters are the glass passes'. A cluster
+// against this frame's. A cluster of a pose is tested by the box and cone
+// pose_bounds.comp measured of it as posed, where it has them; the instance
+// stands for the others. Blended clusters are the glass passes'. A cluster
 // of a material with a Surface program turns on the resolve of that program.
 #include "cut.slang"
 #include "cull_common.slang"
@@ -30,7 +31,7 @@
 // table of params.pages.w entries (a power of two), each the mesh, the page,
 // its highest priority and its key (render.Page_Request).
 [[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<uint> page_requests : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-// Of each slot of the pages, the stamp of the last frame that drew a cluster of the page in it.
+// Of each unit of the pages, the stamp of the last frame that drew a cluster of the page starting in it.
 [[vk::binding(SLOT_PASS8, 0)]] RWStructuredBuffer<uint> page_stamps : register(MIRAI_REGISTER(u, SLOT_PASS8), space0);
 // The draws of the resolve of each Surface program (render.Gpu_Draw): a
 // cluster of a program gives the draw of the program its instance.
@@ -65,13 +66,13 @@ void page_request(uint handle, Mesh mesh, uint page, float pixels) {
     InterlockedAdd(page_requests[1], 1u);
 }
 
-// Stamps the slot of the page of a cluster drawn: its page is in use.
+// Stamps the first unit of the page of a cluster drawn: its page is in use.
 void page_stamp(Mesh mesh, Cluster c) {
     if ((mesh.flags & MESH_FLAG_STREAMED) == 0u || params.pages.y == 0u) return;
     uint base = indices[mesh.page_word + c.page * PAGE_ENTRY_WORDS];
     if (base == INVALID || base < params.pages.x) return;
-    uint slot = (base - params.pages.x) / PAGE_SLOT_WORDS;
-    if (slot < params.pages.y) page_stamps[slot] = params.pages.z;
+    uint unit = (base - params.pages.x) / PAGE_UNIT_WORDS;
+    if (unit < params.pages.y) page_stamps[unit] = params.pages.z;
 }
 
 // The depth bucket of a box: even in the logarithm of the depth of its
@@ -204,7 +205,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         high += reach;
     }
     if (MIRAI_CULL_CANDIDATES) {
-        if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) return;
+        if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz, frame.resolution)) return;
     } else {
         float scale = instance_scale(inst);
         Cluster_Cut cut = cluster_cut(view_detail(), inst, scale, mesh, ordinal, c, frame.cut.x);
@@ -220,7 +221,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
                 if (params.phase == 0u) {
                     float3 before_low, before_high;
                     box_before(inst, low, high, before_low, before_high);
-                    if (occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz)) {
+                    if (occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz, frame.screen.zw)) {
                         uint slot;
                         InterlockedAdd(cull_state[CULL_CANDIDATE_COUNT], 1u, slot);
                         if (slot < params.candidate_capacity) {
@@ -232,7 +233,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
                         }
                         return;
                     }
-                } else if (occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) {
+                } else if (occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz, frame.resolution)) {
                     return;
                 }
             }

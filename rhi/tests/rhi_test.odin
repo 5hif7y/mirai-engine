@@ -292,6 +292,52 @@ rhi_pipelines_of_one_shader_differ_by_their_constants :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// A shader that computes in half floats rounds to halves on a device that
+// runs them (Features.fp16), and keeps floats where they run as float: the
+// code widened at its pipeline, which only Vulkan does: Metal always has them.
+@(test)
+rhi_halves_of_a_shader_are_half_or_float_as_the_device_runs_them :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	info := rhi.device_info(d)
+	had := info.features.fp16
+	defer info.features.fp16 = had
+	COUNT :: 64
+	buffer := rhi.buffer_create(d, {size = COUNT * size_of(f32), usage = {.Storage}, memory = .GPU, name = "halves"})
+	testing.expect(t, buffer != 0, rhi.device_error(d))
+	// 1 + 2^-12 and 2049 have no half: 1 and 2048 are the nearest.
+	Value :: struct {value, half: f32}
+	values := [3]Value{{1 + 1.0 / 4096, 1}, {2049, 2048}, {3, 3}}
+	for fp16 in ([]bool{true, false}) {
+		if fp16 && !had || !fp16 && ODIN_OS == .Darwin {continue}
+		info.features.fp16 = fp16
+		pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("half.comp"), name = "halves"})
+		testing.expect(t, pipeline != 0, rhi.device_error(d))
+		if pipeline == 0 {return}
+		data: [COUNT]f32
+		for &x, i in data {x = values[i % len(values)].value}
+		testing.expect(t, rhi.buffer_upload_slice(d, buffer, 0, data[:]), rhi.device_error(d))
+		cmd, ok := rhi.frame_begin(d)
+		testing.expect(t, ok, rhi.device_error(d))
+		if !ok {return}
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		rhi.cmd_bind_buffer(cmd, 0, buffer)
+		rhi.cmd_dispatch(cmd, 1)
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		rhi.device_wait_idle(d)
+		testing.expect(t, rhi.buffer_read_slice(d, buffer, 0, data[:]), rhi.device_error(d))
+		for x, i in data {
+			v := values[i % len(values)]
+			want := v.half if fp16 else v.value
+			if x != want {testing.expectf(t, false, "fp16 %v, %f: %f, not %f", fp16, v.value, x, want);break}
+		}
+		rhi.pipeline_destroy(d, pipeline)
+	}
+	rhi.buffer_destroy(d, buffer)
+	expect_clean(t, d)
+}
+
 @(test)
 rhi_raster_uses_y_up_clip_space :: proc(t: ^testing.T) {
 	d := test_device(t)

@@ -2039,10 +2039,18 @@ profiler_gpu_rows :: proc(s:^Session) {
         for i in passes[:listed] {
             pass:=&p.passes[i]
             profiler_row(ctx,ui.id(ctx,"profiler_pass",i+1),{name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
-                bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i]),tip=fmt.tprintf("%s: %s",profiler_pass_name(pass),profiler_commands_detail(pass.commands))})
+                bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i]),tip=profiler_pass_text(p,i)})
         }
     }
     if !any {profiler_filter_none(ctx,"No pass matches the filter")}
+}
+
+// A pass of the frame shown as a line of text: its time, its share of the GPU and what it sent.
+@(private)
+profiler_pass_text :: proc(p:^Live_Profiler,i:int) -> string {
+    pass:=&p.passes[i]
+    ms:=p.shown.pass_ms[i]
+    return fmt.tprintf("%s: %s ms%s of the GPU; %s",profiler_pass_name(pass),profiler_ms_text(ms),profiler_share_suffix(ms,p.shown.gpu_ms),profiler_commands_detail(pass.commands))
 }
 
 // The filter of the zones and the passes; empty: all of them.
@@ -2201,11 +2209,29 @@ profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32,
         name:=profiler_zone_name(zone)
         // A wait for a job counter is no work of the zone around it.
         idle:=name==jobs.WAIT_ZONE
-        profiler_row(ctx,0,{name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),
+        profiler_row(ctx,ui.id(ctx,"profiler_zone",i+1),{name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),tip=profiler_zone_text(p,i),
             value="" if idle else profiler_ms_text(shown.zone_self[i]),share=profiler_ms_text(shown.zone_total[i]),
             bar=(shown.zone_total[i] if idle else shown.zone_self[i])/largest,color=series,indent=2+clamp(int(zone.depth)-2,0,2),idle=idle,
             over="" if idle else profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i])})
     }
+}
+
+// A zone of the frame shown as a line of text: its own and whole time, each
+// with its share of the work of the main thread.
+@(private)
+profiler_zone_text :: proc(p:^Live_Profiler,i:int) -> string {
+    zone:=&p.zones[i]
+    shown:=&p.shown
+    owner:=profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length]))
+    return fmt.tprintf("%s%s: self %s ms%s; total %s ms%s of the main thread's work",profiler_zone_name(zone),fmt.tprintf(" (%s)",owner) if owner!="" else "",
+        profiler_ms_text(shown.zone_self[i]),profiler_share_suffix(shown.zone_self[i],shown.cpu_ms),profiler_ms_text(shown.zone_total[i]),profiler_share_suffix(shown.zone_total[i],shown.cpu_ms))
+}
+
+// ", 12.5%" of whole; nothing when there is no whole to share.
+@(private)
+profiler_share_suffix :: proc(part,whole:f32) -> string {
+    text:=profiler_share_text(part,whole)
+    return fmt.tprintf(", %s",text) if text!="" else ""
 }
 
 // The other threads of the job system: what each spent in jobs in the frame shown.

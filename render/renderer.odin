@@ -875,6 +875,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.point_sampler = rhi.sampler_create(device, {filter = .Nearest, mip_filter = .Nearest, name = "point clamp"})
 	r.material_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, address = .Repeat, anisotropy = MATERIAL_ANISOTROPY, name = "material"})
 	r.dummy_buffer = rhi.buffer_create(device, {size = 256, usage = {.Storage}, name = "dummy"})
+	r.cost.stand_in = rhi.buffer_create(device, {size = 256, usage = {.Storage}, name = "cost stand-in"})
 	r.frame_layout = frame_layout_of(&r.shader_assets)
 	r.dummy_texture = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "dummy"})
 	r.dummy_layers = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy layers"})
@@ -899,7 +900,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	for &b in r.ui_shape_buffers {b=rhi.buffer_create(device,{size=u64(r.ui_shape_capacity*size_of(Ui_Shape)),usage={.Storage},memory=.Upload,name="ui shapes"})}
 	r.debug_capacity = desc.debug_vertex_capacity if desc.debug_vertex_capacity > 0 else DEBUG_VERTEX_CAPACITY
 	for &b in r.debug_buffers {b = rhi.buffer_create(device, {size = u64(r.debug_capacity * size_of(Debug_Vertex)), usage = {.Storage}, memory = .Upload, name = "debug lines"})}
-	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
+	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -1047,6 +1048,7 @@ Pipeline_Make :: struct {
 	target:   ^rhi.Pipeline,
 	shaders:  [2]Shader_Id,
 	constants: rhi.Shader_Constants,
+	fixed:    rhi.Shader_Constants, // of a compute one, those its shader is made with as this stage, besides those of a variant (the stages that count the cost)
 	name:     string, // of a compute one
 	rays:     Pipeline_Rays,
 	clip:     bool, // it needs a device that clips by a plane
@@ -1077,9 +1079,9 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	list.count = 0
 	// A stage that traces rays has a shader for each tracer (`//! variant hw`),
 	// whose pipelines are kept as variants; one that only a tracer runs, in r.pipelines.
-	compute :: proc(list: ^Pipeline_List, r: ^Renderer, id: Pipeline_Id, shader: Shader_Id, rays := Pipeline_Rays.Any, required := true, twin := false, constants := rhi.Shader_Constants{}) {
+	compute :: proc(list: ^Pipeline_List, r: ^Renderer, id: Pipeline_Id, shader: Shader_Id, rays := Pipeline_Rays.Any, required := true, twin := false, constants := rhi.Shader_Constants{}, fixed := rhi.Shader_Constants{}) {
 		pipeline_listed(list, {id = id, target = pipeline_slot(r, id, rays if twin else .Any, constants), shaders = {shader, shader}, constants = constants,
-			name = reflect.enum_string(id), rays = rays, required = required && constants == {}})
+			fixed = fixed, name = reflect.enum_string(id), rays = rays, required = required && constants == {}})
 	}
 	traced :: proc(list: ^Pipeline_List, r: ^Renderer, id: Pipeline_Id, software, hardware: Shader_Id) {
 		compute(list, r, id, software, .Software, twin = true)
@@ -1107,10 +1109,11 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Raster_Vertices_Shadow, .Raster_Vertices_Shadow_Comp)
 	compute(list, r, .Raster_Starts, .Raster_Starts_Comp)
 	compute(list, r, .Raster_Triangles, .Raster_Triangles_Comp)
-	compute(list, r, .Cull_Cost, .Cull_Cost_Comp, required = false)
-	compute(list, r, .Raster_Vertices_Cost, .Raster_Vertices_Cost_Comp, required = false)
-	compute(list, r, .Raster_Vertices_Shadow_Cost, .Raster_Vertices_Shadow_Cost_Comp, required = false)
-	compute(list, r, .Shadow_Clusters_Cost, .Shadow_Clusters_Cost_Comp, required = false)
+	// Those that count the cost: the stages with their constant cost.
+	compute(list, r, .Cull_Cost, .Cull_Comp, required = false, fixed = {CULL_COMP_COST})
+	compute(list, r, .Raster_Vertices_Cost, .Raster_Vertices_Comp, required = false, fixed = {RASTER_VERTICES_COMP_COST})
+	compute(list, r, .Raster_Vertices_Shadow_Cost, .Raster_Vertices_Shadow_Comp, required = false, fixed = {RASTER_VERTICES_COMP_COST})
+	compute(list, r, .Shadow_Clusters_Cost, .Shadow_Clusters_Comp, required = false, fixed = {SHADOW_CLUSTERS_COMP_COST})
 	compute(list, r, .Cost_Pixels, .Cost_Pixels_Comp, required = false)
 	compute(list, r, .Tlas_Batches, .Tlas_Batches_Comp, .Hardware)
 	compute(list, r, .Light_Grid_Count, .Light_Grid_Comp)
@@ -1240,7 +1243,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	translucent.vertex, translucent.vertex_constants = &r.shader_codes[.Translucent_Vert], {}
 	for counting in ([]bool{false, true}) {
 		shaders := [2]Shader_Id{.Translucent_Frag, .Translucent_Hw_Frag}
-		if counting {shaders = {.Translucent_Cost_Frag, .Translucent_Cost_Hw_Frag}}
+		translucent.fragment_constants = {TRANSLUCENT_FRAG_COST} if counting else {}
 		for rays, index in ([2]Pipeline_Rays{.Software, .Hardware}) {
 			translucent.fragment = &r.shader_codes[shaders[index]]
 			// Overflow glass emits zero alpha, so this adds its light too.
@@ -1477,7 +1480,7 @@ pipeline_desc :: proc(r: ^Renderer, item: Pipeline_Make, constants: rhi.Shader_C
 		graphics.fragment_constants += constants
 		return
 	}
-	return {}, {shader = &r.shader_codes[item.shaders[0]], constants = item.constants + constants, name = item.name}
+	return {}, {shader = &r.shader_codes[item.shaders[0]], constants = item.fixed + item.constants + constants, name = item.name}
 }
 
 // The pipelines of a renderer and their variants.

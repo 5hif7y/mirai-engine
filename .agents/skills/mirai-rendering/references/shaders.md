@@ -61,18 +61,19 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
 - **Constants vs variants:**
   - `//! constant <name> <DEFINE>` (`native.slang`): specialization boolean (`pipeline_of`, zero
     extra shader compiles; bound resources need stand-ins when off). Mandatory sets build at
-    startup; `optional` sets (`unlayered`, `color`) build on first use.
+    startup; `optional` sets (`unlayered`, `color`) build on first use. `cost` (cull, raster,
+    shadow clusters, translucent) adds the per-mesh count of `profile.cost`; off, the stages bind
+    `Cost_State.stand_in` (`cost_bind`).
   - `//! variant <name> <DEFINE>...`: separate compilation only when device interface changes
     (`hw`, `clip`, `plain`/`layers`/`values`/`impostor`, `batches`, `sharpen`). Non-`hw` bases of
     `hw` stages and `//! software rays` skip Metal codegen (reflection-only cache).
   - **Deferred (dev):** a project generation for development (`build.shaders_deferred`) runs no
-    compiler for `cost` variants (`cost`, `*_cost`, `cost_*`) nor, where the last runs of the
-    project (`pipelines.keys`) traced by hardware alone (always on Metal), software-ray stages,
-    unless the shared cache or prior output has them. An engine stage keeps the engine's entry
-    without code, others leave the manifest, which names the kinds (`deferred`). A request
-    (`render.renderer_stages_lack`: `profile.cost`, or a software tracer, traced by hardware
-    meanwhile or, on a device without, no scene drawn) makes the editor compile them from then
-    on. Game builds, `--whole`, `--backends all` and the engine generation compile all.
+    compiler for software-ray stages where the last runs of the project (`pipelines.keys`) traced
+    by hardware alone (always on Metal), unless the shared cache or prior output has them. An
+    engine stage keeps the engine's entry without code, others leave the manifest, which names
+    the kind (`deferred`). A software tracer asks for them (`render.renderer_stages_lack`; traced
+    by hardware meanwhile or, on a device without, no scene drawn), and the editor compiles them
+    from then on. Game builds, `--whole`, `--backends all` and the engine generation compile all.
 
 ## Backends of a generation
 
@@ -101,10 +102,12 @@ sets Details card); parameters pack into a fixed reflected block.
   program writes alpha error with `Coverage`.
 - **Dual overloads:** Engine stages import `mirai_dual` only; `PROGRAM_LIBRARY` imports
   `mirai_dual_ops` only in program headers/probes (avoids Slang overload overhead on engine stages).
-- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `overlay`, `mesh`,
-  `particle_sprite`, `preview`, `impostor`, `decal`), `//! per vertex program [only]`, and
-  `//! per sky program`. `Options.unlayered` skips `layers` variants when no project material/
-  program uses layers. Editing one program recompiles only its domain stages.
+- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `glass`, `overlay`,
+  `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is transmissive, with
+  `glass_layer`/`glass_filter` of its own, `blend` the rest of blended and additive),
+  `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips `layers`
+  variants when no project material/program uses layers. Editing one program recompiles only its
+  domain stages.
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses`, `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain
   stage and reports `Stats.problem` with the `//! use` directive to add.

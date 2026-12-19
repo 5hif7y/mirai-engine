@@ -357,15 +357,6 @@ software_rays :: proc(text:string,variant:Variant) -> bool {
     return strings.contains(text,"//! software rays")
 }
 
-// Whether a stage counts what a frame costs (render.renderer_cost_ask): a
-// variant named cost, <name>_cost or cost_<name>, or a stage of a source
-// named cost_<name>.
-@(private)
-stage_counts_cost :: proc(stem:string,variant:Variant) -> bool {
-    name:=variant.name
-    return name=="cost" || strings.has_prefix(name,"cost_") || strings.has_suffix(name,"_cost") || strings.has_prefix(stem,"cost_")
-}
-
 // A boolean a pipeline of the stage chooses (rhi.Shader_Constants), false
 // unless it says so: the code reads it as `if (DEFINE)`.
 Constant :: struct {name,define:string}
@@ -948,7 +939,6 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             job:=Job{source=source,name=name,stage=itself,program=program.name,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
             if rays {job.backends-={.Metal}}
             if rays {job.deferred+={.Software_Rays}}
-            if stage_counts_cost(stem,variant) {job.deferred+={.Cost}}
             job.deferred&=g.deferred
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}

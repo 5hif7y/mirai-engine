@@ -1,7 +1,7 @@
 #include "native.slang"
 // cost: counts by mesh and material too (cost.slang), in the frame of a
 // request alone.
-//! variant cost MIRAI_COST=1
+//! constant cost MIRAI_COST
 // The second pass of the cull of the maps of the shadows (shadow_cull.slang):
 // a group for each chunk shadow_maps.comp handed over, a thread for each of
 // its clusters. A cluster in the cut of its map, at the detail of its texel,
@@ -21,9 +21,7 @@
 #include "raster_lists.slang"
 #include "shadow_cull.slang"
 #include "cull_stats.slang"
-#ifdef MIRAI_COST
 #include "cost.slang"
-#endif
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -113,7 +111,5 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         InterlockedAdd(stats[0].shadow[SHADOW_STATS_TRIANGLES], triangles);
         InterlockedAdd(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], kept);
     }
-#ifdef MIRAI_COST
-    cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
-#endif
+    if (MIRAI_COST) cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
 }

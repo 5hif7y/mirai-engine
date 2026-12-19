@@ -452,10 +452,10 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     testing.expectf(t,!compiled && strings.contains(said,"glow_set_amout"),"a typo does not compile:\n%s",said)
 }
 
-// A generation for development leaves the stages that count the cost for when
-// they are asked for, and those of the rays traced by software where the last
-// runs of the project traced by hardware alone: always on Metal, and on
-// Vulkan by the pipelines those runs bound.
+// A generation for development leaves the stages of the rays traced by
+// software for when they are asked for where the last runs of the project
+// traced by hardware alone: always on Metal, and on Vulkan by the pipelines
+// those runs bound.
 @(test)
 generation_for_development_defers_what_the_runs_of_the_project_do_not_run :: proc(t:^testing.T) {
     root:=base.test_folder(t,"deferred")
@@ -474,6 +474,6 @@ generation_for_development_defers_what_the_runs_of_the_project_do_not_run :: pro
         if c.keys!="" {shaders_write(t,keys,text=c.keys)}
         deferred:=shaders_deferred(&p)
         software:=c.software || shaders.HOST_BACKEND==.Metal
-        testing.expectf(t,deferred==({.Cost,.Software_Rays} if software else {.Cost}),"%s: %v",c.name,deferred)
+        testing.expectf(t,deferred==({.Software_Rays} if software else {}),"%s: %v",c.name,deferred)
     }
 }

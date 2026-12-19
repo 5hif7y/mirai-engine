@@ -1392,7 +1392,8 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 	// programs, then, while the function vertex of programs moves batches,
 	// the stage of each of those programs over the entries of its slot that
 	// raster_programs.comp lists (raster_vertices.comp); of a frame that
-	// counts the cost, the stage that counts it once it is made.
+	// counts the cost, the stage that counts it once it is made, and of the
+	// others the stand-in of the count, which they write nothing to.
 	vertices :: proc(r: ^Renderer, cmd: ^rhi.Command_List, l: ^Raster_Round_Lists, round: u32, last: bool, margin: f32, stats, cost: rhi.Buffer, pipeline: rhi.Pipeline, slot: u32) {
 		s := &r.scene
 		if l.shadow != nil {
@@ -1418,7 +1419,7 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.raster_vertices)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS5, l.entries)
-		if cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, cost)}
+		cost_bind(r, cmd, SLOT_PASS8, cost)
 		if slot == 0 {
 			rhi.cmd_dispatch_indirect(cmd, l.state, u64(offset_of(Gpu_Cull_State, raster_dispatch)))
 		} else {
@@ -1499,7 +1500,7 @@ cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glas
 		cull_bind(p, params, hiz, stats)
 	}
 	// After cull_bind, which binds the stamps of the pages in its place.
-	if cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, cost)}
+	cost_bind(r, cmd, SLOT_PASS8, cost)
 	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, instance_dispatch)))
 	// The viewmodel of the view, from its list, in front of all that could hide it (viewmodel.odin).
 	if viewmodel {
@@ -1513,6 +1514,7 @@ cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glas
 			rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.viewmodel_list)
 			rhi.cmd_bind_buffer(cmd, SLOT_PASS4, glass)
 			rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.depth_buckets)
+			cost_bind(r, cmd, SLOT_PASS8, 0)
 			rhi.cmd_dispatch(cmd, groups(count, 64))
 		}
 	}

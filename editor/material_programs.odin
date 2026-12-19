@@ -29,8 +29,8 @@ import "mirai:render/abi"
 // other use is taken from the files once each time they change, since an edit
 // may have made it; without one, the problem of the frame says how to have it.
 // The stages a generation for development leaves without code
-// (abi.Deferred_Stage) are compiled from the first time a frame or a call asks
-// for them (gpu.renderer_stages_lack), in this publication and every one after.
+// (abi.Deferred_Stage) are compiled from the first time a frame asks for them
+// (gpu.renderer_stages_lack), in this publication and every one after.
 
 Programs_Publication :: struct {
     job:^build.Shaders_Job,

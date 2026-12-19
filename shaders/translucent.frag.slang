@@ -1,8 +1,6 @@
 #include "native.slang"
-//! per surface program blend
+//! per surface program blend glass
 //! variant hw MIRAI_HW_RT=1
-//! variant cost MIRAI_COST=1
-//! variant cost_hw MIRAI_COST=1 MIRAI_HW_RT=1
 // Blends and overflow glass take the sun from the view's levels and trace
 // local shadows. With no local light in reach and no need for a sun ray, no_rays
 // removes the grid walk and traversal. Extension lights keep their own rays.
@@ -25,6 +23,9 @@
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant unlisted MIRAI_TRANSLUCENT_UNLISTED
 //! constant no_rays MIRAI_TRANSLUCENT_NO_RAYS
+// cost: counts the fragments by mesh and material (cost.slang), in the frame
+// of a request alone.
+//! constant cost MIRAI_COST
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_TEXTURE_FEEDBACK
@@ -36,10 +37,8 @@
 #include "aerial.slang"
 #include "media_grid.slang"
 #include <extension_hooks.slang>
-#ifdef MIRAI_COST
 #define COST_SLOT SLOT_PASS7
 #include "cost.slang"
-#endif
 
 struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -141,12 +140,10 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (!fragment_forward(input, material, overflow)) discard;
     Air_Between air = air_between(pixel_position.xy * frame.inv_resolution, length(input.in_world - frame.camera_position.xyz));
     float4 medium = media_over(view_media, params.media, input.in_world, params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0);
-#ifdef MIRAI_COST
-    if (!IsHelperLane()) {
+    if (MIRAI_COST && !IsHelperLane()) {
         uint mesh = cost_instance_mesh(input.in_instance);
         cost_add(mesh, input.in_material, COST_TRANSLUCENT_FRAGMENTS, 1u);
     }
-#endif
     // Unlit non-program forward blends need no normal map, PBR, lights, shadows or probes.
     if (!overflow && material.program_id == 0u && (material.layers & MATERIAL_LAYER_UNLIT) != 0u) {
         float2 bias = float2(frame.texturing.x);

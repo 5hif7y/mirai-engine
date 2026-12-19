@@ -140,8 +140,8 @@ region,mirror,edit_layer}`. In Edit they run without selection as single undo st
 and per-layer cubic metres/material:
 
 - **Dust (`dust.odin`)**: `Terrain_Dust` emits `core.Births` per material to `vfx` channels.
-- **Pieces & drops**: `terrain_debris` plugin (`Terrain_Debris`, `Debris_Owed`) spawns rigid piece
-  and drop prefabs per cubic metre removed (server/non-client only).
+- **Pieces & drops (`debris.odin`)**: `Terrain_Debris` spawns rigid piece and drop prefabs per
+  cubic metre removed (server/non-client only); `Debris_Owed` keeps what falls short of one.
 
 ## Ground
 

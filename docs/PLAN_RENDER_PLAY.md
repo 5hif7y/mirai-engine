@@ -175,6 +175,8 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
 - Review bridge plugins by actual owner and independent use. Collapse redundant boundaries when
   dependency direction and optional builds survive. Infer automatic dependencies, show explicit
   author choices by default and expose reasons on demand. Measure surface area across games too.
+  Status: pickers hide automatic plugins; `project.get detail` and `describe` give reasons.
+  `terrain_debris` folded into `terrain`. The other 11 bridges each add an edge if folded.
 - Verify engine versus game packaging and install cost independently. Keep the rejected 0.09%
   dictionary experiment closed. Test streaming and CPU main-thread changes in a game build.
 

@@ -1,4 +1,4 @@
-package terrain_debris
+package terrain
 
 import "core:testing"
 

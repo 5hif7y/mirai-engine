@@ -480,6 +480,7 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
     defer ui.context_destroy(&ctx)
     f.gui.ctx,f.gui.begun=&ctx,true
     p:=new(Projects);defer free(p)
+    defer core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
     s.projects=p
     defer s.projects=nil
     s.headless=false
@@ -1192,6 +1193,7 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
     defer kai_team_close(s)
     kai_team_open(s)
     p:=new(Projects);defer free(p)
+    defer core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
     p.shown,p.launcher=true,true
     p.row_count=2
     base.text_set(p.rows[0].name[:],"Hadal")

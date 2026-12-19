@@ -138,13 +138,15 @@ demo enables. How an `editor/` adds steps, panels and tools:
   [terrain edits](../../mirai-world/references/terrain.md#network) over the network) and
   `spawn_physics` (the body
   that the [editor's Play puts at a place](../../mirai-gameplay/references/control.md#spawn-points)
-  resting on what is below it). `terrain_debris` is not automatic: a project asks for its pieces and
-  drops. What two plugins share through a `core` contract needs no bridge: the ground of
-  [grounding](../../mirai-animation/references/animation-grounding.md) and the arm of the cameras
-  use `core.World_Queries`, which `physics` provides; pcg and navigation read the ground of
-  `core.Ground_Queries`, which `terrain` provides; births of effects go through `core.Births`,
-  which `vfx` reads; and a component declared `replicated="object"` (suppressed pcg points) is
-  replicated by `multiplayer` without a bridge ([core](../../mirai-core/references/core.md#ground)).
+  resting on what is below it). A bridge exists only when folding it into either side would add a
+  dependency: `terrain` already depends on `physics`, so the pieces and drops of digs are its
+  `Terrain_Debris` component. What two plugins share through a `core` contract needs no bridge:
+  the ground of [grounding](../../mirai-animation/references/animation-grounding.md) and the
+  arm of the cameras use `core.World_Queries`, which `physics` provides; pcg and navigation read
+  the ground of `core.Ground_Queries`, which `terrain` provides; births of effects go through
+  `core.Births`, which `vfx` reads; and a component declared `replicated="object"` (suppressed
+  pcg points) is replicated by `multiplayer` without a bridge
+  ([core](../../mirai-core/references/core.md#ground)).
 - **`navigation`** (`Runtime`, `Editor`; depends on `physics` and `locomotion`): automatic
   navmesh from static collision, per agent class and by tiles that rebuild themselves, areas,
   obstacles, manual and generated links, agents that write their `Move_Input` and cross links, the

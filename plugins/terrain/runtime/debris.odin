@@ -1,4 +1,4 @@
-package terrain_debris
+package terrain
 
 import "core:math"
 import "mirai:core"
@@ -7,7 +7,6 @@ import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
-import terrain "plugins:terrain/runtime"
 
 // What a game's digs of a terrain leave besides the hole: pieces, prefabs
 // with a body that fly out of it, and drops, prefabs to pick up. Each
@@ -17,12 +16,12 @@ import terrain "plugins:terrain/runtime"
 // the server and replicated: in a network session nothing is born on a
 // client, which sees what the server sends.
 
-TERRAINS :: 16 // terrains of a world whose owed cubic metres are kept
+DEBRIS_TERRAINS :: 16 // terrains of a world whose owed cubic metres are kept
 DEBRIS_MATERIALS :: 16
 
 @(component,description="Pieces with physics and drops to pick up that a game's digs of this terrain spawn, by the material of each layer taken.")
 Terrain_Debris :: struct {
-    materials:[DEBRIS_MATERIALS]Debris_Material `mirai:"trim"`, // by terrain.material_entry
+    materials:[DEBRIS_MATERIALS]Debris_Material `mirai:"trim"`, // by material_entry
     pieces_per_tick:u32,                     // pieces it spawns in a tick at most
     drops_per_tick:u32,                      // drops it spawns in a tick at most
     speed:f32 `mirai:"min=0,unit=m/s"`,      // pieces leave the middle of what was taken this fast, up and out
@@ -46,48 +45,48 @@ TERRAIN_DEBRIS_DEFAULT :: Terrain_Debris{
 // Cubic metres taken that did not reach a piece or a drop yet, by terrain.
 @(storage)
 Debris_Owed :: struct {
-    terrains:[TERRAINS]Owed,
+    terrains:[DEBRIS_TERRAINS]Owed_Debris,
     count:int,
 }
 
-Owed :: struct {
+Owed_Debris :: struct {
     owner:core.Entity,
     pieces,drops:[DEBRIS_MATERIALS]f32, // by entry of its Terrain_Debris
 }
 
 @(step="fixed",loops="game",stage="react")
 terrain_debris :: proc(
-    commands:core.Commands,assets:^host.Assets,digs:core.Ref(terrain.Terrain_Digs),debris:^core.Table(Terrain_Debris,.Read),
+    commands:core.Commands,assets:^host.Assets,digs:core.Ref(Terrain_Digs),debris:^core.Table(Terrain_Debris,.Read),
     owed:^Debris_Owed,bodies:^phys.Body_Requests,network:core.Network,time:core.Time,problems:^core.Problems,
 ) {
     if network.role==.Client || len(digs.items)==0 {return}
-    rooms:[TERRAINS][2]u32
-    touched:[TERRAINS]bool
+    rooms:[DEBRIS_TERRAINS][2]u32
+    touched:[DEBRIS_TERRAINS]bool
     for dig in digs.items {
         config,found:=core.get(debris,dig.owner)
         if !found {continue}
         slot:=owed_of(owed,dig.owner,debris)
         if slot<0 {
-            core.report(problems,dig.owner,"terrain_debris.terrains","more than %d terrains with Terrain_Debris are dug in this world; what this one takes spawns nothing: give Terrain_Debris to fewer terrains",TERRAINS)
+            core.report(problems,dig.owner,"terrain.debris_terrains","more than %d terrains with Terrain_Debris are dug in this world; what this one takes spawns nothing: give Terrain_Debris to fewer terrains",DEBRIS_TERRAINS)
             continue
         }
         if !touched[slot] {rooms[slot],touched[slot]={config.pieces_per_tick,config.drops_per_tick},true}
         o:=&owed.terrains[slot]
         for taken,i in dig.layers {
-            at:=terrain.material_entry(config.materials[:],dig.materials[i])
+            at:=material_entry(config.materials[:],dig.materials[i])
             if at<0 || !(taken>0) {continue}
             layer:=config.materials[at]
             rng:=base.rng_make(base.hash_combine(u64(time.tick),u64(i)),u64(dig.owner))
             if layer.piece!={} {
                 for _ in 0..<debris_count(&o.pieces[at],taken,layer.piece_volume,&rooms[slot][0]) {
-                    direction:=spread(&rng)
+                    direction:=debris_direction(&rng)
                     root,ok:=debris_spawn(commands,assets,layer.piece,dig.center+direction*dig.radius*0.2,problems)
                     if ok && config.speed>0 {phys.set_velocity(bodies,root,(direction+{0,1,0})*config.speed*0.5)}
                 }
             }
             if layer.drop!={} {
                 for _ in 0..<debris_count(&o.drops[at],taken,layer.drop_volume,&rooms[slot][1]) {
-                    debris_spawn(commands,assets,layer.drop,dig.center+spread(&rng)*dig.radius*0.1,problems)
+                    debris_spawn(commands,assets,layer.drop,dig.center+debris_direction(&rng)*dig.radius*0.1,problems)
                 }
             }
         }
@@ -116,7 +115,7 @@ owed_of :: proc(owed:^Debris_Owed,owner:core.Entity,debris:^core.Table(Terrain_D
     for i in 0..<owed.count {
         if !core.has(debris,owed.terrains[i].owner) {owed.terrains[i]={owner=owner};return i}
     }
-    if owed.count>=TERRAINS {return -1}
+    if owed.count>=DEBRIS_TERRAINS {return -1}
     owed.terrains[owed.count]={owner=owner}
     owed.count+=1
     return owed.count-1
@@ -124,7 +123,7 @@ owed_of :: proc(owed:^Debris_Owed,owner:core.Entity,debris:^core.Table(Terrain_D
 
 // A direction out of a hemisphere a little above the horizon.
 @(private)
-spread :: proc "contextless" (rng:^base.Rng) -> [3]f32 {
+debris_direction :: proc "contextless" (rng:^base.Rng) -> [3]f32 {
     turn:=mm.random_f32(rng)*math.TAU
     up:=0.2+mm.random_f32(rng)*0.6
     side:=math.sqrt(1-up*up)

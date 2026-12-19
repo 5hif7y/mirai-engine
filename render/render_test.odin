@@ -959,22 +959,40 @@ render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_ligh
 	sun := Sun_Desc{direction = {0.02, 1, 0.01}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
 	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
 	camera := Camera{position = {0, 60, 0.001}, forward = {0.35, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
-	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	pixels := shadow_frame_read(t, r)
-	defer delete(pixels)
-	// Along the light from the slab, and beside it.
-	under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
-	shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
-	testing.expectf(t, open > 40 && shaded < 0.5 * open, "the ground 55 m under the slab has %f against %f beside it", shaded, open)
-	_, rows := shadow_stats(t, r)
-	levels := int(r.main.targets.shadow_atlas.levels)
-	with_slab := 0
-	for row, k in rows[:levels] {
-		instances := row.instances[.Static]
-		testing.expectf(t, instances >= 1 && instances <= 2 && shadow_casters(row) == instances, "level %d draws %v instances of the floor and the slab", k, row.instances)
-		if instances == 2 {with_slab += 1}
+	// With every square of every level read, each level draws the floor; with
+	// the squares the receivers of the view read, the levels past the
+	// farthest of them draw nothing, and the others what they drew then.
+	slabs: [2]bit_set[0 ..< SHADOW_SUN_LEVELS]
+	floors: [2]int
+	for every, mode in ([2]bool{true, false}) {
+		r.sun_every_square = every
+		for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		pixels := shadow_frame_read(t, r)
+		// Along the light from the slab, and beside it.
+		under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
+		shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
+		delete(pixels)
+		testing.expectf(t, open > 40 && shaded < 0.5 * open, "every square %v: the ground 55 m under the slab has %f against %f beside it", every, shaded, open)
+		_, rows := shadow_stats(t, r)
+		levels := int(r.main.targets.shadow_atlas.levels)
+		for row, k in rows[:levels] {
+			instances := row.instances[.Static]
+			testing.expectf(t, instances <= 2 && shadow_casters(row) == instances, "every square %v: level %d draws %v instances of the floor and the slab", every, k, row.instances)
+			if instances >= 1 {
+				testing.expectf(t, floors[mode] == k, "every square %v: level %d draws the floor after %d levels that do", every, k, floors[mode])
+				floors[mode] = k + 1
+			}
+			if instances == 2 {slabs[mode] += {k}}
+		}
+		testing.expectf(t, levels >= 7 && card(slabs[mode]) >= 1 && card(slabs[mode]) <= 3, "every square %v: %v of %d levels draw the slab", every, slabs[mode], levels)
+		if every {
+			testing.expectf(t, floors[mode] == levels, "every square: %d of %d levels draw the floor", floors[mode], levels)
+		} else {
+			testing.expectf(t, floors[mode] >= 1 && floors[mode] < levels, "the receivers read %d of %d levels", floors[mode], levels)
+		}
 	}
-	testing.expectf(t, levels >= 7 && with_slab >= 1 && with_slab <= 3, "%d of %d levels draw the slab", with_slab, levels)
+	r.sun_every_square = false
+	testing.expectf(t, slabs[0] == slabs[1], "the slab is drawn into %v, %v with every square", slabs[1], slabs[0])
 	expect_clean(t, f.device)
 }
 

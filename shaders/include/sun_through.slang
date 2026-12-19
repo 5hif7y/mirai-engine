@@ -115,27 +115,26 @@ float sun_pattern_choice(float2 turns) {
 // Its strength scales what it changes.
 float media_pattern(float2 crossed, float under) {
     if (!(under > 0.0)) return 1.0;
-    Media_Frame m = frame.media;
-    float texels = m.pattern_more.z;
+    float texels = frame.media.pattern_more.z;
     bool deep = under > media_pattern_depth(3u);
     float planes[MEDIA_PATTERN_PLANES];
-    float patches = m.pattern_more.y;
+    float patches = frame.media.pattern_more.y;
     if (!(patches > 0.0)) {
-        media_planes(m.pattern_textures.xy, (crossed * m.pattern_map.x + m.pattern_map.yz) / texels, deep, planes);
+        media_planes(frame.media.pattern_textures.xy, (crossed * frame.media.pattern_map.x + frame.media.pattern_map.yz) / texels, deep, planes);
     } else {
-        float2 texel = crossed * m.pattern_map.x + m.pattern_varied.xy;
-        float choice = sun_pattern_choice(crossed / patches + m.pattern_varied.zw);
+        float2 texel = crossed * frame.media.pattern_map.x + frame.media.pattern_varied.xy;
+        float choice = sun_pattern_choice(crossed / patches + frame.media.pattern_varied.zw);
         float first[MEDIA_PATTERN_PLANES], second[MEDIA_PATTERN_PLANES];
         [unroll] for (uint k = 0u; k < MEDIA_PATTERN_PLANES; k++) first[k] = second[k] = 0.0;
-        if (choice < 1.0) media_planes(m.pattern_textures.xy, texel / texels, deep, first);
-        if (choice > 0.0) media_planes(m.pattern_textures.xy, sun_pattern_turn(texel) / texels, deep, second);
+        if (choice < 1.0) media_planes(frame.media.pattern_textures.xy, texel / texels, deep, first);
+        if (choice > 0.0) media_planes(frame.media.pattern_textures.xy, sun_pattern_turn(texel) / texels, deep, second);
         [unroll] for (uint k = 0u; k < MEDIA_PATTERN_PLANES; k++) planes[k] = lerp(first[k], second[k], choice);
     }
-    if (m.pattern_local.z > 0.0) {
-        float2 at = (crossed - m.pattern_local.xy) / m.pattern_local.z;
+    if (frame.media.pattern_local.z > 0.0) {
+        float2 at = (crossed - frame.media.pattern_local.xy) / frame.media.pattern_local.z;
         if (all(at >= 0.0) && all(at <= 1.0)) {
             float focus[MEDIA_PATTERN_PLANES];
-            media_planes(m.pattern_textures.zw, at, deep, focus);
+            media_planes(frame.media.pattern_textures.zw, at, deep, focus);
             [unroll] for (uint k = 0u; k < MEDIA_PATTERN_PLANES; k++) planes[k] *= focus[k];
         }
     }
@@ -155,7 +154,7 @@ float media_pattern(float2 crossed, float under) {
         }
         g = lerp(pa, pb, t);
     }
-    return 1.0 + (g - 1.0) * m.pattern_map.w;
+    return 1.0 + (g - 1.0) * frame.media.pattern_map.w;
 }
 
 // What of the sun reaches a point through the bodies of media.
@@ -179,20 +178,20 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     r.beam = float3(1.0);
     r.down = float3(0.0);
     r.toward = sun;
-    Media_Frame m = frame.media;
-    uint count = m.counts.x;
+    uint count = frame.media.counts.x;
     if (count == 0u) return r;
     // The body that holds the point: the first in priority order.
     int held = -1;
     float depth = 0.0; // of the point under the top of that body
-    int band = int(m.counts.z) - 1;
+    int band = int(frame.media.counts.z) - 1;
     float band_top = 0.0;
     float3 band_normal = float3(0.0, 1.0, 0.0);
-    bool banded = band >= 0 && abs(position.y - m.bodies[band].surface.x) <= m.band.w && media_band_at(position.xz, band_top, band_normal);
+    bool reached = band >= 0 && abs(position.y - frame.media.bodies[band].surface.x) <= frame.media.band.w;
+    bool banded = reached && media_band_at(position.xz, band_top, band_normal);
     // Out of the band, its body's mean surface.
-    if (!banded && band >= 0) band_top = m.bodies[band].surface.x;
+    if (!banded && band >= 0) band_top = frame.media.bodies[band].surface.x;
     for (uint i = 0u; i < count; i++) {
-        Media_Body b = m.bodies[i];
+        Media_Body b = frame.media.bodies[i];
         float top = int(i) == band ? band_top : b.surface.x;
         float2 span = media_span(b, top, position, float3(0.0, 1.0, 0.0));
         if (span.x <= 0.0 && span.y > 0.0) {
@@ -203,10 +202,10 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     }
     if (held < 0) return r;
     // Bent by the top of the body, or of the first wet body over a dry room.
-    float ior = m.bodies[held].surface.w;
-    for (uint i = 0u; i < count && !(ior > 0.0); i++) ior = m.bodies[i].surface.w;
+    float ior = frame.media.bodies[held].surface.w;
+    for (uint i = 0u; i < count && !(ior > 0.0); i++) ior = frame.media.bodies[i].surface.w;
     if (!(sun.y > 0.0) || !(ior > 0.0)) {
-        r.beam = float3(media_dry(m.bodies[held]) ? 1.0 : 0.0);
+        r.beam = float3(media_dry(frame.media.bodies[held]) ? 1.0 : 0.0);
         return r;
     }
     float3 toward = -refract(-sun, float3(0.0, 1.0, 0.0), 1.0 / ior);
@@ -221,15 +220,22 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
             band_normal = normal;
         }
     }
+    // The way through each body, once; the walk below reads them.
+    float2 spans[MEDIA_BODIES];
+    [unroll] for (uint i = 0u; i < MEDIA_BODIES; i++) {
+        spans[i] = float2(0.0);
+        if (i < count) spans[i] = media_span(frame.media.bodies[i], int(i) == band ? band_top : frame.media.bodies[i].surface.x, position, toward);
+    }
     float3 optical = 0.0, diffuse = 0.0;
     float entering = 1.0;
     float at = 0.0;
     int left = -1; // the last wet body the way leaves
     for (uint step = 0u; step <= count * 2u; step++) {
         float end = FLT_MAX;
-        for (uint i = 0u; i < count; i++) {
-            Media_Body b = m.bodies[i];
-            float2 span = media_span(b, int(i) == band ? band_top : b.surface.x, position, toward);
+        [unroll] for (uint i = 0u; i < MEDIA_BODIES; i++) {
+            if (i >= count) break;
+            Media_Body b = frame.media.bodies[i];
+            float2 span = spans[i];
             if (span.y <= max(span.x, at) || span.x >= end) continue;
             if (span.x > at) {
                 end = span.x;
@@ -253,17 +259,20 @@ Sun_Through sun_through(float3 position, bool patterned = true) {
     r.beam = entering * kept;
     // What comes down around: only where the point is in the water, which
     // scatters it there; a dry room keeps what its walls and windows let in.
-    if (!media_dry(m.bodies[held])) r.down = entering * max(exp(-diffuse * toward.y) - kept, 0.0);
-    int patterned_body = int(m.counts.y) - 1;
+    if (!media_dry(frame.media.bodies[held])) r.down = entering * max(exp(-diffuse * toward.y) - kept, 0.0);
+    int patterned_body = int(frame.media.counts.y) - 1;
     if (patterned && left >= 0 && left == patterned_body) {
-        float under = (left == band ? band_top : m.bodies[left].surface.x) - position.y;
+        float under = (left == band ? band_top : frame.media.bodies[left].surface.x) - position.y;
         r.beam *= media_pattern(position.xz + toward.xz * (under / rise), under);
     }
     // From the surface down MEDIA_SURFACE_FADE, from all of it to what the
     // way lets through: the sheet of the water, a little off the surface the
-    // light sees, and what crosses the surface stay steady.
-    if (!media_dry(m.bodies[held])) {
-        float fade = saturate(depth / MEDIA_SURFACE_FADE);
+    // light sees, and what crosses the surface stay steady. Past the map of
+    // the band but within the reach of its waves the surface over the point is
+    // anywhere in that reach (the sheet far away is in it): over that reach.
+    if (!media_dry(frame.media.bodies[held])) {
+        bool unknown = reached && !banded && held == band;
+        float fade = saturate(depth / (unknown ? max(frame.media.band.w, MEDIA_SURFACE_FADE) : MEDIA_SURFACE_FADE));
         r.beam = lerp(float3(1.0), r.beam, fade);
         r.down *= fade;
     }

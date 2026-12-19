@@ -57,7 +57,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     bool probes = frame.debug_view == DEBUG_PROBES;
     bool gathered = !probes && params.gathered != 0u;
     Light_Points points = light_points(p, pixel.position, g, depth, int(max(params.scale, 1u)), gathered);
-    Indirect light = compose_indirect(p, g, s, gathered, points.around, probes);
+    Indirect light = compose_indirect(p, depth, g, s, gathered, points.around, probes);
     Air_Between air;
     float3 color = compose_surface(uv, pixel, g, s, direct, light, air);
     if (!MIRAI_NO_SUBSURFACE) {

@@ -259,7 +259,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 direct = filter_light(pixel, s, g.normal, points.local.rgb, saturate(points.local.a), sun, sun_contact, scatter, lambert, visible);
     out_marks[p] = points.changed ? 1.0 : 0.0;
 #ifdef MIRAI_SHADE
-    Indirect light = compose_indirect(p, g, s, gathered, points.around, false);
+    Indirect light = compose_indirect(p, depth, g, s, gathered, points.around, false);
     Air_Between air;
     out_light[p] = float4(compose_surface(uv, pixel, g, s, direct, light, air), 1.0);
 #else

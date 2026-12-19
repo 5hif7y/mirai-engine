@@ -20,7 +20,7 @@ float3 compose_background(int2 p, float2 uv) {
 
 // Contact has every lobe. Without it read the probe volume once here, or the
 // sky where there is no volume. The probe inspection asks for diffuse alone.
-Indirect compose_indirect(int2 p, Gbuffer_Pixel g, Shading s, bool gathered, Indirect around, bool probes) {
+Indirect compose_indirect(int2 p, float depth, Gbuffer_Pixel g, Shading s, bool gathered, Indirect around, bool probes) {
     if (gathered) {
         around.occlusion = g.occlusion;
         if (s.coat <= 0.0) around.coat_radiance = float3(0.0);
@@ -29,7 +29,7 @@ Indirect compose_indirect(int2 p, Gbuffer_Pixel g, Shading s, bool gathered, Ind
     bool given = !probes && (frame.flags & (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN)) == (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN);
     uint wants = probes ? INDIRECT_DIFFUSE | INDIRECT_NO_BACK
         : (s.coat > 0.0 ? INDIRECT_COAT : 0u) | INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE);
-    Indirect light = indirect_lobes(s.position, s.normal, s.view, s, wants, g.occlusion);
+    Indirect light = indirect_lobes(s.position - pixel_rest(p, depth), s.normal, s.view, s, wants, g.occlusion);
     if (given) light.irradiance = indirect_input.Load(int3(p, 0)).rgb * frame.indirect;
     return light;
 }

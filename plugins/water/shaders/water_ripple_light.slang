@@ -1,7 +1,7 @@
 #ifndef WATER_RIPPLE_LIGHT_SLANG
 #define WATER_RIPPLE_LIGHT_SLANG
-// The ripples the bodies make where the light of the sun crosses them (water_light.comp, and their focus
-// for the shafts in water_ripple_caustics.comp), after water.slang under WATER_STAGE.
+// The ripples the bodies make where the light of the sun crosses them: their focus at the depths of the
+// caustic pattern (water_ripple_caustics.comp), after water.slang under WATER_STAGE.
 
 // The heights of the ripples the bodies make on the body that has them (Water_Body.ripples), row by row from
 // the lowest cell of their grid; one value for none.
@@ -88,16 +88,5 @@ float ripple_focus(Water_Body b, float2 crossed, float under, float ior) {
     // Both floored alike: a flat grid (both the same) changes nothing, whatever the waves focus.
     float floor_area = 1e-3 * step * step;
     return clamp(max(area_waves, floor_area) / max(area_both, floor_area), 0.0, WATER_RIPPLE_FOCUS);
-}
-
-
-// Of the normal where the sun crosses, tilted by the slope of the ripples there; as it is without ripples, or
-// with WATER_LIGHT_UNRIPPLED.
-float3 ripple_normal(Water_Body b, float2 crossed, float3 normal) {
-    if (!(b.ripples.x > 0.5) || !(b.ripples.y > 0.0) || (water.flags & WATER_LIGHT_UNRIPPLED) != 0u) return normal;
-    float cell = b.ripples.y;
-    float2 at = (crossed - b.ripples.zw) / cell;
-    float2 slope = ripple_slope(at, cell);
-    return normalize(float3(normal.x - slope.x * normal.y, normal.y, normal.z - slope.y * normal.y));
 }
 #endif

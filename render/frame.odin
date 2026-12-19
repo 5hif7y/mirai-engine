@@ -664,6 +664,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // What the extensions asked of this frame lasts for it alone.
     defer {
         r.node_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.media_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
         r.antialiasing_offered_count=r.antialiasing_count
@@ -1154,6 +1155,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	}
 	f.origin = origin_cells(r.origin)
 	f.ground, f.ground_table = ground_frame(r)
+	f.media = media_frame(r)
 	f.scene_box = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
 	if !p.view.has_previous {p.view.prev_view_proj, p.view.prev_depth_plane, p.view.prev_eye = unjittered, f.depth_plane, camera.position}
 	f.prev_view_proj, f.prev_depth_plane = p.view.prev_view_proj, p.view.prev_depth_plane

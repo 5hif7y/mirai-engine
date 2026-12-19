@@ -27,8 +27,9 @@ import mm "mirai:std/math"
 // Volumetric fog setting of the graphics gives in pixels of the render
 // resolution, not how many lights there are.
 // Other plugins add media of their own to a frame (Fog_Media): the water
-// under a surface, which takes the light of the sun that crosses it, and the
-// dry boxes that take it out.
+// under a surface and the dry boxes that take it out. What of the sun reaches
+// a point of a medium through them is what the bodies of media of the frame
+// let through (render.frame_media), as for every surface.
 
 CAPACITY :: 16      // volumes a frame takes
 HISTORY :: f32(0.9)   // the weight of what the frames before found, in each frame
@@ -81,11 +82,10 @@ Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
     medium:[4]f32, // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    carve:[4]f32,  // x priority, y CARVE_* bits, z the most of shade.rgb (over 0: it takes of the sun), w the index of the surface over it (0 none)
-    glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w of shade, what diffuse light coming down takes (0: as the sun)
-    shade:[4]f32,  // rgb 1/m it takes of each colour of the light of the sun that crosses it; w the height of the still surface over it (CARVE_SURFACE)
-    start:[4]f32,  // x metres from the eye where its medium begins (Fog_Volume.start_distance); y of the light of the sky, the share its surface lets in (1 without one)
-    light:[4]f32,  // of the sun this frame: xyz toward it at a point inside, bent by the surface over it; w the share that surface lets in (1 without one)
+    carve:[4]f32,  // x priority, y CARVE_* bits, z the most of shade.rgb (over 0: its glass takes each colour by shade), w 0
+    glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
+    shade:[4]f32,  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
+    start:[4]f32,  // x metres from the eye where its medium begins (Fog_Volume.start_distance); yzw 0
     cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of its wisps at the origin of the render now
     within:[WISP_OCTAVES][4]f32, // xyz where in that cell, 0 to 1
 }
@@ -95,32 +95,16 @@ Gpu_Volume :: struct {
 @(private) CARVE_CARVED :: 2
 @(private) CARVE_SUN_ONLY :: 4
 @(private) CARVE_GLASS :: 8
-@(private) CARVE_SURFACE :: 64   // shade.w is the still surface over it, where the light of the sun enters
 
 // The volumes of the frame for its shaders, whose places are relative to the
 // origin the renderer draws from: built in the world, they move by it. The
 // layers of the wisps of each, where they are at the time of the frame.
-// Of the sun of a frame, what a volume lets reach its inside: toward the sun bent by a still surface over it
-// (Snell, Tessendorf eq. 56-60) and the share that surface lets in (eq. 61-62), none of a sun at or under the
-// horizon; without a surface the sun unbent and whole. Once a frame, for the shaders to read.
 @(private)
-sun_into :: proc "contextless" (v:Gpu_Volume,sun:[3]f32) -> [4]f32 {
-    n:=v.carve.w
-    if !(n>1) {return {sun.x,sun.y,sun.z,1}}
-    way:=sun
-    if bent:=linalg.refract(-sun,[3]f32{0,1,0},1/n);bent.y<0 {way=-bent}
-    share:f32=sun.y>0?1-mm.fresnel_dielectric(sun.y,n):0
-    return {way.x,way.y,way.z,share}
-}
-
-@(private)
-volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin,sun:[3]f32) -> (volumes:[CAPACITY]Gpu_Volume) {
+volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin:[3]f32) -> (volumes:[CAPACITY]Gpu_Volume) {
     for v,i in state.volumes[:state.count] {
         volumes[i]=v
         volumes[i].volume=volume.gpu_volume_relative(v.volume,origin)
         volumes[i].params.w=render.origin_point({0,v.params.w,0},origin).y
-        if u32(v.carve.y)&CARVE_SURFACE!=0 {volumes[i].shade.w=render.origin_point({0,v.shade.w,0},origin).y}
-        volumes[i].light=sun_into(v,sun)
         if v.params.x>0 {
             for k in 0..<WISP_OCTAVES {
                 volumes[i].cells[k],volumes[i].within[k]=wisp_lattice(state.drift[i],1/f64(v.params.x),k,origin,state.time)
@@ -129,7 +113,7 @@ volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin,sun:[3]f32) -> (vo
     }
     return
 }
-#assert(size_of(Gpu_Volume)==288)
+#assert(size_of(Gpu_Volume)==272)
 
 // Where layer k of the wisps of a volume is at the origin of the render at a
 // time, in cells of the layer: a place of the world p is in the layer at
@@ -152,8 +136,7 @@ wisp_lattice :: proc "contextless" (drift:[3]f32,wisp_size:f64,k:int,origin:[3]f
 
 // A medium another plugin adds to a frame, before fog_render: a box of the
 // world, which adds to the volumes of the world. A dry box holds no medium:
-// it takes out of itself the media that carve and have a lower priority, and
-// their shade.
+// it takes out of itself the media that carve and have a lower priority.
 Medium :: struct {
     box:mm.Transform,  // the box, whose sides are its scale
     density:f32,       // 1/m, of the light that crosses a metre of it, about the share it stops
@@ -163,64 +146,8 @@ Medium :: struct {
     dry:bool,
     carved:bool,       // dry boxes of higher priority take it out
     sun_only:bool,     // the sun alone lights it, in shafts: the light around it is drawn by the plugin that adds it
-    shade:[3]f32,      // 1/m it takes of each colour of the light of the sun that crosses it: the medium in it is darker deeper
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
-    top_ior:f32,       // over 1: the index of a still surface over it, which reflects of the light of the sun that enters it as Fresnel says (with shade) and bends it (Snell): the sun goes down it refracted
-    surface:f32,       // with top_ior: the height of that surface (world y), where the light of the sun enters, above the box when the box keeps under waves; not finite: the top of the box
-    diffuse_share:f32, // of shade, what it takes of diffuse light coming down (K / c); 0: as of the sun
-    pattern:Sun_Pattern, // the light of the sun in it is gathered and spread as this says; of the first medium of a frame that has one
-}
-
-// How a surface over a medium gathers and spreads the light of the sun in it, at depths under the surface
-// (caustics; Tessendorf §7.2.2: the shafts of the sun under water are the light scattered out of the same
-// focused beams): a texture of the frame of another plugin, one layer a depth, which repeats across the world
-// every `side` metres. The sun crosses the still surface, bent by its index, and lights a point as the
-// texture says where it crossed, at the depth of the point.
-Sun_Pattern :: struct {
-    texture:render.Pass_Texture_Desc, // R16 floats in layers, square (as the world repeats it), of a resource the fog reads; resource None: none
-    depths:[SUN_PATTERN_LAYERS]f32,   // m under the surface of each layer, deeper each
-    side:f32,    // m of the world across one repeat of the texture, anchored at the origin of the world
-    surface:f32, // y of the still surface in the world
-    ior:f32,     // of the surface
-    local:render.Pass_Texture_Desc, // R16 floats, one layer a depth as texture: what scales it over a square of the world, as ripples there focus it; resource None: none
-    local_low:[2]f64,               // m: x and z of the lowest corner of that square in the world
-    local_side:f32,                 // m across it
-    strength:f32, // how much it changes the light of the sun: by 1 + (pattern - 1) strength
-    // Patches of `patches` m of the world choose between it and a second reading turned by the angle of a
-    // 3-4-5 triangle (fog_pattern.slang), whose grid it shares every 5 repeats; 0: one reading.
-    patches:f32,
-}
-
-SUN_PATTERN_LAYERS :: 5
-
-// Whether a medium's sun pattern can light it: a square texture of some layers over a repeat of the world.
-sun_pattern_usable :: proc "contextless" (p:Sun_Pattern) -> bool {
-    return p.texture.resource!=.None && p.texture.width>0 && p.texture.width==p.texture.height && p.side>0
-}
-
-// Of a sun pattern, what the light of the fog reads it by from the origin of the render (Gpu_Params).
-@(private)
-pattern_params :: proc "contextless" (p:Sun_Pattern,origin,sun:[3]f32) -> (at,depths,more,varied,look,crossing:[4]f32) {
-    texels:=f32(p.texture.width)
-    // The texel of the origin of the render: where the world repeats the texture, in f64.
-    x,z:=f64(origin.x)/f64(p.side),f64(origin.z)/f64(p.side)
-    at={texels/p.side,f32(x-math.floor(x))*texels,f32(z-math.floor(z))*texels,render.origin_point({0,p.surface,0},origin).y}
-    depths={p.depths[0],p.depths[1],p.depths[2],p.depths[3]}
-    more={p.depths[4],p.ior,f32(max(p.texture.layers,1)),-1}
-    // Of the second reading: the texel of the origin where the turned grid repeats (5 repeats), and the origin
-    // in turns of the patches.
-    if p.patches>0 {
-        tx,tz:=x/5,z/5
-        px,pz:=f64(origin.x)/f64(p.patches),f64(origin.z)/f64(p.patches)
-        varied={f32(tx-math.floor(tx))*5*texels,f32(tz-math.floor(tz))*5*texels,f32(px-math.floor(px)),f32(pz-math.floor(pz))}
-    }
-    look={p.strength,0,0,0}
-    // Where the sun that reaches a point crossed the still surface: back along it, bent by the surface (Snell,
-    // Tessendorf eq. 56-58), in metres of x and z for each metre under the surface.
-    down:=linalg.refract(-sun,[3]f32{0,1,0},1/max(p.ior,1))
-    rise:=max(-down.y,0.2)
-    crossing={-down.x/rise,-down.z/rise,texels,f32(max(p.local.layers,1))}
-    return
+    shade:[3]f32,      // with glass: 1/m that glass takes of each colour of the light that crosses it on its way to the eye
 }
 
 // fog.slang Fog_Params.
@@ -233,22 +160,15 @@ Gpu_Params :: struct {
     history:f32, // of a cell lit by its turn
     turns:u32,   // a cell whose light nothing changed is lit one frame in this many
     dry:u32,     // bit per dry box in the frame
-    shade:u32,   // bit per volume that attenuates or refracts sunlight
     far:u32,     // slices past the grid
     reach:f32,   // metres along the view where the last of them begins
     side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
     glass:u32,         // bit per volume whose surface absorbs the background
     history_frame:f32, // of a cell lit every frame (HISTORY)
-    pattern_map:[4]f32,    // x texels of the sun pattern a metre, y and z the texel of the origin of the render, w y of its surface there
-    pattern_depths:[4]f32, // m under the surface of its layers 0 to 3
-    pattern_more:[4]f32,   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
-    pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none), w m of the patches of its second reading (0 none)
-    pattern_varied:[4]f32, // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
-    pattern_look:[4]f32,   // x strength; yzw none
-    pattern_crossing:[4]f32, // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w layers of its local texture
+    pad0:u32,
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==176+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==64+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
 @(storage,life="host")
@@ -260,19 +180,16 @@ Fog_Gpu :: struct {
     turns:u32,
     time:f64,   // seconds of the world the frame shows
     dry:u32,    // bit per dry box in the frame
-    shade:u32,  // bit per volume that attenuates or refracts sunlight
     outlines:volume.Gpu_Outlines,
-    pattern:Sun_Pattern, // of the medium pattern_volume
-    pattern_volume:i32,  // the volume whose sun pattern lights it; -1 none
     textures:[Fog_Texture]render.Render_Resource, // of this frame (render.resource_declare)
 }
 
 // The textures the fog keeps in each view besides the media of the view.
 @(private)
-Fog_Texture :: enum u8 {Far, Reach, Light, Medium, No_Pattern}
+Fog_Texture :: enum u8 {Far, Reach, Light, Medium}
 
 @(private)
-FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium",.No_Pattern="fog no sun pattern"}
+FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium"}
 
 // The media other plugins add to the frame.
 @(storage,queue)
@@ -290,8 +207,7 @@ fog_render :: proc(
     time:core.Time,frame:core.Frame_Time,
 ) {
     zones:=volume.Where{places,worlds,parents,sections,splines}
-    state.count,state.dry,state.shade,state.outlines.count=0,0,0,{}
-    state.pattern,state.pattern_volume={},-1
+    state.count,state.dry,state.outlines.count=0,0,{}
     state.turns=settings.turns==.Every_Fourth?4:1
     added:=core.take(&media.queue)
     if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {return}
@@ -363,17 +279,9 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
     always:=[?]render.Render_Use{
         {resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Shadow_Atlas},{resource=.Media,access=.Write},
         {resource=t[.Far],access=.Write},{resource=t[.Far],previous=true},{resource=t[.Reach],access=.Write},
-        {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},{resource=t[.No_Pattern],access=.Write},
+        {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},
     }
-    uses:[render.RENDER_USE_CAPACITY]render.Render_Use
-    count:=copy(uses[:],always[:])
-    // The sun pattern another plugin writes before, and what scales it.
-    if state.pattern_volume>=0 {
-        for texture in ([]render.Render_Resource{state.pattern.texture.resource,state.pattern.local.resource}) {
-            if texture!=.None {uses[count]={resource=texture};count+=1}
-        }
-    }
-    render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=uses[:count],record=fog_record,user=state})
+    render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=always[:],record=fog_record,user=state})
 }
 
 // A medium into the frame, a box that adds to what is there; false when the
@@ -389,29 +297,17 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         local:=[3]f32{f32(corner&1),f32(corner>>1&1),f32(corner>>2&1)}-0.5
         low=min(low,mm.transform_point(medium.box,local).y)
     }
-    shade:=medium.dry?[3]f32{}:linalg.max(medium.shade,0)
-    top:=medium.dry || !(medium.top_ior>1) || !(medium.top_ior<1e6)?0:medium.top_ior
+    shade:=medium.dry || !medium.glass?[3]f32{}:linalg.max(medium.shade,0)
     bits:=(medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)
-    finite:=medium.surface-medium.surface==0 // else the light enters at the top of the box
-    surface:=finite?medium.surface:0
-    if top>1 && finite {bits|=CARVE_SURFACE}
     state.drift[state.count]={}
     state.volumes[state.count]={
         volume=volume.gpu_volume(volume.box({0.5,0.5,0.5}),medium.box,{mode=.Add}),
         medium={color.r*density,color.g*density,color.b*density,density},
         params={0,clamp(medium.anisotropy,-0.95,0.95),0,low},
-        carve={f32(medium.priority),f32(bits),medium.dry?0:max(shade.r,shade.g,shade.b),top},
-        glow={0,0,0,medium.dry?0:max(medium.diffuse_share,0)},
-        shade={shade.r,shade.g,shade.b,top>1?surface:0},
-        start={0,top>1?mm.fresnel_diffuse_transmittance(top):1,0,0},
-    }
-    // A pattern repeats over a square of the world, read by texels of its width both ways: one that is not
-    // square has no place in it, and lights nothing.
-    if !medium.dry && sun_pattern_usable(medium.pattern) && state.pattern_volume<0 {
-        state.pattern,state.pattern_volume=medium.pattern,i32(state.count)
+        carve={f32(medium.priority),f32(bits),max(shade.r,shade.g,shade.b),0},
+        shade={shade.r,shade.g,shade.b,0},
     }
     if medium.dry {state.dry|=1<<u32(state.count)}
-    if max(shade.r,shade.g,shade.b)>0 || top>1 {state.shade|=1<<u32(state.count)}
     state.count+=1
     return true
 }
@@ -429,7 +325,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     seen:=render.Pass_Texture_Desc{resource=.Media,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
     far:=render.Pass_Texture_Desc{resource=t[.Far],format=.R32_Float,width=grid.x,height=grid.y,history=true}
     reach:=render.Pass_Texture_Desc{resource=t[.Reach],format=.R32_Float,width=grid.x,height=grid.y}
-    params:=Gpu_Params{grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,history=math.pow(HISTORY,f32(state.turns)),turns=state.turns,dry=state.dry,shade=state.shade,far=media.cells.w,reach=media.reach,side=u32(pass.glass),history_frame=HISTORY,outlines=state.outlines}
+    params:=Gpu_Params{grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,history=math.pow(HISTORY,f32(state.turns)),turns=state.turns,dry=state.dry,far=media.cells.w,reach=media.reach,side=u32(pass.glass),history_frame=HISTORY,outlines=state.outlines}
     // In front of glass the grid of the view is lit already: the fog from the eye to the glass goes over it.
     if pass.glass==.Front {
         fog_apply(pass,state,&params,seen)
@@ -466,26 +362,11 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_resource(pass,4,medium.resource)
     if !render.pass_resource(pass,9,far.resource,previous=true) {return}
     params.kept=kept && depth_kept?1:0
-    // The sun pattern of a medium, or a texture of two layers that nothing reads.
-    params.pattern_more.w=-1
-    none:=render.Pass_Texture_Desc{resource=t[.No_Pattern],format=.R16_Float,width=1,height=1,layers=2}
-    if state.pattern_volume>=0 && render.pass_resource(pass,7,state.pattern.texture.resource) {
-        params.pattern_map,params.pattern_depths,params.pattern_more,params.pattern_varied,params.pattern_look,params.pattern_crossing=pattern_params(state.pattern,pass.origin,pass.sun_direction)
-        params.pattern_more.w=f32(state.pattern_volume)
-    } else {
-        if ok,_:=render.pass_texture_shape(pass,none);!ok || !render.pass_resource(pass,7,none.resource) {return}
-    }
-    // What scales the pattern over a square, or the same texture of two layers that nothing reads.
-    p:=&state.pattern
-    if state.pattern_volume>=0 && p.local.resource!=.None && p.local_side>0 && render.pass_resource(pass,8,p.local.resource) {
-        params.pattern_local={f32(p.local_low.x-f64(pass.origin.x)),f32(p.local_low.y-f64(pass.origin.z)),p.local_side,0}
-    } else if ok,_:=render.pass_texture_shape(pass,none);!ok || !render.pass_resource(pass,8,none.resource) {return}
-    if state.pattern_volume>=0 {params.pattern_local.w=max(p.patches,0)}
     render.pass_timestamp(pass,"fog light")
     render.pass_resource(pass,5,.Shadow_Atlas)
     render.pass_resource(pass,6,.Opaque_Depth)
     render.pass_pipeline(pass,state.pipelines[2])
-    volumes:=volumes_relative(state,pass.origin,pass.sun_direction)
+    volumes:=volumes_relative(state,pass.origin)
     for &v,i in volumes[:state.count] {
         if u32(v.carve.y)&CARVE_GLASS!=0 {params.glass|=1<<u32(i)}
     }

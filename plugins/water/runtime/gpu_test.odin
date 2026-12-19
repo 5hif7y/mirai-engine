@@ -1117,11 +1117,13 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	frame := proc(t: ^testing.T, f: ^Gpu_Fixture, light: Frame_Light, shown: []gpu.Instance_Desc, settings: Water_Settings) -> (pixels: []u8, ok: bool) {
 		camera := gpu.Camera{position = {-11.8, 26, -2.36}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 		view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
-		for _ in 0 ..< 4 {
+		for i in 0 ..< 4 {
 			clear(&f.app.extras.instances)
 			core.queue_clear(&f.media.queue)
 			phys.test_step(&f.world.physics, &f.host, 0)
 			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
+			// The pipelines of the light under the water, ready from the next frame.
+			if i == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, ..shown)

@@ -4,19 +4,9 @@
 #ifndef MIRAI_PROBE_LIGHT_SLANG
 #define MIRAI_PROBE_LIGHT_SLANG
 #include "scene.slang"
-#if defined(MIRAI_HOOK_PROBES) || defined(MIRAI_HOOK_MEDIUM)
+#ifdef MIRAI_HOOK_PROBES
 #include <extension_probes.slang>
 #endif
-
-// A segment already known to be visible, measured in metres. The sky is
-// the limiting case of an unbounded path.
-float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bool ambient = false) {
-#ifdef MIRAI_HOOK_MEDIUM
-    return mirai_medium_through(origin, direction, reach, ambient);
-#else
-    return float3(1.0);
-#endif
-}
 
 // Irradiance (in Lambert-normalized radiance units) arriving around each
 // direction a surface point wants, from the probe volume, or zero when no

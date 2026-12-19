@@ -231,16 +231,20 @@ float3 light_response(Shading s, float3 direction, float distance = 0.0, float r
 #endif
 }
 
-// What the sun sends from a surface towards its eye with nothing in its way, share of
-// it (the light a pass takes of the sun); a surface without a normal takes it whole.
+#include "sun_through.slang"
+
+// What the sun sends from a surface towards its eye with nothing but the
+// bodies of media in its way (sun_through), share of it (the light a pass
+// takes of the sun); a surface without a normal takes it whole.
 float3 sun_radiance(Shading s, float share, float3 sunlight) {
     if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
     float cosine = dot(s.normal, s.normal) > 0.5 ? dot(s.normal, frame.sun_direction.xyz) : 1.0;
     if (cosine <= 0.0) return float3(0.0);
     return sunlight * (cosine * share) * light_response(s, frame.sun_direction.xyz);
 }
-float3 sun_radiance(Shading s, float share = 1.0) {
-    return sun_radiance(s, share, sun_light(s.position));
+float3 sun_radiance(Shading s, float share = 1.0, bool patterned = true) {
+    if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
+    return sun_radiance(s, share, sun_light(s.position) * sun_through(s.position, patterned).beam);
 }
 
 // The illuminance of the sun above the air, render units: sun_color is the

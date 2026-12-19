@@ -20,22 +20,15 @@ Fog_Params :: struct {
     history:f32,
     turns:u32,
     dry:u32,
-    shade:u32,
     far:u32,
     reach:f32,
     side:u32,
     glass:u32,
     history_frame:f32,
-    pattern_map:[4]f32,
-    pattern_depths:[4]f32,
-    pattern_more:[4]f32,
-    pattern_local:[4]f32,
-    pattern_varied:[4]f32,
-    pattern_look:[4]f32,
-    pattern_crossing:[4]f32,
+    pad0:u32,
     outlines:Gpu_Outlines,
 }
-#assert(size_of(Fog_Params)==704)
+#assert(size_of(Fog_Params)==592)
 #assert(offset_of(Fog_Params,grid)==0)
 #assert(offset_of(Fog_Params,kept)==16)
 #assert(offset_of(Fog_Params,distance)==20)
@@ -43,20 +36,13 @@ Fog_Params :: struct {
 #assert(offset_of(Fog_Params,history)==28)
 #assert(offset_of(Fog_Params,turns)==32)
 #assert(offset_of(Fog_Params,dry)==36)
-#assert(offset_of(Fog_Params,shade)==40)
-#assert(offset_of(Fog_Params,far)==44)
-#assert(offset_of(Fog_Params,reach)==48)
-#assert(offset_of(Fog_Params,side)==52)
-#assert(offset_of(Fog_Params,glass)==56)
-#assert(offset_of(Fog_Params,history_frame)==60)
-#assert(offset_of(Fog_Params,pattern_map)==64)
-#assert(offset_of(Fog_Params,pattern_depths)==80)
-#assert(offset_of(Fog_Params,pattern_more)==96)
-#assert(offset_of(Fog_Params,pattern_local)==112)
-#assert(offset_of(Fog_Params,pattern_varied)==128)
-#assert(offset_of(Fog_Params,pattern_look)==144)
-#assert(offset_of(Fog_Params,pattern_crossing)==160)
-#assert(offset_of(Fog_Params,outlines)==176)
+#assert(offset_of(Fog_Params,far)==40)
+#assert(offset_of(Fog_Params,reach)==44)
+#assert(offset_of(Fog_Params,side)==48)
+#assert(offset_of(Fog_Params,glass)==52)
+#assert(offset_of(Fog_Params,history_frame)==56)
+#assert(offset_of(Fog_Params,pad0)==60)
+#assert(offset_of(Fog_Params,outlines)==64)
 
 Gpu_Volume :: struct {
     to_local:[3][4]f32,
@@ -76,11 +62,10 @@ Fog_Volume :: struct {
     glow:[4]f32,
     shade:[4]f32,
     start:[4]f32,
-    light:[4]f32,
     cells:[3][4]i32,
     within:[3][4]f32,
 }
-#assert(size_of(Fog_Volume)==288)
+#assert(size_of(Fog_Volume)==272)
 #assert(offset_of(Fog_Volume,volume)==0)
 #assert(offset_of(Fog_Volume,medium)==80)
 #assert(offset_of(Fog_Volume,params)==96)
@@ -88,9 +73,8 @@ Fog_Volume :: struct {
 #assert(offset_of(Fog_Volume,glow)==128)
 #assert(offset_of(Fog_Volume,shade)==144)
 #assert(offset_of(Fog_Volume,start)==160)
-#assert(offset_of(Fog_Volume,light)==176)
-#assert(offset_of(Fog_Volume,cells)==192)
-#assert(offset_of(Fog_Volume,within)==240)
+#assert(offset_of(Fog_Volume,cells)==176)
+#assert(offset_of(Fog_Volume,within)==224)
 
 // fog_apply.comp.slang
 fog_apply_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
@@ -134,8 +118,6 @@ SLOT_FOG_LIGHT_COLUMN_REACH :: 3 // Texture2D
 SLOT_FOG_LIGHT_MEDIUM_NOW :: 4 // RWTexture3D
 SLOT_FOG_LIGHT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_LIGHT_LINEAR_DEPTH :: 6 // Texture2D
-SLOT_FOG_LIGHT_SUN_PATTERN :: 7 // Texture2D
-SLOT_FOG_LIGHT_SUN_LOCAL :: 8 // Texture2D
 SLOT_FOG_LIGHT_DEPTH_BEFORE :: 9 // Texture2D
 
 // fog_reach.comp.slang

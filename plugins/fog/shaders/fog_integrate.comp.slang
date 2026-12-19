@@ -50,8 +50,10 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
     float3 sun_dir = frame.sun_direction.xyz;
     bool sun_on = frame.sun_direction.w > 0.5;
     float3 middle = 0.5 * (a + b);
-    float3 sun = sun_on ? media_sun_light(middle) * fog_shade_sun(middle, DRY_NONE) * through : float3(0.0);
-    float3 ambient = around * fog_shade_sky(middle, DRY_NONE);
+    float3 sun = sun_on ? media_sun_light(middle) * through : float3(0.0);
+    // The probes hold the light around through the bodies of media; the sky that stands for them comes down
+    // through them to the middle of the slice.
+    float3 ambient = indirect_cached() ? around : media_ambient(middle, -eye_ray);
     float cosine = dot(eye_ray, sun_dir);
     float length = distance(a, b);
     float depth = 0.0;

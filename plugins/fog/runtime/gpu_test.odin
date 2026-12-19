@@ -287,7 +287,7 @@ fog_draws_nothing_for_volumes_that_stop_no_light :: proc(t: ^testing.T) {
 		{"a fog of the world by a dry box", {{box = box, priority = 1, dry = true}}, {{density = 0.05, color = {1, 1, 1}}}, true},
 	}
 	for c in cases {
-		f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
+		f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 		for fog in c.fogs {volume_gpu(&f.state, fog, volume.box({0.5, 0.5, 0.5}), box, nil)}
 		for medium in c.media {testing.expectf(t, medium_gpu(&f.state, medium), "%s: the medium goes into the frame", c.name)}
 		before := r.node_count
@@ -604,7 +604,7 @@ water_lights_follow_shadows_and_the_wet_path_to_the_eye :: proc(t: ^testing.T) {
 		beam.scattering, beam.shadowless = c.share, c.shadowless
 		gpu.scene_light_update(r, 0, beam)
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade = 0, 0, 0
+			f.state.count, f.state.dry = 0, 0
 			testing.expect(t, medium_gpu(&f.state, sea))
 			if c.dry {
 				testing.expect(t, medium_gpu(&f.state, room))
@@ -794,7 +794,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
 	run_view :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sea: Medium) -> (f1_grid, settled_grid: [][4]f32, f1_img, settled_img: Image, ok: bool) {
 		for frame in 0 ..< 24 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
+			f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 			if !testing.expect(t, medium_gpu(&f.state, sea)) {return}
 			fog_submit(&f.state, &f.app)
 			if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error) {return}
@@ -889,7 +889,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 		}
 		for step in 0 ..< 2 {
 			if step == 1 {testing.expect(t, gpu.scene_light_update(r, 0, side_beam))}
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
+			f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 			testing.expect(t, medium_gpu(&f.state, sea))
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(r, {camera = side_cam}), r.error)
@@ -1120,11 +1120,11 @@ fog_cells_no_dynamic_light_reaches_keep_their_light :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// The shafts of the sun in a medium under a surface of water (fog.Medium with top_ior): each colour fades by
-// its own shade; the sun goes down refracted, on a shorter way than unbent, so more of it reaches the cells;
-// and its way starts at the surface: one 2 m over the top of the box dims it as 2 m more of water would.
+// The shafts of the sun in a medium under a surface of water the frame publishes (render.frame_media): each
+// colour fades by the loss of the water; its way starts at the surface, so one 2 m higher dims it as 2 m more
+// of water would; with no water published the sun lights it whole.
 @(test)
-fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testing.T) {
+fog_shafts_under_a_surface_fade_by_colour_and_start_at_it :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
@@ -1134,130 +1134,38 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
 	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
 	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
-	grey := [3]f32{0.2, 0.2, 0.2}
-	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium) -> (sum: [3]f32) {
+	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, sea: []render.Media_Body) -> (sum: [3]f32) {
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
+			f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 			testing.expect(t, medium_gpu(&f.state, medium))
+			render.frame_media(&f.renderer, sea)
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
 		}
 		for cell in fog_grid_read(t, f) {sum += cell.rgb}
 		return
 	}
-	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = grey}
-	unbent := shafts(t, f, camera, water)
-	coloured := water
-	coloured.shade = {0.4, 0.1, 0.05}
-	tinted := shafts(t, f, camera, coloured)
-	bending := water
-	bending.top_ior, bending.surface = 1.333, 0
-	bent := shafts(t, f, camera, bending)
-	high := bending
-	high.surface = 2
-	deeper := shafts(t, f, camera, high)
-	testing.expectf(t, unbent.g > 0, "the sun lights the medium: %v", unbent)
-	testing.expectf(t, tinted.r / tinted.b < 0.5 * unbent.r / unbent.b, "red fades faster than blue: %v, grey %v", tinted, unbent)
-	testing.expectf(t, bent.g > 1.08 * unbent.g, "the sun bent down crosses less water: %v, unbent %v", bent.g, unbent.g)
-	testing.expectf(t, deeper.g < 0.8 * bent.g && deeper.g > 0.4 * bent.g, "from a surface 2 m higher it crosses more: %v, %v", deeper.g, bent.g)
+	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true}
+	grey := render.Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, plane = true, ior = 1.333, loss = {0.2, 0.2, 0.2}}
+	coloured := grey
+	coloured.loss = {0.4, 0.1, 0.05}
+	high := grey
+	high.still = 2
+	dry := shafts(t, f, camera, water, nil)
+	plain := shafts(t, f, camera, water, {grey})
+	tinted := shafts(t, f, camera, water, {coloured})
+	deeper := shafts(t, f, camera, water, {high})
+	testing.expectf(t, plain.g > 0 && plain.g < 0.8 * dry.g, "the water dims the sun that lights the medium: %v, without it %v", plain, dry)
+	testing.expectf(t, tinted.r / tinted.b < 0.5 * plain.r / plain.b, "red fades faster than blue: %v, grey %v", tinted, plain)
+	testing.expectf(t, deeper.g < 0.8 * plain.g && deeper.g > 0.4 * plain.g, "from a surface 2 m higher it crosses more: %v, %v", deeper.g, plain.g)
 	// The water dims both the light and its contribution to the phase. Even
 	// many attenuation lengths away, positive sunlight cannot darken a cell.
-	bending.glass, bending.anisotropy = true, 0.6
-	lit := shafts(t, f, camera, bending)
+	lit_water := water
+	lit_water.glass, lit_water.anisotropy, lit_water.shade = true, 0.6, {0.2, 0.2, 0.2}
+	lit := shafts(t, f, camera, lit_water, {grey})
 	least := f32(0)
 	for cell in fog_grid_read(t, f) {least = min(least, cell.r, cell.g, cell.b)}
 	testing.expectf(t, lit.g > 0 && least >= 0, "underwater light %v, darkest channel %v", lit, least)
-	expect_clean(t, f.device)
-}
-
-// A sun pattern a test fills: each layer one value (testdata/fog_pattern_fill_test.comp).
-@(private = "file")
-Pattern_Fill :: struct {
-	pipeline: render.Pipeline,
-	values:   [SUN_PATTERN_LAYERS]f32,
-	desc:     render.Pass_Texture_Desc, // of the texture it fills
-}
-
-@(private = "file")
-pattern_fill_desc :: proc(r: ^render.Renderer) -> render.Pass_Texture_Desc {
-	return {resource = render.resource_declare(r, "test sun pattern"), format = .R16_Float, width = 16, height = 16, layers = SUN_PATTERN_LAYERS}
-}
-
-@(private = "file")
-pattern_fill_record :: proc(pass: ^render.Pass, user: rawptr) {
-	fill := cast(^Pattern_Fill)user
-	if fill.pipeline == 0 || pass.glass == .Front {return}
-	if ok, _ := render.pass_texture_shape(pass, fill.desc); !ok || !render.pass_resource(pass, 0, fill.desc.resource) {return}
-	params := struct {
-		low, more: [4]f32,
-		texels:    u32,
-		pad:       [3]u32,
-	}{{fill.values[0], fill.values[1], fill.values[2], fill.values[3]}, {fill.values[4], 0, 0, 0}, 16, {}}
-	render.pass_pipeline(pass, fill.pipeline)
-	if !render.pass_params(pass, &params, size_of(params)) {return}
-	render.pass_dispatch(pass, 2, 2, SUN_PATTERN_LAYERS)
-}
-
-// The shafts of the sun under a surface take the sun pattern of their medium as the light under the water
-// takes its caustics: by 1 + (pattern - 1) strength, linear in the strength (none at 0); with a second
-// reading turned in patches, the same of a pattern the same everywhere; of one layer at every depth, that
-// layer, faded as it says.
-@(test)
-fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	r := &f.renderer
-	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -12, -6}, {200, 1, 200}), tint = {0, 0, 0}}}, true)
-	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
-	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
-	fill := Pattern_Fill{pipeline = render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"}), desc = pattern_fill_desc(r)}
-	if fill.pipeline == 0 {gpu.renderer_pipelines_wait(r)}
-	if !testing.expect(t, fill.pipeline != 0, "the fill pipeline is made") {return}
-	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill: ^Pattern_Fill, values: [SUN_PATTERN_LAYERS]f32) -> (sum: f32) {
-		fill.values = values
-		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
-			f.state.pattern, f.state.pattern_volume = {}, -1
-			testing.expect(t, medium_gpu(&f.state, medium))
-			testing.expect(t, render.frame_node(&f.renderer, {stage = .Lit, name = "pattern fill", uses = {{resource = fill.desc.resource, access = .Write}}, record = pattern_fill_record, user = fill}))
-			fog_submit(&f.state, &f.app)
-			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
-		}
-		for cell in fog_grid_read(t, f) {sum += cell.g}
-		return
-	}
-	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
-	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = {0.2, 0.2, 0.2}, top_ior = 1.333, surface = 0}
-	HALF :: [SUN_PATTERN_LAYERS]f32{0.5, 0.5, 0.5, 0.5, 0.5}
-	RISING :: [SUN_PATTERN_LAYERS]f32{0, 0.25, 0.5, 0.75, 1}
-	plain := shafts(t, f, camera, water, &fill, HALF)
-	with := proc(m: Medium, strength: f32, texture: render.Pass_Texture_Desc) -> Medium {
-		out := m
-		out.pattern = {texture = texture, depths = {1, 2, 4, 8, 16}, side = 4, surface = 0, ior = 1.333, strength = strength}
-		return out
-	}
-	none := shafts(t, f, camera, with(water, 0, fill.desc), &fill, HALF)
-	whole := shafts(t, f, camera, with(water, 1, fill.desc), &fill, HALF)
-	half := shafts(t, f, camera, with(water, 0.5, fill.desc), &fill, HALF)
-	testing.expectf(t, plain > 0, "the sun lights the medium: %v", plain)
-	testing.expectf(t, abs(none - plain) < 0.01 * plain, "a pattern of strength 0 changes nothing: %v, without it %v", none, plain)
-	testing.expectf(t, whole < 0.75 * plain && whole > 0.4 * plain, "a pattern of 0.5 dims the shafts towards half: %v of %v", whole, plain)
-	testing.expectf(t, abs(half - 0.5 * (plain + whole)) < 0.02 * plain, "by its strength, linearly: %v, not %v", half, 0.5 * (plain + whole))
-	turned := with(water, 1, fill.desc)
-	turned.pattern.patches = 50
-	twice := shafts(t, f, camera, turned, &fill, HALF)
-	testing.expectf(t, abs(twice - whole) < 0.01 * plain, "two readings of a pattern the same everywhere are that pattern: %v, one %v", twice, whole)
-	// Its layers are read by depth: layers of 0 put the shafts out but for the first metre, where the pattern
-	// grows from 1 at the surface; of 1 they leave them; rising and falling with the depth they differ.
-	dark := shafts(t, f, camera, with(water, 1, fill.desc), &fill, {0, 0, 0, 0, 0})
-	bright := shafts(t, f, camera, with(water, 1, fill.desc), &fill, {1, 1, 1, 1, 1})
-	rising := shafts(t, f, camera, with(water, 1, fill.desc), &fill, RISING)
-	falling := shafts(t, f, camera, with(water, 1, fill.desc), &fill, {1, 0.75, 0.5, 0.25, 0})
-	testing.expectf(t, dark < 0.25 * plain, "layers of 0 put the shafts out under the first metre: %v of %v", dark, plain)
-	testing.expectf(t, abs(bright - plain) < 0.01 * plain, "layers of 1 leave them: %v of %v", bright, plain)
-	testing.expectf(t, abs(rising - falling) > 0.05 * plain && rising > dark && falling > dark, "the layers are read by depth: rising %v, falling %v, of %v", rising, falling, plain)
 	expect_clean(t, f.device)
 }
 
@@ -1300,72 +1208,5 @@ a_fog_lets_through_what_its_density_says :: proc(t: ^testing.T) {
 		expected := math.exp(-densities[k] * 60)
 		testing.expectf(t, abs(through - expected) < 0.03, "density %v over 60 m lets through %v, not %v (glow seen %v)", densities[k], through, expected, shown)
 	}
-	expect_clean(t, f.device)
-}
-
-@(private = "file")
-local_fill_desc :: proc(r: ^render.Renderer) -> render.Pass_Texture_Desc {
-	return {resource = render.resource_declare(r, "test sun pattern local"), format = .R16_Float, width = 16, height = 16, layers = 2}
-}
-
-// A local map of two layers, filled with values[0] and values[1].
-@(private = "file")
-local_fill_record :: proc(pass: ^render.Pass, user: rawptr) {
-	fill := cast(^Pattern_Fill)user
-	if fill.pipeline == 0 || pass.glass == .Front {return}
-	if ok, _ := render.pass_texture_shape(pass, fill.desc); !ok || !render.pass_resource(pass, 0, fill.desc.resource) {return}
-	params := struct {
-		low, more: [4]f32,
-		texels:    u32,
-		pad:       [3]u32,
-	}{{fill.values[0], fill.values[1], 0, 0}, {}, 16, {}}
-	render.pass_pipeline(pass, fill.pipeline)
-	if !render.pass_params(pass, &params, size_of(params)) {return}
-	render.pass_dispatch(pass, 2, 2, 2)
-}
-
-// A local map of fewer layers than its pattern scales only the depths it has: past its last layer it scales
-// nothing (fog_local_at's guard), rather than its last layer standing for every deeper one.
-@(test)
-a_local_map_scales_only_the_layers_it_has :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	r := &f.renderer
-	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -12, -6}, {200, 1, 200}), tint = {0, 0, 0}}}, true)
-	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
-	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
-	pipeline := render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})
-	if pipeline == 0 {gpu.renderer_pipelines_wait(r); pipeline = render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})}
-	if !testing.expect(t, pipeline != 0, "the fill pipeline is made") {return}
-	fill := Pattern_Fill{pipeline = pipeline, values = {1, 1, 1, 1, 1}, desc = pattern_fill_desc(r)}
-	local := Pattern_Fill{pipeline = pipeline, desc = local_fill_desc(r)}
-	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill, local: ^Pattern_Fill) -> (sum: f32) {
-		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, 0, {}
-			f.state.pattern, f.state.pattern_volume = {}, -1
-			testing.expect(t, medium_gpu(&f.state, medium))
-			testing.expect(t, render.frame_node(&f.renderer, {stage = .Lit, name = "pattern fill", uses = {{resource = fill.desc.resource, access = .Write}}, record = pattern_fill_record, user = fill}))
-			testing.expect(t, render.frame_node(&f.renderer, {stage = .Lit, name = "local fill", uses = {{resource = local.desc.resource, access = .Write}}, record = local_fill_record, user = local}))
-			fog_submit(&f.state, &f.app)
-			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
-		}
-		for cell in fog_grid_read(t, f) {sum += cell.g}
-		return
-	}
-	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
-	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = {0.2, 0.2, 0.2}, top_ior = 1.333, surface = 0}
-	water.pattern = {texture = fill.desc, depths = {1, 2, 4, 8, 16}, side = 4, surface = 0, ior = 1.333, strength = 1}
-	plain := shafts(t, f, camera, water, &fill, &local)
-	scaled := water
-	scaled.pattern.local, scaled.pattern.local_low, scaled.pattern.local_side = local.desc, {-100, -100}, 200
-	local.values[0], local.values[1] = 0, 0
-	first_out := shafts(t, f, camera, scaled, &fill, &local)
-	dark_fill := Pattern_Fill{pipeline = pipeline, desc = fill.desc}
-	dark := shafts(t, f, camera, water, &dark_fill, &local)
-	testing.expectf(t, plain > 0 && dark < 0.25 * plain, "the sun lights the medium, and a pattern of 0 puts it out: %v, %v", plain, dark)
-	testing.expectf(t, first_out < 0.98 * plain, "a local map of 0 dims the depths of its layers: %v of %v", first_out, plain)
-	testing.expectf(t, first_out > dark + 0.1 * plain, "and only those: %v, all put out %v, of %v", first_out, dark, plain)
 	expect_clean(t, f.device)
 }

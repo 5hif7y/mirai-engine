@@ -46,6 +46,30 @@ struct Nested_View {
 };
 #endif
 
+// A body of a medium the sun and other light reach points through
+// (render.frame_media): water under its surface, or a dry room that takes it
+// out of itself.
+struct Media_Body {
+    float4 to_box[3]; // rows: from the place of the frame to its box, whose sides are 1
+    float4 surface;   // x the height of its still surface; y 1 for a plane, everything under that height, which the box bounds only sideways; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+    float4 loss;      // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+};
+
+// The bodies of media of a frame and what the light of the sun under them
+// is gathered and spread by (sun_through.slang).
+struct Media_Frame {
+    uint4 counts;           // x bodies, in priority order; y 1 + the body the pattern lies under, z 1 + the body of the band, 0 none; w MEDIA_SHAFTS_EVEN
+    uint4 pattern_textures; // in the texture table: of the pattern its planes 0 to 3 (rgba) and 4 (r), of what scales it over a square the same
+    float4 pattern_map;     // x texels a metre, yz the texel of the origin, w its strength: what it changes of the sun by 1 + (pattern - 1) strength
+    float4 pattern_varied;  // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
+    float4 pattern_depths;  // m under the surface of its planes 0 to 3
+    float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w 0
+    float4 pattern_local;   // of the square what scales it covers: xy its lowest corner (x, z), z m across, 0 none; w 0
+    float4 band;            // of the square the band of the waves covers: xy its lowest corner (x, z), z m across, 0 none; w m the waves reach over and under the still surface
+    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal
+    Media_Body bodies[MEDIA_BODIES];
+};
+
 struct Frame_Data {
     float4x4 view;                 // it and the view_proj ones take a point from the eye: camera_position, prev_eye for prev_view_proj (view_clip of scene.slang)
     float4x4 proj;
@@ -121,6 +145,7 @@ struct Frame_Data {
     uint4 vertex_programs[VERTEX_PROGRAM_TABLE]; // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_slot of scene.slang); w 0
     uint4 sun_maps;          // x the levels of the sun the view drew this frame, the finest first (sun_shadow_seen of shadow_maps.slang), 0: none
     uint4 sun_map_rows[SUN_MAP_ROWS];
+    Media_Frame media;       // the bodies of media of the frame (render.frame_media), relative to the origin
 #ifdef MIRAI_FRAME_NESTED
     Nested_View nested[NESTED_VIEW_CAPACITY]; // nested[i - 1] for the pixels whose view index is i
 #endif

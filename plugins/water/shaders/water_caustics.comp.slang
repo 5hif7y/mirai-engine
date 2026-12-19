@@ -1,5 +1,6 @@
 #include "native.slang"
-// The caustic pattern of the frame (water.under_record): the light of the
+// The caustic pattern of the frame (water.under_record), the sun pattern of
+// the bodies of media (render.Media_Pattern): the light of the
 // sun the waves of a surface gather and spread over planes at the depths
 // WATER_CAUSTIC_DEPTHS under it, one a layer, as the area each part of the
 // surface sends it to: what lands on a smaller one is brighter, I A constant
@@ -14,14 +15,16 @@
 // a spectral ocean the cascades finer than the pattern's bend the light too, at random: by refraction a
 // slope s turns it by (1 - 1/n) s, so at a depth d they spread it over a gaussian of d (1 - 1/n) sqrt(S / 2)
 // along each axis, S their mean square slope over both. The disc grows to twice that, in quadrature with
-// the sun's, unless WATER_CAUSTICS_SHARP.
+// the sun's, unless WATER_CAUSTICS_SHARP. Planes 0 to 3 go in the channels of
+// one texture, plane 4 in the red of another.
 #define WATER_STAGE
 #include "scene.slang"
 #include "water.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
-[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("r16f")]] RWTexture2DArray<float> pattern : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> planes : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+[[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> deepest : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 
 // Where the light that crosses the surface at xz lands on the plane under it.
 float2 caustic_slope(float2 xz) {
@@ -36,14 +39,10 @@ float2 landing(float2 xz, float3 sun, float depth) {
     return xz + under.xz * (depth / max(-under.y, 0.2));
 }
 
-[shader("compute")]
-[numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= uint2(water.texels)) || id.z >= WATER_CAUSTIC_PLANES) return;
-    float depth = WATER_CAUSTIC_DEPTHS[id.z];
-    float3 sun = frame.sun_direction.w > 0.5 ? frame.sun_direction.xyz : float3(0.0, 1.0, 0.0);
+// The pattern at a texel of a plane at a depth.
+float caustic_plane(uint2 id, float depth, float3 sun) {
     float step = (water.caustic_body < 0 ? WATER_DETAIL_SIZE : water.caustic_side) / float(water.texels);
-    float2 xz = (float2(id.xy) + 0.5) * step;
+    float2 xz = (float2(id) + 0.5) * step;
     // The radius of the disc of the sun at this depth: its angular radius shrinks by the index going in.
     float way = depth / max(-water_sun_under(water.ior).y, 0.2);
     float radius = way * tan(water.sun_radius / water.ior);
@@ -69,5 +68,16 @@ void main(uint3 id : SV_DispatchThreadID) {
         float area = abs(dx.x * dz.y - dx.y * dz.x) / (step * step);
         sum += clamp(1.0 / max(area, 1e-3), 0.0, 6.0);
     }
-    pattern[id] = sum / float(taps);
+    return sum / float(taps);
+}
+
+[shader("compute")]
+[numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= uint2(water.texels))) return;
+    float3 sun = frame.sun_direction.w > 0.5 ? frame.sun_direction.xyz : float3(0.0, 1.0, 0.0);
+    float4 four;
+    [loop] for (uint plane = 0u; plane < 4u; plane++) four[plane] = caustic_plane(id.xy, WATER_CAUSTIC_DEPTHS[plane], sun);
+    planes[id.xy] = four;
+    deepest[id.xy] = float4(caustic_plane(id.xy, WATER_CAUSTIC_DEPTHS[4], sun), 0.0, 0.0, 1.0);
 }

@@ -20,9 +20,9 @@ omit or interleave stages.
    targets exist only when visible.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
    -> rebuild pyramid (`Stats.cull_dropped` grows lists and caches peaks in `Capacity_Marks`) -> sun
-   atlas (`shadow cull`/`lists`/`raster`, when the plan has `Direct`, so `Simulate` and later
-   stages read this frame's maps via `.Shadow_Atlas`). Runs `Simulate` (1st window view, or texture
-   view if textures-only), `Gbuffer`, `Mask`, and [nested](views.md#nested-views) G-buffers.
+   atlas (`shadow receivers`/`cull`/`lists`/`raster`, when the plan has `Direct`, so `Simulate` and
+   later stages read this frame's maps via `.Shadow_Atlas`). Runs `Simulate` (1st window view, or
+   texture view if textures-only), `Gbuffer`, `Mask`, and [nested](views.md#nested-views) G-buffers.
    Pre-resolve [decals](materials.md#decals) (`decal_draws.comp`, `decal.vert`/`frag`, `Decal`
    stage) apply in resolve (`decals` constant). Post-resolve `rest.comp` writes swaying batch
    displacement (zero hook clears pixel without rebuilding triangle).

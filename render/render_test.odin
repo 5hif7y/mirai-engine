@@ -944,6 +944,66 @@ render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_ligh
 	expect_clean(t, f.device)
 }
 
+// The maps of the sun draw only the casters whose footprint covers a square
+// a receiver of the view reads this frame, by its depth: what they leave out
+// shades nothing the view shows, so the image is the one every square gives
+// (Renderer.sun_every_square) wherever the view looks and however it turns,
+// as a cache kept from the frames before would not; and a caster behind a
+// wall, over ground the view does not see, is drawn into no level.
+@(test)
+render_the_sun_maps_draw_the_casters_of_what_the_view_sees :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled = false
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	box :: proc(f: ^Cube_Fixture, id: u64, at, size: Vec3) -> Instance_Desc {return {object_id = id, mesh = f.cube, transform = trs(at, size), tint = {0.6, 0.6, 0.6}}}
+	instances := []Instance_Desc{
+		box(&f, 1, {0, -0.1, 0}, {400, 0.2, 400}),
+		box(&f, 2, {0, 0, -10}, {40, 10, 1}),    // a wall 10 m before the eye, 5 m high
+		box(&f, 3, {0, 3, -25}, {2, 0.4, 2}),    // behind it, over ground it hides
+		box(&f, 4, {3, 1, 4}, {1, 2, 1}),        // near the eye, behind it
+		box(&f, 5, {-7.5, 1, 6}, {0.5, 2, 0.5}), // on the border of the second level
+		box(&f, 6, {60, 4, 60}, {4, 8, 4}),      // far away
+	}
+	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
+	eye := Vec3{0, 2, 0}
+	Case :: struct {name: string, forward: Vec3, fewer: bool}
+	cases: [dynamic]Case
+	defer delete(cases)
+	append(&cases, Case{"at the wall", {0, 0, -1}, true})
+	// A view that turns, a step at a time.
+	for step in 1 ..< 8 {
+		angle := f32(step) * math.PI / 4
+		append(&cases, Case{"turning", {math.sin(angle), -0.1, -math.cos(angle)}, false})
+	}
+	append(&cases, Case{"down at the ground", {0.2, -1, 0.1}, false})
+	append(&cases, Case{"along the light, at its own shadow", -sun.direction, false})
+	append(&cases, Case{"up at the sky", {0.1, 1, -0.3}, false})
+	for c in cases {
+		camera := Camera{position = eye, forward = c.forward, up = {0, 1, 0} if abs(linalg.normalize(c.forward).y) < 0.95 else {0, 0, -1}, fov_y = 60, near = 0.05, far = 500, exposure = UNIT_EXPOSURE}
+		frames: [2][]u8
+		casters: [2]u32
+		for every, k in ([2]bool{true, false}) {
+			r.sun_every_square = every
+			for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+			frames[k] = shadow_frame_read(t, r)
+			_, rows := shadow_stats(t, r)
+			for row in rows[:r.main.targets.shadow_atlas.levels] {casters[k] += shadow_casters(row)}
+		}
+		differ, alike := shadow_frames_alike(frames[0], frames[1])
+		testing.expectf(t, alike, "%s %v: %d values differ from every square", c.name, c.forward, differ)
+		testing.expectf(t, casters[1] <= casters[0] && (!c.fewer || casters[1] < casters[0]), "%s %v: %d casters drawn, %d with every square", c.name, c.forward, casters[1], casters[0])
+		delete(frames[0])
+		delete(frames[1])
+	}
+	r.sun_every_square = false
+	expect_clean(t, f.device)
+}
+
 // A list of the cull of the maps without room for a view leaves casters out
 // of the frame that finds it short, counted, and grows: the frames after give
 // what lists with room give.

@@ -270,14 +270,24 @@ DIRECT_TILES_RAYS_LIST     :: 3
 DIRECT_TILES_SPREAD_LIST   :: 4
 DIRECT_TILES_REGIONS       :: 5
 
-// The view constants hold one row set per sun level. The levels fill the D32 atlas.
+// The view constants hold one row set per sun level. The levels fill the D32
+// atlas, as many squares as the settings of the view let it take
+// (render.shadow_atlas_shape).
 SHADOW_MAP_ROWS            :: 6
 SHADOW_SUN_MAPS            :: 12
 SHADOW_SUN_SIDE            :: u32(1024)
 SUN_MAP_ROWS               :: SHADOW_SUN_MAPS * SHADOW_MAP_ROWS
-SHADOW_ATLAS               :: u32(4096)
-SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_MAPS * SHADOW_SUN_SIDE / SHADOW_ATLAS * SHADOW_SUN_SIDE
-#assert(SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
+// What the receivers of a view read of the levels of the sun
+// (shadow_receivers.comp): of each level a bit for each of its
+// SHADOW_RECEIVER_TILES x SHADOW_RECEIVER_TILES squares, two rows of them a
+// word, then the farthest a ray of the view reaches across the light in each
+// of SHADOW_RECEIVER_BINS turns around the eye, as the bits of a float.
+SHADOW_RECEIVER_TILES      :: 16
+SHADOW_RECEIVER_LEVEL      :: SHADOW_RECEIVER_TILES * SHADOW_RECEIVER_TILES / 32
+SHADOW_RECEIVER_BINS       :: 256
+SHADOW_RECEIVER_RAYS       :: SHADOW_SUN_MAPS * SHADOW_RECEIVER_LEVEL
+SHADOW_RECEIVER_WORDS      :: SHADOW_RECEIVER_RAYS + SHADOW_RECEIVER_BINS
+#assert(SHADOW_RECEIVER_TILES <= 16 && SHADOW_SUN_SIDE % SHADOW_RECEIVER_TILES == 0)
 
 // The bodies of media the view constants hold (render.frame_media), and the
 // depths of the pattern the sun takes under the surface of one of them.

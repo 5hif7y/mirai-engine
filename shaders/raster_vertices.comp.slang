@@ -204,7 +204,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // The square of its map in the atlas.
     Shadow_Map map = sun_level(entry.program);
     float4 window = shadow_atlas_window(map);
-    float2 resolution = float2(SHADOW_ATLAS, SHADOW_ATLAS_HEIGHT);
+    float2 resolution = shadow_atlas_size(map);
     // Along every line of the light the first face of a closed mesh it meets
     // turns toward the sun, so the faces turned away add no depth the map
     // keeps. An open mesh, or a tested one whose front its mask may cut away,

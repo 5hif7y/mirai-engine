@@ -10,6 +10,7 @@
 // (instance_clusters) to shadow_clusters.comp in chunks, as cull.comp hands
 // those the view draws to cull_clusters.comp. What passes the capacity of a
 // list is counted, and it grows for the frames after.
+#define SHADOW_RECEIVERS_SLOT SLOT_PASS6
 #include "trace.slang"
 #include "cut.slang"
 #include "shadow_maps.slang"
@@ -45,7 +46,7 @@ void cull_batch(uint thread) {
     float3 low = row.bounds_min.xyz - sway, high = row.bounds_max.xyz + sway;
     // None of its instances is wide enough for a texel of the map.
     if (batch_widest(row) < SHADOW_CASTER_TEXELS * shadow_map_texel(m)) return;
-    if (!shadow_map_draws(m, low, high) || shadow_culled(low, high, batch_cull(row))) return;
+    if (!shadow_map_draws(draw, m, low, high) || shadow_culled(low, high, batch_cull(row))) return;
     uint count = (batch_count(row) + BATCH_GROUP - 1u) / BATCH_GROUP, at;
     InterlockedAdd(shadow_state[CULL_SHADOW_GROUPS], count, at);
     uint kept = at >= params.group_capacity ? 0u : min(count, params.group_capacity - at);
@@ -94,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     if ((inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u) return;
     // What the vertex hook sways stays in its box grown by how far it sways now.
     float3 low = inst.bounds_min.xyz - swayed, high = inst.bounds_max.xyz + swayed;
-    if (!shadow_map_draws(m, low, high) || shadow_culled(low, high, cull)) return;
+    if (!shadow_map_draws(draw, m, low, high) || shadow_culled(low, high, cull)) return;
     Mesh mesh = meshes[instance_mesh(inst)];
     if (mesh.vertex_count == 0u || mesh.cluster_count == 0u) return;
     uint row = draw * SHADOW_ROW_WORDS;

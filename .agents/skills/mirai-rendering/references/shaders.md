@@ -103,8 +103,8 @@ sets Details card); parameters pack into a fixed reflected block.
 - **Dual overloads:** Engine stages import `mirai_dual` only; `PROGRAM_LIBRARY` imports
   `mirai_dual_ops` only in program headers/probes (avoids Slang overload overhead on engine stages).
 - **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `glass`, `overlay`,
-  `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is transmissive, with
-  `glass_layer`/`glass_filter` of its own, `blend` the rest of blended and additive),
+  `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is what the glass layers
+  draw, transmissive and blended, with `glass_layer`/`glass_filter` of its own, `blend` additive),
   `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips `layers`
   variants when no project material/program uses layers. Editing one program recompiles only its
   domain stages.

@@ -193,11 +193,15 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 	return true
 }
 
-// The stages the materials of a row are drawn with on the camera: count of ids.
+// The stages the materials of a row are drawn with on the camera: count of
+// ids. forward: the renderer draws the lit blends forward (Renderer.blends_forward),
+// else in the glass layers, as glass.
 @(private)
-row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
+row_stages :: proc "contextless" (row: Gpu_Material_Row, forward: bool) -> (ids: [3]Pipeline_Id, count: int) {
 	switch {
-	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Glass_Layer, .Glass_Filter, .Translucent}, 3
+	case alpha_blended(row.alpha_mode) && row.transmission > 0 && forward: return {.Glass_Layer, .Glass_Filter, .Translucent}, 3
+	case alpha_blended(row.alpha_mode) && (row.transmission > 0 || row.alpha_mode == u32(asset.Alpha_Mode.Blend)) && !forward:
+		return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}
@@ -211,7 +215,7 @@ row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id
 feature_programs :: proc(r: ^Renderer, feature: Render_Feature) -> (programs: [POINTS_PROGRAM_WORDS]u64) {
 	for row in r.scene.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
-		ids, count := row_stages(row)
+		ids, count := row_stages(row, r.blends_forward)
 		if of, optional := pipeline_feature(ids[0]); count > 0 && optional && of == feature {program_bit_set(&programs, row.program_id)}
 	}
 	return
@@ -228,7 +232,7 @@ programs_ask :: proc(r: ^Renderer) {
 	if !r.pipelines_async || r.ui_only {return}
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
-		ids, count := row_stages(row)
+		ids, count := row_stages(row, r.blends_forward)
 		for id in ids[:count] {
 			target := pipeline_of(r, id, waits = false)
 			feature, optional := pipeline_feature(id)

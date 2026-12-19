@@ -1,5 +1,5 @@
 #include "native.slang"
-//! per surface program blend glass
+//! per surface program glass
 // What a blended surface behind the per-pixel glass layers leaves of the
 // scene behind it, multiplied into the color target; translucent.frag then
 // adds the light of the surface. It adds nothing to the reactive target of

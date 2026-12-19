@@ -1662,8 +1662,11 @@ material_blend_shows_the_scene_through_and_casts_no_shadow :: proc(t: ^testing.T
 	second := screen_color(t, &f, above, {0, 1, 0})
 	testing.expectf(t, first.r > first.b + 30, "the red sheet, nearer the camera, is drawn over the blue one: %v", first)
 	testing.expectf(t, abs(first.r - second.r) < 4 && abs(first.b - second.b) < 4, "the order of the instances does not matter: %v and %v", first, second)
+	// Seen from below, sheets that show both of their sides.
 	from_below := Camera{position = {0, -5, 0}, forward = {0, 5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	sun.direction = {0, -1, 0}
+	red.two_sided, blue.two_sided = true, true
+	materials_set(r, {red, blue})
 	scene_given(r, {glass, lower}, nil, sun, {})
 	below := screen_color(t, &f, from_below, {0, 0.5, 0})
 	testing.expectf(t, below.b > below.r + 30, "from the other side the blue sheet is the near one: %v", below)

@@ -604,9 +604,9 @@ Shader_Catalog :: struct {
 // source marked `//! per surface program <uses>`), which a generation
 // compiles for a program only when it is built for one of their uses: by the
 // assets of the project that draw it so, or by `//! use <uses>` in its source.
-// Opaque: the rows of opaque and masked materials; Blend: those of blended
-// ones that let no light through; Glass: those of transmissive ones, opaque or
-// blended (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
+// Opaque: the rows of opaque and masked materials; Blend: those of additive
+// ones; Glass: those the layers of glass draw, transmissive ones, opaque or
+// blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
 // Mesh: the mesh instances a plugin draws into the G-buffer (the meshes of an
 // effect, the micro layers of a pcg graph); Preview: the previews and
 // thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the

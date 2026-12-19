@@ -39,8 +39,12 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
         }
     }
     testing.expect_value(t,multiply,1)
-    glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1})
+    glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1},forward=true)
     testing.expect(t,n==3 && glass[2]==.Translucent)
+    lit,m:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend)},forward=false)
+    testing.expect(t,m==3 && lit[0]==.Glass_Layer && lit[2]==.Glass_Overflow)
+    additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)},forward=false)
+    testing.expect(t,a==1 && additive[0]==.Translucent)
 }
 
 // The stages that count the cost of a frame are those of the frame with their

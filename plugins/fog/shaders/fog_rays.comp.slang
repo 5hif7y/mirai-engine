@@ -24,11 +24,16 @@
 #define MIRAI_GROUP_Y 4
 #define MIRAI_GROUP_Z 4
 
-// x the luminance the lights with shadows give a point of the cell through
-// their rays, y the same with nothing in their way, z what of the sun
-// reaches it, w 1 where it holds them; all 0 where none is taken.
+// rgb what the lights with shadows give a point of the cell through their
+// rays, of the colour of those they reach, a the luminance of the same with
+// nothing in their way; sun_rays: x what of the sun reaches it, y
+// 1 where these hold it. All 0 where none is taken, and all twice that where
+// what lights them changed this frame (fog_lit keeps nothing there). What is
+// read between these cells is over y.
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> rays_now : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture3D<float4> rays_before : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+[[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rg16f")]] RWTexture3D<float2> sun_rays_now : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
+[[vk::binding(SLOT_PASS7, 0)]] Texture3D<float2> sun_rays_before : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture3D<uint> blocks : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 
 // The cells of these: one for each 2 x 2 x 2 of the grid.
@@ -36,8 +41,9 @@ uint3 fog_rays_size() { return (fog.grid.xyz + 1u) / 2u; }
 
 // What the frame before left where the middle of a cell of these was then;
 // false when the view keeps none or it was outside them.
-bool fog_rays_before(uint3 c, out float4 before) {
+bool fog_rays_before(uint3 c, out float4 before, out float sun) {
     before = float4(0.0);
+    sun = 0.0;
     if (fog.kept == 0u) return false;
     float3 cells = float3(fog_rays_size()) * 2.0;
     float2 uv = (float2(c.xy) * 2.0 + 1.0) / float2(fog.grid.xy);
@@ -49,25 +55,21 @@ bool fog_rays_before(uint3 c, out float4 before) {
     float2 at_uv = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     float3 at = float3(at_uv * float2(fog.grid.xy) / cells.xy, s / cells.z);
     if (any(at < 0.0) || any(at > 1.0)) return false;
-    before = rays_before.SampleLevel(linear_sampler, at, 0.0);
-    return before.w >= 0.99;
+    float2 held = sun_rays_before.SampleLevel(linear_sampler, at, 0.0);
+    if (!(held.y >= 0.99)) return false;
+    before = rays_before.SampleLevel(linear_sampler, at, 0.0) / held.y;
+    sun = held.x / held.y;
+    return true;
 }
 
-// What the lights with shadows give a point through their rays and with
-// nothing in their way, and what of the sun reaches it.
-float3 fog_rays_at(float3 at, float3 eye_ray, float width, bool shadowed, bool sun, inout bool changed) {
-    float3 taken = float3(0.0, 0.0, 1.0);
-    if (shadowed) {
-        Shading s = shading_medium(at, -eye_ray, 0.0, width);
-        [loop]
-        for (uint k = 0u; k < 2u; k++) {
-            uint which = LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED | (k == 0u ? LIGHTS_CHANGES : LIGHTS_UNSHADOWED);
-            float light = luminance(direct_lighting(s, 0.0, MEDIA_LIGHT_BUDGET, which, float2(-1.0, 0.0), changed));
-            if (k == 0u) taken.x = light;
-            else taken.y = light;
-        }
-    }
-    if (sun) taken.z = media_sun_through(at, changed);
+// What the lights with shadows give a point through their rays (rgb) and
+// the luminance of it with nothing in their way (a), towards the eye by the
+// phase g of its medium as fog_lit_cut takes them.
+float4 fog_rays_at(float3 at, float3 eye_ray, float g, float width, inout bool changed) {
+    Shading s = shading_medium(at, -eye_ray, g, width);
+    float4 taken = float4(0.0);
+    taken.rgb = direct_lighting(s, 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED | LIGHTS_CHANGES, float2(-1.0, 0.0), changed);
+    taken.a = luminance(direct_lighting(s, 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED | LIGHTS_UNSHADOWED, float2(-1.0, 0.0), changed));
     return taken;
 }
 
@@ -81,18 +83,36 @@ void main(uint3 c : SV_DispatchThreadID) {
     bool sun = lit && fog_sun_traced();
     if (!shadowed && !sun) {
         rays_now[c] = float4(0.0);
+        sun_rays_now[c] = float2(0.0);
         return;
     }
     float4 before;
-    bool held = fog_rays_before(c, before);
+    float sun_before;
+    bool held = fog_rays_before(c, before, sun_before);
     bool changed = false;
-    float3 sum = float3(0.0);
+    float4 sum = float4(0.0);
+    float sun_sum = 0.0;
     uint count = 1u;
     uint stratum = frame.frame_index & 7u;
+    // The cells of the eight whose sample the eye may see: one behind what is
+    // drawn would take the shadow of what hides it to those around it.
+    uint seen = 0u;
+    [unroll]
+    for (uint k = 0u; k < 8u; k++) {
+        uint3 id = min(c * 2u + uint3(k & 1u, (k >> 1u) & 1u, k >> 2u), fog.grid.xyz - 1u);
+        if (fog_sample_seen(id, fog_steady_offset())) seen |= 1u << k;
+    }
+    if (seen == 0u) {
+        rays_now[c] = float4(0.0);
+        sun_rays_now[c] = float2(0.0);
+        return;
+    }
     [loop]
     for (uint k = 0u; k < count; k++) {
-        // The cell of the eight this frame, and on a miss the one across from it.
+        // The cell of the eight this frame, and on a miss the one across from
+        // it: the next the eye may see from there.
         uint s = k == 0u ? stratum : 7u - stratum;
+        while ((seen & (1u << s)) == 0u) s = (s + 1u) & 7u;
         uint3 id = min(c * 2u + uint3(s & 1u, (s >> 1u) & 1u, s >> 2u), fog.grid.xyz - 1u);
         float2 uv;
         float3 at = fog_cell_sample(id, fog_steady_offset(), uv);
@@ -103,10 +123,26 @@ void main(uint3 c : SV_DispatchThreadID) {
         fog_cell_size(id, middle_uv, depth, middle, width, radius, footprint);
         media_across = width;
         media_set_froxel_filter(radius, width);
-        sum += fog_rays_at(at, view_direction(uv), width, shadowed, sun, changed);
+        if (shadowed) {
+            float g;
+            uint volumes = word >> FOG_BLOCK_VOLUMES;
+            float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
+            float4 mean;
+            float3 shafts, local_shafts, glow;
+            fog_medium(middle, fog_dry_at(middle, volumes), footprint, position_from_depth(middle_uv, near),
+                       view_ray(middle_uv) * (far - near), volumes, false, mean, shafts, local_shafts, glow, g);
+            sum += fog_rays_at(at, view_direction(uv), g, width, changed);
+        }
+        sun_sum += sun ? media_sun_through(at, changed) : 1.0;
         if (k == 0u && (changed || !held)) count = 2u;
     }
-    float4 now = float4(sum / float(count), 1.0);
-    if (held && !changed) now = lerp(now, before, FOG_HISTORY_WEIGHT);
-    rays_now[c] = float4(finite_or_zero(now.xyz), 1.0);
+    float4 now = sum / float(count);
+    float sun_now = sun_sum / float(count);
+    if (held && !changed) {
+        now = lerp(now, before, FOG_HISTORY_WEIGHT);
+        sun_now = lerp(sun_now, sun_before, FOG_HISTORY_WEIGHT);
+    }
+    float flag = changed ? 2.0 : 1.0;
+    rays_now[c] = float4(finite_or_zero(now.rgb), isfinite(now.a) ? now.a : 0.0) * flag;
+    sun_rays_now[c] = float2(isfinite(sun_now) ? sun_now : 0.0, 1.0) * flag;
 }

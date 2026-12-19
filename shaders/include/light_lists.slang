@@ -99,7 +99,10 @@ float3 light_list_lighting(Shading s, float known, uint first, uint share = LIGH
                 float distance;
                 if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
                     Light light = lights[node.child];
-                    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s));
+                    // A point of a medium takes a light near it as light_lobes does.
+                    float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
+                    float soft_fade = s.medium ? media_soft_fade : 0.0;
+                    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
                     // The estimate of the walks takes the image of a light at its finest level.
                     float3 estimated = light_projects(light) ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
                     total += luminance(estimated) * (weight * shared);

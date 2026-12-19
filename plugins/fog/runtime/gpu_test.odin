@@ -1028,6 +1028,45 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A blue lamp and a red one, both with shadows, the red one shut in a box:
+// the fog takes the light of the blue one alone, blue, however much of the
+// light of both with nothing in the way is red; with the box open, both.
+@(test)
+fog_takes_the_colour_of_the_lamps_it_sees :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0, 0, 0}}
+	shut := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({2, 0, -6}, {1, 1, 1}), tint = {0, 0, 0}}
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_light_update(r, 0, {position = {-2, 0, -6}, color = {0, 0, 1}, intensity = 4 * math.PI, range = 12, radius = 0.05, indirect = 1, scattering = 1})
+	gpu.scene_light_update(r, 1, {position = {2, 0, -6}, color = {1, 0, 0}, intensity = 16 * math.PI, range = 12, radius = 0.05, indirect = 1, scattering = 1})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{density = 0.1, color = {1, 1, 1}, anisotropy = 0.6}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	poses := []mm.Transform{{position = {0, 0, -6}, rotation = 1, scale = {20, 20, 12}}}
+	for shut_in in ([2]bool{true, false}) {
+		gpu.scene_update(r, 0, {wall, shut} if shut_in else {wall}, true)
+		for frame in 0 ..< 20 {fog_frame(t, f, camera, 0, {haze}, places, poses, cut = frame == 0)}
+		cells := fog_grid_read(t, f)
+		if cells == nil {return}
+		light: [3]f32
+		for cell in cells {
+			if cell.a >= 1 {light += cell.rgb}
+		}
+		if !testing.expectf(t, light.b > 0, "the blue lamp lights the fog: %v", light) {continue}
+		if shut_in {
+			testing.expectf(t, light.r < 0.1 * light.b, "the fog takes no light of the lamp in the box: %v", light)
+		} else {
+			testing.expectf(t, light.r > light.b, "the fog takes the light of both lamps out of the box: %v", light)
+		}
+		free_all(context.temp_allocator)
+	}
+	expect_clean(t, f.device)
+}
+
 // The lights an extension writes on the GPU (render.frame_dynamic_lights), as
 // a pass of Simulate gives them from a buffer of the world.
 @(private = "file")

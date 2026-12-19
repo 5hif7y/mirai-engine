@@ -137,10 +137,11 @@ float3 fog_cell_center(uint3 id, out float2 uv, out float depth) {
 // A lighting sample inside a cell at an offset of it, kept against the depth
 // of the scene, so that no light leaks from behind what is drawn and no
 // sample lies inside a wall.
-float3 fog_cell_sample(uint3 id, float3 offset, out float2 uv) {
+// depth: of the sample along the view, metres.
+float3 fog_cell_sample(uint3 id, float3 offset, out float2 uv, out float depth) {
     uv = (float2(id.xy) + offset.xy) / float2(fog.grid.xy);
     float sample_slice = float(id.z) + offset.z;
-    float depth = fog_slice_depth(sample_slice);
+    depth = fog_slice_depth(sample_slice);
     int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
     float raw = linear_depth.Load(int3(p, 0)).r;
     if (!depth_empty(raw)) {
@@ -159,6 +160,21 @@ float3 fog_cell_sample(uint3 id, float3 offset, out float2 uv) {
         }
     }
     return position_from_depth(uv, depth);
+}
+float3 fog_cell_sample(uint3 id, float3 offset, out float2 uv) {
+    float depth;
+    return fog_cell_sample(id, offset, uv, depth);
+}
+
+// Whether the eye may see the sample of a cell at an offset of it: it lies in
+// front of what is drawn there.
+bool fog_sample_seen(uint3 id, float3 offset) {
+    float2 uv;
+    float depth;
+    fog_cell_sample(id, offset, uv, depth);
+    int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
+    float raw = linear_depth.Load(int3(p, 0)).r;
+    return depth_empty(raw) || depth <= depth_distance(raw);
 }
 #endif
 

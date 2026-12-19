@@ -246,18 +246,19 @@ fog.medium_add(media, {
   noise `fog_noise.comp` makes once) and classes each 4x4x4 block (medium, shadowed or local
   lights, glow, changed, volume mask); `fog_blocks.comp` sums extinction down each column and
   marks blocks whose front lets through more than e^-6.9 (e^-11.5 with lights or glow) as seen.
-  `fog_rays.comp` traces the shadowed locals (and the sun only where the view drew no sun map)
-  at one cell per 2x2x2, with history. `fog_lit.comp` lights seen blocks without shadowed
-  locals: sun from the maps (1 sample with history, 4 on a miss or change), probe ambient
-  (`media_around`, one read for both hemispheres), shadowless locals from the world light grid
-  lists and dynamic lights; `fog_lit_cut.comp` adds the shadowed light cut scaled by the ray
-  ratio. `fog_far_light.comp` lights the far slices. History (`HISTORY`) resets on a cut or
-  a block whose lights, casters or sun changed; wisps stay crisp.
-  `fog_integrate.comp` writes `render.Render_Resource.Media` (`render.media_grid`, shared with
+  `fog_rays.comp` traces the shadowed locals with the cell's phase, in the colour of those the
+  rays reach (and the sun only where the view drew no sun map), at one visible cell per 2x2x2,
+  with history. `fog_lit.comp` lights seen blocks without shadowed locals: sun from the maps (1
+  sample with history, 4 on a miss or change), probe ambient (`media_ambient`), shadowless
+  locals from the world light grid lists and dynamic lights; `fog_lit_cut.comp` adds the
+  shadowed light cut: its luminance by the coloured ray ratio. `fog_far_light.comp` lights the
+  far slices. History (`HISTORY`) resets on a cut or a block whose lights, casters or sun
+  changed; wisps stay crisp. `fog_integrate.comp` writes `render.Render_Resource.Media`
+  (`render.media_grid`, shared with
   [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
   nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles
-  take the same media from that layer on (`media_over`). Cubic B-splines reconstruct columns
-  while linear depth interpolation keeps the same two slices at occlusion boundaries.
+  take the same media from that layer on (`media_over`). Cubic B-splines reconstruct columns while
+  linear depth interpolation keeps the same two slices at occlusion boundaries.
 - **Limits:** World panels draw after without fog; only nearest glass splits fog; past
   `DISTANCE` no local lights/wisps and hard volume edges; point sun (no penumbra); portal lights
   excluded.

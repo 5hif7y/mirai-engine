@@ -349,7 +349,7 @@ fingerprint :: proc(
 
 // Hashes into hash, by name and in the order of the names, what roots reach
 // of each of paths (names: of each path): a root whole, and of the others
-// the unnamed declarations and each named one a name it takes names, until
+// the unnamed declarations, main and each named one a name it takes names, until
 // no name is new (declarations.odin). A file the scan cannot read in
 // declarations (a binary module) is taken whole.
 @(private)
@@ -389,6 +389,11 @@ reach_hash :: proc(hash:^Sha256,paths,names:[]string,roots:[]string,s:^Sources) 
         for declaration,d in entry.file.declarations {
             if declaration.name=="" || entry.root {take(taken,declaration,{f,d},&reached,&pending)}
         }
+    }
+    // A stage is compiled from main (-entry), which a source it includes may define.
+    if !reached["main"] {
+        reached["main"]=true
+        append(&pending,"main")
     }
     for len(pending)>0 {
         name:=pop(&pending)

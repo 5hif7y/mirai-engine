@@ -89,6 +89,13 @@ change_invalidates_only_the_stages_that_depend_on_it :: proc(t:^testing.T) {
     before_mod:=fingerprint_of(root,"mod_user.comp.slang")
     fixture_write(t,root,"include/dep_leaf.slang","module dep_leaf;\npublic float leaf_val() {return 2.0;}\n")
     testing.expect(t,fingerprint_of(root,"mod_user.comp.slang")!=before_mod,"__exported import invalidates its users")
+
+    // A stage whose main is in a source it includes takes what that main reaches.
+    fixture_write(t,root,"include/body.slang","float body_scale() {return 1.0;}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid main() {body_scale();}\n")
+    fixture_write(t,root,"wrapper.comp.slang","#define WRAPPED 1\n#include \"body.slang\"\n")
+    wrapped:=fingerprint_of(root,"wrapper.comp.slang")
+    fixture_write(t,root,"include/body.slang","float body_scale() {return 2.0;}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid main() {body_scale();}\n")
+    testing.expect(t,fingerprint_of(root,"wrapper.comp.slang")!=wrapped,"the main of an include is part of the stage")
 }
 
 @(test)

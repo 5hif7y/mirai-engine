@@ -1371,7 +1371,7 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 // light through (shading_back, its diffuse what it lets through): where the
 // sun or a light is hidden from it, what of it comes through the thin
 // surfaces that let light through in the way, each taken as one of its kind
-// (trace_through), so that a leaf under leaves gets a share that falls with
+// (trace_shadow), so that a leaf under leaves gets a share that falls with
 // each leaf above, and none under anything else.
 #define LIGHTS_SUN 1u
 #define LIGHTS_LOCAL 2u

@@ -147,12 +147,8 @@ float direct_sun_weight(float3 position, float3 normal) {
 // other side leaves from there through the thin surfaces in the way
 // (direct_samples.comp), so that the pixels take that light from the points as
 // they take the rest (direct_filter.comp). Of the sun, its points say what
-// reaches the side that faces it. MIRAI_BACK_PIXELS: the pixels trace the
-// other side themselves.
+// reaches the side that faces it.
 bool direct_thin(uint bits) {
-#ifdef MIRAI_BACK_PIXELS
-    if (MIRAI_BACK_PIXELS) return false;
-#endif
     return (bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;
 }
 

@@ -1,7 +1,5 @@
 #include "native.slang"
 //! software rays
-// back_pixels: as direct_samples.comp takes it (direct_thin).
-//! constant back_pixels MIRAI_BACK_PIXELS
 // Software-RT blocker pre-pass for direct_samples.comp: one thread per 2x2
 // points traces one ray through the scene BVH and records the hitting instance
 // so direct_samples.comp tests only nearby blockers in shared memory.

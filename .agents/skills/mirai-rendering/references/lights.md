@@ -122,11 +122,6 @@ scales with samples, never light count):
   `params.traced`, so stacked leaves dim it), which diffuse sun transmission reads at each pixel.
   The back side's shadowless lights read the same cell list (it holds every normal), in the
   same `grid_lights_lighting` call site as the surface and subsurface reflector.
-- **A/B (`MIRAI_BACK_LOBE=0`, `Renderer.back_pixels`, under measurement):** the
-  `back_pixels` constant of `direct_maps`, `direct_rays`, `direct_samples` and `direct_filter`
-  restores the per-pixel back side: `direct_lighting(shading_back)` rays and `trace_through` for
-  the sun without maps or at Ultra `detail_rays` (`params.mapped` keeps that choice stable while
-  pipelines compile).
 - On layered views with shadowless lights and up to 65535 tiles, `direct_classify` combines
   material flags of the tile. Two indirect `direct_filter` dispatches reuse the spread buffer.
   Empty tiles clear their outputs on the simple path. Any layer or thin transmission selects

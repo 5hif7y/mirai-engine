@@ -66,10 +66,7 @@ bool fog_rays_before(uint3 c, out float4 before, out float sun) {
 // phase g of its medium as fog_lit_cut takes them.
 float4 fog_rays_at(float3 at, float3 eye_ray, float g, float width, inout bool changed) {
     Shading s = shading_medium(at, -eye_ray, g, width);
-    float4 taken = float4(0.0);
-    taken.rgb = direct_lighting(s, 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED | LIGHTS_CHANGES, float2(-1.0, 0.0), changed);
-    taken.a = luminance(direct_lighting(s, 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED | LIGHTS_UNSHADOWED, float2(-1.0, 0.0), changed));
-    return taken;
+    return medium_lamps(s, MEDIA_LIGHT_BUDGET, LIGHTS_SCATTERED | LIGHTS_CHANGES, changed);
 }
 
 [shader("compute")]

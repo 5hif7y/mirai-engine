@@ -1449,11 +1449,8 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 #define LIGHTS_CHANGES 32u
 #define LIGHTS_THROUGH 64u
 // LIGHTS_SHADOWED: of the local lights, only those with shadows (the cut),
-// without those that cast none. LIGHTS_UNSHADOWED: each as if nothing stood
-// in its way, with no ray: what a pass that takes the shadows apart weighs
-// them by (the fog, at fewer points than it lights).
+// without those that cast none.
 #define LIGHTS_SHADOWED 128u
-#define LIGHTS_UNSHADOWED 256u
 
 // Whether any light of a tree that gives some of `share` reaches the sphere
 // (center, radius), without tracing shadow rays.
@@ -1607,7 +1604,8 @@ float3 point_shadowless_lighting(Shading s, float known, uint share) { return sh
 //
 // Every shadow ray goes through one traversal in the source: a call more
 // would be another copy of it in every stage.
-float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed = float3(0.0)) {
+float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed, out float3 unoccluded) {
+    unoccluded = float3(0.0);
     // Its rays leave from where the point rests: what they meet rests there.
     float3 rest = s.position - swayed;
     float3 origin = offset_origin(rest, s.normal, bias);
@@ -1702,11 +1700,12 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             beyond_reach = light.beyond_reach;
         }
 #endif
+        if (item > 0u && item <= local_items) unoccluded += radiance;
         float3 through = float3(mapped >= 0.0 ? mapped : 1.0);
 #ifndef MIRAI_NO_SHADOW_RAYS
         // Every shadow ray of the point in one call: the light of an
         // extension may go on beyond its gate along a second one.
-        bool traced = (SHADOW_RAYS || item > local_items && EXTENSION_RAYS) && (which & LIGHTS_UNSHADOWED) == 0u && (thin ? mapped < 1.0 : mapped < 0.0);
+        bool traced = (SHADOW_RAYS || item > local_items && EXTENSION_RAYS) && (thin ? mapped < 1.0 : mapped < 0.0);
         float3 from = origin;
         [loop]
         for (uint segment = 0u; segment < 2u && traced; segment++) {
@@ -1755,6 +1754,17 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #else
     return sun + local;
 #endif
+}
+// A medium takes the visible light and the luminance before occlusion
+// from exactly the same cut and the same evaluations of its lamps.
+float4 medium_lamps(Shading s, uint budget, uint which, inout bool changed) {
+    float3 open;
+    float3 lit = direct_lighting(s, 0.0, budget, LIGHTS_LOCAL | LIGHTS_SHADOWED | which, float2(-1.0, 0.0), changed, float3(0.0), open);
+    return float4(lit, luminance(open));
+}
+float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed = float3(0.0)) {
+    float3 unused;
+    return direct_lighting(s, bias, budget, which, extension_point, changed, swayed, unused);
 }
 float3 direct_lighting(Shading s, float bias, uint budget, uint which = LIGHTS_ALL, float2 extension_point = float2(-1.0, 0.0), float3 swayed = float3(0.0)) {
     bool changed = false;

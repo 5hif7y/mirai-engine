@@ -815,12 +815,26 @@ lit_mesh_particles_of_a_blending_material_shade_the_sun_by_their_normal :: proc(
 // draws none (orthographic).
 @(test)
 lit_particles_in_the_shadow_of_the_sun_take_none_of_it :: proc(t: ^testing.T) {
+	particles_under_a_slab(t, false)
+}
+
+@(test)
+lit_particles_under_a_slab_take_none_of_a_lamp_above_it :: proc(t: ^testing.T) {
+	particles_under_a_slab(t, true)
+}
+
+@(private)
+particles_under_a_slab :: proc(t: ^testing.T, lamp: bool) {
 	for projection in ([2]gpu.Projection{.Perspective, .Orthographic}) {
 		f, initialized := gpu_fixture(t, 128, 64, taa = false, gi = false)
 		if !initialized {return}
 		r := &f.renderer
 		gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.05, 1, 0.02}), color = {1, 1, 1},
-			illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.005, 0.005, 0.005}})
+			illuminance = 6 * math.PI, enabled = !lamp, indirect = 1, scattering = 1}, {sky = {0.005, 0.005, 0.005}})
+		if lamp {
+			gpu.scene_light_update(r, 0, {position = {0, 4, 0}, color = {1, 1, 1}, intensity = 120 * math.PI,
+				range = 12, radius = 0.05, indirect = 1, scattering = 1})
+		}
 		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({-1, 1.2, 0}, {2, 0.2, 2}), tint = {0.5, 0.5, 0.5}}}, true)
 		camera := test_camera({0, 0, 5}, fov = 50)
 		camera.projection, camera.height = projection, 3
@@ -840,7 +854,7 @@ lit_particles_in_the_shadow_of_the_sun_take_none_of_it :: proc(t: ^testing.T) {
 		pixels, w, ok := capture_pixels(t, r)
 		if !ok {return}
 		shaded, open := pixel(pixels, w, project(r, camera, {-1, 0, 0})), pixel(pixels, w, project(r, camera, {1, 0, 0}))
-		testing.expectf(t, open[0] > 40 && shaded[0] < 0.5 * open[0], "%v: the puff under the slab %v, the one in the sun %v", projection, shaded, open)
+		testing.expectf(t, open[0] > 40 && shaded[0] < 0.5 * open[0], "%v: the puff under the slab %v, the one in the open %v", projection, shaded, open)
 	}
 }
 

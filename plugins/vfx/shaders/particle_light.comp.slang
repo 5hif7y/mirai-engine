@@ -28,17 +28,12 @@ ByteAddressBuffer particle_data : register(MIRAI_REGISTER(t, SLOT_PASS9), space0
 // Of the light of the lights with shadows at a point, the share their rays
 // find reaches it, by the same cut as if nothing stood in their way, as the
 // fog weighs them (fog_rays); 1 without such lights and away from the view,
-// where no ray is taken. Both come from one call in the source, so that the
-// traversal inlines once.
+// where no ray is taken.
 float particle_lamps_through(Shading s, bool near_view) {
     if (frame.light_nodes == 0u || !near_view) return 1.0;
-    float taken[2];
-    [loop]
-    for (uint k = 0u; k < 2u; k++) {
-        taken[k] = luminance(direct_lighting(s, 0.0, PARTICLE_LAMPS_BUDGET, LIGHTS_LOCAL | LIGHTS_SHADOWED | (k == 0u ? LIGHTS_UNSHADOWED : 0u)));
-        if (!(taken[0] > 0.0)) return 1.0;
-    }
-    return saturate(taken[1] / taken[0]);
+    bool changed = false;
+    float4 taken = medium_lamps(s, PARTICLE_LAMPS_BUDGET, 0u, changed);
+    return taken.a > 0.0 ? saturate(luminance(taken.rgb) / taken.a) : 1.0;
 }
 
 [shader("compute")]

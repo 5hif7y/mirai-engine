@@ -47,12 +47,14 @@ Optimize the whole route. Never sum savings from the pilot, the surface and the 
 
 1. Freeze a dev reference and the quality floor. Repeat the pilot pixel counts below in
    the cabin and the meadow. Isolate sun, local light, indirect light and composition costs.
-2. Compare the cheap deterministic light path and the dense hybrid in section 2. Independently
-   prototype one front sheet and one material evaluation in section 3. Time each on its own.
+2. Measure the deterministic light paths in section 2. Independently prototype one front
+   sheet and one material evaluation in section 3. Time each on its own.
 3. Re-rank the integrated frame. Use Dreamscape to decide on material bins, distant foliage
    and shadow reuse. Use moving Hadal to decide on fog, contact, probes and animated geometry.
 4. Prune passes, targets and pipeline keys from those same decisions. Test a cold start and
    a gameplay edit. Then validate paced standalone play and a sustained thermal run.
+5. Only after all of that, consider section 8 if a missed budget is attributable to dense
+   lighting. Skip sampling entirely if deterministic work suffices or another pass dominates.
 
 Derive work from the view, visible material features and tile coverage. Keep one material
 description and one lighting implementation in Slang. The same facts should drive pipeline
@@ -124,6 +126,22 @@ dynamic floor. No paced window or thermally sustained result follows from these 
   Both versions already classify materials. Comparing executable timings requires calibrated
   content, exposure, fog and equivalent shading. Neither version establishes a Bevy ranking.
 
+## Provenance
+
+These references guide experiments. Only the notices ledger tracks actual reused code.
+
+- UE6 ue6-main d24b059802cb on the ASUS. See Renderer/Private/Substrate/Substrate.cpp for
+  material tile classification and SingleLayerWaterRendering.cpp for water tile lists.
+  RenderCore/Private/RenderGraphBuilder.cpp ties pass dependencies to resource collection.
+  MegaLights/MegaLights.cpp supplies a comparison for section 8 only.
+- Bevy 2dd36e64. See bevy_light/src/cluster for spatial light lists, bevy_pbr/src/meshlet
+  for material shading with a depth test and bevy_pbr/src/transmission for conditional
+  scene copies. Existing Bevy adaptations for sunlight and exposure are in the notices.
+- Mirai. One owner for each table, incremental scene updates and a single material contract
+  allow the renderer to derive work from actual data. The pilot measurements motivate
+  moving shadowless selection into changed cells and keeping each receiver's own response.
+  The world grid, moving-light workload, Slang bindings and fallback are specific to Mirai.
+
 ## Evidence and experiments by subsystem
 
 Section 1 records the first trials. Start new renderer work in sections 2 and 3 on the same
@@ -169,7 +187,7 @@ Active. Replay the GPU capture with performance limiters to measure occupancy if
 Do not condition algorithm trials on access to those counters. The raw traces and the
 two diagnostic patches below are under bin/render-diagnosis/xcode/dev-enabled locally.
 
-### 2. Shadowless light lists and the MegaLights hybrid
+### 2. Deterministic shadowless light lists
 
 Two temporary M4 probes counted the front of opaque receivers on the moving pilot route at
 67%. Each sampled four frames, 1,646,209 pixel observations. The two common histograms
@@ -197,21 +215,10 @@ the list at 2340e9d2d changed the shader and the image. Its 6.400 to 1.683 ms is
    Avoid the estimate, parent stack and second walk. Generate from the tree at cell build.
    Dropping group entries from the old list would lose some lights. Compare against exact
    per-light reference and current grouping, including cell edges and all moving lights.
-3. **Dense hybrid.** Compare deterministic grouping against bounded sampling when a complete
-   flat sum gets expensive. Reuse the shadowed path's selection math in direct_grid.slang.
-   Keep dominant lights exact. Draw the remainder from disjoint IDs, with positive probability
-   for every potential contributor and inverse-probability weighting. Never sample both a
-   group and its children. Preserve the tree for overflow or incomplete coverage.
-4. **Cost and stability.** Sweep four and eight samples. Try sharing candidate IDs over 2×2
-   only for compatible receivers. Evaluate each pixel's own normal, material and attenuation.
-   Add no shadow ray for a shadowless lamp, lighting history, denoiser or author setting.
-   Measure the crossover including moving-grid build, memory and divergence on both GPUs.
-   Switch automatically by local work. Test stable sample IDs across motion and boundaries.
-   Reject unstable transitions or persistent grain.
-5. **Proof.** Extend render_many_lights_match_their_reference (1,024 lights) with moving
+3. **Proof.** Extend render_many_lights_match_their_reference (1,024 lights) with moving
    projectors, sparse and dense neighbours, bright specular, thin transmission and overflow.
    Preserve existing bias, RMS and flicker limits without TAA. Check sequences with TAA for
-   seams, trails and missing highlights. Require the sampled path to beat the simpler option.
+   seams, trails and missing highlights. Keep the simplest path with equivalent quality and cost.
 
 Keep the moving world grid while its measured cost is small. Check coverage in nested views,
 off-screen GI, glass, fog and particles before sharing selection with secondary consumers.
@@ -329,6 +336,25 @@ cards. Freeze wave phase and add a moving light rig. Use the same ASUS, matched 
 camera, output and warm-up. Compare equal features and equal perceived quality separately.
 The original 5–9 working day estimate covers a static slice after editor setup. A full game
 port and relative engine performance are outside what a static slice can demonstrate.
+
+### 8. Conditional last experiment, the MegaLights hybrid
+
+Leave this out of the deterministic work. Require a measured shortfall after integration,
+a dense-light workload on the critical path and room to recover meaningful frame time.
+If triggered, require the same quality tests as section 2 and a win against the best
+deterministic option including the cost of selecting lights.
+
+1. **Dense hybrid.** Compare deterministic grouping against bounded sampling when a complete
+   flat sum gets expensive. Reuse the shadowed path's selection math in direct_grid.slang.
+   Keep dominant lights exact. Draw the remainder from disjoint IDs, with positive probability
+   for every potential contributor and inverse-probability weighting. Never sample both a
+   group and its children. Preserve the tree for overflow or incomplete coverage.
+2. **Cost and stability.** Sweep four and eight samples. Try sharing candidate IDs over 2×2
+   only for compatible receivers. Evaluate each pixel's own normal, material and attenuation.
+   Add no shadow ray for a shadowless lamp, lighting history, denoiser or author setting.
+   Measure the crossover including moving-grid build, memory and divergence on both GPUs.
+   Switch automatically by local work. Test stable sample IDs across motion and boundaries.
+   Reject unstable transitions or persistent grain.
 
 ## Verification and release decision
 

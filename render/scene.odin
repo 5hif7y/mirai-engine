@@ -1272,11 +1272,12 @@ alpha_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
 	return (INSTANCE_FLAG_ALPHA_TESTED if a.tested != 0 else 0) | (INSTANCE_FLAG_TRANSLUCENT if a.blended else 0) | (INSTANCE_FLAG_BLENDED if a.glass else 0)
 }
 
-// The flags of Gpu_Instance.meta.x its materials give an instance: a blended
-// one of them lets light through; one of them is a decal.
+// The flags of Gpu_Instance.meta.x its materials give an instance: the glass
+// layers may draw one of them (glass or a lit blend), whose sight turns on
+// their passes (cull.comp); one of them is a decal.
 @(private)
 instance_word_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
-	return (INSTANCE_FLAG_GLASS if a.translucent.glass else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
+	return (INSTANCE_FLAG_GLASS if a.translucent.glass || a.translucent.lit_blend else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
 }
 
 // Whether an instance whose mesh box is low to high is small under a

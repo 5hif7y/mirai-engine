@@ -5,6 +5,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "mirai:cook/image"
+import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/serial"
 
@@ -347,7 +348,7 @@ capture_views_load :: proc(folder:string) -> (cameras:Capture_Views,problem:stri
 capture_views_parse :: proc(text:string,cameras:^Capture_Views) -> (problem:string) {
     if decoded:=serial.text_decode(text,&cameras.plan);decoded!="" {return fmt.tprintf("%s: %s: it is JSON with size, frames and views",cameras.path,decoded)}
     for v,i in cameras.plan.views {
-        if v.name=="" || v.scene=="" || len(v.position)!=len(v.target) || len(v.position)!=0 && len(v.position)!=3 || !(v.threshold>0 && v.threshold<=1) {
+        if !vcs.part_valid(v.name) || !vcs.path_valid(v.scene) || len(v.position)!=len(v.target) || len(v.position)!=0 && len(v.position)!=3 || !(v.threshold>0 && v.threshold<=1) {
             return fmt.tprintf("%s: view %d: each view has a name, a scene, a threshold above 0 up to 1, and position and target of three numbers each, or neither",cameras.path,i+1)
         }
         for w in cameras.plan.views[:i] {

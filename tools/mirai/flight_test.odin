@@ -63,6 +63,13 @@ named_cameras_are_views_of_the_capture_plan :: proc(t:^testing.T) {
     twice:Capture_Views
     problem=capture_views_parse(`{"views":[{"name":"a","scene":"s.scene","threshold":0.9},{"name":"a","scene":"t.scene","threshold":0.9}]}`,&twice)
     testing.expect(t,strings.contains(problem,"two views are named 'a'"),problem)
+    for invalid in ([]string{
+        `{"views":[{"name":"../out","scene":"s.scene","threshold":0.9}]}`,
+        `{"views":[{"name":"tower","scene":"../s.scene","threshold":0.9}]}`,
+    }) {
+        missing:Capture_Views
+        testing.expect(t,capture_views_parse(invalid,&missing)!="")
+    }
 }
 
 // What a flight file says, and each mistake with what to fix.

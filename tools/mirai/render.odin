@@ -13,6 +13,7 @@ import "mirai:cook/build"
 import img "mirai:cook/image"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
+import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/jobs"
@@ -128,6 +129,7 @@ Render_Plan :: struct {
     interval:int, // frames between two captures
     captures:int,
     views:[]Render_View,
+    fit:bool `mirai:"transient"`, // named cameras specify the scene size, excluding editor panels
 }
 
 Render_Pass :: struct {name:string,ms:f64}
@@ -259,12 +261,7 @@ render_check :: proc(root:string,args:[]string) -> int {
         return 2
     }
     folder=project.path_absolute(folder)
-    relative,rel_error:=filepath.rel(root,folder,context.temp_allocator)
-    if rel_error!=nil || strings.has_prefix(relative,"..") {
-        fmt.eprintfln("mirai render: %s is not inside %s: the check measures a project of the engine",folder,root)
-        return 2
-    }
-    relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
+    relative,inside:=measure_project_path(root,folder)
     views,sizes:=o.views,o.sizes
     if o.rerun!="" {
         marked,marked_ok:=render_report_load(o.rerun)
@@ -287,7 +284,7 @@ render_check :: proc(root:string,args:[]string) -> int {
         fmt.eprintfln("mirai render: waiting for another check to finish (%s)",holder!=""?holder:"another process")
     })
     defer workspace.lock_release(&lock)
-    if o.checkout=="" {
+    if inside && o.checkout=="" {
         if file,alive:=session_find(folder);alive {
             fmt.eprintfln("mirai render: a session of the project is open (pid %d) and holds the GPU and its port file; close it with mirai session stop %s",file.pid,relative)
             return 1
@@ -299,20 +296,21 @@ render_check :: proc(root:string,args:[]string) -> int {
     report.date=render_stamp(false)
     head:=Render_Target{name="head"}
     if o.checkout!="" {
-        head.checkout=project.path_absolute(o.checkout)
-        head.project=join(head.checkout,relative)
-        head.editor=render_editor_program(head.checkout,o.release)
-        if head.editor=="" {
-            fmt.eprintfln("mirai render: %s has no built editor; build it there (mirai build editor %s%s)",head.checkout,relative,render_mode_flag(o.release))
-            return 1
-        }
+        prepared:bool
+        head,prepared=render_other_checkout("head",project.path_absolute(o.checkout),relative,o.release)
+        if !prepared {return 1}
     } else {
         head.checkout,head.project=root,folder
+        if !inside {
+            head.project=bench_copy(root,folder)
+            if problem:=bench_mirror(root,folder,head.project,head=true);problem!="" {fmt.eprintfln("mirai render: %s",problem);return 1}
+        }
         mode:=Build_Mode.Release if o.release else .Dev
-        if code,_,_:=build_project(root,.Editor,{folder},mode);code!=0 {return code}
-        head.editor=project_engine_paths(root,folder,mode).editor_program
+        if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
+        head.editor=project_engine_paths(root,head.project,mode).editor_program
     }
-    device:=render_device()
+    // A commit identifies the base assets only for a project in that tree.
+    device:=render_device() if inside else ""
     base_target:Render_Target
     base_run:Maybe(Render_Run)
     // A base built from a commit: its measures are saved under it, and those
@@ -333,13 +331,9 @@ render_check :: proc(root:string,args:[]string) -> int {
             append(&report.warnings,fmt.aprintf("%s was built %s and this check %s: the cost is not compared",o.base,render_mode_name(!run.dev),render_mode_name(o.release)))
         }
     case os.is_dir(o.base):
-        base_target={name="base",checkout=project.path_absolute(o.base)}
-        base_target.project=join(base_target.checkout,relative)
-        base_target.editor=render_editor_program(base_target.checkout,o.release)
-        if base_target.editor=="" {
-            fmt.eprintfln("mirai render: %s has no built editor; build it there (mirai build editor %s%s)",base_target.checkout,relative,render_mode_flag(o.release))
-            return 1
-        }
+        prepared:bool
+        base_target,prepared=render_other_checkout("base",project.path_absolute(o.base),relative,o.release)
+        if !prepared {return 1}
     case:
         commit,resolved,same:=render_base_resolve(root,o.base)
         if !resolved {return 1}
@@ -390,7 +384,7 @@ render_check :: proc(root:string,args:[]string) -> int {
             for i in order {
                 if targets[i].editor=="" {continue}
                 sub:=i==1 && base_ref!=""?render_plan_only(plan,missing[:],size,scale):plan
-                if i==1 {sub=render_plan_moved(root,relative,base_commit!=""?base_commit:targets[1].checkout,sub)}
+                if i==1 && inside {sub=render_plan_moved(root,relative,base_commit!=""?base_commit:targets[1].checkout,sub)}
                 if len(sub.views)==0 {continue}
                 if !render_session(root,&report,&report.runs[i],targets[i],sub,size,scale,out,false) {
                     fmt.eprintfln("mirai render: could not measure %s at %s; see %s",targets[i].name,render_size_text(size,scale),render_log(out,targets[i].name,size,scale))
@@ -617,7 +611,7 @@ render_base_key :: proc(project,device:string,plan:Render_Plan,view:Render_View,
     }
     keyed:=Keyed{RENDER_SAVED_VERSION,project,device,size,scale,plan.warmup,plan.frames,plan.interval,plan.captures,view}
     text,_:=serial.text_encode(keyed,.Line,context.temp_allocator)
-    return fmt.aprintf("%s%016x",dev?"dev-":"",hash.fnv64a(text))
+    return fmt.aprintf("%s%s%016x",dev?"dev-":"",plan.fit?"scene-":"",hash.fnv64a(text))
 }
 
 @(private="file")
@@ -696,9 +690,25 @@ render_stamp :: proc(folder:bool) -> string {
 // The plan of the project, with only the views and sizes asked for.
 render_plan_load :: proc(folder,views,sizes:string) -> (plan:Render_Plan,ok:bool) {
     path:=project.path(folder,RENDER_PLAN_FILE,allocator=context.temp_allocator)
-    data,error:=os.read_entire_file(path,context.allocator)
-    if error!=nil {fmt.eprintfln("mirai render: %s is missing: the list of views the check measures",path);return}
-    if problem:=serial.text_decode(string(data),&plan);problem!="" {fmt.eprintfln("mirai render: %s: %s",path,problem);return}
+    if !os.exists(path) && os.is_file(join(folder,CAPTURE_PLAN_FILE)) {
+        cameras,problem:=capture_views_load(folder)
+        if problem!="" {fmt.eprintfln("mirai render: %s",problem);return}
+        path=cameras.path
+        // Keep the camera's settling time, including the frames before the first shot.
+        plan.fit=true
+        plan.sizes=make([][2]int,1)
+        plan.sizes[0]=cameras.plan.size
+        plan.frames,plan.interval,plan.captures=BENCH_FRAMES,60,3
+        plan.warmup=max(BENCH_WARMUP,cameras.plan.frames-plan.frames)
+        plan.views=make([]Render_View,len(cameras.plan.views))
+        for v,i in cameras.plan.views {
+            plan.views[i]={name=v.name,scene=v.scene,position=v.position,target=v.target,fov=v.fov}
+        }
+    } else {
+        data,error:=os.read_entire_file(path,context.allocator)
+        if error!=nil {fmt.eprintfln("mirai render: could not read %s: provide %s or named cameras in %s",path,RENDER_PLAN_FILE,CAPTURE_PLAN_FILE);return}
+        if problem:=serial.text_decode(string(data),&plan);problem!="" {fmt.eprintfln("mirai render: %s: %s",path,problem);return}
+    }
     if sizes!="" {
         list:=make([dynamic][2]int)
         for text in strings.split(sizes,",",context.temp_allocator) {
@@ -730,7 +740,7 @@ render_plan_load :: proc(folder,views,sizes:string) -> (plan:Render_Plan,ok:bool
         if size.x<64 || size.y<64 || size.x>4096 || size.y>4096 {fmt.eprintfln("mirai render: %s: the size %dx%d is not between 64 and 4096",path,size.x,size.y);return}
     }
     for view,i in plan.views {
-        if view.name=="" || view.scene=="" {fmt.eprintfln("mirai render: %s: view %d needs name and scene",path,i+1);return}
+        if !vcs.part_valid(view.name) || !vcs.path_valid(view.scene) {fmt.eprintfln("mirai render: %s: view %d needs a file name and a relative scene path",path,i+1);return}
         if len(view.position)!=len(view.target) || len(view.position)!=0 && len(view.position)!=3 {
             fmt.eprintfln("mirai render: %s: %s: position and target go together, with three numbers each",path,view.name)
             return
@@ -828,9 +838,29 @@ render_base_resolve :: proc(root,ref:string) -> (commit:string,ok,same:bool) {
 render_base_prepare :: proc(root,ref,relative:string,release:=false) -> (target:Render_Target,ok,same:bool) {
     folder,commit,checked,sources:=render_base_checkout(root,ref)
     if !checked || sources {return {},checked,sources}
-    target={name="base",checkout=folder,project=join(folder,relative)}
-    target.editor,ok=render_base_build(folder,fmt.tprintf("%s (%s)",ref,commit[:10]),relative,release)
+    target,ok=render_other_checkout("base",folder,relative,release,fmt.tprintf("%s (%s)",ref,commit[:10]))
     return target,ok,false
+}
+
+// An existing checkout may already have built its own project. External
+// assets move independently of the checkout. Give that build its own copy,
+// in its source format, even if the head migrates its copy.
+@(private="file")
+render_other_checkout :: proc(name,checkout,id:string,release:bool,what:="") -> (target:Render_Target,ok:bool) {
+    target.name,target.checkout=name,checkout
+    if filepath.is_abs(id) {
+        target.project=bench_copy(checkout,id)
+        if problem:=session_mirror(id,target.project);problem!="" {fmt.eprintfln("mirai render: %s",problem);return}
+    } else {
+        target.project=join(checkout,id)
+        if what=="" {
+            target.editor=render_editor_program(checkout,release)
+            if target.editor=="" {fmt.eprintfln("mirai render: %s has no built editor; build it there (mirai build editor %s%s)",checkout,id,render_mode_flag(release))}
+            return target,target.editor!=""
+        }
+    }
+    target.editor,ok=render_base_build(checkout,what if what!="" else checkout,target.project,release)
+    return
 }
 
 // <main>/.worktrees/render-base, moved to the commit of ref. same: this
@@ -890,7 +920,8 @@ render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Re
     // Once its editor closed, the scenes it edited go with it.
     defer os.remove_all(render_copies(e.run.project))
     defer headless_close(&e)
-    if !headless_open(&e,"render",label,target.editor,target.project,target.checkout,render_log(out,label,size,scale),size,&port,scale=scale) {
+    open:=headless_fit if plan.fit else headless_open
+    if !open(&e,"render",label,target.editor,target.project,target.checkout,render_log(out,label,size,scale),size,&port,nil,0,scale) {
         if !e.scale_refused {return false}
         append(&report.warnings,fmt.aprintf("%s is older than --render-scale: it is not measured at %d %%",label,scale))
         return true
@@ -975,10 +1006,12 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     if view.push.frames>0 {
         source:=project.path(project.folder_path(e.run.project,.Assets,context.temp_allocator),view.scene,allocator=context.temp_allocator)
         copied:=project.path_absolute(project.path(render_copies(e.run.project),filepath.base(view.scene),allocator=context.temp_allocator),context.temp_allocator)
-        if data,read:=os.read_entire_file(source,context.temp_allocator);read==nil {
+        data,read:=os.read_entire_file(source,context.temp_allocator)
+        if read==nil {
             _=os.make_directory_all(filepath.dir(copied))
             if serial.file_write_atomic(copied,data)==.None {scene=copied}
         }
+        if scene==view.scene {m.failure="could not copy the scene for the push";return}
     }
     if _,ok:=render_call(e,"scene.open",struct{path:string}{scene});!ok {
         m.scene_missing=!os.is_file(project.path(project.folder_path(e.run.project,.Assets,context.temp_allocator),view.scene,allocator=context.temp_allocator))
@@ -1020,6 +1053,7 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     }
     m.images=images[:]
     render_scene_capture(e,view,folder,&m)
+    if m.scene_image=="" {m.failure="scene capture failed";return}
     Rects :: struct {window:struct {size:[2]f64},layout:struct {bar,left,right,bottom:[4]f64}}
     rects:Rects
     if inspect,ok:=render_call(e,"editor.inspect",struct{}{});ok {serial.text_decode(inspect,&rects,skip_unknown=true)}

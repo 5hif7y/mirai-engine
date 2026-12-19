@@ -261,9 +261,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
         return 2
     }
     folder:=project.path_absolute(o.folder)
-    relative,rel_error:=filepath.rel(root,folder,context.temp_allocator)
-    inside:=rel_error==nil && !strings.has_prefix(relative,"..")
-    relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
+    relative,inside:=measure_project_path(root,folder)
     out:=o.out
     if out=="" {out=join(root,"bin","bench",render_stamp(true))}
     out=project.path_absolute(out)
@@ -279,7 +277,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     // engine is the one of the base checkout in the base.
     prepared:=time.tick_now()
     mode:=Build_Mode.Release if o.release else Build_Mode.Dev
-    report:=Bench_Report{release=o.release,project=inside?relative:folder,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,scale=o.scale,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
+    report:=Bench_Report{release=o.release,project=relative,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,scale=o.scale,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
     head:=Bench_Build{name="head",checkout=root,project=bench_copy(root,folder)}
     if problem:=bench_mirror(root,folder,head.project,head=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
@@ -396,6 +394,16 @@ bench_compare :: proc(root:string,args:[]string) -> int {
 // what the project asks for; one who sets SETTINGS_NO_MACHINE_ENV to 0 keeps it.
 bench_settings_isolate :: proc() {
     if _,found:=os.lookup_env(project.SETTINGS_NO_MACHINE_ENV,context.temp_allocator);!found {_=os.set_env(project.SETTINGS_NO_MACHINE_ENV,"1")}
+}
+
+// An engine project follows its checkout. Both builds of an external game
+// instead start with the same files, identified by the game's absolute path.
+measure_project_path :: proc(root,folder:string) -> (name:string,inside:bool) {
+    if !path_inside(folder,root) {return folder,false}
+    relative,error:=filepath.rel(root,folder,context.temp_allocator)
+    if error!=nil {return folder,false}
+    relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
+    return relative,true
 }
 
 // Brings the project at folder into the copy that an engine measures. The

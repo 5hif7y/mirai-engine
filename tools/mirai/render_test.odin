@@ -160,6 +160,42 @@ render_plan_load_refuses_a_camera_without_a_target :: proc(t:^testing.T) {
     testing.expect(t,loaded && len(plan.views)==1 && plan.views[0].name=="b" && plan.sizes[0]==[2]int{800,600})
 }
 
+@(test)
+render_checks_use_the_named_cameras_unless_a_render_plan_is_present :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"render-named")
+    if folder=="" {return}
+    cameras:=`{"size":[1440,900],"frames":960,"views":[
+        {"name":"tower","scene":"levels/map.scene","threshold":0.995},
+        {"name":"meadow","scene":"levels/map.scene","position":[1,2,3],"target":[4,5,6],"fov":58.72,"threshold":0.995}]}`
+    if !testing.expect(t,os.write_entire_file(join(folder,CAPTURE_PLAN_FILE),cameras)==nil) {return}
+    plan,ok:=render_plan_load(folder,"meadow","")
+    if !testing.expect(t,ok && plan.fit && len(plan.views)==1 && len(plan.sizes)==1) {return}
+    v:=plan.views[0]
+    testing.expect(t,v.name=="meadow" && v.scene=="levels/map.scene" && v.position[1]==2 && v.target[2]==6 && v.fov==58.72)
+    testing.expect(t,plan.sizes[0]==[2]int{1440,900} && plan.warmup+plan.frames==960)
+    window:=plan
+    window.fit=false
+    testing.expect(t,render_base_key("demo","M4",window,v,plan.sizes[0],100)!=render_base_key("demo","M4",plan,v,plan.sizes[0],100))
+    path:=join(folder,RENDER_PLAN_FILE)
+    testing.expect(t,os.write_entire_file(path,`{}`)==nil)
+    _,ok=render_plan_load(folder,"","")
+    testing.expect(t,!ok,"an invalid render plan cannot be hidden by the named cameras")
+}
+
+@(test)
+render_projects_follow_the_checkout_only_when_inside_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"render-external")
+    if folder=="" {return}
+    root:=join(folder,"engine")
+    game:=join(folder,"engine-games","Dreamscape")
+    id,inside:=measure_project_path(root,game)
+    testing.expect(t,!inside && id==game)
+    id,inside=measure_project_path(root,join(root,"templates","game"))
+    testing.expect(t,inside && id=="templates/game")
+}
+
 // The options of a check, and those that cannot go together, refused with
 // what is wrong.
 @(test)

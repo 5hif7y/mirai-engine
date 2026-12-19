@@ -59,10 +59,18 @@ Pass/skin micro-benchmarks (no validation, idle GPU, no frame limit):
 
 ## Render check
 
-`mirai render check demo` runs `demo/render_check.mirai` in a windowless dev editor against `main`
-(or `--base <ref|report.json|none>`), taking the `mirai measure` turn. Required once at
-integration/close for any global image, light, GI, shadow, TAA, exposure, tonemap, or pass-cost
-change (never inside parallel subagents):
+Run `mirai render check <project>` once at integration for global image, light, GI, shadow, TAA,
+exposure, tonemap or pass-cost changes. Only the integrator runs it. The windowless dev editors
+compare against `main` by default (`--base <ref|checkout|report.json|none>`), taking the
+`mirai measure` turn for cost measurements.
+
+- **External games:** Pass the project folder directly. Each checkout builds a separate copy.
+  The head migrates its copy. Pick a base that can read the source assets. Changes in the game
+  are independent of engine commits, so the check measures the base again each time.
+- **Cameras:** A project's `render_check.mirai` defines the full check. Without it, the check
+  uses the named views and scene size in `captures.mirai`, fitting the window around the scene.
+  It waits at least the camera plan's frame count. Reference SSIM thresholds belong to
+  `mirai capture`. The check compares the two builds by FLIP.
 
 - **Mode selection:**
   - *No GPU input/work change* (asset storage, UI, tools): skip render check; use `mirai capture`.

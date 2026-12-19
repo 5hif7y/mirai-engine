@@ -16,9 +16,11 @@ import "mirai:std/serial"
 // them when a load becomes resident and when it ends, taking in what other
 // runs wrote.
 
-// The file a run writes its keys to; "" for none.
+// The file a run writes its keys to; "" for none. project.PIPELINE_KEYS_PATH_ENV
+// names it instead, which is then the only one it reads.
 @(private="file")
 pipeline_keys_path :: proc(app:^App) -> string {
+    if named:=os.get_env(project.PIPELINE_KEYS_PATH_ENV,context.temp_allocator);named!="" {return named}
     if app.root=="" {return ""}
     if app.engine_root=="" {
         if app.options=="" {return ""}
@@ -34,7 +36,7 @@ pipeline_keys_path :: proc(app:^App) -> string {
 pipeline_keys_read :: proc(app:^App) -> []string {
     texts:=make([dynamic]string,context.temp_allocator)
     paths:=make([dynamic]string,context.temp_allocator)
-    if app.root!="" && app.engine_root=="" {
+    if app.root!="" && app.engine_root=="" && os.get_env(project.PIPELINE_KEYS_PATH_ENV,context.temp_allocator)=="" {
         append(&paths,project.cache_path(app.root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator))
     }
     if path:=pipeline_keys_path(app);path!="" {append(&paths,path)}

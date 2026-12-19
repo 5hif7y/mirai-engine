@@ -157,6 +157,7 @@ acceleration structures and node records (checked by `pass_resource`).
 | `Mask` | Per view / `Nested` | Nested views: `pass_nested_add`/`faces`, `pass_mask_begin`..`pass_end`. |
 | `Lit` | Per view (no inspect) / `Lit` | RW `rgba16f` opaque image (`Image`, declared `Write`), `Behind`/`Front` around glass. |
 | `Blend` | Per view (no inspect) / `Transparency` | Forward blend (`pass_blend_begin`, TAA coverage) & distortion (`pass_distortion_begin`), `Behind`/`Front`. |
+| `Blended` | Per view (no inspect) / `Transparency` | Render-size image after every blend, before the resolve: RW `Image` in place (`Write`), which TAA or a pipeline's resolve reads. |
 | `Post` | Per view (no inspect) / `Output` | Output-size resolved image: read `Image`, then bind `Image_Next` to write the next (ping-pong, never in-place). |
 | `Effect` | Per `effect_views` | Offscreen UI effects (`pass_blend_begin`, empty depth). |
 | `Custom` | Pipeline-placed | Compute over declared `pass_resource` slots (rejected by `frame_node`). |

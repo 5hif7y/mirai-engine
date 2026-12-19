@@ -114,3 +114,44 @@ bloom_spreads_the_light_past_what_is_bright_without_validation_errors :: proc(t:
 	testing.expectf(t, sky[1] > sky[0] + 2, "the bloom lights the sky beside the cube: %.1f without, %.1f with", sky[0], sky[1])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
+
+// The depth of field blurs the image before the temporal resolve, at the size
+// it is drawn at (the Blended stage); with MIRAI_POST_OLD after it, in Post.
+// Either way the cube far past the focus spreads onto the sky around it.
+@(test)
+the_depth_of_field_blurs_the_image_before_the_resolve :: proc(t: ^testing.T) {
+	Case :: struct {old: bool, before_resolve: bool}
+	for c in ([]Case{{old = false, before_resolve = true}, {old = true, before_resolve = false}}) {
+		f := new(Gpu_Fixture)
+		defer free(f)
+		if !gpu_fixture_init(t, f) {return}
+		defer gpu_fixture_destroy(f)
+		r := &f.renderer
+		f.state.old, f.state.old_read = c.old, true
+		gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.2, 0.4, 1}), color = {1, 1, 1}, illuminance = 20, enabled = true}, {})
+		m: matrix[4, 4]f32 = 1
+		m[2, 3] = -5
+		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = m, tint = {1, 1, 1}}}, true)
+		camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
+		sky: [2]f32
+		for focus, at in ([2]Maybe(Lens){nil, Lens{depth_of_field = true, focus = 0.5, sensor = 0.024}}) {
+			for i in 0 ..< 4 {
+				if at == 1 && i == 0 {
+					f.state.views[0] = {lens = focus.?, used = true}
+					testing.expect(t, lens_node(r, &f.state))
+					blended := false
+					for node in r.nodes[:r.node_count] {blended ||= node.stage == .Blended}
+					testing.expectf(t, blended == c.before_resolve, "old %v: a node before the resolve: %v", c.old, blended)
+				}
+				lens_frame(t, f, camera, focus, i == 0)
+			}
+			rhi.device_wait_idle(f.device)
+			pixels, w, _, captured := gpu.renderer_capture(r)
+			if !testing.expect(t, captured && w == WIDTH, r.error) {return}
+			defer delete(pixels)
+			for x in WIDTH / 2 - 8 ..< WIDTH / 2 + 8 {sky[at] += row_luma(pixels, x, HEIGHT / 2 - 34) / 16}
+		}
+		testing.expectf(t, sky[1] > sky[0] + 2, "old %v: the blur lights the sky beside the cube: %.1f sharp, %.1f out of focus", c.old, sky[0], sky[1])
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+	}
+}

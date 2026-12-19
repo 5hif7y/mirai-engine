@@ -97,7 +97,7 @@ Graphics_Settings :: struct {
 // span (Auto at its render scale), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
     render_scale=77,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
-    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,
+    light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,
     textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -114,7 +114,7 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
     .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
     .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
-    .High  ={render_scale=77,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
+    .High  ={render_scale=77,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
     .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
 }
 

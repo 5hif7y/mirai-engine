@@ -27,6 +27,7 @@ Frame_Stage :: enum u8 {
 	Effect,   // each effect view of the frame (Effect_View) after Simulate: what goes into a texture an interface shows, over nothing (pass_blend_begin); Stage_Pass.texture names it
 	Custom,   // a pass of a render pipeline, where the pipeline puts it: dispatches over the resources it declares (pass_resource)
 	Inspect,  // the view whose View_Inspection names it, after composite: dispatches over its image (Image)
+	Blended,  // each view, after what is blended and before the temporal resolve: dispatches over the image at the size it is drawn (Image, read and written in place), which the resolve and what takes its place read
 }
 
 // Which side of the nearest layer of glass a pass of the Lit or Blend stage
@@ -160,8 +161,8 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 // to read, the surfaces of its view (Depth, Albedo, Normal, Emission, Motion,
 // Opaque_Depth, Direct, Instance, Shadow_Atlas; Post neither Albedo nor
 // Emission), Water_Depth in Lit, Blend and Effect, Reactive in Post; the Image of
-// Lit and Inspect to read or write, and that of Post to read with Image_Next
-// to write; Media and the resources of resource_declare, to write (and read
+// Lit, Blended and Inspect to read or write, and that of Post to read with
+// Image_Next to write; Media and the resources of resource_declare, to write (and read
 // back) or read, also as the frame before left them (previous).
 node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []Render_Use) -> bool {
 	if len(uses) > RENDER_USE_CAPACITY {
@@ -180,7 +181,7 @@ node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []
 		case .Reactive:
 			valid = use.access == .Read && !use.previous && stage == .Post
 		case .Image:
-			valid = !use.previous && (stage == .Lit || stage == .Inspect || stage == .Post && use.access == .Read)
+			valid = !use.previous && (stage == .Lit || stage == .Blended || stage == .Inspect || stage == .Post && use.access == .Read)
 		case .Image_Next:
 			valid = stage == .Post && use.access == .Write && !use.previous
 		case .Media:
@@ -586,7 +587,8 @@ stage_inspect :: proc(p: ^Pass) {
 // - Image in Lit: the lit image of the opaque scene in render units, before
 //   exposure, which glass, the Blend stage and the temporal resolve take next;
 //   in front of glass (Glass_Side), that image with the lit glass over it. In
-//   Inspect, that image or the one of View_Inspection.mode, in linear values
+//   Blended, that image with all that is blended over it, as the temporal
+//   resolve takes it, at the size of the targets of the view. In Inspect, that image or the one of View_Inspection.mode, in linear values
 //   shown clamped to [0, 1], without exposure or display transform. In Post,
 //   the image so far, to read: at first the resolved image, in render units
 //   before exposure, which the temporal resolve keeps as its history.
@@ -632,7 +634,7 @@ pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, prev
 	case .Reactive:     texture = t.reactive if t.reactive != 0 else dummy
 	case .Shadow_Atlas: texture = t.shadow_atlas.depth if p.frame.sun_maps.x != 0 else dummy
 	case .Image:
-		if s.stage == .Post {texture = p.shown} else if s.stage == .Lit || s.stage == .Inspect {texture = t.display}
+		if s.stage == .Post {texture = p.shown} else if s.stage == .Lit || s.stage == .Blended || s.stage == .Inspect {texture = t.display}
 	case .Image_Next:
 		if s.stage != .Post {return false}
 		texture = postprocess_next(p.r, p.t, p.shown, false)

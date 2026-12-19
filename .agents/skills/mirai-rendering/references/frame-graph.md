@@ -45,18 +45,25 @@ omit or interleave stages.
     `Lit`, integrate the eye path in `glass_inside`, then run front `Blend`. With no layers,
     `glass_inside` preserves the fog already integrated over the path. Distortion uses
     `distortion.frag` via shared `scene_copy`, feeding `Targets.reactive`.
-12. **taa:** Upscales to resolved size (10% moving, <= 64-frame still average, 3x3 YCoCg clamp,
+12. **blended:** The `Blended` stage over the render-size image before the resolve (lens depth of
+    field), in place, so TAA and a pipeline's own resolve (FSR) read it.
+13. **taa:** Upscales to resolved size (10% moving, <= 64-frame still average, 3x3 YCoCg clamp,
     `Targets.reactive` + shadow-change marks, depth in alpha, disocclusion reset). A thick open
     sheet in the nearest glass layer reprojects at its world position and depth. Thin panes
-    retain the opaque motion beneath them.
-13. **exposure & HDR post:** Pre-TAA [exposure](display.md#exposure) meter (end of the last of
+    retain the opaque motion beneath them. Shading that changes without motion (caustics,
+    shafts, lights) is rejected at low frequency: the history tent-blurred over the 3x3 samples
+    is clamped to the box of their 2x2 means, and the share the clamp removes replaces history;
+    a change whose sign flips each frame is flicker and keeps most of it. A one-sample luminance
+    ridge locks its history past the box (lock fades over ~320 frames; shading change, reactive
+    coverage and disocclusion take it). `taa_frames` (RG16F) keeps frames and that detail.
+14. **exposure & HDR post:** Pre-TAA [exposure](display.md#exposure) meter (end of the last of
     `Transparency`, `Lit`, `Composite`), `Post` stage, ordered
     HDR PostProcess stack (`renderer_set_view_postprocesses` / `renderer_set_postprocesses`,
     mid-gray 0.18).
-14. Exposure + [display transform](display.md#display-transform) + triangular 8-bit dither
+15. Exposure + [display transform](display.md#display-transform) + triangular 8-bit dither
     -> [outlines](#outlines) -> LDR PostProcess -> world panels -> debug lines ->
     [UI layers](ui.md#ui-world-panels-and-debug-lines).
-15. **present:** Copy to swapchain; retains LDR for `renderer_capture`.
+16. **present:** Copy to swapchain; retains LDR for `renderer_capture`.
 
 ## Outlines
 

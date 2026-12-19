@@ -58,6 +58,10 @@ bool fade_pixel_left(uint2 pixel, float fade) {
     float turn = float(reversebits(frame.frame_index) >> 8u) * (1.0 / 16777216.0);
     return frac(fade_threshold(pixel) + turn) < fade;
 }
+// The turn of the patterns of the screen the samples of the direct light
+// follow (FRAME_FLAG_DIRECT_TURNS): they move each frame, so that the TAA
+// averages them instead of keeping one; 0 keeps them still.
+uint direct_turn() { return (frame.flags & FRAME_FLAG_DIRECT_TURNS) != 0u ? frame.frame_index : 0u; }
 #ifdef INSTANCES_WRITABLE
 [[vk::binding(SLOT_INSTANCES, 0)]] RWStructuredBuffer<Instance> instances : register(MIRAI_REGISTER(u, SLOT_INSTANCES), space0);
 #else

@@ -1,6 +1,7 @@
 package lens
 
 import "core:math"
+import "core:os"
 import "mirai:core"
 import camera "mirai:engine/camera"
 import render "mirai:engine/render"
@@ -14,9 +15,11 @@ import volume "mirai:engine/volume"
 // takes them from the Lens of its camera or, without one, from the
 // Lens_Volume where it is; aperture and shutter are those of the Exposure the
 // view takes, so the image keeps the depth of field and the blur of the
-// exposure it shows. The passes run on the resolved image of each view,
-// before the PostProcess stack and the tonemap (the Post stage), and cost
-// nothing while every effect is off.
+// exposure it shows. The depth of field runs on the image of each view at
+// the size it is drawn at, before the temporal resolve (the Blended stage),
+// which resolves the edges of its blur with the rest; the others on the
+// resolved image, before the PostProcess stack and the tonemap (the Post
+// stage). They cost nothing while every effect is off.
 
 // The largest radius of a circle of confusion, as a share of the height of
 // the image: what is further off focus blurs as much.
@@ -119,6 +122,9 @@ Lens_Gpu :: struct {
     pipelines:[Lens_Pass]render.Pipeline,
     views:[1+len(camera.Local_Views{}.items)]View_Lens,
     textures:[Lens_Texture]render.Render_Resource, // of the renderer of the frame (render.resource_declare)
+    // MIRAI_POST_OLD=1, read once (a measurement switch, plan 6.5): the depth
+    // of field after the temporal resolve, at the size the view is shown at.
+    old,old_read:bool,
 }
 
 // lens.slang Lens_Params.
@@ -152,6 +158,7 @@ lens_render :: proc(
         used||=state.views[slot+1].used
     }
     if !used {return}
+    if !state.old_read {state.old,state.old_read=os.get_env("MIRAI_POST_OLD",context.temp_allocator)=="1",true}
     shaders:=LENS_SHADERS
     for &pipeline,pass in state.pipelines {
         pipeline=render.stage_pipeline(renderer,{stage=.Post,shader=shaders[pass],name=shaders[pass]})
@@ -161,7 +168,8 @@ lens_render :: proc(
     lens_node(renderer,state)
 }
 
-// The node of the lens in the next frame, with the textures it keeps.
+// The nodes of the lens in the next frame, with the textures they keep: the
+// depth of field before the temporal resolve, the rest after it.
 @(private)
 lens_node :: proc(renderer:^render.Renderer,state:^Lens_Gpu) -> bool {
     names:=LENS_TEXTURE_NAMES
@@ -170,6 +178,10 @@ lens_node :: proc(renderer:^render.Renderer,state:^Lens_Gpu) -> bool {
         texture=render.resource_declare(renderer,names[at])
         if texture==.None {return false}
         uses[4+int(at)]={resource=texture,access=.Write}
+    }
+    if !state.old {
+        focus:=[?]render.Render_Use{{resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=state.textures[.Dof],access=.Write},{resource=state.textures[.Dof_Tiles],access=.Write},{resource=state.textures[.Bokeh],access=.Write}}
+        if !render.frame_node(renderer,{stage=.Blended,name="lens focus",uses=focus[:],record=lens_focus_record,user=state}) {return false}
     }
     return render.frame_node(renderer,{stage=.Post,name="lens",uses=uses[:],record=lens_record,user=state})
 }
@@ -225,24 +237,42 @@ lens_record :: proc(pass:^render.Pass,user:rawptr) {
     width,height:=pass.output_width,pass.output_height
     if width<2 || height<2 {return}
     params:=Gpu_Params{image=sizes(width,height)}
-    if l.depth_of_field && pass.camera.projection==.Perspective {
-        radius:=coc_infinity(pass.camera.fov_y,l.sensor,max(v.aperture,0.5),l.focus,height)
-        // What is nearest, at the near plane, blurs most: past the focus by focus/near - 1 times what is infinitely far.
-        widest:=min(radius*max(1,l.focus/max(pass.camera.near,0.01)-1),COC_MAX*f32(height))
-        if widest>=0.5 && !lens_dof(pass,state,&params,radius,widest,l.focus) {return}
-    }
+    if state.old && !lens_focus(pass,state,v,&params,width,height) {return}
     if l.motion_blur && v.shutter>0 && pass.delta_time>0 {
         if !lens_motion(pass,state,&params,v.shutter/pass.delta_time) {return}
     }
     if final_used(l) {lens_final(pass,state,&params,l)}
 }
 
+// The depth of field of a view before its temporal resolve, over the image
+// at the size it is drawn at.
+@(private)
+lens_focus_record :: proc(pass:^render.Pass,user:rawptr) {
+    state:=cast(^Lens_Gpu)user
+    slot:=int(pass.camera.slot)
+    if slot>=len(state.views) || !state.views[slot].used || pass.width<2 || pass.height<2 {return}
+    params:=Gpu_Params{image=sizes(pass.width,pass.height)}
+    lens_focus(pass,state,state.views[slot],&params,pass.width,pass.height,in_place=true)
+}
+
+// The depth of field of a view through its lens over an image width by
+// height; false when a pass of it could not be recorded.
+@(private)
+lens_focus :: proc(pass:^render.Pass,state:^Lens_Gpu,v:View_Lens,params:^Gpu_Params,width,height:u32,in_place:=false) -> bool {
+    l:=v.lens
+    if !l.depth_of_field || pass.camera.projection!=.Perspective {return true}
+    radius:=coc_infinity(pass.camera.fov_y,l.sensor,max(v.aperture,0.5),l.focus,height)
+    // What is nearest, at the near plane, blurs most: past the focus by focus/near - 1 times what is infinitely far.
+    widest:=min(radius*max(1,l.focus/max(pass.camera.near,0.01)-1),COC_MAX*f32(height))
+    return widest<0.5 || lens_dof(pass,state,params,radius,widest,l.focus,width,height,in_place)
+}
+
 // Depth of field: a layer of half the size gathers what each pixel sees off
 // focus, behind it and in front, and the image takes it where its own circle
-// of confusion is wider than a pixel or what is in front blurs over it.
+// of confusion is wider than a pixel or what is in front blurs over it: in
+// place, or into the next image.
 @(private)
-lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,widest,focus:f32) -> bool {
-    width,height:=pass.output_width,pass.output_height
+lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,widest,focus:f32,width,height:u32,in_place:bool) -> bool {
     half_width,half_height:=(width+1)/2,(height+1)/2
     tiles_x,tiles_y:=(half_width+DOF_TILE-1)/DOF_TILE,(half_height+DOF_TILE-1)/DOF_TILE
     params.dof={radius,focus,widest,0}
@@ -267,12 +297,21 @@ lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,wid
     render.pass_resource(pass,0,bokeh.resource)
     render.pass_resource(pass,1,layer.resource)
     if !dispatch(pass,state.pipelines[.Dof_Filter],params,groups(half_width),groups(half_height)) {return false}
-    render.pass_resource(pass,0,.Image)
-    if !render.pass_resource(pass,1,.Image_Next) {return false}
+    if in_place {
+        // Slot 0 is not read: the pass reads the image it writes.
+        render.pass_resource(pass,0,layer.resource)
+        render.pass_resource(pass,1,.Image)
+    } else {
+        render.pass_resource(pass,0,.Image)
+        if !render.pass_resource(pass,1,.Image_Next) {return false}
+    }
     render.pass_resource(pass,2,layer.resource)
     render.pass_resource(pass,3,.Opaque_Depth)
     params.target=params.image
-    return dispatch(pass,state.pipelines[.Dof_Apply],params,groups(width),groups(height))
+    params.level={0,0,1 if in_place else 0,0}
+    ok:=dispatch(pass,state.pipelines[.Dof_Apply],params,groups(width),groups(height))
+    params.level={}
+    return ok
 }
 
 // Motion blur: the largest motion of each tile and of the tiles around it

@@ -266,6 +266,40 @@ render_a_soft_shadow_is_as_wide_far_from_its_caster_as_near_it :: proc(t: ^testi
 	testing.expectf(t, widths[1] > 1.8 * widths[0] && widths[1] > 0.2 && widths[1] < 0.9, "a wider sun casts a softer shadow: %f m against %f m", widths[1], widths[0])
 }
 
+// The samples of the direct light of a still penumbra follow patterns of the
+// screen that turn each frame, so that the temporal resolve averages them;
+// with the patterns kept still (MIRAI_DIRECT_OLD) two frames are alike.
+@(test)
+render_the_patterns_of_a_penumbra_turn_each_frame :: proc(t: ^testing.T) {
+	Case :: struct {old: bool, alike: bool}
+	for c in ([]Case{{old = false, alike = false}, {old = true, alike = true}}) {
+		f: Cube_Fixture
+		settings := test_settings()
+		settings.sun_radius = 0.1
+		settings.gi_enabled = false
+		settings.taa = false
+		if !cube_fixture_init(t, &f, 256, 192, settings) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		r.direct_old = c.old
+		instances := []Instance_Desc{
+			{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {14, 0.2, 14}), tint = {0.8, 0.8, 0.8}},
+			{object_id = 2, mesh = f.cube, transform = trs({0, 2, 0}, {0.2, 4, 6}), tint = {0.5, 0.5, 0.5}},
+		}
+		scene_given(r, instances, nil, {direction = {1, 1, 0}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0, 0, 0}})
+		camera := Camera{position = {-2, 7, 0.001}, forward = {0, -7, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		before := shadow_frame_read(t, r)
+		defer delete(before)
+		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+		after := shadow_frame_read(t, r)
+		defer delete(after)
+		differ, alike := shadow_frames_alike(before, after)
+		testing.expectf(t, alike == c.alike, "old %v: %d bytes of two still frames differ", c.old, differ)
+		expect_clean(t, f.device)
+	}
+}
+
 @(test)
 render_soft_shadow_leaves_with_its_caster :: proc(t: ^testing.T) {
 	f: Cube_Fixture
@@ -4418,6 +4452,7 @@ Stages_Seen :: struct {
 	effect:        Texture_Handle, // the texture of the effect view the Effect pass drew
 	effect_size:   [2]u32,
 	post:          bool,   // the Post pass read the image and wrote the next one
+	blended:       bool,   // the Blended pass bound the image at the size of the targets of the view
 	post_size:     [2]u32,
 	mips:          bool,   // a texture with mips bound one of them and refused one past them
 	distortion:    bool,   // the Blend pass began one into the distortion target
@@ -4507,6 +4542,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			seen.mips = made && pass_resource(s, 2, seen.chain, mip = 3) && !pass_resource(s, 3, seen.chain, mip = 4)
 			seen.undeclared = !pass_resource(s, 4, .Albedo) && s.pass.r.error != ""
 			s.pass.r.error = ""
+		case .Blended:
+			seen.blended = pass_resource(s, 0, .Image) && s.pass.shown == s.pass.t.display && s.width == s.pass.t.width
 		case .Instances, .Custom:
 		case .Inspect:
 			seen.width, seen.height = s.width, s.height
@@ -4516,8 +4553,9 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	seen := Stages_Seen{light = resource_declare(r, "test light"), flat = resource_declare(r, "test flat"), depth = resource_declare(r, "test depth"), chain = resource_declare(r, "test chain")}
 	lit := []Render_Use{{resource = .Image, access = .Write}, {resource = seen.light, access = .Write}, {resource = seen.light, previous = true}, {resource = seen.flat, access = .Write}, {resource = seen.depth, access = .Write}}
 	post := []Render_Use{{resource = .Image}, {resource = .Image_Next, access = .Write}, {resource = seen.chain, access = .Write}}
-	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Post, .Effect}) {
-		uses := lit if stage == .Lit else post if stage == .Post else nil
+	blended := []Render_Use{{resource = .Image, access = .Write}}
+	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Blended, .Post, .Effect}) {
+		uses := lit if stage == .Lit else post if stage == .Post else blended if stage == .Blended else nil
 		testing.expect(t, frame_node(r, {stage = stage, name = "test", uses = uses, record = record, user = &seen}), r.error)
 	}
 	testing.expect(t, !frame_node(r, {stage = .Mask}))
@@ -4541,8 +4579,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	rhi.device_wait_idle(f.device)
 	expect_clean(t, f.device)
 	rhi.device_wait_idle(f.device)
-	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
-	testing.expect(t, seen.post && seen.mips && seen.undeclared)
+	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Blended = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
+	testing.expect(t, seen.post && seen.blended && seen.mips && seen.undeclared)
 	testing.expect_value(t, seen.decal_targets, Decal_Targets{.Color, .Normal, .Surface})
 	testing.expect_value(t, seen.post_size, [2]u32{r.main.targets.output_width, r.main.targets.output_height})
 	testing.expect_value(t, seen.effect, effect)

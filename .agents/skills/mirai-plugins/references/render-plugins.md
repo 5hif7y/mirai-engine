@@ -18,7 +18,7 @@ card][cards], selection gizmos, and `portals` adds the `nested` inspection mode.
 | `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray/light/probe hooks |
 | `fog` | `Fog_Volume`, `Fog_Settings` | `Lit` stage, 3D view history textures, traced shadows |
 | `fsr` | `Fsr_Settings` | Custom [pipeline][pipelines] replacing `Resolve` |
-| `lens` | `Lens`, `Lens_Volume` | `Post` stage, mipped view textures |
+| `lens` | `Lens`, `Lens_Volume` | `Blended` (DoF) and `Post` stages, mipped view textures |
 
 ## Decals
 
@@ -269,15 +269,17 @@ quality mode or scale of its own: `Graphics_Settings.resolution` sets the size i
 
 ## Lens
 
-Camera optics in `Post` stage (resolved output size, pre-tonemap, zero passes when all effects
-off): `Lens` on camera overrides `Lens_Volume` (blends scalars by weight, toggles at `>= 0.5`).
-Aperture and shutter come from the view's `Exposure`
+Camera optics: depth of field in the `Blended` stage (render size, in place, before TAA, which
+resolves its edges), the rest in the `Post` stage (resolved output size, pre-tonemap); zero passes
+when all effects are off: `Lens` on camera overrides `Lens_Volume` (blends scalars by weight,
+toggles at `>= 0.5`). Aperture and shutter come from the view's `Exposure`
 ([exposure](../../mirai-rendering/references/display.md#exposure)); focal length derives from FOV
 and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jitter after TAA).
 
 - **Pass order (`Image` then `Image_Next`):**
   1. **DoF:** thin-lens CoC capped at `COC_MAX`, half-res bokeh (`lens_dof_bokeh`) + `DOF_TILE`
-     foreground dilation; sharp pixels keep full res. No ortho DoF or shaped blades.
+     foreground dilation; sharp pixels keep full res; in pixels of the render-size image, which
+     `lens_dof_apply` writes in place. No ortho DoF or shaped blades.
   2. **Motion blur:** velocity scaled by `shutter / dt`, capped at `MOTION_MAX` (tile size); sky
      uses camera turn.
   3. **Bloom:** `BLOOM_LEVELS` downsample (Karis average on mip 0) into `lens blur`, then a 3×3

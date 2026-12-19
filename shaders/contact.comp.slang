@@ -6,10 +6,6 @@
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
-// split: each point leaves only its contact occlusion, linear depth and normal,
-// which contact_light.comp and contact_pixels.comp take after it
-// (Renderer.contact_split).
-//! constant split MIRAI_CONTACT_SPLIT
 // The light of the probe volume at each point of the direct light (the first
 // pixel of each scale x scale), darkened by its contact occlusion, which the
 // composition takes to the pixels from the 2x2 points around each as the
@@ -62,16 +58,13 @@ struct Params_Block { uint scale; uint pad0; uint pad1; uint pad2; };
 #include "pixel.slang"
 #include "direct_samples.slang"
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-// With MIRAI_CONTACT_SPLIT: the contact occlusion of each point, its linear
-// depth (0: no surface) and its normal.
-[[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_contact : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 // x: the irradiance around the normal by the contact occlusion; y: the light
 // around the specular lobe, packed (light_pack).
-[[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_light : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
+[[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_light : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 // x: the irradiance on the back side of thin surfaces; y: the light around
 // the coat, or around the specular lobe where there is none, packed; untouched
 // while MIRAI_GBUFFER_NO_LAYERS.
-[[vk::binding(SLOT_PASS5, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_back : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
+[[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_back : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
 // The points a group takes the mean of the contact occlusion over: its own
 // and the 2 before and the 1 after them along each axis, from its first point
@@ -212,30 +205,12 @@ float contact_weight(uint cell, float3 position, float3 n, float depth, float wi
     return exp(-abs(dot(point.xyz - position, n)) / (width * float(apart + 1))) * facing2 * facing2;
 }
 
-// What MIRAI_CONTACT_SPLIT leaves of point q.
-void contact_split(int2 q, int scale, int2 points) {
-    if (any(q >= points)) return;
-    int2 p = q * scale;
-    float depth = g_depth.Load(int3(p, 0)).r;
-    if (depth_empty(depth)) {
-        out_contact[q] = float4(1.0, 0.0, 0.0, 0.0);
-        return;
-    }
-    Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
-    float3 normal = gbuffer_normal(p);
-    out_contact[q] = float4(contact_point(q, p, depth, pixel, normal), depth_distance(depth), oct_encode(normal));
-}
-
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex) {
     int scale = int(params.scale);
     int2 points = direct_points(scale);
     int2 q = int2(group.xy) * CONTACT_GROUP + int2(local.xy);
-    if (MIRAI_CONTACT_SPLIT) {
-        contact_split(q, scale, points);
-        return;
-    }
     // First the border of the tile, by the first threads, then each its own
     // point, which also reads the probes: that read waits on no tap of the
     // horizon, nor they on it.

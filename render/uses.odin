@@ -86,7 +86,6 @@ targets_uses :: proc(p: ^Pass, uses: ^[TARGET_USE_CAPACITY]Target_Use) -> int {
 	// What one stage keeps to itself.
 	for texture in ([]rhi.Texture{t.visibility, t.program_depth, t.decal_color, t.decal_normal, t.decal_surface, t.decal_emission}) {add(uses, &n, texture, .None, .Geometry)}
 	for texture in ([]rhi.Texture{t.direct_blockers, t.direct_samples, t.direct_sun, t.direct_depth, t.direct_sun_points, t.direct_spread}) {add(uses, &n, texture, .None, .Direct)}
-	for texture in ([]rhi.Texture{t.contact_rays, t.contact_points[0], t.contact_points[1], t.contact_points[2], t.contact_points[3]}) {add(uses, &n, texture, .None, .Indirect)}
 	for texture in ([]rhi.Texture{t.scene_copy, t.glass_points, t.distortion, t.reactive_discard}) {add(uses, &n, texture, .None, .Transparency)}
 	for texture in ([]rhi.Texture{t.taa_frames[0], t.taa_frames[1]}) {add(uses, &n, texture, .None, .Resolve)}
 	for texture in ([]rhi.Texture{t.post_hdr[0], t.post_hdr[1], t.post_ldr[0], t.post_ldr[1], t.highlight_filtered, t.ui_blur[0], t.ui_blur[1]}) {add(uses, &n, texture, .None, .Output)}

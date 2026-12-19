@@ -1,5 +1,5 @@
 #include "native.slang"
-//! per surface program glass
+//! per surface program blend glass
 // One layer of blended surfaces, for the pass that lights glass once per
 // pixel: the nearest one in front of the opaque scene, or the nearest one
 // behind the layer before it. The nearest one can also be a back face of the
@@ -9,6 +9,9 @@
 // (gbuffer_layers_pack), while some blended instance of the scene has them;
 // the others keep only the unlit bit.
 //! variant layers MIRAI_GLASS_LAYERS=1
+// blends: the lit blends, which let nothing through but where they do not
+// cover, are drawn in the layers with the glass (Renderer.blends_forward false).
+//! constant blends MIRAI_BLENDS_LAYERED
 #ifndef MIRAI_GLASS_LAYERS
 #define MIRAI_MATERIAL_NO_LAYERS true
 #endif
@@ -48,7 +51,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (params.peeled != 0u && !behind_layer(depth, nearer_depth.Load(int3(p, 0)).r)) discard;
     uint bits = 0u;
     Material m = fragment_material(input);
-    if (!(m.transmission > 0.0)) discard;
+    if (!material_layered(m, MIRAI_BLENDS_LAYERED)) discard;
     if (input.in_instance + 1u == params.medium && solid_cut_contains(params.cuts, input.in_world)) discard;
     if (!fragment_blended(input, m)) {
         if (input.in_instance + 1u != params.medium || m.alpha_mode != ALPHA_BLEND || !material_solid(m)) discard;

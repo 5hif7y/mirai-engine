@@ -230,9 +230,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float sun = 0.0, nearest_sun = -1.0;
     float sun_weight = 0.0, best_sun = -1.0;
     bool marked = false;
-    // One clamped gather, ordered like the four offsets below. Even a
-    // zero-weight neighbour can mark a change or supply a missing sample.
-    float4 visibility = sun_points.GatherRed(point_sampler, float2(low + 1) / float2(points)).wzxy;
+    // Four loads clamped to the points drawn, ordered like the four offsets
+    // below. Even a zero-weight neighbour can mark a change or supply a missing sample.
+    float4 visibility = float4(
+        sun_points.Load(int3(clamp(low, int2(0), points - 1), 0)).r, sun_points.Load(int3(clamp(low + int2(1, 0), int2(0), points - 1), 0)).r,
+        sun_points.Load(int3(clamp(low + int2(0, 1), int2(0), points - 1), 0)).r, sun_points.Load(int3(clamp(low + int2(1, 1), int2(0), points - 1), 0)).r);
     [unroll]
     for (uint i = 0u; i < 4u; i++) {
         int2 o = int2(int(i & 1u), int(i >> 1u));

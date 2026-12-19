@@ -35,6 +35,30 @@
   no independent scale.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
   coarse subsurface, Low also drops the contact occlusion pass.
+- **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
+  `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
+  Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,
+  Max x3.6, Ultra x7.2), discrete GPUs with ray queries by memory (8 GB = 100), discrete without
+  them 40, integrated 15; capped at Medium without ray queries. `MIRAI_GPU_INDEX=<n>` overrides it.
+
+## Dynamic resolution
+
+- `Graphics_Settings.dynamic_resolution` (on by default, no preset changes it) sets
+  `Settings.frame_budget_ms` = 0.9 of a frame of the cap (`graphics_frames_shown`: frame limit or
+  VSync refresh; none uncapped or under `MIRAI_DYNRES=0`) and `Settings.dynamic_least` from
+  `GRAPHICS_DYNAMIC_LEAST` (Low 0.5, Medium 0.6, High 0.65, Ultra 0.75 of each side).
+- `render/dynamic_resolution.odin`: `dynamic_resolution_next` follows `Stats.gpu_ms` (cost goes
+  with the square of the scale), falls at once past the budget, rises slowly under 0.85 of it.
+  Only window frames with a temporal resolve follow it; captures (`offscreen`) and texture views
+  draw all of their targets, so goldens are unchanged.
+- Targets keep their size (`Targets.full_width/height`); a frame draws the top-left
+  `Targets.width/height` (`Render_Pass_Desc.area` sets viewport and scissor). Shaders read
+  `Gpu_Frame.resolution` (drawn) and `Gpu_Frame.screen` (xy drawn/full share, zw the previous
+  frame's drawn size): samples of screen targets go through `screen_uv`/`screen_uv_inside`
+  (`scene.slang`), loads clamp to `resolution`, the HiZ test of the previous frame takes
+  `screen.zw`. A new pass that samples a screen target by UV must scale it by `screen.xy`.
+- Upscaler plugins read `Pass.target_width/height` (allocated), `previous_width/height` and
+  `target_scale_min` (least share) next to `Pass.width/height` (drawn).
 
 ## Media grid
 

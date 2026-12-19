@@ -267,6 +267,16 @@ pipeline passes from `shaders/fsr3` + `shaders/fsr3_*.comp.slang` (`jitter = .Up
 reading UI-free `Ldr` into `Generated` ([frame generation][fg]). No FSR 1 or 2.2. FSR has no
 quality mode or scale of its own: `Graphics_Settings.resolution` sets the size it upscales from.
 
+## MetalFX
+
+Apple's MetalFX temporal scaler (`metalfx`, [antialiasing technique][techniques], macOS only, no
+Xcode: `vendor:darwin/MetalFX` binds the system framework). Offered when
+`MTLFXTemporalScalerDescriptor.supportsDevice` says so, never the default; `MIRAI_METALFX=0` hides
+it. It replaces `Resolve` with one Custom pass that reads `Display`, `Depth`, `Motion` and
+`Reactive` (reactive mask where the OS has it) and writes `Taa`, through `pass_native` and
+`pass_native_texture` (`engine/render`). The scaler is made for the allocated input, the output and
+the least share dynamic resolution draws; one made for another size is released 3 frames later.
+
 ## Lens
 
 Camera optics in `Post` stage (resolved output size, pre-tonemap, zero passes when all effects

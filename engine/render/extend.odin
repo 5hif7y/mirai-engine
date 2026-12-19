@@ -142,6 +142,11 @@ pass_resource :: gpu.pass_resource
 pass_constants :: gpu.pass_constants
 pass_clear :: gpu.pass_clear
 pass_resource_write :: gpu.pass_resource_write
+// A platform service of a plugin that records a pass itself, as MetalFX: the
+// native command buffer and textures of the pass, and the native device.
+pass_native :: gpu.pass_native
+pass_native_texture :: gpu.pass_native_texture
+renderer_native_device :: proc(renderer:^Renderer) -> rawptr {return gpu.renderer_native_device(renderer) if renderer!=nil else nil}
 
 Antialiasing_Desc :: gpu.Antialiasing_Desc
 ANTIALIASING_NAME_BYTES :: gpu.ANTIALIASING_NAME_BYTES

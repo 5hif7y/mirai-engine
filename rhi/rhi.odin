@@ -558,6 +558,14 @@ Render_Pass_Desc :: struct {
 	color_count: int,
 	depth:       Depth_Attachment, // texture 0 = no depth
 	name:        string,
+	area:        [2]u32, // width and height from the top-left corner the viewport and scissor start at, within the attachments; zero: the smallest attachment. Clears still clear all of them
+}
+
+// What the viewport and scissor of a render pass start at (Render_Pass_Desc.area)
+// over attachments of that extent.
+pass_area :: proc "contextless" (area, extent: [2]u32) -> [2]u32 {
+	if area.x == 0 || area.y == 0 {return extent}
+	return {min(area.x, extent.x), min(area.y, extent.y)}
 }
 
 // Matches VkDrawIndexedIndirectCommand and MTLDrawIndexedPrimitivesIndirectArguments.

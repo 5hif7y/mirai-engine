@@ -105,6 +105,15 @@ float3 view_ray(float2 uv) { return frame.ray_origin.xyz + frame.ray_du.xyz * uv
 // direction the eye sees it in. For a pixel that may be of a nested view, pixel_at.
 float3 position_from_depth(float2 uv, float linear_depth) { return view_origin(uv) + view_ray(uv) * linear_depth; }
 float3 view_direction(float2 uv) { return normalize(view_ray(uv)); }
+
+// A uv of what the view draws (pixel over frame.resolution), in one of its
+// targets at the internal resolution: those are made at the most a frame
+// draws, of which frame.screen.xy is drawn (dynamic resolution). Loads at a
+// pixel within frame.resolution need nothing.
+float2 screen_uv(float2 uv) { return uv * frame.screen.xy; }
+// The same for a sampler that filters a level of texels texels across: it
+// stays half a texel inside what is drawn, where the targets hold nothing of the frame.
+float2 screen_uv_inside(float2 uv, float2 texels) { return clamp(uv * frame.screen.xy, 0.5 / texels, frame.screen.xy - 0.5 / texels); }
 float view_depth(float3 world) { return dot(frame.depth_plane.xyz, world) + frame.depth_plane.w; }
 // The unit vector from a point towards the eye, and how far the eye is from it.
 float3 to_eye(float3 world) { return normalize(frame.eye.xyz - world * frame.eye.w); }

@@ -52,6 +52,8 @@ Settings :: struct {
 	render_scale:         f32,    // of the lines of points views span, the share the automatic resolution draws, RENDER_SCALE_MIN to 1
 	media:                Media_Quality, // the size of the cells of the media of a view (media_grid)
 	taa:                  bool,   // temporal anti-aliasing / upscaling to the window resolution
+	frame_budget_ms:      f32,    // the time on the GPU a frame of the window should take: past it the views draw less of their targets (dynamic_resolution.odin), while the image is resolved in time (taa). 0: they draw all of them
+	dynamic_least:        f32,    // under a frame budget, the least share of each side of their targets the views draw, DYNAMIC_LEAST_MIN to 1
 	lod_error_pixels:     f32,    // raster LOD switch threshold (0 = always full detail)
 	batch_min_pixels:     f32,    // an instance of a batch whose box is fewer pixels across is not rasterized, and fades out from twice that; rays still meet it. 0: every one is drawn
 	probe_spacing:        f32,    // metres between the probes of the first cascade; each next one doubles it
@@ -444,8 +446,8 @@ Frame_Targets :: struct {
 }
 
 Targets :: struct {
-	width, height:           u32, // internal 3D resolution
-	half_width, half_height: u32,
+	width, height:           u32, // internal 3D resolution: what this frame draws of the targets, from their top-left corner (dynamic resolution, Renderer.dynamic_resolution)
+	full_width, full_height: u32, // what the targets at the internal resolution are made at: the most a frame draws of them
 	output_width:            u32, // window resolution (LDR + UI)
 	output_height:           u32,
 	resolved_width:          u32, // what TAA resolves the image to and Post works at: a pixel per point of the output, never under the scene's size; the tonemap takes it to the output, under the UI of the output's pixels
@@ -616,6 +618,7 @@ View_State :: struct {
 	prev_view_proj:Mat4, // from prev_eye, as Gpu_Frame.prev_view_proj
 	prev_eye:Vec3,
 	prev_jitter:Vec2,
+	prev_resolution:Vec2, // what the frame before drew of the targets at the internal resolution, pixels
 	has_previous:bool,
 	generated:bool, // the frame being recorded generated the image shown before its own (Targets.generated)
 	frames:u64, // it was drawn: the turn of its histories
@@ -829,6 +832,7 @@ Renderer :: struct {
 	tlas_buffer:     [512]u8,  // of tlas_problem
 	tlas_problem:    string,   // the native TLAS that was not built; "" when it was
 	reload_stop:     ^bool, // a candidate of a reload makes no more pipelines once it is set (renderer_shader_reload_begin)
+	dynamic_resolution: Dynamic_Resolution, // what the views of the window draw of their targets (Settings.frame_budget_ms)
 }
 
 @(private)
@@ -2375,14 +2379,14 @@ ensure_generated_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 // (specular_pack in brdf.slang). It exists while a surface needs it.
 @(private)
 ensure_surface_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.surface, t.width, t.height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
+	return target(r, nil, &t.surface, t.full_width, t.full_height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
 }
 
 // The seventh target of the G-buffer: the layers of the materials of each
 // pixel (gbuffer_layers_pack). It exists while a surface needs it.
 @(private)
 ensure_layers_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.layers, t.width, t.height, .RGBA32_Uint, {.Color_Target, .Sampled}, "material layers", shared = true)
+	return target(r, nil, &t.layers, t.full_width, t.full_height, .RGBA32_Uint, {.Color_Target, .Sampled}, "material layers", shared = true)
 }
 
 // A pipeline of the G-buffer with the target of the instance ids after its
@@ -2396,14 +2400,14 @@ gbuffer_ids :: proc(desc: rhi.Graphics_Pipeline_Desc, ids: bool) -> rhi.Graphics
 
 @(private)
 ensure_instance_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.instance, t.width, t.height, .R32_Uint, {.Color_Target, .Sampled}, "instance ids", shared = true)
+	return target(r, nil, &t.instance, t.full_width, t.full_height, .R32_Uint, {.Color_Target, .Sampled}, "instance ids", shared = true)
 }
 
 // Where the vertex hook moved each pixel from where it rests, which the
 // resolve writes while a batch gives the hook values (gbuffer.slang).
 @(private)
 ensure_rest_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.rest, t.width, t.height, .RG32_Uint, {.Storage, .Sampled}, "rest", shared = true)
+	return target(r, nil, &t.rest, t.full_width, t.full_height, .RG32_Uint, {.Storage, .Sampled}, "rest", shared = true)
 }
 
 // The targets of the contact occlusion, which the next frame that needs them
@@ -2432,10 +2436,10 @@ ensure_direct_targets :: proc(r: ^Renderer, cmd: ^rhi.Command_List, t: ^Targets,
 		destroy_direct_targets(r, t)
 	}
 	t.direct_scale = scale
-	width, height := (t.width + scale - 1) / scale, (t.height + scale - 1) / scale
+	width, height := (t.full_width + scale - 1) / scale, (t.full_height + scale - 1) / scale
 	ok := transient_targets(r, t)
 	ok &&= target(r, cmd, &t.direct_points, width, height, .RGBA16_Float, {.Sampled, .Storage}, "direct points", shared = true)
-	ok &&= target(r, cmd, &t.direct_marks, t.width, t.height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true)
+	ok &&= target(r, cmd, &t.direct_marks, t.full_width, t.full_height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true)
 	if t.direct_tiles == 0 {
 		words := DIRECT_TILES_HEADER + DIRECT_TILES_REGIONS * direct_tile_count(width, height)
 		t.direct_tiles = rhi.buffer_create(r.device, {size = u64(words) * size_of(u32), usage = {.Storage, .Indirect}, name = "direct tiles"})
@@ -2533,6 +2537,12 @@ renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 @(private)
 render_extent :: proc "contextless" (output: u32, scale: f32) -> u32 {return max(u32(f32(output) * scale + 0.5), 8)}
 
+// Of the targets of a view at the internal resolution, the share of their
+// width and height a frame draws (Gpu_Frame.screen): 1 but under dynamic resolution.
+target_share :: proc "contextless" (t: ^Targets) -> [2]f32 {
+	return {f32(t.width) / f32(max(t.full_width, 1)), f32(t.height) / f32(max(t.full_height, 1))}
+}
+
 // Of a side of `output` device pixels drawn at `rendered`, what the image is
 // resolved at: a pixel per point, never under what is drawn nor over the output;
 // the tonemap then scales it up to the device pixels.
@@ -2556,12 +2566,11 @@ create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale, 
 	d := r.device
 	t.output_width = width
 	t.output_height = height
-	t.width = render_extent(width, scale)
-	t.height = render_extent(height, scale)
-	t.resolved_width = resolved_extent(width, t.width, density)
-	t.resolved_height = resolved_extent(height, t.height, density)
-	t.half_width = max((t.width + 1) / 2, 1)
-	t.half_height = max((t.height + 1) / 2, 1)
+	t.full_width = render_extent(width, scale)
+	t.full_height = render_extent(height, scale)
+	t.width, t.height = t.full_width, t.full_height
+	t.resolved_width = resolved_extent(width, t.full_width, density)
+	t.resolved_height = resolved_extent(height, t.full_height, density)
 	t.ldr = rhi.texture_create(d, {width = t.output_width, height = t.output_height, format = .RGBA8_Unorm, usage = {.Color_Target, .Sampled, .Transfer_Src}, name = "ldr"})
 	if t.ldr == 0 {set_error(r, "render targets: %s", rhi.device_error(d)); return false}
 	if main {return ui_layer_targets(r, t.ui_layers[:], t.ui_blur[:], t.output_width, t.output_height)}
@@ -2577,7 +2586,7 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	d := r.device
 	if t.taa[0] != 0 {return true}
 	full :: proc(r: ^Renderer, t: ^Targets, texture: ^rhi.Texture, format: rhi.Format, usage: rhi.Texture_Usage, name: string) -> bool {
-		return target(r, nil, texture, t.width, t.height, format, usage, name, shared = true)
+		return target(r, nil, texture, t.full_width, t.full_height, format, usage, name, shared = true)
 	}
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
 	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
@@ -2599,14 +2608,14 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	// those of the one below, to a single texel (hiz.comp): levels of powers
 	// of two hold each of them.
 	side := [2]u32{1, 1}
-	for &extent, axis in side {for extent < (([2]u32{t.width, t.height}[axis] + 1) / 2) {extent *= 2}}
+	for &extent, axis in side {for extent < (([2]u32{t.full_width, t.full_height}[axis] + 1) / 2) {extent *= 2}}
 	levels: u32 = 1
 	for (max(side.x, side.y) >> levels) > 0 && levels < rhi.MAX_TEXTURE_MIPS {levels += 1}
 	t.hiz_levels = levels
 	for i in 0 ..< 2 {t.hiz[i] = rhi.texture_create(d, {width = side.x, height = side.y, mip_levels = levels, format = .R32_Float, usage = {.Sampled, .Storage}, name = "depth pyramid"})}
 	t.hiz_valid = false
-	t.reactive = rhi.texture_create(d, {width = t.width, height = t.height, format = .R8_Unorm, usage = attachment, name = "blended coverage"})
-	t.reactive_discard = rhi.texture_create(d, {width = t.width, height = t.height, format = .R8_Unorm, usage = {.Color_Target}, name = "blended coverage discard"})
+	t.reactive = rhi.texture_create(d, {width = t.full_width, height = t.full_height, format = .R8_Unorm, usage = attachment, name = "blended coverage"})
+	t.reactive_discard = rhi.texture_create(d, {width = t.full_width, height = t.full_height, format = .R8_Unorm, usage = {.Color_Target}, name = "blended coverage discard"})
 	t.needs_clear = true
 	v.has_previous = false
 	all := []rhi.Texture{t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.reactive, t.reactive_discard}
@@ -2624,7 +2633,7 @@ main_scene_release :: proc(r: ^Renderer) {
 	kept := t^
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = 0, 0, {}, {}
 	destroy_targets(r, t)
-	t.width, t.height, t.half_width, t.half_height = kept.width, kept.height, kept.half_width, kept.half_height
+	t.width, t.height, t.full_width, t.full_height = kept.width, kept.height, kept.full_width, kept.full_height
 	t.resolved_width, t.resolved_height = kept.resolved_width, kept.resolved_height
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = kept.ldr, kept.generated, kept.ui_layers, kept.ui_blur
 	r.main.has_previous = false

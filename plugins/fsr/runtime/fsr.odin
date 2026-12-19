@@ -244,12 +244,16 @@ FSR3_SPD_MAX_MIPS :: 12
 // with the exposure of the view.
 fsr3_constants :: proc(s:^render.Pass) -> Fsr3_Constants {
     depth,tan_half_fov:=fsr3_view_depth(s)
+    // What the frame draws of the resources at the render size, made at the
+    // most it draws (dynamic resolution), and what the frame before drew.
     size:=[2]i32{i32(s.width),i32(s.height)}
+    previous:=[2]i32{i32(s.previous_width),i32(s.previous_height)} if s.previous_width>0 && s.previous_height>0 else size
+    made:=[2]i32{i32(max(s.target_width,s.width)),i32(max(s.target_height,s.height))}
     output:=[2]i32{i32(s.output_width),i32(s.output_height)}
     return {
-        render_size=size,previous_frame_render_size=size,
+        render_size=size,previous_frame_render_size=previous,
         upscale_size=output,previous_frame_upscale_size=output,
-        max_render_size={(size.x+7)/8*8,(size.y+7)/8*8},max_upscale_size=output,
+        max_render_size={(made.x+7)/8*8,(made.y+7)/8*8},max_upscale_size=output,
         device_to_view_depth=depth,
         jitter={s.jitter.x,s.jitter.y},previous_frame_jitter={s.previous_jitter.x,s.previous_jitter.y},
         // The motion of the G-buffer is an offset in UV already.
@@ -278,7 +282,8 @@ fsr3_view_depth :: proc(s:^render.Pass) -> (device_to_view_depth:[4]f32,tan_half
     f_q:=f_max/(f_min-f_max)
     depth:=[2]f32{-f_q,f_q*f_min} if camera.far>0 else [2]f32{-math.F32_EPSILON,f_max}
     fov_y:=camera.fov_y if camera.fov_y>0 else 60
-    aspect:=f32(s.width)/f32(s.height)
+    // The shape of the targets, which the projection of the view takes (render.Targets.full_width).
+    aspect:=f32(max(s.target_width,s.width))/f32(max(s.target_height,s.height))
     cot_half_fov:=1/math.tan(fov_y*math.PI/360)
     a,b:=cot_half_fov/aspect,cot_half_fov
     return {depth.x,depth.y,1/a,1/b},math.tan(fov_y*math.PI/360)*aspect

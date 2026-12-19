@@ -101,6 +101,7 @@ struct Frame_Data {
     float3 ground;          // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (mirai_ground_color)
     float4 jitter;            // xy current TAA jitter in render pixels, zw previous
     float4 texturing;         // x = mip bias of rasterized material textures
+    float4 screen;            // xy what the view draws of its targets at the internal resolution, resolution over their size (screen_uv of scene.slang); zw the resolution the frame before drew
     float4 time; // current, previous simulation time in seconds
     // The ray of the pixel at uv: a point at linear depth d along it is
     // (eye_origin + eye_du * uv.x + eye_dv * uv.y) + d * (ray_origin + ray_du * uv.x + ray_dv * uv.y),

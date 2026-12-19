@@ -2468,8 +2468,9 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
 
 // A coated black floor under a white sky shows only what its coat reflects of
 // the sky, and the same whether the coat takes that light from the probe volume
-// at each pixel or from the points of contact_light.comp (Renderer.coat_points),
-// at each roughness of the coat; the floor without coat shows none.
+// at each pixel, without contact occlusion, or from the points of
+// contact_light.comp, at each roughness of the coat; the floor without coat
+// shows none.
 @(test)
 material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
 	f: Fixture
@@ -2488,10 +2489,7 @@ material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
 	quad := ground_quad(r)
 	seen :: proc(t: ^testing.T, f: ^Fixture, quad: Mesh_Handle, material: Material_Handle, points: bool, world: u64) -> f32 {
 		r := f.renderer
-		rhi.device_wait_idle(f.device)
-		// The back-side light of the pixels changes format with the coat points.
-		destroy_gi_targets(r, &r.targets)
-		r.coat_points = points
+		r.settings.contact_occlusion = points
 		scene_world(r, world, true)
 		scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(12), material = material, tint = {1, 1, 1}}}, nil, {}, {sky = {1, 1, 1}})
 		frames(t, f, OBLIQUE, 16)
@@ -2507,7 +2505,6 @@ material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
 	}
 	bare := seen(t, &f, quad, 1, true, 5)
 	testing.expectf(t, bare < 0.005, "the floor without coat shows no sky: %v", bare)
-	r.coat_points = false
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

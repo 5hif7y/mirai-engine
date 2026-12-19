@@ -24,7 +24,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
-import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:sync"
@@ -346,7 +345,6 @@ Pipeline_Id :: enum {
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
 	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Composite, Subsurface, Taa, Hiz,
-	Contact_Light_Coat, Contact_Pixels_Coat, Composite_Coat, // with Renderer.coat_points (pass_contact)
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
@@ -423,9 +421,9 @@ Frame_Targets :: struct {
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
 		contact_rays:            rhi.Texture, // at each point, its contact occlusion, linear depth and normal (contact.comp)
-		contact_points:          [4]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance / with Renderer.coat_points its light around the coat (contact_light.comp)
+		contact_points:          [4]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance / its light around the coat (contact_light.comp)
 		contact:                 rhi.Texture, // both at each pixel, packed (contact_pixels.comp)
-		contact_back:            rhi.Texture, // RGBA16 float: the back-side irradiance at each pixel, or with Renderer.coat_points RG32 float: it and the light around the coat, packed; made when the view first shows what lets light through
+		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat at each pixel, packed; made when the view first shows what lets light through
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
 	using decal_targets: struct {
@@ -787,7 +785,6 @@ Renderer :: struct {
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,
 	main_pipeline:   Render_Pipeline_Handle, // of the views of the window in the next frame; 0: Full
 	direct_every:    bool, // direct_maps.comp lists every tile for the passes after it, the work the tests compare its lists with
-	coat_points:     bool, // coated pixels take the light around the coat from the points of contact_light.comp, not from the probe volume; MIRAI_COAT_POINTS=1 at init
 	antialiasing:    [ANTIALIASING_CAPACITY]Antialiasing_Desc, // the techniques extensions offer for the next frame
 	antialiasing_count: int,
 	antialiasing_offered: [ANTIALIASING_CAPACITY]Antialiasing_Desc, // those they offered for the last frame
@@ -849,7 +846,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	scene_ready := scene_init(r)
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
-	r.coat_points = os.get_env("MIRAI_COAT_POINTS", context.temp_allocator) == "1"
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
 	r.later = desc.later
@@ -1135,9 +1131,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Contact_Pixels, .Contact_Pixels_Comp)
 	compute(list, r, .Rest, .Rest_Comp)
 	compute(list, r, .Composite, .Composite_Comp)
-	compute(list, r, .Contact_Light_Coat, .Contact_Light_Coat_Comp)
-	compute(list, r, .Contact_Pixels_Coat, .Contact_Pixels_Coat_Comp)
-	compute(list, r, .Composite_Coat, .Composite_Coat_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)
 	compute(list, r, .Taa, .Taa_Comp)
 	compute(list, r, .Hiz, .Hiz_Comp)

@@ -2,8 +2,6 @@
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
-// coat: the light around the coat too, which goes with the back-side light.
-//! variant coat MIRAI_COAT_POINTS=1
 // The light of the probe volume at each pixel from the points of contact.comp
 // and contact_light.comp around it on its surface, on its side of the opening of a nested view: the
 // contact occlusion over the 4x4 points around it, which hold each turn of
@@ -12,8 +10,8 @@
 // of its surface around (a wire thinner than a point) takes the light of the
 // nearest point. It leaves the irradiance by its contact occlusion and the light around the
 // specular lobe, packed (light_pack), for the composition, and apart the
-// irradiance on the other side of what lets light through (with coat, packed
-// with the light around the coat).
+// irradiance on the other side of what lets light through packed with the
+// light around the coat.
 #include "lighting.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -31,33 +29,25 @@ struct Params_Block { uint scale; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> irradiance_in : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> specular_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> back_in : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-#ifdef MIRAI_COAT_POINTS
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> coat_in : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
-#endif
 // x: the irradiance by the contact occlusion; y: the light around the specular lobe.
 [[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_indirect : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
-// rgb: the irradiance on the other side; untouched while MIRAI_GBUFFER_NO_LAYERS.
-// With coat, x: that irradiance and y: the light around the coat, packed.
-#ifdef MIRAI_COAT_POINTS
+// x: the irradiance on the other side; y: the light around the coat, packed;
+// untouched while MIRAI_GBUFFER_NO_LAYERS.
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_back : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-#else
-[[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_back : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-#endif
 #define CONTACT_NO_BACK MIRAI_GBUFFER_NO_LAYERS
 
 // The points a group of pixels takes, from the first of the 4x4 around its
 // first pixel: the position of each and on which side of the opening of a
 // nested view it is (0: none there), its normal and contact occlusion, and its
-// irradiance, specular, back-side light and with coat the light around the coat.
+// irradiance, specular, back-side light and the light around the coat.
 #define CONTACT_TILE 11
 groupshared float4 tile_points[CONTACT_TILE * CONTACT_TILE];
 groupshared float4 tile_normals[CONTACT_TILE * CONTACT_TILE];
 groupshared float3 tile_irradiance[CONTACT_TILE * CONTACT_TILE];
 groupshared float3 tile_specular[CONTACT_TILE * CONTACT_TILE];
 groupshared float3 tile_back[CONTACT_TILE * CONTACT_TILE];
-#ifdef MIRAI_COAT_POINTS
 groupshared float3 tile_coat[CONTACT_TILE * CONTACT_TILE];
-#endif
 int2 contact_first(int2 p, int scale) { return scale == 1 ? p - 2 : (p - 3) >> 1; }
 
 // How much a point of the tile weighs for a pixel at `position` with normal
@@ -106,9 +96,7 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
         irradiance += tile_irradiance[i] * b;
         specular += tile_specular[i] * b;
         if (!CONTACT_NO_BACK) back += tile_back[i] * b;
-#ifdef MIRAI_COAT_POINTS
         if (!CONTACT_NO_BACK) coat += tile_coat[i] * b;
-#endif
         near += b;
     }
     // Else from the 4x4 points around of its surface, or the nearest of any.
@@ -125,9 +113,7 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
                 irradiance += tile_irradiance[i] * w;
                 specular += tile_specular[i] * w;
                 if (!CONTACT_NO_BACK) back += tile_back[i] * w;
-#ifdef MIRAI_COAT_POINTS
                 if (!CONTACT_NO_BACK) coat += tile_coat[i] * w;
-#endif
                 near += w;
                 if (tile_points[i].w != 0.0 && apart.x + apart.y < best) {
                     best = apart.x + apart.y;
@@ -139,18 +125,12 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
             irradiance = tile_irradiance[nearest];
             specular = tile_specular[nearest];
             if (!CONTACT_NO_BACK) back = tile_back[nearest];
-#ifdef MIRAI_COAT_POINTS
             if (!CONTACT_NO_BACK) coat = tile_coat[nearest];
-#endif
             near = 1.0;
         }
     }
     near = max(near, 1e-20);
-#ifdef MIRAI_COAT_POINTS
     if (!CONTACT_NO_BACK) out_back[p] = float2(light_pack(back / near), light_pack(coat / near));
-#else
-    if (!CONTACT_NO_BACK) out_back[p] = float4(back / near, 0.0);
-#endif
     return float2(light_pack(irradiance / near * contact), light_pack(specular / near));
 }
 
@@ -176,9 +156,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
                 irradiance = irradiance_in.Load(int3(q, 0)).rgb;
                 specular = specular_in.Load(int3(q, 0)).rgb;
                 if (!CONTACT_NO_BACK) back = back_in.Load(int3(q, 0)).rgb;
-#ifdef MIRAI_COAT_POINTS
                 if (!CONTACT_NO_BACK) coat = coat_in.Load(int3(q, 0)).rgb;
-#endif
             }
         }
         tile_points[i] = point;
@@ -186,9 +164,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
         tile_irradiance[i] = irradiance;
         tile_specular[i] = specular;
         if (!CONTACT_NO_BACK) tile_back[i] = back;
-#ifdef MIRAI_COAT_POINTS
         if (!CONTACT_NO_BACK) tile_coat[i] = coat;
-#endif
     }
     GroupMemoryBarrierWithGroupSync();
     if (any(at >= int2(frame.resolution))) return;

@@ -134,9 +134,9 @@ GRAPHICS_DYNAMIC_SHARE :: f32(0.9)
 
 // The time a frame may take on the GPU under dynamic resolution, ms: a share
 // of a frame of what caps the frames shown (graphics_frames_shown); 0, none,
-// without a cap, with dynamic resolution off or under MIRAI_DYNRES=0.
+// without a cap or with dynamic resolution off.
 graphics_frame_budget :: proc(graphics:Graphics_Settings,app:^host.App) -> f32 {
-    if !graphics.dynamic_resolution || os.get_env("MIRAI_DYNRES",context.temp_allocator)=="0" {return 0}
+    if !graphics.dynamic_resolution {return 0}
     shown,_:=graphics_frames_shown(graphics,app)
     return 1000*GRAPHICS_DYNAMIC_SHARE/shown if shown>0 else 0
 }
@@ -474,7 +474,8 @@ graphics_apply :: proc(settings:core.Ref(Graphics_Settings),sync:^Render_Sync,ap
     if r!=nil && rhi.device_info(r.device).type!=.CPU {
         before:=r.settings
         s:=graphics_render_settings(r.settings,graphics,rhi.device_info(r.device)^)
-        s.frame_budget_ms=graphics_frame_budget(graphics,app)
+        // MIRAI_DYNRES=0: all of the targets, to compare on one machine.
+        s.frame_budget_ms=0 if os.get_env("MIRAI_DYNRES",context.temp_allocator)=="0" else graphics_frame_budget(graphics,app)
         gpu.renderer_apply_settings(r,s)
         // Loaded textures keep the levels they were loaded with until they are loaded again.
         if app.assets!=nil && (r.settings.texture_max_size!=before.texture_max_size || r.settings.texture_pool_megabytes!=before.texture_pool_megabytes) {host.assets_textures_reload(app.assets,before)}

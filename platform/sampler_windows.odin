@@ -1,0 +1,193 @@
+#+build windows
+#+private
+package platform
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:thread"
+import win32 "core:sys/windows"
+
+foreign import kernel32 "system:Kernel32.lib"
+
+RUNTIME_FUNCTION :: struct {BeginAddress,EndAddress,UnwindData:u32}
+
+@(default_calling_convention="system")
+foreign kernel32 {
+    RtlLookupFunctionEntry :: proc(ControlPc:u64,ImageBase:^u64,HistoryTable:rawptr) -> ^RUNTIME_FUNCTION ---
+    RtlVirtualUnwind :: proc(HandlerType:u32,ImageBase:u64,ControlPc:u64,FunctionEntry:^RUNTIME_FUNCTION,ContextRecord:^win32.CONTEXT,HandlerData:^rawptr,EstablisherFrame:^u64,ContextPointers:rawptr) -> rawptr ---
+}
+
+CONTEXT_AMD64 :: 0x00100000
+CONTEXT_CONTROL :: CONTEXT_AMD64|0x1 // Rip, Rsp, Rbp and flags
+CONTEXT_INTEGER :: CONTEXT_AMD64|0x2 // the integer registers RtlVirtualUnwind restores
+UNW_FLAG_NHANDLER :: 0
+TIMER_ALL_ACCESS :: 0x1F0003
+
+// Zeroes after the copied stack: an unwind that steps past the copy reads a
+// zero return address and ends, never memory past the buffer.
+SAMPLE_STACK_SLACK :: 64*1024
+
+// GetThreadContext wants its CONTEXT on 16 bytes.
+Aligned_Context :: struct #align(16) {using ctx:win32.CONTEXT}
+
+Sampler_Native :: struct {
+    handles:[SAMPLER_THREADS]win32.HANDLE,
+    timer:win32.HANDLE,
+    stack:[]u8, // SAMPLE_STACK_MAX+SAMPLE_STACK_SLACK, the copy of the stack sampled last
+    worker:^thread.Thread,
+}
+
+_sampler_start :: proc(s:^Sampler) -> bool {
+    n:=&s.native
+    for t,i in s.threads {
+        n.handles[i]=win32.OpenThread(win32.THREAD_SUSPEND_RESUME|win32.THREAD_GET_CONTEXT|win32.THREAD_QUERY_INFORMATION,false,win32.DWORD(t.os_id))
+        if n.handles[i]==nil {
+            sampler_close(s)
+            return false
+        }
+    }
+    stack,error:=make([]u8,SAMPLE_STACK_MAX+SAMPLE_STACK_SLACK)
+    if error!=nil {
+        sampler_close(s)
+        return false
+    }
+    n.stack=stack
+    n.timer=win32.CreateWaitableTimerExW(nil,nil,win32.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS)
+    n.worker=thread.create_and_start_with_data(s,sampler_run)
+    if n.worker==nil {
+        sampler_close(s)
+        return false
+    }
+    return true
+}
+
+_sampler_stop :: proc(s:^Sampler) {
+    if s.native.worker==nil {return}
+    intrinsics.atomic_store(&s.stopping,true)
+    thread.join(s.native.worker)
+    thread.destroy(s.native.worker)
+    s.native.worker=nil
+    sampler_close(s)
+}
+
+sampler_close :: proc(s:^Sampler) {
+    n:=&s.native
+    for &h in n.handles[:len(s.threads)] {
+        if h!=nil {win32.CloseHandle(h)}
+        h=nil
+    }
+    if n.timer!=nil {win32.CloseHandle(n.timer);n.timer=nil}
+    delete(n.stack)
+    n.stack=nil
+}
+
+sampler_run :: proc(data:rawptr) {
+    s:=(^Sampler)(data)
+    n:=&s.native
+    for !intrinsics.atomic_load(&s.stopping) {
+        for t,i in s.threads {
+            if s.count>=len(s.samples) {
+                s.lost+=1
+                continue
+            }
+            if sampler_take(s,n.handles[i],&s.samples[s.count]) {
+                s.samples[s.count].slot=u16(t.slot)
+                s.count+=1
+            } else {
+                s.failed+=1
+            }
+        }
+        if n.timer!=nil {
+            due:=win32.LARGE_INTEGER(-i64(s.period_us)*10) // 100 ns units, relative
+            if win32.SetWaitableTimerEx(n.timer,&due,0,nil,nil,nil,0) {win32.WaitForSingleObject(n.timer,win32.INFINITE)}
+        } else {
+            win32.Sleep(win32.DWORD(max(s.period_us/1000,1)))
+        }
+    }
+}
+
+// Stops the thread for its registers and the stack it uses, from Rsp to the
+// top of the stack's region, and unwinds the copy once it runs again: while
+// it is stopped nothing runs that could wait on a lock it holds.
+sampler_take :: proc(s:^Sampler,h:win32.HANDLE,out:^Stack_Sample) -> bool {
+    c:Aligned_Context
+    c.ContextFlags=CONTEXT_CONTROL|CONTEXT_INTEGER
+    if win32.SuspendThread(h)==~win32.DWORD(0) {return false}
+    got:=bool(win32.GetThreadContext(h,&c.ctx))
+    out.clock=s.clock(s.clock_data)
+    copied:=0
+    if got {
+        region:win32.MEMORY_BASIC_INFORMATION
+        if win32.VirtualQuery(rawptr(uintptr(c.Rsp)),&region,size_of(region))!=0 {
+            top:=uintptr(region.BaseAddress)+uintptr(region.RegionSize)
+            copied=int(min(top-uintptr(c.Rsp),SAMPLE_STACK_MAX))
+            runtime.mem_copy_non_overlapping(&s.native.stack[0],rawptr(uintptr(c.Rsp)),copied)
+        }
+    }
+    win32.ResumeThread(h)
+    if !got {return false}
+    runtime.mem_zero(&s.native.stack[copied],SAMPLE_STACK_SLACK)
+    out.depth=u16(sampler_unwind(&c.ctx,s.native.stack,copied,out.frames[:]))
+    return true
+}
+
+// Unwinds ctx over the copy of its stack: Rsp, and Rbp while it points into
+// the copied range, are moved into the copy, so every read of the unwinder is
+// of the copy. Ends at a zero return address or out of the copy.
+sampler_unwind :: proc(ctx:^win32.CONTEXT,stack:[]u8,copied:int,frames:[]uintptr) -> (depth:int) {
+    lo:=u64(ctx.Rsp)
+    hi:=lo+u64(copied)
+    delta:=u64(uintptr(raw_data(stack)))-lo
+    inside :: proc "contextless" (v,lo,hi:u64) -> bool {return v>=lo && v<hi}
+    ctx.Rsp+=delta
+    if inside(ctx.Rbp,lo,hi) {ctx.Rbp+=delta}
+    first,last:=lo+delta,hi+delta
+    for depth<len(frames) && ctx.Rip!=0 {
+        frames[depth]=uintptr(ctx.Rip)
+        depth+=1
+        if !inside(ctx.Rsp,first,last) {break}
+        image:u64
+        entry:=RtlLookupFunctionEntry(ctx.Rip,&image,nil)
+        if entry==nil {
+            // A leaf without unwind data: its return address is at Rsp.
+            ctx.Rip=(^u64)(uintptr(ctx.Rsp))^
+            ctx.Rsp+=8
+        } else {
+            handler:rawptr
+            establisher:u64
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER,image,ctx.Rip,entry,ctx,&handler,&establisher,nil)
+        }
+        // A frame pointer restored from the copy is an address of the live stack.
+        if inside(ctx.Rbp,lo,hi) {ctx.Rbp+=delta}
+    }
+    return
+}
+
+_sampler_symbols_open :: proc() -> bool {
+    win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
+    return bool(win32.SymInitialize(win32.GetCurrentProcess(),nil,true))
+}
+
+_sampler_symbols_close :: proc() {win32.SymCleanup(win32.GetCurrentProcess())}
+
+_sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
+    process:=win32.GetCurrentProcess()
+    at:=win32.DWORD64(address-1 if returned else address)
+    data:[size_of(win32.SYMBOL_INFOW)+256*size_of(win32.WCHAR)]u8
+    info:=cast(^win32.SYMBOL_INFOW)&data[0]
+    info.SizeOfStruct=size_of(win32.SYMBOL_INFOW)
+    info.MaxNameLen=255
+    if !win32.SymFromAddrW(process,at,nil,info) {return}
+    symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:info.NameLen],allocator)
+    line:win32.IMAGEHLP_LINEW64
+    line.SizeOfStruct=size_of(line)
+    displacement:win32.DWORD
+    if win32.SymGetLineFromAddrW64(process,at,&displacement,&line) {
+        file:=([^]u16)(line.FileName)
+        length:=0
+        for file[length]!=0 {length+=1}
+        symbol.file,_=win32.utf16_to_utf8(file[:length],allocator)
+        symbol.line=int(line.LineNumber)
+    }
+    return symbol,true
+}

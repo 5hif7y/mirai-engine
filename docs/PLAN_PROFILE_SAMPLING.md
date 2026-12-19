@@ -1,0 +1,92 @@
+# Plan: sampling stacks inside the engine
+
+Proposal for naming the time the zones of a capture leave anonymous, by sampling the stacks of the
+engine's own threads while a capture records. Facts about the current code are cited by file; the
+rest is design to agree on before it grows past its first slice.
+
+## Why
+
+Zones say where time goes only as far as someone wrote a zone:
+
+- Every job is `"job"` and every range of `parallel_for` is `"range"` (`std/jobs/jobs.odin:383,440`):
+  the workers' time has no names below that.
+- The self time of a large zone (a step that calls a hundred procedures) is one number.
+- An agent that reads `profile.summary` sees the slow zone, not the slow function inside it.
+
+A sampler of the engine's threads, joined with the zones open at each sample, splits that self
+time into functions without new zones in the code.
+
+## What exists to build on
+
+- Rings per thread with OS ids: `Profile.thread_ids` (`std/base/profile.odin:54`), bound by the job
+  system (`std/jobs/jobs.odin:179`) and the host (`host/profile.odin:537`).
+- One clock for zones and samples: `base.profile_clock`, converted to ns as zones are
+  (`(clock - epoch) * scale`, `profile_read_since`).
+- Symbols: the crash handler already resolves addresses to procedure, file and line with DbgHelp
+  (`platform/crash_windows.odin`: `SymInitialize`, `SymFromAddrW`, `SymGetLineFromAddrW64`).
+- Captures build their reading once (`editor/profile.odin`, `profile_read`): samples join there.
+
+## Design
+
+### The sampler (`platform/sampler*.odin`)
+
+A thread of its own, started with a capture that asks for samples and stopped with it:
+
+1. Every period (1 ms by default) for each bound thread: `SuspendThread`, `GetThreadContext`
+   (`CONTEXT_CONTROL | CONTEXT_INTEGER`), copy the stack from `Rsp` up to a bound (16 KiB),
+   `ResumeThread`. Nothing that can take a lock the suspended thread may hold runs while it is
+   suspended: no allocation, no unwinder, no DbgHelp.
+2. After resuming, unwind offline: `RtlLookupFunctionEntry` + `RtlVirtualUnwind` with `Rsp` (and
+   `Rbp` when it points into the copied range) moved into the copy, so the unwinder reads the
+   copy instead of the live stack. LLVM emits `.pdata`/`.xdata` for Odin code on Windows.
+3. A sample is `{clock, ring, depth, frames[SAMPLE_FRAMES]}` written to a preallocated buffer the
+   capture owns; a full buffer counts lost samples, as the rings count lost zones.
+
+Linux: the same interface over `perf_event_open` on the bound tids, as the Luke Stackwalker port
+does (copied registers and stack, offline DWARF unwinding with libdwfl). macOS:
+`thread_suspend` + `thread_get_state`, later.
+
+### Joining samples and zones
+
+When a capture is read, each sample finds the innermost zone of its ring that was open at its
+time (zones are sorted by thread and start, as `profile.export` folded does). The sample counts:
+
+- in a **function** (its top frame, symbolized once per address),
+- under the **zone** it fell in, and
+- along its **stack** (inclusive, once per function per sample).
+
+### Answers
+
+- `profile.samples {id, zone?, thread?, top}`: the functions with their self and inclusive
+  samples and ms (samples times the period), overall or inside one zone or thread, with file and
+  line. Ignored names (`profile.ignore`) leave the shares as they do in `profile.summary`.
+- `profile.capture {samples:true}` records them; captures without samples answer none.
+- `profile.export format=Folded` takes the sampled stacks under their zones when present.
+- The Profiler panel: a "Functions" list under CPU Zones for the zone selected, with the same rows.
+
+### Cost and limits
+
+- A sample suspends a thread for the time of a context read and a 16 KiB copy (microseconds); at
+  1 kHz over 17 threads that is on the order of 1-2% of one core, to measure with
+  `mirai bench compare` with sampling on and off before anything else.
+- Sampling is off unless a capture asks for it, and never in a shipped game unless asked.
+- Frames of procedures without unwind data end the stack; the sample keeps what it has.
+
+## Slices
+
+1. `platform` sampler on Windows with a test: a thread that spins in a known procedure is sampled
+   and that procedure is in its stacks, the sampled thread keeps running, stop joins cleanly.
+2. Capture integration: samples in `Profile_Capture`, the join with zones, `profile.samples`, tests
+   with a fixture of zones and samples.
+3. Symbolization shared with the crash handler (one DbgHelp session per capture, not per address).
+4. Panel "Functions" and the folded export.
+5. Linux backend.
+
+## Open questions for the maintainers
+
+1. Is suspending the engine's threads acceptable in a capture, given the measurement cost, or
+   should sampling be its own kind of capture so its timing is never compared with plain ones?
+2. DbgHelp is not thread-safe: one session per capture on the reading thread, or a lock shared
+   with the crash handler?
+3. Should `"job"` zones carry the job procedure's address in their tag, so that even without
+   sampling a job is named (see `PLAN_PROFILE_LOCATIONS.md`, step 3)?

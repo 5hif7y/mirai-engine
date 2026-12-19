@@ -1,0 +1,72 @@
+package platform
+
+// A sampler of the stacks of threads of this process: a thread of its own
+// stops each sampled thread every period, reads its registers and copies the
+// stack it uses, lets it run again and unwinds the copy. What it records is
+// addresses; naming them is the reader's (sampler_symbol).
+
+SAMPLE_FRAMES :: 32          // of a sample, the innermost first
+SAMPLER_THREADS :: 64        // threads one sampler takes
+SAMPLE_STACK_MAX :: 256*1024 // bytes of used stack copied per sample; past them the outer frames are lost
+
+Stack_Sample :: struct {
+    clock:i64,  // of Sampler.clock, read while the thread was stopped
+    slot:u16,   // of the Sampler_Thread sampled
+    depth:u16,  // frames filled
+    frames:[SAMPLE_FRAMES]uintptr, // the instruction that ran, then the return addresses
+}
+
+Sampler_Thread :: struct {
+    os_id:int, // as sync.current_thread_id gives it
+    slot:int,  // what its samples carry: a ring of a base.Profile, say
+}
+
+Sampler_Clock :: #type proc "contextless" (data:rawptr) -> i64
+
+Sampler_Desc :: struct {
+    threads:[]Sampler_Thread,
+    period_us:int,           // between two rounds over the threads; 1000 when 0
+    samples:[]Stack_Sample,  // where they go; past its end they are counted in lost
+    clock:Sampler_Clock,
+    clock_data:rawptr,
+}
+
+Sampler :: struct {
+    using desc:Sampler_Desc,
+    count:int,  // samples written
+    lost:int,   // samples that found samples full
+    failed:int, // stops that failed: the thread ended, or the system refused
+    stopping:bool,
+    native:Sampler_Native,
+}
+
+// Starts sampling the threads of desc, the samples written as they come.
+// false: this system has no sampler, or a thread could not be opened.
+sampler_start :: proc(s:^Sampler,desc:Sampler_Desc) -> bool {
+    if len(desc.threads)==0 || len(desc.threads)>SAMPLER_THREADS || len(desc.samples)==0 || desc.clock==nil {return false}
+    s^={desc=desc}
+    if s.period_us<=0 {s.period_us=1000}
+    return _sampler_start(s)
+}
+
+// Stops sampling and waits for the sampler thread: samples[:count] are written.
+sampler_stop :: proc(s:^Sampler) {_sampler_stop(s)}
+
+// What an address of a sample is: its procedure, and file and line when its
+// module has them.
+Sampled_Symbol :: struct {
+    name:string,
+    file:string,
+    line:int,
+}
+
+// Opens the symbols of the modules of this process for sampler_symbol; close
+// them when done: the crash handler opens its own when the process faults.
+sampler_symbols_open :: proc() -> bool {return _sampler_symbols_open()}
+sampler_symbols_close :: proc() {_sampler_symbols_close()}
+
+// The symbol of address. returned: a return address, whose call is the
+// instruction before it, as every frame of a sample past the first.
+sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
+    return _sampler_symbol(address,returned,allocator)
+}

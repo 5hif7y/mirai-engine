@@ -533,6 +533,8 @@ bench_conditions :: proc(
             values[key]=api.json_compact(m.value)
         }
     }
+    // Unknown and an absent sensor both give no reading. Keep every measured state distinct.
+    if "conditions.thermal" not_in values {values["conditions.thermal"]=`"Unknown"`}
     for key in ([?]string{
         "conditions.optimization","conditions.debug","conditions.write_checks",
         "conditions.validation","conditions.device_type","conditions.refresh_hz",

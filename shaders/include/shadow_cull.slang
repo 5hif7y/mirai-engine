@@ -96,14 +96,16 @@ bool shadow_received(uint level, Shadow_Map m, float2 low, float2 high) {
 // they read. Project the box once for the square, the footprint and the
 // inner hole. A long box parallel to the sun can be smaller than a texel. A
 // caster beyond the near plane still shadows the map at its nearest depth.
-bool shadow_map_draws(uint level, Shadow_Map m, float3 low, float3 high) {
+bool shadow_map_draws(uint level, Shadow_Map m, float3 low, float3 high, bool tightened = false) {
     float3 center = 0.5 * (low + high), half_size = 0.5 * (high - low);
     float3 c = shadow_map_local(m, center);
     float2 e = float2(dot(half_size, abs(m.right)), dot(half_size, abs(m.up)));
     if (any(c.xy + e < m.span.xy) || any(c.xy - e > m.span.zw)) return false;
     if (c.z - dot(half_size, abs(m.forward)) > m.far) return false;
     float texel = shadow_map_texel(m);
-    if (2.0 * max(e.x, e.y) < SHADOW_CASTER_TEXELS * texel) return false;
+    // Motion over half a texel already passed the size test. Tighten only
+    // the overlap tests, never drop a small caster as its wind fades.
+    if (!tightened && 2.0 * max(e.x, e.y) < SHADOW_CASTER_TEXELS * texel) return false;
     float2 eye = shadow_map_local(m, frame.camera_position.xyz).xy;
     if (all(abs(c.xy - eye) + e < sun_level_inner(m))) return false;
     if (!shadow_received(level, m, c.xy - e, c.xy + e)) return false;

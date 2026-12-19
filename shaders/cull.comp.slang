@@ -118,8 +118,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     Mesh mesh = meshes[instance_mesh(inst)];
     // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
     if (batched) {
-        inst.bounds_min.xyz -= batch_reach(row);
-        inst.bounds_max.xyz += batch_reach(row);
+        float reach = batch_cull_reach(row, inst, inst.bounds_max.y, batch_reach(row));
+        inst.bounds_min.xyz -= reach;
+        inst.bounds_max.xyz += reach;
     }
     // A blended instance has nothing for the G-buffer: its own passes draw it.
     bool blended = (inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u;

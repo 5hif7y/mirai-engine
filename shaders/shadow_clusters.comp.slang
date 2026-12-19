@@ -22,6 +22,7 @@
 #include "visibility.slang"
 #include "raster_lists.slang"
 #include "shadow_cull.slang"
+#include "batch_cull.slang"
 #include "cull_stats.slang"
 #include "cost.slang"
 #define MIRAI_GROUP_X 64
@@ -54,6 +55,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Detail detail = shadow_map_detail(m);
     if (!cluster_in_cut(detail, inst, instance_scale(inst), mesh, k, c, frame.cut.x)) return;
     float3 low, high;
+    bool tightened = false;
     // Its box; of a pose not known yet, that of its instance.
     if (inst.pose_slot == INVALID) {
         cluster_world_box(inst, mesh, c, low, high);
@@ -61,7 +63,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         // now, and what the function vertex of its programs moves, by its
         // reach, where the map draws it so (shadow_map_grown).
         if (instance_batched(instance)) {
-            float grown = shadow_map_grown(m, batch_row(batch_of(instance)));
+            Instance row = batch_row(batch_of(instance));
+            float growth = shadow_map_grown(m, row);
+            float grown = batch_cull_reach(row, inst, high.y, growth);
+            tightened = grown < growth;
             low -= grown;
             high += grown;
         }
@@ -70,7 +75,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (posed_bounds(pose_at(inst.pose_slot), k, pose)) instance_world_box(inst, pose.low, pose.high, low, high);
         else { low = inst.bounds_min.xyz; high = inst.bounds_max.xyz; }
     }
-    if (!shadow_map_draws(map, m, low, high)) return;
+    if (!shadow_map_draws(map, m, low, high, tightened)) return;
     bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u;
     Cluster_Block b = cluster_block(mesh, c);
     Visible_Cluster entry;

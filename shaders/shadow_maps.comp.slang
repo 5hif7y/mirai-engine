@@ -15,6 +15,7 @@
 #include "cut.slang"
 #include "shadow_maps.slang"
 #include "shadow_cull.slang"
+#include "batch_cull.slang"
 #include "cull_stats.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
@@ -80,8 +81,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     }
     Shadow_Map m = sun_level(draw);
     float cull = 0.0, swayed = 0.0;
+    Instance row = (Instance)0;
     if (instance_batched(instance)) {
-        Instance row = batch_row(batch_of(instance));
+        row = batch_row(batch_of(instance));
         // The slots after the last instance of a batch fill its last group.
         if (instance - frame.instance_count - batch_first(row) >= batch_count(row)) return;
         cull = batch_cull(row);
@@ -94,13 +96,15 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     // Glass casts no shadow in the maps, nor colors their light.
     if ((inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u) return;
     // What the vertex hook sways stays in its box grown by how far it sways now.
-    float3 low = inst.bounds_min.xyz - swayed, high = inst.bounds_max.xyz + swayed;
-    if (!shadow_map_draws(draw, m, low, high) || shadow_culled(low, high, cull)) return;
+    float3 low = inst.bounds_min.xyz, high = inst.bounds_max.xyz;
+    if (shadow_culled(low - swayed, high + swayed, cull)) return;
+    float reach = batch_cull_reach(row, inst, high.y, swayed);
+    if (!shadow_map_draws(draw, m, low - reach, high + reach, reach < swayed)) return;
     Mesh mesh = meshes[instance_mesh(inst)];
     if (mesh.vertex_count == 0u || mesh.cluster_count == 0u) return;
-    uint row = draw * SHADOW_ROW_WORDS;
+    uint stats_row = draw * SHADOW_ROW_WORDS;
     uint kind = draw_kind(inst);
-    WAVE_KEYED_ADD(stats[0].shadow_rows[row + SHADOW_ROW_INSTANCES + kind], kind, 1u);
+    WAVE_KEYED_ADD(stats[0].shadow_rows[stats_row + SHADOW_ROW_INSTANCES + kind], kind, 1u);
     uint2 clusters = instance_clusters(shadow_map_detail(m), inst, mesh);
     uint count = (clusters.y + CULL_CHUNK - 1u) / CULL_CHUNK;
     uint instances = WaveActiveCountBits(true);

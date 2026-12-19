@@ -5,6 +5,7 @@
 #ifndef MIRAI_CULL_COMMON_SLANG
 #define MIRAI_CULL_COMMON_SLANG
 #include "pyramid.slang"
+#include "batch_cull.slang"
 
 struct Params_Block {
     uint phase;

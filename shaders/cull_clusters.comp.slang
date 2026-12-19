@@ -199,8 +199,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
     if (!posed) cluster_world_box(inst, mesh, c, low, high);
     else if (boxed) instance_world_box(inst, pose.low, pose.high, low, high);
     // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
+    float cone_padding = 0.0;
     if (!posed && instance_batched(index)) {
-        float reach = batch_reach(batch_row(batch_of(index)));
+        Instance row = batch_row(batch_of(index));
+        float reach = batch_cull_reach(row, inst, high.y, batch_reach(row));
+        // The positional bound says nothing about how the normals turn.
+        cone_padding = batch_reach(row) - reach;
         low -= reach;
         high += reach;
     }
@@ -213,7 +217,9 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
         if (material_apart(m)) return;
         if (boxed) {
-            bool away = m.two_sided == 0u && (posed ? pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) : cluster_backfacing(inst, scale, c, low, high));
+            bool away = m.two_sided == 0u && (posed ?
+                pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) :
+                cluster_backfacing(inst, scale, c, low - cone_padding, high + cone_padding));
             if (!frustum_visible(low, high) || away) return;
             // What the depth pyramid hides asks too: it shows once what hides it moves.
             if (cut.request) page_request(instance_mesh(inst), mesh, c.child_page, cut.pixels);

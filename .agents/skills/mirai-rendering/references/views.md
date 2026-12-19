@@ -217,6 +217,10 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,
   two-part batch vertex hook (runs before per-material `//! vertex`, raster + swaying maps only,
   rays see rest), and `mirai_extension_light_count`/`Extension_Light` (hard-ray lights in direct).
+- A vertex hook can define `MIRAI_BATCH_REACH` as a function of pivot, batch vertex parameters,
+  box top (origin-relative y) and declared growth in metres. Return a conservative displacement
+  bound for this view. Instance and cluster culls can tighten the view and sun boxes, except
+  where a Surface vertex program moves the input. The batch keeps its full bound.
 
 ## Batches
 

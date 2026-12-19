@@ -401,6 +401,7 @@ particles_sync :: proc(
         sync=sync,emitters=emitters,overrides=overrides,worlds=worlds,hidden=hidden,parents=parents,bindings=bindings,meshes=meshes,listeners=listeners,
         drawn=drawn.ptr,clocks=clocks.ptr,frame=frame,problems=problems,app=app,id=id,shaders=app.shaders.reloads,pooled=pooled,
     }
+    if !time.playing {f.ids=core.world_table_read(world_read,core.Id)}
     effects_read(sync,a)
     sync_gather(&f,hierarchy)
     for e in sync.told {
@@ -430,6 +431,7 @@ lights_report :: proc(problems:^core.Problems,renderer:^erender.Renderer,pool:^P
 @(private)
 Sync_Frame :: struct {
     sync:^Particle_Sync,
+    ids:^core.Table(core.Id,.Read),
     emitters:^core.Table(Particle_Emitter,.Read),
     overrides:^core.Table(Particle_Override,.Read),
     worlds:^core.Table(core.World_Transform,.Read),
@@ -620,6 +622,13 @@ layer_tell :: proc(f:^Sync_Frame,e:core.Entity,emitter:Particle_Emitter,world:^c
             {id,sub_id(core.Entity(id))},&shown.needs,nil,emitter.preset,layer=u8(layer))
         shown.resolved=key if ready else 0
         shown.desc.owner,shown.sub_desc.owner=e,e
+        // Reopening a scene gives its entities new generations. Keep handles for pool
+        // ownership and derive the preview's random sequence from the saved identity.
+        if saved:=core.id_of(f.ids,e);saved!=0 {
+            seed:=layer_id(core.Entity(saved),layer)
+            shown.desc.preview_id=seed
+            shown.sub_desc.preview_id=sub_id(core.Entity(seed))
+        }
         shown.desc.look,shown.sub_desc.look=key,key
         if sub!=0 && shown.sub_desc.id!=sub {pool_remove(&sync.pool,sub)}
         if shown.desc.spec==nil {again^=true;return}

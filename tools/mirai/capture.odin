@@ -367,6 +367,19 @@ capture_view_find :: proc(cameras:Capture_Views,name:string) -> (view:Capture_Vi
     return {},fmt.tprintf("%s has no view '%s'; its views are %s",cameras.path,name,strings.join(names,", ",context.temp_allocator))
 }
 
+// The device counts validation errors cumulatively. One interval covers both shots of a view.
+@(private)
+capture_plan_check :: proc(before,after:int,repeat:bool,ssim,threshold:f64,failure:image.Error) -> (errors:int,problem:string) {
+    errors=after-before
+    if !repeat {return}
+    if failure!=nil {
+        problem=fmt.aprintf("repeat comparison failed (%s)",image.error_message(failure))
+    } else if !(ssim>=threshold) {
+        problem=fmt.aprintf("repeat SSIM %.4f is below the threshold %.4f",ssim,threshold)
+    }
+    return
+}
+
 // The views of the plan of a project, each against its reference (--plan).
 @(private="file")
 capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,write,repeat:bool,preset:string) -> int {
@@ -395,12 +408,17 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
     file,reused,code:=session_borrow(root,folder,mode,"capture")
     if code!=0 {return code}
     defer if !reused {session_close(folder,file,true)}
-    errors_now :: proc(port:int) -> (count:int,messages:[]string) {
+    errors_now :: proc(port:int) -> (count:int,messages:[]string,ok:bool) {
         Validation :: struct {errors:int,messages:[]string}
         Diagnostics :: struct {validation:Validation}
         d:Diagnostics
-        if text,ok:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Error",8});ok {serial.text_decode(text,&d,context.temp_allocator,skip_unknown=true)}
-        return d.validation.errors,d.validation.messages
+        text,read:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Error",8})
+        if !read {return}
+        if problem:=serial.text_decode(text,&d,context.temp_allocator,skip_unknown=true);problem!="" {
+            fmt.eprintfln("mirai capture: cannot read validation errors: %s",problem)
+            return
+        }
+        return d.validation.errors,d.validation.messages,true
     }
     // What the renderer counted of a capture.
     Counted :: struct {
@@ -432,7 +450,8 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
     }
     results:=make([dynamic]Result)
     failed:=false
-    before,_:=errors_now(file.port)
+    before,_,valid:=errors_now(file.port)
+    if !valid {return 1}
     for v in plan.views {
         r:=Result{name=v.name,threshold=v.threshold}
         r.png,_=strings.replace_all(join(references,fmt.tprintf("%s.capture.png",v.name)),"\\","/")
@@ -441,20 +460,23 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
         if !shoot(file.port,plan,v,r.png,preset,&counted) {return 1}
         r.textures_pending,r.instances_drawn=counted.textures_pending,counted.instances_drawn
         r.preset,r.settling,r.settling_reason=counted.preset,counted.settling,counted.settling_reason
-        errors,messages:=errors_now(file.port)
-        r.validation_errors,r.validation_messages=errors-before,messages
-        before=errors
         picture,load_error:=image.image_load(r.png)
         if load_error!=nil {fmt.eprintfln("mirai capture: could not read %s: %s",r.png,image.error_message(load_error));return 1}
+        repeat_error:image.Error
         if repeat {
             again:=fmt.tprintf("%s.repeat.png",strings.trim_suffix(r.png,".png"))
             if !shoot(file.port,plan,v,again,preset) {return 1}
-            before,_=errors_now(file.port)
-            if second,second_error:=image.image_load(again);second_error==nil {
-                if diff,diff_error:=image.image_diff(picture,second,{});diff_error==nil {r.repeat_ssim=diff.ssim}
+            second:image.Image
+            second,repeat_error=image.image_load(again)
+            if repeat_error==nil {
+                diff,diff_error:=image.image_diff(picture,second,{})
+                r.repeat_ssim,repeat_error=diff.ssim,diff_error
             }
-            if r.repeat_ssim>0 && r.repeat_ssim<v.threshold {r.problem=fmt.aprintf("two captures of it give SSIM %.4f, under its threshold %.4f: lower the threshold under what it repeats",r.repeat_ssim,v.threshold)}
         }
+        errors,messages,read:=errors_now(file.port)
+        if !read {return 1}
+        r.validation_errors,r.problem=capture_plan_check(before,errors,repeat,r.repeat_ssim,v.threshold,repeat_error)
+        before,r.validation_messages=errors,messages
         switch {
         case write:
             bytes,_:=os.read_entire_file(r.png,context.temp_allocator)
@@ -471,7 +493,7 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
             r.passed=diff.ssim>=v.threshold && r.validation_errors==0 && r.problem==""
         }
         extra:=""
-        if r.repeat_ssim>0 {extra=fmt.tprintf(", repeat %.4f",r.repeat_ssim)}
+        if repeat && repeat_error==nil {extra=fmt.tprintf(", repeat %.4f",r.repeat_ssim)}
         if r.problem!="" {extra=fmt.tprintf("%s: %s",extra,r.problem)}
         against:=fmt.tprintf("SSIM %.4f (threshold %.4f)",r.ssim,v.threshold)
         if write {against=fmt.tprintf("reference written (threshold %.4f)",v.threshold)}

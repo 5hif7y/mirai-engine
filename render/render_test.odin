@@ -1353,9 +1353,11 @@ render_probes_trace_and_light_only_what_a_change_crosses :: proc(t: ^testing.T) 
 	}
 
 	// A texture no material names comes and goes, as the image of a capture: nothing a ray meets changes.
+	testing.expect(t, !textures_feedback_pending(r))
 	image, made := view_texture_add(r, 16, 16, "capture")
 	testing.expect(t, made, r.error)
 	testing.expect(t, view_texture_remove(r, image))
+	testing.expect(t, !textures_feedback_pending(r), "the capture target needs no texture feedback")
 	probes, traced, lit = probe_work_after(t, r, camera)
 	testing.expectf(t, probes == 0 && traced == 0 && lit == 0, "a texture no material names traces nothing when it goes: %d probes, %d rays, %d hits", probes, traced, lit)
 

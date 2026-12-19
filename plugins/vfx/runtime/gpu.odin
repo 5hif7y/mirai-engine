@@ -73,6 +73,7 @@ Emitter_Desc :: struct {
     using spec:^Emitter_Info,
     curl:^Curl_Table,
     id:u64,              // stable while the emitter lives
+    preview_id:u64,      // scene identity for repeatable births in the editor
     look:u64,            // what its values were resolved from: another one writes its row and parameters again
     generation:u32,      // another one starts its range empty
     capacity:u32,        // particles alive at once
@@ -990,7 +991,7 @@ pool_rows_write :: proc(sync:^Particle_Sync,pass:^erender.Pass) -> bool {
 emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     d,m:=&s.desc,&s.desc.info
     event:=m.trigger if d.event_target!=0 else .None
-    g.random.x,g.random.z=u32(base.hash_combine(d.id,0x7061727469636c65)),min(m.sub_count,EVENT_SPAWN_MAX)
+    g.random.x,g.random.z=particle_seed(d),min(m.sub_count,EVENT_SPAWN_MAX)
     g.program={d.program.id,capacity,u32(m.medium),u32(ATTRIBUTES_AT)}
     g.emitter_uid={u32(s.uid),u32(s.uid>>32)}
     g.shape={m.shape_size.x,m.shape_size.y,m.shape_size.z,m.shape_angle}

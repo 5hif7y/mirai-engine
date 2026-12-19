@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:cook/image"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -23,6 +24,30 @@ cameras_of :: proc(t:^testing.T) -> (cameras:Capture_Views) {
     cameras,problem=capture_views_load(folder)
     testing.expect_value(t,problem,"")
     return
+}
+
+@(test)
+a_plan_counts_validation_through_the_repeat_and_requires_its_score :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    cases:=[?]struct{
+        after:int,repeat:bool,score:f64,failure:image.Error,errors:int,problem:string,
+    }{
+        {3,false,0,.None,0,""},
+        {3,true,0.99,.None,0,""},
+        {4,true,1,.None,1,""},
+        {5,true,1,.None,2,""},
+        {3,true,0,.None,0,"below"},
+        {3,true,-0.2,.None,0,"below"},
+        {3,true,0.98,.None,0,"below"},
+        {3,true,0,.Unreadable,0,image.error_message(.Unreadable)},
+        {4,true,0,.Size_Mismatch,1,image.error_message(.Size_Mismatch)},
+    }
+    for c in cases {
+        errors,problem:=capture_plan_check(3,c.after,c.repeat,c.score,0.99,c.failure)
+        testing.expect_value(t,errors,c.errors)
+        testing.expectf(t,problem=="" if c.problem=="" else strings.contains(problem,c.problem),
+            "%v gave %q",c,problem)
+    }
 }
 
 // The named cameras: a name picks one view, and one missing names those there are.

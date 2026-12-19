@@ -55,7 +55,8 @@ layer, `PARTICLE_EFFECT_PARAMETERS` total), and `hidden` primary fields.
 - `particles_tick` (`fixed`, game+editor) advances clocks (`time.dt` in Play, `frame.dt` in Edit;
   mode change restarts) and applies `Particle_Requests` (`start`, `stop`, `restart`, `pause`,
   `resume`, `burst`, `request_value*`; invalid requests report `vfx.request`). `PARTICLE_BIRTHS`
-  merges oldest groups on overflow.
+  merges oldest groups on overflow. In Edit, saved emitters seed each layer from the scene ID
+  so reopening the scene reproduces births. Pool ownership and Play use the entity handle.
 - `particles_sync` (`render`, after `render_sync`) updates `Particle_Sync` (`life="world_host"`).
   Rejected `Particle_Settings.capacity` keeps the old pool and reports `vfx.capacity`. Sub-effect
   capacity reserves 1/live particle (or `TRAILS_PER_SECOND` x sub life for `Trail`).

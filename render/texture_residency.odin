@@ -90,7 +90,7 @@ Texture_Residency :: struct {
 	covered:   bool, // and it draws UI alone over a scene it does not sample (feedback_covered)
 	turn:      u64,  // frames that wrote feedback, the one being recorded among them
 	scenes:    u64,  // those of them that sampled the scene: whose turn among the programs it is
-	added:     bool, // a texture came since the last frame that wrote feedback
+	added:     bool, // a streamed texture came since the last frame that wrote feedback
 	views:     u64,  // key of the views of the last frame that wrote feedback (feedback_views)
 	changed:   u64,  // the turn of the last frame whose feedback other views or another texture wait for
 	read:      u64,  // the turn of the last feedback taken

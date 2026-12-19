@@ -24,6 +24,7 @@ import shaders "plugins:vfx/runtime/shaders"
 @(test_world)
 Emitters_World :: struct {
     using world:Test_World,
+    ids:core.Table(core.Id),
     emitters:core.Table(Particle_Emitter),
     worlds:core.Table(core.World_Transform),
     overrides:core.Table(Particle_Override),
@@ -111,13 +112,47 @@ fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
 
 @(private="file")
 fixture_sync :: proc(f:^Emitters_Fixture,id:core.World_Id,time:core.Time,frame:=FRAME) {
-    particles_sync(core.read(&f.emitters),core.read(&f.overrides),core.read(&f.worlds),core.read(&f.hidden),core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.bindings),core.read(&f.meshes),core.ref(&f.drawn),core.read(&f.listeners),core.read(&f.grids),core.read(&f.volumes),core.read(&f.textures),core.ref(&f.clocks),core.ref(&f.settings),&f.sync,&f.channels,nil,{},id,time,frame,{},&f.problems,&f.app,{},{},{},{},{},{},{})
+    particles_sync(core.read(&f.emitters),core.read(&f.overrides),core.read(&f.worlds),
+        core.read(&f.hidden),core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.bindings),
+        core.read(&f.meshes),core.ref(&f.drawn),core.read(&f.listeners),core.read(&f.grids),
+        core.read(&f.volumes),core.read(&f.textures),core.ref(&f.clocks),core.ref(&f.settings),
+        &f.sync,&f.channels,nil,{},id,time,frame,{},&f.problems,&f.app,{},{},{},{},{},
+        core.world_read(test_world_ref(&f.w)),{})
 }
 
 @(private="file")
 TICK :: core.Time{playing=true,dt=1.0/60}
 @(private="file")
 FRAME :: core.Frame_Time{dt=1.0/60,alpha=1}
+
+@(test)
+reopening_a_scene_repeats_particle_seeds_without_reusing_handles :: proc(t:^testing.T) {
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
+    emitter:=PARTICLE_EMITTER_DEFAULT
+    emitter.preset=.Fire
+    samples:[2]struct{handle:u64,seed,inspected:u32}
+    for &sample in samples {
+        if !testing.expect(t,test_world_clear(&f.w)) {return}
+        e:=fixture_emitter(f,emitter)
+        core.add(&f.ids,e,core.Id{42})
+        fixture_settle(f)
+        frame:=core.Frame_Time{dt=0.125,alpha=1}
+        fixture_tick(f,{},frame)
+        fixture_sync(f,{0,1},{},frame)
+        shown:=shown_find(&f.sync,e,0)
+        if !testing.expect(t,shown!=nil && shown.desc.spec!=nil) {return}
+        row:Gpu_Emitter
+        slot:=Pool_Slot{desc=shown.desc,stateless=shown.desc.stateless}
+        emitter_row(&row,&slot,shown.desc.capacity)
+        first,_,alive:=stateless_eval(&shown.desc,0)
+        if !testing.expect(t,alive) {return}
+        sample={shown.desc.id,row.random.x,first.seed}
+    }
+    testing.expect(t,samples[0].handle!=samples[1].handle)
+    testing.expect_value(t,samples[0].seed,samples[1].seed)
+    testing.expect_value(t,samples[0].inspected,samples[1].inspected)
+}
 
 @(test)
 new_emitters_start_at_the_current_pose_then_interpolate_motion :: proc(t:^testing.T) {

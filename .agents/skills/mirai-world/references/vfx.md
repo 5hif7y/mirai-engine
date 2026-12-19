@@ -145,9 +145,18 @@ height clamped by `VIEW_NEAR`; leaving last writer clears once.
 
 ## Volumes
 
-`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`) treats layer 0 as
-density (`x`) and glow (`y`). Lit once/frame via `shaders/include/media.slang` (no temporal
-history) and raymarched in `Blend` before sprites in half-cell steps cut at scene/glass depth.
+`Particle_Volume` reads density (`x`) and glow (`y`) from layer 0 of a 3D `Particle_Grid`.
+A flat grid reports `vfx.volume`. For each perspective or orthographic view, `volumes_offer`
+compares the particle cell size with the widest column and longest slice crossing the box.
+If neither exceeds the cell size and the box fits between the clipping planes within the
+near grid, `Gbuffer` offers it to [fog](../../mirai-plugins/references/render-plugins.md#fog)
+via `pass_media_field`.
+
+Without a media writer, `Simulate` lights all volumes together. Otherwise the first view needing
+a local march lights that grid once for the world that frame. `Blend` skips only fields that
+`Lit` applied on its side of glass. Fine grids, custom projections and surplus fields keep their
+local march before sprites in half-cell steps clipped at scene and glass depth. Both paths use
+`engine/render/shaders/media_field.slang` for trilinear sampling and sun self-shadowing.
 
 ## Channels
 

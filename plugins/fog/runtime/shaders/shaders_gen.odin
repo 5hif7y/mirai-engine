@@ -146,7 +146,6 @@ SLOT_FOG_LIT_LIGHT_BEFORE :: 1 // Texture3D
 SLOT_FOG_LIT_FOG_VOLUMES :: 2 // StructuredBuffer
 fog_lit_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_LIT_FOG_VOLUMES,raw_data(rows),len(rows)*size_of(Fog_Volume))}
 SLOT_FOG_LIT_BLOCKS :: 3 // Texture3D
-SLOT_FOG_LIT_RAYS :: 4 // Texture3D
 SLOT_FOG_LIT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_LIT_LINEAR_DEPTH :: 6 // Texture2D
 SLOT_FOG_LIT_SUN_RAYS :: 7 // Texture3D
@@ -166,7 +165,6 @@ SLOT_FOG_LIT_CUT_BLOCKS :: 3 // Texture3D
 SLOT_FOG_LIT_CUT_RAYS :: 4 // Texture3D
 SLOT_FOG_LIT_CUT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_LIT_CUT_LINEAR_DEPTH :: 6 // Texture2D
-SLOT_FOG_LIT_CUT_SUN_RAYS :: 7 // Texture3D
 SLOT_FOG_LIT_CUT_AROUND :: 8 // Texture3D
 SLOT_FOG_LIT_CUT_DEPTH_BEFORE :: 9 // Texture2D
 
@@ -204,6 +202,22 @@ SLOT_FOG_RAYS_SUN_RAYS_NOW :: 4 // RWTexture3D
 SLOT_FOG_RAYS_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_RAYS_LINEAR_DEPTH :: 6 // Texture2D
 SLOT_FOG_RAYS_SUN_RAYS_BEFORE :: 7 // Texture3D
+
+// fog_rays_fields.comp.slang
+fog_rays_fields_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_FOG_RAYS_FIELDS_RAYS_NOW :: 0 // RWTexture3D
+SLOT_FOG_RAYS_FIELDS_RAYS_BEFORE :: 1 // Texture3D
+SLOT_FOG_RAYS_FIELDS_FOG_VOLUMES :: 2 // StructuredBuffer
+fog_rays_fields_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_RAYS_FIELDS_FOG_VOLUMES,raw_data(rows),len(rows)*size_of(Fog_Volume))}
+SLOT_FOG_RAYS_FIELDS_BLOCKS :: 3 // Texture3D
+SLOT_FOG_RAYS_FIELDS_SUN_RAYS_NOW :: 4 // RWTexture3D
+SLOT_FOG_RAYS_FIELDS_VIEW_SHADOW_ATLAS :: 5 // Texture2D
+SLOT_FOG_RAYS_FIELDS_LINEAR_DEPTH :: 6 // Texture2D
+SLOT_FOG_RAYS_FIELDS_SUN_RAYS_BEFORE :: 7 // Texture3D
+SLOT_FOG_RAYS_FIELDS_FOG_FIELD_BYTES :: 8 // ByteAddressBuffer
 
 // fog_reach.comp.slang
 fog_reach_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {

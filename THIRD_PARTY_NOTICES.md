@@ -196,8 +196,8 @@ are kept here and, where the license asks for it, in the header of the file.
   `ltc_rect` of `shaders/include/lighting.slang`. Game.
 - **AMD FidelityFX Super Resolution 3.1.4** (MIT; © 2024 Advanced Micro Devices, Inc.),
   <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>. `plugins/fsr/shaders/fsr3` (the
-  upscaler, optical flow, frame interpolation and SPD headers, altered: reduced to the one
-  configuration Mirai compiles, as their `UPSTREAM.md` says), their Slang entry-point translations
+  upscaler, optical flow, frame interpolation and SPD headers, specialized for Mirai, with
+  changes to pre-exposure, depth and motion sampling documented in `UPSTREAM.md`), the Slang ports
   `plugins/fsr/shaders/fsr3_*.slang`, and the pass sequence of `plugins/fsr/runtime/framegen.odin`,
   translated from `ffx_opticalflow.cpp`, `ffx_frameinterpolation.cpp` and `ffx_fsr3.cpp`. Game,
   with the `fsr` plugin.

@@ -1201,6 +1201,17 @@ gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(woke_prev[i].position-v.position)<1e-5,"awakened vertex %d should snap previous == current to avoid stale motion streak",i)
     }
 
+    // The test generation supports nested views in every frame. Only one
+    // with a Mask node can add an eye after the skinning pass.
+    mask :: proc(_: ^Stage_Pass, user: rawptr) {(^bool)(user)^=true}
+    ran:=false
+    testing.expect(t,r.frame_layout.nested)
+    if !testing.expect(t,frame_node(r,{stage=.Mask,name="nested eye",record=mask,user=&ran}),r.error) {return}
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    testing.expect(t,ran && pose_active_frame(r,pose),"a potential nested eye keeps the distant pose active")
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    testing.expect(t,!pose_active_frame(r,pose),"distance gates the pose again when the mask goes away")
+
     testing.expect(t,pose_remove(r,pose))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }

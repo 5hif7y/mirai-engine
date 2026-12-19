@@ -1,4 +1,5 @@
 //! mirai needs nested_views
+//! variant fields FOG_FIELDS=1
 #include "native.slang"
 // The medium of each cell of the grid of the view this frame (fog.fog_record),
 // the first of the passes of the cells: what the volumes hold at a point of
@@ -14,6 +15,7 @@
 #define FOG_NOISE_SLOT SLOT_PASS7
 #define FOG_DEPTH
 #define FOG_REACH
+#define FOG_FIELD_SLOT SLOT_PASS8
 
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> column_reach : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
@@ -23,6 +25,8 @@
 #define MIRAI_GROUP_Z 4
 
 // rgb what the medium of the cell scatters in a metre, a what it stops.
+// With fields, x holds their combined fog_amount, y the extinction of the
+// fields alone, and z is for their integral (fog_integrate).
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> medium_now : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("r32ui")]] RWTexture3D<uint> blocks : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
@@ -81,10 +85,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
             float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
             float4 mean;
             float3 shafts, local_shafts, glow;
+            float4 field_loss;
             float g;
             medium = fog_medium(center, fog_dry_at(center, volumes), footprint, position_from_depth(uv, near),
-                                view_ray(uv) * (far - near), volumes, true, mean, shafts, local_shafts, glow, g);
-            if (fog_amount(float4(mean.rgb + shafts, mean.a)) > 0.0) bits |= FOG_BLOCK_MEDIUM;
+                                view_ray(uv) * (far - near), volumes, true, mean, shafts, local_shafts, glow, g, field_loss);
+#ifdef FOG_FIELDS
+            medium.rgb = float3(fog_amount(medium), field_loss.a, 0.0);
+#endif
+            if (fog_amount(float4(mean.rgb + shafts, mean.a)) > 0.0 || any(glow > 0.0)) bits |= FOG_BLOCK_MEDIUM;
             if (any(glow > 0.0)) bits |= FOG_BLOCK_GLOWS;
         }
         medium_now[id] = float4(finite_or_zero(medium.rgb), isfinite(medium.a) ? max(medium.a, 0.0) : 0.0);
@@ -93,6 +101,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     GroupMemoryBarrierWithGroupSync();
     if (index == 0u) {
         uint word = fog_block_bits;
+#ifdef FOG_FIELDS
+        if ((volumes & fog.light_cells.w) != 0u) word |= FOG_BLOCK_CHANGED | FOG_BLOCK_FIELD;
+#endif
         if ((word & FOG_BLOCK_MEDIUM) != 0u) word |= fog_block_lights(block_center, block_extent);
         blocks[group] = word | (volumes << FOG_BLOCK_VOLUMES);
     }

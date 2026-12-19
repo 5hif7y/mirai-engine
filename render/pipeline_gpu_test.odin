@@ -15,7 +15,7 @@ PASS_BINDINGS := [?]rhi.Binding_Info{
 }
 
 // The test stage of pass.comp in shaders/tests: target = source * scale + offset.
-@(private = "file")
+@(private)
 pass_shader :: proc() -> rhi.Shader_Code {
 	bindings := PASS_BINDINGS[:]
 	when ODIN_OS == .Darwin {
@@ -25,7 +25,7 @@ pass_shader :: proc() -> rhi.Shader_Code {
 	}
 }
 
-@(private = "file")
+@(private)
 Scale_Pass :: struct {
 	pipeline:        rhi.Pipeline,
 	source, target:  Render_Resource,
@@ -35,7 +35,7 @@ Scale_Pass :: struct {
 	unbound:         bool,
 }
 
-@(private = "file")
+@(private)
 scale_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	data := cast(^Scale_Pass)user
 	data.runs += 1
@@ -44,6 +44,7 @@ scale_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	pass_pipeline(s, data.pipeline)
 	pass_params(s, &params, size_of(params))
 	pass_dispatch(s, (s.width + 7) / 8, (s.height + 7) / 8)
+	if data.target == .Taa {pass_resolved(s)}
 }
 
 @(private = "file")
@@ -79,6 +80,26 @@ core_stage_contract_failure_rejects_the_frame :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r.stats.problem, "access log"), r.stats.problem)
 	testing.expect_value(t, r.main.frames, before)
 	testing.expect(t, renderer_frame(r, frame), r.error)
+}
+
+// An ignored false from an extension cannot advance the view's histories.
+@(test)
+an_extension_binding_an_undeclared_resource_rejects_the_frame :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	frame := Frame_Desc{camera = {forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100}}
+	if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
+	bad :: proc(s: ^Stage_Pass, user: rawptr) {pass_resource(s, 4, .Albedo)}
+	for stage in ([]Frame_Stage{.Geometry, .Lit, .Post}) {
+		before := r.main.frames
+		testing.expect(t, frame_node(r, {stage = stage, name = "bad node", record = bad}))
+		testing.expect(t, !renderer_frame(r, frame))
+		testing.expect(t, strings.contains(r.stats.problem, "bad node binds Albedo"), r.stats.problem)
+		testing.expect_value(t, r.main.frames, before)
+		testing.expect(t, renderer_frame(r, frame), r.error)
+	}
 }
 
 // Two views of the same camera side by side: one with the standard pipeline,
@@ -177,6 +198,7 @@ pipeline_passes_run_between_stages_over_the_resources_they_declare :: proc(t: ^t
 	// the second view alone, those of the third alone, the stages of all three.
 	{
 		traffic: [RENDER_PASS_CAPACITY * 2]Pass_Traffic
+		testing.expect(t, own.targets.taa == {} && own.targets.taa_frames == {}, "no resolve history with TAA off")
 		count, views := renderer_traffic(r, traffic[:])
 		testing.expect_value(t, views, 3)
 		display := rhi.texture_desc_bytes(rhi.texture_desc(device, own.targets.display))
@@ -262,6 +284,90 @@ pipeline_passes_run_between_stages_over_the_resources_they_declare :: proc(t: ^t
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(device), rhi.device_validation_message(device))
 }
 
+@(test)
+a_declined_resolve_shows_the_current_image_and_resets_its_chain :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48) {return}
+	defer fixture_destroy(&f)
+	r, device := f.renderer, f.device
+	shader := pass_shader()
+	pipeline := rhi.pipeline_create_compute(device, {shader = &shader, name = "resolve fixture"})
+	if !testing.expect(t, pipeline != 0, rhi.device_error(device)) {return}
+	defer rhi.pipeline_destroy(device, pipeline)
+	State :: struct {
+		input, output: Scale_Pass,
+		reject, fail_bind, skip_input, premature, history: bool,
+		frames: u32,
+		frame: u64,
+		view: int,
+	}
+	state := State{
+		input = {pipeline = pipeline, source = .Display, target = .Custom0, scale = 1},
+		output = {pipeline = pipeline, source = .Custom0, target = .Taa, scale = 0, offset = 1},
+	}
+	begin :: proc(s: ^Stage_Pass, user: rawptr) {
+		d := (^State)(user)
+		d.history, d.frames, d.frame, d.view = s.history, s.history_frames, s.frame, s.view_index
+		if d.skip_input {return}
+		if d.fail_bind {pass_constants(s, 0, nil, 0)}
+		scale_record(s, &d.input)
+	}
+	end :: proc(s: ^Stage_Pass, user: rawptr) {
+		d := (^State)(user)
+		if d.premature {pass_resolved(s); return}
+		if !d.reject {scale_record(s, &d.output)}
+	}
+	desc := Resolve_Desc{
+		passes = {
+			{stage = .Custom, name = "prepare", uses = {{.Display, .Read, false}, {.Custom0, .Write, false}}, record = begin, user = &state},
+			{stage = .Custom, name = "resolve", uses = {{.Custom0, .Read, false}, {.Taa, .Write, false}}, record = end, user = &state},
+		},
+		resources = {{id = .Custom0, format = .RGBA16_Float}},
+	}
+	invalid, reason := renderer_resolve(r, {passes = desc.passes[:1], resources = desc.resources})
+	testing.expect(t, invalid == 0 && reason != "" && r.main_pipeline == 0)
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for i in 0 ..< 11 {
+		state.premature = i == 8
+		state.reject, state.fail_bind, state.skip_input = i == 2, i == 4, i == 6
+		if i == 10 {camera.slot = 1}
+		handle, problem := renderer_resolve(r, desc)
+		if !testing.expect(t, handle != 0, problem) {return}
+		if i == 0 {
+			other, why := renderer_resolve(r, desc)
+			testing.expect(t, other == 0 && why != "" && r.main_pipeline == handle)
+		}
+		previous_runs := state.output.runs
+		this_frame := r.frame
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		targets := &r.main.targets
+		testing.expect(t, targets.taa[0] != 0 && targets.taa[1] == 0 && targets.taa_frames == {})
+		testing.expect_value(t, state.frame, this_frame)
+		testing.expect_value(t, state.view, 0)
+		testing.expect_value(t, state.history, i == 1 || i == 2 || i == 4 || i == 6 || i == 8)
+		testing.expect_value(t, state.frames > 0, state.history)
+		failed := state.reject || state.fail_bind || state.skip_input || state.premature
+		testing.expect(t, r.main.has_previous)
+		testing.expect_value(t, r.main.resources_frames > 0, !failed)
+		if i < 10 {testing.expect_value(t, r.main.exposure_generation, u32(1))}
+		testing.expect_value(t, state.output.runs == previous_runs, failed)
+		rhi.device_wait_idle(device)
+		pixels: [64 * 48 * 4]u8
+		if !testing.expect(t, golden_read_texture(device, r.main.targets.ldr, pixels[:]), rhi.device_error(device)) {return}
+		testing.expectf(t, (pixels[0] < 8) == failed, "frame %d, red %d, failed %v", i, pixels[0], failed)
+	}
+	for enabled in ([]bool{true, false, true}) {
+		settings := r.settings
+		settings.taa = enabled
+		if !testing.expect(t, renderer_apply_settings(r, settings) && renderer_frame(r, {camera = camera}), r.error) {return}
+		for i in 0 ..< 2 {
+			testing.expect_value(t, r.main.targets.taa[i] != 0, enabled)
+			testing.expect_value(t, r.main.targets.taa_frames[i] != 0, enabled)
+		}
+	}
+	testing.expect_value(t, rhi.device_validation_errors(device), 0)
+}
+
 // The renderer starts with the variants a pass has no stage to fall back to,
 // and leaves those that only spare work for the frames that ask for them, on
 // the pipeline thread: none that no frame asks for is made. One the device
@@ -273,6 +379,7 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 	if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = true}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	testing.expect(t, pipeline_slot(r, .Cull_Clusters, .Any, {CULL_CLUSTERS_COMP_CANDIDATES})^ != 0, "the renderer starts with the variants a pass cannot go without")
 	// What an empty frame asks of the composite: neither layers nor a subsurface.
 	spare := rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED}
@@ -321,7 +428,7 @@ pipeline_first_use_is_the_bind_of_a_pass :: proc(t: ^testing.T) {
 			testing.expectf(t, record.state == .Placed && time.tick_diff(record.placed, record.used) >= 0, "%s was bound before it was in place", name)
 		}
 		// A frame of an empty scene composes its image and draws no glass.
-		if strings.has_prefix(name, r.shader_codes[.Composite_Comp].name) {composite ||= record.used != {}}
+		if strings.has_prefix(name, r.shader_codes[.Composite_Comp].name) || strings.has_prefix(name, r.shader_codes[.Direct_Filter_Shade_Comp].name) {composite ||= record.used != {}}
 		if strings.has_prefix(name, "glass") {glass ||= record.used != {}}
 	}
 	testing.expectf(t, used > 0 && used < count && composite && !glass, "after two frames %d of %d say a pass bound them; the composite %v, the glass %v", used, count, composite, glass)

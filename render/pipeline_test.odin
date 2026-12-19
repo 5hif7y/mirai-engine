@@ -58,7 +58,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 		testing.expect(t, ok, error)
 		testing.expect_value(t, plan.order_count, 4)
 		testing.expect(t, .Custom not_in plan.stages)
-		testing.expect_value(t, plan.first_use[0], i8(-1))
+		testing.expect_value(t, plan.lifetime[.Custom0].first, i8(-1))
 	}
 	// Optional reads: a pipeline without reflections, screen GI or temporal resolve.
 	{
@@ -137,6 +137,40 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 		expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Output}, {stage = .Custom, name = "late", uses = paints, record = nothing}}}, "comes after the Output stage and writes Display")
 		early := []Render_Use{{.Display, .Read, false}, {.Generated, .Write, false}}
 		expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Custom, name = "early", uses = early, record = nothing}, {stage = .Output}}}, "writes Generated before the Output stage")
+	}
+}
+
+@(test)
+history_edges_keep_their_producers_and_live_ranges_choose_the_owners :: proc(t: ^testing.T) {
+	for kept in ([2]bool{false, true}) {
+		passes := []Render_Pass_Desc{
+			{stage = .Geometry}, {stage = .Direct}, {stage = .Composite},
+			{stage = .Custom, name = "previous", record = nothing, uses = {{.Display, .Read, false}, {.Custom1, .Read, !kept}, {.Display, .Write, false}}},
+			{stage = .Custom, name = "source", record = nothing, uses = {{.Display, .Read, false}, {.Custom3, .Write, false}}},
+			{stage = .Custom, name = "expand", record = nothing, uses = {{.Custom3, .Read, false}, {.Custom2, .Write, false}}},
+			{stage = .Custom, name = "reduce", record = nothing, uses = {{.Custom2, .Read, false}, {.Custom0, .Write, false}}},
+			{stage = .Custom, name = "store", record = nothing, uses = {{.Custom0, .Read, false}, {.Custom1, .Write, false}}},
+			{stage = .Output},
+		}
+		resources := []Render_Resource_Desc{
+			{id = .Custom3, bytes = 16}, {id = .Custom2, bytes = 16},
+			{id = .Custom1, bytes = 16, history = !kept, kept = kept}, {id = .Custom0, bytes = 16},
+		}
+		plan: Render_Plan
+		buffer: [512]u8
+		ok, error := plan_compile(&plan, {passes = passes, resources = resources}, buffer[:])
+		if !testing.expect(t, ok, error) {continue}
+		testing.expect_value(t, plan.order_count, len(passes))
+		testing.expect_value(t, plan.lifetime[.Custom3], Lifetime{4, 5})
+		testing.expect_value(t, plan.lifetime[.Custom0], Lifetime{6, 7})
+		testing.expect_value(t, plan.lifetime[.Custom1], Lifetime{3, 7})
+		testing.expect_value(t, plan.owner[3], plan.owner[0])
+		testing.expect_value(t, plan.owner[1], u8(1))
+		testing.expect_value(t, plan.owner[2], u8(2))
+		testing.expect_value(t, plan.lifetime[.Meter], Lifetime{2, 8})
+		testing.expect_value(t, plan.lifetime[.Light_Points], Lifetime{1, 2})
+		testing.expect_value(t, plan.lifetime[.Direct_Work], Lifetime{1, 1})
+		testing.expect_value(t, plan.lifetime[.Glass_Points], Lifetime{-1, -1})
 	}
 }
 
@@ -560,7 +594,9 @@ core_stages_check_view_buffers_and_the_last_extension_history :: proc(t: ^testin
 		e.textures = {rhi.Texture(2*i + 1), rhi.Texture(2*i + 2)}
 	}
 	stage := Plan_Pass{stage = .Indirect}
-	stage_contract(stage.stage, &stage)
+	testing.expect(t, stage_contract(stage.stage, &stage))
+	full := Plan_Pass{use_count = RENDER_USE_CAPACITY}
+	testing.expect(t, !stage_contract(.Transparency, &full))
 	for a in ([]rhi.Access_Entry{
 		{buffer = p.view.exposure}, {buffer = p.view.exposure, write = true},
 		{buffer = p.t.direct_tiles}, {texture = rhi.Texture(2*EXTENSION_TEXTURE_CAPACITY)},
@@ -602,6 +638,7 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Post, {resource = .Image_Next, access = .Write}, true},
 		{.Lit, {resource = .Image_Next, access = .Write}, false},
 		{.Lit, {resource = .Media, access = .Write}, true},
+		{.Lit, {resource = .Media, access = Render_Access(255)}, false},
 		{.Blend, {resource = shared, previous = true}, true},
 		{.Post, {resource = .Extension2}, false},
 		{.Lit, {resource = .Taa}, false},

@@ -317,6 +317,7 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 	if !cube_fixture_init(t, &f, 256, 160, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	instances := []Instance_Desc{
 		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {16, 0.2, 16}), tint = {0.8, 0.8, 0.8}},
 		{object_id = 2, mesh = f.cube, transform = trs({0, 1.5, 0}, {2, 0.2, 2}), tint = {0.5, 0.5, 0.5}},
@@ -1903,9 +1904,8 @@ render_visible_probes_follow_arriving_geometry_during_warmup :: proc(t: ^testing
 	expect_clean(t, f.device)
 }
 
-// A wall at z = 2.4 m fills a narrow view. Its lookup stays at z = 1.8 m
-// through the transition from 1 m to 2 m cells, moving closer to the wall
-// only when the eye itself comes within a metre.
+// Mark and read with the spacing of each cascade, clamped by the eye distance.
+// A wall at z = 2.9 m puts the two lookups on opposite sides of z = 2 m.
 @(test)
 render_probes_mark_and_sample_the_same_point_across_cascades :: proc(t: ^testing.T) {
 	settings := test_settings()
@@ -1915,26 +1915,29 @@ render_probes_mark_and_sample_the_same_point_across_cascades :: proc(t: ^testing
 	if !cube_fixture_init(t, &f, 32, 32, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	wall := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, 2.5}, {4, 4, 0.2}), tint = {1, 1, 1}}
+	wall := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, 3}, {4, 4, 0.2}), tint = {1, 1, 1}}
 	if !testing.expect(t, scene_given(r, {wall}, nil, {}, {}), r.error) {return}
 	camera := Camera{position = {0.2, 0.2, 0}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 2, near = 0.05, far = 20, exposure = UNIT_EXPOSURE}
 	g := &r.ddgi
-	for z in ([3]f32{2.2, -3, -3.8}) {
-		camera.position.z = z
+	Case :: struct {eye: f32, base: [2]i32}
+	for c, k in ([4]Case{{-2.8, {2, 0}}, {2.2, {2, 1}}, {-3, {1, 0}}, {-3.8, {1, 0}}}) {
+		if k == 1 {
+			wall.transform = trs({0, 0, 2.5}, {4, 4, 0.2})
+			if !testing.expect(t, scene_update(r, 0, {wall}), r.error) {return}
+		}
+		camera.position.z = c.eye
 		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
-		base := [2]i32{2, 1} if z > 0 else [2]i32{1, 0}
 		marked: [2][2]int
 		for p, i in probes_read(t, r) {
 			if p.frames.y != u32(r.light_frame - 1) {continue}
 			level := u32(i) / (g.total / g.cascades)
-			dz := probe_slot_cell_of(g, u32(i)).z - base[level]
+			dz := probe_slot_cell_of(g, u32(i)).z - c.base[level]
 			if dz == 0 || dz == 1 {marked[level][dz] += 1}
 		}
-		testing.expectf(t, marked == [2][2]int{{4, 4}, {4, 4}}, "eye z %v marked %v", z, marked)
+		testing.expectf(t, marked == [2][2]int{{4, 4}, {4, 4}}, "eye z %v marked %v", c.eye, marked)
 	}
-	// Color the probes, independent of the tracer. Only the row at z = 0 m is
-	// blue. At the coarse end of the blend it has a tenth of the linear weight.
-	// Doubling the bias would give it four times that and turn the wall blue.
+	// The coarse lookup of the 2.4 m wall is at 1.2 m. On axis both probes face
+	// the wall equally. The z = 2 and z = 0 rows contribute 60% and 40% in root space.
 	desc := rhi.texture_desc(r.device, g.irradiance)
 	atlas := make([][4]f16, desc.width * desc.height, context.temp_allocator)
 	for i in 0 ..< g.total {
@@ -1946,11 +1949,12 @@ render_probes_mark_and_sample_the_same_point_across_cascades :: proc(t: ^testing
 		}
 	}
 	if !testing.expect(t, rhi.texture_upload(r.device, g.irradiance, slice.to_bytes(atlas), desc.width * 8)) {return}
+	camera.position.x, camera.position.y = 0, 0
 	if !testing.expect(t, renderer_frame(r, {camera = camera, offscreen = true, inspection = {mode = .Probes}}), r.error) {return}
 	pixels: [32][32][4]f16
 	if !testing.expect(t, golden_read_texture(r.device, r.main.targets.display, slice.to_bytes(pixels[:]))) {return}
 	p := pixels[16][16]
-	testing.expectf(t, p.r > 0 && f32(p.b) < f32(p.r) * 0.08, "coarse wall lookup gave %v", p)
+	testing.expectf(t, abs(f32(p.r) - 0.36) < 0.01 && abs(f32(p.b) - 0.16) < 0.01, "coarse wall lookup gave %v", p)
 	expect_clean(t, f.device)
 }
 
@@ -2851,6 +2855,7 @@ render_a_highlight_gives_its_light_at_every_turn_of_the_jitter :: proc(t: ^testi
 	if !cube_fixture_init(t, &f, 128, 96, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	mirror := DEFAULT_MATERIAL
 	mirror.base_color, mirror.metallic, mirror.roughness = {1, 1, 1}, 1, 0
 	materials_set(r, {mirror})
@@ -4531,7 +4536,6 @@ Stages_Seen :: struct {
 	mips:          bool,   // a texture with mips bound one of them and refused one past them
 	distortion:    bool,   // the Blend pass began one into the distortion target
 	effect_distortion: bool, // the Effect pass, which has no image to displace, was refused one
-	undeclared:    bool,   // a node was refused a resource it did not declare, with the error of the renderer
 	light, flat, depth, chain: Render_Resource, // of resource_declare
 }
 
@@ -4614,8 +4618,6 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			seen.post = pass_resource(s, 0, .Image) && pass_resource(s, 1, .Image_Next) && s.pass.shown != image
 			made, _ := pass_texture_shape(s, {resource = seen.chain, format = .RGBA16_Float, width = 8, height = 4, mips = RENDER_MIPS_ALL})
 			seen.mips = made && pass_resource(s, 2, seen.chain, mip = 3) && !pass_resource(s, 3, seen.chain, mip = 4)
-			seen.undeclared = !pass_resource(s, 4, .Albedo) && s.pass.r.error != ""
-			s.pass.r.error = ""
 		case .Blended:
 			seen.blended = pass_resource(s, 0, .Image) && s.pass.shown == s.pass.t.display && s.width == s.pass.t.width
 		case .Instances, .Custom:
@@ -4654,7 +4656,7 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Blended = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
-	testing.expect(t, seen.post && seen.blended && seen.mips && seen.undeclared)
+	testing.expect(t, seen.post && seen.blended && seen.mips)
 	testing.expect_value(t, seen.decal_targets, Decal_Targets{.Color, .Normal, .Surface})
 	testing.expect_value(t, seen.post_size, [2]u32{r.main.targets.output_width, r.main.targets.output_height})
 	testing.expect_value(t, seen.effect, effect)

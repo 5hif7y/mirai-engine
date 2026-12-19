@@ -1232,19 +1232,6 @@ texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {
 	return 0 if desc.heap != 0 else texture_desc_bytes(desc)
 }
 
-// Where each of the textures of descs starts in a heap that holds them all
-// at once, one after another, and the bytes of that heap.
-texture_places :: proc(d: ^Device, descs: []Texture_Desc, offsets: []u64) -> (size: u64, ok: bool) {
-	if len(offsets) < len(descs) {return}
-	for desc, i in descs {
-		bytes, align := texture_placement(d, desc)
-		if bytes == 0 {return 0, false}
-		offsets[i] = (size + align - 1) / align * align
-		size = offsets[i] + bytes
-	}
-	return size, true
-}
-
 // The format that holds the same bytes without the sRGB encoding.
 format_linear :: proc "contextless" (f: Format) -> Format {
 	#partial switch f {

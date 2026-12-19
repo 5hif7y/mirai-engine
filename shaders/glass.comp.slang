@@ -114,6 +114,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     if (glass_composed_here(m)) return;
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
     if ((gbuffer_bits_unpack(normal) & GBUFFER_GLASS_EXIT) != 0u) {
+        glass_coverage(p, saturate(g.alpha));
         out_color[p] = float4(finite_or_zero(glass_leave(p, uv, depth, g, m, ids.y)), 1.0);
         return;
     }
@@ -126,6 +127,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 through = covered * glass_through(m, g, glass_shading(m, g));
     if (!material_solid(m)) {
         float3 passed = (1.0 - covered) + through;
+        glass_coverage(p, 1.0 - luminance(saturate(passed)));
         float3 color = own * air.kept + behind + scene_through(uv, depth, m.transmission > 0.0 ? g.roughness : 0.0, scene.Load(int3(p, 0)).rgb, opaque_depth(uv)) * through + saturate(1.0 - passed) * air.sent;
         out_color[p] = float4(finite_or_zero(color), 1.0);
         return;
@@ -152,6 +154,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // Through a top that faces up the view entered at the height of the top.
     float3 scattered = solid_scatter(m, ids.y, g.position, direction, path, g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
     float3 passed = (1.0 - covered) + absorbed * through;
+    bool sheet = (gbuffer_bits_unpack(normal) & GBUFFER_GLASS_SHEET) != 0u;
+    glass_coverage(p, 1.0 - luminance(saturate(passed)), sheet);
     float3 color = (own + scattered * through) * air.kept + behind + radiance * through + saturate(1.0 - passed) * air.sent;
     out_color[p] = float4(finite_or_zero(color), 1.0);
 }

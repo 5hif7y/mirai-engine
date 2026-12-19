@@ -105,6 +105,7 @@ float3 point_shadowless_lighting(Shading s, float known, uint share) {
 struct Stage_Output {
     [[vk::location(0)]] float4 out_color : SV_Target0;
     [[vk::location(1)]] float out_reactive : SV_Target1;
+    [[vk::location(2)]] float4 out_composition : SV_Target2;
 };
 
 // The light a surface sends over what is behind it where it covers, through
@@ -117,6 +118,7 @@ Stage_Output translucent_output(Material material, float3 color, float covered, 
     color = color * air.kept + (additive ? float3(0.0) : covered * air.sent);
     output.out_color = float4(finite_or_zero(color), additive ? 0.0 : covered);
     output.out_reactive = additive ? covered : 0.0;
+    output.out_composition = float4(output.out_color.a, 0.0, 0.0, output.out_color.a);
     return output;
 }
 [shader("fragment")]

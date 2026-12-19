@@ -80,6 +80,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     if (glass_composed_here(m)) {
         Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
         float covered = saturate(g.alpha);
+        glass_coverage(p, covered);
         light = light * air.kept + (1.0 - covered) * out_color[p].rgb + covered * air.sent;
     }
     out_color[p] = float4(finite_or_zero(light), 1.0);

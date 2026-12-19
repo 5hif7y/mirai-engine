@@ -1,3 +1,4 @@
+//! variant fields FOG_FIELDS=1
 #include "native.slang"
 // The fog along each column of the grid, from the eye (fog.fog_record): in
 // each cell, the light that reaches the eye from it and from those before
@@ -24,7 +25,13 @@
 [[vk::binding(SLOT_PASS0, 0)]] Texture3D<float4> light_now : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 // rgb the light that reaches the eye from the far side of the cell on, a the share it lets through.
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> seen : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
+#ifdef FOG_FIELDS
+// The thread of a column owns all its cells. Keep the optical depth of
+// the fields so far in the spare channel of their coefficients.
+[[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> medium_now : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
+#else
 [[vk::binding(SLOT_PASS2, 0)]] Texture3D<float4> medium_now : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+#endif
 
 // A 1:4:1 filter and cubic reconstruction each contribute 1/3 cell^2
 // of variance per axis. Drop the missing outer weight at a clamped edge.
@@ -118,19 +125,27 @@ void main(uint3 id : SV_DispatchThreadID) {
     Fog_Ray ray = fog_ray(uv);
     float4 integrated = float4(0.0, 0.0, 0.0, 1.0);
     float near = 0.0;
+    float field_depth = 0.0;
     for (uint z = 0u; z < fog.grid.z; z++) {
-        float4 medium = medium_now.Load(int4(id.xy, z, 0));
-        float amount = fog_amount(medium);
-        // Empty and occluded cells transmit the previous integral unchanged.
-        if (amount == 0.0) {
-            seen[int3(id.xy, z)] = integrated;
-            near = fog_slice_depth(float(z + 1u));
-            continue;
-        }
-        float4 cell = float4(amount * fog_tent(id.xy, z), medium.a);
         float far = fog_slice_depth(float(z + 1u));
         float length = (far - near) * stretch;
-        fog_accumulate(ray, near * stretch, far * stretch, cell * length, integrated);
+#ifdef FOG_FIELDS
+        float4 medium = medium_now[uint3(id.xy, z)];
+        float amount = medium.x;
+        field_depth += medium.y * length;
+        if (field_depth > 0.0) {
+            medium.z = min(field_depth, 65000.0);
+            medium_now[uint3(id.xy, z)] = medium;
+        }
+#else
+        float4 medium = medium_now.Load(int4(id.xy, z, 0));
+        float amount = fog_amount(medium);
+#endif
+        // Empty and occluded cells transmit the previous integral unchanged.
+        if (amount > 0.0) {
+            float4 cell = float4(amount * fog_tent(id.xy, z), medium.a);
+            fog_accumulate(ray, near * stretch, far * stretch, cell * length, integrated);
+        }
         near = far;
         seen[int3(id.xy, z)] = integrated;
     }

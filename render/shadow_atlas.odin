@@ -219,25 +219,11 @@ shadow_receivers_box :: proc "contextless" (words: ^[abi.SHADOW_RECEIVER_RAYS]u3
 	}
 }
 
-// Whether the view may read the maps of the sun where its depth does not
-// tell yet: something it lights through the air (a node or a pass of an
-// extension that uses the Shadow_Atlas: media, particles), or surfaces an
-// extension draws after the maps (the Gbuffer stage, a pass that writes the
-// Depth), which lie in front of the depth there.
+// Gbuffer nodes can add surfaces after the maps. Extensions that sample
+// the atlas can also light points away from opaque depth, such as fog.
 @(private)
 shadow_receivers_air :: proc(p: ^Pass) -> bool {
-	r := p.r
-	for &node in r.nodes[:r.node_count] {
-		if node.stage == .Gbuffer {return true}
-		for use in node.uses[:node.use_count] {if use.resource == .Shadow_Atlas {return true}}
-	}
-	for &pass in p.plan.passes[:p.plan.pass_count] {
-		if pass.record == nil {continue}
-		for use in pass.uses[:pass.use_count] {
-			if use.resource == .Shadow_Atlas || use.resource == .Depth && use.access == .Write {return true}
-		}
-	}
-	return false
+	return stage_asked(p.r, .Gbuffer) || .Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses
 }
 
 // What the receivers of the view read of its levels this frame

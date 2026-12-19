@@ -1673,6 +1673,163 @@ particle_volumes_draw_the_medium_of_a_grid :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+test_volume_fog :: proc(f: ^Gpu_Fixture, state: ^fog.Fog_Gpu, media: ^fog.Fog_Media, count := 1) {
+	volumes: core.Table(fog.Fog_Volume)
+	places: core.Table(evolume.Volume)
+	worlds: core.Table(core.World_Transform)
+	hidden: core.Table(erender.Hidden)
+	parents: core.Table(core.Parent)
+	for _ in 0 ..< count {
+		fog.medium_add(media, {box = {position = {0, 0, -6}, rotation = 1, scale = {12, 12, 2}}, density = 0.2 / f32(count)})
+	}
+	fog.fog_render(state, core.read(&volumes), core.read(&places), media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
+}
+
+// A projection supplied as a matrix and the identical perspective give the
+// same smoke. The matrix keeps the local march; the perspective is resolved
+// by the view's grid. Alternate their order to balance the timing samples.
+@(test)
+particle_volumes_share_the_grid_only_where_resolved :: proc(t: ^testing.T) {
+	WIDTH :: 480
+	HEIGHT :: 320
+	f, initialized := gpu_fixture(t, WIDTH, HEIGHT, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -10}, {30, 30, 0.2}), tint = {0.1, 0.1, 0.1}}
+	pane := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, 0, 0}, {6, 6, 0.05}), material = 1, tint = 1}
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	gpu.scene_update(r, 0, {wall}, true)
+	gpu.scene_set_environment(r, {}, {sky = {0.03, 0.03, 0.03}})
+	camera := test_camera({0, 0, 3})
+	camera.custom = mm.perspective(math.to_radians(camera.fov_y), f32(WIDTH) / HEIGHT, camera.near, camera.far)
+	smoke := test_grid(f, "smoke", {4, 4, 4}, 1, 1, {-2, -2, -2},
+		Particle_Volume{density = 1.5, albedo = {0.5, 0.5, 0.5}, anisotropy = 0.2, emission = {0.6, 0.18, 0.06}})
+	puff := test_emitter(1, {})
+	if !test_program(t, f, &puff, "Puff", Resource_Desc{kind = .Grid, first = smoke}) {return}
+	puff.program.parameters[0] = {10, 1, 0, 0}
+	state: fog.Fog_Gpu
+	media: fog.Fog_Media
+	defer delete(media.queue.items)
+	coverage := make([]u8, WIDTH * HEIGHT, context.temp_allocator)
+	DT :: f32(1.0 / 60)
+	SAMPLES :: 10
+	WARM :: rhi.MAX_FRAMES_IN_FLIGHT + 4
+	seconds: f32
+	times: [2][2*SAMPLES]f32
+	count: [2]int
+	reference: [3]f32
+	for shared, run in ([7]bool{false, true, true, false, false, true, false}) {
+		// Through glass, then fine smoke in the perspective view.
+		if run == 4 {gpu.scene_update(r, 0, {wall, pane}, true)}
+		if run == 6 {f.sync.grids.entries[smoke].cell_size = 0.125}
+		camera.projection = .Perspective if shared || run == 6 else .Custom
+		mode := int(shared)
+		for i in 0 ..< WARM + (run < 4 ? SAMPLES : 0) {
+			testing.expect(t, frame_emitters(f, &f.sync, {puff}, DT))
+			test_volume_fog(f, &state, &media)
+			seconds += DT
+			if !testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error) {return}
+			if i >= WARM {
+				times[mode][count[mode]] = gpu.renderer_stats(r).gpu_ms
+				count[mode] += 1
+			}
+		}
+		rhi.device_wait_idle(f.device)
+		testing.expectf(t, f.sync.grids.entries[smoke].lit == !shared, "run %d must use exactly one lighting path", run)
+		if run < 6 && testing.expect(t, rhi.texture_read(f.device, r.targets.reactive, coverage), rhi.device_error(f.device)) {
+			alpha := coverage[WIDTH * (HEIGHT/2) + WIDTH/2]
+			testing.expectf(t, alpha > 230, "run %d keeps coverage of dense smoke in the temporal resolve, got %d", run, alpha)
+		}
+		if run == 6 {continue}
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		color: [3]f32
+		for y in 0 ..< 16 {
+			for x in 0 ..< 16 {color += pixel(pixels, w, {WIDTH/4 + x*WIDTH/32, HEIGHT/4 + y*HEIGHT/32})}
+		}
+		color /= 256
+		testing.expectf(t, color.r > color.b + 15, "run %d shows orange smoke: %v", run, color)
+		if !shared {reference = color; continue}
+		testing.expectf(t, linalg.max(linalg.abs(color - reference)) <= 12,
+			"mean color in the grid %v and in the local march %v (glass %v)", color, reference, run == 5)
+	}
+	for &values in times {slice.sort(values[:])}
+	fmt.printfln("Volume frame GPU median at %dx%d, %d samples each: march %.3f ms, shared %.3f ms",
+		WIDTH, HEIGHT, 2*SAMPLES, (times[0][SAMPLES-1]+times[0][SAMPLES])*0.5, (times[1][SAMPLES-1]+times[1][SAMPLES])*0.5)
+}
+
+// Two cameras share the simulation, even when only one uses its media.
+// Both sides of glass must agree on the path. Filling the grid with other
+// volumes leaves both views marching, with the cells lit just once.
+@(test)
+particle_volumes_choose_once_per_view_across_glass :: proc(t: ^testing.T) {
+	SIDE :: 192
+	f, initialized := gpu_fixture(t, 2*SIDE, SIDE, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -10}, {30, 30, 0.2}), tint = 0.1},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, 0}, {6, 6, 0.05}), material = 1, tint = 1},
+	}, true)
+	gpu.scene_set_environment(r, {direction = {0, 1, 0}, color = 1, illuminance = math.PI, enabled = true, scattering = 1}, {sky = 0.02})
+	camera := test_camera({0, 0, 3})
+	custom := camera
+	custom.projection = .Custom
+	custom.custom = mm.perspective(math.to_radians(camera.fov_y), 1, camera.near, camera.far)
+	smoke := test_grid(f, "smoke", {4, 4, 4}, 1, 1, {-2, -2, -2},
+		Particle_Volume{albedo = 0.5, anisotropy = 0.2, emission = {0.14, 0.028, 0.008}})
+	puff := test_emitter(1, {})
+	if !test_program(t, f, &puff, "Puff", Resource_Desc{kind = .Grid, first = smoke}) {return}
+	puff.program.parameters[0] = {10, 1, 0, 0}
+	state: fog.Fog_Gpu
+	media: fog.Fog_Media
+	defer delete(media.queue.items)
+	Seen :: [2][gpu.Glass_Side]int
+	observe :: proc(pass: ^erender.Pass, user: rawptr) {
+		seen := cast(^Seen)user
+		_, fields := erender.pass_media_fields(pass)
+		seen[int(pass.camera.projection == .Custom)][pass.glass] = 1 + len(fields)
+	}
+	DT :: f32(1.0 / 60)
+	seconds: f32
+	for run in 0 ..< 3 {
+		views := [2]gpu.Frame_View{{camera = camera, rect = {0, 0, SIDE, SIDE}}, {camera = custom, rect = {SIDE, 0, SIDE, SIDE}}}
+		if run == 1 {views[0].camera, views[1].camera = custom, camera}
+		if run > 0 {f.sync.grids.entries[smoke].volume.density = 0.2}
+		seen: Seen
+		for _ in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 4 {
+			seen = {}
+			testing.expect(t, frame_emitters(f, &f.sync, {puff}, DT))
+			test_volume_fog(f, &state, &media, run == 2 ? fog.CAPACITY : 1)
+			testing.expect(t, erender.frame_node(f.app.renderer, {stage = .Blend, name = "volume path", record = observe,
+				user = &seen, uses = {{resource = .Media}}}))
+			seconds += DT
+			if !testing.expect(t, gpu.renderer_frame(r, {views = views[:], time = seconds}), r.error) {return}
+		}
+		rhi.device_wait_idle(f.device)
+		for side in ([2]gpu.Glass_Side{.Behind, .Front}) {
+			testing.expect_value(t, seen[0][side], run == 2 ? 1 : 2)
+			testing.expect_value(t, seen[1][side], 1)
+		}
+		lights := 0
+		for timing in gpu.renderer_stats(r).timings {if timing.name == "particle volume light" {lights += 1}}
+		testing.expect_value(t, lights, 1)
+		if run == 0 {
+			pixels, width, ok := capture_pixels(t, r)
+			if !ok || !testing.expect(t, width == 2*SIDE) {return}
+			a, b := pixel(pixels, width, {SIDE/2, SIDE/2}), pixel(pixels, width, {3*SIDE/2, SIDE/2})
+			testing.expectf(t, a.r > a.b + 15 && linalg.max(linalg.abs(a-b)) < 24,
+				"emission without density shows in both cameras, grid %v, march %v", a, b)
+		}
+	}
+}
+
 // A still volume lit by three lamps, with shadows and without: from the
 // frame the lamps turn on, within a few frames each cell takes what each lamp
 // gives it alone, added up (no lamp dropped, no light that leaks), and keeps

@@ -2,8 +2,65 @@ package fog
 
 import "core:math/linalg"
 import "core:testing"
+import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
+
+@(test)
+fog_fields_keep_their_grid_and_only_replace_the_march_where_applied :: proc(t:^testing.T) {
+    pass:render.Pass
+    view:type_of(pass.pass^)
+    pass.pass,pass.stage=&view,.Gbuffer
+    buffer:=render.Buffer_Desc{"fields",16+2*2*2*2*3*16}
+    field:=render.Media_Field{id=4,cells={2,2,2},layers=3,phase={1,0,1},offset=16,parity=4,
+        corner={1,-2,3},cell_size=0.5,density=2,albedo={0.25,0.5,1},anisotropy=-0.35,emission={4,0,1}}
+    v:=field_gpu(field)
+    testing.expect_value(t,v.medium,[4]f32{0.5,1,2,2})
+    testing.expect_value(t,v.params.y,field.anisotropy)
+    testing.expect_value(t,v.glow.rgb,field.emission)
+    testing.expect_value(t,v.cells[0],[4]i32{2,2,2,3})
+    testing.expect_value(t,v.cells[1],[4]i32{1,0,1,4})
+    testing.expect_value(t,v.cells[2].x,i32(16))
+    testing.expect_value(t,v.within[0],[4]f32{1,-2,3,0.5})
+    short:=buffer
+    short.size-=4
+    testing.expect(t,!render.pass_media_field(&pass,short,field),"both copies must fit")
+    bad:=field
+    bad.cells=max(u32)
+    testing.expect(t,!render.pass_media_field(&pass,buffer,bad),"a cell count must not wrap")
+    bad=field
+    bad.phase.y=bad.cells.y
+    testing.expect(t,!render.pass_media_field(&pass,buffer,bad),"phase outside the grid")
+    testing.expect(t,render.pass_media_field(&pass,buffer,field))
+    testing.expect(t,!render.pass_media_field(&pass,buffer,field),"duplicate")
+    field.id+=1
+    testing.expect(t,render.pass_media_field(&pass,buffer,field))
+    pass.stage,pass.glass=.Blend,.Behind
+    _,absent:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(absent),0)
+    pass.stage=.Lit
+    testing.expect(t,!render.pass_media_fields_applied(&pass,1),"only a writer can take fields")
+    pass.uses={{resource=.Media,access=.Write}}
+    testing.expect(t,!render.pass_media_fields_applied(&pass,3))
+    testing.expect(t,render.pass_media_fields_applied(&pass,1))
+    pass.stage=.Blend
+    _,behind:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(behind),1)
+    if len(behind)>0 {testing.expect_value(t,behind[0].id,u32(4))}
+    pass.glass=.Front
+    _,pending:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(pending),0)
+    pass.stage=.Lit
+    testing.expect(t,!render.pass_media_fields_applied(&pass,2),"only what was integrated behind glass")
+    testing.expect(t,render.pass_media_fields_applied(&pass,1))
+    pass.stage=.Blend
+    _,front:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(front),1)
+    other:type_of(view)
+    pass.pass=&other
+    _,empty:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(empty),0)
+}
 
 // The shaders get the volumes relative to the origin the renderer draws from:
 // the base of a volume and its box move by it, and what it is made of does not.

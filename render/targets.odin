@@ -2,25 +2,23 @@ package mirai_render
 
 import "mirai:rhi"
 
-// The targets of the frame of a view that live within one stage of it: the
-// stage writes each before it reads it and nothing reads them after it. The
-// targets of each stage take ranges of one heap from its start, so the heap
-// holds the stage that needs most and the others share its memory
-// (rhi.Heap). The views of one size share it, as they share the other
-// targets of the frame (shared_target), and record one after another.
+// A view shares a heap with views of the same shape and resource lifetimes.
+// The renderer records one view after another. Within a view only targets
+// whose inclusive lifetimes are disjoint may overlap in the heap.
 Transient_Target :: enum u8 {
-	Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
-	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread,
+	Visibility, Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
+	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread, Direct_Points, Direct,
+	Contact, Contact_Back, Glass_Points, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 }
 
 // What a transient target is as large as: the scene, the points of the direct
 // light (a point for each scale x scale pixels),
 // the image TAA resolves (Targets.resolved_width) or what the view shows.
-Transient_Extent :: enum u8 {Scene, Points, Resolved, Output}
+Transient_Extent :: enum u8 {Scene, Points, Half, Resolved, Output}
 
 Transient_Desc :: struct {
-	stage:  Render_Stage,
+	resource: Render_Resource,
 	extent: Transient_Extent,
 	format: rhi.Format,
 	usage:  rhi.Texture_Usage,
@@ -33,26 +31,36 @@ TRANSIENT_DRAWN :: rhi.Texture_Usage{.Color_Target, .Sampled}
 TRANSIENT_WRITTEN :: rhi.Texture_Usage{.Sampled, .Storage}
 
 TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
-	.Decal_Color       = {.Geometry, .Scene, DECAL_FORMATS[.Color], TRANSIENT_DRAWN, "decal color"},
-	.Decal_Normal      = {.Geometry, .Scene, DECAL_FORMATS[.Normal], TRANSIENT_DRAWN, "decal normal"},
-	.Decal_Surface     = {.Geometry, .Scene, DECAL_FORMATS[.Surface], TRANSIENT_DRAWN, "decal surface"},
-	.Decal_Emission    = {.Geometry, .Scene, DECAL_FORMATS[.Emission], TRANSIENT_DRAWN, "decal emission"},
-	.Direct_Blockers   = {.Direct, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
-	.Direct_Samples    = {.Direct, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
-	.Direct_Sun        = {.Direct, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
-	.Direct_Depth      = {.Direct, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct depth"},
-	.Direct_Sun_Points = {.Direct, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
-	.Direct_Spread     = {.Direct, .Points, .RG16_Float, TRANSIENT_WRITTEN, "direct spread"},
-	.Post_Hdr          = {.Output, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
-	.Post_Hdr_2        = {.Output, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
-	.Post_Ldr          = {.Output, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
-	.Post_Ldr_2        = {.Output, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
+	.Visibility        = {.Visibility, .Scene, .R32_Uint, TRANSIENT_DRAWN, "visibility"},
+	.Decal_Color       = {.Decals, .Scene, DECAL_FORMATS[.Color], TRANSIENT_DRAWN, "decal color"},
+	.Decal_Normal      = {.Decals, .Scene, DECAL_FORMATS[.Normal], TRANSIENT_DRAWN, "decal normal"},
+	.Decal_Surface     = {.Decals, .Scene, DECAL_FORMATS[.Surface], TRANSIENT_DRAWN, "decal surface"},
+	.Decal_Emission    = {.Decals, .Scene, DECAL_FORMATS[.Emission], TRANSIENT_DRAWN, "decal emission"},
+	.Direct_Blockers   = {.Direct_Work, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
+	.Direct_Samples    = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
+	.Direct_Sun        = {.Direct_Work, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
+	.Direct_Depth      = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct depth"},
+	.Direct_Sun_Points = {.Light_Points, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
+	.Direct_Spread     = {.Direct_Work, .Points, .RG16_Float, TRANSIENT_WRITTEN, "direct spread"},
+	.Direct            = {.Direct, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "direct light"},
+	.Direct_Points     = {.Light_Points, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct points"},
+	.Contact           = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact"},
+	.Contact_Back      = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact back"},
+	.Composition       = {.Composition, .Scene, .RG8_Unorm, TRANSIENT_DRAWN + {.Storage}, "composition"},
+	.Glass_Points      = {.Glass_Points, .Half, .RGBA16_Float, TRANSIENT_WRITTEN, "glass points"},
+	.Post_Hdr          = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
+	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
+	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
+	.Post_Ldr_2        = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
 
 // What the transient targets of a view are made for: its sizes and the
 // pixels across a point of the direct light.
-Transient_Key :: struct {width, height, resolved_width, resolved_height, output_width, output_height, scale: u32}
+Transient_Key :: struct {
+	width, height, resolved_width, resolved_height, output_width, output_height, scale: u32,
+	lives: [Transient_Target]Lifetime,
+}
 
 // A heap of the transient targets of the views of one key, with the views that hold it.
 Transient_Heap :: struct {
@@ -74,6 +82,13 @@ transient_scale :: proc "contextless" (r: ^Renderer) -> u32 {return 2 if r.setti
 @(private)
 transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> ^rhi.Texture {
 	switch target {
+	case .Visibility:        return &t.visibility
+	case .Direct:            return &t.direct
+	case .Direct_Points:     return &t.direct_points
+	case .Contact:           return &t.contact
+	case .Contact_Back:      return &t.contact_back
+	case .Composition:       return &t.composition
+	case .Glass_Points:      return &t.glass_points
 	case .Decal_Color:       return &t.decal_color
 	case .Decal_Normal:      return &t.decal_normal
 	case .Decal_Surface:     return &t.decal_surface
@@ -92,58 +107,107 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	return nil
 }
 
-// The description of each transient target of a key, in its heap: the
-// targets of each stage one after another from the start. size: the bytes
-// of the heap, those of the stage that needs most.
+// The optional work a view actually runs determines which of the plan's
+// resources need backing. Mask nodes can add transmitting surfaces later.
+@(private)
+transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
+	r, t, plan := p.r, p.t, p.plan
+	key.width, key.height = t.full_width, t.full_height
+	key.resolved_width, key.resolved_height = t.resolved_width, t.resolved_height
+	key.output_width, key.output_height, key.scale = t.output_width, t.output_height, transient_scale(r)
+	active := bit_set[Transient_Target]{.Visibility}
+	if p.decals {active += {.Decal_Color, .Decal_Normal, .Decal_Surface}}
+	if p.decal_emission {active += {.Decal_Emission}}
+	if !p.shade {active += {.Direct}}
+	if .Direct in plan.stages {
+		active += {.Direct_Samples, .Direct_Sun, .Direct_Depth, .Direct_Sun_Points, .Direct_Spread, .Direct_Points}
+		if !r.hardware_rt {active += {.Direct_Blockers}}
+	}
+	if .Indirect in plan.stages && p.use_gi && r.settings.contact_occlusion {
+		active += {.Contact}
+		if pass_lets_through(p) || .Nested in plan.stages && stage_asked(r, .Mask) {active += {.Contact_Back}}
+	}
+	if .Transparency in plan.stages {
+		if t.glass_count > 0 {active += {.Glass_Points}}
+		if t.glass_count > 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
+	}
+	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}
+	if postprocess_active(p, true) {active += {.Post_Ldr, .Post_Ldr_2}}
+	for desc, target in TRANSIENT_TARGETS {
+		key.lives[target] = plan.lifetime[desc.resource] if target in active else Lifetime{-1, -1}
+	}
+	if !p.shade && (.Direct in r.node_uses || .Direct in plan.custom_uses) {
+		key.lives[.Direct].last = max(key.lives[.Direct].last, plan.output)
+	}
+	return
+}
+
+// Place large targets first. Each conflict moves the start past at least
+// one earlier allocation. Equal endpoints mean both are used in that pass.
 @(private)
 transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transient_Target]rhi.Texture_Desc, size: u64, ok: bool) {
 	points := [2]u32{(key.width + key.scale - 1) / key.scale, (key.height + key.scale - 1) / key.scale}
-	extents := [Transient_Extent][2]u32{.Scene = {key.width, key.height}, .Points = points, .Resolved = {key.resolved_width, key.resolved_height}, .Output = {key.output_width, key.output_height}}
-	for stage in Render_Stage {
-		staged: [len(Transient_Target)]rhi.Texture_Desc
-		targets: [len(Transient_Target)]Transient_Target
-		count := 0
-		for desc, target in TRANSIENT_TARGETS {
-			if desc.stage != stage {continue}
-			extent := extents[desc.extent]
-			staged[count] = {width = extent.x, height = extent.y, format = desc.format, usage = desc.usage, name = desc.name}
-			targets[count] = target
-			count += 1
+	extents := [Transient_Extent][2]u32{
+		.Scene = {key.width, key.height}, .Points = points,
+		.Half = {(key.width + 1) / 2, (key.height + 1) / 2},
+		.Resolved = {key.resolved_width, key.resolved_height}, .Output = {key.output_width, key.output_height},
+	}
+	order: [len(Transient_Target)]Transient_Target
+	length, alignment: [Transient_Target]u64
+	count := 0
+	for desc, target in TRANSIENT_TARGETS {
+		if key.lives[target].first < 0 {continue}
+		extent := extents[desc.extent]
+		descs[target] = {width = extent.x, height = extent.y, format = desc.format, usage = desc.usage, name = desc.name}
+		length[target], alignment[target] = rhi.texture_placement(d, descs[target])
+		if length[target] == 0 || alignment[target] == 0 {return}
+		at := count
+		for at > 0 && length[order[at - 1]] < length[target] {
+			order[at] = order[at - 1]
+			at -= 1
 		}
-		offsets: [len(Transient_Target)]u64
-		bytes := rhi.texture_places(d, staged[:count], offsets[:]) or_return
-		for target, i in targets[:count] {
-			descs[target] = staged[i]
-			descs[target].offset = offsets[i]
+		order[at] = target
+		count += 1
+	}
+	for target, i in order[:count] {
+		offset, align := u64(0), alignment[target]
+		for {
+			start := offset
+			for earlier in order[:i] {
+				if !overlap(key.lives[target], key.lives[earlier]) {continue}
+				lo := descs[earlier].offset
+				hi := lo + length[earlier]
+				if offset < hi && lo < offset + length[target] {offset = (hi + align - 1) / align * align}
+			}
+			if start == offset {break}
 		}
-		size = max(size, bytes)
+		descs[target].offset = offset
+		size = max(size, offset + length[target])
 	}
 	return descs, size, true
 }
 
-// The transient targets of a view, in the heap of its key: the one a view
-// of the same key holds, or one made the first time a stage needs it, and
-// again when the key changes.
 @(private)
-transient_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	key := Transient_Key{t.full_width, t.full_height, t.resolved_width, t.resolved_height, t.output_width, t.output_height, transient_scale(r)}
-	if t.transient > 0 && r.transients[t.transient - 1].key != key {transient_release(r, t)}
+transient_targets :: proc(p: ^Pass) -> bool {
+	r, t, key := p.r, p.t, transient_key(p)
+	if t.transient > 0 {
+		if r.transients[t.transient - 1].key == key {return true}
+		transient_release(r, t)
+	}
+	free := -1
+	for &entry, i in r.transients {
+		if entry.heap == 0 {
+			if free < 0 {free = i}
+		} else if entry.key == key {
+			entry.users += 1
+			t.transient = i + 1
+			break
+		}
+	}
 	if t.transient == 0 {
-		free := -1
-		for &entry, i in r.transients {
-			if entry.heap == 0 {
-				if free < 0 {free = i}
-			} else if entry.key == key {
-				entry.users += 1
-				t.transient = i + 1
-				break
-			}
-		}
-		if t.transient == 0 {
-			if free < 0 {set_error(r, "transient targets: the %d heaps the views share are in use", TRANSIENT_HEAP_CAPACITY); return false}
-			if !transient_heap_make(r, &r.transients[free], key) {return false}
-			t.transient = free + 1
-		}
+		if free < 0 {set_error(r, "transient targets: the %d heaps the views share are in use", TRANSIENT_HEAP_CAPACITY); return false}
+		if !transient_heap_make(r, &r.transients[free], key) {return false}
+		t.transient = free + 1
 	}
 	for texture, target in r.transients[t.transient - 1].textures {transient_slot(t, target)^ = texture}
 	return true
@@ -159,6 +223,7 @@ transient_heap_make :: proc(r: ^Renderer, entry: ^Transient_Heap, key: Transient
 	ok := made.heap != 0
 	for &desc, target in descs {
 		if !ok {break}
+		if desc.width == 0 {continue}
 		desc.heap = made.heap
 		made.textures[target] = rhi.texture_create(d, desc)
 		ok = made.textures[target] != 0

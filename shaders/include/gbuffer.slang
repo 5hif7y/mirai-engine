@@ -51,33 +51,21 @@ float4 gbuffer_specular_none(float4 albedo) { return float4(albedo.rgb * albedo.
 // its color in rgb, its weight in a.
 float4 gbuffer_thin_pack(Material_Layers l) { return float4(saturate(l.diffuse_transmission_color), saturate(l.diffuse_transmission)); }
 
-// The layers target (RGBA32 uint), while some instance with layers is in
-// sight: its 128 bits in this order, from the low bits of x up, each value
-// in as many bits as it says: the normal of the coat (octahedral, 11 per
-// axis), the tangent (octahedral, 9 per axis), the weight, roughness and IOR
-// ((ior - 1) / 2) of the coat (7, 7 and 6), the amount of anisotropy (6), the
-// weight and roughness of the fuzz (6 each), the weight of the diffuse
-// transmission (6), and the colors of the coat (4, 5, 5), of the fuzz and of
-// the diffuse transmission (5 per channel each), as their square roots. A
-// subsurface, which a pixel holds in place of a diffuse transmission, keeps
-// its weight where that weight goes and the radius of each channel where its
-// color goes (subsurface_radius_code). A stylized pixel, which has none of the
-// others, holds its softness (8) and the square roots of its shade (8 per
-// channel) alone.
-// The layers whose values the layers target holds.
+// R32 and RGBA32 use the same low word. Diffuse transmission and subsurface
+// each take 21 bits (weight and tint or radii), stylized shading takes 32.
+// Coat normal x fills the first word, y shares the second with fuzz tint
+// and coat IOR. Tangent and coat tint fill the third, scalar weights and
+// roughness the last. No component crosses a word boundary.
 #define MATERIAL_LAYERS_HELD (MATERIAL_LAYER_COAT | MATERIAL_LAYER_FUZZ | MATERIAL_LAYER_ANISOTROPY | MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_SUBSURFACE | MATERIAL_LAYER_STYLIZED)
 uint gbuffer_unorm(float value, uint bits) { return uint(round(saturate(value) * float((1u << bits) - 1u))); }
-// `bits` of `value` at bit `at` of the 128, which may cross from one word into the next.
 void gbuffer_put(inout uint4 v, inout uint at, uint value, uint bits) {
     uint word = at >> 5u, shift = at & 31u;
     v[word] |= value << shift;
-    if (shift + bits > 32u) v[word + 1u] |= value >> (32u - shift);
     at += bits;
 }
 uint gbuffer_take(uint4 v, inout uint at, uint bits) {
     uint word = at >> 5u, shift = at & 31u;
     uint value = v[word] >> shift;
-    if (shift + bits > 32u) value |= v[word + 1u] << (32u - shift);
     at += bits;
     return value & ((1u << bits) - 1u);
 }
@@ -128,17 +116,7 @@ uint4 gbuffer_layers_pack(Material_Layers l) {
         gbuffer_put_color(v, at, l.stylized_shade, uint3(8u, 8u, 8u));
         return v;
     }
-    gbuffer_put_oct(v, at, l.coat_normal, 11u);
-    gbuffer_put_oct(v, at, l.tangent, 9u);
-    gbuffer_put_unorm(v, at, l.coat, 7u);
-    gbuffer_put_unorm(v, at, l.coat_roughness, 7u);
-    gbuffer_put_unorm(v, at, (l.coat_ior - 1.0) * 0.5, 6u);
-    gbuffer_put_unorm(v, at, l.anisotropy, 6u);
-    gbuffer_put_unorm(v, at, l.fuzz, 6u);
-    gbuffer_put_unorm(v, at, l.fuzz_roughness, 6u);
     gbuffer_put_unorm(v, at, scatters ? l.subsurface : l.diffuse_transmission, 6u);
-    gbuffer_put_color(v, at, l.coat_color, uint3(4u, 5u, 5u));
-    gbuffer_put_color(v, at, l.fuzz_color, uint3(5u, 5u, 5u));
     if (scatters) {
         float3 radius = l.subsurface_radius * saturate(l.subsurface_color);
         gbuffer_put(v, at, subsurface_radius_code(radius.r), 5u);
@@ -147,6 +125,16 @@ uint4 gbuffer_layers_pack(Material_Layers l) {
     } else {
         gbuffer_put_color(v, at, l.diffuse_transmission_color, uint3(5u, 5u, 5u));
     }
+    gbuffer_put_oct(v, at, l.coat_normal, 11u);
+    gbuffer_put_color(v, at, l.fuzz_color, uint3(5u, 5u, 5u));
+    gbuffer_put_unorm(v, at, (l.coat_ior - 1.0) * 0.5, 6u);
+    gbuffer_put_oct(v, at, l.tangent, 9u);
+    gbuffer_put_color(v, at, l.coat_color, uint3(4u, 5u, 5u));
+    gbuffer_put_unorm(v, at, l.coat, 7u);
+    gbuffer_put_unorm(v, at, l.coat_roughness, 7u);
+    gbuffer_put_unorm(v, at, l.anisotropy, 6u);
+    gbuffer_put_unorm(v, at, l.fuzz, 6u);
+    gbuffer_put_unorm(v, at, l.fuzz_roughness, 6u);
     return v;
 }
 Material_Layers gbuffer_layers_unpack(uint4 v, uint bits) {
@@ -160,17 +148,7 @@ Material_Layers gbuffer_layers_unpack(uint4 v, uint bits) {
         l.stylized_shade = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));
         return l;
     }
-    l.coat_normal = gbuffer_take_oct(v, at, 11u);
-    l.tangent = gbuffer_take_oct(v, at, 9u);
-    l.coat = gbuffer_take_unorm(v, at, 7u);
-    l.coat_roughness = gbuffer_take_unorm(v, at, 7u);
-    l.coat_ior = 1.0 + 2.0 * gbuffer_take_unorm(v, at, 6u);
-    l.anisotropy = gbuffer_take_unorm(v, at, 6u);
-    l.fuzz = gbuffer_take_unorm(v, at, 6u);
-    l.fuzz_roughness = gbuffer_take_unorm(v, at, 6u);
     float share = gbuffer_take_unorm(v, at, 6u);
-    l.coat_color = gbuffer_take_color(v, at, uint3(4u, 5u, 5u));
-    l.fuzz_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
     if ((bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
         float3 radius;
         radius.r = subsurface_radius_of(gbuffer_take(v, at, 5u));
@@ -183,13 +161,25 @@ Material_Layers gbuffer_layers_unpack(uint4 v, uint bits) {
         l.diffuse_transmission = share;
         l.diffuse_transmission_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
     }
+    l.coat_normal = gbuffer_take_oct(v, at, 11u);
+    l.fuzz_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
+    l.coat_ior = 1.0 + 2.0 * gbuffer_take_unorm(v, at, 6u);
+    l.tangent = gbuffer_take_oct(v, at, 9u);
+    l.coat_color = gbuffer_take_color(v, at, uint3(4u, 5u, 5u));
+    l.coat = gbuffer_take_unorm(v, at, 7u);
+    l.coat_roughness = gbuffer_take_unorm(v, at, 7u);
+    l.anisotropy = gbuffer_take_unorm(v, at, 6u);
+    l.fuzz = gbuffer_take_unorm(v, at, 6u);
+    l.fuzz_roughness = gbuffer_take_unorm(v, at, 6u);
     if ((bits & MATERIAL_LAYER_COAT) == 0u) l.coat = 0.0;
     if ((bits & MATERIAL_LAYER_ANISOTROPY) == 0u) l.anisotropy = 0.0;
     if ((bits & MATERIAL_LAYER_FUZZ) == 0u) l.fuzz = 0.0;
     if ((bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) == 0u) l.diffuse_transmission = 0.0;
     return l;
 }
-[[vk::binding(SLOT_LAYERS, 0)]] Texture2D<uint4> gbuffer_layers_target : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
+// The sampled view supplies the format, either R32 or RGBA32 unsigned.
+[[vk::binding(SLOT_LAYERS, 0)]] [[vk::image_format("unknown")]]
+Texture2D<uint4> gbuffer_layers_target : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
 // The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
 // alone without the others, or a pass that reads none.
 Material_Layers gbuffer_layers(int2 p, uint bits) {

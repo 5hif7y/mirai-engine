@@ -1226,6 +1226,96 @@ taa_follows_the_water_surface_across_grid_recentres :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A custom upscaler sees hardware depth and UV motion at the same surface
+// as TAA. Opaque depth is still that of the moving floor, even at grazing.
+@(test)
+temporal_inputs_follow_the_dominant_surface_through_glass :: proc(t: ^testing.T) {
+	W :: 96
+	H :: 64
+	centre :: H / 2 * W + W / 2
+	f: Fixture
+	if !fixture_init(t, &f, W, H, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r, d := f.renderer, f.device
+	shader := pass_shader()
+	pipeline := rhi.pipeline_create_compute(d, {shader = &shader, name = "temporal inputs"})
+	if !testing.expect(t, pipeline != 0, rhi.device_error(d)) {return}
+	defer rhi.pipeline_destroy(d, pipeline)
+	State :: struct {copy: Scale_Pass, history: bool}
+	state := State{copy = {pipeline = pipeline, source = .Display, target = .Taa, scale = 1}}
+	record :: proc(s: ^Stage_Pass, user: rawptr) {
+		state := (^State)(user)
+		state.history = s.history
+		scale_record(s, &state.copy)
+	}
+	desc := Resolve_Desc{passes = {{stage = .Custom, name = "surface", record = record,
+		user = &state, uses = {{.Display, .Read, false}, {.Depth, .Read, false},
+		{.Motion, .Read, false}, {.Composition, .Read, false}, {.Reactive, .Read, false},
+		{.Taa, .Write, false}}}}}
+	sheet := sheet_mesh(r)
+	water := glass_material(1, 1, 0.02)
+	water.thickness, water.attenuation_distance, water.attenuation_color = 1, 1, {0.01, 0.02, 0.03}
+	thin := glass_material(1, 1, 0.02)
+	clear := thin
+	clear.thickness, clear.ior = 1, 1
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode, blend.opacity = .Blend, 0.7
+	if !testing.expect(t, materials_set(r, {water, thin, clear, blend}), r.error) {return}
+	depth, opaque: [W * H]f32
+	motion: [W * H][2]f16
+	coverage: [W * H][2]u8
+	cases := [?]struct {material: Material_Handle, grazing, behind: bool}{
+		{1, false, false}, {1, true, false}, {2, false, false}, {3, false, false}, {3, false, true},
+	}
+	for sample in cases {
+		camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+			fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		if sample.grazing {camera.forward, camera.up = {0, -0.18, -1}, {0, 1, 0}}
+		_, proj, _ := camera_matrices(camera, f32(W) / H)
+		for step in 0 ..< 4 {
+			cut := step == 0 || step == 3
+			if step == 3 {camera.position.x += 3}
+			floor := Instance_Desc{object_id = 1, mesh = sheet, tint = 1,
+				transform = placed({-0.5 * f32(step), 0, 0}, {100, 1, 100})}
+			layer := Instance_Desc{object_id = 2, mesh = sheet, tint = 1, material = sample.material,
+				transform = placed({f32(step), 3, 0}, {80, 1, 80})}
+			layers := [3]Instance_Desc{floor, layer, {object_id = 3, mesh = sheet, tint = 1,
+				material = 4, transform = placed({0, 1.5, 0}, {80, 1, 80})}}
+			count := 3 if sample.behind else 2
+			if sample.behind && step == 3 {count = 1}
+			if !testing.expect(t, scene_update(r, 0, layers[:count], true), r.error) {return}
+			handle, reason := renderer_resolve(r, desc)
+			if !testing.expect(t, handle != 0, reason) {return}
+			if !testing.expect(t, fixture_frame(&f, {camera = camera, camera_cut = cut}), r.error) {return}
+			testing.expect_value(t, state.history, !cut)
+			if step != 2 && count != 1 {continue}
+			rhi.device_wait_idle(d)
+			v := &r.main.targets
+			ok := golden_read_texture(d, v.depth, mem.slice_data_cast([]u8, depth[:]))
+			ok &&= golden_read_texture(d, v.linear_depth, mem.slice_data_cast([]u8, opaque[:]))
+			ok &&= golden_read_texture(d, v.motion, mem.slice_data_cast([]u8, motion[:]))
+			ok &&= golden_read_texture(d, v.composition, mem.slice_data_cast([]u8, coverage[:]))
+			if !testing.expect(t, ok, rhi.device_error(d)) {return}
+			if count == 1 {
+				testing.expect_value(t, coverage[centre], [2]u8{})
+				continue
+			}
+			z := proj[2, 3] / (depth[centre] + proj[2, 2])
+			surface := sample.material == 1
+			ratio := f32(0.4) if surface else f32(1)
+			dx := f32(0) if surface else 0.25 * proj[0, 0] / opaque[centre]
+			testing.expectf(t, opaque[centre] > 4 && abs(z / opaque[centre] - ratio) < 0.002,
+				"%v: visible depth %v over opaque %v", sample, z, opaque[centre])
+			total, own := coverage[centre][0], coverage[centre][1]
+			testing.expectf(t, (own >= 128) == surface && total >= own, "%v: coverage %v", sample, coverage[centre])
+			if sample.behind {testing.expectf(t, abs(int(total) - 179) <= 2, "coverage through a clear sheet: %d", total)}
+			testing.expectf(t, abs(f32(motion[centre].x) - dx) < 0.001 && abs(f32(motion[centre].y)) < 0.001,
+				"%v: motion %v, expected [%v, 0]", sample, motion[centre], dx)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
+}
+
 // A real refracting pane separates two media. The ray through it keeps
 // the absorption behind the opening, independent of the order of the rooms.
 @(test)

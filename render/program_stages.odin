@@ -196,14 +196,14 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 // The stages the materials of a row are drawn with on the camera: count of
 // ids. Glass and the lit blends are drawn in the glass layers.
 @(private)
-row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
+row_stages :: proc "contextless" (row: Gpu_Material_Row, compact := false) -> (ids: [3]Pipeline_Id, count: int) {
 	switch {
 	case alpha_blended(row.alpha_mode) && (row.transmission > 0 || row.alpha_mode == u32(asset.Alpha_Mode.Blend)):
 		return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}
-	return {.Resolve, .Resolve_Plain, .Resolve_Layers}, 3
+	return {.Resolve, .Resolve_Plain, .Resolve_Compact if compact else .Resolve_Layers}, 3
 }
 
 // The Surface programs of the rows of the scene that a feature left for later
@@ -228,9 +228,10 @@ programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.programs_arrived = false
 	if !r.pipelines_async || r.ui_only {return}
+	compact := layers_compact(r)
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
-		ids, count := row_stages(row)
+		ids, count := row_stages(row, compact)
 		for id in ids[:count] {
 			target := pipeline_of(r, id, waits = false)
 			feature, optional := pipeline_feature(id)

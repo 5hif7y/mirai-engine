@@ -1441,6 +1441,20 @@ cancelled_generation_publishes_nothing :: proc(t:^testing.T) {
     testing.expect(t,next.error=="" && !next.cancelled && next.compiled==1,"the next generation runs as usual")
 }
 
+@(test)
+only_the_draw_of_rows_without_a_program_compiles_sparse_layers :: proc(t:^testing.T) {
+    path:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders","vis_resolve.frag.slang",allocator=context.temp_allocator)
+    data,error:=os.read_entire_file(path,context.temp_allocator)
+    if !testing.expect(t,error==nil) {return}
+    text:=string(data)
+    marked,only,problem:=surface_stage_marked(text)
+    testing.expect(t,marked && !only && problem=="",problem)
+    for name in ([3]string{"","plain","layers"}) {
+        testing.expect_value(t,surface_variant_uses(text,name),abi.Program_Uses{.Opaque})
+    }
+    testing.expect_value(t,surface_variant_uses(text,"sparse"),abi.Program_Uses{})
+}
+
 // The stages of the engine the rows of blended materials draw with are
 // compiled for what draws them (render.row_stages): the layers of glass and
 // their filter for glass alone, the forward blend and the selection mask for

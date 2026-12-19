@@ -1765,8 +1765,11 @@ pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
 	return true
 }
 
+// A Mask node can add eyes anywhere after the poses are drawn. An empty
+// list keeps every visible pose in range until those eyes are known.
 @(private)
-frame_cameras :: proc(frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+	if r.frame_layout.nested && stage_asked(r, .Mask) {return nil}
 	count := 0
 	window := false
 	for view in frame.views {
@@ -1801,8 +1804,7 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 		inst := s.instances[index]
 		if inst.meta.w & INSTANCE_FLAG_COLLAPSED != 0 {continue}
 		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 && inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
-		// Portals/mirrors add nested views during the Mask stage and can observe arbitrary world locations.
-		if r.frame_layout.nested || len(cams) == 0 {return true}
+		if len(cams) == 0 {return true}
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
 		for i in 0 ..< foci {
 			a, b := ddgi_min[i], ddgi_max[i]
@@ -1849,7 +1851,7 @@ pose_sway :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) {
 pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 	reach := r.settings.wind_distance
 	if !(reach > 0) {return false}
-	if r.frame_layout.nested || len(cams) == 0 {return true}
+	if len(cams) == 0 {return true}
 	s := &r.scene
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		low, high := s.instances[index].bounds_min.xyz, s.instances[index].bounds_max.xyz
@@ -1866,7 +1868,7 @@ pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	s := &r.scene
 	cams_buf: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
-	cams := frame_cameras(frame, &cams_buf)
+	cams := frame_cameras(r, frame, &cams_buf)
 
 	// Gate visibility/distance per pose before uploading joint pools so newly
 	// awakened poses snap previous = current to avoid stale motion vectors.

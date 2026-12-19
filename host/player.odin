@@ -296,10 +296,8 @@ player_capture_problem :: proc(app:^App,path:string) -> string {
 // that a run those options changed shows at once.
 @(private)
 player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int) -> string {
-    size:[2]f32
-    if app.world!=nil {
-        if view:=core.world_storage_of(app_world_ref(app,app.world),core.View);view!=nil {size=view.size}
-    }
+    size:[2]u32
+    if app.renderer!=nil {size,_=render.renderer_window_views(app.renderer)}
     file:=project.settings_file(.Player,app.root,app.engine_root,context.temp_allocator,player=app.options)
     applied:=file!="" && os.exists(file)?fmt.tprintf(", player options %s",file):", no player options"
     spread:=base.profile_times(times)
@@ -322,7 +320,7 @@ player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int) -> s
             s.pipelines_made,s.pipelines_kept,f64(s.pipeline_ns)/1e6,f64(s.pipeline_longest_ns)/1e6,s.pipeline_store,render.renderer_pipelines_late(app.renderer))
     }
     return fmt.tprintf("mirai: player %v on %s, requested %d frames, first frame %.2f ms, %s, drawn at %vx%v%s, private %d bytes, resident %d bytes%s",
-        ODIN_OPTIMIZATION_MODE,device,requested,first_ms,measured,int(size.x),int(size.y),applied,memory.private,memory.resident,pipelines)
+        ODIN_OPTIMIZATION_MODE,device,requested,first_ms,measured,size.x,size.y,applied,memory.private,memory.resident,pipelines)
 }
 
 // The icon of the window: a PNG, read as 8 bits per channel with alpha.

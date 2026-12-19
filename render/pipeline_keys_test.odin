@@ -35,8 +35,8 @@ keys_renderer_free :: proc(r: ^Renderer) {
 pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^testing.T) {
 	r := keys_renderer(t)
 	defer keys_renderer_free(r)
-	unlayered := r.shader_codes[.Direct_Filter_Hw_Comp].constants[DIRECT_FILTER_COMP_UNLAYERED]
-	recorded := fmt.tprintf("%s\n20000 Direct_Filter hardware - %s\n", PIPELINE_KEYS_HEADER, unlayered)
+	unlayered := r.shader_codes[.Direct_Samples_Hw_Comp].constants[DIRECT_SAMPLES_COMP_UNLAYERED]
+	recorded := fmt.tprintf("%s\n20000 Direct_Samples hardware - %s\n", PIPELINE_KEYS_HEADER, unlayered)
 	Case :: struct {
 		name:              string,
 		texts:             []string,
@@ -44,18 +44,18 @@ pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^tes
 		not_built:         []Pipeline_Key,
 	}
 	translucent := Pipeline_Key{id = .Translucent}
-	filter := Pipeline_Key{id = .Direct_Filter, rays = .Hardware}
-	variant := Pipeline_Key{id = .Direct_Filter, rays = .Hardware, constants = {DIRECT_FILTER_COMP_UNLAYERED}}
+	samples := Pipeline_Key{id = .Direct_Samples, rays = .Hardware}
+	variant := Pipeline_Key{id = .Direct_Samples, rays = .Hardware, constants = {DIRECT_SAMPLES_COMP_UNLAYERED}}
 	composite := Pipeline_Key{id = .Composite}
 	cull := Pipeline_Key{id = .Cull}
 	threads: Pipeline_Thread
 	cases := []Case{
-		{"no list", nil, {translucent, filter, composite, cull}, {}, {variant}},
-		{"a list that is no list", {"mirai pipeline keys 0\n0 Composite any -\n"}, {translucent, filter, composite, cull}, {}, {variant}},
-		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, filter, composite}, {translucent, filter, composite}},
-		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Composite any -\n"}, {variant, composite, cull}, {translucent, filter}, {translucent, filter}},
-		{"keys of what the shaders lack", {PIPELINE_KEYS_HEADER + "\n1 No_Such_Stage any -\n1 Direct_Filter hardware - no_such_constant\n1 Translucent any No_Such_Program\n1 Direct_Filter any -\n"},
-		 {cull}, {translucent, filter, composite}, {translucent, filter, composite, variant}},
+		{"no list", nil, {translucent, samples, composite, cull}, {}, {variant}},
+		{"a list that is no list", {"mirai pipeline keys 0\n0 Composite any -\n"}, {translucent, samples, composite, cull}, {}, {variant}},
+		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, samples, composite}, {translucent, samples, composite}},
+		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Composite any -\n"}, {variant, composite, cull}, {translucent, samples}, {translucent, samples}},
+		{"keys of what the shaders lack", {PIPELINE_KEYS_HEADER + "\n1 No_Such_Stage any -\n1 Direct_Samples hardware - no_such_constant\n1 Translucent any No_Such_Program\n1 Direct_Samples any -\n"},
+		 {cull}, {translucent, samples, composite}, {translucent, samples, composite, variant}},
 	}
 	for c in cases {
 		r.variants, r.variant_count, r.program_graphics, r.pipelines = {}, 0, {}, {}
@@ -86,6 +86,39 @@ pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^tes
 		testing.expectf(t, tracer_missing(r, .Hardware) == "", "%s: the tracer lacks %s", c.name, tracer_missing(r, .Hardware))
 		r.pipeline_thread = nil
 	}
+}
+
+// A reload must invalidate the image drawn by a keyed specialization, even
+// before its generic pipeline is installed. Pending jobs and the other tracer
+// contribute nothing to that image.
+@(test)
+shader_reload_counts_keyed_variants_before_their_generics :: proc(t: ^testing.T) {
+	r := keys_renderer(t)
+	defer keys_renderer_free(r)
+	r.hardware_rt = true
+	keys := []Pipeline_Key{
+		{id = .Shade, constants = {DIRECT_FILTER_COMP_NO_LOCAL}},
+		{id = .Direct_Samples, rays = .Hardware, constants = {DIRECT_SAMPLES_COMP_UNLAYERED}},
+	}
+	list: Pipeline_List
+	builds := make([dynamic]Pipeline_Build, context.temp_allocator)
+	deferred := make([dynamic]Pipeline_Build, context.temp_allocator)
+	if !testing.expect(t, pipeline_builds(r, &list, &builds, {.Any, .Hardware}, false, nil, keys = keys, deferred = &deferred)) {return}
+	check :: proc(t: ^testing.T, r: ^Renderer, id: Shader_Id, active: bool) {
+		codes := r.shader_codes
+		codes[id].threadgroup[0] += 1
+		scene, probes := shader_reload_changes(r, &codes)
+		testing.expectf(t, scene == active && !probes, "%v active %v, scene %v, probes %v", id, active, scene, probes)
+	}
+	check(t, r, .Direct_Filter_Shade_Comp, false)
+	for build in builds {build.target^ = 1}
+	testing.expect_value(t, r.pipelines[.Shade], rhi.Pipeline(0))
+	check(t, r, .Direct_Filter_Shade_Comp, true)
+	check(t, r, .Direct_Filter_Comp, false)
+	check(t, r, .Direct_Samples_Hw_Comp, true)
+	r.hardware_rt = false
+	check(t, r, .Direct_Samples_Hw_Comp, false)
+	check(t, r, .Direct_Filter_Shade_Comp, true)
 }
 
 // A pass that takes a generic stage left to the threads waits for it, and one
@@ -138,7 +171,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 	for _ in 0 ..= PIPELINE_KEYS_MAX {strings.write_string(&many, "1 Cull any -\n")}
 	Case :: struct {name, text: string, keys: int}
 	cases := []Case{
-		{"a list", H + "3 Cull any -\r\n\n4 Direct_Filter hardware - unlayered no_local\n7 Translucent software Water_Surface\n", 3},
+		{"a list", H + "3 Cull any -\r\n\n4 Direct_Filter any - unlayered no_local\n7 Translucent software Water_Surface\n", 3},
 		{"an empty list", H, 0},
 		{"nothing", "", -1},
 		{"another version", "mirai pipeline keys 2\n1 Cull any -\n", -1},

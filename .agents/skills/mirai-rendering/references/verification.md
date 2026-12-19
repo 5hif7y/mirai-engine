@@ -103,8 +103,9 @@ change (never inside parallel subagents):
 - **Deterministic metrics (`metrics` of each measure in `report.json`):** the most a frame
   recorded over its passes (`commands`: draws, indirect records, dispatches, binds, barriers,
   render passes, Metal encoders), `command_buffers`, analytic `traffic` and per pass `commands`
-  and `pressure`, printed under *Counts of a frame* against the base. Same on any GPU for the same
-  frames: a cost change with equal counts is the machine, not the work. `thermal` is what macOS
+  and `pressure`, printed under *Counts of a frame* against the base. Traffic uses the same
+  target map as access validation. It counts declared resource footprints, not physical bus
+  transfers. Equal command counts can still hide changes in shader work. `thermal` is what macOS
   said of its heat; past Nominal the check warns (Serious/Critical also keep the run from being
   saved as a base).
 - Tool unit tests: `mirai test tools/mirai render_test.odin --no-gpu`.

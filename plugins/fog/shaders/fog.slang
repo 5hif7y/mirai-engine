@@ -18,7 +18,7 @@ struct Fog_Params {
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint glass;          // bit per volume whose surface absorbs the background
     float4 light_grid;   // the grid of the lights of the scene (light_lists.slang grid_lights): xyz the corner of its first cell, w metres a side
-    uint4 light_cells;   // xyz its cells along each axis, none without it; w 0
+    uint4 light_cells;   // xyz its cells along each axis; w one bit per volume of a field
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -44,8 +44,8 @@ struct Fog_Volume {
     float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
     float4 shade;  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
     float4 start;  // x metres from the eye where its medium begins; yzw 0
-    int4 cells[FOG_WISP_OCTAVES];    // xyz the cell of each layer of its wisps at the origin of the render now
-    float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, 0 to 1
+    int4 cells[FOG_WISP_OCTAVES];    // each layer of wisps at the origin, or the grid of a field (fog_field)
+    float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, or the corner and size of cells of the field
 };
 #define FOG_CARVE_DRY 1u
 #define FOG_CARVE_CARVED 2u

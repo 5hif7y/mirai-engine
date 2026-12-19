@@ -470,6 +470,8 @@ Scene_State :: struct {
 	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
 	active_gi_programs:     [POINTS_PROGRAM_WORDS]u64, // subset of active_opaque_programs that override diffuse/emissive GI output
 	active_opaque_count:    u32,
+	active_layered_program: bool, // an opaque Surface program can write the layers target
+	active_wide_layers:     bool, // an opaque row needs more than one word of layers
 	active_gi_count:        u32,
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
@@ -1122,6 +1124,8 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 	s.active_opaque_programs = {}
 	s.active_gi_programs = {}
 	s.active_opaque_count = 0
+	s.active_layered_program = false
+	s.active_wide_layers = false
 	s.active_gi_count = 0
 	s.active_programs_dirty = false
 	if s.programmed_rows == 0 {return}
@@ -1137,9 +1141,12 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 			if int(row) >= len(s.materials) {continue}
 			values := instance_material(s, inst.material_values, row)
 			if alpha_apart(values.alpha_mode) {continue}
+			lit := transmute(asset.Material_Layers)values.layers - {.Unlit}
+			s.active_wide_layers ||= lit - {.Diffuse_Transmission, .Subsurface, .Stylized} != {}
 			pid := values.program_id
 			if pid == 0 || pid >= POINTS_PROGRAM_CAPACITY {continue}
 			if program_bit_set(&s.active_opaque_programs, pid) {s.active_opaque_count += 1}
+			s.active_layered_program ||= lit != {}
 			held := &s.materials[row]
 			if pid != held.program_id || held.volume.flags & abi.MATERIAL_PROGRAM_GI != 0 {
 				if program_bit_set(&s.active_gi_programs, pid) {s.active_gi_count += 1}

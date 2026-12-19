@@ -49,8 +49,10 @@
   `GRAPHICS_DYNAMIC_LEAST` (Low 0.5, Medium 0.6, High 0.65, Ultra 0.75 of each side).
 - `render/dynamic_resolution.odin`: `dynamic_resolution_next` follows `Stats.gpu_ms` (cost goes
   with the square of the scale), falls at once past the budget, rises slowly under 0.85 of it.
-  Only window frames with a temporal resolve follow it; captures (`offscreen`) and texture views
-  draw all of their targets, so goldens are unchanged.
+  A change of display refresh updates the VSync budget even with unchanged graphics settings.
+  Only rendered window views with a temporal resolve follow it. Captures (`offscreen`) and
+  texture views draw all of their targets. UI-only frames do not adjust the scale. The player
+  reports the window's drawn extent, including the reduction.
 - Targets keep their size (`Targets.full_width/height`); a frame draws the top-left
   `Targets.width/height` (`Render_Pass_Desc.area` sets viewport and scissor). Shaders read
   `Gpu_Frame.resolution` (drawn) and `Gpu_Frame.screen` (xy drawn/full share, zw the previous

@@ -20,6 +20,7 @@
 #define FOG_BLOCK_GLOWS 8u    // some cell of it glows
 #define FOG_BLOCK_CHANGED 16u // what lights it changed since the frame before: it keeps nothing of it
 #define FOG_BLOCK_SEEN 32u    // the eye sees it through what lies before it (fog_blocks.comp)
+#define FOG_BLOCK_FIELD 64u   // a field can change the source from one frame to the next
 #define FOG_BLOCK_VOLUMES 16u
 
 // The weight of what the frames before found, in each frame.
@@ -65,16 +66,42 @@ float fog_wisps_read(Fog_Volume v, float3 position, float footprint) {
     return 2.0 * saturate(0.5 + (n - 0.5) * FOG_WISP_CONTRAST);
 }
 
+#ifdef FOG_FIELDS
+[[vk::binding(FOG_FIELD_SLOT, 0)]] ByteAddressBuffer fog_field_bytes : register(MIRAI_REGISTER(t, FOG_FIELD_SLOT), space0);
+#define MEDIA_FIELD_BYTES fog_field_bytes
+#include "media_field.slang"
+#undef MEDIA_FIELD_BYTES
+
+// field_gpu. The index is local to the box, with the phase of the first
+// cell carrying its place in the world.
+Field_Grid fog_field(Fog_Volume v) {
+    Field_Grid g = (Field_Grid)0;
+    g.cells = uint3(v.cells[0].xyz);
+    g.layers = uint(v.cells[0].w);
+    g.phase = uint3(v.cells[1].xyz);
+    g.parity = uint(v.cells[1].w);
+    g.offset = uint(v.cells[2].x);
+    g.corner = v.within[0].xyz;
+    g.cell_size = v.within[0].w;
+    return g;
+}
+#endif
+
 // The media of the volumes at a point, without what dry boxes take out
 // (taken, fog_dry_at), for a cell footprint metres across: rgb what they
 // scatter in a metre, a what they stop, with the wisps of the variable ones
 // when wisps. mean: the same by the mean density of each. shafts: what the
 // sun alone or the glass of a surface lights (fog.Medium), local_shafts those
 // of it the local lights light too; glow what they give off; g their phase.
+// field_loss: rgb the scattering lost to self-shadowing, a the extinction
+// of the fields alone, for their coverage in the temporal resolve.
 float4 fog_medium(float3 position, float taken, float footprint, float3 a, float3 span, uint volumes, bool wisps,
-                  out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g) {
+                  out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g,
+                  out float4 field_loss) {
     float4 sum = float4(0.0);
     float4 given = float4(0.0);
+    float3 field_glow = float3(0.0);
+    field_loss = float4(0.0);
     float turned = 0.0;
     float sun_turned = 0.0;
     mean = float4(0.0);
@@ -82,6 +109,27 @@ float4 fog_medium(float3 position, float taken, float footprint, float3 a, float
     for (uint mask = volumes & ~fog.dry; mask != 0u; mask &= mask - 1u) {
         uint i = firstbitlow(mask);
         Fog_Volume v = fog_volumes[i];
+#ifdef FOG_FIELDS
+        if ((fog.light_cells.w & (1u << i)) != 0u) {
+            Field_Grid grid = fog_field(v);
+            if (any(position < grid.corner) || any(position > grid.corner + float3(grid.cells) * grid.cell_size)) continue;
+            uint copy = field_grid_copy(grid);
+            float2 cell = max(field_grid_sample_row(grid, copy, position, 0u).xy, 0.0);
+            float4 field = v.medium * cell.x;
+            mean += field;
+            sum += field;
+            field_loss.a += field.a;
+            turned += v.params.y * luminance(field.rgb);
+            field_glow += v.glow.rgb * cell.y;
+#ifdef FOG_FIELD_SUN
+            if (fog_sun_lights() && any(field.rgb > 0.0)) {
+                float through = field_sun_through(grid, copy, position, frame.sun_direction.xyz, v.medium.a);
+                field_loss.rgb += field.rgb * (1.0 - through);
+            }
+#endif
+            continue;
+        }
+#endif
         float w;
         if (fog_carve(v, FOG_CARVE_GLASS)) {
             // The surface and dry rooms can cross a slice. A point test
@@ -118,8 +166,10 @@ float4 fog_medium(float3 position, float taken, float footprint, float3 a, float
         turned = v.volume.kind.y != 0u ? turned + t * w : lerp(turned, t, w);
     }
     g = (turned + sun_turned) / max(luminance(mean.rgb + shafts), 1e-8);
-    glow = given.rgb;
-    return float4(sum.rgb + shafts, sum.a);
+    glow = given.rgb + field_glow;
+    // A field can glow in a cell without density. Carry its emission in
+    // the weight used by fog_amount, never in what scatters or stops light.
+    return float4(sum.rgb + shafts + field_glow, sum.a);
 }
 
 #ifdef FOG_DEPTH
@@ -255,7 +305,11 @@ void fog_group_bounds(uint3 id, out float3 center, out float3 extent) {
 uint fog_group_volumes(float3 center, float3 extent) {
     uint bits = 0u;
     uint stride = WaveActiveCountBits(true);
-    for (uint i = WavePrefixCountBits(true); i < fog.grid.w; i += stride) {
+    uint count = fog.grid.w;
+#ifdef FOG_FIELDS
+    count += countbits(fog.light_cells.w);
+#endif
+    for (uint i = WavePrefixCountBits(true); i < count; i += stride) {
         Gpu_Volume v = fog_volumes[i].volume;
         bool reaches = true;
         if (v.kind.x != 0u) {

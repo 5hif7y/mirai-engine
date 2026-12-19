@@ -1,13 +1,13 @@
 #include "native.slang"
 // The tiles of DIRECT_TILE pixels a side of a view for the batches of
-// direct_filter.comp, a thread a tile: layered where a pixel of it has
+// direct_filter.comp, a group a tile: layered where a pixel of it has
 // material layers or a thin diffuse transmission (gbuffer.slang), else
 // simple, each list growing from an end of the regions of direct_tiles.
 #define GBUFFER_NORMAL SLOT_PASS0
 #include "gbuffer.slang"
 #include "pixel.slang"
-#define MIRAI_GROUP_X 8
-#define MIRAI_GROUP_Y 8
+#define MIRAI_GROUP_X DIRECT_TILE
+#define MIRAI_GROUP_Y DIRECT_TILE
 #define MIRAI_GROUP_Z 1
 
 // tiles: across and down the view.
@@ -16,21 +16,28 @@ struct Params_Block { uint2 tiles; uint pad0; uint pad1; };
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> filter_tiles : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
+groupshared uint tile_layers;
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= params.tiles)) return;
-    const uint tile = uint(DIRECT_TILE);
-    int2 corner = int2(id.xy * tile);
-    int2 size = int2(frame.resolution);
+void main(uint3 id : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex) {
+    if (index == 0u) tile_layers = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    int2 p = int2(id.xy * uint(DIRECT_TILE) + local.xy);
     uint bits = 0u;
-    for (uint k = 0u; k < tile * tile; k++) {
-        int2 p = corner + int2(int(k % tile), int(k / tile));
-        if (any(p >= size) || depth_empty(g_depth.Load(int3(p, 0)).r)) continue;
-        bits |= gbuffer_bits_unpack(gbuffer_normal_texel(p));
+    if (all(p < int2(frame.resolution))) {
+        bits = gbuffer_bits_unpack(gbuffer_normal_texel(p)) &
+               (GBUFFER_TRANSMISSION_THIN | MATERIAL_LAYERS_HELD);
+        [branch] if (bits != 0u) {
+            if (depth_empty(g_depth.Load(int3(p, 0)).r)) bits = 0u;
+        }
     }
+    uint mask = WaveActiveBitOr(bits);
+    if (WaveIsFirstLane() && mask != 0u) InterlockedOr(tile_layers, mask);
+    GroupMemoryBarrierWithGroupSync();
+    if (index != 0u) return;
     // Empty tiles still clear both outputs in the simple pass.
-    bool layered = (bits & (GBUFFER_TRANSMISSION_THIN | MATERIAL_LAYERS_HELD)) != 0u;
+    bool layered = tile_layers != 0u;
     uint entry;
     InterlockedAdd(filter_tiles[layered ? DIRECT_TILES_LAYERED : DIRECT_TILES_SIMPLE], 1u, entry);
     if (layered) entry = params.tiles.x * params.tiles.y - 1u - entry;

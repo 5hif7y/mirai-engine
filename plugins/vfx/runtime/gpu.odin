@@ -1328,7 +1328,10 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
     if pool.stateful_count>0 {
         simulate_slots(sync,pass,&params)
     } else {pool.origin=pass.origin}
-    volumes_light(sync,pass,&params)
+    if pool.volume_count>0 {
+        local:=!erender.pass_media_requested(pass) && volumes_light(sync,pass,pool.volumes_at,sync.grids.volume_cells,pool.volume_count)
+        for &entry in sync.grids.entries {entry.lit=local && entry.has_volume}
+    }
     world_textures_write(sync,pass)
     pool_drawn(pool)
 }
@@ -1816,7 +1819,9 @@ sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,s:^Po
 particles_meshes :: proc(pass:^erender.Pass,user:rawptr) {
     sync:=cast(^Particle_Sync)user
     pool:=&sync.pool
-    if pass.world!=sync.world || !pool_drawable(pass,sync) || !pool.meshes {return}
+    if pass.world!=sync.world || !pool_drawable(pass,sync) {return}
+    if pool.volume_count>0 && erender.pass_media_requested(pass) {volumes_offer(sync,pass)}
+    if !pool.meshes {return}
     pipeline:=erender.pass_gbuffer_pipeline(pass,"particle_mesh","particle meshes")
     if pipeline==0 {return}
     shown:=draw_list(pool,pass,true)

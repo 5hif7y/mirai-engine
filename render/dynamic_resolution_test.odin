@@ -96,6 +96,43 @@ the_drawn_share_of_the_targets_is_whole_pixels_within_them :: proc(t: ^testing.T
 	}
 }
 
+// Captures keep the controller but draw the whole target. A viewport and
+// split views use their own span, even when smaller than the drawable.
+@(test)
+window_stats_report_the_pixels_drawn_of_the_targets :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.window_width, r.window_height = 1280, 720
+	r.settings = DEFAULT_SETTINGS
+	r.settings.resolution, r.settings.render_scale = 0, 0.67
+	r.settings.frame_budget_ms, r.settings.dynamic_least = 15, 0.6
+	r.dynamic_resolution.scale = 0.6
+	r.main.targets = {output_width = 1280, output_height = 720, full_width = 857, full_height = 482}
+	for c in ([]struct {tiles: int, span, full, drawn: [2]u32}{
+		{0, {1280, 720}, {857, 482}, {514, 289}},
+		{1, {900, 570}, {603, 382}, {362, 229}},
+		{2, {900, 570}, {603, 382}, {362, 229}},
+		{2, {1280, 720}, {857, 482}, {514, 289}},
+	}) {
+		r.view_count, r.views_span = c.tiles, c.span
+		for &view in r.views[:c.tiles] {
+			width := c.span.x / u32(c.tiles)
+			view.targets = {
+				output_width = width, output_height = c.span.y,
+				full_width = render_extent(width, window_render_scale(r, f32(c.span.y))),
+				full_height = c.full.y,
+			}
+		}
+		for offscreen in ([3]bool{false, true, false}) {
+			dynamic_resolution_apply(r, {offscreen = offscreen})
+			rendered, shown := renderer_window_views(r)
+			want := c.full if offscreen else c.drawn
+			testing.expectf(t, shown == c.span && rendered == want,
+				"%d tiles of %v, capture %v, drew %v, expected %v", c.tiles, shown, offscreen, rendered, want)
+		}
+	}
+}
+
 // The window follows the budget only while the image is resolved in time; a
 // capture and a stretched image draw all of their targets.
 @(test)

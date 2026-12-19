@@ -605,6 +605,24 @@ a_preset_binding_follows_manual_changes_and_keeps_non_quality_settings :: proc(t
     }
 }
 
+// Only the display changes, as on a window moving between monitors. A
+// previously applied settings value can stand for a different frame budget.
+@(test)
+the_graphics_budget_follows_the_display_of_the_window :: proc(t:^testing.T) {
+    p:platform.Platform
+    app:=host.App{platform=&p,paced=true}
+    sync:=new(Render_Sync)
+    defer free(sync)
+    g:=GRAPHICS_SETTINGS_DEFAULT
+    g.frame_limit=120
+    for c in ([]struct{hz,ms:f32}{{60,15},{144,7.5},{0,7.5},{75,12},{60,15}}) {
+        p.window.refresh_hz=c.hz
+        graphics_apply({&g},sync,&app)
+        testing.expectf(t,abs(sync.graphics_budget_ms-c.ms)<1e-3,
+            "at %.2f Hz applied %.3f ms, expected %.3f",c.hz,sync.graphics_budget_ms,c.ms)
+    }
+}
+
 // Under dynamic resolution the GPU may take nine in ten of a frame of the cap
 // (the frame limit, or VSync at a lower refresh), none without a cap or with
 // the setting off; the least share drawn is that of the preset.

@@ -49,6 +49,78 @@ Media_Grid :: struct {
     valid:u32,     // 1: the view has media
 }
 
+// A field of a world that a view can light and integrate with its media.
+// The first two channels of layer zero give density and emission. Two copies
+// of the cells, x fastest, each with layers of float4, start at offset in
+// the buffer. The low bit at parity selects one. phase wraps the first cell.
+Media_Field :: struct {
+    id:u32,             // of the field in its buffer
+    cells,phase:[3]u32,
+    layers,offset,parity:u32,
+    corner:Vec3,        // the lowest corner, relative to the origin of the view
+    cell_size:f32,      // metres
+    density,anisotropy:f32,
+    albedo,emission:Vec3,
+}
+
+@(private)
+Media_Fields :: struct {
+    buffer:Extension_Buffer_Desc,
+    rows:[16]Media_Field,
+    count:int,
+    applied:[Glass_Side]int,
+}
+
+// A producer that has no consumer this frame can light all its fields
+// together in Simulate. When there is one, the choice is per view.
+pass_media_requested :: proc(s:^Stage_Pass) -> bool {
+    if s==nil || s.pass==nil || s.pass.r==nil {return false}
+    return .Media in s.pass.r.lit_writes
+}
+
+// Offer a field in Gbuffer, after simulation. The view reads at most one
+// buffer. Every field it does not take stays with its owner in Blend.
+pass_media_field :: proc(s:^Stage_Pass,buffer:Extension_Buffer_Desc,field:Media_Field) -> bool {
+    if s==nil || s.pass==nil || s.stage!=.Gbuffer {return false}
+    fields:=&s.pass.media_fields
+    if fields.count==len(fields.rows) || fields.count>0 && fields.buffer!=buffer {return false}
+    if buffer.name=="" || buffer.size>u64(max(u32)) || buffer.size%4!=0 || field.layers==0 ||
+       field.offset%4!=0 || field.parity%4!=0 || u64(field.parity)+4>buffer.size || u64(field.offset)>=buffer.size ||
+       !(field.cell_size>0) || math.is_inf(field.cell_size) || !(field.density>=0) || math.is_inf(field.density) ||
+       !(abs(field.anisotropy)<1) {return false}
+    available:=(buffer.size-u64(field.offset))/(2*16)/u64(field.layers)
+    for n,axis in field.cells {
+        if n<2 || field.phase[axis]>=n || u64(n)>available ||
+           !(abs(field.corner[axis])+field.cell_size*f32(n)<=max(f32)) || !(field.albedo[axis]>=0 && field.albedo[axis]<=1) ||
+           !(field.emission[axis]>=0) || math.is_inf(field.emission[axis]) {return false}
+        available/=u64(n)
+    }
+    for row in fields.rows[:fields.count] {if row.id==field.id {return false}}
+    fields.buffer=buffer
+    fields.rows[fields.count]=field
+    fields.count+=1
+    return true
+}
+
+// Lit sees the offered fields; in front of glass, only those it integrated
+// behind it. Blend sees only the prefix actually applied on its side.
+pass_media_fields :: proc(s:^Stage_Pass) -> (Extension_Buffer_Desc,[]Media_Field) {
+    if s==nil || s.pass==nil || s.glass>max(Glass_Side) || s.stage!=.Lit && s.stage!=.Blend {return {},nil}
+    fields:=&s.pass.media_fields
+    count:=fields.count
+    if s.stage==.Blend {count=fields.applied[s.glass]} else if s.glass==.Front {count=fields.applied[.Behind]}
+    return fields.buffer,fields.rows[:count]
+}
+
+// Only after the media have been applied to the image on this side.
+pass_media_fields_applied :: proc(s:^Stage_Pass,count:int) -> bool {
+    _,offered:=pass_media_fields(s)
+    if s==nil || s.stage!=.Lit || count<1 || count>len(offered) {return false}
+    if _,used:=pass_use(s,.Media,false,write=true);!used {return false}
+    s.pass.media_fields.applied[s.glass]=count
+    return true
+}
+
 // The grid of a view of width x height pixels: a column every quality.pixels
 // of them, as many rows as keep its cells about square on the screen, at most
 // MEDIA_SIDE_MAX of either, and the slices of quality, each within its
@@ -106,10 +178,7 @@ view_media :: proc(p:^Pass) -> (rhi.Texture,Media_Grid) {
 // Media, as for pass_resource.
 pass_media :: proc(s:^Stage_Pass,slot:u32) -> Media_Grid {
     if slot>SLOT_PASS9-SLOT_PASS0 {return {}}
-    if _,used:=pass_use(s,.Media,false);!used {
-        set_error(s.pass.r,"%s binds Media, which it does not declare",s.name)
-        return {}
-    }
+    if _,used:=pass_use(s,.Media,false);!used {return {}}
     texture,grid:=view_media(s.pass)
     rhi.cmd_bind_texture(s.pass.cmd,SLOT_PASS0+slot,texture if texture!=0 else s.pass.r.dummy_volume)
     return grid

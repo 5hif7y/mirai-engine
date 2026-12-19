@@ -50,22 +50,22 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
     // Where along the ray the light it sends starts: the media of the view lie between there and the eye.
     float first = -1.0;
     Particle_Volume_Row v = particle_volume_at(params.volume);
-    Particle_Grid_Row g = particle_grid_row_at(v.grid);
+    Field_Grid g = particle_grid_row_at(v.grid);
     float3 lo = g.corner, hi = g.corner + float3(g.cells) * g.cell_size;
     float3 inverse = 1.0 / select(abs(ray) > 1e-12, ray, float3(1e-12));
     float3 a = (lo - origin) * inverse, b = (hi - origin) * inverse;
     float3 enter = min(a, b), leave = max(a, b);
     float t0 = max(max(enter.x, max(enter.y, enter.z)), near), t1 = min(min(leave.x, min(leave.y, leave.z)), far);
     if (!(t1 > t0)) discard;
-    uint copy = particle_grid_copy(g);
+    uint copy = field_grid_copy(g);
     uint steps = min(uint(ceil((t1 - t0) * metres / g.cell_size)), VOLUME_STEPS);
     float step = (t1 - t0) / float(max(steps, 1u));
     float ds = step * metres;
     float sun_phase = media_phase(dot(eye_ray, frame.sun_direction.xyz), v.anisotropy);
     for (uint s = 0u; s < steps && through > 0.01; s++) {
         float3 at = origin + ray * (t0 + (float(s) + jitter) * step);
-        Particle_Grid_Corners corners = particle_grid_corners(g, at);
-        float4 cell = particle_grid_sample_corners(g, copy, corners, 0u);
+        Field_Corners corners = field_grid_corners(g, at);
+        float4 cell = field_grid_sample_corners(g, copy, corners, 0u);
         float density = max(cell.x, 0.0) * v.density;
         float glow = max(cell.y, 0.0);
         // Where the cells around are empty the next one is passed over.

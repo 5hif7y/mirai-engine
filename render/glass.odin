@@ -84,7 +84,6 @@ ensure_glass_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	}
 	// Only what refracts reads the scene from a copy (glass_shade).
 	if refracts && !scene_copy_target(r, t) {return false}
-	if !target(r, nil, &t.glass_points, (t.full_width + 1) / 2, (t.full_height + 1) / 2, .RGBA16_Float, {.Sampled, .Storage}, "glass points", shared = true) {return false}
 	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
 }
 
@@ -103,8 +102,7 @@ glass_textures :: proc(t: ^Targets) -> (all: [GLASS_LAYERS_MAX * 7 + 1]rhi.Textu
 destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
 	for tex in glass_textures(t) {if tex != 0 {rhi.texture_destroy(r.device, tex)}}
 	t.glass, t.glass_zbuffer = {}, 0
-	if t.glass_points != 0 {shared_target_release(r, t.glass_points)}
-	t.glass_points = 0
+	t.glass_count = 0
 	// The view that distorts keeps it.
 	if t.scene_copy != 0 && t.distortion == 0 {
 		shared_target_release(r, t.scene_copy)
@@ -221,7 +219,6 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		p.draw_glass ||= in_layers
 		p.glass_refracts ||= entry.glass
 		p.glass_material_layers ||= in_layers && entry.layered
-		p.forward_additive ||= entry.additive
 		p.glass_rough ||= entry.glass && !entry.glass_smooth
 		blends ||= in_layers && entry.lit_blend
 	}
@@ -439,14 +436,10 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	if !translucent_draws_record(p) {return}
 	s := &r.scene
 	#assert((RUN_COMMANDS * asset.MESH_MAX_SLOTS + 1) * 3 <= rhi.MAX_RENDER_PASS_COMMANDS)
-	write_reactive := p.forward_additive || p.blended || t.reactive_discard == 0
-	pass := rhi.Render_Pass_Desc{color_count = 2, name = "translucent forward", area = {t.width, t.height}}
+	pass := rhi.Render_Pass_Desc{color_count = 3, name = "translucent forward", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.display, load = .Load, store = .Store}
-	if write_reactive {
-		pass.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
-	} else {
-		pass.colors[1] = {texture = t.reactive_discard, load = .Dont_Care, store = .Dont_Care}
-	}
+	pass.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
+	pass.colors[2] = {texture = t.composition, load = .Load, store = .Store}
 	pass.depth = {texture = t.depth, load = .Load, store = .Store}
 	if s.light_grid_dirty {
 		light_grid_record(r, cmd)
@@ -493,10 +486,8 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	behind := near_layer != 0
 	cluster_draws_bind(r, cmd)
 	rhi.cmd_begin_render_pass(cmd, &pass)
-	if write_reactive {
-		pass.colors[1].load = .Load
-		p.blended = true
-	}
+	pass.colors[1].load = .Load
+	p.blended = true
 	commands := 0
 	run: Translucent_Run
 	for entry, k in p.translucent {
@@ -566,6 +557,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		// from a copy and writes over its own pixels: its own light (glass_light.comp, with
 		// the maps of the view), then what it lets through.
 		glass_layer_bind(p, k)
+		rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.composition)
 		params.layer = u32(k)
 		rhi.cmd_timestamp(cmd, "glass points")
 		rhi.cmd_bind_pipeline(cmd, points)

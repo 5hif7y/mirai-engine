@@ -31,6 +31,15 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> layer_specular : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // rgb F0, a F90
+[[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] [[vk::image_format("rg8")]] RWTexture2D<float2> composition : register(MIRAI_REGISTER(u, SLOT_DIRECT_BLOCKERS), space0);
+
+// Red follows all coverage back to front. Only the nearest sheet can
+// supply motion, and only in proportion to its own visible contribution.
+void glass_coverage(int2 p, float covered, bool sheet = false) {
+    float weight = saturate(covered);
+    float total = lerp(composition[p].r, 1.0, weight);
+    composition[p] = float2(total, sheet && params.layer == 0u ? weight : 0.0);
+}
 
 // Whether glass_light.comp composes the layer over what is behind it at a
 // pixel of a surface of material m: one that lets nothing through, outside a

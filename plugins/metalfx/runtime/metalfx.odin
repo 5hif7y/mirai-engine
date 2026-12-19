@@ -6,41 +6,35 @@ import render "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
 
-// Apple's MetalFX temporal scaler as a technique of antialiasing
-// (Graphics_Settings.antialiasing), a service of macOS: while the setting
-// names it, the views of the window are drawn with a pipeline whose one pass,
-// in place of the Resolve stage, hands the image, depth, motion and blended
-// coverage of the view to the scaler of the system, which reconstructs it at
-// the size it is shown at from the frames before, as the TAA does. Elsewhere,
-// and where the device has no temporal scaler, it offers nothing and the views
-// keep the TAA. MIRAI_METALFX=0 stops the offer, to compare on one machine.
-
+// MetalFX reconstructs each window view from its own color, depth, motion and coverage.
+// MIRAI_METALFX=0 disables the offer for comparisons on one machine.
 METALFX_NAME :: "metalfx"
 METALFX_LABEL :: "MetalFX"
 
-// The scalers of a view the frames in flight may still read: one made for
-// another size is released this many frames after the last that used it.
-METALFX_RETIRED :: 3
-
 @(storage,life="host")
 Metalfx_Runtime :: struct {
-    checked,supported:bool, // the device was asked whether it has a temporal scaler
-    device:rawptr,          // the native device of the renderer (MTLDevice)
+    checked,supported:bool,
+    device:rawptr, // MTLDevice
+    views:[render.VIEW_CAPACITY]Metalfx_View,
+}
+
+// The scaler retains the history internally, even when every input texture is shared.
+Metalfx_View :: struct {
     scaler:Metalfx_Scaler,
-    retired:[METALFX_RETIRED]Metalfx_Scaler, // made for an earlier size, released in turn
-    problem:[128]u8,        // why the scaler could not be made
+    retired:[render.MAX_FRAMES_IN_FLIGHT]struct {handle:rawptr,release_frame:u64},
+    next_frame:u64, // after the last attempt, including one that failed
+    encoded:bool,
+    light_scale:f32, // render units per nit of the image retained by the scaler
 }
 
-// A scaler of the system and the sizes it was made for.
 Metalfx_Scaler :: struct {
-    handle:rawptr,          // the MTLFXTemporalScaler; nil: none
-    input,output:[2]u32,    // of its input textures, as allocated, and of its output
-    content_min:f32,        // of the input, the least share it takes drawn (dynamic resolution)
-    reactive:bool,          // it takes the blended coverage as its reactive mask
+    handle:rawptr,       // MTLFXTemporalScaler
+    input,output:[2]u32, // texture sizes
+    content_min:f32,     // least share of each input dimension requested
+    least,most:f32,      // supported output / content ratios for this scaler
+    reactive:bool,
 }
 
-// Offers MetalFX in each frame the device has its temporal scaler, and while
-// the graphics settings name it draws the views of the window with its pipeline.
 @(step="render",loops="game editor",after="render_sync")
 metalfx_render :: proc(state:^Metalfx_Runtime,graphics:render.Graphics_Settings,app:^host.App) {
     if app.renderer==nil {return}
@@ -50,120 +44,141 @@ metalfx_render :: proc(state:^Metalfx_Runtime,graphics:render.Graphics_Settings,
         state.supported=!metalfx_switched_off() && metalfx_supported(state.device)
     }
     if !state.supported {return}
+    metalfx_collect(state,render.renderer_frame_number(app.renderer))
     render.antialiasing_offer(app.renderer,METALFX_NAME,METALFX_LABEL)
     technique:=graphics.antialiasing
     if base.text_get(technique[:])!=METALFX_NAME {return}
-    handle,_:=render.pipeline(app.renderer,metalfx_pipeline(state))
-    if handle!=0 {render.pipeline_main(app.renderer,handle)}
+    passes:=[?]render.Render_Pass_Desc{metalfx_pass(state)}
+    render.resolve(app.renderer,{passes=passes[:]})
+}
+
+// Collection runs before frame_begin waits for the reuse of its slot. Leave a
+// complete ring after the last use, even when the view or the technique goes away.
+@(private)
+metalfx_collect :: proc(state:^Metalfx_Runtime,frame:u64) {
+    for &view in state.views {
+        for &old in view.retired {
+            if old.handle!=nil && frame>=old.release_frame {
+                metalfx_native_release(old.handle)
+                old={}
+            }
+        }
+        if view.next_frame!=0 && frame>=view.next_frame+render.MAX_FRAMES_IN_FLIGHT {
+            if view.scaler.handle!=nil {metalfx_native_release(view.scaler.handle)}
+            view={}
+        }
+    }
 }
 
 @(step="release")
 metalfx_release :: proc(state:^Metalfx_Runtime) {
     if state==nil {return}
-    metalfx_scaler_release(&state.scaler)
-    for &old in state.retired {metalfx_scaler_release(&old)}
-}
-
-Use :: render.Render_Use
-
-// The standard Full pipeline with the scaler in place of the Resolve stage.
-metalfx_pipeline :: proc(state:^Metalfx_Runtime) -> render.Render_Pipeline_Desc {
-    @(static,rodata) uses:=[?]Use{{.Display,.Read,false},{.Depth,.Read,false},{.Motion,.Read,false},{.Reactive,.Read,false},{.Taa,.Write,false}}
-    passes:=make([dynamic]render.Render_Pass_Desc,context.temp_allocator)
-    for pass in render.standard_pipeline_passes(.Full) {
-        if pass.stage!=.Resolve {append(&passes,pass);continue}
-        append(&passes,render.Render_Pass_Desc{stage=.Custom,name="metalfx temporal",uses=uses[:],record=metalfx_record,user=state})
+    for view in state.views {
+        if view.scaler.handle!=nil {metalfx_native_release(view.scaler.handle)}
+        for old in view.retired {if old.handle!=nil {metalfx_native_release(old.handle)}}
     }
-    return {passes=passes[:],jitter=.Upscale}
+    state^={}
 }
 
-// What the scaler of a frame takes: its sizes and where its inputs and output
-// are, as the pass knows them.
+metalfx_pass :: proc(state:^Metalfx_Runtime) -> render.Render_Pass_Desc {
+    @(static,rodata) uses:=[?]render.Render_Use{
+        {.Display,.Read,false},{.Depth,.Read,false},{.Motion,.Read,false},
+        {.Reactive,.Read,false},{.Taa,.Write,false},
+    }
+    return {stage=.Custom,name="metalfx temporal",uses=uses[:],record=metalfx_record,user=state}
+}
+
 Metalfx_Frame :: struct {
-    input,content,output:[2]u32, // the input textures as allocated, what of them the frame drew, the output
-    content_min:f32,             // the least share of the input a frame of this view draws
-    motion_scale:[2]f32,         // takes the motion of the G-buffer, an offset in UV of what is drawn, to pixels of it
-    jitter:[2]f32,               // the offset of the projection in pixels, x right and y down, as the scaler takes it
-    reset:bool,                  // the history holds nothing of this view
+    input,content,output:[2]u32, // allocated input, drawn region, resolved image
+    content_min:f32,
+    motion_scale:[2]f32, // previous minus current UV to pixels of the drawn region
+    jitter:[2]f32,       // projection offset in pixels, x right and y down
+    reset:bool,
 }
 
-// The frame of a pass: the scaler reads the motion of the G-buffer, an offset
-// in UV of what is drawn toward where the pixel was, as pixels of it, and the
-// jitter as the pass has it.
-metalfx_frame :: proc(s:^render.Pass) -> Metalfx_Frame {
-    input:=[2]u32{max(s.target_width,s.width),max(s.target_height,s.height)}
+metalfx_frame :: proc(s:^render.Pass,view:^Metalfx_View) -> Metalfx_Frame {
     content:=[2]u32{s.width,s.height}
     return {
-        input=input,content=content,output={s.output_width,s.output_height},
+        input={max(s.target_width,s.width),max(s.target_height,s.height)},
+        content=content,output={s.output_width,s.output_height},
         content_min=s.target_scale_min if s.target_scale_min>0 else 1,
         motion_scale={f32(content.x),f32(content.y)},
         jitter={s.jitter.x,s.jitter.y},
-        reset=!s.history,
+        reset=!s.history || !view.encoded || view.next_frame!=s.frame || view.light_scale!=s.light_scale,
     }
 }
 
-// Whether a scaler made for one frame serves another: the same input and
-// output, and a least share of the input it takes no greater.
 metalfx_fits :: proc "contextless" (scaler:Metalfx_Scaler,frame:Metalfx_Frame) -> bool {
-    return scaler.handle!=nil && scaler.input==frame.input && scaler.output==frame.output && scaler.content_min<=frame.content_min
+    return scaler.handle!=nil && scaler.input==frame.input && scaler.output==frame.output &&
+        scaler.content_min<=frame.content_min
 }
 
-// The input content scales a scaler is made for, as MetalFX counts them, output
-// over input drawn: the least when the frame draws all its input, the most
-// when it draws the least share of it; false when the system takes no such
-// scale (between supported_min and supported_max, 0 where the system does not say).
+// Intersect the requested range with the device's range. A dynamic view may
+// draw content outside this intersection, which must never reach the encoder.
 metalfx_content_scales :: proc "contextless" (frame:Metalfx_Frame,supported_min,supported_max:f32) -> (least,most:f32,ok:bool) {
-    if frame.input.x==0 || frame.input.y==0 || frame.output.x==0 || frame.output.y==0 {return}
+    if frame.input.x==0 || frame.input.y==0 || !(frame.content_min>0 && frame.content_min<=1) {return}
     least=min(f32(frame.output.x)/f32(frame.input.x),f32(frame.output.y)/f32(frame.input.y))
-    most=max(f32(frame.output.x)/f32(frame.input.x),f32(frame.output.y)/f32(frame.input.y))/clamp(frame.content_min,0.01,1)
-    if least<1-1e-3 {return}
-    least=max(least,1)
+    if least<1 {return}
+    // Width and height round independently to whole pixels.
+    x:=max(u32(f32(frame.input.x)*frame.content_min+0.5),1)
+    y:=max(u32(f32(frame.input.y)*frame.content_min+0.5),1)
+    most=max(f32(frame.output.x)/f32(x),f32(frame.output.y)/f32(y))
     if supported_min>0 {least=max(least,supported_min)}
-    if supported_max>0 {
-        if least>supported_max+1e-3 {return}
-        most=min(most,supported_max)
+    if supported_max>0 {most=min(most,supported_max)}
+    return least,most,least<=most
+}
+
+@(private)
+metalfx_accepts :: proc "contextless" (scaler:Metalfx_Scaler,frame:Metalfx_Frame) -> bool {
+    for size,i in frame.content {
+        if size==0 || size>scaler.input[i] {return false}
+        scale:=f32(scaler.output[i])/f32(size)
+        if !(scale>=scaler.least && scale<=scaler.most) {return false}
     }
-    return least,max(most,least),true
+    return true
 }
 
 @(private)
 metalfx_record :: proc(s:^render.Pass,user:rawptr) {
     state:=cast(^Metalfx_Runtime)user
-    frame:=metalfx_frame(s)
-    // Each frame the retired scalers age by one, and the oldest goes.
-    metalfx_scaler_release(&state.retired[METALFX_RETIRED-1])
-    copy(state.retired[1:],state.retired[:METALFX_RETIRED-1])
-    state.retired[0]={}
-    if !metalfx_fits(state.scaler,frame) {
-        state.retired[0],state.scaler=state.scaler,{}
-        made,problem:=metalfx_scaler_make(state.device,frame)
-        if made.handle==nil {
-            // The views keep the TAA from the next frame on, and the log says why.
-            base.text_set(state.problem[:],problem)
-            log.errorf("metalfx: %s",problem)
-            state.supported=false
+    if s.view_index<0 || s.view_index>=len(state.views) {return}
+    view:=&state.views[s.view_index]
+    if view.next_frame>s.frame {return}
+    frame:=metalfx_frame(s,view)
+    consecutive:=view.next_frame==s.frame
+    view.next_frame,view.encoded=s.frame+1,false
+    if !metalfx_fits(view.scaler,frame) {
+        old:=view.scaler
+        if old.handle!=nil {
+            view.retired[s.frame%render.MAX_FRAMES_IN_FLIGHT]={old.handle,s.frame+render.MAX_FRAMES_IN_FLIGHT}
+        } else if consecutive && old.input==frame.input && old.output==frame.output && old.content_min==frame.content_min {
+            // The same descriptor failed. Retry on resize or when the view returns.
             return
         }
-        state.scaler=made
+        made,problem:=metalfx_scaler_make(state.device,frame)
+        if made.handle==nil {
+            view.scaler={input=frame.input,output=frame.output,content_min=frame.content_min}
+            log.warnf("metalfx view %d: %s",s.view_index,problem)
+            return
+        }
+        view.scaler=made
+        frame.reset=true
     }
-    color,depth,motion:=render.pass_native_texture(s,.Display),render.pass_native_texture(s,.Depth),render.pass_native_texture(s,.Motion)
-    reactive:=render.pass_native_texture(s,.Reactive) if state.scaler.reactive else nil
+    if !metalfx_accepts(view.scaler,frame) {return}
+    color:=render.pass_native_texture(s,.Display)
+    depth:=render.pass_native_texture(s,.Depth)
+    motion:=render.pass_native_texture(s,.Motion)
+    reactive:=render.pass_native_texture(s,.Reactive) if view.scaler.reactive else nil
     output:=render.pass_native_texture(s,.Taa)
-    if color==nil || depth==nil || motion==nil || output==nil {return}
+    if color==nil || depth==nil || motion==nil || output==nil || (view.scaler.reactive && reactive==nil) {return}
     command:=render.pass_native(s)
     if command==nil {return}
-    metalfx_encode(state.scaler,frame,command,{color,depth,motion,reactive,output})
+    metalfx_encode(view.scaler,frame,command,{color,depth,motion,reactive,output})
+    view.encoded,view.light_scale=true,s.light_scale
+    render.pass_resolved(s)
 }
 
-// The native textures a frame of the scaler reads and writes.
 Metalfx_Textures :: struct {color,depth,motion,reactive,output:rawptr}
 
-// MIRAI_METALFX=0: the plugin offers nothing.
 @(private)
 metalfx_switched_off :: proc() -> bool {return os.get_env("MIRAI_METALFX",context.temp_allocator)=="0"}
-
-@(private)
-metalfx_scaler_release :: proc(scaler:^Metalfx_Scaler) {
-    if scaler.handle!=nil {metalfx_native_release(scaler.handle)}
-    scaler^={}
-}

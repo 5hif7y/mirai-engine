@@ -347,10 +347,10 @@ Pipeline_Id :: enum {
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
 	Direct_Classify, // the classes of the tiles of the pixels of a view for direct_filter (direct_classify.comp)
 	Dynamic_Lights, // the grid of the lights extensions write on the GPU (dynamic_lights.comp)
-	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
+	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter, Shade,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Composite, Subsurface, Taa, Hiz,
+	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Composite, Subsurface, Temporal_Sheet, Temporal_Mask, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
@@ -364,6 +364,8 @@ Pipeline_Id :: enum {
 	Visibility_Clip, Visibility_Two_Sided_Clip, Visibility_Tested_Clip, Visibility_Tested_Two_Sided_Clip,
 	Program_Depth, Program_Depth_Plain, Program_Depth_Layers, // the depth of the Surface program of each pixel, which its resolve tests, in the pass of each Resolve*
 	Resolve, Resolve_Plain, Resolve_Layers, // the G-buffer from the visibility target: with the reflectance target, without it, with the layers target
+	Resolve_Sparse, // only the draw of rows without a Surface program writes layers
+	Program_Depth_Compact, Resolve_Compact, Resolve_Nested_Compact,
 	Resolve_Nested, Resolve_Nested_Plain, Resolve_Nested_Layers, // the same of the nested views of a view
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Program, Ui_Program_World, Ui_Thumbnail, Ui_Thumbnail_World,
@@ -484,7 +486,7 @@ Targets :: struct {
 	direct_scale:            u32, // the pixels across a point of the direct targets
 	direct_tiles:            rhi.Buffer, // the tiles of points the passes of the direct light take after direct_maps.comp (DIRECT_TILES_REGIONS)
 	reactive:                rhi.Texture, // the share of each pixel the Blend stage and additive materials drew over: TAA keeps less of its history there
-	reactive_discard:        rhi.Texture, // discard attachment for translucent_forward when nothing writes reactive
+	composition:             rhi.Texture, // RG8, total coverage and the nearest sheet's share
 	reactive_drawn:          bool,        // reactive was drawn in since it was last cleared
 	aerial:                  rhi.Texture, // the aerial perspective of an atmosphere (air.odin), made when the sky first is one
 	aerial_key:              Air_Aerial_Key, // what it was computed for
@@ -617,12 +619,13 @@ View_State :: struct {
 	pipeline:Render_Pipeline_Handle, // the one it was last drawn with
 	resources:[CUSTOM_RESOURCE_CAPACITY]View_Resource, // of that pipeline
 	resources_size:[6]u32, // the sizes of the targets the resources were made for
-	resources_made:bool, // some resource of that pipeline was made in this frame: those with history hold nothing of the frame before
+	resources_ready, resources_generate:bool,
 	resources_frames:u32, // the frames drawn since its resources hold a history
 	extension_textures:[EXTENSION_TEXTURE_CAPACITY]Extension_Texture, // of pass_texture_shape
 	prev_view_proj:Mat4, // from prev_eye, as Gpu_Frame.prev_view_proj
 	prev_eye:Vec3,
 	prev_jitter:Vec2,
+	prev_slot:u8, // the local view of the previous camera
 	prev_resolution:Vec2, // what the frame before drew of the targets at the internal resolution, pixels
 	has_previous:bool,
 	generated:bool, // the frame being recorded generated the image shown before its own (Targets.generated)
@@ -785,6 +788,9 @@ Renderer :: struct {
 	shadow_receivers: rhi.Buffer, // what the receivers of the view being drawn read of its sun levels (abi.SHADOW_RECEIVER_WORDS, shadow_receivers_record)
 	nodes:           [FRAME_NODE_CAPACITY]Frame_Node, // what extensions record in the next frame (frame_node)
 	node_count:      int,
+	node_stages:     bit_set[Frame_Stage],
+	node_uses:       bit_set[Render_Resource],
+	lit_writes:      bit_set[Render_Resource],
 	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
 	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
@@ -813,6 +819,7 @@ Renderer :: struct {
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
 	gbuffer_asked:   bit_set[Gbuffer_Target], // of frame_gbuffer_mesh for the next frame
+	layers_format:   rhi.Format, // shared by all views, promoted at most once within a world
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
 	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
@@ -1133,7 +1140,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)
 	compute(list, r, .Direct_Points, .Direct_Points_Comp)
 	compute(list, r, .Direct_Spread, .Direct_Spread_Comp)
-	traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
+	compute(list, r, .Direct_Filter, .Direct_Filter_Comp)
+	compute(list, r, .Shade, .Direct_Filter_Shade_Comp)
 	traced(list, r, .Ddgi_Trace, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp)
 	traced(list, r, .Ddgi_Light, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp)
 	traced(list, r, .Ground_Bake, .Ground_Bake_Comp, .Ground_Bake_Hw_Comp)
@@ -1196,9 +1204,12 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	layered := gbuffer
 	layered.fragment, layered.name = &r.shader_codes[.Vis_Resolve_Layers_Frag], "resolve with layers"
 	layered.color_formats[6], layered.color_count = .RGBA32_Uint, 7
+	compact := layered
+	compact.color_formats[6], compact.name = .R32_Uint, "resolve with compact layers"
 	// The program depth is drawn first in the pass of the resolve, into none of its targets.
 	Classify :: struct {id: Pipeline_Id, desc: ^rhi.Graphics_Pipeline_Desc}
-	for classify in ([]Classify{{.Program_Depth, &gbuffer}, {.Program_Depth_Plain, &plain}, {.Program_Depth_Layers, &layered}}) {
+	for classify in ([]Classify{{.Program_Depth, &gbuffer}, {.Program_Depth_Plain, &plain},
+	                           {.Program_Depth_Layers, &layered}, {.Program_Depth_Compact, &compact}}) {
 		desc := gbuffer_ids(classify.desc^, ids)
 		desc.vertex, desc.fragment, desc.name = &r.shader_codes[.Fullscreen_Vert], &r.shader_codes[.Vis_Classify_Frag], "program depth"
 		desc.depth_write, desc.depth_compare = true, .Always
@@ -1208,11 +1219,17 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	graphics(list, r, .Resolve, gbuffer_ids(gbuffer, ids))
 	graphics(list, r, .Resolve_Plain, gbuffer_ids(plain, ids))
 	graphics(list, r, .Resolve_Layers, gbuffer_ids(layered, ids))
+	graphics(list, r, .Resolve_Compact, gbuffer_ids(compact, ids))
+	sparse := gbuffer
+	sparse.fragment, sparse.name = &r.shader_codes[.Vis_Resolve_Sparse_Frag], "resolve with sparse layers"
+	graphics(list, r, .Resolve_Sparse, gbuffer_ids(sparse, ids))
 	for &desc in ([]^rhi.Graphics_Pipeline_Desc{&gbuffer, &plain, &layered}) {desc.fragment_constants = {VIS_RESOLVE_FRAG_NESTED}}
 	gbuffer.name, plain.name, layered.name = "resolve of a nested view", "resolve of a nested view, without reflectance", "resolve of a nested view, with layers"
 	graphics(list, r, .Resolve_Nested, gbuffer_ids(gbuffer, ids))
 	graphics(list, r, .Resolve_Nested_Plain, gbuffer_ids(plain, ids))
 	graphics(list, r, .Resolve_Nested_Layers, gbuffer_ids(layered, ids))
+	compact.fragment_constants, compact.name = layered.fragment_constants, "nested resolve with compact layers"
+	graphics(list, r, .Resolve_Nested_Compact, gbuffer_ids(compact, ids))
 	graphics(list, r, .Nested_Prime, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Always, name = "nested view pixels",
@@ -1239,7 +1256,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	})
 	translucent := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
-		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm}, color_count = 2, blend = {0 = .Multiply, 1 = .Additive},
+		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm, 2 = .RG8_Unorm}, color_count = 3,
+		blend = {0 = .Multiply, 1 = .Additive, 2 = .Premultiplied},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal,
 		cull = .None, name = "translucent",
 	}
@@ -1250,7 +1268,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	// compiles no lighting for its additive blends. Overflow glass emits zero
 	// alpha, so the target adds its light too.
 	translucent.fragment = &r.shader_codes[.Translucent_Frag]
-	translucent.blend = {0 = .Premultiplied, 1 = .Additive}
+	translucent.blend = {0 = .Premultiplied, 1 = .Additive, 2 = .Premultiplied}
 	graphics(list, r, .Translucent, translucent)
 	overflow := translucent
 	overflow.fragment_constants, overflow.name = {TRANSLUCENT_FRAG_LIT}, "glass overflow"
@@ -1288,6 +1306,15 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Shadow_Receivers, .Shadow_Receivers_Comp)
 	compute(list, r, .Shadow_Maps, .Shadow_Maps_Comp)
 	compute(list, r, .Shadow_Clusters, .Shadow_Clusters_Comp)
+	graphics(list, r, .Temporal_Sheet, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Temporal_Sheet_Frag],
+		color_formats = {0 = .RG16_Float}, color_count = 1, depth_format = .D32_Float,
+		depth_test = true, depth_write = true, depth_compare = .Always, name = "temporal sheet",
+	})
+	graphics(list, r, .Temporal_Mask, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Temporal_Mask_Frag],
+		color_formats = {0 = .R8_Unorm}, color_count = 1, blend = {0 = .Premultiplied}, name = "temporal mask",
+	})
 	graphics(list, r, .Tonemap, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Tonemap_Frag],
 		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, name = "tonemap",
@@ -1762,7 +1789,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 		return .Glass, true
 	case .Decal, .Decal_Emissive:
 		return .Decals, true
-	case .Resolve_Nested, .Resolve_Nested_Plain, .Resolve_Nested_Layers, .Nested_Prime, .Nested_Reflectance:
+	case .Resolve_Nested, .Resolve_Nested_Plain, .Resolve_Nested_Layers, .Resolve_Nested_Compact, .Nested_Prime, .Nested_Reflectance:
 		return .Nested, true
 	case .Distortion:
 		return .Distortion, true
@@ -1927,12 +1954,15 @@ pipeline_unlisted :: proc(r: ^Renderer, target: ^rhi.Pipeline) {
 @(private)
 resolve_decals_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build) -> bool {
 	s := &r.scene
+	compact := layers_compact(r)
 	pipelines_list(r, list)
 	for item in list.items[:list.count] {
 		#partial switch item.id {
 		case .Resolve_Plain:
 		case .Resolve:        if len(s.reflective) == 0 && len(s.batch.reflective) == 0 {continue}
-		case .Resolve_Layers: if !scene_layered(s) {continue}
+		case .Resolve_Layers:  if compact || !scene_layered(s) {continue}
+		case .Resolve_Compact: if !compact {continue}
+		case .Resolve_Sparse: if s.active_layered_program || !scene_layered(s) {continue}
 		case:                 continue
 		}
 		target := pipeline_slot(r, item.id, .Any, {VIS_RESOLVE_FRAG_DECALS}) if item.target == &r.pipelines[item.id] else nil
@@ -1941,6 +1971,7 @@ resolve_decals_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dyna
 		graphics, _ := pipeline_desc(r, item, v.constants)
 		if _, error := append(builds, Pipeline_Build{target = target, graphics = graphics, cost = pipeline_cost(graphics, {})}); error != nil {return false}
 		v.state = .Asked
+		if item.id == .Resolve_Sparse {continue}
 		for program in renderer_programs(r) {
 			if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 			entry, found := program_graphics_entry(r, target, program.id)
@@ -2037,11 +2068,15 @@ renderer_shaders_idle :: proc(r: ^Renderer) -> (idle: [Shader_Id]bool) {
 	list: Pipeline_List
 	pipelines_list(r, &list)
 	busy: [Shader_Id]bool
-	running :: proc(r: ^Renderer, pipeline: rhi.Pipeline, rays: Pipeline_Rays) -> bool {
-		return pipeline != 0 && !(rays == .Software && r.hardware_rt) && !(rays == .Hardware && !r.hardware_rt)
+	// A keyed variant can draw while the generic pipeline is still queued.
+	variants: [Pipeline_Id]bit_set[Pipeline_Rays]
+	for v in r.variants[:r.variant_count] {
+		if v.pipeline != 0 {variants[v.id] += {v.rays}}
 	}
+	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
 	for item in list.items[:list.count] {
-		used := item.target != nil && running(r, item.target^, item.rays)
+		made := item.target != nil && item.target^ != 0 || pipeline_item_rays(r, item) in variants[item.id]
+		used := made && (item.rays == .Any || item.rays == tracer)
 		for id in item.shaders {
 			if used {busy[id] = true} else {idle[id] = true}
 		}
@@ -2054,7 +2089,7 @@ renderer_shaders_idle :: proc(r: ^Renderer) -> (idle: [Shader_Id]bool) {
 @(private)
 pipeline_uses_clip_distance :: proc(id:Pipeline_Id)->bool {
     #partial switch id {
-    case .Visibility_Clip,.Visibility_Two_Sided_Clip,.Visibility_Tested_Clip,.Visibility_Tested_Two_Sided_Clip,.Resolve_Nested,.Resolve_Nested_Plain,.Resolve_Nested_Layers,.Nested_Prime,.Nested_Reflectance: return true
+    case .Visibility_Clip,.Visibility_Two_Sided_Clip,.Visibility_Tested_Clip,.Visibility_Tested_Two_Sided_Clip,.Resolve_Nested,.Resolve_Nested_Plain,.Resolve_Nested_Layers,.Resolve_Nested_Compact,.Nested_Prime,.Nested_Reflectance: return true
     }
     return false
 }
@@ -2173,15 +2208,13 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	layers := old.glass_layers != settings.glass_layers
 	resolution := old.resolution != settings.resolution || old.render_scale != settings.render_scale
 	// The targets of a pass turned off go.
-	uncontacted := old.contact_occlusion && !settings.contact_occlusion
 	unscattered := old.subsurface && !settings.subsurface
 	// Targets a frame in flight may still read.
-	if layers || resolution || uncontacted || unscattered {rhi.device_wait_idle(r.device)}
+	if layers || resolution || unscattered {rhi.device_wait_idle(r.device)}
 	for view in views_all(r) {
 		t := &view.targets
 		if traced {t.taa_valid = false}
 		if layers {destroy_glass_targets(r, t)}
-		if uncontacted {destroy_gi_targets(r, t)}
 		if unscattered {shared_targets_release(r, t.subsurface[:])}
 	}
 	if hardware != r.hardware_rt {
@@ -2276,7 +2309,7 @@ TARGET_TEXTURES :: 32
 targets_textures :: proc(t: ^Targets) -> (all: [TARGET_TEXTURES]rhi.Texture) {
 	fixed := [?]rhi.Texture{
 		t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.ldr, t.generated,
-		t.highlight, t.highlight_depth, t.highlight_filtered, t.gi_given, t.reactive, t.reactive_discard, t.aerial, t.ui_blur[0], t.ui_blur[1],
+		t.highlight, t.highlight_depth, t.highlight_filtered, t.gi_given, t.reactive, t.aerial, t.ui_blur[0], t.ui_blur[1],
 		t.shadow_atlas.depth,
 	}
 	#assert(len(fixed) + UI_LAYER_DEPTH_CAPACITY <= TARGET_TEXTURES)
@@ -2395,11 +2428,45 @@ ensure_surface_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	return target(r, nil, &t.surface, t.full_width, t.full_height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
 }
 
-// The seventh target of the G-buffer: the layers of the materials of each
-// pixel (gbuffer_layers_pack). It exists while a surface needs it.
+// The ordinary rows' sparse shader requires RGBA32. With a program writer,
+// all opaque draws use one attachment, including extension and nested draws.
+@(private)
+layers_fit_word :: proc "contextless" (r: ^Renderer) -> bool {
+	return r.scene.active_layered_program && !r.scene.active_wide_layers && .Layers not_in r.gbuffer_asked
+}
+
+// A program arriving in a scene asks ahead for just the layout it will draw.
+@(private)
+layers_compact :: proc "contextless" (r: ^Renderer) -> bool {
+	return r.layers_format != .RGBA32_Uint && layers_fit_word(r)
+}
+
+// Once promoted, keep the larger layout through visibility and material changes.
+// All views share one decision before the first of them records any draws.
+@(private)
+layers_prepare :: proc(r: ^Renderer, switched: bool) {
+	if r.layers_format == .Undefined {return}
+	compact := layers_fit_word(r)
+	if !switched && (r.layers_format == .RGBA32_Uint || compact) {return}
+	if .Layers not_in r.gbuffer_asked && !scene_layered(&r.scene) {
+		if !switched {return}
+	} else if compact == (r.layers_format == .R32_Uint) {return}
+	for view in views_all(r) {
+		if view.targets.layers == 0 {continue}
+		shared_target_release(r, view.targets.layers)
+		view.targets.layers = 0
+	}
+	r.layers_format = .Undefined
+}
+
 @(private)
 ensure_layers_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.layers, t.full_width, t.full_height, .RGBA32_Uint, {.Color_Target, .Sampled}, "material layers", shared = true)
+	if r.layers_format == .Undefined {
+		r.layers_format = .R32_Uint if layers_fit_word(r) else .RGBA32_Uint
+	}
+	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
+	if r.layers_format == .RGBA32_Uint {usage += {.Storage}}
+	return target(r, nil, &t.layers, t.full_width, t.full_height, r.layers_format, usage, "material layers", shared = true)
 }
 
 // A pipeline of the G-buffer with the target of the instance ids after its
@@ -2423,42 +2490,23 @@ ensure_rest_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	return target(r, nil, &t.rest, t.full_width, t.full_height, .RG32_Uint, {.Storage, .Sampled}, "rest", shared = true)
 }
 
-// The targets of the contact occlusion, which the next frame that needs them
-// makes again.
-@(private)
-destroy_gi_targets :: proc(r: ^Renderer, t: ^Targets) {
-	shared_targets_release(r, targets_frame(&t.contact_targets))
-	t.contact_scale = 0
-}
-
-@(private)
-destroy_direct_targets :: proc(r: ^Renderer, t: ^Targets) {
-	shared_targets_release(r, targets_frame(&t.direct_targets))
-	if t.direct_tiles != 0 {rhi.buffer_destroy(r.device, t.direct_tiles)}
-	t.direct_tiles = 0
-	t.direct_scale = 0
-}
-
-// The targets of the direct light of a view from samples (direct_samples.slang),
-// made again when the pixels across a point change.
+// The tile list follows the number of points. The full-size change mask
+// survives a change of scale, and is cleared on first allocation.
 @(private)
 ensure_direct_targets :: proc(r: ^Renderer, cmd: ^rhi.Command_List, t: ^Targets, scale: u32) -> bool {
-	if t.direct_points != 0 && t.direct_scale == scale {return transient_targets(r, t)}
-	if t.direct_points != 0 {
-		rhi.device_wait_idle(r.device)
-		destroy_direct_targets(r, t)
+	if t.direct_scale != scale && t.direct_tiles != 0 {
+		rhi.buffer_destroy(r.device, t.direct_tiles)
+		t.direct_tiles = 0
 	}
 	t.direct_scale = scale
 	width, height := (t.full_width + scale - 1) / scale, (t.full_height + scale - 1) / scale
-	ok := transient_targets(r, t)
-	ok &&= target(r, cmd, &t.direct_points, width, height, .RGBA16_Float, {.Sampled, .Storage}, "direct points", shared = true)
-	ok &&= target(r, cmd, &t.direct_marks, t.full_width, t.full_height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true)
+	if !target(r, cmd, &t.direct_marks, t.full_width, t.full_height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true) {return false}
 	if t.direct_tiles == 0 {
 		words := DIRECT_TILES_HEADER + DIRECT_TILES_REGIONS * direct_tile_count(width, height)
 		t.direct_tiles = rhi.buffer_create(r.device, {size = u64(words) * size_of(u32), usage = {.Storage, .Indirect}, name = "direct tiles"})
 		if t.direct_tiles == 0 {set_error(r, "direct tiles: %s", rhi.device_error(r.device)); return false}
 	}
-	return ok
+	return true
 }
 
 // The tiles of DIRECT_TILE points a side across points of the direct light.
@@ -2544,7 +2592,20 @@ views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32
 // frame lays them out.
 renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 	shown = r.views_span if r.views_span.x > 0 && r.views_span.y > 0 else {r.window_width, r.window_height}
-	return views_render_size(r.settings.resolution, shown, pixel_density(r), r.settings.render_scale), shown
+	t := &r.main.targets
+	if r.view_count == 1 {t = &r.views[0].targets}
+	if t.output_width == shown.x && t.output_height == shown.y && t.width > 0 && t.height > 0 {
+		return {t.width, t.height}, shown
+	}
+	// Before layout, or for tiles that span only part of the window, the
+	// span has no target of its own. All tiles draw the same share. A capture
+	// draws the full targets even while the controller remembers a smaller scale.
+	rendered = views_render_size(r.settings.resolution, shown, pixel_density(r), r.settings.render_scale)
+	if r.view_count > 1 && (t.width < t.full_width || t.height < t.full_height) {
+		scale := r.dynamic_resolution.scale
+		rendered = {render_extent(rendered.x, scale), render_extent(rendered.y, scale)}
+	}
+	return
 }
 
 @(private)
@@ -2597,26 +2658,21 @@ create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale, 
 scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	t := &v.targets
 	d := r.device
-	if t.taa[0] != 0 {return true}
+	if t.reactive != 0 && t.hiz[0] != 0 && t.hiz[1] != 0 {return true}
 	full :: proc(r: ^Renderer, t: ^Targets, texture: ^rhi.Texture, format: rhi.Format, usage: rhi.Texture_Usage, name: string) -> bool {
 		return target(r, nil, texture, t.full_width, t.full_height, format, usage, name, shared = true)
 	}
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
 	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
 	// sRGB keeps dark base colors free of banding in 8 bits; its alpha (metallic) stays linear.
-	ok &&= full(r, t, &t.visibility, .R32_Uint, attachment, "visibility")
 	ok &&= full(r, t, &t.program_depth, .D16_Unorm, {.Depth_Target, .Transient}, "program depth") // lives within the pass of the resolve
 	ok &&= full(r, t, &t.albedo, .RGBA8_Srgb, attachment, "gbuffer albedo")
 	ok &&= full(r, t, &t.normal, .RGBA16_Float, attachment, "gbuffer normal")
 	ok &&= full(r, t, &t.emission, .RGBA16_Float, attachment, "gbuffer emission")
 	ok &&= full(r, t, &t.motion, .RG16_Float, attachment, "gbuffer motion")
 	ok &&= full(r, t, &t.linear_depth, .R32_Float, attachment, "gbuffer depth")
-	ok &&= full(r, t, &t.direct, .RGBA16_Float, {.Sampled, .Storage}, "direct light")
 	ok &&= full(r, t, &t.display, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "display") // copied into scene_copy
 	if !ok {return false}
-	for i in 0 ..< 2 {t.taa[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .RGBA16_Float, usage = HISTORY_USAGE, name = "taa history"})}
-	for i in 0 ..< 2 {t.taa_frames[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .R16_Float, usage = HISTORY_USAGE, name = "taa frames"})}
-	t.taa_valid = false
 	// Level 0 covers the view in texels of 2x2 pixels, each level above it
 	// those of the one below, to a single texel (hiz.comp): levels of powers
 	// of two hold each of them.
@@ -2625,13 +2681,12 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	levels: u32 = 1
 	for (max(side.x, side.y) >> levels) > 0 && levels < rhi.MAX_TEXTURE_MIPS {levels += 1}
 	t.hiz_levels = levels
-	for i in 0 ..< 2 {t.hiz[i] = rhi.texture_create(d, {width = side.x, height = side.y, mip_levels = levels, format = .R32_Float, usage = {.Sampled, .Storage}, name = "depth pyramid"})}
+	for i in 0 ..< 2 {if t.hiz[i] != 0 {continue}; t.hiz[i] = rhi.texture_create(d, {width = side.x, height = side.y, mip_levels = levels, format = .R32_Float, usage = {.Sampled, .Storage}, name = "depth pyramid"})}
 	t.hiz_valid = false
-	t.reactive = rhi.texture_create(d, {width = t.full_width, height = t.full_height, format = .R8_Unorm, usage = attachment, name = "blended coverage"})
-	t.reactive_discard = rhi.texture_create(d, {width = t.full_width, height = t.full_height, format = .R8_Unorm, usage = {.Color_Target}, name = "blended coverage discard"})
+	if !target(r, nil, &t.reactive, t.full_width, t.full_height, .R8_Unorm, attachment + {.Storage}, "blended coverage") {return false}
 	t.needs_clear = true
 	v.has_previous = false
-	all := []rhi.Texture{t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.reactive, t.reactive_discard}
+	all := []rhi.Texture{t.hiz[0], t.hiz[1], t.reactive}
 	for tex in all {if tex == 0 {set_error(r, "render targets: %s", rhi.device_error(d)); return false}}
 	return true
 }
@@ -2642,7 +2697,7 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 @(private)
 main_scene_release :: proc(r: ^Renderer) {
 	t := &r.main.targets
-	if t.taa[0] == 0 && t.depth == 0 {return}
+	if t.depth == 0 {return}
 	kept := t^
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = 0, 0, {}, {}
 	destroy_targets(r, t)

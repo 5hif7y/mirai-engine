@@ -47,6 +47,10 @@ metalfx_scaler_make :: proc(device:rawptr,frame:Metalfx_Frame) -> (made:Metalfx_
         desc->setInputContentPropertiesEnabled(true)
         desc->setInputContentMinScale(least)
         desc->setInputContentMaxScale(most)
+    } else {
+        // A fixed-size scaler has no way to describe a smaller drawn region.
+        most=max(f32(frame.output.x)/f32(frame.input.x),f32(frame.output.y)/f32(frame.input.y))
+        if least>most {return {},"dynamic input content is unsupported"}
     }
     reactive:=metalfx_responds("setReactiveMaskTextureEnabled:")
     if reactive {
@@ -57,15 +61,21 @@ metalfx_scaler_make :: proc(device:rawptr,frame:Metalfx_Frame) -> (made:Metalfx_
     if scaler==nil {return {},fmt.tprintf("the device makes no temporal scaler of %dx%d to %dx%d",frame.input.x,frame.input.y,frame.output.x,frame.output.y)}
     base:=(^MFX.TemporalScalerBase)(scaler)
     base->setDepthReversed(true)
-    // The renderer's targets are sampled and drawn in, and the image it resolves to is written by compute too.
-    TARGETS :: MTL.TextureUsage{.ShaderRead,.ShaderWrite,.RenderTarget}
-    needs:=base->colorTextureUsage()+base->depthTextureUsage()+base->motionTextureUsage()+base->outputTextureUsage()
-    if reactive {needs+=base->reactiveTextureUsage()}
-    if needs-TARGETS!={} {
+    // Only Display and Taa have storage usage. The depth, motion and mask
+    // attachments have no ShaderWrite bit.
+    ATTACHMENT :: MTL.TextureUsage{.ShaderRead,.RenderTarget}
+    HISTORY :: MTL.TextureUsage{.ShaderRead,.ShaderWrite,.RenderTarget}
+    attachments:=base->depthTextureUsage()+base->motionTextureUsage()
+    if reactive {attachments+=base->reactiveTextureUsage()}
+    missing:=(attachments-ATTACHMENT)+((base->colorTextureUsage()+base->outputTextureUsage())-HISTORY)
+    if missing!={} {
         metalfx_native_release(scaler)
-        return {},fmt.tprintf("the scaler needs textures of usage %v",needs-TARGETS)
+        return {},fmt.tprintf("the scaler needs textures of usage %v",missing)
     }
-    return {handle=scaler,input=frame.input,output=frame.output,content_min=frame.content_min,reactive=reactive},""
+    return {
+        handle=scaler,input=frame.input,output=frame.output,content_min=frame.content_min,
+        least=least,most=most,reactive=reactive,
+    },""
 }
 
 // Records the scaler into the command buffer of the frame, no encoder open.

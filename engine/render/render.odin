@@ -532,6 +532,7 @@ Render_Sync :: struct {
     postprocess:View_Postprocess, // what the main view gave the renderer of its effects
     outline_styles:Outline_Styles, // the last ones applied
     graphics:Graphics_Settings, // the last ones applied
+    graphics_budget_ms:f32, // the cap's GPU budget before any measurement override
     graphics_applied:bool,
     paced:bool, // app.paced when they were applied: a window given later takes their pacing
     synced:bool,

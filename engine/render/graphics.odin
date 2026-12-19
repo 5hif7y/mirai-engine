@@ -469,13 +469,16 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
 @(step="render",loops="game editor",before="render_sync")
 graphics_apply :: proc(settings:core.Ref(Graphics_Settings),sync:^Render_Sync,app:^host.App) {
     graphics:=settings.ptr^
-    if sync.graphics_applied && sync.graphics==graphics && sync.paced==app.paced {return}
+    // Moving a window can change the VSync cap without changing its settings.
+    budget:=graphics_frame_budget(graphics,app)
+    if sync.graphics_applied && sync.graphics==graphics && sync.paced==app.paced &&
+       sync.graphics_budget_ms==budget {return}
     r:=app.renderer
     if r!=nil && rhi.device_info(r.device).type!=.CPU {
         before:=r.settings
         s:=graphics_render_settings(r.settings,graphics,rhi.device_info(r.device)^)
         // MIRAI_DYNRES=0: all of the targets, to compare on one machine.
-        s.frame_budget_ms=0 if os.get_env("MIRAI_DYNRES",context.temp_allocator)=="0" else graphics_frame_budget(graphics,app)
+        s.frame_budget_ms=0 if os.get_env("MIRAI_DYNRES",context.temp_allocator)=="0" else budget
         gpu.renderer_apply_settings(r,s)
         // Loaded textures keep the levels they were loaded with until they are loaded again.
         if app.assets!=nil && (r.settings.texture_max_size!=before.texture_max_size || r.settings.texture_pool_megabytes!=before.texture_pool_megabytes) {host.assets_textures_reload(app.assets,before)}
@@ -485,6 +488,6 @@ graphics_apply :: proc(settings:core.Ref(Graphics_Settings),sync:^Render_Sync,ap
         if app.device!=nil && pacing.vsync!=platform.pacing(app.platform).vsync {rhi.swapchain_set_vsync(app.device,pacing.vsync)}
         platform.set_pacing(app.platform,pacing)
     }
-    sync.graphics,sync.paced=graphics,app.paced
+    sync.graphics,sync.paced,sync.graphics_budget_ms=graphics,app.paced,budget
     sync.graphics_applied=true
 }

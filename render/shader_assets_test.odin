@@ -45,6 +45,10 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
     testing.expect(t,m==3 && lit[0]==.Glass_Layer && lit[2]==.Glass_Overflow)
     additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)})
     testing.expect(t,a==1 && additive[0]==.Translucent)
+    for expected,i in ([2]Pipeline_Id{.Resolve_Layers,.Resolve_Compact}) {
+        opaque,count:=row_stages({},i==1)
+        testing.expect(t,count==3 && opaque[2]==expected)
+    }
 }
 
 // The stages that count the cost of a frame are those of the frame with their

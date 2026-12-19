@@ -112,13 +112,6 @@ decals_order :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
-// The decal targets of a view while it draws decals: transient targets
-// (targets.odin), which take no memory of their own.
-@(private)
-decal_targets :: proc(r: ^Renderer, t: ^Targets, decals: bool) -> bool {
-	return !decals || transient_targets(r, t)
-}
-
 // The decal targets of the view: those it has, in the order of Decal_Target.
 @(private)
 decal_textures :: proc(p: ^Pass) -> (textures: [Decal_Target]rhi.Texture, targets: Decal_Targets) {

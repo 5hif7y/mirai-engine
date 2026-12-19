@@ -56,6 +56,7 @@ area_scene :: proc(f: ^Area_Fixture, lights: []Light_Desc, extra: []Instance_Des
 @(private)
 area_direct :: proc(t: ^testing.T, f: ^Area_Fixture, frames: int, reference: bool, pipeline: Render_Pipeline_Handle = 0) -> []Vec3 {
 	r := f.renderer
+	fixture_read_direct(r, pipeline)
 	size := int(r.main.targets.width * r.main.targets.height)
 	sum := make([]Vec3, size, context.temp_allocator)
 	texels := make([]f16, size * 4, context.temp_allocator)

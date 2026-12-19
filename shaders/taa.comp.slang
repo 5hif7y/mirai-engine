@@ -34,7 +34,7 @@ struct Params_Block {
     float reactive;      // 1: reactive holds where the Blend stage drew this frame
     float shadows;       // 1: direct_marks holds the marks of the direct light of this frame
     uint glass;          // the nearest glass layer was drawn this frame
-    float pad1;
+    uint composed;       // at least one transparent surface in the view
     float pad2;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -50,7 +50,7 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("r16f")]] RWTexture2D<float> out_frames : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 // 1 where a sample of the direct light of the pixel met what changed.
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> direct_marks : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
-[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> glass_normal : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+[[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] Texture2D<float4> composition : register(MIRAI_REGISTER(t, SLOT_DIRECT_BLOCKERS), space0);
 [[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
 
 // Output-pixel speed range over which accumulation transitions from still to fast motion.
@@ -71,7 +71,7 @@ float3 expand(float3 c) { return c / (max(1.0 - luminance(c), 1e-4) * frame.expo
 
 // Five bilinear taps approximating a 4x4 Catmull-Rom filter in compressed space,
 // clamped to the local tap range to prevent dark and bright ringing halos.
-float3 sample_catmull_rom(float2 uv, float2 size) {
+float3 sample_catmull_rom(float2 uv, float2 size, out float2 past) {
     float2 position = uv * size;
     float2 center = floor(position - 0.5) + 0.5;
     float2 f = position - center;
@@ -97,6 +97,7 @@ float3 sample_catmull_rom(float2 uv, float2 size) {
     float3 filtered = (s0 * k0 + s1 * k1 + s2 * k2 + s3 * k3 + s4 * k4) / (k0 + k1 + k2 + k3 + k4);
     float3 tap_min = min(min(min(s0, s1), min(s3, s4)), s2);
     float3 tap_max = max(max(max(s0, s1), max(s3, s4)), s2);
+    past = float2(to_ycocg(tap_min).x, to_ycocg(tap_max).x);
     return clamp(filtered, tap_min, tap_max);
 }
 
@@ -117,18 +118,15 @@ static const int TAA_HELD = int(MIRAI_GROUP_X) + 2;
 groupshared float4 held_samples[TAA_HELD * TAA_HELD];
 groupshared float3 held_motion[TAA_HELD * TAA_HELD];
 
-// The water grid recentres in whole cells as the camera moves. Its vertices
-// are not material points. Reproject the actual interface in world space,
-// independently of the mesh translation, opaque motion and sky behind it.
+#include "temporal.slang"
+
 float3 temporal_motion(int3 q, inout float depth) {
     if (params.glass != 0u) {
-        float sheet = glass_depth.Load(q).r;
-        if (sheet > 0.0 && (gbuffer_bits_unpack(glass_normal.Load(q)) & GBUFFER_GLASS_SHEET) != 0u) {
+        float sheet;
+        float2 motion;
+        if (temporal_sheet(q, sheet, motion)) {
             depth = sheet;
-            float2 uv = (float2(q.xy) + 0.5) * frame.inv_resolution;
-            float4 clip = view_clip_previous(position_from_depth(uv, sheet));
-            float2 before = clip.w > 1e-5 ? clip.xy / clip.w * float2(0.5, -0.5) + 0.5 : float2(-1.0);
-            return float3(before - uv + frame.jitter.xy * frame.inv_resolution, 1.0);
+            return float3(motion, 1.0);
         }
     }
     return float3(g_motion.Load(q).rg, 0.0);
@@ -259,7 +257,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         float3 box_min = lerp(var_min, tight_min, clamp_tight);
         float3 box_max = lerp(var_max, tight_max, clamp_tight);
 
-        float3 previous_raw = sample_catmull_rom(previous_uv, float2(out_size));
+        float2 past;
+        float3 previous_raw = sample_catmull_rom(previous_uv, float2(out_size), past);
         float3 prev_ycocg = to_ycocg(previous_raw);
         float3 clipped_ycocg = clip_to_box(prev_ycocg, box_min, box_max);
         float3 previous = from_ycocg(clipped_ycocg);
@@ -285,15 +284,24 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // Upscaling: output pixels far from any new sample keep more history.
         frames = min(before_frames + 1.0, max_frames);
         float alpha = clamp(peak / max(frames, 1.0), 0.01, 1.0);
+        // Reject only a luma gap unsupported by any of the five history taps.
+        // RGB extrema give conservative bounds even across a hue change.
+        float gap = max(y_min_3x3.x - past.y, past.x - y_max_3x3.x);
+        float outside = max(y_min_3x3.x - prev_luma, prev_luma - y_max_3x3.x);
+        alpha = max(alpha, saturate((min(gap, outside) - 0.02) / max(abs(cur_luma - prev_luma), 0.05)));
 
         float reactive_weight = params.reactive > 0.5 ? saturate(reactive.Load(int3(at, 0)).r) : 0.0;
         // Moving waves and changing reflections can disagree even when the
         // reprojection is exact. Respond only where history leaves the box.
-        reactive_weight = max(reactive_weight, 0.5 * own.z * (1.0 - in_box));
+        float covered = params.composed != 0u ? composition.Load(int3(at, 0)).r : 0.0;
+        reactive_weight = max(reactive_weight, 0.5 * max(own.z, covered) * (1.0 - in_box));
         if (reactive_weight > 0.0) alpha = max(alpha, 0.85 * reactive_weight);
 
         bool disoccluded = false;
-        float kept = history.SampleLevel(point_sampler, previous_uv, 0.0).a;
+        // A negative depth remembers one missed observation of a thin surface.
+        // Only a measured depth can vouch for a neighbor or start another such hold.
+        float observed = history.SampleLevel(point_sampler, previous_uv, 0.0).a;
+        float kept = abs(observed);
         if (kept > 0.0) {
             // How deep what is seen now was for the previous camera.
             float before = 1e30;
@@ -306,7 +314,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 // What stood in front was wider than a pixel both ways. A wire
                 // thinner than that, which the samples of this frame missed, is
                 // still there: the history is all that holds it.
-                float2 step = frame.inv_resolution;
+                // At fractional scales two adjacent outputs can share one input sample.
+                float2 step = ceil(float2(out_size) / frame.resolution) / float2(out_size);
                 float left = history.SampleLevel(point_sampler, previous_uv - float2(step.x, 0.0), 0.0).a;
                 float right = history.SampleLevel(point_sampler, previous_uv + float2(step.x, 0.0), 0.0).a;
                 float up = history.SampleLevel(point_sampler, previous_uv - float2(0.0, step.y), 0.0).a;
@@ -316,6 +325,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 if (across && along) {
                     alpha = 1.0;
                     disoccluded = true;
+                } else if (any(out_size > in_size) && stillness == 1.0 &&
+                           !follows && reactive_weight == 0.0) {
+                    // A flat background gives a missed wire a zero-width color box.
+                    // Keep blending the fresh sample. A third miss clips as usual.
+                    previous = previous_raw;
+                    if (observed > 0.0) seen = -kept;
                 }
             }
         }

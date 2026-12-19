@@ -23,6 +23,12 @@
 #define FOG_VOLUMES_SLOT SLOT_PASS2
 #define FOG_DEPTH
 #define FOG_HISTORY
+#ifdef FOG_LIT_CUT
+#define FOG_FIELD_SLOT SLOT_PASS7
+#else
+#define FOG_FIELD_SLOT SLOT_PASS4
+#define FOG_FIELD_SUN
+#endif
 [[vk::binding(SLOT_PASS1, 0)]] Texture3D<float4> light_before : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float> depth_before : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
@@ -38,14 +44,18 @@
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> light_now : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture3D<uint> blocks : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // fog_rays.comp, at a cell for each 2 x 2 x 1 of these.
+#ifdef FOG_LIT_CUT
 [[vk::binding(SLOT_PASS4, 0)]] Texture3D<float4> rays : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
+#else
 [[vk::binding(SLOT_PASS7, 0)]] Texture3D<float2> sun_rays : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+#endif
 // fog_around.comp, at the corners of each 2 x 2 x 1 of these.
 [[vk::binding(SLOT_PASS8, 0)]] Texture3D<float4> around : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
 // Where a cell of these falls on those of fog_rays.
 float3 fog_rays_place(uint3 id) { return (float3(id) + 0.5) / float3(float2((fog.grid.xy + 1u) / 2u) * 2.0, float(fog.grid.z)); }
 
+#ifdef FOG_LIT_CUT
 // The light of the lights with shadows of a cell, `lamps` with nothing in
 // their way, by what fog_rays found around it: of its luminance, the share
 // their rays let through, of the colour of the lights they reach.
@@ -54,6 +64,7 @@ float3 fog_rays_lamps(uint3 id, float3 lamps) {
     return r.a > 1e-12 ? luminance(lamps) * r.rgb / r.a : lamps;
 }
 
+#else
 // What of the sun fog_rays found reaches a cell; 1 where it took none.
 float fog_rays_sun(uint3 id) {
     float2 r = sun_rays.SampleLevel(linear_sampler, fog_rays_place(id), 0.0);
@@ -69,10 +80,13 @@ bool fog_rays_changed(uint3 id) {
     [unroll]
     for (uint k = 0u; k < 8u; k++) {
         int3 at = clamp(low + int3(int(k & 1u), int((k >> 1u) & 1u), int(k >> 2u)), int3(0), last);
-        if (sun_rays.Load(int4(at, 0)).y > 1.5) return true;
+        float flag = sun_rays.Load(int4(at, 0)).y;
+        if (flag > 1.5 || (flag > 0.0 && flag < 0.99)) return true;
     }
     return false;
 }
+
+#endif
 
 // A cell of a block the eye sees: where it is, how wide, and its medium
 // without wisps (fog_medium).
@@ -83,6 +97,7 @@ struct Fog_Lit_Cell {
     float width;
     float4 mean;
     float3 shafts, local_shafts, glow;
+    float4 field_loss;
     float g;
     float amount; // fog_amount of what it scatters: 0 without a medium
 };
@@ -98,9 +113,9 @@ Fog_Lit_Cell fog_lit_cell_of(uint3 id, uint word) {
     media_across = c.width;
     media_set_froxel_filter(radius, c.width);
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
-    fog_medium(c.center, fog_dry_at(c.center, volumes), footprint, position_from_depth(c.uv, near),
-               view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g);
-    c.amount = fog_amount(float4(c.mean.rgb + c.shafts, c.mean.a));
+    float4 medium = fog_medium(c.center, fog_dry_at(c.center, volumes), footprint, position_from_depth(c.uv, near),
+               view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss);
+    c.amount = fog_amount(medium);
     return c;
 }
 
@@ -146,7 +161,7 @@ float3 fog_around_read(uint3 id) {
 float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     Fog_Lit_Cell c = fog_lit_cell_of(id, word);
     if (!(c.amount > 0.0)) return float4(0.0);
-    float3 scattered = c.mean.rgb + c.shafts;
+    float3 scattered = max(c.mean.rgb + c.shafts - c.field_loss.rgb, 0.0);
     float4 before;
     bool held = fog_before(id, before) && before.a >= 0.99;
     bool changed = (word & FOG_BLOCK_CHANGED) != 0u || fog_rays_changed(id);
@@ -172,6 +187,11 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     float4 now = float4(light / c.amount, 1.0);
     if (cut) now.rgb += light_now[id].rgb;
     if (held && !changed) now = lerp(now, before, FOG_HISTORY_WEIGHT);
+#ifdef FOG_FIELDS
+    // Keep the same normalized source in fog_tent, but deny this history
+    // next frame even if the field moves away or leaves the view.
+    if ((word & FOG_BLOCK_FIELD) != 0u) now *= 0.5;
+#endif
     return float4(finite_or_zero(now.rgb), saturate(now.a));
 }
 #endif

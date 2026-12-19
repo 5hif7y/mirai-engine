@@ -40,13 +40,13 @@ uint work_count(uint slot) {
     }
     if (params.count == 6u) {
         if (stage.kind != PARTICLE_STAGE_CELLS) return 0u;
-        Particle_Grid_Row grid;
+        Field_Grid grid;
         return particle_grid_of(slot, stage.row - 1u, grid) ? grid.cells.x * grid.cells.y * grid.cells.z : 0u;
     }
     if (params.count == 7u) {
         uint cells = 0u;
         for (uint resource = 0u; resource < PARTICLE_RESOURCES - 1u; resource++) {
-            Particle_Grid_Row grid;
+            Field_Grid grid;
             if ((stage.writes & (1u << resource)) != 0u && particle_grid_of(slot, resource, grid)) {
                 cells = max(cells, grid.cells.x * grid.cells.y * grid.cells.z);
             }

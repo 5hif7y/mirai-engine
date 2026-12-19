@@ -1,5 +1,5 @@
 #include "native.slang"
-//! per surface program opaque
+//! per surface program =opaque plain=opaque layers=opaque
 // The material of each pixel of the visibility target (visibility.slang),
 // once: a draw of each Surface program covers the view at the depth its
 // pixels were classified at (vis_resolve.vert, vis_classify.frag), so only
@@ -21,12 +21,14 @@
 // take the exact gradients of their uv, evaluate once.
 //
 // plain: without the reflectance target; layers: with the reflectance and the
-// layers targets (as gbuffer.frag). nested: the pixels of a nested view.
+// layers targets (as gbuffer.frag). sparse: only the draw of rows without a
+// program writes layers, through a storage image. nested: a nested view.
 // quiet: in a frame off the feedback turn of the program, nothing it samples
 // is recorded (textures_feedback_turn). decals: the view drew decals, which
 // change the surface before it is packed (decal_buffer.slang).
 //! variant plain MIRAI_GBUFFER_PLAIN=1
 //! variant layers MIRAI_GBUFFER_LAYERS=1
+//! variant sparse MIRAI_GBUFFER_LAYERS=1 MIRAI_SPARSE_LAYERS=1
 //! constant nested MIRAI_NESTED_PIXELS
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant decals MIRAI_DECALS
@@ -44,6 +46,11 @@
 #include "gbuffer_output.slang"
 #include "visibility.slang"
 #include "decal_buffer.slang"
+
+#ifdef MIRAI_SPARSE_LAYERS
+[[vk::binding(SLOT_PASS9, 0)]] [[vk::image_format("rgba32ui")]]
+RWTexture2D<uint4> resolve_layers : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
+#endif
 
 // The visible clusters (cull_bins.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -196,7 +203,7 @@ uint quad_first(uint value) {
     return l0 != 0u ? l0 : l1 != 0u ? l1 : l2 != 0u ? l2 : l3;
 }
 
-Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 steady, int2 pixel) {
+Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 steady, int2 pixel, bool owns) {
     material_uv_gradients[0] = s.uv_gradients;
     material_uv_gradients[1] = s.uv1_gradients;
     material_world_gradients[0] = s.world_dx;
@@ -219,6 +226,12 @@ Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 ste
         float3 smooth = normalize(s.input.in_normal);
         decal_apply(f, pixel, fragment_turned(s.input, to_camera) ? -smooth : smooth);
     }
+#ifdef MIRAI_SPARSE_LAYERS
+    // Only the winning program reaches this pixel. Its normal bits guard every
+    // layer read, so a surface with no layers need not erase the last one.
+    if (owns && (f.values.layers.bits & MATERIAL_LAYERS_HELD) != 0u)
+        resolve_layers[pixel] = gbuffer_layers_pack(f.values.layers);
+#endif
     Stage_Output output = gbuffer_output(s.input, f);
     if (MIRAI_NESTED_PIXELS) output = gbuffer_output_nested(output);
     return output;
@@ -285,7 +298,8 @@ Stage_Output main(float4 pixel : SV_Position) {
             }
             steady = bool2(true, true);
         }
-        Stage_Output shaded = resolve_shade(inst, m, s, steady, int2(pixel.xy));
+        bool owns = !helper && (!again || pending == leader);
+        Stage_Output shaded = resolve_shade(inst, m, s, steady, int2(pixel.xy), owns);
         if (!again) return shaded;
         if (pending == leader) {
             output = shaded;

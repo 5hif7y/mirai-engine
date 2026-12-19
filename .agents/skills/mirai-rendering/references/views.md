@@ -23,11 +23,11 @@
 
 ### Pass of a view
 
-Each view records through an explicit `Pass` (`render/frame.odin`). Technique targets allocate
-lazily. Within-frame transient targets share across same-size views, and single-stage transients
-(`Transient_Stage`: decals, direct intermediates, contact rays/light, post stack) alias one
-`rhi.Heap` per `(size, scale)` sized to the largest stage (`render/targets.odin`). Persistent
-histories, LDR, coverage, and highlight are per view.
+Each view records through a `Pass` in `render/frame.odin`. The pipeline gives each resource its
+first and last live pass. `render/targets.odin` filters unused variants and packs aligned textures
+in a heap shared by views of the same dimensions and requirements. Targets with overlapping
+lifetimes cannot share bytes, including uses in the same pass. A direct-light reader keeps the
+intermediate alive. Histories, LDR, coverage and highlight belong to the view.
 
 ## Cameras and layers
 
@@ -86,25 +86,30 @@ pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lig
 
 ## Render pipelines
 
-Views run compiled `Render_Pipeline_Desc` (`render/pipeline.odin`, `erender.pipeline`; cached by
-hash up to `RENDER_PIPELINE_CAPACITY` = 16; `Standard_Pipeline` provides `Full` and `Light`;
-switching cuts histories):
+The renderer compiles `Render_Pipeline_Desc` in `render/pipeline.odin`. Plugins can select
+`pipeline_standard` for a secondary view. The window uses the full pipeline unless a temporal
+provider registers a resolve for this frame. Changing the active pipeline cuts history.
 
-- **Compile rules:** Every non-optional read needs a prior writer; stages appear once; `Geometry`,
-  `Composite`, and `Output` are required; `Custom` writes compute-writable resources only;
-  previous-frame reads require `history`; `Depth`/`Exposure` are read-only; unread passes prune
-  unless keeping `history`/`kept`; writing `Taa` without `Resolve` requires `jitter = .Upscale` or
-  `.None`; post-`Output` passes write `Generated`/custom only.
-- **Overrides & custom resources:** `Output` reads last written image (`Taa` replaces `Resolve`);
-  custom `Direct`/`Gi` override `Direct`/`Indirect`. `Custom0..Custom47` alias memory when
-  non-`history`/`kept` lifetimes are disjoint (`CUSTOM_PASS_SLOTS` = 24 via `custom_slots.slang`).
-  `Reactive` is zero without `Blend` passes or additive materials.
+- `stage_contract` declares the built-in stages. Compilation validates writers, prunes unused
+  passes and derives lifetimes and temporal inputs from the remaining order. Previous-frame
+  reads require a history. Custom resources can share memory across disjoint lifetimes.
+- `view_bindings` maps physical targets to logical resources for validation and traffic reports.
+  A missing declaration or a truncated access log fails validation. An extension must declare
+  its bindings even when it ignores a failed bind.
 
 ### Antialiasing techniques
 
-Plugins call `antialiasing_offer(renderer, name, label)` each frame and set `pipeline_main` when
-`Graphics_Settings.antialiasing` matches (missing plugin/shaders fall back to TAA;
-[`fsr`](../../mirai-plugins/references/render-plugins.md#fsr)).
+Offer the technique with `antialiasing_offer` each frame. When selected, register one
+`resolve(renderer, desc)` with its resources, custom passes and optional frame generation.
+The last pass of each chain binds and writes `Taa` or `Generated`, then calls `pass_resolved`.
+Only a confirmed output can be shown. A failed resolve breaks history and uses the current
+image, resampling it spatially when needed. Frame generation then skips that frame.
+
+Native TAA owns two images and two counters. A provider that keeps its own history needs only
+one output unless it reads the previous `Taa`. With resolve off, the renderer allocates neither.
+For refraction, `temporal_sheet` keeps motion and depth behind glass until the nearest sheet
+contributes at least half. TAA evaluates the rule in its filter. Provider inputs use the same
+rule in a separate pass when they request motion or depth.
 
 ### Frame generation
 
@@ -129,7 +134,8 @@ texture, camera, jitter, history validity and the uses of the node.
 `pass_resource(pass, slot, resource, previous, mip)` is the one binding call, over
 `Render_Resource` tokens: surfaces (`Depth`, `Albedo`, `Normal`, `Emission`, `Motion`,
 `Opaque_Depth`, `Direct`, `Instance`, `Water_Depth`, `Shadow_Atlas`), the stage image (`Image`;
-`Image_Next` in `Post`), `Media`, `Reactive` (1 B/px TAA/upscaler mask, read in `Post`) and
+`Image_Next` in `Post`), `Media`, `Reactive` (R8 shading response), `Composition` (RG8 total
+coverage and nearest sheet contribution for temporal providers) and
 `Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
 renderer-wide: the same name is the same texture for every plugin, which is how one plugin reads
 another's). `Water_Depth` is the depth of the nearest layer of glass or lit blend on the side a

@@ -68,43 +68,37 @@ light_image :: gpu.light_image   // the w of the size of a light: the texture it
 light_spot_bits :: gpu.light_spot_bits // the z of the size of a spot: the right of the texture it projects and the share of its angle it shines whole within
 
 Render_Pipeline :: gpu.Render_Pipeline_Handle
-Render_Pipeline_Desc :: gpu.Render_Pipeline_Desc
+Resolve_Desc :: gpu.Resolve_Desc
 Render_Pass_Desc :: gpu.Render_Pass_Desc
 Render_Stage :: gpu.Render_Stage
 Render_Resource :: gpu.Render_Resource
 Render_Resource_Desc :: gpu.Render_Resource_Desc
 Render_Use :: gpu.Render_Use
+VIEW_CAPACITY :: gpu.VIEW_CAPACITY
+MAX_FRAMES_IN_FLIGHT :: rhi.MAX_FRAMES_IN_FLIGHT
 RENDER_USE_CAPACITY :: gpu.RENDER_USE_CAPACITY
 Render_Access :: gpu.Render_Access
 Render_Size :: gpu.Render_Size
-Render_Jitter :: gpu.Render_Jitter
 RENDER_MIPS_ALL :: gpu.RENDER_MIPS_ALL
 CUSTOM_PASS_SLOTS :: gpu.CUSTOM_PASS_SLOTS
 Pass_Camera :: gpu.Camera // what Pass.camera holds: the camera of the view a pass is for
 Standard_Pipeline :: gpu.Standard_Pipeline
 Format :: rhi.Format
 
-// The pipeline of a description, which a view is drawn with: the stages of
-// the renderer and passes of the plugin's own, in order. The renderer compiles
-// it the first time it is asked for and keeps it while some frame asks for it:
-// ask in each frame that uses it. 0 and the reason when it is wrong.
-pipeline :: proc(renderer:^Renderer,desc:Render_Pipeline_Desc) -> (Render_Pipeline,string) {
-    if renderer==nil {return 0,"render pipeline: there is no renderer"}
-    return gpu.renderer_pipeline(renderer,desc)
+// Install a temporal resolve for the window views. Confirm its output only
+// after the pass has recorded the write to Taa or Generated.
+resolve :: proc(renderer:^Renderer,desc:Resolve_Desc) -> (Render_Pipeline,string) {
+    if renderer==nil {return 0,"resolve: there is no renderer"}
+    return gpu.renderer_resolve(renderer,desc)
 }
+pass_resolved :: gpu.pass_resolved
 
-// The passes of a standard pipeline, to build one of a plugin's own from.
-standard_pipeline_passes :: gpu.standard_pipeline_passes
+// The number of the next frame recorded by this renderer, as in Pass.frame.
+renderer_frame_number :: proc(renderer:^Renderer) -> u64 {return renderer.frame if renderer!=nil else 0}
 
 // One of the pipelines the renderer always has.
 pipeline_standard :: proc(renderer:^Renderer,kind:Standard_Pipeline) -> Render_Pipeline {
     return renderer!=nil?gpu.renderer_standard_pipeline(renderer,kind):0
-}
-
-// The pipeline of the views of the window in the next frame. False for a
-// pipeline the renderer does not have.
-pipeline_main :: proc(renderer:^Renderer,pipeline:Render_Pipeline) -> bool {
-    return renderer!=nil && gpu.renderer_main_pipeline(renderer,pipeline)
 }
 
 // Places of the world for the GPU of a pass, relative to its origin
@@ -156,9 +150,8 @@ ANTIALIASING_TAA :: gpu.ANTIALIASING_TAA
 
 // Offers a technique of antialiasing for the next frame, a choice of
 // Graphics_Settings.antialiasing: a plugin offers it in every frame it can
-// resolve it, and draws the views of the window with a pipeline whose pass
-// stands in place of the Resolve stage while the setting names it. False
-// without room, or for a name the renderer has or another plugin offered.
+// resolve it, then calls resolve if selected. False without room or for a
+// name the renderer has or another plugin offered.
 antialiasing_offer :: proc(renderer:^Renderer,name,label:string) -> bool {
     return renderer!=nil && gpu.antialiasing_offer(renderer,name,label)
 }

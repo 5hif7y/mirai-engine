@@ -369,18 +369,13 @@ Particle_Birth particle_birth_at(uint at) {
 // the first cell of its region is among its cells, which wrap in place, and the lowest
 // corner of that cell relative to the origin of the frame. Cells are of the world: a place
 // is found from that corner, not from the cell, which far from the centre would lose it.
-struct Particle_Grid_Row {
-    uint3 cells; uint layers;
-    int3 first; float cell_size;
-    int3 previous; uint parity;
-    uint offset; uint splat; uint moved; uint pad;
-    uint3 phase;
-    float3 corner;
-};
+#define MEDIA_FIELD_BYTES particle_world_bytes
+#include "media_field.slang"
+#undef MEDIA_FIELD_BYTES
 #define PARTICLE_GRID_ROW_BYTES 96u
 
-Particle_Grid_Row particle_grid_row_at(uint at) {
-    Particle_Grid_Row g;
+Field_Grid particle_grid_row_at(uint at) {
+    Field_Grid g;
     uint4 a = particle_frame.Load4(at), b = particle_frame.Load4(at + 16u), c = particle_frame.Load4(at + 32u), d = particle_frame.Load4(at + 48u);
     g.cells = a.xyz; g.layers = a.w;
     g.first = int3(b.xyz); g.cell_size = asfloat(b.w);
@@ -392,7 +387,7 @@ Particle_Grid_Row particle_grid_row_at(uint at) {
 }
 
 // The middle of a cell of the world, relative to the origin of the frame.
-float3 particle_grid_middle(Particle_Grid_Row g, int3 index) {
+float3 particle_grid_middle(Field_Grid g, int3 index) {
     return g.corner + (float3(index - g.first) + 0.5) * g.cell_size;
 }
 
@@ -450,9 +445,9 @@ Particle_Resource particle_resource(uint slot, uint row) {
     return r;
 }
 // The grid of a resource of an emitter; false without one.
-bool particle_grid_of(uint slot, uint resource, out Particle_Grid_Row g) {
+bool particle_grid_of(uint slot, uint resource, out Field_Grid g) {
     Particle_Resource r = particle_resource(slot, 1u + resource);
-    g = (Particle_Grid_Row)0;
+    g = (Field_Grid)0;
     if (r.kind != PARTICLE_RESOURCE_GRID) return false;
     g = particle_grid_row_at(r.mesh);
     return true;

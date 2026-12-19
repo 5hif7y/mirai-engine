@@ -245,6 +245,18 @@ Ui_Vertex :: struct {
 UI_MATERIAL_PREVIEW_BIT :: u32(1) << 31
 UI_MATERIAL_THUMBNAIL :: u32(2)
 
+// What a pose traced by hardware asks of its deformable BLAS in a frame:
+// its first build, a refit over the moved vertices, or a build again every
+// SKIN_REBUILD_INTERVAL refits (pose_blas_select).
+Pose_Blas :: enum u8 {New, Refit, Rebuilt}
+
+// Native ray structure builds the renderer recorded in a frame, as asked of
+// the device; the TLAS is built whole each time, never refit.
+Ray_Builds :: struct {
+	pose_blas: [Pose_Blas]u32,
+	tlas:      u32,
+}
+
 Stats :: struct {
 	frame:             u64,
 	views_reused:      u64, // submitted frames that composed the UI over a kept view
@@ -256,6 +268,7 @@ Stats :: struct {
 	render_height:     u32,
 	instances:         u32,
 	tlas_instances:    u32, // entries of the structure rays walk: of the native TLAS, or references of the software tree
+	ray_builds:        Ray_Builds, // of the last frame: the native builds the renderer asked of the device
 	visible_instances: u32,
 	culled_instances:  u32, // outside the frustum
 	occluded_instances: u32, // hidden by the depth pyramid

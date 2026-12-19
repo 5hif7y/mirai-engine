@@ -509,6 +509,7 @@ Scene_State :: struct {
 	tlas_cost:            f32,          // of the tree when it was built: tlas_refit
 	tlas_stale:           bool,         // instances came or went: the tree is built again before the frame uploads it (tlas_settle)
 	tlas_moved:           bool,         // boxes changed: the tree is refit before the frame uploads it
+	ray_builds:           Ray_Builds,   // of the frame so far, which update_stats takes
 	tlas_classify:        bool,         // what rays see of instances changed: their references are classified again
 	instance_capacity:    int,
 	candidate_capacity:   int, // of the candidates: one per instance and per slot of a batch, then one per group of slots
@@ -3511,6 +3512,7 @@ deformables_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -
 		rhi.cmd_timestamp(cmd, "tlas build")
 		instances := tlas_instances_record(r, cmd)
 		if instances >= 0 && rhi.cmd_build_tlas(cmd, s.tlas, s.tlas_instance_buffer, 0, u32(instances)) {
+			s.ray_builds.tlas += 1
 			s.tlas_dirty = false
 			r.tlas_problem = ""
 		} else {

@@ -2484,6 +2484,7 @@ update_stats :: proc(r: ^Renderer) {
 	s.render_width, s.render_height = rendered.x, rendered.y
 	s.instances = u32(len(r.scene.instances))
 	s.tlas_instances = u32(len(r.scene.hw_instances) + r.scene.batch.hw_count) if r.hardware_rt else u32(len(r.scene.tlas_refs))
+	s.ray_builds, r.scene.ray_builds = r.scene.ray_builds, {}
 	s.meshes = u32(len(r.scene.meshes))
 	s.triangles = r.scene.triangle_total
 	s.materials = u32(len(r.scene.materials))

@@ -2165,6 +2165,16 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
+// What a pose traced by hardware asks of its BLAS: its first build, a build
+// again after SKIN_REBUILD_INTERVAL refits while the frame has rebuilds left,
+// else a refit.
+@(private)
+pose_blas_select :: proc(p: ^Pose_Slot, fresh, rebuilds_left: bool) -> Pose_Blas {
+	periodic := !fresh && p.refits >= SKIN_REBUILD_INTERVAL && rebuilds_left
+	p.refits = 0 if periodic else p.refits + 1
+	return Pose_Blas.New if fresh else Pose_Blas.Rebuilt if periodic else Pose_Blas.Refit
+}
+
 // The boxes pose_bounds.comp measures for a pose this frame, if any: where its
 // vertices are, each time they move. A sway of a declared reach keeps the boxes
 // of where they rest grown by it, measured again only with its rays
@@ -2236,7 +2246,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	sw_jobs := make([dynamic]Skin_Job, context.temp_allocator)
 	sw_total: u32
 	hw_builds := make([dynamic]rhi.Blas_Build, context.temp_allocator)
-	periodic_rebuilds := 0
+	selected: [Pose_Blas]u32
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
@@ -2254,11 +2264,9 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 				}
 			}
 			if p.blas != 0 {
-				periodic := !fresh_blas && p.refits >= SKIN_REBUILD_INTERVAL && periodic_rebuilds < SKIN_REBUILDS_PER_FRAME
-				rebuild := fresh_blas || periodic
-				if periodic {periodic_rebuilds += 1}
-				append(&hw_builds, rhi.Blas_Build{accel = p.blas, rebuild = rebuild})
-				p.refits = 0 if periodic else p.refits + 1
+				op := pose_blas_select(p, fresh_blas, selected[.Rebuilt] < SKIN_REBUILDS_PER_FRAME)
+				selected[op] += 1
+				append(&hw_builds, rhi.Blas_Build{accel = p.blas, rebuild = op != .Refit})
 				s.tlas_dirty = true
 			}
 		} else if p.bvh_node_count > 0 && p.triangle_count > 0 {
@@ -2269,6 +2277,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	if len(hw_builds) > 0 {
 		rhi.cmd_timestamp(cmd, "pose blas")
 		rhi.cmd_build_blases(cmd, hw_builds[:])
+		s.ray_builds.pose_blas += selected
 	}
 
 	// Software RT: batched triangle update + bottom-up breadth-first BVH refit.

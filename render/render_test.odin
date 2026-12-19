@@ -1020,7 +1020,7 @@ render_the_sun_maps_draw_the_casters_of_what_the_view_sees :: proc(t: ^testing.T
 	Pair :: struct {name: string, shaded, lit: Vec3}
 	pairs := []Pair{
 		{"near the eye", {2.2, 0.001, 3.3}, {2.2, 0.001, 5}},
-		{"on the border of the second level", {-8, 0.001, 5.55}, {-8, 0.001, 4.3}},
+		{"on the border of the second level", {-7.95, 0.001, 5.7}, {-8, 0.001, 4.3}},
 	}
 	seen: [2]int
 	forwards: [dynamic]Vec3

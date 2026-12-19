@@ -1581,17 +1581,21 @@ static const bool SHADOW_RAYS = true;
 static const bool EXTENSION_RAYS = true;
 #endif
 
-// The cut of the lights with shadows and the light of those without that a
-// point of direct_lighting takes: by walking the tree, unless the stage gives
-// what was decided for a cell that holds the point (MIRAI_LIGHTS_GIVEN:
-// translucent.frag, from the grid of the lights and the lists of its
-// instance). point_light_cut gives how many items the cut has, and
-// point_light_item each: a light in the blend grid, a tree node otherwise.
-#ifndef MIRAI_LIGHTS_GIVEN
+// Only forward blends take shadowed lights from the cell. Glass points
+// keep the cut of the tree and trace its rays on each lit side.
+#ifndef MIRAI_FORWARD_BLEND
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) { return light_cut(position, normal, budget, share); }
 uint point_light_item(uint i) { return light_cut_nodes[i]; }
-float3 point_shadowless_lighting(Shading s, float known, uint share) { return shadowless_lighting(s, known, share); }
 #endif
+
+float3 point_shadowless_lighting(Shading s, float known, uint share) {
+#if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_POINTS)
+    uint list = grid_lights(s.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
+    return grid_lights_lighting(s, known, list, share);
+#else
+    return shadowless_lighting(s, known, share);
+#endif
+}
 
 // The direct light a point reflects towards its viewer: the sun, the local
 // lights and those of extensions, each through its shadow ray. The local
@@ -1650,7 +1654,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);
             float distance;
-#ifdef MIRAI_LIGHTS_GIVEN
+#ifdef MIRAI_FORWARD_BLEND
             // The blend grid gives individual lights, never internal nodes.
             const bool direct_light = true;
 #else

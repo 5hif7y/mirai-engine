@@ -13,9 +13,9 @@
 // light of the opaque scene do (direct_point_gbuffer), or a highlight
 // narrower than a point would come and go as the jitter moves what it sees.
 #define GLASS_LIGHT
-#define MIRAI_LIGHT_MAPS
-#define SUN_SHADOW_SLOT SLOT_PASS5
+#define GLASS_POINTS
 #include "glass_pass.slang"
+#include "light_lists.slang"
 // render.Gpu_Glass_Dispatch from GLASS_DISPATCH_THROUGH, a dispatch of 4
 // words for each layer: a point on glass that refracts turns on the copy of
 // the scene and the way through of its layer (glass_shade).

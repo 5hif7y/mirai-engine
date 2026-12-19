@@ -6,6 +6,7 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:render/abi"
 import "mirai:rhi"
 import mm "mirai:std/math"
 
@@ -1806,6 +1807,24 @@ lit_translucent_mesh_shades_directional_sun_and_local_light :: proc(t: ^testing.
 	testing.expect(t, scene_given(r, {scene_box, blocker}, {light_x}, {}, {}), r.error)
 	blocked := shown(t, &f, camera, face_x, 3)
 	testing.expectf(t, blocked.x < lx.x * 0.25, "the blocker dims the blended face from %v to %v", lx, blocked)
+
+	// Split the same lamp across a full list, then one beyond it. Neither
+	// the list nor its tree fallback should trace through the blocker.
+	lamps: [abi.LIGHT_LIST_WORDS]Light_Desc
+	for count in ([3]int{1, len(lamps) - 1, len(lamps)}) {
+		for &lamp in lamps[:count] {
+			lamp = light_x
+			lamp.shadowless = true
+			lamp.intensity /= f32(count)
+		}
+		testing.expect(t, scene_given(r, {scene_box, blocker}, lamps[:count], {}, {}), r.error)
+		lit := shown(t, &f, camera, face_x, 4)
+		lists := r.stats.light_lists
+		testing.expectf(t, lists.cells > 0 && (lists.walked > 0) == (count == len(lamps)),
+			"%d shadowless lamps: %v", count, lists)
+		testing.expectf(t, abs(lit.x - lx.x) < 0.01 * lx.x,
+			"%d shadowless lamps give %v, expected the unblocked %v", count, lit, lx)
+	}
 
 	testing.expect(t, scene_given(r, {scene_box}, {light_z}, {}, {}), r.error)
 	lx = shown(t, &f, camera, face_x, 3)

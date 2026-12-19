@@ -24,7 +24,6 @@
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_TEXTURE_FEEDBACK
-#define MIRAI_LIGHTS_GIVEN
 #define MIRAI_FORWARD_BLEND
 #include "raster.slang"
 #include "glass.slang"
@@ -94,12 +93,6 @@ uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
 
 uint point_light_item(uint i) {
     return given_lights[i];
-}
-
-float3 point_shadowless_lighting(Shading s, float known, uint share) {
-    // A list holds the whole light of each of its lights: another share walks.
-    uint list = share == LIGHT_SHARE_ALL ? grid_lights(s.position, float4(params.grid_origin, params.grid_cell), params.grid_size) : LIGHT_GRID_LIST_WALK;
-    return grid_lights_lighting(s, known, list, share);
 }
 
 struct Stage_Output {

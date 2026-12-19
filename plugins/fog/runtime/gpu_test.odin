@@ -963,6 +963,12 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 	poses := []mm.Transform{{position = {0, 0, -6}, rotation = 1, scale = {20, 20, 12}}}
 	lamps := [3][3]f32{{-2, 1, -5}, {2.5, -0.5, -7}, {0.5, 2, -9}}
 	FRAMES :: 40
+	// A blackout can change the number of render units per nit between lamp runs.
+	read_nits :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> [][4]f32 {
+		grid := fog_grid_read(t, f)
+		for &cell in grid {cell.rgb /= f.renderer.scene.light_scale}
+		return grid
+	}
 	// The most a cell with a medium of a differs from b, against b.
 	apart :: proc(a, b: [][4]f32) -> (worst: f32) {
 		for cell, i in b {
@@ -984,7 +990,7 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 			for frame in 0 ..< FRAMES {
 				fog_frame(t, f, camera, 0, {haze}, places, poses, cut = frame == 0 && run < 4)
 				if run < 4 && frame + 1 < FRAMES {continue}
-				seen[frame] = fog_grid_read(t, f)
+				seen[frame] = read_nits(t, f)
 				if seen[frame] == nil {return}
 			}
 			if run < 3 {alone[run] = seen[FRAMES - 1]}
@@ -1009,10 +1015,10 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 		near := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-25, 0, -2}, {50, 50, 0.1}), tint = {0, 0, 0}}
 		gpu.scene_update(r, 0, {wall, near}, true)
 		for _ in 0 ..< 8 {fog_frame(t, f, camera, 0, {haze}, places, poses)}
-		hiding := fog_grid_read(t, f)
+		hiding := read_nits(t, f)
 		gpu.scene_update(r, 0, {wall}, true)
 		fog_frame(t, f, camera, 0, {haze}, places, poses)
-		shown := fog_grid_read(t, f)
+		shown := read_nits(t, f)
 		if hiding == nil || shown == nil {return}
 		hidden, unlit := 0, 0
 		for cell, i in sum {

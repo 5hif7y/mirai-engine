@@ -184,12 +184,13 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 
 ## Decals
 
-`render/decals.odin`, `decal_draws.comp`, `decal.vert`/`frag`, `include/decal_buffer.slang`:
+`render/decals.odin`, `cluster_draws.comp`, `decal.vert`/`frag`, `include/decal_buffer.slang`:
 
 - `Material_Info.decal` chooses `writes` (`Color`, `Normal`, `Surface`, `Emission`) and 16-bit
   `order`; coverage is `opacity * alpha` (program-writable).
 - `Scene_State.decals` sorts `(order, program, instance, slot)` once on change (identical across
-  views; `decal_draws.comp` culls per frame into multi-draws per program).
+  views; each view lists the clusters of the decal slot that show, `Cluster_Pick.Decal`, into
+  multi-draws per program).
 - Draws after depth pyramid, before resolve against `t.depth` (`Greater_Equal`, no write, vertex
   bias `DECAL_SLACK` px) into premultiplied `Targets.decal_targets` (emission target lazy). Resolve
   applies via `decal_apply` (constant `decals`; skipped in nested views).

@@ -9,8 +9,9 @@
 // cull_bins.comp sorts them by into the visible list the draws of the phase
 // read, an instance of a draw a cluster. Phase 0 tests against last frame's
 // pyramid and lists the clusters it hides as candidates of phase 1; phase 1
-// against this frame's. A posed mesh has no boxes of its clusters: the
-// instance stands for them. Blended clusters are the glass passes'. A cluster
+// against this frame's. A cluster of a pose is tested by the box and cone
+// pose_bounds.comp measured of it as posed, where it has them; the instance
+// stands for the others. Blended clusters are the glass passes'. A cluster
 // of a material with a Surface program turns on the resolve of that program.
 #include "cut.slang"
 #include "cull_common.slang"

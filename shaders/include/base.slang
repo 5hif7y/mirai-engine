@@ -137,8 +137,6 @@ public struct Mesh {
     public float4 bounds_min;   // object space
     public float4 bounds_max;
     public Mesh_Ray rays[MESH_RAY_LEVELS];
-    public uint draw_first;     // where its clusters start in the indices of the meshes drawn whole this frame (render/mesh_draws.odin), CLUSTER_DRAW_VERTICES each; INVALID: not there
-    public uint pad2; public uint pad3; public uint pad4;
 };
 
 

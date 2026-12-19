@@ -51,9 +51,8 @@ SLOT_AERIAL         :: abi.SLOT_AERIAL
 SLOT_DIRECT_BLOCKERS :: abi.SLOT_DIRECT_BLOCKERS
 SLOT_MEDIA          :: abi.SLOT_MEDIA
 SLOT_GLASS_DEPTH    :: abi.SLOT_GLASS_DEPTH
-// Of a draw of the clusters of an instance (gbuffer.vert): the Surface program
-// whose clusters it draws, 0 those without one, GPU_NONE all of them.
-SLOT_DRAW           :: abi.SLOT_DRAW
+// The clusters the draws of the passes that draw instances by themselves take (cluster_draws.odin).
+SLOT_DRAW_CLUSTERS  :: abi.SLOT_DRAW_CLUSTERS
 
 // What the passes of a view record with: the frame, the view with its
 // targets, and what several of them decide by.
@@ -95,7 +94,8 @@ Pass :: struct {
 	draw, draw_forward, draw_glass, draw_overlays: bool, // draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
 	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
-	translucent_drawn: bool,    // their indirect draws are written (translucent_draws_record)
+	translucent_drawn: bool,    // their draws are written (translucent_draws_record, Translucent.draw)
+	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
 	glass_material_layers: bool,
 	forward_additive: bool,        // a forward blend in sight is additive and writes the reactive target
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
@@ -381,44 +381,33 @@ resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline
 	}
 }
 
-// Draws the clusters of an instance whose mesh is in the pools, for a pass of
-// its own (gbuffer.vert without the visible list), indexed by where the
-// frame listed its mesh (mesh_draws.odin): those of level 0, or all of them,
-// the vertices of those out of the cut of the view collapsed, and those of
-// materials of another program than `program` (SLOT_DRAW).
-@(private)
-instance_clusters_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, instance: u32, level0: bool,
-	program: u32, plain: rhi.Transient = {}) {
-	s := &r.scene
-	mesh := s.instances[instance].meta.x & INSTANCE_MESH_MASK
-	// A streamed mesh draws the finest its pools hold, which may be coarser than level 0.
-	streamed := int(mesh) < len(s.meshes) && s.meshes[mesh].stream != nil
-	first, count, ok := mesh_draws_range(s, mesh, level0 && !streamed)
-	if !ok {return}
-	if program == 0 && plain.buffer != 0 {
-		rhi.cmd_bind_transient(cmd, SLOT_DRAW, plain)
-	} else {
-		drawn := [4]u32{program, 0, 0, 0}
-		rhi.cmd_set_constants(cmd, SLOT_DRAW, &drawn, size_of(drawn))
-	}
-	rhi.cmd_draw_indexed(cmd, count, 1, first, instance)
-}
-
 // Editor selection mask: the highlighted instances alone, in full detail
-// (level 0) and without the scene's occlusion, so the outline follows their
-// complete silhouette. Its unjittered window-point mask is independent of TAA.
+// (the finest of level 0 the pools hold) and without the scene's occlusion,
+// so the outline follows their complete silhouette. Its unjittered
+// window-point mask is independent of TAA.
 @(private)
 highlight_pass :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
+	// An entry for each program of each, in that order.
+	entries := make([dynamic]Cluster_Entry, 0, s.highlighted, context.temp_allocator)
+	for &inst, index in s.instances {
+		if !highlight_drawn(inst.meta.w) || viewmodel_elsewhere(&p.frame, &inst) {continue}
+		programs, count := instance_programs(s, u32(index), blended = true)
+		room := cluster_room(s, inst.meta.x & INSTANCE_MESH_MASK)
+		for program in programs[:count] {append(&entries, Cluster_Entry{instance = u32(index), filter = program, room = room})}
+	}
+	first, listed := cluster_draws_record(p, entries[:], .Finest, false)
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = "highlight mask"}
 	pass.colors[0] = {texture = t.highlight, load = .Clear, store = .Store}
 	pass.depth = {texture = t.highlight_depth, load = .Clear, store = .Dont_Care, clear = 0}
-	rhi.cmd_bind_index_buffer(cmd, s.mesh_draws)
+	cluster_draws_bind(r, cmd)
 	rhi.cmd_begin_render_pass(cmd, &pass)
-	for &inst, index in s.instances {
-		if !highlight_drawn(inst.meta.w) || viewmodel_elsewhere(&p.frame, &inst) {continue}
-		instance_programs_draw(r, cmd, &r.pipelines[.Highlight], u32(index), true, blended = true)
+	if listed {
+		for entry, e in entries {
+			rhi.cmd_bind_pipeline(cmd, program_graphics(r, &r.pipelines[.Highlight], entry.filter))
+			cluster_draws_draw(r, cmd, first + u32(e), 1)
+		}
 	}
 	rhi.cmd_end_render_pass(cmd)
 }
@@ -807,8 +796,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"scene tables")
     recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)
     base.profile_end(zone)
-    zone=render_zone_begin(r,"mesh draws")
-    recorded_ok=recorded_ok && decals_order(r,cmd) && mesh_draws_record(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
+    zone=render_zone_begin(r,"decals and air")
+    recorded_ok=recorded_ok && decals_order(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
     if recorded_ok {pages_record_begin(r,cmd)}
     recorded_ok=recorded_ok && textures_feedback_begin(r,cmd,frame)
     base.profile_end(zone)

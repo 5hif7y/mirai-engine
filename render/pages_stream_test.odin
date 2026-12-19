@@ -446,37 +446,6 @@ a_page_whose_parents_are_missing_brings_its_parents_first :: proc(t: ^testing.T)
 	testing.expect(t, page_resident(stream, deep) && page_parents_resident(stream, deep), "the page arrives after its parents")
 }
 
-// A mesh an extension draws whole (the meshes of particles) loads every page
-// out of its root over the frames it asks for it, and while it asks no page
-// of it gives its units to another mesh.
-@(test)
-a_mesh_drawn_whole_loads_every_page_and_keeps_them :: proc(t: ^testing.T) {
-	g, built := streamed_sheet(160)
-	if !testing.expect(t, built, "the sheet has pages out of its root") {return}
-	units := pages_units_out(g.pages[:g.root_page])
-	r:=new(Renderer);defer free(r)
-	streamed_renderer(r, int(units) + 2 * PAGE_BLOCK_UNITS)
-	defer scene_destroy(r)
-	whole, added := mesh_add_geometry(r, g, {0})
-	other, other_added := mesh_add_geometry(r, g, {0})
-	if !testing.expect(t, added && other_added) {return}
-	testing.expect(t, pages_region_grow(r, pages_units_most(r)), "the region takes its budget")
-	r.scene.pages.move = {}
-	stream := r.scene.meshes[whole].stream
-	for _ in 0 ..< 4 * int(stream.root) {
-		frame_mesh_whole(r, whole)
-		pages_update(r, 0)
-		r.frame += 1
-	}
-	for page in 0 ..< stream.root {testing.expectf(t, stream.units[page] != PAGE_UNIT_NONE, "page %d of the mesh drawn whole is in the pools", page)}
-	region_fill(&r.scene.pages)
-	r.frame += PAGE_KEEP + 1
-	frame_mesh_whole(r, whole)
-	frontier := pages_under(r.scene.meshes[other].stream, in_root)
-	if !testing.expect(t, len(frontier) > 0) {return}
-	testing.expect_value(t, pages_load(r, {{mesh = u32(other), page = frontier[0], priority = 2}}), 0)
-}
-
 // The region starts at what the streamed meshes can take and grows,
 // between frames, after one whose pages found no room: the pages in it keep
 // their units and their entries point into the new region, which the

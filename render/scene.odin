@@ -158,6 +158,7 @@ Environment :: struct {
 // An instance with blended triangles, and how far it is from the camera.
 Translucent :: struct {
 	instance:        u32,
+	mesh:            u32, // its handle
 	distance:        f32,
 	box:             mm.Aabb, // world bounds as drawn in the view (scene instance or batch instance)
 	program:         u32, // its one blended Surface program (0: plain), when !multi_program
@@ -176,6 +177,7 @@ Translucent :: struct {
 	// faces out (translucent_cull).
 	glass_front, forward_front: bool,
 	mirrored:        bool, // of the view drawing it: its transform mirrors its mesh, which turns the winding of its faces
+	draw:            u32,  // of the view drawing it: its first draw (cluster_draws.odin), then one for each other blended program (translucent_programs)
 }
 
 // Where the light of the world changed since the GI last looked: spheres
@@ -431,13 +433,9 @@ Scene_State :: struct {
 	translucent:          [dynamic]Translucent, // each view puts its visible instances first
 	decals:               [dynamic]Decal_Entry, // the decals of the scene, in the order they are drawn (decals.odin)
 	decal_runs:           [dynamic]Decal_Run,   // its entries of one program in a row
-	decal_meshes:         [dynamic]u32,         // the meshes of its instances, each once
 	decals_stale:         bool, // an instance with a decal came, went or changed its mesh or materials, or the classes of rows did
 	decal_emission:       bool, // a decal of the scene emits
 	decal_batch_tables:   u64,  // the tables of the batches (Batches.tables) the list holds the slots of
-	decal_entries:        rhi.Buffer, // [2]u32 of each decal: its instance and the slot of its mesh
-	decal_draws:          rhi.Buffer, // rhi.Draw_Indexed_Indirect of each, of the view drawn last (decal_draws.comp)
-	decal_capacity:       int,
 	geometry_dirty:       bool,
 	vertices_made:        u64, // times the vertex buffer was made again: what an extension wrote in it is gone
 	primitive_revision:   u64, // sequence for mesh identities and page residency
@@ -541,13 +539,14 @@ Scene_State :: struct {
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
 	raster_shadow_until:  u64, // first frame that can return to one atlas round
 	raster_shadow_wanted: [2]u32, // peak since the capacity marks were set
-	mesh_draws:           rhi.Buffer, // the indices of the meshes drawn whole this frame (mesh_draws_plan), which gbuffer.vert and extensions draw them by
-	mesh_draws_capacity:  u32, // of it, in indices
-	mesh_draws_wanted:    u32, // the most a frame asked for since the marks were set: it grows to it
+	draws:                rhi.Buffer, // rhi.Draw_Indirect of each entry of the passes of the view drawn last that draw instances by themselves (cluster_draws.odin)
+	draws_capacity:       u32, // of it, in draws
+	draws_wanted:         u32, // the most a view asked for: it grows to it
+	draw_clusters:        rhi.Buffer, // the clusters those draws draw (cluster_draws.comp)
+	draw_clusters_capacity: u32, // of it, in clusters
+	draw_clusters_wanted: u32, // the most a view asked for since the marks were set: it grows to it
 	cull_wanted:          [Cull_List]u32, // what a frame that dropped asked for since the marks were set (renderer_capacity_marks_set): they grow to it
 	candidate_buffer:     rhi.Buffer, // per instance and slot of a batch: rejected by the phase 0 occlusion test; then the groups of slots the cull lists
-	translucent_draws:    rhi.Buffer, // rhi.Draw_Indexed_Indirect of each entry of translucent a view draws (translucent_draws.comp)
-	translucent_draws_capacity: int,
 	batch:                Batch_State,
 	tlas:                 rhi.Accel,
 	tlas_capacity:        u32,
@@ -650,7 +649,6 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.translucent = make([dynamic]Translucent, a)
 	s.decals = make([dynamic]Decal_Entry, a)
 	s.decal_runs = make([dynamic]Decal_Run, a)
-	s.decal_meshes = make([dynamic]u32, a)
 	s.instances = make([dynamic]Gpu_Instance, a)
 	s.instance_next=make([dynamic]i32,a)
 	s.instance_prev=make([dynamic]i32,a)
@@ -1048,7 +1046,7 @@ instances_classify :: proc(s: ^Scene_State) {
 		if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
 		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 		a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
-		a.translucent.instance = u32(i)
+		a.translucent.instance, a.translucent.mesh = u32(i), inst.meta.x & INSTANCE_MESH_MASK
 		flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
 		word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
 		if a.reflectance && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.reflective, Reflective_Instance{u32(i), a.layered, a.transmits, a.subsurface})}
@@ -2623,7 +2621,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		changes, _ = instance_own_give(r, &s.instances[index], own, &values_given)
 		if .Values in changes && instance_material_values_glow(s, s.instances[index].material_values) {instance_changed_near(s, &s.instances[index], true)}
 		a := instance_alpha(s, mesh, material, s.instances[index].material_values)
-		a.translucent.instance = index
+		a.translucent.instance, a.translucent.mesh = index, u32(desc.mesh)
 		flags |= alpha_flags(a)
 		s.instances[index].meta.x |= instance_word_flags(a)
 		s.instances[index].meta.w, s.instances[index].tested = flags, a.tested
@@ -3145,13 +3143,13 @@ highlight_flags :: proc "contextless" (level: u8) -> u32 {return (u32(level) << 
 // material points): a list that dropped asked for what it held and what it
 // dropped; one that did not, for no more than the mark it started from; the
 // lists of the raster of the visibility target, for what the rounds of a
-// frame wrote; the indices of the meshes drawn whole, for what a frame drew.
-// The host keeps them by scene, so that a scene seen again starts its lists
-// there and drops nothing the first time.
+// frame wrote; the clusters of the instances drawn by themselves, for what a
+// view drew. The host keeps them by scene, so that a scene seen again starts
+// its lists there and drops nothing the first time.
 Capacity_Marks :: struct {
-	cull:       [Cull_List]u32,
-	points:     u32,
-	mesh_draws: u32,
+	cull:          [Cull_List]u32,
+	points:        u32,
+	draw_clusters: u32,
 }
 
 // The most a mark asks of a list of the cull, in entries: one read from
@@ -3159,7 +3157,7 @@ Capacity_Marks :: struct {
 CULL_MARK_MAX :: 1 << 24
 
 renderer_capacity_marks :: proc "contextless" (r: ^Renderer) -> Capacity_Marks {
-	return {r.scene.cull_wanted, r.points.wanted, r.scene.mesh_draws_wanted}
+	return {r.scene.cull_wanted, r.points.wanted, r.scene.draw_clusters_wanted}
 }
 
 // The lists grow to marks before the next frame, as after a frame that asked
@@ -3170,7 +3168,7 @@ renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity
 	for &wanted, list in r.scene.cull_wanted {wanted = min(marks.cull[list], most[list])}
 	r.scene.raster_shadow_until, r.scene.raster_shadow_wanted = 0, {}
 	r.points.wanted = min(marks.points, POINTS_MAX)
-	r.scene.mesh_draws_wanted = min(marks.mesh_draws, CULL_MARK_MAX)
+	r.scene.draw_clusters_wanted = min(marks.draw_clusters, DRAW_CLUSTERS_MAX)
 }
 
 // Keep the active TLAS if either allocation for a replacement fails.
@@ -3298,22 +3296,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		}
 		s.cull_capacity[list] = capacity if made else 0
 	}
-	if s.mesh_draws == 0 || s.mesh_draws_wanted > s.mesh_draws_capacity {
-		capacity := max(s.mesh_draws_wanted + s.mesh_draws_wanted / 2, MESH_DRAWS_START, s.mesh_draws_capacity)
-		if s.mesh_draws != 0 {rhi.buffer_destroy(d, s.mesh_draws)}
-		s.mesh_draws = rhi.buffer_create(d, {size = u64(capacity) * size_of(u32), usage = {.Storage, .Index}, name = "indices of the meshes drawn whole"})
-		s.mesh_draws_capacity = capacity if s.mesh_draws != 0 else 0
-		// What they held goes with them: the meshes listed are written again.
-		for &m in s.meshes {m.draw_written = false}
-	}
-	// The blended instances of the scene and of the batches drawn (batches_blended).
-	blended := len(s.translucent) + s.batch.blended
-	if blended > s.translucent_draws_capacity || s.translucent_draws == 0 {
-		capacity := max(blended + blended / 2, 128)
-		if s.translucent_draws != 0 {rhi.buffer_destroy(d, s.translucent_draws)}
-		s.translucent_draws = rhi.buffer_create(d, {size = u64(capacity * size_of(rhi.Draw_Indexed_Indirect)), usage = {.Storage, .Indirect}, name = "draws of the blended instances"})
-		s.translucent_draws_capacity = capacity if s.translucent_draws != 0 else 0
-	}
+	drawn := cluster_draws_ensure(r)
 	// The native TLAS holds the instances and those of the batches rays meet.
 	if r.hardware_rt && !tlas_room(r, s.batch.reserved_rays) && s.batch.reserved_rays > 0 {
 		tlas_room(r, 0)
@@ -3337,7 +3320,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && drawn && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3558,7 +3541,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}
-	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.translucent_draws, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
+	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.draws, s.draw_clusters, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
 	if s.pool_regions[.Vertex].data != nil {base.region_release(&s.pool_regions[.Vertex])} else {delete(s.vertices)}
@@ -3575,7 +3558,6 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.translucent)
 	delete(s.decals)
 	delete(s.decal_runs)
-	delete(s.decal_meshes)
 	delete(s.instances)
 	delete(s.viewmodel_instances)
 	delete(s.viewmodel_list_words)

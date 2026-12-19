@@ -23,7 +23,7 @@ omit or interleave stages.
    atlas (`shadow receivers`/`cull`/`lists`/`raster`, when the plan has `Direct`, so `Simulate` and
    later stages read this frame's maps via `.Shadow_Atlas`). Runs `Simulate` (1st window view, or
    texture view if textures-only), `Gbuffer`, `Mask`, and [nested](views.md#nested-views) G-buffers.
-   Pre-resolve [decals](materials.md#decals) (`decal_draws.comp`, `decal.vert`/`frag`, `Decal`
+   Pre-resolve [decals](materials.md#decals) (`cluster_draws.comp`, `decal.vert`/`frag`, `Decal`
    stage) apply in resolve (`decals` constant). Post-resolve `rest.comp` writes swaying batch
    displacement (zero hook clears pixel without rebuilding triangle).
 5. **direct:** Light grid, `direct_maps` (over the sun atlas drawn in step 4), SW-only

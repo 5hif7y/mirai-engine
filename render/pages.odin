@@ -681,7 +681,7 @@ page_room_take :: proc(r: ^Renderer, stream: ^Mesh_Stream, page: u32) -> (u32, b
 		for held, k in st.units {
 			if held.mesh == GPU_NONE || held.stamp + PAGE_KEEP > r.frame + 1 {continue}
 			m := s.meshes[held.mesh]
-			if !page_traced(r, m, held.page) && !mesh_whole(r, m) {append(&st.victims, Page_Victim{held.stamp, u32(k)})}
+			if !page_traced(r, m, held.page) {append(&st.victims, Page_Victim{held.stamp, u32(k)})}
 		}
 		slice.sort_by(st.victims[:], proc(a, b: Page_Victim) -> bool {return a.stamp > b.stamp})
 	}
@@ -855,26 +855,6 @@ pages_ray_requests :: proc(r: ^Renderer) {
 	}
 }
 
-// Whether an extension drew the mesh whole within the frames a page in use
-// keeps its units (frame_mesh_whole).
-@(private)
-mesh_whole :: #force_inline proc "contextless" (r: ^Renderer, m: Mesh_Record) -> bool {
-	return m.whole > 0 && r.frame + 1 - m.whole <= PAGE_KEEP
-}
-
-// The pages out of the pools of the meshes extensions draw whole, to the requests.
-@(private)
-pages_whole_requests :: proc(r: ^Renderer) {
-	s := &r.scene
-	for handle in s.pages.streamed {
-		m := s.meshes[handle]
-		if !mesh_whole(r, m) {continue}
-		for page in 0 ..< m.stream.root {
-			if m.stream.units[page] == PAGE_UNIT_NONE {append(&s.pages.requests, Page_Request{mesh = handle, page = page})}
-		}
-	}
-}
-
 // Reads what the cull of the frame that used slot last stamped and asked
 // for, and loads the pages it, the ray cuts and the meshes drawn whole want.
 @(private)
@@ -908,7 +888,6 @@ pages_update :: proc(r: ^Renderer, slot: int) {
 		st.readback_frame[slot] = 0
 	}
 	pages_ray_requests(r)
-	pages_whole_requests(r)
 	pages_load(r, st.requests[:])
 	st.short_frames = st.short_frames + 1 if st.dropped > 0 else 0
 	if grow {page_table_make(r, st.request_capacity * 2)}

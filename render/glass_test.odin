@@ -246,11 +246,11 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	defer fixture_destroy(&game)
 	r := game.renderer
 	testing.expectf(t, r.pipelines_started > 0 && r.pipelines_started < started, "it starts with fewer pipelines than one that starts with all: %d of %d", r.pipelines_started, started)
-	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Decal, .Decal_Draws, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
+	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Decal, .Decal_Emissive, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
 	testing.expect(t, r.pipelines[.Translucent] != 0, "translucency is ready")
-	for id in ([]Pipeline_Id{.Highlight, .Impostor, .Resolve, .Composite}) {
+	for id in ([]Pipeline_Id{.Highlight, .Cluster_Draws, .Impostor, .Resolve, .Composite}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
 	for v in r.variants[:r.variant_count] {
@@ -907,11 +907,11 @@ glass_behind_a_wall_shows_the_frame_the_wall_goes :: proc(t: ^testing.T) {
 	scene_given(r, {floor, pane, wall}, nil, SUN, {})
 	hidden := shown(t, &f, above, {0, 1, 0}, 4)
 	testing.expectf(t, abs(hidden.r - hidden.g) < 0.01 && hidden.r > 0.5, "the wall hides the glass: %v", hidden)
-	// The draw of the pane, the one blended instance of the view (translucent_draws.comp).
+	// The draw of the pane, the one instance the view draws by itself (cluster_draws.comp).
 	pane_indices :: proc(f: ^Fixture) -> u32 {
-		draw: [1]rhi.Draw_Indexed_Indirect
-		if !rhi.buffer_read_slice(f.device, f.renderer.scene.translucent_draws, 0, draw[:]) {return max(u32)}
-		return draw[0].index_count
+		draw: [1]rhi.Draw_Indirect
+		if !rhi.buffer_read_slice(f.device, f.renderer.scene.draws, 0, draw[:]) {return max(u32)}
+		return draw[0].vertex_count
 	}
 	testing.expect_value(t, pane_indices(&f), 0)
 	scene_given(r, {floor, pane}, nil, SUN, {})
@@ -920,6 +920,79 @@ glass_behind_a_wall_shows_the_frame_the_wall_goes :: proc(t: ^testing.T) {
 	testing.expectf(t, first.g < 0.6 * first.r && abs(first.r - settled.r) < 0.02 && abs(first.g - settled.g) < 0.02, "the glass is there in the first frame without the wall: %v, then %v", first, settled)
 	testing.expectf(t, pane_indices(&f) > 0, "without the wall the pane is drawn")
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The passes that draw instances by themselves list, of each, the clusters
+// that show (cluster_draws.comp): of a glass of many clusters, those of the
+// cut of the view in its frustum, fewer where half of it is out of the view,
+// none of a slot it does not have; the highlight, every cluster of level 0,
+// wherever the camera is.
+@(test)
+the_passes_of_instances_drawn_by_themselves_list_the_clusters_that_show :: proc(t: ^testing.T) {
+	SIDE :: 32
+	vertices := make([]Mesh_Vertex, (SIDE + 1) * (SIDE + 1), context.temp_allocator)
+	for &v, i in vertices {
+		x, z := f32(i % (SIDE + 1)) / SIDE * 2 - 1, f32(i / (SIDE + 1)) / SIDE * 2 - 1
+		// Bumps four quads wide, which no coarser level holds within a pixel of the cameras.
+		y := 0.1 * math.sin(x * math.PI * 8) * math.sin(z * math.PI * 8)
+		v = {position = {x, y, z}, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, uv = {x * 0.5 + 0.5, z * 0.5 + 0.5}, color = {1, 1, 1}}
+	}
+	indices := make([]u32, SIDE * SIDE * 6, context.temp_allocator)
+	for quad in 0 ..< u32(SIDE * SIDE) {
+		a := quad / SIDE * (SIDE + 1) + quad % SIDE
+		copy(indices[quad * 6:], []u32{a, a + SIDE + 1, a + SIDE + 2, a, a + SIDE + 2, a + 1})
+	}
+	above := Camera{position = {0, 2.5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	aside := above
+	aside.position.x = 1.4
+	Case :: struct {
+		name:      string,
+		camera:    Camera,
+		material:  Material_Handle, // 1: glass, 2: opaque
+		highlight: bool,
+		want:      enum {All_Level0, Some, Fewer_Than_Above},
+	}
+	cases := []Case{
+		{"glass seen whole", above, 1, false, .Some},
+		{"glass half out of the view", aside, 1, false, .Fewer_Than_Above},
+		{"highlight seen whole", above, 2, true, .All_Level0},
+		{"highlight half out of the view", aside, 2, true, .All_Level0},
+	}
+	listed_above: u32
+	for c in cases {
+		f: Fixture
+		if !fixture_init(t, &f, 96, 64, glass_settings(), reference = {.Lights}) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		materials_set(r, {glass_material({1, 0, 0}, 0.6), DEFAULT_MATERIAL})
+		grid, added := mesh_add(r, vertices, indices)
+		if !testing.expect(t, added, r.error) {return}
+		instance := Instance_Desc{object_id = 1, mesh = grid, material = c.material, tint = {1, 1, 1}, transform = Mat4(1)}
+		if c.highlight {instance.highlight = 1}
+		scene_given(r, {instance}, nil, SUN, {})
+		shown(t, &f, c.camera, {}, 3)
+		rhi.device_wait_idle(f.device)
+		draw: [1]rhi.Draw_Indirect
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.draws, 0, draw[:]), c.name) {continue}
+		testing.expectf(t, draw[0].vertex_count % CLUSTER_DRAW_VERTICES == 0 && draw[0].first_instance == 0, "%s: a run of vertices a cluster, of the instance: %v", c.name, draw[0])
+		listed := draw[0].vertex_count / CLUSTER_DRAW_VERTICES
+		_, level0 := record_level(&r.scene, r.scene.meshes[grid], 0)
+		if !testing.expectf(t, level0 > 1, "%s: the grid has %d clusters at level 0", c.name, level0) {continue}
+		switch c.want {
+		case .All_Level0: testing.expectf(t, listed == level0, "%s: %d clusters listed of %d", c.name, listed, level0)
+		case .Some:
+			testing.expectf(t, listed > 1 && listed <= r.scene.meshes[grid].cluster_count, "%s: %d clusters listed", c.name, listed)
+			listed_above = listed
+		case .Fewer_Than_Above: testing.expectf(t, listed > 0 && listed < listed_above, "%s: %d clusters listed, %d seen whole", c.name, listed, listed_above)
+		}
+		ordinals := make([]u32, listed, context.temp_allocator)
+		if listed > 0 && rhi.buffer_read_slice(f.device, r.scene.draw_clusters, u64(draw[0].first_vertex / CLUSTER_DRAW_VERTICES) * size_of(u32), ordinals) {
+			for ordinal, k in ordinals {
+				testing.expectf(t, ordinal < r.scene.meshes[grid].cluster_count && (k == 0 || ordinal > ordinals[k - 1]), "%s: the clusters listed are of the mesh, in its order: %v", c.name, ordinals)
+			}
+		}
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(f.device))
+	}
 }
 
 @(test)

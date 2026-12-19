@@ -282,13 +282,13 @@ test_sheets :: proc(t: ^testing.T, r: ^Renderer) -> bool {
 }
 
 // The lists that grow, grow to what the frame needs most: those of the cull
-// to the view of the frame that counted most, not the last one; the indices
-// of the meshes drawn whole to what the frame drew of them.
+// to the view of the frame that counted most, not the last one; the clusters
+// of the instances drawn by themselves to what a view listed of them.
 @(test)
 gpu_cull_lists_grow_to_the_view_of_the_frame_that_needs_most :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
-	Case :: enum {Views, Meshes_Drawn_Whole}
+	Case :: enum {Views, Drawn_By_Themselves}
 	for c in Case {
 		f: Fixture
 		if !fixture_init(t, &f, 128, 128, settings) {return}
@@ -306,28 +306,29 @@ gpu_cull_lists_grow_to_the_view_of_the_frame_that_needs_most :: proc(t: ^testing
 			views := [2]Frame_View{{camera = SHEETS_CAMERA, rect = {0, 0, 128, 128}}, {camera = away, rect = {0, 0, 128, 128}}}
 			for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA, views = views[:]}), r.error)}
 			testing.expectf(t, r.scene.cull_wanted[.Raster_Triangles] == (SHEETS_SHOWN + 2) / 3, "the list asks for a third of the first view: %d of %d", r.scene.cull_wanted[.Raster_Triangles], SHEETS_SHOWN)
-		case .Meshes_Drawn_Whole:
-			// The highlighted sheets draw their mesh whole, which the list first has no room for.
+		case .Drawn_By_Themselves:
+			// The highlighted sheets list room for every cluster of their mesh, which the list first has no room for.
 			for &instance in instances {instance.highlight = 1}
 			if !testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error) {return}
-			needed := r.scene.meshes[sheet].cluster_count * CLUSTER_DRAW_VERTICES
+			needed := u32(len(instances)) * r.scene.meshes[sheet].cluster_count
 			testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA}), r.error)
-			r.scene.mesh_draws_capacity, r.scene.mesh_draws_wanted = needed - 1, 0
+			r.scene.draw_clusters_capacity, r.scene.draw_clusters_wanted = needed - 1, 0
 			testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA}), r.error)
-			testing.expect(t, !r.scene.meshes[sheet].draw_listed, "a mesh the list has no room for is not drawn")
+			testing.expectf(t, r.scene.draw_clusters_wanted == needed, "the list asks for what the view listed: %d of %d", r.scene.draw_clusters_wanted, needed)
 			for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA}), r.error)}
-			testing.expectf(t, r.scene.mesh_draws_wanted == needed && r.scene.meshes[sheet].draw_listed, "the list asks for what the frame drew: %d of %d", r.scene.mesh_draws_wanted, needed)
+			testing.expectf(t, r.scene.draw_clusters_capacity >= needed, "the list grew to it: %d of %d", r.scene.draw_clusters_capacity, needed)
 		}
 		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%v: validation: %s", c, rhi.device_validation_message(f.device))
 	}
 }
 
-// A frame that draws a mesh whole for the first time, for a first
+// A frame that draws an instance by itself for the first time, for a first
 // translucent, a first overlay and a first highlight, allocates nothing and
-// takes nothing of the pools: its indices go to the list the renderer keeps. Other meshes go through the same
-// first, so that the pipelines they ask for are made before.
+// takes nothing of the pools: its clusters go to the list the renderer keeps.
+// Other meshes go through the same first, so that the pipelines they ask for
+// are made before.
 @(test)
-gpu_meshes_drawn_whole_for_the_first_time_allocate_nothing :: proc(t: ^testing.T) {
+gpu_instances_drawn_by_themselves_for_the_first_time_allocate_nothing :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
 	f: Fixture
@@ -338,7 +339,7 @@ gpu_meshes_drawn_whole_for_the_first_time_allocate_nothing :: proc(t: ^testing.T
 	glass.alpha_mode, glass.opacity = .Blend, 0.5
 	glow.emission, glow.opacity = {1, 0, 0}, 0.5
 	materials_set(r, {glass, glow})
-	// A mesh each, so that each change draws one whole for the first time.
+	// A mesh each, so that each change draws one by itself for the first time.
 	instances: [6]Instance_Desc
 	for &instance, i in instances {
 		sheet, made := test_sheet(t, r)
@@ -379,7 +380,7 @@ gpu_meshes_drawn_whole_for_the_first_time_allocate_nothing :: proc(t: ^testing.T
 			settle(t, &f)
 		}
 	}
-	for instance in instances {testing.expectf(t, r.scene.meshes[instance.mesh].draw_listed, "the mesh of %d is drawn whole", instance.object_id)}
+	testing.expectf(t, r.scene.draw_clusters_wanted <= r.scene.draw_clusters_capacity, "the list holds what the view listed: %d of %d", r.scene.draw_clusters_wanted, r.scene.draw_clusters_capacity)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

@@ -25,8 +25,10 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   while keeping raster and surface rays.
 - **Pools & clusters (`.mesh` v6):** Immutable geometry lives in two u32 pools: vertex pool (page
   blocks + posed vertices) and index pool (clusters, page tables, levels, slot words, BLAS prim
-  tables, batch instances). Non-culled readers (glass, blends, overlays, outlines, particles,
-  `frame_mesh_whole`) share per-frame `mesh_draws.odin`. Static and skinned meshes share one DAG
+  tables, batch instances). Instances drawn by themselves (glass, blends, decals, overlays,
+  outlines) draw the clusters `cluster_draws.comp` lists per view and pass (`Cluster_Pick`: cut,
+  material/program/slot, cluster frustum and pyramid tests), non-indexed, `CLUSTER_DRAW_VERTICES`
+  a cluster (`gbuffer_draw.slang`). Static and skinned meshes share one DAG
   cut (`cut.slang`, `lod_error_pixels`; `POSE_FLAG_LEVEL0` locks cloth to level 0);
   `MESH_FLAG_ISLANDS` morphs foliage pop-free (rays hit level 0 at rest).
 - **Detail camera & distant meshes:** `Frame_Desc.detail` overrides mesh/ray/texture LOD without

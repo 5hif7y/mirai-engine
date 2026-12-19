@@ -44,7 +44,9 @@ bool block_lights(uint block) {
     cell.middle = 0.5 * (cell.low + cell.high);
     cell.radius = 0.5 * length(cell.high - cell.low);
     uint listed;
-    return cell_list(light_list_block(block), listed);
+    Tile_Out list;
+    list.block = light_list_block(block);
+    return cell_list(list, true, listed);
 }
 
 // Splits a box along its sides proportional to extent, as finely as fits within

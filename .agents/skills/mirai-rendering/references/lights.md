@@ -66,14 +66,24 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
 
 ### Lists of a cell
 
-`render/light_lists.odin`, `light_lists.comp`, `light_lists.slang`:
+`light_cells.slang`, `light_lists.slang`, `render/light_grid.odin`, `light_grid.comp`:
 
-- Screen tiles build per-frame lists of shadowless tree entries (leaf, grouped, or maybe-open) so
-  pixels sum linearly while matching tree walks exactly (`estimate_node`/`local_node`, no seams;
-  overflow falls back to per-pixel walk in `Stats.light_lists.walked`). Tiles whose max/min depth
-  >= `LIGHT_LIST_APART` (1.25) split at geometric mean depth into near/far lists.
-- Appends reaching `LIGHT_ENTRY_DYNAMIC | k` dynamic lights: each wave reads every light once and
-  skips those whose sphere misses the box of its cells (overflow falls back to walk).
+- A list holds shadowless tree entries (leaf, grouped, or maybe-open) so pixels sum linearly while
+  matching tree walks exactly (`estimate_node`/`local_node`, no seams; overflow falls back to the
+  per-pixel walk, counted in `Stats.light_lists.walked`).
+- **World cells (default):** Each cell of the [light grid](#direct-light-of-a-view) lists, over
+  its box and every normal, the shadowless lights in `light_grid.comp` Count (sizes, wave
+  allocation) and Fill (writes), only when a light changes (a shadowless refit restales the grid).
+  Words live in `Scene_State.light_grid_lists` (R32, `LIGHT_GRID_LIST_WIDTH` across: empty and
+  walk lists, a header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. `direct_filter`
+  reads `grid_lights(position)`; dynamic lights stay in their own hash grid
+  (`grid_lights_lighting`). The `light_lists` pass then only classifies tiles (`classify`
+  variant, timestamp `direct classify`).
+- **Screen tiles (`MIRAI_LIGHT_LISTS=1` at init, under measurement):** `light_lists.comp` builds
+  per-frame lists per 8x8 tile; tiles whose max/min depth >= `LIGHT_LIST_APART` (1.25) split at
+  geometric mean depth into near/far lists. They append reaching `LIGHT_ENTRY_DYNAMIC | k` dynamic
+  lights: each wave reads every light once and skips those whose sphere misses the box of its
+  cells (overflow falls back to walk).
 - **Blended cells (`translucent_draws.comp`, `light_cells.slang`):** Per-blended-instance cells
   hold shadowless/dynamic lists; shadowed forward blends read the world light grid and trace up to
   `min(light_budget, TRANSLUCENT_LIGHTS)` brightest lights (sun uses 1 map texel or ray).
@@ -99,7 +109,8 @@ sampled ray per cut group. Lit particles sum omnidirectional unshadowed estimate
 scales with samples, never light count):
 
 - **Light grid (`render/light_grid.odin`, `light_grid.comp`):** World cells list reaching shadowed
-  lights (alias table past `DIRECT_FEW`), rebuilt on GPU when lights change (`light_weight.slang`).
+  lights (alias table past `DIRECT_FEW`) and the [shadowless lists](#lists-of-a-cell), rebuilt on
+  GPU when lights change (`light_weight.slang`).
 - **Systematic spread:** 3x3 screen-pattern systematic sampling over light weights evaluates exact
   analytic shading once per chosen light times visible ratio.
 - **Sun:** Points store visibility only; pixels shade with full-res normals. Views with sun levels
@@ -115,7 +126,7 @@ scales with samples, never light count):
   sun maps below Ultra `detail_rays`, tracing `trace_through` without maps or at Ultra. A uniform
   keeps the choice stable while pipelines compile.
 - On layered views with shadowless lists and up to 65535 tiles, `light_lists` combines material
-  flags from both depth cells. Two indirect `direct_filter` dispatches reuse the spread buffer.
+  flags of the tile. Two indirect `direct_filter` dispatches reuse the spread buffer.
   Empty tiles clear their outputs on the simple path. Any layer or thin transmission selects
   the full path for all 8x8 pixels.
 - **Sun contact shadow (`sun_contact_shadow`):** 5 full-res depth steps toward sun within 24 px

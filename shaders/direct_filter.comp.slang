@@ -1,9 +1,13 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
+// lists: the lights without shadows from the lists of the screen tiles
+// (Scene_State.tile_lists), not from those of the cells of the grid of the lights.
+//! variant lists MIRAI_LIGHT_LISTS=1
+//! variant lists_hw MIRAI_LIGHT_LISTS=1 MIRAI_HW_RT=1
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
-// unlisted: while no light is without shadows, and no tile has a list (light_lists.slang).
+// unlisted: while no light is without shadows, and no cell has a list (light_lists.slang).
 //! constant unlisted MIRAI_NO_LIGHT_LISTS
 // unscattered: while no instance with a subsurface is in sight (subsurface.comp).
 //! constant unscattered MIRAI_NO_SUBSURFACE
@@ -17,8 +21,9 @@
 // reflectance and the part of it that got there. The sun gives it its own
 // light, as its normal and its material take it, by the part of the sun that
 // got there: its shape is that of the pixels, not of the points. Then the
-// lights that cast no shadows as they are, from the list of its tile
-// (light_lists.slang), those of extensions each through its ray, and the
+// lights that cast no shadows as they are, from the list of its cell of the
+// grid of the lights, or of its tile (light_lists.slang), with those the GPU
+// wrote, those of extensions each through its ray, and the
 // other side of a surface that lets light through: the sun by the maps of the
 // sun where the view drew them (params.mapped != 0u), which hold no color of what
 // it crosses, else by its ray, and the local lights by their own rays
@@ -41,8 +46,10 @@
 #define MIRAI_GROUP_Z 1
 
 // A pending specialization must use the same transmission method as a ready
-// pipeline. The map and a colored ray can give different light.
-struct Params_Block { uint scale; uint hard; uint contact; uint mapped; uint batch; };
+// pipeline. The map and a colored ray can give different light. grid_*: the
+// grid of the lights whose cells list the lights without shadows
+// (grid_lights); no cells along its sides, none.
+struct Params_Block { uint scale; uint hard; uint contact; uint mapped; float3 grid_origin; float grid_cell; uint3 grid_size; uint batch; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_direct : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -161,11 +168,21 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
         }
     }
     if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
-        int2 block = light_list_of_pixel(p, depth_distance(depth));
+#ifdef MIRAI_LIGHT_LISTS
+        Tile_List list;
+        list.block = light_list_of_pixel(p, depth_distance(depth));
+#else
+        Grid_List list = grid_lights(pixel.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
+#endif
         // One walk in the source, run again for the reflector, keeps the driver to one copy of it.
         [loop]
         for (uint walk = 0u; walk < (scatter ? 2u : 1u); walk++) {
-            float3 listed = light_list_lighting(walk == 0u ? s : shading_lambert(s), known, block);
+            Shading lit = walk == 0u ? s : shading_lambert(s);
+#ifdef MIRAI_LIGHT_LISTS
+            float3 listed = light_list_lighting(lit, known, list);
+#else
+            float3 listed = grid_lights_lighting(lit, known, list);
+#endif
             if (walk == 0u) light += listed;
             else lambert += listed;
         }

@@ -1805,6 +1805,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		light_grid_record(r, cmd)
 		s.light_grid_dirty = false
 	}
+	if lights_listed(p.frame) {light_grid_stats_record(r, cmd)}
 	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32}
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	params := Params{
@@ -1819,7 +1820,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		grid_origin = s.light_grid.origin,
 		grid_cell   = s.light_grid.cell,
 		grid_size   = s.light_grid.size,
-		cells       = cells if s.light_grid_buffer != 0 else 0,
+		cells       = cells if s.light_grid_buffer != 0 && s.light_grid.shadowed else 0,
 	}
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
@@ -1952,10 +1953,13 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
 	}
-	Filter :: struct {scale, hard, contact, mapped, batch: u32}
+	// The cells of the grid whose lists the pixels take; none while it lists none.
+	Filter :: struct {scale, hard, contact, mapped: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, batch: u32}
 	pixels := Filter{
 		scale = scale, hard = params.hard, contact = params.contact,
 		mapped = u32(maps && !r.settings.detail_rays),
+		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell,
+		grid_size = s.light_grid.size if s.light_grid.words > 0 && !s.tile_lists else {},
 	}
 	for batch in 0 ..< (2 if classify else 1) {
 		constants := filter

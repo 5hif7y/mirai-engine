@@ -271,6 +271,8 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"LIGHT_WEIGHT_ROWS",abi.LIGHT_WEIGHT_ROWS)
     u(&b,"LIGHT_LIST_TILE",abi.LIGHT_LIST_TILE)
     u(&b,"LIGHT_LIST_WORDS",abi.LIGHT_LIST_WORDS)
+    u(&b,"LIGHT_GRID_LIST_WIDTH",abi.LIGHT_GRID_LIST_WIDTH)
+    u(&b,"LIGHT_GRID_LIST_HEADERS",abi.LIGHT_GRID_LIST_HEADERS)
     u(&b,"DYNAMIC_LIGHTS_MAX",abi.DYNAMIC_LIGHTS_MAX)
     u(&b,"LIGHT_ENTRY_DYNAMIC",abi.LIGHT_ENTRY_DYNAMIC)
     u(&b,"DYNAMIC_LIGHT_BUCKETS",abi.DYNAMIC_LIGHT_BUCKETS)

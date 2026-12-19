@@ -253,8 +253,14 @@ the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	testing.expect(t, !reached, "the traversals of shadows do not meet it")
 	lights[7].intensity = 20
 	scene_lights_given(r, lights[:99], {}, {})
-	testing.expect(t, !s.light_grid_stale, "a shadowless refit leaves the grid in place")
+	testing.expect(t, s.light_grid_stale, "a shadowless refit fills the grid again: its cells list those lights")
 	testing.expect(t, s.light_revision == revision + 4 && !s.lights_dirty && len(s.light_node_ranges) == 1 && s.light_node_ranges[0] == Pool_Range{root, 1}, "it refits alone")
+	uploaded(s)
+	s.tile_lists = true
+	lights[7].intensity = 21
+	scene_lights_given(r, lights[:99], {}, {})
+	testing.expect(t, !s.light_grid_stale, "with the lists of the tiles a shadowless refit leaves the grid in place")
+	s.tile_lists = false
 	uploaded(s)
 	// While every light casts none, the root of those that do stands for none.
 	for &light in lights[:3] {light.shadowless = true}
@@ -409,16 +415,26 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 	}
 }
 
+// A cell, the records, a cursor and a row of what the lists hold, then the
+// entries of the lights that cast shadows. With lists, those that cast none
+// take a cell and words for the list of each cell they reach, no entry;
+// without shadows (Settings.local_shadows off) every light is listed.
 @(test)
 the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.T) {
 	lights: [2]Gpu_Light
 	for &l in lights {l.position_range = {0.5,0.5,0.5,0.25}; l.direction_cone.w = GPU_LIGHT_POINT}
-	for &c in ([]struct {shadowless: [2]bool, entries: int}{
-		{{false,false}, 2}, {{true,false}, 1}, {{false,true}, 1}, {{true,true}, 0},
+	ROWS :: 1 + 2 * LIGHT_GRID_WEIGHT_ROWS + 2
+	for &c in ([]struct {shadowless: [2]bool, shadows, lists: bool, rows, words: int, shadowed: bool}{
+		{{false,false}, true, false, ROWS + 2, 0, true}, {{true,false}, true, false, ROWS + 1, 0, true},
+		{{false,true}, true, false, ROWS + 1, 0, true}, {{true,true}, true, false, 0, 0, false},
+		{{false,false}, false, false, 0, 0, false},
+		// Two words of headers, the word of the cell, then up to two entries
+		// for each light it lists, after the count.
+		{{false,false}, true, true, ROWS + 2, 0, true}, {{true,false}, true, true, ROWS + 1, 2 + 1 + 3, true},
+		{{true,true}, true, true, ROWS, 2 + 1 + 5, false}, {{false,false}, false, true, ROWS, 2 + 1 + 5, false},
 	}) {
-		grid := light_grid_place(lights[:], c.shadowless[:])
-		expected := 1 + 2 * LIGHT_GRID_WEIGHT_ROWS + 1 + c.entries if c.entries > 0 else 0
-		testing.expect_value(t, grid.rows, expected)
+		grid := light_grid_place(lights[:], c.shadowless[:], c.shadows, c.lists)
+		testing.expectf(t, grid.rows == c.rows && grid.words == c.words && grid.shadowed == c.shadowed, "%v: %d rows, %d words, shadowed %v", c, grid.rows, grid.words, grid.shadowed)
 	}
 }
 

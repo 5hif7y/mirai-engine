@@ -227,6 +227,12 @@ LIGHT_WEIGHT_ROWS          :: 2
 // list, and the words of a list, its count and its entries, a texel each.
 LIGHT_LIST_TILE            :: 8
 LIGHT_LIST_WORDS           :: 128
+// The lists of the cells of the grid of the lights (render/light_grid.odin):
+// words a texel each, LIGHT_GRID_LIST_WIDTH a row; the first
+// LIGHT_GRID_LIST_HEADERS hold the empty list and that of a cell whose points
+// walk the tree, then a word for each cell names the first of its list.
+LIGHT_GRID_LIST_WIDTH      :: 4096
+LIGHT_GRID_LIST_HEADERS    :: 2
 // The lights an extension writes on the GPU each frame (frame_dynamic_lights):
 // at most this many, after a header in the tail of the buffer of the lights,
 // and an entry of a list that names one of them has LIGHT_ENTRY_DYNAMIC and

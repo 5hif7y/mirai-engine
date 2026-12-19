@@ -1201,7 +1201,7 @@ Mtl_Shown :: struct {
 	lock:    sync.Mutex,
 	device:  ^Device,   // nil once destroyed
 	pending: int,       // drawables given with the handler whose report has not come
-	block:   ^NS.Block, // global: the drawables take it without copying it
+	block:   ^NS.Block, // retained by the device and each drawable that took it
 }
 
 // Asks the display to report when it shows the drawable; false when it cannot
@@ -1213,8 +1213,8 @@ mtl_shown_watch :: proc(d: ^Device, drawable: ^MTL.Drawable) -> bool {
 		heap := runtime.heap_allocator()
 		shown, err := new(Mtl_Shown, heap)
 		if err != nil {d.shown_refused = true; return false}
-		block, block_err := NS.Block_createGlobalWithParam(rawptr(shown), mtl_shown_report, heap)
-		if block_err != nil || block == nil {free(shown, heap); d.shown_refused = true; return false}
+		block := NS.Block_createLocalWithParam(rawptr(shown), mtl_shown_report)
+		if block == nil {free(shown, heap); d.shown_refused = true; return false}
 		shown.device, shown.block = d, block
 		d.shown = shown
 	}
@@ -1232,32 +1232,28 @@ mtl_shown_report :: proc "c" (user: rawptr, drawable: ^MTL.Drawable) {
 	context = runtime.default_context()
 	s := cast(^Mtl_Shown)user
 	shown := present_shown_ns(f64(MTL.Drawable_presentedTime(drawable)), f64(CA.CurrentMediaTime()), present_now_ns())
-	sync.guard(&s.lock)
+	sync.mutex_lock(&s.lock)
 	s.pending -= 1
 	if s.device != nil {present_count_shown(&s.device.presenter, shown)}
+	last := s.device == nil && s.pending == 0
+	sync.mutex_unlock(&s.lock)
+	if last {free(s, runtime.heap_allocator())}
 }
 
-// Waits briefly for the reports still due. Past that, they keep the block
-// and the record, which are then never freed.
+// Metal keeps the block until it calls the handler. A late handler owns
+// the record until the last pending drawable reports.
 @(private)
 mtl_shown_destroy :: proc(d: ^Device) {
 	s := d.shown
 	if s == nil {return}
 	d.shown = nil
-	SETTLE_NS :: 100_000_000
-	start := present_now_ns()
-	for {
-		sync.mutex_lock(&s.lock)
-		pending := s.pending
-		late := pending > 0 && present_now_ns() - start >= SETTLE_NS
-		if pending == 0 || late {s.device = nil}
-		sync.mutex_unlock(&s.lock)
-		if late {return}
-		if pending == 0 {break}
-		time.sleep(time.Millisecond)
-	}
-	free(rawptr(s.block), runtime.heap_allocator())
-	free(s, runtime.heap_allocator())
+	block := s.block
+	sync.mutex_lock(&s.lock)
+	s.device = nil
+	last := s.pending == 0
+	sync.mutex_unlock(&s.lock)
+	mtl_release(block)
+	if last {free(s, runtime.heap_allocator())}
 }
 
 // ---------------------------------------------------------------- immediate transactions

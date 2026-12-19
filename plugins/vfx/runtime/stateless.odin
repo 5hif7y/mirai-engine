@@ -116,7 +116,7 @@ Stateless_Look :: struct {
 
 @(private)
 particle_seed :: proc "contextless" (d:^Emitter_Desc) -> u32 {
-    id:=d.preview_id!=0?d.preview_id:d.id
+    id:=d.seed_id!=0?d.seed_id:d.id
     return u32(base.hash_combine(id,0x7061727469636c65))
 }
 

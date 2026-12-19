@@ -131,27 +131,38 @@ reopening_a_scene_repeats_particle_seeds_without_reusing_handles :: proc(t:^test
     if !initialized {return}
     emitter:=PARTICLE_EMITTER_DEFAULT
     emitter.preset=.Fire
-    samples:[2]struct{handle:u64,seed,inspected:u32}
-    for &sample in samples {
+    play:=core.Time{playing=true,dt=0.125}
+    times:=[4]core.Time{{},{},play,play}
+    samples:[len(times)]struct{handle:u64,seed,inspected:u32}
+    for time,i in times {
         if !testing.expect(t,test_world_clear(&f.w)) {return}
         e:=fixture_emitter(f,emitter)
         core.add(&f.ids,e,core.Id{42})
         fixture_settle(f)
+        spawned:=fixture_emitter(f,emitter)
         frame:=core.Frame_Time{dt=0.125,alpha=1}
-        fixture_tick(f,{},frame)
-        fixture_sync(f,{0,1},{},frame)
+        fixture_tick(f,time,frame)
+        fixture_sync(f,{0,1},time,frame)
         shown:=shown_find(&f.sync,e,0)
         if !testing.expect(t,shown!=nil && shown.desc.spec!=nil) {return}
+        testing.expect_value(t,shown.desc.id,u64(e))
+        other:=shown_find(&f.sync,spawned,0)
+        if !testing.expect(t,other!=nil && other.desc.spec!=nil) {return}
+        by_handle:=Emitter_Desc{id=u64(spawned)}
+        testing.expect_value(t,other.desc.id,by_handle.id)
+        testing.expect_value(t,particle_seed(&other.desc),particle_seed(&by_handle))
         row:Gpu_Emitter
         slot:=Pool_Slot{desc=shown.desc,stateless=shown.desc.stateless}
         emitter_row(&row,&slot,shown.desc.capacity)
         first,_,alive:=stateless_eval(&shown.desc,0)
         if !testing.expect(t,alive) {return}
-        sample={shown.desc.id,row.random.x,first.seed}
+        samples[i]={shown.desc.id,row.random.x,first.seed}
     }
-    testing.expect(t,samples[0].handle!=samples[1].handle)
-    testing.expect_value(t,samples[0].seed,samples[1].seed)
-    testing.expect_value(t,samples[0].inspected,samples[1].inspected)
+    for sample,i in samples[1:] {
+        testing.expect(t,samples[i].handle!=sample.handle)
+        testing.expect_value(t,samples[0].seed,sample.seed)
+        testing.expect_value(t,samples[0].inspected,sample.inspected)
+    }
 }
 
 @(test)

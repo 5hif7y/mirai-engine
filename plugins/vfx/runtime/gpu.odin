@@ -73,7 +73,7 @@ Emitter_Desc :: struct {
     using spec:^Emitter_Info,
     curl:^Curl_Table,
     id:u64,              // stable while the emitter lives
-    preview_id:u64,      // scene identity for repeatable births in the editor
+    seed_id:u64,         // persistent layer identity for births, zero to use the handle
     look:u64,            // what its values were resolved from: another one writes its row and parameters again
     generation:u32,      // another one starts its range empty
     capacity:u32,        // particles alive at once

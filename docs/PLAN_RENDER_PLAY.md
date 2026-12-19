@@ -16,7 +16,7 @@ The existing 40% and 50% runs diagnose cost only. They do not meet the quality r
 Evaluate lower percentages separately when upscaling a full 1080p image to a larger output
 such as 4K. Record actual input and output dimensions. Keep the fixed-scale test separate
 from dynamic resolution, display pacing and frame generation. This is an acceptance criterion.
-The current Medium preset still permits the controller to drop below it.
+The controller now enforces this floor across window views. Explicit smaller targets draw in full.
 
 | Baseline | Mean GPU ms | Frame p95 ms | Late frames | Mean reduction to 15 ms |
 |---|---:|---:|---:|---:|

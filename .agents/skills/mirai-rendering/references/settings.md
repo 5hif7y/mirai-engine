@@ -46,7 +46,11 @@
 - `Graphics_Settings.dynamic_resolution` (on by default, no preset changes it) sets
   `Settings.frame_budget_ms` = 0.9 of a frame of the cap (`graphics_frames_shown`: frame limit or
   VSync refresh; none uncapped or under `MIRAI_DYNRES=0`) and `Settings.dynamic_least` from
-  `GRAPHICS_DYNAMIC_LEAST` (Low 0.5, Medium 0.6, High 0.65, Ultra 0.75 of each side).
+  `GRAPHICS_DYNAMIC_LEAST` (Low 0.5, Medium 0.6, High 0.65, Ultra 0.75 of each target side).
+  `dynamic_resolution_least` also keeps 67% of each resolved side. A larger output may go
+  lower if the input still covers 1920 by 1080 pixels, matching the longer sides. The stricter
+  floor wins across window views. A smaller explicit target keeps its full size. Medium at
+  1440 by 900 therefore holds 965 by 603 even when over budget.
 - `render/dynamic_resolution.odin`: `dynamic_resolution_next` follows `Stats.gpu_ms` (cost goes
   with the square of the scale), falls at once past the budget, rises slowly under 0.85 of it.
   A change of display refresh updates the VSync budget even with unchanged graphics settings.

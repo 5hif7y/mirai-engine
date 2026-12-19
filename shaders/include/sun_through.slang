@@ -170,10 +170,12 @@ struct Sun_Through {
 // body it crosses takes (the highest-priority one at each point), the share
 // the surface it leaves lets in (Fresnel, eq. 61-62) and the sun pattern
 // where it crossed the surface of the body the pattern is of. Under the band
-// of the waves a body reaches, the mean surface; in it, the displaced surface
-// of frame.media.band; past the square of that map but within the reach of
-// its waves, a surface (the sheet of the water far away, what floats there)
-// is where its surface is, and a point of a medium under the mean surface.
+// of the waves a body reaches, the mean surface, the displaced surface of
+// frame.media.band placing the crossing (its pattern and Fresnel); in the
+// band, that displaced surface; past the square of that map but within the
+// reach of its waves, a surface (the sheet of the water far away, what floats
+// there) is where its surface is, and a point of a medium under the mean
+// surface.
 // patterned: with the pattern. surface: of a surface, not of a medium.
 Sun_Through sun_through(float3 position, bool patterned = true, bool surface = true) {
     Sun_Through r;
@@ -212,14 +214,18 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     }
     float3 toward = -refract(-sun, float3(0.0, 1.0, 0.0), 1.0 / ior);
     float rise = max(toward.y, 0.2);
-    // In the band, the surface where the way back crosses it.
-    if (banded) {
+    // Over the map of the band, the surface where the way back crosses it:
+    // in the band the top the way leaves; under it, where the pattern and the
+    // Fresnel of the crossing are read, the way keeping the mean surface.
+    float crossing_top = band_top;
+    if (band >= 0 && (banded || held == band)) {
         float under = band_top - position.y;
         float3 normal;
         float height;
         if (media_band_at(position.xz + toward.xz * (under / rise), height, normal)) {
-            band_top = height;
+            crossing_top = height;
             band_normal = normal;
+            if (banded) band_top = height;
         }
     }
     // The way through each body, once; the walk below reads them.
@@ -264,7 +270,7 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     if (!media_dry(frame.media.bodies[held])) r.down = entering * max(exp(-diffuse * toward.y) - kept, 0.0);
     int patterned_body = int(frame.media.counts.y) - 1;
     if (patterned && left >= 0 && left == patterned_body) {
-        float under = (left == band ? band_top : frame.media.bodies[left].surface.x) - position.y;
+        float under = (left == band ? crossing_top : frame.media.bodies[left].surface.x) - position.y;
         r.beam *= media_pattern(position.xz + toward.xz * (under / rise), under);
     }
     // From the surface down MEDIA_SURFACE_FADE, from all of it to what the

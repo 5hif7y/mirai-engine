@@ -222,8 +222,7 @@ feature_programs :: proc(r: ^Renderer, feature: Render_Feature) -> (programs: [P
 // When a program first gets rows in the scene, with pipelines_async: the
 // pipelines its rows are drawn with on the camera and evaluated with on the
 // rays, asked for ahead of time, behind what frames go without. Those of a
-// feature left for later come with it, or now while the threads make it; those
-// of a stage whose generic a list left to the threads, now (pipeline_deferrable).
+// feature left for later come with it, or now while the threads make it.
 @(private)
 programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
@@ -236,7 +235,7 @@ programs_ask :: proc(r: ^Renderer) {
 		for id in ids[:count] {
 			target := pipeline_of(r, id, waits = false)
 			feature, optional := pipeline_feature(id)
-			if target^ != 0 || optional && feature in r.features_making || pipeline_deferrable(id) && !pipeline_later(r, id) {program_graphics(r, target, row.program_id, early = true)}
+			if target^ != 0 || optional && feature in r.features_making {program_graphics(r, target, row.program_id, early = true)}
 		}
 		for program in renderer_programs(r) {
 			if program.id == row.program_id && program.domain == .Surface {points_pipeline(r, program, early = true)}

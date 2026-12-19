@@ -62,11 +62,11 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         bits = GBUFFER_GLASS_EXIT;
     }
     uint through = GLASS_DISPATCH_THROUGH_WORD + 4u * params.peeled;
-    if (m.transmission > 0.0 && glass_dispatch[through + 2u] == 0u) {
+    if (WaveActiveAnyTrue(m.transmission > 0.0) && WaveIsFirstLane() && glass_dispatch[through + 2u] == 0u) {
         uint2 groups = (uint2(frame.resolution) + 7u) / 8u;
-        glass_dispatch[through] = groups.x;
-        glass_dispatch[through + 1u] = groups.y;
-        glass_dispatch[through + 2u] = 1u;
+        InterlockedMax(glass_dispatch[through], groups.x);
+        InterlockedMax(glass_dispatch[through + 1u], groups.y);
+        InterlockedMax(glass_dispatch[through + 2u], 1u);
     }
     Fragment f = fragment_evaluate(input, m, opaque);
     bits |= f.values.layers.bits;

@@ -249,8 +249,7 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Decal, .Decal_Draws, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
-	rays := Pipeline_Rays.Hardware if r.hardware_rt else .Software
-	testing.expect(t, pipeline_slot(r, .Translucent, rays)^ != 0, "translucency is ready for the active tracer")
+	testing.expect(t, r.pipelines[.Translucent] != 0, "translucency is ready")
 	for id in ([]Pipeline_Id{.Highlight, .Impostor, .Resolve, .Composite}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}

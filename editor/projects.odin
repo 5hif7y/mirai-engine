@@ -998,7 +998,7 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
     disabled:=projects_opening(p) || p.next
     states:=ui.widget_states(ctx,key,active,disabled)
     look:=ui.Node_Style{radius=ui.padding_all(7)}
-    if active {look.fill=ui.color_alpha(MARK_ARM,56)}
+    if active {look.fill=ui.tone(ctx,"accent_soft")}
     if .Hovered in states {look.fill=LAUNCHER_FIELD}
     if .Focused in states {look.stroke,look.stroke_width=ui.tone(ctx,"focus"),1}
     tone:=active?chosen:LAUNCHER_DIM
@@ -1027,7 +1027,7 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
             badge:=ui.id(ctx,"pending",int(view))
             if ai_pointer_on(ctx,badge) {ui.tooltip(ctx,view==.Friends?"Friend requests and match invitations":"Device approvals")}
             corner:=ui.Float{to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={5,-5}} if compact else {}
-            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(17),float=corner,padding={5,0,5,0},align_y=.Center,fill=MARK_ARM,radius=9}) {
+            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(17),float=corner,padding={5,0,5,0},align_y=.Center,fill=ui.tone(ctx,"accent"),radius=9}) {
                 ui.label(ctx,count>99?"99+":launcher_count_text(count),11,ui.tone(ctx,"on_accent"),font=ui.FONT_SEMIBOLD)
             }
         }

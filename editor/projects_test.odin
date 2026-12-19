@@ -1151,6 +1151,7 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
     defer ui.context_destroy(&ctx)
+    testing.expect_value(t,ui.tone(&ctx,"accent"),ui.Color(MARK_ARM))
     f.gui.ctx,f.gui.begun=&ctx,true
     k:Kai
     s.kai=&k

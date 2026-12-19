@@ -45,11 +45,8 @@ launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction 
         if b.variant=="field" {
             look.fill=.Hovered in states?LAUNCHER_HOVER:LAUNCHER_FIELD
             look.stroke,look.stroke_width=ui.color_alpha(ui.WHITE,16),1
-        } else if b.variant=="accent" {
-            look.fill=.Hovered in states?ui.tone(ctx,"accent_hover"):MARK_ARM
-            look.text.color=ui.WHITE
         } else if b.variant=="ghost" {
-            if b.active {look.fill=ui.color_alpha(MARK_ARM,56)}
+            if b.active {look.fill=ui.tone(ctx,"accent_soft")}
             else if .Hovered in states {look.fill=LAUNCHER_FIELD}
         }
         if .Focused in states || .Pressed in states {look.stroke,look.stroke_width=ui.tone(ctx,"focus"),1}
@@ -70,7 +67,7 @@ launcher_tab :: proc(ctx:^ui.Context,id:ui.Id,label:string,active:bool,count:=-1
             ui.label(ctx,label,14,color,font=active?ui.FONT_MEDIUM:ui.FONT_REGULAR)
             if count>=0 {ui.label(ctx,fmt.tprintf("%d",count),12,LAUNCHER_DIM)}
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(2),fill=active?MARK_ARM:ui.Color{}}) {}
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(2),fill=active?ui.tone(ctx,"accent"):ui.Color{}}) {}
     }
     return it.clicked
 }
@@ -193,14 +190,14 @@ launcher_cover :: proc(ctx:^ui.Context,width,height:f32,image:ui.Quad,fallback:u
     if ui.box(ctx,frame) {
         if image.kind==.Solid {
             if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center,
-               fill=LAUNCHER_CARD,stroke=active?MARK_ARM:LAUNCHER_LINE,stroke_width=active?2:1,radius=radius}) {
+               fill=LAUNCHER_CARD,stroke=active?ui.tone(ctx,"accent"):LAUNCHER_LINE,stroke_width=active?2:1,radius=radius}) {
                 ui.icon(ctx,fallback,empty,fluid?30:min(30,height*0.47))
             }
         } else {
             if ui.box(ctx,{width=ui.GROW,height=ui.GROW,image=image,image_fit=.Cover,
                image_size={1,1},fill=ui.WHITE,layer={enabled=true,opacity=1,radius=radius}}) {
                 if ui.box(ctx,{width=ui.GROW,height=ui.GROW,radius=radius,
-                   stroke=active?MARK_ARM:ui.color_alpha(ui.WHITE,14),
+                   stroke=active?ui.tone(ctx,"accent"):ui.color_alpha(ui.WHITE,14),
                    stroke_width=active?2:1}) {}
             }
         }

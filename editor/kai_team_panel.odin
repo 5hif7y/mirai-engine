@@ -519,7 +519,7 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
                 ui.label(ctx,strings.trim_prefix(x.storage,"Storage  "),13,ui.tone(ctx,x.storage_tone),0,fade=true)
                 ratio:=clamp(f32(o.plan.repo_bytes)/f32(o.plan.repo_limit),0,1)
                 ui.progress(ctx,{width=ui.GROW,height=ui.fixed(4),value=ratio,radius=2,
-                    fill=ratio>=1?ui.tone(ctx,"danger"):MARK_ARM,track=LAUNCHER_FIELD})
+                    fill=ratio>=1?ui.tone(ctx,"danger"):ui.tone(ctx,"accent"),track=LAUNCHER_FIELD})
                 ui.box_end(ctx,{})
             }
             popup:=ui.id(ctx,"team_menu")

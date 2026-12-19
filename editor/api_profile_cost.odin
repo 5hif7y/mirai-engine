@@ -15,7 +15,6 @@ import "mirai:std/base"
 // (render.Cost), the costliest first, each named by its asset.
 
 PROFILE_COST_FRAMES :: 16 // a frame counts and the count comes back within them, or the call fails
-PROFILE_COST_SECONDS :: 120 // the stages that count compile and the viewport draws with them within them, the first time one asks (gpu.renderer_stages_lack)
 
 Api_Profile_Cost_Params :: struct {
     top:int `mirai:"optional,min=1,max=64,clamp,label=Meshes and materials in the answer, of each"`,
@@ -46,13 +45,6 @@ api_profile_cost :: proc(s:^Session,call:^api.Call) {
     r:=s.app.renderer
     if r==nil {api.call_fail(call,api.SERVER_ERROR,"This editor has no renderer: it runs without a GPU");return}
     if ok,_:=api_view_wait(s,call,p.dt,time.tick_now());!ok {return}
-    // The shaders of the session were generated without the stages that count: they are compiled now, once.
-    if gpu.renderer_stages_lack(r,{.Cost})!={} {
-        if s.build==nil {api.call_fail(call,api.SERVER_ERROR,"The shaders of this editor were generated without the stages that count the cost of a frame, and it has no project to generate them");return}
-        programs_missing(s)
-        if ok,message:=programs_wait(s,PROFILE_COST_SECONDS,viewport=true);!ok {api.call_failf(call,api.SERVER_ERROR,"The stages that count the cost of a frame are not there yet: %s",message);return}
-        r=s.app.renderer
-    }
     if problem:=gpu.renderer_cost_ask(r);problem!="" {api.call_fail(call,api.SERVER_ERROR,problem);return}
     for _ in 0..<PROFILE_COST_FRAMES {
         if api_frames(s,1,p.dt)==0 {break}

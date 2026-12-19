@@ -1,6 +1,6 @@
 #include "native.slang"
 // cost: counts by mesh too (cost.slang), in the frame of a request alone.
-//! variant cost MIRAI_COST=1
+//! constant cost MIRAI_COST
 // viewmodel: the instances of the viewmodel of the view alone, in no layer and
 // in front of all that could hide them, listed after their count in place of
 // the candidates (render/viewmodel.odin).
@@ -22,9 +22,7 @@
 // the scene in the dispatch of both phases, a thread a slot.
 #include "cut.slang"
 #include "cull_common.slang"
-#ifdef MIRAI_COST
 #include "cost.slang"
-#endif
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -159,9 +157,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     }
     if (!visible || blended) return;
     InterlockedAdd(stats[0].visible_instances, 1u);
-#ifdef MIRAI_COST
-    cost_add(instance_mesh(inst), INVALID, COST_INSTANCES, 1u);
-#endif
+    if (MIRAI_COST) cost_add(instance_mesh(inst), INVALID, COST_INSTANCES, 1u);
     InterlockedAdd(stats[0].kinds[draw_kind(inst) * 3u], 1u);
     if (params.phase != 0u) InterlockedAdd(stats[0].late[0], 1u);
     uint2 clusters = instance_clusters(view_detail(), inst, mesh);

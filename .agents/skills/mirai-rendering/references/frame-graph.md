@@ -87,6 +87,6 @@ TLAS rebuild.
   (`rhi.Pass_Commands`, zero queries). Counts split by `Draw_Kind` (`Static`, `Skinned`, `Terrain`,
   `Foliage`, `Impostor`, `Grass`): `tested_kinds` vs `visible_kinds`, plus sub-pixel
   `small_triangles` / `rastered_triangles` (and per-level `Shadow_Stats`).
-- **Per-mesh/material cost (`profile.cost`):** `renderer_cost_ask` / `renderer_cost` bind `cost`
-  variants on the first non-cut window frame (visibility pixels + forward fragments). A dev
-  project generation defers them: the first call compiles them (`PROFILE_COST_SECONDS`).
+- **Per-mesh/material cost (`profile.cost`):** `renderer_cost_ask` / `renderer_cost` bind the
+  `cost` constant pipelines (`.Debug` feature, made on request) on the first non-cut window frame
+  (visibility pixels + forward fragments); no generation compiles a stage of its own for them.

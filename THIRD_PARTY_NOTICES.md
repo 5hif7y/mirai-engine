@@ -189,11 +189,16 @@ are kept here and, where the license asks for it, in the header of the file.
   matrix as Bevy writes it and the outset as its inverse,
   <https://github.com/MissingDeadlines/iolite>. `agx_old` of `shaders/include/display.slang`,
   altered: its log2 window is centred on the card the view is exposed for. Game.
-- **Linearly Transformed Cosines** (© 2016-2017 Eric Heitz, Jonathan Dupuy, Stephen Hill and
-  David Neubelt), <https://github.com/selfshadow/ltc_code>. The fitted inverse transforms of the
-  GGX lobe (`fit/results/ltc.js`), taken from three.js (MIT; © 2010-2026 three.js authors,
-  `examples/jsm/lights/RectAreaLightTexturesLib.js`, <https://github.com/mrdoob/three.js>), as
-  Bevy also ships them. `render/ltc_ggx.bin`, stored as half floats. Game.
+- **Linearly Transformed Cosines** (BSD-2-Clause with a citation clause, its text
+  [below](#ltc_code); © 2017 Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt),
+  <https://github.com/selfshadow/ltc_code>, for the paper "Real-Time Polygonal-Light Shading
+  with Linearly Transformed Cosines" (Heitz, Dupuy, Hill and Neubelt, ACM Transactions on
+  Graphics 35(4), SIGGRAPH 2016, <https://eheitzresearch.wordpress.com/415-2/>). The fitted
+  inverse transforms of the GGX lobe (`fit/results/ltc.js`), taken from three.js (MIT; ©
+  2010-2026 three.js authors, `examples/jsm/lights/RectAreaLightTexturesLib.js`,
+  <https://github.com/mrdoob/three.js>), as Bevy (MIT or Apache-2.0) also ships them in
+  `crates/bevy_pbr/src/ltc/ltc.ktx2`. `render/ltc_ggx.bin`, stored as half floats, and
+  `ltc_rect` of `shaders/include/lighting.slang`. Game.
 - **AMD FidelityFX Super Resolution 3.1.4** (MIT; © 2024 Advanced Micro Devices, Inc.),
   <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>. `plugins/fsr/shaders/fsr3` (the
   upscaler, optical flow, frame interpolation and SPD headers, altered: reduced to the one
@@ -386,3 +391,37 @@ the user's data folder; Mirai does not ship them, and each comes with its own te
 ### Apache-2.0
 
 The text is in [LICENSE-APACHE](LICENSE-APACHE).
+
+### ltc_code
+
+> Copyright (c) 2017, Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt.
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> * If you use (or adapt) the source code in your own work, please include a
+>   reference to the paper:
+>
+>   Real-Time Polygonal-Light Shading with Linearly Transformed Cosines.
+>   Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt.
+>   ACM Transactions on Graphics (Proceedings of ACM SIGGRAPH 2016) 35(4), 2016.
+>   Project page: https://eheitzresearch.wordpress.com/415-2/
+>
+> * Redistributions of source code must retain the above copyright notice, this
+>   list of conditions and the following disclaimer.
+>
+> * Redistributions in binary form must reproduce the above copyright notice,
+>   this list of conditions and the following disclaimer in the documentation
+>   and/or other materials provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

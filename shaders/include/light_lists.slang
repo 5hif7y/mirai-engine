@@ -1,43 +1,10 @@
-// The lists of the lights that cast no shadows of the cells of the grid of
-// the lights (render/light_grid.odin, light_grid.comp, light_cells.slang):
-// what the walks of their tree (lighting.slang) visit for the points of a
-// cell, decided once for the cell when a light changes, so that each point
-// sums a short list with no walk. A list holds the nodes either walk, the
-// estimate or the light, takes anything from at some point of the cell, in
-// the order of the tree: a light, a group that stands for its lights at every
-// point of the cell, or a group that may open at some of them, with what lies
-// under it after it. A point weighs each as its own walk would, so what it
-// sums is what the walk gives it, the same on both sides of the border of a
-// cell. The lights the GPU writes come from their own grid.
-//
-// The lists are words of the texture of the lists, LIGHT_GRID_LIST_WIDTH a
-// row: the empty list, the count of a list that walks, a word for each cell
-// that names where its list starts, then the lists one after another. A list:
-// how many entries, then the entries. An entry: the node from bit
-// LIGHT_ENTRY_NODE, then a field for the estimate (from LIGHT_ENTRY_ROUGH) and
-// one for the light (from 0): LIGHT_ENTRY_IN, the sum takes the node;
-// LIGHT_ENTRY_STANDS, a light, or a group that stands for its lights whatever
-// a point makes of it; and in LIGHT_ENTRY_UNDER how many groups listed before
-// it that may open lie over it, the last of which hands it the share it opens
-// by.
-//
-// A list keeps up to LIGHT_LIST_ROUGH nodes of the estimate and
-// LIGHT_LIST_FINE of the light, and only while each cell walk visits at most
-// LIGHT_WALK_MAX nodes (a tree with 64 leaves visits 127), so no cell lists a
-// walk that would cut short at a point of it. A cell past either limit has no
-// list: its count is LIGHT_LIST_WALK, and each of its points walks the tree.
+// Shadowless lights of each world cell. A header per cell names the first
+// word of a count followed by light indices. Empty and overflowing cells
+// share the two special counts at the start of the texture.
 #ifndef MIRAI_LIGHT_LISTS_SLANG
 #define MIRAI_LIGHT_LISTS_SLANG
 #include "lighting.slang"
 
-#define LIGHT_ENTRY_NODE 14u
-#define LIGHT_ENTRY_ROUGH 7u
-#define LIGHT_ENTRY_IN 64u
-#define LIGHT_ENTRY_STANDS 32u
-#define LIGHT_ENTRY_UNDER 31u
-#define LIGHT_LIST_DEPTH 32
-#define LIGHT_LIST_ROUGH 63
-#define LIGHT_LIST_FINE 64
 #define LIGHT_LIST_WALK 0xFFFFFFFFu
 #define LIGHT_GRID_LIST_EMPTY 0u
 #define LIGHT_GRID_LIST_WALK 1u
@@ -62,98 +29,17 @@ uint grid_lights(float3 position, float4 origin, uint3 size) {
     return light_grid_word(LIGHT_GRID_LIST_HEADERS + c.x + size.x * (c.y + size.y * c.z));
 }
 
-// shadowless_tree_lighting from the list that starts at word `first`, of a
-// cell that holds the point and its normal: the same light, with no walk. The
-// first pass takes every node of the estimate, and the light of each node
-// whose share does not wait for it: one that stands with no group that may
-// open over it. A second pass takes the others, where there are any. Both
-// passes are one loop, and a light and a group one sphere of light
-// (group_sphere) its response takes in one place, so the driver keeps one
-// copy of it and lanes on lights and lanes on groups take it together.
-float3 light_list_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
+// Each light is considered once. Cells without room for every light
+// use the bounded walk, never a truncated prefix.
+float3 light_list_lighting(Shading s, float known, uint first, uint share) {
     if (frame.shadowless_lights == 0u) return float3(0.0);
     uint count = light_grid_word(first);
-    if (count == LIGHT_LIST_WALK) return shadowless_tree_lighting(s, known, share);
-    count = min(count, LIGHT_LIST_WORDS - 1u);
-    // What each group that may open, of those over the entry at hand, leaves to what lies under it.
-    float shares[LIGHT_LIST_DEPTH];
-    float total = max(known, 0.0);
+    if (count >= LIGHT_LIST_WORDS) return shadowless_tree_lighting(s, known, share);
     float3 result = float3(0.0);
-    uint waiting = 0u;
-    const uint SETTLED = LIGHT_ENTRY_IN | LIGHT_ENTRY_STANDS;
-    // A point of a medium takes a light near it as light_lobes does.
-    float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
-    float soft_fade = s.medium ? media_soft_fade : 0.0;
     [loop]
-    for (uint pass = 0u; pass < 2u; pass++) {
-        bool estimating = pass == 0u;
-        if (!estimating) {
-            if (waiting == 0u) break;
-            total = max(total, 1e-8);
-        }
-        [loop]
-        for (uint i = 0u; i < count; i++) {
-            uint entry = light_grid_word(first + 1u + i);
-            bool settled = (entry & (SETTLED | LIGHT_ENTRY_UNDER)) == SETTLED;
-            // The field of the walk this pass follows: the estimate, then the light.
-            uint field = estimating ? entry >> LIGHT_ENTRY_ROUGH : entry;
-            bool listed = (field & LIGHT_ENTRY_IN) != 0u;
-            if (estimating) {
-                if ((entry & LIGHT_ENTRY_IN) != 0u && !settled) waiting++;
-            } else if (!listed || settled) {
-                continue;
-            }
-            // Whether this pass takes its light.
-            bool lit = !estimating || settled;
-            uint under = field & LIGHT_ENTRY_UNDER;
-            float weight = !listed ? 0.0 : under > 0u ? shares[under - 1u] : 1.0;
-            float opened = 0.0;
-            uint at = entry >> LIGHT_ENTRY_NODE;
-            if ((weight > 0.0 || (estimating && settled)) && at < frame.light_nodes) {
-                Light_Node node = light_nodes[at];
-                float distance_squared;
-                if (node_reaches(node, s.position, s.normal, distance_squared, share)) {
-                    float shared = node_share(node, share);
-                    bool leaf = (node.flags & LIGHT_NODE_LEAF) != 0u;
-                    Light light = (Light)0;
-                    float3 irradiance = float3(0.0), direction = float3(0.0);
-                    float distance = 0.0;
-                    float scale = estimating ? shared : weight * shared;
-                    if (leaf) {
-                        light = lights[node.child];
-                        bool projects = light_projects(light);
-                        if (lit || !projects) irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
-                        if (estimating && weight > 0.0) {
-                            // The estimate of the walks takes the image of a light at its finest level.
-                            float3 estimated = projects ? light_contribution(light, s.position, s.normal, direction, distance) : irradiance;
-                            total += luminance(estimated) * (weight * shared);
-                        }
-                    } else {
-                        bool stands = (field & LIGHT_ENTRY_STANDS) != 0u;
-                        if (!stands && weight > 0.0) opened = estimating ? estimate_opened(node, distance_squared) : smoothstep(GROUP_NEAR, GROUP_INSIDE, node.center_radius.w * rsqrt(max(distance_squared, 1e-12)));
-                        if (opened < 1.0 || (estimating && settled)) {
-                            float doubt;
-                            irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
-                            if (estimating) {
-                                total += luminance(irradiance) * (weight * (1.0 - opened) * shared);
-                            } else {
-                                doubt += group_phase_doubt(node, s, irradiance, distance);
-                                if (!stands) opened = max(opened, smoothstep(LIGHTS_GROUPED, LIGHTS_OPENED, doubt / total));
-                                scale *= 1.0 - opened;
-                            }
-                            irradiance *= group_bent(node, distance);
-                            light = group_sphere(node);
-                        }
-                    }
-                    if (lit) {
-                        float3 diffuse, specular;
-                        light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular, leaf);
-                        result += (diffuse + specular) * scale;
-                    }
-                }
-            }
-            if (listed) shares[under] = weight * opened;
-        }
+    for (uint i = 0u; i < count; i++) {
+        uint id = light_grid_word(first + 1u + i);
+        result += lamp_lighting(lights[id], s, share);
     }
     return result;
 }

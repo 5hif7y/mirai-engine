@@ -71,11 +71,12 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
 
 ### Lists of a cell
 
-`light_cells.slang`, `light_lists.slang`, `render/light_grid.odin`, `light_grid.comp`:
+`light_lists.slang`, `render/light_grid.odin`, `light_grid.comp`:
 
-- A list holds shadowless tree entries (leaf, grouped, or maybe-open) so pixels sum linearly while
-  matching tree walks exactly (`estimate_node`/`local_node`, no seams; overflow falls back to the
-  per-pixel walk, counted in `Stats.light_lists.walked`).
+- Each listed lamp has a single index, in tree order. A pixel evaluates its own material,
+  normal, cone, range and requested share once per lamp. When a list exceeds its capacity or
+  the global word pool, the whole cell uses the bounded tree walk. `Stats.light_lists.walked`
+  counts such cells. A partial list is never shaded.
 - Each cell of the [light grid](#direct-light-of-a-view) lists, over its box and every normal,
   the shadowless lights in `light_grid.comp` Count (one walk per cell sizes, allocates and
   writes it; Fill only builds shadowed tables and is skipped without them), only when a light

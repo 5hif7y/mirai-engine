@@ -5,8 +5,7 @@
 // cells draw from an alias table (Vose). The weights pass initializes the
 // allocation cursor after the records of the lights. Each cell also lists
 // the lights that cast no shadows that may reach some point of its box, with
-// any normal (light_cells.slang), into out_lists: walked once, counted,
-// placed and written with the rows.
+// any normal. It keeps their indices through the wave allocation.
 #define LIGHT_LISTS_WRITTEN
 #include "scene.slang"
 #include "lighting.slang"
@@ -17,10 +16,8 @@
 
 // origin: the corner of the first cell; cell: metres a side; size: cells
 // along each axis, x first; cells: all of them; lights: all of them, whose
-// records come before the entries; grow: 1 for a cell to take the lights
-// that reach it grown by half a cell to each side; rows: of the buffer;
-// words: of out_lists the lists may take.
-struct Params_Block { float3 origin; float cell; uint3 size; uint cells; uint lights; uint grow; uint rows; uint words; };
+// records come before the entries; rows: of the buffer; words: of out_lists.
+struct Params_Block { float3 origin; float cell; uint3 size; uint cells; uint lights; uint rows; uint words; float margin; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // A row for each cell, the row of its first entry, how many there are in its
 // table, how many after them it lists apart and what those of its table could
@@ -38,33 +35,12 @@ struct Params_Block { float3 origin; float cell; uint3 size; uint cells; uint li
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 // The lists of the lights that cast no shadows of the cells (light_lists.slang).
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("r32ui")]] RWTexture2D<uint> out_lists : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
-#include "light_cells.slang"
+#include "light_lists.slang"
 
 uint light_cursor() { return params.cells + LIGHT_WEIGHT_ROWS * params.lights; }
 
-// The list that starts at word `first` of out_lists, which writes none past `end`.
-struct Grid_Out : ILight_List_Out {
-    uint first;
-    uint end;
-    void put(uint word, uint value) {
-        if (first + word < end) out_lists[light_grid_texel(first + word)] = value;
-    }
-}
-
 // The word of out_lists that names where the list of a cell starts.
 uint grid_header(uint cell) { return LIGHT_GRID_LIST_HEADERS + cell; }
-
-// Walks the list of the lights that cast no shadows of the cell whose lowest
-// corner is low, loose by a little past its sides: a point on the border of
-// two cells is in either (cell_list_walk).
-bool grid_cell_walk(float3 low) {
-    float loose = params.cell * 1e-3;
-    cell.low = low - loose;
-    cell.high = low + params.cell + loose;
-    cell.middle = 0.5 * (cell.low + cell.high);
-    cell.radius = 0.5 * length(cell.high - cell.low);
-    return cell_list_walk();
-}
 
 #if defined(MIRAI_LIGHT_GRID_WEIGHTS)
 [shader("compute")]
@@ -84,30 +60,24 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     light_grid[params.cells + LIGHT_WEIGHT_ROWS * light + 1u] = shape;
 }
 #else
-// With params.grow, a cell takes the lights that reach it grown by half a
-// cell to each side, so that a point near the border of its cell finds there
-// the lights that reach it from beyond.
-
 // What a light could give the cell whose lowest corner is low: its power by
 // the window of its range at the nearest point of the grown cell, over the
 // square of the distance to its center; none when no point of the grown cell
 // is in its range, in the cone of a spot or on the side a rectangle lights,
 // or for a light turned off (scene_light_off).
-float light_grid_weight(Light l, float3 low, out bool edged) {
+float light_grid_weight(Light l, float3 low, float grown, out bool edged) {
     edged = false;
     if (!(l.color_intensity.w > 0.0)) return 0.0;
     float3 center = l.position_range.xyz;
     float range = l.position_range.w;
-    float grown = params.grow != 0u ? 0.5 * params.cell : 0.0;
     float near = length(clamp(center, low - grown, low + params.cell + grown) - center);
     if (near >= range) return 0.0;
     float half_side = 0.5 * params.cell + grown;
     float3 to = low + 0.5 * params.cell - center;
     float distance = length(to);
-    bool rect = l.direction_cone.w < 0.5 * (LIGHT_POINT + LIGHT_RECT);
-    float extent = rect ? length(l.size.yz) : l.size.x + l.size.y;
+    float extent = light_extent(l);
     float corner = half_side * 1.7320508;
-    if (rect) {
+    if (light_is_rect(l)) {
         float3 facing = l.direction_cone.xyz;
         float ahead = dot(to, facing);
         float spread = half_side * (abs(facing.x) + abs(facing.y) + abs(facing.z));
@@ -128,22 +98,23 @@ float light_grid_weight(Light l, float3 low, out bool edged) {
     return max(luminance(l.color_intensity.rgb) * l.color_intensity.w * light_window(near, range) / max(distance * distance, corner * corner + extent * extent), 1e-30);
 }
 
-// The lights whose range reaches the grown cell whose lowest corner is low, down the
-// tree of the lights, and what those of its table could give it together; with
-// room, those of the table written from row `first`, each with its weight, and
-// the `apart` of them it lists apart from the last row of the room back.
-uint light_grid_walk(float3 low, uint first, uint room, out float total, out uint apart) {
+// The lights of either tree that reach the cell. Shadowless lights go
+// straight into a short list. Shadowed lights are weighed for the table
+// and up to LIGHT_GRID_APART of them can go after it.
+static uint listed_lights[LIGHT_LIST_WORDS - 1];
+uint light_grid_walk(float3 low, uint first, uint room, out float total, out uint apart, bool listed = false) {
     total = 0.0;
     apart = 0u;
     uint count = 0u;
-    if (frame.light_nodes == 0u) return 0u;
-    float grown = params.grow != 0u ? 0.5 * params.cell : 0.0;
+    uint split = frame.shadowless_lights;
+    if (listed && split == 0u) return 0u;
+    // Keep both sides of rounded cell boundaries in the list.
+    float grown = listed ? params.margin : 0.0;
     float3 grown_low = low - grown, grown_high = low + params.cell + grown;
-    // The shadow tree is in preorder. A rejected subtree of n leaves
-    // occupies exactly 2*n-1 consecutive nodes (shadowed_lights_reach).
-    uint end = frame.shadowless_lights != 0u ? frame.shadowless_lights : frame.light_nodes;
+    // Both trees are in preorder. A rejected subtree of n leaves occupies 2*n-1 nodes.
+    uint end = listed || split == 0u ? frame.light_nodes : split;
     [loop]
-    for (uint at = 0u; at < end; ) {
+    for (uint at = listed ? split : 0u; at < end; ) {
         Light_Node node = light_nodes[at];
         float3 away = clamp(node.center_radius.xyz, grown_low, grown_high) - node.center_radius.xyz;
         if (dot(away, away) >= node.power_reach.w * node.power_reach.w) {
@@ -153,11 +124,15 @@ uint light_grid_walk(float3 low, uint first, uint room, out float total, out uin
         at++;
         if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
             bool edged;
-            float weight = light_grid_weight(lights[node.child], low, edged);
-            if (weight > 0.0 && edged && apart < LIGHT_GRID_APART) {
+            float weight = light_grid_weight(lights[node.child], low, grown, edged);
+            if (!(weight > 0.0)) continue;
+            if (listed) {
+                if (count >= LIGHT_LIST_WORDS - 1u) return LIGHT_LIST_WALK;
+                listed_lights[count++] = node.child;
+            } else if (edged && apart < LIGHT_GRID_APART) {
                 if (room > 0u) light_grid[first + room - 1u - apart] = uint4(node.child, 0u, 0u, asuint(weight));
                 apart++;
-            } else if (weight > 0.0) {
+            } else {
                 if (count < room) light_grid[first + count] = uint4(node.child, count, 0u, asuint(weight));
                 total += weight;
                 count++;
@@ -250,9 +225,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     light_grid[cell] = uint4(WaveReadLaneFirst(base) + WavePrefixSum(count), count, 0u, 0u);
     // A list of n entries takes n + 1 words; one that does not fit what a
     // list holds, or the words left, walks.
-    Light_List_Count counted;
-    bool fits = grid_cell_walk(low);
-    uint listed = fits ? cell_list_put(counted) : 0u;
+    uint listed = light_grid_walk(low, 0u, 0u, total, apart, true);
+    bool fits = listed != LIGHT_LIST_WALK;
     uint words = fits && listed > 0u ? listed + 1u : 0u;
     uint placed = WaveActiveSum(words);
     uint at = 0u;
@@ -262,10 +236,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint start = walks ? LIGHT_GRID_LIST_WALK : words == 0u ? LIGHT_GRID_LIST_EMPTY : first;
     out_lists[light_grid_texel(grid_header(cell))] = start;
     if (start == first) {
-        Grid_Out list;
-        list.first = first;
-        list.end = params.words;
-        cell_list_put(list);
+        out_lists[light_grid_texel(first)] = listed;
+        for (uint i = 0u; i < listed; i++) out_lists[light_grid_texel(first + 1u + i)] = listed_lights[i];
     }
     uint4 held = WaveActiveSum(uint4(walks || words != 0u ? 1u : 0u, walks ? 0u : listed, walks ? 1u : 0u, 0u));
     uint longest = WaveActiveMax(walks ? 0u : listed);

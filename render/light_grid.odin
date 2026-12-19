@@ -24,8 +24,8 @@ import "mirai:rhi"
 // f32s).
 //
 // Each cell also lists the lights that cast no shadows that may reach a point
-// of it, with any normal, as the walks of their tree visit them
-// (shaders/include/light_cells.slang), filled with the rest: a pixel sums its
+// of it, with any normal, in the order of the leaves of their tree
+// (shaders/light_grid.comp.slang), filled with the rest: a pixel sums its
 // cell's list with no walk (shaders/include/light_lists.slang). The lists are
 // words of Scene_State.light_grid_lists; one that does not fit what a list
 // holds, or the words placed, has its points walk the tree.
@@ -41,6 +41,8 @@ Light_Grid :: struct {
 // Metres a side of a cell, unless the lights reach farther than
 // LIGHT_GRID_ROWS_MAX rows of 16 bytes hold.
 LIGHT_GRID_CELL :: f32(1)
+// Expand both the CPU reservation and the GPU cell by this share at a rounded edge.
+LIGHT_LIST_MARGIN :: f32(0.001)
 LIGHT_GRID_ROWS_MAX :: 1 << 21
 LIGHT_GRID_WEIGHT_ROWS :: abi.LIGHT_WEIGHT_ROWS
 
@@ -82,10 +84,8 @@ light_grid_holds :: proc "contextless" (l: Gpu_Light, i: int, shadowless: []bool
 // cast none.
 light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true) -> (grid: Light_Grid) {
 	lo, hi := Vec3{max(f32), max(f32), max(f32)}, Vec3{-max(f32), -max(f32), -max(f32)}
-	any_listed := false
 	for l, i in lights {
 		shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
-		any_listed ||= listed
 		grid.shadowed ||= shadowed
 		if !shadowed && !listed {continue}
 		range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
@@ -93,7 +93,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 		lo, hi = linalg.min(lo, l.position_range.xyz - reach), linalg.max(hi, l.position_range.xyz + reach)
 	}
 	if !(lo.x <= hi.x) {return}
-	// Shadowless lists only accelerate the exact tree walk. Bound the work
+	// Shadowless lists have a bounded tree fallback. Limit the work
 	// to rebuild them without changing the sampling grid for shadow rays.
 	cell_limit := LIGHT_GRID_ROWS_MAX if grid.shadowed else 1 << 18
 	span := hi - lo
@@ -106,20 +106,20 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 		grid.size = {u32(clamp(math.ceil(extent.x), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.y), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.z), 1, LIGHT_GRID_ROWS_MAX))}
 		cells := int(grid.size.x) * int(grid.size.y) * int(grid.size.z)
 		grid.rows = cells + LIGHT_GRID_WEIGHT_ROWS * len(lights) + 2
-		// A list of n entries takes n + 1 words, about a group for each light
-		// that reaches the cell besides the light; one longer walks.
+		// One index per lamp and a count for each nonempty list.
 		reached := 0
 		last := Vec3{f32(grid.size.x - 1), f32(grid.size.y - 1), f32(grid.size.z - 1)}
 		for l, i in lights {
 			shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 			if !shadowed && !listed {continue}
 			range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
+			if listed {range += grid.cell * LIGHT_LIST_MARGIN}
 			a := linalg.clamp(linalg.floor((l.position_range.xyz - range - grid.origin) / grid.cell), Vec3{}, last)
 			b := linalg.clamp(linalg.floor((l.position_range.xyz + range - grid.origin) / grid.cell), Vec3{}, last)
 			box := b - a + 1
 			if shadowed {grid.rows += int(box.x) * int(box.y) * int(box.z)} else {reached += int(box.x) * int(box.y) * int(box.z)}
 		}
-		room := min(abi.LIGHT_LIST_WORDS * cells, cells + 2 * reached) if any_listed else 0
+		room := min(abi.LIGHT_LIST_WORDS * cells, min(cells, reached) + reached)
 		grid.words = min(LIGHT_GRID_LIST_HEADERS + cells + room, LIGHT_GRID_WORDS_MAX)
 		// One cell that holds every light is as far as it goes. The words of
 		// the cells take at most half of those of the lists.
@@ -143,8 +143,12 @@ light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	s := &r.scene
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	if cells == 0 || s.light_grid_buffer == 0 || s.light_grid_lists == 0 {return}
-	Params :: struct {origin: Vec3, cell: f32, size: [3]u32, cells, lights, grow, rows, words: u32}
-	params := Params{origin = s.light_grid.origin, cell = s.light_grid.cell, size = s.light_grid.size, cells = cells, lights = u32(len(s.lights)), rows = u32(s.light_grid.rows), words = u32(s.light_grid.words)}
+	Params :: struct {origin: Vec3, cell: f32, size: [3]u32, cells, lights, rows, words: u32, margin: f32}
+	params := Params{
+		origin = s.light_grid.origin, cell = s.light_grid.cell, size = s.light_grid.size, cells = cells,
+		lights = u32(len(s.lights)), rows = u32(s.light_grid.rows), words = u32(s.light_grid.words),
+		margin = s.light_grid.cell * LIGHT_LIST_MARGIN,
+	}
 	for id in light_grid_passes(s.light_grid) {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
 		set_params(cmd, &params)

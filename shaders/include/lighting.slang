@@ -1020,17 +1020,22 @@ float light_share_of(Light light, uint share) {
 // Whether a frame has lights without shadows: of the scene, or those extensions write.
 bool shadowless_lights_any() { return frame.shadowless_lights != 0u || frame.dynamic_lights.x != 0u; }
 
+// One unshadowed light, whether placed in the scene or written by an extension.
+float3 lamp_lighting(Light light, Shading s, uint share) {
+    float shared = light_share_of(light, share);
+    if (!(shared > 0.0)) return float3(0.0);
+    float3 diffuse, specular;
+    light_lobes(light, s, diffuse, specular);
+    return (diffuse + specular) * shared;
+}
+
 // What dynamic light k sends from the point towards its viewer, by `share`.
 float3 dynamic_light_lighting(uint k, Shading s, uint share) {
     float4 place = DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k].position_range;
     float3 to = place.xyz - s.position;
     if (!(dot(to, to) < place.w * place.w)) return float3(0.0);
     Light light = dynamic_light(k);
-    float shared = light_share_of(light, share);
-    if (!(shared > 0.0)) return float3(0.0);
-    float3 diffuse, specular;
-    light_lobes(light, s, diffuse, specular);
-    return (diffuse + specular) * shared;
+    return lamp_lighting(light, s, share);
 }
 
 // Word `at` from the start of the grids, as the bits of a float of a light.

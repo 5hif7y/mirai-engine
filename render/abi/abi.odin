@@ -233,7 +233,7 @@ LIGHT_WEIGHT_ROWS          :: 2
 // and its entries; words a texel each, LIGHT_GRID_LIST_WIDTH a row; the first
 // LIGHT_GRID_LIST_HEADERS hold the empty list and that of a cell whose points
 // walk the tree, then a word for each cell names the first of its list.
-LIGHT_LIST_WORDS           :: 128
+LIGHT_LIST_WORDS           :: 65
 LIGHT_GRID_LIST_WIDTH      :: 4096
 LIGHT_GRID_LIST_HEADERS    :: 2
 // The lights an extension writes on the GPU each frame (frame_dynamic_lights):

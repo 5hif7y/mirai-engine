@@ -2399,7 +2399,7 @@ render_groups_of_lights_give_what_their_lights_give :: proc(t: ^testing.T) {
 			lists := r.stats.light_lists
 			#partial switch c {
 			case .Reaches, .Lamps:
-				testing.expectf(t, lists.walked == 0 && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: every cell lists its lights: %v", c, v, lists)
+				testing.expectf(t, lists.walked == 0 && lists.longest > 0 && lists.longest <= u32(len(lights)), "%v, view %d: every cell lists at most one entry per lamp: %v", c, v, lists)
 			case .Crowd:
 				testing.expectf(t, lists.walked < lists.cells && lists.longest > 0 && lists.longest < abi.LIGHT_LIST_WORDS, "%v, view %d: cells list their lights: %v", c, v, lists)
 			case .Spots:

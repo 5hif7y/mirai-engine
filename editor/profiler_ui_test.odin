@@ -239,16 +239,16 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
 }
 
 @(test)
-a_row_says_its_share_of_the_work_in_its_tip :: proc(t:^testing.T) {
+a_row_says_its_share_of_the_frame_in_its_tip :: proc(t:^testing.T) {
     p:=new(Live_Profiler);defer free(p)
     p.shown=sample_of(p,1,16,4,2)
     a:=profiler_zone_index(p,"a",2,{})
     p.shown.zone_total[a]=4
-    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the main thread's work")
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the frame")
     testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0")
-    // No work to share: the times alone.
-    p.shown.cpu_ms=0
-    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the main thread's work")
+    // No frame to share: the times alone.
+    p.shown.frame_ms=0
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the frame")
 }
 
 @(test)

@@ -2255,14 +2255,14 @@ profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32,
 }
 
 // A zone of the frame shown as a line of text: its own and whole time, each
-// with its share of the work of the main thread.
+// with its share of the frame, as the share of profile.summary.
 @(private)
 profiler_zone_text :: proc(p:^Live_Profiler,i:int) -> string {
     zone:=&p.zones[i]
     shown:=&p.shown
     owner:=profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length]))
-    return fmt.tprintf("%s%s: self %s ms%s; total %s ms%s of the main thread's work",profiler_zone_name(zone),fmt.tprintf(" (%s)",owner) if owner!="" else "",
-        profiler_ms_text(shown.zone_self[i]),profiler_share_suffix(shown.zone_self[i],shown.cpu_ms),profiler_ms_text(shown.zone_total[i]),profiler_share_suffix(shown.zone_total[i],shown.cpu_ms))
+    return fmt.tprintf("%s%s: self %s ms%s; total %s ms%s of the frame",profiler_zone_name(zone),fmt.tprintf(" (%s)",owner) if owner!="" else "",
+        profiler_ms_text(shown.zone_self[i]),profiler_share_suffix(shown.zone_self[i],shown.frame_ms),profiler_ms_text(shown.zone_total[i]),profiler_share_suffix(shown.zone_total[i],shown.frame_ms))
 }
 
 // ", 12.5%" of whole; nothing when there is no whole to share.

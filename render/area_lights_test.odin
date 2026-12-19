@@ -212,10 +212,10 @@ rectangles_light_one_side_and_far_away_are_points :: proc(t: ^testing.T) {
 }
 
 // The highlight a rectangle leaves on a glossy floor, a smooth and a rough
-// one, is that of its reference, the mean of its points: through the
-// transformed cosine of the lobe within a few percent of it, less than half
-// as far as from the point of the rectangle nearest the mirror direction
-// (MIRAI_AREA_OLD), whose highlight keeps the hard edges of the rectangle.
+// one, is that of its reference, the mean of its points, within a few
+// percent of it: the transformed cosine of the lobe, not the point of the
+// rectangle nearest the mirror direction, whose highlight keeps the hard
+// edges of the rectangle and lands tens of percent away.
 @(test)
 rectangles_light_glossy_floors_as_their_points_do :: proc(t: ^testing.T) {
 	f: Area_Fixture
@@ -232,18 +232,12 @@ rectangles_light_glossy_floors_as_their_points_do :: proc(t: ^testing.T) {
 		materials_set(r, {glossy})
 		scene_given(r, {{object_id = 1, mesh = f.cube, transform = floor, material = 1, tint = {1, 1, 1}}}, {light}, {}, {sky = {0, 0, 0}})
 		reference := area_direct(t, &f, 64, true)
-		means: [2]f32
-		for old, k in ([2]bool{true, false}) {
-			r.area_old = old
-			approximate := area_direct(t, &f, 4, false)
-			area_dump(&f, approximate, fmt.tprintf("glossy %s %s", c.name, "point" if old else "ltc"))
-			_, lit, mean, _ := area_compare(&f, approximate, reference, 0.05)
-			testing.expectf(t, lit > 10, "%s: %d pixels of the grid are lit", c.name, lit)
-			means[k] = mean
-		}
-		r.area_old = false
+		approximate := area_direct(t, &f, 4, false)
+		area_dump(&f, approximate, fmt.tprintf("glossy %s", c.name))
 		area_dump(&f, reference, fmt.tprintf("glossy %s reference", c.name))
-		testing.expectf(t, means[1] < c.mean && means[1] < 0.5 * means[0], "%s: the highlight is %.1f%% from its reference on average, from its nearest point %.1f%%", c.name, means[1] * 100, means[0] * 100)
+		_, lit, mean, _ := area_compare(&f, approximate, reference, 0.05)
+		testing.expectf(t, lit > 10, "%s: %d pixels of the grid are lit", c.name, lit)
+		testing.expectf(t, mean < c.mean, "%s: the highlight is %.1f%% from its reference on average", c.name, mean * 100)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }

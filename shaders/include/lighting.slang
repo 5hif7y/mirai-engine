@@ -322,7 +322,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
             // base, and the blends, glass, particles, media and probes of the
             // other stages, from its point nearest the mirror direction.
 #ifdef MIRAI_RECT_LOBES
-            if (light_is_rect(light) && (frame.flags & FRAME_FLAG_AREA_OLD) == 0u) {
+            if (light_is_rect(light)) {
                 float3 corners[4];
                 rect_corners(light, light.position_range.xyz - s.position, corners);
                 float seen = polygon_projected_angle(corners, s.normal);

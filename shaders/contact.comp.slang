@@ -305,11 +305,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     // the contact occlusion leaves open about the bent normal: the probes see
     // past what stands this near, and a lobe reads them at least as wide as
     // their narrow lobes (PROBE_GLOSS_ROUGHNESS).
-    if ((frame.flags & FRAME_FLAG_SPECULAR_CONE_OLD) == 0u) {
-        bent = normalize(bent);
-        radiance *= specular_cone_occlusion(n, bent, contact, lobe.xyz, max(lobe.w, PROBE_GLOSS_ROUGHNESS));
-        if (coat_lobe.w >= 0.0) coat_radiance *= specular_cone_occlusion(n, bent, contact, coat_lobe.xyz, max(coat_lobe.w, PROBE_GLOSS_ROUGHNESS));
-    }
+    bent = normalize(bent);
+    radiance *= specular_cone_occlusion(n, bent, contact, lobe.xyz, max(lobe.w, PROBE_GLOSS_ROUGHNESS));
+    if (coat_lobe.w >= 0.0) coat_radiance *= specular_cone_occlusion(n, bent, contact, coat_lobe.xyz, max(coat_lobe.w, PROBE_GLOSS_ROUGHNESS));
     out_light[q] = float2(light_pack(irradiance * contact), light_pack(radiance));
     // A coated pixel next to a point without coat takes its specular light,
     // which is around the same mirror direction, rather than none.

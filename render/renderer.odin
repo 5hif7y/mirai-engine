@@ -834,12 +834,6 @@ Renderer :: struct {
 	stats:           Stats,
 	pipelines_compiled: int, // of rhi.Device_Stats, those made but not kept, at the last update_stats
 	resolve_counted: bool, // the resolve counts what it shades (Stats.resolved_pixels), an atomic per wave
-	// Measurement switches, read once (plan 7.1-7.3). MIRAI_SPEC_OCC_OLD=1: the
-	// light around the specular lobes is darkened by the occlusion of the
-	// material alone (FRAME_FLAG_SPECULAR_CONE_OLD). MIRAI_AREA_OLD=1: a
-	// rectangle lights the specular lobes from one point of it
-	// (FRAME_FLAG_AREA_OLD). MIRAI_AGX_OLD=1: AgX is the earlier fit (agx_old).
-	specular_cone_old, area_old, agx_old: bool,
 	submissions:     Gpu_Submissions,
 	error_buffer:    [512]u8,
 	error:           string,
@@ -907,9 +901,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	feedback := textures_feedback_reserve(r, rhi.TEXTURE_TABLE_FIRST)
 	r.kept_count = clamp(desc.worlds if desc.worlds > 0 else WORLDS_DEFAULT, 1, WORLDS_MAX) - 1
 	r.light_frame, r.gi_warm = 1, true
-	r.specular_cone_old = os.get_env("MIRAI_SPEC_OCC_OLD", context.temp_allocator) == "1"
-	r.area_old = os.get_env("MIRAI_AREA_OLD", context.temp_allocator) == "1"
-	r.agx_old = os.get_env("MIRAI_AGX_OLD", context.temp_allocator) == "1"
 	for &b in r.stats_readback {b = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), memory = .Readback, name = "stats readback"})}
 	r.ui_capacity = desc.ui_vertex_capacity if desc.ui_vertex_capacity > 0 else UI_VERTEX_CAPACITY
 	for &b in r.ui_buffers {b = rhi.buffer_create(device, {size = u64(r.ui_capacity * size_of(Ui_Vertex)), usage = {.Storage}, memory = .Upload, name = "ui vertices"})}

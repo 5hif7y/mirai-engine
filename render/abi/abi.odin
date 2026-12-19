@@ -60,7 +60,8 @@ SLOT_DIRECT_BLOCKERS  :: 39
 // The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
 SLOT_MEDIA            :: 40
 SLOT_GLASS_DEPTH      :: 41
-SLOT_DRAW             :: SLOT_PASS9
+// The clusters of the draws of the passes that draw instances by themselves (render/cluster_draws.odin).
+SLOT_DRAW_CLUSTERS    :: SLOT_PASS9
 
 // The finest level the passes that shade surfaces sample of each texture
 // (render/texture_residency.odin): words before the first texture (the first
@@ -178,10 +179,14 @@ POSED_WORDS             :: size_of(Gpu_Posed_Vertex) / 4
 PAGE_ENTRY_WORDS        :: size_of(Gpu_Mesh_Page) / 4
 LEVEL_WORDS             :: 5
 CLUSTER_DRAW_VERTICES   :: asset.CLUSTER_TRIANGLES * 3
-// An index of the list a mesh is drawn indexed with (render.Mesh_Draw_List):
-// its cluster << DRAW_VERTEX_BITS | the vertex in it.
-DRAW_VERTEX_BITS        :: 8
-#assert(1 << DRAW_VERTEX_BITS == asset.CLUSTER_VERTICES)
+// What a pass that draws instances by themselves takes of the clusters of each
+// (render.Cluster_Pick, cluster_draws.comp).
+CLUSTER_PICK_BLENDED    :: 0
+CLUSTER_PICK_DECAL      :: 1
+CLUSTER_PICK_CUT        :: 2
+CLUSTER_PICK_FINEST     :: 3
+// Groups of cluster_draws.comp in a row, an entry each.
+CLUSTER_DRAWS_ROW       :: 32768
 PRIMITIVE_TRIANGLE_BITS :: 7
 PAGE_UNIT_WORDS         :: asset.MESH_PAGE_WORDS / 4
 PAGE_REQUEST_FIRST      :: 4

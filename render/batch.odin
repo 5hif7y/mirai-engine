@@ -1117,6 +1117,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	// Its blends are drawn as those of an instance; glass, which needs the layers of a solid, is not.
 	record.blended = a.translucent.forward && layers != 0 && !record.filled
 	record.translucent = a.translucent
+	record.translucent.mesh = u32(desc.mesh)
 	record.translucent.glass, record.translucent.medium = false, 0
 	batch_hooked(b, record, desc.vertex != {})
 	batch_programmed(b, record, programmed)

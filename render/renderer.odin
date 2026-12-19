@@ -340,7 +340,7 @@ Stats :: struct {
 // (`//! constant`) make the pipelines a frame asks for (pipeline_of).
 Pipeline_Id :: enum {
 	Postprocess_Copy, Postprocess_Hdr, Postprocess_Ldr, Cull, Cull_Clusters, Cull_Bins,
-	Cull_Stats_Fold, Bc_Reassemble, Mesh_Draws, Tlas_Batches,
+	Cull_Stats_Fold, Bc_Reassemble, Cluster_Draws, Tlas_Batches,
 	Raster_Round, Raster_Programs, Raster_Vertices, Raster_Vertices_Shadow, Raster_Starts, Raster_Triangles, // what the raster of the visibility target draws of the visible clusters, and the maps of the shadows of theirs, a round at a time (raster_lists.slang)
 	Cull_Cost, Raster_Vertices_Cost, Raster_Vertices_Shadow_Cost, Shadow_Clusters_Cost,
 	Cost_Pixels, Translucent_Cost,
@@ -354,9 +354,9 @@ Pipeline_Id :: enum {
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
-	Decal_Draws, Decal, Decal_Emissive, // the decals of the scene (decals.odin): their draws, and their pass without and with the emission target
+	Decal, Decal_Emissive, // the decals of the scene (decals.odin): their pass without and with the emission target
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
-	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Points, Glass_Levels, Glass_Inside, Translucent_Draws,
+	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Points, Glass_Levels, Glass_Inside,
 	Glass_Overflow, // what lies past the glass layers, lit, where the layers draw the lit blends (translucent.frag with lit)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
@@ -820,7 +820,7 @@ Renderer :: struct {
 	gbuffer_asked:   bit_set[Gbuffer_Target], // of frame_gbuffer_mesh for the next frame
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
-	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_indices
+	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
 	scene:           Scene_State,
 	textures:        Texture_State,
 	budget:          Residency_Budget,
@@ -1125,7 +1125,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Cull_Bins, .Cull_Bins_Comp)
 	compute(list, r, .Cull_Stats_Fold, .Cull_Stats_Fold_Comp)
 	compute(list, r, .Bc_Reassemble, .Bc_Reassemble_Comp)
-	compute(list, r, .Mesh_Draws, .Mesh_Draws_Comp)
+	compute(list, r, .Cluster_Draws, .Cluster_Draws_Comp)
 	compute(list, r, .Raster_Round, .Raster_Round_Comp)
 	compute(list, r, .Raster_Programs, .Raster_Programs_Comp)
 	compute(list, r, .Raster_Vertices, .Raster_Vertices_Comp)
@@ -1175,7 +1175,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Air_Sky, .Air_Sky_Comp)
 	compute(list, r, .Air_Aerial, .Air_Aerial_Comp)
 	compute(list, r, .Glass_Levels, .Glass_Levels_Comp)
-	compute(list, r, .Translucent_Draws, .Translucent_Draws_Comp)
 	compute(list, r, .Points, .Points_Comp)
 	compute(list, r, .Skin, .Skin_Comp)
 	compute(list, r, .Pose_Bounds, .Pose_Bounds_Comp)
@@ -1243,25 +1242,25 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
 	compute(list, r, .Glass_Inside, .Glass_Inside_Comp)
 	graphics(list, r, .Glass_Layer, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Layer_Frag],
+		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Layer_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer",
 	})
 	graphics(list, r, .Glass_Layer_Layers, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
+		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb, 6 = .RGBA32_Uint}, color_count = 7,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer with layers",
 	})
 	translucent := rhi.Graphics_Pipeline_Desc{
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Filter_Frag],
+		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
 		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm}, color_count = 2, blend = {0 = .Multiply, 1 = .Additive},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal,
 		cull = .None, name = "translucent",
 	}
 	graphics(list, r, .Glass_Filter, translucent)
-	translucent.vertex, translucent.vertex_constants = &r.shader_codes[.Translucent_Vert], {}
+	translucent.vertex = &r.shader_codes[.Translucent_Vert]
 	// The stage itself sends emission alone (the additive blends), and what
 	// lies past the layers is lit with the glass (Glass_Overflow): a program
 	// compiles no lighting for its additive blends. Overflow glass emits zero
@@ -1274,7 +1273,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	graphics(list, r, .Glass_Overflow, overflow)
 	translucent.fragment_constants = {TRANSLUCENT_FRAG_COST}
 	graphics(list, r, .Translucent_Cost, translucent, required = false)
-	compute(list, r, .Decal_Draws, .Decal_Draws_Comp)
 	decal := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Decal_Vert], fragment = &r.shader_codes[.Decal_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA8_Unorm}, color_count = 3,
@@ -1778,7 +1776,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 		return .Debug, true
 	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Points, .Glass_Levels, .Glass_Inside, .Glass_Overflow:
 		return .Glass, true
-	case .Decal_Draws, .Decal, .Decal_Emissive:
+	case .Decal, .Decal_Emissive:
 		return .Decals, true
 	case .Resolve_Nested, .Resolve_Nested_Plain, .Resolve_Nested_Layers, .Nested_Prime, .Nested_Reflectance:
 		return .Nested, true

@@ -489,15 +489,6 @@ dynamic_lights_grid :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, 1, 1, 1)
 }
 
-// Tells the frame that an extension draws every cluster of level 0 of a mesh
-// of the scene, where the cull of the scene does not see it (the meshes of
-// particles): a mesh whose pages stream loads them all, and keeps them while
-// it asks, and the frame lists its indices (pass_indices .Meshes). Ask in
-// each frame that draws it.
-frame_mesh_whole :: proc(r: ^Renderer, mesh: Mesh_Handle) {
-	if int(mesh) < len(r.scene.meshes) {r.scene.meshes[mesh].whole = r.frame + 1}
-}
-
 // A technique of anti-aliasing an extension resolves, by a pipeline whose
 // pass stands in place of the Resolve stage: a choice of the graphics settings.
 Antialiasing_Desc :: struct {
@@ -979,7 +970,7 @@ frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 
 // Begins the pass in which an extension draws surfaces into the G-buffer of
 // the view, in the Gbuffer stage, with the depth buffer of the view: the
-// pipelines of pass_gbuffer_pipeline, the index buffer of pass_indices and
+// pipelines of pass_gbuffer_pipeline, the index buffer of pass_quad_indices and
 // draws of pass_draw_indexed_indirect. Ends with pass_end.
 pass_gbuffer_begin :: proc(s: ^Stage_Pass, name := "extension surfaces") {
 	p := s.pass

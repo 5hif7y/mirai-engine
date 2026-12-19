@@ -62,12 +62,6 @@ Mesh_Record :: struct {
 	tangent_normal_count:            u32,
 	tangent_tangent_count:           u32,
 	stream:                          ^Mesh_Stream, // of a mesh whose pages out of the root come and go (pages.odin)
-	whole:                           u64, // the frame + 1 an extension last drew all of its level 0 (frame_mesh_whole); 0: none
-	draw_first:                      u32,  // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws_plan), CLUSTER_DRAW_VERTICES each
-	draw_listed:                     bool, // they are there this frame
-	draw_written:                    bool, // and written: a mesh whose pages stream is written again each frame
-	draw_moved:                      bool, // its place changed since its row of the mesh table went to the GPU
-	draw_asked:                      u64,  // the frame + 1 an instance drawn whole asked for them
 }
 
 // A mesh as the pools hold it: its clusters and levels, and the page table
@@ -802,7 +796,6 @@ gpu_mesh :: proc(m: Mesh_Record) -> Gpu_Mesh {
 		flags = m.flags, slab_axes = m.slab_axes,
 		position_step = m.position_step, uv_step = m.uv_step, uv1_step = m.uv1_step, lod_reach = m.lod_reach,
 		bounds_min = {m.bounds_min.x, m.bounds_min.y, m.bounds_min.z, 0}, bounds_max = {m.bounds_max.x, m.bounds_max.y, m.bounds_max.z, 0},
-		draw_first = m.draw_first if m.draw_listed else GPU_NONE,
 	}
 	for ray, k in m.rays {row.rays[k] = {ray.bvh_root, ray.triangle_offset, ray.table_word, ray.table_opaque}}
 	// A mesh traces level 0 where it has no coarser cut.

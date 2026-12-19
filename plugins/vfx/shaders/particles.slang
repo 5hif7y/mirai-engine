@@ -78,7 +78,7 @@ struct Particle_Emitter {
     float birth_limit;
     uint ribbon_axis;     // PARTICLE_RIBBON_AXIS_*
     float4 beam;
-    uint4 mesh_handles;   // and the meshes, whose indices the frame lists (render.frame_mesh_whole)
+    uint4 mesh_handles;   // and the meshes
     float4 scale;         // of every particle; w metres a ribbon repeats its texture over (0: once over its length)
     uint4 ribbons[2];     // the ribbon each group of births joins
     float4 light;         // of its Particle_Light: color (0: that of each particle), intensity (cd)

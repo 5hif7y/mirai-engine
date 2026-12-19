@@ -1585,13 +1585,15 @@ render_flip :: proc(report:^Render_Report,out:string) {
     for &r in report.runs {if r.name=="head" {head=&r}}
     if head==nil {return}
     js:jobs.Job_System
-    if !jobs.system_init(&js,{threads=jobs.THREADS_AUTO}) {return}
-    defer jobs.system_destroy(&js)
+    pool:^jobs.Job_System
+    if jobs.system_init(&js,{threads=jobs.THREADS_AUTO}) {pool=&js}
+    defer if pool!=nil {jobs.system_destroy(pool)}
     for &m in head.measures {
         b,found:=render_measure_find(base.measures[:],m.view,m.size,m.scale)
         if m.failure!="" || !found || b.failure!="" {continue}
         path,_:=strings.replace_all(join(out,fmt.tprintf("%s-%s-flip.png",m.view,render_size_name(m.size,m.scale))),"\\","/")
-        m.flip=render_flip_pair(b.scene_image,m.scene_image,m.flip.limit,path,&js)
+        m.flip=render_flip_pair(b.scene_image,m.scene_image,m.flip.limit,path,pool)
+        if !m.flip.compared && b.scene_image!="" && m.scene_image!="" {m.failure=m.flip.problem}
     }
 }
 
@@ -1634,13 +1636,13 @@ render_flip_pair :: proc(base,head:string,limit:Render_Flip_Limit,map_path:strin
 render_flip_verdicts :: proc(report:^Render_Report,m:Render_Measure) {
     f:=m.flip
     if !f.compared {
-        if f.problem!="" {append(&report.verdicts,Render_Verdict{view=m.view,size=m.size,metric="flip",note=f.problem})}
+        if f.problem!="" {append(&report.verdicts,Render_Verdict{view=m.view,size=m.size,scale=m.scale,metric="flip",note=f.problem})}
         return
     }
     kind:=f.hdr?"HDR":"LDR"
     for v in ([2]Render_Verdict{
-        {view=m.view,size=m.size,metric="flip",base=f.limit.mean,head=f.mean,failed=f.mean>f.limit.mean,note=kind},
-        {view=m.view,size=m.size,metric="flip_p99",base=f.limit.p99,head=f.p99,failed=f.p99>f.limit.p99,note=kind},
+        {view=m.view,size=m.size,scale=m.scale,metric="flip",base=f.limit.mean,head=f.mean,failed=f.mean>f.limit.mean,note=kind},
+        {view=m.view,size=m.size,scale=m.scale,metric="flip_p99",base=f.limit.p99,head=f.p99,failed=f.p99>f.limit.p99,note=kind},
     }) {
         verdict:=v
         if verdict.failed && f.error_map!="" {verdict.note=fmt.aprintf("%s, error map %s",kind,f.error_map)}

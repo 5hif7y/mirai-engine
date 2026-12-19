@@ -567,6 +567,7 @@ render_flip_judges_the_scene_of_each_view_against_the_base :: proc(t:^testing.T)
     scene :: proc(view,image:string,limit:=Render_Flip_Limit{RENDER_FLIP_MEAN,RENDER_FLIP_P99}) -> Render_Measure {
         m:=measured(view,2,0.04,0.1)
         m.scene_image,m.flip.limit=image,limit
+        if view=="png" || view=="missing" {m.scale=67}
         return m
     }
     report:Render_Report
@@ -591,15 +592,25 @@ render_flip_judges_the_scene_of_each_view_against_the_base :: proc(t:^testing.T)
     }
     for c in cases {
         v,found:=judged(report,c.view,c.metric)
-        testing.expectf(t,found && v.failed==c.failed && strings.has_prefix(v.note,c.note),"%s %s: %v",c.view,c.metric,v)
+        expected_scale:=67 if c.view=="png" || c.view=="missing" else 100
+        testing.expectf(t,found && v.scale==expected_scale && v.failed==c.failed && strings.has_prefix(v.note,c.note),"%s %s: %v",c.view,c.metric,v)
     }
     same,_:=judged(report,"same","flip")
     testing.expectf(t,same.head==0 && same.base==RENDER_FLIP_MEAN,"identical scenes: %v",same)
-    testing.expect(t,os.is_file(join(folder,"darker-1440x900-flip.png")) && os.is_file(join(folder,"png-1440x900-flip.png")),"the error maps of the views that failed")
+    testing.expect(t,os.is_file(join(folder,"darker-1440x900-flip.png")) && os.is_file(join(folder,"png-1440x900-67-flip.png")),"the error maps of the views that failed")
     testing.expect(t,!os.is_file(join(folder,"same-1440x900-flip.png")) && !os.is_file(join(folder,"lenient-1440x900-flip.png")),"no error map of the views that passed")
     testing.expect_value(t,report.regressions,4)
+    _,_,scales:=render_flagged(report)
+    testing.expectf(t,slice.equal(scales,[]int{100,67}),"FLIP rerun scales: %v",scales)
     lines:=render_summary(report)
     testing.expectf(t,strings.contains(lines[0],"REGRESSION darker 1440x900: FLIP mean") && strings.contains(lines[0],"error map"),"%v",lines)
+
+    // An unreadable capture of a measured scene must leave the check incomplete.
+    report.runs[0].measures[0].scene_image=join(folder,"unreadable.png")
+    render_flip(&report,folder)
+    render_judge(&report)
+    testing.expect_value(t,report.failed_views,1)
+    testing.expect(t,strings.contains(report.runs[0].measures[0].failure,"unreadable.png"))
 
     // The limits of a view come from the plan.
     write_plan :: proc(t:^testing.T,folder,text:string) {testing.expect(t,os.write_entire_file(join(folder,RENDER_PLAN_FILE),text)==nil)}

@@ -337,7 +337,11 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         }
     }
     float3 d, sp;
-    shading_lobes(s, direction, base, coat, d, sp);
+#ifdef MIRAI_RECT_LOBES
+    shading_lobes<true>(s, direction, base, coat, d, sp);
+#else
+    shading_lobes<false>(s, direction, base, coat, d, sp);
+#endif
     diffuse = irradiance * d;
     specular = irradiance * sp;
 #endif
@@ -1396,7 +1400,7 @@ void extension_lobes(Shading s, Extension_Light light, out float3 diffuse, out f
     diffuse = s.diffuse;
     specular = float3(0.0);
 #else
-    shading_lobes(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
+    shading_lobes<false>(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
 #endif
     diffuse *= light.irradiance;
     specular *= light.irradiance;

@@ -344,6 +344,16 @@ texture_desc :: proc(d: ^Device, texture: Texture) -> Texture_Desc {
 	return t.desc if t != nil else {}
 }
 
+// The native object of a texture, for a platform service that records into a
+// command list (cmd_native): its MTLTexture; nil for none.
+texture_native :: proc(d: ^Device, texture: Texture) -> rawptr {
+	t := pool_get(&d.textures, base.Handle(texture))
+	return t.handle if t != nil else nil
+}
+
+// The native device, for a platform service: its MTLDevice.
+device_native :: proc(d: ^Device) -> rawptr {return d.device}
+
 // Metal has no min/max reduction samplers: Reduction.Min/Max create an ordinary
 // filtering sampler, so shaders that need a min/max pyramid must gather and
 // reduce texels themselves on this backend.

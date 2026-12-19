@@ -176,7 +176,7 @@ pass_decals :: proc(p: ^Pass) {
 	render_zone(r, "decals")
 	rhi.cmd_timestamp(cmd, "decals")
 	textures, targets := decal_textures(p)
-	pass := rhi.Render_Pass_Desc{name = "decals"}
+	pass := rhi.Render_Pass_Desc{name = "decals", area = {t.width, t.height}}
 	for texture, target in textures {
 		if target not_in targets {continue}
 		pass.colors[pass.color_count] = {texture = texture, load = .Clear, store = .Store}

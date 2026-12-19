@@ -252,7 +252,7 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	names := [abi.RASTER_ROUNDS]string{0 = "visibility", 1 = "visibility late"}
-	pass := rhi.Render_Pass_Desc{color_count = 1, name = names[round] if names[round] != "" else "visibility of what found no room"}
+	pass := rhi.Render_Pass_Desc{color_count = 1, name = names[round] if names[round] != "" else "visibility of what found no room", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.visibility, load = ids, store = .Store}
 	pass.depth = {texture = depth_target, load = depth, store = .Store if keep_depth else .Dont_Care, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &pass)
@@ -284,7 +284,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 	details, detailed := program_details(r, cmd)
 	detailed &&= !nested && s.programmed_rows > 0
 	targets, count := gbuffer_targets(p)
-	pass := rhi.Render_Pass_Desc{color_count = count, name = "nested view resolve" if nested else "resolve"}
+	pass := rhi.Render_Pass_Desc{color_count = count, name = "nested view resolve" if nested else "resolve", area = {t.width, t.height}}
 	for target, i in targets[:count] {
 		pass.colors[i] = {texture = target, load = .Load if nested else .Clear, store = .Store}
 	}
@@ -480,7 +480,8 @@ build_depth_pyramid :: proc(p: ^Pass, pyramid: rhi.Texture) {
 	side := rhi.texture_desc(r.device, pyramid)
 	for first: u32 = 0; first < t.hiz_levels; first += DEPTH_PYRAMID_BATCH {
 		count := min(DEPTH_PYRAMID_BATCH, t.hiz_levels - first)
-		extent := source if first == 0 else [2]u32{max(side.width >> (first - 1), 1), max(side.height >> (first - 1), 1)}
+		// The texels the gather normalizes by: those of the depth target as made, of which the frame draws source.
+		extent := [2]u32{t.full_width, t.full_height} if first == 0 else [2]u32{max(side.width >> (first - 1), 1), max(side.height >> (first - 1), 1)}
 		params := Params{source_size = {i32(source.x), i32(source.y)}, levels = count, inv_extent = 1 / [2]f32{f32(extent.x), f32(extent.y)}}
 		set_params(cmd, &params)
 		if first == 0 {rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.depth)} else {rhi.cmd_bind_texture(cmd, SLOT_PASS0, pyramid, i32(first - 1))}
@@ -771,6 +772,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     slot:=int(rhi.frame_number(d)%rhi.MAX_FRAMES_IN_FLIGHT)
     zone=render_zone_begin(r,"readbacks")
     read_stats(r,slot)
+    dynamic_resolution_apply(r,frame)
     gpu_submission_keep(r)
     points_read(r,slot)
     pages_update(r,slot)
@@ -1046,6 +1048,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
     state.prev_view_proj=p.unjittered
     state.prev_eye=p.camera.position
     state.prev_jitter=p.jitter
+    state.prev_resolution={f32(p.t.width),f32(p.t.height)}
     state.prev_depth_plane=p.frame.depth_plane
     state.has_previous=true
     state.resources_frames+=1
@@ -1104,14 +1107,16 @@ view_begin :: proc(p: ^Pass) -> bool {
 	// what f32 holds of it, and the image does not shake.
 	low, high := scene_box(r)
 	reach := camera_reach(camera, low, high)
-	view, proj, forward := camera_matrices(camera, f32(t.width) / f32(t.height), reach)
+	// The shape of the targets, not of what this frame draws of them, which
+	// rounds each side apart: the projection holds still while that changes.
+	view, proj, forward := camera_matrices(camera, f32(t.full_width) / f32(t.full_height), reach)
 	view = matrix_from_eye(view)
 	unjittered := proj * view
 	phases := u32(0)
 	switch p.plan.jitter {
 	case .Resolve: if settings.taa && .Resolve in p.plan.stages {phases = TAA_JITTER_PHASES}
 	case .None:
-	case .Upscale: phases = upscale_jitter_phases(t.width, t.resolved_width)
+	case .Upscale: phases = upscale_jitter_phases(t.full_width, t.resolved_width)
 	}
 	jitter := taa_jitter(p.view.turn, phases) if phases > 0 else Vec2{}
 	p.jitter_phases = phases
@@ -1144,11 +1149,16 @@ view_begin :: proc(p: ^Pass) -> bool {
 		// Rendering below the resolved resolution samples the mips the resolved image would use.
 		texturing = {clamp(math.log2(f32(t.width) / f32(t.resolved_width)), -2, 0), 0, 0, 0},
 	}
+	if !p.view.has_previous {p.view.prev_resolution = f.resolution}
+	share := target_share(t)
+	f.screen = {share.x, share.y, p.view.prev_resolution.x, p.view.prev_resolution.y}
 	frame_view_constants(&f, camera, view, shift * proj, proj, forward, f32(t.height))
+	// The levels of detail follow the pixels of the targets as made, not what this frame draws of them.
+	f.detail_footprint.xy *= f32(t.height) / f32(max(t.full_height, 1))
 	// The detail is that of the views of the window, also those of a frame that captures it.
 	if detail := r.frame_detail; detail.on && (!p.texture || p.offscreen) {
-		_, chosen, _ := camera_matrices(detail.camera, f32(t.width) / f32(t.height), camera_reach(detail.camera, low, high))
-		pixel := 2 / (abs(chosen[1, 1]) * f32(t.height))
+		_, chosen, _ := camera_matrices(detail.camera, f32(t.full_width) / f32(t.full_height), camera_reach(detail.camera, low, high))
+		pixel := 2 / (abs(chosen[1, 1]) * f32(t.full_height))
 		eye := detail.camera.position
 		f.detail_eye = {eye.x, eye.y, eye.z, max(detail.camera.near, 0.001)}
 		f.detail_footprint = {pixel * chosen[3, 3], -pixel * chosen[3, 2], 0, 0}
@@ -1250,7 +1260,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	// What the stages a pipeline may leave out give the ones after them.
 	p.gi, p.gathered = r.dummy_texture, false
 	if p.plan.gi_given {
-		if !target(r, cmd, &t.gi_given, t.width, t.height, .RGBA32_Float, HISTORY_USAGE, "given gi", true) {return false}
+		if !target(r, cmd, &t.gi_given, t.full_width, t.full_height, .RGBA32_Float, HISTORY_USAGE, "given gi", true) {return false}
 		p.gi = t.gi_given
 	}
 	return true
@@ -1666,7 +1676,7 @@ nested_targets :: proc(p: ^Pass) -> bool {
 	if !reflectance || p.reflectance {return true}
 	if !ensure_surface_target(r, t) {return false}
 	rhi.cmd_timestamp(cmd, "nested view reflectance")
-	fill := rhi.Render_Pass_Desc{color_count = 1, name = "reflectance of the view"}
+	fill := rhi.Render_Pass_Desc{color_count = 1, name = "reflectance of the view", area = {t.width, t.height}}
 	fill.colors[0] = {texture = t.surface, load = .Dont_Care, store = .Store}
 	rhi.cmd_begin_render_pass(cmd, &fill)
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Nested_Reflectance])
@@ -1688,7 +1698,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	d := r.device
 	s := &r.scene
-	if !target(r, nil, &t.nested_depth, t.width, t.height, .D32_Float, {.Depth_Target}, "nested view depth", shared = true) {return false}
+	if !target(r, nil, &t.nested_depth, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "nested view depth", shared = true) {return false}
 	rhi.cmd_timestamp(cmd, "nested views")
 	for &nested, at in p.nested[:p.nested_count] {
 		index := u32(at + 1)
@@ -1737,7 +1747,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		if p.draw {raster_round_record(r, cmd, 0, false, r.scratch_buffer)}
 
 		// Its pixels alone pass the depth test of its draws: the farthest depth where the mask named it, the nearest elsewhere.
-		prime := rhi.Render_Pass_Desc{name = "nested view pixels"}
+		prime := rhi.Render_Pass_Desc{name = "nested view pixels", area = {t.width, t.height}}
 		prime.depth = {texture = t.nested_depth, load = .Clear, store = .Store, clear = 1}
 		rhi.cmd_begin_render_pass(cmd, &prime)
 		Prime_Params :: struct {index, pad0, pad1, pad2: u32}
@@ -2076,10 +2086,12 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
+	// Made at the most the view draws, of which the frame draws points.
+	made := [2]u32{(t.full_width + scale - 1) / scale, (t.full_height + scale - 1) / scale}
 	through := pass_lets_through(p)
-	ok := target(r, cmd, &t.contact, points.x, points.y, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
+	ok := target(r, cmd, &t.contact, made.x, made.y, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
 	// Made when the view first shows what lets light through, and kept.
-	if through {ok &&= target(r, cmd, &t.contact_back, points.x, points.y, .RG32_Float, {.Sampled, .Storage}, "contact back", shared = true)}
+	if through {ok &&= target(r, cmd, &t.contact_back, made.x, made.y, .RG32_Float, {.Sampled, .Storage}, "contact back", shared = true)}
 	if !ok {return false}
 	held := p.use_probes && r.ddgi.valid
 	if held {

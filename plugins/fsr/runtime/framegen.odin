@@ -193,8 +193,8 @@ fi_constants :: proc(s:^render.Pass) -> Fi_Constants {
         upscaler_target_size=display,reset=0 if s.history else 1,
         device_to_view_depth=depth,delta_time=s.delta_time*1000,distortion_field_size={1,1},
         optical_flow_scale={1/f32(display.x),1/f32(display.y)},optical_flow_block_size=FG_OF_BLOCK,
-        // The size of the resources at the render size.
-        max_render_size={(size.x+7)/8*8,(size.y+7)/8*8},
+        // The size of the resources at the render size, made at the most the view draws.
+        max_render_size={(i32(max(s.target_width,s.width))+7)/8*8,(i32(max(s.target_height,s.height))+7)/8*8},
         interpolation_rect_size=display,back_buffer_transfer_function=FG_TRANSFER_SRGB,
         tan_half_fov=tan_half_fov,jitter={s.jitter.x,s.jitter.y},motion_vector_scale={1,1},
     }

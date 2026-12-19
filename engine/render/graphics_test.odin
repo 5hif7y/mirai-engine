@@ -9,15 +9,42 @@ import "mirai:project"
 import "mirai:rhi"
 import "mirai:std/base"
 
+// The default of a device is the preset of its class: by the generation and
+// tier of an Apple GPU, by the memory of a discrete one with ray tracing, at
+// most Medium without it.
 @(test)
-graphics_default_is_medium_on_a_gpu_without_hardware_ray_tracing_or_integrated :: proc(t:^testing.T) {
+graphics_default_is_the_preset_of_the_class_of_the_gpu :: proc(t:^testing.T) {
+    GB :: u64(1)<<30
+    rt:=rhi.Features{ray_query=true}
+    cases:=[?]struct{device:rhi.Device_Info,index:f32,preset:Graphics_Quality}{
+        {{type=.Discrete,features=rt},100,.High},
+        {{type=.Discrete,features=rt,memory=8*GB},100,.High},
+        {{type=.Discrete,features=rt,memory=4*GB},59.46,.Medium},
+        {{type=.Discrete,features=rt,memory=24*GB},227.95,.Ultra},
+        {{type=.Discrete},GRAPHICS_GPU_INDEX_PLAIN,.Medium},
+        {{type=.Discrete,memory=24*GB},GRAPHICS_GPU_INDEX_PLAIN,.Medium},
+        {{type=.Integrated,features=rt},GRAPHICS_GPU_INDEX_INTEGRATED,.Low},
+        {{type=.Integrated},GRAPHICS_GPU_INDEX_INTEGRATED,.Low},
+        {{type=.Other},GRAPHICS_GPU_INDEX_INTEGRATED,.Low},
+        {{name="Apple M1",type=.Discrete,features=rt,memory=16*GB},15,.Low},
+        {{name="Apple M4",type=.Discrete,features=rt,memory=16*GB},30,.Medium},
+        {{name="Apple M4 Pro",type=.Discrete,features=rt,memory=24*GB},54,.Medium},
+        {{name="Apple M4 Max",type=.Discrete,features=rt,memory=36*GB},108,.High},
+        {{name="Apple M3 Ultra",type=.Discrete,features=rt,memory=96*GB},180,.High},
+        {{name="Apple M4 Max",type=.Discrete,memory=36*GB},108,.Medium}, // no ray queries
+        {{name="Apple Paravirtual device",type=.Virtual},GRAPHICS_GPU_INDEX_INTEGRATED,.Low},
+    }
+    for c in cases {
+        index:=graphics_gpu_index(c.device)
+        testing.expectf(t,abs(index-c.index)<0.05,"%s %v %d GB: index %.2f, expected %.2f",c.device.name,c.device.type,c.device.memory/GB,index,c.index)
+        want:=GRAPHICS_SETTINGS_DEFAULT
+        graphics_preset_apply(&want,c.preset)
+        testing.expectf(t,graphics_settings_for_device(c.device)==want,"%s %v: the %v preset",c.device.name,c.device.type,c.preset)
+    }
     medium:=GRAPHICS_SETTINGS_DEFAULT
     graphics_preset_apply(&medium,.Medium)
-    testing.expect_value(t,graphics_settings_for_device({type=.Discrete,features={ray_query=true}}),GRAPHICS_SETTINGS_DEFAULT)
-    for device in ([]rhi.Device_Info{{type=.Discrete},{type=.Integrated,features={ray_query=true}},{type=.Integrated}}) {
-        testing.expect_value(t,graphics_settings_for_device(device),medium)
-    }
     testing.expect_value(t,medium.frame_limit,GRAPHICS_SETTINGS_DEFAULT.frame_limit)
+    testing.expect_value(t,graphics_quality_of(GRAPHICS_SETTINGS_DEFAULT),Graphics_Quality.High)
     // Frame generation takes memory the low presets do not give it.
     presets:=GRAPHICS_PRESETS
     for preset in Graphics_Quality {
@@ -575,5 +602,41 @@ a_preset_binding_follows_manual_changes_and_keeps_non_quality_settings :: proc(t
         state.quality=quality
         graphics_preset_sync(&state,&settings)
         testing.expect_value(t,state.quality,Graphics_Quality.Ultra)
+    }
+}
+
+// Under dynamic resolution the GPU may take nine in ten of a frame of the cap
+// (the frame limit, or VSync at a lower refresh), none without a cap or with
+// the setting off; the least share drawn is that of the preset.
+@(test)
+dynamic_resolution_takes_its_budget_from_the_cap_and_its_floor_from_the_preset :: proc(t:^testing.T) {
+    cases:=[?]struct{on,paced,vsync:bool,limit:u32,refresh:f32,budget:f32}{
+        {true,true,true,60,144,15},
+        {true,true,true,0,120,7.5},
+        {true,true,true,240,60,15},
+        {true,true,false,30,60,30},
+        {true,true,false,0,60,0},    // no cap
+        {false,true,true,60,60,0},   // off
+        {true,false,true,60,60,0},   // a window no one paces (a capture)
+    }
+    for c in cases {
+        p:platform.Platform
+        p.window.refresh_hz=c.refresh
+        app:=host.App{paced=c.paced,platform=&p}
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.dynamic_resolution,g.vsync,g.frame_limit=c.on,c.vsync,c.limit
+        budget:=graphics_frame_budget(g,&app)
+        testing.expectf(t,abs(budget-c.budget)<1e-3,"%v: %v ms",c,budget)
+    }
+    least:=GRAPHICS_DYNAMIC_LEAST
+    for preset in Graphics_Quality {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        graphics_preset_apply(&g,preset)
+        if preset==.Custom {g.light_samples=3}
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{})
+        testing.expectf(t,s.dynamic_least==least[preset],"%v: %v",preset,s.dynamic_least)
+        // The setting is no part of a preset.
+        g.dynamic_resolution=!g.dynamic_resolution
+        testing.expect_value(t,graphics_quality_of(g),preset)
     }
 }

@@ -135,7 +135,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
 static const float SCATTER_SPREAD = 0.6;
 
 float opaque_depth(float2 uv) {
-    float depth = g_depth.SampleLevel(point_sampler, uv, 0.0).r;
+    float depth = g_depth.SampleLevel(point_sampler, screen_uv(uv), 0.0).r;
     return depth_empty(depth) ? frame.camera_forward.w : depth_distance(depth);
 }
 
@@ -152,8 +152,10 @@ float3 scene_blurred(float2 uv, float radius, float3 sharp) {
     radius = min(radius, 0.08 * frame.resolution.y);
     float level = clamp(log2(radius) - 0.5, 1.0, float(levels - 1u));
     float2 reach = 0.5 * radius * frame.inv_resolution;
-    float4 sum = scene.SampleLevel(linear_sampler, uv + float2(0.8, 0.6) * reach, level) + scene.SampleLevel(linear_sampler, uv + float2(-0.6, 0.8) * reach, level)
-        + scene.SampleLevel(linear_sampler, uv + float2(-0.8, -0.6) * reach, level) + scene.SampleLevel(linear_sampler, uv + float2(0.6, -0.8) * reach, level);
+    // The levels hold what the view draws of the copy: a tap stays half a texel of the coarser level inside it.
+    float2 texels = float2(width, height) * exp2(-ceil(level));
+    float4 sum = scene.SampleLevel(linear_sampler, screen_uv_inside(uv + float2(0.8, 0.6) * reach, texels), level) + scene.SampleLevel(linear_sampler, screen_uv_inside(uv + float2(-0.6, 0.8) * reach, texels), level)
+        + scene.SampleLevel(linear_sampler, screen_uv_inside(uv + float2(-0.8, -0.6) * reach, texels), level) + scene.SampleLevel(linear_sampler, screen_uv_inside(uv + float2(0.6, -0.8) * reach, texels), level);
     if (!(sum.a > 1e-4)) return sharp;
     return lerp(sharp, sum.rgb / sum.a, saturate((radius - 0.75) / 1.25));
 }
@@ -276,7 +278,7 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance) {
     // Only the background travels the full path from the opaque surface.
     float3 fog = 0.0;
     if (params.media.valid != 0u && any(seen.absorbed < 1.0)) {
-        float layer = layer_depth.SampleLevel(point_sampler, at, 0.0).r;
+        float layer = layer_depth.SampleLevel(point_sampler, screen_uv(at), 0.0).r;
         fog = media_seen_from(view_media, params.media, at, layer, behind, behind >= frame.camera_forward.w).rgb;
     }
     seen.radiance = lerp(fog, background, seen.absorbed);

@@ -693,7 +693,7 @@ foliage_micro_fill :: proc(pass:^render.Pass,user:rawptr) {
     targets:=false
     for look in m.looks {
         row:=look.row
-        row.distance.z=micro_thin_onset(row,pass.camera.fov_y,pass.height)
+        row.distance.z=micro_thin_onset(row,pass.camera.fov_y,max(pass.target_height,pass.height))
         if target,ok:=render.pass_batch_target(pass,3,look.batch);ok && look.batch!=0 {
             row.target={target.first,target.count,target.capacity,0}
             row.anchor={target.anchor.x,target.anchor.y,target.anchor.z,0}

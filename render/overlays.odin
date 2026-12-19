@@ -39,7 +39,7 @@ overlay_pass :: proc(p:^Pass) {
     s,t:=&r.scene,p.t
     if s.overlay_count==0 {return}
     rhi.cmd_timestamp(cmd,"overlays")
-    pass:=rhi.Render_Pass_Desc{color_count=1,name="surface overlays"}
+    pass:=rhi.Render_Pass_Desc{color_count=1,name="surface overlays",area={t.width,t.height}}
     pass.colors[0]={texture=t.display,load=.Load,store=.Store}
     pass.depth={texture=t.depth,load=.Load,store=.Store}
     rhi.cmd_bind_index_buffer(cmd,s.mesh_draws)

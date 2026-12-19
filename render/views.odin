@@ -277,8 +277,8 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
         index+=1
         t:=&state.targets
         width,height:=u32(view.rect.z),u32(view.rect.w)
-        if t.output_width!=width || t.output_height!=height || t.width!=render_extent(width,scale) || t.height!=render_extent(height,scale) ||
-           t.resolved_width!=resolved_extent(width,t.width,pixel_density(r)) || t.resolved_height!=resolved_extent(height,t.height,pixel_density(r)) {
+        if t.output_width!=width || t.output_height!=height || t.full_width!=render_extent(width,scale) || t.full_height!=render_extent(height,scale) ||
+           t.resolved_width!=resolved_extent(width,t.full_width,pixel_density(r)) || t.resolved_height!=resolved_extent(height,t.full_height,pixel_density(r)) {
             rhi.device_wait_idle(r.device)
             destroy_targets(r,t,shadows=true)
         }

@@ -85,7 +85,8 @@ media_grid_bytes :: proc "contextless" (grid:Media_Grid) -> u64 {
 // The grid of the view of a pass, by the settings of its renderer.
 stage_media_grid :: proc(s:^Stage_Pass) -> Media_Grid {
     if s.pass==nil {return {}}
-    return media_grid(s.width,s.height,s.pass.r.settings.media)
+    if s.pass.view==nil {return {}}
+    return media_grid(s.pass.t.full_width,s.pass.t.full_height,s.pass.r.settings.media)
 }
 
 // The media of the view of a pass this frame and its grid; in a view without
@@ -93,7 +94,7 @@ stage_media_grid :: proc(s:^Stage_Pass) -> Media_Grid {
 view_media :: proc(p:^Pass) -> (rhi.Texture,Media_Grid) {
     if p.view==nil {return 0,{}}
     texture,_:=extension_texture_held(p,.Media)
-    grid:=media_grid(p.t.width,p.t.height,p.r.settings.media)
+    grid:=media_grid(p.t.full_width,p.t.full_height,p.r.settings.media)
     if texture==0 || grid.cells.x==0 {return 0,{}}
     grid.valid=1
     return texture,grid

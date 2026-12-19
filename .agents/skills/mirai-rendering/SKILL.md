@@ -59,7 +59,7 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [measuring GI](references/verification.md#measuring-gi), and
   [render check](references/verification.md#render-check). Particles belong to
   [`mirai-world`](../mirai-world/SKILL.md); render plugins (`decals`, `fog`, `portals`, `fsr`,
-  `lens`) to [`mirai-plugins`](../mirai-plugins/SKILL.md).
+  `metalfx`, `lens`) to [`mirai-plugins`](../mirai-plugins/SKILL.md).
 
 ## Workflow
 

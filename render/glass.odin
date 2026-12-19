@@ -72,20 +72,20 @@ ensure_glass_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	t.glass_count = clamp(int(r.settings.glass_layers) + (1 if blends && refracts else 0), 1, GLASS_LAYERS_MAX)
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
 	for &layer in t.glass[:t.glass_count] {
-		if !target(r, nil, &layer.albedo, t.width, t.height, .RGBA8_Srgb, attachment, "glass albedo") ||
-		   !target(r, nil, &layer.normal, t.width, t.height, .RGBA16_Float, attachment, "glass normal") ||
-		   !target(r, nil, &layer.emission, t.width, t.height, .RGBA16_Float, attachment, "glass emission") ||
-		   !target(r, nil, &layer.ids, t.width, t.height, .RG32_Uint, attachment, "glass ids") ||
-		   !target(r, nil, &layer.depth, t.width, t.height, .R32_Float, attachment, "glass depth") ||
-		   !target(r, nil, &layer.surface, t.width, t.height, .RGBA8_Srgb, attachment, "glass surface") ||
-		   layered && !target(r, nil, &layer.layers, t.width, t.height, .RGBA32_Uint, attachment, "glass material layers") {
+		if !target(r, nil, &layer.albedo, t.full_width, t.full_height, .RGBA8_Srgb, attachment, "glass albedo") ||
+		   !target(r, nil, &layer.normal, t.full_width, t.full_height, .RGBA16_Float, attachment, "glass normal") ||
+		   !target(r, nil, &layer.emission, t.full_width, t.full_height, .RGBA16_Float, attachment, "glass emission") ||
+		   !target(r, nil, &layer.ids, t.full_width, t.full_height, .RG32_Uint, attachment, "glass ids") ||
+		   !target(r, nil, &layer.depth, t.full_width, t.full_height, .R32_Float, attachment, "glass depth") ||
+		   !target(r, nil, &layer.surface, t.full_width, t.full_height, .RGBA8_Srgb, attachment, "glass surface") ||
+		   layered && !target(r, nil, &layer.layers, t.full_width, t.full_height, .RGBA32_Uint, attachment, "glass material layers") {
 			return false
 		}
 	}
 	// Only what refracts reads the scene from a copy (glass_shade).
 	if refracts && !scene_copy_target(r, t) {return false}
-	if !target(r, nil, &t.glass_points, (t.width + 1) / 2, (t.height + 1) / 2, .RGBA16_Float, {.Sampled, .Storage}, "glass points", shared = true) {return false}
-	return target(r, nil, &t.glass_zbuffer, t.width, t.height, .D32_Float, {.Depth_Target}, "glass z")
+	if !target(r, nil, &t.glass_points, (t.full_width + 1) / 2, (t.full_height + 1) / 2, .RGBA16_Float, {.Sampled, .Storage}, "glass points", shared = true) {return false}
+	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
 }
 
 // Every texture of the glass of a view, made or not, but scene_copy, which is of its frame.
@@ -423,7 +423,7 @@ glass_layers :: proc(p: ^Pass) {
 		layer := t.glass[k]
 		nearer := t.glass[k - 1].depth if k > 0 else r.dummy_texture
 		layered := p.glass_material_layers
-		pass := rhi.Render_Pass_Desc{color_count = 7 if layered else 6, name = "glass layer"}
+		pass := rhi.Render_Pass_Desc{color_count = 7 if layered else 6, name = "glass layer", area = {t.width, t.height}}
 		for target, i in ([7]rhi.Texture{layer.albedo, layer.normal, layer.emission, layer.ids, layer.depth, layer.surface, layer.layers}) {
 			if i < int(pass.color_count) {pass.colors[i] = {texture = target, load = .Clear, store = .Store}}
 		}
@@ -457,7 +457,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	if plain.ptr == nil {return}
 	(^[4]u32)(plain.ptr)^ = {}
 	write_reactive := p.forward_additive || p.blended || t.reactive_discard == 0
-	pass := rhi.Render_Pass_Desc{color_count = 2, name = "translucent forward"}
+	pass := rhi.Render_Pass_Desc{color_count = 2, name = "translucent forward", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.display, load = .Load, store = .Store}
 	if write_reactive {
 		pass.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
@@ -625,9 +625,9 @@ glass_shade :: proc(p: ^Pass) -> bool {
 // widest blur of glass_pass.slang takes (scene_blurred, 8 % of the height).
 @(private)
 glass_scene_levels :: proc(t: ^Targets) -> u32 {
-	widest := u32(math.ceil(math.log2(max(0.08 * f32(t.height), 1)) - 0.5)) + 1
+	widest := u32(math.ceil(math.log2(max(0.08 * f32(t.full_height), 1)) - 0.5)) + 1
 	full := u32(1)
-	for (max(t.width, t.height) >> full) > 0 {full += 1}
+	for (max(t.full_width, t.full_height) >> full) > 0 {full += 1}
 	return clamp(widest, 1, min(full, rhi.MAX_TEXTURE_MIPS))
 }
 

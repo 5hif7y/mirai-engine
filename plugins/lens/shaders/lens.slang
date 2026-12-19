@@ -25,9 +25,10 @@ struct Lens_Params {
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Lens_Params> lens : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
-// The texel of a target of the view at uv of the image.
+// The texel of a target of the view at the internal resolution at uv of the
+// image: of what the frame draws of it (frame.resolution).
 int2 lens_texel(Texture2D<float4> target, float2 uv) {
-    int2 size = texture_size(target, 0);
+    int2 size = int2(frame.resolution);
     return clamp(int2(uv * float2(size)), int2(0), size - 1);
 }
 

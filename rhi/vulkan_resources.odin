@@ -426,6 +426,16 @@ texture_desc :: proc(d: ^Device, texture: Texture) -> Texture_Desc {
 	return t.desc if t != nil else {}
 }
 
+// The native object of a texture, for a platform service that records into a
+// command list (cmd_native): its VkImage; nil for none.
+texture_native :: proc(d: ^Device, texture: Texture) -> rawptr {
+	t := pool_get(&d.textures, base.Handle(texture))
+	return rawptr(uintptr(t.image)) if t != nil else nil
+}
+
+// The native device, for a platform service: its VkDevice.
+device_native :: proc(d: ^Device) -> rawptr {return rawptr(d.handle)}
+
 sampler_create :: proc(d: ^Device, desc: Sampler_Desc) -> Sampler {
 	if !device_room(d, &d.samplers, "samplers") {return 0}
 	filter: vk.Filter = .LINEAR if desc.filter == .Linear else .NEAREST

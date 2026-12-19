@@ -434,6 +434,22 @@ the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.
 }
 
 @(test)
+the_shadowless_grid_bounds_work_and_covers_distant_lamps :: proc(t: ^testing.T) {
+	lamps := [2]Gpu_Light{{position_range = {-9, 20, -110, 72}}, {position_range = {24, 6, 155, 32}}}
+	for &l in lamps {l.direction_cone.w = GPU_LIGHT_POINT}
+	for shadows in ([2]bool{true, false}) {
+		grid := light_grid_place(lamps[:], []bool{true, true}, shadows)
+		testing.expect(t, grid.size.x * grid.size.y * grid.size.z <= 1 << 18)
+		for l in lamps {
+			for i in 0 ..< 3 {
+				testing.expect(t, grid.origin[i] <= l.position_range[i] - l.position_range.w)
+				testing.expect(t, grid.origin[i] + f32(grid.size[i]) * grid.cell >= l.position_range[i] + l.position_range.w)
+			}
+		}
+	}
+}
+
+@(test)
 direct_rays_follow_the_number_of_strata_of_the_filter :: proc(t: ^testing.T) {
 	for c in ([]struct {samples, half, full: u32}{
 		{0,1,1}, {1,1,1}, {7,1,4}, {9,1,4}, {15,2,4}, {19,3,4}, {31,4,4}, {max(u32),4,4},

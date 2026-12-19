@@ -93,11 +93,12 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 		lo, hi = linalg.min(lo, l.position_range.xyz - reach), linalg.max(hi, l.position_range.xyz + reach)
 	}
 	if !(lo.x <= hi.x) {return}
-	// No smaller than the cells LIGHT_GRID_ROWS_MAX rows would leave, so that
-	// however far the lights reach their counts fit.
+	// Shadowless lists only accelerate the exact tree walk. Bound the work
+	// to rebuild them without changing the sampling grid for shadow rays.
+	cell_limit := LIGHT_GRID_ROWS_MAX if grid.shadowed else 1 << 18
 	span := hi - lo
 	volume := f64(max(span.x, 1)) * f64(max(span.y, 1)) * f64(max(span.z, 1))
-	grid.cell = max(LIGHT_GRID_CELL, f32(math.cbrt(volume / LIGHT_GRID_ROWS_MAX)))
+	grid.cell = max(LIGHT_GRID_CELL, f32(math.cbrt(volume / f64(cell_limit))))
 	for {
 		// On a lattice of the cell: a light that moves the bounds does not move the cells of the others.
 		grid.origin = linalg.floor(lo / grid.cell) * grid.cell
@@ -122,7 +123,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 		grid.words = min(LIGHT_GRID_LIST_HEADERS + cells + room, LIGHT_GRID_WORDS_MAX)
 		// One cell that holds every light is as far as it goes. The words of
 		// the cells take at most half of those of the lists.
-		if grid.rows <= LIGHT_GRID_ROWS_MAX && LIGHT_GRID_LIST_HEADERS + 2 * cells <= LIGHT_GRID_WORDS_MAX || cells == 1 {return}
+		if cells <= cell_limit && grid.rows <= LIGHT_GRID_ROWS_MAX && LIGHT_GRID_LIST_HEADERS + 2 * cells <= LIGHT_GRID_WORDS_MAX || cells == 1 {return}
 		grid.cell *= 1.26
 	}
 }

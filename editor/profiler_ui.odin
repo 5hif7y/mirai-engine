@@ -29,6 +29,7 @@ PROFILER_ZONES :: 128   // zones of the main thread by name; those past them cou
 PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
+PROFILER_FILTER :: 64   // bytes of the filter of the zones and the passes
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
@@ -226,7 +227,9 @@ Live_Profiler :: struct {
     zone_seen:[PROFILER_ZONES]bool, // it ended since the last part did: that part is its own
     part_open:[len(PROFILE_PARTS)+1]bool, // the last one: the zones under no part
     category_open:bit_set[Profiler_Category;u16],
-    workers:int,           // threads that ran jobs in the frames kept
+    filter:[PROFILER_FILTER]u8, // the zones and passes listed are those whose names hold it, their parts and categories open
+    filter_length:int,
+    workers:int,          // threads that ran jobs in the frames kept
     // The live feed.
     cursors:[PROFILER_THREADS]u64, // of host.profile_read, one per ring
     child_ns:[PROFILE_DEPTH_MAX]i64, // of the main thread: what the zones inside an open one took, by depth
@@ -1272,6 +1275,9 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
         profiler_tabs(s,width)
         shown,hidden:=profiler_sections(p,l.profiler_tab,capture==nil || capture.memory)
         profiler_focus_row(s,hidden)
+        if l.profiler_tab!=.Counters {
+            ui.text_field(ctx,ui.id(ctx,"profiler_filter"),p.filter[:],&p.filter_length,{placeholder="Filter passes" if l.profiler_tab==.Gpu else "Filter zones",live=true,keep_caret=true,height=24})
+        }
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=1,padding={0,0,0,10}}) {
             if .Frame_Bar in shown {profiler_frame_bar(s)}
             if .Timeline in shown && capture!=nil {profiler_timeline_rows(s,capture)}
@@ -1982,12 +1988,15 @@ profiler_gpu_rows :: proc(s:^Session) {
     p:=s.profiler
     ctx:=s.gui.ctx
     shown:=&p.shown
+    filter:=profiler_filter_text(p)
     totals,usual:[Profiler_Category]f32
     counts:[Profiler_Category]int
+    matched:bit_set[Profiler_Category;u16]
     for &pass,i in p.passes[:p.pass_count] {
         totals[pass.category]+=shown.pass_ms[i]
         usual[pass.category]+=p.usual.pass_ms[i]
         counts[pass.category]+=1
+        if profiler_filter_shows(filter,false,profiler_pass_name(&pass)) {matched+={pass.category}}
     }
     kit.section(ctx,"GPU passes",fmt.tprintf("%s ms",profiler_ms_text(shown.gpu_ms)))
     if p.pass_count==0 {
@@ -2006,8 +2015,13 @@ profiler_gpu_rows :: proc(s:^Session) {
     largest:=max(totals[order[0]],1e-6)
     names,colors:=PROFILER_CATEGORY_NAMES,PROFILER_CATEGORY_COLORS
     profiler_columns(ctx,"Pass","ms","% GPU")
+    any:=false
     for category in order[:count] {
-        open:=category in p.category_open
+        // A category the filter names lists all its passes; else those it names.
+        whole:=profiler_filter_shows(filter,false,names[category])
+        if !whole && category not_in matched {continue}
+        any=true
+        open:=category in p.category_open || filter!=""
         if profiler_row(ctx,ui.id(ctx,"profiler_category",int(category)+1),{name=names[category],value=profiler_ms_text(totals[category]),share=profiler_share_text(totals[category],shown.gpu_ms),
             bar=totals[category]/largest,color=colors[category],swatch=true,foldable=true,open=open,over=profiler_over_text(p,totals[category],usual[category])}) {
             p.category_open~={category}
@@ -2016,7 +2030,7 @@ profiler_gpu_rows :: proc(s:^Session) {
         passes:[PROFILER_PASSES]int
         listed:=0
         for &pass,i in p.passes[:p.pass_count] {
-            if pass.category!=category {continue}
+            if pass.category!=category || !profiler_filter_shows(filter,whole,profiler_pass_name(&pass)) {continue}
             at:=listed
             for at>0 && shown.pass_ms[passes[at-1]]<shown.pass_ms[i] {passes[at]=passes[at-1];at-=1}
             passes[at]=i
@@ -2027,6 +2041,22 @@ profiler_gpu_rows :: proc(s:^Session) {
             profiler_row(ctx,ui.id(ctx,"profiler_pass",i+1),{name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
                 bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i]),tip=fmt.tprintf("%s: %s",profiler_pass_name(pass),profiler_commands_detail(pass.commands))})
         }
+    }
+    if !any {profiler_filter_none(ctx,"No pass matches the filter")}
+}
+
+// The filter of the zones and the passes; empty: all of them.
+@(private)
+profiler_filter_text :: proc "contextless" (p:^Live_Profiler) -> string {return string(p.filter[:p.filter_length])}
+
+// Whether a row of name shows under filter: whole, its part or category matched it.
+@(private)
+profiler_filter_shows :: proc(filter:string,whole:bool,name:string) -> bool {return filter=="" || whole || base.contains_fold(name,filter)}
+
+@(private)
+profiler_filter_none :: proc(ctx:^ui.Context,text:string) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROFILER_ROW),padding={22,0,6,0},align_y=.Center}) {
+        ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
     }
 }
 
@@ -2089,49 +2119,69 @@ profiler_zone_rows :: proc(s:^Session) {
     largest:=max(shown.part_ms[order[0]],1e-6)
     profiler_columns(ctx,"Zone","Self","Total")
     cpu,series:=ui.tone(ctx,"profile_cpu"),ui.tone(ctx,"profile_series")
+    filter:=profiler_filter_text(p)
+    renderer:=[?]string{"prepare","gpu wait","image wait","record","submit"}
+    any:=false
     for part in order {
         total:=shown.part_ms[part]
         children:=part==PROFILER_PART_RENDER
         for &zone in p.zones[:p.zone_count] {children||=int(zone.part)==part}
         if total<=0 && !children {continue}
-        open:=p.part_open[part]
+        // A part the filter names lists all it holds; else the rows of it the filter names.
+        whole:=profiler_filter_shows(filter,false,parts[part])
+        matched:=whole
+        for &zone,i in p.zones[:p.zone_count] {matched||=int(zone.part)==part && shown.zone_total[i]>0 && profiler_filter_shows(filter,false,profiler_zone_name(&zone))}
+        if part==PROFILER_PART_RENDER {
+            for name in renderer {matched||=profiler_filter_shows(filter,false,name)}
+        }
+        if !matched {continue}
+        any=true
+        open:=p.part_open[part] || filter!=""
         pacing:=part==PROFILER_PART_PACING
         if profiler_row(ctx,ui.id(ctx,"profiler_part",part+1),{name=parts[part],note="the frame limit or the display" if pacing else "",value="",share=profiler_ms_text(total),bar=total/largest,color=cpu,idle=pacing,
             foldable=children,open=open,over=profiler_over_text(p,total,p.usual.part_ms[part])}) {
-            p.part_open[part]=!open
+            p.part_open[part]=!p.part_open[part]
         }
         if !open || !children {continue}
         if part==PROFILER_PART_RENDER {
             // Not zones: what the renderer measures of its own frame.
-            profiler_row(ctx,0,{name="prepare",value="",share=profiler_ms_text(shown.prepare_ms),bar=shown.prepare_ms/largest,color=series,indent=2})
             slot:=max(shown.wait_ms-shown.image_ms,0)
-            profiler_row(ctx,0,{name="gpu wait",note="a frame slot of the GPU",value="",share=profiler_ms_text(slot),bar=slot/largest,color=series,indent=2,idle=true})
-            if shown.image_ms>0 {
-                profiler_row(ctx,0,{name="image wait",note="an image of the display",value="",share=profiler_ms_text(shown.image_ms),bar=shown.image_ms/largest,color=series,indent=2,idle=true})
+            rows:=[len(renderer)]Profiler_Row{
+                {name=renderer[0],share=profiler_ms_text(shown.prepare_ms),bar=shown.prepare_ms/largest},
+                {name=renderer[1],note="a frame slot of the GPU",share=profiler_ms_text(slot),bar=slot/largest,idle=true},
+                {name=renderer[2],note="an image of the display",share=profiler_ms_text(shown.image_ms),bar=shown.image_ms/largest,idle=true},
+                {name=renderer[3],share=profiler_ms_text(shown.record_ms),bar=shown.record_ms/largest},
+                {name=renderer[4],share=profiler_ms_text(shown.end_ms),bar=shown.end_ms/largest},
             }
-            profiler_row(ctx,0,{name="record",value="",share=profiler_ms_text(shown.record_ms),bar=shown.record_ms/largest,color=series,indent=2})
-            profiler_row(ctx,0,{name="submit",value="",share=profiler_ms_text(shown.end_ms),bar=shown.end_ms/largest,color=series,indent=2})
+            for &r,k in rows {
+                if k==2 && shown.image_ms<=0 || !profiler_filter_shows(filter,whole,r.name) {continue}
+                r.color,r.indent=series,2
+                profiler_row(ctx,0,r)
+            }
         }
-        profiler_zones_of(p,ctx,part,largest)
+        profiler_zones_of(p,ctx,part,largest,"" if whole else filter)
     }
     // The zones under none of the parts.
-    stray:=false
-    for &zone,i in p.zones[:p.zone_count] {stray||=zone.part<0 && shown.zone_total[i]>0}
+    stray,whole:=false,profiler_filter_shows(filter,false,"other")
+    for &zone,i in p.zones[:p.zone_count] {stray||=zone.part<0 && shown.zone_total[i]>0 && profiler_filter_shows(filter,whole,profiler_zone_name(&zone))}
     if stray {
-        open:=p.part_open[len(PROFILE_PARTS)]
-        if profiler_row(ctx,ui.id(ctx,"profiler_part",len(PROFILE_PARTS)+1),{name="other",value="",share="",color=cpu,foldable=true,open=open}) {p.part_open[len(PROFILE_PARTS)]=!open}
-        if open {profiler_zones_of(p,ctx,-1,largest)}
+        any=true
+        open:=p.part_open[len(PROFILE_PARTS)] || filter!=""
+        if profiler_row(ctx,ui.id(ctx,"profiler_part",len(PROFILE_PARTS)+1),{name="other",value="",share="",color=cpu,foldable=true,open=open}) {p.part_open[len(PROFILE_PARTS)]=!p.part_open[len(PROFILE_PARTS)]}
+        if open {profiler_zones_of(p,ctx,-1,largest,"" if whole else filter)}
     }
+    if !any {profiler_filter_none(ctx,"No zone matches the filter")}
 }
 
 // The rows of the zones that ran under a part in the frame shown, by their
 // own time, the most first: what the zones inside one took counts in them
-// alone, so the rows of a part never sum to more than it.
+// alone, so the rows of a part never sum to more than it. A filter leaves
+// out those whose names do not hold it.
 @(private)
-profiler_zone_order :: proc "contextless" (p:^Live_Profiler,part:int,zones:^[PROFILER_ZONES]int) -> (listed:int) {
+profiler_zone_order :: proc(p:^Live_Profiler,part:int,zones:^[PROFILER_ZONES]int,filter:="") -> (listed:int) {
     shown:=&p.shown
     for &zone,i in p.zones[:p.zone_count] {
-        if int(zone.part)!=part || shown.zone_total[i]<=0 {continue}
+        if int(zone.part)!=part || shown.zone_total[i]<=0 || !profiler_filter_shows(filter,false,profiler_zone_name(&zone)) {continue}
         at:=listed
         for at>0 && shown.zone_self[zones[at-1]]<shown.zone_self[i] {zones[at]=zones[at-1];at-=1}
         zones[at]=i
@@ -2141,10 +2191,10 @@ profiler_zone_order :: proc "contextless" (p:^Live_Profiler,part:int,zones:^[PRO
 }
 
 @(private)
-profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32) {
+profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32,filter:string) {
     shown:=&p.shown
     zones:[PROFILER_ZONES]int
-    listed:=profiler_zone_order(p,part,&zones)
+    listed:=profiler_zone_order(p,part,&zones,filter)
     series:=ui.tone(ctx,"profile_series")
     for i in zones[:listed] {
         zone:=&p.zones[i]

@@ -832,6 +832,10 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
         }
         testing.expectf(t,sum<=shown.part_ms[PROFILER_PART_GAME]+1e-3,"frame %d: the rows of game sum to %v of its %v",index,sum,shown.part_ms[PROFILER_PART_GAME])
         testing.expect(t,len(work)==3 && work[0]=="physics.step" && work[1]=="solve" && work[2]=="ai.step")
+        // A filter lists the rows whose names hold it, whatever their case, in the same order.
+        listed=profiler_zone_order(p,PROFILER_PART_GAME,&order,".STEP")
+        testing.expect(t,listed==2 && profiler_zone_name(&p.zones[order[0]])=="physics.step" && profiler_zone_name(&p.zones[order[1]])=="ai.step")
+        testing.expect_value(t,profiler_zone_order(p,PROFILER_PART_GAME,&order,"nothing"),0)
         // The bar: its parts sum to the frame, and the wait for jobs is none of the game's work.
         parts:=profiler_frame_parts(shown)
         total:f32

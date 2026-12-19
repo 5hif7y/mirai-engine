@@ -778,15 +778,27 @@ lit_ridge :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: bool)
 	shown.info.lifetime, shown.info.size, shown.info.soft, shown.info.facing = {30, 30}, {1.6, 1.6}, 0, .Emitter
 	DT :: f32(1.0 / 60)
 	shown.spawns = test_burst(1)
-	for side in ([2]f32{1, -1}) {
+	// A lone shadowed lamp and the empty root both precede the shadowless
+	// tree at index one. Only the former may light the ridge through that root.
+	cases := []struct{side: f32, extra, shadowless: bool}{
+		{1, false, false}, {-1, false, false}, {1, true, false}, {-1, true, true},
+	}
+	for c in cases {
+		if sun && c.extra {break}
+		side := c.side
 		if sun {
 			direction := linalg.normalize([3]f32{side, 0.3, 0.6})
 			gpu.scene_set_environment(r, {direction = direction, color = {1, 0.9, 0.7},
 				illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.01, 0.01, 0.01}})
 		} else {
 			gpu.scene_set_environment(r, {}, {sky = {0.005, 0.005, 0.005}})
+			if c.extra {
+				testing.expect(t, gpu.scene_light_update(r, 1, {
+					position = {0, 0, 80}, color = 1, intensity = 1, range = 1, shadowless = true,
+				}))
+			}
 			gpu.scene_light_update(r, 0, {position = {2 * side, 0.2, 0.8}, color = {1, 0.95, 0.85},
-				intensity = 24, range = 10, indirect = 1, scattering = 1})
+				intensity = 24, range = 10, indirect = 1, scattering = 1, shadowless = c.shadowless})
 		}
 		for i in 0 ..< 8 {
 			testing.expect(t, frame_emitters(f, &f.sync, {shown}, DT))
@@ -800,7 +812,7 @@ lit_ridge :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: bool)
 		dark := pixel(pixels, w, project(r, camera, {-0.4 * side, 0, 0.4}))
 		contrast := lit - dark
 		testing.expectf(t, contrast.x + contrast.y + contrast.z > (60 if sun else 50),
-			"ridge toward light on side %v, lit %v, dark %v", side, lit, dark)
+			"ridge toward light %v, lit %v, dark %v", c, lit, dark)
 	}
 }
 
@@ -864,6 +876,7 @@ lit_translucent_particles_shade_directional_sun_and_local_lights :: proc(t: ^tes
 	if !initialized {return}
 	camera := test_camera({0, 0, 4}, fov = 50)
 	lit_ridge(t, f, camera, sun = false)
+	gpu.scene_light_remove(&f.renderer, 1)
 	gpu.scene_light_remove(&f.renderer, 0)
 	DT :: f32(1.0 / 60)
 	ribbon_sun :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun_dir: [3]f32) -> f32 {

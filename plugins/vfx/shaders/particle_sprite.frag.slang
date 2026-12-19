@@ -33,6 +33,7 @@
 #define MIRAI_NO_SHADOW_RAYS
 #include "particle_fragment.slang"
 #include "lighting.slang"
+#include "particle_lamps.slang"
 #include "media_grid.slang"
 
 struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; Media_Grid media; };
@@ -147,10 +148,11 @@ Stage_Output main(Particle_Varyings input) {
             }
             // The lights with shadows by the share their rays found reaches the particle.
             float lamps = input.blend_depth_life.w;
-            radiance += local_lighting(s, 0.0) * lamps + shadowless_lighting(s, 0.0);
-            if (shading_transmits(s)) {
-                Shading back = shading_back(s);
-                radiance += local_lighting(back, 0.0) * lamps + shadowless_lighting(back, 0.0);
+            bool shadowed = particle_shadowed_lamps();
+            uint sides = shading_transmits(s) ? 2u : 1u;
+            [loop]
+            for (uint side = 0u; side < sides; side++) {
+                radiance += particle_local_lighting(side == 0u ? s : shading_back(s), shadowed, lamps);
             }
             Indirect ambient = indirect_make(around, around, 1.0);
             ambient.back_irradiance = around;

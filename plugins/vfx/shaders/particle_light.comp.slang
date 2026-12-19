@@ -7,6 +7,7 @@
 // The maps of the sun of the view (particles_simulate binds them over the depth for this pass).
 #define SUN_SHADOW_SLOT SLOT_PASS7
 #include "lighting.slang"
+#include "particle_lamps.slang"
 #include "shadow_maps.slang"
 #include "particles.slang"
 #include "particle_work.slang"
@@ -27,10 +28,8 @@ ByteAddressBuffer particle_data : register(MIRAI_REGISTER(t, SLOT_PASS9), space0
 
 // Of the light of the lights with shadows at a point, the share their rays
 // find reaches it, by the same cut as if nothing stood in their way, as the
-// fog weighs them (fog_rays); 1 without such lights and away from the view,
-// where no ray is taken.
-float particle_lamps_through(Shading s, bool near_view) {
-    if (frame.light_nodes == 0u || !near_view) return 1.0;
+// fog weighs them (fog_rays).
+float particle_lamps_through(Shading s) {
     bool changed = false;
     float4 taken = medium_lamps(s, PARTICLE_LAMPS_BUDGET, 0u, changed);
     return taken.a > 0.0 ? saturate(luminance(taken.rgb) / taken.a) : 1.0;
@@ -71,9 +70,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     // The lights with shadows, by what of them reaches its centre: a shaded
     // one keeps the share for its fragments.
     Shading around = shading_diffuse(point.xyz, float3(0.0), float3(1.0));
-    float lamps = particle_lamps_through(around, near_view);
+    bool shadowed = particle_shadowed_lamps();
+    float lamps = 1.0;
+    if (shadowed && near_view) lamps = particle_lamps_through(around);
     if (shaded) p.flags |= particle_lamps_pack(lamps);
-    else light += local_lighting(around, 0.0) * lamps + shadowless_lighting(around, 0.0);
+    else light += particle_local_lighting(around, shadowed, lamps);
     light += indirect_irradiance(point.xyz, ambient_axis, ambient_axis, false);
     light = finite_or_zero(light);
     p.light = pack_rgbe(light);

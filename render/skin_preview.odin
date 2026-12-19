@@ -31,7 +31,7 @@ skin_preview_init :: proc(r: ^Renderer, state: ^Skin_Preview_GPU, g: asset.Mesh_
 	next := Skin_Preview_GPU{vertex_count = count, joint_count = joint_count, clusters = u32(len(g.clusters))}
 	success := false
 	defer if !success {skin_preview_destroy(device, &next)}
-	vertex_words := make([dynamic]u32, 0, len(g.vertices) * VERTEX_WORDS, context.temp_allocator)
+	vertex_words := make([dynamic]u32, 0, (len(g.vertices) * VERTEX_HALVES + 1) / 2, context.temp_allocator)
 	index_words := make([dynamic]u32, 0, len(g.clusters) * CLUSTER_WORDS, context.temp_allocator)
 	row := Gpu_Mesh{
 		cluster_count = next.clusters, level_count = u32(len(g.levels)), page_count = u32(len(g.pages)),

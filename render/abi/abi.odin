@@ -166,7 +166,7 @@ Gpu_Mesh_Page :: struct {
 	base, first_vertex, vertex_count, first_triangle: u32,
 }
 CLUSTER_WORDS           :: size_of(asset.Cluster) / 4
-VERTEX_WORDS            :: size_of(asset.Cluster_Vertex) / 4
+VERTEX_HALVES           :: asset.CLUSTER_VERTEX_HALVES
 POSED_WORDS             :: size_of(Gpu_Posed_Vertex) / 4
 PAGE_ENTRY_WORDS        :: size_of(Gpu_Mesh_Page) / 4
 LEVEL_WORDS             :: 5
@@ -176,7 +176,7 @@ CLUSTER_DRAW_VERTICES   :: asset.CLUSTER_TRIANGLES * 3
 DRAW_VERTEX_BITS        :: 8
 #assert(1 << DRAW_VERTEX_BITS == asset.CLUSTER_VERTICES)
 PRIMITIVE_TRIANGLE_BITS :: 7
-PAGE_SLOT_WORDS         :: asset.MESH_PAGE_WORDS
+PAGE_UNIT_WORDS         :: asset.MESH_PAGE_WORDS / 4
 PAGE_REQUEST_FIRST      :: 4
 BATCH_GROUP             :: 64
 BATCH_WORDS             :: 6

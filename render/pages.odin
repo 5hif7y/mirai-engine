@@ -11,30 +11,39 @@ import "mirai:render/abi"
 // The pages of streamed meshes. A mesh with the blocks of its pages (of a
 // file, or made in memory and packed: asset.mesh_pages_pack) whose root is
 // not every page (asset.Mesh_Info.root_page) keeps its root in its block of
-// the vertex pool and the others out of it: their entries start GPU_NONE. The renderer
-// keeps its pages and their compressed blocks (Mesh_Stream), and a region of
-// the vertex pool, made when the first such mesh comes, holds the pages the
-// views ask for in slots of PAGE_SLOT_WORDS words. It grows to what the views
-// ask for, within Settings.page_pool_bytes and the pages out of the root of
-// the streamed meshes. The CPU copy of a slot is the decoded block of its
-// page, which the publication uploads as any other range.
+// the vertex pool and the others out of it: their entries start GPU_NONE. The
+// renderer keeps its pages and their compressed blocks (Mesh_Stream), and a
+// region of the vertex pool, made when the first such mesh comes, holds the
+// pages the views ask for in units of PAGE_UNIT_WORDS words: a page takes
+// the units its words need, side by side in a block of PAGE_BLOCK_UNITS,
+// which a page of MESH_PAGE_WORDS fills. It grows to what the views ask for,
+// within Settings.page_pool_bytes and the pages out of the root of the
+// streamed meshes. Only the GPU holds the region: a page decodes into the
+// staging of the loads, which the publication copies to its units, and a
+// growth moves the region before on the GPU.
 //
 // The cull (cull_clusters.comp) asks for the page of the children of a
 // cluster it draws in their place, once a frame each in a table that keeps
-// its highest priority, and stamps the slot of every page it draws; both come
-// back MAX_FRAMES_IN_FLIGHT frames later. Each frame the
-// most wanted pages whose parents are in the pools load, up to
-// PAGE_LOAD_WORDS decoded words, into a free slot or that of the page drawn
-// least recently, not within PAGE_KEEP frames, with no children in the
-// pools and not in a cut rays trace. So every page in the pools has its
-// parents there too, and the clusters the cull draws cover each mesh once.
+// its highest priority, and stamps the first unit of every page it draws;
+// both come back MAX_FRAMES_IN_FLIGHT frames later. Each frame the most
+// wanted pages whose parents are in the pools load, up to PAGE_LOAD_WORDS
+// decoded words, into free units or those of the pages drawn least recently,
+// not within PAGE_KEEP frames, with no children in the pools and not in a
+// cut rays trace. So every page in the pools has its parents there too, and
+// the clusters the cull draws cover each mesh once.
 
-PAGE_SLOT_WORDS :: abi.PAGE_SLOT_WORDS // PAGE_SLOT_WORDS of cull_clusters.comp
-// Frames after its last stamp before a page in use may give its slot up: past
-// the frames its stamps take to come back.
+PAGE_UNIT_WORDS :: abi.PAGE_UNIT_WORDS // PAGE_UNIT_WORDS of cull_clusters.comp
+// The units of a block: a page lies within one.
+PAGE_BLOCK_UNITS :: 4
+#assert(PAGE_BLOCK_UNITS * PAGE_UNIT_WORDS == asset.MESH_PAGE_WORDS)
+@(private = "file")
+PAGE_BLOCK_FULL :: u8(1 << PAGE_BLOCK_UNITS - 1)
+// Frames after its last stamp before a page in use may give its units up:
+// past the frames its stamps take to come back.
 PAGE_KEEP :: u64(60)
 // The decoded words of the pages one frame loads; the first page loads whatever it has.
 PAGE_LOAD_WORDS :: 1 << 19
+#assert(PAGE_LOAD_WORDS >= asset.MESH_PAGE_WORDS)
 PAGE_LOADS_MAX :: 64
 // Entries of the table of the pages the cull asks for, a power of two: it doubles
 // while a frame fills half of it or a request finds no entry (counted, dropped).
@@ -43,11 +52,12 @@ PAGE_REQUEST_START :: 4096
 PAGE_REQUEST_FIRST :: abi.PAGE_REQUEST_FIRST
 // Frames in a row with pages that found no room before Stats.problem says so.
 PAGE_SHORT_FRAMES :: 120
-PAGE_SLOT_NONE :: max(u32)
-// The most slots a region takes: its words stay within the u32 words of the pool.
-PAGE_SLOTS_MAX :: 16384
-// The slots of a new region at most: a frame whose pages find no slot grows it.
-PAGE_SLOTS_START :: 64
+PAGE_UNIT_NONE :: max(u32)
+// The most units a region takes: its words stay within the u32 words of the pool.
+PAGE_UNITS_MAX :: 65536
+// The units of a new region at most: a frame whose pages find no room grows it.
+PAGE_UNITS_START :: 256
+#assert(PAGE_UNITS_MAX % PAGE_BLOCK_UNITS == 0 && PAGE_UNITS_START % PAGE_BLOCK_UNITS == 0)
 
 // A page the cull asks for: the mesh, the page, the most pixels the error of a
 // cluster drawn in place of its children spans, and its key in the table of
@@ -67,8 +77,9 @@ Mesh_Stream :: struct {
 	data:         []u8, // the compressed blocks of its pages (asset.Mesh_Geometry.page_data)
 	flags:        asset.Mesh_Flags,
 	root:         u32, // pages from it on are in its block
-	slots:        []u32, // of each page out of the root, its slot; PAGE_SLOT_NONE while it has none
-	children:     []u32, // of each page, the pages in slots it is a parent of
+	units_out:    u32, // what its pages out of the root take at most (page_units_most)
+	units:        []u32, // of each page out of the root, its first unit; PAGE_UNIT_NONE while it has none
+	children:     []u32, // of each page, the pages in the region it is a parent of
 	parent_first: []u32, // page k has the parents parents[parent_first[k]:parent_first[k + 1]]
 	parents:      []u32, // the pages of the clusters a page holds the children of
 	cuts:         []u8, // of each page, a bit for each ray cut that takes some cluster of it
@@ -76,9 +87,10 @@ Mesh_Stream :: struct {
 	allocator:    mem.Allocator,
 }
 
-// A slot of the region: the page in it, and the frame + 1 it was last drawn or loaded.
+// A unit of the region: the page that starts in it, and the frame + 1 it
+// was last drawn or loaded.
 Page_Slot :: struct {
-	mesh, page: u32, // mesh GPU_NONE: free
+	mesh, page: u32, // mesh GPU_NONE: no page starts in it
 	stamp:      u64,
 }
 
@@ -90,33 +102,57 @@ Page_Scratch :: struct {
 	stream, page: u32, // what it holds; stream 0: nothing
 }
 
-// A slot that may give its page up this frame, and the frame + 1 it was drawn.
+// A page that may give its units up this frame, and the frame + 1 it was drawn.
 @(private)
 Page_Victim :: struct {
 	stamp: u64,
-	slot:  u32,
+	unit:  u32,
 }
 
 @(private)
 Page_Load :: struct {
-	stream:     ^Mesh_Stream,
-	page, slot: u32,
-	ok:         bool,
+	stream:      ^Mesh_Stream,
+	page, unit:  u32,
+	first:       u32, // its block in Pages_State.staged
+	ok:          bool,
+}
+
+// A loaded page whose block waits in Pages_State.staged for the publication.
+@(private)
+Page_Upload :: struct {
+	mesh, page, unit: u32,
+	first, words:     u32, // in Pages_State.staged
+}
+
+// The words of the region before a growth, which the publication moves to the new one.
+@(private)
+Page_Move :: struct {
+	from, words: u32, // words 0: none
 }
 
 Pages_State :: struct {
-	region:           u32, // the first word of the slots in the vertex pool
-	slot_count:       u32, // 0: no region
+	region:           u32, // the first word of the units in the vertex pool
+	unit_count:       u32, // whole blocks; 0: no region
 	refused:          bool, // the GPU had no memory for the region or for its growth: it grows no more
-	pages_out:        u32, // out of the root, of the streamed meshes: the most slots they take
-	short:            u32, // pages that found no slot since the region last grew for them
-	slots:            []Page_Slot,
-	free:             [dynamic]u32,
+	pages_out:        u32, // out of the root, of the streamed meshes
+	units_out:        u32, // what they take at most: the most units the region grows to
+	pages_held:       u32,
+	units_held:       u32,
+	short:            u32, // pages that found no room since the region last grew for them
+	short_units:      u32, // the units they take
+	units:            []Page_Slot,
+	masks:            []u8, // of each block, a bit for each unit taken
+	open:             [2][dynamic]u32, // the blocks with every unit free, and those with some
+	listed:           []u32, // of each block, where open lists it; PAGE_UNIT_NONE: full
 	requests:         [dynamic]Page_Request,
 	victims:          [dynamic]Page_Victim, // the oldest last, sorted by the first eviction of a frame
 	victims_sorted:   bool,
 	loads:            [PAGE_LOADS_MAX]Page_Load,
 	load_count:       int,
+	staged:           []u32, // PAGE_LOAD_WORDS: the decoded blocks of the loads of the frame
+	uploads:          [PAGE_LOADS_MAX]Page_Upload,
+	upload_count:     int,
+	move:             Page_Move,
 	scratch:          Page_Scratch,
 	decode_scratch:   []u8, // MESH_PAGE_SCRATCH_BYTES of each worker of jobs, at least one
 	decoders:         []asset.Stream_Decoder, // of each worker of jobs, at least one
@@ -125,7 +161,7 @@ Pages_State :: struct {
 	jobs:             ^jobs.Job_System, // the pages decode in its jobs; nil: on the calling thread
 	request_buffer:   rhi.Buffer, // the requests of the frame (PAGE_REQUEST_FIRST, then a table of Page_Request)
 	request_capacity: u32, // entries of the table
-	stamp_buffer:     rhi.Buffer, // the stamp of the last frame that drew each slot
+	stamp_buffer:     rhi.Buffer, // of each unit, the stamp of the last frame that drew the page starting in it
 	request_readback: [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
 	stamp_readback:   [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
 	readback_frame:   [rhi.MAX_FRAMES_IN_FLIGHT]u64, // frame + 1 of what each holds; 0: nothing
@@ -139,7 +175,7 @@ Pages_State :: struct {
 
 @(private)
 page_resident :: #force_inline proc "contextless" (stream: ^Mesh_Stream, page: u32) -> bool {
-	return page >= stream.root || stream.slots[page] != PAGE_SLOT_NONE
+	return page >= stream.root || stream.units[page] != PAGE_UNIT_NONE
 }
 
 @(private)
@@ -153,43 +189,111 @@ page_parents_resident :: proc "contextless" (stream: ^Mesh_Stream, page: u32) ->
 	return true
 }
 
-// The region of the slots, made at the first streamed mesh with room for
-// PAGE_SLOTS_START of its pages at most (pages: those out of its root), and
+// The units a page of words takes.
+@(private)
+page_units :: #force_inline proc "contextless" (words: u32) -> u32 {
+	return max((words + PAGE_UNIT_WORDS - 1) / PAGE_UNIT_WORDS, 1)
+}
+
+// The units a page of words takes at most from a region that holds every
+// page: one of three leaves a unit only a page of one fills.
+@(private)
+page_units_most_of :: #force_inline proc "contextless" (words: u32) -> u32 {
+	units := page_units(words)
+	return PAGE_BLOCK_UNITS if units == PAGE_BLOCK_UNITS - 1 else units
+}
+
+// Where in a block, of mask the units taken, a page of units fits: at an
+// offset of a multiple of them first, which keeps runs of two whole. PAGE_BLOCK_UNITS: nowhere.
+@(private)
+page_block_fit :: proc "contextless" (mask: u8, units: u32) -> u32 {
+	need := u8(1 << units - 1)
+	for aligned in ([2]bool{true, false}) {
+		for at := u32(0); at + units <= PAGE_BLOCK_UNITS; at += 1 {
+			if (at % units == 0) == aligned && mask & (need << at) == 0 {return at}
+		}
+	}
+	return PAGE_BLOCK_UNITS
+}
+
+// Takes or frees the units of a page in its block, which moves between the
+// lists of the open blocks.
+@(private)
+page_units_mark :: proc(st: ^Pages_State, unit, units: u32, taken: bool) {
+	block := unit / PAGE_BLOCK_UNITS
+	bits := u8(1 << units - 1) << (unit % PAGE_BLOCK_UNITS)
+	mask := st.masks[block] | bits if taken else st.masks[block] &~ bits
+	list :: proc "contextless" (mask: u8) -> int {return 0 if mask == 0 else 1 if mask != PAGE_BLOCK_FULL else -1}
+	was, now := list(st.masks[block]), list(mask)
+	st.masks[block] = mask
+	if taken {st.units_held += units} else {st.units_held -= units}
+	if was == now {return}
+	if was >= 0 {
+		open := &st.open[was]
+		at, last := st.listed[block], pop(open)
+		if last != block {open[at] = last;st.listed[last] = at}
+	}
+	st.listed[block] = PAGE_UNIT_NONE
+	// Each list has room for every block (pages_region_grow).
+	if now >= 0 {st.listed[block] = u32(len(st.open[now]));append(&st.open[now], block)}
+}
+
+// The first unit of free room for a page of units: in a block some page
+// holds already, else in an empty one. PAGE_UNIT_NONE when none has room.
+@(private)
+page_room :: proc "contextless" (st: ^Pages_State, units: u32) -> u32 {
+	if st.units_held + units > st.unit_count {return PAGE_UNIT_NONE}
+	if units < PAGE_BLOCK_UNITS {
+		for block in st.open[1] {
+			if at := page_block_fit(st.masks[block], units); at < PAGE_BLOCK_UNITS {return block * PAGE_BLOCK_UNITS + at}
+		}
+	}
+	if n := len(st.open[0]); n > 0 {return st.open[0][n - 1] * PAGE_BLOCK_UNITS}
+	return PAGE_UNIT_NONE
+}
+
+// The region, made at the first streamed mesh with room for PAGE_UNITS_START
+// units at most (units: what the pages out of its root take at most), and
 // the tables and GPU buffers of the streaming. False without it: then
 // streamed meshes keep their root alone.
 @(private)
-pages_region_ensure :: proc(r: ^Renderer, pages: u32) -> bool {
+pages_region_ensure :: proc(r: ^Renderer, units: u32) -> bool {
 	st := &r.scene.pages
-	if st.slot_count > 0 || st.refused {return st.slot_count > 0}
-	return pages_region_grow(r, min(pages_slots_most(r, pages), PAGE_SLOTS_START))
+	if st.unit_count > 0 || st.refused {return st.unit_count > 0}
+	return pages_region_grow(r, min(pages_units_most(r, units), PAGE_UNITS_START))
 }
 
-// The most slots the region grows to: those of Settings.page_pool_bytes, and
-// no more than the pages out of the root of the streamed meshes, with more of
-// one that comes.
+// The most units the region grows to, in whole blocks: those of
+// Settings.page_pool_bytes, and no more than the pages out of the root of
+// the streamed meshes take, with more of one that comes.
 @(private)
-pages_slots_most :: proc "contextless" (r: ^Renderer, more: u32 = 0) -> u32 {
-	return u32(min(r.settings.page_pool_bytes / (PAGE_SLOT_WORDS * 4), PAGE_SLOTS_MAX, u64(r.scene.pages.pages_out) + u64(more)))
+pages_units_most :: proc "contextless" (r: ^Renderer, more: u32 = 0) -> u32 {
+	BLOCK :: u64(PAGE_BLOCK_UNITS)
+	budget := r.settings.page_pool_bytes / (PAGE_UNIT_WORDS * 4) / BLOCK * BLOCK
+	wanted := (u64(r.scene.pages.units_out) + u64(more) + BLOCK - 1) / BLOCK * BLOCK
+	return u32(min(budget, PAGE_UNITS_MAX, wanted))
 }
 
-// Between frames, after one whose pages found no slot: the region grows to a
-// power of two that holds them too, within pages_slots_most.
+// Between frames, after one whose pages found no room: the region grows to
+// a power of two of its units that holds them too, within pages_units_most,
+// once the publication moved the pages of the growth before.
 @(private)
 pages_region_need :: proc(r: ^Renderer) {
 	s := &r.scene
 	st := &s.pages
-	short := st.short
-	st.short = 0
-	if short == 0 || st.slot_count == 0 || st.refused || r.budget.tight {return}
-	most := pages_slots_most(r)
-	slots := st.slot_count
-	for slots < most && slots < st.slot_count + short {slots *= 2}
-	slots = min(slots, most)
-	if slots <= st.slot_count {return}
+	short := st.short_units
+	if st.move.words > 0 {return}
+	st.short, st.short_units = 0, 0
+	if short == 0 || st.unit_count == 0 || st.refused || r.budget.tight {return}
+	most := pages_units_most(r)
+	units := st.unit_count
+	for units < most && units < st.unit_count + short {units *= 2}
+	units = min(units, most)
+	if units <= st.unit_count {return}
 	// Growing the page region can replace the entire vertex pool. Both
 	// buffers live until the GPU has copied the previous one.
 	if r.budget.limited {
-		words := slots * PAGE_SLOT_WORDS
+		words := units * PAGE_UNIT_WORDS
 		for available in s.pool_free[.Vertex] {
 			if available.count >= words {words = 0;break}
 		}
@@ -197,30 +301,33 @@ pages_region_need :: proc(r: ^Renderer) {
 		if pool_capacity(needed) > residency_headroom(r) &&
 		   (s.vertex_buffer == 0 || needed > rhi.buffer_size(r.device, s.vertex_buffer)) {return}
 	}
-	pages_region_grow(r, slots)
+	pages_region_grow(r, units)
 }
 
-// The region with room for slots pages in place of the one there is: a range
-// of the vertex pool where pool_take finds one, into which the pages in slots
-// move with their entries, and the range before goes free. The other
-// geometry stays where it is. A load, or the frame after one whose pages
-// found no slot: false without memory, and the region stays as it was and
-// grows no more.
+// The region with room for units in place of the one there is: a range of
+// the vertex pool where pool_take finds one, to which the pages in it move
+// with their entries on the GPU (pages_move_record), and the range before
+// goes free. The other geometry stays where it is. A load, or the frame after
+// one whose pages found no room: false without memory, and the region stays
+// as it was and grows no more.
 @(private)
-pages_region_grow :: proc(r: ^Renderer, slots: u32) -> bool {
+pages_region_grow :: proc(r: ^Renderer, units: u32) -> bool {
 	s := &r.scene
 	st := &s.pages
-	old := st.slot_count
-	if slots <= old {return old > 0}
+	old := st.unit_count
+	if units <= old || st.move.words > 0 {return old > 0}
 	a := r.allocator
-	words := slots * PAGE_SLOT_WORDS
+	words := units * PAGE_UNIT_WORDS
+	blocks := units / PAGE_BLOCK_UNITS
 	grown: []Page_Slot
+	masks: []u8
+	listed: []u32
 	stamps: rhi.Buffer
 	readbacks: [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer
 	region: u32
 	taken, ok := false, false
 	defer if !ok {
-		delete(grown, a)
+		delete(grown, a);delete(masks, a);delete(listed, a)
 		if d := r.device; d != nil {
 			if stamps != 0 {rhi.buffer_destroy(d, stamps)}
 			for b in readbacks {if b != 0 {rhi.buffer_destroy(d, b)}}
@@ -230,39 +337,51 @@ pages_region_grow :: proc(r: ^Renderer, slots: u32) -> bool {
 		st.refused = true
 	}
 	error: mem.Allocator_Error
-	if grown, error = make([]Page_Slot, slots, a); error != nil {return false}
-	if st.free.allocator.procedure == nil {st.free.allocator = a}
+	if grown, error = make([]Page_Slot, units, a); error != nil {return false}
+	if masks, error = make([]u8, blocks, a); error != nil {return false}
+	if listed, error = make([]u32, blocks, a); error != nil {return false}
+	if st.staged == nil {
+		if st.staged, error = make([]u32, PAGE_LOAD_WORDS, a); error != nil {return false}
+	}
+	for &list in st.open {
+		if list.allocator.procedure == nil {list.allocator = a}
+		if reserve(&list, int(blocks)) != nil {return false}
+	}
 	if st.victims.allocator.procedure == nil {st.victims.allocator = a}
 	if st.requests.allocator.procedure == nil {st.requests.allocator = a}
-	if reserve(&st.free, int(slots)) != nil || reserve(&st.victims, int(slots)) != nil || reserve(&st.requests, PAGE_REQUEST_START) != nil {return false}
+	if reserve(&st.victims, int(units)) != nil || reserve(&st.requests, PAGE_REQUEST_START) != nil {return false}
 	if d := r.device; d != nil {
 		if st.request_capacity == 0 && !page_table_make(r, PAGE_REQUEST_START) {return false}
-		stamps = rhi.buffer_create(d, {size = u64(slots) * 4, usage = {.Storage}, name = "page stamps"})
+		stamps = rhi.buffer_create(d, {size = u64(units) * 4, usage = {.Storage}, name = "page stamps"})
 		if stamps == 0 {return false}
 		for &b in readbacks {
-			b = rhi.buffer_create(d, {size = u64(slots) * 4, memory = .Readback, name = "page stamps readback"})
+			b = rhi.buffer_create(d, {size = u64(units) * 4, memory = .Readback, name = "page stamps readback"})
 			if b == 0 {return false}
 		}
 	}
-	// A slot holds nothing until a page loads into it.
+	// A unit holds nothing until a page loads into it, and the CPU never
+	// writes the range: its words take no memory of the host.
 	if region, taken = pool_take(&s.vertices, &s.pool_free[.Vertex], words); !taken || !pool_room(r, .Vertex, 0) {return false}
-	for held, k in st.slots {
-		grown[k] = held
-		if held.mesh == GPU_NONE {continue}
-		m := s.meshes[held.mesh]
-		size := m.stream.pages[held.page].words
-		base := region + u32(k) * PAGE_SLOT_WORDS
-		copy(s.vertices[base:][:size], s.vertices[st.region + u32(k) * PAGE_SLOT_WORDS:][:size])
-		range_add(&s.pool_dirty[.Vertex], {base, size})
-		word := m.page_word + held.page * PAGE_ENTRY_WORDS
-		s.indices[word] = base
-		range_add(&s.pool_dirty[.Index], {word, 1})
+	copy(grown, st.units)
+	for &unit in grown[old:] {unit = {mesh = GPU_NONE}}
+	copy(masks, st.masks)
+	for k in 0 ..< 2 {clear(&st.open[k])}
+	for mask, block in masks {
+		listed[block] = PAGE_UNIT_NONE
+		if mask == PAGE_BLOCK_FULL {continue}
+		k := 0 if mask == 0 else 1
+		listed[block] = u32(len(st.open[k]))
+		append(&st.open[k], u32(block))
 	}
-	if old > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], st.region, old * PAGE_SLOT_WORDS)}
-	for &slot in grown[old:] {slot = {mesh = GPU_NONE}}
-	for k := slots; k > old; k -= 1 {append(&st.free, k - 1)}
-	delete(st.slots, a)
-	st.slots, st.region, st.slot_count = grown, region, slots
+	for held, k in grown[:old] {
+		if held.mesh != GPU_NONE {page_entry_write(r, s.meshes[held.mesh], held.page, region + u32(k) * PAGE_UNIT_WORDS)}
+	}
+	if old > 0 {
+		st.move = {st.region, old * PAGE_UNIT_WORDS}
+		pool_release(&s.vertices, &s.pool_free[.Vertex], st.region, old * PAGE_UNIT_WORDS)
+	}
+	delete(st.units, a);delete(st.masks, a);delete(st.listed, a)
+	st.units, st.masks, st.listed, st.region, st.unit_count = grown, masks, listed, region, units
 	if d := r.device; d != nil {
 		if st.stamp_buffer != 0 {rhi.buffer_destroy(d, st.stamp_buffer)}
 		for b in st.stamp_readback {if b != 0 {rhi.buffer_destroy(d, b)}}
@@ -274,6 +393,50 @@ pages_region_grow :: proc(r: ^Renderer, slots: u32) -> bool {
 	s.geometry_dirty = true
 	ok = true
 	return true
+}
+
+// The GPU moves the pages of the region before a growth to the new one: in
+// the publication, after the pools that grew moved and before what it
+// uploads, which may go over the range before.
+@(private)
+pages_move_record :: proc(r: ^Renderer, list: ^rhi.Command_List) {
+	s := &r.scene
+	move := s.pages.move
+	if move.words == 0 {return}
+	bytes := u64(move.words) * 4
+	rhi.cmd_copy_buffer(list, s.vertex_buffer, u64(move.from) * 4, s.vertex_buffer, u64(s.pages.region) * 4, bytes)
+	if t := r.transfers; t != nil {t.moved_bytes += bytes;t.moves += 1}
+	s.pages.move = {}
+}
+
+// The copies of the blocks of the pages loaded since the last publication
+// to their units, within the words the vertex buffer holds.
+@(private)
+pages_copies_add :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, held: int) -> bool {
+	s := &r.scene
+	st := &s.pages
+	for u in st.uploads[:st.upload_count] {
+		base := st.region + u.unit * PAGE_UNIT_WORDS
+		if int(base) + int(u.words) > held {continue}
+		if _, error := append(copies, Geometry_Copy{s.vertex_buffer, u64(base) * 4, slice_bytes(st.staged[u.first:][:u.words])}); error != nil {
+			set_error(r, "geometry copy allocation failed")
+			return false
+		}
+	}
+	return true
+}
+
+// After a publication: the loads it copied are done.
+@(private)
+pages_copies_sent :: proc(r: ^Renderer, held: int) {
+	st := &r.scene.pages
+	kept := 0
+	for u in st.uploads[:st.upload_count] {
+		if int(st.region + u.unit * PAGE_UNIT_WORDS) + int(u.words) <= held {continue}
+		st.uploads[kept] = u
+		kept += 1
+	}
+	st.upload_count = kept
 }
 
 // The table of the requests with entries entries and its readbacks, in place
@@ -313,7 +476,8 @@ pages_destroy :: proc(r: ^Renderer) {
 	st := &r.scene.pages
 	pages_buffers_destroy(r)
 	a := r.allocator
-	delete(st.slots, a);delete(st.free);delete(st.requests);delete(st.victims);delete(st.scratch.words, a);delete(st.scratch.coded, a);delete(st.decode_scratch, a);delete(st.streamed)
+	delete(st.units, a);delete(st.masks, a);delete(st.listed, a);delete(st.open[0]);delete(st.open[1]);delete(st.staged, a)
+	delete(st.requests);delete(st.victims);delete(st.scratch.words, a);delete(st.scratch.coded, a);delete(st.decode_scratch, a);delete(st.streamed)
 	asset.stream_decoder_destroy(&st.scratch.decoder)
 	for &d in st.decoders {asset.stream_decoder_destroy(&d)}
 	delete(st.decoders, a)
@@ -333,18 +497,19 @@ mesh_stream_build :: proc(g: asset.Mesh_Geometry, rays: ^Mesh_Rays, a: mem.Alloc
 	count := len(g.pages)
 	if stream.pages, error = make([]asset.Mesh_Page, count, a); error != nil {return nil}
 	if stream.data, error = make([]u8, len(g.page_data), a); error != nil {return nil}
-	if stream.slots, error = make([]u32, count, a); error != nil {return nil}
+	if stream.units, error = make([]u32, count, a); error != nil {return nil}
 	if stream.children, error = make([]u32, count, a); error != nil {return nil}
 	if stream.parent_first, error = make([]u32, count + 1, a); error != nil {return nil}
 	if stream.cuts, error = make([]u8, count, a); error != nil {return nil}
 	copy(stream.pages, g.pages)
 	copy(stream.data, g.page_data)
-	slice.fill(stream.slots, PAGE_SLOT_NONE)
+	slice.fill(stream.units, PAGE_UNIT_NONE)
 	stream.flags, stream.root = g.flags, g.root_page
+	for page in g.pages[:g.root_page] {stream.units_out += page_units_most_of(page.words)}
 	// The clusters come by page: a page names a parent page once, the first
 	// time one of its clusters holds it as its children's.
 	last := make([]u32, count, context.temp_allocator)
-	slice.fill(last, PAGE_SLOT_NONE)
+	slice.fill(last, PAGE_UNIT_NONE)
 	pairs := 0
 	for c in g.clusters {
 		if c.child_page == asset.MESH_PAGE_NONE || last[c.child_page] == c.page {continue}
@@ -354,7 +519,7 @@ mesh_stream_build :: proc(g: asset.Mesh_Geometry, rays: ^Mesh_Rays, a: mem.Alloc
 	}
 	for k in 0 ..< count {stream.parent_first[k + 1] += stream.parent_first[k]}
 	if stream.parents, error = make([]u32, pairs, a); error != nil {return nil}
-	slice.fill(last, PAGE_SLOT_NONE)
+	slice.fill(last, PAGE_UNIT_NONE)
 	filled := make([]u32, count, context.temp_allocator)
 	for c in g.clusters {
 		if c.child_page == asset.MESH_PAGE_NONE || last[c.child_page] == c.page {continue}
@@ -372,13 +537,14 @@ mesh_stream_build :: proc(g: asset.Mesh_Geometry, rays: ^Mesh_Rays, a: mem.Alloc
 	return stream
 }
 
-// A stream the renderer takes gets its id; the first one reserves the region
-// of the slots. A load transaction; false without memory.
+// A stream the renderer takes gets its id; the first one reserves the
+// region. A load transaction; false without memory.
 @(private)
 mesh_stream_start :: proc(r: ^Renderer, stream: ^Mesh_Stream) -> bool {
 	st := &r.scene.pages
-	pages_region_ensure(r, stream.root)
+	pages_region_ensure(r, stream.units_out)
 	st.pages_out += stream.root
+	st.units_out += stream.units_out
 	if st.scratch.words == nil {
 		words, error := make([]u32, asset.MESH_PAGE_WORDS, r.allocator)
 		if error != nil {return false}
@@ -415,21 +581,31 @@ mesh_stream_start :: proc(r: ^Renderer, stream: ^Mesh_Stream) -> bool {
 mesh_stream_free :: proc(stream: ^Mesh_Stream) {
 	if stream == nil {return}
 	a := stream.allocator
-	delete(stream.pages, a);delete(stream.data, a);delete(stream.slots, a);delete(stream.children, a)
+	delete(stream.pages, a);delete(stream.data, a);delete(stream.units, a);delete(stream.children, a)
 	delete(stream.parent_first, a);delete(stream.parents, a);delete(stream.cuts, a)
 	free(stream, a)
 }
 
-// A mesh that streams goes: its slots are free again. Its entries go with its block.
+// A mesh that streams goes: its units are free again, and its loads no
+// publication copied yet go. Its entries go with its block.
 @(private)
 mesh_stream_remove :: proc(r: ^Renderer, handle: u32, stream: ^Mesh_Stream) {
 	st := &r.scene.pages
 	st.pages_out -= min(st.pages_out, stream.root)
-	for slot in stream.slots[:stream.root] {
-		if slot == PAGE_SLOT_NONE {continue}
-		st.slots[slot] = {mesh = GPU_NONE}
-		append(&st.free, slot)
+	st.units_out -= min(st.units_out, stream.units_out)
+	for unit, page in stream.units[:stream.root] {
+		if unit == PAGE_UNIT_NONE {continue}
+		page_units_mark(st, unit, page_units(stream.pages[page].words), false)
+		st.units[unit] = {mesh = GPU_NONE}
+		st.pages_held -= 1
 	}
+	kept := 0
+	for u in st.uploads[:st.upload_count] {
+		if u.mesh == handle {continue}
+		st.uploads[kept] = u
+		kept += 1
+	}
+	st.upload_count = kept
 	for known, at in st.streamed {if known == handle {unordered_remove(&st.streamed, at);break}}
 	if st.scratch.stream == stream.id {st.scratch.stream = 0}
 	mesh_stream_free(stream)
@@ -456,15 +632,17 @@ page_traced :: proc "contextless" (r: ^Renderer, m: Mesh_Record, page: u32) -> b
 	return false
 }
 
-// A page leaves its slot: its entry goes back to GPU_NONE, and the slot is free.
+// A page leaves its units: its entry goes back to GPU_NONE, and they are free.
 @(private)
-page_release :: proc(r: ^Renderer, slot: u32) {
+page_release :: proc(r: ^Renderer, unit: u32) {
 	s := &r.scene
 	st := &s.pages
-	held := st.slots[slot]
+	held := st.units[unit]
 	m := s.meshes[held.mesh]
 	stream := m.stream
-	stream.slots[held.page] = PAGE_SLOT_NONE
+	stream.units[held.page] = PAGE_UNIT_NONE
+	page_units_mark(st, unit, page_units(stream.pages[held.page].words), false)
+	st.pages_held -= 1
 	s.primitive_revision += 1
 	s.meshes[held.mesh].primitive_revision = s.primitive_revision
 	page_entry_write(r, m, held.page, GPU_NONE)
@@ -475,24 +653,25 @@ page_release :: proc(r: ^Renderer, slot: u32) {
 		if stream.cut_missing[k] == 0 {s.ray_cuts_stale = true}
 		stream.cut_missing[k] += 1
 	}
-	st.slots[slot] = {mesh = GPU_NONE}
-	append(&st.free, slot)
+	st.units[unit] = {mesh = GPU_NONE}
 }
 
-// A slot for a page of a mesh: a free one, or that of the page drawn least
-// recently, not within PAGE_KEEP frames, without children in the pools, not
-// in a ray cut traced and not a parent of the page. False when none is. The
-// first eviction of a frame sorts by stamp the slots that may give theirs up,
-// and the next ones go on along that list.
+// The first unit of room for a page of a mesh: free units, else those that
+// pages drawn least recently give up, not within PAGE_KEEP frames, without
+// children in the pools, not in a ray cut traced and not parents of the
+// page, until one block has room. False when none does. The first eviction
+// of a frame sorts by stamp the pages that may give theirs up, and the next
+// ones go on along that list.
 @(private)
-page_slot_take :: proc(r: ^Renderer, stream: ^Mesh_Stream, page: u32) -> (u32, bool) {
+page_room_take :: proc(r: ^Renderer, stream: ^Mesh_Stream, page: u32) -> (u32, bool) {
 	s := &r.scene
 	st := &s.pages
-	if len(st.free) > 0 {return pop(&st.free), true}
+	units := page_units(stream.pages[page].words)
+	if unit := page_room(st, units); unit != PAGE_UNIT_NONE {return unit, true}
 	if !st.victims_sorted {
 		st.victims_sorted = true
 		clear(&st.victims)
-		for held, k in st.slots {
+		for held, k in st.units {
 			if held.mesh == GPU_NONE || held.stamp + PAGE_KEEP > r.frame + 1 {continue}
 			m := s.meshes[held.mesh]
 			if !page_traced(r, m, held.page) && !mesh_whole(r, m) {append(&st.victims, Page_Victim{held.stamp, u32(k)})}
@@ -500,28 +679,32 @@ page_slot_take :: proc(r: ^Renderer, stream: ^Mesh_Stream, page: u32) -> (u32, b
 		slice.sort_by(st.victims[:], proc(a, b: Page_Victim) -> bool {return a.stamp > b.stamp})
 	}
 	for len(st.victims) > 0 {
-		victim := pop(&st.victims).slot
+		victim := pop(&st.victims).unit
 		// Children loaded this frame keep it, and so does being a parent of the
 		// page, which then holds it as a parent once it loads.
-		held := st.slots[victim]
+		held := st.units[victim]
+		if held.mesh == GPU_NONE {continue}
 		m := s.meshes[held.mesh]
 		if m.stream.children[held.page] > 0 || m.stream == stream && slice.contains(page_parents(stream, page), held.page) {continue}
 		page_release(r, victim)
 		st.evicted += 1
-		return pop(&st.free), true
+		block := victim / PAGE_BLOCK_UNITS
+		if at := page_block_fit(st.masks[block], units); at < PAGE_BLOCK_UNITS {return block * PAGE_BLOCK_UNITS + at, true}
 	}
 	return 0, false
 }
 
-// A page takes a slot: it counts in the pools for its parents and its cuts.
-// Its entry waits for its block.
+// A page takes units from unit on: it counts in the pools for its parents
+// and its cuts. Its entry waits for its block.
 @(private)
-page_assign :: proc(r: ^Renderer, stream: ^Mesh_Stream, page, slot: u32) {
+page_assign :: proc(r: ^Renderer, stream: ^Mesh_Stream, page, unit: u32) {
 	s := &r.scene
-	stream.slots[page] = slot
+	stream.units[page] = unit
 	s.primitive_revision += 1
 	s.meshes[stream.mesh].primitive_revision = s.primitive_revision
-	s.pages.slots[slot] = {stream.mesh, page, r.frame + 1}
+	s.pages.units[unit] = {stream.mesh, page, r.frame + 1}
+	page_units_mark(&s.pages, unit, page_units(stream.pages[page].words), true)
+	s.pages.pages_held += 1
 	for parent in page_parents(stream, page) {stream.children[parent] += 1}
 	for k in 0 ..< asset.MESH_RAY_LEVELS {
 		if stream.cuts[page] & (1 << u8(k)) == 0 {continue}
@@ -534,18 +717,24 @@ page_assign :: proc(r: ^Renderer, stream: ^Mesh_Stream, page, slot: u32) {
 // Loads the pages requests ask for, which it reorders: the most wanted first
 // (a page asked twice loads once), while their parents are in the pools and
 // up to PAGE_LOAD_WORDS. Decoded in the jobs of the renderer when it has
-// them. How many it loaded.
+// them, into the staging the next publication copies. The loads before that
+// no publication copied (the GPU refused it) leave first; without a device
+// nothing copies them, and they stay. How many it loaded.
 @(private)
 pages_load :: proc(r: ^Renderer, requests: []Page_Request) -> int {
 	s := &r.scene
 	st := &s.pages
-	if st.slot_count == 0 {return 0}
+	if st.unit_count == 0 {return 0}
+	for u in st.uploads[:st.upload_count] {
+		if r.device != nil && st.units[u.unit].mesh == u.mesh && st.units[u.unit].page == u.page {page_release(r, u.unit)}
+	}
+	st.upload_count = 0
 	st.victims_sorted = false
 	kept := 0
 	for request in requests {
 		if int(request.mesh) >= len(s.meshes) {continue}
 		stream := s.meshes[request.mesh].stream
-		if stream == nil || request.page >= stream.root || stream.slots[request.page] != PAGE_SLOT_NONE {continue}
+		if stream == nil || request.page >= stream.root || stream.units[request.page] != PAGE_UNIT_NONE {continue}
 		requests[kept] = request
 		kept += 1
 	}
@@ -570,17 +759,19 @@ pages_load :: proc(r: ^Renderer, requests: []Page_Request) -> int {
 			page = missing
 		}
 		if st.load_count == PAGE_LOADS_MAX {break}
-		if stream.slots[page] != PAGE_SLOT_NONE || page_loading(st, stream, page) {continue}
+		if stream.units[page] != PAGE_UNIT_NONE || page_loading(st, stream, page) {continue}
 		size := int(stream.pages[page].words)
 		if st.load_count > 0 && words + size > PAGE_LOAD_WORDS {break}
-		slot, found := page_slot_take(r, stream, page)
+		unit, found := page_room_take(r, stream, page)
 		if !found {
 			st.dropped += u32(len(wanted) - at)
 			st.short += u32(len(wanted) - at)
+			// The units of the pages that wait, as those of their requests.
+			for left in wanted[at:] {st.short_units += page_units(s.meshes[left.mesh].stream.pages[left.page].words)}
 			break
 		}
-		page_assign(r, stream, page, slot)
-		st.loads[st.load_count] = {stream = stream, page = page, slot = slot}
+		page_assign(r, stream, page, unit)
+		st.loads[st.load_count] = {stream = stream, page = page, unit = unit, first = u32(words)}
 		st.load_count += 1
 		words += size
 	}
@@ -590,12 +781,12 @@ pages_load :: proc(r: ^Renderer, requests: []Page_Request) -> int {
 		m := s.meshes[load.stream.mesh]
 		// A page that does not decode, or whose parents did not, leaves.
 		if !load.ok || !page_parents_resident(load.stream, load.page) {
-			page_release(r, load.slot)
+			page_release(r, load.unit)
 			continue
 		}
-		base := st.region + load.slot * PAGE_SLOT_WORDS
-		page_entry_write(r, m, load.page, base)
-		range_add(&s.pool_dirty[.Vertex], {base, load.stream.pages[load.page].words})
+		page_entry_write(r, m, load.page, st.region + load.unit * PAGE_UNIT_WORDS)
+		st.uploads[st.upload_count] = {load.stream.mesh, load.page, load.unit, load.first, load.stream.pages[load.page].words}
+		st.upload_count += 1
 		loaded += 1
 	}
 	st.loaded += u32(loaded)
@@ -610,12 +801,12 @@ page_loading :: proc(st: ^Pages_State, stream: ^Mesh_Stream, page: u32) -> bool 
 	return false
 }
 
-// Decodes the loads into the CPU copy of their slots.
+// Decodes the loads into the staging.
 @(private)
 pages_decode :: proc(r: ^Renderer) {
-	Decode :: struct {loads: []Page_Load, vertices: []u32, region: u32, scratch: []u8, decoders: []asset.Stream_Decoder}
+	Decode :: struct {loads: []Page_Load, staged: []u32, scratch: []u8, decoders: []asset.Stream_Decoder}
 	st := &r.scene.pages
-	decode := Decode{st.loads[:st.load_count], r.scene.vertices[:], st.region, st.decode_scratch, st.decoders}
+	decode := Decode{st.loads[:st.load_count], st.staged, st.decode_scratch, st.decoders}
 	run :: proc(d: ^Decode, first, last: int, worker: int) {
 		scratch: []u8
 		decoder: ^asset.Stream_Decoder
@@ -625,7 +816,7 @@ pages_decode :: proc(r: ^Renderer) {
 		}
 		for &load in d.loads[first:last] {
 			page := load.stream.pages[load.page]
-			out := d.vertices[d.region + load.slot * PAGE_SLOT_WORDS:][:PAGE_SLOT_WORDS]
+			out := d.staged[load.first:][:page.words]
 			load.ok = asset.mesh_page_decode(load.stream.flags, page, load.stream.data,
 			                                scratch, out, decoder) == .None
 		}
@@ -650,7 +841,7 @@ pages_ray_requests :: proc(r: ^Renderer) {
 		for k in 0 ..< int(m.ray_count) {
 			if k == always || stream.cut_missing[k] == 0 || !ray_cut_wanted(r, m, k) {continue}
 			for page in 0 ..< stream.root {
-				if stream.cuts[page] & (1 << u8(k)) == 0 || stream.slots[page] != PAGE_SLOT_NONE || !page_parents_resident(stream, page) {continue}
+				if stream.cuts[page] & (1 << u8(k)) == 0 || stream.units[page] != PAGE_UNIT_NONE || !page_parents_resident(stream, page) {continue}
 				append(&s.pages.requests, Page_Request{mesh = handle, page = page})
 			}
 		}
@@ -658,7 +849,7 @@ pages_ray_requests :: proc(r: ^Renderer) {
 }
 
 // Whether an extension drew the mesh whole within the frames a page in use
-// keeps its slot (frame_mesh_whole).
+// keeps its units (frame_mesh_whole).
 @(private)
 mesh_whole :: #force_inline proc "contextless" (r: ^Renderer, m: Mesh_Record) -> bool {
 	return m.whole > 0 && r.frame + 1 - m.whole <= PAGE_KEEP
@@ -672,7 +863,7 @@ pages_whole_requests :: proc(r: ^Renderer) {
 		m := s.meshes[handle]
 		if !mesh_whole(r, m) {continue}
 		for page in 0 ..< m.stream.root {
-			if m.stream.slots[page] == PAGE_SLOT_NONE {append(&s.pages.requests, Page_Request{mesh = handle, page = page})}
+			if m.stream.units[page] == PAGE_UNIT_NONE {append(&s.pages.requests, Page_Request{mesh = handle, page = page})}
 		}
 	}
 }
@@ -683,13 +874,13 @@ pages_whole_requests :: proc(r: ^Renderer) {
 pages_update :: proc(r: ^Renderer, slot: int) {
 	st := &r.scene.pages
 	st.requested, st.loaded, st.evicted, st.dropped = 0, 0, 0, 0
-	if st.slot_count == 0 {return}
+	if st.unit_count == 0 {return}
 	clear(&st.requests)
 	grow := false
 	if frame := st.readback_frame[slot]; frame > 0 && r.device != nil {
 		if mapped := rhi.buffer_mapped(r.device, st.stamp_readback[slot]); mapped != nil {
-			stamps := ([^]u32)(mapped)[:st.slot_count]
-			for &held, k in st.slots {
+			stamps := ([^]u32)(mapped)[:st.unit_count]
+			for &held, k in st.units {
 				if held.mesh == GPU_NONE || stamps[k] == 0 {continue}
 				// The stamps are the low words of frame + 1.
 				full := frame &~ u64(max(u32)) | u64(stamps[k])
@@ -723,19 +914,19 @@ pages_update :: proc(r: ^Renderer, slot: int) {
 renderer_pages_settling :: proc "contextless" (r: ^Renderer, draw: ^u64) -> bool {
 	if r == nil || draw == nil {return false}
 	st := &r.scene.pages
-	if st.request_capacity == 0 || st.slot_count == 0 {return false}
-	if st.pages_out <= st.slot_count - u32(len(st.free)) {return false}
-	if st.short > 0 && (st.refused || r.budget.tight || st.slot_count >= pages_slots_most(r)) {return false}
+	if st.request_capacity == 0 || st.unit_count == 0 {return false}
+	if st.pages_out <= st.pages_held {return false}
+	if st.short > 0 && (st.refused || r.budget.tight || st.unit_count >= pages_units_most(r)) {return false}
 	if draw^ == 0 || st.requested > 0 || st.dropped > 0 {draw^ = r.frame}
 	return st.feedback_frame < draw^
 }
 
-// The parameters of the cull for the slots (Params_Block.pages of cull_common.slang).
+// The parameters of the cull for the units (Params_Block.pages of cull_common.slang).
 @(private)
 pages_cull_params :: proc "contextless" (r: ^Renderer) -> [4]u32 {
 	st := &r.scene.pages
-	if st.slot_count == 0 || st.request_capacity == 0 {return {}}
-	return {st.region, st.slot_count, u32(r.frame + 1), st.request_capacity}
+	if st.unit_count == 0 || st.request_capacity == 0 {return {}}
+	return {st.region, st.unit_count, u32(r.frame + 1), st.request_capacity}
 }
 
 // The table of the requests starts empty in each frame, before any cull.
@@ -744,7 +935,7 @@ pages_record_begin :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	st := &r.scene.pages
 	if st.request_capacity == 0 {return}
 	if st.stamps_clear {
-		rhi.cmd_fill_buffer(cmd, st.stamp_buffer, 0, u64(st.slot_count) * 4, 0)
+		rhi.cmd_fill_buffer(cmd, st.stamp_buffer, 0, u64(st.unit_count) * 4, 0)
 		st.stamps_clear = false
 	}
 	rhi.cmd_fill_buffer(cmd, st.request_buffer, 0, rhi.buffer_size(r.device, st.request_buffer), 0)
@@ -756,7 +947,7 @@ pages_record_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) {
 	st := &r.scene.pages
 	if st.request_capacity == 0 {return}
 	rhi.cmd_copy_buffer(cmd, st.request_buffer, 0, st.request_readback[slot], 0, rhi.buffer_size(r.device, st.request_buffer))
-	rhi.cmd_copy_buffer(cmd, st.stamp_buffer, 0, st.stamp_readback[slot], 0, u64(st.slot_count) * 4)
+	rhi.cmd_copy_buffer(cmd, st.stamp_buffer, 0, st.stamp_readback[slot], 0, u64(st.unit_count) * 4)
 	rhi.cmd_barrier_buffer(cmd, st.request_readback[slot], .Host_Read)
 	rhi.cmd_barrier_buffer(cmd, st.stamp_readback[slot], .Host_Read)
 	st.readback_frame[slot] = r.frame + 1
@@ -766,26 +957,25 @@ pages_record_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) {
 @(private)
 pages_stats :: proc(r: ^Renderer, s: ^Stats) {
 	st := &r.scene.pages
-	s.page_slots = st.slot_count
-	s.pages_resident = st.slot_count - u32(len(st.free))
+	s.page_units, s.page_units_held, s.pages_resident = st.unit_count, st.units_held, st.pages_held
 	s.pages_requested, s.pages_loaded, s.pages_evicted, s.page_requests_dropped = st.requested, st.loaded, st.evicted, st.dropped
-	s.page_region_bytes = u64(st.slot_count) * PAGE_SLOT_WORDS * 4
+	s.page_region_bytes = u64(st.unit_count) * PAGE_UNIT_WORDS * 4
 }
 
-// What the slots could not do, and how to avoid it; "" when nothing.
+// What the region could not do, and how to avoid it; "" when nothing.
 @(private)
 pages_problem :: proc(r: ^Renderer) -> string {
 	st := &r.scene.pages
 	MB :: f64(1 << 20)
-	if st.refused && st.slot_count == 0 {
-		return fmt.bprintf(st.problem_buffer[:], "the GPU has no memory for the page slots: streamed meshes draw their root pages alone, coarse near the eye. Fewer sections loaded at once (Streaming_Settings) leave room")
+	if st.refused && st.unit_count == 0 {
+		return fmt.bprintf(st.problem_buffer[:], "the GPU has no memory for the page region: streamed meshes draw their root pages alone, coarse near the eye. Fewer sections loaded at once (Streaming_Settings) leave room")
 	}
 	if st.short_frames >= PAGE_SHORT_FRAMES {
-		held := f64(u64(st.slot_count) * PAGE_SLOT_WORDS * 4) / MB
+		held := f64(u64(st.unit_count) * PAGE_UNIT_WORDS * 4) / MB
 		if st.refused {
-			return fmt.bprintf(st.problem_buffer[:], "the %d page slots (%.0f MB) are short of what the views ask for and the GPU has no memory to grow them: %d pages waited in the last frame and meshes near the eye stay coarser. A larger lod_error_pixels avoids it", st.slot_count, held, st.dropped)
+			return fmt.bprintf(st.problem_buffer[:], "the page region (%.0f MB, %d pages) is short of what the views ask for and the GPU has no memory to grow it: %d pages waited in the last frame and meshes near the eye stay coarser. A larger lod_error_pixels avoids it", held, st.pages_held, st.dropped)
 		}
-		return fmt.bprintf(st.problem_buffer[:], "the %d page slots (%.0f MB) are short of what the views ask for: %d pages waited in the last frame and meshes near the eye stay coarser. A larger Settings.page_pool_bytes, or a larger lod_error_pixels, avoids it", st.slot_count, held, st.dropped)
+		return fmt.bprintf(st.problem_buffer[:], "the page region (%.0f MB, %d pages) is short of what the views ask for: %d pages waited in the last frame and meshes near the eye stay coarser. A larger Settings.page_pool_bytes, or a larger lod_error_pixels, avoids it", held, st.pages_held, st.dropped)
 	}
 	return ""
 }

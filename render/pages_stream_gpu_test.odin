@@ -9,7 +9,7 @@ import "mirai:rhi"
 gpu_streamed_pages_load_what_a_near_view_asks_for :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.taa = false
-	settings.page_pool_bytes = 64 * PAGE_SLOT_WORDS * 4
+	settings.page_pool_bytes = 256 * PAGE_UNIT_WORDS * 4
 	f: Fixture
 	if !fixture_init(t, &f, 256, 256, settings) {return}
 	defer fixture_destroy(&f)
@@ -52,7 +52,7 @@ gpu_page_requests_list_each_page_once_whatever_asks_for_it :: proc(t: ^testing.T
 	for crowd in ([]int{0, 2000}) {
 		settings := DEFAULT_SETTINGS
 		settings.taa = false
-		settings.page_pool_bytes = 1024 * PAGE_SLOT_WORDS * 4
+		settings.page_pool_bytes = 4096 * PAGE_UNIT_WORDS * 4
 		f: Fixture
 		if !fixture_init(t, &f, 256, 256, settings) {return}
 		defer fixture_destroy(&f)
@@ -80,7 +80,7 @@ gpu_page_requests_list_each_page_once_whatever_asks_for_it :: proc(t: ^testing.T
 		}
 		stream := r.scene.meshes[near].stream
 		resident := 0
-		for page in 0 ..< stream.root {resident += 1 if stream.slots[page] != PAGE_SLOT_NONE else 0}
+		for page in 0 ..< stream.root {resident += 1 if stream.units[page] != PAGE_UNIT_NONE else 0}
 		if crowd == 0 {
 			alone = resident
 			testing.expect(t, resident > 0, "alone, the near sheet loads pages")

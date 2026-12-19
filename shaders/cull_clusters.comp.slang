@@ -30,7 +30,7 @@
 // table of params.pages.w entries (a power of two), each the mesh, the page,
 // its highest priority and its key (render.Page_Request).
 [[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<uint> page_requests : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-// Of each slot of the pages, the stamp of the last frame that drew a cluster of the page in it.
+// Of each unit of the pages, the stamp of the last frame that drew a cluster of the page starting in it.
 [[vk::binding(SLOT_PASS8, 0)]] RWStructuredBuffer<uint> page_stamps : register(MIRAI_REGISTER(u, SLOT_PASS8), space0);
 // The draws of the resolve of each Surface program (render.Gpu_Draw): a
 // cluster of a program gives the draw of the program its instance.
@@ -65,13 +65,13 @@ void page_request(uint handle, Mesh mesh, uint page, float pixels) {
     InterlockedAdd(page_requests[1], 1u);
 }
 
-// Stamps the slot of the page of a cluster drawn: its page is in use.
+// Stamps the first unit of the page of a cluster drawn: its page is in use.
 void page_stamp(Mesh mesh, Cluster c) {
     if ((mesh.flags & MESH_FLAG_STREAMED) == 0u || params.pages.y == 0u) return;
     uint base = indices[mesh.page_word + c.page * PAGE_ENTRY_WORDS];
     if (base == INVALID || base < params.pages.x) return;
-    uint slot = (base - params.pages.x) / PAGE_SLOT_WORDS;
-    if (slot < params.pages.y) page_stamps[slot] = params.pages.z;
+    uint unit = (base - params.pages.x) / PAGE_UNIT_WORDS;
+    if (unit < params.pages.y) page_stamps[unit] = params.pages.z;
 }
 
 // The depth bucket of a box: even in the logarithm of the depth of its

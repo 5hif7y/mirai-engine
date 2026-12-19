@@ -223,13 +223,14 @@ Api_Geometry :: struct {
     free_bytes:u64 `mirai:"label=Of those pools: the free ranges between their meshes, that a mesh of their size or less takes"`,
     free_largest:u64 `mirai:"label=The bytes of the largest of those ranges"`,
     ray_bytes:u64 `mirai:"label=GPU memory of the structures rays are traced through"`,
-    page_slots:int `mirai:"label=Slots of the vertex pool for the pages of streamed meshes out of their root; 0: none"`,
-    page_bytes:u64 `mirai:"label=GPU memory of those slots: geometry_memory of Graphics_Settings"`,
-    pages_resident:int `mirai:"label=Slots that hold a page"`,
+    page_units:int `mirai:"label=Units of 64 KiB of the vertex pool for the pages of streamed meshes out of their root; 0: none"`,
+    page_units_held:int `mirai:"label=Of those units, the ones that hold a page"`,
+    page_bytes:u64 `mirai:"label=GPU memory of those units: geometry_memory of Graphics_Settings"`,
+    pages_resident:int `mirai:"label=Pages in those units"`,
     pages_requested:int `mirai:"label=Pages the views and the ray cuts asked for in the last frame, once each"`,
     pages_loaded:int `mirai:"label=Pages loaded in the last frame"`,
-    pages_evicted:int `mirai:"label=Pages that left their slot to others in the last frame"`,
-    pages_dropped:int `mirai:"label=Requests of the last frame past the capacity of their list, or whose page found no slot"`,
+    pages_evicted:int `mirai:"label=Pages that left their units to others in the last frame"`,
+    pages_dropped:int `mirai:"label=Requests of the last frame past the capacity of their list, or whose page found no room"`,
 }
 
 Api_Step_Params :: struct {
@@ -673,7 +674,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
                 r.shadow_maps.levels[k]=of
             }
             r.geometry={
-                bytes=stats.geometry_bytes,free_bytes=stats.geometry_free,free_largest=stats.geometry_free_largest,ray_bytes=stats.ray_bytes,page_slots=int(stats.page_slots),page_bytes=stats.page_region_bytes,
+                bytes=stats.geometry_bytes,free_bytes=stats.geometry_free,free_largest=stats.geometry_free_largest,ray_bytes=stats.ray_bytes,page_units=int(stats.page_units),page_units_held=int(stats.page_units_held),page_bytes=stats.page_region_bytes,
                 pages_resident=int(stats.pages_resident),pages_requested=int(stats.pages_requested),pages_loaded=int(stats.pages_loaded),
                 pages_evicted=int(stats.pages_evicted),pages_dropped=int(stats.page_requests_dropped),
             }

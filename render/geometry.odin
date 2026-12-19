@@ -73,7 +73,7 @@ Mesh_Record :: struct {
 // A mesh as the pools hold it: its clusters and levels, and the page table
 // through which the vertices and triangles of each cluster are read from the
 // vertex pool. Slices of the pools, valid until they change. A page of a
-// streamed mesh out of the pools is read from its compressed block, decoded
+// streamed mesh out of its root is read from its compressed block, decoded
 // into the scratch of the scene.
 @(private)
 Pooled_Mesh :: struct {
@@ -119,14 +119,15 @@ mesh_streams :: proc "contextless" (bits: u32) -> (flags: asset.Mesh_Flags) {
 	return
 }
 
-// The block of a page of a mesh: in the vertex pool, or, out of it, decoded
-// from the compressed blocks of a streamed mesh into the scratch, which holds
-// it until another page is read. nil for a page out of the pools of a mesh
-// that does not stream, or whose block does not decode.
+// The block of a page of a mesh: in the vertex pool, or, out of the root of
+// a streamed mesh (in the region of the GPU alone, or out of the pools),
+// decoded from its compressed blocks into the scratch, which holds it until
+// another page is read. nil for a page out of the pools of a mesh that does
+// not stream, or whose block does not decode.
 @(private)
 pooled_page_block :: proc(p: Pooled_Mesh, page: u32) -> []u32 {
 	entry := p.pages[page]
-	if entry.base != GPU_NONE {return p.vertices[entry.base:]}
+	if entry.base != GPU_NONE && (p.stream == nil || page >= p.stream.root) {return p.vertices[entry.base:]}
 	if p.stream == nil || p.scratch == nil || len(p.scratch.words) == 0 {return nil}
 	if p.scratch.stream != p.stream.id || p.scratch.page != page {
 		p.scratch.stream = 0

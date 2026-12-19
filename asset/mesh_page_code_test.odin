@@ -1,8 +1,13 @@
 package asset
 
+import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:math/rand"
 import "core:mem"
 import "core:testing"
+import "mirai:std/base"
+import mm "mirai:std/math"
 import "mirai:std/serial"
 
 // One page of clusters of the given vertex counts, with words drawn from
@@ -23,12 +28,16 @@ code_geometry :: proc(flags:Mesh_Flags,counts:[]u32,bits:uint,r:^rand.Generator)
     count:=int(page.vertex_count)
     g.clusters=clusters
     g.vertices=make([]Cluster_Vertex,count,context.temp_allocator)
-    for &v in g.vertices {v={word(bits,r),word(bits,r),word(bits,r),word(bits,r)}}
+    for &v in g.vertices {v={word(bits,r),word(bits,r),u16(word(min(bits,16),r)),word(bits,r)}}
     if .Has_Uv1 in flags {g.uv1s=make([]u32,count,context.temp_allocator);for &v in g.uv1s {v=word(bits,r)}}
     if .Has_Colors in flags {g.colors=make([]u32,count,context.temp_allocator);for &v in g.colors {v=word(bits,r)}}
     if .Has_Surface in flags {
         g.surfaces=make([]Surface_Vertex,count,context.temp_allocator)
         for &v in g.surfaces {v={word(bits,r),word(bits,r)}}
+    }
+    if .Has_Islands in flags {
+        g.islands=make([]Island_Vertex,count,context.temp_allocator)
+        for &v in g.islands {v={word(bits,r),word(bits,r)}}
     }
     g.triangles=make([]u32,page.triangle_words,context.temp_allocator)
     for &v in g.triangles {v=word(bits,r)}
@@ -49,6 +58,8 @@ page_coding_gives_back_any_words_bit_for_bit :: proc(t:^testing.T) {
         {{.Has_Colors},{100,64,3},9,false},
         {{.Has_Uv1,.Has_Colors,.Has_Surface},{256,256,256,256,256},13,true},
         {{.Has_Uv1},{1,1,1,1},32,true},
+        {{.Has_Islands,.Has_Colors},{3,255,17},32,false}, // an odd number of vertices: a half word past them
+        {{},{1},11,false},
     }
     block:=make([]u32,MESH_PAGE_WORDS,context.temp_allocator)
     want:=make([]u32,MESH_PAGE_WORDS,context.temp_allocator)
@@ -128,3 +139,64 @@ hostile_page_codings_are_refused_or_decode_within_the_block :: proc(t:^testing.T
     testing.expect(t,!decode(g,page,coded[:size],packed,scratch,out[:page.words-1],&encoder,&decoder.stream),"an output too small is refused")
 }
 
+
+// What mesh_build codes of each vertex, through a file, compressed: its
+// place and uv on their grids exact, its normal within 0.08 degrees of the
+// one it had, its tangent within 0.44 (half a step of its angle, across the
+// normal it decodes to) and the sign of its bitangent kept.
+@(test)
+a_mesh_gives_back_its_normals_and_tangents_within_their_steps :: proc(t:^testing.T) {
+    NORMAL_DEGREES :: 0.085
+    TANGENT_DEGREES :: 0.44
+    types:Types;types_init(&types);defer types_destroy(&types)
+    types.codecs=.Compressed
+    Case :: struct {normal,tangent:[3]f32,sign:f32}
+    cases:=[]Case{
+        {{0,1,0},{1,0,0},1},
+        {{0,-1,0},{1,0,0},-1},
+        {{0,0,1},{0,1,0},1},
+        {{1,1,1},{1,-1,0},1},
+        {{-0.2,0.4,-1},{1,0.5,0},-1},  // the folded half
+        {{0.7,-0.1,0.002},{0,0,1},1},  // at the fold
+        {{0.01,0.99,0.1},{0,-0.1,0.99},-1},
+    }
+    vertices:=make([dynamic]Vertex,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    for c,at in cases {
+        n:=linalg.normalize(c.normal)
+        tangent:=linalg.normalize(c.tangent-n*linalg.dot(c.tangent,n))
+        for corner in 0..<3 {
+            p:=[3]f32{f32(at),f32(corner&1),f32(corner>>1)}
+            append(&indices,u32(len(vertices)))
+            append(&vertices,Vertex{position=p,normal=mm.normal_pack(n),uv={f32(at)*0.25,f32(corner)*0.5},color=0xffffffff,tangent=mm.tangent_pack(tangent,c.sign)})
+        }
+    }
+    g:Mesh_Geometry
+    origins:=make([dynamic]u32,context.temp_allocator)
+    if !testing.expect(t,mesh_build({vertices=vertices[:]},indices[:],&g,context.temp_allocator,&origins)) {return}
+    path:=fmt.tprintf("%s/frames.mesh",base.test_folder(t,"asset"))
+    if !testing.expect_value(t,mesh_save(path,&types,{id={0x14,0x16},geometry=g}),Error.None) {return}
+    a:Asset
+    if !testing.expect_value(t,asset_load(&a,path),Error.None) {return}
+    defer asset_close(&a)
+    view,error:=mesh_view(&a,&types)
+    if !testing.expect_value(t,error,Error.None) {return}
+    degrees :: proc(a,b:[3]f32) -> f32 {return math.to_degrees(math.acos(clamp(linalg.dot(a,b),-1,1)))}
+    seen:=0
+    for c in view.clusters {
+        for local in 0..<cluster_vertex_count(c) {
+            got:=cluster_vertex(view.geometry,c,local)
+            want:=vertices[origins[c.vertex_first+local]]
+            testing.expect(t,got.position==want.position && got.uv==want.uv,"places and uvs on their grids come back exact")
+            normal,wanted:=mm.normal_unpack(got.normal),mm.normal_unpack(want.normal)
+            tangent,sign:=mm.tangent_unpack(got.tangent)
+            along,wanted_sign:=mm.tangent_unpack(want.tangent)
+            across:=linalg.normalize(along-normal*linalg.dot(along,normal))
+            testing.expectf(t,degrees(normal,wanted)<=NORMAL_DEGREES,"a normal within %v degrees: %v",NORMAL_DEGREES,degrees(normal,wanted))
+            testing.expectf(t,degrees(tangent,across)<=TANGENT_DEGREES,"a tangent within %v degrees: %v",TANGENT_DEGREES,degrees(tangent,across))
+            testing.expect(t,sign==wanted_sign,"the sign of the bitangent is kept")
+            seen+=1
+        }
+    }
+    testing.expect_value(t,seen,len(vertices))
+}

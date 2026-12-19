@@ -25,7 +25,7 @@ import mm "mirai:std/math"
 // calm valley stays calm whatever blows where the view is; the other maps,
 // and every ray, meet it at rest.
 
-WIND_SPEED_MAX :: f32(20) // m/s: the strongest wind foliage sways with
+WIND_SPEED_MAX :f32: 20 // m/s: the strongest wind foliage sways with
 FOLIAGE_SWAY :: f32(0.08) // metres a plant leans per m/s of wind and 10 metres of height, before its layer
 FOLIAGE_FLUTTER :: f32(0.005) // metres a leaf flutters per m/s of wind, before its layer
 // How a point of a plant that leans stirs on its own (foliage_turbulence of
@@ -115,8 +115,13 @@ sway_amount :: proc "contextless" (t:Look) -> f32 {return t.wind*FOLIAGE_SWAY*0.
 flutter_amount :: proc "contextless" (t:Look) -> f32 {return t.flutter*FOLIAGE_FLUTTER}
 
 // What the batches of a layer give the hook (Batch_Desc.vertex): its sway,
-// that they are foliage, and its flutter.
-hook_vertex :: proc "contextless" (t:Look) -> [4]f32 {return {sway_amount(t),1,flutter_amount(t),0}}
+// that they are foliage, its flutter, and the most metres turbulence and
+// flutter together can add to the bend in wind alone, at any height.
+hook_vertex :: proc "contextless" (t:Look) -> [4]f32 {
+    lean:=WIND_SPEED_MAX*sway_amount(t)
+    extra:=turbulence_reach(lean,SWAY_TURBULENCE_HEIGHT)+WIND_SPEED_MAX*flutter_amount(t)
+    return {sway_amount(t),1,flutter_amount(t),extra}
+}
 
 // Metres in the space of a part of a layer, `top` metres of it the highest
 // over its place, its farthest point `size` metres from where its largest

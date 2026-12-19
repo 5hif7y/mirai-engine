@@ -146,11 +146,11 @@ Gpu_Params :: struct {
     reach:f32,   // metres along the view where the last of them begins
     side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
     glass:u32,   // bit per volume whose surface absorbs the background
-    light_grid:[4]f32, // the grid of the lights of the scene (render.stage_light_grid): xyz the corner of its first cell, w metres a side
-    light_cells:[4]u32, // xyz its cells along each axis; w one bit per volume of a field
+    fields:u32,  // one bit per volume of a field
+    pad:[3]u32,
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==80+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==64+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
 @(storage,life="host")
@@ -386,11 +386,10 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     t:=&state.textures
     light:=render.Pass_Texture_Desc{resource=t[.Light],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w,history=true}
     seen:=render.Pass_Texture_Desc{resource=.Media,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
-    lights:=render.stage_light_grid(pass)
     params:=Gpu_Params{
         grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,dry=state.dry,far=media.cells.w,
         reach=media.reach,side=u32(pass.glass),
-        light_grid={lights.origin.x,lights.origin.y,lights.origin.z,lights.cell},light_cells={lights.size.x,lights.size.y,lights.size.z,0},outlines=state.outlines,
+        outlines=state.outlines,
     }
     buffer,fields:=render.pass_media_fields(pass)
     pipelines:=state.pipelines
@@ -442,7 +441,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     }
     for field,i in fields[:count] {
         volumes[state.count+i]=field_gpu(field)
-        params.light_cells.w|=1<<u32(state.count+i)
+        params.fields|=1<<u32(state.count+i)
     }
     rows,uploaded:=render.pass_rows_upload(pass,&volumes,(state.count+count)*size_of(Gpu_Volume))
     if !uploaded {return}

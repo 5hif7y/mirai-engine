@@ -142,6 +142,8 @@ struct Frame_Data {
     uint4 moved_lights[LIGHT_MOVES_MAX / 4];
     float4 scatter_changes[LIGHT_MOVES_MAX];
     float4 sun_shares;       // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+    float4 light_grid;       // minimum corner of the first cell, metres per side
+    uint4 light_cells;       // xyz grid dimensions, w number of cells with a shadow table
     uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)
     uint4 vertex_programs[VERTEX_PROGRAM_TABLE]; // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_slot of scene.slang); w 0
     uint4 sun_maps;          // x the levels of the sun the view drew this frame, the finest first (sun_shadow_seen of shadow_maps.slang), 0: none

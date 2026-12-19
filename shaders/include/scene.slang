@@ -15,6 +15,17 @@ import air;
 
 [[vk::binding(SLOT_FRAME, 0)]] ConstantBuffer<Frame_Data> frame : register(MIRAI_REGISTER(b, SLOT_FRAME), space0);
 
+// The same world cell indexes the shadow table and the shadowless list.
+uint world_light_cell(float3 position) {
+    float4 grid = frame.light_grid;
+    if (!(grid.w > 0.0)) return INVALID;
+    float3 at = floor((position - grid.xyz) / grid.w);
+    uint3 size = frame.light_cells.xyz;
+    if (!all(at >= 0.0 && at < float3(size))) return INVALID;
+    uint3 c = uint3(at);
+    return c.x + size.x * (c.y + size.y * c.z);
+}
+
 bool frustum_visible(float3 bmin, float3 bmax) {
     for (int i = 0; i < 6; i++) {
         float4 plane = frame.frustum[i];

@@ -17,8 +17,8 @@ struct Fog_Params {
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint glass;          // bit per volume whose surface absorbs the background
-    float4 light_grid;   // the grid of the lights of the scene (light_lists.slang grid_lights): xyz the corner of its first cell, w metres a side
-    uint4 light_cells;   // xyz its cells along each axis; w one bit per volume of a field
+    uint fields;         // one bit per volume of a field
+    uint pad0, pad1, pad2;
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.

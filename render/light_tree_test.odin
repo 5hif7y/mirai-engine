@@ -427,10 +427,17 @@ the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.
 	}) {
 		grid := light_grid_place(lights[:], c.shadowless[:], c.shadows)
 		testing.expectf(t, grid.rows == c.rows && grid.words == c.words && grid.shadowed == c.shadowed, "%v: %d rows, %d words, shadowed %v", c, grid.rows, grid.words, grid.shadowed)
+		place, cells := light_grid_frame(grid)
+		testing.expect(t, place.xyz == grid.origin && place.w == grid.cell && cells.xyz == grid.size)
+		testing.expect_value(t, cells.w, u32(c.shadowed))
 		// Count writes the lists: Fill only builds the tables of the entries.
 		passes := light_grid_passes(grid)
 		testing.expectf(t, slice.contains(passes, Pipeline_Id.Light_Grid_Count) && slice.contains(passes, Pipeline_Id.Light_Grid_Fill) == c.shadowed, "%v: passes %v", c, passes)
 	}
+	place, cells := light_grid_frame({origin = {-4, 8, 1}, cell = 0.25, size = {3, 4, 5}, rows = 64, shadowed = true})
+	testing.expect(t, place == {-4, 8, 1, 0.25} && cells == {3, 4, 5, 60})
+	place, cells = light_grid_frame({})
+	testing.expect(t, place == {} && cells == {})
 }
 
 @(test)

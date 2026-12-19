@@ -571,7 +571,10 @@ stage_asked :: proc(r: ^Renderer, stage: Frame_Stage) -> bool {
 stage_run :: proc(p: ^Pass, stage: Frame_Stage) {
 	s := stage_pass(p, stage)
 	ran := false
-	if stage == .Lit {rhi.cmd_bind_texture(p.cmd, SLOT_LIGHT_LISTS, light_grid_lists(p.r))}
+	if stage == .Lit && stage_asked(p.r, stage) {
+		light_grid_record(p.r, p.cmd)
+		rhi.cmd_bind_texture(p.cmd, SLOT_LIGHT_LISTS, light_grid_lists(p.r))
+	}
 	for &node in p.r.nodes[:p.r.node_count] {
 		if node.stage != stage {continue}
 		s.uses, s.name = node.uses[:node.use_count], string(node.name[:node.name_size])
@@ -584,23 +587,6 @@ stage_run :: proc(p: ^Pass, stage: Frame_Stage) {
 	}
 	// The passes of an extension bind what they need over the tables of the scene.
 	if ran && p.view != nil {bind_scene_table(p)}
-}
-
-// The grid of the lights of the scene (Light_Grid) for the passes of the Lit
-// stage, which read the lists of its cells at SLOT_LIGHT_LISTS
-// (light_lists.slang grid_lights): the corner of its first cell, metres a
-// side and cells along each axis; no cells while there is none.
-Stage_Light_Grid :: struct {
-	origin: Vec3,
-	cell:   f32,
-	size:   [3]u32,
-}
-
-stage_light_grid :: proc(s: ^Stage_Pass) -> Stage_Light_Grid {
-	if s.pass == nil {return {}}
-	scene := &s.pass.r.scene
-	if scene.light_grid.rows == 0 || scene.light_grid_lists == 0 {return {}}
-	return {scene.light_grid.origin, scene.light_grid.cell, scene.light_grid.size}
 }
 
 // The pass of the mode of inspection an extension shows in this view.

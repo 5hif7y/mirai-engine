@@ -77,6 +77,8 @@ Gpu_Frame :: struct {
 	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
 	scatter_changes:  [LIGHT_MOVES_MAX]Vec4, // xyz center, w range before or after a light edit
 	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+	light_grid:       Vec4, // first cell's minimum corner in xyz, metres per cell in w
+	light_cells:      [4]u32, // xyz grid dimensions, w shadowed table rows before the weights
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
 	vertex_programs:  [abi.VERTEX_PROGRAM_TABLE][4]u32, // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_table); w 0
 	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none

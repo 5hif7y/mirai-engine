@@ -1177,6 +1177,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	shift[1, 3] = -2 * jitter.y / f32(t.height)
 	view_proj := shift * unjittered
 	p.view_matrix, p.unjittered, p.jitter = view, unjittered, jitter
+	light_grid, light_cells := light_grid_frame(s.light_grid)
 	f := Gpu_Frame{
 		view = view, proj = proj, view_proj = view_proj, inv_view_proj = linalg.inverse(view_proj),
 		view_proj_unjittered = unjittered,
@@ -1190,6 +1191,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		frame_index = u32(p.view.turn),
 		light_nodes = u32(len(s.light_tree)),
 		shadowless_lights = light_tree_shadowless(s.light_tree[:]),
+		light_grid = light_grid, light_cells = light_cells,
 		dynamic_lights = dynamic_lights_of(r),
 		instance_count = u32(len(s.instances)),
 		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, settings.wind_distance, 0},
@@ -1866,17 +1868,11 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	settings := &r.settings
 	scale := u32(2) if settings.direct_half_resolution else 1
 	if !ensure_direct_targets(r, cmd, t, scale) {return false}
-	if s.light_grid_dirty {
-		rhi.cmd_timestamp(cmd, "light grid")
-		render_zone(r, "light grid")
-		light_grid_record(r, cmd)
-		s.light_grid_dirty = false
-	}
+	light_grid_record(r, cmd)
 	if lights_listed(p.frame) {light_grid_stats_record(r, cmd)}
 	// traced: thin surfaces that let light through take the sun by the rays of
 	// their points, which take what they cross, also where the maps hold it.
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, cells: u32, traced, pad4, pad5, pad6: u32}
-	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
+	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, traced, pad4, pad5, pad6: u32}
 	params := Params{
 		every       = 1 if r.direct_every else 0,
 		scale       = scale,
@@ -1886,10 +1882,6 @@ pass_direct :: proc(p: ^Pass) -> bool {
 		hard        = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
 		skip_rays   = 1 if r.hardware_rt else 0,
 		contact     = 1 if settings.contact_shadows else 0,
-		grid_origin = s.light_grid.origin,
-		grid_cell   = s.light_grid.cell,
-		grid_size   = s.light_grid.size,
-		cells       = cells if s.light_grid_buffer != 0 && s.light_grid.shadowed else 0,
 		traced      = 1 if settings.detail_rays else 0,
 	}
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
@@ -2042,12 +2034,10 @@ pass_direct_pixels :: proc(p: ^Pass) {
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
 	}
-	// The cells of the grid whose lists the pixels take.
-	Filter :: struct {scale, hard, contact, gathered: u32, grid_origin: Vec3, grid_cell: f32, grid_size: [3]u32, batch: u32}
+	Filter :: struct {scale, hard, contact, gathered, batch: u32, pad: [3]u32}
 	pixels := Filter{
 		scale = t.direct_scale, hard = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
 		contact = u32(settings.contact_shadows), gathered = u32(p.gathered),
-		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell, grid_size = s.light_grid.size,
 	}
 	lists := light_grid_lists(r)
 	for batch in 0 ..< (2 if classify else 1) {

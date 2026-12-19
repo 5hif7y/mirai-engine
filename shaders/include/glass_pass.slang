@@ -12,13 +12,7 @@
 #include "media_grid.slang"
 #include "solid_cuts.slang"
 
-#ifdef GLASS_POINTS
-struct Params_Block {
-    float3 grid_origin; float grid_cell;
-    uint3 grid_size; uint layer;
-    uint light_budget; uint pad0; uint pad1; uint pad2;
-};
-#else
+// light_budget: lights of a point of the layer (glass_points.comp);
 // max_distance: the farthest the view goes; snapshot: the dispatch copies the
 // scene (glass.comp); medium: the instance plus one of the solid the camera
 // may be in, 0 none, and medium_row the row of its material. deeper: a
@@ -30,7 +24,6 @@ struct Params_Block {
     Solid_Cuts cuts;
     Media_Grid media;
 };
-#endif
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);   // rgb base color, a metallic
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);   // encoded as the normal target of the G-buffer
@@ -39,7 +32,6 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> layer_specular : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // rgb F0, a F90
-#ifndef GLASS_POINTS
 [[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] [[vk::image_format("rg8")]] RWTexture2D<float2> composition : register(MIRAI_REGISTER(u, SLOT_DIRECT_BLOCKERS), space0);
 
 // Red follows all coverage back to front. Only the nearest sheet can
@@ -54,7 +46,6 @@ void glass_coverage(int2 p, float covered, bool sheet = false) {
 // pixel of a surface of material m: one that lets nothing through, outside a
 // medium; glass.comp composes the others.
 bool glass_composed_here(Material m) { return !(m.transmission > 0.0) && params.medium == 0u; }
-#endif
 
 // The surface of the layer at a pixel.
 Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, float4 emission) {

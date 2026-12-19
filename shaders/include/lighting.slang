@@ -1590,7 +1590,7 @@ uint point_light_item(uint i) { return light_cut_nodes[i]; }
 
 float3 point_shadowless_lighting(Shading s, float known, uint share) {
 #if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_POINTS)
-    uint list = grid_lights(s.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
+    uint list = grid_lights(s.position);
     return grid_lights_lighting(s, known, list, share);
 #else
     return shadowless_lighting(s, known, share);

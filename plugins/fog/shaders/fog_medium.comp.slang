@@ -103,7 +103,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     if (index == 0u) {
         uint word = fog_block_bits;
 #ifdef FOG_FIELDS
-        if ((volumes & fog.light_cells.w) != 0u) word |= FOG_BLOCK_CHANGED | FOG_BLOCK_FIELD;
+        if ((volumes & fog.fields) != 0u) word |= FOG_BLOCK_CHANGED | FOG_BLOCK_FIELD;
 #endif
         if ((word & FOG_BLOCK_MEDIUM) != 0u) word |= fog_block_lights(block_center, block_extent);
         blocks[group] = word | (volumes << FOG_BLOCK_VOLUMES);

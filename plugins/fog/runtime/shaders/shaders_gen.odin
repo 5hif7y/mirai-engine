@@ -22,11 +22,13 @@ Fog_Params :: struct {
     reach:f32,
     side:u32,
     glass:u32,
-    light_grid:[4]f32,
-    light_cells:[4]u32,
+    fields:u32,
+    pad0:u32,
+    pad1:u32,
+    pad2:u32,
     outlines:Gpu_Outlines,
 }
-#assert(size_of(Fog_Params)==608)
+#assert(size_of(Fog_Params)==592)
 #assert(offset_of(Fog_Params,grid)==0)
 #assert(offset_of(Fog_Params,kept)==16)
 #assert(offset_of(Fog_Params,distance)==20)
@@ -36,9 +38,11 @@ Fog_Params :: struct {
 #assert(offset_of(Fog_Params,reach)==36)
 #assert(offset_of(Fog_Params,side)==40)
 #assert(offset_of(Fog_Params,glass)==44)
-#assert(offset_of(Fog_Params,light_grid)==48)
-#assert(offset_of(Fog_Params,light_cells)==64)
-#assert(offset_of(Fog_Params,outlines)==80)
+#assert(offset_of(Fog_Params,fields)==48)
+#assert(offset_of(Fog_Params,pad0)==52)
+#assert(offset_of(Fog_Params,pad1)==56)
+#assert(offset_of(Fog_Params,pad2)==60)
+#assert(offset_of(Fog_Params,outlines)==64)
 
 Gpu_Volume :: struct {
     to_local:[3][4]f32,

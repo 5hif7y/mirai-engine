@@ -425,10 +425,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	s := &r.scene
 	// A graph can omit Direct. The overflow pass also prepares the lists
 	// for glass points, even when it records no draws of its own.
-	if s.light_grid_dirty {
-		light_grid_record(r, cmd)
-		s.light_grid_dirty = false
-	}
+	light_grid_record(r, cmd)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
 	if !translucent_draws_record(p) {return}
 	#assert((RUN_COMMANDS * asset.MESH_MAX_SLOTS + 1) * 3 <= rhi.MAX_RENDER_PASS_COMMANDS)
@@ -437,19 +434,14 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	pass.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
 	pass.colors[2] = {texture = t.composition, load = .Load, store = .Store}
 	pass.depth = {texture = t.depth, load = .Load, store = .Store}
-	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	Params :: struct {
 		light_budget, near_layer, far_layer, overflow: u32,
-		grid_origin: Vec3, grid_cell: f32,
-		grid_size: [3]u32, cells: u32,
 		media: Media_Grid,
 	}
 	media, media_cells := view_media(p)
 	params := Params{
 		light_budget = r.settings.light_budget,
 		near_layer = 1 if near_layer != 0 else 0, far_layer = 1 if far_layer != 0 else 0,
-		grid_origin = s.light_grid.origin, grid_cell = s.light_grid.cell,
-		grid_size = s.light_grid.size, cells = cells if s.light_grid_buffer != 0 && s.light_grid.shadowed else 0,
 		media = media_cells,
 	}
 	bind_light_maps(p, p.frame.sun_maps.x != 0)
@@ -529,16 +521,6 @@ glass_shade :: proc(p: ^Pass) -> bool {
 
 	rhi.cmd_timestamp(cmd, "glass")
 	params := glass_params(p)
-	Point_Params :: struct {
-		grid_origin: Vec3, grid_cell: f32,
-		grid_size: [3]u32, layer: u32,
-		light_budget: u32, pad: [3]u32,
-	}
-	lights := &r.scene.light_grid
-	point_params := Point_Params{
-		grid_origin = lights.origin, grid_cell = lights.cell,
-		grid_size = lights.size, light_budget = params.light_budget,
-	}
 	media, grid := view_media(p)
 	params.media = grid
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.dummy_volume)
@@ -570,8 +552,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		params.layer = u32(k)
 		rhi.cmd_timestamp(cmd, "glass points")
 		rhi.cmd_bind_pipeline(cmd, points)
-		point_params.layer = params.layer
-		set_params(cmd, &point_params)
+		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH, 16 * GLASS_LAYERS_MAX, atomic = true)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)

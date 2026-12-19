@@ -17,16 +17,11 @@ int2 light_grid_texel(uint at) { return int2(int(at % LIGHT_GRID_LIST_WIDTH), in
 
 uint light_grid_word(uint at) { return light_lists.Load(int3(light_grid_texel(at), 0)); }
 
-// The first word of the list of the cell of the grid of the lights that holds
-// a point, of a grid whose first cell has its lowest corner at origin.xyz,
-// origin.w metres a side and size cells along each axis; outside it, or
-// without it, the empty list.
-uint grid_lights(float3 position, float4 origin, uint3 size) {
-    if (any(size == 0u) || !(origin.w > 0.0)) return LIGHT_GRID_LIST_EMPTY;
-    float3 at = floor((position - origin.xyz) / origin.w);
-    if (!all(at >= 0.0 && at < float3(size))) return LIGHT_GRID_LIST_EMPTY;
-    uint3 c = uint3(at);
-    return light_grid_word(LIGHT_GRID_LIST_HEADERS + c.x + size.x * (c.y + size.y * c.z));
+// Empty outside the grid, otherwise the header names the list of this cell.
+uint grid_lights(float3 position) {
+    uint cell = world_light_cell(position);
+    if (cell == INVALID) return LIGHT_GRID_LIST_EMPTY;
+    return light_grid_word(LIGHT_GRID_LIST_HEADERS + cell);
 }
 
 // Each light is considered once. Cells without room for every light

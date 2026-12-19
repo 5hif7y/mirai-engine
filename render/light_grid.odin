@@ -68,6 +68,17 @@ LIGHT_GRID_WORDS_MAX :: 1 << 22
 LIGHT_GRID_LIST_WIDTH :: abi.LIGHT_GRID_LIST_WIDTH
 LIGHT_GRID_LIST_HEADERS :: abi.LIGHT_GRID_LIST_HEADERS
 
+// The placement seen by all passes, including those of plugins. A grid
+// with only shadowless lamps has lists but no sampling table.
+@(private)
+light_grid_frame :: proc "contextless" (g: Light_Grid) -> (place: Vec4, cells: [4]u32) {
+	if g.rows == 0 {return}
+	place.xyz, place.w = g.origin, g.cell
+	cells.xyz = g.size
+	if g.shadowed {cells.w = g.size.x * g.size.y * g.size.z}
+	return
+}
+
 // What the grid holds of light i: its entries, with which its samples trace
 // rays (shadowed), or its place in the lists of the cells (listed). Without
 // shadows (Settings.local_shadows off) every light casts none.
@@ -141,8 +152,12 @@ LIGHT_GRID_PASSES := [?]Pipeline_Id{.Light_Grid_Weights, .Light_Grid_Count, .Lig
 @(private)
 light_grid_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	s := &r.scene
+	if !s.light_grid_dirty {return}
+	s.light_grid_dirty = false
 	cells := s.light_grid.size.x * s.light_grid.size.y * s.light_grid.size.z
 	if cells == 0 || s.light_grid_buffer == 0 || s.light_grid_lists == 0 {return}
+	rhi.cmd_timestamp(cmd, "light grid")
+	render_zone(r, "light grid")
 	Params :: struct {origin: Vec3, cell: f32, size: [3]u32, cells, lights, rows, words: u32, margin: f32}
 	params := Params{
 		origin = s.light_grid.origin, cell = s.light_grid.cell, size = s.light_grid.size, cells = cells,

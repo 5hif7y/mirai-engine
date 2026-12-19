@@ -136,7 +136,7 @@ float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint 
         uint i = firstbitlow(mask);
         Fog_Volume v = fog_volumes[i];
 #ifdef FOG_FIELDS
-        if ((fog.light_cells.w & (1u << i)) != 0u) {
+        if ((fog.fields & (1u << i)) != 0u) {
             Field_Grid grid = fog_field(v);
             if (any(position < grid.corner) || any(position > grid.corner + float3(grid.cells) * grid.cell_size)) continue;
             uint copy = field_grid_copy(grid);
@@ -339,7 +339,7 @@ uint fog_group_volumes(float3 center, float3 extent) {
     uint stride = WaveActiveCountBits(true);
     uint count = fog.grid.w;
 #ifdef FOG_FIELDS
-    count += countbits(fog.light_cells.w);
+    count += countbits(fog.fields);
 #endif
     for (uint i = WavePrefixCountBits(true); i < count; i += stride) {
         Gpu_Volume v = fog_volumes[i].volume;

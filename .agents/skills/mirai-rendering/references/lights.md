@@ -82,9 +82,11 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   writes it; Fill only builds shadowed tables and is skipped without them), only when a light
   changes (a shadowless refit restales the grid). Words live in
   `Scene_State.light_grid_lists` (R32, `LIGHT_GRID_LIST_WIDTH` across: empty and walk lists, a
-  header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. `direct_filter`, glass points
-  and forward blends read `grid_lights(position)` and add dynamic lights from their own hash grid
-  (`grid_lights_lighting`); one texture serves every view.
+  header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. The view supplies the same
+  `frame.light_grid` and `frame.light_cells` to the sampling table and to `grid_lights(position)`.
+  The first pass that needs the grid fills it. The direct filter, glass points, forward blends
+  and fog read one list texture across views. `grid_lights_lighting` adds GPU lights from their
+  own hash grid.
 - **Forward blends (`translucent.frag`):** Lit blends go through the glass layers; what lies
   past them (`Glass_Overflow`, constant `lit`) takes up to `min(light_budget, TRANSLUCENT_LIGHTS)`
   brightest lights of the same grid unshadowed and the sun from 1 map texel, tracing no ray

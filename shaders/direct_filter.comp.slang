@@ -48,9 +48,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// grid_*: the grid of the lights whose cells list the lights without shadows
-// (grid_lights); no cells along its sides, none.
-struct Params_Block { uint scale; uint hard; uint contact; uint gathered; float3 grid_origin; float grid_cell; uint3 grid_size; uint batch; };
+struct Params_Block { uint scale; uint hard; uint contact; uint gathered; uint batch; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_light : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -190,7 +188,7 @@ float3 filter_light(Pixel pixel, Shading s, float3 normal, float3 open, float pa
         }
     }
     if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
-        uint list = grid_lights(pixel.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
+        uint list = grid_lights(pixel.position);
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.
         uint walks = 1u | (scatter ? 2u : 0u) | (through ? 4u : 0u);

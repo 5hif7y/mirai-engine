@@ -132,8 +132,6 @@ origin_from_place :: proc "contextless" (rows:[3][4]f32,place,origin:[3]f32) -> 
 }
 
 pass_resource :: gpu.pass_resource
-Stage_Light_Grid :: gpu.Stage_Light_Grid
-stage_light_grid :: gpu.stage_light_grid
 pass_constants :: gpu.pass_constants
 pass_clear :: gpu.pass_clear
 pass_resource_write :: gpu.pass_resource_write

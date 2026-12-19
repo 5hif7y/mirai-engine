@@ -189,7 +189,7 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     float3 local = c.mean.rgb + c.local_shafts;
     if ((word & FOG_BLOCK_LOCAL) != 0u && any(local > 0.0)) {
         Shading s = fog_lit_lamps_at(id, c);
-        light += grid_lights_lighting(s, 0.0, grid_lights(s.position, fog.light_grid, fog.light_cells.xyz), LIGHT_SHARE_SCATTERED) * local;
+        light += grid_lights_lighting(s, 0.0, grid_lights(s.position), LIGHT_SHARE_SCATTERED) * local;
     }
     float4 now = float4(light / c.amount, 1.0);
     if (cut) now.rgb += light_now[id].rgb;

@@ -34,7 +34,7 @@
 #define COST_SLOT SLOT_PASS7
 #include "cost.slang"
 
-struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; Media_Grid media; };
+struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint overflow; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> near_layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
@@ -52,7 +52,7 @@ static uint given_lights[TRANSLUCENT_LIGHTS];
 
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
     budget = min(budget, TRANSLUCENT_LIGHTS);
-    if (budget == 0u || params.cells == 0u) return 0u;
+    if (budget == 0u || frame.light_cells.w == 0u) return 0u;
     uint4 row = direct_cell(position);
     uint total = row.y + row.z;
     if (total == 0u) return 0u;
@@ -69,8 +69,8 @@ uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
     for (uint i = 0u; i < limit; i++) {
         uint slot = i < apart ? (row.y + i) : (i - apart);
         uint light = light_grid[row.x + slot].x;
-        float w = light_weight(light_grid[params.cells + LIGHT_WEIGHT_ROWS * light],
-            light_grid[params.cells + LIGHT_WEIGHT_ROWS * light + 1u], position, normal);
+        float w = light_weight(light_grid[frame.light_cells.w + LIGHT_WEIGHT_ROWS * light],
+            light_grid[frame.light_cells.w + LIGHT_WEIGHT_ROWS * light + 1u], position, normal);
         if (!(w > 0.0)) continue;
         if (count < budget) {
             given_lights[count] = light;

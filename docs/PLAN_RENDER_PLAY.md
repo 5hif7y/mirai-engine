@@ -26,7 +26,7 @@ The current Medium preset still permits the controller to drop below it.
 | M4 pilot, 40%, Fair | 17.56 | 18.27 | 137/144 | 2.56 ms |
 | RTX pilot, 67%, first and repeat | 9.63 / 6.38 | 10.00 / 6.62 | 0/180 and 0/144 | Within budget |
 
-The pilot needs 8.91 ms less mean GPU work just to fit 16.67 ms. Its CPU mean was 5.71 ms.
+The original pilot was 8.91 ms over 16.67 ms on the GPU. Its CPU mean was 5.71 ms.
 Low at 360×225 still had two late frames in 180. A fixed camera, a pause, a cool average
 or the reciprocal of GPU time cannot establish sustained performance.
 
@@ -39,6 +39,28 @@ Different sessions and revisions. Surface on M4 was Fair. No original active Pla
 Never add estimated savings across views or nested passes. A marker includes adjacent work.
 Metal timestamps can split encoders. Use frame totals and compare against repeat noise.
 
+## Next decisions
+
+The integrated pilot at 21.092 ms needs 4.43 ms to fit a frame and 6.09 ms for the GPU
+budget. Even removing all 5.719 ms of shade would leave 15.373 ms at unchanged other costs.
+Optimize the whole route. Never sum savings from the pilot, the surface and the meadow.
+
+1. Freeze a dev reference and the quality floor. Repeat the pilot pixel counts below in
+   the cabin and the meadow. Isolate sun, local light, indirect light and composition costs.
+2. Compare the cheap deterministic light path and the dense hybrid in section 2. Independently
+   prototype one front sheet and one material evaluation in section 3. Time each on its own.
+3. Re-rank the integrated frame. Use Dreamscape to decide on material bins, distant foliage
+   and shadow reuse. Use moving Hadal to decide on fog, contact, probes and animated geometry.
+4. Prune passes, targets and pipeline keys from those same decisions. Test a cold start and
+   a gameplay edit. Then validate paced standalone play and a sustained thermal run.
+
+Derive work from the view, visible material features and tile coverage. Keep one material
+description and one lighting implementation in Slang. The same facts should drive pipeline
+selection, graph uses and prewarming. Never require an author to classify a scene. Keep a
+specialized path only when the gain pays for dispatch, storage, compilation and maintenance.
+Prefer deleting work or code at equal quality and speed. Dynamic lighting has no lightmap
+contract here. It still pays for every moving light, shadow and probe update it requests.
+
 ## First batch status
 
 Implemented on perf/render-play-60 through 29eb6627e. Detailed grid status, single traversal,
@@ -48,7 +70,7 @@ inconclusive Vulkan gain need separate evaluation. No preset or game setting cha
 
 In an initial pair of Nominal M4 pilot runs with lamps on, mean GPU went from 25.719 to
 23.144 ms, grid from 4.724 to 2.602 and caustics from 1.171 to 0.700. Frame p95 fell from
-26.558 to 23.871 ms. Both missed 118 of 120 frames. The candidate still needs 8.14 ms less
+26.558 to 23.871 ms. Both missed 118 of 120 frames. The first batch still needed 8.14 ms less
 GPU work to hit the 15 ms target. With lamps off, using spare texture capacity reduced
 overflow to zero at the sampled points on both machines. The placement counter still advances
 every moving frame. Warm Mac runs were slower. These short tests do not prove sustained gains.
@@ -97,15 +119,15 @@ dynamic floor. No paced window or thermally sustained result follows from these 
   frames remain. Warm residency was 456 and 452 ms. The terrain plugin owns its debris.
 - The static port uses a corrected procedural cook. Tangent splitting used to lose triangle
   slots in 37 meshes. Keep the game copy separate. The installed executable is UE 5.9.0.
-  UE6 ce23224a14ff is a source reference. It reorganizes light culling data, groups water
+  The first UE6 review used ce23224a14ff. It reorganizes light culling data, groups water
   mask reads and keeps front-layer lighting stable when no MegaLights remain visible.
   Both versions already classify materials. Comparing executable timings requires calibrated
   content, exposure, fog and equivalent shading. Neither version establishes a Bevy ranking.
 
-## Execution order
+## Evidence and experiments by subsystem
 
-Start with observability and three independent candidates on the same base. Profile changes
-separately before integration. Work on build iteration in parallel only outside GPU measurements.
+Section 1 records the first trials. Start new renderer work in sections 2 and 3 on the same
+base. Profile separately. Schedule build experiments outside GPU measurements.
 After each batch, replace the cost ranking with measurements of the integrated revision.
 
 ### 0. Comparable evidence
@@ -113,10 +135,8 @@ After each batch, replace the cost ranking with measurements of the integrated r
 - Keep a clean base, independent commit per hypothesis and one integration branch. Record hashes,
   asset versions, compiler, driver, preset overrides, camera, window, render size and thermal state.
   Match migrated copies of the project. Leave user settings, open editors and Kai history alone.
-- Expose the CPU grid dimensions, cell edge, word capacity and placement count in detailed status.
-  Separate delayed GPU occupancy, entries, longest list and overflow from current CPU state.
-  Compare placement deltas while moving and paused. Count fallback pixels in a temporary probe
-  only if cell counts and shade time cannot distinguish the cause.
+- Use detailed grid status for dimensions, placement and capacity. Keep delayed GPU list counts
+  separate from CPU state and from the distribution of work over visible pixels.
 - Keep compact status cheap. Inspect commands, peak memory, pending work, image and GPU counters.
   Attribute outliers across passes and CPU waits together. Capture a representative GPU trace
   in Xcode or RenderDoc where available before attributing stalls to bandwidth or occupancy.
@@ -142,60 +162,96 @@ in shade, 1,088 in resolve and 848 in glass light. Live register counts, occupan
 spent servicing spills remain unknown. The group size hint did not change spill sizes.
 Keep shader variants and filtering fixed when attributing a cost to register pressure.
 
-### 2. Bounded light selection and shading
+With Developer Mode enabled, a new 120-frame pilot control at 3558b024c with encoder labels
+recorded 21.395 ms mean GPU, 21.948 ms frame p95 and 118 late frames at Nominal. Both Metal
+System Trace profiles (1 and 0) repeated the spill maxima above. Both exposed only RT Unit
+Active. Replay the GPU capture with performance limiters to measure occupancy if available.
+Do not condition algorithm trials on access to those counters. The raw traces and the
+two diagnostic patches below are under bin/render-diagnosis/xcode/dev-enabled locally.
 
-1. If rebuild cost remains material, compare caching stationary lists and routing eligible movers
-   through the existing dynamic path against one bounded camera-centred grid. First prove the
-   dynamic path represents spot cones, shadows, channels, capacity and attenuation. Count all
-   consumers including glass, fog, probes, particles and extension lights. No double counting.
-2. For a bounded grid, cover off-screen GI and reflections, nested views, portals, origin shifts
-   and transitions with a conservative lookup. Compare per-view work against the current world
-   grid. Reject discontinuities, missing lights and unbounded cost with world extent.
-3. Separate grid rebuild cost from lookup cost. Sweep on/off, dense overlap and sparse far lamps.
-   Compare with pre-F1 Play where reproducible. Camera-only benches missed the moving case.
-4. Attribute fused shade with term isolation. Revisit the common estimator for shadowed and
-   shadowless lights and secondary consumers (2.3). Preserve diffuse/specular energy, subsurface,
-   light colour, analytic cutoffs and bounded ray work. Test rotated samples only alongside
-   history rejection. Keep current fusion and classification until replacements prove better.
-5. Isolate DDGI trace, hit lighting, relocation, update budget and contact reads. Test the RTX
-   contact/TAA bursts with repeated identical routes and a resource control. Compare full
-   frames and event frequency. A single peak cannot identify a faulty kernel.
-6. Count list entries and second walks per visible pixel. Cell averages count tree nodes
-   across the world and cannot predict the work seen by the camera. Test a direct sum for
-   lists of independent leaves first. Compare dense-cell sampling against it only where
-   enough pixels hit dense cells. Check moving lights for flicker, bias and lost highlights.
-   Omitting the whole list at 2340e9d2d changed the image and selected a different shader.
-   Its 6.400 to 1.683 ms shade change is diagnostic only.
+### 2. Shadowless light lists and the MegaLights hybrid
+
+Two temporary M4 probes counted the front of opaque receivers on the moving pilot route at
+67%. Each sampled four frames, 1,646,209 pixel observations. The two common histograms
+matched on every frame. These are source-level counts in the instrumented shader.
+
+| Per receiver | Mean | Interpretation |
+|---|---:|---|
+| List entries | 19.78 | Estimate and fine walks share a list of lights and groups. 98.62% needed a second walk. |
+| Individual lights in the fine list | 6.24 | A group may still stand for other lights. |
+| Calls to light_lobes_of | 12.04 | Includes groups and the immediate irradiance rejection. |
+| Passed the irradiance check | 4.21 | 2.05 of these had zero final weight. |
+| Positive weighted terms | 2.15 | 99.60% of receivers had at most four. A term can be a group. |
+
+World averages hide the pilot's dense cells. List length alone also overstates useful work.
+48.81% of terms past the irradiance check had zero weight. They can still carry information
+about which children to visit. A positive group accounted for part of 11.14% of receivers.
+The compiler may already skip some math. Count changes do not predict milliseconds. Omitting
+the list at 2340e9d2d changed the shader and the image. Its 6.400 to 1.683 ms is diagnostic.
+
+1. **Zero weight.** In light_lists.slang test skipping the lobe evaluation when the final
+   scale is zero. Preserve the estimate, opening decision and child shares. Compare identical
+   images, generated shader, spills, grid plus shade and frame time. Discard a redundant branch.
+2. **Short lists.** Build a conservative flat list of actual light IDs for small overlaps.
+   Sum once per pixel with the existing cone, range, channel, projector and material response.
+   Avoid the estimate, parent stack and second walk. Generate from the tree at cell build.
+   Dropping group entries from the old list would lose some lights. Compare against exact
+   per-light reference and current grouping, including cell edges and all moving lights.
+3. **Dense hybrid.** Compare deterministic grouping against bounded sampling when a complete
+   flat sum gets expensive. Reuse the shadowed path's selection math in direct_grid.slang.
+   Keep dominant lights exact. Draw the remainder from disjoint IDs, with positive probability
+   for every potential contributor and inverse-probability weighting. Never sample both a
+   group and its children. Preserve the tree for overflow or incomplete coverage.
+4. **Cost and stability.** Sweep four and eight samples. Try sharing candidate IDs over 2×2
+   only for compatible receivers. Evaluate each pixel's own normal, material and attenuation.
+   Add no shadow ray for a shadowless lamp, lighting history, denoiser or author setting.
+   Measure the crossover including moving-grid build, memory and divergence on both GPUs.
+   Switch automatically by local work. Test stable sample IDs across motion and boundaries.
+   Reject unstable transitions or persistent grain.
+5. **Proof.** Extend render_many_lights_match_their_reference (1,024 lights) with moving
+   projectors, sparse and dense neighbours, bright specular, thin transmission and overflow.
+   Preserve existing bias, RMS and flicker limits without TAA. Check sequences with TAA for
+   seams, trails and missing highlights. Require the sampled path to beat the simpler option.
+
+Keep the moving world grid while its measured cost is small. Check coverage in nested views,
+off-screen GI, glass, fog and particles before sharing selection with secondary consumers.
+Isolate DDGI trace, hit lighting, relocation and contact reads. Test RTX contact and TAA bursts
+with repeated routes and a resource control. Compare event frequency and whole frames.
 
 ### 3. Surface materials, water and glass
 
 - Count actual glass shadow rays by side and presence of sun maps. With maps the ordinary
   front uses the atlas. The transmitted side may trace. The g1 trial changed the sun filter
   from four taps to one, removed ray code and shortened the light stack together. Isolate
-  the ray code with identical filtering and the original stack before assigning a saving.
+  a map-only front with identical filtering and the original stack before assigning a saving.
   Glass probe reuse at 2x2 is in the candidate. A front water layer remains untested.
 - Profile the heavy native cameras separately. M4 surface transparency alone costs 20.35 ms,
   10.21 at 67%. The pilot's 4.23 ms is a different budget. Split copies, mip generation,
   layer raster, decode, overflow, probes, through-light and specular before further fusion.
-- Test incidence at 2×2 with per-pixel normals, sky, foam and specular. Preserve thin glass,
-  underwater boundaries, reflection, absorption, smoke ordering, motion and composition masks.
-  Skip overflow only with proof. Compare a single front water sheet sharing opaque lighting
-  against general layers. Keep full layers when the scene needs them. No SSR.
-- Resolve costs about 6 ms at native M4. Test sparse texture feedback with convergence checks,
-  sparse layer storage, then simple versus layered material specialization before evaluation.
-  Lighting classification after resolve cannot recover material work. Compare pixel and quad
-  bins for derivative-heavy programs. Measure pipeline count, cold load and code size too.
-- Reopen the minimal G-buffer only with one material evaluation, including masked terrain,
-  blends, decals, skinning and motion. Test selective FP16 with precision and image checks.
-  Reject variants that shift cost to visibility, increase total traffic or erase simple paths.
+- Start with one visible front water sheet and prove coverage before skipping deeper layers.
+  Decode the surface once for lighting and transmission. Retain a scene copy where refraction
+  reads neighbours. Reuse opaque lighting functions. Keep the general path for overlaps and
+  medium crossings. Preserve per-pixel normals, sky, foam and specular, absorption, fog ordering,
+  motion and composition masks. Check above, below, swell, storm and layered glass. No SSR.
+- Resolve costs about 6 ms at native M4. Classify before evaluating expensive material code.
+  Feed visible material IDs into compact tile or quad lists. Avoid another fullscreen draw.
+  Preserve derivatives, thin coverage and texture requests. Keep existing feedback until an
+  alternative passes the small-surface test. Measure cold compilation and pipeline count.
+- Test minimal G-buffer storage with one material evaluation including terrain, blends, decals,
+  skinning and motion. Derive optional layer writes and reads from the same classification.
+  Compare traffic, time and peak memory across visibility, resolve and shade. Test selective
+  FP16 on local intermediates with range checks, leaving geometry and depth precise.
 
 ### 4. Fog, particles, foliage and geometry
 
 - Preserve the Medium fog win (native dive 10.24 to 3.07 ms). Measure active columns, history
-  reset frequency and far-grid occupancy. Compare compacted indirect lighting (3.2) to early
-  exits. Split sun visibility history from fast-changing terms if it improves motion.
-- Exercise dense particle volumes and sprites behind walls. Verify shared volume lighting,
-  shadowed lamps and temporal response with moving lights. The small fixture is insufficient.
+  reset frequency and far-grid occupancy. Verify the integrated work lists against early exits.
+  Split sun visibility history from fast-changing terms if it improves motion.
+- Test one traversal for shadowed and open lamp contributions, then a shared lit volume for
+  fog and particles. Check smoke behind walls, local shadow cost and moving lights.
+- Metal already refits deformable BLAS between scheduled rebuilds. Count new, refitted and
+  rebuilt poses before changing the policy. Compare build plus subsequent ray traversal and
+  check deformed bounds. The time of the entire pose marker is not an available saving.
 - Use Dreamscape meadow and tower at Medium. The earlier GPU changes were about -0.1% and -4%.
   Meadow p99 grew 1.895 ms across three pairs. Disabling grass kept 90.5% of its foliage shadow
   triangles. Attribute grass, swaying trees, terrain streaming, overdraw and alpha tests separately.
@@ -209,8 +265,8 @@ Keep shader variants and filtering fixed when attributing a cost to register pre
 
 ### 5. Frame graph, temporal reconstruction and presentation
 
-- Derive required targets, lifetimes and aliasing from actual view uses. Extend transient
-  ownership to glass where legal. Verify overflow, missing declarations, failure propagation,
+- Derive required targets, lifetimes and aliasing from actual view uses. Cull unused producers
+  before allocation. Verify overflow, missing declarations, failure propagation,
   allocation-free warmed frames, multiple views and validation. The old transient pool change
   (50.6 to 18.75 MiB) is a memory result. Keep Metal serial until a trace supports concurrency.
   Glass layers now take the transient heap from their declared uses; CPU placement at 965×603
@@ -218,6 +274,9 @@ Keep shader variants and filtering fixed when attributing a cost to register pre
 - Check shared motion, depth, exposure, jitter, reset, reactive and composition inputs for TAA,
   FSR and MetalFX. On failure display only completed output. Cover cuts, glass, moving water,
   fine wires, vegetation, UI and disocclusion. Isolate each history/filter change independently.
+- Enforce the floor in the controller as well as the benchmark. For automatic scaling, admit
+  less than 67% only if the source still covers a full 1080p image on a larger output.
+  Exercise resize and 900p, 1080p, 1440p and 4K. Log actual dimensions and present intervals.
 - Compare TAA, FSR and MetalFX at 67% or higher with matched output and quality.
   Include post placement, DOF and optional lens effects. Measure reconstruction plus the savings
   it enables. Check saved 720-line player overrides, resize, dynamic bounds and pacing on real
@@ -290,4 +349,5 @@ port and relative engine performance are outside what a static slice can demonst
    render check and the dev bench against main at close. Separate inherited failures by base.
 5. Before claiming sustained 60, verify paced standalone gameplay with GPU headroom (15 ms),
    frame p95 and p99 within 16.67 ms, actual present intervals and late bursts. Check thermal
-   stability under sustained load. Short captures qualify candidates only.
+   stability over at least ten minutes, including the final minutes separately. Count
+   missed refreshes and report the actual scale. Short captures qualify candidates only.

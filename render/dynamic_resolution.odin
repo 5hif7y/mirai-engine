@@ -22,6 +22,13 @@ Dynamic_Resolution :: struct {
 
 // The least share of a side of the targets a frame budget may come to.
 DYNAMIC_LEAST_MIN :: f32(0.25)
+// Of each side of the image a view of the window resolves to, the least share
+// dynamic resolution draws, whatever share of it the targets hold: a frame
+// budget never multiplies the render scale down past it.
+DYNAMIC_SHOWN_LEAST :: f32(0.67)
+// Pixels, the longer side first, that the drawn image of a larger view keeps
+// while it takes less than DYNAMIC_SHOWN_LEAST of what it is shown at.
+DYNAMIC_SHOWN_KEPT :: [2]f32{1920, 1080}
 // Of the budget, under what share of it the scale rises: the frames have room.
 DYNAMIC_RISE_UNDER :: f32(0.85)
 // What the scale rises toward: this share of the budget, short of its edge.
@@ -84,7 +91,7 @@ dynamic_resolution_active :: proc "contextless" (r: ^Renderer, frame: Frame_Desc
 @(private)
 dynamic_resolution_apply :: proc(r: ^Renderer, frame: Frame_Desc) {
 	active := dynamic_resolution_active(r, frame)
-	if active {r.dynamic_resolution = dynamic_resolution_next(r.dynamic_resolution, r.stats.gpu_ms, r.settings.frame_budget_ms, r.settings.dynamic_least)}
+	if active {r.dynamic_resolution = dynamic_resolution_next(r.dynamic_resolution, r.stats.gpu_ms, r.settings.frame_budget_ms, window_dynamic_least(r))}
 	scale := r.dynamic_resolution.scale if active && r.dynamic_resolution.scale > 0 else 1
 	views_draw_share(&r.main.targets, scale)
 	for &view in r.views[:r.view_count] {views_draw_share(&view.targets, scale)}
@@ -94,13 +101,44 @@ dynamic_resolution_apply :: proc(r: ^Renderer, frame: Frame_Desc) {
 @(private)
 views_draw_share :: proc "contextless" (t: ^Targets, scale: f32) {
 	if t.full_width == 0 || t.full_height == 0 {return}
-	t.width = clamp(render_extent(t.full_width, scale), 1, t.full_width)
-	t.height = clamp(render_extent(t.full_height, scale), 1, t.full_height)
+	t.width, t.height = drawn_extent(t.full_width, scale), drawn_extent(t.full_height, scale)
+}
+
+// What a side of `full` pixels of the targets draws at scale.
+@(private)
+drawn_extent :: proc "contextless" (full: u32, scale: f32) -> u32 {return clamp(render_extent(full, scale), 1, full)}
+
+// Of targets of `full` pixels that resolve to `shown`, the least share of
+// each side a frame budget draws: least (Settings.dynamic_least) or, when it
+// is more, DYNAMIC_SHOWN_LEAST of what is shown, lower only as far as the
+// image keeps DYNAMIC_SHOWN_KEPT; never past all of the targets, so a render
+// scale under it draws all of them.
+dynamic_resolution_least :: proc "contextless" (least: f32, full, shown: [2]u32) -> f32 {
+	least := clamp(least, DYNAMIC_LEAST_MIN, 1) if least == least else 1
+	if full.x == 0 || full.y == 0 || shown.x == 0 || shown.y == 0 {return least}
+	kept := DYNAMIC_SHOWN_KEPT
+	long, short := f32(max(shown.x, shown.y)), f32(min(shown.x, shown.y))
+	share := min(DYNAMIC_SHOWN_LEAST, max(kept.x / long, kept.y / short))
+	need := max(share * f32(shown.x) / f32(full.x), share * f32(shown.y) / f32(full.y))
+	return min(max(least, need), 1)
+}
+
+// The least share of their targets the views of the window draw together
+// under a frame budget: the most of those of each (dynamic_resolution_least).
+@(private)
+window_dynamic_least :: proc "contextless" (r: ^Renderer) -> f32 {
+	of :: proc "contextless" (r: ^Renderer, t: ^Targets) -> f32 {
+		return dynamic_resolution_least(r.settings.dynamic_least, {t.full_width, t.full_height}, {t.resolved_width, t.resolved_height})
+	}
+	if r.view_count == 0 {return of(r, &r.main.targets)}
+	least := f32(0)
+	for &view in r.views[:r.view_count] {least = max(least, of(r, &view.targets))}
+	return least
 }
 
 // Of the targets of a view, the least share of a side a frame of it may draw.
 @(private)
 view_scale_min :: proc "contextless" (r: ^Renderer, view: ^View_State) -> f32 {
 	if view == nil || view.texture != 0 || !r.settings.taa || !(r.settings.frame_budget_ms > 0) {return 1}
-	return clamp(r.settings.dynamic_least, DYNAMIC_LEAST_MIN, 1)
+	return window_dynamic_least(r)
 }

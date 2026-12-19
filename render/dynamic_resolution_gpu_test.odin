@@ -4,13 +4,13 @@ import "core:math"
 import "core:testing"
 import "mirai:rhi"
 
-// A view that draws half of each side of its targets (dynamic resolution)
+// A view that draws three quarters of each side of its targets (dynamic resolution)
 // makes the image a view of targets of that size makes: every pass that
 // reads by pixel, by UV of a screen target or by the size of the frame
 // before reads what was drawn, with each feature that has passes of its own.
 // The image before the resolve is compared pixel by pixel within the drawn
 // corner, the image shown by the mean of blocks of it, as the one is
-// resolved to twice the size of the other.
+// resolved to 4/3 of the size of the other.
 @(test)
 a_view_that_draws_a_share_of_its_targets_makes_the_image_of_targets_that_size :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -25,7 +25,7 @@ a_view_that_draws_a_share_of_its_targets_makes_the_image_of_targets_that_size ::
 		{"no shadows of the sun", proc(s: ^Settings) {s.sun_shadows = false}},
 	}
 	FULL :: [2]u32{128, 64}
-	DRAWN :: [2]u32{64, 32}
+	DRAWN :: [2]u32{96, 48}
 	FRAMES :: 48
 	Image :: struct {
 		display: []f16, // RGBA of the drawn corner, DRAWN
@@ -82,7 +82,7 @@ a_view_that_draws_a_share_of_its_targets_makes_the_image_of_targets_that_size ::
 		return sum / f64(w * h)
 	}
 	for c in cases {
-		shared, shared_ok := render_case(t, c, FULL, 0.5)
+		shared, shared_ok := render_case(t, c, FULL, 0.75)
 		if !shared_ok {return}
 		native, native_ok := render_case(t, c, DRAWN, 1)
 		if !native_ok {return}

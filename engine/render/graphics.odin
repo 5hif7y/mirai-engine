@@ -126,7 +126,8 @@ GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
 // Under dynamic resolution, of each side of what the render scale of the
 // preset the settings are at draws, the least share the views come to: a
 // higher preset keeps more of its pixels, as it asks for a faster GPU. Custom
-// settings take that of Medium.
+// settings take that of Medium. None draws under 67 % of each side of what the
+// views show, but to keep 1920x1080 (gpu.dynamic_resolution_least).
 GRAPHICS_DYNAMIC_LEAST :: [Graphics_Quality]f32{.Low=0.5,.Medium=0.6,.High=0.65,.Ultra=0.75,.Custom=0.6}
 // Of a frame of the cap, the time the GPU may take under dynamic resolution:
 // the rest is for what the CPU and the presentation take around it.

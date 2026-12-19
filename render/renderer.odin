@@ -53,7 +53,7 @@ Settings :: struct {
 	media:                Media_Quality, // the size of the cells of the media of a view (media_grid)
 	taa:                  bool,   // temporal anti-aliasing / upscaling to the window resolution
 	frame_budget_ms:      f32,    // the time on the GPU a frame of the window should take: past it the views draw less of their targets (dynamic_resolution.odin), while the image is resolved in time (taa). 0: they draw all of them
-	dynamic_least:        f32,    // under a frame budget, the least share of each side of their targets the views draw, DYNAMIC_LEAST_MIN to 1
+	dynamic_least:        f32,    // under a frame budget, the least share of each side of their targets the views draw, DYNAMIC_LEAST_MIN to 1; DYNAMIC_SHOWN_LEAST of what they are shown at is the least of all (dynamic_resolution_least)
 	lod_error_pixels:     f32,    // raster LOD switch threshold (0 = always full detail)
 	batch_min_pixels:     f32,    // an instance of a batch whose box is fewer pixels across is not rasterized, and fades out from twice that; rays still meet it. 0: every one is drawn
 	probe_spacing:        f32,    // metres between the probes of the first cascade; each next one doubles it
@@ -2615,7 +2615,7 @@ renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 	rendered = views_render_size(r.settings.resolution, shown, pixel_density(r), r.settings.render_scale)
 	if r.view_count > 1 && (t.width < t.full_width || t.height < t.full_height) {
 		scale := r.dynamic_resolution.scale
-		rendered = {render_extent(rendered.x, scale), render_extent(rendered.y, scale)}
+		rendered = {drawn_extent(rendered.x, scale), drawn_extent(rendered.y, scale)}
 	}
 	return
 }

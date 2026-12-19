@@ -97,30 +97,32 @@ the_drawn_share_of_the_targets_is_whole_pixels_within_them :: proc(t: ^testing.T
 }
 
 // Captures keep the controller but draw the whole target. A viewport and
-// split views use their own span, even when smaller than the drawable.
+// split views use their own span, even when smaller than the drawable, and
+// none draws under DYNAMIC_SHOWN_LEAST of what it shows, whatever the least.
 @(test)
 window_stats_report_the_pixels_drawn_of_the_targets :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
 	r.window_width, r.window_height = 1280, 720
 	r.settings = DEFAULT_SETTINGS
-	r.settings.resolution, r.settings.render_scale = 0, 0.67
+	r.settings.resolution, r.settings.render_scale = 0, 1
 	r.settings.frame_budget_ms, r.settings.dynamic_least = 15, 0.6
 	r.dynamic_resolution.scale = 0.6
-	r.main.targets = {output_width = 1280, output_height = 720, full_width = 857, full_height = 482}
+	r.main.targets = {output_width = 1280, output_height = 720, full_width = 1280, full_height = 720, resolved_width = 1280, resolved_height = 720}
 	for c in ([]struct {tiles: int, span, full, drawn: [2]u32}{
-		{0, {1280, 720}, {857, 482}, {514, 289}},
-		{1, {900, 570}, {603, 382}, {362, 229}},
-		{2, {900, 570}, {603, 382}, {362, 229}},
-		{2, {1280, 720}, {857, 482}, {514, 289}},
+		{0, {1280, 720}, {1280, 720}, {858, 482}},
+		{1, {900, 570}, {900, 570}, {603, 382}},
+		{2, {900, 570}, {900, 570}, {603, 382}},
+		{2, {1280, 720}, {1280, 720}, {858, 482}},
 	}) {
 		r.view_count, r.views_span = c.tiles, c.span
 		for &view in r.views[:c.tiles] {
 			width := c.span.x / u32(c.tiles)
+			full := render_extent(width, window_render_scale(r, f32(c.span.y)))
 			view.targets = {
 				output_width = width, output_height = c.span.y,
-				full_width = render_extent(width, window_render_scale(r, f32(c.span.y))),
-				full_height = c.full.y,
+				full_width = full, full_height = c.full.y,
+				resolved_width = width, resolved_height = c.span.y,
 			}
 		}
 		for offscreen in ([3]bool{false, true, false}) {
@@ -130,6 +132,74 @@ window_stats_report_the_pixels_drawn_of_the_targets :: proc(t: ^testing.T) {
 			testing.expectf(t, shown == c.span && rendered == want,
 				"%d tiles of %v, capture %v, drew %v, expected %v", c.tiles, shown, offscreen, rendered, want)
 		}
+	}
+}
+
+// Of what a view shows, a frame budget draws at least DYNAMIC_SHOWN_LEAST of
+// each side, under it only while the image keeps 1920x1080 along its sides,
+// and never more than the targets: a stricter least (Settings.dynamic_least)
+// wins, and targets a fixed resolution or render scale makes smaller draw all.
+@(test)
+the_dynamic_scale_keeps_its_share_of_what_is_shown :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:               string,
+		shown, full, drawn: [2]u32,
+		least:              f32,
+	}
+	cases := []Case {
+		{"Medium at 1440x900 draws all of its targets", {1440, 900}, {965, 603}, {965, 603}, 0.6},
+		{"Medium at 1080p", {1920, 1080}, {1286, 724}, {1286, 724}, 0.6},
+		{"native 1080p", {1920, 1080}, {1920, 1080}, {1286, 724}, 0.6},
+		{"High at 2560x1440", {2560, 1440}, {1971, 1109}, {1715, 965}, 0.65},
+		{"Medium at 2560x1440", {2560, 1440}, {1715, 965}, {1715, 965}, 0.6},
+		{"Medium at 4K keeps 1080p", {3840, 2160}, {2573, 1447}, {1920, 1080}, 0.6},
+		{"native 4K keeps its stricter least", {3840, 2160}, {3840, 2160}, {2304, 1296}, 0.6},
+		{"Ultra at 4K", {3840, 2160}, {3840, 2160}, {2880, 1620}, 0.75},
+		{"portrait 4K at Medium", {2160, 3840}, {1447, 2573}, {1080, 1920}, 0.6},
+		{"5K under the least keeps 1080p", {5120, 2880}, {5120, 2880}, {1920, 1080}, 0.25},
+		{"ultrawide keeps the share of its height", {3440, 1440}, {3440, 1440}, {2305, 965}, 0.25},
+		{"odd extents", {1366, 767}, {1366, 767}, {915, 514}, 0.5},
+		{"odd extents of a high density", {1001, 563}, {771, 434}, {671, 378}, 0.25},
+		{"540 lines fixed at 1080p", {1920, 1080}, {960, 540}, {960, 540}, 0.6},
+		{"Low at 1440x900", {1440, 900}, {720, 450}, {720, 450}, 0.5},
+		{"a least of 1", {3840, 2160}, {3840, 2160}, {3840, 2160}, 1},
+		{"no targets", {1920, 1080}, {0, 0}, {0, 0}, 0.6},
+	}
+	for c in cases {
+		least := dynamic_resolution_least(c.least, c.full, c.shown)
+		targets := Targets{full_width = c.full.x, full_height = c.full.y}
+		views_draw_share(&targets, least)
+		testing.expectf(t, least <= 1 && targets.width == c.drawn.x && targets.height == c.drawn.y,
+			"%s: %v drew %vx%v, expected %v", c.name, least, targets.width, targets.height, c.drawn)
+	}
+}
+
+// The window resized, or set to a fixed resolution, takes the least of its
+// new targets at once: the controller, what a pass reads as the least of
+// its view (target_scale_min) and what the views draw agree.
+@(test)
+the_dynamic_scale_follows_the_targets_of_the_window :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings = DEFAULT_SETTINGS
+	r.settings.frame_budget_ms, r.settings.dynamic_least = 15, 0.6
+	r.dynamic_resolution.scale = 0.6
+	steps := []struct {name: string, window, full, drawn: [2]u32} {
+		{"4K at Medium", {3840, 2160}, {2573, 1447}, {1920, 1080}},
+		{"1440x900 at Medium", {1440, 900}, {965, 603}, {965, 603}},
+		{"native 1440x900", {1440, 900}, {1440, 900}, {965, 603}},
+		{"720 lines fixed at 1440x900", {1440, 900}, {1152, 720}, {965, 603}},
+		{"540 lines fixed at 1080p", {1920, 1080}, {960, 540}, {960, 540}},
+	}
+	for step in steps {
+		r.window_width, r.window_height = step.window.x, step.window.y
+		r.main.targets = {output_width = step.window.x, output_height = step.window.y, full_width = step.full.x, full_height = step.full.y, resolved_width = step.window.x, resolved_height = step.window.y}
+		r.dynamic_resolution.scale = min(r.dynamic_resolution.scale, 0.6)
+		dynamic_resolution_apply(r, {})
+		rendered, _ := renderer_window_views(r)
+		least := view_scale_min(r, &r.main)
+		testing.expectf(t, rendered == step.drawn && r.dynamic_resolution.scale == least, "%s: drew %v at %v, least %v", step.name, rendered, r.dynamic_resolution.scale, least)
+		testing.expectf(t, drawn_extent(step.full.x, least) == step.drawn.x && drawn_extent(step.full.y, least) == step.drawn.y, "%s: least %v", step.name, least)
 	}
 }
 

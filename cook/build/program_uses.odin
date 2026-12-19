@@ -185,7 +185,7 @@ Uses_Values :: struct {
 
 // What a material is drawn as by its values: a decal is a decal; one the
 // renderer draws as glass (abi.material_features: transmissive, opaque or
-// blended) is glass; another blended or additive one is a blend.
+// blended, and blended) is glass; an additive one is a blend.
 @(private="file")
 drawn_as :: proc(info:asset.Material_Info) -> abi.Program_Uses {
     if info.alpha_mode==.Decal {return {.Decal}}

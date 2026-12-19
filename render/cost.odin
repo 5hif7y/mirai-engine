@@ -175,9 +175,8 @@ translucent_no_rays :: proc "contextless" (local: bool, sun: f32, levels: u32) -
 // frame has no shadowless lights, and quiet off a program's feedback turn.
 // Where the layers draw the lit blends (Renderer.blends_forward false), the
 // forward blends are additive and take the stage itself, which sends their
-// emission alone, and what lies past the layers the variant lit alone, made
-// when a frame first needs it: until then they send their emission alone,
-// and those of a program are drawn as their rows until its own is made.
+// emission alone, and what lies past the layers takes Glass_Overflow, made
+// with the glass; counting, the variant lit of the stage that counts.
 @(private)
 translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]Translucent_Stage) {
 	r := p.r
@@ -202,7 +201,7 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]T
 		filter := &r.pipelines[.Glass_Filter]
 		stages[0] = {filter, filter, filter}
 		if r.blends_forward {stages[1] = spared(r, id, p.glass_material_layers, fewer)} else {
-			lit := pipeline_of(r, id, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT})
+			lit := pipeline_of(r, id, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow)
 			stages[1] = {lit, lit, lit}
 		}
 	}

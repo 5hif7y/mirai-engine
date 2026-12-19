@@ -352,6 +352,7 @@ Pipeline_Id :: enum {
 	Decal_Draws, Decal, Decal_Emissive, // the decals of the scene (decals.odin): their draws, and their pass without and with the emission target
 	Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // the cull of the maps of the shadows by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
 	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Points, Glass_Levels, Glass_Inside, Translucent_Draws,
+	Glass_Overflow, // what lies past the glass layers, lit, where the layers draw the lit blends (translucent.frag with lit)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
@@ -1245,9 +1246,9 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	graphics(list, r, .Glass_Filter, translucent)
 	translucent.vertex, translucent.vertex_constants = &r.shader_codes[.Translucent_Vert], {}
 	// Where the layers draw the lit blends, the stage itself sends emission
-	// alone (the additive blends), and what lies past the layers takes the
-	// variant lit when a frame first needs it (translucent_forward_pipelines):
-	// a program compiles no lighting for its blends until then.
+	// alone (the additive blends), and what lies past the layers is lit with
+	// the glass (Glass_Overflow): a program compiles no lighting for its
+	// additive blends.
 	drawn := rhi.Shader_Constants{TRANSLUCENT_FRAG_BLENDS} if blends else {TRANSLUCENT_FRAG_LIT}
 	for counting in ([]bool{false, true}) {
 		shaders := [2]Shader_Id{.Translucent_Frag, .Translucent_Hw_Frag}
@@ -1257,6 +1258,12 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 			// Overflow glass emits zero alpha, so this adds its light too.
 			translucent.blend = {0 = .Premultiplied, 1 = .Additive}
 			graphics(list, r, .Translucent_Cost if counting else .Translucent, translucent, rays = rays, required = !counting)
+			if blends && !counting {
+				overflow := translucent
+				overflow.fragment_constants += {TRANSLUCENT_FRAG_LIT}
+				overflow.name = "glass overflow"
+				graphics(list, r, .Glass_Overflow, overflow, rays = rays)
+			}
 		}
 	}
 	compute(list, r, .Decal_Draws, .Decal_Draws_Comp)
@@ -1760,7 +1767,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Points, .Glass_Levels, .Glass_Inside:
+	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Points, .Glass_Levels, .Glass_Inside, .Glass_Overflow:
 		return .Glass, true
 	case .Decal_Draws, .Decal, .Decal_Emissive:
 		return .Decals, true

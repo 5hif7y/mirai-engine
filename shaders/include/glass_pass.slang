@@ -11,7 +11,7 @@
 #include "media_grid.slang"
 #include "solid_cuts.slang"
 
-// light_budget: lights of a point of the layer (glass_light.comp);
+// light_budget: lights of a point of the layer (glass_points.comp);
 // max_distance: the farthest the view goes; snapshot: the dispatch copies the
 // scene (glass.comp); medium: the instance plus one of the solid the camera
 // may be in, 0 none, and medium_row the row of its material. deeper: a
@@ -51,7 +51,20 @@ Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, flo
     return g;
 }
 
-#ifndef GLASS_LIGHT
+#ifdef GLASS_LIGHT
+// The points of the light of a layer around it (glass_points.comp): one for
+// each 2x2 pixels, at the first of them in this order the layer lights.
+int2 glass_points_size() { return (int2(frame.resolution) + 1) / 2; }
+int2 glass_point_pixel(uint i) { return int2(int(i & 1u), int(i >> 1u)); }
+// Where the layer has a surface glass_light.comp lights: the back faces of the
+// solid the camera is in are lit by glass_leave.
+bool glass_lit_at(int2 p) {
+    return layer_depth.Load(int3(p, 0)).r > 0.0 && (gbuffer_bits_unpack(layer_normal.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) == 0u;
+}
+// What a point holds its light over, as the opaque points do theirs
+// (filter_light of direct_filter.comp), and what it lets through diffusely.
+float3 glass_point_reflectance(Shading s) { return max(s.diffuse + specular_albedo(s) + s.transmit, float3(0.02)); }
+#else
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> scene : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);          // everything behind the layer, lit
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);        // the opaque scene
 

@@ -1,9 +1,5 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
-// lists: the lights without shadows from the lists of the screen tiles
-// (Scene_State.tile_lists), not from those of the cells of the grid of the lights.
-//! variant lists MIRAI_LIGHT_LISTS=1
-//! variant lists_hw MIRAI_LIGHT_LISTS=1 MIRAI_HW_RT=1
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
@@ -25,17 +21,16 @@
 // light, as its normal and its material take it, by the part of the sun that
 // got there: its shape is that of the pixels, not of the points. Then the
 // lights that cast no shadows as they are, from the list of its cell of the
-// grid of the lights, or of its tile (light_lists.slang), with those the GPU
-// wrote, those of extensions each through its ray, and the other side of a
-// surface that lets light through: the sun by what its points or the maps of
-// the sun say of the side of it that faces the sun, which hold no color of
-// what it crosses; the local lights and those of extensions come with the
-// points (direct_thin), and those without shadows from the same list, or from
-// a walk of the tree for the list of a tile, which holds the normals of the
-// tile alone. It traces no ray. With MIRAI_BACK_PIXELS, the sun by its ray
-// where the view drew no maps or params.mapped is 0u, and the other lights
-// each by its own ray (direct_lighting). It also leaves 1 where a sample met
-// what changed, for TAA. Of a pixel with a subsurface it leaves the light of the share its base
+// grid of the lights (light_lists.slang), with those the GPU wrote, those of
+// extensions each through its ray, and the other side of a surface that lets
+// light through: the sun by what its points or the maps of the sun say of the
+// side of it that faces the sun, which hold no color of what it crosses; the
+// local lights and those of extensions come with the points (direct_thin), and
+// those without shadows from the same list, which holds every normal of the
+// cell. It traces no ray. With MIRAI_BACK_PIXELS, the sun by its ray where the
+// view drew no maps or params.mapped is 0u, and the other lights each by its
+// own ray (direct_lighting). It also leaves 1 where a sample met what changed,
+// for TAA. Of a pixel with a subsurface it leaves the light of the share its base
 // does not spread, and apart the light a white Lambert reflector there takes
 // (shading_lambert), which subsurface.comp spreads.
 #define GBUFFER_ALBEDO SLOT_PASS3
@@ -176,12 +171,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
     }
     bool through = !MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s);
     if (!MIRAI_NO_LIGHT_LISTS && shadowless_lights_any()) {
-#ifdef MIRAI_LIGHT_LISTS
-        Tile_List list;
-        list.block = light_list_of_pixel(p, depth_distance(depth));
-#else
-        Grid_List list = grid_lights(pixel.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
-#endif
+        uint list = grid_lights(pixel.position, float4(params.grid_origin, params.grid_cell), params.grid_size);
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.
         uint walks = 1u | (scatter ? 2u : 0u) | (through && !MIRAI_BACK_PIXELS ? 4u : 0u);
@@ -189,14 +179,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
         for (uint walk = 0u; walk < 3u; walk++) {
             if ((walks & (1u << walk)) == 0u) continue;
             Shading lit = walk == 0u ? s : walk == 1u ? shading_lambert(s) : shading_back(s);
-#ifdef MIRAI_LIGHT_LISTS
-            // The list of a tile holds the normals of the tile alone.
-            Tile_List from = list;
-            if (walk == 2u) from.block = int2(-1);
-            float3 listed = light_list_lighting(lit, known, from);
-#else
             float3 listed = grid_lights_lighting(lit, known, list);
-#endif
             if (walk == 1u) lambert += listed;
             else light += listed;
         }

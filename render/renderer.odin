@@ -320,7 +320,7 @@ Stats :: struct {
 	generated:         bool, // the frame drew an image the window shows before its own (frame generation)
 	shadow:                 Shadow_Stats, // of the frame two frames ago: what the maps of its views drew
 	shadow_rows:            [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats, // and of them what each level of the sun drew in the last view that drew maps
-	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of its last view
+	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of the cells of the grid
 	ui_vertices_dropped:    u32, // of the last frame: UI vertices beyond the capacity
 	ui_shapes_dropped:      u32,
 	ui_layers_dropped:      u32,
@@ -340,7 +340,7 @@ Pipeline_Id :: enum {
 	Cull_Cost, Raster_Vertices_Cost, Raster_Vertices_Shadow_Cost, Shadow_Clusters_Cost,
 	Cost_Pixels, Translucent_Cost,
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
-	Light_Lists, // the lists of the lights without shadows of the tiles of a view, or without Scene_State.tile_lists only their classes (light_lists.comp)
+	Direct_Classify, // the classes of the tiles of the pixels of a view for direct_filter (direct_classify.comp)
 	Dynamic_Lights, // the grid of the lights extensions write on the GPU (dynamic_lights.comp)
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
@@ -442,7 +442,6 @@ Frame_Targets :: struct {
 		direct_sun_points:       rhi.Texture, // the same of the part of the sun
 		direct_spread:           rhi.Texture, // those parts spread along the rows (direct_spread.comp)
 		direct_marks:            rhi.Texture, // 1 where a sample of the direct light met what changed, for TAA
-		light_lists:             rhi.Texture, // the lists of the lights without shadows of the tiles of the view, made with the first of them (light_lists.odin)
 	},
 }
 
@@ -852,7 +851,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.device = device
 	r.allocator = desc.allocator if desc.allocator.procedure != nil else context.allocator
 	scene_ready := scene_init(r)
-	r.scene.tile_lists = os.get_env("MIRAI_LIGHT_LISTS", context.temp_allocator) == "1"
 	r.scene.pages.jobs = desc.jobs
 	r.profile = desc.profile
 	r.contact_split = os.get_env("MIRAI_CONTACT_POINTS", context.temp_allocator) == "0"
@@ -1118,18 +1116,14 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Light_Grid_Count, .Light_Grid_Comp)
 	compute(list, r, .Light_Grid_Fill, .Light_Grid_Fill_Comp)
 	compute(list, r, .Light_Grid_Weights, .Light_Grid_Weights_Comp)
-	compute(list, r, .Light_Lists, .Light_Lists_Comp if r.scene.tile_lists else .Light_Lists_Classify_Comp)
+	compute(list, r, .Direct_Classify, .Direct_Classify_Comp)
 	compute(list, r, .Dynamic_Lights, .Dynamic_Lights_Comp)
 	compute(list, r, .Direct_Maps, .Direct_Maps_Comp)
 	compute(list, r, .Direct_Rays, .Direct_Rays_Comp, .Software)
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)
 	compute(list, r, .Direct_Points, .Direct_Points_Comp)
 	compute(list, r, .Direct_Spread, .Direct_Spread_Comp)
-	if r.scene.tile_lists {
-		traced(list, r, .Direct_Filter, .Direct_Filter_Lists_Comp, .Direct_Filter_Lists_Hw_Comp)
-	} else {
-		traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
-	}
+	traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
 	traced(list, r, .Ddgi_Trace, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp)
 	traced(list, r, .Ddgi_Light, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp)
 	traced(list, r, .Ground_Bake, .Ground_Bake_Comp, .Ground_Bake_Hw_Comp)
@@ -1158,7 +1152,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Air_Aerial, .Air_Aerial_Comp)
 	compute(list, r, .Glass_Levels, .Glass_Levels_Comp)
 	compute(list, r, .Translucent_Draws, .Translucent_Draws_Comp)
-	compute(list, r, .Translucent_Draws, .Translucent_Draws_Comp, constants = {TRANSLUCENT_DRAWS_COMP_CELLS})
 	compute(list, r, .Points, .Points_Comp)
 	compute(list, r, .Skin, .Skin_Comp)
 	compute(list, r, .Pose_Bounds, .Pose_Bounds_Comp)

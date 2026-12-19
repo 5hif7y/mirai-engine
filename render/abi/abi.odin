@@ -49,7 +49,7 @@ SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
-// The lists of the lights that cast no shadows of the view (render/light_lists.odin).
+// The lists of the lights that cast no shadows of the cells of the grid of the lights (render/light_grid.odin).
 SLOT_LIGHT_LISTS      :: 36
 // Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
 SLOT_REST             :: 37
@@ -222,23 +222,17 @@ LIGHT_TREE_DEPTH           :: 48
 LIGHT_CUT_MAX              :: 32
 // The rows of the grid of the lights a light keeps for a pixel to weigh it by.
 LIGHT_WEIGHT_ROWS          :: 2
-// The lists of the lights that cast no shadows (render/light_lists.odin): the
-// pixels a side of a screen tile, which are the texels across the block of a
-// list, and the words of a list, its count and its entries, a texel each.
-LIGHT_LIST_TILE            :: 8
-LIGHT_LIST_WORDS           :: 128
-// The lists of the cells of the grid of the lights (render/light_grid.odin):
-// words a texel each, LIGHT_GRID_LIST_WIDTH a row; the first
+// The lists of the lights that cast no shadows of the cells of the grid of
+// the lights (render/light_grid.odin): the most words a list takes, its count
+// and its entries; words a texel each, LIGHT_GRID_LIST_WIDTH a row; the first
 // LIGHT_GRID_LIST_HEADERS hold the empty list and that of a cell whose points
 // walk the tree, then a word for each cell names the first of its list.
+LIGHT_LIST_WORDS           :: 128
 LIGHT_GRID_LIST_WIDTH      :: 4096
 LIGHT_GRID_LIST_HEADERS    :: 2
 // The lights an extension writes on the GPU each frame (frame_dynamic_lights):
-// at most this many, after a header in the tail of the buffer of the lights,
-// and an entry of a list that names one of them has LIGHT_ENTRY_DYNAMIC and
-// its index below.
+// at most this many, after a header in the tail of the buffer of the lights.
 DYNAMIC_LIGHTS_MAX         :: 512
-LIGHT_ENTRY_DYNAMIC        :: u32(1) << 31
 // The grid of those lights (dynamic_lights.comp): the buckets its cells hash
 // to, the most cells a light takes, and the words of a grid: the buckets, an
 // entry for each cell of each light, a sphere of four words for each light,
@@ -249,15 +243,6 @@ DYNAMIC_LIGHT_BUCKETS      :: 8192
 DYNAMIC_LIGHT_CELLS        :: 27
 DYNAMIC_LIGHT_GRID_WORDS   :: DYNAMIC_LIGHT_BUCKETS + DYNAMIC_LIGHTS_MAX * (DYNAMIC_LIGHT_CELLS + 4) + 2
 DYNAMIC_LIGHT_GRID_LIGHTS  :: (1 + 2 * DYNAMIC_LIGHT_GRID_WORDS + 19) / 20
-// The lights of the blended instances a view draws (translucent_draws.comp):
-// the blocks of their lists across the texture of those lists, a block as a
-// list of a tile takes, and the words of the nodes of the lights with shadows
-// each keeps for its points, their count first. One whose box reaches more
-// than a list holds is split into cells, at most TRANSLUCENT_CELL_SPLIT along
-// its longest side, with lists of the TRANSLUCENT_CELLS a view keeps for them.
-TRANSLUCENT_LIST_COLUMNS   :: 128
-TRANSLUCENT_CELL_SPLIT     :: 4
-TRANSLUCENT_CELLS          :: 4096
 
 // The tiles of the direct light of a view (render/frame.odin pass_direct)
 // while it draws maps: direct_maps.comp lists the tiles of DIRECT_TILE points
@@ -273,8 +258,8 @@ DIRECT_SPREAD_RUN          :: 64
 DIRECT_TILES_SAMPLES       :: 0
 DIRECT_TILES_RAYS          :: 3
 DIRECT_TILES_SPREAD        :: 6
-// After spread, light_lists reuses the regions for two full-resolution lists
-// growing from opposite ends. Each pixel tile belongs to exactly one list.
+// After spread, direct_classify reuses the regions for two full-resolution
+// lists growing from opposite ends. Each pixel tile belongs to exactly one list.
 DIRECT_TILES_SIMPLE        :: 9
 DIRECT_TILES_LAYERED       :: 12
 DIRECT_TILES_HEADER        :: 15

@@ -3,10 +3,10 @@
 //! variant weights MIRAI_LIGHT_GRID_WEIGHTS=1
 // Count and reserve the rows of each wave, then fill the lists. Only dense
 // cells draw from an alias table (Vose). The weights pass initializes the
-// allocation cursor after the records of the lights. With params.words, each
-// cell also lists the lights that cast no shadows that may reach some point
-// of its box, with any normal (light_cells.slang), into out_lists: counted
-// and placed with the rows, written with the entries.
+// allocation cursor after the records of the lights. Each cell also lists
+// the lights that cast no shadows that may reach some point of its box, with
+// any normal (light_cells.slang), into out_lists: counted and placed with the
+// rows, written with the entries.
 #define LIGHT_LISTS_WRITTEN
 #include "scene.slang"
 #include "lighting.slang"
@@ -19,7 +19,7 @@
 // along each axis, x first; cells: all of them; lights: all of them, whose
 // records come before the entries; grow: 1 for a cell to take the lights
 // that reach it grown by half a cell to each side; rows: of the buffer;
-// words: of out_lists the lists may take, 0 for none.
+// words: of out_lists the lists may take.
 struct Params_Block { float3 origin; float cell; uint3 size; uint cells; uint lights; uint grow; uint rows; uint words; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // A row for each cell, the row of its first entry, how many there are in its
@@ -33,7 +33,7 @@ struct Params_Block { float3 origin; float cell; uint3 size; uint cells; uint li
 // them, and a point their light does not reach draws from it as if they were
 // not there (direct_grid.slang).
 // In .y of the cursor, the words of out_lists placed after the cells; after
-// it a row of what the lists hold (Light_List_Stats of render/light_lists.odin):
+// it a row of what the lists hold (Light_List_Stats of render/light_grid.odin):
 // the cells with one, their entries, the cells that walk and the longest.
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 // The lists of the lights that cast no shadows of the cells (light_lists.slang).
@@ -65,7 +65,7 @@ bool grid_cell_list<O : ILight_List_Out>(O list, float3 low, out uint count) {
     cell.normal_high = float3(1.0);
     cell.middle = 0.5 * (cell.low + cell.high);
     cell.radius = 0.5 * length(cell.high - cell.low);
-    return cell_list(list, false, count);
+    return cell_list(list, count);
 }
 
 #if defined(MIRAI_LIGHT_GRID_WEIGHTS)
@@ -77,10 +77,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     if (light == 0u) {
         light_grid[light_cursor()] = uint4(light_cursor() + 2u, 0u, 0u, 0u);
         light_grid[light_cursor() + 1u] = uint4(0u);
-        if (params.words != 0u) {
-            out_lists[light_grid_texel(LIGHT_GRID_LIST_EMPTY)] = 0u;
-            out_lists[light_grid_texel(LIGHT_GRID_LIST_WALK)] = LIGHT_LIST_WALK;
-        }
+        out_lists[light_grid_texel(LIGHT_GRID_LIST_EMPTY)] = 0u;
+        out_lists[light_grid_texel(LIGHT_GRID_LIST_WALK)] = LIGHT_LIST_WALK;
     }
     uint4 center, shape;
     light_weight_rows(lights[light], center, shape);
@@ -190,15 +188,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 low = params.origin + float3(place) * params.cell;
     float total;
 #ifdef MIRAI_LIGHT_GRID_FILL
-    if (params.words != 0u) {
-        uint start = out_lists[light_grid_texel(grid_header(cell))];
-        if (start >= grid_header(params.cells)) {
-            Grid_Out list;
-            list.first = start;
-            list.end = params.words;
-            uint listed;
-            grid_cell_list(list, low, listed);
-        }
+    uint start = out_lists[light_grid_texel(grid_header(cell))];
+    if (start >= grid_header(params.cells)) {
+        Grid_Out list;
+        list.first = start;
+        list.end = params.words;
+        uint listed;
+        grid_cell_list(list, low, listed);
     }
     uint4 row = light_grid[cell];
     if (row.y == 0u) return;
@@ -262,7 +258,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint base = 0u;
     if (WaveIsFirstLane() && rows != 0u) InterlockedAdd(light_grid[light_cursor()].x, rows, base);
     light_grid[cell] = uint4(WaveReadLaneFirst(base) + WavePrefixSum(count), count, 0u, 0u);
-    if (params.words == 0u) return;
     // A list of n entries takes n + 1 words; one that does not fit what a
     // list holds, or the words left, walks.
     Light_List_Count counted;

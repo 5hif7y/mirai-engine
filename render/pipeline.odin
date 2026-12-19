@@ -264,7 +264,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 		writes(pass, .Depth, .Motion, .Display, .Reactive, .Composition, .Glass, .Water_Depth, .Glass_Dispatch, .Glass_Points)
 	case .Resolve:
 		reads(pass, .Display, .Motion, .Opaque_Depth)
-		optional(pass, .Reactive, .Composition, .Change, .Glass, .Water_Depth)
+		optional(pass, .Reactive, .Composition, .Change, .Water_Depth)
 		use(pass, .Taa, .Read, previous = true, optional = true)
 		writes(pass, .Taa)
 	case .Output:

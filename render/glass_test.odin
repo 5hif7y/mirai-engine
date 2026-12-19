@@ -1114,9 +1114,8 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 }
 
 // Each stage of a frame with two layers of glass, a medium, sun shadows and
-// the temporal resolve reaches only what it declares (uses.odin); a contract
-// without one of those uses, as each stage had before it declared them, is
-// told by the error of the frame.
+// the temporal resolve reaches only what it declares. An omitted use must
+// reject the frame, and restoring the declaration must allow the next one.
 @(test)
 glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
 	when !USES_CHECKED {return}
@@ -1149,8 +1148,11 @@ glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Lit, .Glass, "stage Lit writes Glass"},
 		{.Transparency, .Media, "stage Transparency reads Media"},
 		{.Resolve, .Change, "stage Resolve reads Change"},
-		{.Resolve, .Glass, "stage Resolve reads Glass"},
+		{.Resolve, .Water_Depth, "stage Resolve reads Water_Depth"},
+		{.Resolve, .Motion, "stage Resolve reads Motion"},
+		{.Resolve, .Composition, "stage Resolve reads Composition"},
 		{.Output, .Taa, "stage Output reads Taa"},
+		{.Output, .None, ""},
 	}
 	plan := plan_find(r, r.standard_pipelines[.Full])
 	for c in cases {
@@ -1164,18 +1166,16 @@ glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
 			count += 1
 		}
 		pass.use_count = count
-		error: string
 		for _ in 0 ..< 3 {
 			frame_node(r, {stage = .Lit, name = "media", uses = {{resource = .Media, access = .Write}}, record = media})
-			testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
-			if error == "" {error = strings.clone(r.error, context.temp_allocator)}
+			ok := fixture_frame(&f, {camera = camera})
+			if c.error == "" {
+				testing.expectf(t, ok && r.error == "", "%v as declared: %s", c.stage, r.error)
+			} else {
+				testing.expectf(t, !ok && strings.has_prefix(r.error, c.error), "%v without %v: %q", c.stage, c.without, r.error)
+			}
 		}
 		pass^ = kept
-		if c.error == "" {
-			testing.expectf(t, error == "", "%v as declared: %s", c.stage, error)
-		} else {
-			testing.expectf(t, strings.has_prefix(error, c.error), "%v without %v: %q", c.stage, c.without, error)
-		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

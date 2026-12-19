@@ -22,11 +22,12 @@
 // (Particle_Info.emission_mode), as it shows its color. The media of the view
 // between it and the eye take what it sends and add what they scatter over
 // what it covers, as over the opaque scene behind.
-// A lit one shaded where it is drawn (particle_shaded) takes the sun by the
-// normal of its fragment, mapped by its material or given by its program,
-// and by the layers of its material: through one with diffuse transmission
-// the sun behind it shines (backlit smoke); a stylized one takes the light
-// around it by its shade.
+// A lit one shaded where it is drawn (particle_shaded) takes the sun and the
+// local lights by the normal of its fragment, those with shadows by what of
+// them reaches its centre (particle_lamps_seen), mapped by its material or
+// given by its program, and by the layers of its material: through one with
+// diffuse transmission the sun behind it shines (backlit smoke); a stylized
+// one takes the light around it by its shade.
 #define MATERIAL_RASTER
 #define MIRAI_NO_INSTANCES
 #define MIRAI_NO_SHADOW_RAYS
@@ -144,10 +145,12 @@ Stage_Output main(Particle_Varyings input) {
                 radiance += sun_radiance(s, input.light.w);
                 if (shading_transmits(s)) radiance += sun_radiance(shading_back(s), input.light.w);
             }
-            radiance += local_lighting(s, 0.0) + shadowless_lighting(s, 0.0);
+            // The lights with shadows by the share their rays found reaches the particle.
+            float lamps = input.blend_depth_life.w;
+            radiance += local_lighting(s, 0.0) * lamps + shadowless_lighting(s, 0.0);
             if (shading_transmits(s)) {
                 Shading back = shading_back(s);
-                radiance += local_lighting(back, 0.0) + shadowless_lighting(back, 0.0);
+                radiance += local_lighting(back, 0.0) * lamps + shadowless_lighting(back, 0.0);
             }
             Indirect ambient = indirect_make(around, around, 1.0);
             ambient.back_irradiance = around;

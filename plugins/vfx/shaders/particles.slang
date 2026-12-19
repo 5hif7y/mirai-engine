@@ -21,6 +21,7 @@
 //! mirai constant TRAILS_PER_SECOND uint ../runtime/gpu.odin
 //! mirai constant MESH_CHOICE_SHIFT uint ../runtime/gpu.odin
 //! mirai constant SUN_SHIFT uint ../runtime/gpu.odin
+//! mirai constant LAMPS_SHIFT uint ../runtime/gpu.odin
 //! mirai constant PARTICLE_MESHES uint ../runtime/effect/effect.odin
 // Particles: the pool, the emitters and what the passes share. Layouts are
 // those of gpu.odin of the vfx plugin (sizes asserted there).
@@ -37,7 +38,7 @@ struct Particle {
     uint color;                     // rgba8 of the square root of the linear color
     uint light;                     // rgb with a shared exponent: the light it receives
     uint emitter;                   // slot
-    uint flags;                     // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment it starts; at SUN_SHIFT, the sun reaches a lit Mesh particle; above RIBBON_SHIFT, the ribbon it joins
+    uint flags;                     // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment it starts; at SUN_SHIFT, the sun reaches a lit Mesh particle; from LAMPS_SHIFT, what of the lights with shadows does not; above RIBBON_SHIFT, the ribbon it joins
 };
 
 #define PARTICLE_SPAWNS 8u
@@ -905,6 +906,14 @@ bool particle_light_due(uint index, Particle p) {
     return (p.flags & 1u) == 0u || ((index + frame.frame_index) & 1u) == 0u;
 }
 
+// Of the light of the lights with shadows that reach a lit particle shaded
+// by its normal, the share their rays find reaches its centre
+// (particle_light.comp): particle_sprite.frag weighs what it takes of them
+// per fragment by it, as the fog weighs them by the rays at fewer points.
+#define PARTICLE_LAMPS_MASK 7u
+float particle_lamps_seen(Particle p) { return 1.0 - float((p.flags >> LAMPS_SHIFT) & PARTICLE_LAMPS_MASK) / float(PARTICLE_LAMPS_MASK); }
+uint particle_lamps_pack(float seen) { return uint(round(saturate(1.0 - seen) * float(PARTICLE_LAMPS_MASK))) << LAMPS_SHIFT; }
+
 // Whether a lit particle shades directional sun and local lights per fragment
 // by its surface normal (SUN_SHIFT, particle_sprite.frag) instead of at its
 // centre as an omnidirectional puff: meshes, ribbons, beams and horizontal
@@ -934,7 +943,7 @@ struct Particle_Varyings {
     [[vk::location(0)]] float4 color : TEXCOORD0;
     [[vk::location(1)]] float4 light : TEXCOORD1;   // w: the share of the sun the fragment shades by its normal (particle_shaded)
     [[vk::location(2)]] float4 uv : TEXCOORD2;      // two frames of the flipbook, or the uv sets of a mesh
-    [[vk::location(3)]] float3 blend_depth_life : TEXCOORD3; // between the frames, the view depth, and the share of its life the particle lived
+    [[vk::location(3)]] float4 blend_depth_life : TEXCOORD3; // between the frames, the view depth, the share of its life the particle lived, and of the lights with shadows the share that reaches it (particle_lamps_seen)
     [[vk::location(4)]] nointerpolation float4 particle : TEXCOORD4; // its seed, random value, radius, and of what it draws the share it covers
     [[vk::location(5)]] float3 world : TEXCOORD5;
     [[vk::location(6)]] nointerpolation float4 data0 : TEXCOORD6; // what the particle gives its material

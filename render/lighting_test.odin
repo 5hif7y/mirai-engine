@@ -5,17 +5,21 @@ import "core:testing"
 import "mirai:rhi"
 
 @(test)
-glass_points_read_light_lists_and_keep_shadow_rays :: proc(t: ^testing.T) {
-	for code in ([2]^rhi.Shader_Code{&SHADERS[.Glass_Points_Comp], &SHADERS[.Glass_Points_Hw_Comp]}) {
+glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^testing.T) {
+	for id in ([]Shader_Id{.Glass_Points_Comp, .Glass_Points_Hw_Comp, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp}) {
+		code := &SHADERS[id]
 		reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
 			if b.kind != .Texture_Table {reads += {int(b.slot)}}
 		}
-		testing.expectf(t, SLOT_LIGHT_LISTS in reads && SLOT_PASS5 not_in reads,
-			"%s reads the lists without the per-pixel sun atlas", code.name)
+		testing.expectf(t, SLOT_LIGHT_LISTS in reads, "%s reads the shadowless list", code.name)
 		testing.expect(t, SLOT_LIGHT_TREE in reads && SLOT_LIGHTS in reads)
 		testing.expect(t, SLOT_TLAS in reads || SLOT_TLAS_NODES in reads)
-		testing.expect(t, SLOT_PROBES in reads && SLOT_LAYERS in reads)
+		testing.expect(t, SLOT_PROBES in reads)
+		if id == .Glass_Points_Comp || id == .Glass_Points_Hw_Comp {
+			testing.expectf(t, SLOT_LAYERS in reads && SLOT_PASS5 not_in reads,
+				"%s reads the layers without the per-pixel sun atlas", code.name)
+		}
 		testing.expect(t, rhi.pipeline_bindings(code) <= rhi.MAX_PIPELINE_BINDINGS)
 	}
 }

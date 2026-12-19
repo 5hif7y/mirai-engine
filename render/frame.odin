@@ -2099,6 +2099,7 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 		warm := r.gi_warm_spread > 0
 		if warm {r.gi_warm_spread -= 1}
 		if p.use_probes && g.valid {
+			light_grid_record(r, cmd)
 			rhi.cmd_timestamp(cmd, "ddgi")
 			if !ddgi_focus_views(p) || !ddgi_update(p, warm) {return false}
 			ddgi_hold(g)

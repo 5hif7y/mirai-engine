@@ -629,6 +629,7 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	points_rounds(p, batch, trace, &update, 1, .Gi)
 	rhi.cmd_timestamp(cmd, "ddgi light")
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Ddgi_Light)^)
+	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
 	set_params(cmd, &update)
 	rhi.cmd_dispatch_indirect(cmd, g.dispatch, 0)
 	for pipeline, i in ([2]Pipeline_Id{.Ddgi_Irradiance, .Ddgi_Distance}) {

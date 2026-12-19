@@ -1581,15 +1581,15 @@ static const bool SHADOW_RAYS = true;
 static const bool EXTENSION_RAYS = true;
 #endif
 
-// Only forward blends take shadowed lights from the cell. Glass points
-// keep the cut of the tree and trace its rays on each lit side.
+// Only forward blends take shadowed lights from the cell. Glass points and
+// probe hits keep the cut of the tree and trace its rays on each lit side.
 #ifndef MIRAI_FORWARD_BLEND
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) { return light_cut(position, normal, budget, share); }
 uint point_light_item(uint i) { return light_cut_nodes[i]; }
 #endif
 
 float3 point_shadowless_lighting(Shading s, float known, uint share) {
-#if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_POINTS)
+#ifdef MIRAI_POINT_LISTS
     uint list = grid_lights(s.position);
     return grid_lights_lighting(s, known, list, share);
 #else

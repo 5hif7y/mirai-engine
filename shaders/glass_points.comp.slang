@@ -13,7 +13,7 @@
 // light of the opaque scene do (direct_point_gbuffer), or a highlight
 // narrower than a point would come and go as the jitter moves what it sees.
 #define GLASS_LIGHT
-#define GLASS_POINTS
+#define MIRAI_POINT_LISTS
 #include "glass_pass.slang"
 #include "light_lists.slang"
 // render.Gpu_Glass_Dispatch from GLASS_DISPATCH_THROUGH, a dispatch of 4

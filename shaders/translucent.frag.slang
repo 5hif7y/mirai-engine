@@ -25,6 +25,7 @@
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_TEXTURE_FEEDBACK
 #define MIRAI_FORWARD_BLEND
+#define MIRAI_POINT_LISTS
 #include "raster.slang"
 #include "glass.slang"
 #include "light_lists.slang"

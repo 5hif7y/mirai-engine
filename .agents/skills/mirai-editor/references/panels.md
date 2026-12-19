@@ -121,7 +121,11 @@ Typing on the project list or pressing Ctrl+F opens the bounded search field. Co
 show a magnifier until search is active. Escape clears the query. Projects and Explore share
 the thumbnail atlas. Only visible tiles claim cells and a returning tile reloads on eviction.
 Project art comes from the manifest thumbnail, then the start scene capture, then the icon.
-A missing image leaves an initial. The launcher never runs a project to render its tile.
+Projects open from a grid. A branch marks Kai workspaces even when synchronized. Missing
+art leaves a neutral icon. The launcher never runs a project to render its tile.
+Explore searches the loaded games by name, author and description. Installed includes
+older local copies. Members includes pending invitations and the admin invite form.
+Team options contain automation tokens and subscription management for admins.
 
 ## Content browser
 

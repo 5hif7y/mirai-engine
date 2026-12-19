@@ -244,11 +244,9 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     a.match=&preview
     frame(t,s,{size={900,900},pointer_absent=true})
     _,join_match:=ui.widget_rect(&ctx,ui.id(&ctx,"match_open"))
-    testing.expect(t,join_match && !a.show_match_details)
-    click(t,s,ui.id(&ctx,"match_details"))
-    testing.expect(t,a.show_match_details)
+    testing.expect(t,join_match)
     click(t,s,ui.id(&ctx,"match_close"))
-    testing.expect(t,!a.show_match_details && a.match==nil)
+    testing.expect(t,a.match==nil)
     a.match,a.reply=nil,nil // the test preview lives on the stack
     projects_view_set(s,.Account)
     frame(t,s,{size={900,900},pointer_absent=true})
@@ -307,7 +305,7 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     api_state(s).stepping=true
     frame(t,s,{size={900,900},pointer_absent=true})
     _,automated:=ui.widget_rect(&ctx,ui.id(&ctx,"billing_code",0))
-    testing.expect(t,billing && !automated)
+    testing.expect(t,!billing && !automated)
     api_state(s).stepping=false
     frame(t,s,{size={900,900},pointer_absent=true})
     ui.id_push(&ctx,ui.id(&ctx,ka.hex(req.request_id[:])))
@@ -322,10 +320,6 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     account_poll(s,team)
     me,e:=remote.account_me(&second)
     testing.expect(t,e==.None && len(me.pending)==0 && len(me.devices)==2)
-    token:=strings.repeat("a",64,context.temp_allocator)
-    testing.expect_value(t,account_match_url(server,token),
-                         fmt.tprintf("https://127.0.0.1/play/%s",token))
-    testing.expect_value(t,account_match_url(server,"../other"),"")
     projects_view_set(s,.Friends)
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
@@ -444,4 +438,17 @@ explore_runs_guest_requests_without_a_machine_store :: proc(t:^testing.T) {
     projects_view_set(&s,.Team)
     kai_team_poll(&s)
     testing.expect(t,team.account.task==nil)
+}
+
+@(test)
+team_billing_uses_only_the_selected_admin_team :: proc(t:^testing.T) {
+    b:=Team_Billing{org={0=1}}
+    ticket:=strings.repeat("a",64,context.temp_allocator)
+    login:=vcs.Billing_Login{ticket=ticket,orgs={{id="other",pro=true}}}
+    testing.expect(t,!billing_choose(&b,login))
+    login.orgs={{id="other",pro=true},{id=org_hex(b.org),name="Studio"}}
+    testing.expect(t,billing_choose(&b,login))
+    testing.expect(t,b.choice.name=="Studio" && !b.choice.pro && string(b.ticket[:])==ticket)
+    login.ticket="broken"
+    testing.expect(t,!billing_choose(&b,login))
 }

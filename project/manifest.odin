@@ -74,6 +74,7 @@ Manifest :: struct {
     game_id:Game_Id `mirai:"text"`, // stable across releases, empty in templates
     identifier:Identifier `mirai:"text"`,     // what the system knows the game by: a reverse domain name, as com.studio.game. Empty: none
     icon:Path `mirai:"text"`,                 // a PNG of the window of the game, relative to the project, with forward slashes. Empty: none
+    description:[256]u8 `mirai:"text"`, // public Explore summary
     thumbnail:Path `mirai:"text"`,            // a PNG the list of projects shows it with, relative to the project, with forward slashes. Empty: the view of its start scene
     start_scene:Path `mirai:"text,kind=.scene"`, // relative to the assets folder of the project, with forward slashes. Empty: none
     plugins:[MAX_PLUGINS]Name `mirai:"text,trim,hidden"`, // active plugins, of the project or of the engine

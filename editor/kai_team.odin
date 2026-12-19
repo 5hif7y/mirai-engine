@@ -55,7 +55,11 @@ Kai_Member_Line :: struct {
 // org or of a join open, or one org.
 Kai_Team_Card :: enum u8 {None,New_Org,Join_Org}
 Kai_Team_Cards :: struct {open:Kai_Team_Card}
-Kai_Team_Org :: struct {org:vcs.Org_Id}
+Kai_Team_Org :: struct {
+    org:vcs.Org_Id,
+    tab:enum {Projects,Members,Tokens,Billing},
+    inviting:bool,
+}
 Kai_Team_Screen :: union #no_nil {Kai_Team_Cards,Kai_Team_Org}
 
 // An invite or a token nobody used yet: what it is, and its id for a drop.
@@ -210,6 +214,7 @@ kai_team_close :: proc(s:^Session) {
     k:=s.kai
     if k==nil || k.team==nil {return}
     t:=k.team
+    account_task_free(t.account.billing)
     account_task_free(t.account.catalog)
     account_task_free(t.account.match)
     account_task_free(t.account.task)

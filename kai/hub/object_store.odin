@@ -103,9 +103,12 @@ local_objects :: proc(sv:^Server) -> Object_Store {
     return {data=sv,put=put,get=get,head=head,remove=remove,size=size}
 }
 
+@(private)
+Catalog_Assets :: struct {cover,about:[]u8}
+
 // The same bounded read verifies a staging file, a commit and an offline restore.
 @(private)
-object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",cover:^[]u8=nil) -> kai.Error {
+object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",catalog:^Catalog_Assets=nil) -> kai.Error {
     actual:i64
     if staged!="" {
         actual=object_stat(staged) or_return
@@ -124,12 +127,16 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",cover:^
         } else {
             s.get(s.data,key,offset,bytes) or_return
         }
-        if offset==0 && cover!=nil && len(cover^)==0 {
-            if png:=kai.release_cover(bytes);len(png)>0 {
-                if mem,err:=make([]u8,len(png),context.temp_allocator);err==nil {
-                    copy(mem,png)
-                    cover^=mem
-                }
+        if offset==0 && catalog!=nil {
+            for target,i in ([2]^[]u8{&catalog.cover,&catalog.about}) {
+                if len(target^)>0 {continue}
+                path:=i==0?kai.RELEASE_COVER:kai.RELEASE_ABOUT
+                data:=kai.release_catalog_file(bytes,path)
+                if len(data)==0 {continue}
+                buf,err:=make([]u8,len(data),context.temp_allocator)
+                if err!=nil {return .Out_Of_Memory}
+                copy(buf,data)
+                target^=buf
             }
         }
         blake3.update(&h,bytes)

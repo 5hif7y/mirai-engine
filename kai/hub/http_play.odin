@@ -68,8 +68,8 @@ http_read :: proc(socket:net.TCP_Socket,buf:[]u8) -> (q:Http_Request,ok:bool) {
     method,_:=strings.split_iterator(&first," ")
     q.path,_=strings.split_iterator(&first," ")
     q.webhook=method=="POST" && q.path==BILLING_PATH
-    q.billing=method=="POST" && (q.path==BILLING_LOGIN || q.path==BILLING_CHECKOUT ||
-                                q.path==BILLING_CANCEL)
+    q.billing=method=="POST" && (q.path==kai.BILLING_LOGIN || q.path==kai.BILLING_CHECKOUT ||
+                                q.path==kai.BILLING_CANCEL)
     post:=q.webhook || q.billing
     if method!="GET" && !post || first!="HTTP/1.1" || !strings.has_prefix(q.path,"/") ||
        len(q.path)>512 || strings.contains(q.path,"..") {return}
@@ -255,13 +255,23 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         if e!=.None {return 404}
         return http_json(j,kai.Public_Game_Detail{id_text(game),id_text(x.release_id),id_text(x.publisher),
             publisher_handle(j.sv,x.publisher),"public",base.text_get(x.engine_version[:]),
-            id_text(j.sv.identity.key),catalog_thumbnail(j.sv,&x),
+            id_text(j.sv.identity.key),catalog_thumbnail(j.sv,&x),catalog_description(j.sv,&x),
             u32(x.net_version),http_artifacts(&x)})
     case "play":
         if path!="" {return 404}
         return http_play(j,id)
     }
     return 404
+}
+
+@(private)
+catalog_description :: proc(sv:^Server,x:^authority.Release_Entry) -> string {
+    path:=release_cover_path(sv,x.game_id,x.release_id,"txt")
+    info,e:=os.lstat(path,context.temp_allocator)
+    if e!=nil || info.type!=.Regular || info.size>255 {return ""}
+    data,err:=os.read_entire_file(path,context.temp_allocator)
+    if err!=nil || !kai.description_valid(string(data)) {return ""}
+    return string(data)
 }
 
 // An operator's curated image takes precedence over the published cover.
@@ -316,7 +326,7 @@ http_catalog :: proc(j:^Service_Job,after:string) -> int {
         items:=http_artifacts(x)
         if items==nil {return 500}
         games[i]={id_text(x.game_id),id_text(x.release_id),id_text(x.publisher),
-                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x),items}
+                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x),catalog_description(j.sv,x),items}
     }
     next:=""
     if n<len(heads) {next=heads[n-1].cursor}

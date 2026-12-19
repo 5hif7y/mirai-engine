@@ -434,6 +434,10 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
             testing.expectf(t,found && rect.y>=bar && rect.w>0 && rect.x+rect.w<=viewport.x &&
                 rect.y+rect.h<=viewport.y,"%s at %v outside usable area of %v",name,rect,viewport)
         }
+        first,one:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",0))
+        second,two:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",1))
+        testing.expectf(t,one && two && second.x>=first.x+first.w && second.y==first.y,
+            "project cards must share a row: %v, %v",first,second)
         search:=ui.id(&ctx,"projects_search")
         before,_:=ui.widget_rect(&ctx,search)
         testing.expect(t,before.w==(viewport.x==560?32:200))
@@ -889,7 +893,7 @@ explore_catalog_rows :: proc(t:^testing.T) {
     q:Account_Task
     key:="1234567890abcdef1234567890abcdef"
     input:=fmt.tprintf(`{{"key":"%s%s","games":[{{"game_id":"%s","release_id":"%s",
-        "publisher":"%s","handle":"alice","thumbnail":"invalid","artifacts":[{{"target":"windows_x86_64","entry":"Pilot.exe",
+        "publisher":"%s","handle":"alice","thumbnail":"invalid","description":"Fly to the moon.","artifacts":[{{"target":"windows_x86_64","entry":"Pilot.exe",
         "size":2000000,"digest":""}}]}}]}}`,key,key,key,key,key)
     q.params.server=vcs.OFFICIAL_SERVER
     testing.expect_value(t,build.release_catalog_url(q.params.server,""),"https://mirai.net.ar/api/v1/games")
@@ -900,6 +904,7 @@ explore_catalog_rows :: proc(t:^testing.T) {
     if !testing.expect_value(t,len(q.games),1) {return}
     testing.expect_value(t,q.games[0].title,"Pilot")
     testing.expect_value(t,q.games[0].author,"@alice")
+    testing.expect_value(t,q.games[0].description,"Fly to the moon.")
     testing.expect_value(t,q.games[0].thumbnail,u64(0))
     testing.expect_value(t,q.games[0].available,ODIN_OS==.Windows)
     if ODIN_OS!=.Windows {
@@ -983,7 +988,7 @@ launcher_thumbnail_has_visible_pixels :: proc(t:^testing.T) {
 }
 
 @(test)
-explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T) {
+explore_rows_use_full_width_and_keep_actions_inside :: proc(t:^testing.T) {
     f:=prefab_open(t,"explore-cards");if f==nil {return}
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
@@ -991,28 +996,21 @@ explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T
     f.gui.ctx,f.gui.begun=&ctx,true
     card:=Explore_Game{title="Pilot",author="@alice",available=true,params={release_id="release"},
         platforms={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64}}
-    Case :: struct {width:f32,columns:int}
-    for c in ([]Case{{400,1},{583,2},{900,3}}) {
-        n:=explore_columns(c.width)
-        testing.expect_value(t,n,c.columns)
+    card.description="Pilot a ship between floating islands and return before sunset."
+    for width in ([3]f32{400,583,900}) {
         for _ in 0..<2 {
-            ui.frame_begin(&ctx,{size={c.width,280},pointer_absent=true})
+            ui.frame_begin(&ctx,{size={width,360},pointer_absent=true})
             if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
-                for count,i in ([2]int{n,1}) {
-                    if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
-                        for col in 0..<n {
-                            if col>=count {ui.spacer(&ctx);continue}
-                            card.params.game_id=fmt.tprintf("id%d-%d",i,col)
-                            explore_card(&f.s,&card,false)
-                        }
-                    }
+                for i in 0..<2 {
+                    card.params.game_id=fmt.tprintf("id%d-0",i)
+                    explore_card(&f.s,&card,false,width)
                 }
             }
             frame:=ui.frame_end(&ctx)
             testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
         }
         r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0"))
-        expected:=(c.width-10*f32(n-1))/f32(n)
+        expected:=width
         testing.expectf(t,ok && abs(r.w-expected)<2,"last card %v, expected width %v",r,expected)
         button,present:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0",4))
         testing.expectf(t,present && button.x>=r.x && button.x+button.w<=r.x+r.w &&

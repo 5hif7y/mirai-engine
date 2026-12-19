@@ -8,20 +8,19 @@ import "mirai:cook/build"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
-import "mirai:platform"
+import "mirai:std/base"
 import "mirai:ui"
-import sdl "vendor:sdl3"
 
 ACCOUNT_LOSS :: "If you lose every approved device and all recovery codes, you lose access to your account."
 
 Account_View :: struct {
-    task,view,reply,codes,match,catalog:^Account_Task,
+    task,view,reply,codes,match,catalog,billing:^Account_Task,
     catalog_problem:string,
     visible,refresh,custom,edit_name:bool,
     mode:enum {Create,Pair,Recover},
     display:[vcs.NAME_MAX]u8,
     display_len:int,
-    edit_device,add_friend,show_blocked,show_key,show_match_details:bool,
+    edit_device,add_friend,show_blocked,show_key:bool,
     handle,friend:[vcs.HANDLE_MAX+1]u8,
     handle_len,friend_len:int,
     recover:[32]u8,
@@ -34,6 +33,7 @@ Account_View :: struct {
     revoking:[64]u8,
     scroll:f32,
     checked:time.Tick,
+    inspected:[65]u8, // last invitation previewed automatically
 }
 
 Account_Labels :: struct {
@@ -130,6 +130,7 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.task=nil
         editor_ui_wake(s)
         switch {
+        case q.method=="team.billing": billing_finish(s,t,q)
         case q.method=="explore.list":
             account_task_free(a.catalog)
             a.catalog=q
@@ -368,17 +369,6 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
             }
         }
     }
-    if st:=api_state(s);st==nil || !st.stepping && st.in_call==0 {
-        if ui.button(ctx,ui.id(ctx,"billing_code",0),{label="Copy Kai Pro code",icon=.Copy,
-           height=28,variant="ghost"}).clicked {
-            _,key,ok:=vcs.server_parse(v.params.server)
-            buf:[vcs.BILLING_CODE_SIZE]u8
-            if ok && platform.clipboard_set(s.app.platform,
-               vcs.billing_code(&t.team.identity,key,time.now(),&buf)) {
-                notify(s,"Paste only on your Kai site. This billing code expires in 2 minutes.")
-            } else {notify(s,"Could not copy a Kai Pro code")}
-        }
-    }
     if a.edit_name {
         if launcher_form(ctx,LAUNCHER_FIELD_SHORT) {
             launcher_field(ctx,"account_display",a.display[:],&a.display_len,"Display name")
@@ -423,20 +413,6 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
             }
         }
     }
-}
-
-account_match_url :: proc(server,token:string) -> string {
-    address,_,valid:=vcs.server_parse(server)
-    bytes:[32]u8
-    if !valid || !vcs.hex_parse(token,bytes[:]) {return ""}
-    port:=strings.last_index_byte(address,':')
-    if port<=0 {return ""}
-    host:=address[:port]
-    for c in host {
-        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' ||
-             c=='.' || c=='-' || c=='[' || c==']' || c==':') {return ""}
-    }
-    return fmt.tprintf("https://%s/play/%s",host,token)
 }
 
 account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
@@ -527,21 +503,27 @@ friend_actions :: proc(s:^Session,f:Api_Friend) {
 }
 
 account_invitations :: proc(s:^Session,v:^Account_Task,now:i64) {
-    ctx:=s.gui.ctx
+    ctx,a:=s.gui.ctx,&s.kai.team.account
+    first:=true
     for x,index in v.invites.invites {
         if x.expires_at<=now {continue}
         ui.id_push(ctx,ui.id(ctx,x.invite_id))
         defer ui.id_pop(ctx)
-        launcher_section_head(ctx,v.labels.matches[index])
-        if launcher_form(ctx,LAUNCHER_FIELD_PATH) {
-            switch kai_buttons(s,"match",{"View match","Copy code","Web page"}) {
-            case 0: match_invitation(s,v.params.server,x,true)
-            case 1: match_invitation(s,v.params.server,x,false)
-            case 2:
-                url:=account_match_url(v.params.server,x.invite_token)
-                if url=="" || !sdl.OpenURL(strings.clone_to_cstring(url,context.temp_allocator)) {
-                    notify(s,"Could not open the match page. Copy the code and join in game.")
-                }
+        if first && a.match==nil && a.task==nil && a.codes==nil && x.invite_id!="" &&
+           base.text_get(a.inspected[:])!=x.invite_id {
+            // Resolve the pinned release only. Downloading and launching require a click.
+            base.text_set(a.inspected[:],x.invite_id)
+            match_invitation(s,v.params.server,x)
+        }
+        first=false
+        if a.match!=nil && a.match.params.match_id==x.match_id {continue}
+        if a.task!=nil && a.task.method=="match.inspect" {return}
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(42),align_y=.Center,gap=10}) {
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Gamepad)),ui.tone(ctx,"text_muted"),22)
+            ui.label(ctx,v.labels.matches[index],ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,fade=true)
+            if ui.button(ctx,ui.id(ctx,"match",0),{label="View match",variant="field",
+               height=32,disabled=s.kai.team.account.task!=nil}).clicked {
+                match_invitation(s,v.params.server,x)
             }
         }
     }

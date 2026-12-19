@@ -876,6 +876,18 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     shown,on_org:=team.screen.(Kai_Team_Org)
     testing.expect(t,has_back && on_org && shown.org==team.view.orgs[0].id,"clicking org card opens org detail with Back")
 
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    tab,found_tab:=ui.widget_rect(&ctx,ui.id(&ctx,"team_members"))
+    ui.id_pop(&ctx)
+    if !testing.expect(t,found_tab && shown.tab==.Projects) {return}
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(tab),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(tab),released={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    _,has_invite:=ui.widget_rect(&ctx,ui.id(&ctx,"team_invite"))
+    _,has_tokens:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_token_label"))
+    ui.id_pop(&ctx)
+    testing.expect(t,has_invite && !has_tokens)
     other_idx:=-1
     for m,k in team.view.lines[0].members {if !m.you {other_idx=k;break}}
     testing.expect(t,other_idx>=0,"second member is listed")

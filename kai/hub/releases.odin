@@ -174,11 +174,11 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
 }
 
 @(private)
-release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest,keys:authority.Release_Objects,cover:^[]u8=nil) ->
+release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest,keys:authority.Release_Objects,catalog:^Catalog_Assets=nil) ->
     (verified:[3]store.Hash,error:authority.Error) {
     for &a,i in m.artifacts[:m.artifact_count] {
         if keys[i]=={} {return {},.Missing}
-        if e:=object_verify(&sv.objects,{keys[i],a.digest},i64(a.size),cover=cover);e!=.None {
+        if e:=object_verify(&sv.objects,{keys[i],a.digest},i64(a.size),catalog=catalog);e!=.None {
             return {},e==.Missing?.Missing:.Corrupt
         }
         verified[i]=a.digest
@@ -220,23 +220,26 @@ release_commit :: proc(se:^Caller,m:^kai.Release_Manifest) -> authority.Error {
             break
         }
     }
-    cover:[]u8
-    verified:=release_check_objects(se.sv,m,owners,&cover) or_return
+    catalog:Catalog_Assets
+    verified:=release_check_objects(se.sv,m,owners,&catalog) or_return
     authority.release_publish(b,se.key,m,verified[:m.artifact_count],time.now()._nsec,
                               owners,source) or_return
-    if len(cover)>0 {
+    if len(catalog.cover)>0 || len(catalog.about)>0 {
         // Cache by release so a rollback never shows the artwork of a later build.
         path:=release_cover_path(se.sv,m.game_id,m.release_id)
         if os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)) {
-            _=serial.file_write_atomic(path,cover)
+            if len(catalog.cover)>0 {_=serial.file_write_atomic(path,catalog.cover)}
+            if len(catalog.about)>0 {
+                _=serial.file_write_atomic(release_cover_path(se.sv,m.game_id,m.release_id,"txt"),catalog.about)
+            }
         }
     }
     return .None
 }
 
 @(private)
-release_cover_path :: proc(sv:^Server,game:kai.Game_Id,release:kai.Release_Id) -> string {
-    return fmt.tprintf("%s/catalog/%s/%s.png",sv.root,id_text(game),id_text(release))
+release_cover_path :: proc(sv:^Server,game:kai.Game_Id,release:kai.Release_Id,ext:="png") -> string {
+    return fmt.tprintf("%s/catalog/%s/%s.%s",sv.root,id_text(game),id_text(release),ext)
 }
 
 @(private)

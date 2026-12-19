@@ -1,7 +1,6 @@
 package editor
 
 import "core:fmt"
-import "core:hash"
 import "core:strings"
 import "core:unicode/utf8"
 import "mirai:ui"
@@ -17,13 +16,6 @@ LAUNCHER_FIELD_PATH     :: f32(328)
 LAUNCHER_ICON_BUTTON    :: f32(32)
 LAUNCHER_HEADER_HEIGHT  :: f32(40)
 LAUNCHER_ROW_HEIGHT     :: f32(52)
-
-// Tile palette (fill and monogram ink), selected deterministically by name.
-LAUNCHER_TILES :: [?][2]ui.Color{
-    {{31,58,52,255},{127,212,187,255}}, {{46,37,96,255},{185,166,255,255}},
-    {{66,50,26,255},{240,190,110,255}}, {{28,46,72,255},{130,180,250,255}},
-    {{70,32,44,255},{245,150,170,255}}, {{46,58,30,255},{180,215,130,255}},
-}
 
 // Square icon-only action button with tooltip and accessible label.
 @(private)
@@ -103,23 +95,34 @@ launcher_identity :: proc(ctx:^ui.Context,title,subtitle:string,title_tone:="tex
     }
 }
 
-// Square artwork tile: image covering it, or first letter on its palette fill.
+// The thumbnail atlas contains square images. Crop the center without stretching it.
 @(private)
-launcher_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:=false,image:ui.Quad={}) {
-    radius:=min(12,side*0.22)
-    if image.kind!=.Solid && !missing {
-        if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),image=image,fill=ui.WHITE,layer={enabled=true,opacity=1,radius=radius}}) {}
+launcher_cover :: proc(ctx:^ui.Context,width,height:f32,image:ui.Quad,fallback:ui.Icon) {
+    if image.kind==.Solid {
+        if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(height),align_x=.Center,
+           align_y=.Center,stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
+            ui.icon(ctx,fallback,ui.tone(ctx,"text_faint"),min(36,height*0.36))
+        }
         return
     }
-    tiles:=LAUNCHER_TILES
-    tile:=tiles[hash.fnv32a(transmute([]u8)name)%len(tiles)]
-    if missing {tile={ui.tone(ctx,"raised"),ui.tone(ctx,"text_faint")}}
-    if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,align_y=.Center,fill=tile[0],radius=radius}) {
-        if missing || name=="" {ui.icon(ctx,ui.icon_user(u8(User_Icon.Folder)),tile[1],side*0.45)}
-        else {
-            _,width:=utf8.decode_rune_in_string(name)
-            ui.label(ctx,strings.to_upper(name[:width],context.temp_allocator),min(32,side*0.42),tile[1],font=ui.FONT_SEMIBOLD)
-        }
+    quad:=image
+    quad.uv.h*=height/width
+    quad.uv.y+=(image.uv.h-quad.uv.h)*0.5
+    if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(height),image=quad,
+       fill=ui.WHITE,layer={enabled=true,opacity=1,radius=8}}) {}
+}
+
+@(private)
+launcher_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:=false,image:ui.Quad={}) {
+    if image.kind!=.Solid && !missing || name=="" || missing {
+        launcher_cover(ctx,side,side,missing?ui.Quad{}:image,ui.icon_user(u8(User_Icon.Folder)))
+        return
+    }
+    if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,align_y=.Center,
+       stroke=ui.tone(ctx,"border"),stroke_width=1,radius=side/2}) {
+        _,width:=utf8.decode_rune_in_string(name)
+        ui.label(ctx,strings.to_upper(name[:width],context.temp_allocator),min(24,side*0.38),
+                 ui.tone(ctx,"text_muted"),font=ui.FONT_SEMIBOLD)
     }
 }
 

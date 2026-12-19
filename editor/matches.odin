@@ -89,21 +89,15 @@ match_start :: proc(s:^Session,method:string,p:Api_Account_Params) {
 
 @(private)
 match_dismiss :: proc(a:^Account_View) {
-    a.show_match_details=false
     if a.match==nil {return}
     // A new invitation can replace a preview already drawn in this frame.
     account_task_free(a.reply)
     a.reply,a.match=a.match,nil
 }
 
-match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite,join:bool) {
+match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite) {
     code:=match_code(server,x.invite_token)
     if code=="" {notify(s,"Invalid invitation");return}
-    if !join {
-        if !platform.clipboard_set(s.app.platform,code) {notify(s,"Cannot copy code")}
-        else {notify(s,"Join code copied")}
-        return
-    }
     s.projects.scroll={}
     match_start(s,"match.inspect",{server=server,game_id=x.game_id,release_id=x.release_id,
                                   match_id=x.match_id,invite_token=code})
@@ -136,8 +130,15 @@ match_preview :: proc(s:^Session,t:^Kai_Team) {
     if a.task!=nil && a.task.method=="match.inspect" {kai_line(ctx,"Checking match...")}
     q:=a.match
     if q==nil || q.params.server!=account_server(t) {return}
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,
-       padding=ui.padding_all(12),fill=ui.tone(ctx,"well"),radius=8}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6}) {
+        if v:=a.view;v!=nil && v.params.server==q.params.server {
+            for x,i in v.invites.invites {
+                if x.match_id==q.params.match_id && i<len(v.labels.matches) {
+                    kai_line(ctx,v.labels.matches[i])
+                    break
+                }
+            }
+        }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_y=.Center}) {
             ui.label(ctx,q.why==""?q.match_title:"Cannot join match",ui.metric(ctx,"font_heading"),
                      ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
@@ -147,11 +148,7 @@ match_preview :: proc(s:^Session,t:^Kai_Team) {
             }
         }
         if q.why!="" {kai_line(ctx,q.why,"danger");return}
-        if ui.button(ctx,ui.id(ctx,"match_details"),{label="Publisher & version",
-           variant="ghost",height=28,icon=a.show_match_details?.Chevron_Down:.Chevron_Right}).clicked {
-            a.show_match_details=!a.show_match_details
-        }
-        if a.show_match_details {kai_line(ctx,q.match_details)}
+        kai_line(ctx,q.match_details)
         kai_line(ctx,"Only run games from publishers you trust. Direct peers see your network address.")
         action:=q.match_installed?"Join match":"Install & join"
         if ui.button(ctx,ui.id(ctx,"match_open"),{label=action,variant="accent",

@@ -35,12 +35,14 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     for &c,i in pixels {c=u8(i%4==3?255:80)}
     png:[dynamic]u8
     testing.expect(t,textures.thumbnail_png(pixels,kai.COVER_SIDE,&png))
-    testing.expect(t,game_cover_write(ship,png[:]))
+    about:="Fly to the moon."
+    testing.expect(t,game_catalog_write(ship,kai.RELEASE_ABOUT,transmute([]u8)about))
+    testing.expect(t,game_catalog_write(ship,kai.RELEASE_COVER,png[:]))
     first,second:=project.path(root,"one"),project.path(root,"two")
     info,e:=release_pack_dir(ship,first)
     if !testing.expect_value(t,e,Release_Pack_Error.None) {return}
     testing.expect_value(t,info.entry_path,name)
-    testing.expect_value(t,info.file_count,4)
+    testing.expect_value(t,info.file_count,5)
     cwd,_:=os.get_working_directory(context.allocator)
     relative,rel_err:=os.get_relative_path(cwd,ship,context.allocator)
     if rel_err!=nil {relative=ship} // The system temp folder can be on a different drive.
@@ -49,12 +51,13 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     a,_:=os.read_entire_file(first,context.allocator)
     b,_:=os.read_entire_file(second,context.allocator)
     testing.expect_value(t,string(a),string(b))
-    extracted:=kai.release_cover(a)
+    testing.expect_value(t,string(kai.release_catalog_file(a,kai.RELEASE_ABOUT)),about)
+    extracted:=kai.release_catalog_file(a,kai.RELEASE_COVER)
     testing.expect_value(t,string(extracted),string(png[:]))
-    for n in 0..<size_of(kai.Release_Header)+size_of(kai.Release_Record)+len(kai.RELEASE_COVER)+len(png) {
-        if !testing.expect(t,kai.release_cover(a[:n])==nil) {break}
+    for n in 0..<size_of(kai.Release_Header)+2*size_of(kai.Release_Record)+len(kai.RELEASE_ABOUT)+len(about)+len(kai.RELEASE_COVER)+len(png) {
+        if !testing.expect(t,kai.release_catalog_file(a[:n],kai.RELEASE_COVER)==nil) {break}
     }
-    testing.expect(t,kai.release_cover(a[1:])==nil)
+    testing.expect(t,kai.release_catalog_file(a[1:],kai.RELEASE_COVER)==nil)
     testing.expect_value(t,info.archive_bytes,i64(len(a)))
     testing.expect(t,info.digest==other.digest && info.digest==blake3.hash(a))
     fingerprint,ok:=release_inputs_fingerprint(ship)

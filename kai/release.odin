@@ -29,24 +29,29 @@ Release_Record :: struct #packed {
 
 RELEASE_MAGIC :: [4]u8{'M','R','E','L'}
 
+RELEASE_ABOUT :: ".mirai/cache/about.txt"
 RELEASE_COVER :: ".mirai/cache/art.png"
 COVER_SIDE :: 128
 COVER_LIMIT :: 64<<10
 
 // The cover sorts before the game files. Inspect only the prefix already read by
 // object verification. Never unpack a game or decode an image on the server.
-release_cover :: proc(prefix:[]u8) -> []u8 {
+release_catalog_file :: proc(prefix:[]u8,want:string) -> []u8 {
     r:=Reader{data=prefix}
     h:=read_value(&r,Release_Header)
     if h.magic!=RELEASE_MAGIC || h.version!=1 || h.entry>=h.files {return nil}
     for _ in 0..<h.files {
         f:=read_value(&r,Release_Record)
         path:=string(read_bytes(&r,int(f.length)))
-        if r.short || path=="" || path>RELEASE_COVER || u64(f.size)>u64(len(prefix)-r.at) {
+        if r.short || path=="" || path>want || u64(f.size)>u64(len(prefix)-r.at) {
             return nil
         }
         bytes:=read_bytes(&r,int(f.size))
-        if path!=RELEASE_COVER {continue}
+        if path!=want {continue}
+        if want==RELEASE_ABOUT {
+            if f.executable!=0 || !description_valid(string(bytes)) {return nil}
+            return bytes
+        }
         if len(bytes)<8 || len(bytes)>COVER_LIMIT || f.executable!=0 ||
            string(bytes[:8])!="\x89PNG\r\n\x1a\n" {return nil}
         return bytes
@@ -65,14 +70,20 @@ catalog_cursor_valid :: proc(cursor:string) -> bool {
     return true
 }
 
+description_valid :: proc(text:string) -> bool {
+    if len(text)>255 || !utf8.valid_string(text) {return false}
+    for c in text {if c<32 || c==127 {return false}}
+    return true
+}
+
 Public_Game :: struct {
-    game_id,release_id,publisher,handle,thumbnail:string,
+    game_id,release_id,publisher,handle,thumbnail,description:string,
     artifacts:[]Public_Artifact,
 }
 Public_Artifact :: struct {target:string,size:i64,digest,entry:string}
 
 Public_Game_Detail :: struct {
-    game_id,release_id,publisher,handle,visibility,engine_version,key,thumbnail:string,
+    game_id,release_id,publisher,handle,visibility,engine_version,key,thumbnail,description:string,
     net_version:u32,
     artifacts:[]Public_Artifact,
 }

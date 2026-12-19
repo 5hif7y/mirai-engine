@@ -47,18 +47,21 @@ release_entry_name :: proc(entry:string) -> string {
 }
 
 release_catalog_url :: proc(server,service:string) -> string {
-    official :: "https://mirai.net.ar/api/v1/games"
+    return hub_url(server,service,"/api/v1/games")
+}
+
+hub_url :: proc(server,service,path:string) -> string {
     address,_,ok:=kai.server_parse(server)
     if !ok || !wire.play_service_valid(address) {return ""}
     if service=="" {
         host:=address[:strings.last_index_byte(address,':')]
-        if host==kai.OFFICIAL_HOST {return official}
-        return fmt.tprintf("https://%s/api/v1/games",host)
+        if host==kai.OFFICIAL_HOST {host="mirai.net.ar"}
+        return fmt.tprintf("https://%s%s",host,path)
     }
     if !wire.play_service_valid(service) {return ""}
     host:=service[:strings.last_index_byte(service,':')]
     local:=host=="127.0.0.1" || host=="[::1]" || host=="localhost"
-    return fmt.tprintf("%s://%s/api/v1/games",local?"http":"https",service)
+    return fmt.tprintf("%s://%s%s",local?"http":"https",service,path)
 }
 
 release_catalog_fetch :: proc(url:string,detail:=false) -> []u8 {

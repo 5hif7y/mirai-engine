@@ -1213,8 +1213,6 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
-	if r.specular_cone_old {f.flags |= FRAME_FLAG_SPECULAR_CONE_OLD}
-	if r.area_old {f.flags |= FRAME_FLAG_AREA_OLD}
 	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
 	// A mode of inspection shows each pixel as the G-buffer and the lights give it.
 	p.subsurface &&= p.inspection.mode == .None && settings.subsurface

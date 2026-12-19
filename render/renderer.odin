@@ -780,6 +780,10 @@ Renderer :: struct {
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
 	solid_top_count: int,
+	media:           [MEDIA_BODIES]Media_Body, // frame_media of the next frame
+	media_count:     int,
+	media_pattern:   Media_Pattern,
+	media_band:      Media_Band,
 	frame_eye:       Vec3, // Frame_Desc.camera.position of the frame drawn: the views drawn from it are in that medium
 	plans:           [RENDER_PIPELINE_CAPACITY]Render_Plan, // of the pipelines asked for
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,

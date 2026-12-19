@@ -1566,8 +1566,8 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         float reach = 0.0;
         float mapped = -1.0;
         if (item == 0u) {
-            radiance = sun_radiance(s, sun_share);
-            if ((which & LIGHTS_BOUNCED) != 0u) radiance *= medium_through(s.position, frame.sun_direction.xyz);
+            // The probes gather the sun under water without its pattern, which a cached hit would keep.
+            radiance = sun_radiance(s, sun_share, (which & LIGHTS_BOUNCED) == 0u);
             if (!(luminance(radiance) > light_cutoff())) continue;
             direction = frame.sun_direction.xyz;
             reach = sun_reach(origin, direction);

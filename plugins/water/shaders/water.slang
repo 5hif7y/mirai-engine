@@ -3,7 +3,6 @@
 // caustics follow.
 #ifndef WATER_SLANG
 #define WATER_SLANG
-#include "fog_pattern.slang"
 #include "box_interval.slang"
 
 // The trains of small waves over a surface of water: each runs along a
@@ -12,9 +11,8 @@
 static const float WATER_DETAIL_SIZE = 8.0;
 static const float WATER_SURFACE_TILES = 64.0;
 static const float WATER_SURFACE_SIZE = WATER_SURFACE_TILES * WATER_DETAIL_SIZE;
-// The 3-4-5 rotation in fog_pattern shares the grid every five repeats.
+// The 3-4-5 rotation of the second reading of the sun pattern shares the grid every five repeats.
 static const float WATER_CAUSTIC_TURNS = 5.0;
-static const float WATER_CAUSTIC_PATCHES = 280.0;
 // Directions stratified over four wavelength bands. Spread the energy
 // over the headings in each band at a combined RMS slope of 0.048.
 static const int WATER_TRAINS = 17;
@@ -75,12 +73,6 @@ float2 water_detail_place(float2 xz, int3 origin) {
     return xz + origin_wrap(origin, float3(WATER_DETAIL_SIZE * WATER_CAUSTIC_TURNS)).xz;
 }
 
-// Choose the same patch for underwater surfaces and fog shafts.
-float water_patch(float2 xz, int3 origin) {
-    float2 place = xz + origin_wrap(origin, float3(WATER_CAUSTIC_PATCHES)).xz;
-    return sun_pattern_choice(place / WATER_CAUSTIC_PATCHES);
-}
-
 #endif
 
 #ifdef WATER_STAGE
@@ -98,6 +90,9 @@ struct Water_Params {
     float caustic_side;   // m: the repeat of the pattern
     uint flags;           // WATER_CAUSTICS_SHARP, WATER_LIGHT_UNRIPPLED
     float sun_radius;     // radians: the angular radius of the sun over the water
+    int band_body;        // the plane whose band of waves water_band.comp writes; -1 none
+    float band_texel;     // m across a texel of the band
+    float2 band_low;      // x and z of the lowest corner of its square
 };
 static const uint WATER_CAUSTICS_SHARP = 1u; // water.WATER_CAUSTICS_SHARP
 static const uint WATER_LIGHT_UNRIPPLED = 2u; // water.WATER_LIGHT_UNRIPPLED
@@ -132,79 +127,9 @@ struct Water_Dry_Boxes : IDry_Boxes {
     }
 };
 
-// The fluid a point is in under its surface, out of the dry boxes of higher
-// priority it is in; -1 in none.
-int water_at(float3 position, out float top) {
-    top = 0.0;
-    bool sampled = false;
-    int found = -1;
-    Water_Dry_Boxes boxes;
-    float dry = dry_priority(boxes, position);
-    for (uint i = 0u; i < water.count; i++) {
-        Water_Body b = bodies[i];
-        // A dry cabin can occupy the whole screen within reach of the waves.
-        // Reject it before inverting the displaced surface for every pixel.
-        if (b.surface.z > 0.5 || dry_takes(dry, b.surface.w)) continue;
-        if (found >= 0 && b.surface.w <= bodies[found].surface.w) continue;
-        float height;
-        bool evaluated;
-        if (water_inside(b, position, height, evaluated)) {
-            found = int(i);
-            top = height;
-            sampled = evaluated;
-        }
-    }
-    // Reuse the wave inversion at the waterline. Below the troughs only
-    // the winning plane needs its height.
-    if (found >= 0 && !sampled) {
-        Water_Body b = bodies[found];
-        if (b.surface.y > 0.5) top = water_surface_at(b, position.xz);
-    }
-    return found;
-}
-
 // The direction the light of the sun goes in under a flat surface of an index of refraction.
 float3 water_sun_under(float ior) {
     return refract(-frame.sun_direction.xyz, float3(0.0, 1.0, 0.0), 1.0 / ior);
 }
 
-// The way back from a point under the surface of a body, up along toward,
-// to where its light crossed the surface: over waves, the surface where it
-// crosses it. under: the depth of the point there, 0 or less over the surface;
-// normal: of the surface where the light crossed it (up on a still one).
-float2 water_crossed(Water_Body b, float3 position, float3 toward, float top, out float under, out float3 normal) {
-    bool plane = b.surface.y > 0.5;
-    normal = float3(0.0, 1.0, 0.0);
-    under = top - position.y;
-    float rise = max(toward.y, 0.2);
-    float2 crossed = position.xz + toward.xz * (under / rise);
-    // Over waves (of Gerstner or of the spectral ocean, whose look.w counts no trains) the surface where the way
-    // crosses it; a still plane gives the same again.
-    if (plane && under > 0.0) {
-        under = max(water_surface_at(b, crossed, normal) - position.y, 0.0);
-        crossed = position.xz + toward.xz * (under / rise);
-    }
-    return crossed;
-}
-
-// What of the light that reaches a point at a depth under a body, from up
-// along toward, the water lets through: exp(-taken x the way to the surface),
-// within the box of a prism. taken: 1/m of each color, the absorption of the
-// body for a beam, less for diffuse light (water_diffuse_through).
-float3 water_through(Water_Body b, float3 position, float3 toward, float under, float3 taken) {
-    float way = under / max(toward.y, 0.2);
-    if (b.surface.y < 0.5) {
-        float3 o = transform_point(b.to_box, position);
-        float3 d = transform_vector(b.to_box, toward);
-        way = min(way, max(box_interval(o, d, float3(0.5)).y, 0.0));
-    }
-    return exp(-taken * max(way, 0.0));
-}
-
-// What the water lets through of the diffuse light that comes down to a
-// point at a depth: straight up, at the share of absorption diffuse light
-// takes (water.diffuse_share).
-float3 water_diffuse_through(Water_Body b, float3 position, float under) {
-    return water_through(b, position, float3(0.0, 1.0, 0.0), under, b.absorption.xyz * b.look.y);
-}
 #endif

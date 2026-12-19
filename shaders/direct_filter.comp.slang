@@ -138,8 +138,15 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
     float cosine = dot(s.normal, frame.sun_direction.xyz);
     float front_seen = sun;
     bool front_sampled = sun >= 0.0;
+    // What reaches the pixel of the sun through the bodies of media: of its beam, and what water scatters
+    // ahead of it that comes down around the pixel, which no shadow takes (on a surface facing up).
+    Sun_Through through_media = sun_through(pixel.position);
+    float3 sunlight = frame.sun_direction.w > 0.5 ? sun_light(pixel.position) : float3(0.0);
+    float3 down = sunlight * (max(frame.sun_direction.y, 0.0) * through_media.down);
+    light += s.diffuse * down;
+    lambert += down;
     if (frame.sun_direction.w > 0.5 && cosine > 0.0) {
-        float3 irradiance = sun_light(pixel.position) * cosine;
+        float3 irradiance = sunlight * through_media.beam * cosine;
         if (luminance(irradiance) > 0.0) {
             // Where no point of its surface tells, its map does, as it tells the points.
             if (!front_sampled) {
@@ -169,7 +176,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
         float3 swayed = pixel_rest(p, depth);
         float bias = view_bias(pixel.distance);
         if (frame.sun_direction.w > 0.5) {
-            float3 transmit = sun_light(pixel.position) * shading_transmission(s, frame.sun_direction.xyz);
+            float3 transmit = sunlight * through_media.beam * shading_transmission(s, frame.sun_direction.xyz);
             if (luminance(transmit) > light_cutoff()) {
                 // Offset toward the sun-facing hemisphere so upward-facing foliage does not self-intersect.
                 float3 side = cosine > 0.0 ? normal : -normal;

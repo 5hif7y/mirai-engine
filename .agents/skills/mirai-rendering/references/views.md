@@ -188,15 +188,20 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 
 - `//! mirai frame <Struct> <name>` (no engine types; separate file from hooks; written via
   `pass_extension_data`), `//! mirai needs nested_views|instance_ids`, `//! mirai constant`, and
-  `//! mirai hook ray|lights|probes|medium|vertex`. Lights aggregate. Each other hook has at
+  `//! mirai hook ray|lights|probes|vertex`. Lights aggregate. Each other hook has at
   most one provider per generation.
-- A `medium` function returns RGB transmission along a known segment. Its parameters are
-  `float3 origin` in pass space, unit `float3 direction`, `float reach` in metres (FLT_MAX for
-  the sky), and `bool ambient` for local sky estimates where probes lack coverage. Write the
-  medium data before lighting via `Mask`. The hook runs on local lights and DDGI, including
-  cached hits and each side of a gate. It issues no visibility query. If transmission changes,
-  call `frame_medium_changed` with the combined old and new world bounds, or omit them for a
-  change everywhere. This refreshes lighting without invalidating the geometric hits.
+- **Media the light crosses** (`frame_media`, once a frame before the frame): up to
+  `MEDIA_BODIES` (8) bodies in priority order (`Media_Body`: box rows from the world, still height,
+  plane, `ior` (0 a dry room that takes the water out), RGB `loss` 1/m, `diffuse_share`), the sun
+  pattern under one of them (`Media_Pattern`: 5 depth planes in two RGBA16F storage textures, side,
+  strength, patches, focus square, `shafts_even`) and the band of the waves of one plane around the
+  camera (`Media_Band`: displaced height and normal, side, reach). `sun_through` (one walk through
+  the bodies, Fresnel at each surface left, pattern under the surface of its body, the band's
+  displaced surface within reach of the still height, the mean surface elsewhere) lights opaques,
+  glass, blends, particles, fog and dry cabins; `medium_through` takes lamps and probe rays (mean
+  surface). If transmission changes, call `frame_medium_changed` with the combined old and new
+  world bounds, or omit them for a change everywhere. This refreshes lighting without
+  invalidating the geometric hits.
 - **Gotcha:** Every stage including `trace.slang` or `lighting.slang` must include
   `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,

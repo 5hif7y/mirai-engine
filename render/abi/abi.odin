@@ -288,6 +288,12 @@ SHADOW_ATLAS               :: u32(4096)
 SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_MAPS * SHADOW_SUN_SIDE / SHADOW_ATLAS * SHADOW_SUN_SIDE
 #assert(SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
 
+// The bodies of media the view constants hold (render.frame_media), and the
+// depths of the pattern the sun takes under the surface of one of them.
+MEDIA_BODIES         :: 8
+MEDIA_PATTERN_PLANES :: 5
+MEDIA_SHAFTS_EVEN    :: 1 // Media_Frame.counts.w: media take the sun without the pattern
+
 // The levels of the depth pyramid a dispatch of hiz.comp makes.
 DEPTH_PYRAMID_BATCH :: 4
 

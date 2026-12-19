@@ -152,8 +152,8 @@ c = \mathrm{smoothstep}\big(-0.6, 0.6,\ \sin(2\pi(21q_x + 9q_z)) +
 \sin(2\pi(-8q_x + 20q_z))\big),\qquad \mathbf q = \mathbf x/p .
 $$
 
-- **Shared code.** The floor and the sun shafts take it from the same functions
-  (`fog_pattern.slang`).
+- **Shared code.** Everything the sun lights under the water takes it from the same function
+  (`sun_through` in `shaders/include/sun_through.slang`).
 
 **Focus of the ripples [E].** $F_{rip} = A_{waves}/A_{both}$ is the ratio of the landing areas of
 a half-cell patch: with the slopes of the waves alone, and with the waves plus the ripples.

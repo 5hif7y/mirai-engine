@@ -3,9 +3,6 @@
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
-// back_pixels: the pixels take the other side of a thin surface themselves
-// (Renderer.back_pixels, direct_thin).
-//! constant back_pixels MIRAI_BACK_PIXELS
 // Unified RT direct-light sampling pass (direct_samples.slang): evaluates all
 // local shadowed lights, extension/portal lights, and (when sun CSM does not
 // cover the point) the sun using deterministic 3x3-stratified rays capped at
@@ -15,7 +12,7 @@
 // (direct_thin) takes the lights of both of its sides: the light of each is
 // also that of its other side (shading_back), and a ray towards that side
 // leaves from there through the thin surfaces in the way, each leaving what
-// the surface lets through (trace_through).
+// the surface lets through (trace_shadow).
 #define GBUFFER_ALBEDO SLOT_PASS3
 #define GBUFFER_NORMAL SLOT_PASS0
 #define DIRECT_TILES_SLOT SLOT_PASS4

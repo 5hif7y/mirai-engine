@@ -13,7 +13,7 @@
 #define BLEND_PASSES  0u
 // With it: each thin surface that lets light through (diffuse
 // transmission) multiplies ray_through by ray_through_each and lets the ray
-// on, until nothing is left of it (trace_through).
+// on, until nothing is left of it (trace_shadow).
 #define BLEND_THIN 4u
 static float3 ray_through = float3(1.0);
 static float3 ray_through_each = float3(1.0);
@@ -22,7 +22,7 @@ static uint ray_through_crossed = 0u;
 static uint ray_through_instance = INVALID;
 static float ray_through_t = 0.0;
 
-// Whether a ray of trace_through goes on through a covered surface of
+// Whether a thin ray of trace_shadow goes on through a covered surface of
 // material m, which it meets at distance t in an instance: a thin surface
 // that lets light through leaves it ray_through_each of what reaches it,
 // once. A ray along an edge two triangles share meets both, and a tracer may
@@ -468,7 +468,7 @@ Hit trace_ray(float3 origin, float3 direction, float t_min, float t_max, bool an
 }
 
 // A surface along a ray that is not a thin surface that lets light through,
-// which it goes past as trace_through does, losing nothing.
+// which it goes past as a thin ray of trace_shadow does, losing nothing.
 Hit trace_past_thin(float3 origin, float3 direction, float t_max, out Ray_Path path) {
     ray_through = float3(1.0);
     ray_through_each = float3(1.0);
@@ -508,13 +508,6 @@ float3 trace_shadow(float3 origin, float3 direction, float t_max, bool gated, bo
 bool trace_visible(float3 origin, float3 direction, float t_max, bool gated = true) {
     uint crossed;
     return trace_shadow(origin, direction, t_max, gated, false, float3(1.0), crossed).x > 0.0;
-}
-
-// What of the light along the shadow ray of trace_visible gets to origin
-// through the thin surfaces that let light through, each leaving `each`
-// (trace_shadow).
-float3 trace_through(float3 origin, float3 direction, float t_max, float3 each, out uint crossed) {
-    return trace_shadow(origin, direction, t_max, true, true, each, crossed);
 }
 
 // Whether a shadow ray from origin, `reach` along direction, met what casts

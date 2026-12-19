@@ -1,6 +1,4 @@
 #include "native.slang"
-// back_pixels: as direct_samples.comp takes it (direct_thin).
-//! constant back_pixels MIRAI_BACK_PIXELS
 // Sun CSM direct-light pass (direct_samples.slang) while the view drew sun
 // levels (Frame.sun_maps.x): evaluates only the Sun CSM, marks points that
 // need RT sampling (local lights, portal lights, or nested-view sun), and

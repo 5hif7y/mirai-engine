@@ -104,10 +104,9 @@ builds_sweep_the_machine_store_once_a_day_and_remove_retired_caches :: proc(t:^t
     a:=context.temp_allocator
     root:=project.path(folder,"store",allocator=a)
     old:=time.time_add(time.now(),-2*store.CACHE_TTL)
+    // A ref only moves forward in time: an expired one is written expired.
     expired :: proc(t:^testing.T,s:^store.Store,ref:string,at:time.Time) {
-        testing.expect(t,cache.entry_put(s,"binaries",ref,{{CACHE_BINARY,transmute([]u8)string("binary")}}))
-        hash,_:=store.ref_get(s,"cache-binaries",ref)
-        testing.expect_value(t,store.ref_set(s,"cache-binaries",ref,hash,at),store.Error.None)
+        testing.expect(t,cache.entry_put(s,"binaries",ref,{{CACHE_BINARY,transmute([]u8)string("binary")}},at))
     }
     kept :: proc(root,ref:string) -> bool {
         s:=machine_store_open(root)

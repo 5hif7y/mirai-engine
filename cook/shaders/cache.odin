@@ -698,9 +698,10 @@ cache_stage_read :: proc(s:^store.Store,digest:string,backends:Backends,allocato
 }
 
 // Stores a stage in the cache, with the code of the backends an entry of its
-// digest has and this one lacks. A failure only costs a later compilation.
+// digest has and this one lacks, set at now. A failure only costs a later
+// compilation.
 @(private)
-cache_stage_write :: proc(s:^store.Store,shader:Shader,files:[Backend][]u8,backends:Backends) -> bool {
+cache_stage_write :: proc(s:^store.Store,shader:Shader,files:[Backend][]u8,backends:Backends,now:Maybe(time.Time)=nil) -> bool {
     if s==nil || shader.fingerprint=="" {return false}
     entry:=shader_trim(shader,backends)
     code:=files
@@ -719,7 +720,7 @@ cache_stage_write :: proc(s:^store.Store,shader:Shader,files:[Backend][]u8,backe
     for backend in Backend {
         if hashes[backend]!="" {append(&parts,cache.Entry_File{names[backend],code[backend]})}
     }
-    return cache.entry_put(s,STAGES_CACHE,stage_ref(shader.fingerprint,backends),parts[:])
+    return cache.entry_put(s,STAGES_CACHE,stage_ref(shader.fingerprint,backends),parts[:],now)
 }
 
 // Marks an entry of the shared cache as used now.

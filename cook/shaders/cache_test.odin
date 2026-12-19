@@ -323,7 +323,8 @@ stage_cache_keeps_an_entry_per_digest_and_completes_one_with_another_backend :: 
 }
 
 // A stage taken from the cache sets its ref again once it is stale, with the
-// others a generation took, in one commit: the sweep keeps what is read.
+// others a generation took, in one commit: the sweep keeps what is read. A
+// ref only moves forward in time, so the stale ones are written stale.
 @(test)
 stage_cache_sets_again_the_refs_of_the_stages_it_gives :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
@@ -336,11 +337,8 @@ stage_cache_sets_again_the_refs_of_the_stages_it_gives :: proc(t:^testing.T) {
     long_ago:=time.time_add(time.now(),-2*store.CACHE_TOUCH)
     for name in ([]string{"read","fresh","unread"}) {
         entry.fingerprint=name
-        testing.expect(t,cache_stage_write(&s,entry,files,both))
-        if name!="fresh" {
-            hash,_:=store.ref_get(&s,"cache-stages",name)
-            testing.expect(t,store.ref_set(&s,"cache-stages",name,hash,long_ago)==.None)
-        }
+        at:Maybe(time.Time)=long_ago if name!="fresh" else nil
+        testing.expect(t,cache_stage_write(&s,entry,files,both,at))
     }
     uses:Stage_Uses
     uses.sets=make([dynamic]store.Ref_Set,context.temp_allocator)

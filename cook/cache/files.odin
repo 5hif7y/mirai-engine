@@ -40,9 +40,9 @@ Entry :: struct {
     set:i64, // ns: when the ref was set or last read
 }
 
-// Keeps files as the entry ref of the cache name, committed. False when it
-// cannot be kept, which costs only making them again.
-entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File) -> bool {
+// Keeps files as the entry ref of the cache name, committed, set at now. False
+// when it cannot be kept, which costs only making them again.
+entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File,now:Maybe(time.Time)=nil) -> bool {
     buffer:[store.NAME_MAX]u8
     namespace:=folder_namespace(name,&buffer)
     if s==nil || s.state==nil || !store.name_valid(namespace) || !store.name_valid(ref) || len(files)==0 || len(files)>ENTRY_FILES_MAX {return false}
@@ -55,7 +55,7 @@ entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File) -> bool {
         serial.write_varint(&meta,u64(len(file.bytes)))
     }
     if meta.overflow!=0 {return false}
-    p,error:=store.put_begin(s)
+    p,error:=store.put_begin(s,now)
     if error!=.None {return false}
     for file in files {
         if len(file.bytes)>0 && store.put_write(&p,file.bytes)!=.None {
@@ -64,7 +64,7 @@ entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File) -> bool {
         }
     }
     object,_,finished:=store.put_finish(&p,serial.writer_bytes(&meta))
-    return finished==.None && store.ref_set(s,namespace,ref,object)==.None
+    return finished==.None && store.ref_set(s,namespace,ref,object,now)==.None
 }
 
 // The entry ref of the cache name, open in e for entry_close; its names in

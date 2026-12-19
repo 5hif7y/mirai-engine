@@ -1,7 +1,7 @@
 package editor
 
 import "core:fmt"
-import "core:strings"
+import "core:unicode"
 import "core:unicode/utf8"
 import "mirai:ui"
 
@@ -9,20 +9,93 @@ import "mirai:ui"
 // (Projects, New Project, Explore, Friends, Teams, Account, Settings).
 
 // Semantic field and control widths; no launcher text input spans full width.
-LAUNCHER_SEARCH_WIDTH   :: f32(200)
+LAUNCHER_SEARCH_WIDTH   :: f32(207)
 LAUNCHER_SEARCH_COMPACT :: f32(156)
 LAUNCHER_FIELD_SHORT    :: f32(288)
 LAUNCHER_FIELD_PATH     :: f32(328)
 LAUNCHER_ICON_BUTTON    :: f32(32)
-LAUNCHER_HEADER_HEIGHT  :: f32(40)
+LAUNCHER_HEADER_HEIGHT  :: f32(35)
 LAUNCHER_ROW_HEIGHT     :: f32(52)
+
+LAUNCHER_PANEL  :: ui.Color{0x16,0x17,0x1b,255}
+LAUNCHER_WELL   :: ui.Color{0x10,0x11,0x15,255}
+LAUNCHER_LINE   :: ui.Color{0x2c,0x2d,0x33,255}
+LAUNCHER_CARD   :: ui.Color{0x1f,0x20,0x26,255}
+LAUNCHER_FIELD  :: ui.Color{0x28,0x2a,0x31,255}
+LAUNCHER_ACCENT :: ui.Color{0x78,0x5b,0xea,255}
+LAUNCHER_DIM    :: ui.Color{0xa6,0xa7,0xb2,255}
+LAUNCHER_ACTIVE :: ui.Color{0x26,0x23,0x38,255}
+LAUNCHER_FOCUS  :: ui.Color{0xc1,0xb3,0xff,255}
+LAUNCHER_AVATAR :: ui.Color{0xb7,0xb8,0xc2,255}
+LAUNCHER_RING   :: ui.Color{0x3b,0x3c,0x43,255}
+LAUNCHER_ONLINE :: ui.Color{0x68,0xd5,0xa3,255}
+
+@(private)
+launcher_button :: proc(ctx:^ui.Context,id:ui.Id,b:ui.Button) -> ui.Interaction {
+    b:=b
+    if b.variant=="" {b.variant="ghost"}
+    if b.size==0 {b.size=13}
+    if b.height==0 {b.height=32}
+    if b.icon_size==0 {b.icon_size=17}
+    if b.padding==0 && b.label!="" {b.padding=13}
+    states:=ui.widget_states(ctx,id,b.active,b.disabled)
+    look:=ui.sheet_look(ctx,"button",b.variant,states)
+    look.radius,look.text.font=ui.padding_all(7),ui.FONT_MEDIUM
+    if .Disabled not_in states {
+        if b.variant=="field" {
+            if .Hovered not_in states {look.fill=LAUNCHER_FIELD}
+            look.stroke,look.stroke_width=ui.tone(ctx,"chip"),1
+        } else if b.variant=="accent" && .Hovered not_in states {look.fill=LAUNCHER_ACCENT}
+        else if b.variant=="ghost" && b.active {look.fill=LAUNCHER_ACTIVE}
+        if .Focused in states || .Pressed in states {look.stroke,look.stroke_width=LAUNCHER_FOCUS,1}
+    }
+    b.look=&look
+    return ui.button(ctx,id,b)
+}
+
+@(private)
+launcher_tab :: proc(ctx:^ui.Context,id:ui.Id,label:string,active:bool,count:=-1,
+                     disabled:=false,height:f32=35) -> bool {
+    it:=ui.interact(ctx,id,{.Disabled,.Passive} if disabled else {.Focusable})
+    color:=LAUNCHER_DIM
+    if active || it.hot || ctx.focus==id {color=ui.tone(ctx,"text")}
+    if disabled {color=ui.color_faded(color)}
+    if ui.box(ctx,{id=id,width=ui.FIT,height=ui.fixed(height),direction=.Column}) {
+        if ui.box(ctx,{width=ui.FIT,height=ui.GROW,padding={1,2,1,0},gap=5,align_y=.Center}) {
+            ui.label(ctx,label,14,color,font=ui.FONT_MEDIUM)
+            if count>=0 {ui.label(ctx,fmt.tprintf("%d",count),12,LAUNCHER_DIM)}
+        }
+        underline :: ui.Color{0xae,0x9a,0xff,255}
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(2),fill=active?underline:ui.Color{}}) {}
+    }
+    return it.clicked
+}
+
+@(private)
+launcher_search :: proc(ctx:^ui.Context,id:ui.Id,buffer:[]u8,length:^int,placeholder:string,
+                        keep_caret:=false,width:f32=LAUNCHER_SEARCH_WIDTH) -> ui.Text_Result {
+    border :: ui.Color{0x30,0x31,0x37,255}
+    focused:=ctx.edit.id==id || ctx.edit_request==id
+    if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(32),
+       fill=LAUNCHER_WELL,stroke=focused?LAUNCHER_FOCUS:border,stroke_width=1,
+       radius=7,align_y=.Center}) {
+        if ui.box(ctx,{width=ui.fixed(17),height=ui.fixed(17),
+           float={to=.Parent,offset={11,7}}}) {
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Search)),LAUNCHER_DIM,17)
+        }
+        return ui.text_field(ctx,id,buffer,length,{placeholder=placeholder,live=true,
+            bare=true,padding=36,height=32,text={size=13},keep_caret=keep_caret})
+    }
+    return {}
+}
 
 // Square icon-only action button with tooltip and accessible label.
 @(private)
 launcher_icon_button :: proc(ctx:^ui.Context,id:ui.Id,icon:ui.Icon,label:string,variant:="ghost",
                              size:f32=LAUNCHER_ICON_BUTTON,danger:=false,active:=false,disabled:=false,tip:="") -> ui.Interaction {
-    color:=ui.tone(ctx,ctx.hot==id?"danger":"text_muted") if danger else {}
-    return ui.icon_button(ctx,id,icon,size,variant,tip if tip!="" else label,color,active,disabled)
+    color:=ui.tone(ctx,"danger") if danger && ctx.hot==id else LAUNCHER_DIM
+    return launcher_button(ctx,id,{icon=icon,icon_color=color,width=size,height=size,
+        variant=variant,tip=tip if tip!="" else label,active=active,disabled=disabled})
 }
 
 // Standard overflow ("...") icon button opening popup anchored to itself.
@@ -42,8 +115,13 @@ launcher_field :: proc(ctx:^ui.Context,name:string,buffer:[]u8,length:^int,label
                        hint:="",password:=false,width:=LAUNCHER_FIELD_SHORT) {
     if ui.box(ctx,{width=ui.grow(0,width),height=ui.FIT,direction=.Column,gap=6,padding={0,4,0,4}}) {
         ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-        ui.text_field(ctx,ui.id(ctx,name),buffer,length,{placeholder=hint,live=true,height=34,
-                      password=password,text={size=ui.metric(ctx,"font")}})
+        id:=ui.id(ctx,name)
+        border :: ui.Color{0x3e,0x3f,0x46,255}
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(35),fill=LAUNCHER_WELL,radius=6,
+           stroke=ctx.edit.id==id?LAUNCHER_FOCUS:border,stroke_width=1}) {
+            ui.text_field(ctx,id,buffer,length,{placeholder=hint,live=true,height=35,
+                          password=password,bare=true,padding=10,text={size=14}})
+        }
     }
 }
 
@@ -55,12 +133,12 @@ launcher_form :: proc(ctx:^ui.Context,max_width:f32=LAUNCHER_FIELD_PATH,gap:f32=
 }
 @(private) launcher_form_end :: proc(ctx:^ui.Context,max_width:f32=LAUNCHER_FIELD_PATH,gap:f32=8) {ui.box_end(ctx,{})}
 
-// Page header bar (40px): optional back button, 24px title, trailing spacer.
+// The header leaves the right edge for the actions of this page.
 @(private,deferred_in=launcher_header_end)
 launcher_header :: proc(ctx:^ui.Context,title:string,back:^bool=nil,back_id:ui.Id=0,back_tip:="") -> bool {
     ui.box_begin(ctx,{width=ui.GROW,height=ui.fixed(LAUNCHER_HEADER_HEIGHT),gap=8,align_y=.Center})
     if back!=nil && launcher_icon_button(ctx,back_id,ui.icon_user(u8(User_Icon.Back)),back_tip,size=30).clicked {back^=false}
-    ui.label(ctx,title,24,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+    ui.label(ctx,title,23,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD,spacing=-0.7/23)
     ui.spacer(ctx)
     return true
 }
@@ -88,64 +166,90 @@ launcher_empty_box :: proc(ctx:^ui.Context,icon:ui.Icon,title:string,height:f32=
 // Two-line card/row header: semibold title with optional muted or danger subtitle.
 @(private)
 launcher_identity :: proc(ctx:^ui.Context,title,subtitle:string,title_tone:="text",subtitle_tone:="text_muted",
-                          title_size:f32=0,subtitle_size:f32=0,gap:f32=2) {
+                          title_size:f32=0,subtitle_size:f32=0,gap:f32=3) {
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=gap}) {
-        ui.label(ctx,title,title_size if title_size>0 else ui.metric(ctx,"font_heading"),ui.tone(ctx,title_tone),0,font=ui.FONT_SEMIBOLD,fade=true)
-        if subtitle!="" {ui.label(ctx,subtitle,subtitle_size if subtitle_size>0 else ui.metric(ctx,"font_small"),ui.tone(ctx,subtitle_tone),0,fade=true)}
+        size:=title_size if title_size>0 else 15
+        ui.text(ctx,title,{size=size,font=ui.FONT_SEMIBOLD,letter_spacing=-0.22/size,
+            color=ui.tone(ctx,title_tone),ellipsis=true,align_y=.Center},ui.GROW,ui.fixed(size+3))
+        if subtitle!="" {
+            small:=subtitle_size if subtitle_size>0 else 12
+            tone:=LAUNCHER_DIM if subtitle_tone=="text_muted" else ui.tone(ctx,subtitle_tone)
+            ui.text(ctx,subtitle,{size=small,color=tone,ellipsis=true,align_y=.Center},
+                    ui.GROW,ui.fixed(small+3))
+        }
     }
 }
 
 // The thumbnail atlas contains square images. Crop the center without stretching it.
 @(private)
-launcher_cover :: proc(ctx:^ui.Context,width,height:f32,image:ui.Quad,fallback:ui.Icon) {
-    if image.kind==.Solid {
-        if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(height),align_x=.Center,
-           align_y=.Center,stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
-            ui.icon(ctx,fallback,ui.tone(ctx,"text_faint"),min(36,height*0.36))
+launcher_cover :: proc(ctx:^ui.Context,width,height:f32,image:ui.Quad,fallback:ui.Icon,
+                       radius:f32=8,active:=false,fluid:=false) {
+    outline :: ui.Color{0x35,0x36,0x3f,255}
+    empty :: ui.Color{0x77,0x79,0x84,255}
+    frame:=ui.Box{width=ui.fixed(width),height=ui.fixed(height),align_x=.Center,
+        align_y=.Center,radius=radius}
+    if fluid {frame.width,frame.height,frame.aspect=ui.GROW,ui.FIT,width/height}
+    if ui.box(ctx,frame) {
+        if image.kind==.Solid {
+            if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center,
+               stroke=active?LAUNCHER_FOCUS:outline,stroke_width=active?2:1,radius=radius}) {
+                ui.icon(ctx,fallback,empty,fluid?36:min(36,height*0.47))
+            }
+        } else {
+            if ui.box(ctx,{width=ui.GROW,height=ui.GROW,image=image,image_fit=.Cover,
+               image_size={1,1},fill=ui.WHITE,layer={enabled=true,opacity=1,radius=radius}}) {
+                if ui.box(ctx,{width=ui.GROW,height=ui.GROW,radius=radius,
+                   stroke=active?LAUNCHER_FOCUS:ui.color_alpha(ui.WHITE,14),
+                   stroke_width=active?2:1}) {}
+            }
         }
-        return
     }
-    quad:=image
-    quad.uv.h*=height/width
-    quad.uv.y+=(image.uv.h-quad.uv.h)*0.5
-    if ui.box(ctx,{width=ui.fixed(width),height=ui.fixed(height),image=quad,
-       fill=ui.WHITE,layer={enabled=true,opacity=1,radius=8}}) {}
 }
 
 @(private)
-launcher_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:=false,image:ui.Quad={}) {
-    if image.kind!=.Solid && !missing || name=="" || missing {
+launcher_org_icon :: proc(ctx:^ui.Context) {
+    if ui.box(ctx,{width=ui.fixed(42),height=ui.fixed(42),align_x=.Center,align_y=.Center,
+       stroke=LAUNCHER_RING,stroke_width=1,radius=9}) {
+        ui.icon(ctx,ui.icon_user(u8(User_Icon.Teams)),LAUNCHER_AVATAR,22)
+    }
+}
+
+@(private)
+launcher_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:=false,image:ui.Quad={},
+                      online:=false) {
+    if image.kind!=.Solid || name=="" || missing {
         launcher_cover(ctx,side,side,missing?ui.Quad{}:image,ui.icon_user(u8(User_Icon.Folder)))
         return
     }
     if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,align_y=.Center,
-       stroke=ui.tone(ctx,"border"),stroke_width=1,radius=side/2}) {
-        _,width:=utf8.decode_rune_in_string(name)
-        ui.label(ctx,strings.to_upper(name[:width],context.temp_allocator),min(24,side*0.38),
-                 ui.tone(ctx,"text_muted"),font=ui.FONT_SEMIBOLD)
+       stroke=LAUNCHER_RING,stroke_width=1,radius=side/2}) {
+        initials:=ui.text_reserve(ctx,8)
+        length,count:=0,0
+        start:=true
+        for r in name {
+            if r==' ' {start=true;continue}
+            if !start {continue}
+            bytes,n:=utf8.encode_rune(unicode.to_upper(r))
+            length+=copy(initials[length:],bytes[:n])
+            count+=1
+            if count==2 {break}
+            start=false
+        }
+        ui.label(ctx,ui.text_commit(ctx,string(initials[:length])),min(24,side*0.34),LAUNCHER_AVATAR,
+                 font=ui.FONT_SEMIBOLD)
+        if online {
+            if ui.box(ctx,{width=ui.fixed(12),height=ui.fixed(12),radius=6,
+               float={to=.Parent,anchor=.Bottom_Right,pivot=.Bottom_Right,offset={2,1}},
+               fill=LAUNCHER_ONLINE,stroke=LAUNCHER_PANEL,stroke_width=2}) {}
+        }
     }
 }
-
-// Row with leading tile and two-line identity; trailing controls follow inside the block.
-@(private,deferred_in=launcher_tile_row_end)
-launcher_tile_row :: proc(ctx:^ui.Context,name,detail:string,tile_side:f32,box:ui.Box,
-                          image:ui.Quad={},missing:=false,detail_tone:="") -> bool {
-    b:=box; b.align_y=.Center
-    if b.width=={} {b.width=ui.GROW}
-    if b.gap==0 {b.gap=12}
-    ui.box_begin(ctx,b)
-    launcher_tile(ctx,name,tile_side,missing,image)
-    launcher_identity(ctx,name,detail,missing?"text_muted":"text",detail_tone if detail_tone!="" else (missing?"danger_soft":"text_muted"))
-    return true
-}
-@(private) launcher_tile_row_end :: proc(ctx:^ui.Context,name,detail:string,tile_side:f32,box:ui.Box,
-                                         image:ui.Quad={},missing:=false,detail_tone:="") {ui.box_end(ctx,{})}
 
 @(private) launcher_tile_visible :: proc(ctx:^ui.Context,id:ui.Id) -> bool {
     rect,known:=ui.widget_rect(ctx,id)
     return !known || rect.y+rect.h>=0 && rect.y<=ctx.size.y
 }
-@(private) launcher_divider :: proc(ctx:^ui.Context) {if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}}
+@(private) launcher_divider :: proc(ctx:^ui.Context) {if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=LAUNCHER_LINE}) {}}
 @(private) launcher_count_text :: proc(count:int) -> string {return count>0?fmt.tprintf("%d",count):""}
 
 @(private)

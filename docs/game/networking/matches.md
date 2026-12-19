@@ -7,9 +7,9 @@ Leaving starts a new solo world. Creating or joining also starts fresh.
 
 - With the same version installed, open **Esc > Multiplayer** and choose **Paste code and join**.
 - In the Mirai launcher, open **Friends** and choose **Paste join code**. Review the download size,
-  publisher and version. Choose **Join match** if the exact version is installed, or
+  publisher and version. Choose **Join** if the exact version is installed, or
   **Install & join** to get it first. Joining by code needs no account or source project.
-- To invite a friend, paste the host code there and choose **Invite to match**.
+- To invite a friend, paste the host code there and choose **Invite** beside an online friend.
   The **Friends** badge counts incoming requests and live invitations. Friends previews the
   first live invitation. Choose **View match** for another one. Anyone with a live code
   may join a guest match. Never share it publicly unless that is intended.

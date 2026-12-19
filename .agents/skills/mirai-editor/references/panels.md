@@ -126,6 +126,8 @@ art leaves a neutral icon. The launcher never runs a project to render its tile.
 Explore searches the loaded games by name, author and description. Installed includes
 older local copies. Members includes pending invitations and the admin invite form.
 Team options contain automation tokens and subscription management for admins.
+Team project actions use the local Kai link even after a workspace moves. The Private and
+Public choices at first publish control repository read access independently of game releases.
 
 ## Content browser
 

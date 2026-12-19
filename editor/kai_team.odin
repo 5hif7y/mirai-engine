@@ -59,6 +59,7 @@ Kai_Team_Org :: struct {
     org:vcs.Org_Id,
     tab:enum {Projects,Members,Tokens,Billing},
     inviting:bool,
+    scroll:[2]f32,
 }
 Kai_Team_Screen :: union #no_nil {Kai_Team_Cards,Kai_Team_Org}
 
@@ -70,7 +71,7 @@ Kai_Org_Lines :: struct {
     title:string,   // the org's name, in capitals
     role:string,    // "You are admin."
     storage,storage_tone:string,
-    summary:string, // "3 members · 1 project" on the launcher card
+    summary,plan_role:string,
     server:string,  // "Connected to host:port", "Offline: local work only" or "Connecting to host:port"
     offline:string, // why its server does not answer, as a disabled action says it; "" when it answers
     admins:int,
@@ -315,8 +316,12 @@ kai_team_read :: proc(s:^Session) {
             x.storage=fmt.aprintf("Storage  %s / %s%s%s",base.bytes_text(used),
                 base.bytes_text(limit),warning!=""?"  ·  ":"",warning,allocator=a)
         }
-        x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",
-                              len(o.repos),len(o.repos)==1?"project":"projects",allocator=a)
+        role:=o.role=="admin"?"Admin":o.role=="writer"?"Writer":o.role=="reader"?"Reader":"None"
+        plan:=o.plan.plan==u8(authority.Plan.Pro)?"Pro":"Free"
+        x.plan_role=fmt.aprintf("· %s · %s",role,plan,allocator=a)
+        x.summary=fmt.aprintf("%s · %d %s · %d %s · %s",role,
+            len(o.members),len(o.members)==1?"member":"members",
+            len(o.repos),len(o.repos)==1?"project":"projects",plan,allocator=a)
         server:=&v.servers[i]
         switch server.state {
         case .Unknown: x.server=fmt.aprintf("Connecting to %s",o.server,allocator=a)
@@ -403,7 +408,8 @@ kai_team_read :: proc(s:^Session) {
 
 // Who a repository is for, as its rows say it.
 kai_access_label :: proc(access:authority.Repo_Access) -> string {
-    return access==.Org?"org only":ka.access_text(access)
+    names:=[authority.Repo_Access]string{.Org="Private",.Public="Public",.Listed="Restricted"}
+    return names[access]
 }
 
 // Where a repository's main is, as its rows say it, in the temp allocator.

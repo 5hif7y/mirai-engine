@@ -1,7 +1,6 @@
 package editor
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import ka "mirai:cook/kai"
@@ -10,16 +9,7 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
 
-// The org side of the projects screen. All projects lists, after the projects
-// of this machine, the repositories of its orgs it has not pulled, one section
-// per org with its server's status; each is pulled into a folder of the
-// location with one click (kai.clone, a job), its card showing how
-// far the pull is, how fast and what is left; once pulled it joins Local
-// without opening automatically. Team shows the Kai tab's Team
-// view in place of the list, so a machine with no project names itself, joins
-// its org with an invite or makes one.
-
-// Team replaces the project list.
+// Team detail owns its scroll area so the header and actions stay in view.
 projects_team_build :: proc(s:^Session,width:f32) {
     p:=s.projects
     ctx:=s.gui.ctx
@@ -28,7 +18,14 @@ projects_team_build :: proc(s:^Session,width:f32) {
     t:=s.kai.team
     if t==nil {return}
     t.width=width
-    if ui.scroll_area(ctx,ui.id(ctx,"projects_team_view"),&p.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {kai_team_build(s,true)}
+    if _,detail:=t.screen.(Kai_Team_Org);detail {
+        kai_team_build(s,true)
+        return
+    }
+    if ui.scroll_area(ctx,ui.id(ctx,"projects_team_view"),&p.scroll,
+       {width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {
+        kai_team_build(s,true)
+    }
 }
 
 // Where pulls go, with Change.
@@ -41,7 +38,7 @@ projects_location_build :: proc(s:^Session) {
         ui.icon(ctx,ui.icon_user(u8(User_Icon.Folder)),ui.tone(ctx,"text_muted"),16)
         launcher_identity(ctx,"Team project folder",projects_path_shown(p,location),
                           title_size=ui.metric(ctx,"font"))
-        if ui.button(ctx,ui.id(ctx,"projects_location"),{label="Change",variant="field",
+        if launcher_button(ctx,ui.id(ctx,"projects_location"),{label="Change",variant="field",
            height=30,disabled=busy,tip=location}).clicked {
             if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION}) {notify(s,"A file dialog is already open")}
         }
@@ -81,40 +78,36 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
     return ""
 }
 
-// The repositories of each org this machine has not pulled, grouped into one
-// section per org with its server's status under LOCAL in All projects; one
-// pulling stays while it pulls.
-projects_org_rows :: proc(s:^Session,needle:string,tile:f32) -> (shown:bool) {
+// A local workspace can be outside the default download folder or have another name.
+projects_repository_local :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View) -> ^Projects_Row {
+    p:=s.projects
+    if p==nil || !x.linked {return nil}
+    for &row in p.rows[:p.local_count] {
+        if row.link.org==o.id && row.link.repo==x.id && !row.missing {return &row}
+    }
+    return nil
+}
+
+projects_org_rows :: proc(s:^Session,needle:string) -> (shown:bool) {
     if s.kai==nil || s.kai.team==nil {return}
-    ctx:=s.gui.ctx
-    t:=s.kai.team
+    ctx,t:=s.gui.ctx,s.kai.team
     for &o,oi in t.view.orgs {
-        head:=false
         for &x,ri in o.repos {
-            if !projects_unpulled(t,&o,&x) {continue}
+            if !projects_unpulled(s,&o,&x) {continue}
             if needle!="" && !base.contains_fold(x.name,needle) &&
                !base.contains_fold(o.name,needle) {continue}
-            if !head {
-                head,shown=true,true
-                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
-                    ui.label(ctx,o.name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
-                    if t.view.servers[oi].state==.Offline {kai_chip(ctx,ui.id(ctx,"org_server",oi),"Offline","danger",tip=t.view.lines[oi].offline,bare=true)}
-                }
-                ui.box_begin(ctx,{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=12})
-            }
+            shown=true
             ui.id_push(ctx,ui.id(ctx,"org_repo",oi*1024+ri))
-            projects_repository_card(s,&o,&x,tile)
+            projects_repository_card(s,&o,&x,t.view.servers[oi].state==.Offline)
             ui.id_pop(ctx)
         }
-        if head {ui.box_end(ctx,{})}
     }
     return
 }
 
-// Whether a repository of an org is not on this machine: no workspace of it, or one being pulled.
 @(private="file")
-projects_unpulled :: proc(t:^Kai_Team,o:^ka.Org_View,x:^ka.Repo_View) -> bool {
-    return !x.linked || projects_pulling(t,o,x)
+projects_unpulled :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View) -> bool {
+    return projects_repository_local(s,o,x)==nil || projects_pulling(s.kai.team,o,x)
 }
 
 // Whether the job pulls a repository into a folder, or failed or was cancelled at it.
@@ -131,7 +124,7 @@ projects_unpulled_count :: proc(s:^Session) -> int {
     n:=0
     for r in t.view.repositories {
         o:=&t.view.orgs[r.org]
-        if projects_unpulled(t,o,&o.repos[r.repo]) {n+=1}
+        if projects_unpulled(s,o,&o.repos[r.repo]) {n+=1}
     }
     return n
 }
@@ -140,8 +133,9 @@ projects_unpulled_count :: proc(s:^Session) -> int {
 // pulled there; disabled, it says why on hover.
 kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,height:f32) {
     ctx:=s.gui.ctx
-    folder:=kai_clone_folder(s,o.id,x.id,x.name)
-    pulled:=folder!="" && x.linked && os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator))
+    row:=projects_repository_local(s,o,x)
+    pulled:=row!=nil
+    folder:=base.text_get(row.path[:]) if pulled else kai_clone_folder(s,o.id,x.id,x.name)
     why:=""
     switch {
     case pulled:
@@ -152,8 +146,8 @@ kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,
     }
     tip:=why
     if why=="" {tip=fmt.tprintf("%s %s",pulled?"Open":"Download to",folder)}
-    if ui.button(ctx,id,{label=pulled?"Open":"Download",variant="field",
-       width=90,height=height,center=true,disabled=why!="",tip=tip}).clicked {
+    if launcher_button(ctx,id,{label=pulled?"Open":"Download",variant="field",
+       icon=pulled?.None:.Import,height=height,center=true,disabled=why!="",tip=tip}).clicked {
         if pulled {
             if message:=projects_open(s,folder);message!="" {notify(s,message)}
         } else {
@@ -164,50 +158,40 @@ kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,
 
 // One team project with its download progress and recovery actions.
 @(private="file")
-projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,tile:f32) {
+projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,offline:bool) {
     ctx,t:=s.gui.ctx,s.kai.team
     j:=&t.job
     pulling:=projects_pulling(t,o,x)
     running,failed:=pulling && kai_job_busy(j),pulling && !kai_job_busy(j)
-    fill,stroke:ui.Color
-    if pulling {fill,stroke=ui.tone(ctx,"accent_soft"),ui.tone(ctx,"accent")}
-    what:="Not published yet"
-    tone:="text_muted"
-    if failed {
-        what,tone=projects_transfer_notice(s,j),j.state==.Failed?"danger":"text_muted"
-        if what=="" {what=kai_job_text(j)}
-    }
-    size:=ui.metric(ctx,"font_small")
-    if ui.box(ctx,{width=ui.fixed(tile),height=ui.FIT,direction=.Column,gap=4,
-       padding=ui.padding_all(8),fill=fill,stroke=stroke,stroke_width=1,radius=8}) {
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),align_y=.Center,gap=6}) {
-            ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),ui.tone(ctx,"text_muted"),15)
-            ui.label(ctx,x.name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),0,
-                     font=ui.FONT_SEMIBOLD,fade=true)
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={0,0,0,5}}) {
+        launcher_cover(ctx,1.7,1,{},.Cube,fluid=true)
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(29),align_y=.Center,padding={0,9,0,0}}) {
+            projects_card_title(ctx,x.name)
         }
-        if failed || x.main_state==.Unpublished {
-            ui.label(ctx,what,size,ui.tone(ctx,tone),0,fade=true)
-        }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),align_y=.Center,gap=6}) {
-            switch {
-            case running:
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_y=.Center,gap=5}) {
+            if running {
                 kai_progress_build(ctx,j,ui.grow(0,220))
-                if ui.button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",
-                   height=28,size=size,tip="Keep the download so you can resume later"}).clicked {
+                if launcher_button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",
+                   height=28,size=12,tip="Keep the download so you can resume later"}).clicked {
                     kai_ask(s,"kai.cancel","{{}}")
                 }
-            case failed:
-                if launcher_icon_button(ctx,ui.id(ctx,"repository_dismiss"),.Cross,"Dismiss",size=28).clicked {
-                    kai_ask(s,"kai.cancel","{{}}")
-                }
-                kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),30)
-            case:
-                if bytes,sized:=x.size.?;sized {
-                    ui.label(ctx,base.bytes_text(bytes),size,ui.tone(ctx,"text_muted"))
-                }
-                ui.spacer(ctx)
-                kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),30)
+                return
             }
+            if failed {
+                what:=projects_transfer_notice(s,j)
+                if what=="" {what=kai_job_text(j)}
+                ui.label(ctx,what,12,ui.tone(ctx,"danger"),0,fade=true)
+                if launcher_icon_button(ctx,ui.id(ctx,"repository_dismiss"),.Cross,what,size=26).clicked {
+                    kai_ask(s,"kai.cancel","{{}}")
+                }
+            } else {
+                detail:=o.name
+                if offline {detail=fmt.tprintf("%s · Offline",o.name)}
+                else if x.main_state==.Unpublished {detail="Not published yet"}
+                else if bytes,sized:=x.size.?;sized {detail=fmt.tprintf("%s · %s",o.name,base.bytes_text(bytes))}
+                ui.label(ctx,detail,12,LAUNCHER_DIM,0,fade=true)
+            }
+            kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),28)
         }
     }
 }

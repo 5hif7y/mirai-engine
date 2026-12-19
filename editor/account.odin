@@ -20,7 +20,7 @@ Account_View :: struct {
     mode:enum {Create,Pair,Recover},
     display:[vcs.NAME_MAX]u8,
     display_len:int,
-    edit_device,add_friend,show_blocked,show_key:bool,
+    edit_device,link_device,add_friend,show_blocked,show_key:bool,
     handle,friend:[vcs.HANDLE_MAX+1]u8,
     handle_len,friend_len:int,
     recover:[32]u8,
@@ -76,7 +76,7 @@ account_labels :: proc(q:^Account_Task) {
     for f,i in q.friends.friends {
         if f.status==.Blocked {r.blocked+=1}
         state:=[vcs.Friend_Status]string{.Incoming="Friend request",.Outgoing="Request sent",
-            .Accepted=f.online?"Online":"",.Blocked="Blocked"}
+            .Accepted=f.online?"Online":"Offline",.Blocked="Blocked"}
         friends[i]=fmt.tprintf("@%s",f.handle)
         if status:=state[f.status];status!="" {
             friends[i]=fmt.tprintf("%s · %s",friends[i],status)
@@ -260,7 +260,7 @@ account_page :: proc(s:^Session) {
         return
     }
     if ui.scroll_area(ctx,ui.id(ctx,"account_page"),&s.projects.scroll,
-       {width=ui.GROW,height=ui.GROW,direction=.Column,gap=10}) {
+       {width=ui.GROW,height=ui.GROW,direction=.Column}) {
         if s.projects.view==.Account {account_profile(s,t);return}
         match_preview(s,t)
         if signed {account_friends_build(s,t.account.view,time.to_unix_seconds(time.now()))}
@@ -333,11 +333,51 @@ account_form :: proc(s:^Session,t:^Kai_Team) {
 account_profile :: proc(s:^Session,t:^Kai_Team) {
     ctx,a,v:=s.gui.ctx,&t.account,t.account.view
     m:=&v.me
-    if launcher_tile_row(ctx,m.display_name,v.labels.handle,38,{height=ui.fixed(44)}) {
-        if launcher_icon_button(ctx,ui.id(ctx,"account_edit"),.Edit,"Edit display name",size=30).clicked {
-            a.display_len=copy(a.display[:],m.display_name)
-            a.edit_name=true
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(72),gap=12,align_y=.Center}) {
+        launcher_tile(ctx,m.display_name,44)
+        if a.edit_name {
+            if ui.box(ctx,{width=ui.grow(0,240),height=ui.FIT}) {
+                ui.text_field(ctx,ui.id(ctx,"account_display"),a.display[:],&a.display_len,
+                              {live=true,height=35,placeholder="Display name"})
+            }
+            name:=kai_typed(a.display[:],a.display_len)
+            if launcher_button(ctx,ui.id(ctx,"account_save",0),{label="Save name",variant="accent",
+               disabled=a.task!=nil || name==""}).clicked {
+                kai_ask(s,"account.profile",`{{"display_name":%s}}`,kai_quote(name))
+                a.edit_name=false
+            }
+            if launcher_button(ctx,ui.id(ctx,"account_save",1),{label="Cancel"}).clicked {a.edit_name=false}
+        } else if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
+            if ui.box(ctx,{width=ui.FIT,height=ui.fixed(28),align_y=.Center,gap=4}) {
+                ui.label(ctx,m.display_name,18,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+                if launcher_icon_button(ctx,ui.id(ctx,"account_edit"),.Edit,"Edit display name",size=28).clicked {
+                    a.display_len=copy(a.display[:],m.display_name)
+                    a.edit_name=true
+                }
+            }
+            ui.label(ctx,v.labels.handle,13,LAUNCHER_DIM)
         }
+    }
+    launcher_divider(ctx)
+    ui.spacer(ctx,0,16)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),align_y=.Center}) {
+        ui.label(ctx,"Devices",15,ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
+        if launcher_button(ctx,ui.id(ctx,"link_device"),{label="Link device",icon=.Plus,variant="field"}).clicked {
+            a.link_device,a.refresh=true,true
+        }
+    }
+    if a.link_device {
+        closed:=false
+        if ui.modal(ctx,ui.id(ctx,"device_instructions"),{width=378,padding=20,gap=15,
+           close=&closed,own_cross=true,fill=LAUNCHER_CARD}) {
+            ui.label(ctx,"Link device",17,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+            ui.text(ctx,fmt.tprintf("On the new device, open Account, sign in as %s and choose Pair this device. Approve the request here using the code shown there.",v.labels.handle),
+                    ui.prose(ctx,13,ui.tone(ctx,"text_muted")))
+            if launcher_button(ctx,ui.id(ctx,"check_devices"),{label="Check for requests",variant="accent"}).clicked {
+                closed,a.refresh=true,true
+            }
+        }
+        if closed || len(m.pending)>0 {a.link_device=false}
     }
     now:=time.to_unix_seconds(time.now())
     for d in m.pending {
@@ -369,27 +409,16 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
             }
         }
     }
-    if a.edit_name {
-        if launcher_form(ctx,LAUNCHER_FIELD_SHORT) {
-            launcher_field(ctx,"account_display",a.display[:],&a.display_len,"Display name")
-            if i:=kai_buttons(s,"account_save",{"Save name","Cancel"});i>=0 {
-                if i==0 {
-                    kai_ask(s,"account.profile",`{{"display_name":%s}}`,
-                            kai_quote(kai_typed(a.display[:],a.display_len)))
-                }
-                a.edit_name=false
-            }
-        }
-    }
     active:=0
     for d in m.devices {if d.revoked_at==0 {active+=1}}
-    launcher_section_head(ctx,"Devices")
-    for d in m.devices {
+    for d,i in m.devices {
+        if i>0 {launcher_divider(ctx)}
         ui.id_push(ctx,ui.id(ctx,d.public_key))
         defer ui.id_pop(ctx)
         what:=d.current?"This device":d.revoked_at!=0?"Revoked":"Approved"
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(44),gap=8,align_y=.Center}) {
-            launcher_identity(ctx,d.device_name,what,title_size=ui.metric(ctx,"font"))
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(58),gap=12,align_y=.Center}) {
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Laptop)),LAUNCHER_DIM,21)
+            launcher_identity(ctx,d.device_name,what)
             if d.revoked_at==0 {
                 popup:=ui.id(ctx,"device_menu")
                 launcher_overflow_button(ctx,ui.id(ctx,"device_options"),popup,"Device options",disabled=a.task!=nil)
@@ -440,6 +469,7 @@ account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
        a.match==nil && !a.add_friend {
         launcher_empty(ctx,ui.icon_user(u8(User_Icon.Users)),"No friends yet")
     }
+    shown:=false
     for section in ([3]vcs.Friend_Status{.Incoming,.Accepted,.Blocked}) {
         if section==.Blocked {
             if v.labels.blocked==0 {break}
@@ -454,8 +484,11 @@ account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
             if (f.status==.Outgoing?.Accepted:f.status)!=section {continue}
             ui.id_push(ctx,ui.id(ctx,f.user_id))
             defer ui.id_pop(ctx)
-            if launcher_tile_row(ctx,f.display_name,v.labels.friends[index],38,
-                                 {height=ui.fixed(LAUNCHER_ROW_HEIGHT),gap=10}) {
+            if shown {launcher_divider(ctx)}
+            shown=true
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(57),align_y=.Center,gap=12}) {
+                launcher_tile(ctx,f.display_name,35,online=f.status==.Accepted && f.online)
+                launcher_identity(ctx,f.display_name,v.labels.friends[index])
                 if ui.box(ctx,{width=ui.FIT,height=ui.fixed(LAUNCHER_ICON_BUTTON),align_y=.Center,gap=5}) {
                     friend_actions(s,f)
                 }
@@ -475,15 +508,14 @@ friend_actions :: proc(s:^Session,f:Api_Friend) {
         return
     case .Accepted: match_invite_friend(s,f)
     case .Incoming:
-        if launcher_icon_button(ctx,ui.id(ctx,"accept"),.Check,"Accept friend request",
-                                variant="accent",disabled=busy).clicked {
+        if launcher_button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="field",disabled=busy}).clicked {
             kai_ask(s,"friends.respond",`{{"user_id":"%s","accept":true}}`,f.user_id)
         }
     case .Outgoing:
     }
     if f.status==.Incoming || f.status==.Outgoing {
         tip:=f.status==.Incoming?"Decline friend request":"Cancel friend request"
-        if launcher_icon_button(ctx,ui.id(ctx,"decline"),.Cross,tip,danger=true,disabled=busy).clicked {
+        if launcher_button(ctx,ui.id(ctx,"decline"),{label=f.status==.Incoming?"Decline":"Cancel",tip=tip,disabled=busy}).clicked {
             if f.status==.Incoming {kai_ask(s,"friends.respond",`{{"user_id":"%s","accept":false}}`,f.user_id)}
             else {kai_ask(s,"friends.remove",`{{"user_id":"%s"}}`,f.user_id)}
         }

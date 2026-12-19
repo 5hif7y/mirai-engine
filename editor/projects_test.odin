@@ -19,6 +19,7 @@ import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -32,7 +33,10 @@ projects_say_when_each_was_opened :: proc(t:^testing.T) {
         moment,_:=time.datetime_to_time(year,month,day,hour,minute,0)
         return time.to_unix_nanoseconds(moment)
     }
-    testing.expect_value(t,projects_when(at(2026,10,24,9,5),now,nil),"Today 09:05")
+    testing.expect_value(t,projects_when(at(2026,10,24,15,30),now,nil),"Just now")
+    testing.expect_value(t,projects_when(at(2026,10,24,15,18),now,nil),"12 min ago")
+    testing.expect_value(t,projects_when(at(2026,10,24,14,5),now,nil),"1 hour ago")
+    testing.expect_value(t,projects_when(at(2026,10,24,9,5),now,nil),"6 hours ago")
     testing.expect_value(t,projects_when(at(2026,10,23,22,0),now,nil),"Yesterday")
     testing.expect_value(t,projects_when(at(2026,3,2,8,0),now,nil),"Mar 2")
     testing.expect_value(t,projects_when(at(2025,12,31,8,0),now,nil),"Dec 31, 2025")
@@ -394,7 +398,7 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
 // The launcher's tabs and actions sit below the bar that drags the window on
 // every platform: the window takes a press there before any control sees it.
 @(test)
-the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testing.T) {
+the_launcher_excludes_its_controls_from_the_window_drag_region :: proc(t:^testing.T) {
     f:=prefab_open(t,"projects-bar");if f==nil {return}
     s:=&f.s
     ctx:ui.Context
@@ -416,7 +420,7 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
         testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
     }
     bar:=ui.metric(&ctx,"bar_height")
-    p.row_count=2
+    p.row_count=6
     base.text_set(p.rows[0].name[:],"Hadal")
     base.text_set(p.rows[0].path[:],"Hadal")
     base.text_set(p.rows[0].kai[:],"Test")
@@ -426,24 +430,39 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
     p.rows[1].sync,p.rows[1].can_publish=.Ahead,true
     for viewport in ([2][2]f32{{560,460},size}) {
         for _ in 0..<2 {draw(t,s,{size=viewport,pointer_absent=true})}
+        regions:[NAMED_CAPACITY+1]platform.Window_Region
+        count:=shell_regions(s,regions[:])
         for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team",
             "projects_explore","projects_refresh","projects_search","projects_home",
             "projects_new","projects_folder","projects_account","projects_friends",
             "projects_settings"}) {
             rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
-            testing.expectf(t,found && rect.y>=bar && rect.w>0 && rect.x+rect.w<=viewport.x &&
+            safe:=rect.y>=bar
+            for region in regions[:count] {
+                if region.kind==.Client && region.rect.y<=rect.y && region.rect.x<=rect.x &&
+                   region.rect.x+region.rect.w>=rect.x+rect.w {safe=true}
+            }
+            testing.expectf(t,found && safe && rect.w>0 && rect.x+rect.w<=viewport.x &&
                 rect.y+rect.h<=viewport.y,"%s at %v outside usable area of %v",name,rect,viewport)
         }
         first,one:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",0))
         second,two:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",1))
         testing.expectf(t,one && two && second.x>=first.x+first.w && second.y==first.y,
             "project cards must share a row: %v, %v",first,second)
+        if viewport==size {
+            third,_:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",2))
+            sixth,_:=ui.widget_rect(&ctx,ui.id(&ctx,"project_row",5))
+            testing.expectf(t,first.x==180 && first.w>=214 && first.w<=215 &&
+                second.x==first.x+first.w+16 && third.y==first.y && third.x+third.w==856 &&
+                sixth.y>=third.y+third.h+15 && sixth.y+sixth.h<=size.y-16,
+                "six covers fit the launcher in two rows: %v %v %v %v",first,second,third,sixth)
+        }
         search:=ui.id(&ctx,"projects_search")
         before,_:=ui.widget_rect(&ctx,search)
-        testing.expect(t,before.w==(viewport.x==560?32:200))
+        testing.expect(t,before.w==(viewport.x==560?32:207))
         pull,found:=ui.widget_rect(&ctx,ui.id(&ctx,"project_pull",0))
         publish,can_publish:=ui.widget_rect(&ctx,ui.id(&ctx,"project_publish",1))
-        testing.expectf(t,found && can_publish && pull.w==32 && publish.w==32,
+        testing.expectf(t,found && can_publish && pull.h==22 && publish.h==22 && pull.w>=48 && publish.w>=48,
                         "team actions at %v take %v and %v",viewport,pull,publish)
         for letters in ([]string{"ha","dal"}) {
             input:=ui.Input{size=viewport,pointer_absent=true}
@@ -454,7 +473,7 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
         after,_:=ui.widget_rect(&ctx,search)
         tabs,_:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_tab_all"))
         refresh,_:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_refresh"))
-        testing.expectf(t,after.w<=200 && after.x>tabs.x+tabs.w &&
+        testing.expectf(t,after.w<=207 && after.x>tabs.x+tabs.w &&
             refresh.x+refresh.w<=viewport.x,"search %v between %v and %v",after,tabs,refresh)
         draw(t,s,{size=viewport,pointer_absent=true,keys_pressed={.Escape}})
         testing.expect(t,p.search_length==0 && ctx.edit.id==0)
@@ -710,6 +729,10 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     kai_team_wrote(&s)
     projects_rows_read(&s)
     testing.expect_value(t,projects_unpulled_count(&s),0)
+    team_org:=&s.kai.team.view.orgs[0]
+    local:=projects_repository_local(&s,team_org,&team_org.repos[0])
+    testing.expect(t,local!=nil && base.text_get(local.path[:])==proj,
+                   "Team discovers a workspace outside the configured download folder")
 
     for x in ([]struct{folder,why:string}{{engine,"holds the engine"},{root,"holds the engine"},{join(engine,"demo"),"part of the engine"},{join(root,"store"),"Kai store"},{plain,"not a Mirai project"},{join(root,"nowhere"),"not a folder"}}) {
         refusal:=projects_remove_refusal(&s,x.folder)
@@ -748,6 +771,12 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     testing.expect(t,p.removing==nil,"the question went")
     testing.expect_value(t,held(&s.store,working),"not published\n")
     testing.expect_value(t,projects_unpulled_count(&s),1)
+    // A stale team link with no discoverable folder still needs a Download card.
+    s.kai.team.view.orgs[0].repos[0].linked=true
+    for view in ([]Projects_View{.Recent,.All}) {
+        projects_view_set(&s,view)
+        testing.expect_value(t,projects_unpulled_count(&s),1)
+    }
     testing.expect(t,strings.contains(projects_remove_refusal(&s,proj),"not a folder"),"a folder removed is not removed twice")
 }
 
@@ -1156,8 +1185,9 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
             ui.id(&ctx,"project_options",0),
         }) {
             r,ok:=ui.widget_rect(&ctx,id)
-            testing.expectf(t,ok && inside(r,vp) && r.w==LAUNCHER_ICON_BUTTON && r.h==LAUNCHER_ICON_BUTTON,
-                            "icon action %v at %v",r,vp)
+            size_ok:=r.h==22 && r.w>=48
+            if id==ui.id(&ctx,"project_options",0) {size_ok=r.w==28 && r.h==28}
+            testing.expectf(t,ok && inside(r,vp) && size_ok,"project action %v at %v",r,vp)
         }
         // Type-to-search opens constrained search input; Escape clears it.
         typed:=ui.Input{size=vp,pointer_absent=true}

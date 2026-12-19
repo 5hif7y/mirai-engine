@@ -240,7 +240,7 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     _,guest:=ui.widget_rect(&ctx,ui.id(&ctx,"matches_action",0))
     testing.expect(t,guest,"Guests can join by code from Friends")
     testing.expect(t,!p.advanced)
-    preview:=Account_Task{params={server=server},match_title="Pilot",match_details="Publisher"}
+    preview:=Account_Task{params={server=server},match_game={title="Pilot"},match_details="Publisher"}
     a.match=&preview
     frame(t,s,{size={900,900},pointer_absent=true})
     _,join_match:=ui.widget_rect(&ctx,ui.id(&ctx,"match_open"))
@@ -336,7 +336,7 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     ui.id_pop(&ctx)
     for action in ([3]ui.Id{accept,decline,more}) {
         button,ok:=ui.widget_rect(&ctx,action)
-        testing.expect(t,ok && button.w==32 && button.h==32)
+        testing.expect(t,ok && button.h==32 && (action==more?button.w==32:button.w>=60))
     }
     click(t,s,more)
     frame(t,s,{size={900,900},pointer_absent=true})
@@ -393,6 +393,7 @@ launcher_counts_only_pending_requests_and_live_invitations :: proc(t:^testing.T)
     }) {testing.expect_value(t,account_notices(&q,c.now),c.n)}
     account_labels(&q)
     if !testing.expect_value(t,len(q.labels.matches),2) {return}
+    testing.expect_value(t,q.labels.friends[1],"@alice · Offline")
     testing.expect_value(t,q.labels.matches[0],"Match invitation from @alice")
     testing.expect_value(t,q.labels.matches[1],"Match invitation")
 }

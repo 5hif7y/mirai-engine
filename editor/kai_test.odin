@@ -884,10 +884,24 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(tab),released={.Left}})
     launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
     ui.id_push(&ctx,ui.id(&ctx,"org",0))
-    _,has_invite:=ui.widget_rect(&ctx,ui.id(&ctx,"team_invite"))
+    invite_button,has_invite:=ui.widget_rect(&ctx,ui.id(&ctx,"team_invite"))
     _,has_tokens:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_token_label"))
     ui.id_pop(&ctx)
     testing.expect(t,has_invite && !has_tokens)
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(invite_button),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(invite_button),released={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    person_input,has_person_input:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite_person"))
+    role,has_role:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite_role"))
+    cancel,has_cancel:=ui.widget_rect(&ctx,ui.id(&ctx,"invite_cancel"))
+    ui.id_pop(&ctx)
+    testing.expectf(t,has_person_input && has_role && has_cancel && person_input.x+person_input.w<=role.x &&
+                    person_input.y==role.y && cancel.y>role.y,"invite form %v %v %v",person_input,role,cancel)
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(cancel),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(cancel),released={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    testing.expect(t,!team.screen.(Kai_Team_Org).inviting)
     other_idx:=-1
     for m,k in team.view.lines[0].members {if !m.you {other_idx=k;break}}
     testing.expect(t,other_idx>=0,"second member is listed")
@@ -911,6 +925,10 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     remove:=Api_Kai_Member_Params{org="studio",member="pc",remove=true}
     call,removed:=kai_call(s,api_kai_member,&remove,Api_Kai_Orgs)
     testing.expectf(t,!call.failed && len(removed.orgs[0].members)==1,"the member is removed: %s",call.error.message)
+
+    testing.expect_value(t,kai_access_label(.Org),"Private")
+    testing.expect_value(t,kai_access_label(.Public),"Public")
+    testing.expect_value(t,kai_access_label(.Listed),"Restricted")
 
     // Publish the project into "studio": in-project Team now shows "studio" (still no New organization / Join).
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))

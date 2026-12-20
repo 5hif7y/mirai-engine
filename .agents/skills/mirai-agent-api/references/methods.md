@@ -132,6 +132,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
     under `.mirai/bench/`, acquires `measure.lock`, alternates paired captures at exact rendered
     `--size` (default 1920x1080), samples memory outside timings, and exits 1 on busy GPU,
     incomplete coverage or mismatched evidence. Raw reports go to `--out` (`bench.md`/`bench.json`).
+    Each sample must contain named GPU passes, even when it omits `conditions.frame_only`.
+    A whole-frame interval or a conflicting mode makes the comparison invalid.
   - `mirai bench flight [project] <flight> [--limit MS]`: runs `tests/flights/<flight>.mirai` at
     Native resolution; use `--timings-only` to separate timing from memory sampling. Exits 1 past
     `--limit` or `rhi.WATCHDOG_EXIT_CODE` on GPU hang.

@@ -533,6 +533,18 @@ bench_conditions :: proc(
             values[key]=api.json_compact(m.value)
         }
     }
+    // A memory sample can list just its top pass. Whole-frame timing reports only "frame".
+    passes:=len(s.gpu)>0
+    for p in s.gpu {
+        if p.name=="" || p.name=="frame" {passes=false;break}
+    }
+    if !passes {
+        reject(report,label,"missing named GPU passes")
+    } else if mode,sent:=values["conditions.frame_only"];sent && mode!="false" {
+        reject(report,label,"conditions.frame_only conflicts with named GPU passes")
+    } else {
+        values["conditions.frame_only"]="false"
+    }
     // Unknown and an absent sensor both give no reading. Keep every measured state distinct.
     if "conditions.thermal" not_in values {values["conditions.thermal"]=`"Unknown"`}
     for key in ([?]string{

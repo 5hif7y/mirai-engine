@@ -43,10 +43,21 @@ Api_Profile_Samples :: struct {
 // Names an address of a sample; returned: a return address. ok false: no symbol.
 Profile_Symbolize :: #type proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool)
 
-// The symbols of this process, between platform.sampler_symbols_open and close.
+// The symbols of this process that profile_symbols_open opened for this call,
+// which context.user_ptr carries down to here (none: modules and offsets).
 profile_symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
-    symbol,found:=platform.sampler_symbol(address,returned)
+    closed:platform.Sampler_Symbols
+    symbols:=(^platform.Sampler_Symbols)(context.user_ptr)
+    if symbols==nil {symbols=&closed}
+    symbol,found:=platform.sampler_symbol(symbols,address,returned)
     return symbol.name,symbol.file,symbol.line,found
+}
+
+// Opens symbols for what profile_symbolize names in the context set from
+// here on: profile_symbols_open(&symbols); defer platform.sampler_symbols_close(&symbols).
+profile_symbols_open :: proc(symbols:^platform.Sampler_Symbols) -> rawptr {
+    platform.sampler_symbols_open(symbols)
+    return symbols
 }
 
 // The code was reloaded after c began: the addresses of its samples may hold
@@ -63,8 +74,9 @@ api_profile_samples :: proc(s:^Session,call:^api.Call) {
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
     if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
-    opened:=platform.sampler_symbols_open()
-    defer if opened {platform.sampler_symbols_close()}
+    symbols:platform.Sampler_Symbols
+    context.user_ptr=profile_symbols_open(&symbols)
+    defer platform.sampler_symbols_close(&symbols)
     out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize)
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Samples)^=out

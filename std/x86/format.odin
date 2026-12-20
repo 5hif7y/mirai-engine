@@ -29,31 +29,31 @@ format_string :: proc(instruction:Instruction,allocator:=context.temp_allocator)
 }
 
 @(private)
-GPR64 := [16]string{"rax","rcx","rdx","rbx","rsp","rbp","rsi","rdi","r8","r9","r10","r11","r12","r13","r14","r15"}
+GPR64 :: [16]string{"rax","rcx","rdx","rbx","rsp","rbp","rsi","rdi","r8","r9","r10","r11","r12","r13","r14","r15"}
 @(private)
-GPR32 := [16]string{"eax","ecx","edx","ebx","esp","ebp","esi","edi","r8d","r9d","r10d","r11d","r12d","r13d","r14d","r15d"}
+GPR32 :: [16]string{"eax","ecx","edx","ebx","esp","ebp","esi","edi","r8d","r9d","r10d","r11d","r12d","r13d","r14d","r15d"}
 @(private)
-GPR16 := [16]string{"ax","cx","dx","bx","sp","bp","si","di","r8w","r9w","r10w","r11w","r12w","r13w","r14w","r15w"}
+GPR16 :: [16]string{"ax","cx","dx","bx","sp","bp","si","di","r8w","r9w","r10w","r11w","r12w","r13w","r14w","r15w"}
 @(private)
-GPR8 := [16]string{"al","cl","dl","bl","spl","bpl","sil","dil","r8b","r9b","r10b","r11b","r12b","r13b","r14b","r15b"}
+GPR8 :: [16]string{"al","cl","dl","bl","spl","bpl","sil","dil","r8b","r9b","r10b","r11b","r12b","r13b","r14b","r15b"}
 @(private)
-GPR8_HIGH := [4]string{"ah","ch","dh","bh"}
+GPR8_HIGH :: [4]string{"ah","ch","dh","bh"}
 @(private)
-SEGMENTS := [8]string{"es","cs","ss","ds","fs","gs","?","?"}
+SEGMENTS :: [8]string{"es","cs","ss","ds","fs","gs","?","?"}
 
 // Writes the name of r.
 register_format :: proc(b:^strings.Builder,r:Register) {
     i:=int(r.index)
     switch r.kind {
     case .None:      strings.write_string(b,"?")
-    case .Gpr8:      strings.write_string(b,GPR8[i&15])
-    case .Gpr8_High: strings.write_string(b,GPR8_HIGH[i&3])
-    case .Gpr16:     strings.write_string(b,GPR16[i&15])
-    case .Gpr32:     strings.write_string(b,GPR32[i&15])
-    case .Gpr64:     strings.write_string(b,GPR64[i&15])
+    case .Gpr8:      {names:=GPR8;strings.write_string(b,names[i&15])}
+    case .Gpr8_High: {names:=GPR8_HIGH;strings.write_string(b,names[i&3])}
+    case .Gpr16:     {names:=GPR16;strings.write_string(b,names[i&15])}
+    case .Gpr32:     {names:=GPR32;strings.write_string(b,names[i&15])}
+    case .Gpr64:     {names:=GPR64;strings.write_string(b,names[i&15])}
     case .Rip:       strings.write_string(b,"rip")
     case .Eip:       strings.write_string(b,"eip")
-    case .Segment:   strings.write_string(b,SEGMENTS[i&7])
+    case .Segment:   {names:=SEGMENTS;strings.write_string(b,names[i&7])}
     case .Control:   fmt.sbprintf(b,"cr%d",i)
     case .Debug:     fmt.sbprintf(b,"dr%d",i)
     case .X87:       if i==X87_TOP {strings.write_string(b,"st")} else {fmt.sbprintf(b,"st(%d)",i)}

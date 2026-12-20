@@ -3314,7 +3314,17 @@ runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host
         loop_set:=strings.builder_make(context.temp_allocator)
         if s.loops[0] {strings.write_string(&loop_set,".Game,")}
         if s.loops[1] {strings.write_string(&loop_set,".Editor,")}
-        row:=fmt.tprintf("{{name=%q,library=%q,phases={{%s}},loops={{%s}},call=%scall_%s,plugin=%q,game=%v}}",s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),prefix,s.name,project.import_plugin(s.pkg.path),game_package(s.pkg))
+        // Its file from the root of its side, as the named values say theirs.
+        root:=slashes(strings.has_prefix(s.pkg.path,"project:")?g.root:g.engine_root,context.temp_allocator)
+        file:=s.file
+        if strings.has_prefix(file,root) && len(file)>len(root) && file[len(root)]=='/' {
+            file=file[len(root)+1:]
+        } else {
+            // Outside both roots (a plugin cloned elsewhere): its package and its
+            // file, which read the same on every machine, not a path of this one.
+            file=fmt.tprintf("%s/%s",s.pkg.path,file[strings.last_index_byte(file,'/')+1:])
+        }
+        row:=fmt.tprintf("{{name=%q,library=%q,phases={{%s}},loops={{%s}},call=%scall_%s,plugin=%q,game=%v,file=%q,line=%d}}",s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),prefix,s.name,project.import_plugin(s.pkg.path),game_package(s.pkg),file,s.line)
         if test==nil {fmt.sbprintf(&bindings,"    info.steps[%d]=%s\n",si,row)}
         else {fmt.sbprintf(w,"    %s,\n",row)}
     }

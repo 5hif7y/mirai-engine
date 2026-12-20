@@ -1,6 +1,8 @@
 package editor
 
+import "core:bufio"
 import "core:fmt"
+import "core:io"
 import "core:math"
 import vmem "core:mem/virtual"
 import "core:os"
@@ -58,6 +60,7 @@ Api_Profile_Zone_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     name:[64]u8 `mirai:"text,label=A zone: a part of the frame or a function of the loops or a job or range"`,
     thread:[16]u8 `mirai:"optional,text,label=main or workers; empty: main or else workers when only they have it"`,
+    depth:int `mirai:"optional,min=1,max=8,label=Levels of the zones around and inside it; 1: those right around and right inside"`,
 }
 Api_Profile_Compare_Params :: struct {
     base:int `mirai:"optional,min=0,label=Capture to compare against; 0 is the one before id"`,
@@ -67,12 +70,13 @@ Api_Profile_Compare_Params :: struct {
 }
 // Chrome: the Trace Event Format (Perfetto, chrome://tracing, Spall).
 // Folded: collapsed stacks (flamegraph.pl, inferno, speedscope), the capture as one flame graph.
-Profile_Export_Format :: enum u8 {Chrome,Folded}
+// Dot: the call graph of the zones for Graphviz (dot -Tsvg), drawn outside the engine.
+Profile_Export_Format :: enum u8 {Chrome,Folded,Dot}
 
 Api_Profile_Export_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
-    format:Profile_Export_Format `mirai:"optional,label=Chrome: a trace of every zone; Folded: a line per call path of zones with its self time in ns, for a flame graph"`,
-    path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=File to write; empty: .mirai/profiles/profile-<id>.json (or .folded) of the project"`,
+    format:Profile_Export_Format `mirai:"optional,label=Chrome: a trace of every zone; Folded: a line per call path of zones with its self time in ns, for a flame graph; Dot: the zones as a call graph, what calls what with calls and ms per frame"`,
+    path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=File to write; empty: .mirai/profiles/profile-<id>.json (or .folded or .dot) of the project"`,
 }
 
 Api_Profile_Stat :: struct {
@@ -279,10 +283,13 @@ Api_Profile_Frames :: struct {
 Api_Profile_Spread :: struct {mean_ms,p50_ms,p95_ms,max_ms:f32}
 Api_Profile_Parent :: struct {
     name:string,
+    depth:int `mirai:"label=1: right around the zone; 2: around that one"`,
     calls_per_frame:f32,
 }
 Api_Profile_Related :: struct {
     name:string,
+    parent:string `mirai:"label=The zone it is right inside: the zone asked at depth 1"`,
+    depth:int `mirai:"label=1: right inside the zone; 2: inside one of those"`,
     calls_per_frame,total_ms:f32,
 }
 Api_Profile_Worst :: struct {
@@ -300,8 +307,8 @@ Api_Profile_Zone_Detail :: struct {
     total:Api_Profile_Spread `mirai:"label=Of its time per frame"`,
     self:Api_Profile_Spread `mirai:"label=Of its time per frame without the zones inside"`,
     share:f32 `mirai:"label=The mean of self over the mean frame"`,
-    parents:[]Api_Profile_Parent `mirai:"label=The zones around it; empty on the workers"`,
-    children:[]Api_Profile_Related `mirai:"label=The zones inside it per frame by their time; empty on the workers"`,
+    parents:[]Api_Profile_Parent `mirai:"label=The zones around it, up to depth levels, the nearest first; empty on the workers"`,
+    children:[]Api_Profile_Related `mirai:"label=The zones inside it per frame, up to depth levels: by level, then by time; parent makes the tree; empty on the workers"`,
     worst_frames:[]Api_Profile_Worst `mirai:"label=Where it took the longest"`,
 }
 
@@ -352,7 +359,7 @@ Api_Profile_Compare :: struct {
 Api_Profile_Export :: struct {
     id:int,
     path:[API_PATH_BYTES]u8 `mirai:"text"`,
-    events:int `mirai:"label=Trace events written (Chrome) or call paths (Folded)"`,
+    events:int `mirai:"label=Trace events written (Chrome), call paths (Folded) or zones of the graph (Dot)"`,
     bytes:int,
 }
 
@@ -797,12 +804,12 @@ api_profile_zone :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Zone_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
-    out,error:=profile_zone_detail(c,base.text_get(p.name[:]),base.text_get(p.thread[:]))
+    out,error:=profile_zone_detail(c,base.text_get(p.name[:]),base.text_get(p.thread[:]),max(p.depth,1))
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Zone_Detail)^=out
 }
 
-profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string) -> (out:Api_Profile_Zone_Detail,error:string) {
+profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1) -> (out:Api_Profile_Zone_Detail,error:string) {
     context.allocator=context.temp_allocator
     if thread!="" && thread!="main" && thread!="workers" {return {},"thread is main or workers"}
     aggregates:=profile_aggregate(c)
@@ -830,33 +837,56 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string) -> (out:Api_P
     for f,i in c.frames {frames[i]=profile_frame_ms(f)}
     if mean:=profile_spread(frames).mean;mean>0 {out.share=profile_ms(own.mean/mean)}
 
-    // Parents and children: on the main thread, where zones nest.
+    // Parents and children up to depth levels: on the main thread, where zones nest.
     if !found.worker {
-        parents:=make(map[int]int)
-        children:=make(map[int][2]f64) // calls, ms
+        Around :: struct {name,depth:int}
+        Inside :: struct {parent,name,depth:int}
+        parents:=make(map[Around]int)
+        children:=make(map[Inside][2]f64) // calls, ms
         for f in c.frames {
             zones:=c.zones[f.zone_first:][:f.zone_count]
             for zone,i in zones {
                 if zone.name!=found.name {continue}
-                for j:=i-1;j>=0;j-=1 {
-                    if zones[j].depth<zone.depth {parents[zones[j].name]+=1;break}
+                // Before it in the order they began, each zone less deep than the last found holds it.
+                need:=zone.depth
+                for j:=i-1;j>=0 && zone.depth-need<depth;j-=1 {
+                    // Ended before it did: a zone of an earlier branch, not around it.
+                    if zones[j].depth>=need || zones[j].start_ns+zones[j].ns<zone.start_ns+zone.ns {continue}
+                    need=zones[j].depth
+                    parents[{zones[j].name,zone.depth-need}]+=1
                 }
+                // After it, until one as shallow: the zone open nearest above holds
+                // each, still open when it began. A level a lost zone left empty
+                // takes the one above it, never a zone of an earlier branch.
+                Held :: struct {name:int,end_ns:i64}
+                open:[PROFILE_DEPTH_MAX]Held
+                for &o in open {o={-1,0}}
+                open[zone.depth%PROFILE_DEPTH_MAX]={zone.name,zone.start_ns+zone.ns}
                 for j in i+1..<len(zones) {
-                    if zones[j].depth<=zone.depth {break}
-                    if zones[j].depth==zone.depth+1 {
-                        v:=children[zones[j].name]
-                        children[zones[j].name]={v[0]+1,v[1]+f64(zones[j].ns)/1e6}
+                    inner:=zones[j]
+                    if inner.depth<=zone.depth {break}
+                    open[inner.depth%PROFILE_DEPTH_MAX]={inner.name,inner.start_ns+inner.ns}
+                    level:=inner.depth-zone.depth
+                    if level>depth {continue}
+                    parent:=zone.name
+                    for d:=inner.depth-1;d>zone.depth;d-=1 {
+                        held:=open[d%PROFILE_DEPTH_MAX]
+                        if held.name>=0 && held.end_ns>=inner.start_ns+inner.ns {parent=held.name;break}
                     }
+                    key:=Inside{parent,inner.name,level}
+                    v:=children[key]
+                    children[key]={v[0]+1,v[1]+f64(inner.ns)/1e6}
                 }
             }
         }
         around:=make([dynamic]Api_Profile_Parent)
-        for key,calls in parents {append(&around,Api_Profile_Parent{c.names[key],profile_ms(f64(calls)/n)})}
+        for key,calls in parents {append(&around,Api_Profile_Parent{c.names[key.name],key.depth,profile_ms(f64(calls)/n)})}
+        slice.sort_by(around[:],proc(a,b:Api_Profile_Parent) -> bool {return a.depth!=b.depth?a.depth<b.depth:a.calls_per_frame>b.calls_per_frame})
         out.parents=around[:]
         list:=make([dynamic]Api_Profile_Related)
-        for key,v in children {append(&list,Api_Profile_Related{c.names[key],profile_ms(v[0]/n),profile_ms(v[1]/n)})}
-        slice.sort_by(list[:],proc(a,b:Api_Profile_Related) -> bool {return a.total_ms>b.total_ms})
-        out.children=list[:min(len(list),16)]
+        for key,v in children {append(&list,Api_Profile_Related{c.names[key.name],c.names[key.parent],key.depth,profile_ms(v[0]/n),profile_ms(v[1]/n)})}
+        slice.sort_by(list[:],proc(a,b:Api_Profile_Related) -> bool {return a.depth!=b.depth?a.depth<b.depth:a.total_ms>b.total_ms})
+        out.children=list[:min(len(list),16*depth)]
     }
     values:=found.total
     worst:=make([dynamic]Api_Profile_Worst)
@@ -1060,71 +1090,79 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
         if !s.has_project {api.call_fail(call,api.INVALID_PARAMS,"Without a project there is no .mirai folder: pass path");return}
         folder:=project.path(project.folder_path(s.project_root,.Generated,context.temp_allocator),"profiles",allocator=context.temp_allocator)
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {api.call_failf(call,api.SERVER_ERROR,"%s could not be made",folder);return}
-        path=project.path(folder,fmt.tprintf("profile-%d.%s",c.id,p.format==.Folded?"folded":"json"),allocator=context.temp_allocator)
+        extensions:=PROFILE_EXPORT_EXTENSIONS
+        path=project.path(folder,fmt.tprintf("profile-%d.%s",c.id,extensions[p.format]),allocator=context.temp_allocator)
     }
-    text:string
+    // Written as it is made: a capture of 262144 zones is tens of MB of text.
+    file,open_error:=os.create(path)
+    if open_error!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
+    defer os.close(file)
+    out:bufio.Writer
+    bufio.writer_init(&out,os.to_writer(file),1<<16,context.temp_allocator)
+    w:=bufio.writer_to_writer(&out)
     events:int
     switch p.format {
-    case .Chrome:text,events=profile_trace(c)
-    case .Folded:text,events=profile_folded(c)
+    case .Chrome:events=profile_trace(c,w)
+    case .Folded:events=profile_folded(c,w)
+    case .Dot:events=profile_dot(c,w)
     }
-    if os.write_entire_file(path,transmute([]u8)text)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
+    if bufio.writer_flush(&out)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
+    size,_:=os.file_size(file)
     r:=api.call_result(call,Api_Profile_Export)
-    r.id,r.events,r.bytes=c.id,events,len(text)
+    r.id,r.events,r.bytes=c.id,events,int(size)
     base.text_set(r.path[:],path)
 }
 
 // The capture in the Trace Event Format: a complete event per zone, a thread
 // per ring, one per GPU pass where it ran, and counters with the time of
 // each frame and of the GPU.
-profile_trace :: proc(c:^Profile_Capture) -> (text:string,events:int) {
-    b:=strings.builder_make(context.temp_allocator)
-    strings.write_string(&b,`{"displayTimeUnit":"ms","traceEvents":[`)
+profile_trace :: proc(c:^Profile_Capture,w:io.Writer) -> (events:int) {
+    io.write_string(w,`{"displayTimeUnit":"ms","traceEvents":[`)
     first:=true
-    event :: proc(b:^strings.Builder,first:^bool) {
-        if !first^ {strings.write_byte(b,',')}
+    event :: proc(w:io.Writer,first:^bool) {
+        if !first^ {io.write_byte(w,',')}
         first^=false
-        strings.write_byte(b,'\n')
+        io.write_byte(w,'\n')
     }
     for thread in 0..<max(c.threads,1) {
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"%s"}}}}`,thread,thread==0?"main":fmt.tprintf("worker %d",thread))
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"%s"}}}}`,thread,thread==0?"main":fmt.tprintf("worker %d",thread))
         events+=1
     }
     gpu_thread:=max(c.threads,1)
     if len(c.passes)>0 {
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"GPU"}}}}`,gpu_thread)
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"thread_name","ph":"M","pid":1,"tid":%d,"args":{{"name":"GPU"}}}}`,gpu_thread)
         events+=1
     }
     for pass in c.passes {
-        event(&b,&first)
-        strings.write_string(&b,`{"name":`)
-        strings.write_string(&b,serial.text_quote(c.pass_names[pass.name]))
-        fmt.sbprintf(&b,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,gpu_thread,f64(pass.start_ns)/1e3,f64(pass.ns)/1e3)
+        event(w,&first)
+        io.write_string(w,`{"name":`)
+        io.write_string(w,serial.text_quote(c.pass_names[pass.name]))
+        fmt.wprintf(w,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,gpu_thread,f64(pass.start_ns)/1e3,f64(pass.ns)/1e3)
         events+=1
     }
     for f,i in c.frames {
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"frame %d","ph":"X","pid":1,"tid":0,"ts":%.3f,"dur":%.3f}}`,i,f64(f.start_ns)/1e3,f64(f.ns)/1e3)
-        event(&b,&first)
-        fmt.sbprintf(&b,`{{"name":"ms","ph":"C","pid":1,"ts":%.3f,"args":{{"frame":%.3f,"gpu":%.3f,"wait":%.3f}}}}`,f64(f.start_ns)/1e3,profile_frame_ms(f),f64(f.gpu_ms),f64(f.wait_ms))
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"frame %d","ph":"X","pid":1,"tid":0,"ts":%.3f,"dur":%.3f}}`,i,f64(f.start_ns)/1e3,f64(f.ns)/1e3)
+        event(w,&first)
+        fmt.wprintf(w,`{{"name":"ms","ph":"C","pid":1,"ts":%.3f,"args":{{"frame":%.3f,"gpu":%.3f,"wait":%.3f}}}}`,f64(f.start_ns)/1e3,profile_frame_ms(f),f64(f.gpu_ms),f64(f.wait_ms))
         events+=2
         if c.memory {
-            event(&b,&first)
-            fmt.sbprintf(&b,`{{"name":"MB","ph":"C","pid":1,"ts":%.3f,"args":{{"world":%.2f,"private":%.2f,"gpu":%.2f}}}}`,f64(f.start_ns)/1e3,profile_mb(f.memory.world),profile_mb(i64(f.memory.process.private)),profile_mb(i64(f.memory.gpu)))
+            event(w,&first)
+            fmt.wprintf(w,`{{"name":"MB","ph":"C","pid":1,"ts":%.3f,"args":{{"world":%.2f,"private":%.2f,"gpu":%.2f}}}}`,f64(f.start_ns)/1e3,profile_mb(f.memory.world),profile_mb(i64(f.memory.process.private)),profile_mb(i64(f.memory.gpu)))
             events+=1
         }
     }
     for zone in c.zones {
-        event(&b,&first)
-        strings.write_string(&b,`{"name":`)
-        strings.write_string(&b,serial.text_quote(c.names[zone.name]))
-        fmt.sbprintf(&b,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,zone.thread,f64(zone.start_ns)/1e3,f64(zone.ns)/1e3)
+        event(w,&first)
+        io.write_string(w,`{"name":`)
+        io.write_string(w,serial.text_quote(c.names[zone.name]))
+        fmt.wprintf(w,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,zone.thread,f64(zone.start_ns)/1e3,f64(zone.ns)/1e3)
         events+=1
     }
-    strings.write_string(&b,"\n]}\n")
-    return strings.to_string(b),events
+    io.write_string(w,"\n]}\n")
+    return
 }
 
 // The capture as collapsed stacks: a line "thread;outer;...;zone ns" per call
@@ -1133,7 +1171,7 @@ profile_trace :: proc(c:^Profile_Capture) -> (text:string,events:int) {
 // the last zone one level up on its thread that was still open when it began,
 // and from "?" when that one was lost. The frame zone of the main thread is
 // not in a capture, so main paths begin at its parts.
-profile_folded :: proc(c:^Profile_Capture) -> (text:string,paths:int) {
+profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
     Open :: struct {name:int,end_ns:i64}
     zones:=slice.clone(c.zones,context.temp_allocator)
     slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
@@ -1173,9 +1211,96 @@ profile_folded :: proc(c:^Profile_Capture) -> (text:string,paths:int) {
     }
     keys,_:=slice.map_keys(totals,context.temp_allocator)
     slice.sort(keys)
-    b:=strings.builder_make(context.temp_allocator)
-    for key in keys {fmt.sbprintf(&b,"%s %d\n",key,totals[key])}
-    return strings.to_string(b),len(keys)
+    for key in keys {fmt.wprintf(w,"%s %d\n",key,totals[key])}
+    return len(keys)
+}
+
+PROFILE_EXPORT_EXTENSIONS :: [Profile_Export_Format]string{.Chrome="json",.Folded="folded",.Dot="dot"}
+
+// The capture as the call graph of its zones, for Graphviz: a box per zone
+// and kind of thread with its own and whole time per frame, an arrow per
+// zone right inside another with its calls and time per frame. As the call
+// graph of Luke Stackwalker, both take a hue from green to red by their share
+// of the mean frame, and an arrow under PROFILE_DOT_FAINT of it is dotted.
+profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
+    Node :: struct {name:int,worker:bool}
+    Edge :: struct {from,to:Node}
+    Sum :: struct {calls:int,ns,self_ns:i64}
+    Open :: struct {node:Node,end_ns:i64}
+    zones:=slice.clone(c.zones,context.temp_allocator)
+    slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
+        if a.thread!=b.thread {return a.thread<b.thread}
+        if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
+        return a.depth<b.depth
+    })
+    sums:=make(map[Node]Sum,64,context.temp_allocator)
+    edges:=make(map[Edge]Sum,64,context.temp_allocator)
+    stack:[PROFILE_DEPTH_MAX]Open
+    thread:=-1
+    for zone in zones {
+        if zone.thread!=thread {thread=zone.thread;stack={}}
+        node:=Node{zone.name,zone.thread!=0}
+        sum:=sums[node]
+        sums[node]={sum.calls+1,sum.ns+zone.ns,sum.self_ns+zone.self_ns}
+        depth:=clamp(zone.depth,0,PROFILE_DEPTH_MAX-1)
+        // Right inside the zone open one level up, when that one holds it.
+        if parent:=stack[max(depth-1,0)];depth>0 && parent.end_ns>0 && parent.end_ns>=zone.start_ns+zone.ns {
+            e:=edges[{parent.node,node}]
+            edges[{parent.node,node}]={e.calls+1,e.ns+zone.ns,0}
+        }
+        stack[depth]={node,zone.start_ns+zone.ns}
+    }
+    n:=f64(max(len(c.frames),1))
+    frame:=f64(c.reading.spread.mean)
+    heat :: proc(ms,frame:f64) -> f64 {return clamp(ms/frame,0,1) if frame>0 else 0}
+    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
+    ids:=make(map[Node]int,len(sums),context.temp_allocator)
+    keys,_:=slice.map_keys(sums,context.temp_allocator)
+    slice.sort_by(keys,proc(a,b:Node) -> bool {return a.worker!=b.worker?!a.worker:a.name<b.name})
+    fmt.wprintf(w,"digraph \"capture %d\" {{\n",c.id)
+    fmt.wprintf(w,"    label=\"capture %d: %d frames, %.2f ms a frame\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),frame)
+    io.write_string(w,"    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    for worker in ([2]bool{false,true}) {
+        fmt.wprintf(w,"    subgraph cluster_%s {{\n        label=\"%s\";\n","workers" if worker else "main","workers" if worker else "main thread")
+        for key in keys {
+            if key.worker!=worker {continue}
+            ids[key]=len(ids)
+            sum:=sums[key]
+            ms,own:=f64(sum.ns)/1e6/n,f64(sum.self_ns)/1e6/n
+            h:=heat(ms,frame)
+            fmt.wprintf(w,"        n%d [label=\"",ids[key])
+            dot_name(w,c.names[key.name])
+            fmt.wprintf(w,"\\nself %.3f ms, total %.3f ms\\n%.1f%% of the frame\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f];\n",own,ms,h*100,hue(h),0.33*(1-h),1+2*h)
+        }
+        io.write_string(w,"    }\n")
+    }
+    edge_keys,_:=slice.map_keys(edges,context.temp_allocator)
+    slice.sort_by(edge_keys,proc(a,b:Edge) -> bool {
+        if a.from!=b.from {return a.from.worker!=b.from.worker?!a.from.worker:a.from.name<b.from.name}
+        return a.to.worker!=b.to.worker?!a.to.worker:a.to.name<b.to.name
+    })
+    for key in edge_keys {
+        e:=edges[key]
+        ms:=f64(e.ns)/1e6/n
+        h:=heat(ms,frame)
+        fmt.wprintf(w,"    n%d -> n%d [label=\"%.2f calls, %.3f ms\", color=\"%s\", penwidth=%.1f%s];\n",ids[key.from],ids[key.to],f64(e.calls)/n,ms,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
+    }
+    io.write_string(w,"}\n")
+    return len(keys)
+}
+
+PROFILE_DOT_FAINT :: 0.08 // of the mean frame: an arrow that carries less is dotted
+
+// A name inside the quotes of a DOT label.
+@(private="file")
+dot_name :: proc(w:io.Writer,name:string) {
+    for r in name {
+        switch r {
+        case '"','\\': io.write_byte(w,'\\');io.write_rune(w,r)
+        case '\n','\r': io.write_byte(w,' ')
+        case: io.write_rune(w,r)
+        }
+    }
 }
 
 // ';' separates the frames of a path and a line ends it: a zone name keeps neither.

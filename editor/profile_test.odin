@@ -392,9 +392,12 @@ the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) 
     code,begin,ok:=profile_code_of(uintptr(rawptr(profile_instructions_out))+16)
     if !testing.expect(t,ok,"its module has unwind data for it") {return}
     testing.expect(t,begin<=uintptr(rawptr(profile_instructions_out)) && len(code)>64)
+    tables,error:=x86.tables_make()
+    if !testing.expect(t,error==nil) {return}
+    defer x86.tables_destroy(tables)
     at,count:=0,0
     for at<len(code) {
-        instruction,decoded:=x86.decode(code[at:],u64(begin)+u64(at))
+        instruction,decoded:=x86.decode(tables,code[at:],u64(begin)+u64(at))
         if !testing.expectf(t,decoded && instruction.mnemonic!="(bad)","an instruction at +%d: % x",at,code[at:min(at+8,len(code))]) {return}
         at+=instruction.length
         count+=1

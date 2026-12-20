@@ -84,11 +84,13 @@ profile_instructions_out :: proc(c:^Profile_Capture,function,zone,thread:string,
     out.size,out.samples=len(code),len(tops)
     // Instructions from the start, as the function runs them; a sample stops
     // at the start of the instruction it was about to run.
+    tables,failed:=x86.tables_make(context.temp_allocator)
+    if failed!=nil {return {},"No memory for the opcodes of the decoder"}
     list:=make([dynamic]Api_Profile_Instruction)
     starts:=make([dynamic]uintptr)
     for at:=0;at<len(code); {
         if len(list)==PROFILE_INSTRUCTIONS_MAX {out.truncated=true;break}
-        instruction,ok:=x86.decode(code[at:],u64(begin)+u64(at))
+        instruction,ok:=x86.decode(tables,code[at:],u64(begin)+u64(at))
         length:=instruction.length if ok else 1
         text:=x86.format_string(instruction) if ok else fmt.tprintf("(bytes) 0x%02x",code[at])
         append(&list,Api_Profile_Instruction{offset=at,text=text})

@@ -21,7 +21,7 @@ Register :: struct {
     index:u8,
 }
 
-Operand_Kind :: enum u8 {None,Register,Memory,Immediate,Relative}
+Operand_Kind :: enum u8 {None,Register,Memory,Immediate,Relative,Rounding}
 
 Memory :: struct {
     segment:Register, // when a prefix names one
@@ -29,6 +29,8 @@ Memory :: struct {
     index:Register,
     scale:u8,
     displacement:i64,
+    riz:bool, // a SIB that names no index, written by LLVM as riz (eiz with 67), scaled by scale
+    address32:bool,
 }
 
 Operand :: struct {
@@ -37,6 +39,9 @@ Operand :: struct {
     register:Register,
     memory:Memory,
     immediate:i64,   // sign-extended as the instruction uses it; Relative: the address it goes to
+    unsigned:bool,   // Immediate: written as the unsigned value of its size, as LLVM does
+    broadcast:u8,    // Memory of EVEX: one element (size) to this many, {1toN}
+    // Rounding: EVEX.b of a register form, immediate the mode: 0-3 rn rd ru rz, 4 sae alone
 }
 
 Prefix :: enum u8 {None,Lock,Rep,Repne}
@@ -53,11 +58,12 @@ Instruction :: struct {
     branch:bool,   // it may jump: jumps, calls, returns and loops
 }
 
-// Decodes the instruction at the start of code, which is at address. ok
+// Decodes the instruction at the start of code, which is at address, with
+// the opcodes of t (tables_make). ok
 // false: code ends before it does, or it is longer than MAX_LENGTH; an opcode
 // it does not know decodes to "(bad)" with the length its encoding implies.
-decode :: proc(code:[]u8,address:u64) -> (instruction:Instruction,ok:bool) {
-    d:=Decoder{code=code,ok=true}
+decode :: proc(t:^Tables,code:[]u8,address:u64) -> (instruction:Instruction,ok:bool) {
+    d:=Decoder{tables=t,code=code,ok=true}
     decode_into(&d,&instruction)
     instruction.address=address
     if !d.ok || d.pos>MAX_LENGTH {return {},false}
@@ -71,6 +77,7 @@ decode :: proc(code:[]u8,address:u64) -> (instruction:Instruction,ok:bool) {
 // The bytes it read and what they said, while one instruction decodes.
 @(private)
 Decoder :: struct {
+    tables:^Tables,
     code:[]u8,
     pos:int,
     ok:bool,
@@ -91,10 +98,15 @@ Decoder :: struct {
     evex_mask:u8,
     evex_zero:bool,
     evex_broadcast:bool,
+    evex_ll:u8,     // L'L as encoded: the rounding mode when EVEX.b names one
     // ModRM
     has_modrm:bool,
     mod,reg,rm:u8,  // reg and rm without the REX bits
+    has_sib:bool,
+    sib_scale,sib_index:u8, // the index with REX.X, which VSIB reads as a vector
     memory:Memory,
+    invalid:bool,   // an operand names what does not exist: the instruction is "(bad)"
+    vvvv_used:bool, // an operand is VEX.vvvv: without one, vvvv must be 1111
 }
 
 @(private)
@@ -217,7 +229,8 @@ decode_into :: proc(d:^Decoder,out:^Instruction) {
         d.vvvv=(~p1>>3)&0xF
         d.mandatory=p1&3
         d.evex_zero=p2&0x80!=0
-        d.l=(p2>>5)&3
+        d.evex_ll=(p2>>5)&3
+        d.l=min(d.evex_ll,2) // 3 is reserved: LLVM reads it as 512 bits
         d.evex_broadcast=p2&0x10!=0
         d.v2=p2&0x08==0
         d.evex_mask=p2&7
@@ -235,16 +248,75 @@ decode_into :: proc(d:^Decoder,out:^Instruction) {
         decode_x87(d,opcode,out)
         return
     }
+    if opcode==0x0F && space==.Two && d.vex==0 {
+        decode_3dnow(d,out)
+        return
+    }
+    // 90 with REX.B is xchg with r8, not nop.
+    if opcode==0x90 && space==.One && d.b && d.vex==0 && d.rep!=0xF3 {xchg_r8(d,out);return}
     entry,found:=lookup(d,space,opcode)
     if !found {
         // Unknown: its length as the map implies, so a sweep stays aligned.
         if space_has_modrm(space,opcode) {modrm_read(d)}
         if !d.ok {return}
-        d.pos+=space_immediate(space,opcode)
+        immediate:=space_immediate(space,opcode)
+        if d.pos+immediate>len(d.code) {d.ok=false;return}
+        d.pos+=immediate
         out.mnemonic="(bad)"
         return
     }
     decode_entry(d,entry,opcode,out)
+    if d.invalid {out^={mnemonic="(bad)"}}
+}
+
+// xchg rAX, r8 by operand size: 90 with REX.B.
+@(private)
+xchg_r8 :: proc(d:^Decoder,out:^Instruction) {
+    size:=8 if d.w else 2 if d.operand16 else 4
+    out.mnemonic="xchg"
+    out.operands[0]=gpr(d,size,0)
+    out.operands[1]=gpr(d,size,8)
+    out.operand_count=2
+}
+
+// 3DNow!: 0F 0F, a ModRM, then the operation in a byte after it.
+@(private)
+decode_3dnow :: proc(d:^Decoder,out:^Instruction) {
+    modrm_read(d)
+    suffix:=next(d)
+    if !d.ok {return}
+    name:=""
+    switch suffix {
+    case 0x0C: name="pi2fw"
+    case 0x0D: name="pi2fd"
+    case 0x1C: name="pf2iw"
+    case 0x1D: name="pf2id"
+    case 0x8A: name="pfnacc"
+    case 0x8E: name="pfpnacc"
+    case 0x90: name="pfcmpge"
+    case 0x94: name="pfmin"
+    case 0x96: name="pfrcp"
+    case 0x97: name="pfrsqrt"
+    case 0x9A: name="pfsub"
+    case 0x9E: name="pfadd"
+    case 0xA0: name="pfcmpgt"
+    case 0xA4: name="pfmax"
+    case 0xA6: name="pfrcpit1"
+    case 0xA7: name="pfrsqit1"
+    case 0xAA: name="pfsubr"
+    case 0xAE: name="pfacc"
+    case 0xB0: name="pfcmpeq"
+    case 0xB4: name="pfmul"
+    case 0xB6: name="pfrcpit2"
+    case 0xB7: name="pmulhrw"
+    case 0xBB: name="pswapd"
+    case 0xBF: name="pavgusb"
+    case: out.mnemonic="(bad)";return
+    }
+    out.mnemonic=name
+    out.operands[0]={kind=.Register,size=8,register={.Mmx,d.reg}}
+    out.operands[1]={kind=.Register,size=8,register={.Mmx,d.rm}} if d.mod==3 else memory_operand(d,8)
+    out.operand_count=2
 }
 
 @(private)
@@ -305,6 +377,7 @@ modrm_read :: proc(d:^Decoder) {
     if d.mod==3 {return}
     m:=&d.memory
     if d.segment!=0 {m.segment={.Segment,d.segment-1}}
+    m.address32=d.address32
     address:=Register_Kind.Gpr32 if d.address32 else Register_Kind.Gpr64
     displacement:=0
     switch d.mod {
@@ -314,12 +387,16 @@ modrm_read :: proc(d:^Decoder) {
     if d.rm==4 {
         sib:=next(d)
         scale,index,base:=sib>>6,(sib>>3)&7|(u8(d.x)<<3),sib&7
+        d.has_sib,d.sib_scale,d.sib_index=true,1<<scale,index
         if index!=4 {m.index={address,index};m.scale=1<<scale}
         if base==5 && d.mod==0 {
             displacement=4
         } else {
             m.base={address,base|(u8(d.b)<<3)}
         }
+        // LLVM shows the SIB that has no index when it says more than a base would.
+        m.riz=index==4 && (scale!=0 || (m.base.kind!=.None && base!=4))
+        if m.riz {m.scale=1<<scale}
     } else if d.rm==5 && d.mod==0 {
         m.base={.Eip if d.address32 else .Rip,0}
         displacement=4

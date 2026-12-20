@@ -1899,10 +1899,13 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
             push(sync,&sync.draw_roots,e)
         }
     }
+    // Presentation roots also cover descendants whose own world row did not change.
+    // Changed rows already used this frame's pose. Interpolated rows follow below.
     for e in sync.under[first:] {
-        if at:=instance_of(sync,e);at>=0 {
-            if world,found:=core.get(t.worlds,e);found {place(sync,t,world,at,frame)}
-        }
+        at:=instance_of(sync,e)
+        if at<0 || sync.drawn.values[at].lerp {continue}
+        row:=core.row_of(t.worlds,e)
+        if row>=0 && !core.changed(t.worlds,c,row) {place(sync,t,core.at(t.worlds,row),at,frame)}
     }
     #reverse for e,i in sync.lerping {
         at:=instance_of(sync,e)
@@ -1910,8 +1913,8 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
             unordered_remove(&sync.lerping,i)
             continue
         }
-        world,_:=core.get(t.worlds,e)
-        place(sync,t,world,at,frame)
+        row:=core.row_of(t.worlds,e)
+        if row>=0 && !core.changed(t.worlds,c,row) {place(sync,t,core.at(t.worlds,row),at,frame)}
     }
 }
 

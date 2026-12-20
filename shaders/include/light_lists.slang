@@ -25,13 +25,13 @@ uint grid_lights(float3 position) {
 }
 
 // A cell without room takes the bounded walk. Where the entire scene fits
-// (shade_from_lists), all its lamp IDs are simply 0 through n - 1.
-float3 light_list_lighting(Shading s, float known, uint first, uint share, bool fits = false) {
+// (compact_lights), all its lamp IDs are simply 0 through n - 1.
+float3 light_list_lighting(Shading s, float known, uint first, uint share) {
     if (frame.shadowless_lights == 0u) return float3(0.0);
     uint count = light_grid_word(first);
     bool whole = count >= LIGHT_LIST_WORDS;
     if (whole) {
-        if (!fits) return shadowless_tree_lighting(s, known, share);
+        if (!MIRAI_LIGHTS_COMPACT) return shadowless_tree_lighting(s, known, share);
         count = frame.light_nodes / 2u;
     }
     float3 result = float3(0.0);
@@ -46,9 +46,9 @@ float3 light_list_lighting(Shading s, float known, uint first, uint share, bool 
 // The lights without shadows at a point: those of the scene from the list
 // that starts at word `first` (grid_lights), and those the GPU wrote from
 // their own grid (dynamic_lights_lighting).
-float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL, bool fits = false) {
-    float3 gpu = fits ? float3(0.0) : dynamic_lights_lighting(s, share);
-    return gpu + light_list_lighting(s, known, first, share, fits);
+float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
+    float3 gpu = MIRAI_LIGHTS_COMPACT ? float3(0.0) : dynamic_lights_lighting(s, share);
+    return gpu + light_list_lighting(s, known, first, share);
 }
 #endif
 #endif

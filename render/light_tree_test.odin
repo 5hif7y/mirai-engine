@@ -127,19 +127,29 @@ only_a_complete_set_of_shadowless_lights_can_replace_the_walk :: proc(t: ^testin
 		_, ok := light_tree_build(&nodes, &keys, &leaves, lamps[:n], unshadowed = true)
 		testing.expect(t, ok)
 		f := Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
-		testing.expect_value(t, shade_from_lists(&f, n, 4096), 0 < n && n < len(lamps))
-		testing.expect(t, !shade_from_lists(&f, n, LIGHT_GRID_WORDS_MAX))
+		testing.expect_value(t, compact_lights(&f, n, &Light_Grid{words = 4096}), 0 < n && n < len(lamps))
+		testing.expect(t, !compact_lights(&f, n, &Light_Grid{words = LIGHT_GRID_WORDS_MAX}))
 		f.dynamic_lights.x = 1
-		testing.expect(t, !shade_from_lists(&f, n, 4096))
+		testing.expect(t, !compact_lights(&f, n, &Light_Grid{words = 4096}))
 	}
+	f := Gpu_Frame{shadowless_lights = 1, light_nodes = 4}
+	// A spot and a sphere fit. A tube or panel needs its own lobes.
+	for shape in ([]struct {cone, half: f32, compact: bool}{
+		{GPU_LIGHT_POINT, 0, true}, {GPU_LIGHT_POINT, 1, false}, {GPU_LIGHT_RECT, 0, false},
+	}) {
+		lamps[1].direction_cone.w, lamps[1].size.y = shape.cone, shape.half
+		grid := light_grid_place(lamps[:2], shadows = false)
+		testing.expect_value(t, compact_lights(&f, 2, &grid), shape.compact)
+	}
+	lamps[1].direction_cone.w = GPU_LIGHT_POINT
 	// The first tree can be a single leaf, leaving root 1 just as an empty tree would.
 	light_tree_build(&nodes, &keys, &leaves, lamps[:2], {false, true})
-	f := Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
-	testing.expect(t, f.shadowless_lights == 1 && !shade_from_lists(&f, 2, 4096))
+	f = Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
+	testing.expect(t, f.shadowless_lights == 1 && !compact_lights(&f, 2, &Light_Grid{words = 4096}))
 	lamps[0].position_range.x = transmute(f32)u32(0x7fc00000)
 	light_tree_build(&nodes, &keys, &leaves, lamps[:2], unshadowed = true)
 	f.light_nodes = u32(len(nodes))
-	testing.expect(t, !shade_from_lists(&f, 2, 4096))
+	testing.expect(t, !compact_lights(&f, 2, &Light_Grid{words = 4096}))
 }
 
 @(test)

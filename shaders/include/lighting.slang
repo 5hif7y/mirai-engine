@@ -54,8 +54,17 @@ float light_window(float distance, float range) {
 // size.y is half of it, along axis) or a rectangle that glows on the side its
 // direction_cone faces (size.y and size.z half its width, along axis, and
 // height). Its intensity is what it gives a point far along its axis.
-bool light_is_rect(Light light) { return light.direction_cone.w < 0.5 * (LIGHT_POINT + LIGHT_RECT); }
-bool light_is_capsule(Light light) { return !light_is_rect(light) && light.size.y > 0.0; }
+#ifndef MIRAI_LIGHTS_COMPACT
+#define MIRAI_LIGHTS_COMPACT false
+#endif
+// A hook can supply shapes outside the scene light table.
+#ifdef MIRAI_HOOK_LIGHTS
+static const bool LIGHTS_SHAPED = true;
+#else
+static const bool LIGHTS_SHAPED = !MIRAI_LIGHTS_COMPACT;
+#endif
+bool light_is_rect(Light light) { return LIGHTS_SHAPED && light.direction_cone.w < 0.5 * (LIGHT_POINT + LIGHT_RECT); }
+bool light_is_capsule(Light light) { return LIGHTS_SHAPED && !light_is_rect(light) && light.size.y > 0.0; }
 
 // The radius of the sphere around its center that holds a light.
 float light_extent(Light light) {
@@ -1626,7 +1635,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
     uint share = (which & LIGHTS_BOUNCED) != 0u ? LIGHT_SHARE_BOUNCED : (which & LIGHTS_SCATTERED) != 0u ? LIGHT_SHARE_SCATTERED : LIGHT_SHARE_ALL;
     bool changes = (which & LIGHTS_CHANGES) != 0u;
     float sun_share = share == LIGHT_SHARE_BOUNCED ? frame.sun_shares.x : share == LIGHT_SHARE_SCATTERED ? frame.sun_shares.y : 1.0;
-    uint local_items = (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, s.normal, budget, share) : 0u;
+    uint local_items = !MIRAI_LIGHTS_COMPACT && (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, s.normal, budget, share) : 0u;
     uint items = 1u + local_items;
 #ifdef MIRAI_HOOK_LIGHTS
     if ((which & LIGHTS_EXTENSION) != 0u) items += mirai_extension_light_count();

@@ -2,6 +2,7 @@
 //! variant hw MIRAI_HW_RT=1
 // front: while no glass in sight may transmit diffusely (Translucent.transmits), the back of none is lit.
 //! constant front MIRAI_GLASS_LIGHT_FRONT
+//! constant compact MIRAI_LIGHTS_COMPACT
 // The light of the local lights and those of extensions on a layer of glass
 // at one point of each 2x2 pixels, over the reflectance of the point
 // (glass_point_reflectance), which glass_light.comp takes to each pixel by

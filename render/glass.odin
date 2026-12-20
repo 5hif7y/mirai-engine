@@ -513,7 +513,9 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	front := rhi.Shader_Constants{} if transmits else {GLASS_LIGHT_COMP_FRONT}
 	mapped := glass_mapped(p, transmits)
 	light := pipeline_of(r, .Glass_Mapped)^ if mapped else pipeline_of(r, .Glass_Light, front, front)^
-	points := pipeline_of(r, .Glass_Points, front, front)^
+	local := rhi.Shader_Constants{} if transmits else {GLASS_POINTS_COMP_FRONT}
+	if compact_lights(&p.frame, len(r.scene.lights), &r.scene.light_grid) {local += {GLASS_POINTS_COMP_COMPACT}}
+	points := pipeline_of(r, .Glass_Points, local, local)^
 	maps := p.frame.sun_maps.x != 0
 	// What refracts, or lies in a medium, reads the scene from a copy; a blend
 	// that lets nothing through is composed in place by glass_light.comp. Out

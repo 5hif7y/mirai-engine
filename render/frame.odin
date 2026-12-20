@@ -2035,7 +2035,7 @@ pass_direct_pixels :: proc(p: ^Pass) {
 	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_FILTER_COMP_UNLAYERED}
 	rhi.cmd_timestamp(cmd, "shade" if p.shade else "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED})
-	if p.shade && p.gathered && shade_from_lists(&p.frame, len(s.lights), s.light_grid.words) {
+	if p.shade && p.gathered && compact_lights(&p.frame, len(s.lights), &s.light_grid) {
 		filter += {DIRECT_FILTER_COMP_COMPACT}
 	}
 	// A nested view can see lights outside the main frustum.

@@ -69,7 +69,13 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 				testing.expectf(t, descs[target].resource == resource, "%v is of %v", target, descs[target].resource)
 			}
 		}
+		testing.expect(t, key.lives[.Glass_Effect].first < 0, c.name)
 		if !drawn || c.layers == 0 {continue}
+		targets.glass_wet = true
+		wet := transient_key(&p)
+		testing.expect(t, wet.lives[.Glass_Effect] == plan.lifetime[.Glass_Points], c.name)
+		destroy_glass_targets(r, &targets)
+		testing.expect(t, transient_key(&p).lives[.Glass_Effect].first < 0, c.name)
 		// What lives before the glass or after it shares its bytes; Water_Depth meets the post effects.
 		for other in ([]Transient_Target{.Visibility, .Direct_Samples, .Direct_Points, .Contact, .Post_Hdr}) {
 			if key.lives[other].first < 0 {continue}
@@ -98,6 +104,33 @@ forward_coverage_keeps_the_heap_when_the_draw_leaves_sight :: proc(t: ^testing.T
 	targets.composition = 0
 	plan.custom_uses += {.Composition}
 	testing.expect(t, transient_key(&p) == key)
+}
+
+@(test)
+contact_keeps_the_heap_when_the_last_layer_leaves_sight :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings.contact_occlusion = true
+	buffer: [512]u8
+	plan: Render_Plan
+	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
+	if !testing.expect(t, ok, error) {return}
+	for needs in ([2]Gbuffer_Needs{{.Layers, .Coat_Only}, {.Transmission}}) {
+		targets: Targets
+		p := glass_pass(r, &targets, &plan, {})
+		cold := transient_key(&p)
+		testing.expect(t, cold.lives[.Contact_Back].first < 0)
+		p.gbuffer = needs
+		warm := transient_key(&p)
+		testing.expect(t, warm.lives[.Contact_Back].first >= 0)
+		targets.contact_back, p.gbuffer = 1, {}
+		testing.expect(t, !pass_lets_through(&p) && transient_key(&p) == warm)
+		p.use_gi = false
+		testing.expect(t, transient_key(&p).lives[.Contact_Back].first < 0)
+		p.use_gi = true
+		release_layer_targets(r, &targets)
+		testing.expect(t, transient_key(&p) == cold)
+	}
 }
 
 // Placed by lifetime, two targets live at once never share a byte, every

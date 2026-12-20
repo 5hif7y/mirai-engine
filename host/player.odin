@@ -30,7 +30,7 @@ import stbi "vendor:stb/image"
 PLAYER_OK :: 0
 PLAYER_FAILED :: 1  // the application could not be created
 PLAYER_USAGE :: 2   // an argument it does not understand
-PLAYER_SCENE :: 3   // the start scene could not be loaded
+PLAYER_SCENE :: 3   // the start scene failed or a loaded asset is invalid
 PLAYER_CAPTURE :: 4 // the capture could not be written
 PLAYER_VALIDATION :: 6 // --validation and the graphics API reported errors
 PLAYER_GPU_LOST :: 7   // the GPU device stopped working (app_gpu_failure)
@@ -49,7 +49,7 @@ Player_Options :: struct {
     capture:string,
     input:string,
     frames:int,
-    players:int,        // local players; 0: one
+    players:int,        // local players; 0 lets the network role decide
     window:[4]i32,      // where the window goes, in screen coordinates; zero: centered
     surface:[3]f32,     // pixels and density of the image another process shows (player_surface.odin); zero: none
     arguments:[dynamic]string, // what it does not read itself, for the libraries
@@ -96,7 +96,7 @@ PLAYER_USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] 
                 buttons (mouse:Left), mouse movement per frame (look:dx,dy) and the position of the
                 pointer in window points (pointer:x,y), which stays there until another line moves it.
                 In a headless real-time session, each fixed tick plays one script frame.
-  --players     local split-screen players, from 1 to 4; if omitted, one
+  --players     local split-screen players, from 1 to 4; default one, none on headless servers
   --show-window  a window also with --frames, --input or --capture
   --window      window position and size, frame included, in screen coordinates; with --frames, --input
                 or --capture also give --show-window
@@ -171,6 +171,10 @@ player_options_settle :: proc(options:^Player_Options) -> string {
     case automated && !options.show_window && !options.dedicated:
         options.headless=true
     }
+    // The input system defaults to one local seat except on a server. A
+    // window or shared surface also needs a seat when hosting a match.
+    if options.players==0 && !options.dedicated && !options.no_gpu &&
+       (!options.headless || options.surface[0]>0) {options.players=1}
     return ""
 }
 
@@ -506,10 +510,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     scene,scene_error:=strings.clone(options.scene,app.allocator)
     if scene_error!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
     defer delete(scene,app.allocator)
-    // Windowed players always host locally with at least one seat; dedicated and
-    // headless servers stay at zero unless --players asks for local seats.
-    local_players:=options.players if options.players>0 else (1 if windowed else 0)
-    app.launch={scene=scene,players=local_players,arguments=options.arguments[:],taken=taken}
+    app.launch={scene=scene,players=options.players,arguments=options.arguments[:],taken=taken}
     shared_surface:Player_Surface
     surface:^Player_Surface
     if surfaced {
@@ -593,16 +594,19 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         }
         if attached!=nil && !attached_frame(attached,app,surface) {break}
         if surface!=nil {surface_frame_begin(app,surface)}
-        if !app_frame(app,phases,played?&adds:nil) {
-            code=app.exit_code
-            break
-        }
-        if played {scripted+=adds.clocked!=nil ? int(app.stats.ticks-ticks):1}
+        running:=app_frame(app,phases,played?&adds:nil)
         if failure,text:=app_gpu_failure(app);failure!=.None {
             fmt.eprintfln("mirai: %s",text)
             code=PLAYER_GPU_LOST
             break
         }
+        if problem:=assets_load_problem(app.assets);problem!="" {
+            fmt.eprintfln("mirai: %s",problem)
+            code=PLAYER_SCENE
+            break
+        }
+        if !running {code=app.exit_code;break}
+        if played {scripted+=adds.clocked!=nil ? int(app.stats.ticks-ticks):1}
         if surface!=nil {surface_frame_end(app,surface)}
         // Where the seconds of each load went, once it is resident.
         if text:=load_profile_text(app,PLAYER_LOAD_TOP,context.temp_allocator);text!="" {fmt.eprint(text)}
@@ -621,7 +625,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         }
         if options.frames>0 && frame>=options.frames {break}
     }
-    if options.frames>0 {fmt.println(player_run_summary(app,times[:timed],first_ms,options.frames,presents))}
+    if code==PLAYER_OK && options.frames>0 {fmt.println(player_run_summary(app,times[:timed],first_ms,options.frames,presents))}
     if code==PLAYER_OK && options.capture!="" {
         path:=project.path_absolute(options.capture,context.temp_allocator)
         if !app_capture(app,path) {

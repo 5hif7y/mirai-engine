@@ -53,6 +53,26 @@ automation_options_imply_no_window_and_what_cannot_combine_says_so :: proc(t:^te
     testing.expect(t,!ok,"a number of frames below 1 is not understood")
 }
 
+@(test)
+interactive_hosts_default_to_one_seat_and_headless_servers_leave_it_unset :: proc(t:^testing.T) {
+    for c in ([]struct{args:[]string,players:int}{
+        {{},1},
+        {{"--surface","640,360,1"},1},
+        {{"--surface","640,360,1","--players","3"},3},
+        {{"--server","--show-window","--frames","1"},1},
+        {{"--server","--frames","1"},0},
+        {{"--server","--no-gpu"},0},
+        {{"--server","--headless","--players","2"},2},
+        {{"--dedicated"},0},
+    }) {
+        options,ok:=player_options(c.args)
+        defer delete(options.arguments)
+        if testing.expect(t,ok && player_options_settle(&options)=="") {
+            testing.expect_value(t,options.players,c.players)
+        }
+    }
+}
+
 // A game leaves the tools of the editor, glass and decals for later; a
 // shipped one starts with the glass and decals its assets draw, by the file
 // its build wrote, and never with the tools.

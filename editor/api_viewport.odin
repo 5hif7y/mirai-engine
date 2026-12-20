@@ -236,6 +236,11 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         if !read {api.call_failf(call,api.SERVER_ERROR,"The image of %dx%d could not be drawn or read: %s",size.x,size.y,host.app_draw_problem(s.app));return}
         seen=api_capture_seen(s.app,graphics)
     }
+    if problem:=host.assets_load_problem(s.app.assets);problem!="" && !p.ui {
+        delete(pixels,s.app.allocator)
+        api.call_fail(call,api.SERVER_ERROR,problem)
+        return
+    }
     // PNG compression can pump normal frames of the editor.
     if override {graphics^=saved;override=false}
     if region!={} {

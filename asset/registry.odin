@@ -606,15 +606,6 @@ dependencies_unique :: proc(dependencies:^[dynamic]base.Asset_Id,first:int) -> i
     return unique
 }
 
-@(private="file")
-registry_dependencies_add :: proc(r:^Registry,file:^Registry_File,ids:[]base.Asset_Id) -> Error {
-    first:=len(r.dependencies)
-    if len(ids)>REGISTRY_MAX_DEPENDENCIES {return .None}
-    if _,no_room:=append(&r.dependencies,..ids);no_room!=nil {return .Out_Of_Memory}
-    file.dependency_count=u32(dependencies_unique(&r.dependencies,first))
-    return .None
-}
-
 // Gives every file with the id of an older one an id of its own, in memory:
 // a copy made outside an editor is a new asset. The copy is no longer a part
 // of the asset that owned it nor the output of an import (no owner, no import

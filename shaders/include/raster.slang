@@ -120,9 +120,6 @@ bool fragment_mask_covers(Raster_Input input, float mip_bias) {
     return alpha > 0.001;
 }
 
-// Whether a surface at this linear depth is behind a glass layer (0: there is none).
-bool behind_layer(float depth, float layer) { return layer > 0.0 && depth > layer * 1.0001 + 1e-4; }
-
 bool fragment_blended(Raster_Input input, Material m) {
     // Thin transmission is a sheet. A solid shades only its entry face here.
     bool back = m.transmission > 0.0 ? !material_solid(m) : m.two_sided != 0u;

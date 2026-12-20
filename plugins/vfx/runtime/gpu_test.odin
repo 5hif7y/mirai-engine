@@ -2190,6 +2190,15 @@ programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing
 	testing.expectf(t, right.b > left.b + 40, "drawn, its +x side of the object: %v against %v", right, left)
 }
 
+@(private = "file")
+water_sheet :: proc(r: ^gpu.Renderer) -> (gpu.Mesh_Handle, bool) {
+	vertices: [4]gpu.Mesh_Vertex
+	for c, i in ([4][3]f32{{-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1}}) {
+		vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, color = 1}
+	}
+	return gpu.mesh_add(r, vertices[:], []u32{0, 2, 1, 0, 3, 2})
+}
+
 // Particles go behind the media of the view: a fog box between the eye and a
 // sprite takes what the sprite sends by what the box lets through, and a
 // sprite in front of the box sends as much as without it. Behind a clear pane
@@ -2201,7 +2210,15 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	r := &f.renderer
 	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {40, 40, 0.2}), tint = {0.02, 0.02, 0.02}}
 	pane := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-0.8, 0, -8}, {3, 3, 0.05}), material = 1, tint = {1, 1, 1}}
-	gpu.materials_set(r, {{base_color = {1, 1, 1}, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	near := pane
+	near.object_id, near.transform[2, 3] = 3, -3.5
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	sea := gpu.Instance_Desc{object_id = 4, mesh = sheet, transform = trs({0, 40, 0}, {80, 1, 80}), material = 2, tint = 1}
+	gpu.materials_set(r, {{base_color = {1, 1, 1}, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5},
+	                     {base_color = 1, alpha_mode = .Blend, transmission = 1, opacity = 1, thickness = 1, ior = 1.333,
+	                      attenuation_color = {0.1, 1, 1}, attenuation_distance = 3},
+	                     {base_color = 1, alpha_mode = .Blend, opacity = 0.025, roughness = 0.1, ior = 1.5}})
 	gpu.scene_update(r,0,{wall},true)
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	camera := test_camera({0, 0, 0})
@@ -2225,15 +2242,27 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	parents: core.Table(core.Parent)
 	DT :: f32(1.0 / 60)
 	seconds: f32
-	seen: [4][2][3]f32 // without the fog, with it, and with a thinner one without and with the pane: the sprite behind it and the one in front
+	seen: [6][2][3]f32
 	for &frame, run in seen {
 		foggy := min(run, 1)
 		if run == 3 {gpu.scene_update(r,0,{wall, pane},true)}
+		if run == 4 {
+			near.material, pane.material = 3, 3
+			settings := r.settings
+			settings.glass_layers = 2
+			if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+			gpu.scene_update(r, 0, {wall, sea, near}, true)
+		}
+		if run == 5 {gpu.scene_update(r, 0, {wall, sea, near, pane}, true)}
 		for i in 0 ..< 10 {
 			behind.spawns = test_burst(1) if foggy == 0 && i == 0 else {}
 			front.spawns = behind.spawns
 			testing.expect(t, frame_emitters(f, &f.sync, {behind, front}, DT))
 			if foggy == 1 {fog.medium_add(&media, run == 1 ? medium : thin)}
+			if run >= 4 {
+				erender.frame_media(r, {{plane = true, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}})
+				erender.frame_solid_top(r, 4, 0, {}, 40)
+			}
 			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
 			seconds += DT
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error)
@@ -2249,6 +2278,142 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	testing.expectf(t, misty[0].r < open[0].r * 0.3, "the sprite behind the fog %v is dimmed by it, from %v", misty[0], open[0])
 	testing.expectf(t, abs(misty[1].r - open[1].r) <= 0.1 * open[1].r + 2, "the sprite in front of the fog %v shows as without it %v", misty[1], open[1])
 	testing.expectf(t, hazy[0].r > misty[0].r + 10 && abs(glazed[0].r - hazy[0].r) <= 0.15 * hazy[0].r + 2, "the sprite behind the pane %v is dimmed by the fog once, as without it %v", glazed[0], hazy[0])
+	// Water leaves green alone. Adding a pane beyond the fog must not
+	// remove the two metres of fog that now lie between the panes.
+	testing.expectf(t, seen[4][0].g > 20 && abs(seen[5][0].g - seen[4][0].g) < 0.15 * seen[4][0].g + 2,
+	                "fog through one and two underwater windows: %v %v", seen[4][0], seen[5][0])
+}
+
+// A spark three metres away underwater must not inherit the opaque wall's
+// twenty metres of absorption on a pixel with no visible glass interface.
+@(test)
+particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 144, 96, taa = false)
+	if !initialized {return}
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {60, 60, 0.2}), tint = {0.01, 0.01, 0.01}}
+	sea := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({}, {80, 80, 80}), material = 1, tint = {1, 1, 1}}
+	ocean := gpu.Material_Desc{base_color = 1, alpha_mode = .Blend, transmission = 1,
+	                           opacity = 1, thickness = 1, ior = 1.333, attenuation_color = {0.1, 1, 1}, attenuation_distance = 3}
+	gpu.materials_set(r, {ocean,
+	                     {base_color = 1, alpha_mode = .Blend, opacity = 0.056, roughness = 0.1, ior = 1.5},
+	                     {base_color = 0.01, alpha_mode = .Blend, opacity = 1, roughness = 1}})
+	gpu.scene_set_environment(r, {}, {sky = {0.01, 0.01, 0.01}})
+	camera := test_camera({})
+	SPARK :: [3]f32{0, 0, -3}
+	spark := test_emitter(1, SPARK)
+	spark.info.lifetime, spark.info.intensity = {5, 5}, 0.5
+	water := erender.Media_Body{plane = true, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}
+	seen: [3][3]f32
+	for &sample, run in seen {
+		if run == 0 {gpu.scene_update(r, 0, {wall}, true)}
+		if run == 2 {gpu.scene_update(r, 0, {wall, sea}, true)}
+		for frame in 0 ..< 8 {
+			spark.spawns = test_burst(1) if run == 0 && frame == 0 else {}
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			if run != 0 {erender.frame_media(r, {water})}
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {sample = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	air, wet, enclosed := seen[0], seen[1], seen[2]
+	testing.expectf(t, wet.r > 10 && wet.r < 0.7 * air.r && abs(wet.g - air.g) < 5,
+	                "water absorbs the spark's red only: %v to %v", air, wet)
+	testing.expectf(t, abs(wet.r - enclosed.r) < 5 && abs(wet.g - enclosed.g) < 5,
+	                "an exit past the wall must not change the spark: %v vs %v", wet, enclosed)
+
+	// Look out of a dry cabin through thin glazing. Moving a dark wall behind
+	// the spark must not change the path from the spark to the window.
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	sea.mesh, sea.transform = sheet, trs({0, 40, 0}, {60, 1, 60})
+	pane := gpu.Instance_Desc{object_id = 3, mesh = f.cube, transform = trs({0, 0, -2}, {6, 6, 0.04}), material = 2, tint = 1}
+	room := [3][4]f32{{0.25, 0, 0, 0}, {0, 0.25, 0, 0}, {0, 0, 0.25, 0}}
+	dry := erender.Media_Body{to_box = room}
+	for z, run in ([2]f32{-4, -20}) {
+		wall.transform[2, 3] = z
+		gpu.scene_update(r, 0, {wall, sea, pane}, true)
+		for frame in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			erender.frame_media(r, {dry, water})
+			erender.frame_solid_top(r, 2, 0, {}, 40, {room})
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(24 + run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {seen[run] = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	testing.expectf(t, seen[1].r > wet.r && seen[1].r < air.r && abs(seen[0].r - seen[1].r) < 5,
+	                "spark through cabin glass with the wall at 4 and 20 m: %v vs %v, wet %v, air %v", seen[0], seen[1], wet, air)
+
+	// A second pane can stop the spark behind it, but not one between the panes.
+	settings := r.settings
+	settings.glass_layers = 2
+	if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+	shutter := pane
+	shutter.object_id, shutter.material = 4, 3
+	shutters: [4][3]f32
+	for z, run in ([4]f32{-2.5, -5, -2.5, -5}) {
+		shutter.transform[2, 3] = z
+		wet_room := run < 2
+		if wet_room {gpu.scene_update(r, 0, {wall, sea, pane, shutter}, true)}
+		else {gpu.scene_update(r, 0, {wall, pane, shutter}, true)}
+		for frame in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			if wet_room {
+				erender.frame_media(r, {dry, water})
+				erender.frame_solid_top(r, 2, 0, {}, 40, {room})
+			}
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(40 + run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {shutters[run] = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	for first in ([2]int{0, 2}) {
+		behind, between := shutters[first], shutters[first + 1]
+		testing.expectf(t, behind.g < 12 && between.g > 60, "spark behind and before a second pane: %v %v", behind, between)
+	}
+
+	// The eye is above the sea both times. Crossing the near-medium margin
+	// must not make the sprite pay for its path to the surface twice.
+	sea.transform[1, 3], water.still = 2, 2
+	wall.transform = trs({0, -0.6, -3}, {20, 0.2, 20})
+	// A pane off to one side activates the multi-layer path. The centre
+	// pixel still sees the same spark through the sea alone.
+	pane.transform = trs({0.08, 2.1, -3}, {0.03, 0.02, 0.05})
+	surface: [6][3]f32
+	for height, run in ([6]f32{2.24, 2.26, 2.24, 2.26, 2.26, 2.26}) {
+		if run == 0 {gpu.scene_update(r, 0, {wall, sea}, true)}
+		if run == 2 {gpu.scene_update(r, 0, {wall, sea, pane}, true)}
+		if run == 3 {
+			wall.transform[1, 3] = -20
+			gpu.scene_update(r, 0, {wall, sea}, true)
+		}
+		if run >= 4 {
+			ocean.opacity = 0.49 if run == 4 else 0.51
+			testing.expect(t, gpu.materials_update(r, {ocean}, {1}), r.error)
+		}
+		camera = test_camera({0, height, -3}, {0, -1, 0})
+		camera.up = {0, 0, -1}
+		for frame in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			erender.frame_media(r, {water})
+			erender.frame_solid_top(r, 2, 0, camera.position, 2, {})
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(72 + run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {surface[run] = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	testing.expectf(t, surface[1].r > 12 && abs(surface[0].r - surface[1].r) < 5,
+	                "spark from 24 and 26 cm above the sea: %v %v", surface[0], surface[1])
+	testing.expectf(t, abs(surface[0].r - surface[2].r) < 5 && abs(surface[0].g - surface[2].g) < 5,
+	                "spark with and without glazing elsewhere in the view: %v %v", surface[2], surface[0])
+	testing.expectf(t, abs(surface[1].r - surface[3].r) < 5,
+	                "spark above a shallow and a deep floor: %v %v", surface[1], surface[3])
+	for sample in surface[4:] {
+		testing.expectf(t, abs(sample.g - surface[3].g) < 5 && abs(sample.r - surface[3].r) < 5,
+		                "TAA coverage must not gate the spark: partial %v, full %v", sample, surface[3])
+	}
 }
 
 // What a test reads back of the ranges of one emitter (emitter_ranges), in
@@ -2560,6 +2725,32 @@ particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {
 	testing.expectf(t, wall[0] > 40, "the wall %v is lit", wall)
 	testing.expectf(t, under[0] < wall[0] * 0.75, "the sprite takes red from the wall: %v over %v", under, wall)
 	testing.expectf(t, abs(under[1] - wall[1]) < 12 && abs(under[2] - wall[2]) < 12, "and keeps what its color lets through: %v over %v", under, wall)
+
+	// The sharp scene is dark under the filter, but a rough surface also
+	// transmits light from the adjacent bright floor. Filter both equally.
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	gpu.scene_set_environment(r, {}, {sky = 0.001})
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, transmission = 1, opacity = 1,
+	                      thickness = 1, ior = 1.01, roughness = 0.9}})
+	sea := gpu.Instance_Desc{object_id = 1, mesh = sheet, transform = trs({0, 1, 0}, {20, 1, 20}), material = 1, tint = 1}
+	floor := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, -4, 0}, {20, 0.2, 20}), tint = 1, emission = 1}
+	block := gpu.Instance_Desc{object_id = 3, mesh = f.cube, transform = trs({0, -3.7, 0}, {0.45, 0.2, 0.45})}
+	gpu.scene_update(r, 0, {floor, block, sea}, true)
+	camera := test_camera({0, 3, 0}, {0, -1, 0})
+	camera.up = {0, 0, -1}
+	for frame in 0 ..< 8 {
+		emitters[0].spawns = {}
+		testing.expect(t, frame_emitters(f, &f.sync, emitters[:], 1.0 / 60))
+		erender.frame_media(r, {{plane = true, still = 1, ior = 1.01}})
+		erender.frame_solid_top(r, 1, 0, camera.position, 1, {})
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(6 + frame) / 60}), r.error)
+	}
+	rhi.device_wait_idle(f.device)
+	if image, width, got := capture_pixels(t, r); got {
+		glazed := pixel(image, width, project(r, camera, {}))
+		testing.expectf(t, glazed.g > 40 && glazed.r < glazed.g * 0.75, "filtered through rough water: %v", glazed)
+	}
 }
 
 // A sprite far thinner than a pixel is drawn two pixels thick with the light
@@ -3303,6 +3494,35 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 	testing.expect(t, r.targets.distortion != 0 && r.targets.scene_copy != 0)
 	frames_of_one(t, f, {}, 2, FRONT)
 	testing.expect_value(t, [2]rhi.Texture{r.targets.distortion, r.targets.scene_copy}, [2]rhi.Texture{0, 0})
+
+	// The water retains the unwarped scene through the rear distortion pass.
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	gpu.materials_set(r, {lens, {base_color = 1, alpha_mode = .Blend, transmission = 1,
+	                              opacity = 1, ior = 1.01, thickness = 1}})
+	sea := gpu.Instance_Desc{object_id = 5, mesh = sheet, transform = trs({0, 1, 0}, {12, 1, 12}), material = 2, tint = 1}
+	floor := gpu.Instance_Desc{object_id = 6, mesh = f.cube, transform = trs({5, -2, 0}, {10, 0.2, 10}), tint = 1, emission = 1}
+	gpu.scene_update(r, 0, {sea, floor}, true)
+	camera := test_camera({0, 3, 0}, {0, -1, 0})
+	camera.up = {0, 0, -1}
+	warp := haze(3, 0.5)
+	for frame in 0 ..< 6 {
+		warp.spawns = test_burst(1) if frame == 0 else {}
+		testing.expect(t, frame_emitters(f, &f.sync, {warp}, 1.0 / 60))
+		erender.frame_media(r, {{plane = true, still = 1, ior = 1.01}})
+		erender.frame_solid_top(r, 5, 0, camera.position, 1, {})
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(frame) / 60}), r.error)
+	}
+	rhi.device_wait_idle(f.device)
+	testing.expect(t, r.targets.distortion_source != 0 && r.targets.distortion_source != r.targets.scene_copy)
+	if pixels, w, ok := capture_pixels(t, r); ok {
+		bent := pixel(pixels, w, {w / 2 - 2, row})
+		testing.expectf(t, bent.g > 60, "distortion behind water displaces the bright floor: %v", bent)
+	}
+	gpu.scene_update(r, 0, wall, true)
+	frames_of_one(t, f, {}, 2, FRONT)
+	testing.expect_value(t, [2]rhi.Texture{r.targets.distortion, r.targets.distortion_source}, [2]rhi.Texture{0, 0})
+	testing.expect(t, r.targets.scene_copy != 0, "the glass still owns its scene copy")
 }
 
 // A lit sprite, horizontal quad or ribbon whose material has a normal map

@@ -35,7 +35,9 @@ Plugin-domain methods live in their owning skills:
 - `engine.diagnostics`: inspect after any failed capture, test or Play before retrying. Pass
   `since` (previous `console.serial`) for incremental output; compare `problems[].last` against a
   saved `serial` after advancing to verify a fix. Opening a document or starting Play clears its
-  problems.
+  problems. Invalid binary assets and failed mesh loads appear in `asset_errors` with path or id
+  and cause. Scene and game captures fail while those errors remain. Editor UI captures stay
+  available for diagnosis.
 - `engine.step` advances a manual session by fixed `dt`. With `--no-gpu` it skips the editor loop
   and rendering. Play still runs game UI. `seconds` >= 0 first sets the window clock the renderer
   draws by (also under a paused game), so the same frames from the same seconds draw the same time.
@@ -84,6 +86,8 @@ Document viewport tools (Edit scene in front, one atomic undo step):
 `profile.capture` / `profile.summary` / `profile.frames` / `profile.compare` share one reading per
 capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-based frame indices).
 
+- Invalid binary assets and failed mesh loads block recording. A failure during recording adds
+  an `Asset_Error` loss and disqualifies the capture from comparisons, including benchmarks.
 - **Compact default:** `profile.capture` and `profile.summary` default to `top=8` zones/GPU passes,
   top 5 `allocation_sources`, and always include `gpu_memory` (with `host_memory`). Pass
   `details:true` for per-pass GPU `commands` and `pressure`, the frame's `commands` and
@@ -198,7 +202,8 @@ isolated from the user's Play.
   - `Error` flags fail `passed:false`: `render.vram_spilled` (`host_memory > 0`; `Warn` at
     `>= 90%` VRAM budget), `performance.frame_over_budget` when `max(frame_ms, gpu_ms) > 2 * budget`
     (`Warn` above `budget`), `core.report` problems, non-finite transforms, missing shader programs,
-    broken/missing animations (`animation.character_binding`), cursor hidden over clickable UI,
+    invalid binary assets or failed mesh loads (`asset.invalid`), broken/missing animations
+    (`animation.character_binding`), cursor hidden over clickable UI,
     crushed/clipped frames, adapting window exposure, unseen effects, and `animation.bone_snap`.
   - `interaction.invalid_reach` warns about nonpositive reach. A valid cone pickup needs no
     collider and does not emit `interaction.look_without_collider`.

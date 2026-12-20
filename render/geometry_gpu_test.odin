@@ -468,6 +468,65 @@ gpu_triangles_past_their_list_are_drawn_in_the_rounds_after :: proc(t: ^testing.
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
+// The nested eye sees one sheet per round. It shares the main eye's lists
+// and shadow maps, but the main eye sees just one sheet for the whole frame.
+@(test)
+gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r, device := f.renderer, f.device
+	camera := Camera{position = {0, 1, 5}, forward = {0, 0, -1}, up = {0, 1, 0},
+	                 fov_y = 60, near = 0.05, far = 50, exposure = UNIT_EXPOSURE}
+	sun := Sun_Desc{direction = {1, 1, 1}, color = 1, illuminance = 1, enabled = true}
+	sheet := sheet_mesh(r)
+	shift := 100
+	planes: [5]Instance_Desc
+	planes[0] = {object_id = 1, mesh = sheet, transform = standing({0, 1, -5}, 30, 20)}
+	for i in 1 ..< len(planes) {
+		at := Vec3{f32(shift), 1, f32(2 - i)}
+		planes[i] = {object_id = u64(i + 1), mesh = sheet, transform = standing(at, 24, 16)}
+	}
+	if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+	r.scene.raster_share[1] = 2
+	for count in ([3]int{3, 4, 0}) {
+		scene := planes[:count + 1] if count > 0 else nil
+		if !testing.expect(t, scene_given(r, scene, nil, sun, {}), r.error) {return}
+		for frame in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 2 {
+			if !testing.expect(t, nested_right_half(r, &shift), r.error) {return}
+			if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+			rhi.device_wait_idle(device)
+			stats: [1]Gpu_Cull_Stats
+			if !testing.expect(t, rhi.buffer_read_slice(device, r.stats_buffer, 0, stats[:])) {return}
+			s := &stats[0]
+			testing.expect_value(t, s.most_raster_need[1], u32(2 * count))
+			testing.expect_value(t, s.views_shadow, s.shadow)
+			if count == 0 {
+				testing.expect(t, s.most_dropped == {} && s.shadow.maps == 0 && s.raster == {})
+				break
+			}
+			testing.expect(t, s.shadow.maps > 0 && s.visible_instances == 1 && s.raster[1] == 2)
+			dropped := s.most_dropped[.Raster_Triangles]
+			if count == 4 && frame == 0 {testing.expect_value(t, dropped, u32(2))}
+			if count == 4 && dropped != 0 && frame < rhi.MAX_FRAMES_IN_FLIGHT + 1 {continue}
+			testing.expect_value(t, dropped, u32(0))
+			depth: [48][64]f32
+			if !testing.expect(t, rhi.texture_read(device, r.targets.linear_depth, mem.slice_data_cast([]u8, depth[:]))) {return}
+			testing.expectf(t, abs(depth[24][12] - 10) < 0.01 && abs(depth[24][48] + 4) < 0.01,
+			                "%d sheets, frame %d: main depth %v, nearest nested depth %v",
+			                count, frame, depth[24][12], depth[24][48])
+		}
+		if count == 3 {testing.expect_value(t, r.scene.raster_share[1], u32(2))}
+		if count == 4 {
+			testing.expect_value(t, r.scene.cull_wanted[.Raster_Triangles], u32(3))
+			testing.expect(t, r.scene.raster_share[1] > 2)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
 // An instance of a batch smaller on the screen than Settings.batch_min_pixels
 // is not rasterized; one twice as large is, and without the setting every one.
 // A batch behind the eye or past its cull distance lists no slot for the cull

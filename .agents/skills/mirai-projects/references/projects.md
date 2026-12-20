@@ -158,22 +158,11 @@ Generator scans `core`, `engine/**`, active plugin `runtime/`, and `game/` for g
 `editor/`, compiles into its own shared library per optimization (`minimal` in dev, manifest's
 otherwise); the project library holds only the generated world.
 
-- **Groups (dev):** `plugin_libraries_built` puts the active engine plugins nobody edits into one
-  library per part, `plugin-plugins-group-runtime` and `plugin-plugins-group-editor`, with their
-  packages and outside needs sorted (one library whatever order a project names its plugins in;
-  worktrees share it through the cache). The two most recently edited engine plugins keep
-  separate libraries per part. A change to non-test `.odin` content counts, including an undo.
-  A third plugin replaces the less recent one. Editing more than two plugins in a single
-  build clears the pair. Every dependent stays separate without taking a place
-  (`plugins_hot`). The project records edits and source listings in `plugins/<opt>/seen`.
-  A different engine root starts fresh. Newly activated plugins start cold. Changes to core
-  or gameplay leave the pair alone. Project plugins, `game/` and `editor/` always keep their
-  own libraries. Outside dev every part keeps its library. The project keeps one library per
-  family. When packages move between libraries (`plugins/<opt>/cut`), standing libraries write
-  their declarations again. The generated world and dependents recompile when the families
-  they link change. A saved link command can follow a rename within a family. A successful
-  build removes libraries of families that left the cut.
-
+- **Stable libraries:** `plugin_libraries` uses the same boundaries in every mode. Editing a
+  plugin leaves every other part in its own library. Reordering or disabling plugins leaves the
+  declarations of unchanged parts in place. A successful editor build publishes the active list
+  before removing obsolete plugin and project libraries and their stubs for that optimization.
+  A saved link command can follow a rename within a family.
 - **Naming & staging:** Published to `project.PLUGIN_LIBRARIES` as
   `plugin|project-<name>-<part>-<opt>-<hash>` (old copies delete once unloaded). The hash is of
   what is compiled against the library (`plugin_name_hash`: its declarations, those of others it
@@ -203,7 +192,9 @@ otherwise); the project library holds only the generated world.
   overrides the physical count), the sum of expected peaks (last recorded peak, else
   `COMPILER_MEMORY_EACH`) within physical memory less `COMPILER_MEMORY_RESERVE`, and what the
   machine has available now (`base.memory_stats`; on macOS free, inactive, purgeable and
-  speculative pages) holding what running compiles have not taken yet. The longest recorded
+  speculative pages) holding what running compiles have not taken yet. Parallel plugin
+  compiles with separate modules split the cores between them. A lone compile keeps Odin's
+  default thread pool. An explicit `-thread-count` always wins. The longest recorded
   compile starts first; ones that fit may pass a waiting one at most `cores` times. A compile that
   ends out of memory or crashed runs again once, alone, and halves the budget. Lints and test
   builds use `compilers_at_once()`.
@@ -391,7 +382,8 @@ set up Mirai collections and attributes. Tests prepare shaders and C libraries b
   `<project>/.mirai/build/tests/` against editor libraries with only public engine `decl/`.
   Tests run from the engine root with an 8 MB stack (`TEST_STACK_FLAG`) at `-o:minimal` and
   low priority during measurements. The [fingerprint](build.md#fingerprint) includes `_test.odin`.
-  GPU tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across worktrees.
+  Vulkan tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across worktrees.
+  On macOS, host GPU tests run on the main thread so Cocoa can initialize windows.
 - **CPU suites and CI.** Linux runs the shared suites. Windows and macOS ARM64 use
   `mirai test --native --no-gpu` to find tests built there but absent from Linux, including
   unstaged files. Add shared tests with OS-specific behavior in `.github/workflows/checks.yml`.

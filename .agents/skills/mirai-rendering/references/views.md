@@ -136,6 +136,13 @@ the node binds; `node_uses_valid` rejects what a stage may not declare. `Stage_P
 dimensions, eye, unjittered view-projection, world key, origin, frame/time/dt, glass side,
 texture, camera, jitter, history validity and the uses of the node.
 
+A `Lit` node writing `Media` can supply `visibility(eye, user)`. Before culling, the renderer
+uses its mean loss and reach to relax geometric detail by at most one extra pixel per pixel of
+allowed error. A positive `opaque` distance must cover every ray. The renderer rounds it up
+to a media cell boundary and limits the camera frustum only. Refraction and an enclosing
+medium disable that limit. Inspections, orthographic and nested views skip the hint. Dry
+rooms and clearings bound the fog estimate. Wisps alone never discard an instance.
+
 `pass_resource(pass, slot, resource, previous, mip)` is the one binding call, over
 `Render_Resource` tokens: surfaces (`Depth`, `Albedo`, `Normal`, `Emission`, `Motion`,
 `Opaque_Depth`, `Direct`, `Instance`, `Water_Depth`, `Shadow_Atlas`), the stage image (`Image`;
@@ -143,8 +150,11 @@ texture, camera, jitter, history validity and the uses of the node.
 coverage and nearest sheet contribution for temporal providers) and
 `Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
 renderer-wide: the same name is the same texture for every plugin, which is how one plugin reads
-another's). `Water_Depth` is the depth of the nearest layer of glass or lit blend on the side a
-`Lit`, `Blend` or `Effect` pass draws (read-only). `Post` reads no `Albedo`/`Emission`. A bind the
+another's). `Water_Depth` is read-only. `Lit` splits at the nearest glass or lit blend.
+`Blend` runs behind each layer up to the next layer, then in front of the nearest.
+`blend_depth.slang` uses the bound layer depth and the other peel in `SLOT_GLASS_DEPTH` to
+place each fragment in one interval. `Effect` has no glass.
+`Post` reads no `Albedo`/`Emission`. A bind the
 node did not declare is refused and sets the renderer error; so does `pass_media` without a
 declared `Media`.
 Recording order is unchanged by uses (M1 of the render graph); they are the data a later scheduler

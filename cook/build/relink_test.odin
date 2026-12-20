@@ -39,7 +39,6 @@ a_change_inside_a_procedure_keeps_the_names_and_is_taken_in_place :: proc(t:^tes
     p,error:=project.open(game,engine)
     if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
     testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
-    plugins_hot_all(t,&p)
     // What the editor loads: the plugin libraries it links are listed beside it.
     editor:=project.project_library(p.root,"editor")
 

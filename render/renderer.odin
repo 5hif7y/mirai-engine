@@ -426,7 +426,10 @@ Frame_Targets :: struct {
 	program_depth:           rhi.Texture, // the depth of the Surface program of each pixel, which its resolve tests (vis_classify.frag)
 	albedo:                  rhi.Texture,
 	surface:                 rhi.Texture, // evaluated F0 as sRGB, encoded F90 in alpha; made when the scene first needs it
-	layers:                  rhi.Texture, // the layers of the materials (gbuffer.slang); made when the scene first needs it
+	using layer_targets: struct {
+		layers:                  rhi.Texture, // material layers at the width the view needs (gbuffer.slang)
+		other_layers:            rhi.Texture, // the other width, once the view has needed both
+	},
 	instance:                rhi.Texture, // R32 uint: the instance that drew each pixel + 1, while the shaders ask for it (Frame_Layout.instance_ids)
 	rest:                    rhi.Texture, // RG32 uint: where the vertex hook moved each pixel from where it rests (gbuffer.slang), while a batch gives it values
 	post_hdr,post_ldr:        [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
@@ -438,6 +441,7 @@ Frame_Targets :: struct {
 	display:                 rhi.Texture, // composite output shown by tonemap (debug views)
 	scene_copy:              rhi.Texture, // a copy of display that a pass reads while it writes display: what a layer of glass is drawn over, with the levels that blur it (glass_levels.comp), and what distortion displaces (distortion.odin); made on first refraction or distortion
 	distortion:              rhi.Texture, // RGBA16 float: how far the Blend stage displaces each pixel of display, in uv, and the depth of what displaces it by weight (pass_distortion_begin); made while the view distorts
+	distortion_source:       rhi.Texture, // while a wet layer still needs the original scene copy
 	subsurface:              [2]rhi.Texture, // of the pixels with a subsurface, the light to spread and that light spread across the view (subsurface.comp); made when the view first shows one
 	nested_depth:            rhi.Texture, // the depth buffer of the nested views, which draw only the pixels their mask gave them
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
@@ -494,6 +498,8 @@ Targets :: struct {
 	glass:                   [GLASS_LAYERS_MAX]Glass_Layer,
 	glass_count:             int,  // of those, the ones backed (transient_key): the most the view drew
 	glass_materials:         bool, // the layers back the material layers of blended instances (Glass_Layer.layers)
+	glass_wet:               bool, // the view has composited effects behind a water surface
+	glass_effect:            rhi.Texture, // filtered background during blending, then the effect alone
 	glass_zbuffer:           rhi.Texture,
 	glass_points:            rhi.Texture, // the light of a layer of glass at one point of each 2x2 pixels (glass_points.comp)
 	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the layers
@@ -806,6 +812,7 @@ Renderer :: struct {
 	node_stages:     bit_set[Frame_Stage],
 	node_uses:       bit_set[Render_Resource],
 	lit_writes:      bit_set[Render_Resource],
+	blend_reads_depth: bool, // some Blend node can draw behind a glass layer
 	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
 	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
@@ -2462,17 +2469,22 @@ layers_format :: proc "contextless" (needs: Gbuffer_Needs) -> rhi.Format {
 }
 
 @(private)
+release_layer_targets :: proc(r: ^Renderer, t: ^Targets) {
+	shared_targets_release(r, targets_frame(&t.layer_targets))
+	// Let the next transient key drop the back channel unless this world needs it.
+	t.contact_back = 0
+}
+
+@(private)
 ensure_layers_target :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
 	format := layers_format(p.gbuffer)
-	if t.layers != 0 {
-		if rhi.texture_desc(r.device, t.layers).format == format {return true}
-		shared_target_release(r, t.layers)
-		t.layers = 0
-	}
+	if t.layers != 0 && rhi.texture_desc(r.device, t.layers).format == format {return true}
 	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
 	if format == .RGBA32_Uint {usage += {.Storage}}
-	return target(r, nil, &t.layers, t.full_width, t.full_height, format, usage, "material layers", shared = true)
+	if !target(r, nil, &t.other_layers, t.full_width, t.full_height, format, usage, "material layers", shared = true) {return false}
+	t.layers, t.other_layers = t.other_layers, t.layers
+	return true
 }
 
 // A pipeline of the G-buffer with the target of the instance ids after its

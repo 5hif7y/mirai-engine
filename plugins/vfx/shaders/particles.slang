@@ -185,10 +185,6 @@ struct Particle_Event {
 #define PARTICLE_STAGE_CELLS 2u
 #define PARTICLE_BIRTH_BYTES 96u
 
-// render.Glass_Side: the side of glass a Blend pass draws (Stage_Pass.glass).
-#define PARTICLE_PASS_BEHIND_GLASS 1u
-#define PARTICLE_PASS_FRONT_OF_GLASS 2u
-
 #ifdef PARTICLES_WRITABLE
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<Particle> particles : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<Particle_State> particle_states : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);

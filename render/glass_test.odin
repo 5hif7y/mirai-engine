@@ -23,7 +23,6 @@ glass_settings :: proc() -> Settings {
 }
 
 // A unit square facing +Y, its tangent along +X.
-@(private = "file")
 sheet_mesh :: proc(r: ^Renderer) -> Mesh_Handle {
 	corners := [4]Vec3{{-0.5, 0, -0.5}, {0.5, 0, -0.5}, {0.5, 0, 0.5}, {-0.5, 0, 0.5}}
 	vertices: [4]Mesh_Vertex
@@ -90,7 +89,6 @@ placed :: proc(position, scale: Vec3) -> Mat4 {
 }
 
 // A sheet standing in the XY plane, facing +Z.
-@(private = "file")
 standing :: proc(position: Vec3, width, height: f32) -> Mat4 {
 	m := Mat4{}
 	m[0, 0] = width
@@ -977,7 +975,10 @@ glass_rough_scatters_what_shows_through :: proc(t: ^testing.T) {
 	if !fixture_init(t, &f, 128, 96, glass_settings(), reference = {.Lights}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	materials_set(r, {glass_material({1, 1, 1}, 1, 0.05), glass_material({1, 1, 1}, 1, 0.7)})
+	smooth := glass_material({1, 1, 1}, 1, 0.05)
+	coated := smooth
+	coated.coat.weight, coated.coat.roughness = 1, 0.5
+	if !testing.expect(t, materials_set(r, {smooth, glass_material({1, 1, 1}, 1, 0.7), coated}), r.error) {return}
 	sheet := sheet_mesh(r)
 	red := Instance_Desc{object_id = 1, mesh = sheet, transform = standing({-4, 1, -4}, 8, 12), tint = {0, 0, 0}, emission = {1, 0, 0}}
 	blue := Instance_Desc{object_id = 2, mesh = sheet, transform = standing({4, 1, -4}, 8, 12), tint = {0, 0, 0}, emission = {0, 0, 1}}
@@ -992,6 +993,20 @@ glass_rough_scatters_what_shows_through :: proc(t: ^testing.T) {
 	scene_given(r, {red, blue, pane}, nil, {}, {})
 	frosted := shown(t, &f, camera, point)
 	testing.expectf(t, frosted.r > 0.3 && frosted.b > 0.1, "frosted glass mixes in the blue beside it: %v", frosted)
+	// Keep red in every mip, then let the coat alone widen the lobe over a blue wall.
+	blue.emission = red.emission
+	if !testing.expect(t, scene_given(r, {red, blue, pane}, nil, {}, {}), r.error) {return}
+	before := shown(t, &f, camera, point, 1)
+	testing.expectf(t, before.r > 0.85 && before.b < 0.05, "a red wall behind rough glass: %v", before)
+	pane.material = 3
+	red.emission, blue.emission = {0, 0, 1}, {0, 0, 1}
+	if !testing.expect(t, scene_given(r, {red, blue, pane}, nil, {}, {}), r.error) {return}
+	after := shown(t, &f, camera, point, 1)
+	testing.expectf(t, after.b > 0.85 && after.r < 0.05, "the coat sees only the blue wall: %v", after)
+	red.emission = {1, 0, 0}
+	if !testing.expect(t, scene_given(r, {red, blue, pane}, nil, {}, {}), r.error) {return}
+	mixed := shown(t, &f, camera, point, 1)
+	testing.expectf(t, mixed.r > 0.3 && mixed.b > 0.1, "the coat blurs both colors: %v", mixed)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -1806,6 +1821,26 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 		a, b := f32(value), f32(colors[i])
 		if abs(a - b) <= 0.002 * max(1, abs(b)) {continue}
 		testing.expectf(t, false, "channel %d: mapped front %v, ray-capable pipeline %v", i, a, b)
+		break
+	}
+	// An idle effect must not spread the light of the shallow shelf into deep water.
+	idle :: proc(_: ^Stage_Pass, _: rawptr) {}
+	for blend in ([2]bool{false, true}) {
+		frame_media(r, {{plane = true, ior = water.ior, loss = 1}})
+		frame_solid_top(r, 1, 0, camera.position, 0, {cut})
+		uses := []Render_Use{{resource = .Water_Depth}}
+		if !blend {uses = nil}
+		testing.expect(t, frame_node(r, {stage = .Blend, name = "empty", record = idle, uses = uses}))
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+		testing.expect_value(t, r.targets.glass_wet, blend)
+		rhi.device_wait_idle(f.device)
+		image := colors if blend else halves
+		if !testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, image))) {return}
+	}
+	for value, i in halves {
+		a, b := f32(value), f32(colors[i])
+		if abs(a - b) <= 0.002 * max(1, abs(b)) {continue}
+		testing.expectf(t, false, "channel %d at the shelf: plain %v, idle blend %v", i, a, b)
 		break
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

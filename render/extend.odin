@@ -30,16 +30,12 @@ Frame_Stage :: enum u8 {
 	Blended,  // each view, after what is blended and before the temporal resolve: dispatches over the image at the size it is drawn (Image, read and written in place), which the resolve and what takes its place read
 }
 
-// Which side of the nearest layer of glass a pass of the Lit or Blend stage
-// draws. With glass in view each runs twice: behind it, after the layers are
-// drawn and before the glass reads what is behind; and in front, over the lit
-// glass. Without, once. A pass draws what is on its side
-// (Water_Depth): a medium in Lit, what lies between the
-// nearest layer and the opaque scene behind it and what lies between the eye
-// and that layer in front.
+// Lit splits the view at the nearest glass. Blend runs behind each peel
+// before it reads the scene, then over the nearest one. In a view without
+// glass each runs once. Water_Depth bounds each interval (blend_depth.slang).
 Glass_Side :: enum u8 {
 	All,    // no glass in view
-	Behind, // behind the nearest layer
+	Behind, // behind this layer, up to the next one when drawing between panes
 	Front,  // in front of it
 }
 
@@ -100,6 +96,15 @@ pass_slot :: proc "contextless" (s: ^Stage_Pass, slot: u32) -> (u32, bool) {
 // Records the passes of an extension at a stage.
 Stage_Proc :: #type proc(s: ^Stage_Pass, user: rawptr)
 
+// A writer of Media can bound visibility before geometry. The mean loss guides
+// detail only. A positive opaque distance must hold for every ray from the eye.
+Media_Visibility :: struct {
+	loss:   f32, // mean extinction per metre
+	reach:  f32, // metres over which the estimate applies
+	opaque: f32, // metres to complete extinction, or zero if unknown
+}
+Media_Visibility_Proc :: #type proc(eye: Vec3, user: rawptr) -> Media_Visibility
+
 // A node of the next frame: what an extension records at a stage, and all it
 // reads and writes there. Its passes bind those alone (pass_resource) and make
 // the textures it writes (pass_texture_shape).
@@ -109,6 +114,7 @@ Node_Desc :: struct {
 	uses:   []Render_Use, // at most RENDER_USE_CAPACITY (node_uses_valid)
 	record: Stage_Proc,
 	user:   rawptr,
+	visibility: Media_Visibility_Proc,
 }
 
 @(private)
@@ -116,6 +122,7 @@ Frame_Node :: struct {
 	stage:     Frame_Stage,
 	record:    Stage_Proc,
 	user:      rawptr,
+	visibility: Media_Visibility_Proc,
 	uses:      [RENDER_USE_CAPACITY]Render_Use,
 	use_count: u8,
 	name:      [NODE_NAME_CAPACITY]u8,
@@ -151,12 +158,20 @@ Nested_View :: struct {
 frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 	if desc.record == nil || desc.stage == .Custom || desc.stage == .Inspect {return false}
 	if !node_uses_valid(r, desc.stage, desc.name, desc.uses) {return false}
+	if desc.visibility != nil {
+		writes := false
+		for use in desc.uses {writes ||= use.resource == .Media && use.access == .Write}
+		if desc.stage != .Lit || !writes {
+			set_error(r, "node %s: only the Lit writer of Media can bound visibility", desc.name)
+			return false
+		}
+	}
 	for node in r.nodes[:r.node_count] {
 		if node.stage == desc.stage && node.record == desc.record && node.user == desc.user {return true}
 	}
 	if r.node_count >= len(r.nodes) {return false}
 	node := &r.nodes[r.node_count]
-	node^ = {stage = desc.stage, record = desc.record, user = desc.user, use_count = u8(len(desc.uses))}
+	node^ = {stage = desc.stage, record = desc.record, user = desc.user, visibility = desc.visibility, use_count = u8(len(desc.uses))}
 	copy(node.uses[:], desc.uses)
 	node.name_size = u8(copy(node.name[:NODE_NAME_CAPACITY - 1], desc.name))
 	r.node_count += 1
@@ -164,6 +179,7 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 	for use in desc.uses {
 		r.node_uses += {use.resource}
 		if desc.stage == .Lit && use.access == .Write {r.lit_writes += {use.resource}}
+		if desc.stage == .Blend && use.resource == .Water_Depth {r.blend_reads_depth = true}
 	}
 	return true
 }
@@ -656,7 +672,17 @@ pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, prev
 	case .Opaque_Depth: texture = t.linear_depth
 	case .Direct:       texture = t.direct
 	case .Instance:     texture = t.instance if t.instance != 0 && p.r.frame_layout.instance_ids else p.r.dummy_uint
-	case .Water_Depth:  texture = t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else dummy
+	case .Water_Depth:
+		layer := t.glass[p.glass_layer]
+		texture = layer.depth if s.glass != .All && layer.depth != 0 else dummy
+		if s.stage == .Blend || s.stage == .Effect {
+			// The other peel ends a near interval or starts the fog for a far one.
+			other := texture
+			if s.glass == .Behind && p.glass_layers == 2 {
+				other = t.glass[1 - p.glass_layer].depth
+			}
+			rhi.cmd_bind_texture(p.cmd, SLOT_GLASS_DEPTH, other)
+		}
 	case .Reactive:
 		if s.stage == .Lit {
 			if t.reactive == 0 {return false}

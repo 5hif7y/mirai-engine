@@ -351,11 +351,17 @@ LODs arrive prebuilt from import
   pass needs to distinguish a medium exit from an entry.
 - **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs; only views with
   refracting glass or a medium copy it); deeper surfaces filter forward. Culling the layers leaves
-  the path through an enclosing medium active. Inside a medium, the first snapshot covers
-  all levels. If a deeper layer made that copy, the nearest layer updates only through its
+  the path through an enclosing medium active. Each new snapshot refreshes all levels the
+  shader can read, since the coat and normal variation can widen a smooth material's lobe.
+  If a deeper layer made that copy in a medium, the nearest layer updates only through its
   last occupied group row at each level. Outside those rows neither layer can change the scene.
   `glass.comp` and `translucent.frag` apply aerial perspective (`SLOT_AERIAL`) and view media
-  (`SLOT_MEDIA`, split at `SLOT_GLASS_DEPTH` behind/in front of nearest glass).
+  (`SLOT_MEDIA`). Fog splits at the nearest glass. Blended effects use the water path
+  to their own layer, so the depth of an opaque wall cannot dim a nearer particle.
+  For water with effects, the scene copy preserves the raw background. A transient target
+  holds the filtered background during blending, then the contribution of the effects.
+  Rear distortion takes its own copy while the water needs the original.
+  The refracted taps carry the effects with the same depth rejection as the background.
 - TAA reprojects an open, absorbing sheet at its own depth using the previous view. A thin
   pane keeps the background motion. Only one solid medium can enclose the camera per view.
   Forward overflow surfaces have no screen refraction. Glass has no dispersion.

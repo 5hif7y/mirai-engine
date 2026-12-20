@@ -103,6 +103,25 @@ gi_reference_gives_the_light_of_a_white_furnace :: proc(t: ^testing.T) {
 	}
 }
 
+// The right half of the view looks through a camera shifted along X.
+nested_right_half :: proc(r: ^Renderer, shift: ^int) -> bool {
+	mask :: proc(s: ^Stage_Pass, user: rawptr) {
+		x := f32((^int)(user)^)
+		move := linalg.matrix4_translate(Vec3{x, 0, 0})
+		if pass_nested_add(s, {to_world = move, previous = move}) == 0 {return}
+		pipeline := pass_stage_pipeline(s, {stage = .Mask, shader = "gi_mask", name = "GI test mask"})
+		if pipeline == 0 || !pass_mask_begin(s) {return}
+		pass_pipeline(s, pipeline)
+		left := i32(s.width / 2)
+		pass_scissor(s, {left, 0, i32(s.width) - left, i32(s.height)})
+		pass_draw(s, 3)
+		pass_scissor(s, {})
+		pass_end(s)
+	}
+	return frame_node(r, {stage = .Mask, name = "mask", record = mask, user = rawptr(shift),
+	                      uses = {{resource = .Nested_Views, access = .Write}}})
+}
+
 // The right half sees a blue furnace 100 m away. Only reflected light is
 // shown, including a polished metal panel near the center of that half.
 @(test)
@@ -135,24 +154,12 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 	if !testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error) {return}
 	camera := Camera{position = {0, 2, 1}, forward = {0, 0, -1}, up = {0, 1, 0},
 	                 fov_y = 60, near = 0.05, far = 50, exposure = UNIT_EXPOSURE}
-	mask :: proc(s: ^Stage_Pass, user: rawptr) {
-		x := f32((^int)(user)^)
-		move := linalg.matrix4_translate(Vec3{x, 0, 0})
-		if pass_nested_add(s, {to_world = move, previous = move}) == 0 {return}
-		pipeline := pass_stage_pipeline(s, {stage = .Mask, shader = "gi_mask", name = "GI test mask"})
-		if pipeline == 0 || !pass_mask_begin(s) {return}
-		pass_pipeline(s, pipeline)
-		pass_scissor(s, {32, 0, 32, 48})
-		pass_draw(s, 3)
-		pass_scissor(s, {})
-		pass_end(s)
-	}
 	// Diffuse on either side and the metal panel in the remote room.
 	sample :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, distance, frames: int) -> (values: [3]Vec3) {
 		r := f.renderer
 		shift := distance
 		for _ in 0 ..< frames {
-			if distance > 0 {testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", uses = {{resource = .Nested_Views, access = .Write}}, record = mask, user = rawptr(&shift)}))}
+			if distance > 0 {testing.expect(t, nested_right_half(r, &shift))}
 			if !testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = .Lighting}}), r.error) {return}
 			free_all(context.temp_allocator)
 		}
@@ -203,7 +210,7 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		settings.taa, settings.resolution, settings.render_scale = true, 0, scale
 		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
 		for _ in 0 ..< 2 {
-			testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", uses = {{resource = .Nested_Views, access = .Write}}, record = mask, user = &shift}))
+			testing.expect(t, nested_right_half(r, &shift))
 			if !testing.expect(t, fixture_frame(&f, {camera = camera, debug = {line}}), r.error) {return}
 			testing.expect(t, r.main.targets.taa_valid)
 		}

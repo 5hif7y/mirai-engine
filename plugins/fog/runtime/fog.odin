@@ -311,7 +311,70 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
         {resource=t[.Blocks],access=.Write},{resource=t[.Noise],access=.Write},{resource=t[.Rays],access=.Write},{resource=t[.Rays],previous=true},
         {resource=t[.Sun_Rays],access=.Write},{resource=t[.Sun_Rays],previous=true},{resource=t[.Around],access=.Write},
     }
-    render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=uses[:],record=fog_record,user=state})
+    render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=uses[:],record=fog_record,user=state,visibility=fog_visibility})
+}
+
+// Distance to the inside of a convex volume in metres. An outline can have
+// holes anywhere in its box, so it cannot certify a path through the fog.
+@(private)
+fog_clearance :: proc "contextless" (g:^volume.Gpu_Volume,eye:[3]f32) -> f32 {
+    if g.kind.x>u32(volume.Volume_Shape.Plane) {return 0}
+    local:[3]f32
+    for row,j in g.to_local {local[j]=linalg.dot(row.xyz,eye)+row.w}
+    return volume.depth({shape=volume.Volume_Shape(g.kind.x),extents=g.shape.xyz},{rotation=1,scale=1},local)
+}
+
+// A sphere about the eye covered by a fog at full weight. Work back through
+// priorities so a clearing or a dry room limits the path through what it replaces.
+// Wisps can be completely clear. Their mean is useful for detail alone.
+@(private)
+fog_visibility :: proc(eye:[3]f32,user:rawptr) -> render.Media_Visibility {
+    state:=cast(^Fog_Gpu)user
+    reach:=max(f32)
+    result:render.Media_Visibility
+    if state.dry!=0 {
+        for &v in state.volumes[:state.count] {
+            if u32(v.carve.y)&CARVE_DRY!=0 {reach=min(reach,-fog_clearance(&v.volume,eye))}
+        }
+        if reach<=0 {return {}}
+    }
+    optical:f32
+    for i:=state.count-1;i>=0;i-=1 {
+        v:=&state.volumes[i]
+        flags:=u32(v.carve.y)
+        if flags&CARVE_DRY!=0 {continue}
+        g:=&v.volume
+        d:=fog_clearance(g,eye)
+        replace:=g.kind.y==0
+        if d<0 {
+            if replace {reach=min(reach,-d)}
+            continue
+        }
+        glass:=flags&CARVE_GLASS!=0
+        // The solid absorbs each channel. Its scattering is not a second loss.
+        density:=min(v.shade.r,v.shade.g,v.shade.b) if glass else v.medium.a
+        if d>v.start.x && density>0 && v.params.z==0 {
+            // Half the ramp at a linear edge. This estimate never clips geometry.
+            blend:=g.shape.w
+            distance:=d-0.5*min(blend,d)
+            loss:=1/(v.start.x+1/density)
+            if blend>d {loss*=d/blend}
+            result.loss+=loss
+            optical+=loss*min(distance,reach)
+            // exp(-32) times the brightest finite half is below half an FP16
+            // subnormal. Leave room for interpolation across the boundary.
+            opaque:=v.start.x+32/density
+            // Near cells sample the start ramp at a point. Only the far grid
+            // integrates an arbitrary start distance over the actual segment.
+            delayed:=v.start.x>0 && v.start.x<render.MEDIA_DISTANCE
+            if !glass && !delayed && v.params.x==0 && opaque*1.25<min(reach,d-blend) && (result.opaque==0 || opaque<result.opaque) {
+                result.opaque=opaque
+            }
+        }
+        if replace {break}
+    }
+    if result.loss>0 {result.reach=optical/result.loss}
+    return result
 }
 
 // A medium into the frame, a box that adds to what is there; false when the

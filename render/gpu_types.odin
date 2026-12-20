@@ -69,7 +69,7 @@ Gpu_Frame :: struct {
 	volume_second:    Vec4, // xyz second center, w 1 when active
 	volume_center:    Vec4, // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
-	detail_footprint: Vec4, // xy the footprint of a pixel of that eye, as footprint; zw 0
+	detail_footprint: Vec4, // xy as footprint, zw mean extinction (1/m) and its reach (m)
 	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z the metres from the eye the wind moves things within (Settings.wind_distance); 0: none
 	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
 	moved:            [4]u32, // what casts shadows and changed since the frame before (Occluder_Changes): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
@@ -579,15 +579,14 @@ Gpu_Cull_Stats :: struct {
 	rastered: [Draw_Kind]u32, // of each kind, the triangles the raster drew
 	small: [Draw_Kind]u32, // of each kind, the triangles of the clusters drawn whose box spans less than a pixel each way (raster_triangle_shows)
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
-	dropped: [Cull_List]u32, // past the capacities of the lists of the cull, which grow from them
+	dropped: [Cull_List]u32, // of the maps alone. The camera keeps its drops in Gpu_Cull_State.
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
 	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
 	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
 	lists: Light_List_Stats, // of the lists of the lights without shadows of the cells of the grid (light_grid.comp)
-	raster_need: [2]u32, // the most vertices and triangles the view would hold in a round of the raster (Gpu_Cull_State.raster_need)
 	shadow: Shadow_Stats,
 	probe:  [2]u32, // how the cull treated the instance it probes (abi.CULL_PROBE_*), and the finest level of its cut + 1 (0: none)
-	// Of dropped and raster_need, the most any view of the frame counted
+	// Of drops and raster demand, the most any camera of the frame counted
 	// (cull_stats_fold.comp), which the lists grow from, and of shadow the sum
 	// of its views. The rest counts a view: the next clears it.
 	most_dropped:     [Cull_List]u32,

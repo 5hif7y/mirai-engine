@@ -14,6 +14,7 @@ import "mirai:render/abi"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
+import "mirai:std/geom"
 import mm "mirai:std/math"
 
 // The passes of the plugin on the GPU, with the shaders of the engine and the
@@ -220,6 +221,147 @@ a_fog_shows_its_glow_without_any_light :: proc(t: ^testing.T) {
 	lit := shown[0]
 	testing.expectf(t, lit.b > 60 && lit.b > lit.r + 20 && lit.r > lit.g + 10, "the glow shows with its hue, blue over red over green: %v", lit)
 	testing.expectf(t, max(shown[1].r, shown[1].g, shown[1].b) < 3, "without a glow the fog shows nothing: %v", shown[1])
+	expect_clean(t, f.device)
+}
+
+@(test)
+variable_fog_reduces_raster_detail_without_removing_instances :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	// Every patch faces the eye beyond the opaque limit of a uniform fog of
+	// the same density. The wisps can still open a gap.
+	sheet: geom.Mesh_Buffer
+	geom.mesh_buffer_init(&sheet, context.allocator)
+	defer geom.mesh_buffer_destroy(&sheet)
+	if !testing.expect(t, geom.plane_build(&sheet, {32, 32}, 24, 24)) {return}
+	for &p in sheet.positions {p.y = 0.5 * math.sin(p.x) * math.cos(p.z)}
+	made: host.Mesh_Render_Geometry
+	host.assets_render_geometry_init(&made)
+	defer host.assets_render_geometry_destroy(&made)
+	if !testing.expect(t, host.assets_render_geometry_make(
+		geom.mesh_buffer_view(&sheet), nil, 0, &made, {}, levels = true,
+	)) {return}
+	mesh, added := gpu.mesh_add_geometry(r, made.geometry, nil)
+	if !testing.expect(t, added, r.error) {return}
+	instance := gpu.Instance_Desc{object_id = 1, mesh = mesh, transform = gpu.Mat4(1), tint = 1}
+	if !testing.expect(t, gpu.scene_update(r, 0, {instance}, true), r.error) {return}
+	camera := gpu.Camera{
+		position = {0, 64, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 90, near = 0.05, far = 150, exposure = gpu.UNIT_EXPOSURE,
+	}
+	// Put the coarsest cut between the clear and the doubled pixel footprints.
+	peak: f32
+	for c in made.geometry.clusters {
+		error := gpu.lod_pixels(c.lod.xyz, c.lod.w, c.error, camera.position, camera.near, {0, 2.0 / HEIGHT})
+		peak = max(peak, error)
+	}
+	if !testing.expect(t, peak > 0) {return}
+	settings := r.settings
+	settings.lod_error_pixels = 0.75 * peak
+	if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+	fogs := []Fog_Volume{{density = 1, variable = true, wisp_size = 8}}
+	places := []volume.Volume{volume.box({100, 100, 100})}
+	poses := []mm.Transform{{position = camera.position, rotation = 1, scale = 1}}
+	drawn: [3]u32
+	for count, run in ([3]int{0, 1, 0}) {
+		for i in 0 ..< 6 {
+			fog_frame(t, f, camera, f32(6 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		stats := gpu.renderer_stats(r)
+		testing.expect_value(t, stats.visible_instances, u32(1))
+		testing.expect_value(t, stats.tlas_instances, u32(1))
+		drawn[run] = stats.raster_triangles
+	}
+	testing.expectf(t, drawn[1] > 0 && drawn[1] < drawn[0] && drawn[0] == drawn[2],
+	                "triangles in clear air, wisps and clear air again: %v", drawn)
+	expect_clean(t, f.device)
+}
+
+@(test)
+opaque_fog_culls_only_the_camera_and_keeps_a_distant_light_in_clear_air :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({-3, 0, -8}, {1, 1, 1}), tint = {1, 1, 1}},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, -60}, {12, 12, 1}), tint = {1, 1, 1}, emission = {8000, 8000, 8000}},
+	}, true)
+	camera := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 150, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{volume.box({100, 100, 100}), volume.box({1, 1, 1})}
+	// A clearing off camera invalidates the sphere but leaves the centre ray unchanged.
+	poses := []mm.Transform{{rotation = 1, scale = 1}, {position = {8, 0, 2}, rotation = 1, scale = 1}}
+	fogs := []Fog_Volume{{density = 1, glow = {0.08, 0.12, 0.2}}, {}}
+	center: [4]f32
+	traced: u32
+	for count, run in ([4]int{0, 1, 2, 0}) {
+		for i in 0 ..< 8 {
+			fog_frame(t, f, camera, f32(8 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		center[run] = luma(image, WIDTH / 2, HEIGHT / 2)
+		delete(image.pixels)
+		stats := gpu.renderer_stats(r)
+		if run == 0 {traced = stats.tlas_instances}
+		testing.expect_value(t, stats.tlas_instances, traced)
+		testing.expect_value(t, stats.visible_instances, u32(1 if count == 1 else 2))
+	}
+	testing.expectf(t, center[0] > center[1] + 40 && abs(center[1] - center[2]) < 3 && abs(center[0] - center[3]) < 3,
+	                "clear, culled, drawn through identical fog and clear again: %v", center)
+
+	// Even a dense fog starting at 140 m leaves some of the face at 128 m
+	// visible until 185 m. Test the actual filtered image across that slice.
+	settings := r.settings
+	settings.media.far_slices = 16
+	testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error)
+	camera.far = 500
+	places[0] = volume.box({300, 300, 300})
+	fogs[0] = {density = 2, start_distance = 140}
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -160}, {15, 15, 1}), tint = {1, 1, 1}, emission = {8000, 8000, 8000}},
+	}, true)
+	for count, run in ([2]int{1, 2}) {
+		for i in 0 ..< 8 {
+			fog_frame(t, f, camera, f32(32 + 8 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		center[run] = luma(image, WIDTH / 2, HEIGHT / 2)
+		delete(image.pixels)
+		testing.expect_value(t, gpu.renderer_stats(r).visible_instances, u32(1))
+	}
+	testing.expectf(t, center[0] > 40 && abs(center[0] - center[1]) < 3, "interpolated light: %v", center[:2])
+
+	// The lamp lies beyond the fog plane, but its range reaches the near side
+	// wall. The clearing restores the far cube without changing that lighting.
+	fogs[0] = {density = 1}
+	if !testing.expect(t, gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({-0.5, 0, -1.4}, {0.1, 4, 2}), tint = 1},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, -60}, {12, 12, 1}), tint = 1},
+	}, true), r.error) {return}
+	lamp := gpu.Light_Desc{position = {16, 0, -48}, color = 1, intensity = 24000, range = 84, radius = 0.1}
+	wall: [3]f32
+	for count, run in ([3]int{1, 1, 2}) {
+		if run == 1 && !testing.expect(t, gpu.scene_light_update(r, 0, lamp), r.error) {return}
+		for i in 0 ..< 8 {
+			fog_frame(t, f, camera, f32(48 + 8 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		wall[run] = block(image, {WIDTH / 4 - 4, HEIGHT / 2 - 4}, {WIDTH / 4 + 4, HEIGHT / 2 + 4})
+		delete(image.pixels)
+		stats := gpu.renderer_stats(r)
+		testing.expect_value(t, stats.tlas_instances, traced)
+		testing.expect_value(t, stats.visible_instances, u32(count))
+	}
+	testing.expectf(t, wall[1] > wall[0] + 20 && abs(wall[1] - wall[2]) < 3,
+	                "near wall with lamp off, on and on with a clearing: %v", wall)
 	expect_clean(t, f.device)
 }
 

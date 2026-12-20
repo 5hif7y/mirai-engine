@@ -166,10 +166,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     uint base;
     InterlockedAdd(cull_state[CULL_CHUNK_COUNT], count, base);
     uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
-    if (kept < count) {
-        InterlockedAdd(cull_state[CULL_DROPPED], count - kept);
-        InterlockedAdd(stats[0].dropped[0], count - kept);
-    }
+    if (kept < count) InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_CHUNKS], count - kept);
     for (uint k = 0u; k < kept; k++) {
         uint first = k * CULL_CHUNK;
         chunks[base + k] = uint2(i, ((clusters.x + first) << 6u) | (min(CULL_CHUNK, clusters.y - first) - 1u));

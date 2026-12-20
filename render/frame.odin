@@ -99,12 +99,13 @@ Pass :: struct {
 	blend_draw_room: int, // upper bound on Surface programs across the visible blended instances
 	glass_transmits: bool, // a visible layer may take diffuse light from behind
 	glass_material_layers: bool,
-	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
 	glass_layers: int,          // the layers of glass it draws
 	blend:   bool,       // the view runs the Blend stage of extensions
 	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
 	composed: bool,      // this view wrote Composition in a translucent pass
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
+	glass_layer: int, // the near face of a rear Blend pass
+	wet_blend: bool, // effects may draw between an open medium and the scene
 	media_fields: Media_Fields, // offered in Gbuffer and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
 	distortion_drawn: bool, // and that of some side of this frame
@@ -176,12 +177,15 @@ set_params :: proc(cmd: ^rhi.Command_List, params: ^$T) {
 @(private)
 groups :: proc "contextless" (size, group: u32) -> u32 {return (size + group - 1) / group}
 
-// Keeps of what the last view counted what the lists of the cull grow from,
-// as the most any view of the frame needed (cull_stats_fold.comp).
+// The next camera reuses the cull state. Keep each camera's capacity demands,
+// including those of a nested view whose draw counters are private.
 @(private)
-cull_stats_fold :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
+cull_stats_fold :: proc(r: ^Renderer, cmd: ^rhi.Command_List, nested: bool) {
+	params := [4]u32{u32(nested), 0, 0, 0}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Cull_Stats_Fold])
+	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, r.stats_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, r.scene.cull_state_buffer)
 	rhi.cmd_dispatch(cmd, 1)
 }
 
@@ -295,6 +299,7 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 @(private)
 resolve_pass :: proc(p: ^Pass, nested: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
+	cull_stats_fold(r, cmd, nested)
 	render_zone(r, "material resolve")
 	s := &r.scene
 	// A nested view, whose depth is not kept, shows its programs everywhere.
@@ -695,6 +700,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // What the extensions asked of this frame lasts for it alone.
     defer {
         r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
+        r.blend_reads_depth=false
         r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
         r.media_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
@@ -840,11 +846,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)
     if recorded_ok {
         if switched && .Layers not_in (gbuffer_needs(s,nil)+r.gbuffer_asked) {
-            for view in views_all(r) {
-                if view.targets.layers==0 {continue}
-                shared_target_release(r,view.targets.layers)
-                view.targets.layers=0
-            }
+            for view in views_all(r) {release_layer_targets(r, &view.targets)}
         }
         if r.scene.programs_arrived {programs_ask(r)}
     }
@@ -957,8 +959,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
                 rhi.cmd_copy_buffer(cmd,r.ddgi.chosen,ddgi_counts_offset(&r.ddgi),r.stats_buffer,u64(offset_of(Gpu_Cull_Stats,probe_rays)),8)
             }
         }
-        // A renderer of UI alone culls nothing: its counts stay the zeros of the fill.
-        if !r.ui_only {cull_stats_fold(r,cmd)}
         r.submissions.counted_end[slot]=rhi.frame_number(d)+1
         rhi.cmd_copy_buffer(cmd,r.stats_buffer,0,r.stats_readback[slot],0,size_of(Gpu_Cull_Stats))
         rhi.cmd_barrier_buffer(cmd,r.stats_readback[slot],.Host_Read)
@@ -1152,6 +1152,29 @@ sky_map :: proc(r: ^Renderer, texture: Texture_Handle, atmosphere: bool) -> Vec4
 	return {f32(texture_entry(index)), 0, math.floor(math.log2(f32(max(size[0], size[1], 1)))), 1}
 }
 
+// Tighten the camera's far plane only. The projection, the scene that rays
+// trace and the shadow caster lists still reach the whole world.
+@(private)
+media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
+	r := p.r
+	if .Media not_in r.node_uses || .Lit not_in p.plan.stages || view_inspected(p.inspection) ||
+	   p.camera.projection == .Orthographic || nested_requested(r) {return}
+	eye := f.camera_position.xyz
+	for &node in r.nodes[:r.node_count] {
+		if node.visibility == nil {continue}
+		v := node.visibility(eye + r.origin, node.user)
+		if v.loss > 0 && v.loss <= max(f32) && v.reach > 0 && v.reach <= max(f32) && f.detail_eye.xyz == eye {
+			f.detail_footprint.zw = {v.loss, v.reach}
+		}
+		// A displaced sample can read a different ray behind a refractor.
+		if p.glass_refracts || p.glass_medium != 0 || !(v.opaque > 0) {continue}
+		if far := media_opaque_depth(v.opaque, r.settings.media); far > f.camera_position.w && far < f.camera_forward.w {
+			axis := f.camera_forward.xyz
+			f.frustum[4] = {-axis.x, -axis.y, -axis.z, linalg.dot(axis, eye) + far}
+		}
+	}
+}
+
 // The constants of the view and what it decides for all its passes.
 @(private)
 view_begin :: proc(p: ^Pass) -> bool {
@@ -1251,6 +1274,10 @@ view_begin :: proc(p: ^Pass) -> bool {
 	}
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)
+	p.wet_blend &&= p.draw_glass && r.blend_reads_depth && f.media.counts.x != 0 &&
+	                (p.glass_refracts || p.glass_medium != 0)
+	t.glass_wet ||= p.wet_blend
+	if p.draw {media_visibility(p, &f)}
 	scale := s.light_scale if s.light_scale > 0 else 1
 	frame_sun_sky(&f, s.sun, s.environment, scale, max(settings.sun_radius, SUN_RADIUS), r.air.built, settings.sun_shadows && !s.sun.shadowless)
 	f.sky_map = sky_map(r, sky_image_of(r, 0, s.environment.sky_texture, s.environment.sky_program), s.environment.sky_atmosphere)
@@ -1632,8 +1659,6 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 		if stage_asked(r, .Instances) {stage_run(p, .Instances)}
 	}
 	rhi.cmd_timestamp(cmd, "cull")
-	// What the view before counted, before this one counts its own.
-	cull_stats_fold(r, cmd)
 	rhi.cmd_fill_buffer(cmd, r.stats_buffer, 0, u64(offset_of(Gpu_Cull_Stats, most_dropped)), 0)
 	rhi.cmd_fill_buffer(cmd, p.view.glass_dispatch, 0, GLASS_DISPATCH_SIZE, 0)
 	if !cull_reset(r, cmd, p.instance_count) {return false}
@@ -1827,12 +1852,13 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		rhi.cmd_end_render_pass(cmd)
 
 		// Its visibility target holds its own pixels alone, which it resolves over those of the view.
-		visibility_pass(p, 0, .Clear, .Load, t.nested_depth, false, true)
+		visibility_pass(p, 0, .Clear, .Load, t.nested_depth, p.draw, true)
 		// It has one phase: the rounds after it take what found no room in its lists.
 		if p.draw {
 			for round in u32(1) ..< abi.RASTER_ROUNDS - 1 {
-				raster_round_record(r, cmd, round, round == abi.RASTER_ROUNDS - 2, r.scratch_buffer)
-				visibility_pass(p, round, .Load, .Load, t.nested_depth, false, true)
+				last := round == abi.RASTER_ROUNDS - 2
+				raster_round_record(r, cmd, round, last, r.scratch_buffer)
+				visibility_pass(p, round, .Load, .Load, t.nested_depth, !last, true)
 			}
 		}
 		resolve_pass(p, true)
@@ -2249,8 +2275,8 @@ lit_run :: proc(p: ^Pass) {
 }
 
 // What is drawn over the lit opaque scene: overlays, glass and the Blend
-// stage of extensions. What is blended behind the nearest glass layer is
-// there before the glass reads the scene; the rest goes over it, after the
+// stage of extensions. Each glass layer reads what was blended between it
+// and the next one. The rest goes over the nearest layer, after the
 // Lit stage in front of the glass and what the solid the camera is in takes.
 @(private)
 pass_transparent :: proc(p: ^Pass) -> bool {
@@ -2258,7 +2284,6 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 	distortion_targets_settle(p.r, p.t)
 	if p.draw_glass && !p.glass_layered {glass_layers(p)}
 	if p.draw_glass {
-		if p.blend {side_run(p, .Blend, .Behind)}
 		if !glass_shade(p) {return false}
 		if p.glass_layered {side_run(p, .Lit, .Front)}
 		glass_inside(p)
@@ -2282,11 +2307,11 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 }
 
 @(private)
-side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side) {
-	p.glass = side
+side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side, layer := 0) {
+	p.glass, p.glass_layer = side, layer
 	stage_run(p, stage)
 	if stage == .Blend {distortion_apply(p)}
-	p.glass = .All
+	p.glass, p.glass_layer = .All, 0
 }
 
 // The same sheet decision that TAA takes while loading a tile, for a

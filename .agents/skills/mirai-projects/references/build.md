@@ -194,14 +194,18 @@ identity, flags except `-thread-count:N`, engine-relative paths, and CR-stripped
 - **Stat rows instead of reads:** `fingerprint` takes the hash of a listed source from
   `<root>/.mirai/build/sources.index` (engine root and project each keep one;
   `cook/build/source_hashes.odin`, a `kai.Stat_Index`) while its size, mtime and inode match, and
-  reads only the others. The world generator keeps its last output in
+  reads only the others. A plugin build or currency check opens both indexes and identifies
+  the compiler once for all its libraries. Only a build writes the collected rows.
+  The world generator keeps its last output in
   `<project>/.mirai/build/world.cache` (`cook/build/world_cache.odin`), keyed by the running
   program's file, the manifests and the listing of every folder it walks (each non-test `.odin`
   by name, size, mtime and inode); an unchanged key skips the parse, and a changed one sets
   `Generated.reparsed` (`World generated from the sources: <reason>.` in `mirai build` and `mirai
   generate`). Each plugin library keeps what its sources name and load in `<id>.names` beside its
   stamp, keyed the same way. Rows and generations whose files were written within
-  `kai.SETTLED_NANOSECONDS` are not kept.
+  `kai.SETTLED_NANOSECONDS` are not kept. `target_state` reads caches without changing them.
+  The build command requests `update_cache` so the first build after the sources settle can
+  refill these caches, including the world schema, even when the target is current.
 - `Game` with a new `--out` and matching fingerprint copies the executable without recompiling.
 
 ## Project shaders

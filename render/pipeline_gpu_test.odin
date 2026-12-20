@@ -525,25 +525,25 @@ stage_pipelines_of_extensions_are_made_by_the_threads_with_a_window :: proc(t: ^
 	Case :: struct {
 		name:         string,
 		async, kept:  bool,
-		threads:      bool, // the threads make it
 	}
-	// The first makes it, so the device keeps it for the last.
-	for c in ([]Case{{"without a window", false, false, false}, {"a window, to compile", true, false, true}, {"a window, kept", true, true, false}}) {
+	// Only Vulkan keeps the first pipeline for the last request. Metal must queue it again.
+	for c in ([]Case{{"without a window", false, false}, {"a window, to compile", true, false}, {"a window, reused", true, true}}) {
 		f: Fixture
 		if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = c.async}, programs = true) {return}
 		defer fixture_destroy(&f)
 		defer rhi.device_forget_kept(f.device, false)
 		rhi.device_forget_kept(f.device, !c.kept)
+		threads := c.async && !(c.kept && rhi.device_info(f.device).backend == .Vulkan)
 		r := f.renderer
 		desc := Stage_Pipeline_Desc{stage = .Custom, shader = "reference_lights", name = "reference lights"}
 		before := renderer_pipelines_asked(r)
 		first := stage_pipeline(r, desc)
-		testing.expectf(t, (first == 0) == c.threads && (renderer_pipelines_pending(r) == 1) == c.threads, "%s: the first ask gave %v with %d pending", c.name, first, renderer_pipelines_pending(r))
+		testing.expectf(t, (first == 0) == threads && renderer_pipelines_pending(r) == int(threads), "%s: the first ask gave %v with %d pending", c.name, first, renderer_pipelines_pending(r))
 		stage_pipeline(r, desc)
 		testing.expectf(t, renderer_pipelines_asked(r) - before == 1, "%s: it was asked for %d times", c.name, renderer_pipelines_asked(r) - before)
 		record: [1]Pipeline_Record
 		count, _ := renderer_pipeline_records(r, before, before + 1, record[:])
-		testing.expectf(t, count == 1 && record[0].asker == .Frame && (record[0].waited != {}) != c.threads, "%s: its record says a frame asked and whether it waited: %v", c.name, record[0])
+		testing.expectf(t, count == 1 && record[0].asker == .Frame && (record[0].waited != {}) != threads, "%s: its record says a frame asked and whether it waited: %v", c.name, record[0])
 		renderer_pipelines_wait(r)
 		testing.expectf(t, stage_pipeline(r, desc) != 0 && renderer_pipelines_pending(r) == 0, "%s: in place, the extension draws with it: %s", c.name, r.error)
 		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(f.device))

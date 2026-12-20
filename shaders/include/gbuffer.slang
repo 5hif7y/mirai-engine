@@ -32,7 +32,7 @@ uint gbuffer_bits_unpack(float4 texel) { return uint(texel.w + 0.5); }
 // the image, but neither lights the scene nor is metered.
 #define GBUFFER_EMISSION_RELATIVE 128u
 // In a glass layer emission is absolute. The same bit marks an open
-// absorbing surface whose position, rather than the background, owns TAA.
+// absorbing surface. Coverage decides whether it owns TAA.
 #define GBUFFER_GLASS_SHEET 128u
 // A layer of glass that is a back face of the solid the camera is in: the view leaves the solid there.
 #define GBUFFER_GLASS_EXIT 256u

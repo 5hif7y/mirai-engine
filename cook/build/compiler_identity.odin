@@ -21,7 +21,7 @@ import "mirai:std/serial"
 // those files, while none was written within kai.SETTLED_NANOSECONDS. known is
 // false when the compiler cannot be read.
 @(private)
-compiler_identity :: proc(root,compiler:string) -> (identity:u64,known:bool) {
+compiler_identity :: proc(root,compiler:string,update_cache:bool) -> (identity:u64,known:bool) {
     if !base.is_file(compiler) {return}
     file:=project.path(root,".mirai","build","compiler.identity",allocator=context.temp_allocator)
     kept,_:=os.read_entire_file(file,context.temp_allocator)
@@ -60,7 +60,7 @@ compiler_identity :: proc(root,compiler:string) -> (identity:u64,known:bool) {
         identity=base.hash_combine(identity,base.name_hash(os.base(path)))
         identity=base.hash_combine(identity,base.hash64(data))
     }
-    if settled {
+    if update_cache && settled {
         b:=strings.builder_make(context.temp_allocator)
         for line in lines {fmt.sbprintln(&b,line)}
         fmt.sbprintf(&b,"%s\t%x\t%x",compiler,signature,identity)

@@ -1261,6 +1261,7 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	if !testing.expect(t, wide != 0 && rhi.texture_desc(f.device, wide).format == .RGBA32_Uint) {return}
 	if !testing.expect(t, materials_set(r, {sheet, sheet}), r.error) {return}
 	frames(t, &f, camera, 2)
+	testing.expect_value(t, r.targets.layers, target)
 	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.layers).format, rhi.Format.R32_Uint)
 	testing.expect(t, read_reflectance(t, f.device, r, r.targets.surface, pixel) == f0)
 	if rhi.texture_desc(f.device, r.targets.layers).format == .R32_Uint {
@@ -1289,14 +1290,23 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 		{object_id = 1, mesh = mesh, transform = scale_matrix(3), material = 1, tint = {1, 1, 1}},
 		{object_id = 2, mesh = mesh, transform = other, material = 2, tint = {1, 1, 1}},
 	}, nil, {}, {}), r.error) {return}
-	for k in 0 ..< 2 {
+	shared: [2]rhi.Texture
+	for turn in 0 ..< 4 {
+		k := turn % 2
 		views[k].camera, views[1-k].camera = camera, away
 		if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
 		for view, i in r.views[:2] {
 			expected := rhi.Format.R32_Uint if i == k else rhi.Format.RGBA32_Uint
 			testing.expect_value(t, rhi.texture_desc(f.device, view.targets.layers).format, expected)
+			if turn == 0 {shared[i] = view.targets.layers}
+			testing.expect_value(t, view.targets.layers, shared[(i+k)%2])
 		}
 	}
+	scene_world(r, 6, true)
+	if !testing.expect(t, materials_set(r, {bare, bare}), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
+	for view in r.views[:2] {testing.expect(t, view.targets.layers == 0)}
+	for texture in shared {testing.expect(t, rhi.texture_desc(f.device, texture).width == 0)}
 	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
 }
 

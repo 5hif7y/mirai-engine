@@ -54,7 +54,7 @@ Detail shadow_map_detail(Shadow_Map m) {
     Detail d;
     float across = (m.span.z - m.span.x) / float(max(m.rect.z, 1u));
     d.eye = float4(m.origin, 0.0);
-    d.footprint = float2(across, 0.0);
+    d.footprint = float4(across, 0.0, 0.0, 0.0);
     d.axis = m.forward;
     return d;
 }

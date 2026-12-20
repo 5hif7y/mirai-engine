@@ -123,7 +123,6 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
     uint slot = WaveReadLaneFirst(first) + WavePrefixCountBits(true);
     if (base + slot >= params.visible_capacity) {
         InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_VISIBLE], 1u);
-        InterlockedAdd(stats[0].dropped[CULL_LIST_VISIBLE], 1u);
         return;
     }
     uint bin = (m.two_sided != 0u ? RASTER_BIN_TWO_SIDED : 0u) | (m.alpha_mode == ALPHA_MASK || instance_fade(index, inst) > 0.0 ? RASTER_BIN_TESTED : 0u);
@@ -238,8 +237,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
                             cluster_candidates[slot] = uint2(index, ordinal);
                             InterlockedMax(cull_state[CULL_CANDIDATE_DISPATCH], slot / MIRAI_GROUP_X + 1u);
                         } else {
-                            InterlockedAdd(cull_state[CULL_DROPPED + 2u], 1u);
-                            InterlockedAdd(stats[0].dropped[2], 1u);
+                            InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_CANDIDATES], 1u);
                         }
                         return;
                     }

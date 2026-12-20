@@ -159,6 +159,7 @@ Profile_Capture :: struct {
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
     traffic:[]gpu.Pass_Traffic, // what the passes of the views of the last frame read and write by what they declare (gpu.renderer_traffic)
     traffic_views:int,
+    asset_problem:string, // a load failed during this recording
     reading:Profile_Reading, // what it says, read once it is built (profile_read)
 }
 
@@ -209,6 +210,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,frame_onl
     profile_collect(s)
     ps:=&s.profiles
     if ps.recording!=0 {return nil,fmt.tprintf("Capture %d is still recording; profile.stop ends it",ps.recording)}
+    if problem:=host.assets_load_problem(s.app.assets);problem!="" {return nil,problem}
     for &slot in ps.captures {
         if slot.id==0 {c=&slot;break}
         if c==nil || slot.id<c.id {c=&slot}
@@ -249,6 +251,7 @@ profile_collect :: proc(s:^Session) {
     c.conditions.pending={max(c.conditions.pending.programs,end.programs),max(c.conditions.pending.pipelines,end.pipelines),max(c.conditions.pending.assets,end.assets)}
     c.conditions.thermal=max(c.conditions.thermal,platform.thermal_state())
     context.allocator=vmem.arena_allocator(&c.arena)
+    c.asset_problem=strings.clone(host.assets_load_problem(s.app.assets))
     profile_traffic_keep(c,s.app.renderer)
     profile_build(c,recording,s.app)
 }

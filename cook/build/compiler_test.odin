@@ -42,6 +42,36 @@ build_fingerprint_ignores_tests_and_tracks_runtime_source_changes :: proc(t:^tes
 }
 
 @(test)
+plugin_fingerprints_publish_each_roots_rows_together :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"fingerprints")
+    if root=="" {return}
+    game:=project.path(root,"game",allocator=context.temp_allocator)
+    sources:=[3]string{
+        project.path(root,"one","plugin.odin",allocator=context.temp_allocator),
+        project.path(root,"two","plugin.odin",allocator=context.temp_allocator),
+        project.path(game,"game.odin",allocator=context.temp_allocator),
+    }
+    for path in sources {
+        if !testing.expect(t,base.make_directory_all(os.dir(path))==nil &&
+            os.write_entire_file(path,"package library")==nil &&
+            os.change_times(path,time.unix(100,0),time.unix(100,0))==nil) {return}
+    }
+    batch:=fingerprints_open(root,game,"",true)
+    for i in ([4]int{0,1,2,0}) {
+        hash,_:=fingerprint_of(&batch,nil,{sources[i]})
+        single,_:=fingerprint(root,"",nil,{sources[i]},project_folder=game,update_cache=false)
+        testing.expect_value(t,hash,single)
+        testing.expect(t,!os.exists(source_hashes_file(root)) && !os.exists(source_hashes_file(game)))
+    }
+    fingerprints_close(&batch)
+    kept:=fingerprints_open(root,game,"",false)
+    testing.expect_value(t,len(kept.engine.previous.rows),2)
+    testing.expect_value(t,len(kept.game.previous.rows),1)
+    _,_=fingerprint_of(&kept,nil,sources[:])
+    testing.expect_value(t,kept.engine.read+kept.game.read,0)
+}
+
+@(test)
 build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts :: proc(t:^testing.T) {
     roots:[2]string
     for &root in roots {
@@ -229,12 +259,12 @@ the_room_of_compiles_has_the_cores_and_the_memory_less_the_reserve :: proc(t:^te
     GIB :: i64(1)<<30
     Case :: struct {value:string,set:bool,cores:int,total:i64,room:Compile_Room}
     cases:=[?]Case{
-        {"",false,10,16*GIB,{cores=10,budget=14*GIB}},
-        {"",false,10,3*GIB,{cores=10,budget=COMPILER_MEMORY_EACH}},
-        {"",false,0,0,{cores=1}},
-        {"4",true,10,16*GIB,{cores=4,budget=14*GIB}},
-        {"0",true,10,16*GIB,{cores=10,budget=14*GIB}},
-        {"x",true,10,16*GIB,{cores=10,budget=14*GIB}},
+        {"",false,10,16*GIB,{cores=10,physical=10,budget=14*GIB}},
+        {"",false,10,3*GIB,{cores=10,physical=10,budget=COMPILER_MEMORY_EACH}},
+        {"",false,0,0,{cores=1,physical=1}},
+        {"4",true,10,16*GIB,{cores=4,physical=10,budget=14*GIB}},
+        {"0",true,10,16*GIB,{cores=10,physical=10,budget=14*GIB}},
+        {"x",true,10,16*GIB,{cores=10,physical=10,budget=14*GIB}},
     }
     for c in cases {
         room:=compile_room_of(c.value,c.set,c.cores,c.total)

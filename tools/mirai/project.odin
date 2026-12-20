@@ -702,7 +702,7 @@ project_engine_paths :: proc(root,folder:string,mode:Build_Mode) -> build.Engine
 // shaders: those of the project are current too. parsed: what the generator
 // parses, which the check of the paths of assets reads again, and keeps.
 library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,parsed:^build.Parsed,shaders:=true,library_only:=false) -> bool {
-    return c_libraries_current(root) && build.target_state(p,target,"",dev,engine,parsed)==.Current &&
+    return c_libraries_current(root) && build.target_state(p,target,"",dev,engine,parsed,update_cache=true)==.Current &&
         (library_only || len(build.asset_paths_check(p,context.temp_allocator,parsed))==0) &&
         (!shaders || build.shaders_current(p))
 }

@@ -967,6 +967,7 @@ a_capture_that_lacks_something_says_what_and_compares_with_none :: proc(t:^testi
         {.Vsync,proc(c:^Profile_Capture) {c.conditions.vsync=true},`"vsync":false`},
         {.Frame_Limit,proc(c:^Profile_Capture) {c.conditions.frame_limit=60},`"frame_limit":0`},
         {.Validation,proc(c:^Profile_Capture) {c.conditions.validation=true},"--validation"},
+        {.Asset_Error,proc(c:^Profile_Capture) {c.asset_problem="1 invalid asset. prop.mesh"},"prop.mesh"},
         {.Stand_Ins,proc(c:^Profile_Capture) {c.conditions.pending={assets=2}},"stand-ins"},
     }
     for k in cases {

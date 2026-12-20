@@ -358,6 +358,66 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
 }
 
 @(test)
+scene_sparse_edits_keep_the_slots_of_mixed_materials_after_view_sort :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	if !testing.expect(t, scene_init(r)) {return}
+	defer scene_destroy(r)
+	s := &r.scene
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	coat, blend := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	coat.coat.weight = 0.5
+	blend.alpha_mode, blend.opacity = .Blend, 0.5
+	other := coat
+	other.roughness = 0.23
+	if !testing.expect(t, materials_set(r, {coat, blend, other})) {return}
+	mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+	if !testing.expect(t, ok) {return}
+	rows: [8]Instance_Desc
+	for &row, i in rows {
+		row = {object_id = u64(i + 1), mesh = mesh, transform = Mat4(1), layers = u32(i % 2 + 1)}
+		row.transform[0, 3] = f32(i)
+	}
+	if !testing.expect(t, scene_update(r, 0, rows[:])) {return}
+	p := Pass{r = r}
+	frame := Gpu_Frame{layers = 2}
+	testing.expect_value(t, len(glass_visible(&p, &frame)), len(rows)/2)
+	if !testing.expect(t, len(s.writers) == len(rows) && len(s.translucent) == len(rows)) {return}
+	order: [len(rows)]u32
+	for entry, i in s.translucent {order[i] = entry.instance}
+	for &row, i in rows {
+		if i % 2 == 1 {continue}
+		row.slot_materials[0] = 4
+		testing.expect(t, scene_update(r, u32(i), {row}))
+	}
+	for entry, i in s.writers {testing.expect_value(t, entry.instance, u32(i))}
+	for entry, i in s.translucent {testing.expect_value(t, entry.instance, order[i])}
+	// Remove both the sorted prefix and the hidden suffix in a different order.
+	for i in ([len(rows)]u32{1, 6, 3, 0, 7, 2, 5, 4}) {
+		rows[i].hidden = true
+		testing.expect(t, scene_update(r, i, {rows[i]}))
+		for entry in s.writers {testing.expect(t, !rows[entry.instance].hidden)}
+		for entry in s.translucent {testing.expect(t, !rows[entry.instance].hidden)}
+	}
+	testing.expect(t, len(s.writers) == 0 && len(s.translucent) == 0)
+	for &row in rows {row.hidden = false}
+	testing.expect(t, scene_update(r, 0, rows[:]))
+	testing.expect(t, materials_set(r, {coat, coat, other}) && len(s.translucent) == 0)
+	testing.expect(t, materials_set(r, {coat, blend, other}) && len(s.translucent) == len(rows))
+	testing.expect(t, scene_update(r, 3, nil, true))
+	testing.expect(t, len(s.writers) == 3 && len(s.translucent) == 3)
+	testing.expect(t, scene_update(r, 3, rows[3:]))
+	scene_instances_clear(s)
+	testing.expect(t, scene_update(r, 0, rows[:]))
+	testing.expect(t, len(s.writers) == len(rows) && len(s.translucent) == len(rows))
+	testing.expect(t, mesh_remove(r, mesh))
+	testing.expect(t, len(s.writers) == 0 && len(s.translucent) == 0)
+}
+
+@(test)
 program_catalog_names_the_programs_and_packs_their_parameters :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
 	r.allocator = context.allocator

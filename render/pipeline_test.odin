@@ -667,6 +667,18 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		testing.expect_value(t, frame_node(r, {stage = c.stage, uses = {c.use}, record = record}), c.valid && c.stage != .Inspect)
 		r.node_count = 0
 	}
+	bound :: proc(eye: Vec3, user: rawptr) -> Media_Visibility {return {}}
+	node := Node_Desc{stage = .Lit, name = "fog", record = record, visibility = bound}
+	r.error = ""
+	testing.expect(t, !frame_node(r, node) && strings.contains(r.error, "Media"))
+	node.uses = {{resource = .Media, access = .Read}}
+	testing.expect(t, !frame_node(r, node))
+	node.uses[0].access = .Write
+	testing.expect(t, frame_node(r, node) && r.nodes[0].visibility == bound)
+	r.node_count = 0
+	far := media_opaque_depth(156, {far_slices = 16})
+	testing.expect(t, far > 185 && far < 186)
+	testing.expect_value(t, media_opaque_depth(MEDIA_FAR_REACH + 1, MEDIA_QUALITY_DEFAULT), f32(0))
 	many: [RENDER_USE_CAPACITY + 1]Render_Use
 	for &use in many {use.resource = .Opaque_Depth}
 	testing.expect(t, node_uses_valid(r, .Lit, "test", many[:RENDER_USE_CAPACITY]) && !node_uses_valid(r, .Lit, "test", many[:]))

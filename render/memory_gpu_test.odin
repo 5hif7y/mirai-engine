@@ -102,9 +102,26 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	held := entry.heap
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect_value(t, entry.heap, held)
+	coat := DEFAULT_MATERIAL
+	coat.coat.weight = 0.5
+	if !testing.expect(t, materials_set(r, {coat}), r.error) {return}
+	if !testing.expect(t, scene_update(r, 0, {
+		{object_id = 1, mesh = floor, transform = Mat4(1), tint = {1, 1, 1}, material = 1},
+	}), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	back := targets.contact_back
+	if !testing.expect(t, back != 0) {return}
+	held = r.transients[targets.transient - 1].heap
+	away := camera
+	away.position.x += 1000
+	for view in ([2]Camera{away, camera}) {
+		if !testing.expect(t, renderer_frame(r, {camera = view}), r.error) {return}
+		testing.expect_value(t, targets.contact_back, back)
+		testing.expect_value(t, r.transients[targets.transient - 1].heap, held)
+	}
 	testing.expect(t, renderer_main_pipeline(r, renderer_standard_pipeline(r, .Light)))
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-	testing.expect(t, targets.contact == 0 && targets.direct_points != 0)
+	testing.expect(t, targets.contact == 0 && targets.contact_back == 0 && targets.direct_points != 0)
 	fmt.printfln("transient targets at 1440x900: a heap of %.1f MiB in place of %.1f MiB", f64(heap) / (1 << 20), f64(alone) / (1 << 20))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

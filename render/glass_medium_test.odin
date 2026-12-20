@@ -24,6 +24,8 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 	append(&r.scene.meshes, Mesh_Record{})
 	defer delete(r.scene.meshes)
 	defer {delete(r.scene.translucent);delete(r.scene.instances);delete(r.scene.instance_keys)}
+	resize(&r.scene.instance_lists, 1)
+	defer delete(r.scene.instance_lists)
 	// A sheet of water whose box reaches from 590 to 601 m (crests over a still surface at 600), in the world.
 	for origin in ([]Vec3{{}, {0, 1024, 0}, {-2048, 0, 3072}}) {
 		clear(&r.scene.translucent);clear(&r.scene.instances);clear(&r.scene.instance_keys)
@@ -231,6 +233,8 @@ only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.
 	r.features_ready = {.Glass}
 	defer delete(r.scene.instances)
 	defer delete(r.scene.translucent)
+	resize(&r.scene.instance_lists, 2)
+	defer delete(r.scene.instance_lists)
 	for layer, i in ([2]u32{1, 2}) {
 		inst: Gpu_Instance
 		inst.meta.w = layer << INSTANCE_LAYERS_SHIFT

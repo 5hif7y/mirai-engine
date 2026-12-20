@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:cook/cache"
 import "mirai:project"
 import "mirai:std/base"
@@ -15,10 +16,8 @@ import "mirai:std/base"
 target_job :: proc(p:^project.Project,compiler,prefix:string) -> ^Job {
     job:=plugin_job(p,compiler)
     job.prefix=prefix
-    job.published=target_output(p,.Editor,"",context.temp_allocator)
     job.staged=project.path(job.work,strings.concatenate({prefix,project.LIBRARY_SUFFIX},context.temp_allocator))
     job.flags=target_flags(p,.Editor,nil,context.temp_allocator,true)
-    job.masked=plugins_folder(p.root,plugins_mode(p,true))
     job.stamp_file=project.path(job.work,"editor.stamp")
     job.sources_file=project.path(job.work,"editor.sources.json")
     job.sources_staged=project.path(job.work,fmt.tprintf("%s.sources.json",job.prefix))
@@ -26,19 +25,54 @@ target_job :: proc(p:^project.Project,compiler,prefix:string) -> ^Job {
     return job
 }
 
-// The generated world takes a private callback from a constant in a plugin.
-// An edit in its runtime separates both parts from their groups. The world
-// and the project game still use the same declarations but now link more libraries.
 @(test)
-moving_a_plugin_out_of_a_group_rebuilds_the_commands_that_link_it :: proc(t:^testing.T) {
+only_a_build_refills_the_caches_of_a_current_target :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"target-state")
+    if folder=="" {return}
+    engine,game:=fixture_write(t,folder,{
+        {"engine/core/data.odin","package core\n"},
+        {"game/project.mirai",`{"name":"Current"}`},
+        {"compiler/odin","compiler"},
+    })
+    p,error:=project.open(game,engine)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    compiler:=project.path(folder,"compiler/odin")
+    source:=project.path(engine,"core/data.odin")
+    old:=time.time_add(time.now(),-time.Minute)
+    for file in ([2]string{compiler,source}) {testing.expect_value(t,os.change_times(file,old,old),nil)}
+    job:=target_job(&p,compiler,"current")
+    defer plugin_job_end(job)
+    out,written:=world_write_files(&p)
+    if !testing.expectf(t,written,"%v",out.errors) {return}
+    hash,_:=fingerprint(engine,compiler,job.flags,{source},project_folder=game,update_cache=false)
+    testing.expect_value(t,os.write_entire_file(job.sources_file,fmt.tprintf(`{{"source_files":[%q]}}`,source)),nil)
+    testing.expect_value(t,os.write_entire_file(job.stamp_file,fmt.tprintf("%x",hash)),nil)
+    testing.expect_value(t,os.write_entire_file(job.published,"target"),nil)
+    testing.expect(t,job_plugins_list(job))
+    testing.expect_value(t,os.remove(world_cache_file(game)),nil)
+    for update in ([2]bool{false,true}) {
+        testing.expect_value(t,target_state(&p,.Editor,compiler,dev=true,update_cache=update),Target_State.Current)
+        for file in ([]string{world_cache_file(game),source_hashes_file(engine),project.path(engine,".mirai/build/compiler.identity")}) {
+            testing.expectf(t,base.is_file(file)==update,"update %v: %s",update,file)
+        }
+    }
+    cached:=world_generate(&p,schema=true)
+    testing.expect(t,cached.reparsed=="" && len(cached.schema)>0)
+}
+
+// The generated world takes a private callback from a constant in a plugin.
+// Editing bodies across plugins must leave the game and world linked, and a
+// restored target must still reach the new bodies through those declarations.
+@(test)
+editing_different_plugin_bodies_keeps_the_game_and_world_linked :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=slashes(project.path_absolute(#directory+"../.."),context.temp_allocator)
     compiler,found:=compiler_find(root)
     if !testing.expect(t,found,"no Odin compiler") {return}
-    folder:=base.test_folder(t,"target-groups")
+    folder:=base.test_folder(t,"target-plugins")
     if folder=="" {return}
-    engine,game,written:=grouped_engine_write(t,folder,`"middle","lone"`)
-    if !written {return}
+    engine,game:=plugin_graph_write(t,folder)
     fixture_write(t,folder,{
         {"engine/plugins/middle/plugin.mirai",`{"name":"middle","version":"1.0.0","dependencies":["base_thing"],"parts":["Runtime","Editor"]}`},
         {"engine/plugins/middle/editor/tool.odin","package middle_editor\n\nshown :: proc() -> i32 {return 10}\n"},
@@ -74,33 +108,45 @@ frame :: proc() -> i32 {return editor_world.frame()}
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
     defer project.close(&p)
     if !testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
-    source:=project.path(engine,"plugins/lone/runtime/lone.odin")
+    edits:=[][3]string{
+        {},
+        {"lone/runtime/lone.odin","return 1","return 2"},
+        {"middle/editor/tool.odin","return 10","return 11"},
+        {"base_thing/runtime/base.odin","return 21","return 22"},
+        {"lone/runtime/lone.odin","return 2","return 3"},
+        {},
+    }
     world,dependent:u64
-    for value,i in ([4]int{1,2,3,3}) {
-        if i==1 || i==2 {
-            text:=fmt.tprintf("package lone\n\nalone :: proc() -> i32 {{return %d}}\n",value)
+    for edit,i in edits {
+        restore:=i==len(edits)-1
+        if edit[0]!="" {
+            source:=project.path(engine,"plugins",edit[0])
+            data,read:=os.read_entire_file(source,context.temp_allocator)
+            if !testing.expect(t,read==nil) {return}
+            text,_:=strings.replace(string(data),edit[1],edit[2],1)
             if !testing.expect(t,os.write_entire_file(source,text)==nil) {return}
         }
-        job:=target_job(&p,compiler,fmt.tprintf("editor-groups-%d",i))
+        job:=target_job(&p,compiler,fmt.tprintf("editor-plugins-%d",i))
         defer job_destroy(job)
-        if i==3 && !testing.expect(t,os.remove(job.stamp_file)==nil) {return}
+        if restore && !testing.expect(t,os.remove(job.stamp_file)==nil) {return}
         planned:=job_plugins_plan(job,&p,{project=&p,target=.Editor,dev=true,engine=.Dev,asset_skip=true})
         if !testing.expect_value(t,planned,Failure.None) {return}
         if !testing.expect(t,len(job.against.folders)>0 && len(job.plugins)>0) {return}
         last:=len(job.plugins)-1
         if !testing.expect_value(t,job.plugins[last].path,"game") {return}
         if i!=0 {
-            testing.expect_value(t,job.against.hash!=world,i==1)
-            testing.expect_value(t,job.plugin_compile_hashes[last]!=dependent,i==1)
+            testing.expect_value(t,job.against.hash,world)
+            testing.expect_value(t,job.plugin_compile_hashes[last],dependent)
         }
         world,dependent=job.against.hash,job.plugin_compile_hashes[last]
         job_schedule(job)
         result:=job_wait(job)
         if !testing.expectf(t,result.status!=.Failed,"step %d: %v %s",i,result.diagnostics,result.text) {return}
-        testing.expect_value(t,result.status,.Up_To_Date if i==2 else .Built)
-        testing.expect_value(t,result.restored,i==3)
+        testing.expect_value(t,result.status,.Built if i==0 || restore else .Up_To_Date)
+        testing.expect_value(t,result.restored,restore)
+        if edit[0]!="" {testing.expect_value(t,result.plugins_built,1)}
         testing.expect(t,!result.relinked && !job.plugin_relink[last])
-        if i!=3 {continue}
+        if !restore {continue}
         dependencies:=make([dynamic]dynlib.Library,context.temp_allocator)
         defer {#reverse for handle in dependencies {_=dynlib.unload_library(handle)}}
         when ODIN_OS==.Windows {
@@ -115,7 +161,7 @@ frame :: proc() -> i32 {return editor_world.frame()}
         defer dynlib.unload_library(editor)
         address,exported:=dynlib.symbol_address(editor,"frame")
         if !testing.expect(t,exported) {return}
-        testing.expect_value(t,(cast(proc() -> i32)address)(),i32(37))
+        testing.expect_value(t,(cast(proc() -> i32)address)(),i32(39))
     }
 }
 

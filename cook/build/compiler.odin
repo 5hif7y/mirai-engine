@@ -96,7 +96,8 @@ physical_cores :: proc() -> int {
 // COMPILER_MEMORY_RESERVE, where one that started and holds nothing yet
 // counts its charge as taken. One always runs.
 Compile_Room :: struct {
-    cores:int,
+    cores:int, // maximum number of compiler processes, including the owner's override
+    physical:int, // physical cores the processes share
     budget:i64, // bytes: the physical memory less COMPILER_MEMORY_RESERVE; 0 when unknown
     alone:bool, // one that ran out of memory runs again with nothing beside it
     skips:int,  // how many started before the first that waits for room (compile_room_admits)
@@ -111,7 +112,7 @@ compile_room :: proc() -> Compile_Room {
 
 @(private)
 compile_room_of :: proc(value:string,set:bool,cores:int,total:i64) -> Compile_Room {
-    room:=Compile_Room{cores=max(cores,1)}
+    room:=Compile_Room{cores=max(cores,1),physical=max(cores,1)}
     if total>0 {room.budget=max(total-COMPILER_MEMORY_RESERVE,COMPILER_MEMORY_EACH)}
     if !set || value=="" {return room}
     if parsed,ok:=strconv.parse_int(strings.trim_space(value),10);ok && parsed>=1 {room.cores=parsed}
@@ -381,6 +382,32 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
     return false,true
 }
 
+// Libraries in one plan use the same compiler and the same two source indexes.
+// Each fingerprint still lists its own inputs and checks their current stat rows.
+@(private)
+Fingerprints :: struct {
+    engine,game:Source_Hashes,
+    compiler:string,
+    identity:u64,
+    known,update_cache:bool,
+}
+
+@(private)
+fingerprints_open :: proc(root,folder,compiler:string,update_cache:bool) -> (f:Fingerprints) {
+    f.engine=source_hashes_open(slashes(root,context.temp_allocator))
+    f.game=source_hashes_open(slashes(folder,context.temp_allocator))
+    f.compiler,f.update_cache=compiler,update_cache
+    f.identity,f.known=compiler_identity(f.engine.root,compiler,update_cache)
+    return
+}
+
+@(private)
+fingerprints_close :: proc(f:^Fingerprints) {
+    if !f.update_cache {return}
+    source_hashes_close(&f.engine)
+    source_hashes_close(&f.game)
+}
+
 // Identity of a build: the compiler, its flags, and the non-test Odin files
 // of every folder the last build read a source from, by name and content, so
 // a file added to a package counts and a checkout or a merge that leaves the
@@ -397,9 +424,15 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
 // by the generated world replaces their text (against.folders). Neither affects the plain stamp.
 // tests: the build is of tests, which also reads the _test.odin files.
 @(private)
-fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,project_folder:="",texts:map[string][]byte=nil,against:World_Declarations={}) -> (hash:u64,latest:time.Time) {
-    root:=slashes(root,context.temp_allocator)
-    project_root:=slashes(project_folder,context.temp_allocator)
+fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,project_folder:="",texts:map[string][]byte=nil,against:World_Declarations={},update_cache:=true) -> (hash:u64,latest:time.Time) {
+    f:=fingerprints_open(root,project_folder,compiler,update_cache)
+    defer fingerprints_close(&f)
+    return fingerprint_of(&f,flags,sources,masked,masked_hash,tests,texts,against)
+}
+
+@(private)
+fingerprint_of :: proc(f:^Fingerprints,flags,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,texts:map[string][]byte=nil,against:World_Declarations={}) -> (hash:u64,latest:time.Time) {
+    root,project_root,compiler:=f.engine.root,f.game.root,f.compiler
     masked:=slashes(masked,context.temp_allocator)
     // The identities so far: plain, and with the names masked.
     Mix :: struct {plain,masked:u64}
@@ -470,7 +503,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     }
     m:Mix
     // The compiler counts by its content, wherever it is reached from.
-    if identity,known:=compiler_identity(root,compiler);known {mix(&m,identity)}
+    if f.known {mix(&m,f.identity)}
     for flag in flags {
         if strings.has_prefix(flag,"-thread-count:") {continue}
         mix(&m,base.name_hash(root_relative(flag,root,project_root)))
@@ -496,14 +529,9 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         // What a source loads with #load.
         append(&loaded,Input{root_relative(source,root,project_root),source})
     }
-    engine_hashes,project_hashes:=source_hashes_open(root),source_hashes_open(project_root)
-    defer {
-        source_hashes_close(&engine_hashes)
-        source_hashes_close(&project_hashes)
-    }
     r:=Reading{latest=&latest,masked=masked,masking=masked_hash!=nil,texts=texts,against=against}
     // A project inside the root keeps its own.
-    r.hashes={&project_hashes if project_root!="" else nil,&engine_hashes}
+    r.hashes={&f.game if project_root!="" else nil,&f.engine}
     slice.sort_by(loaded[:],less)
     for file in loaded {file_mix(&m,file.name,file.path,{},&r)}
     slice.sort_by(listed[:],less)

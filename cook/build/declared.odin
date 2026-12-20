@@ -311,8 +311,7 @@ declared_world :: proc(root:string,folders:[3]string,engine_declared:bool,librar
     // The index covers named values. Imports can also change what the compiler
     // reads. With implicit names, package state or other top-level statements
     // keep comparing the complete declarations instead.
-    // The link command can rename a library, but cannot split or merge its imports.
-    hash:=base.hash_combine(u64(DECLARE_VERSION),plugins_cut(libraries))
+    hash:=u64(DECLARE_VERSION)
     packages:=make(map[string]string,temp)
     imports:=make([dynamic]^ast.Import_Decl,temp)
     for &lib in libraries {

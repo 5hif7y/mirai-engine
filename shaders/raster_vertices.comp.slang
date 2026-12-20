@@ -20,7 +20,7 @@
 // next round, which starts them again; the last round of a view has none
 // after it, and counts what it leaves out. What the view would hold in one
 // round, what its clusters write and what the last leaves out, is what the
-// lists grow to (Stats_Block.raster_need). Of the maps, a cluster is placed
+// lists grow to (CULL_RASTER_NEED). Of the maps, a cluster is placed
 // as its map draws it (at rest or as its pose and the vertex hook have it,
 // with its islands as the cut of its map sees them), and a triangle kept
 // where it covers a texel center of the square of its map, of a closed mesh
@@ -103,14 +103,10 @@ void raster_need(uint vertices, uint triangles) {
     InterlockedAdd(cull_state[CULL_RASTER_NEED], vertices, before);
 #ifdef MIRAI_RASTER_SHADOW
     InterlockedMax(stats[0].shadow_need[0], before + vertices);
-#else
-    InterlockedMax(stats[0].raster_need[0], before + vertices);
 #endif
     InterlockedAdd(cull_state[CULL_RASTER_NEED + 1u], triangles, before);
 #ifdef MIRAI_RASTER_SHADOW
     InterlockedMax(stats[0].shadow_need[1], before + triangles);
-#else
-    InterlockedMax(stats[0].raster_need[1], before + triangles);
 #endif
 }
 
@@ -128,14 +124,8 @@ void cluster_left(uint e, uint vertices, uint triangles) {
 #ifdef MIRAI_RASTER_SHADOW
     InterlockedAdd(stats[0].shadow[SHADOW_STATS_LEFT], 1u);
 #else
-    if (vertices != 0u) {
-        InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_VERTICES], vertices);
-        InterlockedAdd(stats[0].dropped[CULL_LIST_RASTER_VERTICES], vertices);
-    }
-    if (triangles != 0u) {
-        InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_TRIANGLES], triangles);
-        InterlockedAdd(stats[0].dropped[CULL_LIST_RASTER_TRIANGLES], triangles);
-    }
+    if (vertices != 0u) InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_VERTICES], vertices);
+    if (triangles != 0u) InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_TRIANGLES], triangles);
 #endif
 }
 

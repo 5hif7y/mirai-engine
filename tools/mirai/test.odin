@@ -153,7 +153,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     for p,i in packages {
         if p.nothing || p.owner!="" {continue}
         files:=package_parse(p.folder)
-        package_flags:=test_flags(root,p.folder,release,flags[:])
+        package_flags:=test_flags(root,p,release,flags[:])
         // What it compiles reads the test worlds of the package and of those it imports.
         if !test_imports_check(root,p.folder,files) || !package_test_shaders(root,p.folder) {
             builds[i].failure=.Generate
@@ -324,12 +324,21 @@ test_subtree :: proc(root,working,arg:string,packages:^[dynamic]Test_Package) ->
 
 // The flags of the test build of a package of the engine after the package:
 // those of every build of the tool, the optimization, the collections and those of the call.
-@(private="file")
-test_flags :: proc(root,folder:string,release:bool,flags:[]string) -> []string {
-    command:=odin_command(root,"build",folder)
+@(private)
+test_flags :: proc(root:string,p:Test_Package,release:bool,flags:[]string) -> []string {
+    command:=odin_command(root,"build",p.folder)
     append(&command,release?"-o:speed":"-o:minimal")
     package_collections(&command,root,"",flags)
     append(&command,..flags)
+    // Cocoa video must start on the main thread, even for a hidden window.
+    // A one-worker pool still runs the test on a worker.
+    when ODIN_OS==.Darwin {
+        if p.gpu && p.folder==join(root,"host") {
+            given:=false
+            for flag in command {given||=strings.has_prefix(flag,"-define:ODIN_TEST_INLINE=")}
+            if !given {append(&command,"-define:ODIN_TEST_INLINE=true")}
+        }
+    }
     return command[3:]
 }
 

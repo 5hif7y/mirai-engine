@@ -105,10 +105,10 @@ struct Stage_Output {
 // The light a surface sends over what is behind it where it covers, through
 // the media and the air in front of it: an additive surface hides nothing, so
 // those in front of it send nothing more.
-Stage_Output translucent_output(Material material, float3 color, float covered, float4 medium, Air_Between air) {
+Stage_Output translucent_output(Material material, float3 color, float covered, Media_Between medium, Air_Between air) {
     Stage_Output output;
     bool additive = material.alpha_mode == ALPHA_ADDITIVE;
-    color = color * medium.a + (additive ? float3(0.0) : covered * medium.rgb);
+    color = color * medium.kept + (additive ? float3(0.0) : covered * medium.sent);
     color = color * air.kept + (additive ? float3(0.0) : covered * air.sent);
     output.out_color = float4(finite_or_zero(color), additive ? 0.0 : covered);
     output.out_reactive = additive ? covered : 0.0;
@@ -128,7 +128,8 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Material material = material_row(input.in_material, inst.material_values);
     if (!fragment_forward(input, material, overflow)) discard;
     Air_Between air = air_between(pixel_position.xy * frame.inv_resolution, length(input.in_world - frame.camera_position.xyz));
-    float4 medium = media_over(view_media, params.media, input.in_world, params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0);
+    Media_Between medium = media_over(view_media, params.media, input.in_world,
+        params.near_layer != 0u ? glass_depth.Load(int3(p, 0)).r : 0.0);
     if (MIRAI_COST && !IsHelperLane()) {
         uint mesh = cost_instance_mesh(input.in_instance);
         cost_add(mesh, input.in_material, COST_TRANSLUCENT_FRAGMENTS, 1u);

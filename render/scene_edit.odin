@@ -86,6 +86,7 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 	clear(&s.translucent)
 	s.decals_stale = true
 	clear(&s.instances)
+	clear(&s.instance_lists)
 	clear(&s.viewmodel_instances)
 	clear(&s.instance_next)
 	clear(&s.instance_prev)
@@ -140,6 +141,7 @@ mesh_release :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 			inst.meta.w &~= INSTANCE_FLAG_COLLAPSED
 			s.hw_instances[index].mask_flags = 0
 			s.overlays[index] = {}
+			instance_lists_set(s, u32(index), {})
 			instance_touch(s, u32(index))
 			s.active_programs_dirty = true
 		}
@@ -196,13 +198,12 @@ mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 		inst.meta.w &~= INSTANCE_FLAG_COLLAPSED
 		s.hw_instances[index].mask_flags = 0
 		s.overlays[index] = {}
+		instance_lists_set(s, u32(index), {})
 		instance_touch(s, u32(index))
 		s.active_programs_dirty = true
 		index = next
 	}
-	for i := len(s.translucent) - 1; i >= 0; i -= 1 {if s.instances[s.translucent[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.translucent, i)}}
 	s.decals_stale = true
-	for i := len(s.writers) - 1; i >= 0; i -= 1 {if s.instances[s.writers[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.writers, i)}}
 	batches_mesh_removed(s, handle)
 	s.triangle_total -= u64(removed.triangle_count)
 	s.meshes[handle] = {first_instance = -1}

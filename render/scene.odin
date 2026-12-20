@@ -101,6 +101,9 @@ Gbuffer_Writer :: struct {
 	needs:    Gbuffer_Needs,
 }
 
+@(private)
+Instance_List :: enum {Writers, Translucent}
+
 // Rendered copies retain the source object id without sharing its motion history.
 Instance_Key :: struct {object, owner, variant: u64}
 
@@ -172,7 +175,6 @@ Translucent :: struct {
 	program:         u32, // its one blended Surface program (0: plain), when !multi_program
 	slots:           u8,  // mesh slots, capped at MESH_MAX_SLOTS, for render-pass command budget
 	multi_program:   bool, // more than one blended Surface program across its slots
-	glass_smooth:    bool, // every glass slot is a thin smooth pane (no blurred mips of scene_copy needed)
 	forward, glass:  bool, // a blended material of it lets no light through (lit or additive); one does (refracts)
 	lit_blend:       bool, // a forward blended material of it is Alpha_Mode.Blend: the glass layers draw it (translucent_in_layers)
 	before:          bool, // of the view drawing it: nearer than every glass where it covers, so in front of the nearest layer
@@ -462,6 +464,7 @@ Scene_State :: struct {
 	pool_bytes_max:       u64, // what the buffer of a pool may take, as if the GPU had no more; 0: what the GPU gives
 
 	instances:            [dynamic]Gpu_Instance,
+	instance_lists:       [dynamic][Instance_List]u32, // entry plus one in each list, 0 if absent
 	instance_next:        [dynamic]i32,
 	instance_prev:        [dynamic]i32, // the one before in the list of its mesh, -1 for the first: an instance leaves it at once
 	instance_pose:        [dynamic]Pose_Handle, // parallel to instances; 0: static/unposed
@@ -659,6 +662,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.decals = make([dynamic]Decal_Entry, a)
 	s.decal_runs = make([dynamic]Decal_Run, a)
 	s.instances = make([dynamic]Gpu_Instance, a)
+	s.instance_lists = make([dynamic][Instance_List]u32, a)
 	s.instance_next=make([dynamic]i32,a)
 	s.instance_prev=make([dynamic]i32,a)
 	s.instance_pose=make([dynamic]Pose_Handle,a)
@@ -1054,6 +1058,34 @@ materials_texture_gone :: proc(r: ^Renderer, entry: u32) {
 	materials_changed(&r.scene, changes)
 }
 
+// Both lists have room for every instance. An edit can keep its slot even
+// when the payload changes. Only removal moves another instance.
+@(private)
+instance_lists_set :: proc(s: ^Scene_State, index: u32, a: Instance_Alpha) {
+	listed :: proc(s: ^Scene_State, list: ^[dynamic]$T, which: Instance_List, entry: T, wanted: bool) {
+		slot := &s.instance_lists[entry.instance][which]
+		switch {
+		case wanted && slot^ != 0:
+			list[slot^ - 1] = entry
+		case wanted:
+			append(list, entry)
+			slot^ = u32(len(list))
+		case slot^ != 0:
+			i := slot^ - 1
+			unordered_remove(list, i)
+			if int(i) < len(list) {s.instance_lists[list[i].instance][which] = slot^}
+			slot^ = 0
+		}
+	}
+	inst := &s.instances[index]
+	shown := inst.meta.w & INSTANCE_FLAG_HIDDEN == 0
+	listed(s, &s.writers, .Writers, Gbuffer_Writer{index, a.needs}, shown && a.needs != {})
+	entry := a.translucent
+	entry.instance, entry.mesh = index, inst.meta.x & INSTANCE_MESH_MASK
+	listed(s, &s.translucent, .Translucent, entry, shown && a.blended)
+	s.glass_arrived ||= shown && a.blended && entry.glass
+}
+
 // The instances that reflect and those with glass, and how rays see each, from
 // their materials and whether they are hidden.
 @(private = "file")
@@ -1063,13 +1095,13 @@ instances_classify :: proc(s: ^Scene_State) {
 	clear(&s.translucent)
 	clear(&s.writers)
 	for &inst, i in s.instances {
+		s.instance_lists[i] = {}
 		if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
 		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 		a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
-		a.translucent.instance, a.translucent.mesh = u32(i), inst.meta.x & INSTANCE_MESH_MASK
+		instance_lists_set(s, u32(i), a)
 		flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
 		word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
-		if a.needs != {} && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.writers, Gbuffer_Writer{u32(i), a.needs})}
 		mask_flags := tlas_mask_flags(ray_class(word, flags), a.tested, mesh.tested)
 		if flags != inst.meta.w || word != inst.meta.x || a.tested != inst.tested || mask_flags != s.hw_instances[i].mask_flags {
 			before := inst
@@ -1079,10 +1111,6 @@ instances_classify :: proc(s: ^Scene_State) {
 			s.hw_instances[i].mask_flags = mask_flags
 			s.instances_dirty = true
 			s.tlas_dirty = true
-		}
-		if a.blended && flags & INSTANCE_FLAG_HIDDEN == 0 {
-			append(&s.translucent, a.translucent)
-			s.glass_arrived ||= a.translucent.glass
 		}
 	}
 	overlay_count_update(s)
@@ -1196,7 +1224,6 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
     palette:=instance_slots(s,given)
     defaults:=asset.MATERIAL_DEFAULTS
     a.glass = mesh.slot_count > 0
-    a.translucent.glass_smooth = true
     a.translucent.glass_front, a.translucent.forward_front = true, true
     a.translucent.slots = u8(max(mesh.slot_count, 1))
     blended_seen := false
@@ -1229,9 +1256,6 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                     if a.translucent.medium == 0 && values.thickness > 0 {a.translucent.medium = row + 1}
                     a.translucent.layered ||= lit != {}
                     a.translucent.transmits ||= .Diffuse_Transmission in lit
-                    if values.thickness > 0 || values.program_id != 0 || values.textures[.Metallic_Roughness] != GPU_NONE || values.roughness > 0.06 {
-                        a.translucent.glass_smooth = false
-                    }
                 } else {
                     a.translucent.forward = true
                     a.translucent.forward_front &&= values.two_sided == 0
@@ -2542,7 +2566,7 @@ instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
            reserve(&s.instance_pose,count)==nil && reserve(&s.instance_pose_next,count)==nil && reserve(&s.instance_pose_prev,count)==nil &&
            reserve(&s.overlays,count)==nil && reserve(&s.instance_keys,count)==nil && reserve(&s.tlas_items,count)==nil &&
            reserve(&s.hw_instances,count)==nil && reserve(&s.touched,(count+63)/64)==nil &&
-           reserve(&s.translucent,count)==nil && reserve(&s.writers,count)==nil &&
+           reserve(&s.instance_lists,count)==nil && reserve(&s.translucent,count)==nil && reserve(&s.writers,count)==nil &&
            reserve(&s.tlas_nodes,count*2+1)==nil && reserve(&s.tlas_refs,max(count,1))==nil
 }
 
@@ -2560,11 +2584,11 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
         if resize(&s.instances,count)!=nil || resize(&s.instance_next,count)!=nil || resize(&s.instance_prev,count)!=nil ||
            resize(&s.instance_pose,count)!=nil || resize(&s.instance_pose_next,count)!=nil || resize(&s.instance_pose_prev,count)!=nil ||
            resize(&s.overlays,count)!=nil || resize(&s.instance_keys,count)!=nil || resize(&s.tlas_items,count)!=nil ||
-           resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
+           resize(&s.instance_lists,count)!=nil || resize(&s.hw_instances,count)!=nil || resize(&s.touched,(count+63)/64)!=nil {
             base.truncate(&s.instances,before);base.truncate(&s.instance_next,before);base.truncate(&s.instance_prev,before)
             base.truncate(&s.instance_pose,before);base.truncate(&s.instance_pose_next,before);base.truncate(&s.instance_pose_prev,before)
             base.truncate(&s.overlays,before);base.truncate(&s.instance_keys,before);base.truncate(&s.tlas_items,before)
-            base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
+            base.truncate(&s.instance_lists,before);base.truncate(&s.hw_instances,before);base.truncate(&s.touched,(before+63)/64)
             return {},false
         }
         for i in before..<count {s.instance_pose_next[i],s.instance_pose_prev[i]=-1,-1}
@@ -2626,15 +2650,10 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		changes, _ = instance_own_give(r, &s.instances[index], own, &values_given)
 		if .Values in changes && instance_material_values_glow(s, s.instances[index].material_values) {instance_changed_near(s, &s.instances[index], true)}
 		a := instance_alpha(s, mesh, material, s.instances[index].material_values)
-		a.translucent.instance, a.translucent.mesh = index, u32(desc.mesh)
 		flags |= alpha_flags(a)
 		s.instances[index].meta.x |= instance_word_flags(a)
 		s.instances[index].meta.w, s.instances[index].tested = flags, a.tested
-		if a.needs != {} && !hidden {append(&s.writers, Gbuffer_Writer{index, a.needs})}
-		if a.blended && !hidden {
-			append(&s.translucent, a.translucent)
-			s.glass_arrived ||= a.translucent.glass
-		}
+		instance_lists_set(s, index, a)
 		head:=s.meshes[desc.mesh].first_instance
 		s.instance_next[index],s.instance_prev[index]=head,-1
 		if head>=0 {s.instance_prev[head]=i32(index)}
@@ -2700,11 +2719,6 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         set_error(r,"scene of %d instances: out of memory",end)
         return false
     }
-    // What the range held leaves the lists of glass and of reflection in one pass, however many it replaces.
-    if left:=u32(old if truncate else min(end,old));first<left {
-        for i:=len(s.translucent)-1;i>=0;i-=1 {if at:=s.translucent[i].instance;at>=first && at<left {unordered_remove(&s.translucent,i)}}
-        for i:=len(s.writers)-1;i>=0;i-=1 {if at:=s.writers[i].instance;at>=first && at<left {unordered_remove(&s.writers,i)}}
-    }
     written,identities:=true,false
     for given,at in instances {
         desc:=given
@@ -2769,10 +2783,12 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
             if pose_displaced(s,s.instance_pose[index]) {s.displaced_stale=true}
             if s.instances[index].meta.x&INSTANCE_VIEWMODEL!=0 {viewmodel_keep(s,u32(index),false)}
             instance_unlink(s,u32(index))
+            instance_lists_set(s,u32(index),{})
             instance_material_values_release(s,&s.instances[index])
         }
         s.ray_cuts_stale=true
         base.truncate(&s.instances,end);base.truncate(&s.instance_next,end);base.truncate(&s.instance_prev,end)
+        base.truncate(&s.instance_lists,end)
         base.truncate(&s.instance_pose,end);base.truncate(&s.instance_pose_next,end);base.truncate(&s.instance_pose_prev,end)
         base.truncate(&s.overlays,end);base.truncate(&s.instance_keys,end);base.truncate(&s.tlas_items,end);base.truncate(&s.hw_instances,end)
         touched_trim(s,end)
@@ -3570,6 +3586,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.decals)
 	delete(s.decal_runs)
 	delete(s.instances)
+	delete(s.instance_lists)
 	delete(s.viewmodel_instances)
 	delete(s.viewmodel_list_words)
 	delete(s.instance_next)

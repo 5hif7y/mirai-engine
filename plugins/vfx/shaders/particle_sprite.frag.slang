@@ -34,7 +34,6 @@
 #include "particle_fragment.slang"
 #include "lighting.slang"
 #include "particle_lamps.slang"
-#include "media_grid.slang"
 
 struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -66,7 +65,7 @@ Stage_Output main(Particle_Varyings input) {
     int2 pixel = int2(input.position.xy);
     float depth = input.blend_depth_life.y;
     float media_from;
-    if (!particle_glass_side(params.pass, pixel, depth, media_from)) discard;
+    if (!blend_side(params.pass, pixel, depth, media_from)) discard;
     Material m = material_row(input.given_material.y);
     uint kind = particle_emitters[params.emitter].kinds.y;
     bool mesh = kind == PARTICLE_RENDER_MESH;
@@ -122,7 +121,8 @@ Stage_Output main(Particle_Varyings input) {
     if (alpha <= 1e-4) discard;
     if (multiply) {
         // What is behind times its color, by how much of the pixel it covers.
-        output.out_color = float4(lerp(float3(1.0), saturate(surface), alpha), 1.0);
+        Media_Between medium = blend_media(media, params.media, pixel, input.world, media_from);
+        output.out_color = float4(lerp(float3(1.0), saturate(surface), alpha * medium.kept), 1.0);
         output.out_coverage = float4(alpha, 0.0, 0.0, 0.0);
         return output;
     }
@@ -162,8 +162,8 @@ Stage_Output main(Particle_Varyings input) {
         radiance += surface * around;
     }
     radiance = finite_or_zero(radiance);
-    float4 medium = media_over(media, params.media, input.world, media_from);
-    radiance = radiance * medium.a + (additive ? float3(0.0) : medium.rgb);
+    Media_Between medium = blend_media(media, params.media, pixel, input.world, media_from);
+    radiance = radiance * medium.kept + (additive ? float3(0.0) : medium.sent);
     output.out_color = float4(radiance * alpha, additive ? 0.0 : alpha);
     output.out_coverage = float4(additive ? saturate(alpha * luminance(radiance)) : alpha, 0.0, 0.0, 0.0);
     return output;

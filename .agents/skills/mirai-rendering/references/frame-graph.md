@@ -52,8 +52,11 @@ omit or interleave stages.
     the layers. Additive draws feed `Targets.reactive`. The first
     forward pass clears Composition independently of Reactive. Without draws only an explicit
     custom reader needs a clear. Temporal passes ignore retained coverage from earlier frames.
-11. After rear `Blend`, shade [glass](materials.md#glass) layers back-to-front. The point
-    pass bounds transmission by the last group row needing the scene. In a medium this
+11. Shade [glass](materials.md#glass) layers back-to-front. Pixels without a layer belong
+    to front `Blend`. Each layer runs rear `Blend` over its interval before its snapshot.
+    With effects in water, first attenuate the background behind the pane or sea surface.
+    Each effect travels its own wet path to that layer. Fog starts at the nearest pane.
+    The point pass bounds transmission by the last group row needing the scene. In a medium this
     includes exits and bounds lighting too. Refraction can reach outside that rectangle,
     so a requested copy covers the whole view at every required mip. Run front
     `Lit`, integrate the eye path in `glass_inside`, then run front `Blend`. With no layers,

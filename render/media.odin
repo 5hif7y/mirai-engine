@@ -141,6 +141,23 @@ media_grid :: proc "contextless" (width,height:u32,quality:Media_Quality) -> Med
     return grid
 }
 
+// media_seen interpolates transmittance between far faces. A pixel can still
+// see the previous face until it reaches the first fully opaque one.
+@(private)
+media_opaque_depth :: proc "contextless" (depth:f32,quality:Media_Quality) -> f32 {
+    if !(depth>0 && depth<=MEDIA_FAR_REACH) {return 0}
+    if depth<=MEDIA_DISTANCE {
+        slices:=f32(clamp(quality.slices,MEDIA_SLICES_MIN,MEDIA_SLICES_MAX))
+        step:=math.log2(1+MEDIA_DISTANCE/MEDIA_SLICE_SCALE)/slices
+        face:=math.ceil(math.log2(1+depth/MEDIA_SLICE_SCALE)/step)
+        return min(MEDIA_DISTANCE,MEDIA_SLICE_SCALE*(math.pow(f32(2),step*max(face,1))-1))
+    }
+    slices:=f32(clamp(quality.far_slices,MEDIA_FAR_SLICES_MIN,MEDIA_FAR_SLICES_MAX)-1)
+    step:=math.log2(MEDIA_FAR_REACH/MEDIA_DISTANCE)/slices
+    face:=math.ceil(math.log2(depth/MEDIA_DISTANCE)/step)
+    return min(MEDIA_FAR_REACH,MEDIA_DISTANCE*math.pow(f32(2),step*face))
+}
+
 @(private)
 media_grid_at :: proc "contextless" (width,height,side,slices,far:u32) -> Media_Grid {
     columns:=min((width+side-1)/side,MEDIA_SIDE_MAX)

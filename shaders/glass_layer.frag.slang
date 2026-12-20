@@ -61,7 +61,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Fragment f = fragment_evaluate(input, m, opaque);
     bits |= f.values.layers.bits;
     if (m.transmission > 0.0) bits |= GBUFFER_GLASS_THROUGH;
-    if (material_solid(m) && f.values.alpha >= 0.5 &&
+    if (material_solid(m) &&
         (meshes[instance_mesh(instances[input.in_instance])].flags & MESH_FLAG_CLOSED) == 0u)
         bits |= GBUFFER_GLASS_SHEET;
 #ifdef MIRAI_GLASS_LAYERS

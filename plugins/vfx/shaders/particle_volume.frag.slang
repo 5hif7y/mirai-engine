@@ -16,6 +16,7 @@ struct Params_Block { uint volume; uint pass; uint2 pad; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
+#include "blend_depth.slang"
 [[vk::binding(SLOT_PASS5, 0)]] Texture3D<float4> media : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 
 struct Stage_Output {
@@ -39,10 +40,15 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
     float media_from = 0.0;
     if (params.pass != 0u) {
         float layer = glass_depth.Load(int3(pixel, 0)).r;
-        bool front = params.pass == PARTICLE_PASS_FRONT_OF_GLASS;
+        bool front = params.pass == BLEND_FRONT;
         if (layer > 0.0) {
-            if (front) far = min(far, layer); else near = media_from = max(near, layer);
-        } else if (front) discard;
+            if (front) far = min(far, layer);
+            else {
+                near = media_from = max(near, layer);
+                float limit = blend_far(pixel, layer);
+                if (limit > 0.0) far = min(far, limit);
+            }
+        } else if (!front) discard;
     }
     float jitter = float(hash_u32(uint(pixel.x) * 73856093u ^ uint(pixel.y) * 19349663u ^ frame.frame_index * 83492791u) >> 8) / 16777216.0;
     float3 radiance = float3(0.0);
@@ -79,8 +85,8 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
         through *= kept;
     }
     if (through >= 0.9999 && all(radiance == 0.0)) discard;
-    float4 medium = first >= 0.0 ? media_over(media, params.media, origin + ray * first, media_from) : float4(0.0, 0.0, 0.0, 1.0);
-    output.out_color = float4(finite_or_zero(radiance * medium.a + medium.rgb * (1.0 - through)), 1.0 - through);
+    Media_Between medium = blend_media(media, params.media, pixel, origin + ray * first, media_from);
+    output.out_color = float4(finite_or_zero(radiance * medium.kept + medium.sent * (1.0 - through)), 1.0 - through);
     output.out_coverage = float4(1.0 - through, 0.0, 0.0, 0.0);
     return output;
 }

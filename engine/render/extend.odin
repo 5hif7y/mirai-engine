@@ -36,6 +36,7 @@ EXTENSION_BUFFER_CAPACITY :: gpu.EXTENSION_BUFFER_CAPACITY
 Pass_Rows :: gpu.Pass_Rows
 Glass_Side :: gpu.Glass_Side
 Node_Desc :: gpu.Node_Desc
+Media_Visibility :: gpu.Media_Visibility
 Decal_Targets :: gpu.Decal_Targets
 Blend_Mode :: rhi.Blend_Mode
 Program :: gpu.Program

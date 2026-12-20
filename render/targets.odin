@@ -8,7 +8,7 @@ import "mirai:rhi"
 Transient_Target :: enum u8 {
 	Visibility, Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread, Direct_Points, Direct,
-	Contact, Contact_Back, Glass_Points, Glass_Probes, Composition,
+	Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 	Glass_Albedo, Glass_Normal, Glass_Emission, Glass_Ids, Glass_Depth, Glass_Surface, Glass_Layers,
 	Glass_Albedo_2, Glass_Normal_2, Glass_Emission_2, Glass_Ids_2, Glass_Depth_2, Glass_Surface_2, Glass_Layers_2,
@@ -59,6 +59,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Composition       = {.Composition, .Scene, .RG8_Unorm, TRANSIENT_DRAWN + {.Storage}, "composition"},
 	.Glass_Points      = {.Glass_Points, .Half, .RGBA16_Float, TRANSIENT_WRITTEN, "glass points"},
 	.Glass_Probes      = {.Glass_Points, .Probe_Pair, .RGBA16_Float, TRANSIENT_WRITTEN, "glass probes"},
+	.Glass_Effect      = {.Glass_Points, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "wet effects"},
 	.Post_Hdr          = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
 	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
@@ -116,6 +117,7 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Composition:       return &t.composition
 	case .Glass_Points:      return &t.glass_points
 	case .Glass_Probes:      return &t.glass_probes
+	case .Glass_Effect:      return &t.glass_effect
 	case .Decal_Color:       return &t.decal_color
 	case .Decal_Normal:      return &t.decal_normal
 	case .Decal_Surface:     return &t.decal_surface
@@ -163,7 +165,10 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	}
 	if .Indirect in plan.stages && p.use_gi && r.settings.contact_occlusion {
 		active += {.Contact}
-		if pass_lets_through(p) || .Nested in plan.stages && nested_requested(r) {active += {.Contact_Back}}
+		// Keep the heap when the last coat or transmitting surface leaves sight.
+		if t.contact_back != 0 || pass_lets_through(p) || .Nested in plan.stages && nested_requested(r) {
+			active += {.Contact_Back}
+		}
 	}
 	// Only Transparency draws glass, even when Lit starts its layers early.
 	// Keep the peak capacity when panes leave sight so the heap stays in use.
@@ -174,6 +179,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 			if t.glass_materials {active += {layer[6]}}
 		}
 		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
+		if t.glass_wet {active += {.Glass_Effect}}
 		if t.glass_count > 0 || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
 	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}

@@ -1,0 +1,142 @@
+package platform
+
+import "core:testing"
+
+@(private="file")
+put :: proc(b:^[dynamic]u8,bytes:..u8) {append(b,..bytes)}
+
+@(private="file")
+put_fixed :: proc(b:^[dynamic]u8,value:u64,size:int) {
+    for i in 0..<size {append(b,u8(value>>(8*uint(i))))}
+}
+
+@(private="file")
+put_string :: proc(b:^[dynamic]u8,s:string) {append(b,..transmute([]u8)s);append(b,0)}
+
+// A unit of .debug_line: its header after header_length, and its program.
+@(private="file")
+dwarf_test_unit :: proc(b:^[dynamic]u8,version:int,header,program:[]u8) {
+    rest:=2+(2 if version>=5 else 0)+4+len(header)+len(program)
+    put_fixed(b,u64(rest),4)
+    put_fixed(b,u64(version),2)
+    if version>=5 {put(b,8,0)}
+    put_fixed(b,u64(len(header)),4)
+    append(b,..header)
+    append(b,..program)
+}
+
+// min_instruction_length 1, maximum_operations 1, default_is_stmt 1,
+// line_base -5, line_range 14, opcode_base 13 and its standard lengths.
+@(private="file")
+dwarf_test_header_start :: proc(b:^[dynamic]u8) {
+    put(b,1,1,1,0xFB,14,13)
+    put(b,0,1,1,1,1,0,0,0,1,0,0,1)
+}
+
+// DWARF 4: two files of two folders, a special opcode, a file change and the
+// end of the sequence.
+@(private="file")
+dwarf_test_v4 :: proc(b:^[dynamic]u8) {
+    header:[dynamic]u8
+    defer delete(header)
+    dwarf_test_header_start(&header)
+    put_string(&header,"src");put(&header,0)
+    put_string(&header,"a.odin");put(&header,1,0,0)
+    put_string(&header,"b.odin");put(&header,0,0,0)
+    put(&header,0)
+    program:[dynamic]u8
+    defer delete(program)
+    put(&program,0,9,2);put_fixed(&program,0x1000,8) // set_address
+    put(&program,3,9)                               // advance_line 9: line 10
+    put(&program,1)                                 // copy
+    put(&program,13+(1+5)+14*4)                     // special: +4 bytes, +1 line
+    put(&program,4,2)                               // set_file 2
+    put(&program,2,8)                               // advance_pc 8
+    put(&program,1)                                 // copy
+    put(&program,2,4)                               // advance_pc 4
+    put(&program,0,1,1)                             // end_sequence
+    dwarf_test_unit(b,4,header[:],program[:])
+}
+
+// DWARF 5: the paths in .debug_line_str, a directory index, an MD5 skipped;
+// const_add_pc, fixed_advance_pc and set_column, skipped by its length.
+@(private="file")
+dwarf_test_v5 :: proc(b:^[dynamic]u8) {
+    header:[dynamic]u8
+    defer delete(header)
+    dwarf_test_header_start(&header)
+    put(&header,1,1,0x1F)                           // directories: a path, line_strp
+    put(&header,2);put_fixed(&header,0,4);put_fixed(&header,6,4)
+    put(&header,3,1,0x1F,2,0x0F,5,0x1E)            // files: path, directory, MD5
+    put(&header,1);put_fixed(&header,10,4);put(&header,1)
+    for _ in 0..<16 {put(&header,0xAA)}
+    program:[dynamic]u8
+    defer delete(program)
+    put(&program,0,9,2);put_fixed(&program,0x2000,8)
+    put(&program,4,0)                               // set_file 0: the first of DWARF 5
+    put(&program,3,4)                               // line 5
+    put(&program,1)
+    put(&program,8)                                 // const_add_pc: +17
+    put(&program,9);put_fixed(&program,3,2)         // fixed_advance_pc 3: 0x2014
+    put(&program,5,7)                               // set_column 7
+    put(&program,1)
+    put(&program,2,2)
+    put(&program,0,1,1)
+    dwarf_test_unit(b,5,header[:],program[:])
+}
+
+@(test)
+the_lines_of_a_program_name_its_addresses :: proc(t:^testing.T) {
+    section:[dynamic]u8
+    defer delete(section)
+    dwarf_test_v4(&section)
+    v4_end:=len(section)
+    dwarf_test_v5(&section)
+    line_str:="/root\x00lib\x00f.odin\x00"
+    lines,ok:=dwarf_lines_read({line=section[:],line_str=transmute([]u8)line_str})
+    defer dwarf_lines_destroy(&lines)
+    if !testing.expect(t,ok) {return}
+    Case :: struct {address:u64,file:string,line:int}
+    cases:=[]Case{
+        {0x0FFF,"",0},
+        {0x1000,"src/a.odin",10},{0x1003,"src/a.odin",10},{0x1004,"src/a.odin",11},
+        {0x100C,"b.odin",11},{0x100F,"b.odin",11},{0x1010,"",0},
+        {0x2000,"/root/lib/f.odin",5},{0x2015,"/root/lib/f.odin",5},{0x2016,"",0},
+    }
+    for c in cases {
+        file,line,found:=dwarf_line_of(&lines,c.address)
+        testing.expectf(t,found==(c.line>0) && file==c.file && line==c.line,"0x%x: %q %d, not %q %d",c.address,file,line,c.file,c.line)
+    }
+    // Before DWARF 5 the folder of the compilation is in .debug_info: the
+    // first entry of the unit whose line program is at 0 names it.
+    abbrev:[dynamic]u8
+    defer delete(abbrev)
+    put(&abbrev,2,0x2E,0, 0x03,0x08, 0x20,0x21,1, 0,0)     // another first, with an implicit_const
+    put(&abbrev,1,0x11,0, 0x03,0x08, 0x11,0x01, 0x1B,0x08, 0x10,0x17, 0,0)
+    put(&abbrev,0)
+    info:[dynamic]u8
+    defer delete(info)
+    entry:[dynamic]u8
+    defer delete(entry)
+    put(&entry,1);put_string(&entry,"a.odin");put_fixed(&entry,0x1000,8);put_string(&entry,"/work");put_fixed(&entry,0,4)
+    put_fixed(&info,u64(2+4+1+len(entry)),4);put_fixed(&info,4,2);put_fixed(&info,0,4);put(&info,8)
+    append(&info,..entry[:])
+    joined,_:=dwarf_lines_read({line=section[:],line_str=transmute([]u8)line_str,info=info[:],abbrev=abbrev[:]})
+    defer dwarf_lines_destroy(&joined)
+    for c in ([]Case{{0x1000,"/work/src/a.odin",10},{0x100C,"/work/b.odin",11},{0x2000,"/root/lib/f.odin",5}}) {
+        file,line,found:=dwarf_line_of(&joined,c.address)
+        testing.expectf(t,found && file==c.file && line==c.line,"with the folder of the compilation, 0x%x: %q %d",c.address,file,line)
+    }
+    // Cut inside the second unit: the first keeps its lines.
+    cut,read:=dwarf_lines_read({line=section[:v4_end+20],line_str=transmute([]u8)line_str})
+    defer dwarf_lines_destroy(&cut)
+    file,line,found:=dwarf_line_of(&cut,0x1004)
+    testing.expect(t,read && found && file=="src/a.odin" && line==11,"a unit cut short leaves the ones before it")
+    _,_,found=dwarf_line_of(&cut,0x2000)
+    testing.expect(t,!found)
+    // Every cut of the bytes reads without reading past them.
+    for end in 0..<len(section) {
+        some,_:=dwarf_lines_read({line=section[:end],line_str=transmute([]u8)line_str})
+        dwarf_lines_destroy(&some)
+    }
+}

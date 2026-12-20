@@ -17,6 +17,7 @@ RUNTIME_FUNCTION :: struct {BeginAddress,EndAddress,UnwindData:u32}
 @(default_calling_convention="system")
 foreign kernel32 {
     RtlLookupFunctionEntry :: proc(ControlPc:u64,ImageBase:^u64,HistoryTable:rawptr) -> ^RUNTIME_FUNCTION ---
+    QueryThreadCycleTime :: proc(ThreadHandle:win32.HANDLE,CycleTime:^u64) -> win32.BOOL ---
     RtlVirtualUnwind :: proc(HandlerType:u32,ImageBase:u64,ControlPc:u64,FunctionEntry:^RUNTIME_FUNCTION,ContextRecord:^win32.CONTEXT,HandlerData:^rawptr,EstablisherFrame:^u64,ContextPointers:rawptr) -> rawptr ---
 }
 
@@ -31,6 +32,10 @@ TIMER_ALL_ACCESS :: 0x1F0003
 // never memory past the buffer.
 SAMPLE_STACK_SLACK :: 1024*1024
 
+// Cycles a thread may take between two samples and still count as not run:
+// what returning to its wait from a stop takes, a few microseconds.
+SAMPLE_IDLE_CYCLES :: 50_000
+
 // GetThreadContext wants its CONTEXT on 16 bytes.
 Aligned_Context :: struct #align(16) {using ctx:win32.CONTEXT}
 
@@ -39,6 +44,8 @@ Sampler_Native :: struct {
     timer:win32.HANDLE,
     stack:[]u8, // SAMPLE_STACK_MAX+SAMPLE_STACK_SLACK, the copy of the stack sampled last
     copied:int, // bytes of it that copy took
+    cycles:[SAMPLER_THREADS]u64, // each thread's cycles when it was last sampled
+    last:[SAMPLER_THREADS]int,   // its last sample in Sampler.samples, -1 before the first
     worker:^thread.Thread,
 }
 
@@ -47,6 +54,7 @@ _sampler_start :: proc(s:^Sampler) -> bool {
     // temporary allocator: its buffer and its thread are of the heap.
     context.allocator=runtime.heap_allocator()
     n:=&s.native
+    for &last in n.last {last=-1}
     for t,i in s.threads {
         n.handles[i]=win32.OpenThread(win32.THREAD_SUSPEND_RESUME|win32.THREAD_GET_CONTEXT|win32.THREAD_QUERY_INFORMATION,false,win32.DWORD(t.os_id))
         if n.handles[i]==nil {
@@ -102,8 +110,24 @@ sampler_run :: proc(data:rawptr) {
                 s.lost+=1
                 continue
             }
+            // A thread that ran nothing since its last sample has the stack it had: that
+            // sample again, without stopping it. Above all a thread waiting for a core, whose
+            // stop would wait until it got one. Stopping a thread runs it a little (the
+            // system delivers the stop on the thread itself): those cycles do not count.
+            cycles:u64
+            counted:=bool(QueryThreadCycleTime(n.handles[i],&cycles))
+            if counted && n.last[i]>=0 && cycles-n.cycles[i]<SAMPLE_IDLE_CYCLES {
+                s.samples[s.count]=s.samples[n.last[i]]
+                s.samples[s.count].clock=s.clock(s.clock_data)
+                n.last[i]=s.count
+                s.count+=1
+                s.repeated+=1
+                continue
+            }
             if sampler_take(s,n.handles[i],&s.samples[s.count]) {
                 s.samples[s.count].slot=u16(t.slot)
+                n.last[i]=-1
+                if QueryThreadCycleTime(n.handles[i],&n.cycles[i]) {n.last[i]=s.count}
                 s.count+=1
             } else {
                 s.failed+=1

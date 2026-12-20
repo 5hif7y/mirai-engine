@@ -384,6 +384,55 @@ the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
     testing.expect(t,error!="","no sample stopped in it")
 }
 
+// A function whose cold part the compiler moved away from the rest: its
+// samples count in both pieces, each instruction saying which; a sample in
+// code with no unwind data counts outside.
+@(test)
+the_pieces_of_a_function_are_joined :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    // Hot at 0x3000: add eax, 0x1; ret. Cold at 0x1000, below it: ud2.
+    // 0x5000 is named f too, but no unwind data covers it.
+    c.samples=[]Profile_Stack_Record{
+        {thread=0,frames=stack(0x3000)},
+        {thread=0,frames=stack(0x3003)},
+        {thread=0,frames=stack(0x1000)},
+        {thread=0,frames=stack(0x5000)},
+    }
+    for &sample in c.samples {sample.ns=c.zones[0].start_ns+1}
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        return "f","f.odin",int(address),true
+    }
+    code_of :: proc(address:uintptr) -> (code:[]u8,begin:uintptr,ok:bool) {
+        @(static) hot:=[4]u8{0x83,0xC0,0x01,0xC3}
+        @(static) cold:=[2]u8{0x0F,0x0B}
+        if address>=0x3000 && address<0x3004 {return hot[:],0x3000,true}
+        if address>=0x1000 && address<0x1002 {return cold[:],0x1000,true}
+        return
+    }
+    out,error:=profile_instructions_out(&c,"f","","",0,symbolize,code_of)
+    testing.expect_value(t,error,"")
+    testing.expect(t,out.samples==4 && out.pieces==2 && out.outside==1 && out.size==6)
+    if !testing.expect_value(t,len(out.instructions),3) {return}
+    texts:=[3]string{"ud2","add eax, 0x1","ret"}
+    pieces:=[3]int{0,1,1}
+    offsets:=[3]int{0,0,3}
+    lines:=[3]int{0x1000,0x3000,0x3003}
+    for instruction,i in out.instructions {
+        testing.expect_value(t,instruction.text,texts[i])
+        testing.expect_value(t,instruction.piece,pieces[i])
+        testing.expect_value(t,instruction.offset,offsets[i])
+        testing.expect_value(t,instruction.samples,1)
+        testing.expect_value(t,instruction.line,lines[i])
+    }
+    hot,_:=profile_instructions_out(&c,"f","","",2,symbolize,code_of)
+    testing.expect(t,len(hot.instructions)==2 && hot.instructions[0].piece==0 && hot.instructions[1].piece==1,"top keeps the order of the pieces")
+}
+
 // The code of a function of this process, as profile.instructions reads it:
 // every byte of profile_instructions_out decodes to instructions LLVM wrote,
 // end to end.

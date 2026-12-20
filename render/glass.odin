@@ -320,6 +320,15 @@ translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: ^rhi.Pipe
 	return
 }
 
+// Only a restart of this peel reloads its private Z. Each prepared program
+// record can flush at most one run. Reserve the next entry and a pending run
+// as in glass_raster, even though draw_cursor includes earlier passes too.
+@(private)
+glass_depth_attachment :: proc "contextless" (p: ^Pass) -> rhi.Depth_Attachment {
+	UNSPLIT :: rhi.MAX_RENDER_PASS_COMMANDS / RUN_COMMANDS - asset.MESH_MAX_SLOTS - 1
+	return {texture = p.t.glass_zbuffer, load = .Load, store = .Dont_Care if p.draw_cursor <= UNSPLIT else .Store}
+}
+
 // Split between complete instances so the command count stays within the pass bound.
 @(private = "file")
 glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipeline) {
@@ -372,7 +381,7 @@ glass_layers :: proc(p: ^Pass) {
 		}
 		// From the depth of the opaque scene: what it hides fails the test before its fragment runs.
 		rhi.cmd_copy_texture(cmd, t.depth, t.glass_zbuffer)
-		pass.depth = {texture = t.glass_zbuffer, load = .Load, store = .Store}
+		pass.depth = glass_depth_attachment(p)
 		Params :: struct {peeled, medium, can_exit, pad: u32, cuts: Solid_Cuts}
 		params := Params{peeled = u32(k), medium = p.glass_medium, can_exit = u32(glass_can_exit(p)), cuts = p.glass_cuts}
 		target := &r.pipelines[.Glass_Layer_Layers if layered else .Glass_Layer]

@@ -156,6 +156,22 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 	testing.expect(t, rows_mirrored(mirror) && !rows_mirrored(turned), "a scale of -1 mirrors, a turn does not")
 }
 
+@(test)
+glass_only_stores_private_depth_when_the_peel_can_restart :: proc(t: ^testing.T) {
+	targets := Targets{glass_zbuffer = 17}
+	p := Pass{t = &targets}
+	limit := u32(rhi.MAX_RENDER_PASS_COMMANDS / 3 - asset.MESH_MAX_SLOTS - 1)
+	for c in ([]struct {records: u32, store: rhi.Store_Op}{
+		{6, .Dont_Care}, {limit, .Dont_Care}, {limit + 1, .Store}, {max(u32), .Store},
+	}) {
+		p.draw_cursor = c.records
+		depth := glass_depth_attachment(&p)
+		testing.expect_value(t, depth.texture, targets.glass_zbuffer)
+		testing.expect_value(t, depth.load, rhi.Load_Op.Load)
+		testing.expect_value(t, depth.store, c.store)
+	}
+}
+
 // The glass layers draw glass and the lit blends, the forward pass the
 // additive ones, which send their emission alone. A lit blend is Glass for the pipelines a game makes first
 // (abi.material_features), an additive one is not.

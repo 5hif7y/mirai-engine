@@ -1111,10 +1111,14 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 	if !fixture_init(t, &f, 32, 24, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	solid := glass_material({1, 0.8, 0.8}, 0.65)
+	solid.thickness = 0.1
 	if !testing.expect(t, materials_set(r, {
 		glass_material({1, 0.8, 0.8}, 0.2),
 		glass_material({0.4, 1, 0.8}, 0.5),
-		glass_material({0.8, 0.4, 1}, 0.7),
+		glass_material({0.8, 0.4, 1}, 0.7), solid,
 	}), r.error) {return}
 	sheet := sheet_mesh(r)
 	camera := Camera{position = {0, 0, 6}, forward = {0, 0, -1}, up = {0, 1, 0},
@@ -1125,16 +1129,45 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 		instances[i] = {object_id = u64(i + 1), mesh = sheet, material = Material_Handle(i % 3 + 1),
 			transform = standing({0, 0, z}, 2, 2), tint = 1}
 	}
+	// The nearest sheet covers the center but sorts before the fillers by
+	// its distant center. Later sheets must still fail its depth test.
+	instances[0].transform = standing({6.5, 0, 3}, 16, 2)
+	instances[0].material = 4
 	for &inst, i in instances[4:] {
-		inst = {object_id = u64(i + 5), mesh = sheet, material = 1,
-			transform = standing({2, 0, 0}, 0.01, 0.01), tint = 1}
+		// Alternate cull modes so consecutive records cannot coalesce.
+		inst = {object_id = u64(i + 5), mesh = sheet, material = 4,
+			transform = standing({2, 0, 0}, 0.01 if i % 2 == 0 else -0.01, 0.01), tint = 1}
 	}
 	instances[len(instances) - 1].transform = standing({100, 0, 0}, 1, 1)
 	env := Environment{background = {0.4, 0.4, 0.4}, use_background = true}
+	image :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, split: bool) -> (Vec3, [2]u8) {
+		r, d := f.renderer, f.device
+		if !testing.expect(t, fixture_frame(f, {camera = camera}), r.error) {return {}, {}}
+		if rhi.device_info(d).features.timestamps {
+			timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+			peels, overflow := u32(0), u32(0)
+			for timing in timings {
+				if timing.name == "glass layers" {peels += timing.commands.render_passes}
+				if timing.name == "translucent" {overflow += timing.commands.render_passes}
+			}
+			testing.expectf(t, measured && (peels > 2 && overflow > 1 if split else peels == 2 && overflow == 1),
+				"split %v: %d peel passes, %d overflow passes", split, peels, overflow)
+		}
+		at := glass_pixel(r, camera, {})
+		color := read_halves(t, f, r.targets.display, at)
+		mask: [32 * 24][2]u8
+		testing.expect(t, golden_read_texture(d, r.targets.composition, mem.slice_data_cast([]u8, mask[:])))
+		depth: [32 * 24]f32
+		testing.expect(t, golden_read_texture(d, r.targets.glass[0].depth, mem.slice_data_cast([]u8, depth[:])))
+		testing.expect(t, abs(depth[at.y * 32 + at.x] - 3) < 0.001, "the nearest sheet survives")
+		return color, mask[at.y * 32 + at.x]
+	}
 	if !testing.expect(t, scene_given(r, instances[:4], nil, SUN, env), r.error) {return}
-	expected := shown(t, &f, camera, {}, count = 1)
+	expected, coverage := image(t, &f, camera, false)
 	if !testing.expect(t, scene_given(r, instances, nil, SUN, env), r.error) {return}
-	actual := shown(t, &f, camera, {}, count = 1)
+	actual, mask := image(t, &f, camera, true)
+	testing.expect(t, coverage[0] > coverage[1] && coverage[1] > 0)
+	testing.expect_value(t, mask, coverage)
 	delta := actual - expected
 	testing.expectf(t, max(abs(delta.x), abs(delta.y), abs(delta.z)) < 0.002,
 		"split glass passes changed the center pixel: %v, expected %v", actual, expected)

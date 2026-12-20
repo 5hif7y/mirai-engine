@@ -102,7 +102,22 @@ Gbuffer_Writer :: struct {
 }
 
 @(private)
-Instance_List :: enum {Writers, Translucent}
+Instance_List :: enum {Writers, Translucent, Materials, Relight, Reclassify}
+
+// Slot and overlay links are one-based. A row can visit its users, and a
+// replacement unlinks just its own slots without searching any other instance.
+@(private)
+Material_Link :: struct {
+	row, instance: u32,
+	prev, next:    u32, // within the row
+	own:           u32, // within the instance, or the free list
+}
+
+@(private)
+Material_Users :: struct {
+	first: u32,
+	lit:   u32, // next changed row, for emissive lights and batches
+}
 
 // Rendered copies retain the source object id without sharing its motion history.
 Instance_Key :: struct {object, owner, variant: u64}
@@ -500,6 +515,10 @@ Scene_State :: struct {
 	viewmodel_list_words: [dynamic]u32,
 	displaced:            map[Instance_Key]Pose_Handle, // the displaced Pose_Slots of unposed instances whose material programs move their vertices (displace.odin)
 	displaced_stale:      bool, // an instance may need a pose it lacks or have one it no longer needs: displaced_reconcile
+	material_users:       [dynamic]Material_Users,
+	material_links:       [dynamic]Material_Link,
+	material_free:        u32,
+	material_link_count:  int,
 	material_versions:    [dynamic]u32, // of each row of the table, counted up whenever its values change
 	material_epoch:       u64, // counted up whenever a row of the table changes values (materials_epoch)
 	tlas_nodes:           [dynamic]Gpu_Bvh_Node,
@@ -675,6 +694,8 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.material_ranges, errors[0] = make([dynamic]Pool_Range, 0, MATERIAL_RANGES_MAX + 1, a)
 	s.instance_keys = make([dynamic]Instance_Key, a)
 	s.displaced = make(map[Instance_Key]Pose_Handle, a)
+	s.material_users = make([dynamic]Material_Users, a)
+	s.material_links = make([dynamic]Material_Link, a)
 	s.material_versions = make([dynamic]u32, a)
 	s.tlas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.tlas_refs = make([dynamic]u32, a)
@@ -818,11 +839,12 @@ materials_set :: proc(r: ^Renderer, materials: []Material_Desc) -> bool {
 	s := &r.scene
 	// Rows that vertices may still name keep existing, as the default material.
 	rows := max(len(s.materials), len(materials) + 1)
-	changes := materials_grow(r, rows) or_return
+	if !materials_grow(r, rows) {return false}
+	changes: Material_Changes
 	for row in 1 ..< rows {
 		material_store(s, u32(row), gpu_material(r, materials[row - 1] if row <= len(materials) else DEFAULT_MATERIAL), &changes)
 	}
-	materials_changed(s, changes)
+	materials_changed(r, changes)
 	return true
 }
 
@@ -833,35 +855,54 @@ materials_update :: proc(r: ^Renderer, materials: []Material_Desc, rows: []u32) 
 	s := &r.scene
 	last := 0
 	for row in rows {if row > 0 && int(row) <= len(materials) {last = max(last, int(row))}}
-	changes := materials_grow(r, last + 1) or_return
+	if !materials_grow(r, last + 1) {return false}
+	changes: Material_Changes
 	for row in rows {
 		if row == 0 || int(row) > len(materials) {continue}
 		material_store(s, row, gpu_material(r, materials[row - 1]), &changes)
 	}
-	materials_changed(s, changes)
+	materials_changed(r, changes)
 	return true
 }
 
 // What some rows that changed values change for the rest of the scene.
 @(private = "file")
 Material_Changes :: struct {
-	lit:       [MATERIAL_LIT_ROWS]u32, // rows whose light changed (material_lit)
-	lit_count: int,                    // past MATERIAL_LIT_ROWS the light changed everywhere
-	class:     bool, // how their instances are traced and drawn (material_class)
-	reached:   bool, // the parameters of a row with a function vertex, which may give its reach (batch_place)
+	rows, relight, reclassify: u32, // heads of changed rows and affected instance lists
+	class, reached:            bool,
 }
 
-MATERIAL_LIT_ROWS :: 16
+@(private = "file")
+material_mark :: proc(s: ^Scene_State, changes: ^Material_Changes, row: u32, lit, class: bool) {
+	if !lit && !class {return}
+	// A list head holds index + 1. The next link holds head + 1 so that
+	// even the last member is marked while waiting for the other rows.
+	push :: proc(head, next: ^u32, index: u32) {
+		if next^ != 0 {return}
+		next^, head^ = head^ + 1, index + 1
+	}
+	users := &s.material_users[row]
+	if lit {push(&changes.rows, &users.lit, row)}
+	changes.class ||= class
+	for at := users.first; at != 0; {
+		link := s.material_links[at - 1]
+		lists := &s.instance_lists[link.instance]
+		if lit {push(&changes.relight, &lists[.Relight], link.instance)}
+		if class {push(&changes.reclassify, &lists[.Reclassify], link.instance)}
+		at = link.next
+	}
+}
 
 // The table holds at least rows rows: the new ones are the default material.
 // False without memory for them, with the error set and the table as it was.
 @(private = "file")
-materials_grow :: proc(r: ^Renderer, rows: int) -> (changes: Material_Changes, ok: bool) {
+materials_grow :: proc(r: ^Renderer, rows: int) -> bool {
 	s := &r.scene
-	if len(s.materials) >= rows {return {}, true}
-	if reserve(&s.materials, max(rows, 2 * cap(s.materials)) if rows > cap(s.materials) else rows) != nil || resize(&s.material_versions, rows) != nil {
+	if len(s.materials) >= rows {return true}
+	if rows > cap(s.materials) && reserve(&s.materials, max(rows, 2 * cap(s.materials))) != nil ||
+	   resize(&s.material_users, rows) != nil || resize(&s.material_versions, rows) != nil {
 		set_error(r, "material table of %d rows: out of memory", rows)
-		return {}, false
+		return false
 	}
 	if len(s.materials) == 0 {
 		append(&s.materials, gpu_material(r, DEFAULT_MATERIAL))
@@ -871,7 +912,7 @@ materials_grow :: proc(r: ^Renderer, rows: int) -> (changes: Material_Changes, o
 		material_range_add(s, u32(len(s.materials)))
 		append(&s.materials, gpu_material(r, DEFAULT_MATERIAL))
 	}
-	return changes, true
+	return true
 }
 
 // One row takes a value. Equal values change nothing; other ones go to the
@@ -880,11 +921,7 @@ materials_grow :: proc(r: ^Renderer, rows: int) -> (changes: Material_Changes, o
 material_store :: proc(s: ^Scene_State, row: u32, value: Gpu_Material_Row, changes: ^Material_Changes) {
 	held := &s.materials[row]
 	if held^ == value {return}
-	if material_lit(held^) != material_lit(value) {
-		if changes.lit_count < MATERIAL_LIT_ROWS {changes.lit[changes.lit_count] = row}
-		changes.lit_count += 1
-	}
-	changes.class ||= material_class(held^) != material_class(value)
+	material_mark(s, changes, row, material_lit(held^) != material_lit(value), material_class(held^) != material_class(value))
 	changes.reached ||= value.volume.flags & abi.MATERIAL_PROGRAM_VERTEX != 0 && held.custom_params != value.custom_params
 	if held.program_id != value.program_id || held.alpha_mode != value.alpha_mode {
 		program_rows_count(s, held^, false)
@@ -921,32 +958,45 @@ material_range_add :: proc(s: ^Scene_State, row: u32) {
 	range_add(&s.material_ranges, {row, 1})
 }
 
-// The light changed around what shows rows that changed what it sees, as
-// around an instance scene_tint gives another color: each instance that
-// shows one in a slot or a layer, and each rectangle of light that shows its
-// emission.
+@(private)
+material_users_unlink :: proc(s: ^Scene_State, index: u32) {
+	first := &s.instance_lists[index][.Materials]
+	for first^ != 0 {
+		at := first^
+		link := &s.material_links[at - 1]
+		if link.prev == 0 {s.material_users[link.row].first = link.next} else {s.material_links[link.prev - 1].next = link.next}
+		if link.next != 0 {s.material_links[link.next - 1].prev = link.prev}
+		first^, link.own, s.material_free = link.own, s.material_free, at
+		s.material_link_count -= 1
+	}
+}
+
+// scene_update reserved one link per slot and overlay before writing.
 @(private = "file")
-materials_lit :: proc(s: ^Scene_State, rows: []u32) {
-	shows :: proc "contextless" (rows: []u32, row: u32) -> bool {
-		for changed in rows {if changed == row {return true}}
-		return false
-	}
-	each: for &inst, i in s.instances {
-		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 || int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
-		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-		found := false
-		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
-			if shows(rows, instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))) {found = true;break}
+material_users_link :: proc(s: ^Scene_State, index: u32) {
+	add :: proc(s: ^Scene_State, index, row: u32) {
+		head := &s.material_users[row].first
+		own := &s.instance_lists[index][.Materials]
+		at := s.material_free
+		if at != 0 {
+			s.material_free = s.material_links[at - 1].own
+		} else {
+			append(&s.material_links, Material_Link{})
+			at = u32(len(s.material_links))
 		}
-		for layer in s.overlays[i].entries[:s.overlays[i].count] {
-			if layer.enabled && shows(rows, u32(layer.material)) {found = true}
-		}
-		if !found {continue}
-		scene_changed_seen(s, inst.bounds_min.xyz, inst.bounds_max.xyz, LIGHT_CHANGE_REACH)
-		if s.changes.all && s.changes.seen {return}
+		if head^ != 0 {s.material_links[head^ - 1].prev = at}
+		s.material_links[at - 1] = {row = row, instance = index, next = head^, own = own^}
+		head^, own^ = at, at
+		s.material_link_count += 1
 	}
-	for light in s.lights {
-		if row, rect := light_emission_row(light); rect && shows(rows, row) {scene_changed_near(s, light.position_range.xyz, light.position_range.w)}
+	inst := &s.instances[index]
+	mesh := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	palette := instance_slots(s, inst.material_values)
+	for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+		add(s, index, instance_row(packed, inst.meta.y, palette))
+	}
+	for layer in s.overlays[index].entries[:s.overlays[index].count] {
+		if layer.enabled {add(s, index, u32(layer.material))}
 	}
 }
 
@@ -1014,27 +1064,57 @@ material_class :: proc "contextless" (row: Gpu_Material_Row) -> Material_Class {
 // False without memory for them, with the error set and the table as it was.
 @(private)
 materials_reach :: proc(r: ^Renderer, row: u32) -> bool {
-	s := &r.scene
-	rows := max(len(s.materials), int(row) + 1)
-	if reserve(&s.materials, max(rows, 2 * cap(s.materials)) if rows > cap(s.materials) else rows) != nil || resize(&s.material_versions, rows) != nil {
-		set_error(r, "material table of %d rows: out of memory", rows)
-		return false
-	}
-	for int(row) >= len(s.materials) {
-		value := gpu_material(r, DEFAULT_MATERIAL)
-		append(&s.materials, value)
-		s.materials_dirty = true
-	}
-	return true
+	return materials_grow(r, int(row) + 1)
 }
 
 @(private = "file")
-materials_changed :: proc(s: ^Scene_State, changes: Material_Changes) {
-	changes := changes
-	if changes.lit_count > MATERIAL_LIT_ROWS {scene_changed(s)} else if changes.lit_count > 0 {materials_lit(s, changes.lit[:changes.lit_count])}
-	// The alpha mode of a material decides how its instances are traced and drawn,
-	// and its program whether they move their vertices.
-	if changes.class {instances_classify(s);s.displaced_stale=true;s.tested_stale=true;s.geometry_dirty=true}
+materials_changed :: proc(r: ^Renderer, changes: Material_Changes) {
+	s := &r.scene
+	for at := changes.relight; at != 0; {
+		i := at - 1
+		next := &s.instance_lists[i][.Relight]
+		at, next^ = next^ - 1, 0
+		inst := &s.instances[i]
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN == 0 {
+			scene_changed_seen(s, inst.bounds_min.xyz, inst.bounds_max.xyz, LIGHT_CHANGE_REACH)
+		}
+	}
+	if changes.rows != 0 {
+		for light in s.lights {
+			if row, rect := light_emission_row(light); rect && int(row) < len(s.materials) && s.material_users[row].lit != 0 {
+				scene_changed_near(s, light.position_range.xyz, light.position_range.w)
+			}
+		}
+		for &record in s.batch.records {
+			if record.filled || !batch_drawable(r, &record) {continue}
+			desc := &record.desc
+			mesh := &s.meshes[desc.mesh]
+			material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
+			slots := desc.slot_materials
+			for &row in slots {if row > u32(len(s.materials)) {row = 0}}
+			for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+				row := instance_row(packed, material, slots[:min(int(mesh.slot_count), len(slots))])
+				if s.material_users[row].lit != 0 {
+					batch_changed_near(r, &record)
+					break
+				}
+			}
+		}
+		for at := changes.rows; at != 0; {
+			next := &s.material_users[at - 1].lit
+			at, next^ = next^ - 1, 0
+		}
+	}
+	if changes.class {
+		s.decals_stale, s.active_programs_dirty = true, true
+		for at := changes.reclassify; at != 0; {
+			i := at - 1
+			next := &s.instance_lists[i][.Reclassify]
+			at, next^ = next^ - 1, 0
+			instance_classify(s, i)
+		}
+		s.displaced_stale, s.tested_stale, s.geometry_dirty = true, true, true
+	}
 	// The rows of the batches take the classes of their materials, and the
 	// reach of their functions vertex, when they are built.
 	if changes.class || changes.reached {s.batch.built = false}
@@ -1052,10 +1132,9 @@ materials_texture_gone :: proc(r: ^Renderer, entry: u32) {
 		reads := program_names_texture(r, &seen, entry)
 		for texture in seen.textures {reads ||= texture == entry}
 		if !reads {continue}
-		if changes.lit_count < MATERIAL_LIT_ROWS {changes.lit[changes.lit_count] = u32(i)}
-		changes.lit_count += 1
+		material_mark(&r.scene, &changes, u32(i), true, false)
 	}
-	materials_changed(&r.scene, changes)
+	materials_changed(r, changes)
 }
 
 // Both lists have room for every instance. An edit can keep its slot even
@@ -1094,26 +1173,37 @@ instances_classify :: proc(s: ^Scene_State) {
 	s.active_programs_dirty = true
 	clear(&s.translucent)
 	clear(&s.writers)
-	for &inst, i in s.instances {
-		s.instance_lists[i] = {}
-		if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
-		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-		a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
-		instance_lists_set(s, u32(i), a)
-		flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
-		word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
-		mask_flags := tlas_mask_flags(ray_class(word, flags), a.tested, mesh.tested)
-		if flags != inst.meta.w || word != inst.meta.x || a.tested != inst.tested || mask_flags != s.hw_instances[i].mask_flags {
-			before := inst
-			inst.meta.x, inst.meta.w, inst.tested = word, flags, a.tested
-			// What its values made glass, or fade, the maps draw again where it is.
-			if !instance_shades_same(before, inst) {occluder_moved(s, u32(i), before, inst)}
-			s.hw_instances[i].mask_flags = mask_flags
-			s.instances_dirty = true
-			s.tlas_dirty = true
-		}
+	for _, i in s.instances {
+		s.instance_lists[i][.Writers], s.instance_lists[i][.Translucent] = 0, 0
+		instance_classify(s, u32(i))
 	}
 	overlay_count_update(s)
+}
+
+@(private = "file")
+instance_classify :: proc(s: ^Scene_State, i: u32) {
+	inst := &s.instances[i]
+	if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {return}
+	mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	a := instance_alpha(s, mesh, inst.meta.y, inst.material_values)
+	instance_lists_set(s, i, a)
+	flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
+	word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
+	mask_flags := tlas_mask_flags(ray_class(word, flags), a.tested, mesh.tested)
+	if flags != inst.meta.w || word != inst.meta.x || a.tested != inst.tested || mask_flags != s.hw_instances[i].mask_flags {
+		if (inst.meta.w ~ flags) & INSTANCE_FLAG_TRANSLUCENT != 0 && flags & INSTANCE_FLAG_HIDDEN == 0 {
+			for layer in s.overlays[i].entries[:s.overlays[i].count] {
+				if layer.enabled {s.overlay_count += 1 if flags & INSTANCE_FLAG_TRANSLUCENT == 0 else -1}
+			}
+		}
+		before := inst^
+		inst.meta.x, inst.meta.w, inst.tested = word, flags, a.tested
+		// What its values made glass, or fade, the maps draw again where it is.
+		if !instance_shades_same(before, inst^) {occluder_moved(s, i, before, inst^)}
+		s.hw_instances[i].mask_flags = mask_flags
+		instance_touch(s, i)
+		s.tlas_dirty = true
+	}
 }
 
 @(private)
@@ -2228,14 +2318,13 @@ tlas_settle :: proc(s: ^Scene_State) {
 // their indices. It touches each instance alone: no row of the material
 // table, no texture, no other instance. False, with nothing changed, when the
 // lists differ in length or name an instance that the set did not have.
-// Values that change how it is traced and drawn class every instance again.
+// A value that changes how it is traced or drawn reclassifies that instance.
 scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values: []Instance_Material_Values = nil) -> bool {
 	s := &r.scene
 	if len(descs) != len(tints) || len(descs) != len(emissions) || values != nil && len(descs) != len(values) {return false}
 	for desc in descs {
 		if int(desc) >= len(s.instances) {return false}
 	}
-	classify := false
 	for index, at in descs {
 		inst := &s.instances[index]
 		own := instance_own(s, inst.material_values)
@@ -2252,7 +2341,10 @@ scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values:
 		}
 		changes, _ := instance_own_give(r, inst, own, given)
 		if values != nil {
-			classify ||= instance_alpha(s, mesh, inst.meta.y, inst.material_values) != was
+			if instance_alpha(s, mesh, inst.meta.y, inst.material_values) != was {
+				s.decals_stale, s.active_programs_dirty = true, true
+				instance_classify(s, index)
+			}
 			// The pattern of its fade is in the maps of the shadows that hold it.
 			if fade != instance_values_fade(s, inst.material_values) {occluder_moved(s, u32(index), inst^, inst^)}
 		}
@@ -2261,7 +2353,6 @@ scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values:
 		instance_changed_near(s, inst, glowed || instance_material_values_glow(s, inst.material_values))
 		instance_touch(s, u32(index))
 	}
-	if classify {instances_classify(s)}
 	return true
 }
 
@@ -2703,8 +2794,15 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
     s:=&r.scene
     old:=len(s.instances)
     if int(first)>old || len(instances)>max(int)-int(first) {return false}
-    for desc in instances {
+    links,peak:=s.material_link_count,s.material_link_count
+    for desc,at in instances {
         if int(desc.mesh)>=len(s.meshes) || s.meshes[desc.mesh].vertex_count==0 {return false}
+        if i:=int(first)+at;i<old && s.instance_lists[i][.Materials]!=0 {
+            links-=int(s.meshes[s.instances[i].meta.x&INSTANCE_MESH_MASK].slot_count)
+            for layer in s.overlays[i].entries[:s.overlays[i].count] {if layer.enabled {links-=1}}
+        }
+        links+=int(s.meshes[desc.mesh].slot_count)+min(int(desc.overlays.count),OVERLAY_CAPACITY)
+        peak=max(peak,links)
         if desc.pose!=0 {
             p:=pose_get(s,desc.pose)
             if p==nil || p.source!=desc.mesh {return false}
@@ -2715,7 +2813,8 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
     end:=int(first)+len(instances)
     if len(instances)==0 && (!truncate || end==old) {return true}
     spatial,classification,ray_properties:bool
-    if end>old && !instances_reserve(s,end) {
+    if end>old && !instances_reserve(s,end) || peak>int(max(u32)) ||
+       peak>cap(s.material_links) && reserve(&s.material_links,peak+peak/2)!=nil {
         set_error(r,"scene of %d instances: out of memory",end)
         return false
     }
@@ -2730,7 +2829,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         before:Gpu_Instance
         before_pose:Pose_Handle
         layers:Instance_Overlays
-        glowed:bool
+        glowed,replaced:bool
         if int(index)<old {
             inst:=s.instances[index]
             before=inst
@@ -2743,7 +2842,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
                 given=instance_given(inst)
             } else {
                 // Another instance keeps nothing of what this one held: without room for its own it shows its mesh as it is.
-                identities=true
+                identities,replaced=true,true
                 instance_material_values_release(s,&s.instances[index])
             }
             instance_unlink(s,index)
@@ -2751,6 +2850,13 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
         // Only an instance past the old ones takes room, and it was reserved.
         changes,wrote:=instance_write(r,index,desc,previous,given)
         if !wrote {written=false;break}
+        after:=&s.instances[index]
+        if int(index)>=old || replaced || .Slots in changes || layers!=s.overlays[index] ||
+           before.meta.y!=after.meta.y || (before.meta.x~after.meta.x)&INSTANCE_MESH_MASK!=0 ||
+           s.instance_lists[index][.Materials]==0 {
+            material_users_unlink(s,index)
+            material_users_link(s,index)
+        }
         // What it held in the pool is written over or gone: what it showed is in `changes`.
         before.material_values=s.instances[index].material_values
         if int(index)<old && before==s.instances[index] && changes=={} && layers==s.overlays[index] {continue}
@@ -2783,6 +2889,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
             if pose_displaced(s,s.instance_pose[index]) {s.displaced_stale=true}
             if s.instances[index].meta.x&INSTANCE_VIEWMODEL!=0 {viewmodel_keep(s,u32(index),false)}
             instance_unlink(s,u32(index))
+            material_users_unlink(s,u32(index))
             instance_lists_set(s,u32(index),{})
             instance_material_values_release(s,&s.instances[index])
         }
@@ -3251,10 +3358,7 @@ instance_tables_room :: proc(r: ^Renderer, preparing: bool) -> bool {
 ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	s := &r.scene
 	d := r.device
-	if len(s.materials) == 0 {
-		changes := materials_grow(r, 1) or_return
-		materials_changed(s, changes)
-	}
+	if !materials_grow(r, 1) {return false}
 	if len(s.materials) > s.material_capacity || s.material_buffer == 0 {
 		capacity := max(len(s.materials) + len(s.materials) / 2, 32)
 		if s.material_buffer != 0 {rhi.buffer_destroy(d, s.material_buffer)}
@@ -3601,6 +3705,8 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.instance_keys)
 	delete(s.displaced)
 	delete(s.material_versions)
+	delete(s.material_users)
+	delete(s.material_links)
 	delete(s.tlas_nodes)
 	delete(s.tlas_refs)
 	delete(s.tlas_items)

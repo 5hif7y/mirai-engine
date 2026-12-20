@@ -267,6 +267,70 @@ material_rows_go_to_the_gpu_alone_and_only_when_their_values_change :: proc(t:^t
 }
 
 @(test)
+material_edits_follow_slots_overlays_and_batches_only_where_they_are_drawn :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	if !testing.expect(t, scene_init(r)) {return}
+	defer scene_destroy(r)
+	s := &r.scene
+	vertices, indices := edit_grid(4, 2)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+	if !testing.expect(t, ok) {return}
+	mats: [24]Material_Desc
+	for &m in mats {m = DEFAULT_MATERIAL}
+	if !testing.expect(t, materials_set(r, mats[:])) {return}
+	a := Instance_Desc{object_id = 1, mesh = mesh, transform = Mat4(1), material = 3}
+	a.slot_materials[0] = 5 // row 4, overriding row 3
+	a.overlays = {count = 1, entries = {0 = {enabled = true, material = 5}}}
+	b := Instance_Desc{object_id = 2, mesh = mesh, transform = Mat4(1), hidden = true}
+	b.transform[0, 3] = 42
+	if !testing.expect(t, scene_update(r, 0, {a, b})) {return}
+	// The same user of several changes is woken once. Unused rows do not
+	// expand the change, even with more than sixteen edits together.
+	s.changes = {}
+	for &m in mats {m.roughness = 0.32}
+	testing.expect(t, materials_set(r, mats[:]))
+	testing.expect(t, !s.changes.all && s.changes.count == 1 && abs(s.changes.spheres[0].x) < 0.001)
+	check :: proc(t: ^testing.T, r: ^Renderer, mats: []Material_Desc, row: u32, count: int) {
+		r.scene.changes = {}
+		mats[row - 1].roughness += 0.01
+		testing.expect(t, materials_update(r, mats, {row}))
+		testing.expect(t, !r.scene.changes.all)
+		testing.expect_value(t, int(r.scene.changes.count), count)
+	}
+	for row in u32(1) ..= 5 {check(t, r, mats[:], row, 1 if row >= 3 else 0)}
+	mats[2].alpha_mode = .Blend
+	s.instances_dirty = false
+	testing.expect(t, materials_update(r, mats[:], {3}))
+	testing.expect(t, !s.instances_dirty && len(s.translucent) == 1 && s.overlay_count == 0)
+	mats[2].alpha_mode = .Opaque
+	testing.expect(t, materials_update(r, mats[:], {3}))
+	testing.expect(t, len(s.translucent) == 0 && s.overlay_count == 1)
+
+	a.object_id, a.slot_materials, a.overlays = 3, {}, {}
+	b.hidden = false
+	testing.expect(t, scene_update(r, 0, {a, b}))
+	check(t, r, mats[:], 3, 1)
+	check(t, r, mats[:], 4, 0)
+	check(t, r, mats[:], 5, 0)
+	check(t, r, mats[:], 1, 1)
+	testing.expect(t, abs(s.changes.spheres[0].x - 42) < 0.001)
+	testing.expect(t, scene_update(r, 1, nil, true))
+	check(t, r, mats[:], 1, 0)
+	testing.expect(t, scene_update(r, 1, {b}))
+	check(t, r, mats[:], 1, 1)
+	_, problem := batch_set(r, 0, 0, {mesh = mesh, material = 6, flags = {.Ray_Visible}}, {batch_instance({10, 0, 0}, 1, 1)})
+	if !testing.expect_value(t, problem, "") {return}
+	check(t, r, mats[:], 6, 1)
+	testing.expect(t, mesh_remove(r, mesh))
+	for row in u32(1) ..= 6 {check(t, r, mats[:], row, 0)}
+	testing.expect_value(t, s.material_link_count, 0)
+}
+
+@(test)
 scene_set_changes_the_light_only_around_what_comes_goes_or_changes :: proc(t:^testing.T) {
     r:=new(Renderer);defer free(r)
     r.allocator=context.allocator

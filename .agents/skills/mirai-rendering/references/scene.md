@@ -57,7 +57,7 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
 | `scene_update(r, first, instances, truncate)` | Replaces/appends/truncates; matching `(object_id, copy_owner, copy_variant)` keeps motion, extension state, and pool block. Settles TLAS once; wakes GI up to 8 m. |
 | `scene_light_update` / `scene_light_remove` | Adds/replaces/swap-removes light; settles units, blackout, and [light tree](lights.md#light-tree) once. |
 | `scene_set_environment` | Updates sun, sky, background, and light units without rebuilding TLAS. |
-| `materials_set` / `materials_update` | Row `n` <- `mats[n - 1]`; uploads dirty ranges; reclassifies only on class change; wakes GI only on lit fields (`materials_lit`). |
+| `materials_set` / `materials_update` | Row `n` <- `mats[n - 1]`; uploads dirty ranges. Reverse links from rows to instance slots and overlays queue each user once for classification or a local GI update (`material_mark`). Batches use their bounds. |
 
 ## Visual instances
 

@@ -87,6 +87,9 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 	s.decals_stale = true
 	clear(&s.instances)
 	clear(&s.instance_lists)
+	clear(&s.material_links)
+	s.material_free, s.material_link_count = 0, 0
+	for &users in s.material_users {users = {}}
 	clear(&s.viewmodel_instances)
 	clear(&s.instance_next)
 	clear(&s.instance_prev)
@@ -141,6 +144,7 @@ mesh_release :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 			inst.meta.w &~= INSTANCE_FLAG_COLLAPSED
 			s.hw_instances[index].mask_flags = 0
 			s.overlays[index] = {}
+			material_users_unlink(s, u32(index))
 			instance_lists_set(s, u32(index), {})
 			instance_touch(s, u32(index))
 			s.active_programs_dirty = true
@@ -198,6 +202,7 @@ mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 		inst.meta.w &~= INSTANCE_FLAG_COLLAPSED
 		s.hw_instances[index].mask_flags = 0
 		s.overlays[index] = {}
+		material_users_unlink(s, u32(index))
 		instance_lists_set(s, u32(index), {})
 		instance_touch(s, u32(index))
 		s.active_programs_dirty = true

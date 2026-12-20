@@ -170,7 +170,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 			if t.glass_materials {active += {layer[6]}}
 		}
 		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
-		if t.glass_count > 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
+		if t.glass_count > 0 || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
 	if postprocess_active(p, false) || .Image_Next in r.node_uses {active += {.Post_Hdr, .Post_Hdr_2}}
 	if postprocess_active(p, true) {active += {.Post_Ldr, .Post_Ldr_2}}

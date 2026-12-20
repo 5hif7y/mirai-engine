@@ -232,7 +232,6 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 // the depth pyramid of this frame show (cluster_draws.odin), from entry.draw.
 @(private)
 translucent_draws_record :: proc(p: ^Pass) -> bool {
-	if p.translucent_drawn {return true}
 	s := &p.r.scene
 	if len(p.translucent) == 0 {return false}
 	// A draw for each blended program, of which an entry has no more than slots.
@@ -247,7 +246,6 @@ translucent_draws_record :: proc(p: ^Pass) -> bool {
 	first, ok := cluster_draws_record(p, rows, .Blended, true)
 	if !ok {return false}
 	for &entry in p.translucent {entry.draw += first}
-	p.translucent_drawn = true
 	return true
 }
 
@@ -359,7 +357,11 @@ glass_can_exit :: proc "contextless" (p: ^Pass) -> bool {
 glass_layers :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "glass layers")
-	if !translucent_draws_record(p) {return}
+	if !translucent_draws_record(p) {
+		// While the lists grow, no stage may sample unwritten layers.
+		p.draw_glass, p.draw_forward = false, false
+		return
+	}
 	for k in 0 ..< p.glass_layers {
 		layer := t.glass[k]
 		nearer := t.glass[k - 1].depth if k > 0 else r.dummy_texture
@@ -396,12 +398,12 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	// for glass points, even when it records no draws of its own.
 	light_grid_record(r, cmd)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
-	if !translucent_draws_record(p) {return}
+	if !p.draw_glass && !translucent_draws_record(p) {return}
 	#assert((RUN_COMMANDS * asset.MESH_MAX_SLOTS + 1) * 3 <= rhi.MAX_RENDER_PASS_COMMANDS)
 	pass := rhi.Render_Pass_Desc{color_count = 3, name = "translucent forward", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.display, load = .Load, store = .Store}
 	pass.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
-	pass.colors[2] = {texture = t.composition, load = .Load, store = .Store}
+	pass.colors[2] = {texture = t.composition, load = .Load if p.composed else .Clear, store = .Store}
 	pass.depth = {texture = t.depth, load = .Load, store = .Store}
 	Params :: struct {
 		light_budget, near_layer, far_layer, overflow: u32,
@@ -438,8 +440,8 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	behind := near_layer != 0
 	cluster_draws_bind(r, cmd)
 	rhi.cmd_begin_render_pass(cmd, &pass)
-	pass.colors[1].load = .Load
-	p.blended = true
+	pass.colors[1].load, pass.colors[2].load = .Load, .Load
+	p.blended, p.composed = true, true
 	commands := 0
 	run: Translucent_Run
 	for entry, k in p.translucent {
@@ -487,6 +489,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	layers := p.glass_layers
 	translucent_forward(p, t.glass[layers - 1].depth, 0, true)
+	if !p.composed {set_error(r, "glass overflow: %s", rhi.device_error(r.device)); return false}
 
 	rhi.cmd_timestamp(cmd, "glass")
 	params := glass_params(p)

@@ -94,13 +94,13 @@ Pass :: struct {
 	draw, draw_forward, draw_glass, draw_overlays: bool, // draw_glass: the glass layers, of glass and lit blends (translucent_in_layers)
 	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
-	translucent_drawn: bool,    // their draws are written (translucent_draws_record, Translucent.draw)
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
 	glass_material_layers: bool,
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
 	glass_layers: int,          // the layers of glass it draws
 	blend:   bool,       // the view runs the Blend stage of extensions
 	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
+	composed: bool,      // this view wrote Composition in a translucent pass
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
 	media_fields: Media_Fields, // offered in Gbuffer and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
@@ -2218,13 +2218,11 @@ pass_composite :: proc(p: ^Pass) {
 // has behind, and in front of it over the lit glass (pass_transparent).
 @(private)
 lit_run :: proc(p: ^Pass) {
-	if !p.draw_glass || !stage_asked(p.r, .Lit) {
-		stage_run(p, .Lit)
-		return
+	if p.draw_glass && stage_asked(p.r, .Lit) {
+		glass_layers(p)
+		p.glass_layered = p.draw_glass
 	}
-	glass_layers(p)
-	p.glass_layered = true
-	side_run(p, .Lit, .Behind)
+	if p.glass_layered {side_run(p, .Lit, .Behind)} else {stage_run(p, .Lit)}
 }
 
 // What is drawn over the lit opaque scene: overlays, glass and the Blend
@@ -2233,11 +2231,10 @@ lit_run :: proc(p: ^Pass) {
 // Lit stage in front of the glass and what the solid the camera is in takes.
 @(private)
 pass_transparent :: proc(p: ^Pass) -> bool {
-	if p.t.composition != 0 {clear_textures(p.cmd, p.t.composition)}
 	if p.draw_overlays {overlay_pass(p)}
 	distortion_targets_settle(p.r, p.t)
+	if p.draw_glass && !p.glass_layered {glass_layers(p)}
 	if p.draw_glass {
-		if !p.glass_layered {glass_layers(p)}
 		if p.blend {side_run(p, .Blend, .Behind)}
 		if !glass_shade(p) {return false}
 		if p.glass_layered {side_run(p, .Lit, .Front)}
@@ -2249,6 +2246,7 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 		translucent_forward(p, 0, 0)
 		if p.blend {side_run(p, .Blend, .All)}
 	}
+	if !p.composed && .Composition in p.plan.custom_uses {clear_textures(p.cmd, p.t.composition)}
 	p.t.distorted = p.distortion_drawn
 	if p.r.node_count > 0 && !view_inspected(p.inspection) {stage_run(p, .Blended)}
 	if p.plan.resolve_inputs != {} {temporal_inputs(p)}
@@ -2289,7 +2287,7 @@ temporal_inputs :: proc(p: ^Pass) {
 	}
 	if .Reactive not_in uses {return}
 	marks := .Direct in p.plan.stages && t.direct_marks != 0
-	combine := .Composition not_in uses && t.composition != 0
+	combine := .Composition not_in uses && p.composed
 	if !marks && !combine {return}
 	rhi.cmd_timestamp(cmd, "temporal mask")
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = "temporal mask", area = {t.width, t.height}}
@@ -2317,9 +2315,8 @@ pass_taa :: proc(p: ^Pass, spatial := false) {
 	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, glass, composed, pad: u32}
 	// Of the Direct stage of this frame: a custom pass in its place leaves none.
 	marks := .Direct in p.plan.stages && t.direct_marks != 0
-	glass := .Transparency in p.plan.stages && p.draw_glass
 	params := Params{history_valid = 1 if t.taa_valid else 0, feedback = 0.1, clip_gamma = 1.25, reactive = 1 if p.blended else 0, shadows = 1 if marks else 0}
-	params.glass, params.composed = u32(glass), u32(t.composition != 0)
+	params.glass, params.composed = u32(p.draw_glass), u32(p.composed)
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Taa])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)
@@ -2332,8 +2329,8 @@ pass_taa :: proc(p: ^Pass, spatial := false) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, r.dummy_texture if spatial else t.taa_frames[p.previous])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.taa_frames[0 if spatial else p.current])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.direct_marks if marks else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, texture_or_dummy(r, t.composition))
-	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[0].depth if glass else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.composition if p.composed else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[0].depth if p.draw_glass else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.resolved_width, 8), groups(t.resolved_height, 8))
 	p.shown = output
 	t.taa_valid = !spatial

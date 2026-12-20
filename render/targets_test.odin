@@ -79,6 +79,27 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+forward_coverage_keeps_the_heap_when_the_draw_leaves_sight :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	buffer: [512]u8
+	plan: Render_Plan
+	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
+	if !testing.expect(t, ok, error) {return}
+	targets: Targets
+	p := glass_pass(r, &targets, &plan, {})
+	testing.expect(t, transient_key(&p).lives[.Composition].first < 0)
+	p.draw_forward = true
+	key := transient_key(&p)
+	testing.expect(t, key.lives[.Composition].first >= 0 && key.lives[.Glass_Depth].first < 0)
+	targets.composition, p.draw_forward = 1, false
+	testing.expect(t, transient_key(&p) == key)
+	targets.composition = 0
+	plan.custom_uses += {.Composition}
+	testing.expect(t, transient_key(&p) == key)
+}
+
 // Placed by lifetime, two targets live at once never share a byte, every
 // offset keeps its alignment and the heap holds no more than all of them.
 // With glass the heap of a view at 67% of 1440x900 holds less than the heap

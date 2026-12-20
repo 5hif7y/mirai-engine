@@ -1340,6 +1340,13 @@ glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
 				testing.expectf(t, !ok && strings.has_prefix(r.error, c.error), "%v without %v: %q", c.stage, c.without, r.error)
 			}
 		}
+		if c.stage == .Resolve && c.without == .Composition {
+			// With no visible glass the retained texture is neither cleared nor read.
+			away := camera
+			away.forward = -away.forward
+			testing.expect(t, fixture_frame(&f, {camera = away}), r.error)
+			testing.expect(t, r.targets.composition != 0, "the heap kept its coverage target")
+		}
 		pass^ = kept
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
@@ -1402,6 +1409,17 @@ temporal_inputs_follow_the_dominant_surface_through_glass :: proc(t: ^testing.T)
 	if !fixture_init(t, &f, W, H, glass_settings()) {return}
 	defer fixture_destroy(&f)
 	r, d := f.renderer, f.device
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	// A Lit writer has already initialized Reactive when coverage starts.
+	mark :: proc(s: ^Stage_Pass, user: rawptr) {
+		if s.glass != .Behind || !pass_resource(s, 0, .Reactive) {return}
+		pass := rhi.Render_Pass_Desc{color_count = 1, name = "reactive test"}
+		pass.colors[0] = {texture = s.pass.t.reactive, load = .Clear, store = .Store, clear = {1, 0, 0, 0}}
+		rhi.cmd_begin_render_pass(s.pass.cmd, &pass)
+		rhi.cmd_end_render_pass(s.pass.cmd)
+		pass_timestamp(s, "after reactive")
+	}
 	shader := pass_shader()
 	pipeline := rhi.pipeline_create_compute(d, {shader = &shader, name = "temporal inputs"})
 	if !testing.expect(t, pipeline != 0, rhi.device_error(d)) {return}
@@ -1451,9 +1469,23 @@ temporal_inputs_follow_the_dominant_surface_through_glass :: proc(t: ^testing.T)
 			if !testing.expect(t, scene_update(r, 0, layers[:count], true), r.error) {return}
 			handle, reason := renderer_resolve(r, desc)
 			if !testing.expect(t, handle != 0, reason) {return}
+			if step == 2 {
+				testing.expect(t, frame_node(r, {stage = .Lit, name = "mark", record = mark,
+				                              uses = {{resource = .Reactive, access = .Write}}}), r.error)
+			}
 			if !testing.expect(t, fixture_frame(&f, {camera = camera, camera_cut = cut}), r.error) {return}
 			testing.expect_value(t, state.history, !cut)
 			if step != 2 && count != 1 {continue}
+			if step == 2 && rhi.device_info(d).features.timestamps {
+				timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+				found := false
+				for timing in timings {
+					if timing.name != "after reactive" {continue}
+					found = true
+					testing.expect_value(t, timing.commands.render_passes, u32(0))
+				}
+				testing.expect(t, measured && found, "no standalone pass before overflow")
+			}
 			rhi.device_wait_idle(d)
 			v := &r.main.targets
 			ok := golden_read_texture(d, v.depth, mem.slice_data_cast([]u8, depth[:]))
@@ -1465,6 +1497,9 @@ temporal_inputs_follow_the_dominant_surface_through_glass :: proc(t: ^testing.T)
 				testing.expect_value(t, coverage[centre], [2]u8{})
 				continue
 			}
+			reactive: [W * H]u8
+			testing.expect(t, golden_read_texture(d, v.reactive, reactive[:]), rhi.device_error(d))
+			testing.expect_value(t, reactive[centre], u8(255))
 			z := proj[2, 3] / (depth[centre] + proj[2, 2])
 			surface := sample.material == 1
 			ratio := f32(0.4) if surface else f32(1)

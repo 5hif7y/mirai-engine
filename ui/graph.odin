@@ -170,8 +170,8 @@ graph_from_screen :: proc "contextless" (v:^Graph_View,rect:Rect,p:[2]f32) -> [2
 
 // The scale and pan that show the whole graph in rect. readable keeps the
 // scale at GRAPH_READABLE or more, and then shows the focus, or else where a
-// layered graph starts (its first layer, at the top or the left edge), or
-// the middle of a free one.
+// layered graph starts (the root of its first layer, at the top or the left
+// edge), or the middle of a free one.
 graph_view_fit :: proc(g:^Graph,v:^Graph_View,rect:Rect,readable:bool) {
     bounds,ok:=graph_bounds(g,true)
     if !ok {v.scale,v.pan=1,{};return}
@@ -185,13 +185,17 @@ graph_view_fit :: proc(g:^Graph,v:^Graph_View,rect:Rect,readable:bool) {
         case v.focus>0 && v.focus<=len(g.nodes):
             middle=g.nodes[v.focus-1].goal
         case v.layout!=.Free:
-            // Across, the middle of the first layer; along, its start at the edge.
-            sum,count:f32
+            // Across, the node of the first layer with the most edges out: the
+            // root of a call graph; along, the start of that layer at the edge.
             axis:=1 if v.layout==.Vertical else 0
-            for node in g.nodes {
-                if node.layer==0 {sum+=node.goal[1-axis];count+=1}
+            root,most:=-1,-1
+            for node,i in g.nodes {
+                if node.layer!=0 {continue}
+                out:=0
+                for e in g.edges {if e.from==i && e.to!=i {out+=1}}
+                if out>most {root,most=i,out}
             }
-            if count>0 {middle[1-axis]=sum/count}
+            if root>=0 {middle[1-axis]=g.nodes[root].goal[1-axis]}
             if axis==1 {middle.y=bounds.y+min(half.y,bounds.h*0.5)} else {middle.x=bounds.x+min(half.x,bounds.w*0.5)}
         }
     }

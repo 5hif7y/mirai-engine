@@ -370,9 +370,10 @@ the_wheel_over_a_graph_in_a_scroll_area_zooms_it_and_leaves_the_area_still :: pr
 
 @(test)
 a_graph_too_big_to_read_whole_first_shows_where_its_layers_start :: proc(t:^testing.T) {
-    // One node calling forty: in a column of 600 the forty cannot be read whole.
+    // One node calling forty, and ten more nodes alone: the forty cannot be read whole,
+    // and the root, not the middle of the first layer, shows.
     for layout in ([2]Graph_Layout{.Vertical,.Horizontal}) {
-        nodes:[41]Graph_Node
+        nodes:[51]Graph_Node
         edges:[40]Graph_Edge
         for i in 0..<40 {edges[i]={from=0,to=i+1}}
         g:=test_graph(nodes[:],edges[:])

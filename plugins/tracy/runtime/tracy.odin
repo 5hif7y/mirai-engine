@@ -5,6 +5,7 @@ import "core:log"
 import "core:os"
 import "core:slice"
 import "core:strconv"
+import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
 import erender "mirai:engine/render"
@@ -32,6 +33,7 @@ Tracy :: struct {
 	threads:  []Tracy_Thread,
 	read:     []base.Profile_Zone, // what one read of a ring brings
 	events:   []Zone_Event,
+	located:  int, // sources of the client looked up among the loop functions
 }
 
 Tracy_Thread :: struct {
@@ -61,6 +63,24 @@ tracy_frame :: proc(t:^Tracy,app:^host.App) {
 		count,next,_:=host.profile_read(app,index,thread.cursor,t.read)
 		thread.cursor=next
 		tracy_cpu_send(t,&thread,u32(index+1),t.read[:count],epoch)
+	}
+	if app.info!=nil {tracy_sources_locate(t,app.info.steps)}
+}
+
+// The zones of the loop functions say where their code is: each source the
+// client registered since the last frame, named as a step, takes its file
+// and line (core.Step_Info), which the server asks for with its location.
+tracy_sources_locate :: proc(t:^Tracy,steps:[]core.Step_Info) {
+	client:=&t.profiler.client
+	for t.located<client.source_count {
+		entry:=client.sources[t.located]
+		t.located+=1
+		for step in steps {
+			if step.name==entry.name && step.file!="" {
+				tracy_client_locate_source(client,entry.id,step.file,step.line)
+				break
+			}
+		}
 	}
 }
 

@@ -90,6 +90,7 @@ GRAPH_READABLE :: f32(0.6) // the first view of a big graph zooms out no further
 GRAPH_PAD :: f32(8)        // inside a node, around its text
 GRAPH_BAND :: f32(4)
 GRAPH_NODE_WIDE :: f32(300) // a longer label ends in an ellipsis
+GRAPH_LABELS_ALL :: 24     // edges past which only those of the hovered node say their label
 GRAPH_EASE :: f32(14)      // of the move of a node to its place, per second
 
 // Once the nodes or the edges change: they are measured and laid out again.
@@ -167,8 +168,10 @@ graph_animate :: proc(g:^Graph,v:^Graph_View,dt:f32) {
 graph_to_screen :: proc "contextless" (v:^Graph_View,rect:Rect,p:[2]f32) -> [2]f32 {return rect_center(rect)+v.pan+p*v.scale}
 graph_from_screen :: proc "contextless" (v:^Graph_View,rect:Rect,p:[2]f32) -> [2]f32 {return (p-rect_center(rect)-v.pan)/v.scale}
 
-// The scale and pan that show the whole graph in rect; readable keeps the
-// scale at GRAPH_READABLE or more, centered on the focus or the middle.
+// The scale and pan that show the whole graph in rect. readable keeps the
+// scale at GRAPH_READABLE or more, and then shows the focus, or else where a
+// layered graph starts (its first layer, at the top or the left edge), or
+// the middle of a free one.
 graph_view_fit :: proc(g:^Graph,v:^Graph_View,rect:Rect,readable:bool) {
     bounds,ok:=graph_bounds(g,true)
     if !ok {v.scale,v.pan=1,{};return}
@@ -177,7 +180,20 @@ graph_view_fit :: proc(g:^Graph,v:^Graph_View,rect:Rect,readable:bool) {
     middle:=rect_center(bounds)
     if readable && fit<GRAPH_READABLE {
         v.scale=GRAPH_READABLE
-        if v.focus>0 && v.focus<=len(g.nodes) {middle=g.nodes[v.focus-1].goal}
+        half:=[2]f32{rect.w,rect.h}*0.5/v.scale-12
+        switch {
+        case v.focus>0 && v.focus<=len(g.nodes):
+            middle=g.nodes[v.focus-1].goal
+        case v.layout!=.Free:
+            // Across, the middle of the first layer; along, its start at the edge.
+            sum,count:f32
+            axis:=1 if v.layout==.Vertical else 0
+            for node in g.nodes {
+                if node.layer==0 {sum+=node.goal[1-axis];count+=1}
+            }
+            if count>0 {middle[1-axis]=sum/count}
+            if axis==1 {middle.y=bounds.y+min(half.y,bounds.h*0.5)} else {middle.x=bounds.x+min(half.x,bounds.w*0.5)}
+        }
     }
     v.pan=-middle*v.scale
 }
@@ -281,7 +297,9 @@ graph_draw :: proc(ctx:^Context,r:Rect,g:^Graph,v:^Graph_View) {
         color:=e.color if e.color[3]>0 else color_alpha(muted,200)
         if lighting && !lit {color=color_alpha(color,u8(f32(color[3])*0.3))}
         width:=(e.width if e.width>0 else 1.4)*max(v.scale,0.5)*(1.6 if lit else 1)
-        graph_edge_draw(ctx,g,v,r,e,width,color,readable && (lit || !lighting),size)
+        // Labels of every edge while they are few, else of those of the hovered node.
+        labeled:=readable && (lit || !lighting && len(g.edges)<=GRAPH_LABELS_ALL)
+        graph_edge_draw(ctx,g,v,r,e,width,color,labeled,size)
     }
     for &node,i in g.nodes {
         graph_node_draw(ctx,v,r,&node,i,size,readable,lighting)

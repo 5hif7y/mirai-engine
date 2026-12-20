@@ -367,3 +367,43 @@ the_wheel_over_a_graph_in_a_scroll_area_zooms_it_and_leaves_the_area_still :: pr
     testing.expectf(t,s.offset.y!=0,"the area scrolls: %v",s.offset)
     testing.expect(t,s.view.scale==scale)
 }
+
+@(test)
+a_graph_too_big_to_read_whole_first_shows_where_its_layers_start :: proc(t:^testing.T) {
+    // One node calling forty: in a column of 600 the forty cannot be read whole.
+    for layout in ([2]Graph_Layout{.Vertical,.Horizontal}) {
+        nodes:[41]Graph_Node
+        edges:[40]Graph_Edge
+        for i in 0..<40 {edges[i]={from=0,to=i+1}}
+        g:=test_graph(nodes[:],edges[:])
+        graph_arrange_layers(&g,layout==.Vertical)
+        v:=Graph_View{layout=layout}
+        rect:=Rect{0,0,600,400}
+        graph_view_fit(&g,&v,rect,true)
+        testing.expect_value(t,v.scale,GRAPH_READABLE)
+        root:=graph_to_screen(&v,rect,nodes[0].goal)
+        testing.expectf(t,rect_contains(rect,root),"%v: the node the layers start at shows, at %v",layout,root)
+        // All of it, and the layer after it, along: the graph is short that way.
+        first:=graph_to_screen(&v,rect,nodes[0].goal-nodes[0].size*0.5)
+        next:=graph_to_screen(&v,rect,nodes[20].goal+nodes[20].size*0.5)
+        testing.expect(t,rect_contains(rect,first) && (next.y<=400 if layout==.Vertical else next.x<=600))
+        // Fit shows all of it.
+        graph_view_fit(&g,&v,rect,false)
+        testing.expect(t,v.scale<GRAPH_READABLE)
+    }
+}
+
+@(test)
+a_graph_too_long_to_read_whole_starts_at_its_first_layer :: proc(t:^testing.T) {
+    // A chain of thirty: down a column of 400 its start shows at the top.
+    nodes:[30]Graph_Node
+    edges:[29]Graph_Edge
+    for i in 0..<29 {edges[i]={from=i,to=i+1}}
+    g:=test_graph(nodes[:],edges[:])
+    graph_arrange_layers(&g,true)
+    v:=Graph_View{layout=.Vertical}
+    rect:=Rect{0,0,600,400}
+    graph_view_fit(&g,&v,rect,true)
+    top:=graph_to_screen(&v,rect,nodes[0].goal-nodes[0].size*0.5)
+    testing.expectf(t,top.y>=0 && top.y<=24,"the first node at the top: %v",top)
+}

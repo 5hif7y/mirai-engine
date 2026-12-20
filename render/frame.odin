@@ -232,6 +232,11 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 pass_lets_through :: proc "contextless" (p: ^Pass) -> bool {return .Layers in p.gbuffer || .Transmission in p.gbuffer}
 
 @(private)
+pass_coat_only :: proc "contextless" (p: ^Pass) -> bool {
+	return p.nested_count == 0 && .Layers in p.gbuffer && .Beyond_Coat not_in p.gbuffer
+}
+
+@(private)
 Gbuffer_Layout :: enum u8 {Plain, Reflectance, Layers, Compact}
 
 @(private)
@@ -2029,6 +2034,9 @@ pass_direct_pixels :: proc(p: ^Pass) {
 	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_FILTER_COMP_UNLAYERED}
 	rhi.cmd_timestamp(cmd, "shade" if p.shade else "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED})
+	if p.shade && p.gathered && shade_from_lists(&p.frame, len(s.lights), s.light_grid.words) {
+		filter += {DIRECT_FILTER_COMP_COMPACT}
+	}
 	// A nested view can see lights outside the main frustum.
 	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
 		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
@@ -2043,11 +2051,12 @@ pass_direct_pixels :: proc(p: ^Pass) {
 		constants := filter
 		simple := classify && batch == 0
 		if simple {constants += {DIRECT_FILTER_COMP_UNLAYERED}}
+		if !simple && pass_coat_only(p) {constants += {DIRECT_FILTER_COMP_COAT}}
 		// Shade has no scatter target. Only the split filter specializes this constant.
 		if !p.shade && (simple || .Subsurface not_in p.gbuffer) {constants += {DIRECT_FILTER_COMP_UNSCATTERED}}
 		offset := u32(DIRECT_TILES_SIMPLE if batch == 0 else DIRECT_TILES_LAYERED)
 		pixels.batch = offset if classify else 0
-		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Shade if p.shade else .Direct_Filter, constants, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL})^)
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Shade if p.shade else .Direct_Filter, constants, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_COMPACT, DIRECT_FILTER_COMP_COAT})^)
 		set_params(cmd, &pixels)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -2162,9 +2171,10 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_timestamp(cmd, "contact")
 	constants := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
 	if !through {constants += {CONTACT_COMP_UNLAYERED}}
+	if pass_coat_only(p) {constants += {CONTACT_COMP_COAT}}
 	// Without its rays a point sees less, so the screen search waits for its
 	// own pipeline: a stand-in with rays would cost what they do meanwhile.
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_UNLAYERED})^)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_UNLAYERED, CONTACT_COMP_COAT})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

@@ -11,6 +11,9 @@
 // no_local: no shadowed local light reaches the view. Shadowless lights
 // still illuminate both sides, and extensions may supply their own light.
 //! constant no_local MIRAI_NO_LOCAL_LIGHTS
+// The contact points hold indirect light and all lamps fit a single list.
+//! constant compact MIRAI_SHADE_COMPACT
+//! constant coat MIRAI_GBUFFER_COAT
 // The last pass of the direct light of a view (direct_samples.slang): each
 // pixel takes what its points hold (direct_points.comp, direct_spread.comp),
 // with a point for each 2x2 pixels from the four around it of its surface.
@@ -199,7 +202,7 @@ float3 filter_light(Pixel pixel, Shading s, float3 normal, float3 open, float pa
 #ifndef MIRAI_SHADE
             if (walk == 1u) lit = shading_lambert(s);
 #endif
-            float3 listed = grid_lights_lighting(lit, known, list);
+            float3 listed = grid_lights_lighting(lit, known, list, LIGHT_SHARE_ALL, MIRAI_SHADE_COMPACT);
             if (walk == 1u) lambert += listed;
             else light += listed;
         }
@@ -248,7 +251,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     Pixel pixel = pixel_at(p, uv, depth);
     Gbuffer_Pixel g = gbuffer_read(p);
-    bool gathered = params.gathered != 0u;
+    bool gathered = MIRAI_SHADE_COMPACT || params.gathered != 0u;
     Light_Points points = light_points(p, pixel.position, g, depth, int(max(params.scale, 1u)), gathered);
     Shading s = gbuffer_shading(g, pixel);
     float sun = points.sun;

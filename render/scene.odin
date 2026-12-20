@@ -88,7 +88,7 @@ Instance_Desc :: struct {
 // Aggregate once over the opaque slots, then union the sets the camera sees.
 // A program writing layers requires an attachment. A coat, fuzz or anisotropy
 // uses words beyond the first one of gbuffer_layers_pack.
-Gbuffer_Need :: enum u8 {Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide}
+Gbuffer_Need :: enum u8 {Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat}
 Gbuffer_Needs :: bit_set[Gbuffer_Need;u8]
 
 // An instance whose materials need more of the G-buffer than base color and metallic.
@@ -1249,6 +1249,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 if .Subsurface in lit {a.needs+={.Subsurface}}
                 if lit!={} && values.program_id!=0 && values.program_id<POINTS_PROGRAM_CAPACITY {a.needs+={.Program_Layers}}
                 if lit-{.Diffuse_Transmission,.Subsurface,.Stylized}!={} {a.needs+={.Wide}}
+                if lit-{.Coat}!={} {a.needs+={.Beyond_Coat}}
             }
         }
         if m != .Opaque || faded {a.tested |= 1 << u32(k)}

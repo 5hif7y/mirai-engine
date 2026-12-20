@@ -183,6 +183,9 @@ Texture2D<uint4> gbuffer_layers_target : register(MIRAI_REGISTER(t, SLOT_LAYERS)
 // The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
 // alone without the others, or a pass that reads none.
 Material_Layers gbuffer_layers(int2 p, uint bits) {
+#ifdef MIRAI_GBUFFER_COAT
+    if (MIRAI_GBUFFER_COAT) bits &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
+#endif
     Material_Layers l = material_layers_none();
     l.bits = bits & MATERIAL_LAYER_UNLIT;
     // A pass that runs while no instance with layers is in sight reads none

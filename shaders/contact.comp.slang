@@ -6,6 +6,7 @@
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
+//! constant coat MIRAI_GBUFFER_COAT
 // The light of the probe volume at each point of the direct light (the first
 // pixel of each scale x scale), darkened by its contact occlusion, which the
 // composition takes to the pixels from the 2x2 points around each as the

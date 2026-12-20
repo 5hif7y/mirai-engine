@@ -7,6 +7,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 import "core:time"
+import "mirai:render/abi"
 
 // Walks a tree and counts what breaks it: children outside the sphere, the
 // reach or the directions of their group, power that does not add up, and in
@@ -110,6 +111,35 @@ the_light_tree_holds_every_light_inside_the_bounds_of_its_nodes :: proc(t: ^test
 	testing.expect(t, nodes[0] == LIGHT_NODE_NONE && light_tree_shadowless(nodes[:]) == 1 && len(nodes) == 2 * (len(lights) - 1), "every light is in the tree of those without shadows")
 	light_tree_build(&nodes, &keys, &leaves, nil)
 	testing.expect(t, len(nodes) == 0 && len(leaves) == 0)
+}
+
+@(test)
+only_a_complete_set_of_shadowless_lights_can_replace_the_walk :: proc(t: ^testing.T) {
+	lamps: [abi.LIGHT_LIST_WORDS]Gpu_Light
+	light_tree_test_lights(lamps[:])
+	nodes: [dynamic]Gpu_Light_Node
+	keys: [dynamic]Light_Key
+	leaves: [dynamic]u32
+	defer delete(nodes)
+	defer delete(keys)
+	defer delete(leaves)
+	for n in ([4]int{0, 1, len(lamps)-1, len(lamps)}) {
+		_, ok := light_tree_build(&nodes, &keys, &leaves, lamps[:n], unshadowed = true)
+		testing.expect(t, ok)
+		f := Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
+		testing.expect_value(t, shade_from_lists(&f, n, 4096), 0 < n && n < len(lamps))
+		testing.expect(t, !shade_from_lists(&f, n, LIGHT_GRID_WORDS_MAX))
+		f.dynamic_lights.x = 1
+		testing.expect(t, !shade_from_lists(&f, n, 4096))
+	}
+	// The first tree can be a single leaf, leaving root 1 just as an empty tree would.
+	light_tree_build(&nodes, &keys, &leaves, lamps[:2], {false, true})
+	f := Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
+	testing.expect(t, f.shadowless_lights == 1 && !shade_from_lists(&f, 2, 4096))
+	lamps[0].position_range.x = transmute(f32)u32(0x7fc00000)
+	light_tree_build(&nodes, &keys, &leaves, lamps[:2], unshadowed = true)
+	f.light_nodes = u32(len(nodes))
+	testing.expect(t, !shade_from_lists(&f, 2, 4096))
 }
 
 @(test)

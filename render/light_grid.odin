@@ -63,6 +63,16 @@ Light_List_Stats :: struct {
 @(private)
 lights_listed :: proc "contextless" (f: Gpu_Frame) -> bool {return f.shadowless_lights != 0 || f.dynamic_lights.x != 0}
 
+// An empty shadow tree followed by a full binary tree of n lamps takes
+// 1 + (2n - 1) nodes. Equality proves every scene index names a listed
+// lamp. A capped grid can run out of words and use the grouped tree walk.
+@(private)
+shade_from_lists :: proc "contextless" (f: ^Gpu_Frame, lights, words: int) -> bool {
+	return 0 < words && words < LIGHT_GRID_WORDS_MAX &&
+	       f.dynamic_lights.x == 0 && f.shadowless_lights == 1 && 0 < lights &&
+	       lights < abi.LIGHT_LIST_WORDS && f.light_nodes == 2 * u32(lights)
+}
+
 // The most words the lists of the cells take: past them a cell walks.
 LIGHT_GRID_WORDS_MAX :: 1 << 22
 LIGHT_GRID_LIST_WIDTH :: abi.LIGHT_GRID_LIST_WIDTH

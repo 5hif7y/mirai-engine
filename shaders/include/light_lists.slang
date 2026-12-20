@@ -24,16 +24,20 @@ uint grid_lights(float3 position) {
     return light_grid_word(LIGHT_GRID_LIST_HEADERS + cell);
 }
 
-// Each light is considered once. Cells without room for every light
-// use the bounded walk, never a truncated prefix.
-float3 light_list_lighting(Shading s, float known, uint first, uint share) {
+// A cell without room takes the bounded walk. Where the entire scene fits
+// (shade_from_lists), all its lamp IDs are simply 0 through n - 1.
+float3 light_list_lighting(Shading s, float known, uint first, uint share, bool fits = false) {
     if (frame.shadowless_lights == 0u) return float3(0.0);
     uint count = light_grid_word(first);
-    if (count >= LIGHT_LIST_WORDS) return shadowless_tree_lighting(s, known, share);
+    bool whole = count >= LIGHT_LIST_WORDS;
+    if (whole) {
+        if (!fits) return shadowless_tree_lighting(s, known, share);
+        count = frame.light_nodes / 2u;
+    }
     float3 result = float3(0.0);
     [loop]
     for (uint i = 0u; i < count; i++) {
-        uint id = light_grid_word(first + 1u + i);
+        uint id = whole ? i : light_grid_word(first + 1u + i);
         result += lamp_lighting(lights[id], s, share);
     }
     return result;
@@ -42,8 +46,9 @@ float3 light_list_lighting(Shading s, float known, uint first, uint share) {
 // The lights without shadows at a point: those of the scene from the list
 // that starts at word `first` (grid_lights), and those the GPU wrote from
 // their own grid (dynamic_lights_lighting).
-float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
-    return dynamic_lights_lighting(s, share) + light_list_lighting(s, known, first, share);
+float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL, bool fits = false) {
+    float3 gpu = fits ? float3(0.0) : dynamic_lights_lighting(s, share);
+    return gpu + light_list_lighting(s, known, first, share, fits);
 }
 #endif
 #endif

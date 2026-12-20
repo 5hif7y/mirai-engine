@@ -393,7 +393,7 @@ frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_H
 	if int(mesh) >= len(s.meshes) {return}
 	row := u32(material) if material != 0 && int(material) < len(s.materials) else GPU_NONE
 	a := instance_alpha(s, s.meshes[mesh], row)
-	r.gbuffer_asked += a.needs & {.Reflectance, .Layers, .Transmission}
+	r.gbuffer_asked += a.needs & {.Reflectance, .Layers, .Transmission, .Beyond_Coat}
 	if .Layers in a.needs {r.gbuffer_asked += {.Wide}}
 }
 
@@ -982,6 +982,9 @@ frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 // draws of pass_draw_indexed_indirect. Ends with pass_end.
 pass_gbuffer_begin :: proc(s: ^Stage_Pass, name := "extension surfaces") {
 	p := s.pass
+	// A custom fragment (e.g. distant leaves) can write layers that do
+	// not come from a material row. Lighting follows the last such draw.
+	p.gbuffer += {.Beyond_Coat}
 	rhi.cmd_timestamp(p.cmd, name)
 	targets, count := gbuffer_targets(p)
 	pass := rhi.Render_Pass_Desc{color_count = count, name = name, area = {p.t.width, p.t.height}}

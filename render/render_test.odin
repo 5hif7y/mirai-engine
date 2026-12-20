@@ -4636,7 +4636,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 		case .Gbuffer:
 			pass_gbuffer_begin(s, "test gbuffer")
 			pass_end(s)
-			seen.gbuffer = true
+			// Extension draws may supply their own layers, e.g. a leaf's transmission.
+			seen.gbuffer = .Beyond_Coat in s.pass.gbuffer
 			_, before := pass_depth_pyramid(s, 1, previous = true)
 			built := pass_depth_pyramid_build(s)
 			levels, now := pass_depth_pyramid(s, 0)

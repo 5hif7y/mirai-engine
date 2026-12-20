@@ -7,6 +7,19 @@ The original audit, raw captures and derived tables are local under bin/render-d
 
 ## Outcome and budget
 
+The last renderer change in this comparison is 25d42157d. At the helm the M4 Air
+exceeded 60 FPS over every 20 s segment of the last ten minutes without a cap.
+With the 60 FPS cap the same test averaged 58.34 FPS. Both runs had long frames.
+The display cadence and the sustained 60 Hz acceptance test remain open.
+The cameras in Dreamscape cost more than the frame budget on this Mac at native size.
+On the RTX 3070 the final three minutes of uncapped gameplay had no interval over
+16.67 ms. The headless comparisons measure work on each device, with no display
+or generated frames. They give no ranking against other engines.
+
+See [matched gameplay](#matched-sustained-gameplay),
+[Dreamscape](#dreamscape-and-reconstruction) and [the demo against main](#the-demo-against-main)
+for the three different comparisons. The original estimates below predate these measurements.
+
 Ship one renderer that sustains 60 real frames per second in Hadal at Medium on M4, preserves
 image quality and also improves Vulkan. Measure Dreamscape as a second workload. Keep engine
 changes generic. Leave game-specific content and the Unreal comparison in separate projects.
@@ -70,8 +83,63 @@ of the runs, so a faster build contributes more frames. Times are in millisecond
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | M4, 600 s | 05d19a7e0 | 22,543 | 37.57 | 26.52 | 30.56 | 33.16 | 22,528 | 4,254 |
 | M4, 600 s | f9323803a | 39,823 | 66.37 | 15.07 | 17.65 | 20.08 | 4,446 | 108 |
+| M4, 600 s | 25d42157d | 40,323 | 67.20 | 14.88 | 16.98 | 18.92 | 2,904 | 95 |
 | RTX 3070, 180 s | 05d19a7e0 | 38,036 | 211.31 | 4.72 | 5.28 | 5.46 | 0 | 0 |
 | RTX 3070, 180 s | f9323803a | 54,598 | 303.32 | 3.28 | 3.62 | 3.76 | 0 | 0 |
+| RTX 3070, 180 s | 25d42157d | 54,801 | 304.45 | 3.27 | 3.61 | 3.75 | 0 | 0 |
+
+To reconstruct the timing base 05d19a7e0, apply the change in a537ef561 to
+c19aa65cf. On Metal also apply the changes to rhi/metal_device.odin and
+rhi/metal_timing_test.odin from 3b63777f8. Git patch IDs match the respective
+measurement patches. This isolates the later optimizations and differs from
+the main branch used for the native demo comparison.
+
+At 25d42157d the M4 measured 73,800 draws over 1,091.69 s after warm-up. The
+last 600 s ran at 60 simulation ticks per second. The slowest of the thirty
+non-overlapping 20 s segments averaged 62.97 FPS. Checking every possible start
+frame changes the picture at shorter timescales. The slowest 600 consecutive
+draws took 9.79 s (61.26 FPS), but the slowest 60 took 1.36 s (44.17 FPS).
+The longest run above the 16.67 ms interval was 95 draws over 2.01 s.
+Of 40,323 wall intervals, 2,904 (7.20%) exceeded 16.67 ms and seven exceeded
+25 ms. The slowest took 30.59 ms. The GPU exceeded 15 ms on 15,619 frames and
+16.67 ms on 2,731.
+GPU p95 was 16.93 ms and GPU p99 was 18.86 ms. The one-second samples averaged
+1,071 MHz, 73.8 °C and 99.98% GPU activity. The RTX recorded 65,400 draws over
+214.87 s. In the final 180 s its slowest interval took 5.64 ms.
+
+At the default 60 FPS limit the same game measured 42,000 draws after warm-up.
+In the last 600 s it advanced 60.000 simulation ticks per second but drew 35,003
+frames (58.34 FPS). GPU mean was 14.15 ms and GPU p95 was 20.40 ms. Wall p95
+was 20.32 ms and p99 was 25.36 ms. The wait is part of each interval. Count
+intervals longer than 25 ms separately from small variations around 16.67 ms.
+There were 406 (1.16%), including a run of 47 in 1.63 s. Every one of the 406
+had a retired GPU span longer than 16.67 ms. GPU results arrived three frames late.
+
+Across these 35,003 intervals the elapsed time exceeded one 60 Hz budget per draw
+by a net 16.63 s. The 1,923 intervals longer than 20 ms accounted for 13.15 s of
+that difference (79.1%). Of those intervals, 1,922 also reported GPU spans above
+16.67 ms. The comparison uses the GPU work retired in each interval. Submission
+and retirement are different events.
+
+| M4, last 600 s | Uncapped | Capped |
+|---|---:|---:|
+| Wall intervals above 25 ms | 7 | 406 |
+| Intervals above 25 ms in complete seconds below 800 MHz | 5 | 360 |
+| Complete seconds below 800 MHz | 2 | 35 |
+| Mean sampled GPU frequency, MHz | 1,071 | 1,148 |
+| Standard deviation of GPU frequency in complete seconds, MHz | 65 | 189 |
+| Mean sampled GPU activity | 99.98% | 88.84% |
+| Mean sampled GPU temperature, °C | 73.8 | 74.1 |
+
+The two recordings both reported Fair. Complete seconds cover 40,253 and 34,942
+draws. All 406 long capped intervals occurred in samples below 925 MHz. In the
+35 capped samples below 800 MHz, GPU activity averaged 99.8%. The one-second
+samples show a correlation with clock variation. They cannot establish why the
+frequency changed or measure a display interval.
+
+The next measurements describe earlier builds. Clock variation can change the
+result by more than the cost of the last code change. Use the alternating comparison
+for the effect of the vertex work on its own.
 
 At f9323803a the M4 ran 43,800 measured draws in 643.89 s. The last 600 s missed
 the 15 ms GPU goal in 20,188 frames. One-second macmon samples on the two M4 runs
@@ -111,6 +179,12 @@ A Vulkan check compared the 20 demo views to c19aa65cf at 67%. At 0ce735912 with
 the serial Metal cleanup, cost, stability and luminance passed. Both HDR-FLIP limits
 failed on raft_above, raft_under, raft_waterline, raft_dry_room, raft_swell and raft_storm.
 The visual gate remains open in issue #190. The thresholds and references are unchanged.
+
+Two Metal checks also failed on their controls during integration.
+`rhi_halves_of_a_shader_are_half_or_float_as_the_device_runs_them` failed the
+exact half-precision comparison. `the_surface_reflects_as_fresnel_says` measured
+0.99986744 where total reflection gives 1. The 0.00013256 error exceeded its
+0.0001 tolerance. Their tolerances remain unchanged.
 
 At 2e2f9f369 the visible translucent entries supply the upper bound for indirect draws
 and whether any layer needs diffuse back lighting. Draws get the current cursor as
@@ -195,6 +269,36 @@ Eight demo views on Vulkan passed against ae2101496 at 67%, including main_vitra
 raft_under, raft_waterline, raft_dry_room and raft_swell. All nine Hadal scenarios
 and the scene check passed. This comparison isolates the three changes since ae2101496.
 It does not resolve the earlier differences against c19aa65cf.
+
+### Where the time went during navigation
+
+The alternating resolve experiment on f9323803a recorded a separate marker sample
+every 23rd draw. The table uses 276 M4 and 876 RTX samples with the selected
+vertex change active, outside the transitions. Each sample includes all invocations
+of the named work. Sort samples by the sum of markers. The last column compares
+each group's mean in the slowest and fastest quarters on M4.
+
+| Marked work | M4 median ms | M4 p95 ms | RTX median ms | RTX p95 ms | M4 slow minus fast ms |
+|---|---:|---:|---:|---:|---:|
+| Glass and transparency | 2.345 | 2.748 | 0.501 | 0.549 | +0.259 |
+| Fog | 1.819 | 2.238 | 0.467 | 0.509 | +0.280 |
+| Indirect lighting | 1.766 | 2.142 | 0.368 | 0.677 | +0.338 |
+| Material resolve | 1.647 | 2.245 | 0.231 | 0.271 | +0.527 |
+| Shading | 1.543 | 2.055 | 0.254 | 0.307 | +0.446 |
+| TAA | 1.194 | 1.445 | 0.202 | 0.205 | +0.170 |
+| Contact | 1.129 | 1.410 | 0.219 | 0.234 | +0.292 |
+| Shadow maps | 0.898 | 1.149 | 0.219 | 0.257 | +0.331 |
+| Light lists and direct | 0.758 | 0.971 | 0.113 | 0.165 | +0.150 |
+| Visibility | 0.602 | 0.768 | 0.260 | 0.280 | +0.235 |
+| Water sheet, band and caustics | 0.250 | 0.308 | 0.076 | 0.095 | +0.042 |
+
+The glass group includes every glass and translucent marker, including scene copies.
+Water surfaces also contribute to this group. Fog over glass belongs to fog.
+The direct group includes light lists, sun visibility and spreading. The indirect group
+includes every DDGI pass. The resolve and shading markers grew the most on M4
+between the two quarters. The largest increase on RTX was in DDGI (+0.229 ms).
+These differences include scheduler effects. Profiling can serialize work and the
+medians cannot be summed to reconstruct the unmarked frame.
 
 ## Matched fixed views in Hadal
 
@@ -429,6 +533,64 @@ spilled none. No equivalent register count for Unreal on this M4 was established
 
 ## Dreamscape and reconstruction
 
+### Final native cameras
+
+Use the same base and Metal timing change as the sustained route. Compare
+05d19a7e0 with 25d42157d in the Dreamscape tower map. Use two cameras in headless
+Edit mode at native 1440×900, Medium, hardware rays and a 58.72° field of view.
+Start each camera with 960 steps, reapply the preset,
+then run 480 steps, a 120-frame warm-up recording and another 180 steps.
+Alternate the order over three pairs per device. The table gives medians of
+three 300-frame captures per side. Late counts sum all three.
+
+| Device and view | GPU ms | Frame p95 ms | Frame p99 ms | Main CPU ms | Resolve ms | Late / 900 |
+|---|---:|---:|---:|---:|---:|---:|
+| M4 meadow | 50.65 → 45.34 | 53.70 → 51.05 | 55.54 → 61.84 | 9.28 → 10.43 | 8.80 → 6.85 | 897 → 898 |
+| M4 tower | 47.20 → 42.17 | 54.36 → 48.55 | 60.53 → 50.51 | 8.85 → 8.85 | 9.41 → 7.59 | 896 → 896 |
+| RTX meadow | 8.96 → 7.97 | 9.46 → 8.44 | 9.69 → 8.64 | 2.54 → 2.88 | 1.39 → 1.10 | 1 → 0 |
+| RTX tower | 8.41 → 7.84 | 9.78 → 9.02 | 10.14 → 9.29 | 2.18 → 2.49 | 1.88 → 1.57 | 0 → 0 |
+
+All 12 pairs favored the new GPU time. The M4 still missed nearly every 60 Hz
+interval. The meadow p99 rose in two of the three Metal pairs. Its longest
+interval went from 63.55 to 96.50 ms and peak reported GPU memory from 3,404 to
+3,550 MiB. The tower went from 67.27 to 59.87 ms and from 3,331 to 3,267 MiB.
+The RTX peaks were 2,415 and 2,417 MiB across either camera.
+
+All 48 captures matched the position and orientation of their assigned camera,
+render size and quality. Each recorded 300 GPU frames. Resolve comes from
+separate recordings with pass markers.
+Streaming remained active. No recording reported pending assets, programs
+or pipelines, but up to 25 texture requests were in flight at the start and two
+at the end. Two Metal meadow captures on the branch began at 50,535 entities.
+Every run ended at 50,550. All Metal whole-frame captures reported Fair. The
+median of the three sampled mean GPU clocks went from 1,051 to 1,034 MHz in the meadow
+and from 1,029 to 1,034 MHz at the tower. The clock windows use one-second samples
+and approximate capture boundaries. The RTX reported no thermal state.
+
+CPU time in `ray structures` increased in both cameras. Its main-thread
+self time in the meadow and tower went from 0.068 to 2.715 ms and 0.073 to
+2.535 ms on Metal. On Vulkan the two pairs were 0.043 to 0.410 ms and 0.041 to
+0.399 ms. This zone includes compaction checks and pose processing. The GPU
+limited 890 to 898 of 900 frames per case.
+
+A separate probe timed the batch lookup in `pose_traced`. When all visible
+individual users of a pose blend and the pose has no skin, the renderer scans
+the batch rows to see if a batch also uses its vertices. Both cameras on both
+devices recorded 118 such checks per frame. One 300-frame recording per camera
+gave the following CPU costs. The outer zone includes the lookup.
+
+| Device | Meadow lookup / outer ms | Tower lookup / outer ms |
+|---|---:|---:|
+| M4 | 3.171 / 3.697 | 2.928 / 3.416 |
+| RTX | 0.369 / 0.398 | 0.356 / 0.385 |
+
+The probe on Metal used a shorter, 600-step warm-up per view. Streaming was
+still active and the meadow opened the sample with 50,499 entities. The extra zones
+change the timing. They identify the work within the CPU zone but cannot predict a
+frame saving. Both copies of the instrumentation were removed. The lookup remains.
+
+### Earlier fixed cameras and flight
+
 Dreamscape is a second workload. Its tower map has about 50,550 entities and a large
 foliage population. These are medians of three 300-frame headless Edit captures per
 view and revision at native 1440×900 Medium with hardware rays. The baseline is
@@ -475,31 +637,115 @@ It cannot establish temporal quality during motion.
 Keep TAA as the default. MetalFX won its marker. That alone did not predict a faster
 frame. The raw summaries are in bin/p3/close-data.json and bin/p3/grove-power.json.
 
+## The demo against main
+
+The native water control runs the dev benchmark in headless editors. Use
+`raft_oceanography/raft_swell.scene` with eye (9, 5, 14) aimed at the origin,
+1440×900, 480 warm-up frames and three alternating pairs of 300. The two arms
+share an output size and render at native scale. Main cannot request a fixed
+67% from this tool. Its project settings differ from the Hadal player.
+
+The branch here is e904846c5, which has the same renderer as 25d42157d.
+The base is 5f7430a61. The ASUS reports no thermal state.
+For the Mac, a67dba626 adds only the thermal sensor at the start and end of
+capture to that base. Its renderer and profiler clocks are unchanged. Use wall
+intervals for the comparison on Metal. The older build can overcount GPU work
+where marker intervals overlap. All six M4 captures reported Fair. The Mac run
+reported a single warning. Without nvidia-smi the benchmark could not check for
+other programs using the GPU. Mirai's own GPU turns were free at the start.
+The only local edit in that checkout was this document.
+
+| Device | Frame p50 ms | Frame p95 ms | Frame p99 ms | GPU ms | GPU memory MiB |
+|---|---:|---:|---:|---:|---:|
+| RTX 3070 | 7.98 → 6.29 | 9.06 → 6.74 | 9.19 → 6.82 | 8.31 → 6.38 | 1357.9 → 1307.6 |
+| M4 Air | 49.72 → 34.11 | 57.61 → 39.43 | 60.93 → 40.54 | 50.67 → 34.78 | 1236.0 → 920.7 |
+
+Each time is the median of three captures per revision. Memory is sampled separately.
+On the RTX, all three pairs favored the branch on frame p50 and mean GPU time.
+One pair lost 1.80 ms at p95 and 1.83 ms at p99. The RTX reported zero wall
+intervals above 16.67 ms in either arm. The median paired main-thread CPU
+change was +0.08 ms.
+
+On M4 the branch won all three pairs at p50, p95 and p99. The paired p50
+differences ranged from −15.78 to −15.26 ms with a median of −15.34 ms.
+The median paired main-thread CPU change was −2.20 ms. Both arms still missed
+899 of 900 intervals. These figures apply to a native editor camera with pass profiling.
+They measure a different workload from the helm with TAA at 67%.
+
+Both devices use pass timestamps in this benchmark. It checks that every GPU
+entry is a named pass and that any explicit timing mode agrees. A memory sample
+may carry just its top pass. A missing list, a whole-frame interval or a conflicting mode fails
+the comparison. The initial native attempt reported 64 passes per capture but
+rejected a missing mode on main. The new test reproduced that failure. On Linux,
+151 CLI and 179 build tests passed. The editor and game built. Repeating the game
+build reused the executable and all 285 cooked assets. A three-frame run without
+a GPU verified startup only.
+
 ## Build and startup measurements, December 20
 
-On the ASUS, compare the local main baseline 98e6882d5 with 036949ead. Use two fresh
-archives of each revision and prebuilt dev CLIs. Time both backends and bindings together
-with eight workers. Each cold run compiled 158 stages, including tests. Time editor builds
-in a separate step after shader generation. These are ranges in seconds.
+On the ASUS, compare main 5f7430a61 with e904846c5. Use two clean archives
+of each revision in alternating order and prebuilt dev CLIs. Run shader generation
+with both backends, bindings and eight workers. Then measure the editor and the
+project. The table gives ranges in seconds, with four gameplay edits per build
+and two samples per build for each other row.
 
-| Demo on Linux | Main | Candidate |
+| Demo on Linux | Main | Branch |
 |---|---:|---:|
-| Engine shaders, cold | 19.89–19.94 | 11.04–11.14 |
-| Engine shaders, no edits | 0.797–0.815 | 0.234–0.235 |
-| Shader tools, summed cold CPU time | 41.5–42.0 | 44.6–45.0 |
-| First editor and project build | 97.14–97.39 | 93.86–98.51 |
-| No changes after the first build | 1.44–1.46 | 0.54–0.66 |
-| Gameplay edit, two per archive | 3.67–3.76 | 3.18–3.31 |
-| First fog plugin edit | 6.19–6.24 | 12.01–12.07 |
-| Second fog edit | 6.18–6.21 | 5.56–5.57 |
-| No changes after splitting fog | 1.45–1.47 | 1.41–1.42 |
+| Engine shaders, cold | 20.448–20.647 | 11.343–11.410 |
+| Engine shaders, no edits | 0.805–0.813 | 0.224–0.225 |
+| Shader tools, summed cold CPU time | 43.2–45.8 | 45.9–46.1 |
+| First editor and project build | 96.265–97.652 | 95.900–96.258 |
+| No changes after the first build | 1.445–1.487 | 0.531–0.534 |
+| Gameplay edit | 3.691–3.766 | 3.155–3.250 |
+| First fog plugin edit | 6.255–6.265 | 12.064–12.106 |
+| Second fog edit | 6.225–6.276 | 5.564–5.643 |
+| No changes after splitting fog | 1.445–1.488 | 1.396–1.460 |
 
-The shorter shader wait came with more summed processor time. The first editor build
-overlaps the baseline range. Grouping helps a project that leaves its plugins alone. The
-first fog edit splits the group and pays to rebuild it. The second edit measures a different
-state. A gameplay edit here changes a declaration in the demo. It measures iteration speed.
+The cold runs reused no stages. The counts were 148 programs plus 10 tests in
+main and 146 plus 13 in the branch. Both compiled 14 material programs.
+The median cold wait fell 44.6% while the summed processor time rose 3.4%.
+The five generic stages over the advisory instruction budget were both versions
+of glass lighting, both versions of glass points and the software overlay.
+The estimate expands calls. It cannot tell which variant a draw used or how
+many registers its compiler allocated.
 
-A separate headless dev player test on the RTX used Hadal at 1109×693
+The first editor build changed little. A gameplay edit changed a constant in
+the AI arena. Its median wait fell 13.8%. Grouping helps a project that leaves
+its plugins alone. The first edit to the fog default splits a group and pays for
+rebuilding it. The second measures a different state. Both edits only touched
+the private archives.
+
+### Hadal driver caches
+
+Run the Linux dev player at 1109×693 on the RTX with one seat, 308 entities,
+420 headless frames and a final image. Compare the navigation base 05d19a7e0
+with e904846c5. Alternate base, branch, branch, base. At each turn, start with
+an empty key list, then repeat with the recorded keys. Use fresh application and
+driver caches in each cold run. Immediately run each case again with the resulting
+caches and keys. Verify the key files before each launch.
+
+These are the ranges of two runs per case. Startup is the app creation phase.
+Residency starts at scene open. Total includes startup, loading, drawing and exit.
+Driver seconds add pipeline creation calls on multiple threads. Late counts frames
+drawn without a required pipeline. Equal rounded results occupy a single cell.
+
+| Cache and keys | Startup s | Scene resident s | Total s | Summed driver s | Late |
+|---|---:|---:|---:|---:|---:|
+| Cold without keys | 19.16–19.19 → 17.44–17.60 | 21.91–22.01 → 10.41–10.47 | 43.63–43.77 → 29.81–30.01 | 169.87–170.23 → 144.57–146.00 | 0 |
+| Cold with keys | 15.38–15.74 → 13.09–13.25 | 12.67–12.79 → 11.04–11.08 | 30.74–31.01 → 26.05–26.22 | 158.33–159.75 → 125.02–125.07 | 2 → 0 |
+| Warm after first run | 0.24–0.26 → 0.23–0.24 | 0.26 | 2.80–2.82 → 2.20–2.21 | 0.080 → 0.070–0.071 | 0 |
+| Warm after keyed run | 0.24 → 0.23–0.24 | 0.26–0.27 → 0.26 | 2.79 → 2.19–2.21 | 0.085–0.088 → 0.076 | 0 |
+
+Without keys the branch created 189 pipelines instead of 190. With keys it created
+169 instead of 171. In the cold keyed case, the longest individual driver call
+still took 12.75–12.89 s. The branch spent less time in startup with keys than
+without them. Its scene then took about 0.6 s longer to reach residency. All 169
+pipelines hit the cache on every warm branch run. These checks establish pipeline
+readiness and execution cost. They do not compare image quality.
+
+### Earlier checkpoint
+
+An earlier headless dev player test on the RTX used Hadal at 1109×693
 and independent caches. Compare 05d19a7e0 with 036949ead. One run per condition, 420 frames
 each. Residency starts at scene load. Driver time adds parallel pipeline creation calls.
 

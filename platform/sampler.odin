@@ -100,6 +100,10 @@ sampler_symbols_close :: proc(s:^Sampler_Symbols) {
 // offset of the start of its procedure (sampler_function), or of address when
 // no unwind data covers it. returned: a return address, whose call is the
 // instruction before it, as every frame of a sample past the first.
+// The file name of the module address is in (a .dll, a .so, the program), in
+// allocator; "" when no module holds it. Needs no symbols.
+sampler_module :: proc(address:uintptr,allocator:=context.temp_allocator) -> string {return _sampler_module(address,allocator)}
+
 // s may be closed (or zero): then every address is named the second way.
 sampler_symbol :: proc(s:^Sampler_Symbols,address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
     return _sampler_symbol(s,address,returned,allocator)

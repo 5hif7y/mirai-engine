@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:mem"
 import vmem "core:mem/virtual"
 import "core:slice"
+import "mirai:std/base"
 
 // The line programs of .debug_line (DWARF 2 to 5): from an address of the code
 // to its file and line, what the samples of a Linux module are named with when
@@ -290,6 +291,11 @@ dwarf_line_unit :: proc(section:[]u8,at:int,line_str,str:[]u8,compile_folder:str
     r.at=program
     address:u64
     file,line:=u64(1),i64(1)
+    // A sequence of code the linker discarded keeps its rows at address 0
+    // (GNU ld) or at a tombstone (-1, -2 of lld): left out, or they would name
+    // the first pages of a module.
+    sequence_first:=len(rows)
+    sequence_start:=u64(0)
     // A row without a line (0, which compilers give code no line of the source
     // is for) or with no file of the unit still ends the row before it.
     emit :: proc(rows:^[dynamic]Dwarf_Line_Row,address:u64,file,from:u64,first,count:int,line:i64) {
@@ -315,10 +321,16 @@ dwarf_line_unit :: proc(section:[]u8,at:int,line_str,str:[]u8,compile_folder:str
             end:=r.at+int(size)
             switch dwarf_u8(&r) {
             case 1: // DW_LNE_end_sequence
-                append(rows,Dwarf_Line_Row{address,0,DWARF_LINE_END})
+                if len(rows)>sequence_first && (sequence_start==0 || sequence_start>=max(u64)-1) {
+                    base.truncate(rows,sequence_first)
+                } else {
+                    append(rows,Dwarf_Line_Row{address,0,DWARF_LINE_END})
+                }
                 address,file,line=0,1,1
+                sequence_first=len(rows)
             case 2: // DW_LNE_set_address
                 address=dwarf_fixed(&r,int(size)-1) if size-1<=8 else 0
+                if len(rows)==sequence_first {sequence_start=address}
             }
             r.at=end
         case op==1: emit(rows,address,file,from,first,count,line) // DW_LNS_copy

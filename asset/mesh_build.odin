@@ -413,7 +413,9 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
             }
             for axis in 0..<2 {
                 uv_lo[axis]=min(uv_lo[axis],on_grid(v.uv[axis],g.uv_step))
-                uv1_lo[axis]=min(uv1_lo[axis],on_grid(v.uv1[axis],g.uv1_step))
+                if .Has_Uv1 in g.flags {
+                    uv1_lo[axis]=min(uv1_lo[axis],on_grid(v.uv1[axis],g.uv1_step))
+                }
             }
         }
         out_c.position,out_c.vertex_first,out_c.uv=lo,first,uv_lo

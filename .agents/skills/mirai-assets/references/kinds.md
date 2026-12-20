@@ -24,7 +24,8 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
   (`position_step`, `uv_step`, `uv1_step`) from cluster min corner (crack-free across seams) and
   one 32-bit frame (`math.frame_pack`: 11+11-bit oct normal, 9-bit tangent angle about it, sign;
   <= 0.08 deg normal, <= 0.36 deg tangent); `uv1`/`color` streams gated by
-  `Has_Uv1`/`Has_Colors`. Finite check (`vertices_finite`) rejects NaN/Inf.
+  `Has_Uv1`/`Has_Colors`. Import stores a second UV stream only when at least one transformed
+  corner differs from the first set. Finite check (`vertices_finite`) rejects NaN/Inf.
 - **Pages**: `Mesh_Page` packs whole DAG groups of 1 level (<= `MESH_PAGE_WORDS`, contiguous
   finest->coarsest). `mesh_page_layout` matches GPU words; `mesh_page_decode` decodes bit-exact
   with zero allocs (`MESH_PAGE_SCRATCH_BYTES`). `page_data` codes each page

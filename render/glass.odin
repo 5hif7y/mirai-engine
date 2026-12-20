@@ -259,13 +259,16 @@ translucent_draws_record :: proc(p: ^Pass) -> bool {
 	if p.translucent_drawn {return true}
 	s := &p.r.scene
 	if len(p.translucent) == 0 {return false}
-	entries := make([dynamic]Cluster_Entry, 0, len(p.translucent), context.temp_allocator)
+	// A draw for each blended program, of which an entry has no more than slots.
+	room := 0
+	for entry in p.translucent {room += int(entry.slots) if entry.multi_program else 1}
+	rows := cluster_rows(p, room)
 	for &entry in p.translucent {
-		entry.draw = u32(len(entries))
+		entry.draw = rows.count
 		programs, count := translucent_programs(s, entry)
-		for program in programs[:count] {append(&entries, Cluster_Entry{instance = entry.instance, filter = program, room = cluster_room(s, entry.mesh)})}
+		for program in programs[:count] {cluster_entry_add(&rows, entry.instance, program, cluster_room(s, entry.mesh))}
 	}
-	first, ok := cluster_draws_record(p, entries[:], .Blended, true)
+	first, ok := cluster_draws_record(p, rows, .Blended, true)
 	if !ok {return false}
 	for &entry in p.translucent {entry.draw += first}
 	p.translucent_drawn = true

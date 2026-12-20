@@ -140,9 +140,9 @@ pass_decals :: proc(p: ^Pass) {
 	}
 	first, listed := u32(0), false
 	if len(s.decals) > 0 && p.draw {
-		entries := make([]Cluster_Entry, len(s.decals), context.temp_allocator)
-		for entry, k in s.decals {entries[k] = {instance = entry.instance, filter = entry.slot, room = cluster_room(s, entry.mesh)}}
-		first, listed = cluster_draws_record(p, entries, .Decal, true)
+		rows := cluster_rows(p, len(s.decals))
+		for entry in s.decals {cluster_entry_add(&rows, entry.instance, entry.slot, cluster_room(s, entry.mesh))}
+		first, listed = cluster_draws_record(p, rows, .Decal, true)
 	}
 	if !listed {
 		rhi.cmd_begin_render_pass(cmd, &pass)

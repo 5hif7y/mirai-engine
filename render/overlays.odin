@@ -51,7 +51,9 @@ overlay_pass :: proc(p:^Pass) {
         for layer in layers.entries[:layers.count] {drawn||=overlay_layer_drawn(layer)}
         if drawn {append(&entries,Cluster_Entry{instance=u32(index),filter=GPU_NONE,room=cluster_room(s,inst.meta.x&INSTANCE_MESH_MASK)})}
     }
-    first,listed:=cluster_draws_record(p,entries[:],.Cut,true)
+    rows:=cluster_rows(p,len(entries))
+    for entry in entries {cluster_entry_add(&rows,entry.instance,entry.filter,entry.room)}
+    first,listed:=cluster_draws_record(p,rows,.Cut,true)
     if !listed {return}
     pass:=rhi.Render_Pass_Desc{color_count=1,name="surface overlays",area={t.width,t.height}}
     pass.colors[0]={texture=t.display,load=.Load,store=.Store}

@@ -428,7 +428,9 @@ highlight_pass :: proc(p: ^Pass) {
 		room := cluster_room(s, inst.meta.x & INSTANCE_MESH_MASK)
 		for program in programs[:count] {append(&entries, Cluster_Entry{instance = u32(index), filter = program, room = room})}
 	}
-	first, listed := cluster_draws_record(p, entries[:], .Finest, false)
+	rows := cluster_rows(p, len(entries))
+	for entry in entries {cluster_entry_add(&rows, entry.instance, entry.filter, entry.room)}
+	first, listed := cluster_draws_record(p, rows, .Finest, false)
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = "highlight mask"}
 	pass.colors[0] = {texture = t.highlight, load = .Clear, store = .Store}
 	pass.depth = {texture = t.highlight_depth, load = .Clear, store = .Dont_Care, clear = 0}

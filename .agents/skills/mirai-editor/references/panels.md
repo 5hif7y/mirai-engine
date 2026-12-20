@@ -33,6 +33,9 @@ The entire editor UI runs in one `ui.Context` per frame (`Editor_Ui.ctx`); `shel
   `file:line` in the tip) of both threads, the main one or the workers, with the samples lost and
   how long a thread stood still each, as
   [`profile.samples`](../../mirai-agent-api/references/methods.md#profiling) gives them.
+  Clicking a function opens its hottest instructions under it (up to 16, in the order of the code:
+  disassembly, offset, ms and share of its self samples; the line in the tip), as
+  `profile.instructions` gives them.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, stays open across selection changes).
   Floating (default) or Docked (`Layout` preference, stays visible when empty to avoid viewport

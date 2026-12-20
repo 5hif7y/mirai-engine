@@ -341,6 +341,24 @@ sampler_modules_read :: proc(modules:^Sampler_Modules) {
     },modules)
 }
 
+_sampler_module :: proc(address:uintptr,allocator:=context.temp_allocator) -> string {
+    modules:=new(Sampler_Modules,context.temp_allocator)
+    sampler_modules_read(modules)
+    for m in modules.list[:modules.count] {
+        if address<m.code_lo || address>=m.code_hi {continue}
+        path:=string(m.name)
+        if path=="" {
+            // The program itself, which the loader names "".
+            target,error:=os.read_link("/proc/self/exe",context.temp_allocator)
+            if error!=nil {return ""}
+            path=target
+        }
+        name,clone_error:=strings.clone(path[strings.last_index_byte(path,'/')+1:],allocator)
+        return name if clone_error==nil else ""
+    }
+    return ""
+}
+
 _sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {
     modules:=new(Sampler_Modules,context.temp_allocator)
     sampler_modules_read(modules)

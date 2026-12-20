@@ -14,11 +14,12 @@ import "mirai:std/x86"
 // when the module has symbols. The samples are taken as profile.samples takes
 // them: inside zone and of thread when given.
 
+PROFILE_FUNCTION_NAME :: 512 // bytes of the name of a function it takes: C++ and driver names run long
 PROFILE_INSTRUCTIONS_MAX :: 4096 // of one function: past it the rest is left out and truncated says so
 
 Api_Profile_Instructions_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
-    function:[128]u8 `mirai:"text,label=As profile.samples names it"`,
+    function:[PROFILE_FUNCTION_NAME]u8 `mirai:"text,label=As profile.samples names it"`,
     zone:[64]u8 `mirai:"optional,text,label=Only the samples taken inside this zone, or inside a zone it holds; empty: all of them"`,
     thread:[16]u8 `mirai:"optional,text,label=main or workers; empty: both"`,
     top:int `mirai:"optional,min=0,max=4096,clamp,label=Only the instructions with the most samples, this many, in the order of the code; 0: every instruction"`,

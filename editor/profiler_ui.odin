@@ -31,7 +31,7 @@ PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
 PROFILER_FUNCTIONS :: 12 // functions of a sampled capture listed
-PROFILER_FUNCTION_NAME :: 128 // bytes of the name of a function: whole, as profile.instructions takes it
+PROFILER_FUNCTION_NAME :: PROFILE_FUNCTION_NAME // bytes of the name of a function: whole, as profile.instructions takes it
 PROFILER_INSTRUCTIONS :: 16 // the hottest instructions of the function opened, in the order of its code
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
@@ -158,7 +158,8 @@ Profiler_Sample :: struct {
 
 Profiler_Function :: struct {
     name:[PROFILER_FUNCTION_NAME]u8,
-    length:u8,
+    length:u16,
+    cut:bool, // its name was longer than name: it is shown cut, and cannot be opened by it
     place:[PROFILER_NAME]u8, // file:line
     place_length:u8,
     self,inclusive:int,
@@ -2200,7 +2201,8 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
             p.function_samples,p.function_lost,p.function_stopped_us=out.samples,out.lost,out.stopped_us
             for f in out.functions {
                 row:=&p.functions[p.function_count]
-                row.length=u8(copy(row.name[:],f.name))
+                row.length=u16(copy(row.name[:],f.name))
+                row.cut=len(f.name)>len(row.name)
                 place:=fmt.tprintf("%s:%d",f.file,f.line) if f.file!="" else ""
                 if len(place)>len(row.place) {
                     // The end that fits, from a folder on: the file and its line.
@@ -2263,9 +2265,12 @@ profiler_instruction_rows :: proc(s:^Session,c:^Profile_Capture,index:int) {
         } else {
             symbols:platform.Sampler_Symbols
             context.user_ptr=profile_symbols_open(&symbols)
-            out,error:=profile_instructions_out(c,string(f.name[:f.length]),"","",PROFILER_INSTRUCTIONS,profile_symbolize,profile_code_of)
+            // Of the threads the function list is of.
+            threads:=PROFILER_THREAD_NAMES
+            out,error:=profile_instructions_out(c,string(f.name[:f.length]),"",threads[p.functions_thread],PROFILER_INSTRUCTIONS,profile_symbolize,profile_code_of)
             platform.sampler_symbols_close(&symbols)
             context.user_ptr=nil
+            if f.cut {error=fmt.tprintf("Its name is longer than %d bytes, all profile.instructions takes",PROFILER_FUNCTION_NAME)}
             profiler_instructions_take(p,out,f.self_ms,error)
         }
     }

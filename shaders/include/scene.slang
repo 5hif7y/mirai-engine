@@ -1424,10 +1424,12 @@ float3 emission_render_units(float3 emission, bool relative) {
     return relative ? emission / max(frame.exposure, 1e-30) : render_units(emission);
 }
 
-// The emission a ray hit shows. A relative emitter lights nothing, so the
-// rays that gather light find none.
-float3 hit_emission(Material_Sample m) {
-    return m.emission_relative ? float3(0.0) : render_units(sample_emission(m, 1.0));
+// Relative emission lights nothing. Turn the coat with the vertex frame as
+// in fragment_surface_context, including on the back of a thin sheet.
+float3 hit_emission(Material_Sample m, float3 vertex_normal, float3 arrived) {
+    if (m.emission_relative) return float3(0.0);
+    float3 view = dot(vertex_normal, arrived) > 0.0 ? arrived : -arrived;
+    return render_units(sample_emission(m, dot(m.layers.coat_normal, view)));
 }
 
 // The alpha of a blended surface: its opacity, or what its program gives
@@ -1627,7 +1629,7 @@ Mirai_Surface hit_program(Hit_Point h) {
 
 // given: the stage of the program of the material wrote what it gives at the
 // point (points.slang); otherwise the material is evaluated here.
-Surface surface_from_hit(Hit_Point h, bool given, Mirai_Surface program) {
+Surface surface_from_hit(Hit_Point h, float3 arrived, bool given, Mirai_Surface program) {
     Surface s;
     s.position = h.position;
     s.normal = h.normal;
@@ -1638,7 +1640,7 @@ Surface surface_from_hit(Hit_Point h, bool given, Mirai_Surface program) {
     Material_Sample material = material_sample_given(m, h.ctx, instance_color(h.inst, h.tint, m, h.color.rgb), added_emission, s.normal, given, program);
     material_surface_apply(material, m, h.surface.x);
     s.albedo = sample_albedo(material, s.normal);
-    s.emission = hit_emission(material);
+    s.emission = hit_emission(material, h.ctx.vertex_normal, arrived);
     s.layers = material.layers;
     s.base_color = material.base_color;
     s.metallic = material.metallic;
@@ -1667,10 +1669,10 @@ bool material_gi_program(Material m) {
 // Fast bindless diffuse material evaluation for DDGI probe hits: evaluates
 // standard materials (and Surface programs that do not override GI diffuse or
 // emissive outputs) directly from the base material table without constructing
-// a full Mirai_Surface_Context, tangent frame, view projection, normal map,
-// occlusion or specular map. Sets `custom_gi` when the hit must be binned into
-// per-program surface_points evaluation.
-Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, float footprint,
+// a full Mirai_Surface_Context, view projection, base normal, occlusion or
+// specular map. Only a mapped coat needs the mesh tangent. Sets `custom_gi`
+// when the hit must be binned into per-program surface_points evaluation.
+Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, float footprint, float3 arrived,
                           out Material material, out bool custom_gi) {
     Instance inst = scene_instance(instance_index);
     Mesh_Triangle tri = mesh_triangle(inst, meshes[instance_mesh(inst)], primitive);
@@ -1729,6 +1731,8 @@ Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, floa
     uint layer_bits = material_layers_allowed(m.layers);
     if (layer_bits != 0u) {
         Mirai_Surface_Context ctx = material_context(position, vertex_normal, uv, uv1, lod, true);
+        if ((layer_bits & MATERIAL_LAYER_COAT) != 0u && material_has(m.textures[MATERIAL_MAP_COAT_NORMAL]))
+            ctx.tangent = hit_tangent(inst, w, tri);
         ctx.material_values = inst.material_values;
         sample.layers = material_layers(m, ctx);
     } else {
@@ -1739,7 +1743,7 @@ Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, floa
     material_surface_apply(sample, m, tri.a.surface.x);
 
     s.albedo = sample_albedo(sample, s.normal);
-    s.emission = hit_emission(sample);
+    s.emission = hit_emission(sample, vertex_normal, arrived);
     s.layers = sample.layers;
     s.base_color = sample.base_color;
     s.metallic = sample.metallic;

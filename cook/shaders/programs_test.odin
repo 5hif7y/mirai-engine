@@ -987,6 +987,8 @@ programs_mark_only_gi_affecting_surface_programs_for_probes :: proc(t:^testing.T
         {"NormalSpecOnly","mirai_surface_standard(ctx)","s.normal=normalize(ctx.normal+p.v);s.specular_factor=p.v.x;",false},
         {"BaseColor","mirai_surface_standard(ctx)","s.base_color=p.v;",true},
         {"Emission","mirai_surface_standard(ctx)","s.emission=p.v;",true},
+        {"CoatNormal","mirai_surface_standard(ctx)","s.coat_normal=normalize(p.v);",true},
+        {"CoatIor","mirai_surface_standard(ctx)","s.coat_ior=p.v.x;",true},
         {"Metallic","mirai_surface_standard(ctx)","s.metallic=p.v.x;",true},
         {"Unlit","mirai_surface_standard(ctx)","s.unlit=true;",true},
         {"Transmission","mirai_surface_standard(ctx)","s.diffuse_transmission_weight=p.v.x;",true},

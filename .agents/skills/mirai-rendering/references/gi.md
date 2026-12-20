@@ -20,6 +20,9 @@
   root cut for streamed meshes); HW builds finer cuts on demand and drops them after `RAY_CUT_KEEP`
   idle frames (pinning traced streamed pages). Batches trace `ray_cut_always`. Ray classes separate
   `RAY_SOLID`, `RAY_SHADOW_ONLY`, `RAY_UNSHADOWED`, and `RAY_SMALL`.
+  Native builds retain batch rows in the TLAS input buffer. A dispatch rewrites the span from
+  the first changed batch to the last, including batches shifted by a resize. A new buffer or
+  a lost membership list requires a full write.
 - **Active-tracer-only:** HW RT skips software BVH/TLAS (`tlas_off`); `tracer_settle` builds only
   active tracer pipelines (`_hw` stages use inline ray queries -> Vulkan/Metal;
   [RHI](rhi.md#hardware-ray-tracing)).
@@ -69,6 +72,8 @@ kernel with the probe light of each point of the direct light.
   budget/hit cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll).
 - **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
   sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
+  Physical emission passes through the coat at the ray's angle, using the mesh tangent for
+  mapped coat normals. Exposure-relative emission stays out of indirect lighting.
   Both reuse the selected ray dispatch. Lighting traces shadows only for hits that need new
   direct light and gathers bounces for all surface hits. `ddgi_distance` computes the normalized
   distance and its square once per ray and shares both across the probe's texels.
@@ -76,6 +81,8 @@ kernel with the probe light of each point of the direct light.
   `probe_changes_list` retraces only rays crossing moved geometry, relights hits in changed light
   spheres, and re-reads bounces otherwise. Moving casters only affect paths to lamps with
   shadows. Changes to the medium still affect all lamps, including those without shadows.
+  A global relight already covers all incident light changes. Only geometry changes need
+  entries in the hit history for that update.
   Time-reading Surface programs (`ctx.time`/`frame.time`),
   extension gates, and extension lights are never cached. Volume rays see swaying batches at rest.
 - **Convergence & priority (`ddgi_select.comp`):** Newly marked, untraced probes go first.

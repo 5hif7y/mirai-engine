@@ -117,7 +117,7 @@ program_gi :: proc(text:string,standard:bool) -> bool {
         "base_color","emission","metallic","unlit",
         "stylized","stylized_shade",
         "diffuse_transmission_weight","diffuse_transmission_color",
-        "coat_weight","coat_color","fuzz_weight","fuzz_color",
+        "coat_weight","coat_color","coat_normal","coat_ior","fuzz_weight","fuzz_color",
         "mirai_surface_mix",
     }) {
         if word_in(code,field) {return true}

@@ -182,6 +182,13 @@ sampler_unwind :: proc(ctx:^win32.CONTEXT,stack:[]u8,copied:int,frames:[]uintptr
     return
 }
 
+_sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {
+    image:u64
+    entry:=RtlLookupFunctionEntry(u64(address),&image,nil)
+    if entry==nil {return}
+    return uintptr(image)+uintptr(entry.BeginAddress),uintptr(image)+uintptr(entry.EndAddress),true
+}
+
 _sampler_symbols_open :: proc() -> bool {
     win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
     path:=sampler_symbol_path(context.temp_allocator)

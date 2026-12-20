@@ -136,3 +136,14 @@ the_symbol_path_has_the_folder_of_the_program :: proc(t:^testing.T) {
         testing.expectf(t,strings.contains(strings.to_lower(path,context.temp_allocator),strings.to_lower(folder,context.temp_allocator)),"%q has %q",path,folder)
     }
 }
+
+// The procedure of an address of its code: a procedure of this test holds the
+// address of one of its instructions.
+@(test)
+a_procedure_holds_the_addresses_of_its_code :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {return}
+    address:=uintptr(rawptr(sampler_test_spin))+4
+    begin,end,ok:=sampler_function(address)
+    testing.expect(t,ok,"a procedure of this test has unwind data")
+    testing.expectf(t,begin<=address && address<end && end-begin<4096,"%x in [%x, %x)",address,begin,end)
+}

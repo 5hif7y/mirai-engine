@@ -31,6 +31,8 @@ PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
 PROFILER_FUNCTIONS :: 12 // functions of a sampled capture listed
+PROFILER_FUNCTION_NAME :: 128 // bytes of the name of a function: whole, as profile.instructions takes it
+PROFILER_INSTRUCTIONS :: 16 // the hottest instructions of the function opened, in the order of its code
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
@@ -155,12 +157,20 @@ Profiler_Sample :: struct {
 }
 
 Profiler_Function :: struct {
-    name:[PROFILER_NAME]u8,
+    name:[PROFILER_FUNCTION_NAME]u8,
     length:u8,
     place:[PROFILER_NAME]u8, // file:line
     place_length:u8,
     self,inclusive:int,
     self_ms:f32,
+}
+
+// An instruction of the function opened in Functions, as profile.instructions gives it.
+Profiler_Instruction :: struct {
+    text:[64]u8,
+    length:u8,
+    piece,offset,line:int,
+    samples:int,
 }
 
 Profiler_Zone :: struct {
@@ -240,6 +250,14 @@ Live_Profiler :: struct {
     functions:[PROFILER_FUNCTIONS]Profiler_Function,
     function_count:int,
     function_samples:int,
+    function_open:int, // 1 + the row whose instructions are shown under it; 0: none
+    // Of the function open: read once it opens.
+    instructions_of:int, // function_open they were read for; 0: not read
+    instructions:[PROFILER_INSTRUCTIONS]Profiler_Instruction,
+    instruction_count:int,
+    instruction_samples,instruction_outside,instruction_pieces:int,
+    instruction_error:[128]u8,
+    instruction_error_length:u8,
     part_open:[len(PROFILE_PARTS)+1]bool, // the last one: the zones under no part
     category_open:bit_set[Profiler_Category;u16],
     workers:int,           // threads that ran jobs in the frames kept
@@ -1885,6 +1903,7 @@ Profiler_Row :: struct {
     foldable,open:bool,
     over:string,     // frozen: what it took over its usual time; "": nothing to say
     tip:string,      // what it says more under the pointer
+    mono:bool,       // its name is code: in the monospaced font
 }
 
 // A row of the breakdown: a bar from its left edge behind its name and its
@@ -1895,6 +1914,7 @@ profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) 
     if r.foldable {
         it:=ui.interact(ctx,id,{.Focusable})
         clicked,hot=it.clicked,it.hot
+        if hot && r.tip!="" {ui.tooltip(ctx,r.tip)}
     } else if r.tip!="" && ui.interact(ctx,id,{}).hot {
         ui.tooltip(ctx,r.tip)
     }
@@ -1910,7 +1930,8 @@ profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) 
             if r.swatch {
                 if ui.box(ctx,{width=ui.fixed(8),height=ui.fixed(8),fill=r.color,radius=2}) {}
             }
-            ui.label(ctx,r.name,small,ui.tone(ctx,"text_muted" if r.idle else "text_body"),0,font=ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR,fade=true)
+            font:=u8(ui.FONT_MONO if r.mono else ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR)
+            ui.label(ctx,r.name,small,ui.tone(ctx,"text_muted" if r.idle else "text_body"),0,font=font,fade=true)
             if r.note!="" {ui.label(ctx,r.note,caption,ui.tone(ctx,"text_muted"))}
             if r.over!="" {ui.label(ctx,r.over,caption,ui.tone(ctx,"profile_warn"),font=ui.FONT_MONO)}
             profiler_cell(ctx,r.value,44,small,ui.tone(ctx,"text"),ui.FONT_MONO)
@@ -2155,6 +2176,7 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
     }
     if p.functions_capture!=c.id {
         p.functions_capture,p.function_count,p.function_samples=c.id,0,0
+        p.function_open,p.instructions_of=0,0
         opened:=platform.sampler_symbols_open()
         out,error:=profile_samples_out(c,"","",PROFILER_FUNCTIONS,profile_symbolize)
         if opened {platform.sampler_symbols_close()}
@@ -2185,9 +2207,78 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
     largest:=f32(max(p.functions[0].self,1))
     for &f,i in p.functions[:p.function_count] {
         name,place:=string(f.name[:f.length]),string(f.place[:f.place_length])
-        profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
-            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),
-            tip=fmt.tprintf("%s: %d samples on top, %d with what it calls%s%s",name,f.self,f.inclusive,"; " if place!="" else "",place)})
+        open:=p.function_open==i+1
+        // Open: its instructions under it; a function with no self sample has none.
+        if profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
+            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),foldable=f.self>0,open=open,
+            tip=fmt.tprintf("%s: %d samples on top, %d with what it calls%s%s",name,f.self,f.inclusive,"; " if place!="" else "",place)}) {
+            p.function_open=0 if open else i+1
+        }
+        if p.function_open==i+1 {profiler_instruction_rows(s,c,i)}
+    }
+}
+
+// The hottest instructions of the function of row index, under it: where in
+// its code its self samples stopped.
+@(private)
+profiler_instruction_rows :: proc(s:^Session,c:^Profile_Capture,index:int) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    f:=&p.functions[index]
+    if p.instructions_of!=index+1 {
+        p.instructions_of=index+1
+        if profile_code_reloaded(s,c) {
+            profiler_instructions_take(p,{},f.self_ms,profile_code_reloaded_text(c))
+        } else {
+            opened:=platform.sampler_symbols_open()
+            out,error:=profile_instructions_out(c,string(f.name[:f.length]),"","",PROFILER_INSTRUCTIONS,profile_symbolize,profile_code_of)
+            if opened {platform.sampler_symbols_close()}
+            profiler_instructions_take(p,out,f.self_ms,error)
+        }
+    }
+    small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
+    if p.instruction_error_length>0 {
+        if ui.box(ctx,{width=ui.GROW,padding={32,2,6,4}}) {
+            ui.label(ctx,string(p.instruction_error[:p.instruction_error_length]),caption,ui.tone(ctx,"text_faint"),0)
+        }
+        return
+    }
+    largest:=1
+    for instruction in p.instructions[:p.instruction_count] {largest=max(largest,instruction.samples)}
+    for &instruction,i in p.instructions[:p.instruction_count] {
+        text:=string(instruction.text[:instruction.length])
+        at:=fmt.tprintf("+0x%x",instruction.offset) if p.instruction_pieces<=1 else fmt.tprintf("%d+0x%x",instruction.piece,instruction.offset)
+        share:=f32(instruction.samples)/f32(max(p.instruction_samples,1))
+        line:=fmt.tprintf(", line %d",instruction.line) if instruction.line>0 else ""
+        profiler_row(ctx,ui.id(ctx,"profiler_instruction",i+1),{name=text,note=at,mono=true,indent=2,
+            value=profiler_ms_text(f.self_ms*share),share=profiler_share_text(f32(instruction.samples),f32(p.instruction_samples)),
+            bar=f32(instruction.samples)/f32(largest),color=ui.tone(ctx,"profile_series"),
+            tip=fmt.tprintf("%s at %s%s: %d of the %d samples of the function that stopped in it",text,at,line,instruction.samples,p.instruction_samples)})
+    }
+    if p.instruction_outside>0 {
+        if ui.box(ctx,{width=ui.GROW,padding={32,2,6,4}}) {
+            ui.label(ctx,fmt.tprintf("%d samples between instruction starts or in code without unwind data",p.instruction_outside),small,ui.tone(ctx,"text_faint"),0)
+        }
+    }
+}
+
+// Keeps what profile.instructions gave for the function open, or why it gave
+// nothing: the hottest PROFILER_INSTRUCTIONS, in the order of the code, and
+// only those a sample stopped at (a top larger than them fills up with cold ones).
+profiler_instructions_take :: proc(p:^Live_Profiler,out:Api_Profile_Instructions,self_ms:f32,error:string) {
+    p.instruction_count,p.instruction_error_length=0,0
+    p.instruction_samples,p.instruction_outside,p.instruction_pieces=out.samples,out.outside,out.pieces
+    if error!="" {
+        p.instruction_error_length=u8(copy(p.instruction_error[:],error))
+        return
+    }
+    for instruction in out.instructions {
+        if p.instruction_count==PROFILER_INSTRUCTIONS {break}
+        if instruction.samples==0 {continue}
+        row:=&p.instructions[p.instruction_count]
+        row.length=u8(copy(row.text[:],instruction.text))
+        row.piece,row.offset,row.line,row.samples=instruction.piece,instruction.offset,instruction.line,instruction.samples
+        p.instruction_count+=1
     }
 }
 

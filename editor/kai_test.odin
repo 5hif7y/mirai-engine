@@ -838,17 +838,6 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.team_open(&other,&other_store),vcs.Error.None) {return}
     defer remote.team_close(&other)
     testing.expect_value(t,remote.team_profile_set(&other,"bob","pc"),vcs.Error.None)
-    invited,_:=kai_invite_params(team.view.orgs[0].id,.Writer,"",0)
-    if !testing.expect_value(t,kai_request_start(s,invited,0),"") {return}
-    kai_request_wait(s)
-    text:=strings.clone(string(team.secret[:team.secret_length]),context.temp_allocator)
-    if _,je:=remote.team_join(&other,text);!testing.expectf(t,je==.None,"the second machine joins: %s",other.why) {return}
-    kai_team_refresh(s)
-    started:=time.tick_now()
-    for len(team.view.orgs[0].members)<2 {
-        if !testing.expect(t,kai_tick(s,nil,started),"the view reads the new member") {return}
-    }
-
     // Launcher Team view (launcher=true) shows org cards, New organization and Join; clicking a card enters org detail.
     launcher_frame_run :: proc(ctx:^ui.Context,s:^Session,input:ui.Input) -> ui.Frame {
         ui.frame_begin(ctx,input)
@@ -873,12 +862,60 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     launcher_frame=launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
     testing.expect(t,!launcher_frame.overflow && ctx.stats.layout_errors==0,"launcher Team org detail lays out")
     _,has_back:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_org_back"))
+    _,has_machine_edit:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_profile_edit"))
+    testing.expect(t,!has_machine_edit,"The launcher keeps machine settings out of team details")
     shown,on_org:=team.screen.(Kai_Team_Org)
     testing.expect(t,has_back && on_org && shown.org==team.view.orgs[0].id,"clicking org card opens org detail with Back")
 
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    tab,found_tab:=ui.widget_rect(&ctx,ui.id(&ctx,"team_members"))
+    ui.id_pop(&ctx)
+    if !testing.expect(t,found_tab && shown.tab==.Projects) {return}
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(tab),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(tab),released={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    invite_button,has_invite:=ui.widget_rect(&ctx,ui.id(&ctx,"team_invite"))
+    _,has_tokens:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_token_label"))
+    ui.id_pop(&ctx)
+    testing.expect(t,has_invite && !has_tokens)
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(invite_button),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(invite_button),released={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    create,has_create:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite",0))
+    _,has_person_input:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite_person"))
+    role,has_role:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite_role"))
+    cancel,has_cancel:=ui.widget_rect(&ctx,ui.id(&ctx,"invite_cancel"))
+    ui.id_pop(&ctx)
+    testing.expectf(t,has_create && !has_person_input && has_role && has_cancel && cancel.y>role.y,
+                    "An invite code needs only a role: %v %v",role,cancel)
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(create),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(create),released={.Left}})
+    kai_request_wait(s)
+    text:=strings.clone(string(team.secret[:team.secret_length]),context.temp_allocator)
+    if _,je:=remote.team_join(&other,text);!testing.expectf(t,je==.None,"the second machine joins: %s",other.why) {return}
+    kai_team_refresh(s)
+    started:=time.tick_now()
+    for len(team.view.orgs[0].members)<2 {
+        if !testing.expect(t,kai_tick(s,nil,started),"the view reads the new member") {return}
+    }
+
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,"org",0))
+    cancel,has_cancel=ui.widget_rect(&ctx,ui.id(&ctx,"invite_cancel"))
+    _,has_launcher_copy:=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite_copy"))
+    _,has_create=ui.widget_rect(&ctx,ui.id(&ctx,"kai_invite",0))
+    ui.id_pop(&ctx)
+    testing.expect(t,has_cancel && has_launcher_copy && !has_create,"the code is ready to copy")
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(cancel),pressed={.Left},down={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer=ui.rect_center(cancel),released={.Left}})
+    launcher_frame_run(&ctx,s,{size={900,900},pointer_absent=true})
+    testing.expect(t,!team.screen.(Kai_Team_Org).inviting)
     other_idx:=-1
     for m,k in team.view.lines[0].members {if !m.you {other_idx=k;break}}
-    testing.expect(t,other_idx>=0,"second member is listed")
+    if !testing.expect(t,other_idx>=0,"second member is listed") {return}
+    testing.expect_value(t,team.view.orgs[0].members[other_idx].name,"bob")
     ui.id_push(&ctx,ui.id(&ctx,"org",0))
     ui.id_push(&ctx,ui.id(&ctx,"member",other_idx))
     member_role_id,member_remove_id:=ui.id(&ctx,"role"),ui.id(&ctx,"remove")
@@ -900,6 +937,10 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     call,removed:=kai_call(s,api_kai_member,&remove,Api_Kai_Orgs)
     testing.expectf(t,!call.failed && len(removed.orgs[0].members)==1,"the member is removed: %s",call.error.message)
 
+    testing.expect_value(t,kai_access_label(.Org),"Private")
+    testing.expect_value(t,kai_access_label(.Public),"Public")
+    testing.expect_value(t,kai_access_label(.Listed),"Restricted")
+
     // Publish the project into "studio": in-project Team now shows "studio" (still no New organization / Join).
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))
     pub:=Api_Kai_Publish_Params{description="first",org="studio",access="org"}
@@ -912,16 +953,13 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     testing.expect(t,!has_new_org && !has_join,"linked in-project Team still hides New organization and Join")
     kai_panel_stable(t,s,"Team")
 
-    // An admin invites writers, readers and admins, never a server, for a
-    // person when named; the invite shows in a read-only field with a
-    // compact clipboard icon button beside it.
     ui.id_push(&ctx,ui.id(&ctx,"org",0))
     make_invite,admin_btn,server,person,invite_text,invite_copy:=ui.id(&ctx,"kai_invite",0),ui.id(&ctx,"kai_invite_role",2),ui.id(&ctx,"kai_invite_role",3),ui.id(&ctx,"kai_invite_person"),ui.id(&ctx,"kai_invite_text"),ui.id(&ctx,"kai_invite_copy")
     ui.id_pop(&ctx)
     _,has_admin:=ui.widget_rect(&ctx,admin_btn)
     _,has_server:=ui.widget_rect(&ctx,server)
     _,has_person:=ui.widget_rect(&ctx,person)
-    testing.expect(t,has_admin && !has_server && has_person,"the Team view invites Admin, for a person when named, but never a server")
+    testing.expect(t,has_admin && !has_server && !has_person,"Team codes select a role without naming a recipient")
     // Make invite makes it here, asking no method: what kai.invite makes for
     // another caller never goes to the clipboard in its place.
     api_state(s).commands.asked_count=0

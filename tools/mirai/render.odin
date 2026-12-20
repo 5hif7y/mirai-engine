@@ -1107,7 +1107,7 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     m.region={region.x,region.y,region.w,region.h}
     if !measured {m.failure="the captures could not be read or compared";return}
     if !e.run.quality {
-        text,profiled:=render_call(e,"profile.capture",Profile_Capture{plan.frames,true,view.name,max(min(plan.frames/2,64),1),true})
+        text,profiled:=render_call(e,"profile.capture",Profile_Capture{frames=plan.frames,advance=true,label=view.name,top=max(min(plan.frames/2,64),1),details=true})
         if !profiled {m.failure="profile.capture failed";return}
         summary:Bench_Summary
         if serial.text_decode(text,&summary,skip_unknown=true)!="" {m.failure="profile.capture gave no summary";return}

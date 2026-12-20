@@ -228,6 +228,8 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
         {`"entities":10`,`"entities":12`,"conditions.entities",true},
         {`"workers":7`,`"workers":4`,"conditions.workers",true},
         {`"workers":7`,`"workers":7,"thermal":"Unknown"`,"",true},
+        {`"workers":7`,`"workers":7,"samples":false`,"",true},
+        {`"workers":7`,`"workers":7,"samples":true`,"conditions.samples",false},
         {`"workers":7`,`"workers":7,"frame_only":false`,"",true},
         {`"workers":7`,`"workers":7,"frame_only":true`,"conditions.frame_only",false},
         {`"workers":7`,`"workers":7,"frame_only":"false"`,"conditions.frame_only",false},

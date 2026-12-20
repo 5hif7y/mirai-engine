@@ -23,7 +23,7 @@
     "chip": "#ffffff09",
     "chip_on": "#ffffff16",
     "toggle_on": "#241e44",
-    "toggle_on_stroke": "#7050f0",
+    "toggle_on_stroke": "#7d4aff",
     "success": "#6bd28a",
     "text_caption": "#b8b8c2",
     "text": "#f2f2f5",
@@ -31,15 +31,15 @@
     "text_faint": "#8e8e99",
     "text_label": "#b8b8c2",
     "text_body": "#d4d4db",
-    "accent": "#7050f0",
-    "accent_hover": "#785cf0",
-    "accent_soft": "#2e2560",
-    "text_select": "#5c46c8",
+    "accent": "#7d4aff",
+    "accent_hover": "#8353ff",
+    "accent_soft": "#7d4aff38",
+    "text_select": "#6235d1",
     "on_accent": "#ffffff",
     "danger": "#ff7070",
     "danger_soft": "#ff9696",
     "shadow": "#00000000",
-    "focus": "#b6a6ff",
+    "focus": "#bba1ff",
     "axis_x": "#ef5a5a",
     "axis_y": "#4cc777",
     "axis_z": "#4b8ef0",
@@ -185,7 +185,7 @@
           "states": [
             "Disabled"
           ],
-          "fill": "#7050f066",
+          "fill": "#7d4aff66",
           "color": "#ffffff66"
         },
         {

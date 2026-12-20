@@ -172,7 +172,7 @@ kai_status_build :: proc(s:^Session) {
 // The actions in the order of the flow: Commit, then Publish to main and
 // Pull; each disabled one says why on hover. A publish refused because
 // main moved meanwhile offers to pull and publish again. A project in no org
-// yet publishes into one of this machine's orgs, Public or Org only.
+// yet publishes into one of this machine's orgs, Public or Private.
 @(private)
 kai_actions_build :: proc(s:^Session,typed:string) {
     ctx:=s.gui.ctx
@@ -260,7 +260,7 @@ kai_stale_build :: proc(s:^Session,typed:string) {
     }
 }
 
-// The first publish of a project in no org: the org it goes into, Org only or
+// The first publish of a project in no org: the org it goes into, Private or
 // Public, and Publish to main. With no org, where one is made.
 @(private)
 kai_publish_first_build :: proc(s:^Session,typed:string) {
@@ -279,14 +279,15 @@ kai_publish_first_build :: proc(s:^Session,typed:string) {
     t.publish_org=clamp(t.publish_org,0,len(v.orgs)-1)
     target:=&v.orgs[t.publish_org]
     ui.spacer(ctx,0,2)
-    kai_head(ctx,"PUBLISH TO AN ORG",-1)
+    kai_head(ctx,"PUBLISH TO A TEAM",-1)
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
         ui.dropdown(ctx,ui.id(ctx,"kai_publish_org"),{list=v.org_names},&t.publish_org,{width=-1,height=ui.metric(ctx,"control")})
     }
-    if pick:=kai_buttons(s,"kai_visibility",{"Org only","Public"},active=f.public?1:0);pick>=0 {f.public=pick==1}
+    kai_head(ctx,"SOURCE CODE ACCESS",-1)
+    if pick:=kai_buttons(s,"kai_visibility",{"Private","Public"},active=f.public?1:0);pick>=0 {f.public=pick==1}
     why:=""
     if kai_job_busy(&t.job) {why="A job with the org's server runs: wait for it, or cancel it"}
-    if kai_action(ctx,"kai_publish","Publish to main","accent",why,"Puts the project in the org and moves its main") {
+    if kai_action(ctx,"kai_publish","Publish to main","accent",why,f.public?"Anyone can read the project source and history":"Only team members with access can read the source") {
         kai_ask(s,"kai.publish",`{{"description":%s,"org":%s,"access":%s}}`,kai_quote(typed),kai_quote(org_hex(target.id)),kai_quote(f.public?"public":"org"))
     }
 }

@@ -46,28 +46,52 @@ Release_Frame :: struct #packed {
 
 RELEASE_MAGIC :: [4]u8{'M','R','E','L'}
 
+RELEASE_ABOUT :: ".mirai/cache/about.txt"
 RELEASE_COVER :: ".mirai/cache/art.png"
 COVER_SIDE :: 128
 COVER_LIMIT :: 64<<10
 
-// The cover is the first file and its chunks the first frames, stored as they are. Inspect
-// only the prefix already read by object verification. Never unpack a game or decode an
-// image on the server.
-release_cover :: proc(prefix:[]u8) -> []u8 {
+// The packer leaves these first two files uncompressed. Their frames start
+// after the tree, which can extend past the hub's first verification buffer.
+Catalog_File :: struct {offset:i64,size:int}
+
+release_catalog_file :: proc(prefix:[]u8,want:string) -> Catalog_File {
     r:=Reader{data=prefix}
     h:=read_value(&r,Release_Header)
     if h.magic!=RELEASE_MAGIC || h.version!=RELEASE_FORMAT || h.entry>=h.files ||
-       h.tree>u64le(len(prefix)) {return nil}
-    f:=read_value(&r,Release_Record)
-    path:=string(read_bytes(&r,int(f.length)))
-    if r.short || path!=RELEASE_COVER || f.executable!=0 || f.size<8 || f.size>COVER_LIMIT ||
-       u64(f.size)>u64(len(prefix))-u64(h.tree) {return nil}
-    sum:u64
-    for _ in 0..<min(int(f.chunks),COVER_LIMIT) {sum+=u64(read_value(&r,Release_Chunk).size)}
-    if r.short || sum!=u64(f.size) {return nil}
-    bytes:=prefix[h.tree:][:f.size]
-    if string(bytes[:8])!="\x89PNG\r\n\x1a\n" {return nil}
-    return bytes
+       h.tree>u64le(max(i64)-COVER_LIMIT-255) {return {}}
+    offset:=i64(h.tree)
+    chunks:=u64(0)
+    for i in 0..<min(int(h.files),2) {
+        f:=read_value(&r,Release_Record)
+        path:=string(read_bytes(&r,int(f.length)))
+        if r.short || f.executable!=0 || path>want || f.chunks==0 {return {}}
+        switch path {
+        case RELEASE_ABOUT:
+            if i!=0 || f.size==0 || f.size>255 || f.chunks!=1 {return {}}
+        case RELEASE_COVER:
+            if f.size<8 || f.size>COVER_LIMIT || f.chunks>1+COVER_LIMIT/store.CHUNK_MIN {return {}}
+        case: return {}
+        }
+        chunks+=u64(f.chunks)
+        if chunks>u64(h.chunks) {return {}}
+        sum:=u64(0)
+        for _ in 0..<f.chunks {
+            part:=read_value(&r,Release_Chunk)
+            if part.size==0 {return {}}
+            sum+=u64(part.size)
+        }
+        if r.short || u64(r.at)>u64(h.tree) || sum!=u64(f.size) {return {}}
+        if path==want {return {offset,int(f.size)}}
+        offset+=i64(f.size)
+    }
+    return {}
+}
+
+catalog_file_valid :: proc(path:string,bytes:[]u8) -> bool {
+    if path==RELEASE_ABOUT {return description_valid(string(bytes))}
+    return path==RELEASE_COVER && len(bytes)>=8 && len(bytes)<=COVER_LIMIT &&
+           string(bytes[:8])=="\x89PNG\r\n\x1a\n"
 }
 
 // The HTTPS directory names only public heads. Installation uses the signed native manifest.
@@ -81,14 +105,20 @@ catalog_cursor_valid :: proc(cursor:string) -> bool {
     return true
 }
 
+description_valid :: proc(text:string) -> bool {
+    if len(text)>255 || !utf8.valid_string(text) {return false}
+    for c in text {if c<32 || c==127 {return false}}
+    return true
+}
+
 Public_Game :: struct {
-    game_id,release_id,publisher,handle,thumbnail:string,
+    game_id,release_id,publisher,handle,thumbnail,description:string,
     artifacts:[]Public_Artifact,
 }
 Public_Artifact :: struct {target:string,size:i64,digest,entry:string}
 
 Public_Game_Detail :: struct {
-    game_id,release_id,publisher,handle,visibility,engine_version,key,thumbnail:string,
+    game_id,release_id,publisher,handle,visibility,engine_version,key,thumbnail,description:string,
     net_version:u32,
     artifacts:[]Public_Artifact,
 }

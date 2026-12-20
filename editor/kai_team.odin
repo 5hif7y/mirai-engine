@@ -55,7 +55,12 @@ Kai_Member_Line :: struct {
 // org or of a join open, or one org.
 Kai_Team_Card :: enum u8 {None,New_Org,Join_Org}
 Kai_Team_Cards :: struct {open:Kai_Team_Card}
-Kai_Team_Org :: struct {org:vcs.Org_Id}
+Kai_Team_Org :: struct {
+    org:vcs.Org_Id,
+    tab:enum {Projects,Members,Tokens,Billing},
+    inviting:bool,
+    scroll:[2]f32,
+}
 Kai_Team_Screen :: union #no_nil {Kai_Team_Cards,Kai_Team_Org}
 
 // An invite or a token nobody used yet: what it is, and its id for a drop.
@@ -66,7 +71,7 @@ Kai_Org_Lines :: struct {
     title:string,   // the org's name, in capitals
     role:string,    // "You are admin."
     storage,storage_tone:string,
-    summary:string, // "3 members · 1 project" on the launcher card
+    summary,plan_role:string,
     server:string,  // "Connected to host:port", "Offline: local work only" or "Connecting to host:port"
     offline:string, // why its server does not answer, as a disabled action says it; "" when it answers
     admins:int,
@@ -107,8 +112,6 @@ Kai_Fields :: struct {
     server_length:int,
     operator:[128]u8,    // the secret of who runs that server, in hex; none on a server open to anyone
     operator_length:int,
-    person:[vcs.NAME_MAX]u8, // who the next invite is for; none: whoever has it
-    person_length:int,
     role:vcs.Role,       // of the next invite
     public:bool,         // the first publish makes the repository public
     token_label:[vcs.NAME_MAX]u8, // what the next token is for
@@ -210,6 +213,7 @@ kai_team_close :: proc(s:^Session) {
     k:=s.kai
     if k==nil || k.team==nil {return}
     t:=k.team
+    account_task_free(t.account.billing)
     account_task_free(t.account.catalog)
     account_task_free(t.account.match)
     account_task_free(t.account.task)
@@ -310,8 +314,12 @@ kai_team_read :: proc(s:^Session) {
             x.storage=fmt.aprintf("Storage  %s / %s%s%s",base.bytes_text(used),
                 base.bytes_text(limit),warning!=""?"  ·  ":"",warning,allocator=a)
         }
-        x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",
-                              len(o.repos),len(o.repos)==1?"project":"projects",allocator=a)
+        role:=o.role=="admin"?"Admin":o.role=="writer"?"Writer":o.role=="reader"?"Reader":"None"
+        plan:=o.plan.plan==u8(authority.Plan.Pro)?"Pro":"Free"
+        x.plan_role=fmt.aprintf("· %s · %s",role,plan,allocator=a)
+        x.summary=fmt.aprintf("%s · %d %s · %d %s · %s",role,
+            len(o.members),len(o.members)==1?"member":"members",
+            len(o.repos),len(o.repos)==1?"project":"projects",plan,allocator=a)
         server:=&v.servers[i]
         switch server.state {
         case .Unknown: x.server=fmt.aprintf("Connecting to %s",o.server,allocator=a)
@@ -331,8 +339,8 @@ kai_team_read :: proc(s:^Session) {
         for &n,k in o.invites {
             hours:=max(n.expires-now,0)/i64(time.Hour)
             x.invites[k]={
-                name=n.name!=""?fmt.aprintf("For %s",n.name,allocator=a):"For whoever joins",
-                rest=fmt.aprintf("%s · %dh left",ka.role_text(n.role),hours,allocator=a),
+                name=fmt.aprintf("%s invite code",ka.role_text(n.role),allocator=a),
+                rest=fmt.aprintf("%dh left",hours,allocator=a),
                 hex=ka.hex(n.hash[:8],a),
             }
         }
@@ -398,7 +406,8 @@ kai_team_read :: proc(s:^Session) {
 
 // Who a repository is for, as its rows say it.
 kai_access_label :: proc(access:authority.Repo_Access) -> string {
-    return access==.Org?"org only":ka.access_text(access)
+    names:=[authority.Repo_Access]string{.Org="Private",.Public="Public",.Listed="Restricted"}
+    return names[access]
 }
 
 // Where a repository's main is, as its rows say it, in the temp allocator.

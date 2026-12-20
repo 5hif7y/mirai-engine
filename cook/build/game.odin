@@ -88,11 +88,11 @@ game_cover :: proc(root:string,m:^project.Manifest) -> []u8 {
 }
 
 @(private)
-game_cover_write :: proc(folder:string,cover:[]u8) -> bool {
-    file:=project.path(folder,kai.RELEASE_COVER,allocator=context.temp_allocator)
-    if len(cover)==0 {return !os.exists(file) || os.remove(file)==nil}
+game_catalog_write :: proc(folder,path:string,data:[]u8) -> bool {
+    file:=project.path(folder,path,allocator=context.temp_allocator)
+    if len(data)==0 {return !os.exists(file) || os.remove(file)==nil}
     if base.make_directory_all(os.dir(file))!=nil {return false}
-    _,err:=serial.file_write_changed(file,cover)
+    _,err:=serial.file_write_changed(file,data)
     return err==.None
 }
 
@@ -106,7 +106,8 @@ job_ship :: proc(job:^Job) -> Failure {
         p,error:=project.open(job.root,job.engine_root,context.temp_allocator)
         if error.code!=.None {return .Shaders}
         defer project.close(&p)
-        if !game_cover_write(folder,game_cover(job.root,&p.manifest)) {return .Copy_Failed}
+        if !game_catalog_write(folder,kai.RELEASE_COVER,game_cover(job.root,&p.manifest)) ||
+           !game_catalog_write(folder,kai.RELEASE_ABOUT,transmute([]u8)base.text_get(p.manifest.description[:])) {return .Copy_Failed}
         backend:=shaders.HOST_BACKEND
         if job.cross.folder!="" {backend=job.cross.target==.Darwin_Arm64?.Metal:.Vulkan}
         generation:=shaders_start(&p,backends=job.game_backends+{backend},wanted=abi.DEFERRED_ALL)
@@ -126,7 +127,8 @@ job_ship :: proc(job:^Job) -> Failure {
         }
         features=abi.render_features_text(generation.result.features,context.temp_allocator)
     }
-    if job.server && !game_cover_write(folder,nil) {return .Copy_Failed}
+    if job.server && (!game_catalog_write(folder,kai.RELEASE_COVER,nil) ||
+                      !game_catalog_write(folder,kai.RELEASE_ABOUT,nil)) {return .Copy_Failed}
     if !copies_run(job.copies) {return .Copy_Failed}
     if os.write_entire_file(project.path(folder,project.SETTINGS_FILE,allocator=context.temp_allocator),job.settings)!=nil {return .Copy_Failed}
     if !job.server && os.write_entire_file(project.path(folder,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),features)!=nil {return .Copy_Failed}

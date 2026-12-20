@@ -483,7 +483,7 @@ Bench_Capture_Params :: struct {frames:int,advance,allow_limited,memory:bool,lab
 @(private="file")
 bench_capture :: proc(e:^Headless_Editor,o:Bench_Options,label:string) -> (text:string,ok:bool) {
     if !headless_step(e,BENCH_RESUME) {return}
-    return bench_call(e,"profile.capture",Profile_Capture{o.frames,true,label,64,true})
+    return bench_call(e,"profile.capture",Profile_Capture{frames=o.frames,advance=true,label=label,top=64,details=true})
 }
 
 // Compare the drawn view independently of the spelling and order of its JSON fields.
@@ -544,6 +544,11 @@ bench_conditions :: proc(
         reject(report,label,"conditions.frame_only conflicts with named GPU passes")
     } else {
         values["conditions.frame_only"]="false"
+    }
+    if mode,sent:=values["conditions.samples"];sent && mode!="false" {
+        reject(report,label,"conditions.samples must be false for a timing comparison")
+    } else {
+        values["conditions.samples"]="false"
     }
     // Unknown and an absent sensor both give no reading. Keep every measured state distinct.
     if "conditions.thermal" not_in values {values["conditions.thermal"]=`"Unknown"`}

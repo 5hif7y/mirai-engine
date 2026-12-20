@@ -334,8 +334,8 @@ release_build :: proc(
             if first[k] {
                 frame:=kai.Release_Frame{store.CODEC_NONE,u32le(len(chunk))}
                 stored:=chunk
-                // The server reads the cover from the archive's prefix as it is.
-                if f.name!=kai.RELEASE_COVER {
+                // The hub reads the catalog files while verifying the archive.
+                if f.name!=kai.RELEASE_COVER && f.name!=kai.RELEASE_ABOUT {
                     n,ee:=data.encode(&encoder,.Ultra,chunk,scratch)
                     if ee==.None && n>0 && n<len(chunk) {frame,stored={store.CODEC_MDC3,u32le(n)},scratch[:n]}
                 }

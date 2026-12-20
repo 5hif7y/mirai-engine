@@ -66,16 +66,21 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if m.visibility!=.Public {return "This build is private."}
     for &item in m.artifacts[:m.artifact_count] {
         if item.target!=build.release_target() {continue}
-        name:=launcher_game_title(base.text_get(item.entry[:]))
-        q.match_title=fmt.tprintf("%s   ·   %.1f MB",name,f64(item.size)/1e6)
-        q.match_details=fmt.tprintf("Publisher  %s\nVersion  %s",ka.hex(m.publisher[:]),p.release_id)
+        row:=&q.match_game
+        row.params=p^
+        row.params.user_id=ka.hex(m.publisher[:])
+        row.title=launcher_game_title(base.text_get(item.entry[:]))
+        row.author=fmt.tprintf("Publisher %.10s",row.params.user_id)
+        row.download_size=fmt.tprintf("%.1f MB",f64(item.size)/1e6)
+        q.match_details=fmt.tprintf("Publisher  %s\nVersion  %s",row.params.user_id,p.release_id)
         if q.method=="match.inspect" {
             q.match_installed,_=game_installed(build.release_default_root(),p.game_id,p.release_id)
+            match_cover(row,false)
             return ""
         }
         _,problem:=build.release_install(l,&m,"",&q.transfer,launch=true,invite=p.invite_token)
         q.match_installed=problem==""
-        if problem=="" {match_cover(p^)}
+        if problem=="" {match_cover(row,true)}
         return problem
     }
     return "This version isn't available on this device."
@@ -89,21 +94,15 @@ match_start :: proc(s:^Session,method:string,p:Api_Account_Params) {
 
 @(private)
 match_dismiss :: proc(a:^Account_View) {
-    a.show_match_details=false
     if a.match==nil {return}
     // A new invitation can replace a preview already drawn in this frame.
     account_task_free(a.reply)
     a.reply,a.match=a.match,nil
 }
 
-match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite,join:bool) {
+match_invitation :: proc(s:^Session,server:string,x:Api_Match_Invite) {
     code:=match_code(server,x.invite_token)
     if code=="" {notify(s,"Invalid invitation");return}
-    if !join {
-        if !platform.clipboard_set(s.app.platform,code) {notify(s,"Cannot copy code")}
-        else {notify(s,"Join code copied")}
-        return
-    }
     s.projects.scroll={}
     match_start(s,"match.inspect",{server=server,game_id=x.game_id,release_id=x.release_id,
                                   match_id=x.match_id,invite_token=code})
@@ -113,7 +112,7 @@ match_paste :: proc(s:^Session,t:^Kai_Team) {
     ctx,a:=s.gui.ctx,&t.account
     server:=account_server(t)
     busy:=a.task!=nil
-    paste:=ui.button(ctx,ui.id(ctx,"matches_action",0),{label="Paste join code",
+    paste:=launcher_button(ctx,ui.id(ctx,"matches_action",0),{label="Paste join code",
         icon=ui.icon_user(u8(User_Icon.Gamepad)),variant="field",height=34,disabled=busy,
         tip="Join a match with a code from the clipboard"})
     shortcut:=.Primary in ctx.input.modifiers && .V in ctx.input.keys_pressed &&
@@ -136,26 +135,40 @@ match_preview :: proc(s:^Session,t:^Kai_Team) {
     if a.task!=nil && a.task.method=="match.inspect" {kai_line(ctx,"Checking match...")}
     q:=a.match
     if q==nil || q.params.server!=account_server(t) {return}
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,
-       padding=ui.padding_all(12),fill=ui.tone(ctx,"well"),radius=8}) {
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),align_y=.Center}) {
-            ui.label(ctx,q.why==""?q.match_title:"Cannot join match",ui.metric(ctx,"font_heading"),
-                     ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
-            if ui.icon_button(ctx,ui.id(ctx,"match_close"),.Cross,26,"ghost","Dismiss").clicked {
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=11}) {
+        heading:="Match preview"
+        if v:=a.view;v!=nil && v.params.server==q.params.server {
+            for x,i in v.invites.invites {
+                if x.match_id==q.params.match_id && i<len(v.labels.matches) {
+                    heading=v.labels.matches[i]
+                    break
+                }
+            }
+        }
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),align_y=.Center}) {
+            ui.label(ctx,heading,14,ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+            if launcher_icon_button(ctx,ui.id(ctx,"match_close"),.Cross,"Dismiss").clicked {
                 match_dismiss(a)
                 return
             }
         }
         if q.why!="" {kai_line(ctx,q.why,"danger");return}
-        if ui.button(ctx,ui.id(ctx,"match_details"),{label="Publisher & version",
-           variant="ghost",height=28,icon=a.show_match_details?.Chevron_Down:.Chevron_Right}).clicked {
-            a.show_match_details=!a.show_match_details
+        row:=&q.match_game
+        card:=ui.id(ctx,"match_preview")
+        if ui.box(ctx,{id=card,track=true,width=ui.GROW,height=ui.fixed(68),align_y=.Center,gap=14}) {
+            launcher_cover(ctx,123,68,explore_art(s,card,row),ui.icon_user(u8(User_Icon.Gamepad)))
+            detail:=fmt.tprintf("%s · Version %.10s · %s",row.author,q.params.release_id,row.download_size)
+            launcher_identity(ctx,row.title,detail,title_size=17,subtitle_size=13,gap=5)
+            if ai_pointer_on(ctx,card) {ui.tooltip(ctx,q.match_details)}
+            action:=q.match_installed?"Join":"Install & join"
+            if launcher_button(ctx,ui.id(ctx,"match_open"),{label=action,variant="accent",
+               icon=q.match_installed?.Play:.Import,disabled=a.task!=nil}).clicked {
+                match_start(s,"match.play",q.params)
+            }
         }
-        if a.show_match_details {kai_line(ctx,q.match_details)}
-        kai_line(ctx,"Only run games from publishers you trust. Direct peers see your network address.")
-        action:=q.match_installed?"Join match":"Install & join"
-        if ui.button(ctx,ui.id(ctx,"match_open"),{label=action,variant="accent",
-           height=36,disabled=a.task!=nil}).clicked {match_start(s,"match.play",q.params)}
+        ui.text(ctx,"Only run games from publishers you trust. Direct peers see your network address.",
+                ui.prose(ctx,12,LAUNCHER_DIM))
+        launcher_divider(ctx)
     }
 }
 
@@ -163,9 +176,9 @@ match_invite_friend :: proc(s:^Session,f:Api_Friend) {
     t:=s.kai.team
     a:=&t.account
     q:=a.match
-    if q==nil || q.why!="" || q.params.server!=account_server(t) {return}
-    if ui.icon_button(s.gui.ctx,ui.id(s.gui.ctx,"send"),ui.icon_user(u8(User_Icon.Gamepad)),
-       32,"field","Invite to match",disabled=a.task!=nil).clicked {
+    if !f.online || q==nil || q.why!="" || q.params.server!=account_server(t) {return}
+    if launcher_button(s.gui.ctx,ui.id(s.gui.ctx,"send"),{label="Invite",variant="field",
+       icon=ui.icon_user(u8(User_Icon.Gamepad)),disabled=a.task!=nil}).clicked {
         p:=q.params
         code,_:=wire.play_code_decode(p.invite_token)
         p.user_id,p.invite_token=f.user_id,ka.hex(code.token[:])

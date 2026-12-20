@@ -19,7 +19,7 @@ import "mirai:std/serial"
 import "mirai:ui"
 
 Explore_Game :: struct {
-    title,author,install_tip,update_tip:string,
+    title,author,description,download_size,install_tip,update_tip:string,
     platforms:bit_set[vcs.Release_Target],
     pixels:[dynamic]u8,
     cover:[]u8,
@@ -85,6 +85,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
            len(game.artifacts)==0 || len(game.artifacts)>len(targets) {continue}
         row:=&rows[n]
         row^={}
+        if vcs.description_valid(game.description) {row.description=game.description}
         row.params={server=server,game_id=game.game_id,release_id=game.release_id,
                     user_id=game.publisher}
         for item in game.artifacts {
@@ -103,6 +104,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
                 row.title=item.entry
                 row.available=true
                 mb:=f64(item.size)/1e6
+                row.download_size=fmt.tprintf("%.1f MB",mb)
                 row.install_tip=fmt.tprintf("Install   ·   %.1f MB",mb)
                 row.update_tip=fmt.tprintf("Update   ·   %.1f MB",mb)
             }
@@ -123,11 +125,11 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
 
 // An invitation can install a game before Explore has ever opened.
 @(private)
-match_cover :: proc(p:Api_Account_Params) {
+match_cover :: proc(row:^Explore_Game,save:bool) {
+    p:=row.params
     root:=build.release_default_root()
     if root=="" {return}
-    row:=Explore_Game{params=p}
-    explore_cached_cover(&row,root)
+    explore_cached_cover(row,root)
     if row.thumbnail!=0 {return}
     a:=context.temp_allocator
     service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
@@ -137,9 +139,11 @@ match_cover :: proc(p:Api_Account_Params) {
     game:vcs.Public_Game_Detail
     _,key,ok:=vcs.server_parse(p.server)
     if !ok || len(data)==0 || json.unmarshal(data,&game,allocator=a)!=nil ||
-       game.game_id!=p.game_id || game.key!=ka.hex(key[:]) {return}
-    explore_image(&row,game.thumbnail)
-    if row.thumbnail!=0 {explore_cached_cover(&row,root)}
+       game.game_id!=p.game_id || game.release_id!=p.release_id ||
+       game.publisher!=p.user_id || game.key!=ka.hex(key[:]) {return}
+    if handle,valid:=vcs.account_handle(game.handle);valid {row.author=fmt.tprintf("@%s",handle)}
+    explore_image(row,game.thumbnail)
+    if save && row.thumbnail!=0 {explore_cached_cover(row,root)}
 }
 
 @(private)
@@ -190,8 +194,21 @@ projects_explore :: proc(s:^Session,width:f32) {
     if explore_take_request(s.projects,a.task!=nil) {
         a.catalog_problem=account_start(t,"explore.list",{server=account_server(t)},0)
     }
+    p:=s.projects
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(36),align_y=.Center,gap=21}) {
+        installed:=0
+        if a.catalog!=nil {
+            for &row in a.catalog.games {if row.has_copies {installed+=1}}
+        }
+        for label,i in ([2]string{"All games","Installed"}) {
+            if launcher_tab(ctx,ui.id(ctx,"game_filter",i),label,p.installed_only==(i==1),
+                            i==1?installed:-1) {
+                p.installed_only,p.scroll=i==1,0
+            }
+        }
+    }
     if ui.scroll_area(ctx,ui.id(ctx,"explore"),&s.projects.scroll,
-       {width=ui.GROW,height=ui.GROW,direction=.Column,gap=12}) {
+       {width=ui.GROW,height=ui.GROW,direction=.Column}) {
         busy:=a.task!=nil
         if busy && a.task.method=="explore.uninstall" {kai_line(ctx,"Uninstalling game...")}
         if s.projects.explore_pending || busy && a.task.method=="explore.list" {
@@ -207,19 +224,19 @@ projects_explore :: proc(s:^Session,width:f32) {
         if q==nil {return}
         if q.why!="" {kai_line(ctx,q.why,"danger")}
         else if len(q.games)==0 {launcher_empty(ctx,ui.icon_user(u8(User_Icon.Gamepad)),"No games yet")}
-        columns:=explore_columns(width)
-        for first:=0;first<len(q.games);first+=columns {
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
-                for col in 0..<columns {
-                    i:=first+col
-                    if i>=len(q.games) {ui.spacer(ctx);continue}
-                    row:=&q.games[i]
-                    if explore_card(s,row,busy) {
-                        if why:=account_start(t,explore_action(row),row.params,0);why!="" {notify(s,why)}
-                    }
-                }
+        needle:=strings.trim_space(string(p.search[:p.search_length]))
+        shown:=false
+        for &row in q.games {
+            if p.installed_only && !row.has_copies {continue}
+            if !base.contains_fold(row.title,needle) && !base.contains_fold(row.author,needle) &&
+               !base.contains_fold(row.description,needle) {continue}
+            if shown {launcher_divider(ctx)}
+            if explore_card(s,&row,busy,width) {
+                if why:=account_start(t,explore_action(&row),row.params,0);why!="" {notify(s,why)}
             }
+            shown=true
         }
+        if !shown && len(q.games)>0 {kai_line(ctx,"No matching games")}
         if q.more_problem!="" {kai_line(ctx,q.more_problem,"danger")}
         if q.next!="" {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_x=.Center}) {
@@ -256,11 +273,6 @@ explore_append_page :: proc(catalog,page:^Account_Task) -> bool {
 }
 
 @(private)
-explore_columns :: proc(width:f32) -> int {
-    return clamp(int((width+10)/270),1,3)
-}
-
-@(private)
 explore_tip :: proc(row:^Explore_Game) -> string {
     if !row.available {return "Unavailable on this device"}
     if row.installed {return "Play"}
@@ -280,27 +292,35 @@ explore_label :: proc(row:^Explore_Game) -> string {
 }
 
 @(private)
-explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
+explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32) -> bool {
     ctx:=s.gui.ctx
     card:=ui.id(ctx,row.params.game_id)
     action:=ui.id(ctx,row.params.game_id,4)
-    if ui.box(ctx,{id=card,track=true,width=ui.GROW,height=ui.fixed(128),align_y=.Center,
-       gap=14,padding=ui.padding_all(14),fill=ui.tone(ctx,"card"),radius=12}) {
-        image:ui.Quad
-        if row.thumbnail!=0 && launcher_tile_visible(ctx,card) {
-            image=thumbnail_image_quad(s,row.slot,row.thumbnail)
-            if image.kind==.Solid {
-                row.slot=thumbnail_image_put(s,row.thumbnail,.Large,row.pixels[:])
-                image=thumbnail_image_quad(s,row.slot,row.thumbnail)
+    play:=false
+    if ui.box(ctx,{id=card,track=true,width=ui.GROW,height=ui.fixed(82),align_y=.Center,gap=14}) {
+        art:=clamp(width*0.17,72,108)
+        launcher_cover(ctx,art,art/1.8,explore_art(s,card,row),ui.icon_user(u8(User_Icon.Gamepad)),radius=6)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4}) {
+            if row.description=="" {
+                launcher_identity(ctx,row.title,row.author,title_size=16)
+            } else {
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=9,align_y=.Baseline}) {
+                    ui.text(ctx,row.title,{size=16,font=ui.FONT_SEMIBOLD,letter_spacing=-0.22/16,
+                            color=ui.tone(ctx,"text"),ellipsis=true},ui.FIT,ui.fixed(20))
+                    ui.text(ctx,row.author,{size=12,color=LAUNCHER_DIM,ellipsis=true},ui.GROW,ui.fixed(16))
+                }
+                id:=ui.id(ctx,row.params.game_id,8)
+                style:=ui.Text_Style{size=13,wrap=.Words,line_height=18.0/13,ellipsis=true,color=LAUNCHER_BODY}
+                ui.text(ctx,row.description,style,ui.GROW,ui.fit(max=36),id)
+                if rect,ok:=ui.widget_rect(ctx,id);ok && ui.rect_contains(rect,ctx.pointer) &&
+                   ui.text_height(ctx,row.description,style,rect.w,false)>rect.h {
+                    ui.tooltip(ctx,row.description)
+                }
             }
         }
-        launcher_tile(ctx,row.title,100,false,image)
-        if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,padding={0,3,0,3}}) {
-            launcher_identity(ctx,row.title,row.author,title_size=ui.metric(ctx,"font_title"),
-                              subtitle_size=ui.metric(ctx,"font"),gap=3)
-            ui.spacer(ctx)
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=4,align_y=.Center}) {
-                play:=false
+        // Reserve the same menu column even when this release has no local copies.
+        if ui.box(ctx,{width=ui.fixed(90+4+LAUNCHER_ICON_BUTTON),height=ui.FIT,align_y=.Start,gap=4}) {
+            if ui.box(ctx,{width=ui.fixed(90),height=ui.FIT,direction=.Column,gap=4,align_x=.Center}) {
                 if row.params.release_id!="" && !row.available {
                     ui.label(ctx,explore_label(row),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
                 } else if row.params.release_id!="" {
@@ -309,24 +329,36 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
                         names:=[vcs.Release_Target]string{.Linux_X86_64="Linux",.Windows_X86_64="Windows",.Darwin_Arm64="macOS"}
                         for target in row.platforms {tip=fmt.tprintf("%s   ·   %s",tip,names[target])}
                     }
-                    play=ui.button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
-                        icon_size=14,height=32,variant=row.installed?"accent":"field",tip=tip,disabled=busy}).clicked
+                    play=launcher_button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
+                        icon_color=row.installed?ui.tone(ctx,"text"):LAUNCHER_BODY,
+                        icon_size=14,height=32,width=90,center=true,variant="field",tip=tip,disabled=busy}).clicked
                 }
-                if row.has_copies {
-                    popup:=ui.id(ctx,row.params.game_id,6)
-                    launcher_overflow_button(ctx,ui.id(ctx,row.params.game_id,5),popup,"Game options",disabled=busy)
-                    if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
-                        if ui.menu_item(ctx,ui.id(ctx,row.params.game_id,7),"Uninstall game",
-                           {icon=ui.icon_user(u8(User_Icon.Trash)),danger=true,disabled=busy}) {
-                            s.kai.team.account.catalog.removing=row
-                        }
+                if row.download_size!="" {ui.label(ctx,row.download_size,12,LAUNCHER_DIM)}
+            }
+            if row.has_copies {
+                popup:=ui.id(ctx,row.params.game_id,6)
+                launcher_overflow_button(ctx,ui.id(ctx,row.params.game_id,5),popup,"Game options",disabled=busy)
+                if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
+                    if ui.menu_item(ctx,ui.id(ctx,row.params.game_id,7),"Uninstall game",
+                       {icon=ui.icon_user(u8(User_Icon.Trash)),danger=true,disabled=busy}) {
+                        s.kai.team.account.catalog.removing=row
                     }
                 }
-                return play
             }
         }
     }
-    return false
+    return play
+}
+
+@(private)
+explore_art :: proc(s:^Session,card:ui.Id,row:^Explore_Game) -> ui.Quad {
+    if row.thumbnail==0 || !launcher_tile_visible(s.gui.ctx,card) {return {}}
+    image:=thumbnail_image_quad(s,row.slot,row.thumbnail)
+    if image.kind==.Solid {
+        row.slot=thumbnail_image_put(s,row.thumbnail,.Large,row.pixels[:])
+        image=thumbnail_image_quad(s,row.slot,row.thumbnail)
+    }
+    return image
 }
 
 @(private)
@@ -380,14 +412,15 @@ explore_local_games :: proc(q:^Account_Task,root:string) {
         for row in q.games {if row.params.game_id==entry.name {continue local}}
         copies,ok:=build.release_copies(root,entry.name)
         if !ok || len(copies)==0 {continue}
-        title:="Installed game"
+        title,description:="Installed game",""
         for dir in copies {
             manifest,err:=project.manifest_read(project.path(dir,project.PROJECT_FILE,allocator=a))
             if err.code!=.None {continue}
+            description=strings.clone(base.text_get(manifest.description[:]),a)
             title=strings.clone(base.text_get(manifest.name[:]),a)
             break
         }
-        row:=Explore_Game{title=title,author="Installed locally",has_copies=true,
+        row:=Explore_Game{title=title,description=description,author="Installed locally",has_copies=true,
                           platforms={build.release_target()},params={game_id=entry.name}}
         explore_cached_cover(&row,root,copies)
         if _,err:=append(&q.games,row);err!=nil {return}

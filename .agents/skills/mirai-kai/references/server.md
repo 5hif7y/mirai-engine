@@ -30,8 +30,10 @@ deployment (`hub.SERVE_USAGE`).
 - `GET /api/v1/games` returns up to 100 public heads ordered by signed creation time and
   game ID, descending. When `next` is nonempty, request `/api/v1/games?after=<next>` for
   the following page. The proxy must pass this 48-character lowercase hex cursor unchanged.
-  The catalog and game detail include the image and public handle. On a verified upload
-  the server stores the game's packaged cover under `catalog/<game_id>/<release_id>.png`.
+  The catalog and game detail include the image, public handle and optional project description
+  (up to 255 UTF-8 bytes on one line). On a verified upload
+  the server stores the packaged cover under `catalog/<game_id>/<release_id>.png` and
+  the description beside it with a `.txt` extension.
   An operator can override it with a 128x128 PNG up to 64 KiB at `catalog/<game_id>.png`.
   The launcher caches installed covers.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
@@ -86,9 +88,10 @@ One USD 12 monthly subscription covers the organization. Members share 100 GiB o
 storage and 20 GiB of hosted cache by default. Free organizations have 5 GiB of storage.
 Roles control repository access independently. Operator grants survive subscription changes.
 
-On the hub website choose Manage Kai Pro. In Projects > Account choose
-Copy Kai Pro code on an approved device. Paste it only on the matching hub site, choose an
-organization you administer and review checkout or cancel renewal. The CLI checkout is
+In Teams open the organization and choose Upgrade to Pro or Manage subscription from the
+options menu. The launcher uses the approved device to authenticate directly to the team's
+HTTPS billing API. Review checkout in the browser or confirm cancellation of the selected
+renewal in the launcher. The CLI checkout is
 `mirai kai org checkout <org>`. Keep the result private. Use `mirai kai org plan <org>` to
 inspect the effective plan. Operator grants have no paid renewal. Cancellation schedules the
 end of a specific subscription and keeps access until its paid period ends.
@@ -193,8 +196,10 @@ live:
 
 ## Deployment
 
-Upgrade the Kai hub and clients together for wire `kai/20` and release manifest v3. Back up
-the store first. The server preserves authenticated history. A v1 or v2 package lacks a signed
+Upgrade the Kai hub, launcher and publishing clients together for wire `kai/20`, manifest v3
+and MREL v2 archives. Verify the description and cover in Explore and install a signed release
+before reopening publishing. Back up the store before upgrading. The server preserves
+authenticated history. A v1 or v2 manifest lacks a signed
 tree and cannot be reused, installed or selected for rollback by v3. Republish all three
 targets with the same game ID and publisher account to advance an old channel. Check the game
 ID in `project.mirai` before publishing.

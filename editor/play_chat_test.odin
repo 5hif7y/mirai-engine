@@ -38,6 +38,7 @@ play_waits_for_a_scene_click_after_a_desktop_capture :: proc(t:^testing.T) {
         {Window{kind=.Minimized},Window{kind=.Restored}},
         {Window{kind=.Hidden},Window{kind=.Shown}},
         {Window{kind=.Occluded},Window{kind=.Exposed}},
+        // Command interrupts capture even if the desktop tool never takes focus.
         {Key{key=.Left_Super,down=true},Key{key=.Left_Super}},
     }) {
         platform.window_set_relative_mouse(p,true)

@@ -182,6 +182,16 @@ checkout_url_valid :: proc(url:string) -> bool {
     return true
 }
 
+BILLING_LOGIN :: "/api/v1/billing/login"
+BILLING_CHECKOUT :: "/api/v1/billing/checkout"
+BILLING_CANCEL :: "/api/v1/billing/cancel"
+
+Renewal :: struct {ref,state:string,period_end:i64}
+Billing_Choice :: struct {id,name:string,pro:bool,renewals:[]Renewal}
+Billing_Login :: struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
+Billing_Checkout :: struct {url:string}
+Billing_Cancellation :: struct {scheduled:bool}
+
 // A billing code proves control of one device to one hub. It cannot sign in to Noise.
 BILLING_CODE_SIZE :: 240
 BILLING_CODE_TTL :: 2*time.Minute

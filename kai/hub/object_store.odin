@@ -103,9 +103,12 @@ local_objects :: proc(sv:^Server) -> Object_Store {
     return {data=sv,put=put,get=get,head=head,remove=remove,size=size}
 }
 
+@(private)
+Catalog_Assets :: struct {cover,about:[]u8}
+
 // The same bounded read verifies a staging file, a commit and an offline restore.
 @(private)
-object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",cover:^[]u8=nil) -> kai.Error {
+object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",catalog:^Catalog_Assets=nil) -> kai.Error {
     actual:i64
     if staged!="" {
         actual=object_stat(staged) or_return
@@ -117,6 +120,7 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",cover:^
     if e!=nil {return .Out_Of_Memory}
     defer delete(buffer)
     h:blake3.Hasher
+    files:[2]kai.Catalog_File
     for offset:i64=0;offset<size; {
         bytes:=buffer[:min(i64(len(buffer)),size-offset)]
         if staged!="" {
@@ -124,12 +128,25 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",cover:^
         } else {
             s.get(s.data,key,offset,bytes) or_return
         }
-        if offset==0 && cover!=nil && len(cover^)==0 {
-            if png:=kai.release_cover(bytes);len(png)>0 {
-                if mem,err:=make([]u8,len(png),context.temp_allocator);err==nil {
-                    copy(mem,png)
-                    cover^=mem
+        if catalog!=nil {
+            for target,i in ([2]^[]u8{&catalog.cover,&catalog.about}) {
+                path:=i==0?kai.RELEASE_COVER:kai.RELEASE_ABOUT
+                file:=&files[i]
+                if offset==0 && len(target^)==0 {
+                    file^=kai.release_catalog_file(bytes,path)
+                    if file.offset>size-i64(file.size) {file^={}}
                 }
+                if file.size==0 {continue}
+                start:=max(offset,file.offset)
+                end:=min(offset+i64(len(bytes)),file.offset+i64(file.size))
+                if start>=end {continue}
+                if start==file.offset {
+                    buf,err:=make([]u8,file.size,context.temp_allocator)
+                    if err!=nil {return .Out_Of_Memory}
+                    target^=buf
+                }
+                copy(target^[start-file.offset:],bytes[start-offset:end-offset])
+                if end==file.offset+i64(file.size) && !kai.catalog_file_valid(path,target^) {target^=nil}
             }
         }
         blake3.update(&h,bytes)

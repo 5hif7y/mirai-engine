@@ -12,13 +12,6 @@ import "mirai:kai/authority"
 import "mirai:third_party/sqlite"
 
 @(private)
-BILLING_LOGIN :: "/api/v1/billing/login"
-@(private)
-BILLING_CHECKOUT :: "/api/v1/billing/checkout"
-@(private)
-BILLING_CANCEL :: "/api/v1/billing/cancel"
-
-@(private)
 Web_Billing :: struct {
     started:i64, // Only proofs made since this listener started can be redeemed.
     slots:[512]struct {
@@ -68,29 +61,23 @@ billing_member :: proc(sv:^Server,key:kai.Key) -> bool {
     return user!={} && !revoked
 }
 
-@(private)
-Renewal :: struct {ref,state:string,period_end:i64}
-
-@(private)
-Billing_Choice :: struct {id,name:string,pro:bool,renewals:[]Renewal}
-
 // Only signed webhook rows can select the remote subscription. Bind the selection to
 // this login and snapshot so a stale confirmation cannot affect a replacement plan.
 @(private)
 billing_renewals :: proc(a:^Accounts,org:kai.Org_Id,ticket:[32]u8,now:i64,
                          selection:="",target:^string=nil) ->
-    (result:[]Renewal,error:authority.Error) {
+    (result:[]kai.Renewal,error:authority.Error) {
     ticket:=ticket
     sync.mutex_lock(&a.lock)
     defer sync.mutex_unlock(&a.lock)
     s:=sql_prepare(a.db,`SELECT subscription_id,status,period_end,last_event_at
         FROM org_subscriptions WHERE org_id=? ORDER BY subscription_id`,([16]u8)(org)) or_return
     defer sqlite.finalize(s)
-    rows:=make([dynamic]Renewal,context.temp_allocator)
+    rows:=make([dynamic]kai.Renewal,context.temp_allocator)
     for sql_row(s) or_return {
         id:=sql_text(s,0)
         end:=sqlite.column_int64(s,2)
-        row:=Renewal{period_end=end}
+        row:=kai.Renewal{period_end=end}
         #partial switch kai.Billing_Status(sqlite.column_int64(s,1)) {
         case .Active: row.state="active"
         case .Past_Due: row.state="past_due"
@@ -142,7 +129,7 @@ billing_cancel :: proc(j:^Service_Job,key:kai.Key,org:kai.Org_Id,ticket:[32]u8,
                         `{"cancel_at_period_end":true}`)
     if pe!=.None || !billing_cancelled(obj,id,cfg.pro_product_id) {return 503}
     // The signed webhook remains the sole writer of subscription state.
-    return http_json(j,struct {scheduled:bool}{true})
+    return http_json(j,kai.Billing_Cancellation{true})
 }
 
 @(private)
@@ -155,14 +142,14 @@ billing_http :: proc(j:^Service_Job,q:Http_Request) -> int {
     now:=time.to_unix_nanoseconds(current)
     h:=&sv.http
     body:=string(q.body)
-    if q.path==BILLING_LOGIN {
+    if q.path==kai.BILLING_LOGIN {
         key,stamp,nonce,valid:=kai.billing_proof(body,sv.identity.key,h.billing.started,now)
         if !valid || !billing_member(sv,key) {return 403}
         ticket,status:=billing_redeem(h,key,nonce,stamp,now)
         if status!=200 {return status}
         ids,e:=authority.orgs_list(sv.backing)
         if e!=.None {return 503}
-        choices,me:=make([]Billing_Choice,len(ids),context.temp_allocator)
+        choices,me:=make([]kai.Billing_Choice,len(ids),context.temp_allocator)
         if me!=nil {return 503}
         n:=0
         for id in ids {
@@ -176,21 +163,20 @@ billing_http :: proc(j:^Service_Job,q:Http_Request) -> int {
             choices[n]={id_text(id),org.name,plan==.Pro,rows}
             n+=1
         }
-        Login :: struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
-        return http_json(j,Login{id_text(ticket),choices[:n],sv.options.billing.sandbox})
+        return http_json(j,kai.Billing_Login{id_text(ticket),choices[:n],sv.options.billing.sandbox})
     }
     ticket:[32]u8
     org:kai.Org_Id
-    if len(body)!=(q.path==BILLING_CANCEL?160:96) || !kai.hex_parse(body[:64],ticket[:]) ||
+    if len(body)!=(q.path==kai.BILLING_CANCEL?160:96) || !kai.hex_parse(body[:64],ticket[:]) ||
        !kai.hex_parse(body[64:96],org[:]) || org=={} {return 400}
     key:=billing_consume(h,ticket,now)
     if !billing_member(sv,key) {return 403}
-    if q.path==BILLING_CANCEL {
+    if q.path==kai.BILLING_CANCEL {
         return billing_cancel(j,key,org,ticket,body[96:],time.to_unix_seconds(current))
     }
     url,e:=billing_checkout_url(sv,key,org,q.embed_origin)
     if e==.Exists {return 409}
     if e==.Unauthorized || e==.Missing {return 403}
     if e!=.None {return 503}
-    return http_json(j,struct {url:string}{url})
+    return http_json(j,kai.Billing_Checkout{url})
 }

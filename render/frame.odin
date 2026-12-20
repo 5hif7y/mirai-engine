@@ -96,6 +96,8 @@ Pass :: struct {
 	glass_refracts: bool, // a visible entry of the layers lets light through (Translucent.glass): the layers read the scene from a copy
 	translucent: []Translucent, // visible prefix of the scene list for this view, sorted back to front
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
+	blend_draw_room: int, // upper bound on Surface programs across the visible blended instances
+	glass_transmits: bool, // a visible layer may take diffuse light from behind
 	glass_material_layers: bool,
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
 	glass_layers: int,          // the layers of glass it draws

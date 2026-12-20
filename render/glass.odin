@@ -155,18 +155,26 @@ glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
 	return visible
 }
 
+// Each blended Surface program takes one draw, at most one per slot.
+@(private = "file")
+translucent_draw_room :: proc "contextless" (entry: Translucent) -> int {
+	return int(entry.slots) if entry.multi_program else 1
+}
+
 @(private)
 translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	p.translucent = glass_visible(p, f)
 	blends := false
 	for &entry in p.translucent {
 		in_layers, forward := translucent_in_layers(entry), translucent_in_forward(entry)
+		p.blend_draw_room += translucent_draw_room(entry)
+		p.glass_transmits ||= in_layers && entry.transmits
 		p.draw_forward ||= forward
 		p.draw_glass ||= in_layers
 		p.glass_refracts ||= entry.glass
 		p.glass_material_layers ||= in_layers && entry.layered
 		p.glass_rough ||= entry.glass && !entry.glass_smooth
-		blends ||= in_layers && entry.lit_blend
+		blends ||= entry.lit_blend
 	}
 	// Keep a lit blend in front of refracting glass from taking its only layer.
 	p.glass_layers = clamp(int(p.r.settings.glass_layers) + (1 if blends && p.glass_refracts else 0), 1, GLASS_LAYERS_MAX)
@@ -186,7 +194,6 @@ GLASS_TILES :: 32
 @(private = "file")
 translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	if !p.draw_glass || !p.draw_forward {return}
-	s := &p.r.scene
 	eye, forward := f.camera_position.xyz, f.camera_forward.xyz
 	margin := 2 / linalg.max(f.resolution, Vec2{1, 1})
 	// The nearest and farthest view depth (fragment_depth) of a box and the tiles it covers.
@@ -202,19 +209,17 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		return along - reach, along + reach, lo, hi
 	}
 	nearest: [GLASS_TILES * GLASS_TILES]f32
-	if p.draw_glass && p.draw_forward {
-		slice.fill(nearest[:], max(f32))
-		for entry in p.translucent {
-			if !translucent_in_layers(entry) {continue}
-			near, _, lo, hi := span(entry.box, f, eye, forward, margin)
-			for y in lo.y ..= hi.y {
-				for &tile in nearest[y * GLASS_TILES:][lo.x:hi.x + 1] {tile = min(tile, near)}
-			}
+	slice.fill(nearest[:], max(f32))
+	for entry in p.translucent {
+		if !translucent_in_layers(entry) {continue}
+		near, _, lo, hi := span(entry.box, f, eye, forward, margin)
+		for y in lo.y ..= hi.y {
+			for &tile in nearest[y * GLASS_TILES:][lo.x:hi.x + 1] {tile = min(tile, near)}
 		}
 	}
 	for &entry in p.translucent {
 		entry.before = false
-		if !p.draw_glass || !translucent_in_forward(entry) {continue}
+		if !translucent_in_forward(entry) {continue}
 		_, far, lo, hi := span(entry.box, f, eye, forward, margin)
 		entry.before = true
 		rows: for y in lo.y ..= hi.y {
@@ -233,19 +238,14 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 translucent_draws_record :: proc(p: ^Pass) -> bool {
 	s := &p.r.scene
 	if len(p.translucent) == 0 {return false}
-	// A draw for each blended program, of which an entry has no more than slots.
-	room := 0
-	for entry in p.translucent {room += int(entry.slots) if entry.multi_program else 1}
-	rows := cluster_rows(p, room)
+	rows := cluster_rows(p, p.blend_draw_room)
 	for &entry in p.translucent {
-		entry.draw = rows.count
+		entry.draw = p.draw_cursor + rows.count
 		programs, count := translucent_programs(s, entry)
 		for program in programs[:count] {cluster_entry_add(&rows, entry.instance, program, cluster_room(s, entry.mesh))}
 	}
-	first, ok := cluster_draws_record(p, rows, .Blended, true)
-	if !ok {return false}
-	for &entry in p.translucent {entry.draw += first}
-	return true
+	_, ok := cluster_draws_record(p, rows, .Blended, true)
+	return ok
 }
 
 // The blended Surface programs of an entry, a draw each, in order of id.
@@ -339,7 +339,7 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 	run: Translucent_Run
 	for entry, k in p.translucent {
 		if !translucent_in_layers(entry) {continue}
-		needed := RUN_COMMANDS * (int(entry.slots) if entry.multi_program else 1)
+		needed := RUN_COMMANDS * translucent_draw_room(entry)
 		if commands + needed + RUN_COMMANDS > rhi.MAX_RENDER_PASS_COMMANDS {
 			translucent_run_end(p, &run)
 			rhi.cmd_end_render_pass(cmd)
@@ -459,7 +459,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 			if stage != nil && (i < 2 ? in_layers : forward) {draws += 1}
 		}
 		if draws == 0 {continue}
-		needed := (RUN_COMMANDS * (int(entry.slots) if entry.multi_program else 1) + 1) * draws
+		needed := (RUN_COMMANDS * translucent_draw_room(entry) + 1) * draws
 		if commands + needed + RUN_COMMANDS > rhi.MAX_RENDER_PASS_COMMANDS {
 			translucent_run_end(p, &run)
 			rhi.cmd_end_render_pass(cmd)
@@ -487,8 +487,8 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 // The maps always answer for a front. Only diffuse back lighting may also
 // trace. Refraction and leaving a medium are handled by the through pass.
 @(private)
-glass_mapped :: proc "contextless" (p: ^Pass, transmits: bool) -> bool {
-	return p.frame.sun_maps.x != 0 && !transmits
+glass_mapped :: proc "contextless" (p: ^Pass) -> bool {
+	return p.frame.sun_maps.x != 0 && !p.glass_transmits
 }
 
 @(private)
@@ -506,12 +506,10 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	pipeline := pipeline_of(r, .Glass)^
 	// While no glass in sight may transmit diffusely, its light is that of the front alone, of fewer registers;
 	// the plain pipeline while that one is made.
-	transmits := false
-	for entry in p.translucent {transmits ||= translucent_in_layers(entry) && entry.transmits}
-	front := rhi.Shader_Constants{} if transmits else {GLASS_LIGHT_COMP_FRONT}
-	mapped := glass_mapped(p, transmits)
+	front := rhi.Shader_Constants{} if p.glass_transmits else {GLASS_LIGHT_COMP_FRONT}
+	mapped := glass_mapped(p)
 	light := pipeline_of(r, .Glass_Mapped)^ if mapped else pipeline_of(r, .Glass_Light, front, front)^
-	local := rhi.Shader_Constants{} if transmits else {GLASS_POINTS_COMP_FRONT}
+	local := rhi.Shader_Constants{} if p.glass_transmits else {GLASS_POINTS_COMP_FRONT}
 	if compact_lights(&p.frame, len(r.scene.lights), &r.scene.light_grid) {local += {GLASS_POINTS_COMP_COMPACT}}
 	points := pipeline_of(r, .Glass_Points, local, local)^
 	maps := p.frame.sun_maps.x != 0

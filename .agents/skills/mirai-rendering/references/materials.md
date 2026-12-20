@@ -181,7 +181,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
   `translucent.frag` has no lighting, so a program compiles no lighting for it.
-  Blended batch slots enter `batches_translucent` per instance; glass never draws via batches.
+  Blended batch slots enter `batches_translucent` per instance. Glass draws them individually.
+  `translucency_in_frustum` also counts draw capacity and checks for diffuse back lighting.
+  One program takes a single draw. Several programs reserve at most one per mesh slot.
 - **Decal (`decal`):** Modifies receiver surface before lighting ([decals](#decals)); excluded from
   visibility raster, shadows, rays, and glass.
 

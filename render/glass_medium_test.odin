@@ -224,6 +224,34 @@ the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.features_ready = {.Glass}
+	defer delete(r.scene.instances)
+	defer delete(r.scene.translucent)
+	for layer, i in ([2]u32{1, 2}) {
+		inst: Gpu_Instance
+		inst.meta.w = layer << INSTANCE_LAYERS_SHIFT
+		inst.bounds_min.xyz, inst.bounds_max.xyz = {-1, -1, -1}, {1, 1, 1}
+		append(&r.scene.instances, inst)
+		append(&r.scene.translucent, Translucent{
+			instance = u32(i), slots = 4, multi_program = i == 1,
+			glass = true, layered = i == 1, transmits = i == 1,
+		})
+	}
+	for c in ([]struct {layers: u32, room: int, back: bool}{
+		{1, 1, false}, {2, 4, true}, {3, 5, true}, {0, 0, false}, {1, 1, false},
+	}) {
+		p := Pass{r = r}
+		p.frame.layers = c.layers
+		translucency_in_frustum(&p, &p.frame)
+		testing.expectf(t, p.blend_draw_room == c.room && p.glass_transmits == c.back,
+			"layers %d, draw capacity %d, back %v", c.layers, p.blend_draw_room, p.glass_transmits)
+	}
+}
+
 // The medium can put an exit in place of the surface. It does not ask
 // the lighting pass for the transmission ray of a diffuse back.
 @(test)
@@ -244,11 +272,11 @@ the_sun_maps_answer_for_a_glass_front_on_either_side_of_a_medium :: proc(t: ^tes
 		{"blends alone", 3, 0, 0, false, false, true, false},
 		{"back under water", 3, 1, -1, true, true, false, true},
 	}) {
-		p := Pass{glass_medium = c.medium, glass_refracts = c.refracts}
+		p := Pass{glass_medium = c.medium, glass_refracts = c.refracts, glass_transmits = c.transmits}
 		p.frame.sun_maps.x = c.maps
 		p.glass_medium_top = 5
 		p.frame.camera_position.y = p.glass_medium_top + c.height
-		testing.expectf(t, glass_mapped(&p, c.transmits) == c.mapped, "%s", c.name)
+		testing.expectf(t, glass_mapped(&p) == c.mapped, "%s", c.name)
 		testing.expectf(t, glass_can_exit(&p) == c.exit, "%s: medium exit", c.name)
 	}
 }

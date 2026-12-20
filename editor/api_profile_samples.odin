@@ -63,76 +63,23 @@ api_profile_samples :: proc(s:^Session,call:^api.Call) {
 
 profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbolize:Profile_Symbolize) -> (out:Api_Profile_Samples,error:string) {
     context.allocator=context.temp_allocator
-    if thread!="" && thread!="main" && thread!="workers" {return {},"thread is main or workers"}
-    if !c.sampled {return {},fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
+    inside,outside,problem:=profile_samples_inside(c,zone,thread)
+    if problem!="" {return {},problem}
     out.id,out.lost,out.period_us=c.id,c.samples_lost,c.sample_period_us
     if taken:=len(c.samples);taken>0 {
         out.stopped_us=f32(f64(c.sample_stopped_ns)/f64(taken)/1000)
         out.unwind_us=f32(f64(c.sample_unwind_ns)/f64(taken)/1000)
     }
-    wanted:=-1
-    if zone!="" {
-        for name,i in c.names {if name==zone {wanted=i;break}}
-        if wanted<0 {return {},fmt.tprintf("No zone %q in capture %d: profile.summary lists them",zone,c.id)}
-    }
-    // Zones and samples of each thread by time, swept together: the zones open
-    // when a sample was taken are those begun before it and not ended yet.
-    zones:=slice.clone(c.zones)
-    slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
-        if a.thread!=b.thread {return a.thread<b.thread}
-        if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
-        return a.depth<b.depth
-    })
-    Key :: struct {thread:int,ns:i64,index:int}
-    order:=make([]Key,len(c.samples))
-    for sample,i in c.samples {order[i]={sample.thread,sample.ns,i}}
-    slice.sort_by(order,proc(a,b:Key) -> bool {return a.thread!=b.thread?a.thread<b.thread:a.ns<b.ns})
+    out.samples,out.outside=len(inside),outside
     Count :: struct {self,inclusive:int}
     counts:=make(map[string]Count)
-    Place :: struct {file:string,line:int}
-    places:=make(map[string]Place)
-    names:=make(map[[2]uintptr]string) // (address, returned) -> name, each symbolized once
-    name_of :: proc(names:^map[[2]uintptr]string,places:^map[string]Place,symbolize:Profile_Symbolize,address:uintptr,returned:bool) -> string {
-        key:=[2]uintptr{address,uintptr(returned)}
-        if name,found:=names[key];found {return name}
-        name,file,line,ok:=symbolize(address,returned)
-        if !ok || name=="" {name=fmt.tprintf("0x%x",address)}
-        names[key]=name
-        if ok && file!="" && name not_in places {places[name]={file,line}}
-        return name
-    }
-    Open :: struct {name:int,end_ns:i64}
-    open:[PROFILE_DEPTH_MAX]Open
-    height,next,current:=0,0,-1
+    names:Profile_Symbol_Names
     seen:[platform.SAMPLE_FRAMES]string
-    for key in order {
-        sample:=&c.samples[key.index]
-        if thread=="main" && sample.thread!=0 {continue}
-        if thread=="workers" && sample.thread==0 {continue}
-        if sample.thread!=current {
-            current,height=sample.thread,0
-            for next<len(zones) && zones[next].thread<current {next+=1}
-        }
-        for next<len(zones) && zones[next].thread==current && zones[next].start_ns<=sample.ns {
-            // A zone takes the place of its depth: what was open there or deeper ended.
-            z:=zones[next]
-            depth:=clamp(z.depth,0,PROFILE_DEPTH_MAX-1)
-            for level in height..<depth {open[level]={name=-1}}
-            open[depth]={z.name,z.start_ns+z.ns}
-            height=depth+1
-            next+=1
-        }
-        for height>0 && open[height-1].end_ns<=sample.ns {height-=1}
-        inside:=wanted<0
-        for o in open[:height] {inside||=o.name==wanted}
-        if !inside {continue}
-        // Outside every zone a thread waits for work, or runs what no zone
-        // measures: counted apart, not in the functions.
-        if height==0 {out.outside+=1;continue}
-        out.samples+=1
+    for index in inside {
+        sample:=&c.samples[index]
         unique:=0
         for address,i in sample.frames {
-            name:=name_of(&names,&places,symbolize,address,i>0)
+            name:=profile_symbol_name(&names,symbolize,address,i>0)
             if i==0 {
                 count:=counts[name]
                 count.self+=1
@@ -153,10 +100,88 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
         f:=Api_Profile_Function{name=name,self=count.self,inclusive=count.inclusive,
             self_ms=profile_ms(f64(count.self)*period_ms/frames),inclusive_ms=profile_ms(f64(count.inclusive)*period_ms/frames),
             share=profile_ms(f64(count.self)/f64(max(out.samples,1)))}
-        if place,found:=places[name];found {f.file,f.line=place.file,place.line}
+        if place,found:=names.places[name];found {f.file,f.line=place.file,place.line}
         append(&list,f)
     }
     slice.sort_by(list[:],proc(a,b:Api_Profile_Function) -> bool {return a.self!=b.self?a.self>b.self:a.inclusive>b.inclusive})
     out.functions=list[:min(len(list),top)]
     return
+}
+
+// Names of addresses, each symbolized once, and where each name is.
+Profile_Symbol_Names :: struct {
+    names:map[[2]uintptr]string, // (address, returned) -> name
+    places:map[string]Profile_Place,
+}
+Profile_Place :: struct {file:string,line:int}
+
+// The name of address, a return address when returned; its address when it has no symbol.
+profile_symbol_name :: proc(n:^Profile_Symbol_Names,symbolize:Profile_Symbolize,address:uintptr,returned:bool) -> string {
+    key:=[2]uintptr{address,uintptr(returned)}
+    if name,found:=n.names[key];found {return name}
+    name,file,line,ok:=symbolize(address,returned)
+    if !ok || name=="" {name=fmt.tprintf("0x%x",address)}
+    n.names[key]=name
+    if ok && file!="" && name not_in n.places {n.places[name]={file,line}}
+    return name
+}
+
+// The samples of c taken inside zone, or inside a zone it holds, of thread
+// (main, workers, or both when empty), by their index in c.samples; outside:
+// those of thread taken inside no zone at all, a thread waiting for work
+// mostly. In the temporary allocator.
+profile_samples_inside :: proc(c:^Profile_Capture,zone,thread:string) -> (inside:[]int,outside:int,error:string) {
+    context.allocator=context.temp_allocator
+    if thread!="" && thread!="main" && thread!="workers" {return nil,0,"thread is main or workers"}
+    if !c.sampled {return nil,0,fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
+    wanted:=-1
+    if zone!="" {
+        for name,i in c.names {if name==zone {wanted=i;break}}
+        if wanted<0 {return nil,0,fmt.tprintf("No zone %q in capture %d: profile.summary lists them",zone,c.id)}
+    }
+    // Zones and samples of each thread by time, swept together: the zones open
+    // when a sample was taken are those begun before it and not ended yet.
+    zones:=slice.clone(c.zones)
+    slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
+        if a.thread!=b.thread {return a.thread<b.thread}
+        if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
+        return a.depth<b.depth
+    })
+    Key :: struct {thread:int,ns:i64,index:int}
+    order:=make([]Key,len(c.samples))
+    for sample,i in c.samples {order[i]={sample.thread,sample.ns,i}}
+    slice.sort_by(order,proc(a,b:Key) -> bool {return a.thread!=b.thread?a.thread<b.thread:a.ns<b.ns})
+    found:=make([dynamic]int,0,len(c.samples))
+    Open :: struct {name:int,end_ns:i64}
+    open:[PROFILE_DEPTH_MAX]Open
+    height,next,current:=0,0,-1
+    for key in order {
+        sample:=&c.samples[key.index]
+        if thread=="main" && sample.thread!=0 {continue}
+        if thread=="workers" && sample.thread==0 {continue}
+        if sample.thread!=current {
+            current,height=sample.thread,0
+            for next<len(zones) && zones[next].thread<current {next+=1}
+        }
+        for next<len(zones) && zones[next].thread==current && zones[next].start_ns<=sample.ns {
+            // A zone takes the place of its depth: what was open there or deeper ended.
+            z:=zones[next]
+            depth:=clamp(z.depth,0,PROFILE_DEPTH_MAX-1)
+            for level in height..<depth {open[level]={name=-1}}
+            open[depth]={z.name,z.start_ns+z.ns}
+            height=depth+1
+            next+=1
+        }
+        for height>0 && open[height-1].end_ns<=sample.ns {height-=1}
+        // Outside every zone a thread waits for work, or runs what no zone
+        // measures: counted apart, not in the functions.
+        if height==0 {
+            if wanted<0 {outside+=1}
+            continue
+        }
+        held:=wanted<0
+        for o in open[:height] {held||=o.name==wanted}
+        if held {append(&found,key.index)}
+    }
+    return found[:],outside,""
 }

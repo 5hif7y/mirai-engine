@@ -323,6 +323,60 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect(t,error!="","a capture without samples says how to record them")
 }
 
+// profile.instructions: the self samples of one function, by the instruction
+// of its code they stopped at, the code decoded as the function runs it.
+@(test)
+the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    in_a:=i64(-1)
+    for z in c.zones {
+        if z.thread==0 && c.names[z.name]=="a" {in_a=z.start_ns+z.ns/4+2_000_000;break}
+    }
+    testing.expect(t,in_a>=0)
+    // f: push rbp; mov rbp, rsp; add eax, 0x1; pop rbp; ret, at 0x1000.
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x1004,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1004,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1007,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1002,0x20)}, // inside mov: no start of an instruction
+        {ns=in_a,thread=0,frames=stack(0x20,0x1004)}, // f returned to, not on top
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        if address>=0x1000 && address<0x1009 {return "f","f.odin",int(address-0x1000)+10,true}
+        return "caller","",0,true
+    }
+    code_of :: proc(address:uintptr) -> (code:[]u8,begin:uintptr,ok:bool) {
+        @(static) f:=[9]u8{0x55,0x48,0x89,0xE5,0x83,0xC0,0x01,0x5D,0xC3}
+        if address<0x1000 || address>=0x1009 {return}
+        return f[:],0x1000,true
+    }
+    out,error:=profile_instructions_out(&c,"f","","",0,symbolize,code_of)
+    testing.expect_value(t,error,"")
+    testing.expect(t,out.samples==4 && out.outside==1 && out.size==9 && out.file=="f.odin")
+    if !testing.expect_value(t,len(out.instructions),5) {return}
+    texts:=[5]string{"push rbp","mov rbp, rsp","add eax, 0x1","pop rbp","ret"}
+    counts:=[5]int{0,0,2,1,0}
+    offsets:=[5]int{0,1,4,7,8}
+    for instruction,i in out.instructions {
+        testing.expect_value(t,instruction.text,texts[i])
+        testing.expect_value(t,instruction.samples,counts[i])
+        testing.expect_value(t,instruction.offset,offsets[i])
+        testing.expect_value(t,instruction.line,offsets[i]+10)
+    }
+    testing.expect_value(t,out.instructions[2].share,profile_ms(0.5))
+    hot,_:=profile_instructions_out(&c,"f","","",1,symbolize,code_of)
+    testing.expect(t,len(hot.instructions)==1 && hot.instructions[0].text=="add eax, 0x1","top keeps the hottest")
+    _,error=profile_instructions_out(&c,"caller","","",0,symbolize,code_of)
+    testing.expect(t,error!="","no code known for it")
+    _,error=profile_instructions_out(&c,"nope","","",0,symbolize,code_of)
+    testing.expect(t,error!="","no sample stopped in it")
+}
+
 // A pass keeps the commands it recorded: a frame answers the sum of its
 // passes, and the summary and the panel the most a frame recorded in each.
 @(test)

@@ -64,6 +64,13 @@ Sampled_Symbol :: struct {
     line:int,
 }
 
+// The procedure address is in, from the unwind data of its module, which
+// every procedure that calls has: [begin, end) of its code, which is code of
+// this process and is read as long as its module stays loaded. ok false: no
+// unwind data covers address (a leaf without any, or not code), or this
+// system has none to read.
+sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {return _sampler_function(address)}
+
 // Opens the symbols of the modules of this process for sampler_symbol; close
 // them when done: the crash handler opens its own when the process faults.
 sampler_symbols_open :: proc() -> bool {return _sampler_symbols_open()}

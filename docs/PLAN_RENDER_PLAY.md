@@ -2,7 +2,7 @@
 
 Active plan. Base f527e5fb4, following the render and build investigation at 5a47c3c6d.
 The December 19 study covered ten areas on a fanless M4 Air and an ASUS with an RTX 3070.
-Numbers below describe short dev captures. Proposed work and acceptance tests are separate.
+The checkpoints below distinguish short dev captures, sustained play and proposals.
 The original audit, raw captures and derived tables are local under bin/render-diagnosis/opus60.
 
 ## Outcome and budget
@@ -38,6 +38,95 @@ or the reciprocal of GPU time cannot establish sustained performance.
 Different sessions and revisions. Surface on M4 was Fair. No original active Play pair exists.
 Never add estimated savings across views or nested passes. A marker includes adjacent work.
 Metal timestamps can split encoders. Use frame totals and compare against repeat noise.
+
+## Decisions at integration
+
+The original estimates in sections 0–8 describe hypotheses. The results below govern the branch.
+
+| Area | Retained | Evidence or limit |
+|---|---|---|
+| Materials | Select targets per view and classify occupied 8×8 tiles by material. Keep one material evaluation. | A coat or directional finish can change part of the screen. Frustum visibility alone does not prove occlusion. See Material work at the pixel. |
+| Frame graph | Derive attachment lifetimes, nested reserves, glass storage and decal work from writers and readers. | A visible decal with emission can require a target that the base materials omit. The graph owns transient placement. Pass implementations still issue draws and dispatches. |
+| Lighting | Use the exact list for cells that fit. Share lists with glass and probe hits. Fuse compatible direct filtering and shading. | Most pilot receivers have few lights. With lamps off the short pilot still exceeded the GPU target. The stochastic proposal stays conditional. |
+| Water | Keep front and overlapping layers, filtered sun maps, shared probe reads and per-pixel response. | A forced single sheet won in isolation. The shortcut had no eligible normal sample in the test. General lighting and transmission were faster as separate passes. |
+| Shadows | Cull by receiver tiles and the finer sun rings. Bound wind and bending separately. | No complete sun level pair stayed identical in the moving pilot. Static shadow page reuse is unproven. |
+| Reconstruction | Share inputs, treat failed plugin outputs as unusable and enforce the automatic floor. | TAA remains the reference. Compare the whole frame for MetalFX and FSR. |
+| Startup | Queue observed pipelines earlier and reuse compiler artifacts. | A smaller compile queue alone does not prove earlier complete images. See Build and startup measurements. |
+| Gameplay | Refit compatible TLAS builds and emit a changed interpolated transform once. | Rebuild if membership changes. The simulation, object count and input route are part of the measurement. |
+
+## Matched sustained gameplay
+
+Both builds run the same fixed-tick steering and thrust in the standalone dev player.
+After approaching the dock, the pilot follows elapsed time at about 8 m/s. A private
+measurement patch records elapsed intervals, simulation ticks and retired GPU frame IDs.
+The base is 05d19a7e0 with the same whole-frame clock. Each build uses fresh project
+outputs, hardware rays, TAA, Medium and fixed 965×603 into 1440×900. Neither enables
+frame generation or waits for presentation. Each comparison uses equal time at the end
+of the runs, so a faster build contributes more frames. Times are in milliseconds.
+
+| Device, tail | Revision | Frames | FPS | GPU mean | Wall p95 | Wall p99 | Wall over 16.67 | Longest burst |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| M4, 600 s | 05d19a7e0 | 22,543 | 37.57 | 26.52 | 30.56 | 33.16 | 22,528 | 4,254 |
+| M4, 600 s | 0ce735912 | 35,112 | 58.52 | 17.08 | 19.39 | 21.55 | 21,134 | 478 |
+| RTX 3070, 180 s | 05d19a7e0 | 38,036 | 211.31 | 4.72 | 5.28 | 5.46 | 0 | 0 |
+| RTX 3070, 180 s | 0ce735912 | 50,671 | 281.51 | 3.54 | 3.91 | 4.02 | 0 | 0 |
+
+At 0ce735912 the M4 ran 43,800 measured draws in 739.66 s. The last 600 s missed
+the 15 ms GPU goal in 33,752 frames. One-second macmon samples on the two M4 runs
+averaged 1,055 and 1,038 MHz, 73.4 and 73.1 °C and over 99.8% GPU activity. Two long
+wall intervals in the M4 base coincide with gaps in the sampling log. All wall intervals
+remain in the results. The headless test does not measure display pacing. These are
+separate runs on a fanless device. Do not infer a guaranteed frame rate from a short run.
+
+A Vulkan check compared the 20 demo views to c19aa65cf at 67%. At 0ce735912 with
+the serial Metal cleanup, cost, stability and luminance passed. Both HDR-FLIP limits
+failed on raft_above, raft_under, raft_waterline, raft_dry_room, raft_swell and raft_storm.
+The visual gate remains open in issue #190. The thresholds and references are unchanged.
+
+## Measurements of work skipped in the pilot and the meadow
+
+These are independent experiments on top of 0ce735912. The experiments with pass
+markers and paired frame captures have different costs. Do not add their savings.
+
+- Metal records a serial compute encoder and uses tracked resources. At 47860851b
+  the same 33 encoders issued zero explicit barriers in place of 169. Vulkan keeps
+  its explicit barriers. Three pairs of 300-frame pilot runs changed median GPU time
+  from 16.78 to 16.33 ms and median CPU time from 5.29 to 4.92 ms. There was overlap
+  between runs. A GPU test exercises indirect dispatch and overlapping heap images.
+- The sun raster rejects triangles entirely within the filtered region of a finer map
+  even when their cluster crosses both levels. At native Medium in Dreamscape the M4
+  meadow shadow list and raster markers fell from 7.77 to 7.39 ms. In the tower they
+  fell from 4.95 to 4.73 ms. On RTX the pairs were 1.29 to 1.24 and 0.70 to 0.68 ms.
+  The M4 meadow GPU frame went from 47.93 to 47.18 ms and the tower from 44.07 to
+  44.01 ms. At 67% in Hadal the pilot went from 18.13 to 17.95 ms. Each arm had
+  four 300-frame samples. The GPU fixture puts two triangles in different rings
+  of one cluster and checks the lists. The sun atlas is still redrawn each frame.
+- With zero transmission at the maximum reflection distance, glass skips the probe
+  lookup. Far fog skips sun evaluation with no transmitted sunlight. Four 300-frame
+  captures for each combination gave 17.19 ms for neither, 16.83 for glass, 16.98
+  for fog and 16.68 for both on M4. Median glass transmission time fell from 0.678
+  to 0.206 ms and fog integration from 0.429 to 0.336 ms. The same GPU frame comparison
+  on RTX went from 3.704 to 3.622 ms. These are warmed pilot measurements.
+- Normalizing each ray length and squaring it once before the distance projection
+  halves the shared ray values from 4 to 2 KiB. A fixture reads the projected atlas
+  and checks the moment bounds before injecting controlled wall depths. Together with
+  the glass and fog changes, all 40 saved texture readbacks matched byte for byte on
+  each device. The far fog fixture also checks the sun behind a roof and in the open.
+
+A separate diagnostic sampled pass markers every 23rd draw during real-time navigation.
+After the first 600 draws the runs contained 365 samples on M4 and 1,357 on RTX. The marker
+includes the barrier and indirect dispatch. It cannot isolate ray traversal inside a shader.
+On M4, material resolve took a median 2.40 ms. It rose by 0.42 ms between the fastest and
+slowest quarters of the GPU frames. Shading rose by 0.35 ms and contact by 0.22 ms.
+Expanding the three corner evaluations cut the isolated resolve marker, but gave inconsistent
+frame results and changed some color and normal values on Metal. The loop stays as it was.
+
+A moving wall changes visibility for a lamp that casts shadows. A moving medium changes
+transmission even for lamps without shadows. Keeping that distinction in the probe update
+reduced mean DDGI trace from 0.666 to 0.564 ms on M4 and 0.231 to 0.181 ms on RTX. Mean
+M4 frame intervals barely moved at 17.42 and 17.40 ms. The GPU ran at 1,033 and 1,014 MHz.
+The RTX mean interval went from 3.54 to 3.49 ms. A separate upload partition for shadow
+records left the RTX trace at 0.182 ms, so the chronological list stays intact.
 
 ## Paired gameplay checkpoint, December 20
 
@@ -86,7 +175,7 @@ Measurements use separate samples for the frame, individual changes and images. 
 deltas cannot be added. Raw summaries are under bin/p3. Earlier baselines below describe
 the revision and timing path in use at that point.
 
-## Sustained pilot run on Metal
+## Earlier sustained pilot checkpoint on Metal
 
 At 99925ad9f a private dev build of Hadal flew a continuous turn near the dock at about
 8 m/s. A fixed-tick input fixture starts the boat, dives, then applies the same steering
@@ -143,6 +232,54 @@ Earlier is ef2252ff9. The quiet pipeline omits texture feedback. The latest capt
 ran the feedback version, with 720 bytes spilled and 3,823 instructions. Both quiet variants
 were compiled. The TAA shader used 83 temporaries without spills. Caustics used 51 and
 spilled none. No equivalent register count for Unreal on this M4 was established.
+
+## Dreamscape and reconstruction
+
+Dreamscape is a second workload. Its tower map has about 50,550 entities and a large
+foliage population. These are medians of three 300-frame headless Edit captures per
+view and revision at native 1440×900 Medium with hardware rays. The baseline is
+05d19a7e0 with the same Metal frame clock. The candidates are d3aaa24df on Metal and
+19bd7225a on Vulkan. These are paired comparisons within one machine. The resolve
+marker comes from separate pass profiling. It cannot be subtracted from the frame.
+
+| GPU and view | Whole GPU ms | Frame p95 ms | Frame p99 ms | Resolve ms | Late / 900 |
+|---|---:|---:|---:|---:|---:|
+| M4 meadow | 52.99 → 45.20 | 60.29 → 50.85 | 62.39 → 53.01 | 8.81 → 7.13 | 896 → 894 |
+| M4 tower | 47.98 → 44.23 | 52.62 → 48.54 | 59.80 → 50.72 | 9.68 → 7.98 | 894 → 895 |
+| RTX meadow | 8.92 → 8.06 | 9.54 → 8.53 | 9.78 → 8.68 | 1.39 → 1.10 | 0 → 0 |
+| RTX tower | 8.43 → 7.86 | 9.93 → 9.06 | 10.23 → 9.34 | 1.88 → 1.54 | 1 → 0 |
+
+All six M4 view pairs improved in GPU time. Power samples at one second intervals
+show different frequencies despite the same Fair thermal state. Median GPU frequency
+across captures was 988 → 1,054 MHz in the meadow and 1,006 → 1,004 MHz at the tower.
+Attribute no exact fraction of the saving to any one change. The positions of the
+sampling windows are approximate. The final texture feedback reports had zero to two
+outstanding requests, with no pending assets, programs or pipelines. Both native views
+remain well outside the frame budget on this Mac.
+
+A separate 300-frame flight in each view advanced the camera at 60 Hz with fixed input.
+The sampled camera poses matched across the six Vulkan sessions. Endpoints were 72.5 m
+apart. At 97a98efc3 with visible decal selection, against 05d19a7e0, median GPU time
+fell from 7.70 to 7.07 ms in the meadow and from 9.48 to 8.62 ms at the tower. The tower
+frame p95 rose from 11.86 to 12.23 ms. Both sides missed three of 900 tower intervals.
+The meadow missed none. Streaming remained active with up to eight texture requests.
+The flight totals include one break between two batches of 150 input events.
+
+For the Hadal helm at 67%, three 300-frame Play captures per method gave the following
+medians. The first Metal TAA run was Nominal and the others were Fair. No clock samples
+accompany these timings. The short test measures cost and checks that the paths ran.
+It cannot establish temporal quality during motion.
+
+| GPU and method | Temporal marker ms | Whole GPU ms | Frame p95 ms | Late / 900 |
+|---|---:|---:|---:|---:|
+| M4 TAA | 1.36 | 17.14 | 18.07 | 524 |
+| M4 MetalFX | 0.58 | 18.82 | 20.40 | 588 |
+| M4 FSR 3.1 | 2.86 | 18.69 | 19.69 | 611 |
+| RTX TAA | 0.20 | 3.71 | 3.95 | 0 |
+| RTX FSR 3.1 | 0.42 | 3.94 | 4.22 | 0 |
+
+Keep TAA as the default. MetalFX won its marker. That alone did not predict a faster
+frame. The raw summaries are in bin/p3/close-data.json and bin/p3/grove-power.json.
 
 ## Build and startup measurements, December 20
 
@@ -223,7 +360,12 @@ Four focused ASUS views passed against f527e5fb4, including underwater and swell
 in-motion lamp test covered the pilot only at fixed 67%. Next compare bounded light selection
 with the current grid and repeat the matched cabin, pilot, surface and Dreamscape matrix.
 
-## Integrated candidate and outstanding evidence
+## Earlier checkpoint at aca1346ee
+
+This section describes the first integration. The later decisions and measurements above
+supersede its estimates. Glass still shares incoming probe light at 2×2 where compatible.
+Each pixel applies its own surface response. The rejected fusion combined separate lighting
+and transmission dispatches.
 
 At aca1346ee the moving grid covers the world. For only shadowless lamps it is limited to
 262,144 cells. The extra traversal for a lower bound across all possible normals is gone.
@@ -373,12 +515,12 @@ with repeated routes and a resource control. Compare event frequency and whole f
   front uses the atlas. The transmitted side may trace. The g1 trial changed the sun filter
   from four taps to one, removed ray code and shortened the light stack together. Isolate
   a map-only front with identical filtering and the original stack before assigning a saving.
-  Glass probe reuse at 2x2 is in the candidate. A front water layer remains untested.
+  Glass uses shared 2×2 probe light. See the paired checkpoint for the front sheet trial.
 - Profile the heavy native cameras separately. M4 surface transparency alone costs 20.35 ms,
   10.21 at 67%. The pilot's 4.23 ms is a different budget. Split copies, mip generation,
   layer raster, decode, overflow, probes, through-light and specular before further fusion.
-- Start with one visible front water sheet and prove coverage before skipping deeper layers.
-  Decode the surface once for lighting and transmission. Retain a scene copy where refraction
+- The trial required one visible front sheet before skipping deeper layers.
+  It decoded the surface once for lighting and transmission. Retain a copy where refraction
   reads neighbours. Reuse opaque lighting functions. Keep the general path for overlaps and
   medium crossings. Preserve per-pixel normals, sky, foam and specular, absorption, fog ordering,
   motion and composition masks. Check above, below, swell, storm and layered glass. No SSR.

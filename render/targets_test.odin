@@ -16,13 +16,15 @@ Glass_Case :: struct {
 @(private = "file")
 glass_cases :: proc() -> []Glass_Case {
 	@(static, rodata) drawless := [?]Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Resolve}, {stage = .Output}}
-	@(static) cases: [6]Glass_Case
+	@(static, rodata) lit := [?]Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}, {stage = .Lit}, {stage = .Resolve}, {stage = .Output}}
+	@(static) cases: [7]Glass_Case
 	cases = {
 		{"full without glass", standard_pipeline_passes(.Full), 0, false},
 		{"full, one layer", standard_pipeline_passes(.Full), 1, false},
 		{"full, two layers with materials", standard_pipeline_passes(.Full), 2, true},
 		{"light, one layer with materials", standard_pipeline_passes(.Light), 1, true},
 		{"light, two layers", standard_pipeline_passes(.Light), 2, false},
+		{"Lit without Transparency", lit[:], 2, true},
 		{"no stage draws glass", drawless[:], 2, true},
 	}
 	return cases[:]
@@ -53,7 +55,10 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 		targets: Targets
 		p := glass_pass(r, &targets, &plan, c)
 		key := transient_key(&p)
-		drawn := plan.lifetime[.Glass].first >= 0
+		drawn := .Transparency in plan.stages
+		for target in ([]Transient_Target{.Glass_Points, .Glass_Probes, .Composition}) {
+			testing.expectf(t, (key.lives[target].first >= 0) == (drawn && c.layers > 0), "%s: %v", c.name, target)
+		}
 		for layer, k in GLASS_TARGETS {
 			for target, i in layer {
 				backed := drawn && k < c.layers && (i != 6 || c.materials)

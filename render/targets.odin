@@ -161,14 +161,14 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		active += {.Contact}
 		if pass_lets_through(p) || .Nested in plan.stages && stage_asked(r, .Mask) {active += {.Contact_Back}}
 	}
-	// The layers of glass the view ever drew stay, so that a frame with fewer
-	// draws into the same heap (ensure_glass_targets).
-	glass := GLASS_TARGETS
-	for layer in glass[:t.glass_count] {
-		active += {layer[0], layer[1], layer[2], layer[3], layer[4], layer[5]}
-		if t.glass_materials {active += {layer[6]}}
-	}
+	// Only Transparency draws glass, even when Lit starts its layers early.
+	// Keep the peak capacity when panes leave sight so the heap stays in use.
 	if .Transparency in plan.stages {
+		glass := GLASS_TARGETS
+		for layer in glass[:t.glass_count] {
+			active += {layer[0], layer[1], layer[2], layer[3], layer[4], layer[5]}
+			if t.glass_materials {active += {layer[6]}}
+		}
 		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
 		if t.glass_count > 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
 	}
@@ -176,11 +176,6 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	if postprocess_active(p, true) {active += {.Post_Ldr, .Post_Ldr_2}}
 	for desc, target in TRANSIENT_TARGETS {
 		key.lives[target] = plan.lifetime[desc.resource] if target in active else Lifetime{-1, -1}
-	}
-	// Only a pipeline that draws glass (Lit or Transparency) backs it, though
-	// Water_Depth, the nearest layer, lives on to the passes that read it.
-	if plan.lifetime[.Glass].first < 0 {
-		for layer in glass {for each in layer {key.lives[each] = {-1, -1}}}
 	}
 	if !p.shade && (.Direct in r.node_uses || .Direct in plan.custom_uses) {
 		key.lives[.Direct].last = max(key.lives[.Direct].last, plan.output)

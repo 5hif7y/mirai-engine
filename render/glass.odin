@@ -28,13 +28,6 @@ Glass_Layer :: struct {
 	layers:   rhi.Texture, // the layers of the material (gbuffer_layers_pack), while a blended instance has them
 }
 
-// The layers of glass a view draws: those of the settings, and one more
-// while it sees lit blends and glass that refracts, so that a blend in front
-// of glass never takes its layer (translucency_in_frustum), as far as its
-// targets hold (ensure_glass_targets).
-@(private)
-glass_layer_count :: proc "contextless" (p: ^Pass) -> int {return clamp(min(p.glass_layers, p.t.glass_count), 1, GLASS_LAYERS_MAX)}
-
 // Whether the glass layers draw an entry: its glass and its lit blends. In
 // the layers the blended surfaces nearest the eye are in order at each
 // pixel, with what the Blend stage draws on each side of the nearest, and
@@ -52,29 +45,11 @@ translucent_in_forward :: proc "contextless" (entry: Translucent) -> bool {
 }
 
 @(private)
-ensure_glass_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	present, layered, refracts, blends := false, false, false, false
-	for entry in r.scene.translucent {
-		in_layers := translucent_in_layers(entry)
-		present ||= in_layers
-		layered ||= in_layers && entry.layered
-		refracts ||= entry.glass
-		blends ||= in_layers && entry.lit_blend
-	}
-	b := &r.scene.batch
-	for index in b.drawn {
-		if record := &b.records[index]; record.blended && translucent_in_layers(record.translucent) {
-			present, blends = true, true
-			layered ||= record.translucent.layered
-		}
-	}
-	if !present {return true}
-	// The layers take ranges of the heap of the transient targets of the view
-	// (transient_key), which keeps the most layers and materials it was asked for.
-	t.glass_count = max(t.glass_count, clamp(int(r.settings.glass_layers) + (1 if blends && refracts else 0), 1, GLASS_LAYERS_MAX))
-	t.glass_materials ||= layered
-	// Only what refracts reads the scene from a copy (glass_shade).
-	if refracts && !scene_copy_target(r, t) {return false}
+ensure_glass_targets :: proc(p: ^Pass) -> bool {
+	r, t := p.r, p.t
+	t.glass_count = max(t.glass_count, p.glass_layers)
+	t.glass_materials ||= p.glass_material_layers
+	if (p.glass_refracts || p.glass_medium != 0) && !scene_copy_target(r, t) {return false}
 	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
 }
 
@@ -194,7 +169,8 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		p.glass_rough ||= entry.glass && !entry.glass_smooth
 		blends ||= in_layers && entry.lit_blend
 	}
-	p.glass_layers = int(p.r.settings.glass_layers) + (1 if blends && p.glass_refracts else 0)
+	// Keep a lit blend in front of refracting glass from taking its only layer.
+	p.glass_layers = clamp(int(p.r.settings.glass_layers) + (1 if blends && p.glass_refracts else 0), 1, GLASS_LAYERS_MAX)
 	// Glass the device has no pipelines for is not drawn (renderer_feature says why).
 	if (p.draw_glass || p.glass_medium != 0) && !renderer_feature(p.r, .Glass) {
 		p.draw_glass, p.glass_refracts, p.glass_rough, p.glass_medium = false, false, false, 0
@@ -384,7 +360,7 @@ glass_layers :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "glass layers")
 	if !translucent_draws_record(p) {return}
-	for k in 0 ..< glass_layer_count(p) {
+	for k in 0 ..< p.glass_layers {
 		layer := t.glass[k]
 		nearer := t.glass[k - 1].depth if k > 0 else r.dummy_texture
 		layered := p.glass_material_layers
@@ -509,7 +485,7 @@ glass_mapped :: proc "contextless" (p: ^Pass, transmits: bool) -> bool {
 @(private)
 glass_shade :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
-	layers := glass_layer_count(p)
+	layers := p.glass_layers
 	translucent_forward(p, t.glass[layers - 1].depth, 0, true)
 
 	rhi.cmd_timestamp(cmd, "glass")
@@ -645,6 +621,11 @@ glass_bind_layers :: proc(p: ^Pass, layer: Glass_Layer) {
 glass_layer_bind :: proc(p: ^Pass, k: int) {
 	cmd, t := p.cmd, p.t
 	layer := t.glass[k]
+	// A medium with no visible boundary still runs glass_inside, with layered = 0.
+	if !p.draw_glass {
+		dummy := p.r.dummy_texture
+		layer = {dummy, dummy, dummy, p.r.dummy_uint, dummy, dummy, p.r.dummy_layers}
+	}
 	rhi.cmd_bind_texture(cmd, SLOT_PASS9, layer.surface)
 	glass_bind_layers(p, layer)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, layer.albedo)

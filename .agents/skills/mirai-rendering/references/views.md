@@ -27,9 +27,10 @@ Each view records through a `Pass` in `render/frame.odin`. The pipeline gives ea
 first and last live pass. `render/targets.odin` filters unused variants and packs aligned textures
 in a heap shared by views of the same dimensions and requirements. Targets with overlapping
 lifetimes cannot share bytes, including uses in the same pass. A direct-light reader keeps the
-intermediate alive. Glass layers are heap targets of `Glass` (Lit..Transparency), the nearest
-depth of `Water_Depth` (on to Output); the heap keeps the most layers a view drew. Glass z, scene
-copy, histories, LDR, coverage and highlight belong to the view.
+intermediate alive. Only a view with Transparency backs glass layers, on its first visible draw.
+The heap keeps the most layers the view drew. They live as `Glass` (Lit..Transparency), the
+nearest depth as `Water_Depth` (on to Output). Glass z, histories, LDR, reactive coverage and
+highlight belong to the view. Views share the scene copy used by refraction and distortion.
 
 ## Cameras and layers
 

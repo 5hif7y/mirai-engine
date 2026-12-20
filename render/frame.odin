@@ -98,7 +98,7 @@ Pass :: struct {
 	draw_cursor, cluster_cursor: u32, // the draws and the clusters the passes of the view took so far of the lists of cluster_draws.odin
 	glass_material_layers: bool,
 	glass_rough: bool,          // some visible glass layer may sample blurred mips of scene_copy
-	glass_layers: int,          // the layers of glass it draws (glass_layer_count)
+	glass_layers: int,          // the layers of glass it draws
 	blend:   bool,       // the view runs the Blend stage of extensions
 	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
@@ -770,7 +770,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     alone:=frame.offscreen && len(frame.views)>0
     for view in frame.views {if view.texture==0 {alone=false}}
     prepared_ok:=(r.main.targets.ldr!=0 || create_targets(r,&r.main,r.window_width,r.window_height,window_render_scale(r,f32(r.window_height)),pixel_density(r),true)) &&
-                 prepare_views(r,frame.views,alone) && (r.view_count>0 || (alone || frame.ui_only || scene_targets(r,&r.main)) && ensure_glass_targets(r,&r.main.targets)) &&
+                 prepare_views(r,frame.views,alone) && (r.view_count>0 || alone || frame.ui_only || scene_targets(r,&r.main)) &&
                  (frame.ui_only || air_tables_ensure(r) && points_prepare(r))
     if prepared_ok {ground_prepare(r)}
     if prepared_ok && !frame.ui_only {sky_bakes_ensure(r)}
@@ -1239,6 +1239,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	transparency := .Transparency in p.plan.stages && !view_inspected(p.inspection)
 	if p.draw && transparency {
 		translucency_in_frustum(p, &f)
+		if p.draw_glass && !ensure_glass_targets(p) {return false}
 	}
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)

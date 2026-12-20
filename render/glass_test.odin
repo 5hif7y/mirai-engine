@@ -1184,6 +1184,61 @@ glass_cost_counts_only_forward_fragments_by_mesh_and_material :: proc(t: ^testin
 }
 
 @(test)
+glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	settings.sun_shadows = false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r, d := f.renderer, f.device
+	empty :: proc(v: ^Targets) -> bool {
+		return v.glass_count == 0 && v.glass_zbuffer == 0 && v.scene_copy == 0 &&
+		       v.glass[0].depth == 0 && v.glass_points == 0 && v.composition == 0
+	}
+	pane_given(t, &f)
+	camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+	                 fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for frame in ([]Frame_Desc{{ui_only = true}, {camera = camera, inspection = {mode = .Albedo}}}) {
+		if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+		testing.expect(t, empty(&r.targets))
+	}
+	away := camera
+	away.forward = -camera.forward
+	views := [2]Frame_View{}
+	for &view in views {
+		image, made := view_texture_add(r, 96, 64, "glass view")
+		if !testing.expect(t, made, r.error) {return}
+		view = {texture = image, camera = away, rect = {0, 0, 96, 64}}
+	}
+	defer view_texture_remove(r, views[1].texture)
+	frame := Frame_Desc{offscreen = true, views = views[:]}
+	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	a, b := texture_view_find(r, views[0].texture), texture_view_find(r, views[1].texture)
+	if !testing.expect(t, a != nil && b != nil) {return}
+	x, y := &a.targets, &b.targets
+	if !testing.expect(t, empty(x) && empty(y) && x.transient > 0 && x.transient == y.transient) {return}
+	cold := rhi.heap_size(d, r.transients[y.transient - 1].heap)
+	views[0].camera, views[1].disabled = camera, true
+	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	testing.expect(t, empty(&r.targets) && empty(y), "idle main and cached views stay cold")
+	if !testing.expect(t, x.glass_zbuffer != 0 && x.scene_copy != 0 && x.glass[0].depth != 0) {return}
+	testing.expect(t, x.transient != y.transient && x.transient > 0)
+	held := r.texture_view_bytes
+	views[1].camera, views[1].disabled = camera, false
+	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	testing.expect(t, x.transient == y.transient && x.scene_copy == y.scene_copy)
+	testing.expect(t, y.glass_zbuffer != 0 && x.glass_zbuffer != y.glass_zbuffer)
+	// The shared heap and copy count once. Only private Z replaces the cold heap.
+	testing.expect_value(t, r.texture_view_bytes, held - cold + rhi.texture_bytes(d, y.glass_zbuffer))
+	snapshot, depth := y.scene_copy, y.glass[0].depth
+	testing.expect(t, view_texture_remove(r, views[0].texture))
+	frame.views = views[1:]
+	testing.expect(t, fixture_frame(&f, frame), r.error)
+	testing.expect(t, y.scene_copy == snapshot && y.glass[0].depth == depth)
+	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
+}
+
+@(test)
 glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
@@ -1212,7 +1267,11 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	defer mem.tracking_allocator_destroy(&tracking)
 	{
 		context.allocator = mem.tracking_allocator(&tracking)
-		for _ in 0 ..< 8 {testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)}
+		for _ in 0 ..< 8 {
+			camera.forward = -camera.forward
+			testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+			testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
+		}
 	}
 	testing.expect_value(t, tracking.total_allocation_count, 0)
 	testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
@@ -1443,6 +1502,13 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 		transform = placed({0, 0, -2}, {6, 6, 0.04})}
 	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 40,
 		near = 0.05, far = 10, exposure = UNIT_EXPOSURE}
+	// Only the medium is present. Its boundary is beyond the far plane.
+	testing.expect(t, scene_given(r, {sea}, nil, {}, {sky = 1}), r.error)
+	air := shown(t, &f, camera, {0, 0, -2})
+	frame_solid_top(r, 23, 0, {}, 12)
+	wet := shown(t, &f, camera, {0, 0, -2}, 1)
+	testing.expectf(t, wet.g < 0.3 * air.g && abs(wet.b / air.b - 1) < 0.02, "medium: %v over %v", wet, air)
+	testing.expect(t, r.targets.glass_zbuffer == 0 && r.targets.scene_copy == 0 && r.targets.glass[0].depth == 0)
 	testing.expect(t, scene_given(r, {sea, glass}, nil, {}, {sky = 1}), r.error)
 	dry := shown(t, &f, camera, {0, 0, -2})
 	short := [3]Vec4{{0.25, 0, 0, 0}, {0, 0.25, 0, 0}, {0, 0, 0.25, 0}}

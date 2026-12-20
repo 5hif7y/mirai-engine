@@ -190,9 +190,6 @@ texture_views_prepare :: proc(r:^Renderer,views:[]Frame_View) -> bool {
             return false
         }
     }
-    for &state in r.texture_views {
-        if state.texture!=0 && !ensure_glass_targets(r,&state.targets) {return false}
-    }
     for view in views {
         if view.texture==0 || view.disabled || view.wide==.None {continue}
         state:=texture_view_find(r,view.texture)
@@ -284,7 +281,6 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
             destroy_targets(r,t,shadows=true)
         }
         if t.ldr==0 && !create_targets(r,state,width,height,scale,pixel_density(r)) {return false}
-        if !ensure_glass_targets(r,t) {return false}
         if !view_glass_buffers(r,state) {set_error(r,"view buffers: %s",rhi.device_error(r.device));return false}
     }
     return texture_views_prepare(r,views)

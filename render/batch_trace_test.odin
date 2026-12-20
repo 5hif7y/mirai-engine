@@ -218,6 +218,22 @@ a_native_tlas_larger_than_the_upload_ring_is_built_and_met :: proc(t: ^testing.T
 		}
 	}
 	fmt.printfln("native TLAS of %d instances: a frame records in %.3f ms of CPU, %.3f ms when it refits the TLAS", count + 1, cost[0], cost[1])
+	// Move a second batch in place after the large one. Its dispatch starts
+	// past both the floor and the first batch, whose last row must survive.
+	handle: Batch_Handle
+	rows: [2][2]rhi.Tlas_Instance
+	for &pair, i in rows {
+		x := f32(5 + i)
+		handle, error = batch_set(r, handle, r.world_key, {mesh = box, flags = {.Casts_Shadow}},
+		                          {batch_instance({x, -200, 0}, 1, 1)})
+		if !testing.expect_value(t, error, "") {return}
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		offset := u64(count) * size_of(rhi.Tlas_Instance)
+		if !testing.expect(t, rhi.buffer_read_slice(device, r.scene.tlas_instance_buffer,
+		                                           offset, pair[:])) {return}
+		testing.expect_value(t, pair[1].transform[0].w, x)
+	}
+	testing.expect_value(t, rows[1][0], rows[0][0])
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 

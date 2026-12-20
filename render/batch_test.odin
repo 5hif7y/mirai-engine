@@ -1037,3 +1037,69 @@ tlas_members_keep_order_activity_and_batch_boundaries :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !tlas_member_same(nil, 0, before), "no storage forces a rebuild")
 }
+
+@(test)
+tlas_batches_rewrite_only_the_span_of_changed_placements :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	s := &r.scene
+	mesh := batch_box(r)
+	r.hardware_rt, s.tlas_off = true, true
+	testing.expect(t, scene_given(r, {{mesh = mesh, transform = 1}}, nil, {}, {}))
+	desc := Batch_Desc{mesh = mesh, flags = {.Casts_Shadow}}
+	items: [3]Batch_Instance
+	for &item, i in items {item = batch_instance({f32(i), 0, 0}, 1, 1)}
+	handles: [3]Batch_Handle
+	for count, i in ([3]int{2, 1, 3}) {
+		h, problem := batch_set(r, 0, 0, desc, items[:count])
+		if !testing.expect_value(t, problem, "") {return}
+		handles[i] = h
+	}
+	batches_build(r)
+	if !testing.expect(t, len(s.batch.hw) == 3 && len(s.hw_instances) == 1) {return}
+	device := new(rhi.Device)
+	defer free(device)
+	check :: proc(t: ^testing.T, r: ^Renderer, device: ^rhi.Device,
+	              first_job: int, want: Tlas_Batches_Params, compatible: bool) {
+		s := &r.scene
+		r.device = device
+		defer r.device = nil
+		start, params, same := tlas_batch_changes(r, len(s.tlas_members) == 4)
+		testing.expect_value(t, start, first_job)
+		testing.expect_value(t, params, want)
+		testing.expect_value(t, same, compatible)
+	}
+	resize(&s.tlas_members, 4)
+	check(t, r, device, 0, {jobs = 3, first = 1, total = 6}, false)
+	moved := Mat4(1)
+	moved[0, 3] = 10
+	testing.expect(t, scene_move(r, {0}, {moved}))
+	batches_build(r)
+	check(t, r, device, 0, {}, true)
+	// The same membership and allocation can hold new transforms.
+	items[0].position.y = 5
+	_, problem := batch_set(r, handles[1], 0, desc, items[:1])
+	testing.expect_value(t, problem, "")
+	batches_build(r)
+	check(t, r, device, 1, {jobs = 1, first = 3, total = 1}, true)
+	// Growing within the same group shifts the untouched following batch.
+	_, problem = batch_set(r, handles[1], 0, desc, items[:2])
+	testing.expect_value(t, problem, "")
+	batches_build(r)
+	check(t, r, device, 1, {jobs = 2, first = 3, total = 5}, false)
+	s.tlas_members[3].source = 7
+	check(t, r, device, 2, {jobs = 1, first = 5, total = 3}, false)
+	s.tlas_members[1].mask_flags = 0
+	check(t, r, device, 0, {jobs = 1, first = 1, total = 2}, false)
+	renderer_origin_set(r, {8192, 0, 0})
+	batches_build(r)
+	check(t, r, device, 0, {jobs = 3, first = 1, total = 7}, true)
+	check(t, r, device, 0, {}, true)
+	s.batch.hw_buffer = 1
+	check(t, r, device, 0, {jobs = 3, first = 1, total = 7}, true)
+	clear(&s.tlas_members)
+	check(t, r, device, 0, {jobs = 3, first = 1, total = 7}, false)
+}

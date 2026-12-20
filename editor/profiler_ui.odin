@@ -1289,7 +1289,9 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
             recording:=s.profiles.recording!=0
             ui.number_field(ctx,ui.id(ctx,"profiler_frames"),&p.frames,{width=ui.fixed(56),unit="fr",decimals=0,speed=1,has_min=true,min=2,has_max=true,max=f64(host.PROFILE_FRAMES_MAX),disabled=recording})
             if ui.button(ctx,ui.id(ctx,"profiler_memory"),{label="Memory",active=!p.timing_only,variant="toggle",size=small,disabled=recording,tip="Sample memory during recording"}).clicked {p.timing_only=!p.timing_only}
-            if ui.button(ctx,ui.id(ctx,"profiler_stacks"),{label="Stacks",active=p.stacks,variant="toggle",size=small,disabled=recording,tip="Sample the stacks of the threads every ms during recording: Functions says where the time went"}).clicked {p.stacks=!p.stacks}
+            when platform.SAMPLER_SUPPORTED {
+                if ui.button(ctx,ui.id(ctx,"profiler_stacks"),{label="Stacks",active=p.stacks,variant="toggle",size=small,disabled=recording,tip="Sample the stacks of the threads every ms during recording: Functions says where the time went"}).clicked {p.stacks=!p.stacks}
+            }
             ui.spacer(ctx)
             profiler_capture_menu(s,row)
         }

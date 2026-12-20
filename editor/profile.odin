@@ -283,7 +283,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
     c.run=profile_run(s)
-    if !host.profile_start(s.app,frames,memory,samples) {
+    if !host.profile_start(s.app,frames,memory=memory,samples=samples) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
     }

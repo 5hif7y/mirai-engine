@@ -2,10 +2,24 @@ package host
 
 import "core:sync"
 import "core:testing"
+import "mirai:platform"
 import render "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/jobs"
+
+@(test)
+unavailable_sampling_keeps_the_recording_without_reserving_stacks :: proc(t:^testing.T) {
+    when platform.SAMPLER_SUPPORTED || !base.PROFILE_COMPILED {return}
+    app:=App{allocator=context.allocator}
+    defer profile_release(&app)
+    if !testing.expect(t,profile_start(&app,1,samples=true)) {return}
+    profile_frame_open(&app)
+    profile_frame_end(&app,false)
+    r:=profile_recording(&app)
+    testing.expect(t,r.complete && r.samples_asked && r.samples_failed)
+    testing.expect(t,app.profiler.stack_samples==nil && len(r.samples)==0)
+}
 
 // A request reserves only the rings, not the buffers that only an
 // editor recording reads, and lasts through the next frame.

@@ -97,8 +97,9 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   limits are refused unless `allow_limited:true` (`comparable:false`). Leave `memory:false` for
   timing comparisons.
 - **Comparisons (`profile.save` / `profile.compare`):** baselines live under
-  `.mirai/profiles/baselines` (version 5). Any loss (`losses[]`) or mismatched scene/device/length/
-  memory sampling yields `comparable:false` and `verdict:"Invalid"`. Verdict checks mean, longest
+  `.mirai/profiles/baselines` (version 8). Any loss (`losses[]`) or mismatch in scene, device,
+  duration in frames, memory tracking or CPU stack sampling yields `comparable:false` and
+  `verdict:"Invalid"`. Verdict checks mean, longest
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.

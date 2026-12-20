@@ -216,6 +216,7 @@ profile_start :: proc(app:^App,frames:int,memory:=false,samples:=false) -> bool 
 // The threads with rings, sampled at PROFILE_SAMPLE_PERIOD_US on the clock of the zones.
 @(private)
 profile_sampler_start :: proc(app:^App) -> bool {
+    if !platform.SAMPLER_SUPPORTED {return false}
     p:=&app.profiler
     if p.stack_samples==nil {
         buffer,error:=make([]platform.Stack_Sample,PROFILE_SAMPLES_MAX,app.allocator)

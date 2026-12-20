@@ -505,7 +505,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
         // What the frames of the warmup found being made.
         if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
     }
-    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory,p.samples)
+    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),memory=p.memory,samples=p.samples)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
     c.warmup,c.unsettled=warmup,!settled
     profile_loaded_set(c,loaded[:])
@@ -1113,6 +1113,7 @@ profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Diffe
     list:=make([dynamic]Api_Profile_Difference)
     difference_check(&list,"frames",before.frames,after.frames,true)
     difference_check(&list,"memory",before.memory,after.memory,true)
+    difference_check(&list,"samples",before.sampled,after.sampled,true)
     difference_check(&list,"optimization",a.optimization,b.optimization,true)
     difference_check(&list,"debug",a.debug,b.debug,true)
     difference_check(&list,"write_checks",a.write_checks,b.write_checks,true)

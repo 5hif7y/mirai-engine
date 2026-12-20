@@ -17,6 +17,9 @@ MODULE_UNCHANGED_REFCOUNT :: 0x2
 
 Crash_Sink :: win32.HANDLE
 
+// Room for the symbol path of a crash: no allocation once the process faults.
+crash_symbol_path:[SYMBOL_PATH_MAX]u8
+
 _crash_handler_install :: proc() {win32.SetUnhandledExceptionFilter(crash_filter)}
 
 crash_flush :: proc "contextless" (o:^Crash_Out) {
@@ -61,7 +64,9 @@ crash_filter :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
     crash_put(&o,"\n")
     process:=win32.GetCurrentProcess()
     win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
-    symbols:=bool(win32.SymInitialize(process,nil,true))
+    // The folders of the modules on the path, as the sampler has them: the PDBs
+    // are beside the modules, not where they were linked.
+    symbols:=bool(win32.SymInitialize(process,symbol_path_write(crash_symbol_path[:]),true))
     frames:[CRASH_FRAMES]rawptr
     count:=int(win32.RtlCaptureStackBackTrace(0,CRASH_FRAMES,&frames[0],nil))
     // The frames from the handler to the fault are not the program's.

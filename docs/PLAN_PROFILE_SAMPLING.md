@@ -8,8 +8,8 @@ rest is design to agree on before it grows past its first slice.
 
 Zones say where time goes only as far as someone wrote a zone:
 
-- Every job is `"job"` and every range of `parallel_for` is `"range"` (`std/jobs/jobs.odin:383,440`):
-  the workers' time has no names below that.
+- Every job is `"job"` and every range of `parallel_for` is `"range"`
+  (`std/jobs/jobs.odin:383,440`): the workers' time has no names below that.
 - The self time of a large zone (a step that calls a hundred procedures) is one number.
 - An agent that reads `profile.summary` sees the slow zone, not the slow function inside it.
 

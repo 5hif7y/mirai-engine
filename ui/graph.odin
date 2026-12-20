@@ -14,8 +14,8 @@ import "core:math"
 //
 // The pointer: a drag on the empty graph moves the view, and so does one on a
 // node of a layered layout; in Free a drag moves the node, and the rest follow
-// it. The wheel zooms around the pointer (read while the graph is hot, as no
-// scroll area takes it), a click selects a node and reports it, and a double
+// it. The wheel zooms around the pointer, also inside a scroll area, which
+// it leaves still. A click selects a node and reports it, and a double
 // click reports it too. Hovering a node lights it, its edges and its
 // neighbors, and dims the rest.
 
@@ -102,12 +102,13 @@ graph_fit :: proc(v:^Graph_View) {v.scale=0;v.moved=false}
 // answers the pointer and adds what draws it. g and v are read when the frame
 // is drawn: they live until then.
 graph :: proc(ctx:^Context,id:Id,width,height:Size,g:^Graph,v:^Graph_View) -> (event:Graph_Event) {
-    it:=interact(ctx,id)
+    // .Scroll with no content: the wheel over it is its own, not that of an area around it.
+    it:=interact(ctx,id,{.Scroll})
     rect,found:=widget_rect(ctx,id)
     if !v.arranged || v.arranged_as!=v.layout || v.arranged_focus!=v.focus {graph_arrange(ctx,g,v)}
     if found {
         graph_animate(g,v,ctx.input.dt)
-        event=graph_input(ctx,g,v,rect,it)
+        event=graph_input(ctx,id,g,v,rect,it)
     }
     element_leaf(ctx,{id=id,layout={width=width,height=height},custom=paint_add(ctx,{kind=.Graph,graph={g,v}})})
     return
@@ -194,7 +195,7 @@ graph_hit :: proc(g:^Graph,v:^Graph_View,rect:Rect,p:[2]f32) -> int {
 }
 
 @(private)
-graph_input :: proc(ctx:^Context,g:^Graph,v:^Graph_View,rect:Rect,it:Interaction) -> (event:Graph_Event) {
+graph_input :: proc(ctx:^Context,id:Id,g:^Graph,v:^Graph_View,rect:Rect,it:Interaction) -> (event:Graph_Event) {
     if v.scale<=0 {graph_view_fit(g,v,rect,v.layout!=.Free)}
     // While Free spreads out the first time, the view follows to show all of it.
     if v.layout==.Free && v.heat>0 && !v.moved {graph_view_fit(g,v,rect,false)}
@@ -232,7 +233,7 @@ graph_input :: proc(ctx:^Context,g:^Graph,v:^Graph_View,rect:Rect,it:Interaction
         v.dragging,v.held=false,0
     }
     if it.right {event.right=under}
-    if it.hot && ctx.input.wheel.y!=0 {
+    if ctx.wheel_target==id && ctx.input.wheel.y!=0 {
         // The point under the pointer stays under it.
         before:=graph_from_screen(v,rect,at)
         v.scale=clamp(v.scale*math.pow(f32(1.15),ctx.input.wheel.y),GRAPH_ZOOM_MIN,GRAPH_ZOOM_MAX)

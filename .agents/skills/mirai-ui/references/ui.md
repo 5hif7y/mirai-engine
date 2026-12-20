@@ -224,8 +224,8 @@ It calls `graph_changed` when they change and `graph_fit` to show everything aga
 - `Free`: forces as Obsidian's graph view; it cools to still, and a dragged node warms it again.
 
 Switching layouts eases each node to its new place. Arranging uses `context.temp_allocator`
-only when the graph or layout changes; a frame allocates nothing. The wheel zooms while the graph
-is hot, so do not put it inside a scroll area that also wants the wheel.
+only when the graph or layout changes; a frame allocates nothing. The graph is a `.Scroll` widget
+without content, so the wheel over it zooms and leaves any scroll area around it still.
 
 ### Sheet
 

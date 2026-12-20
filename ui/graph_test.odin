@@ -320,3 +320,50 @@ an_edge_across_layers_bends_through_each_layer_beside_what_is_there :: proc(t:^t
     graph_arrange_layers(&g,true)
     testing.expect(t,edges[2].bend_count==0)
 }
+
+@(private="file")
+Test_Graph_Scroll :: struct {
+    using graph_ui:Test_Graph_Ui,
+    offset:[2]f32,
+}
+
+@(private="file")
+test_graph_scroll_build :: proc(ctx:^Context,user:rawptr) {
+    s:=(^Test_Graph_Scroll)(user)
+    // In a panel, which takes the pointer: the wheel goes to what is under it.
+    if panel(ctx,id(ctx,"panel"),{width=fixed(420),height=FIT,offset={0,0}}) {
+        if scroll_area(ctx,id(ctx,"area"),&s.offset,{width=fixed(420),height=fixed(300)}) {
+            s.event=graph(ctx,id(ctx,"graph"),fixed(400),fixed(200),&s.graph,&s.view)
+            for _ in 0..<30 {label(ctx,"A row under the graph")}
+        }
+    }
+}
+
+@(test)
+the_wheel_over_a_graph_in_a_scroll_area_zooms_it_and_leaves_the_area_still :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    s:Test_Graph_Scroll
+    test_graph_ui(&s.graph_ui,.Horizontal)
+    input:=test_input()
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    rect:=test_rect(t,&ctx,id(&ctx,"graph"))
+    input.pointer=rect_center(rect)
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    scale:=s.view.scale
+    input.wheel={0,-2}
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    testing.expect(t,s.view.scale<scale,"the graph zooms out")
+    testing.expect(t,s.offset=={},"the area stays")
+    // Below the graph the wheel scrolls the area.
+    input.pointer={rect.x+10,rect.y+rect.h+40}
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    scale=s.view.scale
+    input.wheel={0,-2}
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    test_frame(&ctx,&input,test_graph_scroll_build,&s)
+    testing.expectf(t,s.offset.y!=0,"the area scrolls: %v",s.offset)
+    testing.expect(t,s.view.scale==scale)
+}

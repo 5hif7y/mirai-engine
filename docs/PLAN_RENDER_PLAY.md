@@ -49,7 +49,7 @@ The original estimates in sections 0–8 describe hypotheses. The results below 
 | Frame graph | Derive attachment lifetimes, nested reserves, glass storage and decal work from writers and readers. | A visible decal with emission can require a target that the base materials omit. The graph owns transient placement. Pass implementations still issue draws and dispatches. |
 | Lighting | Use the exact list for cells that fit. Share lists with glass and probe hits. Fuse compatible direct filtering and shading. | Most pilot receivers have few lights. With lamps off the short pilot still exceeded the GPU target. The stochastic proposal stays conditional. |
 | Water | Keep front and overlapping layers, filtered sun maps, shared probe reads and per-pixel response. | A forced single sheet won in isolation. The shortcut had no eligible normal sample in the test. General lighting and transmission were faster as separate passes. |
-| Shadows | Cull by receiver tiles and the finer sun rings. Bound wind and bending separately. | No complete sun level pair stayed identical in the moving pilot. Static shadow page reuse is unproven. |
+| Shadows | Cull by receiver tiles and the finer sun rings. Bound wind and bending separately. | Skip depth and air marks when the boxes cover every square. The tested cache could reuse 1.08% of raster triangles in motion. |
 | Reconstruction | Share inputs, treat failed plugin outputs as unusable and enforce the automatic floor. | TAA remains the reference. Compare the whole frame for MetalFX and FSR. |
 | Startup | Queue observed pipelines earlier and reuse compiler artifacts. | A smaller compile queue alone does not prove earlier complete images. See Build and startup measurements. |
 | Gameplay | Refit compatible TLAS builds and emit a changed interpolated transform once. | Rebuild if membership changes. The simulation, object count and input route are part of the measurement. |
@@ -285,9 +285,18 @@ No display timing is available headless. Per-pass profiling changes scheduling o
 - Controlled tests of one flat sheet saved 0.55 ms on M4. The predicate did not hold in
   any of the 30 normal samples. Keep the general peel for overlapping, moving surfaces.
   The combined light and transmission shader took longer than separate dispatches.
-- In the moving pilot none of 256 consecutive sun-level pairs matched entirely. Identical
-  texels in most far tiles cannot justify reusing the full atlas. In a still meadow 64
-  level pairs matched on M4 and none on RTX. Neither result establishes a tile-cache gain.
+- The first pilot moved just 0.18 mm horizontally during 32 frames. None of 256 sun
+  level pairs matched in full. In a still meadow 64 pairs matched on M4 and none on RTX.
+  At 7.98 m/s on RTX, ten windows of 33 frames gave 615 unchanged transforms in 2,560
+  pairs, all in the outer four levels. Checking cluster keys and dirty squares across
+  those pairs would skip 0.97% of clusters and 1.08% of 44.43 million raster triangles.
+  This only bounds a cache that requires the same transform and clean squares.
+- Transparent boxes already marked all receiver squares on all eight levels in the 330
+  frames. Skip the opaque and air dispatches in this case. Alternating 144-frame blocks
+  in ABBA order cut the receiver marker by a median 0.148 ms on M4 (23/23 groups) and
+  0.032 ms on RTX (73/73). GPU frames without markers were 0.200 and 0.031 ms faster
+  by paired median, with improvements in 13/23 and 60/73 groups. A GPU test adds and
+  removes the covering sheet and checks both the bits and the dispatch counts.
 - Refracted light now lands at each receiver depth. In 120 consecutive water captures,
   frame-to-frame brightness RMS on the test field fell from 0.432 to 0.177 and the share
   changing by more than 0.5 fell from 21.64% to 2.05%. The RMS change on the rendered

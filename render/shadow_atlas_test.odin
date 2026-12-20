@@ -168,6 +168,17 @@ a_blended_box_marks_the_squares_of_the_levels_it_covers :: proc(t: ^testing.T) {
 		}
 		return
 	}
+	{
+		words: [abi.SHADOW_RECEIVER_RAYS]u32
+		shadow_receivers_box(&words, maps[:n-1], {-9000, -1, -9000}, {9000, 1, 9000})
+		testing.expect(t, shadow_receivers_full(words[:], n-1))
+		testing.expect(t, !shadow_receivers_full(words[:], n))
+		for i in 0 ..< (n-1) * abi.SHADOW_RECEIVER_LEVEL {
+			words[i] &~= 1 << 31
+			testing.expect(t, !shadow_receivers_full(words[:], n-1))
+			words[i] = max(u32)
+		}
+	}
 	for c in ([]struct {name: string, low, high: Vec3, finest, most: int}{
 		// 1 m around the eye, grown by its taps and the slack to 3.6 m: up to 9x9 squares of 0.5 m of the finest level.
 		{"a pane at the eye", {-0.5, 0, -0.5}, {0.5, 3, 0.5}, 0, 81},

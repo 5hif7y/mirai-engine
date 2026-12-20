@@ -225,6 +225,15 @@ shadow_receivers_air :: proc(p: ^Pass) -> bool {
 	return stage_asked(p.r, .Gbuffer) || .Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses
 }
 
+// Depth and air only add bits to the squares marked by forward surfaces.
+@(private)
+shadow_receivers_full :: proc "contextless" (words: []u32, levels: int) -> bool {
+	for word in words[:levels * abi.SHADOW_RECEIVER_LEVEL] {
+		if word != max(u32) {return false}
+	}
+	return true
+}
+
 // What the receivers of the view read of its levels this frame
 // (shadow_receivers.comp), which the cull of the maps draws the casters of
 // alone: the squares the points of its surfaces read, by the depth of this
@@ -240,6 +249,10 @@ shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) -> bool {
 	RAYS :: u64(abi.SHADOW_RECEIVER_RAYS * size_of(u32))
 	words: [abi.SHADOW_RECEIVER_RAYS]u32
 	for &entry in p.translucent {shadow_receivers_box(&words, maps, entry.box.min, entry.box.max)}
+	if shadow_receivers_full(words[:], len(maps)) {
+		rhi.cmd_fill_buffer(cmd, r.shadow_receivers, 0, RAYS, max(u8))
+		return true
+	}
 	if !upload_transient(r, cmd, words[:], r.shadow_receivers) {return false}
 	rhi.cmd_fill_buffer(cmd, r.shadow_receivers, RAYS, SIZE - RAYS, 0)
 	air := shadow_receivers_air(p)

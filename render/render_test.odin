@@ -928,6 +928,57 @@ render_a_caster_the_camera_cannot_see_shadows_what_it_can :: proc(t: ^testing.T)
 	expect_clean(t, f.device)
 }
 
+@(test)
+render_shadow_receivers_skip_dispatch_only_while_a_blend_covers_every_square :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.gi_enabled, settings.taa = false, false
+	if !cube_fixture_init(t, &f, 128, 80, settings) {return}
+	defer fixture_destroy(&f)
+	r, d := f.renderer, f.device
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	sheet := DEFAULT_MATERIAL
+	sheet.alpha_mode, sheet.opacity = .Blend, 0.1
+	materials_set(r, {DEFAULT_MATERIAL, sheet})
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = f.cube, material = 1, transform = trs({0, -0.1, 0}, {60, 0.2, 60}), tint = 1},
+		{object_id = 2, mesh = f.cube, material = 2, transform = trs({0, 1, 0}, {8000, 0.1, 8000}), tint = 1},
+	}
+	sun := Sun_Desc{direction = {0, 1, 0}, color = 1, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
+	camera := Camera{position = {0, 4, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	counts: [3]u32
+	for cover, i in ([]bool{false, true, false}) {
+		if !testing.expect(t, scene_given(r, instances[:1 + int(cover)], nil, sun, {sky = {0, 0, 0}})) {return}
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		words: [abi.SHADOW_RECEIVER_RAYS]u32
+		levels := int(r.main.targets.shadow_atlas.levels)
+		if !testing.expect(t, levels > 0 && rhi.buffer_read_slice(d, r.shadow_receivers, 0, words[:])) {return}
+		full, any_marked := true, false
+		for word in words[:levels * abi.SHADOW_RECEIVER_LEVEL] {
+			full &&= word == max(u32)
+			any_marked ||= word != 0
+		}
+		testing.expectf(t, any_marked && full == cover, "sheet %v, full mask %v", cover, full)
+		if rhi.device_info(d).features.timestamps {
+			timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+			found := false
+			for timing in timings {
+				if timing.name != "shadow receivers" {continue}
+				found = true
+				counts[i] = timing.commands.dispatches
+			}
+			testing.expect(t, measured && found)
+		}
+	}
+	if rhi.device_info(d).features.timestamps {
+		// The fill itself can be a dispatch on Metal.
+		testing.expectf(t, counts[1] <= 1 && counts[1] < min(counts[0], counts[2]),
+			"dispatches before, during and after the sheet: %v", counts)
+	}
+	expect_clean(t, d)
+}
+
 // A caster is drawn into the levels of the sun around where it stands across
 // the light, not into every coarser one that holds it: the points of those
 // lie past it. It still shades what lies far from the eye along the light,

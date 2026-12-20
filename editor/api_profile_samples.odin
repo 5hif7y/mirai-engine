@@ -10,7 +10,8 @@ import "mirai:std/base"
 // stacks profile.capture samples with samples:true, overall or inside one
 // zone. A sample counts in the function on top of its stack (self) and once in
 // every function of its stack (inclusive); it is inside a zone when that zone
-// was open on its thread when it was taken.
+// was open on its thread when it was taken, and one inside none is counted
+// apart: a worker waiting for jobs is no time of the frame's work.
 
 Api_Profile_Samples_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
@@ -30,8 +31,8 @@ Api_Profile_Function :: struct {
 }
 Api_Profile_Samples :: struct {
     id:int,
-    samples:int `mirai:"label=Taken in what was asked for"`,
-    outside:int `mirai:"label=Of them, those inside no zone"`,
+    samples:int `mirai:"label=Taken inside a zone, of what was asked for: the functions are of these"`,
+    outside:int `mirai:"label=Taken inside no zone: threads waiting for work, mostly; in no function"`,
     lost:int `mirai:"label=Samples the capture had no room for"`,
     period_us:int,
     functions:[]Api_Profile_Function `mirai:"label=By self, the most first"`,
@@ -40,6 +41,12 @@ Api_Profile_Samples :: struct {
 // Names an address of a sample; returned: a return address. ok false: no symbol.
 Profile_Symbolize :: #type proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool)
 
+// The symbols of this process, between platform.sampler_symbols_open and close.
+profile_symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+    symbol,found:=platform.sampler_symbol(address,returned)
+    return symbol.name,symbol.file,symbol.line,found
+}
+
 @(private)
 api_profile_samples :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Samples_Params)
@@ -47,11 +54,7 @@ api_profile_samples :: proc(s:^Session,call:^api.Call) {
     if c==nil {return}
     opened:=platform.sampler_symbols_open()
     defer if opened {platform.sampler_symbols_close()}
-    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
-        symbol,found:=platform.sampler_symbol(address,returned)
-        return symbol.name,symbol.file,symbol.line,found
-    }
-    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),max(p.top,8),symbolize)
+    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),max(p.top,8),profile_symbolize)
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Samples)^=out
 }
@@ -117,8 +120,10 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
         inside:=wanted<0
         for o in open[:height] {inside||=o.name==wanted}
         if !inside {continue}
+        // Outside every zone a thread waits for work, or runs what no zone
+        // measures: counted apart, not in the functions.
+        if height==0 {out.outside+=1;continue}
         out.samples+=1
-        if height==0 {out.outside+=1}
         unique:=0
         for address,i in sample.frames {
             name:=name_of(&names,&places,symbolize,address,i>0)

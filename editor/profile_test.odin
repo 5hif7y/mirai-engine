@@ -303,10 +303,10 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
         return {}
     }
     all,error:=profile_samples_out(&c,"","",16,symbolize)
-    testing.expect(t,error=="" && all.samples==5 && all.outside==1)
+    testing.expect(t,error=="" && all.samples==4 && all.outside==1)
     hot:=find(all,"hot")
     testing.expect(t,hot.self==2 && hot.inclusive==2 && hot.file=="hot.odin" && hot.line==7 && all.functions[0].self==2)
-    testing.expect(t,find(all,"main").self==0 && find(all,"main").inclusive==3 && find(all,"0x60").self==1)
+    testing.expect(t,find(all,"main").self==0 && find(all,"main").inclusive==3 && find(all,"0x60").name=="","outside every zone: counted apart, in no function")
     testing.expect(t,find(all,"worker_loop").inclusive==1,"a function twice in one stack counts once")
     testing.expect_value(t,hot.self_ms,profile_ms(2.0/f64(len(c.frames))))
 

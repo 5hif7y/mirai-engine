@@ -7,6 +7,7 @@ import "core:strings"
 import "mirai:core"
 import "mirai:editor/kit"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
@@ -29,6 +30,7 @@ PROFILER_ZONES :: 128   // zones of the main thread by name; those past them cou
 PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
+PROFILER_FUNCTIONS :: 12 // functions of a sampled capture listed
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
@@ -152,6 +154,15 @@ Profiler_Sample :: struct {
     allocations,allocated_bytes:u64,
 }
 
+Profiler_Function :: struct {
+    name:[PROFILER_NAME]u8,
+    length:u8,
+    place:[PROFILER_NAME]u8, // file:line
+    place_length:u8,
+    self,inclusive:int,
+    self_ms:f32,
+}
+
 Profiler_Zone :: struct {
     name:[PROFILER_NAME]u8,
     length:u8,
@@ -224,6 +235,11 @@ Live_Profiler :: struct {
     zones:[PROFILER_ZONES]Profiler_Zone,
     zone_count:int,
     zone_seen:[PROFILER_ZONES]bool, // it ended since the last part did: that part is its own
+    // Of the capture shown when it sampled stacks: its functions as profile.samples gives them, read once.
+    functions_capture:int,
+    functions:[PROFILER_FUNCTIONS]Profiler_Function,
+    function_count:int,
+    function_samples:int,
     part_open:[len(PROFILE_PARTS)+1]bool, // the last one: the zones under no part
     category_open:bit_set[Profiler_Category;u16],
     workers:int,           // threads that ran jobs in the frames kept
@@ -2121,6 +2137,45 @@ profiler_zone_rows :: proc(s:^Session) {
         open:=p.part_open[len(PROFILE_PARTS)]
         if profiler_row(ctx,ui.id(ctx,"profiler_part",len(PROFILE_PARTS)+1),{name="other",value="",share="",color=cpu,foldable=true,open=open}) {p.part_open[len(PROFILE_PARTS)]=!open}
         if open {profiler_zones_of(p,ctx,-1,largest)}
+    }
+    if c:=profile_find(s,p.capture);p.capture!=0 && c!=nil && c.sampled {profiler_function_rows(s,c)}
+}
+
+// The functions the stacks a capture sampled spent their time in, the most
+// first, as profile.samples gives them for the whole capture.
+@(private)
+profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    if p.functions_capture!=c.id {
+        p.functions_capture,p.function_count,p.function_samples=c.id,0,0
+        opened:=platform.sampler_symbols_open()
+        out,error:=profile_samples_out(c,"","",PROFILER_FUNCTIONS,profile_symbolize)
+        if opened {platform.sampler_symbols_close()}
+        if error=="" {
+            p.function_samples=out.samples
+            for f in out.functions {
+                row:=&p.functions[p.function_count]
+                row.length=u8(copy(row.name[:],f.name))
+                place:=fmt.tprintf("%s:%d",f.file,f.line) if f.file!="" else ""
+                row.place_length=u8(copy(row.place[:],place))
+                row.self,row.inclusive,row.self_ms=f.self,f.inclusive,f.self_ms
+                p.function_count+=1
+            }
+        }
+    }
+    kit.section(ctx,"Functions",fmt.tprintf("%d samples",p.function_samples))
+    if p.function_count==0 {
+        ui.label(ctx,"No sample named a function",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        return
+    }
+    profiler_columns(ctx,"Function","ms","Self")
+    largest:=f32(max(p.functions[0].self,1))
+    for &f,i in p.functions[:p.function_count] {
+        name,place:=string(f.name[:f.length]),string(f.place[:f.place_length])
+        profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
+            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),
+            tip=fmt.tprintf("%s: %d samples on top, %d with what it calls%s%s",name,f.self,f.inclusive,"; " if place!="" else "",place)})
     }
 }
 

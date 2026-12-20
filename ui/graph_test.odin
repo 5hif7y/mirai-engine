@@ -408,3 +408,31 @@ a_graph_too_long_to_read_whole_starts_at_its_first_layer :: proc(t:^testing.T) {
     top:=graph_to_screen(&v,rect,nodes[0].goal-nodes[0].size*0.5)
     testing.expectf(t,top.y>=0 && top.y<=24,"the first node at the top: %v",top)
 }
+
+@(test)
+fit_shows_the_whole_graph_however_small :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    Wide :: struct {nodes:[41]Graph_Node,edges:[40]Graph_Edge,graph:Graph,view:Graph_View}
+    s:Wide
+    for i in 0..<40 {s.edges[i]={from=0,to=i+1}}
+    for &node in s.nodes {node.label="a zone"}
+    s.graph={nodes=s.nodes[:],edges=s.edges[:]}
+    s.view={layout=.Vertical}
+    build :: proc(ctx:^Context,user:rawptr) {
+        s:=(^Wide)(user)
+        graph(ctx,id(ctx,"graph"),fixed(400),fixed(300),&s.graph,&s.view)
+    }
+    input:=test_input()
+    test_frame(&ctx,&input,build,&s)
+    test_frame(&ctx,&input,build,&s)
+    testing.expect_value(t,s.view.scale,GRAPH_READABLE)
+    graph_fit(&s.view)
+    test_frame(&ctx,&input,build,&s)
+    rect:=test_rect(t,&ctx,id(&ctx,"graph"))
+    bounds,_:=graph_bounds(&s.graph,true)
+    low:=graph_to_screen(&s.view,rect,{bounds.x,bounds.y})
+    high:=graph_to_screen(&s.view,rect,{bounds.x+bounds.w,bounds.y+bounds.h})
+    testing.expectf(t,rect_contains(rect,low) && rect_contains(rect,high),"all of it in %v: %v to %v",rect,low,high)
+}

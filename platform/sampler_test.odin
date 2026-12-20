@@ -36,7 +36,7 @@ sampler_test_wait :: proc(s:^Sampler,wanted:int) {
 // samples; stop waits for the sampler and leaves the samples it wrote.
 @(test)
 a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.T) {
-    when ODIN_OS!=.Windows && ODIN_OS!=.Linux {return}
+    when !SAMPLER_SUPPORTED {return}
     spin:Spin
     worker:=thread.create_and_start_with_data(&spin,proc(data:rawptr) {
         spin:=(^Spin)(data)
@@ -93,7 +93,7 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
 // keep running, and the process with them.
 @(test)
 sampling_busy_threads_of_every_kind_leaves_them_running :: proc(t:^testing.T) {
-    when ODIN_OS!=.Windows && ODIN_OS!=.Linux {return}
+    when !SAMPLER_SUPPORTED {return}
     Busy :: struct {id:int,ready,stop:bool,kind:int,work:int}
     // One of each kind: two take a core, two wait in the system, as a job system that keeps a core free.
     busy:[4]Busy
@@ -171,7 +171,7 @@ the_symbol_path_fits_its_buffer :: proc(t:^testing.T) {
 // address of one of its instructions.
 @(test)
 a_procedure_holds_the_addresses_of_its_code :: proc(t:^testing.T) {
-    when ODIN_OS!=.Windows && ODIN_OS!=.Linux {return}
+    when !SAMPLER_SUPPORTED {return}
     address:=uintptr(rawptr(sampler_test_spin))+4
     begin,end,ok:=sampler_function(address)
     testing.expect(t,ok,"a procedure of this test has unwind data")

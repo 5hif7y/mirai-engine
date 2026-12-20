@@ -984,11 +984,11 @@ Material_Class :: struct {
 	decal:                          u32, // what a decal writes and its order
 }
 
-// The simple resolve samples only base color and coverage.
+// The simple resolve samples base color, coverage and emission.
 @(private = "file")
 surface_maps :: proc "contextless" (textures: [asset.Material_Map_Kind]u32) -> bool {
 	for texture, kind in textures {
-		if kind != .Base_Color && kind != .Mask && texture != GPU_NONE {return true}
+		if kind != .Base_Color && kind != .Mask && kind != .Emission && texture != GPU_NONE {return true}
 	}
 	return false
 }

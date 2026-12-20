@@ -18,10 +18,13 @@ omit or interleave stages.
    programs) -> `vis_classify.frag` 16-bit program depth -> early-Z equal resolve once/pixel
    (`gbuffer_build.slang`; read G-buffer strictly via `include/gbuffer.slang`). Reflectance/layers
    targets follow each camera's opaque instances and batches. Ordinary writers alone use sparse
-   RGBA32 storage. With programmed layers, all draws use one attachment. Transmission, subsurface
-   and stylized payloads fit R32 when no visible row needs a coat, fuzz or anisotropy and no
-   extension requests layers. Matching views share the target. Mask stages that may add nested
-   cameras reserve room for wider layers before the parent draws. Ray hits use the whole scene.
+   RGBA32 storage. When a coat is the only lit layer and visible materials use at most base
+   color, mask and emission maps, the sparse resolve drops the other map lookups. A map on a
+   slot or instance override counts too. With programmed layers, all draws use one attachment.
+   Transmission, subsurface and stylized payloads fit R32 when no visible row needs a coat, fuzz
+   or anisotropy and no extension requests layers. Matching views share the target.
+   Mask stages that may add nested cameras reserve room for wider layers before the parent
+   draws. Ray hits use the whole scene.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
    -> rebuild pyramid (`Stats.cull_dropped` grows lists and caches peaks in `Capacity_Marks`) -> sun
    atlas (`shadow receivers`/`cull`/`lists`/`raster`, when the plan has `Direct`, so `Simulate` and

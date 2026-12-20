@@ -1262,7 +1262,7 @@ resolve_tracks_maps_added_to_and_removed_from_a_live_material :: proc(t: ^testin
 		with := paint
 		with.textures[kind] = 1
 		testing.expect(t, materials_update(r, {with}, {1}))
-		testing.expectf(t, (gbuffer_needs(&r.scene, nil) == base) == (kind == .Base_Color || kind == .Mask), "%v", kind)
+		testing.expectf(t, (gbuffer_needs(&r.scene, nil) == base) == (kind == .Base_Color || kind == .Mask || kind == .Emission), "%v", kind)
 		testing.expect(t, materials_update(r, {paint}, {1}))
 		testing.expect_value(t, gbuffer_needs(&r.scene, nil), base)
 	}

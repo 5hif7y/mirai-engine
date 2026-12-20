@@ -2191,6 +2191,21 @@ material_independent_uv1_bindings_rotation_and_specular_reach_gbuffer :: proc(t:
     testing.expectf(t,near_bytes(read_albedo(t,&f,OVERHEAD,at),{255,0,0,0},4),"Only the base map rotates by pi: %v",read_albedo(t,&f,OVERHEAD,at))
     emission=read_half_target(t,&f,r.targets.emission,at)
     testing.expect(t,emission.x>0.95 && emission.z<0.01,"Other map transforms remain unchanged")
+
+    // A coat selects the sparse resolve. Its simple variant must also keep the second UV set.
+    material.coat.weight=1
+    material.maps.emission.uv_set=1
+    testing.expect(t,materials_update(r,{material},{1}))
+    frames(t,&f,OVERHEAD,2)
+    simple:=false
+    for v in r.variants[:r.variant_count] {
+        if v.id==.Resolve_Sparse && VIS_RESOLVE_FRAG_BASE in v.constants && v.pipeline!=0 {
+            simple ||= rhi.pipeline_bound(r.device,v.pipeline)!={}
+        }
+    }
+    testing.expect(t,simple,"a mapped emitter alone keeps the simple resolve")
+    emission=read_half_target(t,&f,r.targets.emission,at)
+    testing.expectf(t,emission.x<0.01 && emission.z>0.95,"Emission takes blue from UV1: %v",emission)
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 

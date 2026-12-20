@@ -9,14 +9,13 @@ import mm "mirai:std/math"
 
 GLASS_LAYERS_MAX :: 2
 
-// The indirect dispatches of the glass passes of a view (cull.comp): one
-// thread for each pixel, then one for each point of glass_points.comp; then
-// for each layer, one thread for each pixel where it holds glass that
-// refracts (glass_points.comp), for its copy of the scene and its way through,
-// at an offset any device binds a storage buffer at.
+// Cull starts the view and point dispatches. Points mark each layer's through
+// dispatch and its full scene copy, one dispatch per level. The storage range
+// that points write starts at an offset any device can bind.
 GLASS_DISPATCH_POINTS :: 16
 GLASS_DISPATCH_THROUGH :: 256
-GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_THROUGH + 16 * GLASS_LAYERS_MAX
+GLASS_DISPATCH_COPY :: GLASS_DISPATCH_THROUGH + 16 * GLASS_LAYERS_MAX
+GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_COPY + 16 * rhi.MAX_TEXTURE_MIPS * GLASS_LAYERS_MAX
 
 Glass_Layer :: struct {
 	albedo:   rhi.Texture, // rgb base color, a metallic
@@ -520,22 +519,24 @@ glass_shade :: proc(p: ^Pass) -> bool {
 	// that lets nothing through is composed in place by glass_light.comp. Out
 	// of a medium, a layer without glass that refracts copies nothing.
 	through := p.glass_refracts || p.glass_medium != 0
+	if through {params.copy_levels = glass_scene_levels(t) if p.glass_rough else 1}
 	for k := layers - 1; k >= 0; k -= 1 {
-		layer_through := u64(0) if p.glass_medium != 0 else u64(GLASS_DISPATCH_THROUGH + 16 * k)
+		layer_through := u64(GLASS_DISPATCH_THROUGH + 16 * k)
+		layer_light := layer_through if p.glass_medium != 0 else u64(0)
+		snapshot := u64(GLASS_DISPATCH_COPY + 16 * rhi.MAX_TEXTURE_MIPS * k)
+		params.copy_word = u32((snapshot - GLASS_DISPATCH_THROUGH) / 4)
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
 		params.deeper = u32(k + 1 < layers)
 		rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[k + 1].depth if k + 1 < layers else r.dummy_texture)
-		// The light of the local lights and of the probes at one point of each 2x2
-		// (glass_points.comp, which marks whether the layer refracts); then, where it does, the layer reads the scene
-		// from a copy and writes over its own pixels: its own light (glass_light.comp, with
-		// the maps of the view), then what it lets through.
+		// In a medium every surface needs the scene behind it. Points bound
+		// both pixel passes by the last occupied row, including exits.
 		glass_layer_bind(p, k)
 		rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.composition)
 		params.layer = u32(k)
 		rhi.cmd_timestamp(cmd, "glass points")
 		rhi.cmd_bind_pipeline(cmd, points)
 		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH, 16 * GLASS_LAYERS_MAX, atomic = true)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH, atomic = true)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
@@ -546,8 +547,8 @@ glass_shade :: proc(p: ^Pass) -> bool {
 			set_params(cmd, &params)
 			rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display)
 			rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.scene_copy, 0)
-			rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, layer_through)
-			if p.glass_rough {glass_scene_levels_record(p)}
+			rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, snapshot)
+			if params.copy_levels > 1 {glass_scene_levels_record(p, snapshot, params.copy_levels)}
 			glass_layer_bind(p, k)
 			params.snapshot = 0
 		}
@@ -558,7 +559,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
-		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, layer_light)
 		if !through {continue}
 		rhi.cmd_timestamp(cmd, "glass through")
 		rhi.cmd_bind_pipeline(cmd, pipeline)
@@ -583,17 +584,16 @@ glass_scene_levels :: proc(t: ^Targets) -> u32 {
 
 // Each level of the scene the layer reads from the one before (glass_levels.comp).
 @(private)
-glass_scene_levels_record :: proc(p: ^Pass) {
+glass_scene_levels_record :: proc(p: ^Pass, snapshot: u64, levels: u32) {
 	r, cmd, t := p.r, p.cmd, p.t
 	Params :: struct {source_size: [2]i32, first, pad: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass_Levels])
-	levels := glass_scene_levels(t)
 	for level in 1 ..< levels {
 		params := Params{source_size = {i32(max(t.width >> (level - 1), 1)), i32(max(t.height >> (level - 1), 1))}, first = 1 if level == 1 else 0}
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.scene_copy, i32(level - 1))
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.scene_copy, i32(level))
-		rhi.cmd_dispatch(cmd, groups(max(t.width >> level, 1), 8), groups(max(t.height >> level, 1), 8))
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, snapshot + 16 * u64(level))
 	}
 }
 
@@ -607,7 +607,7 @@ Glass_Params :: struct {
 	medium_row: u32,
 	medium_top: f32,
 	layer: u32, // of the layer the pass is of (glass_points.comp)
-	pad: [3]u32,
+	copy_word, copy_levels, pad: u32,
 	cuts: Solid_Cuts,
 	media: Media_Grid,
 }

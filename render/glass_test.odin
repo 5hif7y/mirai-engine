@@ -2067,11 +2067,16 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 	over := Instance_Desc{object_id = 3, mesh = sheet, transform = placed({0, 2, 0}, {6, 1, 6}), material = 2, tint = {1, 1, 1}}
 	under := Instance_Desc{object_id = 3, mesh = sheet, transform = placed({0, 0.5, 0}, {1, 1, 1}), material = 2, tint = {1, 1, 1}}
 	above := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// At four metres, the last pixel of the centre 2x2 is 1.5 pixel widths off axis.
+	pixel := 8 * math.tan(f32(math.PI / 6)) / 64
+	speck := pane
+	speck.transform = placed({1.5 * pixel, 1, 1.5 * pixel}, {pixel, 1, pixel})
 	Case :: struct {name: string, scene: []Instance_Desc, through: [GLASS_LAYERS_MAX]bool}
 	for c in ([]Case{
 		{"glass alone", {floor, pane}, {true, false}},
 		{"a blend over the glass", {floor, pane, over}, {false, true}},
 		{"a blend under the glass", {floor, pane, under}, {true, false}},
+		{"one pixel of glass over a blend", {floor, speck, under}, {true, false}},
 	}) {
 		testing.expect(t, scene_given(r, c.scene, nil, SUN, {}), r.error)
 		shown(t, &f, above, {})
@@ -2081,6 +2086,22 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 		for k in 0 ..< GLASS_LAYERS_MAX {
 			at := (GLASS_DISPATCH_THROUGH + 16 * k) / 4
 			testing.expectf(t, (words[at] != 0 && words[at + 2] == 1) == c.through[k], "%s: layer %d lets the scene through: %v", c.name, k, words[at:at + 3])
+			// At 64x64 the pane ends inside the image. A ray may bend
+			// beyond it, so every requested copy still covers its full mip.
+			if c.through[k] {
+				testing.expectf(t, words[at] == 8 && words[at + 1] > 0 && words[at + 1] < 8, "%s: dispatch %v", c.name, words[at:at + 3])
+			}
+			snapshot := (GLASS_DISPATCH_COPY + 16 * rhi.MAX_TEXTURE_MIPS * k) / 4
+			for level in 0 ..< rhi.MAX_TEXTURE_MIPS {
+				start := snapshot + 4 * level
+				want: [3]u32
+				if c.through[k] && level < 3 {
+					side := u32(8) >> u32(level)
+					want = {side, side, 1}
+				}
+				got := [3]u32{words[start], words[start + 1], words[start + 2]}
+				testing.expectf(t, got == want, "%s: layer %d mip %d got %v, want %v", c.name, k, level, got, want)
+			}
 		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

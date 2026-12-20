@@ -86,8 +86,8 @@ Points_Seen glass_points_at(int2 p, Glass g, uint instance) {
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 p = int2(dispatch_id.xy);
     if (any(p >= int2(frame.resolution))) return;
-    if (!glass_lit_at(p)) return;
-    float depth = layer_depth.Load(int3(p, 0)).r;
+    float depth;
+    if (!glass_lit_at(p, depth)) return;
     float4 normal = layer_normal.Load(int3(p, 0));
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     uint2 ids = layer_ids.Load(int3(p, 0));

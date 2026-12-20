@@ -173,8 +173,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   `Blend` stage (smoke behind a pane stays behind it). A view with lit blends and refracting glass
   peels one more layer, so a blend never takes the layer of glass behind it. Past the layers it is
   overflow: `Glass_Overflow` (`translucent.frag` with constant `lit`), made with the glass, sun
-  from the maps, local lights unshadowed, no ray. A layer with no refracting glass skips the copy
-  of the scene and `glass through`. Skips casting, G-buffer writes and bounces.
+  from the maps, local lights unshadowed, no ray. Outside a medium, any refracting pixel of the
+  2x2 requests the scene, even when a blend represents the point. A layer without such pixels
+  skips the scene copy and `glass through`. Skips casting, G-buffer writes and bounces.
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
   `translucent.frag` has no lighting, so a program compiles no lighting for it.

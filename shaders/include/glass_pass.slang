@@ -20,7 +20,7 @@
 struct Params_Block {
     uint light_budget; uint layered; float max_distance; uint snapshot;
     uint medium; uint deeper; uint medium_row; float medium_top;
-    uint layer; uint pad0; uint pad1; uint pad2;
+    uint layer; uint copy_word; uint copy_levels; uint pad;
     Solid_Cuts cuts;
     Media_Grid media;
 };
@@ -74,8 +74,9 @@ int2 glass_points_size() { return (int2(frame.resolution) + 1) / 2; }
 int2 glass_point_pixel(uint i) { return int2(int(i & 1u), int(i >> 1u)); }
 // Where the layer has a surface glass_light.comp lights: the back faces of the
 // solid the camera is in are lit by glass_leave.
-bool glass_lit_at(int2 p) {
-    return layer_depth.Load(int3(p, 0)).r > 0.0 && (gbuffer_bits_unpack(layer_normal.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) == 0u;
+bool glass_lit_at(int2 p, out float depth) {
+    depth = layer_depth.Load(int3(p, 0)).r;
+    return depth > 0.0 && (gbuffer_bits_unpack(layer_normal.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) == 0u;
 }
 // What a point holds its light over, as the opaque points do theirs
 // (filter_light of direct_filter.comp), and what it lets through diffusely.

@@ -17,14 +17,32 @@
 #define MIRAI_POINT_LISTS
 #include "glass_pass.slang"
 #include "light_lists.slang"
-// render.Gpu_Glass_Dispatch from GLASS_DISPATCH_THROUGH, a dispatch of 4
-// words for each layer: a point on glass that refracts turns on the copy of
-// the scene and the way through of its layer (glass_shade).
+// From GLASS_DISPATCH_THROUGH, four words per dispatch, zeroed by the view.
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> layer_through : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 [[vk::binding(SLOT_PASS8, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_probes : register(MIRAI_REGISTER(u, SLOT_PASS8), space0); // glass_probes_texel
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
+
+// One lane per wave raises the last group row. The first one also starts
+// the full copy and its levels. A refracted ray can land outside the layer.
+void glass_dispatch(uint rows) {
+    uint through = 4u * params.layer;
+    uint previous;
+    InterlockedMax(layer_through[through + 1u], rows, previous);
+    if (previous != 0u) return;
+    uint2 extent = uint2(frame.resolution);
+    InterlockedMax(layer_through[through], (extent.x + 7u) / 8u);
+    InterlockedMax(layer_through[through + 2u], 1u);
+    for (uint level = 0u; level < params.copy_levels; level++) {
+        uint word = params.copy_word + 4u * level;
+        uint2 groups = (extent + 7u) / 8u;
+        InterlockedMax(layer_through[word], groups.x);
+        InterlockedMax(layer_through[word + 1u], groups.y);
+        InterlockedMax(layer_through[word + 2u], 1u);
+        extent = max(extent >> 1u, uint2(1u));
+    }
+}
 
 // The square of the change of the normal of the layer from pixel p to `beside` on its surface.
 float normal_step(float3 normal, int2 beside) {
@@ -40,28 +58,38 @@ float normal_step(float3 normal, int2 beside) {
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 q = int2(dispatch_id.xy);
     if (any(q >= glass_points_size())) return;
+    bool occupied = false;
+    float depth = 0.0;
     uint place = 0u;
     int2 p = int2(0);
     for (uint i = 0u; i < 4u && place == 0u; i++) {
         p = min(q * 2 + glass_point_pixel(i), int2(frame.resolution) - 1);
-        if (glass_lit_at(p)) place = i + 1u;
+        if (glass_lit_at(p, depth)) place = i + 1u;
+        occupied = occupied || depth > 0.0;
+    }
+    float4 normal = place != 0u ? layer_normal.Load(int3(p, 0)) : float4(0.0);
+    if (params.copy_levels != 0u) {
+        // In a medium even an exit needs the scene. Outside, a blend can
+        // represent a 2x2 whose only refracting pixel comes after it.
+        bool copy = occupied;
+        if (params.medium == 0u) {
+            copy = (gbuffer_bits_unpack(normal) & GBUFFER_GLASS_THROUGH) != 0u;
+            for (uint i = place; place != 0u && !copy && i < 4u; i++) {
+                int2 at = min(q * 2 + glass_point_pixel(i), int2(frame.resolution) - 1);
+                copy = (gbuffer_bits_unpack(layer_normal.Load(int3(at, 0))) & GBUFFER_GLASS_THROUGH) != 0u;
+            }
+        }
+        // Each aligned 2x2 lies in a single 8x8 pixel group.
+        uint rows = WaveActiveMax(copy ? dispatch_id.y / 4u + 1u : 0u);
+        if (rows != 0u && WaveIsFirstLane()) glass_dispatch(rows);
     }
     if (place == 0u) {
         out_color[q] = float4(0.0);
         return;
     }
-    float depth = layer_depth.Load(int3(p, 0)).r;
-    float4 normal = layer_normal.Load(int3(p, 0));
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     uint2 ids = layer_ids.Load(int3(p, 0));
     Material m = material_row(ids.x, material_values_of(ids.y));
-    uint through = 4u * params.layer;
-    if (WaveActiveAnyTrue(m.transmission > 0.0) && WaveIsFirstLane() && layer_through[through + 2u] == 0u) {
-        uint2 groups = (uint2(frame.resolution) + 7u) / 8u;
-        InterlockedMax(layer_through[through], groups.x);
-        InterlockedMax(layer_through[through + 1u], groups.y);
-        InterlockedMax(layer_through[through + 2u], 1u);
-    }
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
     // What it sends where it covers: each pixel weighs it by its own cover.
     g.alpha = 1.0;

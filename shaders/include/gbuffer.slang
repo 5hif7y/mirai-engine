@@ -36,6 +36,8 @@ uint gbuffer_bits_unpack(float4 texel) { return uint(texel.w + 0.5); }
 #define GBUFFER_GLASS_SHEET 128u
 // A layer of glass that is a back face of the solid the camera is in: the view leaves the solid there.
 #define GBUFFER_GLASS_EXIT 256u
+// Glass stores all material layers separately. Its bit 512 requests a scene copy.
+#define GBUFFER_GLASS_THROUGH 512u
 // Its diffuse transmission, the one layer it has, is in the reflectance target
 // in place of what it reflects, which its albedo and metallic give: a view
 // without the layers target (gbuffer_thin_pack).

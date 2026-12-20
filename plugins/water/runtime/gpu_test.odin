@@ -546,6 +546,7 @@ underwater_probes_receive_the_sky_through_the_water :: proc(t: ^testing.T) {
 @(test)
 the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 	for mode in ([]gpu.Trace_Mode{.Auto, .Software}) {
+		if mode == .Software && !gpu.SOFTWARE_TRACER {continue}
 		f := new(Gpu_Fixture)
 		defer free(f)
 		if !gpu_fixture_init(t, f, trace = mode) {return}
@@ -562,6 +563,13 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		delete(pixels)
 		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
+		// F0, before the view angle and the reflection of the sky.
+		surface := f.renderer.main.targets.glass[0].surface
+		texels := make([][4]u8, WIDTH * HEIGHT, context.temp_allocator)
+		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
+		centre := texels[HEIGHT / 2 * WIDTH + WIDTH / 2]
+		r := (WATER_IOR - 1) / (WATER_IOR + 1)
+		testing.expectf(t, abs(mm.srgb_to_linear(f32(centre.r) / 255) - r*r) < 0.002, "%v water F0 in sRGB: %v", mode, centre)
 		// A broad reflection still follows the slopes of the surface.
 		program := erender.program_find(&f.assets, SURFACE_PROGRAM, .Surface)
 		if !testing.expect(t, program != nil) {return}
@@ -1153,6 +1161,24 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	defer delete(base_pixels)
 	base := mean(base_pixels, low, high)
 	testing.expectf(t, base > 10 && base < 245, "the floor under the water is lit and not past white: %v", base)
+	// Every depth receives the same incident light. A focus above the cap can lose some.
+	texels := make([][4]f16, CAUSTIC_TEXELS * CAUSTIC_TEXELS, context.temp_allocator)
+	for handle, i in f.state.ocean_textures.caustics {
+		if !testing.expect(t, handle != 0) {return}
+		texture := f.renderer.textures.textures[handle - 1]
+		if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
+		for k in 0 ..< min(4, CAUSTIC_PLANES - 4*i) {
+			total, square: f64
+			for p in texels {
+				v := f64(p[k])
+				total += v
+				square += v*v
+			}
+			average := total / f64(len(texels))
+			variance := square / f64(len(texels)) - average*average
+			testing.expectf(t, average > 0.9 && average <= 1.001 && variance > 0.005, "plane %d mean %v variance %v", 4*i+k, average, variance)
+		}
+	}
 	Case :: struct {name: string, settings: Water_Settings, brighter: bool}
 	cases := []Case{
 		{"caustics_sharp", {caustics_sharp = true}, false},

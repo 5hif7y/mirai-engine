@@ -29,6 +29,7 @@ static const float FLOW_REACH = 8.0; // m/s, water.FLOW_REACH
 static const float FLOW_TURN = 2.0;  // s a copy drifts before it starts again
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
+    s.specular_ior=1.333; // water.WATER_IOR, also used for refraction
     float2 dx=ctx.position_dx.xz, dy=ctx.position_dy.xz;
     float2 detail;
     float3 covariance;

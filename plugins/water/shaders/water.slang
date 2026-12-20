@@ -99,6 +99,8 @@ static const uint WATER_LIGHT_UNRIPPLED = 2u; // water.WATER_LIGHT_UNRIPPLED
 // m under the surface of the planes of the caustic pattern, a layer each (water.CAUSTIC_PLANES): twice as deep
 // each, as the light focuses and spreads again on a scale of the depth.
 static const uint WATER_CAUSTIC_PLANES = 5u;
+static const uint WATER_CAUSTIC_SAMPLES = 256u; // water.CAUSTIC_SAMPLES
+static const uint WATER_PHOTON_UNITS = 32768u;
 static const float WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES] = { 1.5, 3.0, 6.0, 12.0, 24.0 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Water_Params> water : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 

@@ -342,7 +342,7 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
         state.band_low={-64,32}
         state.ocean_textures.caustics={1,2}
         state.ocean_textures.band=3
-        state.pipelines={1,2,3,4}
+        state.pipelines={caustics=1,band=2,over=3,focus=4,photons=5}
         r:=new(render.Renderer)
         defer free(r)
         media_publish(&state,r,c.even)

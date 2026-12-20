@@ -116,7 +116,8 @@ float3 clip_to_box(float3 history_value, float3 box_min, float3 box_max) {
 // many as the group has pixels across, and one more on each side.
 static const int TAA_HELD = int(MIRAI_GROUP_X) + 2;
 groupshared float4 held_samples[TAA_HELD * TAA_HELD];
-groupshared float3 held_motion[TAA_HELD * TAA_HELD];
+// Keep signed depth with motion for the winning sample. The nine taps only compare distances.
+groupshared float4 held_motion[TAA_HELD * TAA_HELD];
 
 #include "temporal.slang"
 
@@ -147,8 +148,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     for (int i = int(lane); i < TAA_HELD * TAA_HELD; i += int(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         int3 q = int3(clamp(first + int2(i % TAA_HELD, i / TAA_HELD), int2(0), in_size - 1), 0);
         float depth = g_depth.Load(q).r;
-        held_motion[i] = temporal_motion(q, depth);
-        held_samples[i] = float4(compress(current_color.Load(q).rgb), depth);
+        float3 motion = temporal_motion(q, depth);
+        held_motion[i] = float4(motion, depth);
+        float distance = depth_empty(depth) ? 1e29 : depth_distance(depth);
+        held_samples[i] = float4(compress(current_color.Load(q).rgb), distance);
     }
     GroupMemoryBarrierWithGroupSync();
     if (any(((p) >= (out_size)))) return;
@@ -162,18 +165,17 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     float3 m1 = float3(0.0), m2 = float3(0.0);
     float3 y_min_3x3 = float3(1e30), y_max_3x3 = float3(-1e30);
     float3 y_min_cross = float3(1e30), y_max_cross = float3(-1e30);
-    float3 c_center = float3(0.0);
     float3 cardinal_sum = float3(0.0);
     float cardinal_luma_min = 1e30;
     float cardinal_luma_max = 0.0;
     float closest = 1e30;
-    float closest_depth = 0.0;
-    float center = 0.0;
-    int2 closest_pixel = clamp(base, int2(0), in_size - 1);
+    int middle = from.y * TAA_HELD + from.x;
+    int nearest = middle;
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             int2 q = clamp(base + int2(dx, dy), int2(0), in_size - 1);
-            float4 taken = held_samples[(from.y + dy) * TAA_HELD + from.x + dx];
+            int slot = middle + dy * TAA_HELD + dx;
+            float4 taken = held_samples[slot];
             float3 c = taken.rgb;
             float2 d = float2(q) - ip;
             float w = exp(-2.29 * dot(d, d));
@@ -190,13 +192,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 y_min_cross = min(y_min_cross, y);
                 y_max_cross = max(y_max_cross, y);
             }
-            float depth = taken.a;
-            float z = depth_empty(depth) ? 1e29 : depth_distance(depth);
-            if (z < closest) { closest = z; closest_depth = depth; closest_pixel = q; }
-            if (manhattan == 0) {
-                center = z;
-                c_center = c;
-            } else if (manhattan == 1) {
+            if (taken.a < closest) { closest = taken.a; nearest = slot; }
+            if (manhattan == 1) {
                 cardinal_sum += c;
                 float l = luminance(c);
                 cardinal_luma_min = min(cardinal_luma_min, l);
@@ -206,8 +203,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     }
     float3 current = sum / max(weight_sum, 1e-6);
     float3 result = current;
-    int2 nearest = closest_pixel - first;
-    float2 motion = held_motion[nearest.y * TAA_HELD + nearest.x].xy;
+    float2 motion = held_motion[nearest].xy;
     float2 previous_uv = uv + motion;
     // Empty G-buffer samples have no object motion. The reference plane has a
     // finite world position, so reproject it with the previous camera instead
@@ -228,10 +224,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     // history of that neighbour, and its depth with it: it starts again once the
     // neighbour is gone.
     int2 at = clamp(base, int2(0), in_size - 1);
-    float3 own = held_motion[from.y * TAA_HELD + from.x];
+    float3 own = held_motion[middle].xyz;
     float2 own_motion = own.xy;
     bool follows = dot((motion - own_motion) * float2(out_size), (motion - own_motion) * float2(out_size)) > 0.25;
-    float held = follows ? closest : center;
+    float held = follows ? closest : held_samples[middle].a;
     float seen = held >= 1e28 ? 0.0 : min(held, 6e4);
     float frames = 1.0;
     if (params.history_valid > 0.5 && inside) {
@@ -306,6 +302,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
             // How deep what is seen now was for the previous camera.
             float before = 1e30;
             if (closest < 1e28) {
+                int2 offset = int2(nearest % TAA_HELD, nearest / TAA_HELD);
+                int2 closest_pixel = clamp(first + offset, int2(0), in_size - 1);
+                float closest_depth = held_motion[nearest].w;
                 float2 depth_uv = (float2(closest_pixel) + 0.5) * frame.inv_resolution;
                 before = previous_depth(closest_pixel, closest_depth, pixel_at(closest_pixel, depth_uv, closest_depth).position);
             }
@@ -338,6 +337,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // Subtle contrast-adaptive sharpening of fresh samples during motion,
         // suppressed on high-contrast edges, flickering borders, reactive pixels,
         // shadow-change marks, and disocclusions.
+        float3 c_center = held_samples[middle].rgb;
         float l_center = luminance(c_center);
         float l_min = min(l_center, cardinal_luma_min);
         float l_max = max(l_center, cardinal_luma_max);

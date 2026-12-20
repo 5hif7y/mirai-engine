@@ -211,10 +211,13 @@ a_native_tlas_larger_than_the_upload_ring_is_built_and_met :: proc(t: ^testing.T
 		for frame in 0 ..< FRAMES + 2 {
 			r.scene.tlas_dirty = rebuild == 1
 			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+			builds := r.stats.ray_builds
+			testing.expect_value(t, builds.tlas, u32(rebuild == 1 && frame < 2))
+			testing.expect_value(t, builds.tlas_refit, u32(rebuild == 1 && frame >= 2))
 			if frame >= 2 {cost[rebuild] += f64(r.stats.cpu_record_ms) / FRAMES}
 		}
 	}
-	fmt.printfln("native TLAS of %d instances: a frame records in %.3f ms of CPU, %.3f ms when it builds the TLAS", count + 1, cost[0], cost[1])
+	fmt.printfln("native TLAS of %d instances: a frame records in %.3f ms of CPU, %.3f ms when it refits the TLAS", count + 1, cost[0], cost[1])
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 

@@ -3500,8 +3500,12 @@ deformables_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -
 	if r.hardware_rt && s.tlas_dirty && s.tlas != 0 {
 		rhi.cmd_timestamp(cmd, "tlas build")
 		instances, same := tlas_instances_record(r, cmd)
-		if instances >= 0 && rhi.cmd_build_tlas(cmd, s.tlas, s.tlas_instance_buffer, 0, u32(instances), same) {
-			s.ray_builds.tlas += 1
+		refit, built: bool
+		if instances >= 0 {
+			refit, built = rhi.cmd_build_tlas(cmd, s.tlas, s.tlas_instance_buffer, 0, u32(instances), same)
+		}
+		if built {
+			if refit {s.ray_builds.tlas_refit += 1} else {s.ray_builds.tlas += 1}
 			s.tlas_dirty = false
 			r.tlas_problem = ""
 		} else {

@@ -151,7 +151,7 @@ mandatory native cuts before passes; incomplete/failed meshes stay `INSTANCE_FLA
   structures (native BLAS rebuilds every `SKIN_REBUILD_INTERVAL` refits; untraced/below-error poses
   skip refit; still poses equalize once). `Skin_Pool` uploads only dirty joint/morph rows.
   `Stats.ray_builds` (`engine.status` `detail:true` → `ray_builds`) counts the last frame's
-  native requests: pose BLAS new/refit/rebuilt (`pose_blas_select`) and whole TLAS builds.
+  native operations: pose BLAS new/refit/rebuilt (`pose_blas_select`) and TLAS builds/refits.
 - **Recompute tangents (`pose_recompute_tangents_set`):** Classifies vertices once per LOD on CPU:
   unshared interior vertices resolve in LDS (`pose_tangents_accum.comp`), while seam/boundary welds
   use 32-bit fixed-point atomics (`pose_tangents_resolve.comp`) across Vulkan/Metal. Runs after

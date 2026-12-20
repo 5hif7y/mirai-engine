@@ -231,7 +231,8 @@ Api_Ray_Builds :: struct {
     pose_blas_new:int `mirai:"label=BLASes of poses built for the first time"`,
     pose_blas_refit:int `mirai:"label=BLASes of poses refit over their moved vertices"`,
     pose_blas_rebuilt:int `mirai:"label=BLASes of poses built again after their refits, a few a frame"`,
-    tlas_builds:int `mirai:"label=Builds of the whole TLAS; it is never refit"`,
+    tlas_builds:int `mirai:"label=Full TLAS builds"`,
+    tlas_refits:int `mirai:"label=TLAS updates that reuse the previous tree"`,
 }
 
 Api_Geometry :: struct {
@@ -667,7 +668,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
             r.light_sets=int(stats.light_sets)
             r.tlas_instances=int(stats.tlas_instances)
             rb:=stats.ray_builds
-            r.ray_builds={int(rb.pose_blas[.New]),int(rb.pose_blas[.Refit]),int(rb.pose_blas[.Rebuilt]),int(rb.tlas)}
+            r.ray_builds={int(rb.pose_blas[.New]),int(rb.pose_blas[.Refit]),int(rb.pose_blas[.Rebuilt]),int(rb.tlas),int(rb.tlas_refit)}
             for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}
             r.raster_vertices,r.raster_triangles,r.raster_deferred=int(stats.raster_vertices),int(stats.raster_triangles),int(stats.raster_deferred)
             r.visible_kinds=api_kinds(stats.visible_kinds)

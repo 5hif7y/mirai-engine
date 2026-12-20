@@ -401,30 +401,30 @@ cmd_compact_blases :: proc(c: ^Command_List) -> (replaced: int, freed: u64) {
 // them, and the build reads that. False, with device_error, when it records
 // no build: the structure is then not to be traced.
 cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset: u64,
-                       count: u32, same_members := false) -> bool {
+                       count: u32, same_members := false) -> (updated, ok: bool) {
 	d := c.device
 	assert(!c.in_render_pass)
 	a := pool_get(&d.accels, base.Handle(accel))
-	if a == nil || !a.top_level {set_error(d, "cmd_build_tlas: the accel is not a live TLAS"); return false}
+	if a == nil || !a.top_level {set_error(d, "cmd_build_tlas: the accel is not a live TLAS"); return false, false}
 	// Until this build is recorded the structure must not be traced.
 	if !a.built {a.tlas_history = {}}
 	a.built = false
 	if count > a.max_instances {
 		set_error(d, "a TLAS made for %d instances was given %d: make it again with tlas_create for as many", a.max_instances, count)
-		return false
+		return false, false
 	}
 	source := pool_get(&d.buffers, base.Handle(instances))
 	if source == nil || offset % size_of(Tlas_Instance) != 0 || offset + u64(count) * size_of(Tlas_Instance) > source.size {
 		set_error(d, "cmd_build_tlas: %d instances from byte %d are not in their buffer", count, offset)
-		return false
+		return false, false
 	}
-	if d.tlas_translator == 0 {set_error(d, "cmd_build_tlas: no translation of instances; give it with tlas_translator_set"); return false}
+	if d.tlas_translator == 0 {set_error(d, "cmd_build_tlas: no translation of instances; give it with tlas_translator_set"); return false, false}
 	if a.native_room < count || a.native == 0 {
 		if a.native != 0 {buffer_destroy(d, a.native)}
 		room := min(max(count, a.native_room + a.native_room / 2, 64), max(a.max_instances, 1))
 		a.native = vk_create_buffer(d, {size = u64(room) * size_of(Vk_As_Instance), usage = {.Accel_Input, .Storage}, memory = .GPU, name = "tlas instances"}, zero = false)
 		a.native_room = room if a.native != 0 else 0
-		if a.native == 0 {return false}
+		if a.native == 0 {return false, false}
 	}
 	// The table: the native value of each BLAS by id, its address once built.
 	ids := d.accels.used + 1
@@ -433,11 +433,11 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	table: Transient
 	if c.immediate {
 		staging = vk_create_buffer(d, {size = bytes, usage = {.Storage}, memory = .Upload, name = "tlas table"}, zero = false)
-		if staging == 0 {return false}
+		if staging == 0 {return false, false}
 		table = {ptr = buffer_mapped(d, staging), buffer = staging, size = bytes}
 	} else {
 		table = frame_alloc(d, bytes, 16)
-		if table.ptr == nil {return false}
+		if table.ptr == nil {return false, false}
 	}
 	defer if staging != 0 {buffer_destroy(d, staging)}
 	(cast(^Tlas_Table_Header)table.ptr)^ = {
@@ -470,7 +470,7 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	if pipeline != 0 {cmd_bind_pipeline(c, pipeline)}
 	native := pool_get(&d.buffers, base.Handle(a.native))
 	scratch := vk_scratch_address(d, a.scratch_size)
-	if scratch == 0 || native == nil {set_error(d, "the scratch or the instances of a TLAS build are gone"); return false}
+	if scratch == 0 || native == nil {set_error(d, "the scratch or the instances of a TLAS build are gone"); return false, false}
 	cmd_barrier_buffer(c, a.native, .Accel_Build_Input)
 	cmd_barrier_buffer(c, d.scratch, .Accel_Build_Write)
 	cmd_barrier_buffer(c, a.buffer, .Accel_Build_Write)
@@ -490,5 +490,5 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	c.timed_work = true
 	d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, 1, &build, &ranges)
 	a.built = true
-	return true
+	return refit, true
 }

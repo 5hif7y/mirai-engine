@@ -250,11 +250,11 @@ UI_MATERIAL_THUMBNAIL :: u32(2)
 // SKIN_REBUILD_INTERVAL refits (pose_blas_select).
 Pose_Blas :: enum u8 {New, Refit, Rebuilt}
 
-// Native ray structure builds the renderer recorded in a frame, as asked of
-// the device; the TLAS is built whole each time, never refit.
+// Native ray structure operations recorded in the frame.
 Ray_Builds :: struct {
 	pose_blas: [Pose_Blas]u32,
 	tlas:      u32,
+	tlas_refit: u32,
 }
 
 Stats :: struct {

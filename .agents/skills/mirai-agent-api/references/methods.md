@@ -98,6 +98,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
+- **Export:** `profile.export` writes a capture as `format:"Chrome"` (trace events for Perfetto,
+  `chrome://tracing` or Spall) or `"Folded"` (a line `thread;outer;...;zone ns` per call path of
+  zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope), to
+  `path` or `.mirai/profiles/profile-<id>.json` (`.folded`).
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

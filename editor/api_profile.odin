@@ -65,9 +65,14 @@ Api_Profile_Compare_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture compared; 0 is the last one"`,
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes that changed the most"`,
 }
+// Chrome: the Trace Event Format (Perfetto, chrome://tracing, Spall).
+// Folded: collapsed stacks (flamegraph.pl, inferno, speedscope), the capture as one flame graph.
+Profile_Export_Format :: enum u8 {Chrome,Folded}
+
 Api_Profile_Export_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
-    path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=JSON file to write; empty: .mirai/profiles/profile-<id>.json of the project"`,
+    format:Profile_Export_Format `mirai:"optional,label=Chrome: a trace of every zone; Folded: a line per call path of zones with its self time in ns, for a flame graph"`,
+    path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=File to write; empty: .mirai/profiles/profile-<id>.json (or .folded) of the project"`,
 }
 
 Api_Profile_Stat :: struct {
@@ -347,7 +352,7 @@ Api_Profile_Compare :: struct {
 Api_Profile_Export :: struct {
     id:int,
     path:[API_PATH_BYTES]u8 `mirai:"text"`,
-    events:int `mirai:"label=Trace events written"`,
+    events:int `mirai:"label=Trace events written (Chrome) or call paths (Folded)"`,
     bytes:int,
 }
 
@@ -395,7 +400,7 @@ profile_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="profile.cost",summary="What one frame of the viewport costs by mesh and by material: the instances, clusters, triangles and pixels the view drew of each and what the maps of the shadows drew, the costliest first.",params=type_info_of(Api_Profile_Cost_Params),result=type_info_of(Api_Profile_Cost),defaults=&cost_default,flags={.Draws,.As_User},run=api_profile_cost})
     gpu_memory_default:=Api_Profile_Gpu_Memory_Params{top=24}
     api_register(s,st,{name="profile.gpu_memory",summary="Reports GPU memory by resource name and kind, with optional session baselines for GPU and CPU allocation changes.",params=type_info_of(Api_Profile_Gpu_Memory_Params),result=type_info_of(Api_Profile_Gpu_Memory),defaults=&gpu_memory_default,flags={.View},run=api_profile_gpu_memory})
-    api_register(s,st,{name="profile.export",summary="Writes a capture as a Chrome trace (JSON) for Perfetto, chrome://tracing or Spall.",params=type_info_of(Api_Profile_Export_Params),result=type_info_of(Api_Profile_Export),run=api_profile_export})
+    api_register(s,st,{name="profile.export",summary="Writes a capture as a Chrome trace (JSON) for Perfetto, chrome://tracing or Spall, or as folded stacks for a flame graph (flamegraph.pl, inferno, speedscope).",params=type_info_of(Api_Profile_Export_Params),result=type_info_of(Api_Profile_Export),run=api_profile_export})
 }
 
 @(private)
@@ -1055,9 +1060,14 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
         if !s.has_project {api.call_fail(call,api.INVALID_PARAMS,"Without a project there is no .mirai folder: pass path");return}
         folder:=project.path(project.folder_path(s.project_root,.Generated,context.temp_allocator),"profiles",allocator=context.temp_allocator)
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {api.call_failf(call,api.SERVER_ERROR,"%s could not be made",folder);return}
-        path=project.path(folder,fmt.tprintf("profile-%d.json",c.id),allocator=context.temp_allocator)
+        path=project.path(folder,fmt.tprintf("profile-%d.%s",c.id,p.format==.Folded?"folded":"json"),allocator=context.temp_allocator)
     }
-    text,events:=profile_trace(c)
+    text:string
+    events:int
+    switch p.format {
+    case .Chrome:text,events=profile_trace(c)
+    case .Folded:text,events=profile_folded(c)
+    }
     if os.write_entire_file(path,transmute([]u8)text)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
     r:=api.call_result(call,Api_Profile_Export)
     r.id,r.events,r.bytes=c.id,events,len(text)
@@ -1115,4 +1125,63 @@ profile_trace :: proc(c:^Profile_Capture) -> (text:string,events:int) {
     }
     strings.write_string(&b,"\n]}\n")
     return strings.to_string(b),events
+}
+
+// The capture as collapsed stacks: a line "thread;outer;...;zone ns" per call
+// path of zones, with the self time of that path summed over every frame, in
+// lines sorted by path. Nesting comes from depth and time: a zone hangs from
+// the last zone one level up on its thread that was still open when it began,
+// and from "?" when that one was lost. The frame zone of the main thread is
+// not in a capture, so main paths begin at its parts.
+profile_folded :: proc(c:^Profile_Capture) -> (text:string,paths:int) {
+    Open :: struct {name:int,end_ns:i64}
+    zones:=slice.clone(c.zones,context.temp_allocator)
+    slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
+        if a.thread!=b.thread {return a.thread<b.thread}
+        if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
+        return a.depth<b.depth
+    })
+    totals:=make(map[string]i64,64,context.temp_allocator)
+    path:=strings.builder_make(context.temp_allocator)
+    stack:[PROFILE_DEPTH_MAX]Open
+    height,thread,lowest:=0,-1,0
+    label:string
+    for zone,i in zones {
+        if zone.thread!=thread {
+            thread,height,lowest=zone.thread,0,max(int)
+            label=thread==0?"main":fmt.tprintf("worker %d",thread)
+            for other in zones[i:] {
+                if other.thread!=thread {break}
+                lowest=min(lowest,other.depth)
+            }
+        }
+        depth:=clamp(zone.depth-lowest,0,PROFILE_DEPTH_MAX-1)
+        for level in height..<depth {stack[level]={name=-1}}
+        stack[depth]={zone.name,zone.start_ns+zone.ns}
+        height=depth+1
+        if zone.self_ns<=0 {continue}
+        strings.builder_reset(&path)
+        strings.write_string(&path,label)
+        for open in stack[:height] {
+            strings.write_byte(&path,';')
+            outer:=open.name>=0 && open.end_ns>=zone.start_ns
+            folded_name(&path,outer?c.names[open.name]:"?")
+        }
+        key:=strings.to_string(path)
+        if key not_in totals {key=strings.clone(key,context.temp_allocator)}
+        totals[key]+=zone.self_ns
+    }
+    keys,_:=slice.map_keys(totals,context.temp_allocator)
+    slice.sort(keys)
+    b:=strings.builder_make(context.temp_allocator)
+    for key in keys {fmt.sbprintf(&b,"%s %d\n",key,totals[key])}
+    return strings.to_string(b),len(keys)
+}
+
+// ';' separates the frames of a path and a line ends it: a zone name keeps neither.
+@(private="file")
+folded_name :: proc(b:^strings.Builder,name:string) {
+    for r in name {
+        strings.write_rune(b,r==';' || r=='\n' || r=='\r'?'_':r)
+    }
 }

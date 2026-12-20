@@ -53,11 +53,11 @@ PROFILER_BUDGET_SHORT :: [Profiler_Budget]string{.Fps_60="16.7 ms",.Fps_120="8.3
 
 // The sections of the breakdown, each in one tab but Allocations, which the
 // zones and the counters both show, and Timeline, which the passes and the
-// zones do. Timeline and Capture_Memory are of a capture alone.
-Profiler_Section :: enum u8 {Timeline,Passes,Frame_Bar,Main,Workers,Allocations,Gpu_Memory,Process,Capture_Memory,Scene,Draw,Loads}
+// zones do. Timeline, Graph and Capture_Memory are of a capture alone.
+Profiler_Section :: enum u8 {Timeline,Passes,Frame_Bar,Main,Graph,Workers,Allocations,Gpu_Memory,Process,Capture_Memory,Scene,Draw,Loads}
 Profiler_Sections :: bit_set[Profiler_Section;u16]
-PROFILER_TAB_SECTIONS :: [Profiler_Tab]Profiler_Sections{.Gpu={.Timeline,.Passes},.Cpu={.Frame_Bar,.Timeline,.Main,.Workers,.Allocations,.Loads},.Counters={.Gpu_Memory,.Process,.Capture_Memory,.Scene,.Draw,.Allocations}}
-PROFILER_CAPTURE_SECTIONS :: Profiler_Sections{.Timeline,.Capture_Memory}
+PROFILER_TAB_SECTIONS :: [Profiler_Tab]Profiler_Sections{.Gpu={.Timeline,.Passes},.Cpu={.Frame_Bar,.Timeline,.Main,.Graph,.Workers,.Allocations,.Loads},.Counters={.Gpu_Memory,.Process,.Capture_Memory,.Scene,.Draw,.Allocations}}
+PROFILER_CAPTURE_SECTIONS :: Profiler_Sections{.Timeline,.Graph,.Capture_Memory}
 PROFILER_TAB_NAMES :: [Profiler_Tab]string{.Gpu="GPU Passes",.Cpu="CPU Zones",.Counters="Memory & Counters"}
 
 // What a card brings into view when it is chosen: its tab and the sections of it that are about the card.
@@ -65,7 +65,7 @@ Profiler_Focus :: struct {tab:Profiler_Tab,sections:Profiler_Sections}
 PROFILER_FOCUS :: [Profiler_Card]Profiler_Focus{
     .None={},
     .Frame={.Cpu,{.Frame_Bar,.Timeline,.Main,.Workers,.Loads}},
-    .Cpu={.Cpu,{.Frame_Bar,.Timeline,.Main}},
+    .Cpu={.Cpu,{.Frame_Bar,.Timeline,.Main,.Graph}},
     .Gpu={.Gpu,{.Timeline,.Passes}},
     .Memory={.Counters,{.Gpu_Memory,.Process,.Capture_Memory,.Allocations}},
     .Scene={.Counters,{.Scene,.Draw}},
@@ -324,6 +324,7 @@ Live_Profiler :: struct {
     capture_memory:Api_Profile_Memory, // of the capture shown, when it sampled the memory
     loads:[host.Load_Kind]Profiler_Load,
     expanded:bit_set[Profiler_Fold;u8],
+    graph:Profiler_Graph, // of the capture shown
     overview:Profiler_Overview,
     timeline:Profiler_Timeline,
 }
@@ -1368,6 +1369,7 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
             if .Timeline in shown && capture!=nil {profiler_timeline_rows(s,capture)}
             if .Passes in shown {profiler_gpu_rows(s)}
             if .Main in shown {profiler_zone_rows(s)}
+            if .Graph in shown && capture!=nil {profiler_graph_rows(s,capture)}
             if .Workers in shown {profiler_worker_rows(s)}
             if .Gpu_Memory in shown {profiler_memory_rows(s)}
             if .Process in shown {profiler_process_rows(s)}

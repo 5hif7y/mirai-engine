@@ -201,12 +201,12 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
         {.Memory,0,.Counters,{.Gpu_Memory,.Process,.Allocations},2},
         {.Scene,0,.Counters,{.Scene,.Draw},3},
         {.Workers,0,.Cpu,{.Workers,.Allocations},3},
-        {.Frame,7,.Cpu,{.Frame_Bar,.Timeline,.Main,.Workers,.Loads},1},
-        {.Cpu,7,.Cpu,{.Frame_Bar,.Timeline,.Main},3},
+        {.Frame,7,.Cpu,{.Frame_Bar,.Timeline,.Main,.Workers,.Loads},2},
+        {.Cpu,7,.Cpu,{.Frame_Bar,.Timeline,.Main,.Graph},3},
         {.Gpu,7,.Gpu,{.Timeline,.Passes},0},
         {.Memory,7,.Counters,{.Gpu_Memory,.Process,.Capture_Memory,.Allocations},2},
         {.Scene,7,.Counters,{.Scene,.Draw},4},
-        {.Workers,7,.Cpu,{.Timeline,.Workers,.Allocations},3},
+        {.Workers,7,.Cpu,{.Timeline,.Workers,.Allocations},4},
     }
     for c in cases {
         p.capture=c.capture
@@ -232,10 +232,12 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
     available,hidden:=profiler_sections(p,.Counters,false)
     testing.expect(t,available=={.Capture_Memory,.Allocations} && hidden==0)
     profiler_focus_set(&s,.None)
-    // Live there is no frame of a capture to draw the timeline of.
+    // Live there is no frame of a capture to draw the timeline of, nor zones to draw the call graph of.
     p.capture=0
     shown,_=profiler_sections(p,.Gpu)
     testing.expect_value(t,shown,Profiler_Sections{.Passes})
+    shown,_=profiler_sections(p,.Cpu)
+    testing.expect(t,.Graph not_in shown && .Timeline not_in shown)
 }
 
 @(test)

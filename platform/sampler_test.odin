@@ -24,6 +24,14 @@ sampler_test_spin :: proc "contextless" (spin:^Spin) {
 @(private="file")
 sampler_test_clock :: proc "contextless" (data:rawptr) -> i64 {return time.tick_now()._nsec}
 
+// Until the sampler has taken wanted samples, or for 3 s: a machine busy with
+// other work, or with the other tests, takes longer than the period says.
+@(private="file")
+sampler_test_wait :: proc(s:^Sampler,wanted:int) {
+    began:=time.tick_now()
+    for intrinsics.atomic_load(&s.count)<wanted && time.tick_since(began)<3*time.Second {time.sleep(10*time.Millisecond)}
+}
+
 // A sampled thread keeps running, and the procedure it spins in is in its
 // samples; stop waits for the sampler and leaves the samples it wrote.
 @(test)
@@ -43,11 +51,9 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
     s:Sampler
     threads:=[]Sampler_Thread{{os_id=intrinsics.atomic_load(&spin.id),slot=3}}
     if !testing.expect(t,sampler_start(&s,{threads=threads,period_us=1000,samples=samples,clock=sampler_test_clock})) {return}
-    time.sleep(200*time.Millisecond)
+    sampler_test_wait(&s,100)
     sampler_stop(&s)
-    // 200 at 1 kHz; on Windows a thread stops only once it has a core, and a machine busy
-    // with other work leaves fewer: what holds is that some are taken and none fails.
-    testing.expectf(t,s.count>=20 && s.failed==0,"%d samples, %d failed in 200 ms",s.count,s.failed)
+    testing.expectf(t,s.count>=100 && s.failed==0,"%d samples, %d failed",s.count,s.failed)
     // Each frame is in a function its unwind data names: the spin's own is in nearly every sample.
     spin_begin:=uintptr(rawptr(sampler_test_spin))
     found,deep:=0,0
@@ -154,20 +160,21 @@ a_procedure_holds_the_addresses_of_its_code :: proc(t:^testing.T) {
     testing.expectf(t,begin<=address && address<end && end-begin<4096,"%x in [%x, %x)",address,begin,end)
 }
 
-// Windows: a thread that runs nothing between two samples is not stopped
+// Windows: a thread that runs nothing between two samples (it waits on a
+// semaphore) is not stopped
 // again: its last sample repeats, with the time it is taken at.
 @(test)
 a_thread_that_does_not_run_repeats_its_sample :: proc(t:^testing.T) {
     when ODIN_OS!=.Windows {return}
-    Waiting :: struct {id:int,ready,stop:bool}
+    Waiting :: struct {id:int,ready:bool,wake:sync.Sema}
     waiting:Waiting
     worker:=thread.create_and_start_with_data(&waiting,proc(data:rawptr) {
         w:=(^Waiting)(data)
         intrinsics.atomic_store(&w.id,sync.current_thread_id())
         intrinsics.atomic_store(&w.ready,true)
-        for !intrinsics.atomic_load(&w.stop) {time.sleep(500*time.Millisecond)}
+        sync.sema_wait(&w.wake)
     })
-    defer {intrinsics.atomic_store(&waiting.stop,true);thread.join(worker);thread.destroy(worker)}
+    defer {sync.sema_post(&waiting.wake);thread.join(worker);thread.destroy(worker)}
     for !intrinsics.atomic_load(&waiting.ready) {thread.yield()}
     time.sleep(10*time.Millisecond)
     samples:=make([]Stack_Sample,1000)
@@ -175,11 +182,24 @@ a_thread_that_does_not_run_repeats_its_sample :: proc(t:^testing.T) {
     s:Sampler
     threads:=[]Sampler_Thread{{os_id=intrinsics.atomic_load(&waiting.id),slot=1}}
     if !testing.expect(t,sampler_start(&s,{threads=threads,period_us=1000,samples=samples,clock=sampler_test_clock})) {return}
-    time.sleep(150*time.Millisecond)
+    sampler_test_wait(&s,50)
     sampler_stop(&s)
     testing.expectf(t,s.count>=50 && s.failed==0,"%d samples, %d failed",s.count,s.failed)
     testing.expectf(t,s.repeated>=s.count-3,"%d of %d samples repeated: the thread slept through them",s.repeated,s.count)
     for sample in samples[1:s.count] {
         testing.expect(t,sample.depth==samples[0].depth && sample.frames==samples[0].frames && sample.slot==1)
     }
+}
+
+// Without symbols two addresses of one procedure share a name: the module and
+// the start of the procedure, from its unwind data.
+@(test)
+two_addresses_of_one_procedure_share_its_name :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {return}
+    // Symbols are not opened: a test built without them names as a game shipped without PDBs.
+    begin,end,ok:=sampler_function(uintptr(rawptr(sampler_test_spin))+4)
+    if !testing.expect(t,ok && end-begin>8) {return}
+    first,named:=sampler_symbol(begin+2,false)
+    second,_:=sampler_symbol(end-1,false)
+    testing.expectf(t,named && first.name==second.name && strings.contains(first.name,"+0x"),"%q and %q",first.name,second.name)
 }

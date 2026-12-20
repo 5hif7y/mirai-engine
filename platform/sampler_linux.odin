@@ -410,7 +410,11 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
                 return symbol,true
             }
         }
-        symbol.name=fmt.aprintf("%s+0x%x",table.module,at-table.base,allocator=allocator)
+        // The start of its procedure, from its FDE, when it has one: the samples
+        // of one procedure share a name without its symbols.
+        start:=at
+        if begin,_,found:=_sampler_function(at);found {start=begin}
+        symbol.name=fmt.aprintf("%s+0x%x",table.module,start-table.base,allocator=allocator)
         return symbol,true
     }
     return

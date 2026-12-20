@@ -77,7 +77,9 @@ sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {return
 sampler_symbols_open :: proc() -> bool {return _sampler_symbols_open()}
 sampler_symbols_close :: proc() {_sampler_symbols_close()}
 
-// The symbol of address. returned: a return address, whose call is the
+// The symbol of address: without the symbols of its module, the module and the
+// offset of the start of its procedure (sampler_function), or of address when
+// no unwind data covers it. returned: a return address, whose call is the
 // instruction before it, as every frame of a sample past the first.
 sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
     return _sampler_symbol(address,returned,allocator)

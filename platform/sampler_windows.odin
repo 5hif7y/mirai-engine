@@ -274,6 +274,10 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
     path:[260]u16
     n:=win32.GetModuleFileNameW(module,&path[0],len(path))
     name,_:=win32.utf16_to_utf8(crash_wide_base(path[:n]),context.temp_allocator)
-    symbol.name=fmt.aprintf("%s+0x%x",name,uintptr(at)-uintptr(module),allocator=allocator)
+    // The start of its procedure, from the unwind data, when it has some: the
+    // samples of one procedure share a name without its symbols.
+    start:=uintptr(at)
+    if begin,_,found:=_sampler_function(uintptr(at));found {start=begin}
+    symbol.name=fmt.aprintf("%s+0x%x",name,start-uintptr(module),allocator=allocator)
     return symbol,true
 }

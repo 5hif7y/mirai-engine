@@ -159,6 +159,8 @@ Profile_Capture :: struct {
     sampled:bool,                   // it asked for them and the sampler ran
     samples_lost:int,
     sample_period_us:int,
+    sample_stopped_ns:i64, // the sampler's cost, summed over the samples: threads stopped
+    sample_unwind_ns:i64,  // and unwinding, on the sampler's thread
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
@@ -316,6 +318,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     c.after_ns-=epoch
     // Stacks on the clock of the zones, moved as they are to the first frame.
     c.sampled,c.samples_lost,c.sample_period_us=recording.samples_lost>=0 && len(recording.samples)>0,max(recording.samples_lost,0),recording.sample_period_us
+    c.sample_stopped_ns,c.sample_unwind_ns=recording.sample_stopped_ns,recording.sample_unwind_ns
     if app!=nil && len(recording.samples)>0 {
         c.samples=make([]Profile_Stack_Record,len(recording.samples))
         for &sample,i in recording.samples {

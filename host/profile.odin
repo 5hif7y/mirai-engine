@@ -181,6 +181,8 @@ Profile_Recording :: struct {
     samples:[]platform.Stack_Sample, // of profile_start with samples; times on base.profile_clock
     samples_lost:int,  // that found no room
     sample_period_us:int,
+    sample_stopped_ns:i64, // summed over the samples: their threads stood still this long
+    sample_unwind_ns:i64,  // summed: unwinding them, after the threads ran again
 }
 
 // Starts recording the next frames, at most PROFILE_FRAMES_MAX, and with
@@ -252,6 +254,7 @@ profile_recording :: proc(app:^App) -> Profile_Recording {
         complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
         samples=p.stack_samples[:p.sampler.count] if !p.sampling && p.stack_samples!=nil else nil,
         samples_lost=p.sampler.lost,sample_period_us=PROFILE_SAMPLE_PERIOD_US,
+        sample_stopped_ns=p.sampler.stopped_ns,sample_unwind_ns=p.sampler.unwind_ns,
     }
 }
 

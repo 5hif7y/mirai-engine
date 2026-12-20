@@ -102,7 +102,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   threads with rings every ms (Windows for now; `docs/PLAN_PROFILE_SAMPLING.md`). It answers the
   functions by self and inclusive samples and ms per frame, with file and line when the module has
   symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
-  threads costs time: compare sampled captures only with sampled ones.
+  threads costs time (`stopped_us` per sample says how much): compare sampled captures only with
+  sampled ones.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

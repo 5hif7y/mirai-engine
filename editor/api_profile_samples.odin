@@ -35,6 +35,8 @@ Api_Profile_Samples :: struct {
     outside:int `mirai:"label=Taken inside no zone: threads waiting for work, mostly; in no function"`,
     lost:int `mirai:"label=Samples the capture had no room for"`,
     period_us:int,
+    stopped_us:f32 `mirai:"label=Per sample, the thread sampled stood still this long: what sampling costs it"`,
+    unwind_us:f32 `mirai:"label=Per sample, unwinding its stack on the sampler's thread"`,
     functions:[]Api_Profile_Function `mirai:"label=By self, the most first"`,
 }
 
@@ -64,6 +66,10 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
     if thread!="" && thread!="main" && thread!="workers" {return {},"thread is main or workers"}
     if !c.sampled {return {},fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
     out.id,out.lost,out.period_us=c.id,c.samples_lost,c.sample_period_us
+    if taken:=len(c.samples);taken>0 {
+        out.stopped_us=f32(f64(c.sample_stopped_ns)/f64(taken)/1000)
+        out.unwind_us=f32(f64(c.sample_unwind_ns)/f64(taken)/1000)
+    }
     wanted:=-1
     if zone!="" {
         for name,i in c.names {if name==zone {wanted=i;break}}

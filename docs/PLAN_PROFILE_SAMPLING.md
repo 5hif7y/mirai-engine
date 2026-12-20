@@ -69,6 +69,11 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
 - A sample suspends a thread for the time of a context read and a 16 KiB copy (microseconds); at
   1 kHz over 17 threads that is on the order of 1-2% of one core, to measure with
   `mirai bench compare` with sampling on and off before anything else.
+- Measured in the demo (`profile.samples` answers `stopped_us` and `unwind_us` per sample): a
+  thread stands still 27-34 us a sample, about 3% of its time while it runs at 1 kHz, and the
+  sampler unwinds each in 7-15 us after it runs again. The frame times of sampled and plain
+  captures were not compared: the machine was building another project, and `mirai bench compare`
+  measures two builds, not a switch of one capture.
 - Sampling is off unless a capture asks for it, and never in a shipped game unless asked.
 - Frames of procedures without unwind data end the stack; the sample keeps what it has.
 

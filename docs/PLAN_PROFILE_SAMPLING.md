@@ -42,9 +42,12 @@ A thread of its own, started with a capture that asks for samples and stopped wi
 3. A sample is `{clock, ring, depth, frames[SAMPLE_FRAMES]}` written to a preallocated buffer the
    capture owns; a full buffer counts lost samples, as the rings count lost zones.
 
-Linux: the same interface over `perf_event_open` on the bound tids, as the Luke Stackwalker port
-does (copied registers and stack, offline DWARF unwinding with libdwfl). macOS:
-`thread_suspend` + `thread_get_state`, later.
+Linux (`platform/sampler_linux.odin`): the same interface over `perf_event_open` on each bound
+tid, as the Luke Stackwalker port does. The kernel samples a thread on the time it runs
+(`TASK_CLOCK`) and copies rbp, rsp, rip and the top 32 KiB of its stack into a ring the sampler
+thread drains; no thread is ever stopped. The copies are unwound with the `.eh_frame` of their
+modules, read by `platform/cfi.odin` (no libunwind or libdw), and named from the `.symtab` of
+their ELF files, without lines. macOS: `thread_suspend` + `thread_get_state`, later.
 
 ### Joining samples and zones
 
@@ -85,7 +88,7 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
    with a fixture of zones and samples.
 3. Symbolization shared with the crash handler (one DbgHelp session per capture, not per address).
 4. Panel "Functions" and the folded export.
-5. Linux backend.
+5. Linux backend (done: a spinning thread's stacks unwind whole, 0 samples lost at 1 kHz).
 
 ## Open questions for the maintainers
 

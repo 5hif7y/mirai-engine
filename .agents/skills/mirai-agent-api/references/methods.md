@@ -99,7 +99,7 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
 - **`profile.samples`:** a capture recorded with `samples:true` also samples the stacks of the
-  threads with rings every ms (Windows for now; `docs/PLAN_PROFILE_SAMPLING.md`). It answers the
+  threads with rings every ms (Windows and Linux; `docs/PLAN_PROFILE_SAMPLING.md`). It answers the
   functions by self and inclusive samples and ms per frame, with file and line when the module has
   symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
   threads costs time (`stopped_us` per sample says how much): compare sampled captures only with

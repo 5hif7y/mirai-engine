@@ -60,6 +60,8 @@ api_profile_instructions :: proc(s:^Session,call:^api.Call) {
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
     if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
+    // std/x86 decodes x86-64: the code of another processor would read as noise.
+    when ODIN_ARCH!=.amd64 {api.call_fail(call,api.INVALID_PARAMS,"profile.instructions decodes x86-64 code; this editor runs on another processor");return}
     opened:=platform.sampler_symbols_open()
     defer if opened {platform.sampler_symbols_close()}
     out,error:=profile_instructions_out(c,base.text_get(p.function[:]),base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top,profile_symbolize,profile_code_of)

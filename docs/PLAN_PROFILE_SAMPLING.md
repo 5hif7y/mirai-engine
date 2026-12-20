@@ -42,7 +42,8 @@ A thread of its own, started with a capture that asks for samples and stopped wi
 3. A sample is `{clock, ring, depth, frames[SAMPLE_FRAMES]}` written to a preallocated buffer the
    capture owns; a full buffer counts lost samples, as the rings count lost zones.
 
-Linux (`platform/sampler_linux.odin`): the same interface over `perf_event_open` on each bound
+Linux on x86-64 (`platform/sampler_linux.odin`; ARM64 and macOS have no sampler yet,
+`SAMPLER_SUPPORTED`): the same interface over `perf_event_open` on each bound
 tid, as the Luke Stackwalker port does. The kernel samples a thread on the time it runs
 (`TASK_CLOCK`) and copies rbp, rsp, rip and the top 32 KiB of its stack into a ring the sampler
 thread drains; no thread is ever stopped. The copies are unwound with the `.eh_frame` of their

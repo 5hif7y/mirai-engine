@@ -147,7 +147,7 @@ profile_samples_inside :: proc(c:^Profile_Capture,zone,thread:string) -> (inside
     context.allocator=context.temp_allocator
     if thread!="" && thread!="main" && thread!="workers" {return nil,0,"thread is main or workers"}
     if c.sampling_failed {
-        return nil,0,fmt.tprintf("Capture %d asked for samples, but the sampler could not start on this system (Linux: perf_event_open was refused, see /proc/sys/kernel/perf_event_paranoid; macOS: not supported yet)",c.id)
+        return nil,0,fmt.tprintf("Capture %d asked for samples, but the sampler could not start on this system (Linux: perf_event_open was refused, see /proc/sys/kernel/perf_event_paranoid; macOS and ARM64: not supported yet)",c.id)
     }
     if !c.sampled {return nil,0,fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
     wanted:=-1

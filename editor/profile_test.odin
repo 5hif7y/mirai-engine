@@ -801,6 +801,13 @@ a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(text,"subgraph cluster_main {") && strings.contains(text,"subgraph cluster_workers {"))
     testing.expect(t,strings.contains(text,"a\\nself 7.000 ms, total 8.000 ms"),"a takes 7 ms of its own and 8 in all a frame")
     testing.expectf(t,strings.count(text,"style=dotted")==2,"b and the job inside a carry 1 ms a frame each:\n%s",text)
+    // What the DOT writes is the graph the Call graph of the profiler draws.
+    g:=profile_zone_graph(&c,nil)
+    testing.expect(t,len(g.nodes)==6 && len(g.edges)==3)
+    testing.expect(t,!g.nodes[0].worker && g.nodes[5].worker,"the zones of the main thread first")
+    for n in g.nodes {
+        if n.name=="a" && !n.worker {testing.expect(t,abs(n.ms-8)<1e-6 && abs(n.self_ms-7)<1e-6 && n.heat>0)}
+    }
     // A name keeps its quotes inside the label.
     c.names[c.zones[0].name]=`say "hi"`
     text,_=export_text(&c,profile_dot)

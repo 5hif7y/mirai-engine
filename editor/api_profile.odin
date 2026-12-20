@@ -1383,35 +1383,56 @@ profile_folded_sampled :: proc(c:^Profile_Capture,w:io.Writer,symbolize:Profile_
 
 PROFILE_EXPORT_EXTENSIONS :: [Profile_Export_Format]string{.Chrome="json",.Folded="folded",.Dot="dot"}
 
-// The capture as the call graph of its zones, for Graphviz: a box per zone
-// and kind of thread with its own and whole time per frame, an arrow per
-// zone right inside another with its calls and time per frame. As the call
-// graph of Luke Stackwalker, both take a hue from green to red by their share
-// of the mean frame, and an arrow under PROFILE_DOT_FAINT of it is dotted.
-// The zones of the main thread ignored leaves out (profile.ignore) are not in it:
-// what they hold hangs from the zone around them, and the frame the colors
-// divide loses their own time, as the shares of profile.summary do.
-profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
-    nodes,_=profile_dot_ignoring(c,w,nil)
-    return
+// A call graph of a capture, as the DOT export writes it and the Call graph
+// of the profiler draws it: of its zones, or of the functions of its samples
+// around one. heat is the share of the mean frame (zones) or of the stacks
+// with the function (functions), 0 to 1.
+Profile_Graph_Node :: struct {
+    name:string,
+    worker:bool,         // zones: of the workers, not of the main thread
+    ms,self_ms:f64,      // zones: per frame
+    stacks,top:int,      // functions: the stacks it is in, and on top of
+    heat:f64,
+}
+Profile_Graph_Edge :: struct {
+    from,to:int,         // nodes
+    calls,ms:f64,        // zones: per frame
+    stacks:int,          // functions
+    heat:f64,
+}
+Profile_Graph :: struct {
+    nodes:[]Profile_Graph_Node,
+    edges:[]Profile_Graph_Edge,
+    frame_ms:f64,        // zones: the mean frame, less the own time of what is ignored
+    left_out:int,        // zones: of the main thread profile.ignore left out
+    holding:int,         // functions: stacks with the function
+    function:int,        // functions: the node of the one asked for
 }
 
-profile_dot_ignoring :: proc(c:^Profile_Capture,w:io.Writer,ignored:[]string) -> (nodes,left_out:int) {
+// The capture as the call graph of its zones: a node per zone and kind of
+// thread with its own and whole time per frame, an edge per zone right inside
+// another with its calls and time per frame. The zones of the main thread
+// ignored leaves out (profile.ignore) are not in it: what they hold hangs from
+// the zone around them, and the frame the heat divides loses their own time,
+// as the shares of profile.summary do. The main thread's zones come first, by
+// name, then the workers'. In context.temp_allocator.
+profile_zone_graph :: proc(c:^Profile_Capture,ignored:[]string) -> (g:Profile_Graph) {
     Node :: struct {name:int,worker:bool}
     Edge :: struct {from,to:Node}
     Sum :: struct {calls:int,ns,self_ns:i64}
     Open :: struct {node:Node,end_ns:i64}
-    zones:=slice.clone(c.zones,context.temp_allocator)
+    allocator:=context.temp_allocator
+    zones:=slice.clone(c.zones,allocator)
     slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
         if a.thread!=b.thread {return a.thread<b.thread}
         if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
         return a.depth<b.depth
     })
-    sums:=make(map[Node]Sum,64,context.temp_allocator)
-    edges:=make(map[Edge]Sum,64,context.temp_allocator)
+    sums:=make(map[Node]Sum,64,allocator)
+    edges:=make(map[Edge]Sum,64,allocator)
     stack:[PROFILE_DEPTH_MAX]Open
     thread:=-1
-    out_names:=make(map[int]bool,8,context.temp_allocator)
+    out_names:=make(map[int]bool,8,allocator)
     ignored_ns:i64
     for zone in zones {
         if zone.thread!=thread {thread=zone.thread;stack={}}
@@ -1435,58 +1456,80 @@ profile_dot_ignoring :: proc(c:^Profile_Capture,w:io.Writer,ignored:[]string) ->
         stack[depth]={node,zone.start_ns+zone.ns}
     }
     n:=f64(max(len(c.frames),1))
-    frame:=f64(c.reading.spread.mean)-f64(ignored_ns)/1e6/n
-    left_out=len(out_names)
+    g.frame_ms=f64(c.reading.spread.mean)-f64(ignored_ns)/1e6/n
+    g.left_out=len(out_names)
     heat :: proc(ms,frame:f64) -> f64 {return clamp(ms/frame,0,1) if frame>0 else 0}
-    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
-    ids:=make(map[Node]int,len(sums),context.temp_allocator)
-    keys,_:=slice.map_keys(sums,context.temp_allocator)
+    keys,_:=slice.map_keys(sums,allocator)
     slice.sort_by(keys,proc(a,b:Node) -> bool {return a.worker!=b.worker?!a.worker:a.name<b.name})
-    fmt.wprintf(w,"digraph \"capture %d\" {{\n",c.id)
-    fmt.wprintf(w,"    label=\"capture %d: %d frames, %.2f ms a frame%s\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),frame,
-        fmt.tprintf(" less %d zones left out (profile.ignore)",left_out) if left_out>0 else "")
-    io.write_string(w,"    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
-    for worker in ([2]bool{false,true}) {
-        fmt.wprintf(w,"    subgraph cluster_%s {{\n        label=\"%s\";\n","workers" if worker else "main","workers" if worker else "main thread")
-        for key in keys {
-            if key.worker!=worker {continue}
-            ids[key]=len(ids)
-            sum:=sums[key]
-            ms,own:=f64(sum.ns)/1e6/n,f64(sum.self_ns)/1e6/n
-            h:=heat(ms,frame)
-            fmt.wprintf(w,"        n%d [label=\"",ids[key])
-            dot_name(w,c.names[key.name])
-            fmt.wprintf(w,"\\nself %.3f ms, total %.3f ms\\n%.1f%% of the frame\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f];\n",own,ms,h*100,hue(h),0.33*(1-h),1+2*h)
-        }
-        io.write_string(w,"    }\n")
+    ids:=make(map[Node]int,len(keys),allocator)
+    g.nodes=make([]Profile_Graph_Node,len(keys),allocator)
+    for key,i in keys {
+        ids[key]=i
+        sum:=sums[key]
+        ms:=f64(sum.ns)/1e6/n
+        g.nodes[i]={name=c.names[key.name],worker=key.worker,ms=ms,self_ms=f64(sum.self_ns)/1e6/n,heat=heat(ms,g.frame_ms)}
     }
-    edge_keys,_:=slice.map_keys(edges,context.temp_allocator)
+    edge_keys,_:=slice.map_keys(edges,allocator)
     slice.sort_by(edge_keys,proc(a,b:Edge) -> bool {
         if a.from!=b.from {return a.from.worker!=b.from.worker?!a.from.worker:a.from.name<b.from.name}
         return a.to.worker!=b.to.worker?!a.to.worker:a.to.name<b.to.name
     })
-    for key in edge_keys {
+    g.edges=make([]Profile_Graph_Edge,len(edge_keys),allocator)
+    for key,i in edge_keys {
         e:=edges[key]
         ms:=f64(e.ns)/1e6/n
-        h:=heat(ms,frame)
-        fmt.wprintf(w,"    n%d -> n%d [label=\"%.2f calls, %.3f ms\", color=\"%s\", penwidth=%.1f%s];\n",ids[key.from],ids[key.to],f64(e.calls)/n,ms,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
+        g.edges[i]={from=ids[key.from],to=ids[key.to],calls=f64(e.calls)/n,ms=ms,heat=heat(ms,g.frame_ms)}
+    }
+    return
+}
+
+// The capture as the call graph of its zones, for Graphviz: profile_zone_graph
+// as a box a zone, in a cluster of the main thread and one of the workers. As
+// the call graph of Luke Stackwalker, both take a hue from green to red by
+// their heat, and an arrow under PROFILE_DOT_FAINT of it is dotted.
+profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
+    nodes,_=profile_dot_ignoring(c,w,nil)
+    return
+}
+
+profile_dot_ignoring :: proc(c:^Profile_Capture,w:io.Writer,ignored:[]string) -> (nodes,left_out:int) {
+    g:=profile_zone_graph(c,ignored)
+    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
+    fmt.wprintf(w,"digraph \"capture %d\" {{\n",c.id)
+    fmt.wprintf(w,"    label=\"capture %d: %d frames, %.2f ms a frame%s\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),g.frame_ms,
+        fmt.tprintf(" less %d zones left out (profile.ignore)",g.left_out) if g.left_out>0 else "")
+    io.write_string(w,"    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    for worker in ([2]bool{false,true}) {
+        fmt.wprintf(w,"    subgraph cluster_%s {{\n        label=\"%s\";\n","workers" if worker else "main","workers" if worker else "main thread")
+        for node,id in g.nodes {
+            if node.worker!=worker {continue}
+            h:=node.heat
+            fmt.wprintf(w,"        n%d [label=\"",id)
+            dot_name(w,node.name)
+            fmt.wprintf(w,"\\nself %.3f ms, total %.3f ms\\n%.1f%% of the frame\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f];\n",node.self_ms,node.ms,h*100,hue(h),0.33*(1-h),1+2*h)
+        }
+        io.write_string(w,"    }\n")
+    }
+    for e in g.edges {
+        h:=e.heat
+        fmt.wprintf(w,"    n%d -> n%d [label=\"%.2f calls, %.3f ms\", color=\"%s\", penwidth=%.1f%s];\n",e.from,e.to,e.calls,e.ms,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
     }
     io.write_string(w,"}\n")
-    return len(keys),left_out
+    return len(g.nodes),g.left_out
 }
 
 PROFILE_DOT_FAINT :: 0.08 // of the mean frame: an arrow that carries less is dotted
 PROFILE_DOT_FUNCTIONS :: 48 // functions of a call graph of functions, those in the most stacks
 
 // The call graph of the functions of the stacks with function, as Luke
-// Stackwalker draws the graph around a function: a box a function, with the
-// stacks it is in and those it is on top of; an arrow a function right inside
-// another, with the stacks it is in. Hue and width by share of the stacks with
-// function, dotted under PROFILE_DOT_FAINT; function framed bold.
-profile_function_dot :: proc(c:^Profile_Capture,w:io.Writer,function:string,symbolize:Profile_Symbolize) -> (nodes:int,error:string) {
+// Stackwalker draws the graph around a function: a node a function, with the
+// stacks it is in and those it is on top of; an edge a function right inside
+// another, with the stacks it is in. The PROFILE_DOT_FUNCTIONS in the most
+// stacks, function always among them, the most first. In context.temp_allocator.
+profile_function_graph :: proc(c:^Profile_Capture,function:string,symbolize:Profile_Symbolize) -> (g:Profile_Graph,error:string) {
     context.allocator=context.temp_allocator
     inside,_,problem:=profile_samples_inside(c,"","")
-    if problem!="" {return 0,problem}
+    if problem!="" {return {},problem}
     Node :: struct {stacks,top:int}
     Edge :: struct {from,to:string}
     names:Profile_Symbol_Names
@@ -1518,45 +1561,67 @@ profile_function_dot :: proc(c:^Profile_Capture,w:io.Writer,function:string,symb
             if !repeated {edges[e]+=1}
         }
     }
-    if holding==0 {return 0,fmt.tprintf("No sample of capture %d has %q in its stack: profile.samples lists the functions",c.id,function)}
-    // The functions in the most stacks, the one asked for always among them.
+    if holding==0 {return {},fmt.tprintf("No sample of capture %d has %q in its stack: profile.samples lists the functions",c.id,function)}
     Ranked :: struct {name:string,stacks:int}
-    order:=make([dynamic]Ranked,0,len(counts))
-    for name,n in counts {append(&order,Ranked{name,n.stacks})}
-    slice.sort_by(order[:],proc(a,b:Ranked) -> bool {return a.stacks!=b.stacks?a.stacks>b.stacks:a.name<b.name})
+    order:=make([]Ranked,len(counts))
+    {
+        k:=0
+        for name,n in counts {order[k]={name,n.stacks};k+=1}
+    }
+    slice.sort_by(order,proc(a,b:Ranked) -> bool {return a.stacks!=b.stacks?a.stacks>b.stacks:a.name<b.name})
     kept:=make(map[string]int)
     for r in order {
         if len(kept)>=PROFILE_DOT_FUNCTIONS && r.name!=function {continue}
         kept[r.name]=len(kept)
     }
     heat :: proc(n,whole:int) -> f64 {return clamp(f64(n)/f64(max(whole,1)),0,1)}
-    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
-    fmt.wprintf(w,"digraph \"capture %d: ",c.id)
-    dot_name(w,function)
-    fmt.wprintf(w,"\" {{\n    label=\"capture %d: the %d stacks with ",c.id,holding)
-    dot_name(w,function)
-    io.write_string(w,"\"; labelloc=t; fontname=\"Sans\";\n    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    g.holding=holding
+    g.nodes=make([]Profile_Graph_Node,len(kept))
     for r in order {
-        name:=r.name
-        id,found:=kept[name]
+        id,found:=kept[r.name]
         if !found {continue}
-        n:=counts[name]
-        h:=heat(n.stacks,holding)
-        fmt.wprintf(w,"    n%d [label=\"",id)
-        dot_name(w,name)
-        fmt.wprintf(w,"\\n%d stacks, %d on top\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f%s];\n",n.stacks,n.top,hue(h),0.33*(1-h),1+2*h,", style=\"filled,bold\"" if name==function else "")
+        n:=counts[r.name]
+        g.nodes[id]={name=r.name,stacks=n.stacks,top=n.top,heat=heat(n.stacks,holding)}
+        if r.name==function {g.function=id}
     }
     edge_keys,_:=slice.map_keys(edges)
     slice.sort_by(edge_keys,proc(a,b:Edge) -> bool {return a.from!=b.from?a.from<b.from:a.to<b.to})
+    g.edges=make([]Profile_Graph_Edge,len(edge_keys))
+    count:=0
     for e in edge_keys {
         from,known_from:=kept[e.from]
         to,known_to:=kept[e.to]
         if !known_from || !known_to {continue}
-        h:=heat(edges[e],holding)
-        fmt.wprintf(w,"    n%d -> n%d [label=\"%d\", color=\"%s\", penwidth=%.1f%s];\n",from,to,edges[e],hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
+        g.edges[count]={from=from,to=to,stacks=edges[e],heat=heat(edges[e],holding)}
+        count+=1
+    }
+    g.edges=g.edges[:count]
+    return
+}
+
+// profile_function_graph for Graphviz: hue and width by heat, dotted under
+// PROFILE_DOT_FAINT, function framed bold.
+profile_function_dot :: proc(c:^Profile_Capture,w:io.Writer,function:string,symbolize:Profile_Symbolize) -> (nodes:int,error:string) {
+    g,problem:=profile_function_graph(c,function,symbolize)
+    if problem!="" {return 0,problem}
+    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
+    fmt.wprintf(w,"digraph \"capture %d: ",c.id)
+    dot_name(w,function)
+    fmt.wprintf(w,"\" {{\n    label=\"capture %d: the %d stacks with ",c.id,g.holding)
+    dot_name(w,function)
+    io.write_string(w,"\"; labelloc=t; fontname=\"Sans\";\n    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    for node,id in g.nodes {
+        h:=node.heat
+        fmt.wprintf(w,"    n%d [label=\"",id)
+        dot_name(w,node.name)
+        fmt.wprintf(w,"\\n%d stacks, %d on top\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f%s];\n",node.stacks,node.top,hue(h),0.33*(1-h),1+2*h,", style=\"filled,bold\"" if id==g.function else "")
+    }
+    for e in g.edges {
+        h:=e.heat
+        fmt.wprintf(w,"    n%d -> n%d [label=\"%d\", color=\"%s\", penwidth=%.1f%s];\n",e.from,e.to,e.stacks,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
     }
     io.write_string(w,"}\n")
-    return len(kept),""
+    return len(g.nodes),""
 }
 
 // A name inside the quotes of a DOT label.

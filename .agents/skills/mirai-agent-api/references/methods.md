@@ -98,6 +98,11 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
+- **`profile.samples`:** a capture recorded with `samples:true` also samples the stacks of the
+  threads with rings every ms (Windows for now; `docs/PLAN_PROFILE_SAMPLING.md`). It answers the
+  functions by self and inclusive samples and ms per frame, with file and line when the module has
+  symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
+  threads costs time: compare sampled captures only with sampled ones.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

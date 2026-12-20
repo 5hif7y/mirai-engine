@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import vmem "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -256,6 +257,70 @@ the_summary_ranks_zones_by_their_own_time_and_reads_what_bounds_the_frames :: pr
     testing.expect_value(t,summary.workers.threads,1)
     testing.expect_value(t,summary.workers.busy_ms,2.0)
     testing.expect(t,len(summary.notes)>0,"two frames are too few for percentiles")
+}
+
+// profile.samples: a sample counts in the function on top of its stack and
+// once in each function of it, inside the zones open on its thread when it
+// was taken.
+@(test)
+the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    // The first zone of a name on a thread, and a time a quarter into it.
+    at :: proc(c:^Profile_Capture,name:string,thread:int) -> i64 {
+        for z in c.zones {
+            if z.thread==thread && c.names[z.name]==name {return z.start_ns+z.ns/4}
+        }
+        return -1
+    }
+    in_a,in_job,in_b,in_worker:=at(&c,"a",0),at(&c,"job",0),at(&c,"b",0),at(&c,"job",1)
+    in_a+=2_000_000 // past the job a holds
+    testing.expect(t,in_a>=0 && in_job>=0 && in_b>=0 && in_worker>=0)
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x10,0x20,0x30)},
+        {ns=in_job,thread=0,frames=stack(0x40,0x20,0x30)},
+        {ns=in_b,thread=0,frames=stack(0x10,0x50,0x30)},
+        {ns=-1_000_000,thread=0,frames=stack(0x60)}, // before the first frame: in no zone
+        {ns=in_worker,thread=1,frames=stack(0x40,0x70,0x70)},
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        switch address {
+        case 0x10: return "hot","hot.odin",7,true
+        case 0x20: return "caller","",0,true
+        case 0x30: return "main","",0,true
+        case 0x40: return "job_fn","",0,true
+        case 0x50: return "other","",0,true
+        case 0x70: return "worker_loop","",0,true
+        }
+        return
+    }
+    find :: proc(out:Api_Profile_Samples,name:string) -> Api_Profile_Function {
+        for f in out.functions {if f.name==name {return f}}
+        return {}
+    }
+    all,error:=profile_samples_out(&c,"","",16,symbolize)
+    testing.expect(t,error=="" && all.samples==5 && all.outside==1)
+    hot:=find(all,"hot")
+    testing.expect(t,hot.self==2 && hot.inclusive==2 && hot.file=="hot.odin" && hot.line==7 && all.functions[0].self==2)
+    testing.expect(t,find(all,"main").self==0 && find(all,"main").inclusive==3 && find(all,"0x60").self==1)
+    testing.expect(t,find(all,"worker_loop").inclusive==1,"a function twice in one stack counts once")
+    testing.expect_value(t,hot.self_ms,profile_ms(2.0/f64(len(c.frames))))
+
+    in_zone,_:=profile_samples_out(&c,"a","",16,symbolize)
+    testing.expect(t,in_zone.samples==2 && find(in_zone,"hot").self==1 && find(in_zone,"job_fn").self==1,"a holds job: both its samples, none of the worker's")
+    jobs,_:=profile_samples_out(&c,"job","",16,symbolize)
+    testing.expect_value(t,jobs.samples,2)
+    workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
+    testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    _,error=profile_samples_out(&c,"nope","",16,symbolize)
+    testing.expect(t,error!="")
+    c.sampled=false
+    _,error=profile_samples_out(&c,"","",16,symbolize)
+    testing.expect(t,error!="","a capture without samples says how to record them")
 }
 
 // A pass keeps the commands it recorded: a frame answers the sum of its

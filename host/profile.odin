@@ -150,6 +150,21 @@ Profiler :: struct {
     frame_zone:base.Profile_Scope,
     presented:rhi.Present_Stats, // as the frame before left them
     live:Profile_Live,
+    // Stacks of the threads with rings, while a recording that asks for them runs.
+    sampler:platform.Sampler,
+    stack_samples:[]platform.Stack_Sample, // PROFILE_SAMPLES_MAX, reserved by the first recording that samples
+    sampled:[platform.SAMPLER_THREADS]platform.Sampler_Thread, // what the sampler reads while it samples
+    sampling:bool,
+}
+
+PROFILE_SAMPLES_MAX :: 65536 // a recording's stack samples: 17 threads at 1 kHz for nearly 4 s
+PROFILE_SAMPLE_PERIOD_US :: 1000
+
+// A stack sample of a recording, its time in nanoseconds as the zones'.
+Profile_Stack_Sample :: struct {
+    ns:i64,
+    thread:int, // ring
+    frames:[]uintptr, // the innermost first
 }
 
 // What a recording left, until the next profile_start. Zones of the main
@@ -163,12 +178,15 @@ Profile_Recording :: struct {
     lost:u64,
     lost_passes:u64, // pass timings omitted across all frames, separate from lost CPU zones
     complete:bool, // it reached the frames asked for
+    samples:[]platform.Stack_Sample, // of profile_start with samples; times on base.profile_clock
+    samples_lost:int,  // that found no room
+    sample_period_us:int,
 }
 
 // Starts recording the next frames, at most PROFILE_FRAMES_MAX, and with
 // memory what they hold at their end. False while another recording runs,
 // or when the memory cannot be reserved.
-profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
+profile_start :: proc(app:^App,frames:int,memory:=false,samples:=false) -> bool {
     p:=&app.profiler
     if !base.PROFILE_COMPILED || p.recording || frames<=0 {return false}
     if !p.reserved && !profile_reserve(app) {return false}
@@ -181,7 +199,29 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
     p.lost_passes=0
     p.pass_name_count=0
     p.recording,p.starting=true,true
+    p.sampling=samples && profile_sampler_start(app)
+    p.sampler.count,p.sampler.lost=0,0
+    if samples && !p.sampling {p.sampler.lost=-1}
     return true
+}
+
+// The threads with rings, sampled at PROFILE_SAMPLE_PERIOD_US on the clock of the zones.
+@(private)
+profile_sampler_start :: proc(app:^App) -> bool {
+    p:=&app.profiler
+    if p.stack_samples==nil {
+        buffer,error:=make([]platform.Stack_Sample,PROFILE_SAMPLES_MAX,app.allocator)
+        if error!=nil {return false}
+        p.stack_samples=buffer
+    }
+    count:=0
+    for id,ring in p.profile.thread_ids {
+        if id==0 || count==len(p.sampled) {continue}
+        p.sampled[count]={os_id=id,slot=ring}
+        count+=1
+    }
+    clock :: proc "contextless" (data:rawptr) -> i64 {return base.profile_now((^base.Profile)(data))}
+    return platform.sampler_start(&p.sampler,{threads=p.sampled[:count],period_us=PROFILE_SAMPLE_PERIOD_US,samples=p.stack_samples,clock=clock,clock_data=&p.profile})
 }
 
 // Ends a recording before its last frame. Between frames.
@@ -198,6 +238,8 @@ profile_stop :: proc(app:^App) {
         }
     }
     base.profile_set_enabled(&p.profile,false)
+    if p.sampling {platform.sampler_stop(&p.sampler)}
+    p.sampling=false
     p.recording,p.starting,p.late=false,false,0
 }
 
@@ -208,6 +250,8 @@ profile_recording :: proc(app:^App) -> Profile_Recording {
         frames=p.frames[:p.frame_count],zones=p.zones[:p.zone_count],passes=p.passes[:p.pass_count],
         threads=len(p.cursors),lost=p.lost,lost_passes=p.lost_passes,
         complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
+        samples=p.stack_samples[:p.sampler.count] if !p.sampling && p.stack_samples!=nil else nil,
+        samples_lost=p.sampler.lost,sample_period_us=PROFILE_SAMPLE_PERIOD_US,
     }
 }
 
@@ -586,6 +630,9 @@ profile_buffers_free :: proc(app:^App) {
     delete(p.passes,app.allocator)
     delete(p.pass_names,app.allocator)
     delete(p.pass_name_lengths,app.allocator)
+    if p.sampling {platform.sampler_stop(&p.sampler);p.sampling=false}
+    delete(p.stack_samples,app.allocator)
+    p.stack_samples=nil
     p.frames,p.zones,p.cursors,p.passes=nil,nil,nil,nil
     p.pass_names,p.pass_name_lengths=nil,nil
 }

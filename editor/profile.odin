@@ -128,6 +128,13 @@ Profile_Pass_Record :: struct {
     commands:rhi.Pass_Commands,
 }
 
+// A stack sample: when, on which ring, and its addresses, the innermost first.
+Profile_Stack_Record :: struct {
+    ns:i64, // on the clock of the zones of its capture
+    thread:int,
+    frames:[]uintptr,
+}
+
 Profile_Capture :: struct {
     arena:vmem.Arena,
     id:int, // 0: the slot is free
@@ -148,6 +155,10 @@ Profile_Capture :: struct {
     lost_passes:u64,
     largest_sources:[]Profile_Allocation, // capture-wide, limited to the API maximum
     source_count:int,
+    samples:[]Profile_Stack_Record, // stacks of the threads with rings, when it asked for them (profile.samples)
+    sampled:bool,                   // it asked for them and the sampler ran
+    samples_lost:int,
+    sample_period_us:int,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
@@ -199,7 +210,7 @@ profile_find :: proc(s:^Session,id:int) -> ^Profile_Capture {
 
 // Starts recording frames into a new capture, which replaces the oldest when
 // all are taken. Fails while another records.
-profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^Profile_Capture,error:string) {
+profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=false) -> (c:^Profile_Capture,error:string) {
     profile_collect(s)
     ps:=&s.profiles
     if ps.recording!=0 {return nil,fmt.tprintf("Capture %d is still recording; profile.stop ends it",ps.recording)}
@@ -216,7 +227,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
     c.run=profile_run(s)
-    if !host.profile_start(s.app,frames,memory) {
+    if !host.profile_start(s.app,frames,memory,samples) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
     }
@@ -303,6 +314,18 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         for zone in recording.zones {epoch=min(epoch,zone.start)}
     }
     c.after_ns-=epoch
+    // Stacks on the clock of the zones, moved as they are to the first frame.
+    c.sampled,c.samples_lost,c.sample_period_us=recording.samples_lost>=0 && len(recording.samples)>0,max(recording.samples_lost,0),recording.sample_period_us
+    if app!=nil && len(recording.samples)>0 {
+        c.samples=make([]Profile_Stack_Record,len(recording.samples))
+        for &sample,i in recording.samples {
+            c.samples[i]={
+                ns=base.profile_clock_ns(&app.profiler.profile,sample.clock)-epoch,
+                thread=int(sample.slot),
+                frames=slice.clone(sample.frames[:sample.depth]),
+            }
+        }
+    }
 
     // Zones end inner first, so what the children of a zone took is known when it ends.
     selfs:=make([]i64,len(recording.zones),context.temp_allocator)

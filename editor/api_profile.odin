@@ -38,6 +38,7 @@ Api_Profile_Capture_Params :: struct {
     details:bool `mirai:"optional,label=Include per-pass GPU command counts (commands) and uncapped allocation_sources in the summary"`,
     allow_limited:bool `mirai:"optional,label=Measure with VSync or a frame limit or graphics validation on, or without advance while the frames draw stand-ins for what is being made; the call refuses otherwise and says how to turn them off. The summary says comparable:false"`,
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
+    samples:bool `mirai:"optional,label=Also sample the stacks of the threads with rings every ms, for profile.samples: which functions the time of a zone went to. Stopping the threads costs time: compare captures with samples only with captures with samples"`,
 }
 Api_Profile_Id_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
@@ -387,6 +388,7 @@ profile_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="profile.summary",summary="What a capture says: where the time of its frames went and what bounds them, what the worst frame took its time in, what the capture lacks and notes on how to read it.",params=type_info_of(Api_Profile_Id_Params),result=type_info_of(Api_Profile_Summary),defaults=&id_default,flags={.Read_Only},run=api_profile_summary})
     api_register(s,st,{name="profile.frames",summary="The slowest frames of a capture, or a range of them, zone by zone with their GPU passes: where a spike went.",params=type_info_of(Api_Profile_Frames_Params),result=type_info_of(Api_Profile_Frames),defaults=&frames_default,flags={.Read_Only},run=api_profile_frames})
     api_register(s,st,{name="profile.zone",summary="One zone across a capture: how its time spreads with and without what runs inside it, the zones around and inside it and the frames where it took the longest.",params=type_info_of(Api_Profile_Zone_Params),result=type_info_of(Api_Profile_Zone_Detail),flags={.Read_Only},run=api_profile_zone})
+    api_register(s,st,{name="profile.samples",summary="Which functions the time of a capture recorded with samples:true went to, overall or inside one zone: the stacks of the threads sampled every ms, by the function on top (self) and by every function of the stack (inclusive), with file and line.",params=type_info_of(Api_Profile_Samples_Params),result=type_info_of(Api_Profile_Samples),flags={.Read_Only},run=api_profile_samples})
     api_register(s,st,{name="profile.compare",summary="Two captures: whether they compare and, when they do, whether the later one saves time, with what changed the most zone by zone and pass by pass.",params=type_info_of(Api_Profile_Compare_Params),result=type_info_of(Api_Profile_Compare),defaults=&compare_default,flags={.Read_Only},run=api_profile_compare})
     api_register(s,st,{name="profile.save",summary="Keeps what profile.compare reads of a capture in the project as a baseline of that name, which profile.compare takes in a later session.",params=type_info_of(Api_Profile_Save_Params),result=type_info_of(Api_Profile_Saved),run=api_profile_save})
     load_default:=Api_Profile_Load_Params{top=PROFILE_LOAD_TOP}
@@ -471,7 +473,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
         // What the frames of the warmup found being made.
         if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
     }
-    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory)
+    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),p.memory,p.samples)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
     c.warmup,c.unsettled=warmup,!settled
     profile_loaded_set(c,loaded[:])

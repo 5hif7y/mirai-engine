@@ -86,6 +86,43 @@ Measurements use separate samples for the frame, individual changes and images. 
 deltas cannot be added. Raw summaries are under bin/p3. Earlier baselines below describe
 the revision and timing path in use at that point.
 
+## Build and startup measurements, December 20
+
+On the ASUS, compare the local main baseline 98e6882d5 with 036949ead. Use two fresh
+archives of each revision and prebuilt dev CLIs. Time both backends and bindings together
+with eight workers. Each cold run compiled 158 stages, including tests. Time editor builds
+in a separate step after shader generation. These are ranges in seconds.
+
+| Demo on Linux | Main | Candidate |
+|---|---:|---:|
+| Engine shaders, cold | 19.89–19.94 | 11.04–11.14 |
+| Engine shaders, no edits | 0.797–0.815 | 0.234–0.235 |
+| Shader tools, summed cold CPU time | 41.5–42.0 | 44.6–45.0 |
+| First editor and project build | 97.14–97.39 | 93.86–98.51 |
+| No changes after the first build | 1.44–1.46 | 0.54–0.66 |
+| Gameplay edit, two per archive | 3.67–3.76 | 3.18–3.31 |
+| First fog plugin edit | 6.19–6.24 | 12.01–12.07 |
+| Second fog edit | 6.18–6.21 | 5.56–5.57 |
+| No changes after splitting fog | 1.45–1.47 | 1.41–1.42 |
+
+The shorter shader wait came with more summed processor time. The first editor build
+overlaps the baseline range. Grouping helps a project that leaves its plugins alone. The
+first fog edit splits the group and pays to rebuild it. The second edit measures a different
+state. A gameplay edit here changes a declaration in the demo. It measures iteration speed.
+
+A separate headless dev player test on the RTX used Hadal at 1109×693
+and independent caches. Compare 05d19a7e0 with 036949ead. One run per condition, 420 frames
+each. Residency starts at scene load. Driver time adds parallel pipeline creation calls.
+
+| Startup condition | Scene resident, s | Summed driver time, s | Pipelines created |
+|---|---:|---:|---:|
+| Cold, no keys | 22.042 → 10.582 | 168.51 → 147.00 | 190 → 189 |
+| Cold, recorded keys | 12.592 → 10.941 | 156.78 → 127.11 | 171 → 170 |
+| Warm, recorded keys | 0.258 → 0.262 | 0.077 → 0.080 | 171 → 170 |
+
+Every warm pipeline hit the cache. The longest cold keyed call still took 12.88 s in the
+candidate. This is separate from scene residency, source compilation and steady gameplay.
+
 ## Original decisions and baselines
 
 The integrated pilot at 21.092 ms needs 4.43 ms to fit a frame and 6.09 ms for the GPU

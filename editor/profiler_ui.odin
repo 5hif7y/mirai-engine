@@ -2158,6 +2158,12 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
                 row:=&p.functions[p.function_count]
                 row.length=u8(copy(row.name[:],f.name))
                 place:=fmt.tprintf("%s:%d",f.file,f.line) if f.file!="" else ""
+                if len(place)>len(row.place) {
+                    // The end that fits, from a folder on: the file and its line.
+                    cut:=len(place)-(len(row.place)-3)
+                    for cut<len(place) && place[cut-1]!='/' && place[cut-1]!='\\' {cut+=1}
+                    place=fmt.tprintf("...%s",place[cut:])
+                }
                 row.place_length=u8(copy(row.place[:],place))
                 row.self,row.inclusive,row.self_ms=f.self,f.inclusive,f.self_ms
                 p.function_count+=1

@@ -24,6 +24,10 @@ The entire editor UI runs in one `ui.Context` per frame (`Editor_Ui.ctx`); `shel
   timeline. Lists both UI Record captures and agent `profile.capture` runs, displaying the exact
   same [reading](../../mirai-agent-api/references/methods.md#profiling) as `profile.summary` and
   `profile.frames` (0-based frame indices, losses, worst frame cause, waits, memory notice).
+  CPU Zones and GPU Passes filter rows by name; a row's tip gives its share of the frame as
+  `share`/`total_share`, and `%` (`Layout.profiler_shares`) shows CPU Zones in shares. Right click
+  copies a row, filters to its name or, for a zone or part, toggles *Ignore in totals*: the same
+  list as `profile.ignore`, which drops its own time from every share.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, stays open across selection changes).
   Floating (default) or Docked (`Layout` preference, stays visible when empty to avoid viewport

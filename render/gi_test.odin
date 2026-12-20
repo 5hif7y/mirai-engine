@@ -296,6 +296,18 @@ gi_outer_cascades_keep_an_open_wall_lit :: proc(t: ^testing.T) {
 		desc := rhi.texture_desc(f.device, atlas)
 		moments := make([][2]f16, desc.width * desc.height)
 		defer delete(moments)
+		// For normalized distances d, E[d]^2 <= E[d^2] <= E[d], up to half-float rounding.
+		if !testing.expect(t, golden_read_texture(f.device, atlas, slice.to_bytes(moments))) {return}
+		projected := false
+		for pair in moments {
+			mean, square := f32(pair[0]), f32(pair[1])
+			if !(mean >= 0 && mean <= 1 && square >= 0 && square <= mean && square + 0.001 >= mean * mean) {
+				testing.expectf(t, false, "invalid normalized probe moments %v", pair)
+				return
+			}
+			projected ||= mean > 0 && mean < 1
+		}
+		testing.expect(t, projected, "some probes should see the nearby wall")
 		light: [3]f32
 		for depth, i in ([3]f32{1.5, 0.7, 0.4}) {
 			mean := depth / 1.5

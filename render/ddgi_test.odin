@@ -295,3 +295,41 @@ turning_an_instance_never_changes_whether_it_is_small :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A moving wall can only interrupt a lamp that casts shadows. A medium
+// changes transmission even along paths with no geometry test.
+@(test)
+probe_changes_keep_only_lamp_paths_the_motion_can_affect :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	for i in 0 ..< 2 {
+		if !testing.expect(t, scene_light_update(r, u32(i), {
+			position = {f32(i), 3, 0}, color = {1, 1, 1}, intensity = 30,
+			range = 14, indirect = 1, shadowless = i == 1,
+		})) {return}
+	}
+	for tc in ([5]struct {local, caster, medium: bool, lamps: int}{
+		{true,  true,  false, 1},
+		{false, true,  false, 0},
+		{true,  false, true,  2},
+		{false, false, true,  2},
+		{true,  true,  true,  2},
+	}) {
+		r.settings.local_shadows = tc.local
+		r.scene.changes, r.scene.occluders = {}, {}
+		r.probe_hits.listed_count = 0
+		occluder_changed(&r.scene, 1, {-1, -1, -1}, {1, 1, 1}, tc.caster, tc.medium)
+		seen, lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
+		testing.expect(t, seen && lit)
+		list := r.probe_hits.listed[:r.probe_hits.listed_count]
+		if !testing.expectf(t, len(list) == 1 + tc.lamps, "paths %v: %d entries", tc, len(list)) {continue}
+		testing.expect(t, list[0].kind == (abi.PROBE_CHANGE_CASTER if tc.caster else abi.PROBE_CHANGE_MEDIUM))
+		for change, i in list[1:] {
+			testing.expect(t, change.kind == abi.PROBE_CHANGE_SHADOW)
+			testing.expect_value(t, change.light, r.scene.lights[i].position_range)
+		}
+	}
+}

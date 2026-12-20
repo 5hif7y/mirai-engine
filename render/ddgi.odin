@@ -333,7 +333,9 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 	}
 	shadows: for box in moved.boxes[:moved.count] {
 		if !box.probes_see && !box.medium {continue}
-		for light in s.lights {
+		for light, i in s.lights {
+			// A shadowless lamp still sees changes in the medium along its path.
+			if !box.medium && (!r.settings.local_shadows || s.light_shadowless[i]) {continue}
 			// The box is within the reach of the light: the rays to it of what it lights may cross the box.
 			reach := light.position_range.w
 			nearest := linalg.clamp(light.position_range.xyz, box.low, box.high)

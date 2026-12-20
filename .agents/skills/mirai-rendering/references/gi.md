@@ -70,10 +70,13 @@ kernel with the probe light of each point of the direct light.
 - **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
   sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
   Both reuse the selected ray dispatch. Lighting traces shadows only for hits that need new
-  direct light and gathers bounces for all surface hits.
+  direct light and gathers bounces for all surface hits. `ddgi_distance` computes the normalized
+  distance and its square once per ray and shares both across the probe's texels.
 - **Kept hits (`Probe_Hits`):** Probes trace `probe_rays` fixed Fibonacci rays and cache hits;
   `probe_changes_list` retraces only rays crossing moved geometry, relights hits in changed light
-  spheres, and re-reads bounces otherwise. Time-reading Surface programs (`ctx.time`/`frame.time`),
+  spheres, and re-reads bounces otherwise. Moving casters only affect paths to lamps with
+  shadows. Changes to the medium still affect all lamps, including those without shadows.
+  Time-reading Surface programs (`ctx.time`/`frame.time`),
   extension gates, and extension lights are never cached. Volume rays see swaying batches at rest.
 - **Convergence & priority (`ddgi_select.comp`):** Newly marked, untraced probes go first.
   While scrolling, visible corrections at least two frames old can claim up to an eighth

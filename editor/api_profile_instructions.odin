@@ -24,7 +24,8 @@ Api_Profile_Instructions_Params :: struct {
     top:int `mirai:"optional,min=0,max=4096,clamp,label=Only the instructions with the most samples, this many, in the order of the code; 0: every instruction"`,
 }
 Api_Profile_Instruction :: struct {
-    offset:int `mirai:"label=Bytes from the start of the function"`,
+    piece:int `mirai:"optional,label=Of the pieces of its code, in the order of their addresses; 0 when it has one"`,
+    offset:int `mirai:"label=Bytes from the start of its piece"`,
     text:string `mirai:"label=Intel syntax"`,
     samples:int `mirai:"label=Samples that stopped at it"`,
     share:f32 `mirai:"label=samples over those of the function"`,
@@ -34,9 +35,10 @@ Api_Profile_Instructions :: struct {
     id:int,
     function:string,
     file:string `mirai:"optional"`,
-    size:int `mirai:"label=Bytes of its code"`,
+    size:int `mirai:"label=Bytes of its code, of every piece"`,
+    pieces:int `mirai:"label=Pieces of its code its samples fell in: a compiler can move a cold part away from the rest"`,
     samples:int `mirai:"label=Samples it was on top of the stack in: its self samples"`,
-    outside:int `mirai:"label=Of those, samples at addresses that are not the start of an instruction it decoded"`,
+    outside:int `mirai:"label=Of those, samples at addresses that are not the start of an instruction it decoded, or in code it found no unwind data for"`,
     truncated:bool `mirai:"optional,label=It has more than PROFILE_INSTRUCTIONS_MAX instructions: the rest are not listed"`,
     instructions:[]Api_Profile_Instruction,
 }
@@ -57,6 +59,10 @@ api_profile_instructions :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Instructions_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
+    if c.run.library_generation!=s.library_generation {
+        api.call_fail(call,api.INVALID_PARAMS,fmt.tprintf("The code was reloaded after capture %d began: the addresses of its samples may now hold other code. Capture again",c.id))
+        return
+    }
     opened:=platform.sampler_symbols_open()
     defer if opened {platform.sampler_symbols_close()}
     out,error:=profile_instructions_out(c,base.text_get(p.function[:]),base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top,profile_symbolize,profile_code_of)
@@ -78,28 +84,52 @@ profile_instructions_out :: proc(c:^Profile_Capture,function,zone,thread:string,
         if profile_symbol_name(&names,symbolize,frames[0],false)==function {append(&tops,frames[0])}
     }
     if len(tops)==0 {return {},fmt.tprintf("No sample of capture %d stopped in %q: profile.samples lists the functions with self samples",c.id,function)}
-    code,begin,found:=code_of(tops[0])
-    if !found {return {},fmt.tprintf("The code of %q is not known here: its module has no unwind data for it, or was unloaded",function)}
+    // Its pieces of code: a compiler can move the cold part of a function
+    // away from the hot one, each with its own unwind data. Every address
+    // of tops is in the function, so each piece one of them falls in is.
+    Piece :: struct {code:[]u8,begin:uintptr}
+    held :: proc(pieces:[]Piece,address:uintptr) -> bool {
+        for piece in pieces {
+            if address>=piece.begin && address-piece.begin<uintptr(len(piece.code)) {return true}
+        }
+        return false
+    }
+    pieces:=make([dynamic]Piece)
+    unknown:=0
+    for address in tops {
+        if held(pieces[:],address) {continue}
+        code,begin,found:=code_of(address)
+        if !found {unknown+=1;continue}
+        append(&pieces,Piece{code,begin})
+    }
+    if len(pieces)==0 {return {},fmt.tprintf("The code of %q is not known here: its module has no unwind data for it, or was unloaded",function)}
+    slice.sort_by(pieces[:],proc(a,b:Piece) -> bool {return a.begin<b.begin})
     if place,known:=names.places[function];known {out.file=place.file}
-    out.size,out.samples=len(code),len(tops)
+    out.samples,out.pieces,out.outside=len(tops),len(pieces),unknown
+    for piece in pieces {out.size+=len(piece.code)}
     // Instructions from the start, as the function runs them; a sample stops
     // at the start of the instruction it was about to run.
     tables,failed:=x86.tables_make(context.temp_allocator)
     if failed!=nil {return {},"No memory for the opcodes of the decoder"}
     list:=make([dynamic]Api_Profile_Instruction)
-    starts:=make([dynamic]uintptr)
-    for at:=0;at<len(code); {
-        if len(list)==PROFILE_INSTRUCTIONS_MAX {out.truncated=true;break}
-        instruction,ok:=x86.decode(tables,code[at:],u64(begin)+u64(at))
-        length:=instruction.length if ok else 1
-        text:=x86.format_string(instruction) if ok else fmt.tprintf("(bytes) 0x%02x",code[at])
-        append(&list,Api_Profile_Instruction{offset=at,text=text})
-        append(&starts,begin+uintptr(at))
-        at+=length
+    starts:=make([dynamic]uintptr) // of the instructions of list, rising: the pieces are in the order of their addresses
+    decode: for piece,index in pieces {
+        for at:=0;at<len(piece.code); {
+            if len(list)==PROFILE_INSTRUCTIONS_MAX {out.truncated=true;break decode}
+            instruction,ok:=x86.decode(tables,piece.code[at:],u64(piece.begin)+u64(at))
+            length:=instruction.length if ok else 1
+            text:=x86.format_string(instruction) if ok else fmt.tprintf("(bytes) 0x%02x",piece.code[at])
+            append(&list,Api_Profile_Instruction{piece=index,offset=at,text=text})
+            append(&starts,piece.begin+uintptr(at))
+            at+=length
+        }
     }
     for address in tops {
         i,exact:=slice.binary_search(starts[:],address)
-        if !exact {out.outside+=1;continue}
+        if !exact {
+            if held(pieces[:],address) {out.outside+=1} // else counted in unknown
+            continue
+        }
         list[i].samples+=1
     }
     for &instruction in list {
@@ -107,16 +137,17 @@ profile_instructions_out :: proc(c:^Profile_Capture,function,zone,thread:string,
     }
     if top>0 && top<len(list) {
         hot:=slice.clone(list[:])
-        slice.sort_by(hot,proc(a,b:Api_Profile_Instruction) -> bool {return a.samples!=b.samples?a.samples>b.samples:a.offset<b.offset})
+        before :: proc(a,b:Api_Profile_Instruction) -> bool {return a.piece!=b.piece?a.piece<b.piece:a.offset<b.offset}
+        slice.sort_by(hot,proc(a,b:Api_Profile_Instruction) -> bool {return a.samples!=b.samples?a.samples>b.samples:before(a,b)})
         hot=hot[:top]
-        slice.sort_by(hot,proc(a,b:Api_Profile_Instruction) -> bool {return a.offset<b.offset})
+        slice.sort_by(hot,before)
         out.instructions=hot
     } else {
         out.instructions=list[:]
     }
     // Lines only of what is listed: DbgHelp takes microseconds an address.
     for &instruction in out.instructions {
-        _,_,line,ok:=symbolize(begin+uintptr(instruction.offset),false)
+        _,_,line,ok:=symbolize(pieces[instruction.piece].begin+uintptr(instruction.offset),false)
         if ok {instruction.line=line}
     }
     return

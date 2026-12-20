@@ -106,7 +106,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   sampled ones.
 - **`profile.instructions`:** for one `function` of `profile.samples`, its code decoded (`std/x86`)
   with the self samples that stopped at each instruction and its line; `top` keeps the hottest in
-  the order of the code. `outside` counts samples between instruction starts (none expected).
+  the order of the code. A function the compiler split (a cold part moved away) comes in
+  `pieces`, each instruction with its `piece` and `offset` in it. `outside` counts samples between
+  instruction starts (none expected) or in code without unwind data. It refuses a capture begun
+  before a reload of the code: its addresses may hold other code now.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

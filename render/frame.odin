@@ -81,10 +81,7 @@ Pass :: struct {
 	use_gi, use_probes: bool,
 	pyramid_previous: bool, // the depth pyramid of the frame before holds what the view drew then (pass_depth_pyramid)
 	pyramid:          bool, // that of this frame holds what the view drew of the opaque scene
-	reflectance:    bool, // the G-buffer keeps what each pixel reflects
-	layered:        bool, // and the layers of its material (gbuffer.slang)
-	transmits:      bool, // a diffuse transmission is in sight, in the layers target or the reflectance one: the passes light its back
-	subsurface:     bool, // an instance with a subsurface is in sight and the view shows the image lit: the subsurface passes run (subsurface.odin)
+	gbuffer:        Gbuffer_Needs, // the attachments and lighting needed by this view
 	decals:         bool, // the scene has decals or an extension asks for the Decal stage: the view draws them and its resolve applies them (decals.odin)
 	decal_emission: bool, // and one of them emits: the view has the emission target
 	shade:          bool, // reconstruct direct and indirect light together in Composite
@@ -232,15 +229,15 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 // MIRAI_GBUFFER_NO_LAYERS off): those of the layers target, or a thin diffuse
 // transmission the reflectance target holds.
 @(private)
-pass_lets_through :: proc "contextless" (p: ^Pass) -> bool {return p.layered || p.transmits}
+pass_lets_through :: proc "contextless" (p: ^Pass) -> bool {return .Layers in p.gbuffer || .Transmission in p.gbuffer}
 
 @(private)
 Gbuffer_Layout :: enum u8 {Plain, Reflectance, Layers, Compact}
 
 @(private)
 gbuffer_layout :: proc "contextless" (p: ^Pass, sparse := false) -> Gbuffer_Layout {
-	if p.layered && !sparse {return .Compact if p.r.layers_format == .R32_Uint else .Layers}
-	return .Reflectance if p.reflectance else .Plain
+	if .Layers in p.gbuffer && !sparse {return .Compact if layers_format(p.gbuffer) == .R32_Uint else .Layers}
+	return .Reflectance if .Reflectance in p.gbuffer else .Plain
 }
 
 // The targets of the G-buffer a view draws to: the reflectance and the
@@ -250,7 +247,7 @@ gbuffer_layout :: proc "contextless" (p: ^Pass, sparse := false) -> Gbuffer_Layo
 gbuffer_targets :: proc(p: ^Pass, sparse := false) -> (targets: [8]rhi.Texture, count: int) {
 	t := p.t
 	targets = {t.albedo, t.normal, t.emission, t.motion, t.linear_depth, t.surface, t.layers, 0}
-	count = 7 if p.layered && !sparse else 6 if p.reflectance else 5
+	count = 7 if .Layers in p.gbuffer && !sparse else 6 if .Reflectance in p.gbuffer else 5
 	if p.r.frame_layout.instance_ids {targets[count] = t.instance; count += 1}
 	return
 }
@@ -358,7 +355,7 @@ rest_pass :: proc(p: ^Pass) {
 // can write layers too, all draws use the layer attachment.
 @(private)
 resolve_sparse :: proc "contextless" (p: ^Pass, nested: bool) -> bool {
-	return p.layered && !nested && !p.r.scene.active_layered_program
+	return .Layers in p.gbuffer && !nested && .Program_Layers not_in p.gbuffer
 }
 
 // The stage of the Surface programs of this view. When the rows alone
@@ -832,7 +829,13 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"scene tables")
     recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)
     if recorded_ok {
-        layers_prepare(r,switched)
+        if switched && .Layers not_in (gbuffer_needs(s,nil)+r.gbuffer_asked) {
+            for view in views_all(r) {
+                if view.targets.layers==0 {continue}
+                shared_target_release(r,view.targets.layers)
+                view.targets.layers=0
+            }
+        }
         if r.scene.programs_arrived {programs_ask(r)}
     }
     base.profile_end(zone)
@@ -1266,27 +1269,25 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
-	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
-	// A mode of inspection shows each pixel as the G-buffer and the lights give it.
-	p.subsurface &&= p.inspection.mode == .None && settings.subsurface
+	p.gbuffer = gbuffer_needs(s, &f)
+	if p.inspection.mode != .None || !settings.subsurface {p.gbuffer -= {.Subsurface}}
 	p.scattered = false
-	// What the surfaces of the Gbuffer stage of extensions need, wherever they are.
-	if stage_asked(r, .Gbuffer) {
-		p.layered ||= .Layers in r.gbuffer_asked
-		p.transmits ||= .Transmission in r.gbuffer_asked
-		p.reflectance ||= p.layered || p.transmits || .Reflectance in r.gbuffer_asked
-	}
-	if p.reflectance && !ensure_surface_target(r, t) {return false}
-	if p.layered && !ensure_layers_target(r, t) {return false}
-	if p.subsurface && !subsurface_targets(r, t) {return false}
+	if stage_asked(r, .Gbuffer) {p.gbuffer += r.gbuffer_asked}
+	// The Mask stage can add cameras after the parent has written its layers.
+	// Its children may need all four words of that same attachment.
+	if layers_format(p.gbuffer) == .R32_Uint && .Nested in p.plan.stages && stage_asked(r, .Mask) &&
+	   .Wide in gbuffer_needs(s, nil) {p.gbuffer += {.Wide}}
+	if .Reflectance in p.gbuffer && !ensure_surface_target(r, t) {return false}
+	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
+	if .Subsurface in p.gbuffer && !subsurface_targets(r, t) {return false}
 	p.decals = (p.draw && len(s.decals) > 0 || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
 	p.decal_emission = p.decals && (s.decal_emission || r.decal_emission_asked)
-	p.shade = .Direct in p.plan.stages && !p.plan.gi_given && !p.subsurface &&
+	p.shade = .Direct in p.plan.stages && !p.plan.gi_given && .Subsurface not_in p.gbuffer &&
 	          !view_inspected(p.inspection) && .Direct not_in p.plan.custom_uses && .Direct not_in r.node_uses
 	if !transient_targets(p) {return false}
 	if r.frame_layout.instance_ids && !ensure_instance_target(r, t) {return false}
 	if s.batch.hooked && !ensure_rest_target(r, t) {return false}
-	if p.reflectance {f.flags |= FRAME_FLAG_REFLECTANCE}
+	if .Reflectance in p.gbuffer {f.flags |= FRAME_FLAG_REFLECTANCE}
 	if s.batch.hooked {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
 	f.vertex_programs = batch_programs_ready(r, resolve_target(r, resolve_id(p, false), p.decals))
@@ -1716,20 +1717,16 @@ nested_frustum :: proc(frustum: [6]Vec4, nested: ^Nested_View) -> (carried: [6]V
 @(private)
 nested_targets :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
-	if p.nested_count == 0 || p.layered {return true}
-	reflectance, layered := p.reflectance, false
+	if p.nested_count == 0 || .Layers in p.gbuffer {return true}
+	original := p.gbuffer
+	f: Gpu_Frame
 	for &nested in p.nested[:p.nested_count] {
-		seen, seen_layered, seen_transmits, _ := reflectance_in_frustum(r, nested_frustum(p.frame.frustum, &nested))
-		reflectance ||= seen
-		layered ||= seen_layered
-		p.transmits ||= seen_transmits
-		if layered {break}
+		f.frustum = nested_frustum(p.frame.frustum, &nested)
+		f.layers = nested.layers & LAYERS_ALL if nested.layers & LAYERS_ALL != 0 else LAYERS_ALL
+		p.gbuffer += gbuffer_needs(&r.scene, &f) - {.Subsurface}
 	}
-	if layered {
-		if !ensure_layers_target(r, t) {return false}
-		p.layered = true
-	}
-	if !reflectance || p.reflectance {return true}
+	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
+	if .Reflectance not_in p.gbuffer || .Reflectance in original {return true}
 	if !ensure_surface_target(r, t) {return false}
 	rhi.cmd_timestamp(cmd, "nested view reflectance")
 	fill := rhi.Render_Pass_Desc{color_count = 1, name = "reflectance of the view", area = {t.width, t.height}}
@@ -1739,7 +1736,6 @@ nested_targets :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
 	rhi.cmd_draw(cmd, 3)
 	rhi.cmd_end_render_pass(cmd)
-	p.reflectance = true
 	p.frame.flags |= FRAME_FLAG_REFLECTANCE
 	(^Gpu_Frame)(p.constants.ptr).flags = p.frame.flags
 	return true
@@ -2045,7 +2041,7 @@ pass_direct_pixels :: proc(p: ^Pass) {
 		simple := classify && batch == 0
 		if simple {constants += {DIRECT_FILTER_COMP_UNLAYERED}}
 		// Shade has no scatter target. Only the split filter specializes this constant.
-		if !p.shade && (simple || !p.subsurface) {constants += {DIRECT_FILTER_COMP_UNSCATTERED}}
+		if !p.shade && (simple || .Subsurface not_in p.gbuffer) {constants += {DIRECT_FILTER_COMP_UNSCATTERED}}
 		offset := u32(DIRECT_TILES_SIMPLE if batch == 0 else DIRECT_TILES_LAYERED)
 		pixels.batch = offset if classify else 0
 		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Shade if p.shade else .Direct_Filter, constants, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL})^)
@@ -2061,7 +2057,7 @@ pass_direct_pixels :: proc(p: ^Pass) {
 			rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, p.gi)
 			rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.contact_back if p.gathered && pass_lets_through(p) else r.dummy_texture)
 		} else {
-			rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if p.subsurface else r.dummy_texture)
+			rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if .Subsurface in p.gbuffer else r.dummy_texture)
 		}
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
@@ -2073,7 +2069,7 @@ pass_direct_pixels :: proc(p: ^Pass) {
 			rhi.cmd_dispatch(cmd, groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE))
 		}
 	}
-	p.scattered = p.subsurface
+	p.scattered = .Subsurface in p.gbuffer
 }
 
 // Updates over PROBE_WARM_BUDGET probes that gather the light of a world shown
@@ -2191,7 +2187,7 @@ pass_composite :: proc(p: ^Pass) {
 		return
 	}
 	rhi.cmd_timestamp(cmd, "composite")
-	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if p.subsurface else {COMPOSITE_COMP_UNSCATTERED})
+	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if .Subsurface in p.gbuffer else {COMPOSITE_COMP_UNSCATTERED})
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
 	Params :: struct {gathered, scattered, scale, pad: u32}
 	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered), scale = max(t.contact_scale, 1)}
@@ -2202,12 +2198,12 @@ pass_composite :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, p.gi)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if p.subsurface else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if .Subsurface in p.gbuffer else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.motion)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.display)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.contact_back if p.gathered && pass_lets_through(p) else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-	if p.subsurface {pass_subsurface(p)}
+	if .Subsurface in p.gbuffer {pass_subsurface(p)}
 	p.shown = t.display
 	debug_views_pass(p)
 	if p.inspection.record != nil {stage_inspect(p)}

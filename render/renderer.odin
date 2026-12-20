@@ -833,8 +833,7 @@ Renderer :: struct {
 	extension_buffers: [EXTENSION_BUFFER_CAPACITY]Extension_Buffer, // of pass_buffer, by world
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
-	gbuffer_asked:   bit_set[Gbuffer_Target], // of frame_gbuffer_mesh for the next frame
-	layers_format:   rhi.Format, // shared by all views, promoted at most once within a world
+	gbuffer_asked:   Gbuffer_Needs, // of frame_gbuffer_mesh for the next frame
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
 	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
@@ -1980,15 +1979,16 @@ pipeline_unlisted :: proc(r: ^Renderer, target: ^rhi.Pipeline) {
 @(private)
 resolve_decals_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build) -> bool {
 	s := &r.scene
-	compact := layers_compact(r)
+	needs := gbuffer_needs(s, nil) + r.gbuffer_asked
+	compact := layers_format(needs) == .R32_Uint
 	pipelines_list(r, list)
 	for item in list.items[:list.count] {
 		#partial switch item.id {
 		case .Resolve_Plain:
-		case .Resolve:        if len(s.reflective) == 0 && len(s.batch.reflective) == 0 {continue}
-		case .Resolve_Layers:  if compact || !scene_layered(s) {continue}
+		case .Resolve:        if .Reflectance not_in needs {continue}
+		case .Resolve_Layers:  if compact || .Layers not_in needs {continue}
 		case .Resolve_Compact: if !compact {continue}
-		case .Resolve_Sparse: if s.active_layered_program || !scene_layered(s) {continue}
+		case .Resolve_Sparse: if .Program_Layers in needs || .Layers not_in needs {continue}
 		case:                 continue
 		}
 		target := pipeline_slot(r, item.id, .Any, {VIS_RESOLVE_FRAG_DECALS}) if item.target == &r.pipelines[item.id] else nil
@@ -2454,45 +2454,25 @@ ensure_surface_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	return target(r, nil, &t.surface, t.full_width, t.full_height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
 }
 
-// The ordinary rows' sparse shader requires RGBA32. With a program writer,
-// all opaque draws use one attachment, including extension and nested draws.
+// Only the ordinary rows can write layers as a sparse RGBA32 storage image.
+// An attachment also written by Surface programs can fit in a single word.
 @(private)
-layers_fit_word :: proc "contextless" (r: ^Renderer) -> bool {
-	return r.scene.active_layered_program && !r.scene.active_wide_layers && .Layers not_in r.gbuffer_asked
-}
-
-// A program arriving in a scene asks ahead for just the layout it will draw.
-@(private)
-layers_compact :: proc "contextless" (r: ^Renderer) -> bool {
-	return r.layers_format != .RGBA32_Uint && layers_fit_word(r)
-}
-
-// Once promoted, keep the larger layout through visibility and material changes.
-// All views share one decision before the first of them records any draws.
-@(private)
-layers_prepare :: proc(r: ^Renderer, switched: bool) {
-	if r.layers_format == .Undefined {return}
-	compact := layers_fit_word(r)
-	if !switched && (r.layers_format == .RGBA32_Uint || compact) {return}
-	if .Layers not_in r.gbuffer_asked && !scene_layered(&r.scene) {
-		if !switched {return}
-	} else if compact == (r.layers_format == .R32_Uint) {return}
-	for view in views_all(r) {
-		if view.targets.layers == 0 {continue}
-		shared_target_release(r, view.targets.layers)
-		view.targets.layers = 0
-	}
-	r.layers_format = .Undefined
+layers_format :: proc "contextless" (needs: Gbuffer_Needs) -> rhi.Format {
+	return .R32_Uint if {.Layers, .Program_Layers} <= needs && .Wide not_in needs else .RGBA32_Uint
 }
 
 @(private)
-ensure_layers_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	if r.layers_format == .Undefined {
-		r.layers_format = .R32_Uint if layers_fit_word(r) else .RGBA32_Uint
+ensure_layers_target :: proc(p: ^Pass) -> bool {
+	r, t := p.r, p.t
+	format := layers_format(p.gbuffer)
+	if t.layers != 0 {
+		if rhi.texture_desc(r.device, t.layers).format == format {return true}
+		shared_target_release(r, t.layers)
+		t.layers = 0
 	}
 	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
-	if r.layers_format == .RGBA32_Uint {usage += {.Storage}}
-	return target(r, nil, &t.layers, t.full_width, t.full_height, r.layers_format, usage, "material layers", shared = true)
+	if format == .RGBA32_Uint {usage += {.Storage}}
+	return target(r, nil, &t.layers, t.full_width, t.full_height, format, usage, "material layers", shared = true)
 }
 
 // A pipeline of the G-buffer with the target of the instance ids after its
@@ -2943,43 +2923,41 @@ upscale_jitter_phases :: proc "contextless" (width, output_width: u32) -> u32 {
 	return max(u32(8 * ratio * ratio), 1)
 }
 
-// Whether some instance of the scene has a material with layers: a ray may
-// hit it wherever it is.
+// The same camera layer, owner and fade test for ordinary and blended instances.
+// Viewmodels have no layer and use the box placed for their own camera.
 @(private)
-scene_layered :: proc(s: ^Scene_State) -> bool {
-	for entry in s.reflective {if entry.layered {return true}}
-	for entry in s.batch.reflective {if entry.layered {return true}}
-	return false
+instance_view_box :: proc(s: ^Scene_State, f: ^Gpu_Frame, index: u32) -> (box: mm.Aabb, draws: bool) {
+	inst := &s.instances[index]
+	if instance_values_fade(s, inst.material_values) >= 1 {return}
+	if inst.meta.x & INSTANCE_VIEWMODEL != 0 {return viewmodel_drawn(s, f, index)}
+	flags := inst.meta.w
+	layers := flags >> INSTANCE_LAYERS_SHIFT
+	owner := f.own & 0xff
+	own := owner != 0 && flags & INSTANCE_FLAG_OWNED != 0 && (flags >> INSTANCE_OWNER_SHIFT) & 3 == owner - 1
+	if layers & f.layers & LAYERS_ALL == 0 || own && (layers & (f.layers >> 16) != 0 || f.own >> 16 == 65535) {return}
+	return {inst.bounds_min.xyz, inst.bounds_max.xyz}, true
 }
 
+// A nil frame asks what to prewarm for the entire scene. The attachments of
+// a draw depend only on its visible writers. Ray hits keep the world tables.
 @(private)
-// Whether some instance in the frustum needs the reflectance target, whether
-// one needs the layers target too, and whether one has a subsurface.
-reflectance_in_frustum :: proc(r: ^Renderer, planes: [6]Vec4) -> (reflectance, layered, transmits, subsurface: bool) {
-	frustum := transmute(mm.Frustum)planes
-	known :: proc "contextless" (entry: Reflective_Instance, reflectance, layered, transmits, subsurface: bool) -> bool {
-		return reflectance && (layered || !entry.layered) && (transmits || !entry.transmits) && (subsurface || !entry.subsurface)
-	}
-	for entry in r.scene.reflective {
-		if known(entry, reflectance, layered, transmits, subsurface) {continue}
-		inst := &r.scene.instances[entry.instance]
-		if mm.frustum_overlaps_aabb(frustum, {inst.bounds_min.xyz, inst.bounds_max.xyz}) {
-			reflectance = true
-			layered ||= entry.layered
-			transmits ||= entry.transmits
-			subsurface ||= entry.subsurface
+gbuffer_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) {
+	for entry in s.reflective {
+		if entry.needs <= needs {continue}
+		if f != nil {
+			box, draws := instance_view_box(s, f, entry.instance)
+			if !draws || !mm.frustum_overlaps_aabb(transmute(mm.Frustum)f.frustum, box) {continue}
 		}
+		needs += entry.needs
 	}
-	for entry in r.scene.batch.reflective {
-		if known(entry, reflectance, layered, transmits, subsurface) {continue}
-		box := &r.scene.batch.boxes[entry.instance]
-		if mm.frustum_overlaps_aabb(frustum, box^) {
-			reflectance = true
-			layered ||= entry.layered
-			transmits ||= entry.transmits
-			subsurface ||= entry.subsurface
+	for entry in s.batch.reflective {
+		if entry.needs <= needs {continue}
+		if f != nil {
+			layers := s.batch.rows[entry.instance].meta.w >> INSTANCE_LAYERS_SHIFT
+			if layers & f.layers & LAYERS_ALL == 0 ||
+			   !mm.frustum_overlaps_aabb(transmute(mm.Frustum)f.frustum, s.batch.boxes[entry.instance]) {continue}
 		}
+		needs += entry.needs
 	}
 	return
 }
-

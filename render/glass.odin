@@ -153,16 +153,8 @@ glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
 	count := 0
 	for &entry, i in s.translucent {
 		inst := &s.instances[entry.instance]
-		flags := inst.meta.w
-		layers := flags >> INSTANCE_LAYERS_SHIFT
-		owner := frame.own & 0xff
-		own := owner != 0 && flags & INSTANCE_FLAG_OWNED != 0 &&
-		       (flags >> INSTANCE_OWNER_SHIFT) & 3 == owner - 1
-		// A viewmodel, in no layer, is of the view whose list has it.
-		box, listed := viewmodel_drawn(s, frame, entry.instance)
-		if (inst.meta.x & INSTANCE_VIEWMODEL != 0 ? !listed : layers & frame.layers & LAYERS_ALL == 0 ||
-		   own && (layers & (frame.layers >> 16) != 0 || frame.own >> 16 == 65535)) ||
-		   instance_values_fade(s, inst.material_values) >= 1 {continue}
+		box, draws := instance_view_box(s, frame, entry.instance)
+		if !draws {continue}
 		visible := mm.frustum_overlaps_aabb(frustum, box)
 		if entry.medium != 0 && (visible || r.solid_top_count > 0) {
 			glass_medium(p, &entry, box, frame.camera_position.xyz, visible, &smallest)

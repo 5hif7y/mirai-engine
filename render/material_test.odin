@@ -1194,7 +1194,7 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	for pair, i in ([5][2]Material_Desc{{a, a}, {bare, b}, {b, bare}, {coated_program, a}, {bare, b}}) {
 		if !testing.expect(t, materials_set(r, {pair[0], pair[1]}), r.error) {return}
 		frames(t, &f, camera, 2)
-		testing.expect_value(t, r.scene.active_layered_program, i == 3)
+		testing.expect_value(t, .Program_Layers in gbuffer_needs(&r.scene, nil), i == 3)
 		testing.expect_value(t, r.scene.active_opaque_count > 0, i != 0)
 		if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, payload[:])), rhi.device_error(f.device)) {return}
 		if !testing.expect(t, rhi.texture_read(f.device, r.targets.normal, mem.slice_data_cast([]u8, normal[:])), rhi.device_error(f.device)) {return}
@@ -1249,13 +1249,14 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	if !testing.expect(t, wide != 0 && rhi.texture_desc(f.device, wide).format == .RGBA32_Uint) {return}
 	if !testing.expect(t, materials_set(r, {sheet, sheet}), r.error) {return}
 	frames(t, &f, camera, 2)
-	testing.expect(t, r.targets.layers == wide)
+	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.layers).format, rhi.Format.R32_Uint)
 	testing.expect(t, read_reflectance(t, f.device, r, r.targets.surface, pixel) == f0)
-	if !testing.expect(t, rhi.texture_read(f.device, wide, mem.slice_data_cast([]u8, payload[:])), rhi.device_error(f.device)) {return}
-	wrong := 0
-	for v, i in payload {if v[0] != compact[i] {wrong += 1}}
-	testing.expect_value(t, wrong, 0)
-	// Both views of a size release their shared texture before recording either one.
+	if rhi.texture_desc(f.device, r.targets.layers).format == .R32_Uint {
+		restored: [Side * Side]u32
+		if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, restored[:])), rhi.device_error(f.device)) {return}
+		testing.expect(t, compact == restored, "the same sheet returns to the same single word per pixel")
+	}
+	// Views with matching layouts still share the attachment.
 	scene_world(r, 5, true)
 	views := [2]Frame_View{
 		{camera = camera, rect = {0, 0, Side / 2, Side}},
@@ -1267,6 +1268,22 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 		layers := r.views[0].targets.layers
 		if !testing.expect(t, layers != 0 && r.views[1].targets.layers == layers) {return}
 		testing.expect_value(t, rhi.texture_desc(f.device, layers).format, expected)
+	}
+	// Cameras of the same size see different writers. The coat at x=100
+	// must not widen the sheet, even when its view records first.
+	other := scale_matrix(3)
+	other[0,3] = 100
+	if !testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = mesh, transform = scale_matrix(3), material = 1, tint = {1, 1, 1}},
+		{object_id = 2, mesh = mesh, transform = other, material = 2, tint = {1, 1, 1}},
+	}, nil, {}, {}), r.error) {return}
+	for k in 0 ..< 2 {
+		views[k].camera, views[1-k].camera = camera, away
+		if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
+		for view, i in r.views[:2] {
+			expected := rhi.Format.R32_Uint if i == k else rhi.Format.RGBA32_Uint
+			testing.expect_value(t, rhi.texture_desc(f.device, view.targets.layers).format, expected)
+		}
 	}
 	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
 }
@@ -2191,8 +2208,8 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
     testing.expect_value(t,len(r.scene.reflective),1)
     camera_needs_reflectance :: proc(r:^Renderer,camera:Camera)->bool {
         view,proj,_:=camera_matrices(camera,1)
-        reflectance,_,_,_:=reflectance_in_frustum(r,transmute([6]Vec4)mm.frustum_from_matrix(proj*view))
-        return reflectance
+        frame:=Gpu_Frame{frustum=transmute([6]Vec4)mm.frustum_from_matrix(proj*view),layers=LAYERS_ALL}
+        return .Reflectance in gbuffer_needs(&r.scene,&frame)
     }
     testing.expect(t,!camera_needs_reflectance(r,OVERHEAD),"An off-camera reflective surface uses the plain G-buffer")
     frames(t, &f,OVERHEAD,2)
@@ -2239,7 +2256,7 @@ material_gbuffer_stage_surfaces_ask_for_their_targets :: proc(t:^testing.T) {
     mesh:=ground_quad(r)
     scene_given(r,{{object_id=1,mesh=mesh,transform=scale_matrix(4),material=1,tint={1,1,1}}},nil,{direction={0,1,0},color={1,1,1},illuminance=math.PI,enabled=true,indirect=1,scattering=1},{})
     Seen :: struct {reflectance,layered:bool}
-    record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={s.pass.reflectance,s.pass.layered}}
+    record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={.Reflectance in s.pass.gbuffer,.Layers in s.pass.gbuffer}}
     drawn :: proc(t:^testing.T,f:^Fixture,mesh:Mesh_Handle,material:Material_Handle) -> (seen:Seen) {
         r:=f.renderer
         testing.expect(t,frame_node(r,{stage=.Gbuffer,name="record",record=record,user=rawptr(&seen)}))

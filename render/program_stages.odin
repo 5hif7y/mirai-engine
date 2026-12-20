@@ -228,7 +228,7 @@ programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.programs_arrived = false
 	if !r.pipelines_async || r.ui_only {return}
-	compact := layers_compact(r)
+	compact := layers_format(gbuffer_needs(s, nil) + r.gbuffer_asked) == .R32_Uint
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
 		ids, count := row_stages(row, compact)

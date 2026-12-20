@@ -85,12 +85,16 @@ Instance_Desc :: struct {
 	kind: Draw_Kind,           // what it is, for the counts of the frames
 }
 
+// Aggregate once over the opaque slots, then union the sets the camera sees.
+// A program writing layers requires an attachment. A coat, fuzz or anisotropy
+// uses words beyond the first one of gbuffer_layers_pack.
+Gbuffer_Need :: enum u8 {Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide}
+Gbuffer_Needs :: bit_set[Gbuffer_Need;u8]
+
 // An instance whose materials need more of the G-buffer than base color and metallic.
 Reflective_Instance :: struct {
 	instance: u32,
-	layered:  bool, // some of its materials have layers (asset.Material_Layers) the reflectance target cannot hold: the layers target too
-	transmits: bool, // some has a diffuse transmission, which the reflectance target holds without the layers target (gbuffer.slang)
-	subsurface: bool, // and one has a subsurface: the subsurface passes too (subsurface.odin)
+	needs:    Gbuffer_Needs,
 }
 
 // Rendered copies retain the source object id without sharing its motion history.
@@ -470,8 +474,6 @@ Scene_State :: struct {
 	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
 	active_gi_programs:     [POINTS_PROGRAM_WORDS]u64, // subset of active_opaque_programs that override diffuse/emissive GI output
 	active_opaque_count:    u32,
-	active_layered_program: bool, // an opaque Surface program can write the layers target
-	active_wide_layers:     bool, // an opaque row needs more than one word of layers
 	active_gi_count:        u32,
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
@@ -1052,7 +1054,7 @@ instances_classify :: proc(s: ^Scene_State) {
 		a.translucent.instance, a.translucent.mesh = u32(i), inst.meta.x & INSTANCE_MESH_MASK
 		flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
 		word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
-		if a.reflectance && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.reflective, Reflective_Instance{u32(i), a.layered, a.transmits, a.subsurface})}
+		if a.needs != {} && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.reflective, Reflective_Instance{u32(i), a.needs})}
 		mask_flags := tlas_mask_flags(ray_class(word, flags), a.tested, mesh.tested)
 		if flags != inst.meta.w || word != inst.meta.x || a.tested != inst.tested || mask_flags != s.hw_instances[i].mask_flags {
 			before := inst
@@ -1125,8 +1127,6 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 	s.active_opaque_programs = {}
 	s.active_gi_programs = {}
 	s.active_opaque_count = 0
-	s.active_layered_program = false
-	s.active_wide_layers = false
 	s.active_gi_count = 0
 	s.active_programs_dirty = false
 	if s.programmed_rows == 0 {return}
@@ -1142,12 +1142,9 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 			if int(row) >= len(s.materials) {continue}
 			values := instance_material(s, inst.material_values, row)
 			if alpha_apart(values.alpha_mode) {continue}
-			lit := transmute(asset.Material_Layers)values.layers - {.Unlit}
-			s.active_wide_layers ||= lit - {.Diffuse_Transmission, .Subsurface, .Stylized} != {}
 			pid := values.program_id
 			if pid == 0 || pid >= POINTS_PROGRAM_CAPACITY {continue}
 			if program_bit_set(&s.active_opaque_programs, pid) {s.active_opaque_count += 1}
-			s.active_layered_program ||= lit != {}
 			held := &s.materials[row]
 			if pid != held.program_id || held.volume.flags & abi.MATERIAL_PROGRAM_GI != 0 {
 				if program_bit_set(&s.active_gi_programs, pid) {s.active_gi_count += 1}
@@ -1183,7 +1180,8 @@ tlas_refs_classify :: proc(s: ^Scene_State) {
 @(private)
 Instance_Alpha :: struct {
 	tested, decals: u32,
-	blended, glass, reflectance, layered, transmits, subsurface: bool,
+	blended, glass: bool,
+	needs: Gbuffer_Needs,
 	translucent: Translucent,
 }
 
@@ -1214,7 +1212,6 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             // A specular factor of 0 reflects nothing, which the normal target holds without the reflectance target (GBUFFER_SPECULAR_NONE).
             departs:=programmed || values.specular_factor!=0 && (values.specular_color!=defaults.specular_color || values.specular_factor!=defaults.specular_factor || values.ior!=defaults.ior ||
                 values.textures[.Specular]!=GPU_NONE || values.textures[.Specular_Color]!=GPU_NONE)
-            if !asset.alpha_blended(m) && !decal && departs {a.reflectance=true}
             lit:=transmute(asset.Material_Layers)values.layers-{.Unlit}
             if asset.alpha_blended(m) {
                 if !blended_seen {
@@ -1246,17 +1243,18 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             } else if decal {
                 a.decals |= 1 << u32(k)
             } else {
-                a.layered ||= lit - {.Diffuse_Transmission} != {} || departs && .Diffuse_Transmission in lit
-                a.transmits ||= .Diffuse_Transmission in lit
-                a.subsurface ||= .Subsurface in lit
+                if departs || lit!={} {a.needs+={.Reflectance}}
+                if lit-{.Diffuse_Transmission}!={} || departs && .Diffuse_Transmission in lit {a.needs+={.Layers}}
+                if .Diffuse_Transmission in lit {a.needs+={.Transmission}}
+                if .Subsurface in lit {a.needs+={.Subsurface}}
+                if lit!={} && values.program_id!=0 && values.program_id<POINTS_PROGRAM_CAPACITY {a.needs+={.Program_Layers}}
+                if lit-{.Diffuse_Transmission,.Subsurface,.Stylized}!={} {a.needs+={.Wide}}
             }
         }
         if m != .Opaque || faded {a.tested |= 1 << u32(k)}
         a.blended ||= asset.alpha_blended(m)
         a.glass &&= asset.alpha_blended(m) || m == .Decal
     }
-    // The layers of a material reach the G-buffer with its reflectance.
-    a.reflectance ||= a.layered || a.transmits
     return
 }
 
@@ -2633,7 +2631,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		flags |= alpha_flags(a)
 		s.instances[index].meta.x |= instance_word_flags(a)
 		s.instances[index].meta.w, s.instances[index].tested = flags, a.tested
-		if a.reflectance && !hidden {append(&s.reflective, Reflective_Instance{index, a.layered, a.transmits, a.subsurface})}
+		if a.needs != {} && !hidden {append(&s.reflective, Reflective_Instance{index, a.needs})}
 		if a.blended && !hidden {
 			append(&s.translucent, a.translucent)
 			s.glass_arrived ||= a.translucent.glass

@@ -943,7 +943,7 @@ the_values_of_an_instance_cost_words_of_the_pool_and_no_material_row :: proc(t:^
     coat:=rough
     coat.coat.weight=1
     testing.expect(t,len(s.reflective)==0 && scene_tint(r,{7},{{1,1,1}},{{}},{held(r,coat)}))
-    testing.expect(t,len(s.reflective)==1 && s.reflective[0].instance==u32(7) && s.reflective[0].layered && len(s.materials)==rows)
+    testing.expect(t,len(s.reflective)==1 && s.reflective[0].instance==u32(7) && .Layers in s.reflective[0].needs && len(s.materials)==rows)
     // A fade given in place blends no row that is not blended: the raster
     // leaves its pixels out, and rays and the maps of the shadows test every
     // triangle of it.
@@ -1215,7 +1215,38 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
-		testing.expectf(t, a.reflectance == c.reflectance && a.layered == c.layered && a.transmits == c.transmits,
-			"%s: reflectance %v layered %v transmits %v", c.name, a.reflectance, a.layered, a.transmits)
+		testing.expectf(t, (.Reflectance in a.needs) == c.reflectance && (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
+			"%s: G-buffer needs %v", c.name, a.needs)
 	}
+}
+
+@(test)
+gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^testing.T) {
+	s := new(Scene_State)
+	defer free(s)
+	defer delete(s.instances)
+	defer delete(s.reflective)
+	defer delete(s.batch.rows)
+	defer delete(s.batch.boxes)
+	defer delete(s.batch.reflective)
+	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers}
+	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide}
+	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
+	append(&s.reflective, Reflective_Instance{0, sheet})
+	append(&s.batch.rows, Gpu_Instance{meta = {0, 0, 0, 2 << INSTANCE_LAYERS_SHIFT}})
+	append(&s.batch.boxes, mm.Aabb{})
+	append(&s.batch.reflective, Reflective_Instance{0, coat})
+	for c in ([]struct{layers, own: u32, expected: Gbuffer_Needs, sparse: bool}{
+		{1, 0, sheet, false}, {2, 0, coat, true}, {3, 0, sheet + coat, false}, {4, 0, {}, false},
+		{3 | 1 << 16, 1, coat, true}, {3 | 1 << 16, 2, sheet + coat, false},
+		{3, 1 | 65535 << 16, coat, true},
+	}) {
+		f := Gpu_Frame{layers = c.layers, own = c.own}
+		p := Pass{gbuffer = gbuffer_needs(s, &f)}
+		testing.expect_value(t, p.gbuffer, c.expected)
+		testing.expect_value(t, resolve_sparse(&p, false), c.sparse)
+		testing.expect(t, !resolve_sparse(&p, true))
+		testing.expect_value(t, gbuffer_layout(&p) == .Compact, c.expected == sheet)
+	}
+	testing.expect_value(t, gbuffer_needs(s, nil), sheet + coat)
 }

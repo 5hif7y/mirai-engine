@@ -384,25 +384,17 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 	return
 }
 
-// The targets of the G-buffer a view has only while a surface needs them:
-// what it reflects other than the default dielectric, and the layers of its
-// material; a thin diffuse transmission the reflectance target holds, which
-// the passes after the G-buffer light (Transmission).
-@(private)
-Gbuffer_Target :: enum u8 {Reflectance, Layers, Transmission}
-
 // Tells the next frame that its Gbuffer stage draws surfaces of a mesh of the
 // scene with a material (0: those of the mesh), wherever they are: every view
 // draws its G-buffer with the targets they need. Ask in each frame that draws
 // them.
 frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_Handle) {
 	s := &r.scene
-	if int(mesh) >= len(s.meshes) || {.Reflectance, .Layers} <= r.gbuffer_asked {return}
+	if int(mesh) >= len(s.meshes) {return}
 	row := u32(material) if material != 0 && int(material) < len(s.materials) else GPU_NONE
 	a := instance_alpha(s, s.meshes[mesh], row)
-	if a.reflectance {r.gbuffer_asked += {.Reflectance}}
-	if a.layered {r.gbuffer_asked += {.Layers}}
-	if a.transmits {r.gbuffer_asked += {.Transmission}}
+	r.gbuffer_asked += a.needs & {.Reflectance, .Layers, .Transmission}
+	if .Layers in a.needs {r.gbuffer_asked += {.Wide}}
 }
 
 // The lights an extension writes on the GPU, at most DYNAMIC_LIGHTS_MAX of a
@@ -1077,7 +1069,7 @@ pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragme
 	case .Reflectance:
 	case .Plain:  desc.fragment, desc.color_count = &r.shader_codes[.Gbuffer_Plain_Frag], 5
 	case .Layers, .Compact:
-		desc.fragment, desc.color_formats[6], desc.color_count = &r.shader_codes[.Gbuffer_Layers_Frag], r.layers_format, 7
+		desc.fragment, desc.color_formats[6], desc.color_count = &r.shader_codes[.Gbuffer_Layers_Frag], layers_format(p.gbuffer), 7
 	}
 	if fragment != "" {
 		suffixes := [Gbuffer_Layout]string{.Plain = "_plain", .Reflectance = "", .Layers = "_layers", .Compact = "_layers"}

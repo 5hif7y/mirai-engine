@@ -159,3 +159,35 @@ the_lines_of_a_program_name_its_addresses :: proc(t:^testing.T) {
         dwarf_lines_destroy(&some)
     }
 }
+
+// A sequence of code the linker discarded starts at address 0 (or at a
+// tombstone): its rows are left out, not given to the first bytes of a module.
+@(test)
+a_discarded_sequence_names_nothing :: proc(t:^testing.T) {
+    header:[dynamic]u8
+    defer delete(header)
+    append(&header,1,1,1,0xFB,14,13, 0,1,1,1,1,0,0,0,1,0,0,1)
+    append(&header,0) // no folder
+    append(&header,..transmute([]u8)string("a.c\x00"))
+    append(&header,0,0,0, 0)
+    program:[dynamic]u8
+    defer delete(program)
+    for start in ([]u64{0,0xFFFFFFFFFFFFFFFF,0x1000}) {
+        append(&program,0,9,2)
+        for i in 0..<8 {append(&program,u8(start>>(8*uint(i))))}
+        append(&program,3,4, 1, 2,0x20, 0,1,1) // line 5, copy, 0x20 bytes, end
+    }
+    unit:[dynamic]u8
+    defer delete(unit)
+    rest:=2+4+len(header)+len(program)
+    append(&unit,u8(rest),u8(rest>>8),0,0, 4,0, u8(len(header)),0,0,0)
+    append(&unit,..header[:])
+    append(&unit,..program[:])
+    lines,ok:=dwarf_lines_read({line=unit[:]})
+    defer dwarf_lines_destroy(&lines)
+    testing.expect(t,ok)
+    _,_,at_zero:=dwarf_line_of(&lines,0x10)
+    testing.expect(t,!at_zero,"no line at the start of a module from a discarded sequence")
+    file,line,found:=dwarf_line_of(&lines,0x1010)
+    testing.expect(t,found && file=="a.c" && line==5)
+}

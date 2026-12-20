@@ -306,7 +306,8 @@ _sampler_symbol :: proc(s:^Sampler_Symbols,address:uintptr,returned:bool,allocat
     line.SizeOfStruct=size_of(line)
     displacement:win32.DWORD
     if s.opened && win32.SymGetLineFromAddrW64(process,at,&displacement,&line) && win32.SymFromAddrW(process,at,nil,info) {
-        symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:info.NameLen],allocator)
+        // NameLen is the whole name's, which may be longer than the room asked for.
+        symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:min(info.NameLen,info.MaxNameLen-1)],allocator)
         file:=([^]u16)(line.FileName)
         length:=0
         for file[length]!=0 {length+=1}

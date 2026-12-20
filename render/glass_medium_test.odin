@@ -167,7 +167,8 @@ glass_only_stores_private_depth_when_the_peel_can_restart :: proc(t: ^testing.T)
 		p.draw_cursor = c.records
 		depth := glass_depth_attachment(&p)
 		testing.expect_value(t, depth.texture, targets.glass_zbuffer)
-		testing.expect_value(t, depth.load, rhi.Load_Op.Load)
+		testing.expect_value(t, depth.load, rhi.Load_Op.Clear)
+		testing.expect_value(t, depth.clear, f32(0))
 		testing.expect_value(t, depth.store, c.store)
 	}
 }

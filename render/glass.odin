@@ -326,7 +326,7 @@ translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: ^rhi.Pipe
 @(private)
 glass_depth_attachment :: proc "contextless" (p: ^Pass) -> rhi.Depth_Attachment {
 	UNSPLIT :: rhi.MAX_RENDER_PASS_COMMANDS / RUN_COMMANDS - asset.MESH_MAX_SLOTS - 1
-	return {texture = p.t.glass_zbuffer, load = .Load, store = .Dont_Care if p.draw_cursor <= UNSPLIT else .Store}
+	return {texture = p.t.glass_zbuffer, load = .Clear, store = .Dont_Care if p.draw_cursor <= UNSPLIT else .Store}
 }
 
 // Split between complete instances so the command count stays within the pass bound.
@@ -379,8 +379,6 @@ glass_layers :: proc(p: ^Pass) {
 		for target, i in ([7]rhi.Texture{layer.albedo, layer.normal, layer.emission, layer.ids, layer.depth, layer.surface, layer.layers}) {
 			if i < int(pass.color_count) {pass.colors[i] = {texture = target, load = .Clear, store = .Store}}
 		}
-		// From the depth of the opaque scene: what it hides fails the test before its fragment runs.
-		rhi.cmd_copy_texture(cmd, t.depth, t.glass_zbuffer)
 		pass.depth = glass_depth_attachment(p)
 		Params :: struct {peeled, medium, can_exit, pad: u32, cuts: Solid_Cuts}
 		params := Params{peeled = u32(k), medium = p.glass_medium, can_exit = u32(glass_can_exit(p)), cuts = p.glass_cuts}
@@ -388,6 +386,7 @@ glass_layers :: proc(p: ^Pass) {
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, nearer)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.depth)
 		textures_feedback_bind(r, cmd)
 		glass_raster(p, &pass, target)
 	}

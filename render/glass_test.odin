@@ -1025,6 +1025,11 @@ glass_behind_a_wall_shows_the_frame_the_wall_goes :: proc(t: ^testing.T) {
 	settled := shown(t, &f, above, {0, 1, 0}, 3)
 	testing.expectf(t, first.g < 0.6 * first.r && abs(first.r - settled.r) < 0.02 && abs(first.g - settled.g) < 0.02, "the glass is there in the first frame without the wall: %v, then %v", first, settled)
 	testing.expectf(t, pane_indices(&f) > 0, "without the wall the pane is drawn")
+	// A tie in reverse Z must stay with the opaque surface.
+	wall.transform = pane.transform
+	scene_given(r, {floor, pane, wall}, nil, SUN, {})
+	flush := shown(t, &f, above, {0, 1, 0}, 1)
+	testing.expectf(t, abs(flush.r - flush.g) < 0.01 && flush.r > 0.5, "the pane lies flush with the wall: %v", flush)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

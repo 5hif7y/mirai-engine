@@ -43,8 +43,10 @@ omit or interleave stages.
    glass is visible).
 9. **overlay:** Up to 4 Surface materials/instance over opaque/masked (depth-equal, no write, out
    of BVH/TLAS).
-10. **translucent:** Peels the nearest layers of glass and lit blends; draws additive blends and
-    overflow (past the layers) back-to-front (additive feeds `Targets.reactive`). The first
+10. **translucent:** Each glass or lit blend peel clears private reverse Z. Its fragment
+    rejects a depth at or behind opaque D32 before texture feedback. Only a split peel
+    stores and reloads private Z. Additive blends and overflow draw back-to-front past
+    the layers. Additive draws feed `Targets.reactive`. The first
     forward pass clears Composition independently of Reactive. Without draws only an explicit
     custom reader needs a clear. Temporal passes ignore retained coverage from earlier frames.
 11. After rear `Blend`, shade [glass](materials.md#glass) layers back-to-front. Run front

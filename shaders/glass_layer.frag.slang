@@ -23,6 +23,7 @@ struct Params_Block { uint peeled; uint medium; uint can_exit; uint pad; Solid_C
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> nearer_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0); // the layer before this one
+[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> opaque_z : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 
 struct Stage_Output {
     [[vk::location(0)]] float4 out_albedo : SV_Target0;
@@ -40,9 +41,10 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Stage_Output output;
     input = raster_facing(input, front_facing);
     int2 p = int2(pixel_position.xy);
+    // Strict reverse-Z against the original D32 before material feedback.
+    // The private depth attachment selects the nearest survivor of this peel.
+    if (!(pixel_position.z > opaque_z.Load(int3(p, 0)).r)) discard;
     float depth = fragment_depth(input);
-    // Texture feedback has side effects. With discard in the peel, drivers may
-    // defer the hardware depth test until after the whole surface program.
     float opaque = g_depth.Load(int3(p, 0)).r;
     if (behind_layer(depth, depth_distance(opaque))) discard;
     if (params.peeled != 0u && !behind_layer(depth, nearer_depth.Load(int3(p, 0)).r)) discard;

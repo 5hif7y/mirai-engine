@@ -103,8 +103,6 @@ profile_read_since_drains_each_zone_once_and_counts_what_was_lost :: proc(t:^tes
     testing.expect_value(t,next,u64(7))
 }
 
-// A thread looks its ring up once, and finds it again when it records into
-// another Profile or its ring is bound to another thread.
 @(test)
 an_allocation_finds_the_ring_of_its_thread_in_each_profile :: proc(t:^testing.T) {
     when !PROFILE_COMPILED {return}
@@ -114,16 +112,16 @@ an_allocation_finds_the_ring_of_its_thread_in_each_profile :: proc(t:^testing.T)
     id:=sync.current_thread_id()
     a.thread_ids[2],b.thread_ids[0]=id,id
     in_a,in_b:=profile_begin(&a,2,"a"),profile_begin(&b,0,"b")
-    for _ in 0..<3 {profile_allocation(&a,5);profile_allocation(&b,7)}
+    for _ in 0..<3 {profile_allocation(&a,5,2);profile_allocation(&b,7,2)}
     testing.expect(t,a.threads[2].own.allocated_bytes==15 && b.threads[0].own.allocated_bytes==21)
-    // Bound elsewhere, the ring found last is not this thread's any more.
+    // The original hint is stale after rebinding.
     a.thread_ids[2],a.thread_ids[1]=0,id
     moved:=profile_begin(&a,1,"moved")
-    profile_allocation(&a,11)
+    profile_allocation(&a,11,2)
     testing.expect(t,a.threads[1].own.allocated_bytes==11 && a.threads[2].own.allocated_bytes==15)
     // Unbound, nothing is counted.
     a.thread_ids[1]=0
-    profile_allocation(&a,13)
+    profile_allocation(&a,13,-1)
     testing.expect(t,a.threads[1].own.allocated_bytes==11)
     profile_end(moved);profile_end(in_b);profile_end(in_a)
 }

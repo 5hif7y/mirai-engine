@@ -101,10 +101,21 @@ profile_set_enabled :: proc "contextless" (p:^Profile,enabled:bool) {
 profile_frame :: proc "contextless" (p:^Profile) {
     intrinsics.atomic_add_explicit(&p.frame,1,.Relaxed)
 }
-// Forgets the recorded zones. No zone may be open.
+// Forgets the recorded zones. No zone may be open. A reader copying a ring
+// holds its lock, so it sees the ring before or after, never half of it.
 profile_clear :: proc "contextless" (p:^Profile) {
-    for &thread in p.threads {thread.written=0;thread.depth=0;thread.own={}}
+    for &thread in p.threads {
+        sync.atomic_mutex_lock(&thread.ring)
+        thread.written=0;thread.depth=0;thread.own={}
+        sync.atomic_mutex_unlock(&thread.ring)
+    }
 }
+
+// The ring the calling thread found last, and in which Profile: a thread
+// records into one Profile, so it looks its ring up once instead of at
+// every allocation. thread_ids checks it is still bound to that thread.
+@(thread_local,private="file")
+profile_ring_found:struct {profile:uintptr,index:int} // profile: compared, never followed
 
 // Called by a measured allocator. A foreign thread has no ring, even when it
 // uses the same allocator as a thread with an open zone.
@@ -112,14 +123,19 @@ profile_allocation :: proc "contextless" (p:^Profile,size:u64) {
     when PROFILE_COMPILED {
         if p==nil || !intrinsics.atomic_load_explicit(&p.enabled,.Relaxed) {return}
         id:=sync.current_thread_id()
-        for bound,i in p.thread_ids {
-            if bound!=id {continue}
-            state:=&p.threads[i]
-            if state.depth!=0 {
-                state.own.allocations+=1
-                state.own.allocated_bytes+=size
+        i:=profile_ring_found.index
+        if profile_ring_found.profile!=uintptr(p) || i>=len(p.thread_ids) || p.thread_ids[i]!=id {
+            i=-1
+            for bound,k in p.thread_ids {
+                if bound==id {i=k;break}
             }
-            return
+            if i<0 {return}
+            profile_ring_found={uintptr(p),i}
+        }
+        state:=&p.threads[i]
+        if state.depth!=0 {
+            state.own.allocations+=1
+            state.own.allocated_bytes+=size
         }
     }
 }

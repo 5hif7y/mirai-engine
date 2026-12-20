@@ -104,13 +104,15 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
   threads costs time (`stopped_us` per sample says how much): compare sampled captures only with
   sampled ones. A capture begun before a reload of the code is refused: its addresses may name
-  other code now.
+  other code now. Each function has its `module`, and its `file` and `line` are where it begins;
+  `threads` gives the samples of each thread, whose number `thread` takes besides main and workers;
+  `clock` says whether they count CPU time (Linux) or wall time (Windows).
 - **`profile.instructions`:** for one `function` of `profile.samples`, its code decoded (`std/x86`)
   with the self samples that stopped at each instruction and its line; `top` keeps the hottest in
   the order of the code. A function the compiler split (a cold part moved away) comes in
   `pieces`, each instruction with its `piece` and `offset` in it. `outside` counts samples between
   instruction starts (none expected) or in code without unwind data. It refuses a capture begun
-  before a reload of the code, as `profile.samples` does.
+  before a reload of the code, as `profile.samples` does. `lines` sums its samples by line of the source.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

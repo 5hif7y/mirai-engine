@@ -317,6 +317,12 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect_value(t,jobs.samples,2)
     workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
     testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    // A thread by its number, which threads lists with its samples.
+    testing.expect(t,len(all.threads)==2 && all.threads[0]=={0,3} && all.threads[1]=={1,1})
+    one_thread,_:=profile_samples_out(&c,"","1",16,symbolize)
+    testing.expect(t,one_thread.samples==1 && one_thread.functions[0].name=="job_fn")
+    _,error=profile_samples_out(&c,"","-1",16,symbolize)
+    testing.expect(t,error!="")
     _,error=profile_samples_out(&c,"nope","",16,symbolize)
     testing.expect(t,error!="")
     one,_:=profile_samples_out(&c,"","",1,symbolize)
@@ -375,6 +381,8 @@ the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
         testing.expect_value(t,instruction.line,offsets[i]+10)
     }
     testing.expect_value(t,out.instructions[2].share,profile_ms(0.5))
+    // By line: lines 14 and 17 (add and pop), the add's twice.
+    testing.expect(t,len(out.lines)==2 && out.lines[0]=={14,2,profile_ms(0.5)} && out.lines[1].line==17 && out.lines[1].samples==1)
     hot,_:=profile_instructions_out(&c,"f","","",1,symbolize,code_of)
     testing.expect(t,len(hot.instructions)==1 && hot.instructions[0].text=="add eax, 0x1","top keeps the hottest")
     _,error=profile_instructions_out(&c,"caller","","",0,symbolize,code_of)

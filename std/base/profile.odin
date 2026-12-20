@@ -111,26 +111,20 @@ profile_clear :: proc "contextless" (p:^Profile) {
     }
 }
 
-// The ring the calling thread found last, and in which Profile: a thread
-// records into one Profile, so it looks its ring up once instead of at
-// every allocation. thread_ids checks it is still bound to that thread.
-@(thread_local,private="file")
-profile_ring_found:struct {profile:uintptr,index:int} // profile: compared, never followed
-
 // Called by a measured allocator. A foreign thread has no ring, even when it
 // uses the same allocator as a thread with an open zone.
-profile_allocation :: proc "contextless" (p:^Profile,size:u64) {
+// A borrowed allocator or a changed context may carry another worker index.
+profile_allocation :: proc "contextless" (p:^Profile,size:u64,hint:=0) {
     when PROFILE_COMPILED {
         if p==nil || !intrinsics.atomic_load_explicit(&p.enabled,.Relaxed) {return}
         id:=sync.current_thread_id()
-        i:=profile_ring_found.index
-        if profile_ring_found.profile!=uintptr(p) || i>=len(p.thread_ids) || p.thread_ids[i]!=id {
+        i:=hint
+        if i<0 || i>=len(p.thread_ids) || p.thread_ids[i]!=id {
             i=-1
             for bound,k in p.thread_ids {
                 if bound==id {i=k;break}
             }
             if i<0 {return}
-            profile_ring_found={uintptr(p),i}
         }
         state:=&p.threads[i]
         if state.depth!=0 {

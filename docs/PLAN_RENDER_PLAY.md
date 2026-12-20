@@ -61,7 +61,9 @@ After approaching the dock, the pilot follows elapsed time at about 8 m/s. A pri
 measurement patch records elapsed intervals, simulation ticks and retired GPU frame IDs.
 The base is 05d19a7e0 with the same whole-frame clock. Each build uses fresh project
 outputs, hardware rays, TAA, Medium and fixed 965×603 into 1440×900. Neither enables
-frame generation or waits for presentation. Each comparison uses equal time at the end
+frame generation or waits for presentation. Setting MIRAI_GPU_INDEX to 35 selects Medium
+on both machines. This overrides the quality class on the RTX. The player ignores local
+preferences and fixes render scale. Each comparison uses equal time at the end
 of the runs, so a faster build contributes more frames. Times are in milliseconds.
 
 | Device, tail | Revision | Frames | FPS | GPU mean | Wall p95 | Wall p99 | Wall over 16.67 | Longest burst |
@@ -161,6 +163,33 @@ bytes and 3,793 instructions. The corresponding earlier simple variant in 97a98e
 registers to 81 and from 1,215 to 1,206 instructions with zero spill in either version.
 The two shade variants still used 96 temporary registers and spilled 96 and 192 bytes.
 The trace establishes compiled resource use. It does not measure live occupancy.
+
+At 25d42157d the resolve reads each corner's previous local position with its current
+vertex. It retains the mesh attributes, world position, rest position and previous local
+position until the barycentric weights are available. Previous transforms and wind still
+apply per corner. Position-only draws need no previous pose. This changes neither the
+material representation nor the shader variants.
+
+| Active Metal variant at the helm | Temporary registers | Spilled bytes | Instructions |
+|---|---:|---:|---:|
+| Paint with emission, quiet | 96 → 96 | 704 → 656 | 3,793 → 3,637 |
+| Terrain layers, quiet | 96 → 96 | 944 → 880 | 6,406 → 6,272 |
+
+All 225 stages in the new trace matched the build. In the alternating pilot test, the
+median paired resolve difference was −0.056 ms on M4 (13 of 23 groups faster) and
+−0.008 ms on RTX (73 of 73). For the whole GPU frame it was +0.078 ms and −0.012 ms
+(9 of 23 and 46 of 73 groups faster). These pairs do not establish a whole-frame gain.
+Each GPU reproduced 224 target readbacks from separate builds, across two material layouts,
+decals on and off, eight turns with object and camera motion and seven images per turn.
+The test with simultaneous instance and vertex motion fails if the previous local
+position is transformed by the current matrix. The shader and GPU checks passed with
+the previous matrix, including 39 GPU tests on each device. All nine Hadal scenarios
+passed. Eight Vulkan demo views at 67% passed against 2e2f9f369. The showcase view
+required an isolated repeat for cost.
+
+Another packing reduced Metal spills to 240 bytes and saved 0.338 ms on the resolve
+marker. It changed color, normal, emission and motion values on Metal. The same inputs
+on Vulkan matched. A control replay on Metal also matched. Keep the exact representation.
 
 Eight demo views on Vulkan passed against ae2101496 at 67%, including main_vitral,
 raft_under, raft_waterline, raft_dry_room and raft_swell. All nine Hadal scenarios
@@ -393,7 +422,7 @@ specific variants. They do not measure lane occupancy or cycles lost to memory.
 | Glass lighting points, hardware | 96 | 1,568 → 208 | 41,035 → 6,262 |
 | Sun from maps on glass | 96 | 832 → 832 | 18,639 → 18,639 |
 
-Earlier is ef2252ff9. The quiet pipeline omits texture feedback. The latest captured frame
+Earlier is ef2252ff9. The quiet pipeline omits texture feedback. That captured frame
 ran the feedback version, with 720 bytes spilled and 3,823 instructions. Both quiet variants
 were compiled. The TAA shader used 83 temporaries without spills. Caustics used 51 and
 spilled none. No equivalent register count for Unreal on this M4 was established.

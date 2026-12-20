@@ -144,8 +144,10 @@ handle). No shared semaphores: wait GPU and transition to shader-read before sig
 - `cmd_build_tlas` translates neutral `Tlas_Instance` via `tlas_instances.comp.slang`. BLAS/TLAS
   suballocate from `ACCEL_BLOCK_BYTES` (`rhi/arena.odin`); Metal batches BLAS residency with one
   `useResources` per encoder. Consecutive builds with identical ordered instance membership and
-  BLAS translation opt into refitting. The next compatible frame can update in place. Rebuild after
-  120 refits or on a gap, changed membership or changed BLAS table. Clean frames do no TLAS work.
+  BLAS translation opt into refitting. The next compatible frame can update in place. An instance
+  may switch between built ray cuts of its mesh, with its new BLAS id in the upload. Its activity
+  must match. Rebuild after 120 refits or on a gap, changed membership or changed BLAS table.
+  Clean frames do no TLAS work.
 
 ## Shader constants
 

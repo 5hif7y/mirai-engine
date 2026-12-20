@@ -1427,7 +1427,7 @@ Tlas_Batches_Params :: struct {jobs, first, total, pad: u32}
 // One key per CPU instance or GPU batch. Batch starts and the total instance
 // count fix each run length. The RHI checks the total and native BLAS table.
 @(private)
-Tlas_Member :: struct {first, custom, blas, mask_flags: u32}
+Tlas_Member :: struct {first, custom, source, mask_flags: u32}
 
 @(private)
 tlas_member_same :: #force_inline proc "contextless" (previous: []Tlas_Member, i: int,
@@ -1441,7 +1441,7 @@ tlas_member_same :: #force_inline proc "contextless" (previous: []Tlas_Member, i
 // The instances of the native TLAS in its buffer: those of the scene, each
 // with the BLAS of the cut its rays trace, from the CPU; then those of the
 // batches drawn that rays meet, written on the GPU from their places in the
-// pool. How many (-1 on failure) and whether only transforms may have changed.
+// pool. How many (-1 on failure) and whether the ordered members match.
 @(private)
 tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> (int, bool) {
 	s := &r.scene
@@ -1463,8 +1463,12 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> (int, boo
 			blas = rays[mesh >> INSTANCE_RAY_SHIFT & 3].blas
 			if blas == 0 {blas = rays[ray_cut_always(s.meshes[mesh & INSTANCE_MESH_MASK])].blas}
 		}
-		h.blas = rhi.accel_id(d, blas)
-		same = tlas_member_same(members, i, {GPU_NONE, h.custom_index, h.blas, h.mask_flags}) && same
+		built: bool
+		h.blas, built = rhi.accel_id(d, blas)
+		// The instance still names the same mesh when only its ray cut changes.
+		// Upload the new BLAS id, but rebuild only if its activity or mesh changes.
+		source := s.instances[i].meta.x & INSTANCE_MESH_MASK if built else GPU_NONE
+		same = tlas_member_same(members, i, {GPU_NONE, h.custom_index, source, h.mask_flags}) && same
 	}
 	if !upload_transient(r, cmd, s.hw_instances[:], s.tlas_instance_buffer) {return -1, false}
 	if len(s.batch.hw) == 0 {return scene, same}

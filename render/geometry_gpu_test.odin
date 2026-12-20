@@ -50,6 +50,44 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 	built := 0
 	for ray in m.rays[1:m.ray_count] {if ray.blas != 0 {built += 1}}
 	testing.expectf(t, built == 1, "only the cut wanted has its BLAS: %d", built)
+	// With both variants resident, change only the camera. Trace the same world-space
+	// rays into both cuts, once after a complete build and once after a refit.
+	{
+		pipeline := rhi.pipeline_create_compute(device, {shader = &r.shader_codes[.Rt_Selftest_Comp], name = "ray cut test"})
+		if !testing.expect(t, pipeline != 0) {return}
+		defer rhi.pipeline_destroy(device, pipeline)
+		rays: [16]Vec4
+		for i in 0 ..< 8 {
+			rays[i*2] = {1.12 + f32(i), 4, -393.68 + f32(i) * 0.27, 10}
+			rays[i*2+1] = {0, -1, 0, 0}
+		}
+		input := rhi.buffer_create(device, {size = size_of(rays), usage = {.Storage}, name = "cut rays"})
+		output := rhi.buffer_create(device, {size = 8 * size_of(Vec4), usage = {.Storage}, name = "cut hits"})
+		defer if input != 0 {rhi.buffer_destroy(device, input)}
+		defer if output != 0 {rhi.buffer_destroy(device, output)}
+		if !testing.expect(t, input != 0 && output != 0 && rhi.buffer_upload_slice(device, input, 0, rays[:])) {return}
+		hits: [6][8]Vec4
+		for close, step in ([6]bool{false, false, true, true, true, false}) {
+			view := camera
+			if close {view.position = {6, 0.5, -394}}
+			if step % 3 == 0 {clear(&r.scene.tlas_members)}
+			r.scene.tlas_dirty = true
+			if !testing.expect(t, renderer_frame(r, {camera = view}), r.error) {return}
+			testing.expect_value(t, r.scene.instances[0].meta.x >> INSTANCE_RAY_SHIFT & 3, u32(0) if close else cut)
+			testing.expect_value(t, r.stats.ray_builds.tlas_refit, u32(step % 3 == 2))
+			cmd := rhi.immediate_begin(device)
+			if !testing.expect(t, cmd != nil) {return}
+			rhi.cmd_bind_pipeline(cmd, pipeline)
+			rhi.cmd_bind_accel(cmd, SLOT_TLAS, r.scene.tlas)
+			rhi.cmd_bind_buffer(cmd, 19, input)
+			rhi.cmd_bind_buffer(cmd, 20, output)
+			rhi.cmd_dispatch(cmd, 1)
+			if !testing.expect(t, rhi.immediate_end(device, cmd) && rhi.buffer_read_slice(device, output, 0, hits[step][:])) {return}
+			for h in hits[step] {testing.expect(t, h.x > 3 && h.x < 5 && h.y == 0)}
+		}
+		testing.expect(t, hits[0] != hits[3], "the rays distinguish both cuts")
+		testing.expect(t, hits[2] == hits[3] && hits[5] == hits[0], "refits see the same hits as fresh builds")
+	}
 	// Without instances nothing wants it: it stays a while, then goes.
 	scene_given(r, nil, nil, {}, {})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)

@@ -603,9 +603,9 @@ Blas_Build :: struct {
 	rebuild: bool,
 }
 
-// cmd_build_tlas may take same_members only for the same ordered BLAS ids,
-// custom indices and mask flags. A new, removed or compacted BLAS also changes
-// the native translation table (including active vs inactive on Vulkan).
+// A TLAS update can switch a mesh between already built cuts. Keep each
+// instance's active state, order, custom index and flags. The revision also
+// rules out changes to the native BLAS table since the last build.
 @(private)
 Tlas_History :: struct {
 	frame, blas_revision: u64,
@@ -693,10 +693,11 @@ Tlas_Table_Header :: struct {count, layout, stride, first, ids, opaque, tested, 
 #assert(size_of(Tlas_Table_Header) == TLAS_TABLE_HEADER * 4)
 
 // The id of a BLAS in Tlas_Instance.blas, while it lives; 0 for anything else.
-accel_id :: proc(d: ^Device, accel: Accel) -> u32 {
+// Only a built BLAS has an active instance in the native translation table.
+accel_id :: proc(d: ^Device, accel: Accel) -> (id: u32, built: bool) #optional_ok {
 	a := pool_get(&d.accels, base.Handle(accel))
-	if a == nil || a.top_level {return 0}
-	return base.handle_index(base.Handle(accel)) + 1
+	if a == nil || a.top_level {return 0, false}
+	return base.handle_index(base.Handle(accel)) + 1, a.built
 }
 
 // What the translation of TLAS instances needs of its shader: the bindings

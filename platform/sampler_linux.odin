@@ -240,6 +240,9 @@ sampler_unwind_copy :: proc(modules:^Sampler_Modules,rip,rsp,rbp:u64,stack:[]u8,
             refreshed=true
             frame,found=sampler_modules_frame(modules,lookup)
         }
+        // A signal trampoline keeps its caller in a signal frame, which this
+        // does not read: the stack ends here rather than guess.
+        if found && frame.signal {break}
         if found && frame.cfa_known && (frame.cfa_register==CFI_RSP || frame.cfa_register==CFI_RBP) && frame.returned.kind==.Offset {
             cfa:=u64(i64(sp if frame.cfa_register==CFI_RSP else bp)+frame.cfa_offset)
             returned,ok:=read(stack,lo,u64(i64(cfa)+frame.returned.offset))
@@ -324,6 +327,8 @@ Elf_Symbols :: struct {
     module:string,
     symbols:[]Elf_Symbol, // by address
     file:[]u8,            // the names point into it
+    path:string,          // read the first time an address falls in the module
+    read:bool,
 }
 sampler_symbol_tables:[dynamic]Elf_Symbols
 
@@ -335,13 +340,12 @@ _sampler_symbols_open :: proc() -> bool {
     for m in modules.list[:modules.count] {
         path:=string(m.name)
         if path=="" {path="/proc/self/exe"}
-        table:=Elf_Symbols{base=m.base,lo=m.code_lo,hi=m.code_hi,module=strings.clone(path[strings.last_index_byte(path,'/')+1:])}
+        table:=Elf_Symbols{base=m.base,lo=m.code_lo,hi=m.code_hi,module=strings.clone(path[strings.last_index_byte(path,'/')+1:]),path=strings.clone(path)}
         if path=="/proc/self/exe" {
-            if target,error:=os.read_link(path,context.temp_allocator);error==nil {table.module=strings.clone(target[strings.last_index_byte(target,'/')+1:])}
-        }
-        if file,error:=os.read_entire_file_from_path(path,context.allocator);error==nil {
-            table.file=file
-            table.symbols=elf_symbols(file,m.base)
+            if target,error:=os.read_link(path,context.temp_allocator);error==nil {
+                delete(table.module)
+                table.module=strings.clone(target[strings.last_index_byte(target,'/')+1:])
+            }
         }
         append(&sampler_symbol_tables,table)
     }
@@ -354,13 +358,14 @@ _sampler_symbols_close :: proc() {
         delete(table.symbols)
         delete(table.file)
         delete(table.module)
+        delete(table.path)
     }
     delete(sampler_symbol_tables)
     sampler_symbol_tables=nil
 }
 
 // The procedures of an ELF64 file, at base.
-elf_symbols :: proc(file:[]u8,base:uintptr) -> []Elf_Symbol {
+elf_symbols :: proc(file:[]u8,base:uintptr,allocator:=context.allocator) -> []Elf_Symbol {
     u16_at :: proc(b:[]u8,at:int) -> int {return at+2<=len(b)?int(b[at])|int(b[at+1])<<8:0}
     u32_at :: proc(b:[]u8,at:int) -> int {return at+4<=len(b)?int(intrinsics.unaligned_load((^u32)(&b[at]))):0}
     u64_at :: proc(b:[]u8,at:int) -> int {return at+8<=len(b)?int(intrinsics.unaligned_load((^u64)(&b[at]))):0}
@@ -381,7 +386,7 @@ elf_symbols :: proc(file:[]u8,base:uintptr) -> []Elf_Symbol {
     strings_header:=sections+link*entry
     names,names_size:=u64_at(file,strings_header+0x18),u64_at(file,strings_header+0x20)
     if names+names_size>len(file) {return nil}
-    list:=make([dynamic]Elf_Symbol,0,size/stride)
+    list:=make([dynamic]Elf_Symbol,0,size/stride,allocator)
     for at:=offset;at+24<=offset+size;at+=stride {
         info:=file[at+4]
         value,length:=u64_at(file,at+8),u64_at(file,at+16)
@@ -397,8 +402,17 @@ elf_symbols :: proc(file:[]u8,base:uintptr) -> []Elf_Symbol {
 
 _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
     at:=address-1 if returned else address
-    for table in sampler_symbol_tables {
+    for &table in sampler_symbol_tables {
         if at<table.lo || at>=table.hi {continue}
+        if !table.read {
+            // Only the modules the samples fall in are read: a capture names a
+            // few, and the large ones (drivers) are rarely among them.
+            table.read=true
+            if file,error:=os.read_entire_file_from_path(table.path,runtime.heap_allocator());error==nil {
+                table.file=file
+                table.symbols=elf_symbols(file,table.base,runtime.heap_allocator())
+            }
+        }
         // The last procedure that starts at or before at, if at is inside it.
         i,_:=slice.binary_search_by(table.symbols,at,proc(s:Elf_Symbol,at:uintptr) -> slice.Ordering {
             return .Less if s.address<=at else .Greater

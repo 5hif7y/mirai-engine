@@ -1726,3 +1726,31 @@ the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
     profiler_instructions_take(p,{},2,"No sample of capture 1 stopped in \"f\"")
     testing.expect(t,p.instruction_count==0 && string(p.instruction_error[:p.instruction_error_length])=="No sample of capture 1 stopped in \"f\"","why it gave none replaces them")
 }
+
+// profile.ignore leaves its zones out of the levels of profile.zone and of the
+// call graph: what an ignored zone holds hangs from the zone around it.
+@(test)
+the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    ignored:=[]string{"a"}
+    deep,error:=profile_zone_detail(&c,"editor","main",2,ignored)
+    testing.expect_value(t,error,"")
+    testing.expect_value(t,deep.left_out,1)
+    names:=make([dynamic]string,context.temp_allocator)
+    for child in deep.children {
+        append(&names,child.name)
+        if child.name=="job" {testing.expect(t,child.parent=="editor" && child.depth==2,"the job inside a hangs from editor")}
+    }
+    has_a:=false
+    for name in names {has_a||=name=="a"}
+    testing.expectf(t,len(deep.children)==2 && !has_a,"children: %v",names[:])
+    job,_:=profile_zone_detail(&c,"job","main",3,ignored)
+    testing.expect(t,job.left_out==1 && len(job.parents)==1 && job.parents[0].name=="editor" && job.parents[0].depth==2)
+    b:=strings.builder_make(context.temp_allocator)
+    nodes,left_out:=profile_dot_ignoring(&c,strings.to_writer(&b),ignored)
+    text:=strings.to_string(b)
+    testing.expect(t,nodes==5 && left_out==1,"editor, b, job, pacing and the job of the worker")
+    testing.expectf(t,strings.count(text," -> ")==2 && strings.contains(text,"less 1 zones left out (profile.ignore)"),"editor to b and to job:\n%s",text)
+}

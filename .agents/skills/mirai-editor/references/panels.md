@@ -28,6 +28,11 @@ The entire editor UI runs in one `ui.Context` per frame (`Editor_Ui.ctx`); `shel
   `share`/`total_share`, and `%` (`Layout.profiler_shares`) shows CPU Zones in shares. Right click
   copies a row, filters to its name or, for a zone or part, toggles *Ignore in totals*: the same
   list as `profile.ignore`, which drops its own time from every share.
+  *Stacks* beside Memory samples the threads' stacks every ms while recording; such a capture adds
+  Functions under CPU Zones: functions by self samples (ms and share; inclusive samples and
+  `file:line` in the tip) of both threads, the main one or the workers, with the samples lost and
+  how long a thread stood still each, as
+  [`profile.samples`](../../mirai-agent-api/references/methods.md#profiling) gives them.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, stays open across selection changes).
   Floating (default) or Docked (`Layout` preference, stays visible when empty to avoid viewport

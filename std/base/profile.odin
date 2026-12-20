@@ -157,6 +157,12 @@ profile_clock :: #force_inline proc "contextless" (p:^Profile) -> i64 {
     }
     return i64(time.tick_diff({},time.tick_now()))
 }
+// The clock of the zones now, for what joins them later (profile_clock_ns).
+profile_now :: proc "contextless" (p:^Profile) -> i64 {return profile_clock(p)}
+
+// A reading of profile_clock in nanoseconds since profile_init, as zones are read.
+profile_clock_ns :: proc "contextless" (p:^Profile,clock:i64) -> i64 {return i64(f64(clock-p.epoch)*profile_scale(p))}
+
 // Nanoseconds per clock unit. The rate of the cycle counter is what it has
 // advanced since init over the time that passed: the longer ago, the more exact.
 @(private)

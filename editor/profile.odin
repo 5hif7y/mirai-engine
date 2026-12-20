@@ -44,6 +44,8 @@ Profile_Conditions :: struct {
     debug:bool,
     write_checks:bool,   // MIRAI_CHECK_WRITES: every function of the loops checks what it writes
     validation:bool,     // of the graphics API
+    samples:bool,        // CPU stack sampling was requested, even if unavailable
+    frame_only:bool,     // one GPU interval for the frame, without timing individual passes
     backend,device,device_type:string,
     mode:string,
     headless,manual:bool,
@@ -59,6 +61,7 @@ Profile_Conditions :: struct {
     entities:int,
     workers:int,         // threads of the job system besides the main one
     pending:host.App_Pending, // what the frames drew stand-ins for when the recording began or ended (view_pending)
+    thermal:platform.Thermal_State, // the hottest the system said it ran when the recording began or ended (macOS); past Nominal it lowers the clocks
 }
 
 // Identifies the run separately from the settings that must match across builds.
@@ -77,6 +80,7 @@ Profile_Frame_Record :: struct {
     pacing_ns:i64,
     wait_ms,gpu_ms:f32, // the wait for a frame slot, and the sum of its own GPU passes
     gpu_measured:bool,  // every submission of the frame gave back its passes
+    submissions:int,    // of the frame to the GPU whose passes came back, a command buffer each
     render_prepare_ms,render_record_ms,render_end_ms:f32,
     drawn:bool,
     generated:bool,     // it drew an image shown before its own
@@ -128,6 +132,7 @@ Profile_Pass_Record :: struct {
     name:int,
     start_ns,ns:i64, // where it ran on the GPU, on the clock of the zones
     commands:rhi.Pass_Commands,
+    pressure:rhi.Pipeline_Pressure,
 }
 
 // A stack sample: when, on which ring, and its addresses, the innermost first.
@@ -169,6 +174,9 @@ Profile_Capture :: struct {
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
     after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
+    traffic:[]gpu.Pass_Traffic, // what the passes of the views of the last frame read and write by what they declare (gpu.renderer_traffic)
+    traffic_views:int,
+    asset_problem:string, // a load failed during this recording
     reading:Profile_Reading, // what it says, read once it is built (profile_read)
 }
 
@@ -266,10 +274,11 @@ profile_find :: proc(s:^Session,id:int) -> ^Profile_Capture {
 
 // Starts recording frames into a new capture, which replaces the oldest when
 // all are taken. Fails while another records.
-profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=false) -> (c:^Profile_Capture,error:string) {
+profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=false,frame_only:=false) -> (c:^Profile_Capture,error:string) {
     profile_collect(s)
     ps:=&s.profiles
     if ps.recording!=0 {return nil,fmt.tprintf("Capture %d is still recording; profile.stop ends it",ps.recording)}
+    if problem:=host.assets_load_problem(s.app.assets);problem!="" {return nil,problem}
     for &slot in ps.captures {
         if slot.id==0 {c=&slot;break}
         if c==nil || slot.id<c.id {c=&slot}
@@ -282,8 +291,9 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=
     context.allocator=vmem.arena_allocator(&c.arena)
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
+    c.conditions.samples,c.conditions.frame_only=samples,frame_only
     c.run=profile_run(s)
-    if !host.profile_start(s.app,frames,memory=memory,samples=samples) {
+    if !host.profile_start(s.app,frames,memory=memory,samples=samples,frame_only=frame_only) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
     }
@@ -307,8 +317,23 @@ profile_collect :: proc(s:^Session) {
     // What the last frames asked for and found being made, as what the first ones found.
     end:=view_pending(s)
     c.conditions.pending={max(c.conditions.pending.programs,end.programs),max(c.conditions.pending.pipelines,end.pipelines),max(c.conditions.pending.assets,end.assets)}
+    c.conditions.thermal=max(c.conditions.thermal,platform.thermal_state())
     context.allocator=vmem.arena_allocator(&c.arena)
+    c.asset_problem=strings.clone(host.assets_load_problem(s.app.assets))
+    profile_traffic_keep(c,s.app.renderer)
     profile_build(c,recording,s.app)
+}
+
+// What the passes of the last frame read and write, kept with the capture:
+// the frames of a capture draw the same views, so the last one says it of all.
+@(private)
+profile_traffic_keep :: proc(c:^Profile_Capture,r:^gpu.Renderer) {
+    if r==nil {return}
+    traffic:[gpu.RENDER_PASS_CAPACITY*2]gpu.Pass_Traffic
+    count,views:=gpu.renderer_traffic(r,traffic[:])
+    c.traffic=make([]gpu.Pass_Traffic,count)
+    for pass,i in traffic[:count] {c.traffic[i]=pass;c.traffic[i].name=strings.clone(pass.name)}
+    c.traffic_views=views
 }
 
 @(private)
@@ -340,6 +365,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
     c.document,c.entities=strings.clone(current.document),current.entities
     c.workers=max(jobs.worker_count(&app.jobs)-1,0)
     c.pending=view_pending(s)
+    c.thermal=platform.thermal_state()
     return
 }
 
@@ -517,7 +543,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             append(&pass_names,strings.clone(host.profile_pass_name(app,pass.name)))
             pass_ids[pass.name]=index
         }
-        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands}
+        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands,pass.pressure}
     }
     c.pass_names=pass_names[:]
     camera:=recording.first_camera
@@ -539,6 +565,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             if prior<i && recording.frames[prior].device_first<=n {record.waited_frame=prior}
         }
         record.wait_ms,record.gpu_ms,record.gpu_measured=frame.render_wait_ms,frame.gpu_ms,host.profile_gpu_measured(frame)
+        record.submissions=int(frame.gpu_submissions)
         record.render_prepare_ms,record.render_record_ms,record.render_end_ms=frame.render_prepare_ms,frame.render_record_ms,frame.render_end_ms
         record.drawn=frame.drawn
         record.generated,record.presented,record.intervals=frame.generated,int(frame.presented),int(frame.intervals)
@@ -766,22 +793,32 @@ profile_passes_by_name :: proc(c:^Profile_Capture,allocator:=context.temp_alloca
     return values
 }
 
-// Of each pass by name, the most commands of each kind a frame recorded in it.
-profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> []rhi.Pass_Commands {
-    most:=make([]rhi.Pass_Commands,len(c.pass_names),allocator)
+// Of each pass by name, the most commands of each kind a frame recorded in
+// it and the worst that its pipelines asked of a core.
+profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> (most:[]rhi.Pass_Commands,pressure:[]rhi.Pipeline_Pressure) {
+    most=make([]rhi.Pass_Commands,len(c.pass_names),allocator)
+    pressure=make([]rhi.Pipeline_Pressure,len(c.pass_names),allocator)
     for frame in c.frames {
-        for pass in c.passes[frame.pass_first:][:frame.pass_count] {most[pass.name]=profile_commands_add(most[pass.name],pass.commands,most=true)}
+        for pass in c.passes[frame.pass_first:][:frame.pass_count] {
+            most[pass.name]=rhi.pass_commands_add(most[pass.name],pass.commands,most=true)
+            pressure[pass.name]=rhi.pipeline_pressure_worst(pressure[pass.name],pass.pressure)
+        }
     }
-    return most
+    return
 }
 
-// The sum of two counts of commands, or the most of each.
-profile_commands_add :: proc "contextless" (a,b:rhi.Pass_Commands,most:bool) -> rhi.Pass_Commands {
-    #assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
-    x,y:=transmute([6]u32)a,transmute([6]u32)b
-    for &v,i in x {v=max(v,y[i]) if most else v+y[i]}
-    return transmute(rhi.Pass_Commands)x
+// Of the frames, the most commands of each kind one recorded over all its
+// passes, and the most command buffers one submitted.
+profile_frame_commands :: proc(c:^Profile_Capture) -> (most:rhi.Pass_Commands,command_buffers:int) {
+    for frame in c.frames {
+        sum:rhi.Pass_Commands
+        for pass in c.passes[frame.pass_first:][:frame.pass_count] {sum=rhi.pass_commands_add(sum,pass.commands)}
+        most=rhi.pass_commands_add(most,sum,most=true)
+        command_buffers=max(command_buffers,frame.submissions)
+    }
+    return
 }
+
 
 profile_gpu_frames :: proc(c:^Profile_Capture) -> (measured:int) {
     for frame in c.frames {if frame.gpu_measured {measured+=1}}

@@ -25,8 +25,10 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   while keeping raster and surface rays.
 - **Pools & clusters (`.mesh` v6):** Immutable geometry lives in two u32 pools: vertex pool (page
   blocks + posed vertices) and index pool (clusters, page tables, levels, slot words, BLAS prim
-  tables, batch instances). Non-culled readers (glass, blends, overlays, outlines, particles,
-  `frame_mesh_whole`) share per-frame `mesh_draws.odin`. Static and skinned meshes share one DAG
+  tables, batch instances). Instances drawn by themselves (glass, blends, decals, overlays,
+  outlines) draw the clusters `cluster_draws.comp` lists per view and pass (`Cluster_Pick`: cut,
+  material/program/slot, cluster frustum and pyramid tests), non-indexed, `CLUSTER_DRAW_VERTICES`
+  a cluster (`gbuffer_draw.slang`). Static and skinned meshes share one DAG
   cut (`cut.slang`, `lod_error_pixels`; `POSE_FLAG_LEVEL0` locks cloth to level 0);
   `MESH_FLAG_ISLANDS` morphs foliage pop-free (rays hit level 0 at rest).
 - **Detail camera & distant meshes:** `Frame_Desc.detail` overrides mesh/ray/texture LOD without
@@ -34,13 +36,15 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   over row 0 and stream like paged meshes. Visibility raster lists grow to `RASTER_LIST_SHARE`
   (1/3) of peak demand and spill across multiple rounds.
 - **Streamed pages (`render/pages.odin`):** `MESH_FLAG_STREAMED` meshes load root pages only;
-  non-root pages occupy `MESH_PAGE_WORDS` slots up to `Settings.page_pool_bytes` (OOM draws root
-  and sets `Stats.problem`). Invariant: a page is resident iff all parent pages are resident
-  (missing parents load topmost missing ancestor first). `cull_clusters` requests `child_page` by
-  error priority; frames load up to `PAGE_LOAD_WORDS` and evict LRU leaves unstamped for
-  `PAGE_KEEP` frames and outside traced ray cuts. `renderer_pages_settling` follows cull feedback
-  through successive refinements. Call it after each draw, reset the tracked frame to zero on a
-  new view and bound the wait at the caller.
+  non-root pages take whole `PAGE_UNIT_WORDS` (64 KiB) units inside 4-unit blocks of a GPU-only
+  region up to `Settings.page_pool_bytes` (OOM draws root and sets `Stats.problem`). Loads decode
+  into `Pages_State.staged` and publish as copies; growth moves the old region on the GPU
+  (`pages_move_record`); CPU readers decode non-root pages from their blocks. Invariant: a page is
+  resident iff all parent pages are resident (missing parents load topmost missing ancestor first).
+  `cull_clusters` requests `child_page` by error priority; frames load up to `PAGE_LOAD_WORDS` and
+  evict LRU leaves unstamped for `PAGE_KEEP` frames and outside traced ray cuts.
+  `renderer_pages_settling` follows cull feedback through successive refinements. Call it after each
+  draw, reset the tracked frame to zero on a new view and bound the wait at the caller.
 
 ## Partial scene changes
 
@@ -53,7 +57,7 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
 | `scene_update(r, first, instances, truncate)` | Replaces/appends/truncates; matching `(object_id, copy_owner, copy_variant)` keeps motion, extension state, and pool block. Settles TLAS once; wakes GI up to 8 m. |
 | `scene_light_update` / `scene_light_remove` | Adds/replaces/swap-removes light; settles units, blackout, and [light tree](lights.md#light-tree) once. |
 | `scene_set_environment` | Updates sun, sky, background, and light units without rebuilding TLAS. |
-| `materials_set` / `materials_update` | Row `n` <- `mats[n - 1]`; uploads dirty ranges; reclassifies only on class change; wakes GI only on lit fields (`materials_lit`). |
+| `materials_set` / `materials_update` | Row `n` <- `mats[n - 1]`; uploads dirty ranges. Reverse links from rows to instance slots and overlays queue each user once for classification or a local GI update (`material_mark`). Batches use their bounds. |
 
 ## Visual instances
 
@@ -146,6 +150,8 @@ mandatory native cuts before passes; incomplete/failed meshes stay `INSTANCE_FLA
 - Pre-cull compute applies morphs + skinning, saves previous positions, and refits active ray
   structures (native BLAS rebuilds every `SKIN_REBUILD_INTERVAL` refits; untraced/below-error poses
   skip refit; still poses equalize once). `Skin_Pool` uploads only dirty joint/morph rows.
+  `Stats.ray_builds` (`engine.status` `detail:true` → `ray_builds`) counts the last frame's
+  native operations: pose BLAS new/refit/rebuilt (`pose_blas_select`) and TLAS builds/refits.
 - **Recompute tangents (`pose_recompute_tangents_set`):** Classifies vertices once per LOD on CPU:
   unshared interior vertices resolve in LDS (`pose_tangents_accum.comp`), while seam/boundary welds
   use 32-bit fixed-point atomics (`pose_tangents_resolve.comp`) across Vulkan/Metal. Runs after

@@ -243,7 +243,7 @@ mesh_build_far :: proc(parts:[]Far_Part,error:f32,out:^Mesh_Geometry,allocator:=
             for k in 0..<cluster_vertex_count(c) {
                 at:=c.vertex_first+k
                 packed:=g.vertices[at]
-                key:=Weld{c.position+{i32(packed.xy&0xffff),i32(packed.xy>>16),i32(packed.z_u&0xffff)},packed.normal,slot}
+                key:=Weld{c.position+{i32(packed.xy&0xffff),i32(packed.xy>>16),i32(packed.z_u&0xffff)},packed.frame&0x3fffff,slot}
                 if found,seen:=welded[key];seen {
                     corners[k]=found
                     continue

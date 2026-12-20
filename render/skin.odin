@@ -455,10 +455,10 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 				v := g.vertices[c.vertex_first + local]
 				dir := geo_n[v_idx]
 				dir2 := linalg.dot(dir, dir)
-				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.normal_unpack(v.normal)
+				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.frame_normal(v.frame)
 				qpos := [3]i64{i64(c.position.x) + i64(v.xy & 0xffff), i64(c.position.y) + i64(v.xy >> 16), i64(c.position.z) + i64(v.z_u & 0xffff)}
-				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v_tangent & 0xffff)}
-				nk := Normal_Key{level = level, pos = qpos, normal = v.normal}
+				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v)}
+				nk := Normal_Key{level = level, pos = qpos, normal = v.frame & 0x3fffff}
 				slot, n_found := nmap[nk]
 				ni: u32
 				side: u8
@@ -478,7 +478,7 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 				} else {
 					ni = slot.front_idx
 				}
-				tk := Tangent_Key{level = level, pos = qpos, normal = v.normal, uv = quv, side = side}
+				tk := Tangent_Key{level = level, pos = qpos, normal = v.frame & 0x3fffff, uv = quv, side = side}
 				ti, t_found := tmap[tk]
 				if !t_found {ti = t_next; t_next += 1; tmap[tk] = ti}
 				welds[v_idx] = {ni, ti}
@@ -698,12 +698,6 @@ frame_eyes :: proc(frame: Frame_Desc, eyes: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPAC
 	if !window {eyes[count] = frame.camera.position; count += 1}
 	if frame.detail.on {eyes[count] = frame.detail.camera.position; count += 1}
 	return eyes[:count]
-}
-
-@(private)
-pose_reach :: proc "contextless" (s: ^Scene_State, handle: Pose_Handle) -> f32 {
-	p := pose_get(s, handle)
-	return p.reach if p != nil else 0
 }
 
 @(private)
@@ -1765,8 +1759,11 @@ pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
 	return true
 }
 
+// A Mask node can add eyes anywhere after the poses are drawn. An empty
+// list keeps every visible pose in range until those eyes are known.
 @(private)
-frame_cameras :: proc(frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+	if nested_requested(r) {return nil}
 	count := 0
 	window := false
 	for view in frame.views {
@@ -1801,8 +1798,7 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 		inst := s.instances[index]
 		if inst.meta.w & INSTANCE_FLAG_COLLAPSED != 0 {continue}
 		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 && inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
-		// Portals/mirrors add nested views during the Mask stage and can observe arbitrary world locations.
-		if r.frame_layout.nested || len(cams) == 0 {return true}
+		if len(cams) == 0 {return true}
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
 		for i in 0 ..< foci {
 			a, b := ddgi_min[i], ddgi_max[i]
@@ -1849,7 +1845,7 @@ pose_sway :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) {
 pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 	reach := r.settings.wind_distance
 	if !(reach > 0) {return false}
-	if r.frame_layout.nested || len(cams) == 0 {return true}
+	if len(cams) == 0 {return true}
 	s := &r.scene
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		low, high := s.instances[index].bounds_min.xyz, s.instances[index].bounds_max.xyz
@@ -1866,7 +1862,7 @@ pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	s := &r.scene
 	cams_buf: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
-	cams := frame_cameras(frame, &cams_buf)
+	cams := frame_cameras(r, frame, &cams_buf)
 
 	// Gate visibility/distance per pose before uploading joint pools so newly
 	// awakened poses snap previous = current to avoid stale motion vectors.
@@ -2017,12 +2013,13 @@ pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
 	s := &r.scene
 	if !(p.dirty || p.behind || p.retrace) || mesh_pending(s, u32(p.source)) {return false}
 	distance, scale := max(f32), f32(0)
-	met := false
+	met, solid := false, false
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		inst := s.instances[index]
 		// Rays meet no hidden instance.
 		if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED) != 0 {continue}
 		met = true
+		solid ||= inst.meta.w & INSTANCE_FLAG_BLENDED == 0
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
 		for eye in eyes {distance = min(distance, linalg.length(eye - linalg.clamp(eye, low, high)))}
 		for k in 0 ..< 3 {scale = max(scale, linalg.length(Vec3{inst.world[0][k], inst.world[1][k], inst.world[2][k]}))}
@@ -2030,6 +2027,15 @@ pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
 	if !met {return false}
 	// Rays meet a sway as it was when what else it reads last changed.
 	if p.sways {return p.retrace}
+	// Fully blended surfaces need fresh raster bounds but no ray geometry. A batch
+	// can share the vertices without appearing in the list of individual users.
+	if !solid && !p.has_skin {
+		for &row in s.batch.rows {
+			if row.pose_slot == p.header_word {return true}
+		}
+		p.behind, p.retrace = true, false
+		return false
+	}
 	if p.retrace || p.has_external || p.displaced_owned || p.moves || !p.has_skin || p.binding == nil || len(p.traced) != int(p.joint_count) {return true}
 	if len(eyes) == 0 {return true}
 	moved: f32
@@ -2163,6 +2169,16 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
+// What a pose traced by hardware asks of its BLAS: its first build, a build
+// again after SKIN_REBUILD_INTERVAL refits while the frame has rebuilds left,
+// else a refit.
+@(private)
+pose_blas_select :: proc(p: ^Pose_Slot, fresh, rebuilds_left: bool) -> Pose_Blas {
+	periodic := !fresh && p.refits >= SKIN_REBUILD_INTERVAL && rebuilds_left
+	p.refits = 0 if periodic else p.refits + 1
+	return Pose_Blas.New if fresh else Pose_Blas.Rebuilt if periodic else Pose_Blas.Refit
+}
+
 // The boxes pose_bounds.comp measures for a pose this frame, if any: where its
 // vertices are, each time they move. A sway of a declared reach keeps the boxes
 // of where they rest grown by it, measured again only with its rays
@@ -2234,7 +2250,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	sw_jobs := make([dynamic]Skin_Job, context.temp_allocator)
 	sw_total: u32
 	hw_builds := make([dynamic]rhi.Blas_Build, context.temp_allocator)
-	periodic_rebuilds := 0
+	selected: [Pose_Blas]u32
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
@@ -2252,11 +2268,9 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 				}
 			}
 			if p.blas != 0 {
-				periodic := !fresh_blas && p.refits >= SKIN_REBUILD_INTERVAL && periodic_rebuilds < SKIN_REBUILDS_PER_FRAME
-				rebuild := fresh_blas || periodic
-				if periodic {periodic_rebuilds += 1}
-				append(&hw_builds, rhi.Blas_Build{accel = p.blas, rebuild = rebuild})
-				p.refits = 0 if periodic else p.refits + 1
+				op := pose_blas_select(p, fresh_blas, selected[.Rebuilt] < SKIN_REBUILDS_PER_FRAME)
+				selected[op] += 1
+				append(&hw_builds, rhi.Blas_Build{accel = p.blas, rebuild = op != .Refit})
 				s.tlas_dirty = true
 			}
 		} else if p.bvh_node_count > 0 && p.triangle_count > 0 {
@@ -2267,6 +2281,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	if len(hw_builds) > 0 {
 		rhi.cmd_timestamp(cmd, "pose blas")
 		rhi.cmd_build_blases(cmd, hw_builds[:])
+		s.ray_builds.pose_blas += selected
 	}
 
 	// Software RT: batched triangle update + bottom-up breadth-first BVH refit.

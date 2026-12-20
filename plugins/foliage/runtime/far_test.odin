@@ -8,6 +8,7 @@ import "core:testing"
 import render "mirai:engine/render"
 import "mirai:std/base"
 import "mirai:std/geom"
+import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
 
 // A crown of two quads that cross in a box, dense enough to be solid, and a
@@ -111,6 +112,53 @@ what_stirs_in_a_plant_stays_within_its_reach :: proc(t:^testing.T) {
     lean:=WIND_SPEED_MAX*sway_amount(grass)+BEND_LEAN_MAX
     testing.expect(t,abs(hook_reach(grass,0.4)-(0.4*lean+turbulence_reach(lean,0.4)+WIND_SPEED_MAX*flutter_amount(grass)))<1e-5)
     testing.expect(t,hook_reach(grass,0.4)>0.4*lean+WIND_SPEED_MAX*flutter_amount(grass))
+}
+
+// Outside the trample field, the linear envelope carried by the batch must
+// cover the strongest wind at every cluster height, including flutter alone.
+@(test)
+the_wind_bound_covers_bend_stir_and_flutter_at_every_height :: proc(t:^testing.T) {
+    for wind in ([]f32{0,0.1,1,5,30}) {
+        for flutter in ([]f32{0,1,10}) {
+            look:=Look{wind=wind,flutter=flutter}
+            v:=hook_vertex(look)
+            for i in 0..=256 {
+                top:=f32(i)/8
+                lean:=WIND_SPEED_MAX*sway_amount(look)
+                need:=top*lean+turbulence_reach(lean,top)+WIND_SPEED_MAX*flutter_amount(look)
+                bound:=top*(WIND_SPEED_MAX*v.x)+v.w
+                testing.expectf(t,bound+1e-5>=need,"at %v m, %v needs %v m",top,v,need)
+            }
+        }
+    }
+}
+
+// Box counts only. A grid of 20 m trees with 22 m crowns, the wind reaching
+// 60 m, and a separate trample field beyond it. A vertical sun reads a
+// square of half width 128 m. No occlusion or receiver rejection.
+@(test)
+only_trees_in_the_trample_field_need_the_full_bend_box :: proc(t:^testing.T) {
+    look:=Look{wind=1,flutter=1,casts_shadow=true}
+    v:=hook_vertex(look)
+    full:=hook_reach(look,20)
+    wind:=(20*(WIND_SPEED_MAX*v.x)+v.w)*1.001
+    sun:=shadow_sway(look,20,26)
+    view:=mm.frustum_from_matrix(mm.perspective(math.PI/3,1.6,0.1,512))
+    counts:[2][2]int
+    for z in -14..=14 {
+        for x in -18..=18 {
+            p:=[3]f32{f32(x*14+(z*5)%7),-2,f32(z*14+(x*3)%7)}
+            in_field:=max(abs(p.x-84),abs(p.z+84))<=0.501*TRAMPLE_SIDE*TRAMPLE_TEXEL
+            reach:=full if in_field else wind if linalg.length(p)<=60*1.001 else 0
+            if in_field && !testing.expect(t,reach==full && linalg.length(p)>60) {return}
+            for r,k in ([2]f32{full,reach}) {
+                box:=mm.Aabb{p-[3]f32{11,0,11}-r,p+[3]f32{11,20,11}+r}
+                if mm.frustum_overlaps_aabb(view,box) {counts[k][0]+=1}
+                if max(abs(p.x),abs(p.z))<=128+11+min(sun,r) {counts[k][1]+=1}
+            }
+        }
+    }
+    testing.expect_value(t,counts,[2][2]int{{392,417},{251,395}})
 }
 
 // A layer that is gone at a distance fades out across a band before it,

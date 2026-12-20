@@ -23,6 +23,10 @@ Plugin-domain methods live in their owning skills:
     full render counter breakdowns (`tested_kinds`, `visible_kinds`, `rastered_triangles`,
     `small_triangles`, `shadow_maps`, `counters`, `cull_dropped`), all GPU passes with per-pass
     `commands`, and up to 16 loop functions.
+  - With `detail:true`, `light_grid` describes the current CPU placement. Multiply the three
+    `size` dimensions for total cells. Compare `placements` across steps in the same scene to
+    detect repeated placement. GPU `light_lists.cells` counts cells with lists or tree walks
+    two frames earlier. `walked` counts overflow cells, not the number of affected pixels.
   - Always includes `gpu_memory` (`used_mb`, `budget_mb`, `host_memory` = GPU-local resources
     spilled to system RAM). Wait for stand-ins with
     `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`.
@@ -31,9 +35,12 @@ Plugin-domain methods live in their owning skills:
 - `engine.diagnostics`: inspect after any failed capture, test or Play before retrying. Pass
   `since` (previous `console.serial`) for incremental output; compare `problems[].last` against a
   saved `serial` after advancing to verify a fix. Opening a document or starting Play clears its
-  problems.
+  problems. Invalid binary assets and failed mesh loads appear in `asset_errors` with path or id
+  and cause. Scene and game captures fail while those errors remain. Editor UI captures stay
+  available for diagnosis.
 - `engine.step` advances a manual session by fixed `dt`. With `--no-gpu` it skips the editor loop
-  and rendering. Play still runs game UI.
+  and rendering. Play still runs game UI. `seconds` >= 0 first sets the window clock the renderer
+  draws by (also under a paused game), so the same frames from the same seconds draw the same time.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: triggers device loss on next submission to test
   [recovery](../../mirai-editor/references/editor.md#gpu-that-stops-working).
@@ -79,9 +86,26 @@ Document viewport tools (Edit scene in front, one atomic undo step):
 `profile.capture` / `profile.summary` / `profile.frames` / `profile.compare` share one reading per
 capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-based frame indices).
 
+- Invalid binary assets and failed mesh loads block recording. A failure during recording adds
+  an `Asset_Error` loss and disqualifies the capture from comparisons, including benchmarks.
 - **Compact default:** `profile.capture` and `profile.summary` default to `top=8` zones/GPU passes,
   top 5 `allocation_sources`, and always include `gpu_memory` (with `host_memory`). Pass
-  `details:true` for per-pass GPU `commands` and uncapped `allocation_sources`.
+  `details:true` for per-pass GPU `commands` and `pressure`, the frame's `commands` and
+  `command_buffers`, `traffic` and uncapped `allocation_sources`.
+- **Deterministic counts (`details:true`):** `commands` counts what reached the GPU
+  (`rhi.Pass_Commands`; Metal opens one more encoder per timed pass). `pressure` is the worst
+  pipeline of a pass: `registers` per thread on Vulkan when the editor runs with
+  `MIRAI_PIPELINE_STATISTICS=1` (`VK_KHR_pipeline_executable_properties`), `threads` =
+  `maxTotalThreadsPerThreadgroup` of Metal compute pipelines (under 1024 when registers limit it);
+  the folded instructions of `mirai shaders` stay the cross-backend number. `traffic` is
+  analytic: each declared use of the passes of the last frame's views (`stage_contract`, custom
+  `uses`) read or written once whole at the target's size, format and mips. It leaves out a
+  stage's private targets (visibility, direct, contact, glass, post), the scene (vertices,
+  materials, BVH, shadow maps, light lists), repeated reads, overdraw, caches, compression and
+  stages that skip their work; compare it across commits and GPUs, not against hardware counters.
+- **Heat:** `conditions.thermal` is the hottest macOS state seen at the start or end
+  (`Unknown` elsewhere). Past `Nominal` a note says the clocks were lowered. In a paired
+  comparison a missing reading matches `Unknown`. A different measured state rejects the pair.
 - **Where a zone is:** a zone of a loop function gives `file` and `line` of that function in
   `profile.summary`, `profile.zone` and the `args` of the Chrome export (relative to the project
   root for the project's packages, else to the engine root); the Profiler shows them on hover and
@@ -96,14 +120,21 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   (`Cold` loss when inter-frame gaps exceed `PROFILE_SETTLE_GAP`). Validation, VSync or frame
   limits are refused unless `allow_limited:true` (`comparable:false`). Leave `memory:false` for
   timing comparisons.
+- **Whole frames (`frame_only:true`):** that capture alone times the GPU with the one coarse
+  `frame` interval (`rhi.timestamps_want(false)`), so Metal keeps the overlap that
+  [pass times](../../mirai-rendering/references/frame-graph.md#statistics) give up. `gpu_ms`,
+  percentiles, CPU zones, frame counts and late frames stay; per-pass times, `commands` and
+  `pressure` do not, and a live Profiler panel shows whole frames meanwhile. The summary records
+  `conditions.frame_only`. Comparisons require the same timing mode on both sides.
 - **Comparisons (`profile.save` / `profile.compare`):** baselines live under
-  `.mirai/profiles/baselines` (version 8). Any loss (`losses[]`) or mismatch in scene, device,
-  duration in frames, memory tracking or CPU stack sampling yields `comparable:false` and
+  `.mirai/profiles/baselines` (version 9). Losses or differences in scene, device, frame count,
+  memory tracking, CPU stack sampling or whole-frame GPU timing give `comparable:false` and
   `verdict:"Invalid"`. Verdict checks mean, longest
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
-- **`profile.samples`:** a capture recorded with `samples:true` also samples the stacks of the
+- **`profile.samples`:** `conditions.samples` records the request (off by default), independent
+  of `frame_only`. A capture recorded with `samples:true` also samples the stacks of the
   threads with rings every ms (Windows and Linux x64;
   [sampling](../../mirai-platform/references/platform.md#sampling)). It answers the
   functions by self and inclusive samples and ms per frame, with file and line when the module has
@@ -150,6 +181,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
     under `.mirai/bench/`, acquires `measure.lock`, alternates paired captures at exact rendered
     `--size` (default 1920x1080), samples memory outside timings, and exits 1 on busy GPU,
     incomplete coverage or mismatched evidence. Raw reports go to `--out` (`bench.md`/`bench.json`).
+    Each sample must contain named GPU passes, even when it omits `conditions.frame_only`.
+    A whole-frame interval or a conflicting mode makes the comparison invalid.
   - `mirai bench flight [project] <flight> [--limit MS]`: runs `tests/flights/<flight>.mirai` at
     Native resolution; use `--timings-only` to separate timing from memory sampling. Exits 1 past
     `--limit` or `rhi.WATCHDOG_EXIT_CODE` on GPU hang.
@@ -214,7 +247,8 @@ isolated from the user's Play.
   - `Error` flags fail `passed:false`: `render.vram_spilled` (`host_memory > 0`; `Warn` at
     `>= 90%` VRAM budget), `performance.frame_over_budget` when `max(frame_ms, gpu_ms) > 2 * budget`
     (`Warn` above `budget`), `core.report` problems, non-finite transforms, missing shader programs,
-    broken/missing animations (`animation.character_binding`), cursor hidden over clickable UI,
+    invalid binary assets or failed mesh loads (`asset.invalid`), broken/missing animations
+    (`animation.character_binding`), cursor hidden over clickable UI,
     crushed/clipped frames, adapting window exposure, unseen effects, and `animation.bone_snap`.
   - `interaction.invalid_reach` warns about nonpositive reach. A valid cone pickup needs no
     collider and does not emit `interaction.look_without_collider`.
@@ -288,8 +322,10 @@ Instance operations target `root`; `prefab.apply {target:"Base"}` fails `-32602`
 - `build.start`: hot-reloads compatible project libraries in place keeping scene, Play, history and
   turns (`restarting:true` if migration requires restart); `target:"shaders"` publishes project
   shaders; one build/player job runs at a time.
-- `project.set`: validates atomically; changing `plugins` or `build` triggers editor
-  rebuild/restart.
+- `project.get` lists selected and available plugins. Use `detail=true` to diagnose dependencies
+  and automatic integrations, or `mirai rpc describe <plugin>` for an exact name.
+- `project.set` validates atomically and returns `selected_plugins` in manifest order. Changing
+  `plugins` or `build` rebuilds or restarts the editor.
 - `settings.set` (`"project"` default or `"engine"` for `machine` sections) applies immediately and
   validates atomically (`-32602`). `preferences.set` is in-memory only when headless without
   `--preferences`.

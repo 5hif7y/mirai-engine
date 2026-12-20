@@ -14,6 +14,7 @@ import "mirai:editor/api"
 import erender "mirai:engine/render"
 import "mirai:editor/history"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
@@ -545,32 +546,50 @@ the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     names:=[]string{"cull","shadows"}
     passes:=[]Profile_Pass_Record{
-        {name=0,ns=MS,commands={dispatches=3,pipeline_binds=2}},
-        {name=1,ns=MS,commands={indirect_draws=4,indirect_records=12,pipeline_binds=1}},
-        {name=0,ns=MS,commands={dispatches=5,indirect_dispatches=1,pipeline_binds=1}},
+        {name=0,ns=MS,commands={dispatches=3,pipeline_binds=2,encoders=1},pressure={threads=1024}},
+        {name=1,ns=MS,commands={indirect_draws=4,indirect_records=12,pipeline_binds=1,render_passes=2},pressure={registers=40}},
+        {name=0,ns=MS,commands={dispatches=5,indirect_dispatches=1,pipeline_binds=1,barriers=4},pressure={threads=512,registers=64}},
     }
     c.pass_names,c.passes=names,passes
-    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,2,true
-    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured=2,1,true
-    Case :: struct {pass:string,most:rhi.Pass_Commands}
+    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured,c.frames[0].submissions=0,2,true,1
+    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured,c.frames[1].submissions=2,1,true,2
+    Case :: struct {pass:string,most:rhi.Pass_Commands,pressure:rhi.Pipeline_Pressure}
     cases:=[]Case{
-        {"cull",{dispatches=5,indirect_dispatches=1,pipeline_binds=2}},
-        {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1}},
+        {"cull",{dispatches=5,indirect_dispatches=1,pipeline_binds=2,barriers=4,encoders=1},{registers=64,threads=512}},
+        {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1,render_passes=2},{registers=40}},
     }
-    most:=profile_pass_commands(&c)
+    most,pressure:=profile_pass_commands(&c)
     compact:=profile_summary(&c,4)
     detailed:=profile_summary(&c,4,details=true)
     for w,i in cases {
         testing.expect_value(t,most[i],w.most)
-        for pass in compact.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,rhi.Pass_Commands{})}}
-        for pass in detailed.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most)}}
+        testing.expect_value(t,pressure[i],w.pressure)
+        for pass in compact.gpu {if pass.name==w.pass {testing.expect(t,pass.commands=={} && pass.pressure=={})}}
+        for pass in detailed.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most);testing.expect_value(t,pass.pressure,w.pressure)}}
+    }
+    // With details the summary has the most a frame recorded over all its
+    // passes, and the most command buffers one submitted.
+    testing.expect_value(t,detailed.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=5,indirect_dispatches=1,pipeline_binds=3,barriers=4,render_passes=2,encoders=1})
+    testing.expect_value(t,detailed.command_buffers,2)
+    testing.expect(t,compact.commands=={} && compact.command_buffers==0)
+    // The analytic bytes the capture kept, in MiB, summed.
+    c.traffic=[]gpu.Pass_Traffic{{name="geometry",stage=.Geometry,read=1<<20,written=3<<20},{name="taa",stage=.Custom,read=2<<20}}
+    c.traffic_views=1
+    traffic:=profile_summary(&c,4,details=true).traffic
+    testing.expect(t,traffic.views==1 && traffic.read_mb==3 && traffic.written_mb==3 && len(traffic.passes)==2 && traffic.passes[1].name=="taa" && traffic.passes[1].read_mb==2)
+    // A system that lowered its clocks for heat while it recorded says so; one that ran cool or does not say, nothing.
+    for state in platform.Thermal_State {
+        c.conditions.thermal=state
+        profile_read(&c)
+        said:=strings.contains(strings.join(c.reading.notes,"\n",context.temp_allocator),"lowers the clocks")
+        testing.expectf(t,said==(state>.Nominal),"%v: %v",state,c.reading.notes)
     }
     // A frame lists every pass as it ran, and what the GPU counted of it.
     c.frames[0].counted=true
     c.frames[0].counts.small_triangles[.Grass]=7
     c.frames[0].counts.shadow.small[.Terrain]=3
     frame:=profile_frame_out(&c,0,2,0)
-    testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3})
+    testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3,render_passes=2,encoders=1})
     if testing.expect_value(t,len(frame.gpu),2) {
         testing.expect_value(t,frame.gpu[0].name,"cull")
         testing.expect_value(t,frame.gpu[1].name,"shadows")
@@ -1181,6 +1200,7 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     defer profile_capture_free(&c)
     context.allocator=context.temp_allocator
     c.memory,c.sampled=true,true
+    c.conditions.samples,c.conditions.frame_only=true,true
     digest:=profile_digest(&c)
     digest.run={engine="abc",project="123",camera={position={9,8,7},fov_deg=30},tick_before=70}
     path,error:=profile_baseline_save(root,"before",digest)
@@ -1190,13 +1210,25 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     loaded,load_error:=profile_baseline_load(root,"before")
     if !testing.expect_value(t,load_error,"") {return}
     testing.expect_value(t,loaded.run,digest.run)
-    testing.expect(t,loaded.memory && loaded.sampled && loaded.version==PROFILE_BASELINE_VERSION)
+    testing.expect(t,loaded.memory && loaded.sampled && loaded.conditions.frame_only && loaded.version==PROFILE_BASELINE_VERSION)
+    detailed:=digest
+    detailed.conditions.frame_only=false
+    mismatch:=profile_compare(&loaded,&detailed,8)
+    testing.expect(t,!mismatch.comparable && mismatch.verdict==.Invalid && mismatch.mean_ms=={})
+    testing.expect(t,len(mismatch.differences)==1 && mismatch.differences[0].field=="frame_only" && mismatch.differences[0].blocking)
     unsampled:=digest
     unsampled.sampled=false
-    mismatch:=profile_compare(&loaded,&unsampled,8)
-    testing.expect(t,!mismatch.comparable && mismatch.verdict==.Invalid)
+    mismatch=profile_compare(&loaded,&unsampled,8)
+    testing.expect(t,!mismatch.comparable && mismatch.verdict==.Invalid && mismatch.mean_ms=={})
     testing.expect(t,len(mismatch.differences)==1 && mismatch.differences[0].field=="samples" &&
                    mismatch.differences[0].blocking)
+    // The sampler was requested but could not start on one platform.
+    unavailable:=unsampled
+    unsampled.conditions.samples=false
+    testing.expect(t,!profile_compare(&unavailable,&unsampled,8).comparable)
+    unsampled.conditions.frame_only=false
+    both:=profile_compare(&loaded,&unsampled,8)
+    testing.expect(t,!both.comparable && len(both.differences)==2)
     plain:=digest
     plain.memory=false
     plain.mean_ms*=0.8
@@ -1366,6 +1398,7 @@ a_capture_that_lacks_something_says_what_and_compares_with_none :: proc(t:^testi
         {.Vsync,proc(c:^Profile_Capture) {c.conditions.vsync=true},`"vsync":false`},
         {.Frame_Limit,proc(c:^Profile_Capture) {c.conditions.frame_limit=60},`"frame_limit":0`},
         {.Validation,proc(c:^Profile_Capture) {c.conditions.validation=true},"--validation"},
+        {.Asset_Error,proc(c:^Profile_Capture) {c.asset_problem="1 invalid asset. prop.mesh"},"prop.mesh"},
         {.Stand_Ins,proc(c:^Profile_Capture) {c.conditions.pending={assets=2}},"stand-ins"},
     }
     for k in cases {

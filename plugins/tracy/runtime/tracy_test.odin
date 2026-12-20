@@ -60,4 +60,3 @@ the_sources_of_loop_functions_say_where_they_are :: proc(t: ^testing.T) {
 	testing.expect(t, entry.file == "", "a function the new table lacks has no place left")
 	testing.expect(t, !tracy_client_locate_source(client, 99, "a.odin", 1), "no such source")
 }
-

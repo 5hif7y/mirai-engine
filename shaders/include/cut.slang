@@ -30,14 +30,14 @@ float instance_fade(uint index, Instance inst) {
 // (view_detail); a map of the shadows from its light (shadow_map_detail).
 struct Detail {
     float4 eye;
-    float2 footprint;
+    float4 footprint;
     float3 axis;
 };
 
 Detail view_detail() {
     Detail d;
     d.eye = frame.detail_eye;
-    d.footprint = frame.detail_footprint.xy;
+    d.footprint = frame.detail_footprint;
     d.axis = float3(0.0);
     return d;
 }
@@ -55,7 +55,11 @@ float2 detail_span(Detail d, float3 low, float3 high) {
 
 // How wide a pixel of a detail is at a distance from its eye.
 float detail_width(Detail d, float distance) {
-    return max(d.footprint.x + d.footprint.y * max(distance, d.eye.w), 1e-9);
+    // Past one optical depth, relax by at most one octave. Both the parent
+    // and its children must use this same monotone error function.
+    float optical = min(distance, d.footprint.w) * d.footprint.z;
+    float width = d.footprint.x + d.footprint.y * max(distance, d.eye.w);
+    return max(width * (1.0 + saturate((optical - 1.0) * 0.5)), 1e-9);
 }
 
 // The pixels an error of the world spans at the point of a sphere nearest the

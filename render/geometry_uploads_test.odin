@@ -361,7 +361,7 @@ a_mesh_taken_with_what_a_job_made_ahead_walks_none_of_its_geometry :: proc(t: ^t
 	same :: proc(x, y: []$T) -> bool {return len(x) == len(y) && mem.compare(mem.slice_to_bytes(x), mem.slice_to_bytes(y)) == 0}
 	testing.expect(t, decodes && same(decoded.triangles, g.triangles) && same(decoded.vertices, g.vertices), "it reads what the job saw")
 	meshes_clear(r)
-	testing.expect(t, len(s.pages.streamed) == 0 && s.pages.slot_count == 0 && s.pages.pages_out == 0)
+	testing.expect(t, len(s.pages.streamed) == 0 && s.pages.unit_count == 0 && s.pages.pages_out == 0)
 }
 
 // Deferred native inputs stay with their mesh through the build. Their

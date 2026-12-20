@@ -15,6 +15,22 @@
 // no ray meets it swaying.
 #include "foliage_sway.slang"
 
+// A trampled plant can still lean beyond the wind, even in another view.
+// Else the chord of its bend is at most height times angle, plus the
+// turbulence and flutter in params.w (hook_vertex). Keep the full wind
+// through its fade and leave slack at both boundaries for float rounding.
+#define MIRAI_BATCH_REACH foliage_reach
+float foliage_reach(float3 pivot, float4 params, float top, float full) {
+    if (!(params.y > 0.0)) return full;
+    float4 field = frame.foliage_wind.trample;
+    if (frame.foliage_wind.textures.x != 0xffffffffu &&
+        all(abs(pivot.xz - field.xy) <= 0.501 * field.w)) return full;
+    float3 offset = pivot - frame.camera_position.xyz;
+    float distance = frame.cut.z * 1.001;
+    if (!(distance > 0.0) || dot(offset, offset) > distance * distance) return 0.0;
+    return (max(top - pivot.y, 0.0) * (WIND_SPEED_MAX * params.x) + params.w) * 1.001;
+}
+
 // The lean the field keeps at a plant standing at pivot, radians along x and
 // z of the world: none outside the field, fading at its edge, nor where what
 // leaned it passed far above or below the plant. The call for the motion

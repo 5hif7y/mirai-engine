@@ -70,9 +70,10 @@ bool page_resident(Mesh mesh, uint page) { return indices[mesh.page_word + page 
 // (cull_clusters, cut.slang) leaves out those whose page is not there.
 bool cluster_resident(Mesh mesh, Cluster c) { return page_resident(mesh, c.page); }
 // Where each stream of the block of a page starts in the vertex pool, as
-// asset.mesh_page_layout lays it out: its vertices (VERTEX_WORDS each) at its
-// base, then uv1, colors, surfaces and islands (two words each) of the
-// streams the mesh has, a vertex each, then the words of its triangles.
+// asset.mesh_page_layout lays it out: its vertices (VERTEX_HALVES halves of
+// 16 bits each, one after another to a whole word) at its base, then uv1,
+// colors, surfaces and islands (two words each) of the streams the mesh has,
+// a vertex each, then the words of its triangles.
 struct Page_Layout {
     uint uv1s;
     uint colors;
@@ -82,7 +83,7 @@ struct Page_Layout {
 };
 Page_Layout page_layout(Mesh mesh, Mesh_Page p) {
     Page_Layout l;
-    l.uv1s = p.base + p.vertex_count * VERTEX_WORDS;
+    l.uv1s = p.base + (p.vertex_count * VERTEX_HALVES + 1u) / 2u;
     l.colors = l.uv1s + ((mesh.flags & MESH_FLAG_UV1) != 0u ? p.vertex_count : 0u);
     l.surfaces = l.colors + ((mesh.flags & MESH_FLAG_COLORS) != 0u ? p.vertex_count : 0u);
     l.islands = l.surfaces + ((mesh.flags & MESH_FLAG_SURFACE) != 0u ? p.vertex_count * 2u : 0u);
@@ -116,7 +117,8 @@ float4 instance_vertex_color(Instance inst, uint vertex, float4 color) {
 }
 
 // Where the streams of a cluster start in the vertex pool: its first vertex
-// in each, and its first word of triangles.
+// in each, of its vertices in halves of words (block_vertex) and of the
+// others in words, and its first word of triangles.
 struct Cluster_Block {
     uint vertices;
     uint uv1s;
@@ -139,7 +141,7 @@ Cluster_Block page_block(Mesh mesh, Cluster c, Mesh_Page p) {
     Page_Layout l = page_layout(mesh, p);
     uint local = c.vertex_first - p.first_vertex;
     Cluster_Block b;
-    b.vertices = p.base + local * VERTEX_WORDS;
+    b.vertices = p.base * 2u + local * VERTEX_HALVES;
     b.uv1s = l.uv1s + local;
     b.colors = l.colors + local;
     b.surfaces = l.surfaces + local * 2u;
@@ -244,11 +246,46 @@ struct Mesh_Point {
 };
 #define MESH_SURFACE_SET (1u << 31u)
 
+// A vertex of a cluster (asset.Cluster_Vertex) as words: x | y << 16,
+// z | u << 16, v | the low half of its frame << 16, and the high half of its
+// frame in bits 0-15 (and what follows it above).
+uint4 block_vertex(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint4 w = uint4(vertex_words[at], vertex_words[at + 1u], vertex_words[at + 2u], vertex_words[at + 3u]);
+    if ((first & 1u) != 0u) w = uint4((w.x >> 16u) | (w.y << 16u), (w.y >> 16u) | (w.z << 16u), (w.z >> 16u) | (w.w << 16u), w.w >> 16u);
+    return w;
+}
+// Its normal and tangent (unpack_frame_normal, unpack_frame_tangent).
+uint vertex_frame(uint4 w) { return (w.z >> 16u) | (w.w << 16u); }
+
+// Each part of a vertex alone, from the two words that hold it: its steps
+// of the grid of places, of the grid of uvs, and its frame.
+uint3 block_position_steps(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint xy = vertex_words[at], zu = vertex_words[at + 1u];
+    if ((first & 1u) != 0u) return uint3(xy >> 16u, zu & 0xffffu, zu >> 16u);
+    return uint3(xy & 0xffffu, xy >> 16u, zu & 0xffffu);
+}
+uint2 block_uv_steps(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint vf = vertex_words[at + 2u];
+    if ((first & 1u) != 0u) return uint2(vf & 0xffffu, vf >> 16u);
+    return uint2(vertex_words[at + 1u] >> 16u, vf & 0xffffu);
+}
+uint block_frame(Cluster_Block b, uint local) {
+    uint first = b.vertices + local * VERTEX_HALVES;
+    uint at = first >> 1u;
+    uint high = vertex_words[at + 3u];
+    if ((first & 1u) != 0u) return high;
+    return (vertex_words[at + 2u] >> 16u) | (high << 16u);
+}
+
 // The place of a vertex of a cluster at rest, on the grid of its mesh.
 float3 block_rest_position(Mesh mesh, Cluster c, Cluster_Block b, uint local) {
-    uint at = b.vertices + local * VERTEX_WORDS;
-    uint xy = vertex_words[at], zu = vertex_words[at + 1u];
-    return float3(c.position + int3(int(xy & 0xffffu), int(xy >> 16u), int(zu & 0xffffu))) * mesh.position_step;
+    return float3(c.position + int3(block_position_steps(b, local))) * mesh.position_step;
 }
 float3 cluster_rest_position(Mesh mesh, Cluster c, uint local) { return block_rest_position(mesh, c, cluster_block(mesh, c), local); }
 
@@ -287,23 +324,14 @@ float2 block_uv_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint set) 
         uint w = vertex_words[b.uv1s + local];
         return float2(c.uv1 + int2(int(w & 0xffffu), int(w >> 16u))) * mesh.uv1_step;
     }
-    uint at = b.vertices + local * VERTEX_WORDS;
-    return float2(c.uv + int2(int(vertex_words[at + 1u] >> 16u), int(vertex_words[at + 2u] & 0xffffu))) * mesh.uv_step;
+    return float2(c.uv + int2(block_uv_steps(b, local))) * mesh.uv_step;
 }
 
-// The tangent of a vertex of a cluster (Mesh_Point.tangent), alone: what a
-// stage that needs it only for some materials reads where it does.
-float4 block_tangent_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
-    if (posed_word != INVALID) return unpack_tangent(posed_load(posed_word, c.vertex_first + local - first_vertex).tangent);
-    uint at = b.vertices + local * VERTEX_WORDS;
-    return unpack_tangent_angle(vertex_words[at + 3u], vertex_words[at + 2u] >> 16u);
-}
 // A vertex of a cluster: posed at posed_word (relative to first_vertex), or at rest with INVALID.
-Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u) {
-    uint at = b.vertices + local * VERTEX_WORDS;
-    uint xy = vertex_words[at], zu = vertex_words[at + 1u], vt = vertex_words[at + 2u], packed = vertex_words[at + 3u];
+Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u, bool tangents = true) {
+    uint4 w = block_vertex(b, local);
     Mesh_Point p;
-    p.uv = float2(c.uv + int2(int(zu >> 16u), int(vt & 0xffffu))) * mesh.uv_step;
+    p.uv = float2(c.uv + int2(int(w.y >> 16u), int(w.z & 0xffffu))) * mesh.uv_step;
     p.uv1 = p.uv;
     if ((mesh.flags & MESH_FLAG_UV1) != 0u) {
         uint w = vertex_words[b.uv1s + local];
@@ -315,15 +343,19 @@ Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uin
         uint at_surface = b.surfaces + local * 2u;
         p.surface = uint2(vertex_words[at_surface] | MESH_SURFACE_SET, vertex_words[at_surface + 1u]);
     }
+    p.tangent = float4(0.0);
     if (posed_word != INVALID) {
         Posed_Vertex posed = posed_load(posed_word, c.vertex_first + local - first_vertex);
         p.position = posed.position;
         p.normal = unpack_normal(posed.normal);
+        if (tangents) p.tangent = unpack_tangent(posed.tangent);
     } else {
-        p.position = float3(c.position + int3(int(xy & 0xffffu), int(xy >> 16u), int(zu & 0xffffu))) * mesh.position_step;
-        p.normal = unpack_normal(packed);
+        p.position = float3(c.position + int3(int(w.x & 0xffffu), int(w.x >> 16u), int(w.y & 0xffffu))) * mesh.position_step;
+        uint frame = vertex_frame(w);
+        int3 direction;
+        p.normal = unpack_frame_normal(frame, direction);
+        if (tangents) p.tangent = unpack_frame_tangent(frame, direction, p.normal);
     }
-    p.tangent = block_tangent_at(mesh, c, b, local, posed_word, first_vertex);
     return p;
 }
 Mesh_Point cluster_point_at(Mesh mesh, Cluster c, uint local, uint posed_word, uint first_vertex = 0u) { return block_point_at(mesh, c, cluster_block(mesh, c), local, posed_word, first_vertex); }

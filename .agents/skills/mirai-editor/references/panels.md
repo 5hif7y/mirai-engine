@@ -216,7 +216,11 @@ machine `settings.mirai` (no undo; project overrides win on reload).
 File > Project settings lists `@(storage,life="setting")` by origin (Project, Engine, Plugins,
 Game), editing only the Project layer (Engine layer is edited via Graphics/preferences/`settings.set
 {layer:"engine"}`). Project section edits `project.mirai` (Build/Plugins changes trigger rebuild/
-restart). Input section (`input_settings.odin`) edits `Input_Settings` per action immediately.
+restart). The plugin picker and new project dialog list explicit choices and available plugins.
+Settings groups enabled engine plugins first. Search opens matching sections. Dependencies
+and automatic integrations stay out of the picker. Installed Git repositories
+retain their update and removal actions. The Input section in `input_settings.odin` updates
+`Input_Settings` immediately for each action.
 
 ## Project panels
 

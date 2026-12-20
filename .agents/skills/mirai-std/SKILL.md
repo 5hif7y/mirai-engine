@@ -13,8 +13,10 @@ description: Mirai standard library for games, with the packages `std/base`, `st
 ## Map
 
 - `std/base`: budgeted allocators, handles, fixed-capacity containers, hashing, identities, radix
-  sort and profile zones — [allocators](references/base.md#allocators-allocodin),
-  [containers](references/base.md#containers).
+  sort, listings of sources and profile zones —
+  [allocators](references/base.md#allocators-allocodin),
+  [containers](references/base.md#containers),
+  [listings](references/base.md#listings-of-sources-foldersodin).
 - `std/jobs`: work-stealing scheduler, `.Frame`/`.Background` classes, `parallel_for`, temp memory
   and single-threaded mode — [workers](references/jobs.md#workers),
   [classes](references/jobs.md#classes).
@@ -100,6 +102,9 @@ description: Mirai standard library for games, with the packages `std/base`, `st
 
 - Escape literal braces in `fmt.*printf`/`sbprintf` as `{{`/`}}`; prefer `strings.write_string`
   for code/JSON/Slang generation.
+- State paths that a command walks with `base.file_state`, `base.is_file`, `base.is_folder` and
+  `base.file_modified`: `os.stat` and the procedures over it open each path on macOS
+  ([workaround](../../../docs/ODIN_WORKAROUNDS.md)).
 
 ## Verification
 

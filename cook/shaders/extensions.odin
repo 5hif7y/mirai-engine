@@ -15,7 +15,6 @@ import "core:strings"
 //   //! mirai needs instance_ids             the G-buffer keeps the instance that drew each pixel
 //   //! mirai hook ray <function>            it defines the ray hook; one source of a generation may
 //   //! mirai hook lights <count> <light>    it defines lights of its own; those of every source add up
-//   //! mirai hook medium <function>         RGB transmission of a ray segment, one per generation
 //   //! mirai hook probes <function>         it defines the probe hook; one source of a generation may
 //   //! mirai hook vertex <instance> <vertex> it defines the vertex hook of batches; one source of a generation may
 //   //! mirai constant <NAME> <int|uint|float> <file.odin>
@@ -58,7 +57,6 @@ Extensions :: struct {
     ray:string,
     lights:[]Light_Hook,
     hooks:[]string, // includes of the sources with ray or light hooks
-    medium,medium_include:string, // the attenuation of light along a ray
     probes:string,
     probes_include:string, // of the source of the probe hook
     vertex_instance,vertex:string, // the two parts of the vertex hook
@@ -187,9 +185,10 @@ owned_constants_write :: proc(files:^Sources,include,project:string,sources:[]So
 
 // Reads what the sources of the folders ask for and writes the two includes
 // of the generation into `output`/include. The layout of the constants is
-// reflected with the flags the stages are compiled with. Everything returned
-// is in `allocator`.
-extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sources:[]Source,files:^Sources,allocator:=context.allocator) -> (extensions:Extensions,error:string) {
+// reflected with the flags the stages are compiled with; with cache (the
+// reflection cache, and version: of Slang) it is kept there by the digest of
+// what it is compiled from. Everything returned is in `allocator`.
+extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sources:[]Source,files:^Sources,allocator:=context.allocator,cache:="",version:="") -> (extensions:Extensions,error:string) {
     include:=path_join(output,"include",allocator=context.temp_allocator)
     fields:=make([dynamic]Frame_Field,allocator)
     lights:=make([dynamic]Light_Hook,allocator)
@@ -201,7 +200,7 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
             if !source.found {return {},fmt.aprintf("could not read %s",path,allocator=allocator)}
             relative,_:=path_relative(path,entry.folder)
             included:=strings.concatenate({"programs/",entry.label,"/",relative},allocator)
-            frame,hooked,probed,vertexed,medium:=false,false,false,false,false
+            frame,hooked,probed,vertexed:=false,false,false,false
             rest:=string(source.data)
             for line in strings.split_lines_iterator(&rest) {
                 if !strings.has_prefix(line,"//!") {continue}
@@ -226,12 +225,6 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
                         extensions.ray=strings.clone(words[4],allocator)
                     case len(words)==6 && words[3]=="lights" && identifier_valid(words[4]) && identifier_valid(words[5]):
                         append(&lights,Light_Hook{strings.clone(words[4],allocator),strings.clone(words[5],allocator)})
-                    case len(words)==5 && words[3]=="medium" && identifier_valid(words[4]):
-                        if extensions.medium!="" {return {},fmt.aprintf("%s: the generation already has a medium hook (%s)",path,extensions.medium,allocator=allocator)}
-                        extensions.medium=strings.clone(words[4],allocator)
-                        extensions.medium_include=included
-                        medium=true
-                        continue
                     case len(words)==5 && words[3]=="probes" && identifier_valid(words[4]):
                         if extensions.probes!="" {return {},fmt.aprintf("%s: the generation already has a probe hook (%s)",path,extensions.probes,allocator=allocator)}
                         extensions.probes=strings.clone(words[4],allocator)
@@ -246,12 +239,11 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
                         vertexed=true
                         continue
                     case:
-                        return {},fmt.aprintf("%s: `//! mirai hook ray <function>`, `//! mirai hook lights <count> <light>`, `//! mirai hook probes <function>`, `//! mirai hook medium <function>` or `//! mirai hook vertex <instance> <vertex>`",path,allocator=allocator)
+                        return {},fmt.aprintf("%s: `//! mirai hook ray <function>`, `//! mirai hook lights <count> <light>`, `//! mirai hook probes <function>` or `//! mirai hook vertex <instance> <vertex>`",path,allocator=allocator)
                     }
                     hooked=true
                 }
             }
-            if medium && (frame || hooked || probed || vertexed) {return {},fmt.aprintf("%s: the medium hook goes in a source of its own",path,allocator=allocator)}
             if frame && (hooked || probed || vertexed) {return {},fmt.aprintf("%s: frame constants and hooks go in separate sources",path,allocator=allocator)}
             if hooked && probed {return {},fmt.aprintf("%s: the probe hook goes in a source of its own: the stages read the probes before the lighting the other hooks use",path,allocator=allocator)}
             if vertexed && (hooked || probed) {return {},fmt.aprintf("%s: the vertex hook goes in a source of its own: the G-buffer includes it, without the lighting or the probes",path,allocator=allocator)}
@@ -281,10 +273,6 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
 
     text=strings.builder_make(context.temp_allocator)
     strings.write_string(&text,"// Generated by mirai shaders. DO NOT EDIT.\n#ifndef MIRAI_EXTENSION_PROBES_SLANG\n#define MIRAI_EXTENSION_PROBES_SLANG\n")
-    if extensions.medium!="" {
-        fmt.sbprintf(&text,"#include \"%s\"\n",extensions.medium_include)
-        fmt.sbprintf(&text,"float3 mirai_medium_through(float3 origin,float3 direction,float reach,bool ambient) {{return %s(origin,direction,reach,ambient);}}\n",extensions.medium)
-    }
     if extensions.probes!="" {
         fmt.sbprintf(&text,"#include \"%s\"\n",extensions.probes_include)
         fmt.sbprintf(&text,"float mirai_probe_gate(float3 position,float3 direction,out float3 beyond,out float3 front,out float4 through[3]) {{return %s(position,direction,beyond,front,through);}}\n",extensions.probes)
@@ -319,10 +307,37 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
     append(&command,slangc,wrapper)
     append(&command,..SLANG_FLAGS)
     append(&command,"-stage","compute","-I",include)
-    for folder in ENGINE_INCLUDES {append(&command,"-I",path_join(root,folder,allocator=context.temp_allocator))}
+    includes:=make([dynamic]string,context.temp_allocator)
+    append(&includes,include)
+    for folder in ENGINE_INCLUDES {
+        append(&includes,path_join(root,folder,allocator=context.temp_allocator))
+        append(&command,"-I",includes[len(includes)-1])
+    }
     append(&command,..SPIRV_FLAGS)
     append(&command,"-o",path_join(temporary,"frame.spv",allocator=context.temp_allocator),"-reflection-json",reflected)
+    // The reflection of the frame comes from the cache when one of the same sources was kept.
+    kept:string
+    if cache!="" {
+        configuration:=strings.concatenate({GENERATOR_CONTRACT,version,strings.join(SLANG_FLAGS," ",context.temp_allocator),strings.join(SPIRV_FLAGS," ",context.temp_allocator)},context.temp_allocator)
+        bases:=[]Base{{"frame",temporary},{"generated/include",include},{"engine",root}}
+        // Read apart: the wrapper is of no folder a stamp of the generation may name.
+        apart:Sources
+        sources_init(&apart,context.temp_allocator)
+        digest:=fingerprint(wrapper,includes[:],bases,transmute([]u8)configuration,context.temp_allocator,&apart)
+        kept=path_join(cache,strings.concatenate({digest,".frame.json"},context.temp_allocator),allocator=context.temp_allocator)
+        if data,read:=read_json(kept,context.temp_allocator);read {
+            cache_touch(kept)
+            if problem:=extensions_frame_read(&extensions,data);problem!="" {return {},strings.clone(problem,allocator)}
+            return extensions,""
+        }
+    }
     if result,ran:=slang_run(runner,command[:],context.temp_allocator);!ran {return {},fmt.aprintf("the frame constants of the extensions do not compile:\n%s",result,allocator=allocator)}
+    if kept!="" {
+        if bytes,error:=os.read_entire_file(reflected,context.temp_allocator);error==nil {
+            os.make_directory_all(cache)
+            write_file_atomic(kept,bytes)
+        }
+    }
     data,readable:=read_json(reflected,context.temp_allocator)
     if !readable {return {},strings.clone("Slang did not write the reflection of the frame",allocator)}
     if problem:=extensions_frame_read(&extensions,data);problem!="" {return {},strings.clone(problem,allocator)}
@@ -384,12 +399,12 @@ extensions_frame_read :: proc(extensions:^Extensions,data:json.Object) -> (probl
 // as in a generation that lacks the feature. Frame_Extensions is no name: only
 // sources of the project and its plugins read the fields it adds, so a stage
 // has it when one of its sources is theirs (jobs_tailor).
-Extension_Feature :: enum u8 {Nested_Views,Instance_Ids,Hook_Ray,Hook_Lights,Hook_Probes,Hook_Vertex,Frame_Extensions,Hook_Medium}
+Extension_Feature :: enum u8 {Nested_Views,Instance_Ids,Hook_Ray,Hook_Lights,Hook_Probes,Hook_Vertex,Frame_Extensions}
 Extension_Features :: bit_set[Extension_Feature;u8]
 @(private)
 EXTENSION_MACROS :: [Extension_Feature]string{
     .Nested_Views="MIRAI_NESTED_VIEWS",.Instance_Ids="MIRAI_INSTANCE_IDS",.Hook_Ray="MIRAI_HOOK_RAY",.Hook_Lights="MIRAI_HOOK_LIGHTS",
-    .Hook_Medium="MIRAI_HOOK_MEDIUM",.Hook_Probes="MIRAI_HOOK_PROBES",.Hook_Vertex="MIRAI_HOOK_VERTEX",.Frame_Extensions="MIRAI_FRAME_EXTENSIONS",
+    .Hook_Probes="MIRAI_HOOK_PROBES",.Hook_Vertex="MIRAI_HOOK_VERTEX",.Frame_Extensions="MIRAI_FRAME_EXTENSIONS",
 }
 
 // What the extensions of a generation define.
@@ -399,7 +414,6 @@ extensions_features :: proc(extensions:Extensions) -> (features:Extension_Featur
     if extensions.instance_ids {features+={.Instance_Ids}}
     if extensions.ray!="" {features+={.Hook_Ray}}
     if len(extensions.lights)>0 {features+={.Hook_Lights}}
-    if extensions.medium!="" {features+={.Hook_Medium}}
     if extensions.probes!="" {features+={.Hook_Probes}}
     if extensions.vertex!="" {features+={.Hook_Vertex}}
     if len(extensions.fields)>0 {features+={.Frame_Extensions}}
@@ -414,7 +428,7 @@ extensions_text :: proc(extensions:Extensions,features:Extension_Features,alloca
     macros:=EXTENSION_MACROS
     text:=strings.builder_make(allocator)
     strings.write_string(&text,"// Generated by mirai shaders. DO NOT EDIT.\n#ifndef MIRAI_EXTENSIONS_SLANG\n#define MIRAI_EXTENSIONS_SLANG\n")
-    for feature in ([]Extension_Feature{.Nested_Views,.Instance_Ids,.Hook_Ray,.Hook_Lights,.Hook_Probes,.Hook_Vertex,.Hook_Medium}) {
+    for feature in ([]Extension_Feature{.Nested_Views,.Instance_Ids,.Hook_Ray,.Hook_Lights,.Hook_Probes,.Hook_Vertex}) {
         if feature in features {fmt.sbprintf(&text,"#define %s 1\n",macros[feature])}
     }
     // The nested views come before the fields of the extensions in Frame_Data:

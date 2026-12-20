@@ -38,7 +38,8 @@ Api_Profile_Capture_Params :: struct {
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes in the summary"`,
     wait:int `mirai:"optional,min=0,max=900,unit=s,label=With advance: how long to queue for a compilation or another measurement that runs and for what the frames draw to be made (the pending of engine.status); past it the call fails"`,
     memory:bool `mirai:"optional,label=Also sample the memory at the end of each frame, in a zone memory of the frame: what the tables and storages of the World hold (the one Play runs, else the scene's), the process and the GPU"`,
-    details:bool `mirai:"optional,label=Include per-pass GPU command counts (commands) and uncapped allocation_sources in the summary"`,
+    details:bool `mirai:"optional,label=Include the GPU command counts of each pass and of a frame (commands), what the pipelines of each pass ask of a core (pressure), the analytic bytes of the passes (traffic) and uncapped allocation_sources in the summary"`,
+    frame_only:bool `mirai:"optional,label=Time the GPU by whole frame (one pass named frame) instead of by pass, which on Metal splits encoders; gpu_ms then compares whole frames. Only this capture"`,
     allow_limited:bool `mirai:"optional,label=Measure with VSync or a frame limit or graphics validation on, or without advance while the frames draw stand-ins for what is being made; the call refuses otherwise and says how to turn them off. The summary says comparable:false"`,
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
     samples:bool `mirai:"optional,label=Also sample the stacks of the threads with rings every ms, for profile.samples: which functions the time of a zone went to. Stopping the threads costs time: compare captures with samples only with captures with samples"`,
@@ -46,7 +47,7 @@ Api_Profile_Capture_Params :: struct {
 Api_Profile_Id_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes in the summary"`,
-    details:bool `mirai:"optional,label=Include per-pass GPU command counts (commands) and uncapped allocation_sources in the summary"`,
+    details:bool `mirai:"optional,label=Include the GPU command counts of each pass and of a frame (commands), what the pipelines of each pass ask of a core (pressure), the analytic bytes of the passes (traffic) and uncapped allocation_sources in the summary"`,
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
 Api_Profile_Frames_Params :: struct {
@@ -172,7 +173,7 @@ Api_Profile_Presentation :: struct {
     generated_frames:int `mirai:"label=Frames that drew an image shown before their own (frame generation)"`,
     images:int `mirai:"label=Given to the display"`,
     images_per_second:f32 `mirai:"label=Images given to the display over the time of the frames"`,
-    interval_mean_ms:f32 `mirai:"label=Between two images given to the display"`,
+    interval_mean_ms:f32 `mirai:"label=Between two images given to the display: on Metal without frame generation, when the display showed them, an image it dropped spanning no interval of its own; otherwise when the swapchain took them"`,
     interval_deviation_ms:f32 `mirai:"label=Standard deviation of those intervals: the evenness of the pacing"`,
     latency_mean_ms:f32 `mirai:"label=From the start of a frame to its own image going to the display with its GPU work done; without frame generation the GPU is taken to start each frame once it is submitted and the one before is done"`,
     latency_p95_ms:f32,
@@ -207,6 +208,9 @@ Api_Profile_Summary :: struct {
     zones:[]Api_Profile_Zone `mirai:"optional,label=The other zones that cost the most by their own time"`,
     ignored:[]Api_Profile_Stat `mirai:"optional,label=The zones and parts of the main thread left out of parts, zones and the frame that share divides by (profile.ignore), by their own time"`,
     gpu:[]Api_Profile_Pass_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=The most a frame recorded of each over all its passes: draws, indirect draws and their records, dispatches of both kinds, pipeline binds, barriers, render passes and Metal encoders (one more at each pass while timed). The same on any machine for the same frames; included when details is true"`,
+    command_buffers:int `mirai:"optional,label=The most command buffers a frame submitted whose passes came back; included when details is true"`,
+    traffic:Api_Profile_Traffic `mirai:"optional,label=Analytic: the bytes the passes of the views of the last frame read and write by what they declare, each resource used once whole at the size and format the view holds it; leaves out the scene, the targets a stage keeps to itself, caches and compression; included when details is true"`,
     workers:Api_Profile_Workers `mirai:"optional"`,
     gpu_memory:Api_Gpu_Memory `mirai:"label=GPU memory held, driver budget, and count of GPU-local resources spilled to system RAM"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
@@ -252,7 +256,17 @@ Api_Profile_Shadow_Drawn :: struct {
 Api_Profile_Pass_Stat :: struct {
     name:string,
     mean_ms,p95_ms,max_ms:f32,
-    commands:rhi.Pass_Commands `mirai:"optional,label=The most a frame recorded in it of each: draws, indirect draws and their records, dispatches and pipeline binds; included when details is true"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=The most a frame recorded in it of each: draws, indirect draws and their records, dispatches, pipeline binds, barriers, render passes and Metal encoders; included when details is true"`,
+    pressure:rhi.Pipeline_Pressure `mirai:"optional,label=The worst any pipeline bound in it asks of a core: registers of a thread (Vulkan with MIRAI_PIPELINE_STATISTICS=1, where the driver says it) and the most threads of a group (Metal: maxTotalThreadsPerThreadgroup, under 1024 when registers limit it); 0 not known; included when details is true"`,
+}
+Api_Profile_Traffic :: struct {
+    views:int `mirai:"label=Views of the last frame counted"`,
+    read_mb,written_mb:f32 `mirai:"label=Of all their passes, in MiB"`,
+    passes:[]Api_Profile_Pass_Traffic `mirai:"label=By pass, in the order the first view ran them, summed over the views"`,
+}
+Api_Profile_Pass_Traffic :: struct {
+    name:string `mirai:"label=The stage, or the custom pass of a pipeline"`,
+    read_mb,written_mb:f32,
 }
 Api_Profile_Frame :: struct {
     index:int `mirai:"label=In the capture"`,
@@ -508,7 +522,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
         // What the frames of the warmup found being made.
         if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
     }
-    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),memory=p.memory,samples=p.samples)
+    c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),memory=p.memory,samples=p.samples,frame_only=p.frame_only)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
     c.warmup,c.unsettled=warmup,!settled
     profile_loaded_set(c,loaded[:])
@@ -560,6 +574,21 @@ api_profile_summary :: proc(s:^Session,call:^api.Call) {
 }
 
 // ---------------------------------------------------------------- summary
+
+// The analytic traffic of a capture in MiB.
+profile_traffic_out :: proc(c:^Profile_Capture) -> (out:Api_Profile_Traffic) {
+    MIB :: f64(1<<20)
+    out.views=c.traffic_views
+    out.passes=make([]Api_Profile_Pass_Traffic,len(c.traffic))
+    read,written:u64
+    for pass,i in c.traffic {
+        out.passes[i]={pass.name,f32(f64(pass.read)/MIB),f32(f64(pass.written)/MIB)}
+        read+=pass.read
+        written+=pass.written
+    }
+    out.read_mb,out.written_mb=f32(f64(read)/MIB),f32(f64(written)/MIB)
+    return
+}
 
 // Drops repetitive boilerplate notes already evident from conditions or normal
 // warmup, keeping only non-obvious warnings.
@@ -671,12 +700,19 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     out.zones=zones[:min(len(zones),top)]
 
     passes:=profile_passes_by_name(c)
-    most:=profile_pass_commands(c) if details else nil
+    most:[]rhi.Pass_Commands
+    pressure:[]rhi.Pipeline_Pressure
+    if details {most,pressure=profile_pass_commands(c)}
     gpu_list:=make([dynamic]Api_Profile_Pass_Stat)
     for values,i in passes {
         pass:=profile_spread(values)
-        cmds:=most[i] if details && i<len(most) else rhi.Pass_Commands{}
-        append(&gpu_list,Api_Profile_Pass_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max),cmds})
+        cmds:=most[i] if i<len(most) else rhi.Pass_Commands{}
+        asks:=pressure[i] if i<len(pressure) else rhi.Pipeline_Pressure{}
+        append(&gpu_list,Api_Profile_Pass_Stat{c.pass_names[i],profile_ms(pass.mean),profile_ms(pass.p95),profile_ms(pass.max),cmds,asks})
+    }
+    if details {
+        out.commands,out.command_buffers=profile_frame_commands(c)
+        out.traffic=profile_traffic_out(c)
     }
     slice.sort_by(gpu_list[:],proc(a,b:Api_Profile_Pass_Stat) -> bool {return a.mean_ms>b.mean_ms})
     out.gpu=gpu_list[:min(len(gpu_list),top)]
@@ -825,7 +861,7 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     out.gpu=make([]Api_Profile_Pass,f.pass_count)
     for pass,i in c.passes[f.pass_first:][:f.pass_count] {
         out.gpu[i]={c.pass_names[pass.name],profile_ms(f64(pass.start_ns-f.start_ns)/1e6),profile_ms(f64(pass.ns)/1e6),pass.commands}
-        out.commands=profile_commands_add(out.commands,pass.commands,most=false)
+        out.commands=rhi.pass_commands_add(out.commands,pass.commands,most=false)
     }
     out.allocations={f.allocations,f.allocated_bytes}
     if n:=f.counts;f.counted {
@@ -1116,7 +1152,12 @@ profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Diffe
     list:=make([dynamic]Api_Profile_Difference)
     difference_check(&list,"frames",before.frames,after.frames,true)
     difference_check(&list,"memory",before.memory,after.memory,true)
-    difference_check(&list,"samples",before.sampled,after.sampled,true)
+    difference_check(&list,"frame_only",a.frame_only,b.frame_only,true)
+    if a.samples!=b.samples {
+        difference_check(&list,"samples",a.samples,b.samples,true)
+    } else {
+        difference_check(&list,"samples",before.sampled,after.sampled,true)
+    }
     difference_check(&list,"optimization",a.optimization,b.optimization,true)
     difference_check(&list,"debug",a.debug,b.debug,true)
     difference_check(&list,"write_checks",a.write_checks,b.write_checks,true)
@@ -1138,6 +1179,7 @@ profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Diffe
     difference_check(&list,"document",a.document,b.document,true)
     difference_check(&list,"entities",a.entities,b.entities,false)
     difference_check(&list,"workers",a.workers,b.workers,false)
+    difference_check(&list,"thermal",a.thermal,b.thermal,false)
     difference_check(&list,"engine",x.engine,y.engine,false)
     difference_check(&list,"project",x.project,y.project,false)
     difference_check(&list,"pipeline_store",x.pipeline_store,y.pipeline_store,true)

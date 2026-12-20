@@ -1,6 +1,6 @@
 #include "native.slang"
 // cost: counts by mesh too (cost.slang), in the frame of a request alone.
-//! variant cost MIRAI_COST=1
+//! constant cost MIRAI_COST
 // viewmodel: the instances of the viewmodel of the view alone, in no layer and
 // in front of all that could hide them, listed after their count in place of
 // the candidates (render/viewmodel.odin).
@@ -22,9 +22,7 @@
 // the scene in the dispatch of both phases, a thread a slot.
 #include "cut.slang"
 #include "cull_common.slang"
-#ifdef MIRAI_COST
 #include "cost.slang"
-#endif
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -120,8 +118,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     Mesh mesh = meshes[instance_mesh(inst)];
     // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
     if (batched) {
-        inst.bounds_min.xyz -= batch_reach(row);
-        inst.bounds_max.xyz += batch_reach(row);
+        float reach = batch_cull_reach(row, inst, inst.bounds_max.y, batch_reach(row));
+        inst.bounds_min.xyz -= reach;
+        inst.bounds_max.xyz += reach;
     }
     // A blended instance has nothing for the G-buffer: its own passes draw it.
     bool blended = (inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u;
@@ -135,30 +134,31 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         }
         float3 before_low, before_high;
         box_before(inst, inst.bounds_min.xyz, inst.bounds_max.xyz, before_low, before_high);
-        bool hidden = in_frustum && params.occlusion != 0u && occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz);
+        bool hidden = in_frustum && params.occlusion != 0u && occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz, frame.screen.zw);
         visible = in_frustum && !hidden;
         if (!MIRAI_CULL_VIEWMODEL) candidates[i] = hidden ? 1u : 0u;
         if (!in_frustum && !blended) InterlockedAdd(stats[0].culled_instances, 1u);
         if (!blended) InterlockedAdd(stats[0].tested[draw_kind(inst) * 3u], 1u);
     } else {
         bool candidate = candidates[i] != 0u;
-        visible = candidate && !(params.occlusion != 0u && occluded(inst.bounds_min.xyz, inst.bounds_max.xyz, frame.view_proj_unjittered, frame.camera_position.xyz));
+        visible = candidate && !(params.occlusion != 0u && occluded(inst.bounds_min.xyz, inst.bounds_max.xyz, frame.view_proj_unjittered, frame.camera_position.xyz, frame.resolution));
         if (candidate && !visible && !blended) InterlockedAdd(stats[0].occluded_instances, 1u);
     }
     if (probed && visible) {
         InterlockedOr(stats[0].probe[0], CULL_PROBE_VISIBLE);
         stats[0].probe[1] = instance_levels(view_detail(), inst, mesh).x + 1u;
     }
-    if (visible && !batched && params.glass_groups.x != 0u && (inst.meta.x & INSTANCE_FLAG_GLASS) != 0u) {
+    if (visible && params.glass_groups.x != 0u && (inst.meta.x & INSTANCE_FLAG_GLASS) != 0u) {
         InterlockedMax(glass_dispatch[0], params.glass_groups.x);
         InterlockedMax(glass_dispatch[1], params.glass_groups.y);
         InterlockedMax(glass_dispatch[2], 1u);
+        InterlockedMax(glass_dispatch[4], params.glass_groups.z);
+        InterlockedMax(glass_dispatch[5], params.glass_groups.w);
+        InterlockedMax(glass_dispatch[6], 1u);
     }
     if (!visible || blended) return;
     InterlockedAdd(stats[0].visible_instances, 1u);
-#ifdef MIRAI_COST
-    cost_add(instance_mesh(inst), INVALID, COST_INSTANCES, 1u);
-#endif
+    if (MIRAI_COST) cost_add(instance_mesh(inst), INVALID, COST_INSTANCES, 1u);
     InterlockedAdd(stats[0].kinds[draw_kind(inst) * 3u], 1u);
     if (params.phase != 0u) InterlockedAdd(stats[0].late[0], 1u);
     uint2 clusters = instance_clusters(view_detail(), inst, mesh);
@@ -166,10 +166,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     uint base;
     InterlockedAdd(cull_state[CULL_CHUNK_COUNT], count, base);
     uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
-    if (kept < count) {
-        InterlockedAdd(cull_state[CULL_DROPPED], count - kept);
-        InterlockedAdd(stats[0].dropped[0], count - kept);
-    }
+    if (kept < count) InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_CHUNKS], count - kept);
     for (uint k = 0u; k < kept; k++) {
         uint first = k * CULL_CHUNK;
         chunks[base + k] = uint2(i, ((clusters.x + first) << 6u) | (min(CULL_CHUNK, clusters.y - first) - 1u));

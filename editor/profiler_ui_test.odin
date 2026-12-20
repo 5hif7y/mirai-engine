@@ -246,7 +246,7 @@ a_row_says_its_share_of_the_frame_in_its_tip :: proc(t:^testing.T) {
     p.shown.zone_total[a]=4
     p.whole_ms=p.shown.frame_ms // nothing ignored (profiler_ignored_read)
     testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the frame")
-    testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0")
+    testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0, barriers 0")
     // No frame to share: the times alone.
     p.shown.frame_ms,p.whole_ms=0,0
     testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the frame")
@@ -460,7 +460,7 @@ the_profiler_fits_the_left_panel_and_its_edge_drags_it_wider :: proc(t:^testing.
         sample.thread_ms[0],sample.worker_ms,sample.jobs=3,3,12
         sample.allocations,sample.allocated_bytes=3,4096
         sample.memory.gpu,sample.memory.process.resident=3<<30,2<<30
-        sample.counters={texture_bytes=1<<30,geometry_bytes=1<<29,geometry_free=1<<20,page_slots=64,pages_resident=60,instances=20000,visible_instances=12345,render_width=1920,render_height=1080,shadow_maps=12}
+        sample.counters={texture_bytes=1<<30,geometry_bytes=1<<29,geometry_free=1<<20,page_units=64,page_units_held=60,pages_resident=30,instances=20000,visible_instances=12345,render_width=1920,render_height=1080,shadow_maps=12}
         sample.counters.rastered[.Static]=2_400_000
         profiler_push(p,&sample)
     }
@@ -1038,7 +1038,7 @@ the_timeline_cuts_every_job_to_the_frame_and_spreads_the_bar_pressed :: proc(t:^
     first,_:=profiler_bar_rect(line,&line.bars[0],track)
     second,_:=profiler_bar_rect(line,&line.bars[1],track)
     testing.expect(t,near(first.x,track.x) && near(first.w,track.w/2) && near(second.x,track.x+track.w*3/4) && near(second.w,track.w/4))
-    testing.expect_value(t,profiler_bar_text(&c,line,0),"shadows: 2.000 ms, draws 4, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 5")
+    testing.expect_value(t,profiler_bar_text(&c,line,0),"shadows: 2.000 ms, draws 4, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 5, barriers 0")
     // A frame whose passes did not come back has none to draw.
     profiler_timeline_read(p,&c,0,true)
     testing.expect(t,line.count==0 && line.rows==0)

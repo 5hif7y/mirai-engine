@@ -413,7 +413,9 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
             }
             for axis in 0..<2 {
                 uv_lo[axis]=min(uv_lo[axis],on_grid(v.uv[axis],g.uv_step))
-                uv1_lo[axis]=min(uv1_lo[axis],on_grid(v.uv1[axis],g.uv1_step))
+                if .Has_Uv1 in g.flags {
+                    uv1_lo[axis]=min(uv1_lo[axis],on_grid(v.uv1[axis],g.uv1_step))
+                }
             }
         }
         out_c.position,out_c.vertex_first,out_c.uv=lo,first,uv_lo
@@ -430,8 +432,7 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
             w:=u32(on_grid(v.uv.y,g.uv_step)-uv_lo.y)
             if u>CLUSTER_GRID || w>CLUSTER_GRID {return false}
             tangent,sign:=mm.tangent_unpack(v.tangent)
-            angle:=mm.tangent_angle_pack(v.normal,tangent,sign)
-            g.vertices[first+u32(i)]={xy=q.x|q.y<<16,z_u=q.z|u<<16,v_tangent=w|u32(angle)<<16,normal=v.normal}
+            g.vertices[first+u32(i)]={xy=q.x|q.y<<16,z_u=q.z|u<<16,v=u16(w),frame=mm.frame_pack(mm.normal_unpack(v.normal),tangent,sign)}
             if .Has_Uv1 in g.flags {
                 u1:=u32(on_grid(v.uv1.x,g.uv1_step)-uv1_lo.x)
                 w1:=u32(on_grid(v.uv1.y,g.uv1_step)-uv1_lo.y)

@@ -10,7 +10,7 @@ import mm "mirai:std/math"
 GLASS_LAYERS_MAX :: 2
 
 // Cull starts the view and point dispatches. Points mark each layer's through
-// dispatch and its full scene copy, one dispatch per level. The storage range
+// dispatch and its scene copy, one dispatch per level. The storage range
 // that points write starts at an offset any device can bind.
 GLASS_DISPATCH_POINTS :: 16
 GLASS_DISPATCH_THROUGH :: 256
@@ -536,7 +536,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_timestamp(cmd, "glass points")
 		rhi.cmd_bind_pipeline(cmd, points)
 		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH, atomic = true)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)

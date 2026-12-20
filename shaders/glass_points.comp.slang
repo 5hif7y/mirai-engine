@@ -24,22 +24,31 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// One lane per wave raises the last group row. The first one also starts
-// the full copy and its levels. A refracted ray can land outside the layer.
+// In a medium the through dispatch spans every occupied row, including exits.
+// A deeper peel required positive depth here, as do the draws between peels.
+// Past the last occupied row its snapshot is still exact, even for displaced
+// reads. Without a deeper snapshot the first wave requests the whole view.
 void glass_dispatch(uint rows) {
     uint through = 4u * params.layer;
     uint previous;
     InterlockedMax(layer_through[through + 1u], rows, previous);
-    if (previous != 0u) return;
+    if (previous >= rows) return;
+    bool reuse = params.medium != 0u && params.deeper != 0u && layer_through[through + 5u] != 0u;
+    if (!reuse && previous != 0u) return;
     uint2 extent = uint2(frame.resolution);
-    InterlockedMax(layer_through[through], (extent.x + 7u) / 8u);
-    InterlockedMax(layer_through[through + 2u], 1u);
+    if (previous == 0u) {
+        InterlockedMax(layer_through[through], (extent.x + 7u) / 8u);
+        InterlockedMax(layer_through[through + 2u], 1u);
+    }
     for (uint level = 0u; level < params.copy_levels; level++) {
         uint word = params.copy_word + 4u * level;
         uint2 groups = (extent + 7u) / 8u;
-        InterlockedMax(layer_through[word], groups.x);
-        InterlockedMax(layer_through[word + 1u], groups.y);
-        InterlockedMax(layer_through[word + 2u], 1u);
+        if (previous == 0u) {
+            InterlockedMax(layer_through[word], groups.x);
+            InterlockedMax(layer_through[word + 2u], 1u);
+        }
+        InterlockedMax(layer_through[word + 1u], reuse ? min(rows, groups.y) : groups.y);
+        rows = (rows + 1u) / 2u;
         extent = max(extent >> 1u, uint2(1u));
     }
 }

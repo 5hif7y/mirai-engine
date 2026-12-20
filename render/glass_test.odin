@@ -2107,6 +2107,51 @@ a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) 
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A refraction ray can land beyond the pane. Shrinking a copy is safe only if the
+// deeper pane already took a complete snapshot, including all of the blurred levels.
+@(test)
+glass_reuses_only_unchanged_rows_of_a_deeper_snapshot :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	settings.glass_layers, settings.render_scale = 2, 1
+	if !fixture_init(t, &f, 127, 101, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	water, pane := glass_material(1, 1, 0.02), glass_material(1, 0.76, 0.63)
+	water.thickness, pane.thickness = 1, 0.04
+	if !testing.expect(t, materials_set(r, {water, pane}), r.error) {return}
+	sheet := sheet_mesh(r)
+	sea := Instance_Desc{object_id = 23, mesh = sheet, material = 1, tint = 1,
+		transform = placed({0, 12, 0}, {60, 1, 60})}
+	front := Instance_Desc{object_id = 24, mesh = sheet, material = 2, tint = 1,
+		transform = standing({0, 0.3, -1.7}, 2, 1.05)}
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 70,
+		near = 0.05, far = 10, exposure = UNIT_EXPOSURE}
+	for overlap in ([2]bool{true, false}) {
+		back := front
+		back.object_id = 25
+		back.transform = standing({0.2, 0.6, -2.7}, 1.6, 0.87) if overlap else
+		                 standing({2.5, 0.6, -2.7}, 0.52, 0.87)
+		if !testing.expect(t, scene_given(r, {sea, front, back}, nil, {}, {sky = 1}), r.error) {return}
+		frame_solid_top(r, sea.object_id, 0, {}, 12)
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+		rhi.device_wait_idle(f.device)
+		words: [GLASS_DISPATCH_SIZE / 4]u32
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {return}
+		rows := words[GLASS_DISPATCH_THROUGH / 4 + 1]
+		testing.expect_value(t, words[(GLASS_DISPATCH_THROUGH + 16) / 4 + 1] != 0, overlap)
+		testing.expect(t, rows > 0 && rows < groups(r.targets.height, 8))
+		for level in 0 ..< glass_scene_levels(&r.targets) {
+			full := groups(max(1, r.targets.height >> level), 8)
+			at := GLASS_DISPATCH_COPY / 4 + 4 * level + 1
+			testing.expect_value(t, words[at], min(rows, full) if overlap else full)
+			testing.expect_value(t, words[at + 4 * rhi.MAX_TEXTURE_MIPS], full if overlap else 0)
+			rows = (rows + 1) / 2
+		}
+	}
+	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
+}
+
 // Under the water a frame publishes (frame_media), the sun reaches what it lights by one way down whatever
 // draws it: an opaque floor, a blended pane and a glass pane take what the water over them takes of each
 // colour and the share its surface lets in; a floor in a dry room under the sea loses only the water over

@@ -347,7 +347,9 @@ LODs arrive prebuilt from import
   pass needs to distinguish a medium exit from an entry.
 - **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs; only views with
   refracting glass or a medium copy it); deeper surfaces filter forward. Culling the layers leaves
-  the path through an enclosing medium active.
+  the path through an enclosing medium active. Inside a medium, the first snapshot covers
+  all levels. If a deeper layer made that copy, the nearest layer updates only through its
+  last occupied group row at each level. Outside those rows neither layer can change the scene.
   `glass.comp` and `translucent.frag` apply aerial perspective (`SLOT_AERIAL`) and view media
   (`SLOT_MEDIA`, split at `SLOT_GLASS_DEPTH` behind/in front of nearest glass).
 - TAA reprojects an open, absorbing sheet at its own depth using the previous view. A thin

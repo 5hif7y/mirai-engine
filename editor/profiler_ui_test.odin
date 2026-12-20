@@ -239,6 +239,19 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
 }
 
 @(test)
+a_row_says_its_share_of_the_frame_in_its_tip :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    p.shown=sample_of(p,1,16,4,2)
+    a:=profiler_zone_index(p,"a",2,{})
+    p.shown.zone_total[a]=4
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the frame")
+    testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0")
+    // No frame to share: the times alone.
+    p.shown.frame_ms=0
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the frame")
+}
+
+@(test)
 the_gpu_passes_group_by_what_their_names_start_with :: proc(t:^testing.T) {
     Case :: struct {name:string,category:Profiler_Category}
     cases:=[]Case{
@@ -832,6 +845,10 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
         }
         testing.expectf(t,sum<=shown.part_ms[PROFILER_PART_GAME]+1e-3,"frame %d: the rows of game sum to %v of its %v",index,sum,shown.part_ms[PROFILER_PART_GAME])
         testing.expect(t,len(work)==3 && work[0]=="physics.step" && work[1]=="solve" && work[2]=="ai.step")
+        // A filter lists the rows whose names hold it, whatever their case, in the same order.
+        listed=profiler_zone_order(p,PROFILER_PART_GAME,&order,".STEP")
+        testing.expect(t,listed==2 && profiler_zone_name(&p.zones[order[0]])=="physics.step" && profiler_zone_name(&p.zones[order[1]])=="ai.step")
+        testing.expect_value(t,profiler_zone_order(p,PROFILER_PART_GAME,&order,"nothing"),0)
         // The bar: its parts sum to the frame, and the wait for jobs is none of the game's work.
         parts:=profiler_frame_parts(shown)
         total:f32

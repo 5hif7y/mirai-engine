@@ -67,22 +67,56 @@ of the runs, so a faster build contributes more frames. Times are in millisecond
 | Device, tail | Revision | Frames | FPS | GPU mean | Wall p95 | Wall p99 | Wall over 16.67 | Longest burst |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | M4, 600 s | 05d19a7e0 | 22,543 | 37.57 | 26.52 | 30.56 | 33.16 | 22,528 | 4,254 |
-| M4, 600 s | 8199fad60 | 37,324 | 62.21 | 16.07 | 18.44 | 20.82 | 9,470 | 140 |
+| M4, 600 s | f9323803a | 39,823 | 66.37 | 15.07 | 17.65 | 20.08 | 4,446 | 108 |
 | RTX 3070, 180 s | 05d19a7e0 | 38,036 | 211.31 | 4.72 | 5.28 | 5.46 | 0 | 0 |
-| RTX 3070, 180 s | 8199fad60 | 54,106 | 300.59 | 3.31 | 3.62 | 3.77 | 0 | 0 |
+| RTX 3070, 180 s | f9323803a | 54,598 | 303.32 | 3.28 | 3.62 | 3.76 | 0 | 0 |
 
-At 8199fad60 the M4 ran 43,800 measured draws in 703.36 s. The last 600 s missed
-the 15 ms GPU goal in 30,718 frames. One-second macmon samples on the two M4 runs
-averaged 1,055 and 1,024 MHz, 73.4 and 73.5 °C and over 99.8% GPU activity. Two long
+At f9323803a the M4 ran 43,800 measured draws in 643.89 s. The last 600 s missed
+the 15 ms GPU goal in 20,188 frames. One-second macmon samples on the two M4 runs
+averaged 1,055 and 1,067 MHz, 73.4 and 75.1 °C and over 99.8% GPU activity. Two long
 wall intervals in the M4 base coincide with gaps in the sampling log. All wall intervals
 remain in the results. The headless test measures throughput. It cannot show display cadence.
-At the faster checkpoint 25.37% of M4 draws still exceeded the 60 Hz interval, even though
+At the faster checkpoint 11.16% of M4 draws still exceeded the 60 Hz interval, even though
 the ten-minute average was above 60 FPS. The simulation ran at 60 Hz.
+
+At 8199fad60 the last 600 s averaged 62.21 FPS, with 9,470 of 37,324 intervals
+over budget. The GPU averaged 1,024 MHz. The shadow receiver change alone saved
+about 0.15 ms in the independent alternating test below. Different clock speeds account
+for part of the difference between the long runs. A matching thermal label alone does
+not control for GPU speed. The scripted steering and the TAA scale stayed fixed.
+
+At f9323803a after 120 s, 3,855 GPU frames exceeded 16.67 ms. Of those, 99.6% were
+in seconds below the median GPU frequency of 1,078 MHz. Those seconds contained 47.9%
+of all frames in the sample. Scaling per-frame GPU time by the frequency of its second
+as in the earlier study gives a p95 of 16.06 ms at that median and 18.16 ms at the
+tenth percentile of 953 MHz. The latter would need about 8.2% less work to fit 16.67 ms.
+These are estimates. The runs did not alter any device frequency or thermal setting.
+
+A second M4 run at f9323803a kept the 60 FPS player limit. In the last 600 s it
+advanced 60.001 simulation ticks per second but drew 34,845 frames (58.08 FPS).
+GPU mean was 14.35 ms. Wall p95 was 20.85 ms and p99 was 25.65 ms. At a paced limit,
+small variations around 16.67 ms include the wait, so count intervals over 25 ms
+separately. There were 448 (1.29%), compared with 30 (0.08%) without the limit.
+All 448 had a retired GPU span over 16.67 ms. The longest burst lasted 28 frames.
+
+The standard deviation of one-second GPU frequency rose from 91 to 200 MHz with the
+limit. Of the 448 intervals over 25 ms, 446 fell within complete sampling periods.
+All 446 occurred below 1,050 MHz, including 377 below 800 MHz at 99.88% mean GPU
+activity for that band. This association does not isolate the cause. Both runs were
+headless, so neither counts missed display refreshes.
 
 A Vulkan check compared the 20 demo views to c19aa65cf at 67%. At 0ce735912 with
 the serial Metal cleanup, cost, stability and luminance passed. Both HDR-FLIP limits
 failed on raft_above, raft_under, raft_waterline, raft_dry_room, raft_swell and raft_storm.
 The visual gate remains open in issue #190. The thresholds and references are unchanged.
+
+At 2e2f9f369 the visible translucent entries supply the upper bound for indirect draws
+and whether any layer needs diffuse back lighting. Draws get the current cursor as
+their base while writing their rows. This removes three CPU walks of the visible list.
+A two-layer visibility test changes which programs the camera sees. No isolated time
+saving is claimed for that simplification. All 34 glass GPU tests passed on both
+devices under validation. On Vulkan the nine Hadal scenarios and eight demo views
+at 67% against 8199fad60 also passed.
 
 ## Isolated changes in the moving standalone player
 
@@ -158,7 +192,7 @@ the newer build. The surface result on M4 still exceeds 16.67 ms in two of three
 
 The earlier bdca00791 run averaged 62.89 FPS and 15.90 ms of GPU time over the
 last ten minutes. Its GPU averaged 1,033 MHz. Of 37,734 intervals, 8,871 were late.
-The 8199fad60 result is close and slightly slower. The three focused tests below
+The 8199fad60 result was close and slightly slower. The three focused tests below
 do not establish a speedup for the group.
 
 On 8199fad60 after 120 s, 8,831 GPU frames exceeded 16.67 ms. Multiplying a frame time

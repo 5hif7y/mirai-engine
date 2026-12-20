@@ -319,6 +319,7 @@ Api_Profile_Zone_Detail :: struct {
     share:f32 `mirai:"label=The mean of self over the mean frame less the own time of what is ignored"`,
     total_share:f32 `mirai:"label=The mean of total over the same"`,
     ignored:bool `mirai:"optional,label=It is left out of the totals (profile.ignore)"`,
+    left_out:int `mirai:"optional,label=Zones around or inside it profile.ignore left out of parents and children; what an ignored zone holds hangs from the zone around it"`,
     parents:[]Api_Profile_Parent `mirai:"label=The zones around it, up to depth levels, the nearest first; empty on the workers"`,
     children:[]Api_Profile_Related `mirai:"label=The zones inside it per frame, up to depth levels: by level, then by time; parent makes the tree; empty on the workers"`,
     worst_frames:[]Api_Profile_Worst `mirai:"label=Where it took the longest"`,
@@ -374,6 +375,7 @@ Api_Profile_Export :: struct {
     path:[API_PATH_BYTES]u8 `mirai:"text"`,
     events:int `mirai:"label=Trace events written (Chrome), call paths (Folded) or zones of the graph (Dot)"`,
     bytes:int,
+    left_out:int `mirai:"optional,label=Dot: zones of the main thread profile.ignore left out of the graph"`,
 }
 
 Api_Profile_List_Item :: struct {
@@ -875,6 +877,7 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignor
         Inside :: struct {parent,name,depth:int}
         parents:=make(map[Around]int)
         children:=make(map[Inside][2]f64) // calls, ms
+        left_out:=make(map[int]bool)
         for f in c.frames {
             zones:=c.zones[f.zone_first:][:f.zone_count]
             for zone,i in zones {
@@ -884,16 +887,23 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignor
                 for j:=i-1;j>=0 && zone.depth-need<depth;j-=1 {
                     if zones[j].depth>=need {continue}
                     need=zones[j].depth
+                    if profile_name_in(ignored,c.names[zones[j].name]) {left_out[zones[j].name]=true;continue}
                     parents[{zones[j].name,zone.depth-need}]+=1
                 }
-                // After it, until one as shallow: the zone open one level up holds each.
+                // After it, until one as shallow: the zone open one level up holds each;
+                // in place of an ignored one, the zone it is in.
                 open:[PROFILE_DEPTH_MAX]int
                 open[zone.depth%PROFILE_DEPTH_MAX]=zone.name
                 for j in i+1..<len(zones) {
                     inner:=zones[j]
                     if inner.depth<=zone.depth {break}
-                    open[inner.depth%PROFILE_DEPTH_MAX]=inner.name
                     level:=inner.depth-zone.depth
+                    if profile_name_in(ignored,c.names[inner.name]) {
+                        open[inner.depth%PROFILE_DEPTH_MAX]=open[(inner.depth-1)%PROFILE_DEPTH_MAX]
+                        if level<=depth {left_out[inner.name]=true}
+                        continue
+                    }
+                    open[inner.depth%PROFILE_DEPTH_MAX]=inner.name
                     if level>depth {continue}
                     key:=Inside{open[(inner.depth-1)%PROFILE_DEPTH_MAX],inner.name,level}
                     v:=children[key]
@@ -909,6 +919,7 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignor
         for key,v in children {append(&list,Api_Profile_Related{c.names[key.name],c.names[key.parent],key.depth,profile_ms(v[0]/n),profile_ms(v[1]/n)})}
         slice.sort_by(list[:],proc(a,b:Api_Profile_Related) -> bool {return a.depth!=b.depth?a.depth<b.depth:a.total_ms>b.total_ms})
         out.children=list[:min(len(list),16*depth)]
+        out.left_out=len(left_out)
     }
     values:=found.total
     worst:=make([dynamic]Api_Profile_Worst)
@@ -1137,16 +1148,16 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     out:bufio.Writer
     bufio.writer_init(&out,os.to_writer(file),1<<16,context.temp_allocator)
     w:=bufio.writer_to_writer(&out)
-    events:int
+    events,left_out:int
     switch p.format {
     case .Chrome:events=profile_trace(c,w)
     case .Folded:events=profile_folded(c,w)
-    case .Dot:events=profile_dot(c,w)
+    case .Dot:events,left_out=profile_dot_ignoring(c,w,profile_ignored_names(&s.profiles))
     }
     if bufio.writer_flush(&out)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
     size,_:=os.file_size(file)
     r:=api.call_result(call,Api_Profile_Export)
-    r.id,r.events,r.bytes=c.id,events,int(size)
+    r.id,r.events,r.bytes,r.left_out=c.id,events,int(size),left_out
     base.text_set(r.path[:],path)
 }
 
@@ -1259,7 +1270,15 @@ PROFILE_EXPORT_EXTENSIONS :: [Profile_Export_Format]string{.Chrome="json",.Folde
 // zone right inside another with its calls and time per frame. As the call
 // graph of Luke Stackwalker, both take a hue from green to red by their share
 // of the mean frame, and an arrow under PROFILE_DOT_FAINT of it is dotted.
+// The zones of the main thread ignored leaves out (profile.ignore) are not in it:
+// what they hold hangs from the zone around them, and the frame the colors
+// divide loses their own time, as the shares of profile.summary do.
 profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
+    nodes,_=profile_dot_ignoring(c,w,nil)
+    return
+}
+
+profile_dot_ignoring :: proc(c:^Profile_Capture,w:io.Writer,ignored:[]string) -> (nodes,left_out:int) {
     Node :: struct {name:int,worker:bool}
     Edge :: struct {from,to:Node}
     Sum :: struct {calls:int,ns,self_ns:i64}
@@ -1274,12 +1293,22 @@ profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
     edges:=make(map[Edge]Sum,64,context.temp_allocator)
     stack:[PROFILE_DEPTH_MAX]Open
     thread:=-1
+    out_names:=make(map[int]bool,8,context.temp_allocator)
+    ignored_ns:i64
     for zone in zones {
         if zone.thread!=thread {thread=zone.thread;stack={}}
         node:=Node{zone.name,zone.thread!=0}
+        depth:=clamp(zone.depth,0,PROFILE_DEPTH_MAX-1)
+        if zone.thread==0 && profile_name_in(ignored,c.names[zone.name]) {
+            // Left out: in its place, the zone around it, open until it ends.
+            out_names[zone.name]=true
+            ignored_ns+=zone.self_ns
+            parent:=stack[max(depth-1,0)]
+            stack[depth]={parent.node,zone.start_ns+zone.ns} if depth>0 && parent.end_ns>0 else {}
+            continue
+        }
         sum:=sums[node]
         sums[node]={sum.calls+1,sum.ns+zone.ns,sum.self_ns+zone.self_ns}
-        depth:=clamp(zone.depth,0,PROFILE_DEPTH_MAX-1)
         // Right inside the zone open one level up, when that one holds it.
         if parent:=stack[max(depth-1,0)];depth>0 && parent.end_ns>0 && parent.end_ns>=zone.start_ns+zone.ns {
             e:=edges[{parent.node,node}]
@@ -1288,14 +1317,16 @@ profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
         stack[depth]={node,zone.start_ns+zone.ns}
     }
     n:=f64(max(len(c.frames),1))
-    frame:=f64(c.reading.spread.mean)
+    frame:=f64(c.reading.spread.mean)-f64(ignored_ns)/1e6/n
+    left_out=len(out_names)
     heat :: proc(ms,frame:f64) -> f64 {return clamp(ms/frame,0,1) if frame>0 else 0}
     hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
     ids:=make(map[Node]int,len(sums),context.temp_allocator)
     keys,_:=slice.map_keys(sums,context.temp_allocator)
     slice.sort_by(keys,proc(a,b:Node) -> bool {return a.worker!=b.worker?!a.worker:a.name<b.name})
     fmt.wprintf(w,"digraph \"capture %d\" {{\n",c.id)
-    fmt.wprintf(w,"    label=\"capture %d: %d frames, %.2f ms a frame\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),frame)
+    fmt.wprintf(w,"    label=\"capture %d: %d frames, %.2f ms a frame%s\"; labelloc=t; fontname=\"Sans\";\n",c.id,len(c.frames),frame,
+        fmt.tprintf(" less %d zones left out (profile.ignore)",left_out) if left_out>0 else "")
     io.write_string(w,"    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
     for worker in ([2]bool{false,true}) {
         fmt.wprintf(w,"    subgraph cluster_%s {{\n        label=\"%s\";\n","workers" if worker else "main","workers" if worker else "main thread")
@@ -1323,7 +1354,7 @@ profile_dot :: proc(c:^Profile_Capture,w:io.Writer) -> (nodes:int) {
         fmt.wprintf(w,"    n%d -> n%d [label=\"%.2f calls, %.3f ms\", color=\"%s\", penwidth=%.1f%s];\n",ids[key.from],ids[key.to],f64(e.calls)/n,ms,hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
     }
     io.write_string(w,"}\n")
-    return len(keys)
+    return len(keys),left_out
 }
 
 PROFILE_DOT_FAINT :: 0.08 // of the mean frame: an arrow that carries less is dotted

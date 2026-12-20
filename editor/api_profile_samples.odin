@@ -35,6 +35,7 @@ Api_Profile_Samples :: struct {
     outside:int `mirai:"label=Taken inside no zone: threads waiting for work, mostly; in no function"`,
     lost:int `mirai:"label=Samples the capture had no room for"`,
     period_us:int,
+    clock:string `mirai:"label=cpu: a thread is sampled as it runs (Linux, TASK_CLOCK); wall: every period, a waiting thread too (Windows). Compare captures of one clock"`,
     stopped_us:f32 `mirai:"label=Per sample, the thread sampled stood still this long: what sampling costs it"`,
     unwind_us:f32 `mirai:"label=Per sample, unwinding its stack on the sampler's thread"`,
     functions:[]Api_Profile_Function `mirai:"label=By self, the most first"`,
@@ -87,6 +88,7 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
     inside,outside,problem:=profile_samples_inside(c,zone,thread)
     if problem!="" {return {},problem}
     out.id,out.lost,out.period_us=c.id,c.samples_lost,c.sample_period_us
+    out.clock="cpu" when ODIN_OS==.Linux else "wall"
     if taken:=len(c.samples);taken>0 {
         out.stopped_us=f32(f64(c.sample_stopped_ns)/f64(taken)/1000)
         out.unwind_us=f32(f64(c.sample_unwind_ns)/f64(taken)/1000)

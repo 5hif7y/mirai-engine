@@ -221,6 +221,15 @@ Sampler_Symbols_Native :: struct {
     process:win32.HANDLE, // of this process, duplicated: the DbgHelp session of this opening
 }
 
+_sampler_module :: proc(address:uintptr,allocator:=context.temp_allocator) -> string {
+    module:win32.HMODULE
+    if !GetModuleHandleExW(MODULE_FROM_ADDRESS|MODULE_UNCHANGED_REFCOUNT,rawptr(address),&module) {return ""}
+    path:[260]u16
+    n:=win32.GetModuleFileNameW(module,&path[0],len(path))
+    name,error:=win32.utf16_to_utf8(crash_wide_base(path[:n]),allocator)
+    return name if error==nil else ""
+}
+
 _sampler_symbols_open :: proc(s:^Sampler_Symbols) -> bool {
     this:=win32.GetCurrentProcess()
     if !win32.DuplicateHandle(this,this,this,&s.native.process,0,false,win32.DUPLICATE_SAME_ACCESS) {return false}
@@ -306,7 +315,8 @@ _sampler_symbol :: proc(s:^Sampler_Symbols,address:uintptr,returned:bool,allocat
     line.SizeOfStruct=size_of(line)
     displacement:win32.DWORD
     if s.opened && win32.SymGetLineFromAddrW64(process,at,&displacement,&line) && win32.SymFromAddrW(process,at,nil,info) {
-        symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:info.NameLen],allocator)
+        // NameLen is the whole name's, which may be longer than the room asked for.
+        symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:min(info.NameLen,info.MaxNameLen-1)],allocator)
         file:=([^]u16)(line.FileName)
         length:=0
         for file[length]!=0 {length+=1}

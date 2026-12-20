@@ -92,6 +92,12 @@ bool shadow_received(uint level, Shadow_Map m, float2 low, float2 high) {
 #endif
 }
 
+// The whole footprint on the map axes lies inside the finer levels.
+bool shadow_inside_inner(Shadow_Map m, float2 center, float2 extent) {
+    float2 eye = shadow_map_local(m, frame.camera_position.xyz).xy;
+    return all(abs(center - eye) + extent < sun_level_inner(m));
+}
+
 // A level draws only the ring its receivers sample, and of it the squares
 // they read. Project the box once for the square, the footprint and the
 // inner hole. A long box parallel to the sun can be smaller than a texel. A
@@ -106,8 +112,7 @@ bool shadow_map_draws(uint level, Shadow_Map m, float3 low, float3 high, bool ti
     // Motion over half a texel already passed the size test. Tighten only
     // the overlap tests, never drop a small caster as its wind fades.
     if (!tightened && 2.0 * max(e.x, e.y) < SHADOW_CASTER_TEXELS * texel) return false;
-    float2 eye = shadow_map_local(m, frame.camera_position.xyz).xy;
-    if (all(abs(c.xy - eye) + e < sun_level_inner(m))) return false;
+    if (shadow_inside_inner(m, c.xy, e)) return false;
     if (!shadow_received(level, m, c.xy - e, c.xy + e)) return false;
     return !shadow_unseen_by_view(center, half_size, shadow_filter_reach(m));
 }

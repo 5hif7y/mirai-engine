@@ -10,9 +10,10 @@
 // (raster_lists.slang), a group a cluster of those the round takes that no
 // round listed yet: each of its vertices is placed once, where
 // gbuffer_build.slang puts it, with what its pose, its islands and the
-// vertex hook of a batch move it by; each of its triangles is kept unless
-// the raster would give it no pixel (raster_triangle_shows); the vertices
-// those triangles use take the next places of the list, in the order the
+// vertex hook of a batch move it by. Drop triangles that cover no pixel
+// (raster_triangle_shows) or fall entirely in finer sun levels, including
+// the filter margin (shadow_inside_inner). The vertices of the remaining
+// triangles take the next places of the list, in the order the
 // cluster has them, and the entry keeps where they start, which triangles
 // show and which vertices they use for raster_triangles.comp. A cluster
 // whose vertices or triangles find no room in their lists is left to the
@@ -264,11 +265,19 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (mirrored) corners = corners.xzy;
         if (corners.x == corners.y || corners.y == corners.z || corners.x == corners.z) continue;
         bool small;
+        float4 pixels;
         uint3 wound = turned ? corners.xzy : corners;
-        bool shows = raster_triangle_shows(clips[wound.x], clips[wound.y], clips[wound.z], two_sided, window, resolution, params.margin, small);
+        bool shows = raster_triangle_shows(clips[wound.x], clips[wound.y], clips[wound.z], two_sided, window, resolution, params.margin, small, pixels);
         uint smalls = WaveActiveCountBits(small);
         if (WaveIsFirstLane() && smalls != 0u) InterlockedAdd(small_count, smalls);
         if (!shows) continue;
+#ifdef MIRAI_RASTER_SHADOW
+        // The window already counts rows up from the bottom, like the map span.
+        float texel = shadow_map_texel(map);
+        float2 center = map.span.xy + (0.5 * (pixels.xy + pixels.zw + 1.0) - window.xy) * texel;
+        float2 extent = 0.5 * (pixels.zw - pixels.xy) * texel;
+        if (shadow_inside_inner(map, center, extent)) continue;
+#endif
         InterlockedOr(shown[t >> 5u], 1u << (t & 31u));
         InterlockedOr(used[corners.x >> 5u], 1u << (corners.x & 31u));
         InterlockedOr(used[corners.y >> 5u], 1u << (corners.y & 31u));

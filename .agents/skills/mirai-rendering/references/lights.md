@@ -168,7 +168,9 @@ frame from camera + sun + this frame's depth (zero temporal state):
   volume, caster size > `SHADOW_CASTER_TEXELS`, view-frustum shadow projection
   (`shadow_unseen_by_view`), inner finer-level coverage (`sun_level_inner`) and the receiver
   mask (`shadow_received`) — never by the camera depth pyramid as an occluder (off-camera casters
-  still cast shadows). Overflow drops casters for 1 frame
+  still cast shadows). `raster_vertices` also drops a placed triangle if all its candidate
+  texels lie inside the finer levels with filter room to spare (`shadow_inside_inner`).
+  Overflow drops casters for 1 frame
   and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a mask draw only faces toward the
   sun (the first face a light line meets, so the depth is unchanged); open or tested ones draw
   both.

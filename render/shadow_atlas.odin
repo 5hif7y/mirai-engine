@@ -22,10 +22,9 @@ SHADOW_MAP_ROWS :: abi.SHADOW_MAP_ROWS
 // The half width of the first level of the sun, metres: each level after it
 // is twice as wide, a texel of its map as many times wider, and a point takes
 // the first whose square holds it by how far from the eye it lies across the
-// light (sun_pick of shadow_maps.slang). What lies wholly within the square
-// of a level is drawn into none of the coarser ones, whose points lie past it
-// (shadow_map_draws of shadow_cull.slang): a caster is drawn into the
-// level or two around where it stands, not into every one that holds it.
+// light (sun_pick of shadow_maps.slang). A coarser level skips a caster,
+// cluster or placed triangle whose entire footprint lies inside a finer
+// level beyond the filter margin (shadow_inside_inner in shadow_cull.slang).
 SHADOW_SUN_FIRST :: f32(4)
 // Metres along the light a level of the sun holds past the scene, each way.
 SHADOW_SUN_MARGIN :: f32(4)

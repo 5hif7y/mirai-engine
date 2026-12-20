@@ -4859,3 +4859,33 @@ taa_weighs_the_light_as_it_shows :: proc(t: ^testing.T) {
 	testing.expectf(t, change[0] > 0 && abs(change[1] / change[0] - 1) < 0.05, "the highlight changes as much from frame to frame under either light scale: %v nits", change)
 }
 
+// Two triangles in one cluster, each wholly inside a different sun ring.
+// The cluster crosses both. Each map should raster only its own triangle.
+@(test)
+render_sun_rings_exclude_triangles_already_inside_finer_levels :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := test_settings()
+	settings.gi_enabled, settings.taa = false, false
+	if !fixture_init(t, &f, 192, 128, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	vertices: [6]Mesh_Vertex
+	for center, k in ([2]f32{0, 6}) {
+		for p, i in ([3]Vec3{{-0.5, 0, -0.5}, {0, 0, 0.5}, {0.5, 0, -0.5}}) {
+			vertices[k * 3 + i] = {position = p + Vec3{center, 0, 0}, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, color = {1, 1, 1}}
+		}
+	}
+	mesh, ok := mesh_add(r, vertices[:], {0, 1, 2, 3, 4, 5})
+	if !testing.expect(t, ok, r.error) {return}
+	sun := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true}
+	if !testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = trs({}, {1, 1, 1}), tint = {1, 1, 1}}}, nil, sun, {}), r.error) {return}
+	camera := Camera{position = {0, 12, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 64, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 3 {if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}}
+	_, rows := shadow_stats(t, r)
+	for row, i in rows[:2] {
+		triangles: u32
+		for count in row.rastered {triangles += count}
+		testing.expectf(t, row.clusters == 1 && triangles == 1, "sun level %d: %v", i, row)
+	}
+	expect_clean(t, f.device)
+}

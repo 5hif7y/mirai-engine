@@ -77,6 +77,13 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
   sampler unwinds each in 7-15 us after it runs again. The frame times of sampled and plain
   captures were not compared: the machine was building another project, and `mirai bench compare`
   measures two builds, not a switch of one capture.
+- Windows stops a thread only once it runs, so with more busy threads than cores a stop waits
+  for the thread to get one. A thread that ran nothing since its last sample (`QueryThreadCycleTime`
+  moved less than a stop itself costs) repeats that sample without being stopped: a thread that
+  waits, for a core or for work, costs no stop. `Sampler.repeated` counts them.
+- What a sample measures differs: Windows samples each thread every period whatever it does, so a
+  thread that waits inside a zone has samples there; Linux samples the time a thread runs
+  (`TASK_CLOCK`), so a waiting thread has none.
 - Sampling is off unless a capture asks for it, and never in a shipped game unless asked.
 - Frames of procedures without unwind data end the stack; the sample keeps what it has.
 

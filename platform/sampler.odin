@@ -37,6 +37,7 @@ Sampler :: struct {
     count:int,  // samples written
     lost:int,   // samples that found samples full
     failed:int, // stops that failed: the thread ended, or the system refused
+    repeated:int, // Windows: samples of a thread that ran nothing since its last one, copied from it without stopping it
     stopped_ns:i64, // summed over the samples: the threads stood still this long
     copied_bytes:i64,
     unwind_ns:i64,  // summed: unwinding, after the threads ran again

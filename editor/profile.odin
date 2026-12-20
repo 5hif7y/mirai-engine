@@ -29,6 +29,7 @@ PROFILE_PARTS :: [?]string{"platform","watch","game","editor","audio","render","
 // hundred ms, and lowers it again after a second or two without frames: a
 // capture that advances records once the frames that ran back to back up to
 // it stopped getting faster.
+PROFILE_IGNORED :: 16 // zones and parts left out of the totals at once
 PROFILE_RECENT :: 1024                      // frames the API ran last that are kept to tell
 PROFILE_SETTLE_SPAN :: time.Second          // of those frames, longer than a step of the clock
 PROFILE_SETTLE_FRAMES :: 8                  // at least, when they take longer
@@ -165,6 +166,57 @@ Profiles :: struct {
     recording:int, // id of the capture being recorded; 0: none
     recent:[PROFILE_RECENT]Profile_Sample, // a ring, the newest at (recent_count-1)%PROFILE_RECENT
     recent_count:int,
+    // The zones and parts of the main thread left out of the totals of the
+    // panel and of the answers, by their names cut as the panel cuts them.
+    ignored:[PROFILE_IGNORED][PROFILER_NAME]u8,
+    ignored_length:[PROFILE_IGNORED]u8,
+    ignored_count:int,
+}
+
+// A name as the panel keeps it: its first PROFILER_NAME bytes.
+@(private)
+profile_ignored_key :: proc "contextless" (name:string) -> string {return name[:min(len(name),PROFILER_NAME)]}
+
+// Whether name is left out of the totals.
+profile_is_ignored :: proc(p:^Profiles,name:string) -> bool {
+    key:=profile_ignored_key(name)
+    for i in 0..<p.ignored_count {
+        if string(p.ignored[i][:p.ignored_length[i]])==key {return true}
+    }
+    return false
+}
+
+// Leaves name out of the totals, or takes it back; false when PROFILE_IGNORED are left out already.
+profile_ignore :: proc(p:^Profiles,name:string,ignore:bool) -> bool {
+    key:=profile_ignored_key(name)
+    for i in 0..<p.ignored_count {
+        if string(p.ignored[i][:p.ignored_length[i]])!=key {continue}
+        if !ignore {
+            last:=p.ignored_count-1
+            p.ignored[i],p.ignored_length[i]=p.ignored[last],p.ignored_length[last]
+            p.ignored_count=last
+        }
+        return true
+    }
+    if !ignore || key=="" {return true}
+    if p.ignored_count==PROFILE_IGNORED {return false}
+    p.ignored_length[p.ignored_count]=u8(copy(p.ignored[p.ignored_count][:],key))
+    p.ignored_count+=1
+    return true
+}
+
+// The names left out of the totals, in the temporary allocator.
+profile_ignored_names :: proc(p:^Profiles) -> []string {
+    names:=make([]string,p.ignored_count,context.temp_allocator)
+    for &name,i in names {name=strings.clone(string(p.ignored[i][:p.ignored_length[i]]),context.temp_allocator)}
+    return names
+}
+
+// Whether name is one of names, cut as the panel cuts it.
+profile_name_in :: proc "contextless" (names:[]string,name:string) -> bool {
+    key:=profile_ignored_key(name)
+    for other in names {if other==key {return true}}
+    return false
 }
 
 profiles_destroy :: proc(s:^Session) {

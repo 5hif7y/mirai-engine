@@ -244,11 +244,40 @@ a_row_says_its_share_of_the_frame_in_its_tip :: proc(t:^testing.T) {
     p.shown=sample_of(p,1,16,4,2)
     a:=profiler_zone_index(p,"a",2,{})
     p.shown.zone_total[a]=4
+    p.whole_ms=p.shown.frame_ms // nothing ignored (profiler_ignored_read)
     testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the frame")
     testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0")
     // No frame to share: the times alone.
-    p.shown.frame_ms=0
+    p.shown.frame_ms,p.whole_ms=0,0
     testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the frame")
+}
+
+// What is ignored shows apart in the panel and leaves its own time out of
+// the frame the shares divide, as profile.summary does.
+@(test)
+what_is_ignored_leaves_the_shares_of_the_panel_too :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    g:=Editor_Ui{layout=LAYOUT_DEFAULT}
+    s:=Session{gui=&g,profiler=p}
+    p.shown=sample_of(p,1,16,4,2)
+    a:=profiler_zone_index(p,"a",2,{})
+    p.zones[a].part=PROFILER_PART_EDITOR
+    p.shown.zone_total[a]=4
+    p.shown.part_ms[PROFILER_PART_EDITOR]=5
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
+    testing.expect_value(t,profiler_time_text(p,true,2),"12.5%")
+    testing.expect_value(t,profiler_time_text(p,false,2),"2.00")
+
+    // a leaves its own 2 ms, editor the 1 ms a does not take of it.
+    testing.expect(t,profile_ignore(&s.profiles,"a",true) && profile_ignore(&s.profiles,"editor",true))
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==13 && p.zone_ignored[a] && p.part_ignored[PROFILER_PART_EDITOR])
+    testing.expect_value(t,profiler_zone_text(p,a),"a (ignored in totals): self 2.00 ms, 15.4%; total 4.00 ms, 30.8% of the frame less what is ignored")
+    testing.expect_value(t,profiler_part_text(p,PROFILER_PART_EDITOR),"editor: 5.00 ms, 38.5% of the frame less what is ignored")
+    s.profiles.ignored_count=0
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
 }
 
 @(test)

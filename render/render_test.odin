@@ -365,12 +365,15 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		}
 		return
 	}
+	plain := wide
+	plain.shadowless = true
 	// None: no tile listed; Some: some but not all.
 	Listed :: enum {Any, None, Some, All}
 	Case :: struct {what: string, lights: []Light_Desc, sun: Sun_Desc, frame: Frame_Desc, sun_radius: f32, samples, spread: Listed}
 	views := []Frame_View{{camera = camera, rect = {0, 0, 160, 160}}, {camera = camera, rect = {160, 0, 96, 160}}}
 	cases := []Case{
 		{what = "the sun alone", sun = sun, frame = {camera = camera}, samples = .None, spread = .Some},
+		{what = "only the sun spreads", lights = {plain}, sun = sun, frame = {camera = camera}, samples = .None, spread = .Some},
 		{what = "a wide light alone", lights = {wide}, frame = {camera = camera}},
 		{what = "a small light with sun", lights = {small}, sun = sun, frame = {camera = camera}, samples = .Some},
 		// The wide light reaches every spread block through the sampled tiles.
@@ -395,11 +398,12 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 		append(&slid, Case{what = "penumbrae across the blocks", lights = {wide}, sun = sun, frame = {camera = {position = at, forward = {0, -9, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}}, sun_radius = 0.1})
 	}
 	cases = slid[:]
-	for size, round in ([2][2]u32{{256, 160}, {200, 120}}) {
+	for size, round in ([3][2]u32{{256, 160}, {200, 120}, {201, 123}}) {
 		renderer_resize(r, size.x, size.y)
 		for c in cases {
 			// The second round makes the targets of a view again at another size.
 			if round == 1 && (c.samples != .Some || len(c.frame.views) > 0) {continue}
+			if round == 2 && c.samples != .None {continue}
 			r.settings.sun_radius = c.sun_radius if c.sun_radius != 0 else SUN_RADIUS
 			testing.expect(t, scene_given(r, instances, c.lights, c.sun, {sky = {0, 0, 0}}))
 			for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, c.frame), r.error)}

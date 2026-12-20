@@ -355,9 +355,9 @@ variants :: proc(text:string,allocator:=context.allocator) -> []Variant {
 // of one with the variant hw, or one that says so (`//! software rays`).
 // Metal traces rays by hardware alone, so it gets no code of these.
 @(private)
-software_rays :: proc(text:string,variant:Variant) -> bool {
+software_rays :: proc(text:string,variant:Variant,all:[]Variant) -> bool {
     if variant.name!="" {return false}
-    for other in variants(text,context.temp_allocator) {if other.name=="hw" {return true}}
+    for other in all {if other.name=="hw" {return true}}
     return strings.contains(text,"//! software rays")
 }
 
@@ -898,7 +898,15 @@ spirv_image_atomics :: proc(spirv:[]u8) -> bool {
 Collected :: enum u8 {All,Plain,Programs}
 
 @(private)
-jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:string,previous:[]Shader,allocator:runtime.Allocator,engine:[]Shader=nil,collected:=Collected.All) -> (first,count:int) {
+stage_index :: proc(entries:[]Shader) -> map[string]^Shader {
+    if entries==nil {return nil}
+    index:=make(map[string]^Shader,len(entries),context.temp_allocator)
+    for &entry in entries {index[entry.name]=&entry}
+    return index
+}
+
+@(private)
+jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:string,previous:map[string]^Shader,allocator:runtime.Allocator,engine:map[string]^Shader=nil,collected:=Collected.All) -> (first,count:int) {
     first=len(jobs)
     for source in sources_in(&g.sources,source_dir,".slang",allocator) {
         stem,stage,is_stage:=stage_of(path_name(source))
@@ -927,6 +935,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             if per_vertex {for name in g.vertex {append(&programs,Of{name=name,folder=SURFACE_FOLDER})}}
             if per_sky {for name in g.sky {append(&programs,Of{name=name,folder=SKY_FOLDER})}}
         }
+        if len(programs)==0 {continue}
         declared:=constants(text,allocator)
         problem:=constants_problem(declared,allocator)
         constant_names:=make([]string,len(declared),allocator)
@@ -935,10 +944,23 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             constant_names[id]=constant.name
             constant_defines[id]=fmt.aprintf("%s="+CONSTANT_SYMBOL,constant.define,id,allocator=allocator)
         }
-        for program in programs do for variant in variants(text,allocator) {
-            if per_surface && program.folder==SURFACE_FOLDER && surface_problem=="" && surface_variant_uses(text,variant.name)&program.uses=={} {continue}
+        choices:=variants(text,allocator)
+        uses:=make([]abi.Program_Uses,len(choices),context.temp_allocator)
+        software:=make([]bool,len(choices),context.temp_allocator)
+        for &variant,i in choices {
+            software[i]=software_rays(text,variant,choices)
+            if per_surface {uses[i]=surface_variant_uses(text,variant.name)}
+            if len(constant_defines)>0 {
+                defines:=make([dynamic]string,0,len(variant.defines)+len(constant_defines),allocator)
+                append(&defines,..variant.defines)
+                append(&defines,..constant_defines)
+                variant.defines=defines[:]
+            }
+        }
+        for program in programs do for variant,i in choices {
+            if per_surface && program.folder==SURFACE_FOLDER && surface_problem=="" && uses[i]&program.uses=={} {continue}
             if per_surface && program.name!="" && g.unlayered && variant.name==LAYERS_VARIANT {continue}
-            rays:=software_rays(text,variant)
+            rays:=software[i]
             if program.folder==VFX_FOLDER {
                 used,needs_rays:=vfx_stage_uses(stem,variant.name,program.vfx)
                 if !used {continue}
@@ -954,26 +976,21 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
                 append(&own,..g.includes)
                 includes=own[:]
             }
-            defines:=make([dynamic]string,allocator)
-            append(&defines,..variant.defines)
-            append(&defines,..constant_defines)
-            job:=Job{source=source,name=name,stage=itself,program=program.name,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
+            job:=Job{source=source,name=name,stage=itself,program=program.name,defines=variant.defines,constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
             if rays {job.backends-={.Metal}}
             if rays {job.deferred+={.Software_Rays}}
             job.deferred&=g.deferred
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
-            for &built in engine {
-                if built.name!=name {continue}
-                job.engine=built
-                job.has_engine=shader_valid(built)
+            if built:=engine[name];built!=nil {
+                job.engine=built^
+                job.has_engine=shader_valid(built^)
             }
             // Every stage of the engine is in the manifest: one the build of the engine lacks compiles.
             if engine!=nil && program.name=="" && !job.has_engine {job.deferred={}}
-            for &prior in previous {
-                if prior.name!=name {continue}
-                job.prior=prior
-                job.has_prior=shader_valid(prior)
+            if prior:=previous[name];prior!=nil {
+                job.prior=prior^
+                job.has_prior=shader_valid(prior^)
             }
             append(jobs,job)
         }
@@ -1514,13 +1531,14 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         g.identity=engine_manifest.engine
     }
     engine_shaders:=path_join(g.root,"shaders",allocator=scratch)
-    shader_first,shader_count:=jobs_collect(g,&jobs,engine_shaders,g.output,staging_shaders,previous.shaders,scratch,engine_manifest.shaders,.Plain)
+    shader_first,shader_count:=jobs_collect(g,&jobs,engine_shaders,g.output,staging_shaders,stage_index(previous.shaders),scratch,stage_index(engine_manifest.shaders),.Plain)
     // The stages of the engine compiled for each program, which the renderer finds by name.
-    program_first,program_count:=jobs_collect(g,&jobs,engine_shaders,g.output,staging_shaders,previous.program_stages,scratch,engine_manifest.program_stages,.Programs)
+    program_first,program_count:=jobs_collect(g,&jobs,engine_shaders,g.output,staging_shaders,stage_index(previous.program_stages),scratch,stage_index(engine_manifest.program_stages),.Programs)
     // The stages the project and its plugins bring.
     extension_first:=len(jobs)
+    extensions_by_name:=stage_index(previous.extensions)
     for entry in extension_folders(&g.sources,g.project,options.sources,scratch) {
-        jobs_collect(g,&jobs,entry.folder,g.output,staging_shaders,previous.extensions,scratch)
+        jobs_collect(g,&jobs,entry.folder,g.output,staging_shaders,extensions_by_name,scratch)
     }
     extension_count:=len(jobs)-extension_first
     cook_first,cook_count,test_first,test_count:=0,0,0,0
@@ -1529,9 +1547,9 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         previous_cook:=manifest_read(cook_out,scratch)
         cook_first,cook_count=jobs_collect(g,&jobs,
             path_join(engine_shaders,textures.GPU_SHADER_FOLDER,allocator=scratch),
-            cook_out,staging_cook,previous_cook.shaders,scratch)
+            cook_out,staging_cook,stage_index(previous_cook.shaders),scratch)
         os.make_directory_all(staging_tests)
-        test_first,test_count=jobs_collect(g,&jobs,g.tests_folder,tests_out,staging_tests,previous.tests,scratch)
+        test_first,test_count=jobs_collect(g,&jobs,g.tests_folder,tests_out,staging_tests,stage_index(previous.tests),scratch)
     }
     g.jobs=jobs[:]
     if g.features!={} && !jobs_tailor(g,extensions,staging,scratch) {fail(&result,allocator,"could not write %s of the stages",EXTENSIONS_INCLUDE);return}

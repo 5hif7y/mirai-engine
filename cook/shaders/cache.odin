@@ -33,7 +33,7 @@ Sources :: struct {
 Source_File :: struct {
     data: []u8,
     hash: string, // of data; "" for a path that is not a file
-    compilation_hash:string, // parameter metadata does not change code or reflected layout
+    compilation_hash:string, // authoring metadata does not change code or reflected layout
     macros:Extension_Features, // the macros of extensions.slang its text names
     declarations:[]Declaration, // of the text the compilation hash is of (declarations.odin)
     found:bool,
@@ -76,7 +76,7 @@ source_record :: proc(path:string,data:[]u8,allocator:runtime.Allocator) -> (fil
     return
 }
 
-// Only complete parameter annotations in line comments are authoring data.
+// A use selects stages. It changes neither their source nor the reflected layout.
 // Keep newlines for __LINE__; unfamiliar raw strings and continued physical
 // lines retain the full source rather than risk interpreting their contents.
 @(private)
@@ -91,7 +91,13 @@ compilation_source_bytes :: proc(path:string,data:[]u8,allocator:=context.alloca
         if i==start && state==.Code {
             end:=i
             for end<len(data) && data[end]!='\n' {end+=1}
-            if _,_,annotation:=parameter_metadata(string(data[i:end]));annotation {
+            line:=string(data[i:end])
+            _,_,annotation:=parameter_metadata(line)
+            if strings.has_prefix(line,"//!") {
+                words:=strings.fields(line,context.temp_allocator)
+                annotation||=len(words)>=3 && words[0]=="//!" && words[1]=="use"
+            }
+            if annotation {
                 i=end
                 if i<len(data) {append(&out,'\n');i+=1}
                 start=i

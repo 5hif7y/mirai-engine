@@ -155,8 +155,9 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 - **Per-stage `extensions.slang`:** Defines only macros referenced by that stage's dependencies
   (`common.slang` names none; `depth.slang`/`pixel.slang`/`probe_light.slang` are opt-in).
 - **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` and fail
-  alone ([failures](#failures-of-a-project)). Stripping `//! parameter`
-  comments preserves line numbers so metadata-only edits republish catalog without recompiling.
+  alone ([failures](#failures-of-a-project)). The compiler cache ignores `//! parameter` and
+  `//! use` comments, keeping their newlines. Editing a use republishes the catalog and compiles
+  only newly requested stages missing from the cache.
 - **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
 - **One compile per digest:** a miss takes `flights/<digest>.lock` (`stage_flight`) before

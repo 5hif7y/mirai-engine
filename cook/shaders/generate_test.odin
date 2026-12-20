@@ -894,6 +894,15 @@ stage_per_surface_program_is_compiled_for_each_program_and_only_that_program_rea
     testing.expect(t,published(output,"shade__Tint_glow.frag",host) && !published(output,"shade__Tint.frag",host),"the program of the project has the stage of what its source declares alone")
     testing.expect(t,mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag",host},context.temp_allocator))==mini_read(&mini,strings.concatenate({"shaders/build/shade.frag",host},context.temp_allocator)),"the stage without a program is the engine's")
 
+    // Extending the declared uses only requires the additional variant.
+    fixture_write(t,project,"shaders/tint.slang",
+        strings.concatenate({"//! use preview opaque\n",tint_program("1.0")},context.temp_allocator))
+    more:=mini_generate(t,&mini,options)
+    testing.expect_value(t,more.error,"")
+    testing.expect_value(t,more.compiled,1)
+    testing.expect(t,published(output,"shade__Tint_glow.frag",host) &&
+        published(output,"shade__Tint.frag",host))
+
     fixture_write(t,project,"shaders/tint.slang",strings.concatenate({"//! use preview\n",tint_program("0.5")},context.temp_allocator))
     edited:=mini_generate(t,&mini,options)
     testing.expect_value(t,edited.error,"")

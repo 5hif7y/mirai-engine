@@ -98,7 +98,11 @@ a_stage_of_the_software_tracer_is_the_source_of_a_variant_hw_or_says_so :: proc(
         {"// ! software rays\n",{},false},
         {"",{},false},
     }
-    for c in cases {testing.expectf(t,software_rays(c.text,c.variant)==c.software,"%q of the variant %q",c.text,c.variant.name)}
+    for c in cases {
+        all:=variants(c.text,context.temp_allocator)
+        testing.expectf(t,software_rays(c.text,c.variant,all)==c.software,
+            "%q of the variant %q",c.text,c.variant.name)
+    }
 }
 
 @(test)

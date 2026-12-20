@@ -107,6 +107,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 - **`profile.instructions`:** for one `function` of `profile.samples`, its code decoded (`std/x86`)
   with the self samples that stopped at each instruction and its line; `top` keeps the hottest in
   the order of the code. `outside` counts samples between instruction starts (none expected).
+- **Zone graph:** `profile.zone` with `depth:N` (up to 8) lists the zones around and inside one
+  that many levels; each child names its `parent`. `profile.export` writes `format:"Chrome"`
+  (trace), `"Folded"` (flame graph) or `"Dot"`: the call graph of every zone with calls and ms per
+  frame, hue and width by share of the frame, dotted under 8%; draw it with `dot -Tsvg`.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

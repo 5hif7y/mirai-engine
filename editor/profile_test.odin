@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:io"
 import "core:mem"
 import vmem "core:mem/virtual"
 import "core:os"
@@ -588,17 +589,116 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     testing.expect(t,compare_of(&free,&free).comparable)
 }
 
+// What an exporter writes, as text.
+@(private="file")
+export_text :: proc(c:^Profile_Capture,write:proc(c:^Profile_Capture,w:io.Writer) -> int) -> (text:string,count:int) {
+    b:=strings.builder_make(context.temp_allocator)
+    count=write(c,strings.to_writer(&b))
+    return strings.to_string(b),count
+}
+
+// The file profile.export writes, as it writes it, is what the exporter makes.
+@(test)
+the_export_writes_the_file_as_it_makes_it :: proc(t:^testing.T) {
+    s:Session
+    defer for &c in s.profiles.captures {profile_capture_free(&c)}
+    c:=&s.profiles.captures[0]
+    if !testing.expect(t,capture_fixture(c,1,12)) {return}
+    folder,_:=os.make_directory_temp("","mirai-export-*",context.temp_allocator)
+    defer os.remove_all(folder)
+    for format in Profile_Export_Format {
+        params:=Api_Profile_Export_Params{id=1,format=format}
+        path:=fmt.tprintf("%s/out",folder)
+        copy(params.path[:],path)
+        method:=api.Method{params_id=Api_Profile_Export_Params,result_id=Api_Profile_Export}
+        result:Api_Profile_Export
+        call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+        api_profile_export(&s,&call)
+        if !testing.expectf(t,!call.failed,"%v: %s",format,call.error.message) {continue}
+        written,_:=os.read_entire_file(path,context.temp_allocator)
+        writers:=[Profile_Export_Format]proc(c:^Profile_Capture,w:io.Writer) -> int{.Chrome=profile_trace,.Folded=profile_folded,.Dot=profile_dot}
+        text,count:=export_text(c,writers[format])
+        testing.expectf(t,string(written)==text && result.bytes==len(text) && result.events==count,"%v: %d bytes written, %d made",format,result.bytes,len(text))
+    }
+}
+
 @(test)
 a_capture_exports_as_a_trace_event_file :: proc(t:^testing.T) {
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,4)) {return}
     defer profile_capture_free(&c)
-    text,events:=profile_trace(&c)
+    text,events:=export_text(&c,profile_trace)
     // Two thread names, two events per frame and every zone that is not a frame.
     testing.expect_value(t,events,2+2*2+len(c.zones))
     testing.expect(t,strings.contains(text,`"name":"a","ph":"X","pid":1,"tid":0`))
     testing.expect(t,strings.contains(text,`"args":{"name":"worker 1"}`))
     testing.expect(t,strings.has_suffix(text,"]}\n"))
+}
+
+// profile.zone follows the zones around and inside one as many levels as asked,
+// and each inside names the zone it is right inside.
+@(test)
+a_zone_answers_the_levels_around_and_inside_it :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    near,error:=profile_zone_detail(&c,"editor","main")
+    testing.expect(t,error=="" && len(near.children)==2 && near.children[0].name=="a" && near.children[0].parent=="editor" && near.children[0].depth==1 && near.children[1].name=="b")
+    testing.expect_value(t,len(near.parents),0) // a part of the frame: the frame zone bounds the frames and is none
+    deep,_:=profile_zone_detail(&c,"editor","main",2)
+    testing.expect(t,len(deep.children)==3 && deep.children[2].name=="job" && deep.children[2].parent=="a" && deep.children[2].depth==2 && deep.children[2].total_ms==1)
+    job,_:=profile_zone_detail(&c,"job","main",3)
+    testing.expect(t,len(job.parents)==2 && job.parents[0].name=="a" && job.parents[0].depth==1 && job.parents[1].name=="editor" && job.parents[1].depth==2 && job.parents[0].calls_per_frame==1)
+}
+
+// The call graph of a capture: a box a zone and kind of thread, an arrow a
+// zone right inside another, and those that carry little of the frame dotted.
+@(test)
+a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    text,nodes:=export_text(&c,profile_dot)
+    testing.expect_value(t,nodes,6) // editor, a, b, job, pacing; the job of the worker apart
+    testing.expect_value(t,strings.count(text," -> "),3) // editor to a and b, a to job
+    testing.expect(t,strings.has_prefix(text,"digraph \"capture 1\" {\n") && strings.has_suffix(text,"}\n"))
+    testing.expect(t,strings.contains(text,"subgraph cluster_main {") && strings.contains(text,"subgraph cluster_workers {"))
+    testing.expect(t,strings.contains(text,"a\\nself 7.000 ms, total 8.000 ms"),"a takes 7 ms of its own and 8 in all a frame")
+    testing.expectf(t,strings.count(text,"style=dotted")==2,"b and the job inside a carry 1 ms a frame each:\n%s",text)
+    // A name keeps its quotes inside the label.
+    c.names[c.zones[0].name]=`say "hi"`
+    text,_=export_text(&c,profile_dot)
+    testing.expect(t,strings.contains(text,`say \"hi\"`))
+}
+
+@(test)
+a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    // Per frame: editor 6 ms holds a 4 ms (holding job 1 ms) and b 1 ms; pacing 2 ms; a worker job 2 ms.
+    // Self times summed over the two frames, in ns.
+    text,paths:=export_text(&c,profile_folded)
+    testing.expect_value(t,paths,6)
+    testing.expect_value(t,text,
+        "main;editor 2000000\n"+
+        "main;editor;a 6000000\n"+
+        "main;editor;a;job 2000000\n"+
+        "main;editor;b 2000000\n"+
+        "main;pacing 4000000\n"+
+        "worker 1;job 4000000\n")
+
+    // Without its parent a zone still lands under the outer zone that held it.
+    kept:=make([dynamic]Profile_Zone_Record,context.temp_allocator)
+    for zone in c.zones {
+        if c.names[zone.name]!="a" {append(&kept,zone)}
+    }
+    all:=c.zones
+    c.zones=kept[:]
+    lost,_:=export_text(&c,profile_folded)
+    c.zones=all
+    testing.expect(t,strings.contains(lost,"main;editor;?;job 2000000\n"),lost)
+    testing.expect(t,!strings.contains(lost,";a"),lost)
 }
 
 @(test)

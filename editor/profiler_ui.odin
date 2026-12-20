@@ -2328,6 +2328,12 @@ profiler_zone_rows :: proc(s:^Session) {
 profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
     p:=s.profiler
     ctx:=s.gui.ctx
+    // Named once a capture: names taken before a reload of the code stay right.
+    if p.functions_capture!=c.id && profile_code_reloaded(s,c) {
+        kit.section(ctx,"Functions","")
+        ui.label(ctx,"The code was reloaded after this capture began: capture again to name its functions",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        return
+    }
     if p.functions_capture!=c.id {
         p.functions_capture,p.function_count,p.function_samples=c.id,0,0
         opened:=platform.sampler_symbols_open()

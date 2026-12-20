@@ -321,6 +321,20 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     // Ignored (profile.ignore), a function on top leaves the count with its samples, and the list.
     ignoring,_:=profile_samples_out(&c,"","",16,symbolize,[]string{"hot"})
     testing.expect(t,ignoring.samples==2 && ignoring.ignored_samples==2 && find(ignoring,"hot").name=="" && find(ignoring,"job_fn").self==2 && find(ignoring,"job_fn").share==profile_ms(1))
+    // Who calls a function and what it calls, a stack once each.
+    callers,callees,edges_error:=profile_samples_edges(&c,"","","caller",16,symbolize)
+    testing.expect(t,edges_error=="" && len(callers)==1 && callers[0].name=="main" && callers[0].samples==2 && callers[0].share==1)
+    testing.expect(t,len(callees)==2 && callees[0].name=="hot" && callees[0].samples==1 && callees[1].name=="job_fn" && callees[0].share==profile_ms(0.5))
+    root_callers,root_callees,_:=profile_samples_edges(&c,"","","main",16,symbolize)
+    testing.expect(t,len(root_callers)==0 && len(root_callees)==2 && root_callees[0].name=="caller" && root_callees[0].samples==2)
+    _,_,edges_error=profile_samples_edges(&c,"","","nope",16,symbolize)
+    testing.expect(t,edges_error!="")
+    // The call graph of the functions of the stacks with caller.
+    graph:=strings.builder_make(context.temp_allocator)
+    nodes,graph_error:=profile_function_dot(&c,strings.to_writer(&graph),"caller",symbolize)
+    text:=strings.to_string(graph)
+    testing.expectf(t,graph_error=="" && nodes==4 && strings.count(text," -> ")==3,"main, caller, hot and job_fn; main to caller, caller to both:\n%s",text)
+    testing.expect(t,strings.contains(text,"caller\\n2 stacks, 0 on top") && strings.contains(text,`style="filled,bold"`))
     // A thread by its number, which threads lists with its samples.
     testing.expect(t,len(all.threads)==2 && all.threads[0]=={0,3} && all.threads[1]=={1,1})
     one_thread,_:=profile_samples_out(&c,"","1",16,symbolize)

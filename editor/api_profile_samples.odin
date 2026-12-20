@@ -19,6 +19,14 @@ Api_Profile_Samples_Params :: struct {
     zone:[64]u8 `mirai:"optional,text,label=Only the samples taken inside this zone, or inside a zone it holds; empty: all of them"`,
     thread:[16]u8 `mirai:"optional,text,label=main, workers, or the number of one thread as threads gives it; empty: all"`,
     top:int `mirai:"optional,min=1,max=64,clamp,label=Functions listed"`,
+    function:[PROFILE_FUNCTION_NAME]u8 `mirai:"optional,text,label=A function as it names them: its callers and callees too"`,
+}
+// A function next to another in the stacks: right outside it (a caller) or
+// right inside it (a callee).
+Api_Profile_Edge :: struct {
+    name:string,
+    samples:int `mirai:"label=Stacks with both, the one right inside the other: once each"`,
+    share:f32 `mirai:"label=samples over the inclusive samples of the function asked about"`,
 }
 Api_Profile_Function :: struct {
     name:string `mirai:"label=The procedure, or its address when the module has no symbols"`,
@@ -47,6 +55,8 @@ Api_Profile_Samples :: struct {
     functions:[]Api_Profile_Function `mirai:"label=By self, the most first"`,
     ignored:[]string `mirai:"optional,label=Names profile.ignore leaves out: functions among them are not listed"`,
     ignored_samples:int `mirai:"optional,label=Samples whose function on top is ignored: left out of samples and the shares"`,
+    callers:[]Api_Profile_Edge `mirai:"optional,label=Of function: who calls it, the most first"`,
+    callees:[]Api_Profile_Edge `mirai:"optional,label=Of function: what it calls, the most first"`,
     threads:[]Api_Profile_Thread_Samples `mirai:"label=The threads sampled and how many of the samples asked for each has: thread takes the number"`,
 }
 
@@ -91,6 +101,10 @@ api_profile_samples :: proc(s:^Session,call:^api.Call) {
     out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize,ignored)
     out.ignored=ignored
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
+    if function:=base.text_get(p.function[:]);function!="" {
+        out.callers,out.callees,error=profile_samples_edges(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),function,PROFILE_EDGES,profile_symbolize)
+        if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
+    }
     api.call_result(call,Api_Profile_Samples)^=out
 }
 
@@ -159,6 +173,49 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
     slice.sort_by(threads[:],proc(a,b:Api_Profile_Thread_Samples) -> bool {return a.thread<b.thread})
     out.threads=threads[:]
     return
+}
+
+PROFILE_EDGES :: 16 // callers and callees of a function listed
+
+// The callers and the callees of function in the samples of zone and thread,
+// as Luke Stackwalker's callers of a function: each stack with function
+// counts once for the function right outside it and once for the one right
+// inside it (none when it is on top), the most first.
+profile_samples_edges :: proc(c:^Profile_Capture,zone,thread,function:string,top:int,symbolize:Profile_Symbolize) -> (callers,callees:[]Api_Profile_Edge,error:string) {
+    context.allocator=context.temp_allocator
+    inside,_,problem:=profile_samples_inside(c,zone,thread)
+    if problem!="" {return nil,nil,problem}
+    names:Profile_Symbol_Names
+    outer:=make(map[string]int)
+    inner:=make(map[string]int)
+    holding:=0
+    seen_outer,seen_inner:[platform.SAMPLE_FRAMES]string
+    for index in inside {
+        frames:=c.samples[index].frames
+        found:=false
+        outers,inners:=0,0
+        for address,i in frames {
+            if profile_symbol_name(&names,symbolize,address,i>0)!=function {continue}
+            found=true
+            if i+1<len(frames) {
+                name:=profile_symbol_name(&names,symbolize,frames[i+1],true)
+                if !slice.contains(seen_outer[:outers],name) {seen_outer[outers]=name;outers+=1;outer[name]+=1}
+            }
+            if i>0 {
+                name:=profile_symbol_name(&names,symbolize,frames[i-1],i-1>0)
+                if !slice.contains(seen_inner[:inners],name) {seen_inner[inners]=name;inners+=1;inner[name]+=1}
+            }
+        }
+        if found {holding+=1}
+    }
+    if holding==0 {return nil,nil,fmt.tprintf("No sample of capture %d has %q in its stack: profile.samples lists the functions",c.id,function)}
+    list :: proc(counts:map[string]int,holding,top:int) -> []Api_Profile_Edge {
+        edges:=make([dynamic]Api_Profile_Edge)
+        for name,samples in counts {append(&edges,Api_Profile_Edge{name,samples,profile_ms(f64(samples)/f64(holding))})}
+        slice.sort_by(edges[:],proc(a,b:Api_Profile_Edge) -> bool {return a.samples!=b.samples?a.samples>b.samples:a.name<b.name})
+        return edges[:min(len(edges),top)]
+    }
+    return list(outer,holding,top),list(inner,holding,top),""
 }
 
 // Names of addresses, each symbolized once, and where each name is.

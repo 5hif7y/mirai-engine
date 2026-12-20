@@ -34,6 +34,7 @@ Tracy :: struct {
 	read:     []base.Profile_Zone, // what one read of a ring brings
 	events:   []Zone_Event,
 	located:  int, // sources of the client looked up among the loop functions
+	steps:    rawptr, // of the table they were looked up in: a reload gives another
 }
 
 Tracy_Thread :: struct {
@@ -72,6 +73,13 @@ tracy_frame :: proc(t:^Tracy,app:^host.App) {
 // and line (core.Step_Info), which the server asks for with its location.
 tracy_sources_locate :: proc(t:^Tracy,steps:[]core.Step_Info) {
 	client:=&t.profiler.client
+	// A reload of the code gives another table, whose functions may have moved:
+	// every source is looked up again, its old place forgotten.
+	if raw_data(steps)!=t.steps {
+		t.steps=raw_data(steps)
+		for &entry in client.sources[:client.source_count] {entry.file,entry.line="",0}
+		t.located=0
+	}
 	for t.located<client.source_count {
 		entry:=client.sources[t.located]
 		t.located+=1

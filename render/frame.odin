@@ -1283,7 +1283,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if stage_asked(r, .Gbuffer) {p.gbuffer += r.gbuffer_asked}
 	// The Mask stage can add cameras after the parent has written its layers.
 	// Its children may need all four words of that same attachment.
-	if layers_format(p.gbuffer) == .R32_Uint && .Nested in p.plan.stages && stage_asked(r, .Mask) &&
+	if layers_format(p.gbuffer) == .R32_Uint && .Nested in p.plan.stages && nested_requested(r) &&
 	   .Wide in gbuffer_needs(s, nil) {p.gbuffer += {.Wide}}
 	if .Reflectance in p.gbuffer && !ensure_surface_target(r, t) {return false}
 	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
@@ -1617,7 +1617,8 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	// The classify of the resolve reads the depth where a program has a detail.
 	_, detailed := program_details(r, cmd)
 	keep_depth := occlusion || p.decals || p.draw_glass || p.draw_overlays || p.blend ||
-	              stage_asked(r, .Gbuffer) || r.node_count > 0 && .Nested in p.plan.stages || detailed && s.programmed_rows > 0
+	              stage_asked(r, .Gbuffer) || .Depth in r.node_uses || .Depth in p.plan.custom_uses ||
+	              .Nested in p.plan.stages && nested_requested(r) || detailed && s.programmed_rows > 0
 	clip := p.camera.clip_plane != {}
 	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), groups((t.width + 1) / 2, 8), groups((t.height + 1) / 2, 8)} if p.draw_glass else {}
 	p.pyramid_previous = t.hiz_valid
@@ -1702,7 +1703,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 // views they add.
 @(private)
 pass_nested :: proc(p: ^Pass) -> bool {
-	if p.r.node_count == 0 {return true}
+	if !stage_asked(p.r, .Mask) {return true}
 	stage_run(p, .Mask)
 	return nested_targets(p) && nested_views_record(p)
 }

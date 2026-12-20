@@ -152,7 +152,7 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		r := f.renderer
 		shift := distance
 		for _ in 0 ..< frames {
-			if distance > 0 {testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", record = mask, user = rawptr(&shift)}))}
+			if distance > 0 {testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", uses = {{resource = .Nested_Views, access = .Write}}, record = mask, user = rawptr(&shift)}))}
 			if !testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = .Lighting}}), r.error) {return}
 			free_all(context.temp_allocator)
 		}
@@ -203,7 +203,7 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		settings.taa, settings.resolution, settings.render_scale = true, 0, scale
 		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
 		for _ in 0 ..< 2 {
-			testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", record = mask, user = &shift}))
+			testing.expect(t, frame_node(r, {stage = .Mask, name = "mask", uses = {{resource = .Nested_Views, access = .Write}}, record = mask, user = &shift}))
 			if !testing.expect(t, fixture_frame(&f, {camera = camera, debug = {line}}), r.error) {return}
 			testing.expect(t, r.main.targets.taa_valid)
 		}

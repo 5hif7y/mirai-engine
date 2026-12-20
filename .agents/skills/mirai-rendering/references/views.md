@@ -82,6 +82,8 @@ pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lig
 - **Encoding:** Negative linear depth + `1 + index` in R8 views target (allocated lazily when
   `FRAME_FLAG_NESTED` is set; zero cost when unused). Decode only via `depth.slang`
   (`depth_empty`/`distance`/`nested`/`same_side`) and `pixel.slang` (`pixel_at`).
+- A `Mask` node that calls `pass_nested_add` or `pass_nested_faces` declares a write to
+  `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
 - **Order:** Main G-buffer + HiZ -> `Mask` stage seals opening depth -> per nested view cull,
   masked depth, visibility + `nested` resolve.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends

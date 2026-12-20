@@ -4674,6 +4674,7 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	blended := []Render_Use{{resource = .Image, access = .Write}}
 	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Blended, .Post, .Effect}) {
 		uses := lit if stage == .Lit else post if stage == .Post else blended if stage == .Blended else nil
+		if stage == .Mask {uses = {{resource = .Nested_Views, access = .Write}}}
 		testing.expect(t, frame_node(r, {stage = stage, name = "test", uses = uses, record = record, user = &seen}), r.error)
 	}
 	testing.expect(t, !frame_node(r, {stage = .Mask}))

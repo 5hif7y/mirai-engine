@@ -159,7 +159,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	}
 	if .Indirect in plan.stages && p.use_gi && r.settings.contact_occlusion {
 		active += {.Contact}
-		if pass_lets_through(p) || .Nested in plan.stages && stage_asked(r, .Mask) {active += {.Contact_Back}}
+		if pass_lets_through(p) || .Nested in plan.stages && nested_requested(r) {active += {.Contact_Back}}
 	}
 	// Only Transparency draws glass, even when Lit starts its layers early.
 	// Keep the peak capacity when panes leave sight so the heap stays in use.

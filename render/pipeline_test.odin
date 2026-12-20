@@ -654,6 +654,10 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Blend, {resource = .Reactive}, false},
 		{.Lit, {resource = .Glass}, false},
 		{.Post, {resource = .Change}, false},
+		{.Mask, {resource = .Nested_Views, access = .Write}, true},
+		{.Mask, {resource = .Nested_Views}, false},
+		{.Mask, {resource = .Nested_Views, access = .Write, previous = true}, false},
+		{.Gbuffer, {resource = .Nested_Views, access = .Write}, false},
 	}
 	record :: proc(s: ^Stage_Pass, user: rawptr) {}
 	for c in cases {
@@ -676,6 +680,10 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	// The binds of its passes: what it did not declare is an error, what it did binds nothing without a view.
 	p := Pass{r = r}
 	s := Stage_Pass{stage = .Lit, pass = &p, uses = r.nodes[0].uses[:r.nodes[0].use_count], name = "test node"}
+	mask := Stage_Pass{stage = .Mask, pass = &p, name = "mask without cameras"}
+	r.error = ""
+	testing.expect(t, pass_nested_add(&mask, {}) == 0 && p.invalid_access && strings.contains(r.error, mask.name))
+	p.invalid_access = false
 	r.error = ""
 	testing.expect(t, !pass_resource(&s, 0, .Image) && r.error == "")
 	testing.expect(t, !pass_resource(&s, 0, .Albedo) && strings.contains(r.error, "test node"))

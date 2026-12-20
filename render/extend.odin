@@ -173,7 +173,7 @@ frame_node :: proc(r: ^Renderer, desc: Node_Desc) -> bool {
 // Opaque_Depth, Direct, Instance, Shadow_Atlas; Post neither Albedo nor
 // Emission), Water_Depth in Lit, Blend and Effect, Reactive to write in Lit or read in Post; the Image of
 // Lit, Blended and Inspect to read or write, and that of Post to read with
-// Image_Next to write; Media and the resources of resource_declare, to write (and read
+// Image_Next to write; Nested_Views to write in Mask; Media and the resources of resource_declare, to write (and read
 // back) or read, also as the frame before left them (previous).
 node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []Render_Use) -> bool {
 	if len(uses) > RENDER_USE_CAPACITY {
@@ -195,6 +195,8 @@ node_uses_valid :: proc(r: ^Renderer, stage: Frame_Stage, name: string, uses: []
 			valid = !use.previous && (stage == .Lit || stage == .Blended || stage == .Inspect || stage == .Post && use.access == .Read)
 		case .Image_Next:
 			valid = stage == .Post && use.access == .Write && !use.previous
+		case .Nested_Views:
+			valid = stage == .Mask && use.access == .Write && !use.previous
 		case .Media:
 			valid = true
 		case:
@@ -559,6 +561,12 @@ stage_asked :: proc(r: ^Renderer, stage: Frame_Stage) -> bool {
 	return stage in r.node_stages
 }
 
+// Wind and world textures use Mask for per-view data without adding eyes.
+@(private)
+nested_requested :: proc "contextless" (r: ^Renderer) -> bool {
+	return r.frame_layout.nested && .Nested_Views in r.node_uses
+}
+
 @(private)
 stage_run :: proc(p: ^Pass, stage: Frame_Stage) {
 	s := stage_pass(p, stage)
@@ -889,12 +897,13 @@ renderer_shaders_missing :: proc(r: ^Renderer) -> (failed, missing: string) {
 	return r.shader_assets.failed, r.stages_missing
 }
 
-// Adds a nested view to the view being recorded, in its Mask stage and
-// outside a pass. Returns the index its mask writes for its pixels into the
+// A Mask node declaring a write of Nested_Views adds a camera outside
+// a pass. Returns the index its mask writes for its pixels into the
 // views target; 0 when the view has no room for another, or the shaders in use
 // do not know nested views. The first one of a frame clears the views target,
 // which the view reads from then on (FRAME_FLAG_NESTED).
 pass_nested_add :: proc(s: ^Stage_Pass, nested: Nested_View) -> u32 {
+	if _, ok := pass_use(s, .Nested_Views, false, true); !ok {return 0}
 	p := s.pass
 	t := p.t
 	if p.view == nil || p.nested_count >= NESTED_VIEW_CAPACITY || !renderer_feature(p.r, .Nested) {return 0}
@@ -945,6 +954,7 @@ pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 	p := s.pass
 	t := p.t
 	if p.nested_count == 0 {return false}
+	if _, ok := pass_use(s, .Nested_Views, false, true); !ok {return false}
 	rhi.cmd_timestamp(p.cmd, name)
 	pass := rhi.Render_Pass_Desc{color_count = 3, name = name, area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.motion, load = .Load, store = .Store}

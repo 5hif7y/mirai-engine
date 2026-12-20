@@ -66,6 +66,7 @@ Render_Resource :: enum u8 {
 	Image,        // Lit and Inspect: the image of the view to read and write (rgba16f), as pass_resource tells; Post: the image so far, to read
 	Image_Next,   // Post: the next image, to write, which is the image from then on (pass_resource)
 	Media,        // the media of the view (media.odin), which the extension that has media writes in Lit
+	Nested_Views, // indices of extra cameras, written by Mask nodes that call pass_nested_add
 	Glass,        // the layers of glass of the view but the depth of the nearest (Water_Depth): the stages alone
 	Glass_Dispatch, // indirect work for glass, from culling
 	Meter,          // exposure histogram

@@ -1763,7 +1763,7 @@ pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
 // list keeps every visible pose in range until those eyes are known.
 @(private)
 frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
-	if r.frame_layout.nested && stage_asked(r, .Mask) {return nil}
+	if nested_requested(r) {return nil}
 	count := 0
 	window := false
 	for view in frame.views {

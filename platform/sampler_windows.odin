@@ -18,6 +18,7 @@ RUNTIME_FUNCTION :: struct {BeginAddress,EndAddress,UnwindData:u32}
 foreign kernel32 {
     RtlLookupFunctionEntry :: proc(ControlPc:u64,ImageBase:^u64,HistoryTable:rawptr) -> ^RUNTIME_FUNCTION ---
     QueryThreadCycleTime :: proc(ThreadHandle:win32.HANDLE,CycleTime:^u64) -> win32.BOOL ---
+    GetModuleFileNameA :: proc(hModule:win32.HMODULE,lpFilename:[^]u8,nSize:win32.DWORD) -> win32.DWORD ---
     RtlVirtualUnwind :: proc(HandlerType:u32,ImageBase:u64,ControlPc:u64,FunctionEntry:^RUNTIME_FUNCTION,ContextRecord:^win32.CONTEXT,HandlerData:^rawptr,EstablisherFrame:^u64,ContextPointers:rawptr) -> rawptr ---
 }
 
@@ -192,7 +193,10 @@ sampler_unwind :: proc(ctx:^win32.CONTEXT,stack:[]u8,copied:int,frames:[]uintptr
         image:u64
         entry:=RtlLookupFunctionEntry(ctx.Rip,&image,nil)
         if entry==nil {
-            // A leaf without unwind data: its return address is at Rsp.
+            // A leaf without unwind data: its return address is at Rsp. Only
+            // the first frame can be a leaf; above it, no unwind data ends the
+            // stack rather than read a return address that is not there.
+            if depth>1 || u64(ctx.Rsp)+8>last {break}
             ctx.Rip=(^u64)(uintptr(ctx.Rsp))^
             ctx.Rsp+=8
         } else {
@@ -224,25 +228,49 @@ _sampler_symbols_open :: proc() -> bool {
 // the build moves the PDB out of, and DbgHelp looks beside a module only when
 // that folder is on its path.
 sampler_symbol_path :: proc(allocator:=context.temp_allocator) -> cstring {
+    buffer:=make([]u8,SYMBOL_PATH_MAX,context.temp_allocator)
+    path:=symbol_path_write(buffer)
+    return strings.clone_to_cstring(string(path),allocator) if path!=nil else nil
+}
+
+SYMBOL_PATH_MAX :: 32*1024
+
+// sampler_symbol_path written into buffer, without allocating: the crash
+// handler builds it while the heap may be broken. In the ANSI code page, as
+// SymInitialize takes it. nil: no module, or none fit.
+symbol_path_write :: proc(buffer:[]u8) -> cstring {
     modules:[1024]win32.HMODULE
     needed:win32.DWORD
-    if !win32.EnumProcessModules(win32.GetCurrentProcess(),&modules[0],size_of(modules),&needed) {return nil}
+    if len(buffer)<2 || !win32.EnumProcessModules(win32.GetCurrentProcess(),&modules[0],size_of(modules),&needed) {return nil}
     count:=min(int(needed)/size_of(win32.HMODULE),len(modules))
-    folders:=make([dynamic]string,0,count,context.temp_allocator)
+    n:=0
     for module in modules[:count] {
-        name:[win32.MAX_PATH]u16
-        n:=int(win32.GetModuleFileNameW(module,&name[0],len(name)))
-        cut:=n
+        name:[win32.MAX_PATH]u8
+        length:=int(GetModuleFileNameA(module,&name[0],len(name)))
+        cut:=min(length,len(name))
         for cut>0 && name[cut-1]!='\\' && name[cut-1]!='/' {cut-=1}
         if cut<=1 {continue}
-        folder,_:=win32.utf16_to_utf8(name[:cut-1],context.temp_allocator)
+        folder:=string(name[:cut-1])
+        // Once each: the folders already written, separated by ';'.
         seen:=false
-        for f in folders {if f==folder {seen=true;break}}
-        if !seen {append(&folders,folder)}
+        written:=string(buffer[:n])
+        rest:=written
+        for len(rest)>0 {
+            end:=0
+            for end<len(rest) && rest[end]!=';' {end+=1}
+            if rest[:end]==folder {seen=true;break}
+            rest=rest[min(end+1,len(rest)):]
+        }
+        if seen {continue}
+        separator:=1 if n>0 else 0
+        if n+separator+len(folder)+1>len(buffer) {break}
+        if separator==1 {buffer[n]=';';n+=1}
+        copy(buffer[n:],folder)
+        n+=len(folder)
     }
-    if len(folders)==0 {return nil}
-    joined,_:=strings.join(folders[:],";",context.temp_allocator)
-    return strings.clone_to_cstring(joined,allocator)
+    if n==0 {return nil}
+    buffer[n]=0
+    return cstring(&buffer[0])
 }
 
 _sampler_symbols_close :: proc() {win32.SymCleanup(win32.GetCurrentProcess())}

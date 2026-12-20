@@ -155,6 +155,8 @@ Profiler :: struct {
     stack_samples:[]platform.Stack_Sample, // PROFILE_SAMPLES_MAX, reserved by the first recording that samples
     sampled:[platform.SAMPLER_THREADS]platform.Sampler_Thread, // what the sampler reads while it samples
     sampling:bool,
+    samples_asked:bool,   // the recording asked for stacks
+    sampling_failed:bool, // and the sampler could not start
 }
 
 PROFILE_SAMPLES_MAX :: 65536 // a recording's stack samples: 17 threads at 1 kHz for nearly 4 s
@@ -179,7 +181,9 @@ Profile_Recording :: struct {
     lost_passes:u64, // pass timings omitted across all frames, separate from lost CPU zones
     complete:bool, // it reached the frames asked for
     samples:[]platform.Stack_Sample, // of profile_start with samples; times on base.profile_clock
-    samples_lost:int,  // that found no room
+    samples_asked:bool,  // profile_start asked for them
+    samples_failed:bool, // and the sampler could not start: no samples, whatever lost says
+    samples_lost:int,    // that found no room
     sample_period_us:int,
     sample_stopped_ns:i64, // summed over the samples: their threads stood still this long
     sample_unwind_ns:i64,  // summed: unwinding them, after the threads ran again
@@ -201,9 +205,11 @@ profile_start :: proc(app:^App,frames:int,memory:=false,samples:=false) -> bool 
     p.lost_passes=0
     p.pass_name_count=0
     p.recording,p.starting=true,true
+    // sampler_start zeroes what the sampler counts, before its thread runs.
     p.sampling=samples && profile_sampler_start(app)
-    p.sampler.count,p.sampler.lost=0,0
-    if samples && !p.sampling {p.sampler.lost=-1}
+    p.sampling_failed=samples && !p.sampling
+    if !p.sampling {p.sampler.count,p.sampler.lost,p.sampler.stopped_ns,p.sampler.unwind_ns=0,0,0,0}
+    p.samples_asked=samples
     return true
 }
 
@@ -253,6 +259,7 @@ profile_recording :: proc(app:^App) -> Profile_Recording {
         threads=len(p.cursors),lost=p.lost,lost_passes=p.lost_passes,
         complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
         samples=p.stack_samples[:p.sampler.count] if !p.sampling && p.stack_samples!=nil else nil,
+        samples_asked=p.samples_asked,samples_failed=p.sampling_failed,
         samples_lost=p.sampler.lost,sample_period_us=PROFILE_SAMPLE_PERIOD_US,
         sample_stopped_ns=p.sampler.stopped_ns,sample_unwind_ns=p.sampler.unwind_ns,
     }
@@ -466,6 +473,8 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
         render.renderer_gpu_clear(r)
     }
     if p.frame_count<p.wanted {return}
+    // The frames asked for are in: the frames that wait for the GPU are not sampled.
+    if p.sampling {platform.sampler_stop(&p.sampler);p.sampling=false}
     // The last frames get their GPU passes once the GPU reused their slots: a
     // later batch, or none within PROFILE_GPU_LATE frames, ends the wait.
     waiting:=false

@@ -149,6 +149,20 @@ the_symbol_path_has_the_folder_of_the_program :: proc(t:^testing.T) {
     }
 }
 
+// The crash handler writes the path into a fixed buffer: it stops at the
+// buffer's end with whole folders, and a buffer with room is the same path.
+@(test)
+the_symbol_path_fits_its_buffer :: proc(t:^testing.T) {
+    when ODIN_OS==.Windows {
+        small:[16]u8
+        if path:=symbol_path_write(small[:]);path!=nil {
+            testing.expectf(t,len(string(path))<len(small),"%q fits",path)
+        }
+        large:[SYMBOL_PATH_MAX]u8
+        testing.expect(t,string(symbol_path_write(large[:]))==string(sampler_symbol_path()))
+    }
+}
+
 // The procedure of an address of its code: a procedure of this test holds the
 // address of one of its instructions.
 @(test)

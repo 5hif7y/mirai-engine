@@ -19,6 +19,7 @@ import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/geom"
 import "mirai:std/serial"
+import "mirai:std/x86"
 
 @(private="file")
 MS :: i64(1_000_000)
@@ -316,6 +317,12 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect_value(t,jobs.samples,2)
     workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
     testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    // A thread by its number, which threads lists with its samples.
+    testing.expect(t,len(all.threads)==2 && all.threads[0]=={0,3} && all.threads[1]=={1,1})
+    one_thread,_:=profile_samples_out(&c,"","1",16,symbolize)
+    testing.expect(t,one_thread.samples==1 && one_thread.functions[0].name=="job_fn")
+    _,error=profile_samples_out(&c,"","-1",16,symbolize)
+    testing.expect(t,error!="")
     _,error=profile_samples_out(&c,"nope","",16,symbolize)
     testing.expect(t,error!="")
     one,_:=profile_samples_out(&c,"","",1,symbolize)
@@ -331,6 +338,134 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
 // profile.samples: a sample counts in the function on top of its stack and
 // once in each function of it, inside the zones open on its thread when it
 // was taken.
+@(test)
+the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    in_a:=i64(-1)
+    for z in c.zones {
+        if z.thread==0 && c.names[z.name]=="a" {in_a=z.start_ns+z.ns/4+2_000_000;break}
+    }
+    testing.expect(t,in_a>=0)
+    // f: push rbp; mov rbp, rsp; add eax, 0x1; pop rbp; ret, at 0x1000.
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x1004,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1004,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1007,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1002,0x20)}, // inside mov: no start of an instruction
+        {ns=in_a,thread=0,frames=stack(0x20,0x1004)}, // f returned to, not on top
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        if address>=0x1000 && address<0x1009 {return "f","f.odin",int(address-0x1000)+10,true}
+        return "caller","",0,true
+    }
+    code_of :: proc(address:uintptr) -> (code:[]u8,begin:uintptr,ok:bool) {
+        @(static) f:=[9]u8{0x55,0x48,0x89,0xE5,0x83,0xC0,0x01,0x5D,0xC3}
+        if address<0x1000 || address>=0x1009 {return}
+        return f[:],0x1000,true
+    }
+    out,error:=profile_instructions_out(&c,"f","","",0,symbolize,code_of)
+    testing.expect_value(t,error,"")
+    testing.expect(t,out.samples==4 && out.outside==1 && out.size==9 && out.file=="f.odin")
+    if !testing.expect_value(t,len(out.instructions),5) {return}
+    texts:=[5]string{"push rbp","mov rbp, rsp","add eax, 0x1","pop rbp","ret"}
+    counts:=[5]int{0,0,2,1,0}
+    offsets:=[5]int{0,1,4,7,8}
+    for instruction,i in out.instructions {
+        testing.expect_value(t,instruction.text,texts[i])
+        testing.expect_value(t,instruction.samples,counts[i])
+        testing.expect_value(t,instruction.offset,offsets[i])
+        testing.expect_value(t,instruction.line,offsets[i]+10)
+    }
+    testing.expect_value(t,out.instructions[2].share,profile_ms(0.5))
+    // By line: lines 14 and 17 (add and pop), the add's twice.
+    testing.expect(t,len(out.lines)==2 && out.lines[0]=={14,2,profile_ms(0.5)} && out.lines[1].line==17 && out.lines[1].samples==1)
+    hot,_:=profile_instructions_out(&c,"f","","",1,symbolize,code_of)
+    testing.expect(t,len(hot.instructions)==1 && hot.instructions[0].text=="add eax, 0x1","top keeps the hottest")
+    _,error=profile_instructions_out(&c,"caller","","",0,symbolize,code_of)
+    testing.expect(t,error!="","no code known for it")
+    _,error=profile_instructions_out(&c,"nope","","",0,symbolize,code_of)
+    testing.expect(t,error!="","no sample stopped in it")
+}
+
+// profile.instructions: the self samples of one function, by the instruction
+// of its code they stopped at, the code decoded as the function runs it.
+@(test)
+the_pieces_of_a_function_are_joined :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    // Hot at 0x3000: add eax, 0x1; ret. Cold at 0x1000, below it: ud2.
+    // 0x5000 is named f too, but no unwind data covers it.
+    c.samples=[]Profile_Stack_Record{
+        {thread=0,frames=stack(0x3000)},
+        {thread=0,frames=stack(0x3003)},
+        {thread=0,frames=stack(0x1000)},
+        {thread=0,frames=stack(0x5000)},
+    }
+    for &sample in c.samples {sample.ns=c.zones[0].start_ns+1}
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        return "f","f.odin",int(address),true
+    }
+    code_of :: proc(address:uintptr) -> (code:[]u8,begin:uintptr,ok:bool) {
+        @(static) hot:=[4]u8{0x83,0xC0,0x01,0xC3}
+        @(static) cold:=[2]u8{0x0F,0x0B}
+        if address>=0x3000 && address<0x3004 {return hot[:],0x3000,true}
+        if address>=0x1000 && address<0x1002 {return cold[:],0x1000,true}
+        return
+    }
+    out,error:=profile_instructions_out(&c,"f","","",0,symbolize,code_of)
+    testing.expect_value(t,error,"")
+    testing.expect(t,out.samples==4 && out.pieces==2 && out.outside==1 && out.size==6)
+    if !testing.expect_value(t,len(out.instructions),3) {return}
+    texts:=[3]string{"ud2","add eax, 0x1","ret"}
+    pieces:=[3]int{0,1,1}
+    offsets:=[3]int{0,0,3}
+    lines:=[3]int{0x1000,0x3000,0x3003}
+    for instruction,i in out.instructions {
+        testing.expect_value(t,instruction.text,texts[i])
+        testing.expect_value(t,instruction.piece,pieces[i])
+        testing.expect_value(t,instruction.offset,offsets[i])
+        testing.expect_value(t,instruction.samples,1)
+        testing.expect_value(t,instruction.line,lines[i])
+    }
+    hot,_:=profile_instructions_out(&c,"f","","",2,symbolize,code_of)
+    testing.expect(t,len(hot.instructions)==2 && hot.instructions[0].piece==0 && hot.instructions[1].piece==1,"top keeps the order of the pieces")
+}
+
+// A function whose cold part the compiler moved away from the rest: its
+// samples count in both pieces, each instruction saying which; a sample in
+// code with no unwind data counts outside.
+@(test)
+the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {return}
+    code,begin,ok:=profile_code_of(uintptr(rawptr(profile_instructions_out))+16)
+    if !testing.expect(t,ok,"its module has unwind data for it") {return}
+    testing.expect(t,begin<=uintptr(rawptr(profile_instructions_out)) && len(code)>64)
+    tables,error:=x86.tables_make()
+    if !testing.expect(t,error==nil) {return}
+    defer x86.tables_destroy(tables)
+    at,count:=0,0
+    for at<len(code) {
+        instruction,decoded:=x86.decode(tables,code[at:],u64(begin)+u64(at))
+        if !testing.expectf(t,decoded && instruction.mnemonic!="(bad)","an instruction at +%d: % x",at,code[at:min(at+8,len(code))]) {return}
+        at+=instruction.length
+        count+=1
+    }
+    testing.expect_value(t,at,len(code))
+    testing.expect(t,count>16)
+}
+
+// The code of a function of this process, as profile.instructions reads it:
+// every byte of profile_instructions_out decodes to instructions LLVM wrote,
+// end to end.
 @(test)
 what_is_ignored_leaves_its_own_time_out_of_the_totals :: proc(t:^testing.T) {
     s:Session
@@ -1540,8 +1675,32 @@ a_capture_begun_before_a_reload_is_not_named :: proc(t:^testing.T) {
     s.library_generation+=1
     testing.expect(t,profile_code_reloaded(s,&c))
 }
+
 // A zone two levels inside another with none between them (a lost zone):
 // it hangs from the zone open above it, not from one of an earlier branch.
+@(test)
+the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
+    p:=new(Live_Profiler)
+    defer free(p)
+    out:=Api_Profile_Instructions{samples=5,outside=1,pieces=2}
+    list:=make([]Api_Profile_Instruction,PROFILER_INSTRUCTIONS+3,context.temp_allocator)
+    for &instruction,i in list {instruction={piece=i%2,offset=i*4,text="add eax, 0x1",samples=1,line=10+i}}
+    out.instructions=list
+    profiler_instructions_take(p,out,2,"")
+    testing.expect_value(t,p.instruction_count,PROFILER_INSTRUCTIONS)
+    cold:=Api_Profile_Instructions{samples=1,instructions=[]Api_Profile_Instruction{{text="push rbp"},{offset=1,text="ret",samples=1}}}
+    profiler_instructions_take(p,cold,2,"")
+    testing.expect(t,p.instruction_count==1 && p.instructions[0].offset==1,"an instruction no sample stopped at is left out")
+    profiler_instructions_take(p,out,2,"")
+    testing.expect(t,p.instruction_samples==5 && p.instruction_outside==1 && p.instruction_pieces==2 && p.instruction_error_length==0)
+    third:=p.instructions[2]
+    testing.expect(t,string(third.text[:third.length])=="add eax, 0x1" && third.offset==8 && third.piece==0 && third.line==12)
+    profiler_instructions_take(p,{},2,"No sample of capture 1 stopped in \"f\"")
+    testing.expect(t,p.instruction_count==0 && string(p.instruction_error[:p.instruction_error_length])=="No sample of capture 1 stopped in \"f\"","why it gave none replaces them")
+}
+// A zone that measures a loop function says where that function is, as the
+// build wrote it in its core.Step_Info: in profile.summary, profile.zone and
+// the args of the Chrome export. A zone of no loop function says nothing.
 @(test)
 the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
     c:Profile_Capture
@@ -1568,9 +1727,8 @@ the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
     testing.expectf(t,strings.count(text," -> ")==2 && strings.contains(text,"less 1 zones left out (profile.ignore)"),"editor to b and to job:\n%s",text)
 }
 
-// A zone that measures a loop function says where that function is, as the
-// build wrote it in its core.Step_Info: in profile.summary, profile.zone and
-// the args of the Chrome export. A zone of no loop function says nothing.
+// A reload of the code after a capture began: its addresses may hold other
+// code, so its samples are not named.
 @(test)
 a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
     steps:=[]core.Step_Info{{name="a",game=true,file="game/a.odin",line=12},{name="b",plugin="nav",file="plugins/nav/b.odin",line=7}}
@@ -1596,8 +1754,8 @@ a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
     testing.expect_value(t,strings.count(text,`"file":`),strings.count(text,`"name":"a","ph":"X"`))
 }
 
-// A reload of the code after a capture began: its addresses may hold other
-// code, so its samples are not named.
+// The Functions section of the profiler keeps, of the function opened, the
+// hottest instructions profile.instructions gives, or why it gave none.
 @(test)
 a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator

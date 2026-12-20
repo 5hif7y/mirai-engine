@@ -12,6 +12,7 @@ import "core:time"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:host"
+import "mirai:platform"
 import "mirai:project"
 import renderer "mirai:render"
 import "mirai:rhi"
@@ -1096,7 +1097,15 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     events:int
     switch p.format {
     case .Chrome:events=profile_trace(c,w)
-    case .Folded:events=profile_folded(c,w)
+    case .Folded:
+        // With samples, the functions under the zones, named as profile.samples names them.
+        if c.sampled {
+            opened:=platform.sampler_symbols_open()
+            defer if opened {platform.sampler_symbols_close()}
+            events=profile_folded_sampled(c,w,profile_symbolize)
+        } else {
+            events=profile_folded(c,w)
+        }
     case .Dot:events=profile_dot(c,w)
     }
     if bufio.writer_flush(&out)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
@@ -1164,7 +1173,14 @@ profile_trace :: proc(c:^Profile_Capture,w:io.Writer) -> (events:int) {
 // the last zone one level up on its thread that was still open when it began,
 // and from "?" when that one was lost. The frame zone of the main thread is
 // not in a capture, so main paths begin at its parts.
-profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
+profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {return profile_folded_sampled(c,w,nil)}
+
+// profile_folded, and of a capture with samples, named by symbolize, the
+// functions under the zones: each sample inside a zone adds the period to the
+// path of that zone followed by its stack, the outermost function first, and
+// the zone's own line keeps what its samples do not explain. A sample inside
+// no zone is left out, as profile.samples leaves it.
+profile_folded_sampled :: proc(c:^Profile_Capture,w:io.Writer,symbolize:Profile_Symbolize) -> (paths:int) {
     Open :: struct {name:int,end_ns:i64}
     zones:=slice.clone(c.zones,context.temp_allocator)
     slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
@@ -1172,12 +1188,63 @@ profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
         if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
         return a.depth<b.depth
     })
+    // The samples by thread and time, swept with the zones of their thread.
+    Key :: struct {thread:int,ns:i64,index:int}
+    order:[]Key
+    if symbolize!=nil && c.sampled {
+        order=make([]Key,len(c.samples),context.temp_allocator)
+        for sample,i in c.samples {order[i]={sample.thread,sample.ns,i}}
+        slice.sort_by(order,proc(a,b:Key) -> bool {return a.thread!=b.thread?a.thread<b.thread:a.ns<b.ns})
+    }
+    period_ns:=i64(c.sample_period_us)*1000
+    names:Profile_Symbol_Names
+    names.names=make(map[[2]uintptr]string,64,context.temp_allocator)
+    names.places=make(map[string]Profile_Place,64,context.temp_allocator)
     totals:=make(map[string]i64,64,context.temp_allocator)
+    explained:=make(map[string]i64,64,context.temp_allocator) // of a zone's path, the time its samples took
     path:=strings.builder_make(context.temp_allocator)
     stack:[PROFILE_DEPTH_MAX]Open
-    height,thread,lowest:=0,-1,0
+    height,thread,lowest,next:=0,-1,0,0
     label:string
+    // The path of the zones open at ns, into path: "" when none is.
+    zone_path :: proc(path:^strings.Builder,label:string,stack:[]Open,names:[]string,ns:i64,starting:bool) -> bool {
+        height:=len(stack)
+        if !starting {
+            for height>0 && stack[height-1].end_ns<=ns {height-=1}
+            if height==0 {return false}
+        }
+        strings.builder_reset(path)
+        strings.write_string(path,label)
+        for open in stack[:height] {
+            strings.write_byte(path,';')
+            outer:=open.name>=0 && open.end_ns>=ns
+            folded_name(path,outer?names[open.name]:"?")
+        }
+        return true
+    }
+    // The samples of the thread swept so far taken before (until_thread, until_ns).
+    samples_until :: proc(c:^Profile_Capture,order:[]Key,next:^int,until_thread:int,until_ns:i64,thread:int,label:string,stack:[]Open,
+        path:^strings.Builder,totals,explained:^map[string]i64,names:^Profile_Symbol_Names,symbolize:Profile_Symbolize,period_ns:i64) {
+        for next^<len(order) {
+            key:=order[next^]
+            if key.thread>until_thread || (key.thread==until_thread && key.ns>=until_ns) {return}
+            next^+=1
+            if key.thread!=thread {continue} // a thread of no zones
+            if !zone_path(path,label,stack,c.names,key.ns,false) {continue}
+            zone:=strings.clone(strings.to_string(path^),context.temp_allocator)
+            explained[zone]+=period_ns
+            frames:=c.samples[key.index].frames
+            for i:=len(frames)-1;i>=0;i-=1 {
+                strings.write_byte(path,';')
+                folded_name(path,profile_symbol_name(names,symbolize,frames[i],i>0))
+            }
+            whole:=strings.to_string(path^)
+            if whole not_in totals^ {whole=strings.clone(whole,context.temp_allocator)}
+            totals[whole]+=period_ns
+        }
+    }
     for zone,i in zones {
+        samples_until(c,order,&next,zone.thread,zone.start_ns,thread,label,stack[:height],&path,&totals,&explained,&names,symbolize,period_ns)
         if zone.thread!=thread {
             thread,height,lowest=zone.thread,0,max(int)
             label=thread==0?"main":fmt.tprintf("worker %d",thread)
@@ -1191,19 +1258,20 @@ profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
         stack[depth]={zone.name,zone.start_ns+zone.ns}
         height=depth+1
         if zone.self_ns<=0 {continue}
-        strings.builder_reset(&path)
-        strings.write_string(&path,label)
-        for open in stack[:height] {
-            strings.write_byte(&path,';')
-            outer:=open.name>=0 && open.end_ns>=zone.start_ns
-            folded_name(&path,outer?c.names[open.name]:"?")
-        }
+        zone_path(&path,label,stack[:height],c.names,zone.start_ns,true)
         key:=strings.to_string(path)
         if key not_in totals {key=strings.clone(key,context.temp_allocator)}
         totals[key]+=zone.self_ns
     }
-    keys,_:=slice.map_keys(totals,context.temp_allocator)
-    slice.sort(keys)
+    samples_until(c,order,&next,max(int),0,thread,label,stack[:height],&path,&totals,&explained,&names,symbolize,period_ns)
+    for zone,ns in explained {
+        if zone in totals {totals[zone]=max(totals[zone]-ns,0)}
+    }
+    keys:=make([dynamic]string,0,len(totals),context.temp_allocator)
+    for key,ns in totals {
+        if ns>0 {append(&keys,key)}
+    }
+    slice.sort(keys[:])
     for key in keys {fmt.wprintf(w,"%s %d\n",key,totals[key])}
     return len(keys)
 }

@@ -671,6 +671,48 @@ a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(text,`say \"hi\"`))
 }
 
+// A sampled capture exports the functions under the zones: each sample inside
+// a zone adds the period under that zone's path, and the zone keeps the rest.
+@(test)
+a_sampled_capture_exports_its_functions_under_the_zones :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    // Two samples a quarter into the first a of the main thread, one in a worker's job, one in no zone.
+    in_a,in_worker:=i64(-1),i64(-1)
+    for z in c.zones {
+        if z.thread==0 && c.names[z.name]=="a" && in_a<0 {in_a=z.start_ns+z.ns*3/4}
+        if z.thread==1 && c.names[z.name]=="job" && in_worker<0 {in_worker=z.start_ns+z.ns/2}
+    }
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x10,0x20)},
+        {ns=in_a+1,thread=0,frames=stack(0x10,0x20)},
+        {ns=in_worker,thread=1,frames=stack(0x30)},
+        {ns=-5_000_000,thread=0,frames=stack(0x40)},
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        switch address {
+        case 0x10: return "hot","",0,true
+        case 0x20: return "caller","",0,true
+        case 0x30: return "work;er","",0,true
+        }
+        return
+    }
+    b:=strings.builder_make(context.temp_allocator)
+    paths:=profile_folded_sampled(&c,strings.to_writer(&b),symbolize)
+    text:=strings.to_string(b)
+    testing.expect_value(t,paths,8)
+    testing.expectf(t,strings.contains(text,"main;editor;a;caller;hot 2000000\n"),"two samples of 1 ms under a, outermost first:\n%s",text)
+    testing.expectf(t,strings.contains(text,"main;editor;a 4000000\n"),"a keeps its 6 ms less the 2 its samples took:\n%s",text)
+    testing.expectf(t,strings.contains(text,"worker 1;job;work_er 1000000\n") && strings.contains(text,"worker 1;job 3000000\n"),"%s",text)
+    testing.expect(t,!strings.contains(text,"0x40"),"a sample in no zone is left out")
+    plain,_:=export_text(&c,profile_folded)
+    testing.expect(t,strings.contains(plain,"main;editor;a 6000000\n") && !strings.contains(plain,"hot"),"without symbols, the zones alone")
+}
+
 @(test)
 a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
     c:Profile_Capture

@@ -94,7 +94,7 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
 2. Capture integration: samples in `Profile_Capture`, the join with zones, `profile.samples`, tests
    with a fixture of zones and samples.
 3. Symbolization shared with the crash handler (one DbgHelp session per capture, not per address).
-4. Panel "Functions" and the folded export.
+4. Panel "Functions" and the folded export (both done; `profile.instructions` and `std/x86` too).
 5. Linux backend (done: a spinning thread's stacks unwind whole, 0 samples lost at 1 kHz).
 
 ## Open questions for the maintainers

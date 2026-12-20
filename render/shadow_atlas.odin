@@ -391,9 +391,3 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	}
 	return true
 }
-
-@(private)
-destroy_shadow_atlas :: proc(r: ^Renderer, t: ^Targets) {
-	if t.shadow_atlas.depth != 0 {rhi.texture_destroy(r.device, t.shadow_atlas.depth)}
-	t.shadow_atlas = {}
-}

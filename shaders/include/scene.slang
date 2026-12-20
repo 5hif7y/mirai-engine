@@ -69,11 +69,7 @@ bool fade_pixel_left(uint2 pixel, float fade) {
     float turn = float(reversebits(frame.frame_index) >> 8u) * (1.0 / 16777216.0);
     return frac(fade_threshold(pixel) + turn) < fade;
 }
-#ifdef INSTANCES_WRITABLE
-[[vk::binding(SLOT_INSTANCES, 0)]] RWStructuredBuffer<Instance> instances : register(MIRAI_REGISTER(u, SLOT_INSTANCES), space0);
-#else
 [[vk::binding(SLOT_INSTANCES, 0)]] StructuredBuffer<Instance> instances : register(MIRAI_REGISTER(t, SLOT_INSTANCES), space0);
-#endif
 [[vk::binding(SLOT_MESHES, 0)]] StructuredBuffer<Mesh> meshes : register(MIRAI_REGISTER(t, SLOT_MESHES), space0);
 // The pools of the geometry (render/gpu_types.odin), read through geometry.slang.
 #ifdef VERTICES_WRITABLE
@@ -1427,15 +1423,9 @@ float3 emission_render_units(float3 emission, bool relative) {
 }
 
 // The emission a ray hit shows. A relative emitter lights nothing, so the
-// rays that gather light find none; the passes whose rays the camera looks
-// along (reflections, what glass shows behind it) define
-// MIRAI_HITS_SHOW_RELATIVE_EMISSION and see it.
+// rays that gather light find none.
 float3 hit_emission(Material_Sample m) {
-#ifdef MIRAI_HITS_SHOW_RELATIVE_EMISSION
-    return emission_render_units(sample_emission(m, 1.0), m.emission_relative);
-#else
     return m.emission_relative ? float3(0.0) : render_units(sample_emission(m, 1.0));
-#endif
 }
 
 // The alpha of a blended surface: its opacity, or what its program gives

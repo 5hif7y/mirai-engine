@@ -701,12 +701,6 @@ frame_eyes :: proc(frame: Frame_Desc, eyes: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPAC
 }
 
 @(private)
-pose_reach :: proc "contextless" (s: ^Scene_State, handle: Pose_Handle) -> f32 {
-	p := pose_get(s, handle)
-	return p.reach if p != nil else 0
-}
-
-@(private)
 pose_bounds_of :: proc "contextless" (s: ^Scene_State, mesh: Mesh_Record, handle: Pose_Handle) -> (low, high: Vec3) {
 	p := pose_get(s, handle)
 	if p != nil && p.has_bounds {

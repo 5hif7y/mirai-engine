@@ -49,8 +49,7 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
 
 `Material_Info.emission_mode = Relative` (default for unlit and glTF): `emission / frame.exposure`
 in render units (`GBUFFER_EMISSION_RELATIVE`). Value `1` matches a white card before bias; does not
-illuminate GI (`hit_emission` = 0, visible in reflections/glass via
-`MIRAI_HITS_SHOW_RELATIVE_EMISSION`) and is excluded from auto-exposure.
+illuminate GI (`hit_emission` = 0) and is excluded from auto-exposure.
 
 ## Display transform
 

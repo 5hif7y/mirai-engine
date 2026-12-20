@@ -196,10 +196,8 @@ rhi_buffer_round_trip_and_compute :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
-// Dispatches of one frame that each read what the one before wrote, after a
-// fill, see every write: the tracker orders them however the backend runs
-// the dispatches of a list. Each
-// invocation reads what the last invocations before it wrote.
+// Each invocation reads what the last invocations of the previous dispatch
+// wrote. No timestamp or copy separates the dispatches.
 @(test)
 rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing.T) {
 	d := test_device(t)
@@ -1326,8 +1324,8 @@ rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
 		{"compute", {dispatches = 2, indirect_dispatches = 1, encoders = encoders}},
 		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1, render_passes = 1, encoders = encoders}},
 	}
-	// Barriers differ by backend: the dispatches after the first of "compute"
-	// write what the one before wrote, which takes one on both.
+	// The three dispatches write the same buffer. Vulkan needs explicit
+	// dependencies. The serial Metal encoder already orders those writes.
 	if testing.expect_value(t, len(timings), len(want)) {
 		for w, i in want {
 			testing.expect_value(t, timings[i].name, w.name)
@@ -1335,10 +1333,15 @@ rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
 			commands.barriers = 0
 			testing.expect_value(t, commands, w.commands)
 		}
-		testing.expectf(t, timings[0].commands.barriers >= 2, "compute: %d barriers", timings[0].commands.barriers)
+		if rhi.device_info(d).backend == .Metal {
+			testing.expect_value(t, timings[0].commands.barriers, u32(0))
+		} else {
+			testing.expectf(t, timings[0].commands.barriers >= 2, "compute: %d barriers", timings[0].commands.barriers)
+		}
 	}
 	// The fills and the first dispatch, before the first pass, open theirs too.
 	frame_commands := rhi.frame_commands(d)
+	if rhi.device_info(d).backend == .Metal {testing.expect_value(t, frame_commands.barriers, u32(0))}
 	testing.expectf(t, frame_commands.encoders >= 3 * encoders, "the frame opened %d encoders", frame_commands.encoders)
 	frame_commands.barriers, frame_commands.encoders = 0, 0
 	testing.expect_value(t, frame_commands, rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2, render_passes = 1})
@@ -1517,6 +1520,83 @@ rhi_textures_of_a_heap_share_its_memory_in_turn :: proc(t: ^testing.T) {
 	testing.expect(t, rhi.texture_create(d, past) == 0 && strings.contains(rhi.device_error(d), "go past"), rhi.device_error(d))
 	for texture in ([]rhi.Texture{a, b, copies[0], copies[1]}) {rhi.texture_destroy(d, texture)}
 	rhi.heap_destroy(d, heap)
+	expect_clean(t, d)
+}
+
+// With no copies, timing marks or render passes between kernels, two
+// atomic updates supply the dispatch width. Every link reads the last one
+// before the next alias of the same heap range overwrites it.
+@(test)
+rhi_indirect_dispatches_hand_a_heap_range_back_and_forth :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	W, H :: 16, 8
+	desc := rhi.Texture_Desc{width = W, height = H, format = .RGBA16_Float, usage = {.Storage, .Sampled, .Transfer_Src}}
+	bytes, _ := rhi.texture_placement(d, desc)
+	heap := rhi.heap_create(d, {size = bytes, name = "compute aliases"})
+	if !testing.expect(t, heap != 0, rhi.device_error(d)) {return}
+	defer rhi.heap_destroy(d, heap)
+	seed := rhi.texture_create(d, {width = W, height = H, format = .RGBA8_Unorm, usage = {.Sampled}})
+	point := rhi.sampler_create(d, {filter = .Nearest})
+	image := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("image.comp")})
+	count := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("dispatch_count.comp")})
+	args := rhi.buffer_create(d, {size = 16, usage = {.Storage, .Indirect}, memory = .GPU})
+	defer {
+		rhi.buffer_destroy(d, args)
+		rhi.pipeline_destroy(d, count)
+		rhi.pipeline_destroy(d, image)
+		rhi.sampler_destroy(d, point)
+		rhi.texture_destroy(d, seed)
+	}
+	if !testing.expect(t, seed != 0 && point != 0 && image != 0 && count != 0 && args != 0, rhi.device_error(d)) {return}
+	results: [3]rhi.Texture
+	defer for texture in results {rhi.texture_destroy(d, texture)}
+	for &texture in results {
+		texture = rhi.texture_create(d, desc)
+		if !testing.expect(t, texture != 0, rhi.device_error(d)) {return}
+	}
+	desc.heap = heap
+	a, b := rhi.texture_create(d, desc), rhi.texture_create(d, desc)
+	defer rhi.texture_destroy(d, a)
+	defer rhi.texture_destroy(d, b)
+	if !testing.expect(t, a != 0 && b != 0, rhi.device_error(d)) {return}
+	pixels: [W * H * 4]u8
+	for i in 0 ..< W * H {pixels[4 * i] = 255}
+	input := [4]u32{0, 1, 1, 0xfeed}
+	if !testing.expect(t, rhi.texture_upload(d, seed, pixels[:], W * 4) && rhi.buffer_upload_slice(d, args, 0, input[:]), rhi.device_error(d)) {return}
+	cmd, ok := rhi.frame_begin(d)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	rhi.cmd_bind_pipeline(cmd, count)
+	rhi.cmd_bind_buffer(cmd, 0, args, atomic = true)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_bind_pipeline(cmd, image)
+	rhi.cmd_bind_sampler(cmd, 1, point)
+	source := seed
+	for alias, i in ([3]rhi.Texture{a, b, a}) {
+		for target in ([2]rhi.Texture{alias, results[i]}) {
+			rhi.cmd_bind_texture(cmd, IMAGE_SOURCE_SLOT, source)
+			rhi.cmd_bind_texture(cmd, 2, target)
+			rhi.cmd_dispatch_indirect(cmd, args, 0)
+			source = target
+		}
+	}
+	if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
+	rhi.device_wait_idle(d)
+	words: [4]u32
+	testing.expect(t, rhi.buffer_read_slice(d, args, 0, words[:]), rhi.device_error(d))
+	testing.expect_value(t, words, [4]u32{2, 1, 1, 0xfeed})
+	want := f32(1)
+	for texture, i in results {
+		got: [W * H][4]u16
+		if !testing.expect(t, rhi.texture_read(d, texture, mem.slice_to_bytes(got[:])), rhi.device_error(d)) {return}
+		// image.comp doubles the source once into the alias and once out.
+		want *= 4
+		for pixel, p in got {
+			if !testing.expectf(t, half_to_f32(pixel.r) == want, "link %d pixel %d gave %f, want %f", i, p, half_to_f32(pixel.r), want) {break}
+		}
+	}
 	expect_clean(t, d)
 }
 

@@ -133,7 +133,6 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 			set_error(d, "texture %s: %d bytes from offset %d go past the %d of its heap %s", desc.name, placed.size, desc.offset, heap.size, resource_name(&heap.name)); return 0
 		}
 		t.handle = MTL.Heap_newTextureWithDescriptor_offset(heap.handle, td, NS.UInteger(desc.offset))
-		t.placed = u64(placed.size)
 	} else {
 		MTL.TextureDescriptor_setHazardTrackingMode(td, .Tracked)
 		t.handle = MTL.Device_newTextureWithDescriptor(d.device, td)
@@ -147,10 +146,7 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 	}
 	mtl_set_label(t.handle, desc.name)
 	texture := Texture(pool_add(&d.textures, t))
-	if heap != nil {
-		heap.textures[heap.count] = texture
-		heap.count += 1
-	}
+	if heap != nil {heap.count += 1}
 	return texture
 }
 
@@ -229,12 +225,7 @@ texture_destroy :: proc(d: ^Device, texture: Texture) {
 	for index in from ..< to {if d.table_textures[index] == texture {texture_table_set(d, u32(index), 0)}}
 	t, _ := pool_remove(&d.textures, base.Handle(texture))
 	if heap := pool_get(&d.heaps, base.Handle(t.desc.heap)); heap != nil {
-		for placed, i in heap.textures[:heap.count] {
-			if placed != texture {continue}
-			heap.textures[i] = heap.textures[heap.count - 1]
-			heap.count -= 1
-			break
-		}
+		heap.count -= 1
 	}
 	for v in t.mip_views {mtl_defer(d, v)}
 	mtl_defer(d, t.encoded)

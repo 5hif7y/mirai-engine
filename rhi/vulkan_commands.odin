@@ -97,10 +97,6 @@ vk_list_reset :: proc(c: ^Command_List) {
 
 // ---------------------------------------------------------------- hazards
 
-// Layouts are kept per mip (hazard_layout).
-@(private)
-TRACK_LAYOUTS :: true
-
 @(private)
 vk_stage_flags2 :: proc "contextless" (stages: Gpu_Stages) -> (flags: vk.PipelineStageFlags2) {
 	if .Vertex in stages {flags += {.VERTEX_SHADER}}

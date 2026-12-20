@@ -16,15 +16,11 @@
 //     (set 0, push descriptors) and to Metal [[buffer(N)]]/[[texture(N)]]/
 //     [[sampler(N)]]. Shaders take parameters from uniform buffers, never push
 //     constants, so the same SPIR-V/MSL pair works everywhere.
-//   - Hazards follow from what dispatches and draws bind: one tracker for both
-//     backends (hazards.odin) keeps the current access of every resource and
-//     asks for only the barriers that are needed, those of a render pass before
-//     it begins. cmd_barrier_* declares the accesses nothing binds: the host
-//     reading a buffer, a texture sampled through the texture table or by
-//     another process. Vulkan emits pipeline barriers; Metal runs the
-//     dispatches of a compute encoder serially and emits a memory barrier
-//     between two of them that depend on each other, while its resources stay
-//     tracked, which orders encoders.
+//   - Vulkan tracks accesses per resource and image layout per mip
+//     (hazards.odin), emitting the barriers for a render pass before it
+//     begins. Metal uses serial dispatches and tracked resources and heaps.
+//     cmd_barrier_* declares accesses such as host reads and sampling via
+//     the texture table. Both backends log them for frame graph validation.
 //   - Clip space is Y-up with depth in [0,1] on both backends (Vulkan uses a
 //     negative viewport height), so projection matrices are shared.
 //   - Textures a shader picks by index at run time (material maps) live in the
@@ -1027,9 +1023,8 @@ MAX_TIMESTAMP_NAME_BYTES :: 64
 // The commands of a pass or a frame that reach the GPU: draws whose
 // arguments the CPU gave, commands that draw what the GPU wrote and their
 // records (a command may hold several), compute dispatches of both kinds,
-// binds that changed the pipeline bound, the barriers the hazard tracker
-// emitted (Vulkan: pipeline barriers; Metal: memory barriers between
-// dispatches of one compute encoder), the render passes begun and the
+// binds that changed the pipeline bound, explicit pipeline barriers
+// (Vulkan), the render passes begun and the
 // command encoders opened (Metal alone: render, compute, blit and
 // acceleration structure ones; a frame that wants timings opens one more at
 // each pass). Every field is a u32 (pass_commands_add).

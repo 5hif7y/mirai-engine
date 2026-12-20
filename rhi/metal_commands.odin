@@ -18,7 +18,6 @@ Slot_Binding :: struct {
 	mip:     i32,
 	sampler: Sampler,
 	accel:   Accel,
-	atomic:  bool, // of a buffer: cmd_bind_buffer
 }
 
 // A command list records into one MTLCommandBuffer. Encoders are opened lazily
@@ -26,12 +25,9 @@ Slot_Binding :: struct {
 // and ended when another kind is needed; a render encoder exists exactly
 // between cmd_begin_render_pass and cmd_end_render_pass. Bindings are recorded
 // per slot and applied to the encoder at the next draw or dispatch.
-// Compute encoders are serial: concurrent dispatch gained nothing on the M4,
-// where a barrier stalls its whole encoder. The shared hazard tracker still
-// asks for a memory barrier before a dispatch that depends on an earlier one
-// of the encoder, for the textures a shader reaches through the texture
-// table, which Metal does not track (encoders order themselves, their bound
-// resources are tracked).
+// A serial compute encoder makes every dispatch's writes visible to the
+// next one. Metal ignores memoryBarrierWithScope on that encoder. Tracked
+// resources and placement heaps order accesses between encoders.
 Command_List :: struct {
 	device:           ^Device,
 	cmd:              ^MTL.CommandBuffer,
@@ -57,8 +53,6 @@ Command_List :: struct {
 	index_offset:     u64,
 	scratch_used:     u64, // acceleration structure scratch bytes used by the current encoder
 	resident_accel:   Accel, // the instance structure whose references the current encoder made resident
-	dispatches:       int,  // of the current compute encoder
-	barrier:          bool, // the hazard tracker asked for a barrier since the last dispatch
 	// Debug labels form a stack that every encoder mirrors as debug groups:
 	// an encoder pushes the whole stack when it opens and pops it before it
 	// ends, so groups stay balanced whatever the encoder boundaries are.
@@ -87,8 +81,6 @@ mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.index_offset = 0
 	c.scratch_used = 0
 	c.resident_accel = 0
-	c.dispatches = 0
-	c.barrier = false
 	c.label_count = 0
 	c.label_overflow = 0
 }
@@ -137,8 +129,6 @@ mtl_end_encoder :: proc(c: ^Command_List) {
 	c.dirty = ~Mtl_Slots{}
 	c.table = {}
 	c.resident_accel = 0
-	c.dispatches = 0
-	c.barrier = false
 }
 
 @(private)
@@ -233,32 +223,15 @@ mtl_accel_encoder :: proc(c: ^Command_List) -> ^MTL.AccelerationStructureCommand
 	return c.accel
 }
 
-// ---------------------------------------------------------------- hazards
+// Explicit accesses still belong to the frame graph's access log. They
+// require no layout transition or explicit barrier on a serial encoder.
+cmd_barrier_buffer :: proc(c: ^Command_List, buffer: Buffer, access: Access) {
+	assert(!c.in_render_pass, "rhi: buffer barriers must be recorded outside render passes")
+	access_note(c, 0, buffer, access_is_write(access))
+}
 
-// Metal has no image layouts.
-@(private)
-TRACK_LAYOUTS :: false
-
-@(private)
-hazard_memory :: proc(c: ^Command_List, src, dst: Hazard_Scope) {c.barrier = true}
-
-@(private)
-hazard_image :: proc(c: ^Command_List, t: ^Mtl_Texture, old, new: Layout, src, dst: Hazard_Scope, first, count: u32) {c.barrier = true}
-
-// Builds run in encoders of their own, which Metal orders.
-@(private)
-hazard_accel_read :: proc(c: ^Command_List, accel: Accel, stages: Shader_Stages) {}
-
-// Before a dispatch: the barrier it needs against the dispatches of its
-// encoder. One against earlier encoders Metal makes itself.
-@(private)
-mtl_dispatch_barrier :: proc(c: ^Command_List) {
-	if c.barrier && c.dispatches > 0 {
-		mtl_count(c, .Barrier)
-		MTL.ComputeCommandEncoder_memoryBarrierWithScope(c.compute, {.Buffers, .Textures})
-	}
-	c.barrier = false
-	c.dispatches += 1
+cmd_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, mip: i32 = -1) {
+	access_note(c, texture, 0, access_is_write(access))
 }
 
 // ---------------------------------------------------------------- render passes
@@ -424,14 +397,11 @@ mtl_slot_set :: proc(c: ^Command_List, slot: u32, binding: Slot_Binding) {
 	c.dirty += {int(slot)}
 }
 
-// atomic: the shaders of the slot update the buffer only with atomics, so
-// it needs no barrier against the atomic updates of the dispatches and draws
-// before it (Access.Shader_Atomic).
 cmd_bind_buffer :: proc(c: ^Command_List, slot: u32, buffer: Buffer, offset: u64 = 0, size: u64 = 0, atomic := false) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil || !binding_slot_valid(slot, .Storage_Buffer) {set_error(c.device, "invalid buffer binding at slot %d", slot); return}
 	range := size if size > 0 else b.size - offset
-	mtl_slot_set(c, slot, {set = true, buffer = buffer, offset = offset, range = range, atomic = atomic})
+	mtl_slot_set(c, slot, {set = true, buffer = buffer, offset = offset, range = range})
 }
 
 cmd_bind_transient :: proc(c: ^Command_List, slot: u32, t: Transient) {
@@ -514,9 +484,7 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 	}
 	access_note_bound(c)
 	if compute {
-		hazard_dispatch(c)
 		encoder := mtl_compute_encoder(c)
-		mtl_dispatch_barrier(c)
 		if !c.pipeline_applied {
 			MTL.ComputeCommandEncoder_setComputePipelineState(encoder, p.compute)
 			c.pipeline_applied = true

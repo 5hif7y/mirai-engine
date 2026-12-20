@@ -21,7 +21,6 @@ Mtl_Buffer :: struct {
 	mapped: rawptr,
 	usage:  Buffer_Usage,
 	kind:   Memory,
-	hazard: Hazard,
 	name:   Resource_Name,
 }
 
@@ -35,9 +34,6 @@ Mtl_Texture :: struct {
 	surface:   rawptr, // the IOSurface of a shared texture, owned
 	table:     Table_Refs,
 	name:      Resource_Name,
-	levels:    [MAX_TEXTURE_MIPS]Hazard_Level, // what the hazard tracker orders the dispatches of an encoder by
-	placed:    u64,  // bytes of its range of desc.heap
-	held:      bool, // of a texture of a heap: its range holds its texels, it was accessed after the textures that overlap it
 	written:   u64,  // the frame_number + 1 of the last list that wrote it on the GPU; 0: none did
 	fresh:     bool, // it is in Device.table_fresh
 }
@@ -48,7 +44,6 @@ Mtl_Texture :: struct {
 Mtl_Heap :: struct {
 	handle:   ^MTL.Heap,
 	size:     u64,
-	textures: [HEAP_TEXTURES]Texture,
 	count:    int,
 	name:     Resource_Name,
 }

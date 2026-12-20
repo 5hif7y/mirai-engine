@@ -1,14 +1,11 @@
+#+build linux, windows
 package rhi
 
 import "mirai:std/base"
 
-// The hazard tracker both backends share. Every resource keeps the last
-// access that wrote it and the reads made visible since; an access that
-// needs an order against them asks its backend for a barrier. Vulkan emits
-// pipeline barriers and image layout transitions from them; Metal a memory
-// barrier between dispatches of one serial compute encoder, for what Metal
-// does not track (encoders order themselves: their bound resources are
-// tracked). The backend gives hazard_memory and hazard_image.
+// Vulkan keeps the last write of each resource and the reads made visible
+// since. An access that needs an order against them requests a pipeline
+// barrier or layout transition from vulkan_commands.odin.
 
 // Where on the GPU an access runs.
 Gpu_Stage :: enum u8 {Vertex, Fragment, Compute, Index, Indirect, Color, Depth, Transfer, Accel_Build, Host, Present}
@@ -23,8 +20,7 @@ Hazard :: struct {
 	read_stages:  Gpu_Stages,
 }
 
-// The arrangement of the texels of a mip an access needs. Only Vulkan keeps
-// layouts (TRACK_LAYOUTS); on Metal every mip stays Undefined.
+// The arrangement of the texels of a mip that an access requires.
 Layout :: enum u8 {Undefined, General, Read_Only, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst, Present}
 
 // The hazard state of a mip of a texture; its layers share it.
@@ -71,7 +67,6 @@ access_stages :: proc "contextless" (a: Access, shader: Shader_Stages) -> Gpu_St
 // The layout a mip in layout `current` takes for an access.
 @(private)
 hazard_layout :: proc "contextless" (usage: Texture_Usage, current: Layout, a: Access) -> Layout {
-	if !TRACK_LAYOUTS {return current}
 	#partial switch a {
 	case .Shader_Read, .Depth_Read: return .General if .Storage in usage else .Read_Only
 	case .Shader_Write:             return .General

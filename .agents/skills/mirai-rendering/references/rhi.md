@@ -96,13 +96,12 @@ swapchains refuse pacing until toggled off.
 
 ## Synchronization and commands
 
-- Automatic per-resource/per-mip hazard tracking, one tracker for both backends
-  (`rhi/hazards.odin`: last write, reads since, neutral stages and layouts). Vulkan buffers render
-  passes and turns its requests into pipeline barriers; explicit `cmd_barrier_*` (host read,
-  texture table, shared textures) waits in all shader stages. Metal opens concurrent compute
-  encoders and emits `memoryBarrierWithScope` before a dispatch that depends on an earlier one of
-  the same encoder; encoders order themselves (tracked resources). `MIRAI_METAL_SERIAL=1` makes
-  compute encoders serial for A/B checks. `Pass_Commands.barriers` counts the barriers.
+- **Synchronization.** Vulkan tracks the last write and subsequent reads per resource and the
+  layout of each mip in `rhi/hazards.odin`. It buffers render passes to emit barriers before them.
+  Metal uses serial compute encoders and tracked resources and heaps. Serial dispatches see all
+  preceding writes within the encoder and ignore explicit memory barriers. Revisit synchronization
+  before enabling concurrent dispatch. Both backends record explicit `cmd_barrier_*` accesses for
+  graph validation. `Pass_Commands.barriers` counts explicit pipeline barriers on Vulkan.
 - **Counts and pressure of passes:** every `cmd_timestamp` pass keeps its `Pass_Commands` (draws,
   indirect records, dispatches, binds, barriers, `render_passes`, Metal `encoders`; summed with
   `pass_commands_add`) and the worst `Pipeline_Pressure` of the pipelines bound in it, counted at

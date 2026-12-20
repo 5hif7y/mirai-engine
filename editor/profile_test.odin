@@ -261,8 +261,9 @@ the_summary_ranks_zones_by_their_own_time_and_reads_what_bounds_the_frames :: pr
     testing.expect(t,len(summary.notes)>0,"two frames are too few for percentiles")
 }
 
-// What is ignored leaves its own time out of the frame the shares divide and
-// out of the lists, and every answer says what it left out.
+// profile.samples: a sample counts in the function on top of its stack and
+// once in each function of it, inside the zones open on its thread when it
+// was taken.
 @(test)
 the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.T) {
     c:Profile_Capture
@@ -317,6 +318,9 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect_value(t,jobs.samples,2)
     workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
     testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    // Ignored (profile.ignore), a function on top leaves the count with its samples, and the list.
+    ignoring,_:=profile_samples_out(&c,"","",16,symbolize,[]string{"hot"})
+    testing.expect(t,ignoring.samples==2 && ignoring.ignored_samples==2 && find(ignoring,"hot").name=="" && find(ignoring,"job_fn").self==2 && find(ignoring,"job_fn").share==profile_ms(1))
     // Who calls a function and what it calls, a stack once each.
     callers,callees,edges_error:=profile_samples_edges(&c,"","","caller",16,symbolize)
     testing.expect(t,edges_error=="" && len(callers)==1 && callers[0].name=="main" && callers[0].samples==2 && callers[0].share==1)
@@ -349,9 +353,8 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect(t,strings.contains(error,"could not start"),"a capture whose sampler did not start says so")
 }
 
-// profile.samples: a sample counts in the function on top of its stack and
-// once in each function of it, inside the zones open on its thread when it
-// was taken.
+// profile.instructions: the self samples of one function, by the instruction
+// of its code they stopped at, the code decoded as the function runs it.
 @(test)
 the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
     c:Profile_Capture
@@ -406,8 +409,9 @@ the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
     testing.expect(t,error!="","no sample stopped in it")
 }
 
-// profile.instructions: the self samples of one function, by the instruction
-// of its code they stopped at, the code decoded as the function runs it.
+// A function whose cold part the compiler moved away from the rest: its
+// samples count in both pieces, each instruction saying which; a sample in
+// code with no unwind data counts outside.
 @(test)
 the_pieces_of_a_function_are_joined :: proc(t:^testing.T) {
     c:Profile_Capture
@@ -454,9 +458,9 @@ the_pieces_of_a_function_are_joined :: proc(t:^testing.T) {
     testing.expect(t,len(hot.instructions)==2 && hot.instructions[0].piece==0 && hot.instructions[1].piece==1,"top keeps the order of the pieces")
 }
 
-// A function whose cold part the compiler moved away from the rest: its
-// samples count in both pieces, each instruction saying which; a sample in
-// code with no unwind data counts outside.
+// The code of a function of this process, as profile.instructions reads it:
+// every byte of profile_instructions_out decodes to instructions LLVM wrote,
+// end to end.
 @(test)
 the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) {
     when ODIN_OS!=.Windows {return}
@@ -477,9 +481,8 @@ the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) 
     testing.expect(t,count>16)
 }
 
-// The code of a function of this process, as profile.instructions reads it:
-// every byte of profile_instructions_out decodes to instructions LLVM wrote,
-// end to end.
+// What is ignored leaves its own time out of the frame the shares divide and
+// out of the lists, and every answer says what it left out.
 @(test)
 what_is_ignored_leaves_its_own_time_out_of_the_totals :: proc(t:^testing.T) {
     s:Session
@@ -1713,8 +1716,8 @@ profile_memory_compares_only_matching_cpu_measures_per_frame :: proc(t:^testing.
     }
 }
 
-// profile.ignore leaves its zones out of the levels of profile.zone and of the
-// call graph: what an ignored zone holds hangs from the zone around it.
+// A reload of the code after a capture began: its addresses may hold other
+// code, so its samples are not named.
 @(test)
 a_capture_begun_before_a_reload_is_not_named :: proc(t:^testing.T) {
     s:=new(Session)
@@ -1726,8 +1729,8 @@ a_capture_begun_before_a_reload_is_not_named :: proc(t:^testing.T) {
     testing.expect(t,profile_code_reloaded(s,&c))
 }
 
-// A zone two levels inside another with none between them (a lost zone):
-// it hangs from the zone open above it, not from one of an earlier branch.
+// The Functions section of the profiler keeps, of the function opened, the
+// hottest instructions profile.instructions gives, or why it gave none.
 @(test)
 the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
     p:=new(Live_Profiler)
@@ -1748,9 +1751,9 @@ the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
     profiler_instructions_take(p,{},2,"No sample of capture 1 stopped in \"f\"")
     testing.expect(t,p.instruction_count==0 && string(p.instruction_error[:p.instruction_error_length])=="No sample of capture 1 stopped in \"f\"","why it gave none replaces them")
 }
-// A zone that measures a loop function says where that function is, as the
-// build wrote it in its core.Step_Info: in profile.summary, profile.zone and
-// the args of the Chrome export. A zone of no loop function says nothing.
+
+// profile.ignore leaves its zones out of the levels of profile.zone and of the
+// call graph: what an ignored zone holds hangs from the zone around it.
 @(test)
 the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
     c:Profile_Capture
@@ -1777,8 +1780,9 @@ the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
     testing.expectf(t,strings.count(text," -> ")==2 && strings.contains(text,"less 1 zones left out (profile.ignore)"),"editor to b and to job:\n%s",text)
 }
 
-// A reload of the code after a capture began: its addresses may hold other
-// code, so its samples are not named.
+// A zone that measures a loop function says where that function is, as the
+// build wrote it in its core.Step_Info: in profile.summary, profile.zone and
+// the args of the Chrome export. A zone of no loop function says nothing.
 @(test)
 a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
     steps:=[]core.Step_Info{{name="a",game=true,file="game/a.odin",line=12},{name="b",plugin="nav",file="plugins/nav/b.odin",line=7}}
@@ -1804,8 +1808,8 @@ a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
     testing.expect_value(t,strings.count(text,`"file":`),strings.count(text,`"name":"a","ph":"X"`))
 }
 
-// The Functions section of the profiler keeps, of the function opened, the
-// hottest instructions profile.instructions gives, or why it gave none.
+// A zone two levels inside another with none between them (a lost zone):
+// it hangs from the zone open above it, not from one of an earlier branch.
 @(test)
 a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
@@ -1834,4 +1838,3 @@ a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
     around,_:=profile_zone_detail(&c,"late","main",2)
     testing.expectf(t,len(around.parents)==1 && around.parents[0].name=="editor" && around.parents[0].depth==2,"%v",around.parents)
 }
-

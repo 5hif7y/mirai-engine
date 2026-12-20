@@ -1649,3 +1649,26 @@ a_capture_begun_before_a_reload_is_not_named :: proc(t:^testing.T) {
     s.library_generation+=1
     testing.expect(t,profile_code_reloaded(s,&c))
 }
+
+// The Functions section of the profiler keeps, of the function opened, the
+// hottest instructions profile.instructions gives, or why it gave none.
+@(test)
+the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
+    p:=new(Live_Profiler)
+    defer free(p)
+    out:=Api_Profile_Instructions{samples=5,outside=1,pieces=2}
+    list:=make([]Api_Profile_Instruction,PROFILER_INSTRUCTIONS+3,context.temp_allocator)
+    for &instruction,i in list {instruction={piece=i%2,offset=i*4,text="add eax, 0x1",samples=1,line=10+i}}
+    out.instructions=list
+    profiler_instructions_take(p,out,2,"")
+    testing.expect_value(t,p.instruction_count,PROFILER_INSTRUCTIONS)
+    cold:=Api_Profile_Instructions{samples=1,instructions=[]Api_Profile_Instruction{{text="push rbp"},{offset=1,text="ret",samples=1}}}
+    profiler_instructions_take(p,cold,2,"")
+    testing.expect(t,p.instruction_count==1 && p.instructions[0].offset==1,"an instruction no sample stopped at is left out")
+    profiler_instructions_take(p,out,2,"")
+    testing.expect(t,p.instruction_samples==5 && p.instruction_outside==1 && p.instruction_pieces==2 && p.instruction_error_length==0)
+    third:=p.instructions[2]
+    testing.expect(t,string(third.text[:third.length])=="add eax, 0x1" && third.offset==8 && third.piece==0 && third.line==12)
+    profiler_instructions_take(p,{},2,"No sample of capture 1 stopped in \"f\"")
+    testing.expect(t,p.instruction_count==0 && string(p.instruction_error[:p.instruction_error_length])=="No sample of capture 1 stopped in \"f\"","why it gave none replaces them")
+}

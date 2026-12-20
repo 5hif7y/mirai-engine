@@ -86,6 +86,7 @@ Pass :: struct {
 	decal_emission: bool, // and one of them emits: the view has the emission target
 	shade:          bool, // reconstruct direct and indirect light together in Composite
 	classified:     bool, // the pixel tiles of the direct light have separate lists
+	coat_tiles:     bool, // classify separates coat tiles from general layered tiles
 	scattered:      bool, // the direct light of the view left the light of its subsurfaces in t.subsurface[0]
 	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
 	instance_count: u32,
@@ -1847,8 +1848,9 @@ DIRECT_TILES_RAYS     :: abi.DIRECT_TILES_RAYS
 DIRECT_TILES_SPREAD   :: abi.DIRECT_TILES_SPREAD
 DIRECT_TILES_SIMPLE   :: abi.DIRECT_TILES_SIMPLE
 DIRECT_TILES_LAYERED  :: abi.DIRECT_TILES_LAYERED
+DIRECT_TILES_COAT     :: abi.DIRECT_TILES_COAT
 DIRECT_TILES_HEADER   :: abi.DIRECT_TILES_HEADER
-#assert(DIRECT_TILES_REGIONS >= 4)
+DIRECT_TILE_LIMIT     :: 65535
 DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 
 // Shadow rays at a hit of a ray of the probe volume: what it gathers is
@@ -1897,10 +1899,10 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	tiles := t.direct_tiles
 	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
-	// At half resolution the five point regions still fit the pixel tiles (at
-	// most four per point tile). Indirect X must fit the portable workgroup limit.
+	// Indirect X must fit the portable workgroup limit.
 	classify := pass_lets_through(p) && lights_listed(p.frame) && !r.direct_every &&
-	            direct_tile_count(t.width, t.height) <= 65535
+	            direct_tile_count(t.width, t.height) <= DIRECT_TILE_LIMIT
+	p.coat_tiles = classify && .Coat_Only in p.gbuffer && !pass_coat_only(p)
 	if maps || classify {
 		rhi.cmd_timestamp(cmd, "direct tiles")
 		header := [DIRECT_TILES_HEADER]u32{
@@ -1909,6 +1911,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 			DIRECT_TILES_SPREAD + 1 = DIRECT_SPREAD_RUN, DIRECT_TILES_SPREAD + 2 = 1,
 			DIRECT_TILES_SIMPLE + 1 = 1, DIRECT_TILES_SIMPLE + 2 = 1,
 			DIRECT_TILES_LAYERED + 1 = 1, DIRECT_TILES_LAYERED + 2 = 1,
+			DIRECT_TILES_COAT + 1 = 1, DIRECT_TILES_COAT + 2 = 1,
 		}
 		if !upload_transient(r, cmd, header[:], tiles) {return false}
 	}
@@ -2012,8 +2015,11 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	// The class of each tile of pixels (direct_classify.comp), for the batches of the pixels.
 	if classify {
 		rhi.cmd_timestamp(cmd, "direct classify")
-		Classify :: struct {tiles: [2]u32, pad0, pad1: u32}
-		classes := Classify{tiles = {groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE)}}
+		Classify :: struct {tiles: [2]u32, coat, pad: u32}
+		classes := Classify{
+			tiles = {groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE)},
+			coat = u32(p.coat_tiles),
+		}
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Classify])
 		set_params(cmd, &classes)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
@@ -2048,14 +2054,18 @@ pass_direct_pixels :: proc(p: ^Pass) {
 		contact = u32(settings.contact_shadows), gathered = u32(p.gathered),
 	}
 	lists := light_grid_lists(r)
-	for batch in 0 ..< (2 if classify else 1) {
+	offsets := [3]u32{DIRECT_TILES_SIMPLE, DIRECT_TILES_LAYERED, DIRECT_TILES_COAT}
+	batches := 3 if p.coat_tiles else 2 if classify else 1
+	for offset in offsets[:batches] {
 		constants := filter
-		simple := classify && batch == 0
+		simple := classify && offset == DIRECT_TILES_SIMPLE
 		if simple {constants += {DIRECT_FILTER_COMP_UNLAYERED}}
-		if !simple && pass_coat_only(p) {constants += {DIRECT_FILTER_COMP_COAT}}
+		coat := offset == DIRECT_TILES_COAT || !simple && pass_coat_only(p)
+		if coat {constants += {DIRECT_FILTER_COMP_COAT}}
 		// Shade has no scatter target. Only the split filter specializes this constant.
-		if !p.shade && (simple || .Subsurface not_in p.gbuffer) {constants += {DIRECT_FILTER_COMP_UNSCATTERED}}
-		offset := u32(DIRECT_TILES_SIMPLE if batch == 0 else DIRECT_TILES_LAYERED)
+		if !p.shade && (simple || coat || .Subsurface not_in p.gbuffer) {
+			constants += {DIRECT_FILTER_COMP_UNSCATTERED}
+		}
 		pixels.batch = offset if classify else 0
 		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Shade if p.shade else .Direct_Filter, constants, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_COMPACT, DIRECT_FILTER_COMP_COAT})^)
 		set_params(cmd, &pixels)

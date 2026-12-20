@@ -499,7 +499,7 @@ Targets :: struct {
 	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the layers
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
 	direct_scale:            u32, // the pixels across a point of the direct targets
-	direct_tiles:            rhi.Buffer, // the tiles of points the passes of the direct light take after direct_maps.comp (DIRECT_TILES_REGIONS)
+	direct_tiles:            rhi.Buffer, // point tiles for shadows, then pixel tiles for each material class
 	reactive:                rhi.Texture, // the share of each pixel the Blend stage and additive materials drew over: TAA keeps less of its history there
 	composition:             rhi.Texture, // RG8, total coverage and the nearest sheet's share
 	reactive_drawn:          bool,        // reactive was drawn in since it was last cleared
@@ -2508,7 +2508,9 @@ ensure_direct_targets :: proc(r: ^Renderer, cmd: ^rhi.Command_List, t: ^Targets,
 	width, height := (t.full_width + scale - 1) / scale, (t.full_height + scale - 1) / scale
 	if !target(r, cmd, &t.direct_marks, t.full_width, t.full_height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true) {return false}
 	if t.direct_tiles == 0 {
-		words := DIRECT_TILES_HEADER + DIRECT_TILES_REGIONS * direct_tile_count(width, height)
+		points := DIRECT_TILES_REGIONS * direct_tile_count(width, height)
+		pixels := min(direct_tile_count(t.full_width, t.full_height), DIRECT_TILE_LIMIT)
+		words := DIRECT_TILES_HEADER + max(points, 2 * pixels)
 		t.direct_tiles = rhi.buffer_create(r.device, {size = u64(words) * size_of(u32), usage = {.Storage, .Indirect}, name = "direct tiles"})
 		if t.direct_tiles == 0 {set_error(r, "direct tiles: %s", rhi.device_error(r.device)); return false}
 	}

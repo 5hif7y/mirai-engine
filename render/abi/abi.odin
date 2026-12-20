@@ -253,20 +253,20 @@ DYNAMIC_LIGHT_GRID_LIGHTS  :: (1 + 2 * DYNAMIC_LIGHT_GRID_WORDS + 19) / 20
 // a side that take samples, the tiles of twice that whose rays those read
 // (direct_rays.comp) and the blocks of DIRECT_SPREAD_RUN points a side whose
 // penumbrae spread (direct_spread.comp), and the passes after take only those.
-// Its buffer: the dispatches of the three, three words each, from
-// DIRECT_TILES_SAMPLES, _RAYS and _SPREAD; then DIRECT_TILES_REGIONS regions
-// of a word for each tile of the view: whether each tile of the rays and each
-// block is listed, and the three lists, a tile x | y << 16 a word.
+// Six indirect dispatches (three words each) precede shared list storage.
+// Shadows need one word per point tile in each of DIRECT_TILES_REGIONS:
+// two membership maps and three lists. Each list packs x | y << 16 per tile.
 DIRECT_TILE                :: 8
 DIRECT_SPREAD_RUN          :: 64
 DIRECT_TILES_SAMPLES       :: 0
 DIRECT_TILES_RAYS          :: 3
 DIRECT_TILES_SPREAD        :: 6
-// After spread, direct_classify reuses the regions for two full-resolution
-// lists growing from opposite ends. Each pixel tile belongs to exactly one list.
+// After spread, simple and general tiles share a span from opposite ends.
+// A second span holds coat tiles when the view can also show other lobes.
 DIRECT_TILES_SIMPLE        :: 9
 DIRECT_TILES_LAYERED       :: 12
-DIRECT_TILES_HEADER        :: 15
+DIRECT_TILES_COAT          :: 15
+DIRECT_TILES_HEADER        :: 18
 DIRECT_TILES_RAYS_LISTED   :: 0
 DIRECT_TILES_SPREAD_LISTED :: 1
 DIRECT_TILES_SAMPLES_LIST  :: 2

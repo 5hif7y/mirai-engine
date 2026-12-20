@@ -395,7 +395,7 @@ frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_H
 	if int(mesh) >= len(s.meshes) {return}
 	row := u32(material) if material != 0 && int(material) < len(s.materials) else GPU_NONE
 	a := instance_alpha(s, s.meshes[mesh], row)
-	r.gbuffer_asked += a.needs & {.Reflectance, .Layers, .Transmission, .Beyond_Coat}
+	r.gbuffer_asked += a.needs & {.Reflectance, .Layers, .Transmission, .Beyond_Coat, .Coat_Only}
 	if .Layers in a.needs {r.gbuffer_asked += {.Wide}}
 }
 

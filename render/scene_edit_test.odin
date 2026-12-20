@@ -1183,6 +1183,8 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 	coated.coat.weight = 1
 	paint := DEFAULT_MATERIAL
 	paint.coat.weight = 1
+	brushed := paint
+	brushed.anisotropy.amount = 0.45
 	tinted := thin
 	tinted.specular_color = {0.5, 0.8, 1}
 	dense := thin
@@ -1204,6 +1206,7 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		{"thin metal", metal, true, false, true},
 		{"with a coat", coated, true, true, true},
 		{"coat alone", paint, true, true, false},
+		{"brushed paint", brushed, true, true, false},
 		{"with a specular color", tinted, true, true, true},
 		{"with another IOR", dense, true, true, true},
 		{"fuzz alone", fuzzy, true, true, false},
@@ -1225,7 +1228,9 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
 		p := Pass{gbuffer = a.needs}
-		testing.expectf(t, pass_coat_only(&p) == (c.given.coat.weight > 0 && !c.transmits),
+		only_coat := c.given.coat.weight > 0 && !c.transmits && c.given.anisotropy.amount == 0
+		testing.expect_value(t, .Coat_Only in a.needs, only_coat)
+		testing.expectf(t, pass_coat_only(&p) == only_coat,
 			"%s: only the coat may need a layer, got %v", c.name, p.gbuffer)
 		testing.expectf(t, (.Reflectance in a.needs) == c.reflectance && (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
 			"%s: G-buffer needs %v", c.name, a.needs)
@@ -1273,7 +1278,7 @@ gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^tes
 	defer delete(s.batch.boxes)
 	defer delete(s.batch.reflective)
 	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers, .Beyond_Coat, .Surface_Maps}
-	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide}
+	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide, .Coat_Only}
 	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
 	append(&s.reflective, Reflective_Instance{0, sheet})
 	append(&s.batch.rows, Gpu_Instance{meta = {0, 0, 0, 2 << INSTANCE_LAYERS_SHIFT}})

@@ -88,8 +88,11 @@ Instance_Desc :: struct {
 // Aggregate once over the opaque slots, then union the sets the camera sees.
 // A program writing layers requires an attachment. A coat, fuzz or anisotropy
 // uses words beyond the first one of gbuffer_layers_pack.
-Gbuffer_Need :: enum u8 {Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat, Surface_Maps}
-Gbuffer_Needs :: bit_set[Gbuffer_Need;u8]
+Gbuffer_Need :: enum u8 {
+    Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat, Surface_Maps,
+    Coat_Only, // at least one opaque material can write a coat with no other lit layer
+}
+Gbuffer_Needs :: bit_set[Gbuffer_Need;u16]
 
 // An instance whose materials affect the resolve or the G-buffer layout.
 Reflective_Instance :: struct {
@@ -1249,6 +1252,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 if lit!={} && values.program_id!=0 && values.program_id<POINTS_PROGRAM_CAPACITY {a.needs+={.Program_Layers}}
                 if lit-{.Diffuse_Transmission,.Subsurface,.Stylized}!={} {a.needs+={.Wide}}
                 if lit-{.Coat}!={} {a.needs+={.Beyond_Coat}}
+                if lit=={.Coat} || values.program_id!=0 && .Coat in lit {a.needs+={.Coat_Only}}
                 if surface_maps(values.textures) {a.needs+={.Surface_Maps}}
             }
         }

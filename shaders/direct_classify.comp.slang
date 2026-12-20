@@ -1,8 +1,7 @@
 #include "native.slang"
 // The tiles of DIRECT_TILE pixels a side of a view for the batches of
-// direct_filter.comp, a group a tile: layered where a pixel of it has
-// material layers or a thin diffuse transmission (gbuffer.slang), else
-// simple, each list growing from an end of the regions of direct_tiles.
+// direct_filter.comp. The union of held layers and thin transmission over
+// nonempty pixels determines which single list receives the tile.
 #define GBUFFER_NORMAL SLOT_PASS0
 #include "gbuffer.slang"
 #include "pixel.slang"
@@ -11,7 +10,7 @@
 #define MIRAI_GROUP_Z 1
 
 // tiles: across and down the view.
-struct Params_Block { uint2 tiles; uint pad0; uint pad1; };
+struct Params_Block { uint2 tiles; uint coat; uint pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> filter_tiles : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
@@ -37,9 +36,12 @@ void main(uint3 id : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV
     GroupMemoryBarrierWithGroupSync();
     if (index != 0u) return;
     // Empty tiles still clear both outputs in the simple pass.
-    bool layered = tile_layers != 0u;
+    uint list = tile_layers == 0u ? DIRECT_TILES_SIMPLE : DIRECT_TILES_LAYERED;
+    if (params.coat != 0u && tile_layers == MATERIAL_LAYER_COAT) list = DIRECT_TILES_COAT;
     uint entry;
-    InterlockedAdd(filter_tiles[layered ? DIRECT_TILES_LAYERED : DIRECT_TILES_SIMPLE], 1u, entry);
-    if (layered) entry = params.tiles.x * params.tiles.y - 1u - entry;
+    InterlockedAdd(filter_tiles[list], 1u, entry);
+    uint count = params.tiles.x * params.tiles.y;
+    if (list == DIRECT_TILES_LAYERED) entry = count - 1u - entry;
+    if (list == DIRECT_TILES_COAT) entry += count;
     filter_tiles[DIRECT_TILES_HEADER + entry] = id.x | (id.y << 16u);
 }

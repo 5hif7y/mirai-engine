@@ -229,9 +229,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     int2 p = int2(id.xy);
     if (params.batch != 0u) {
         uint entry = id.x / DIRECT_TILE;
-        if (params.batch == DIRECT_TILES_LAYERED) {
+        if (params.batch != DIRECT_TILES_SIMPLE) {
             int2 tiles = direct_tiles_across(1);
-            entry = uint(tiles.x * tiles.y) - 1u - entry;
+            uint count = uint(tiles.x * tiles.y);
+            entry = params.batch == DIRECT_TILES_COAT ? count + entry : count - 1u - entry;
         }
         uint2 tile = direct_tile_unpack(direct_tiles[DIRECT_TILES_HEADER + entry]);
         p = int2(tile * DIRECT_TILE + id.xy % DIRECT_TILE);

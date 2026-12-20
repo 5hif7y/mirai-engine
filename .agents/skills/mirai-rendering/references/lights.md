@@ -132,9 +132,11 @@ scales with samples, never light count):
   The back side's shadowless lights read the same cell list (it holds every normal), in the
   same `grid_lights_lighting` call site as the surface and subsurface reflector.
 - On layered views with shadowless lights and up to 65535 tiles, `direct_classify` combines
-  material flags of the tile. Two indirect `direct_filter` dispatches reuse the spread buffer.
-  Empty tiles clear their outputs on the simple path. Any layer or thin transmission selects
-  the full path for all 8x8 pixels.
+  the flags of covered pixels in each 8x8 tile. Empty and plain tiles use the simple filter.
+  Only mixed views with a material that can write a coat alone reserve a third dispatch.
+  It covers tiles whose only layer is coat.
+  Any other layer or thin transmission sends the entire tile to the general filter.
+  The two or three indirect `direct_filter` dispatches reuse the spread buffer.
 - **Sun contact shadow (`sun_contact_shadow`):** 5 full-res depth steps toward sun within 24 px
   and <= 0.25 m (reads full depth, not depth pyramid, so grass blades stay grounded).
 - **Tiles (`direct_maps`):** Indirectly dispatches 8x8 ray tiles (16x16 SW) and 64x64 spread

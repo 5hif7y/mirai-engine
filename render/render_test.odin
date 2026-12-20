@@ -356,7 +356,8 @@ render_direct_tiles_give_what_every_tile_gives :: proc(t: ^testing.T) {
 			header: [DIRECT_TILES_HEADER]u32
 			testing.expect(t, rhi.buffer_read_slice(f.device, v.direct_tiles, 0, header[:]), loc = loc)
 			taken.listed += {header[DIRECT_TILES_SAMPLES], header[DIRECT_TILES_RAYS], header[DIRECT_TILES_SPREAD]}
-			taken.batches += {header[DIRECT_TILES_SIMPLE], header[DIRECT_TILES_LAYERED]}
+			layered := header[DIRECT_TILES_LAYERED] + header[DIRECT_TILES_COAT]
+			taken.batches += {header[DIRECT_TILES_SIMPLE], layered}
 			tiles := [2]u32{groups(across.x, DIRECT_TILE), groups(across.y, DIRECT_TILE)}
 			run := u32(DIRECT_SPREAD_RUN / DIRECT_TILE)
 			taken.tiles += tiles.x * tiles.y

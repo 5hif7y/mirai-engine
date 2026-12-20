@@ -12,6 +12,7 @@ import "core:time"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:host"
+import "mirai:platform"
 import "mirai:project"
 import renderer "mirai:render"
 import "mirai:rhi"
@@ -64,7 +65,7 @@ Api_Profile_Zone_Params :: struct {
     depth:int `mirai:"optional,min=1,max=8,label=Levels of the zones around and inside it; 1: those right around and right inside"`,
 }
 Api_Profile_Ignore_Params :: struct {
-    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or with include to take back; empty: only answers what is left out"`,
+    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or a sampled function to leave out of profile.samples; with include, to take back; empty: only answers what is left out"`,
     include:bool `mirai:"optional,label=Take name back into the totals"`,
     clear:bool `mirai:"optional,label=Take every name back into the totals"`,
 }
@@ -86,6 +87,7 @@ Api_Profile_Export_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     format:Profile_Export_Format `mirai:"optional,label=Chrome: a trace of every zone; Folded: a line per call path of zones with its self time in ns, for a flame graph; Dot: the zones as a call graph, what calls what with calls and ms per frame"`,
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=File to write; empty: .mirai/profiles/profile-<id>.json (or .folded or .dot) of the project"`,
+    function:[PROFILE_FUNCTION_NAME]u8 `mirai:"optional,text,label=Dot of a capture with samples: the call graph of the functions of the stacks with this one, as profile.samples names them, instead of the zones"`,
 }
 
 Api_Profile_Stat :: struct {
@@ -419,8 +421,9 @@ profile_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="profile.summary",summary="What a capture says: where the time of its frames went and what bounds them, what the worst frame took its time in, what the capture lacks and notes on how to read it.",params=type_info_of(Api_Profile_Id_Params),result=type_info_of(Api_Profile_Summary),defaults=&id_default,flags={.Read_Only},run=api_profile_summary})
     api_register(s,st,{name="profile.frames",summary="The slowest frames of a capture, or a range of them, zone by zone with their GPU passes: where a spike went.",params=type_info_of(Api_Profile_Frames_Params),result=type_info_of(Api_Profile_Frames),defaults=&frames_default,flags={.Read_Only},run=api_profile_frames})
     api_register(s,st,{name="profile.zone",summary="One zone across a capture: how its time spreads with and without what runs inside it, the zones around and inside it and the frames where it took the longest.",params=type_info_of(Api_Profile_Zone_Params),result=type_info_of(Api_Profile_Zone_Detail),flags={.Read_Only},run=api_profile_zone})
-    api_register(s,st,{name="profile.ignore",summary="Leaves a zone or a part of the main thread out of the totals, as Ignore in totals of the Profiler does: profile.summary, profile.zone and profile.compare leave out its own time from the shares and their lists, and say so.",params=type_info_of(Api_Profile_Ignore_Params),result=type_info_of(Api_Profile_Ignore),run=api_profile_ignore})
     api_register(s,st,{name="profile.samples",summary="Which functions the time of a capture recorded with samples:true went to, overall or inside one zone: the stacks of the threads sampled every ms, by the function on top (self) and by every function of the stack (inclusive), with file and line.",params=type_info_of(Api_Profile_Samples_Params),result=type_info_of(Api_Profile_Samples),flags={.Read_Only},run=api_profile_samples})
+    api_register(s,st,{name="profile.instructions",summary="Where the self time of one function of a capture recorded with samples:true went, instruction by instruction: its code decoded from this process, each instruction with the samples that stopped at it and its line.",params=type_info_of(Api_Profile_Instructions_Params),result=type_info_of(Api_Profile_Instructions),flags={.Read_Only},run=api_profile_instructions})
+    api_register(s,st,{name="profile.ignore",summary="Leaves a zone or a part of the main thread out of the totals, as Ignore in totals of the Profiler does: profile.summary, profile.zone and profile.compare leave out its own time from the shares and their lists, and say so.",params=type_info_of(Api_Profile_Ignore_Params),result=type_info_of(Api_Profile_Ignore),run=api_profile_ignore})
     api_register(s,st,{name="profile.compare",summary="Two captures: whether they compare and, when they do, whether the later one saves time, with what changed the most zone by zone and pass by pass.",params=type_info_of(Api_Profile_Compare_Params),result=type_info_of(Api_Profile_Compare),defaults=&compare_default,flags={.Read_Only},run=api_profile_compare})
     api_register(s,st,{name="profile.save",summary="Keeps what profile.compare reads of a capture in the project as a baseline of that name, which profile.compare takes in a later session.",params=type_info_of(Api_Profile_Save_Params),result=type_info_of(Api_Profile_Saved),run=api_profile_save})
     load_default:=Api_Profile_Load_Params{top=PROFILE_LOAD_TOP}
@@ -1151,6 +1154,22 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Export_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
+    // The graph of the functions around one: made before the file is, so that
+    // a function no sample has fails without writing anything.
+    graph:strings.Builder
+    graph_nodes:int
+    if function:=base.text_get(p.function[:]);function!="" {
+        if p.format!=.Dot {api.call_fail(call,api.INVALID_PARAMS,"function draws a call graph: format Dot");return}
+        if !c.sampled {api.call_failf(call,api.INVALID_PARAMS,"Capture %d sampled no stacks: record with profile.capture samples:true",c.id);return}
+        if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
+        symbols:platform.Sampler_Symbols
+        context.user_ptr=profile_symbols_open(&symbols)
+        defer platform.sampler_symbols_close(&symbols)
+        graph=strings.builder_make(context.temp_allocator)
+        error:string
+        graph_nodes,error=profile_function_dot(c,strings.to_writer(&graph),function,profile_symbolize)
+        if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
+    }
     path,native:=project.path_native(base.text_get(p.path[:]))
     if !native {api.call_failf(call,api.INVALID_PARAMS,"%s: %s",path,document_error_text(.Bad_Path));return}
     if path=="" {
@@ -1170,8 +1189,23 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     events,left_out:int
     switch p.format {
     case .Chrome:events=profile_trace(c,w)
-    case .Folded:events=profile_folded(c,w)
-    case .Dot:events,left_out=profile_dot_ignoring(c,w,profile_ignored_names(&s.profiles))
+    case .Folded:
+        // With samples, the functions under the zones, named as profile.samples names them.
+        if c.sampled {
+            symbols:platform.Sampler_Symbols
+            context.user_ptr=profile_symbols_open(&symbols)
+            defer platform.sampler_symbols_close(&symbols)
+            events=profile_folded_sampled(c,w,profile_symbolize)
+        } else {
+            events=profile_folded(c,w)
+        }
+    case .Dot:
+        if graph_nodes>0 {
+            io.write_string(w,strings.to_string(graph))
+            events=graph_nodes
+        } else {
+            events,left_out=profile_dot_ignoring(c,w,profile_ignored_names(&s.profiles))
+        }
     }
     if bufio.writer_flush(&out)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
     size,_:=os.file_size(file)
@@ -1245,7 +1279,14 @@ profile_trace :: proc(c:^Profile_Capture,w:io.Writer) -> (events:int) {
 // the last zone one level up on its thread that was still open when it began,
 // and from "?" when that one was lost. The frame zone of the main thread is
 // not in a capture, so main paths begin at its parts.
-profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
+profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {return profile_folded_sampled(c,w,nil)}
+
+// profile_folded, and of a capture with samples, named by symbolize, the
+// functions under the zones: each sample inside a zone adds the period to the
+// path of that zone followed by its stack, the outermost function first, and
+// the zone's own line keeps what its samples do not explain. A sample inside
+// no zone is left out, as profile.samples leaves it.
+profile_folded_sampled :: proc(c:^Profile_Capture,w:io.Writer,symbolize:Profile_Symbolize) -> (paths:int) {
     Open :: struct {name:int,end_ns:i64}
     zones:=slice.clone(c.zones,context.temp_allocator)
     slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
@@ -1253,12 +1294,63 @@ profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
         if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
         return a.depth<b.depth
     })
+    // The samples by thread and time, swept with the zones of their thread.
+    Key :: struct {thread:int,ns:i64,index:int}
+    order:[]Key
+    if symbolize!=nil && c.sampled {
+        order=make([]Key,len(c.samples),context.temp_allocator)
+        for sample,i in c.samples {order[i]={sample.thread,sample.ns,i}}
+        slice.sort_by(order,proc(a,b:Key) -> bool {return a.thread!=b.thread?a.thread<b.thread:a.ns<b.ns})
+    }
+    period_ns:=i64(c.sample_period_us)*1000
+    names:Profile_Symbol_Names
+    names.names=make(map[[2]uintptr]string,64,context.temp_allocator)
+    names.places=make(map[string]Profile_Place,64,context.temp_allocator)
     totals:=make(map[string]i64,64,context.temp_allocator)
+    explained:=make(map[string]i64,64,context.temp_allocator) // of a zone's path, the time its samples took
     path:=strings.builder_make(context.temp_allocator)
     stack:[PROFILE_DEPTH_MAX]Open
-    height,thread,lowest:=0,-1,0
+    height,thread,lowest,next:=0,-1,0,0
     label:string
+    // The path of the zones open at ns, into path: "" when none is.
+    zone_path :: proc(path:^strings.Builder,label:string,stack:[]Open,names:[]string,ns:i64,starting:bool) -> bool {
+        height:=len(stack)
+        if !starting {
+            for height>0 && stack[height-1].end_ns<=ns {height-=1}
+            if height==0 {return false}
+        }
+        strings.builder_reset(path)
+        strings.write_string(path,label)
+        for open in stack[:height] {
+            strings.write_byte(path,';')
+            outer:=open.name>=0 && open.end_ns>=ns
+            folded_name(path,outer?names[open.name]:"?")
+        }
+        return true
+    }
+    // The samples of the thread swept so far taken before (until_thread, until_ns).
+    samples_until :: proc(c:^Profile_Capture,order:[]Key,next:^int,until_thread:int,until_ns:i64,thread:int,label:string,stack:[]Open,
+        path:^strings.Builder,totals,explained:^map[string]i64,names:^Profile_Symbol_Names,symbolize:Profile_Symbolize,period_ns:i64) {
+        for next^<len(order) {
+            key:=order[next^]
+            if key.thread>until_thread || (key.thread==until_thread && key.ns>=until_ns) {return}
+            next^+=1
+            if key.thread!=thread {continue} // a thread of no zones
+            if !zone_path(path,label,stack,c.names,key.ns,false) {continue}
+            zone:=strings.clone(strings.to_string(path^),context.temp_allocator)
+            explained[zone]+=period_ns
+            frames:=c.samples[key.index].frames
+            for i:=len(frames)-1;i>=0;i-=1 {
+                strings.write_byte(path,';')
+                folded_name(path,profile_symbol_name(names,symbolize,frames[i],i>0))
+            }
+            whole:=strings.to_string(path^)
+            if whole not_in totals^ {whole=strings.clone(whole,context.temp_allocator)}
+            totals[whole]+=period_ns
+        }
+    }
     for zone,i in zones {
+        samples_until(c,order,&next,zone.thread,zone.start_ns,thread,label,stack[:height],&path,&totals,&explained,&names,symbolize,period_ns)
         if zone.thread!=thread {
             thread,height,lowest=zone.thread,0,max(int)
             label=thread==0?"main":fmt.tprintf("worker %d",thread)
@@ -1272,19 +1364,20 @@ profile_folded :: proc(c:^Profile_Capture,w:io.Writer) -> (paths:int) {
         stack[depth]={zone.name,zone.start_ns+zone.ns}
         height=depth+1
         if zone.self_ns<=0 {continue}
-        strings.builder_reset(&path)
-        strings.write_string(&path,label)
-        for open in stack[:height] {
-            strings.write_byte(&path,';')
-            outer:=open.name>=0 && open.end_ns>=zone.start_ns
-            folded_name(&path,outer?c.names[open.name]:"?")
-        }
+        zone_path(&path,label,stack[:height],c.names,zone.start_ns,true)
         key:=strings.to_string(path)
         if key not_in totals {key=strings.clone(key,context.temp_allocator)}
         totals[key]+=zone.self_ns
     }
-    keys,_:=slice.map_keys(totals,context.temp_allocator)
-    slice.sort(keys)
+    samples_until(c,order,&next,max(int),0,thread,label,stack[:height],&path,&totals,&explained,&names,symbolize,period_ns)
+    for zone,ns in explained {
+        if zone in totals {totals[zone]=max(totals[zone]-ns,0)}
+    }
+    keys:=make([dynamic]string,0,len(totals),context.temp_allocator)
+    for key,ns in totals {
+        if ns>0 {append(&keys,key)}
+    }
+    slice.sort(keys[:])
     for key in keys {fmt.wprintf(w,"%s %d\n",key,totals[key])}
     return len(keys)
 }
@@ -1384,6 +1477,88 @@ profile_dot_ignoring :: proc(c:^Profile_Capture,w:io.Writer,ignored:[]string) ->
 }
 
 PROFILE_DOT_FAINT :: 0.08 // of the mean frame: an arrow that carries less is dotted
+PROFILE_DOT_FUNCTIONS :: 48 // functions of a call graph of functions, those in the most stacks
+
+// The call graph of the functions of the stacks with function, as Luke
+// Stackwalker draws the graph around a function: a box a function, with the
+// stacks it is in and those it is on top of; an arrow a function right inside
+// another, with the stacks it is in. Hue and width by share of the stacks with
+// function, dotted under PROFILE_DOT_FAINT; function framed bold.
+profile_function_dot :: proc(c:^Profile_Capture,w:io.Writer,function:string,symbolize:Profile_Symbolize) -> (nodes:int,error:string) {
+    context.allocator=context.temp_allocator
+    inside,_,problem:=profile_samples_inside(c,"","")
+    if problem!="" {return 0,problem}
+    Node :: struct {stacks,top:int}
+    Edge :: struct {from,to:string}
+    names:Profile_Symbol_Names
+    counts:=make(map[string]Node)
+    edges:=make(map[Edge]int)
+    holding:=0
+    stack:[platform.SAMPLE_FRAMES]string
+    for index in inside {
+        frames:=c.samples[index].frames
+        found:=false
+        for address,i in frames {
+            stack[i]=profile_symbol_name(&names,symbolize,address,i>0)
+            found||=stack[i]==function
+        }
+        if !found {continue}
+        holding+=1
+        // Each function and each arrow once a stack, however many times it recurses.
+        for name,i in stack[:len(frames)] {
+            if slice.contains(stack[:i],name) {continue}
+            n:=counts[name]
+            n.stacks+=1
+            if i==0 {n.top+=1}
+            counts[name]=n
+        }
+        for i in 1..<len(frames) {
+            e:=Edge{stack[i],stack[i-1]}
+            repeated:=false
+            for j in 1..<i {repeated||=stack[j]==e.from && stack[j-1]==e.to}
+            if !repeated {edges[e]+=1}
+        }
+    }
+    if holding==0 {return 0,fmt.tprintf("No sample of capture %d has %q in its stack: profile.samples lists the functions",c.id,function)}
+    // The functions in the most stacks, the one asked for always among them.
+    Ranked :: struct {name:string,stacks:int}
+    order:=make([dynamic]Ranked,0,len(counts))
+    for name,n in counts {append(&order,Ranked{name,n.stacks})}
+    slice.sort_by(order[:],proc(a,b:Ranked) -> bool {return a.stacks!=b.stacks?a.stacks>b.stacks:a.name<b.name})
+    kept:=make(map[string]int)
+    for r in order {
+        if len(kept)>=PROFILE_DOT_FUNCTIONS && r.name!=function {continue}
+        kept[r.name]=len(kept)
+    }
+    heat :: proc(n,whole:int) -> f64 {return clamp(f64(n)/f64(max(whole,1)),0,1)}
+    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
+    fmt.wprintf(w,"digraph \"capture %d: ",c.id)
+    dot_name(w,function)
+    fmt.wprintf(w,"\" {{\n    label=\"capture %d: the %d stacks with ",c.id,holding)
+    dot_name(w,function)
+    io.write_string(w,"\"; labelloc=t; fontname=\"Sans\";\n    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    for r in order {
+        name:=r.name
+        id,found:=kept[name]
+        if !found {continue}
+        n:=counts[name]
+        h:=heat(n.stacks,holding)
+        fmt.wprintf(w,"    n%d [label=\"",id)
+        dot_name(w,name)
+        fmt.wprintf(w,"\\n%d stacks, %d on top\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f%s];\n",n.stacks,n.top,hue(h),0.33*(1-h),1+2*h,", style=\"filled,bold\"" if name==function else "")
+    }
+    edge_keys,_:=slice.map_keys(edges)
+    slice.sort_by(edge_keys,proc(a,b:Edge) -> bool {return a.from!=b.from?a.from<b.from:a.to<b.to})
+    for e in edge_keys {
+        from,known_from:=kept[e.from]
+        to,known_to:=kept[e.to]
+        if !known_from || !known_to {continue}
+        h:=heat(edges[e],holding)
+        fmt.wprintf(w,"    n%d -> n%d [label=\"%d\", color=\"%s\", penwidth=%.1f%s];\n",from,to,edges[e],hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
+    }
+    io.write_string(w,"}\n")
+    return len(kept),""
+}
 
 // A name inside the quotes of a DOT label.
 @(private="file")

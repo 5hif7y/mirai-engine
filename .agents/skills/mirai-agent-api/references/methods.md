@@ -110,21 +110,38 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
   threads costs time (`stopped_us` per sample says how much): compare sampled captures only with
   sampled ones. A capture begun before a reload of the code is refused: its addresses may name
-  other code now.
+  other code now. Each function has its `module`, and its `file` and `line` are where it begins;
+  `threads` gives the samples of each thread, whose number `thread` takes besides main and workers;
+  `clock` says whether they count CPU time (Linux) or wall time (Windows).
+  With `function`, its `callers` and `callees` too: each stack with it counts once for the
+  function right outside it and once for the one right inside it. `profile.export format:"Dot"
+  function:` draws the call graph of the functions of the stacks with it (the 48 in the most
+  stacks), instead of the zones; the Profiler shows the first callers and callees above the
+  instructions of a function opened in Functions.
+- **`profile.instructions`:** for one `function` of `profile.samples`, its code decoded (`std/x86`)
+  with the self samples that stopped at each instruction and its line; `top` keeps the hottest in
+  the order of the code. A function the compiler split (a cold part moved away) comes in
+  `pieces`, each instruction with its `piece` and `offset` in it. `outside` counts samples between
+  instruction starts (none expected) or in code without unwind data. It refuses a capture begun
+  before a reload of the code, as `profile.samples` does. `lines` sums its samples by line of the
+  source.
 - **Export:** `profile.export` writes a capture as `format:"Chrome"` (trace events for Perfetto,
   `chrome://tracing` or Spall), `"Folded"` (a line `thread;outer;...;zone ns` per call path of
-  zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope) or
-  `"Dot"` (the call graph of every zone with calls and ms per frame, hue and width by share of the
-  frame, dotted under 8%; draw it with `dot -Tsvg`), to `path` or
-  `.mirai/profiles/profile-<id>.json` (`.folded`, `.dot`). Folded and Dot leave out what
-  `profile.ignore` ignores (`left_out` counts it): what an ignored zone holds hangs from the zone
-  around it, and the graph's frame loses its own time.
+  zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope; of a
+  capture with `samples:true`, the sampled functions under each zone, the zone keeping the time
+  its samples do not explain) or `"Dot"` (the call graph of every zone with calls and ms per
+  frame, hue and width by share of the frame, dotted under 8%; draw it with `dot -Tsvg`), to `path`
+  or `.mirai/profiles/profile-<id>.json` (`.folded`, `.dot`). Folded and Dot leave out
+  what `profile.ignore` ignores (`left_out` counts it): what an ignored zone holds hangs from the
+  zone around it, and the graph's frame loses its own time.
 - **Zone graph:** `profile.zone` with `depth:N` (up to 8) lists the zones around and inside one
   that many levels; each child names its `parent`.
 - **`profile.ignore`:** leaves zones and parts of the main thread out of the totals, shared with
   the Profiler's *Ignore in totals* (up to 16 names). `summary`, `zone` and `compare` drop their own
   time from `share`/`total_share` and their lists and echo them in `ignored`; frame times keep it.
-  `clear:true` takes all back.
+  `clear:true` takes all back. A sampled function named there leaves `profile.samples`: its samples
+  on top (`ignored_samples`) and its row; the Profiler's Functions does the same, and its rows take
+  Copy, Filter and Ignore by right click, and a zone's menu narrows them to the samples inside it.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

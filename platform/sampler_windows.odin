@@ -221,6 +221,15 @@ Sampler_Symbols_Native :: struct {
     process:win32.HANDLE, // of this process, duplicated: the DbgHelp session of this opening
 }
 
+_sampler_module :: proc(address:uintptr,allocator:=context.temp_allocator) -> string {
+    module:win32.HMODULE
+    if !GetModuleHandleExW(MODULE_FROM_ADDRESS|MODULE_UNCHANGED_REFCOUNT,rawptr(address),&module) {return ""}
+    path:[260]u16
+    n:=win32.GetModuleFileNameW(module,&path[0],len(path))
+    name,error:=win32.utf16_to_utf8(crash_wide_base(path[:n]),allocator)
+    return name if error==nil else ""
+}
+
 _sampler_symbols_open :: proc(s:^Sampler_Symbols) -> bool {
     this:=win32.GetCurrentProcess()
     if !win32.DuplicateHandle(this,this,this,&s.native.process,0,false,win32.DUPLICATE_SAME_ACCESS) {return false}

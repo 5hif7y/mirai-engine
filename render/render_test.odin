@@ -4275,7 +4275,7 @@ an_instance_scaled_to_zero_is_drawn_and_traced_as_a_hidden_one :: proc(t: ^testi
 	testing.expect_value(t, a.hidden_count, b.hidden_count)
 	testing.expect(t, a.bounds_min == b.bounds_min && a.bounds_max == b.bounds_max)
 	without_min, without_max := b.bounds_min, b.bounds_max
-	testing.expect(t, len(a.translucent) == len(b.translucent) && len(a.reflective) == len(b.reflective) && a.overlay_count == b.overlay_count)
+	testing.expect(t, len(a.translucent) == len(b.translucent) && len(a.writers) == len(b.writers) && a.overlay_count == b.overlay_count)
 	expect_same_image(t, &zero, &hidden, "moved to a zero scale")
 
 	// A move that gives it an inverse shows it again, as a set that shows it;
@@ -4288,7 +4288,7 @@ an_instance_scaled_to_zero_is_drawn_and_traced_as_a_hidden_one :: proc(t: ^testi
 	for inst, i in a.instances {testing.expectf(t, inst == b.instances[i], "moved back: instance %d", i)}
 	for hw, i in a.hw_instances {testing.expectf(t, hw == b.hw_instances[i], "moved back: hardware instance %d", i)}
 	testing.expect_value(t, a.hidden_count, b.hidden_count)
-	testing.expect(t, len(a.translucent) == len(b.translucent) && len(a.reflective) == len(b.reflective) && a.overlay_count == b.overlay_count)
+	testing.expect(t, len(a.translucent) == len(b.translucent) && len(a.writers) == len(b.writers) && a.overlay_count == b.overlay_count)
 
 	// A set gives the same, and a transform that is not finite hides it too.
 	instances[2].transform = trs({0, 1.5, 0}, {0, 0, 0})

@@ -2242,7 +2242,7 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
     floor:=Instance_Desc{object_id=1,mesh=mesh,transform=scale_matrix(4),material=1,tint={1,1,1}}
     other:=Instance_Desc{object_id=2,mesh=mesh,transform=offscreen,material=2,tint={1,1,1}}
     scene_given(r,{floor,other},nil,{direction={0,1,0},color={1,1,1},illuminance=1 * math.PI,enabled=true,indirect=1,scattering=1},{})
-    testing.expect_value(t,len(r.scene.reflective),1)
+    testing.expect_value(t,len(r.scene.writers),1)
     camera_needs_reflectance :: proc(r:^Renderer,camera:Camera)->bool {
         view,proj,_:=camera_matrices(camera,1)
         frame:=Gpu_Frame{frustum=transmute([6]Vec4)mm.frustum_from_matrix(proj*view),layers=LAYERS_ALL}
@@ -2268,12 +2268,12 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
     for value,i in returned {max_error=max(max_error,abs(f32(value)-f32(baseline[i])))}
     testing.expectf(t,max_error<.001,"Returning to the plain path preserves every output channel: maximum error %g",max_error)
     materials_set(r,{plain,DEFAULT_MATERIAL})
-    testing.expect(t,len(r.scene.reflective)==0,"A material edit updates the cached classification")
+    testing.expect(t,len(r.scene.writers)==0,"A material edit updates the cached classification")
     materials_set(r,{plain,reflective});other.hidden=true
     scene_given(r,{floor,other},nil,{},{})
-    testing.expect(t,len(r.scene.reflective)==0,"Hidden instances never require stored reflectance")
+    testing.expect(t,len(r.scene.writers)==0,"Hidden instances never require stored reflectance")
     meshes_clear(r)
-    testing.expect(t,len(r.scene.reflective)==0,"Scene geometry reset clears the cached references")
+    testing.expect(t,len(r.scene.writers)==0,"Scene geometry reset clears the cached references")
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 

@@ -82,7 +82,7 @@ Pass :: struct {
 	pyramid_previous: bool, // the depth pyramid of the frame before holds what the view drew then (pass_depth_pyramid)
 	pyramid:          bool, // that of this frame holds what the view drew of the opaque scene
 	gbuffer:        Gbuffer_Needs, // the attachments and lighting needed by this view
-	decals:         bool, // the scene has decals or an extension asks for the Decal stage: the view draws them and its resolve applies them (decals.odin)
+	decals:         bool, // the view can see a decal or an extension requests the Decal stage
 	decal_emission: bool, // and one of them emits: the view has the emission target
 	shade:          bool, // reconstruct direct and indirect light together in Composite
 	classified:     bool, // the pixel tiles of the direct light have separate lists
@@ -1289,8 +1289,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if .Reflectance in p.gbuffer && !ensure_surface_target(r, t) {return false}
 	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
 	if .Subsurface in p.gbuffer && !subsurface_targets(r, t) {return false}
-	p.decals = (p.draw && len(s.decals) > 0 || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
-	p.decal_emission = p.decals && (s.decal_emission || r.decal_emission_asked)
+	p.decals = (p.draw && .Decals in p.gbuffer || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
+	p.decal_emission = p.decals && (p.draw && .Decal_Emission in p.gbuffer || r.decal_emission_asked)
 	p.shade = .Direct in p.plan.stages && !p.plan.gi_given && .Subsurface not_in p.gbuffer &&
 	          !view_inspected(p.inspection) && .Direct not_in p.plan.custom_uses && .Direct not_in r.node_uses
 	if !transient_targets(p) {return false}

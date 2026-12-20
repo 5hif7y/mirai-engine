@@ -200,7 +200,7 @@ Batch_Record :: struct {
 	reserved_values:        u32,  // material values before the first draw
 	slot, groups:           u32,  // while prepared or drawn: its first instance slot and its groups of BATCH_GROUP slots
 	classes, tested:        u32,  // while drawn: the rays that meet it (batch_classes) and Gpu_Instance.tested of its row
-	needs:                  Gbuffer_Needs, // while drawn: the targets of its opaque materials
+	needs:                  Gbuffer_Needs, // targets of its opaque materials and decals
 	// While drawn: some of its slots blend (Blend, Additive) without
 	// transmission, which the forward pass draws an instance at a time, sorted
 	// with the other blended instances of each view (batches_translucent) as
@@ -229,8 +229,8 @@ Batch_State :: struct {
 	hw:              [dynamic]Batch_Hw,          // the batches drawn that rays meet, whose instances a native TLAS holds
 	reserved_rays:   int,                        // ray instances with slots but no row yet
 	hw_count:        int,                        // those instances
-	reflective:      [dynamic]Reflective_Instance, // drawn batches that affect the resolve or G-buffer layout
-	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, reflective and counts
+	writers:         [dynamic]Gbuffer_Writer, // drawn batches that affect the resolve or G-buffer layout
+	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, writers and counts
 	groups:          Pool_Range,                 // the group table in the u32 pool, a word each group of slots, with room to grow
 	slots:           u32,                        // instance slots: past the last one held
 	slots_free:      [dynamic]Pool_Range,        // groups of slots below them that no batch holds
@@ -270,7 +270,7 @@ Batch_Hw :: struct {
 
 // The lists of the batches drawn that rays and targets read.
 @(private)
-Batch_List :: enum u8 {Traced, Hw, Reflective, Counts}
+Batch_List :: enum u8 {Traced, Hw, Writers, Counts}
 
 @(private)
 batches_init :: proc(r: ^Renderer) {
@@ -286,7 +286,7 @@ batches_init :: proc(r: ^Renderer) {
 	b.boxes = make([dynamic]mm.Aabb, a)
 	b.traced = make([dynamic]u32, a)
 	b.hw = make([dynamic]Batch_Hw, a)
-	b.reflective = make([dynamic]Reflective_Instance, a)
+	b.writers = make([dynamic]Gbuffer_Writer, a)
 	for &owners in b.owners {owners = make([dynamic]u32, a)}
 	b.winds = make([dynamic]f32, a)
 	b.counts = make([dynamic]u32, a)
@@ -297,7 +297,7 @@ batches_init :: proc(r: ^Renderer) {
 batches_destroy :: proc(r: ^Renderer) {
 	b := &r.scene.batch
 	delete(b.records);delete(b.free);delete(b.queue);delete(b.dirty);delete(b.slots_free);delete(b.drawn);delete(b.rows);delete(b.boxes)
-	delete(b.traced);delete(b.hw);delete(b.reflective);delete(b.winds);delete(b.counts);delete(b.visible)
+	delete(b.traced);delete(b.hw);delete(b.writers);delete(b.winds);delete(b.counts);delete(b.visible)
 	for owners in b.owners {delete(owners)}
 	b^ = {}
 }
@@ -720,7 +720,7 @@ batch_table_room :: proc(s: ^Scene_State) -> bool {
 	       reserve(&b.rows, n) == nil && reserve(&b.drawn, n) == nil &&
 	       reserve(&b.boxes, n) == nil && reserve(&b.dirty, n) == nil &&
 	       reserve(&b.slots_free, n) == nil && reserve(&b.traced, n) == nil &&
-	       reserve(&b.hw, n) == nil && reserve(&b.reflective, n) == nil &&
+	       reserve(&b.hw, n) == nil && reserve(&b.writers, n) == nil &&
 	       reserve(&b.counts, n) == nil
 }
 
@@ -946,7 +946,7 @@ batches_clear :: proc(s: ^Scene_State) {
 	clear(&b.free)
 	#reverse for _, i in b.records {append(&b.free, u32(i))}
 	clear(&b.queue);clear(&b.dirty);clear(&b.drawn);clear(&b.rows);clear(&b.boxes);clear(&b.slots_free)
-	clear(&b.traced);clear(&b.hw);clear(&b.reflective);clear(&b.counts)
+	clear(&b.traced);clear(&b.hw);clear(&b.writers);clear(&b.counts)
 	for &owners in b.owners {clear(&owners)}
 	b.groups, b.slots, b.hw_count, b.reserved_rays = {}, 0, 0, 0
 	b.hooks, b.hooked, b.blended = 0, false, 0
@@ -1168,7 +1168,7 @@ batch_lists :: proc(b: ^Batch_State, index: u32, hardware: bool) {
 	if at := record.listed[.Hw]; at > 0 {b.hw_count -= int(b.hw[at - 1].count)}
 	batch_listed(b, &b.hw, .Hw, index, Batch_Hw{record = index, slot = record.slot, count = record.count, mask = u8(record.classes), tested = record.tested}, ray && hardware)
 	if ray && hardware {b.hw_count += int(record.count)}
-	batch_listed(b, &b.reflective, .Reflective, index, Reflective_Instance{k, record.needs}, drawn && record.needs != {})
+	batch_listed(b, &b.writers, .Writers, index, Gbuffer_Writer{k, record.needs}, drawn && record.needs != {})
 	batch_listed(b, &b.counts, .Counts, index, record.words - 1, drawn && record.filled)
 }
 

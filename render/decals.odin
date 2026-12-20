@@ -13,8 +13,8 @@ import "mirai:rhi"
 // into the same targets after them. The resolve applies what they hold to
 // the surface of each pixel before it packs the G-buffer (decal_buffer.slang).
 // A view has the targets, the pass and the constant of the resolve only while
-// the scene has a decal or an extension asks for the stage; the emission
-// target only while one of them emits.
+// a decal can reach it or an extension asks for the stage. Only an emitter
+// in that set needs the emission attachment.
 //
 // The decals of the scene are a list of its instances, and of the instances
 // of the batches drawn, and the slots of their meshes that are decals,
@@ -44,6 +44,13 @@ Decal_Run :: struct {
 @(private)
 DECAL_FORMATS :: [Decal_Target]rhi.Format{.Color = .RGBA8_Srgb, .Normal = .RGBA16_Float, .Surface = .RGBA8_Unorm, .Emission = .RGBA16_Float}
 
+@(private)
+decal_emits :: proc "contextless" (flags: u32) -> bool {
+	writes := transmute(asset.Decal_Writes)u8(flags >> abi.MATERIAL_DECAL_SHIFT & u32(transmute(u8)asset.DECAL_WRITES_ALL))
+	if writes == {} {writes = asset.MATERIAL_DEFAULTS.decal.writes}
+	return .Emission in writes
+}
+
 // The decals of the scene in their order and their runs, and what the GPU
 // reads of them, again once they changed.
 @(private)
@@ -66,9 +73,7 @@ decals_order :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 			values := instance_material(s, inst.material_values, row)
 			if values.alpha_mode != u32(asset.Alpha_Mode.Decal) {continue}
 			flags := s.materials[row].volume.flags
-			writes := transmute(asset.Decal_Writes)u8(flags >> abi.MATERIAL_DECAL_SHIFT & u32(transmute(u8)asset.DECAL_WRITES_ALL))
-			if writes == {} {writes = asset.MATERIAL_DEFAULTS.decal.writes}
-			s.decal_emission ||= .Emission in writes
+			s.decal_emission ||= decal_emits(flags)
 			entry := Decal_Entry{order = i16(u16(flags >> abi.MATERIAL_DECAL_ORDER_SHIFT)), program = values.program_id, slot = u32(k), mesh = mesh_handle}
 			for instance in first ..< first + count {
 				entry.instance = instance
@@ -139,7 +144,7 @@ pass_decals :: proc(p: ^Pass) {
 		pass.color_count += 1
 	}
 	first, listed := u32(0), false
-	if len(s.decals) > 0 && p.draw {
+	if p.draw && .Decals in p.gbuffer && len(s.decals) > 0 {
 		rows := cluster_rows(p, len(s.decals))
 		for entry in s.decals {cluster_entry_add(&rows, entry.instance, entry.slot, cluster_room(s, entry.mesh))}
 		first, listed = cluster_draws_record(p, rows, .Decal, true)

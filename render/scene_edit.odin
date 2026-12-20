@@ -94,7 +94,7 @@ scene_instances_clear :: proc(s: ^Scene_State) {
 	clear(&s.instance_pose_prev)
 	for &mesh in s.meshes {mesh.first_instance=-1}
 	for &pose in s.poses {pose.first_instance=-1}
-	clear(&s.overlays);s.overlay_count=0;clear(&s.reflective)
+	clear(&s.overlays);s.overlay_count=0;clear(&s.writers)
 	clear(&s.instance_keys)
 	s.highlighted = 0
 	clear(&s.hw_instances)
@@ -202,7 +202,7 @@ mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 	}
 	for i := len(s.translucent) - 1; i >= 0; i -= 1 {if s.instances[s.translucent[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.translucent, i)}}
 	s.decals_stale = true
-	for i := len(s.reflective) - 1; i >= 0; i -= 1 {if s.instances[s.reflective[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.reflective, i)}}
+	for i := len(s.writers) - 1; i >= 0; i -= 1 {if s.instances[s.writers[i].instance].meta.x & INSTANCE_MESH_MASK == u32(handle) {unordered_remove(&s.writers, i)}}
 	batches_mesh_removed(s, handle)
 	s.triangle_total -= u64(removed.triangle_count)
 	s.meshes[handle] = {first_instance = -1}

@@ -195,7 +195,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 - Draws after depth pyramid, before resolve against `t.depth` (`Greater_Equal`, no write, vertex
   bias `DECAL_SLACK` px) into premultiplied `Targets.decal_targets` (emission target lazy). Resolve
   applies via `decal_apply` (constant `decals`; skipped in nested views).
-- **Zero cost:** no decals and no `Decal` stage = no targets, no pass, resolve without `decals`.
+- Without a potential writer in the camera frustum or a `Decal` stage, skip the pass and
+  resolve without `decals`. Emission is selected per view too. After first use the heap
+  retains space across camera moves until the last corresponding writer leaves the scene.
 - **Limits:** invisible to rays, probes, glass, and `Gbuffer`-stage surfaces (grass, mesh
   particles); omitted from far meshes (`mirai scene check` warns).
 

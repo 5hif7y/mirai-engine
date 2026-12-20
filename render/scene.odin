@@ -85,17 +85,18 @@ Instance_Desc :: struct {
 	kind: Draw_Kind,           // what it is, for the counts of the frames
 }
 
-// Aggregate once over the opaque slots, then union the sets the camera sees.
+// Aggregate once over the slots, then union the sets the camera sees.
 // A program writing layers requires an attachment. A coat, fuzz or anisotropy
 // uses words beyond the first one of gbuffer_layers_pack.
 Gbuffer_Need :: enum u8 {
     Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat, Surface_Maps,
     Coat_Only, // at least one opaque material can write a coat with no other lit layer
+    Decals, Decal_Emission,
 }
 Gbuffer_Needs :: bit_set[Gbuffer_Need;u16]
 
 // An instance whose materials affect the resolve or the G-buffer layout.
-Reflective_Instance :: struct {
+Gbuffer_Writer :: struct {
 	instance: u32,
 	needs:    Gbuffer_Needs,
 }
@@ -471,7 +472,7 @@ Scene_State :: struct {
 	// Opaque instances that need stored F0/F90, and those that need the
 	// layers of their materials too; checked against the camera frustum
 	// without walking their materials on every frame.
-	reflective:           [dynamic]Reflective_Instance,
+	writers:              [dynamic]Gbuffer_Writer,
 	materials:            [dynamic]Gpu_Material_Row, // the material table; row 0 is the default
 	program_rows:         [POINTS_PROGRAM_CAPACITY]u32, // rows of the table of each Surface program, by id
 	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
@@ -664,7 +665,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.instance_pose_next=make([dynamic]i32,a)
 	s.instance_pose_prev=make([dynamic]i32,a)
 	s.overlays = make([dynamic]Instance_Overlays, a)
-	s.reflective = make([dynamic]Reflective_Instance, a)
+	s.writers = make([dynamic]Gbuffer_Writer, a)
 	s.materials = make([dynamic]Gpu_Material_Row, a)
 	errors: [3]mem.Allocator_Error
 	s.material_ranges, errors[0] = make([dynamic]Pool_Range, 0, MATERIAL_RANGES_MAX + 1, a)
@@ -1060,7 +1061,7 @@ instances_classify :: proc(s: ^Scene_State) {
 	s.decals_stale = true
 	s.active_programs_dirty = true
 	clear(&s.translucent)
-	clear(&s.reflective)
+	clear(&s.writers)
 	for &inst, i in s.instances {
 		if int(inst.meta.x & INSTANCE_MESH_MASK) >= len(s.meshes) {continue}
 		mesh := s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
@@ -1068,7 +1069,7 @@ instances_classify :: proc(s: ^Scene_State) {
 		a.translucent.instance, a.translucent.mesh = u32(i), inst.meta.x & INSTANCE_MESH_MASK
 		flags := (inst.meta.w &~ (INSTANCE_FLAG_ALPHA_TESTED | INSTANCE_FLAG_BLENDED | INSTANCE_FLAG_TRANSLUCENT)) | alpha_flags(a)
 		word := inst.meta.x &~ (INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) | instance_word_flags(a)
-		if a.needs != {} && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.reflective, Reflective_Instance{u32(i), a.needs})}
+		if a.needs != {} && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.writers, Gbuffer_Writer{u32(i), a.needs})}
 		mask_flags := tlas_mask_flags(ray_class(word, flags), a.tested, mesh.tested)
 		if flags != inst.meta.w || word != inst.meta.x || a.tested != inst.tested || mask_flags != s.hw_instances[i].mask_flags {
 			before := inst
@@ -1244,6 +1245,8 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 }
             } else if decal {
                 a.decals |= 1 << u32(k)
+                a.needs += {.Decals}
+                if decal_emits(held.volume.flags) {a.needs += {.Decal_Emission}}
             } else {
                 if departs || lit!={} {a.needs+={.Reflectance}}
                 if lit-{.Diffuse_Transmission}!={} || departs && .Diffuse_Transmission in lit {a.needs+={.Layers}}
@@ -2539,7 +2542,7 @@ instances_reserve :: proc(s:^Scene_State,count:int) -> bool {
            reserve(&s.instance_pose,count)==nil && reserve(&s.instance_pose_next,count)==nil && reserve(&s.instance_pose_prev,count)==nil &&
            reserve(&s.overlays,count)==nil && reserve(&s.instance_keys,count)==nil && reserve(&s.tlas_items,count)==nil &&
            reserve(&s.hw_instances,count)==nil && reserve(&s.touched,(count+63)/64)==nil &&
-           reserve(&s.translucent,count)==nil && reserve(&s.reflective,count)==nil &&
+           reserve(&s.translucent,count)==nil && reserve(&s.writers,count)==nil &&
            reserve(&s.tlas_nodes,count*2+1)==nil && reserve(&s.tlas_refs,max(count,1))==nil
 }
 
@@ -2627,7 +2630,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		flags |= alpha_flags(a)
 		s.instances[index].meta.x |= instance_word_flags(a)
 		s.instances[index].meta.w, s.instances[index].tested = flags, a.tested
-		if a.needs != {} && !hidden {append(&s.reflective, Reflective_Instance{index, a.needs})}
+		if a.needs != {} && !hidden {append(&s.writers, Gbuffer_Writer{index, a.needs})}
 		if a.blended && !hidden {
 			append(&s.translucent, a.translucent)
 			s.glass_arrived ||= a.translucent.glass
@@ -2700,7 +2703,7 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
     // What the range held leaves the lists of glass and of reflection in one pass, however many it replaces.
     if left:=u32(old if truncate else min(end,old));first<left {
         for i:=len(s.translucent)-1;i>=0;i-=1 {if at:=s.translucent[i].instance;at>=first && at<left {unordered_remove(&s.translucent,i)}}
-        for i:=len(s.reflective)-1;i>=0;i-=1 {if at:=s.reflective[i].instance;at>=first && at<left {unordered_remove(&s.reflective,i)}}
+        for i:=len(s.writers)-1;i>=0;i-=1 {if at:=s.writers[i].instance;at>=first && at<left {unordered_remove(&s.writers,i)}}
     }
     written,identities:=true,false
     for given,at in instances {
@@ -3575,7 +3578,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.instance_pose_next)
 	delete(s.instance_pose_prev)
 	delete(s.overlays)
-	delete(s.reflective)
+	delete(s.writers)
 	delete(s.materials)
 	delete(s.material_ranges)
 	delete(s.instance_keys)

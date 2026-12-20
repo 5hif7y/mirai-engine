@@ -150,8 +150,12 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	key.resolved_width, key.resolved_height = t.resolved_width, t.resolved_height
 	key.output_width, key.output_height, key.scale = t.output_width, t.output_height, transient_scale(r)
 	active := bit_set[Transient_Target]{.Visibility}
-	if p.decals {active += {.Decal_Color, .Decal_Normal, .Decal_Surface}}
-	if p.decal_emission {active += {.Decal_Emission}}
+	// A camera crossing a decal boundary toggles the pass without rebuilding the heap.
+	// Give its space back once the last possible writer leaves the scene.
+	if p.decals || t.decal_color != 0 && len(r.scene.decals) != 0 {
+		active += {.Decal_Color, .Decal_Normal, .Decal_Surface}
+		if p.decal_emission || t.decal_emission != 0 && r.scene.decal_emission {active += {.Decal_Emission}}
+	}
 	if !p.shade {active += {.Direct}}
 	if .Direct in plan.stages {
 		active += {.Direct_Samples, .Direct_Sun, .Direct_Depth, .Direct_Sun_Points, .Direct_Spread, .Direct_Points}

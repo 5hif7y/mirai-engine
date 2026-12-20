@@ -2944,7 +2944,7 @@ instance_view_box :: proc(s: ^Scene_State, f: ^Gpu_Frame, index: u32) -> (box: m
 // a draw depend only on its visible writers. Ray hits keep the world tables.
 @(private)
 gbuffer_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) {
-	for entry in s.reflective {
+	for entry in s.writers {
 		if entry.needs <= needs {continue}
 		if f != nil {
 			box, draws := instance_view_box(s, f, entry.instance)
@@ -2952,7 +2952,7 @@ gbuffer_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) 
 		}
 		needs += entry.needs
 	}
-	for entry in s.batch.reflective {
+	for entry in s.batch.writers {
 		if entry.needs <= needs {continue}
 		if f != nil {
 			layers := s.batch.rows[entry.instance].meta.w >> INSTANCE_LAYERS_SHIFT

@@ -948,8 +948,8 @@ the_values_of_an_instance_cost_words_of_the_pool_and_no_material_row :: proc(t:^
     // A layer given in place puts it with what has layers, still without a row.
     coat:=rough
     coat.coat.weight=1
-    testing.expect(t,len(s.reflective)==0 && scene_tint(r,{7},{{1,1,1}},{{}},{held(r,coat)}))
-    testing.expect(t,len(s.reflective)==1 && s.reflective[0].instance==u32(7) && .Layers in s.reflective[0].needs && len(s.materials)==rows)
+    testing.expect(t,len(s.writers)==0 && scene_tint(r,{7},{{1,1,1}},{{}},{held(r,coat)}))
+    testing.expect(t,len(s.writers)==1 && s.writers[0].instance==u32(7) && .Layers in s.writers[0].needs && len(s.materials)==rows)
     // A fade given in place blends no row that is not blended: the raster
     // leaves its pixels out, and rays and the maps of the shadows test every
     // triangle of it.
@@ -1269,21 +1269,54 @@ resolve_tracks_maps_added_to_and_removed_from_a_live_material :: proc(t: ^testin
 }
 
 @(test)
+decal_writers_follow_camera_layers_and_material_edits :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {0, 1})
+	if !testing.expect(t, ok) {return}
+	ink := DEFAULT_MATERIAL
+	ink.alpha_mode, ink.decal.writes = .Decal, {.Color}
+	glow := ink
+	glow.decal.writes = {.Emission}
+	if !testing.expect(t, materials_set(r, {ink, glow}), r.error) {return}
+	if !testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1, layers = 1},
+		{object_id = 2, mesh = mesh, transform = Mat4(1), material = 2, layers = 2},
+	}, nil, {}, {}), r.error) {return}
+	for c in ([]struct{layers: u32, expected: Gbuffer_Needs}{
+		{1, {.Decals}}, {2, {.Decals, .Decal_Emission}}, {3, {.Decals, .Decal_Emission}}, {4, {}},
+	}) {
+		camera := Gpu_Frame{layers = c.layers}
+		testing.expect_value(t, gbuffer_needs(&r.scene, &camera), c.expected)
+	}
+	testing.expect(t, materials_update(r, {ink, ink}, {2}), r.error)
+	testing.expect_value(t, gbuffer_needs(&r.scene, nil), Gbuffer_Needs{.Decals})
+	testing.expect(t, materials_update(r, {DEFAULT_MATERIAL, DEFAULT_MATERIAL}, {1, 2}), r.error)
+	testing.expect_value(t, gbuffer_needs(&r.scene, nil), Gbuffer_Needs{})
+}
+
+@(test)
 gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^testing.T) {
 	s := new(Scene_State)
 	defer free(s)
 	defer delete(s.instances)
-	defer delete(s.reflective)
+	defer delete(s.writers)
 	defer delete(s.batch.rows)
 	defer delete(s.batch.boxes)
-	defer delete(s.batch.reflective)
+	defer delete(s.batch.writers)
 	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers, .Beyond_Coat, .Surface_Maps}
 	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide, .Coat_Only}
 	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
-	append(&s.reflective, Reflective_Instance{0, sheet})
+	append(&s.writers, Gbuffer_Writer{0, sheet})
 	append(&s.batch.rows, Gpu_Instance{meta = {0, 0, 0, 2 << INSTANCE_LAYERS_SHIFT}})
 	append(&s.batch.boxes, mm.Aabb{})
-	append(&s.batch.reflective, Reflective_Instance{0, coat})
+	append(&s.batch.writers, Gbuffer_Writer{0, coat})
 	for c in ([]struct{layers, own: u32, expected: Gbuffer_Needs, sparse: bool}{
 		{1, 0, sheet, false}, {2, 0, coat, true}, {3, 0, sheet + coat, false}, {4, 0, {}, false},
 		{3 | 1 << 16, 1, coat, true}, {3 | 1 << 16, 2, sheet + coat, false},

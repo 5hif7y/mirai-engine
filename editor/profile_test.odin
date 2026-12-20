@@ -1636,3 +1636,16 @@ profile_memory_compares_only_matching_cpu_measures_per_frame :: proc(t:^testing.
         testing.expect_value(t,api.json_member(string(text),field),"")
     }
 }
+
+// A reload of the code after a capture began: its addresses may hold other
+// code, so its samples are not named.
+@(test)
+a_capture_begun_before_a_reload_is_not_named :: proc(t:^testing.T) {
+    s:=new(Session)
+    defer free(s)
+    c:Profile_Capture
+    c.run.library_generation=s.library_generation
+    testing.expect(t,!profile_code_reloaded(s,&c))
+    s.library_generation+=1
+    testing.expect(t,profile_code_reloaded(s,&c))
+}

@@ -59,10 +59,7 @@ api_profile_instructions :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Instructions_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
-    if c.run.library_generation!=s.library_generation {
-        api.call_fail(call,api.INVALID_PARAMS,fmt.tprintf("The code was reloaded after capture %d began: the addresses of its samples may now hold other code. Capture again",c.id))
-        return
-    }
+    if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
     opened:=platform.sampler_symbols_open()
     defer if opened {platform.sampler_symbols_close()}
     out,error:=profile_instructions_out(c,base.text_get(p.function[:]),base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top,profile_symbolize,profile_code_of)

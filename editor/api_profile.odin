@@ -1100,8 +1100,9 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     case .Folded:
         // With samples, the functions under the zones, named as profile.samples names them.
         if c.sampled {
-            opened:=platform.sampler_symbols_open()
-            defer if opened {platform.sampler_symbols_close()}
+            symbols:platform.Sampler_Symbols
+            context.user_ptr=profile_symbols_open(&symbols)
+            defer platform.sampler_symbols_close(&symbols)
             events=profile_folded_sampled(c,w,profile_symbolize)
         } else {
             events=profile_folded(c,w)

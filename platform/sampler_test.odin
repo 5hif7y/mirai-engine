@@ -28,7 +28,7 @@ sampler_test_clock :: proc "contextless" (data:rawptr) -> i64 {return time.tick_
 // samples; stop waits for the sampler and leaves the samples it wrote.
 @(test)
 a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.T) {
-    when ODIN_OS!=.Windows {return}
+    when ODIN_OS!=.Windows && ODIN_OS!=.Linux {return}
     spin:Spin
     worker:=thread.create_and_start_with_data(&spin,proc(data:rawptr) {
         spin:=(^Spin)(data)
@@ -55,11 +55,8 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
         last=sample.clock
         deep=max(deep,int(sample.depth))
         for address,i in sample.frames[:sample.depth] {
-            when ODIN_OS==.Windows {
-                image:u64
-                entry:=RtlLookupFunctionEntry(u64(address-(1 if i>0 else 0)),&image,nil)
-                if entry!=nil && uintptr(image)+uintptr(entry.BeginAddress)==spin_begin {found+=1;break}
-            }
+            begin,_,known:=sampler_function(address-(1 if i>0 else 0))
+            if known && begin==spin_begin {found+=1;break}
         }
     }
     testing.expectf(t,found*10>=s.count*9,"sampler_test_spin in %d of %d samples, %d frames at most",found,s.count,deep)
@@ -67,8 +64,15 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
     if s.count>0 && testing.expect(t,sampler_symbols_open()) {
         defer sampler_symbols_close()
         sample:=&samples[s.count/2]
-        outer,ok:=sampler_symbol(sample.frames[sample.depth-1],true)
-        testing.expectf(t,ok && (outer.name=="RtlUserThreadStart" || strings.has_prefix(outer.name,"ntdll.dll+")),"the outermost frame is %q",outer.name)
+        outer,ok:=sampler_symbol(sample.frames[sample.depth-1],sample.depth>1)
+        when ODIN_OS==.Windows {
+            testing.expectf(t,ok && (outer.name=="RtlUserThreadStart" || strings.has_prefix(outer.name,"ntdll.dll+")),"the outermost frame is %q",outer.name)
+        } else {
+            // The thread's start in the C library, by its symbols or as libc.so.6+0x...
+            testing.expectf(t,ok && outer.name!="","the outermost frame is %q",outer.name)
+            top,named:=sampler_symbol(sample.frames[0],false)
+            testing.expectf(t,named && strings.contains(top.name,"sampler_test_spin"),"the top frame is %q",top.name)
+        }
     }
     testing.expect(t,!intrinsics.atomic_load(&spin.stop),"the sampled thread still runs")
 }
@@ -77,7 +81,7 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
 // keep running, and the process with them.
 @(test)
 sampling_busy_threads_of_every_kind_leaves_them_running :: proc(t:^testing.T) {
-    when ODIN_OS!=.Windows {return}
+    when ODIN_OS!=.Windows && ODIN_OS!=.Linux {return}
     Busy :: struct {id:int,ready,stop:bool,kind:int,work:int}
     // One of each kind: two take a core, two wait in the system, as a job system that keeps a core free.
     busy:[4]Busy
@@ -141,7 +145,7 @@ the_symbol_path_has_the_folder_of_the_program :: proc(t:^testing.T) {
 // address of one of its instructions.
 @(test)
 a_procedure_holds_the_addresses_of_its_code :: proc(t:^testing.T) {
-    when ODIN_OS!=.Windows {return}
+    when ODIN_OS!=.Windows && ODIN_OS!=.Linux {return}
     address:=uintptr(rawptr(sampler_test_spin))+4
     begin,end,ok:=sampler_function(address)
     testing.expect(t,ok,"a procedure of this test has unwind data")

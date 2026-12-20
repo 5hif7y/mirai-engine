@@ -14,11 +14,12 @@ import "mirai:std/x86"
 // when the module has symbols. The samples are taken as profile.samples takes
 // them: inside zone and of thread when given.
 
+PROFILE_FUNCTION_NAME :: 512 // bytes of the name of a function it takes: C++ and driver names run long
 PROFILE_INSTRUCTIONS_MAX :: 4096 // of one function: past it the rest is left out and truncated says so
 
 Api_Profile_Instructions_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
-    function:[128]u8 `mirai:"text,label=As profile.samples names it"`,
+    function:[PROFILE_FUNCTION_NAME]u8 `mirai:"text,label=As profile.samples names it"`,
     zone:[64]u8 `mirai:"optional,text,label=Only the samples taken inside this zone, or inside a zone it holds; empty: all of them"`,
     thread:[16]u8 `mirai:"optional,text,label=main or workers; empty: both"`,
     top:int `mirai:"optional,min=0,max=4096,clamp,label=Only the instructions with the most samples, this many, in the order of the code; 0: every instruction"`,
@@ -41,6 +42,12 @@ Api_Profile_Instructions :: struct {
     outside:int `mirai:"label=Of those, samples at addresses that are not the start of an instruction it decoded, or in code it found no unwind data for"`,
     truncated:bool `mirai:"optional,label=It has more than PROFILE_INSTRUCTIONS_MAX instructions: the rest are not listed"`,
     instructions:[]Api_Profile_Instruction,
+    lines:[]Api_Profile_Line `mirai:"optional,label=The lines of its source its samples stopped in, the most first: the samples of their instructions summed"`,
+}
+Api_Profile_Line :: struct {
+    line:int,
+    samples:int,
+    share:f32 `mirai:"label=samples over those of the function"`,
 }
 
 // The code of the function address is in, as it is in this process: its
@@ -62,8 +69,9 @@ api_profile_instructions :: proc(s:^Session,call:^api.Call) {
     if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
     // std/x86 decodes x86-64: the code of another processor would read as noise.
     when ODIN_ARCH!=.amd64 {api.call_fail(call,api.INVALID_PARAMS,"profile.instructions decodes x86-64 code; this editor runs on another processor");return}
-    opened:=platform.sampler_symbols_open()
-    defer if opened {platform.sampler_symbols_close()}
+    symbols:platform.Sampler_Symbols
+    context.user_ptr=profile_symbols_open(&symbols)
+    defer platform.sampler_symbols_close(&symbols)
     out,error:=profile_instructions_out(c,base.text_get(p.function[:]),base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top,profile_symbolize,profile_code_of)
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Instructions)^=out
@@ -144,10 +152,21 @@ profile_instructions_out :: proc(c:^Profile_Capture,function,zone,thread:string,
     } else {
         out.instructions=list[:]
     }
-    // Lines only of what is listed: DbgHelp takes microseconds an address.
-    for &instruction in out.instructions {
-        _,_,line,ok:=symbolize(pieces[instruction.piece].begin+uintptr(instruction.offset),false)
-        if ok {instruction.line=line}
+    // Lines only of what is listed, and of what has samples: DbgHelp takes
+    // microseconds an address. The lines sum the samples of their instructions.
+    line_of :: proc(symbolize:Profile_Symbolize,address:uintptr) -> int {
+        _,_,line,ok:=symbolize(address,false)
+        return line if ok else 0
     }
+    for &instruction in out.instructions {instruction.line=line_of(symbolize,pieces[instruction.piece].begin+uintptr(instruction.offset))}
+    by_line:=make(map[int]int)
+    for instruction in list {
+        if instruction.samples==0 {continue}
+        if line:=line_of(symbolize,pieces[instruction.piece].begin+uintptr(instruction.offset));line>0 {by_line[line]+=instruction.samples}
+    }
+    lines:=make([dynamic]Api_Profile_Line,0,len(by_line))
+    for line,samples in by_line {append(&lines,Api_Profile_Line{line,samples,profile_ms(f64(samples)/f64(out.samples))})}
+    slice.sort_by(lines[:],proc(a,b:Api_Profile_Line) -> bool {return a.samples!=b.samples?a.samples>b.samples:a.line<b.line})
+    out.lines=lines[:]
     return
 }

@@ -76,15 +76,35 @@ Sampled_Symbol :: struct {
 // system has none to read.
 sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {return _sampler_function(address)}
 
-// Opens the symbols of the modules of this process for sampler_symbol; close
-// them when done: the crash handler opens its own when the process faults.
-sampler_symbols_open :: proc() -> bool {return _sampler_symbols_open()}
-sampler_symbols_close :: proc() {_sampler_symbols_close()}
+// The symbols of the modules of this process, opened for a while by whoever
+// names addresses: each opening is its own, so two of them (two threads, two
+// tests) never share or close the other's. Windows: a DbgHelp session of its
+// own on a handle of its own; DbgHelp itself is single-threaded, so one
+// opening is used by one thread. The crash handler opens its own.
+Sampler_Symbols :: struct {
+    native:Sampler_Symbols_Native,
+    opened:bool,
+}
+
+sampler_symbols_open :: proc(s:^Sampler_Symbols) -> bool {
+    sampler_symbols_close(s)
+    s.opened=_sampler_symbols_open(s)
+    return s.opened
+}
+sampler_symbols_close :: proc(s:^Sampler_Symbols) {
+    _sampler_symbols_close(s)
+    s^={}
+}
 
 // The symbol of address: without the symbols of its module, the module and the
 // offset of the start of its procedure (sampler_function), or of address when
 // no unwind data covers it. returned: a return address, whose call is the
 // instruction before it, as every frame of a sample past the first.
-sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
-    return _sampler_symbol(address,returned,allocator)
+// The file name of the module address is in (a .dll, a .so, the program), in
+// allocator; "" when no module holds it. Needs no symbols.
+sampler_module :: proc(address:uintptr,allocator:=context.temp_allocator) -> string {return _sampler_module(address,allocator)}
+
+// s may be closed (or zero): then every address is named the second way.
+sampler_symbol :: proc(s:^Sampler_Symbols,address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
+    return _sampler_symbol(s,address,returned,allocator)
 }

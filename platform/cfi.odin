@@ -141,7 +141,7 @@ cfi_find :: proc(hdr:Cfi_Bytes,image:Cfi_Bytes,pc:uintptr) -> (frame:Cfi_Frame,o
     if !r.ok || table_encoding!=0x3B {return} // datarel sdata4, what every linker writes
     _=cfi_pointer(&r,frame_encoding,hdr.address)
     count:=int(cfi_pointer(&r,count_encoding,hdr.address))
-    if !r.ok || count<=0 || r.at+count*8>len(hdr.data) {return}
+    if !r.ok || count<=0 || r.at>len(hdr.data) || count>(len(hdr.data)-r.at)/8 {return} // no overflow of count*8
     table:=r.at
     entry :: proc(hdr:Cfi_Bytes,table,i:int) -> (start,fde:uintptr) {
         at:=table+i*8

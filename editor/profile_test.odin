@@ -318,6 +318,15 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect_value(t,jobs.samples,2)
     workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
     testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    // Ignored (profile.ignore), a function on top leaves the count with its samples, and the list.
+    ignoring,_:=profile_samples_out(&c,"","",16,symbolize,[]string{"hot"})
+    testing.expect(t,ignoring.samples==2 && ignoring.ignored_samples==2 && find(ignoring,"hot").name=="" && find(ignoring,"job_fn").self==2 && find(ignoring,"job_fn").share==profile_ms(1))
+    // A thread by its number, which threads lists with its samples.
+    testing.expect(t,len(all.threads)==2 && all.threads[0]=={0,3} && all.threads[1]=={1,1})
+    one_thread,_:=profile_samples_out(&c,"","1",16,symbolize)
+    testing.expect(t,one_thread.samples==1 && one_thread.functions[0].name=="job_fn")
+    _,error=profile_samples_out(&c,"","-1",16,symbolize)
+    testing.expect(t,error!="")
     _,error=profile_samples_out(&c,"nope","",16,symbolize)
     testing.expect(t,error!="")
     one,_:=profile_samples_out(&c,"","",1,symbolize)
@@ -376,6 +385,8 @@ the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
         testing.expect_value(t,instruction.line,offsets[i]+10)
     }
     testing.expect_value(t,out.instructions[2].share,profile_ms(0.5))
+    // By line: lines 14 and 17 (add and pop), the add's twice.
+    testing.expect(t,len(out.lines)==2 && out.lines[0]=={14,2,profile_ms(0.5)} && out.lines[1].line==17 && out.lines[1].samples==1)
     hot,_:=profile_instructions_out(&c,"f","","",1,symbolize,code_of)
     testing.expect(t,len(hot.instructions)==1 && hot.instructions[0].text=="add eax, 0x1","top keeps the hottest")
     _,error=profile_instructions_out(&c,"caller","","",0,symbolize,code_of)
@@ -1781,4 +1792,35 @@ a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
     text,_:=export_text(&c,profile_trace)
     testing.expect(t,strings.contains(text,`"name":"a","ph":"X"`) && strings.contains(text,`"args":{"file":"game/a.odin","line":12}}`))
     testing.expect_value(t,strings.count(text,`"file":`),strings.count(text,`"name":"a","ph":"X"`))
+}
+
+// A zone two levels inside another with none between them (a lost zone):
+// it hangs from the zone open above it, not from one of an earlier branch.
+@(test)
+a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    recording:=recording_fixture(4)
+    zones:=make([dynamic]base.Profile_Zone)
+    append(&zones,..recording.zones)
+    // In frame 5, after a ended (at 5 ms) and before b began: depth 3 under editor.
+    append(&zones,zone_at("late",5,0,3,6*MS+MS/5,MS/5))
+    recording.zones=zones[:]
+    c:=Profile_Capture{id=1,state=.Done,requested=2}
+    if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+    defer profile_capture_free(&c)
+    {
+        context.allocator=vmem.arena_allocator(&c.arena)
+        profile_build(&c,recording,nil)
+    }
+    deep,error:=profile_zone_detail(&c,"editor","main",2)
+    testing.expect_value(t,error,"")
+    found:=false
+    for child in deep.children {
+        if child.name!="late" {continue}
+        found=true
+        testing.expectf(t,child.parent=="editor","late hangs from %q",child.parent)
+    }
+    testing.expect(t,found)
+    around,_:=profile_zone_detail(&c,"late","main",2)
+    testing.expectf(t,len(around.parents)==1 && around.parents[0].name=="editor" && around.parents[0].depth==2,"%v",around.parents)
 }

@@ -65,7 +65,7 @@ Api_Profile_Zone_Params :: struct {
     depth:int `mirai:"optional,min=1,max=8,label=Levels of the zones around and inside it; 1: those right around and right inside"`,
 }
 Api_Profile_Ignore_Params :: struct {
-    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or with include to take back; empty: only answers what is left out"`,
+    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or a sampled function to leave out of profile.samples; with include, to take back; empty: only answers what is left out"`,
     include:bool `mirai:"optional,label=Take name back into the totals"`,
     clear:bool `mirai:"optional,label=Take every name back into the totals"`,
 }
@@ -895,27 +895,37 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignor
                 // Before it in the order they began, each zone less deep than the last found holds it.
                 need:=zone.depth
                 for j:=i-1;j>=0 && zone.depth-need<depth;j-=1 {
-                    if zones[j].depth>=need {continue}
+                    // Ended before it did: a zone of an earlier branch, not around it.
+                    if zones[j].depth>=need || zones[j].start_ns+zones[j].ns<zone.start_ns+zone.ns {continue}
                     need=zones[j].depth
                     if profile_name_in(ignored,c.names[zones[j].name]) {left_out[zones[j].name]=true;continue}
                     parents[{zones[j].name,zone.depth-need}]+=1
                 }
-                // After it, until one as shallow: the zone open one level up holds each;
-                // in place of an ignored one, the zone it is in.
-                open:[PROFILE_DEPTH_MAX]int
-                open[zone.depth%PROFILE_DEPTH_MAX]=zone.name
+                // After it, until one as shallow: the zone open nearest above holds
+                // each, still open when it began. A level a lost zone left empty, or an
+                // ignored zone left (profile.ignore), takes the one above it, never a
+                // zone of an earlier branch.
+                Held :: struct {name:int,end_ns:i64}
+                open:[PROFILE_DEPTH_MAX]Held
+                for &o in open {o={-1,0}}
+                open[zone.depth%PROFILE_DEPTH_MAX]={zone.name,zone.start_ns+zone.ns}
                 for j in i+1..<len(zones) {
                     inner:=zones[j]
                     if inner.depth<=zone.depth {break}
                     level:=inner.depth-zone.depth
                     if profile_name_in(ignored,c.names[inner.name]) {
-                        open[inner.depth%PROFILE_DEPTH_MAX]=open[(inner.depth-1)%PROFILE_DEPTH_MAX]
+                        open[inner.depth%PROFILE_DEPTH_MAX]={-1,inner.start_ns+inner.ns}
                         if level<=depth {left_out[inner.name]=true}
                         continue
                     }
-                    open[inner.depth%PROFILE_DEPTH_MAX]=inner.name
+                    open[inner.depth%PROFILE_DEPTH_MAX]={inner.name,inner.start_ns+inner.ns}
                     if level>depth {continue}
-                    key:=Inside{open[(inner.depth-1)%PROFILE_DEPTH_MAX],inner.name,level}
+                    parent:=zone.name
+                    for d:=inner.depth-1;d>zone.depth;d-=1 {
+                        held:=open[d%PROFILE_DEPTH_MAX]
+                        if held.name>=0 && held.end_ns>=inner.start_ns+inner.ns {parent=held.name;break}
+                    }
+                    key:=Inside{parent,inner.name,level}
                     v:=children[key]
                     children[key]={v[0]+1,v[1]+f64(inner.ns)/1e6}
                 }
@@ -1164,8 +1174,9 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     case .Folded:
         // With samples, the functions under the zones, named as profile.samples names them.
         if c.sampled {
-            opened:=platform.sampler_symbols_open()
-            defer if opened {platform.sampler_symbols_close()}
+            symbols:platform.Sampler_Symbols
+            context.user_ptr=profile_symbols_open(&symbols)
+            defer platform.sampler_symbols_close(&symbols)
             events=profile_folded_sampled(c,w,profile_symbolize)
         } else {
             events=profile_folded(c,w)

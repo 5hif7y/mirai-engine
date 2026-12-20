@@ -47,8 +47,9 @@ decode_entry :: proc(d:^Decoder,e:^Entry,opcode:u8,out:^Instruction) {
     }
     // vvvv that names no operand must be unused (1111), as must V' of EVEX.
     if d.vex!=0 && !d.vvvv_used && (d.vvvv!=0 || d.v2) {d.invalid=true}
-    if d.vex==4 && d.mod!=3 {evex_memory(d,out)}
+    if d.vex==4 && d.mod!=3 {evex_memory(d,e,out)}
     if .Compare in e.flags {compare_name(d,out)}
+    if .Integer_Compare in e.flags {integer_compare_name(d,out)}
     if rounding>=0 && out.operand_count<MAX_OPERANDS {
         // Before a last immediate or general register, as LLVM writes it.
         at:=out.operand_count
@@ -68,13 +69,21 @@ decode_entry :: proc(d:^Decoder,e:^Entry,opcode:u8,out:^Instruction) {
         }
     }
     out.branch=.Branch in e.flags
-    if d.vex==4 {out.mask,out.zeroing=d.evex_mask,d.evex_zero}
+    if d.vex==4 {
+        out.mask,out.zeroing=d.evex_mask,d.evex_zero
+        // {z} zeroes the elements a mask leaves out of a vector register: of a
+        // mask register (the compares) or of memory (the stores) it is undefined.
+        if d.evex_zero && out.operand_count>0 {
+            first:=out.operands[0]
+            if first.kind==.Memory || (first.kind==.Register && first.register.kind==.Mask) {d.invalid=true}
+        }
+    }
 }
 
 // The memory operand of EVEX: a broadcast of one element (of 32 bits, 64
 // with W) when EVEX.b says so, and disp8 in units of what is read (disp8*N).
 @(private)
-evex_memory :: proc(d:^Decoder,out:^Instruction) {
+evex_memory :: proc(d:^Decoder,e:^Entry,out:^Instruction) {
     for &o in out.operands[:out.operand_count] {
         if o.kind!=.Memory {continue}
         if d.evex_broadcast {
@@ -83,7 +92,11 @@ evex_memory :: proc(d:^Decoder,out:^Instruction) {
             o.broadcast=u8(o.size/element)
             o.size=element
         }
-        if d.mod==1 {o.memory.displacement*=i64(max(o.size,1))}
+        // disp8 counts in units of N: the operand, or one element of it (Tuple1).
+        n:=i64(max(o.size,1))
+        if .Tuple1 in e.flags {n=8 if d.w else 4}
+        if .Tuple1_Bw in e.flags {n=2 if d.w else 1}
+        if d.mod==1 {o.memory.displacement*=n}
         return
     }
 }
@@ -165,6 +178,7 @@ vector_size :: proc(d:^Decoder,s:string) -> (width,memory:int) {
     case "f": return 16,length/4
     case "e": return 16,length/8
     case "xw": return length if d.w else max(16,length/2),length if d.w else length/2
+    case "wx": return max(16,length/2) if d.w else length,length/2 if d.w else length // half with W: vcvtpd2udq
     case "m":  return length,8 if length==16 else length // movddup: 64 bits of 128, else all
     }
     return length,length
@@ -335,6 +349,29 @@ compare_name :: proc(d:^Decoder,out:^Instruction) {
     out.mnemonic=d.tables.compare[1 if d.vex!=0 else 0][predicate][k]
     out.operand_count-=1
 }
+
+// vpcmp with its predicate named, as LLVM writes it (vpcmpltb k1, zmm2, zmm3);
+// predicates 3 and 7 (false and true) and those past 7 keep the immediate.
+@(private)
+integer_compare_name :: proc(d:^Decoder,out:^Instruction) {
+    if out.operand_count==0 || !strings.has_prefix(out.mnemonic,"vpcmp") {return}
+    last:=&out.operands[out.operand_count-1]
+    if last.kind!=.Immediate || last.immediate<0 || last.immediate>=8 {return}
+    suffixes:=INTEGER_COMPARE_SUFFIXES
+    for suffix,k in suffixes {
+        if out.mnemonic[len("vpcmp"):]!=suffix {continue}
+        name:=d.tables.integer_compare[last.immediate][k]
+        if name=="" {return}
+        out.mnemonic=name
+        out.operand_count-=1
+        return
+    }
+}
+
+@(private)
+INTEGER_COMPARE_PREDICATES :: [8]string{"eq","lt","le","","neq","nlt","nle",""}
+@(private)
+INTEGER_COMPARE_SUFFIXES :: [8]string{"b","w","d","q","ub","uw","ud","uq"}
 
 @(private)
 COMPARE_PREDICATES :: [32]string{

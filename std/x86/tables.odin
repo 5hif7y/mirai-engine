@@ -50,7 +50,11 @@ import "core:strings"
 // rounding mode or suppresses exceptions, and a memory form broadcasts.
 
 @(private)
-Flag :: enum u8 {D64,F64,W,Osize,Asize,Mmx,Vex_Only,No_Vex,String,Mod3_H,Compare,Branch,Mmx_Dword,Vex_Too,L0,L1,W0,W1,Evex,Evex_Only,Er,Sae}
+Flag :: enum u8 {D64,F64,W,Osize,Asize,Mmx,Vex_Only,No_Vex,String,Mod3_H,Compare,Branch,Mmx_Dword,Vex_Too,L0,L1,W0,W1,Evex,Evex_Only,Er,Sae,
+    Tuple1,    // EVEX disp8 scaled by an element of 4 or 8 bytes (W), not by the operand: compress, expand
+    Tuple1_Bw, // the same by an element of 1 or 2 bytes (W)
+    Integer_Compare, // vpcmp: the predicate of the last immediate names it, as vpcmpltb
+}
 @(private)
 Flags :: bit_set[Flag;u32]
 
@@ -71,6 +75,7 @@ Tables :: struct {
     entries:[]Entry,
     spans:[4][256]Span, // by map: 1, 0f, 38, 3a
     compare:[2][32][4]string, // cmp/vcmp, the predicate, ps/pd/ss/sd
+    integer_compare:[8][8]string, // vpcmp: the predicate, b/w/d/q/ub/uw/ud/uq; "" where LLVM keeps the immediate
 }
 
 @(private)
@@ -101,10 +106,10 @@ CONDITIONS :: [16]string{"o","no","b","ae","e","ne","be","a","s","ns","p","np","
 vex_name :: proc(mnemonic:string,allocator:mem.Allocator) -> (name:string,error:mem.Allocator_Error) {
     b:=strings.builder_make(allocator) or_return
     rest:=mnemonic
-    for name in strings.split_iterator(&rest,"|") {
+    for part in strings.split_iterator(&rest,"|") {
         if strings.builder_len(b)>0 {strings.write_byte(&b,'|')}
         strings.write_byte(&b,'v')
-        strings.write_string(&b,name)
+        strings.write_string(&b,part)
     }
     return strings.to_string(b),nil
 }
@@ -180,6 +185,9 @@ tables_read :: proc(t:^Tables) -> mem.Allocator_Error {
             case "+eo":     e.flags+={.Evex_Only}
             case "+er":     e.flags+={.Evex,.Er}
             case "+sae":    e.flags+={.Evex,.Sae}
+            case "+t1":     e.flags+={.Tuple1}
+            case "+t1b":    e.flags+={.Tuple1_Bw}
+            case "+pcmp":   e.flags+={.Integer_Compare}
             case: panic("x86: an unknown flag of the opcodes")
             }
         }
@@ -230,6 +238,12 @@ tables_read :: proc(t:^Tables) -> mem.Allocator_Error {
             for suffix,k in suffixes {
                 t.compare[s][p][k]=strings.concatenate({stem,predicate,suffix},names) or_return
             }
+        }
+    }
+    for predicate,p in INTEGER_COMPARE_PREDICATES {
+        if predicate=="" {continue}
+        for suffix,k in INTEGER_COMPARE_SUFFIXES {
+            t.integer_compare[p][k]=strings.concatenate({"vpcmp",predicate,suffix},names) or_return
         }
     }
     return nil
@@ -639,7 +653,7 @@ OPCODES :: `
 0f 5a 66 cvtpd2ps Vdq,Wpd +er
 0f 5a f3 cvtss2sd Vdq,Hdq,Wss +sae
 0f 5a f2 cvtsd2ss Vdq,Hdq,Wsd +er
-0f 5b np cvtdq2ps Vps,Wx +er
+0f 5b np cvtdq2ps Vps,Wx
 0f 5b 66 cvtps2dq Vx,Wps +er
 0f 5b f3 cvttps2dq Vx,Wps +sae
 0f 5c np subps Vps,Hps,Wps +er
@@ -1148,4 +1162,30 @@ OPCODES :: `
 3a 3a 66 vinserti32x8|vinserti64x4 Vx,Hx,Wqq,Ib +eo +w
 3a 3b 66 vextracti32x8|vextracti64x4 Wqq,Vx,Ib +eo +w
 3a 43 66 vshufi32x4|vshufi64x2 Vx,Hx,Wx,Ib +eo +w
+38 88 66 vexpandps|vexpandpd Vx,Wx +eo +w +t1
+38 89 66 vpexpandd|vpexpandq Vx,Wx +eo +w +t1
+38 8a 66 vcompressps|vcompresspd Wx,Vx +eo +w +t1
+38 8b 66 vpcompressd|vpcompressq Wx,Vx +eo +w +t1
+38 62 66 vpexpandb|vpexpandw Vx,Wx +eo +w +t1b
+38 63 66 vpcompressb|vpcompressw Wx,Vx +eo +w +t1b
+3a 1e 66 vpcmpud|vpcmpuq K,Hx,Wx,Ib +eo +w +pcmp
+3a 1f 66 vpcmpd|vpcmpq K,Hx,Wx,Ib +eo +w +pcmp
+3a 3e 66 vpcmpub|vpcmpuw K,Hx,Wx,Ib +eo +w +pcmp
+3a 3f 66 vpcmpb|vpcmpw K,Hx,Wx,Ib +eo +w +pcmp
+0f 78 np vcvttps2udq|vcvttpd2udq Vwx,Wx +eo +w +sae
+0f 79 np vcvtps2udq|vcvtpd2udq Vwx,Wx +eo +w +er
+0f 78 66 vcvttps2uqq|vcvttpd2uqq Vx,Wxw +eo +w +sae
+0f 79 66 vcvtps2uqq|vcvtpd2uqq Vx,Wxw +eo +w +er
+0f 7a 66 vcvttps2qq|vcvttpd2qq Vx,Wxw +eo +w +sae
+0f 7b 66 vcvtps2qq|vcvtpd2qq Vx,Wxw +eo +w +er
+0f 7a f3 vcvtudq2pd|vcvtuqq2pd Vx,Wxw +eo +w +er
+0f 7a f2 vcvtudq2ps|vcvtuqq2ps Vwx,Wx +eo +w +er
+0f 5b np vcvtdq2ps|vcvtqq2ps Vwx,Wx +eo +w +er
+0f e6 66 vcvttpd2dq Vdq,Wpd +eo +w1 +sae
+0f 78 f3 vcvttss2usi Gy,Wss +eo +sae
+0f 78 f2 vcvttsd2usi Gy,Wsd +eo +sae
+0f 79 f3 vcvtss2usi Gy,Wss +eo +er
+0f 79 f2 vcvtsd2usi Gy,Wsd +eo +er
+0f 7b f3 vcvtusi2ss Vdq,Hdq,Ey +eo +er
+0f 7b f2 vcvtusi2sd Vdq,Hdq,Ey +eo +er
 `

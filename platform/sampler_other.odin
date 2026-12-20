@@ -1,5 +1,5 @@
 #+build !windows
-#+build !linux
+#+build !linux, !amd64
 #+private
 package platform
 

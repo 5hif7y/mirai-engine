@@ -1,4 +1,5 @@
 #+build linux
+#+build amd64
 #+private
 package platform
 

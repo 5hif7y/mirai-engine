@@ -86,6 +86,64 @@ Measurements use separate samples for the frame, individual changes and images. 
 deltas cannot be added. Raw summaries are under bin/p3. Earlier baselines below describe
 the revision and timing path in use at that point.
 
+## Sustained pilot run on Metal
+
+At 99925ad9f a private dev build of Hadal flew a continuous turn near the dock at about
+8 m/s. A fixed-tick input fixture starts the boat, dives, then applies the same steering
+and thrust from tick 501. After the approach, the headless player follows real elapsed time
+without presentation pacing. It records unsorted wall intervals and retired GPU frame IDs.
+It discards the first 600 draws and allows two more submissions for the last GPU results.
+Medium, TAA, hardware rays, 965×603 into 1440×900, no player overrides or dynamic scaling.
+
+| Interval | Draws | Wall mean, ms | FPS | p95, ms | p99, ms | Over 16.67 ms | Longest burst |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 726.54 s | 43,800 | 16.588 | 60.29 | 19.47 | 21.39 | 23,372 | 593 |
+| Last 180 s | 10,812 | 16.649 | 60.07 | 18.87 | 20.20 | 4,914 | 270 |
+
+All 43,800 GPU samples retired. Mean, p95 and p99 were 16.58, 19.31 and 21.17 ms.
+35,982 GPU frames exceeded 15 ms. The M4 went from Nominal to Fair by frame 3,000. It
+averaged 83.15 FPS in the first measured 1,800 frames and 54.12 in the slowest such block.
+The simulation ran at 60.001 Hz without dropped ticks or skipped draws. All 147 route
+samples showed an active pilot, full hull and no pending loads.
+
+The average crosses 60. The 15 ms GPU budget and the p95 and p99 goals remain unmet.
+A headless run measures throughput. Actual display intervals require a presented run.
+Raw samples and the harness diff are in bin/p3/motion02 and bin/p3/helm-motion.
+
+## Material work at the pixel
+
+The mixed-view experiment adds a directional finish on one strip of eight columns out of
+64 across painted surfaces. The shader uses its existing coat response on tiles containing
+only plain surfaces and coat, the general response when any pixel needs it, and the simple
+response for tiles without layers. It shares the 8×8 classifier and its indirect buffer.
+It adds no shader constant or user option. An entirely complex view showed no benefit.
+The measured prototype tested mixed-layer coverage directly. In 97a98efc3 the third dispatch
+also requires a potential coat-only writer. The synthetic shader varied a row across the screen
+before this last guard existed. The GPU fixture uses separate real rows.
+
+In four paired 300-frame captures on M4, the mixed test's median lighting marker fell from
+2.645 to 2.040 ms and the median GPU frame from 19.448 to 18.631 ms. RTX lighting fell
+from 0.359 to 0.297 ms in one sequence and regressed in another. This synthetic mixture
+is independent of the unmodified pilot numbers. A GPU test compares the resulting image
+and marks against the full evaluation and an explicit Direct reader.
+
+Metal pipeline records match by shader source and constants. At 97a98efc3 all 219 stages
+in the frame trace matched a file, 114 were used. These are compiler statistics for
+specific variants. They do not measure lane occupancy or cycles lost to memory.
+
+| M4 pilot kernel | Temporary registers | Spilled bytes, earlier → current | Instructions, earlier → current |
+|---|---:|---:|---:|
+| Lighting, coat | 96 | 304 → 192 | 15,244 → 6,469 |
+| Lighting, simple | 96 | 144 → 96 | 12,064 → 5,684 |
+| Standard paint resolve, quiet | 96 | 944 → 720 | 5,536 → 3,738 |
+| Glass lighting points, hardware | 96 | 1,568 → 208 | 41,035 → 6,262 |
+| Sun from maps on glass | 96 | 832 → 832 | 18,639 → 18,639 |
+
+Earlier is ef2252ff9. The quiet pipeline omits texture feedback. The latest captured frame
+ran the feedback version, with 720 bytes spilled and 3,823 instructions. Both quiet variants
+were compiled. The TAA shader used 83 temporaries without spills. Caustics used 51 and
+spilled none. No equivalent register count for Unreal on this M4 was established.
+
 ## Build and startup measurements, December 20
 
 On the ASUS, compare the local main baseline 98e6882d5 with 036949ead. Use two fresh

@@ -159,7 +159,12 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
             if (apart <= bias || apart >= reach) continue;
             float rise = saturate((dot(n, to) / apart - CONTACT_RISE_BIAS) / (1.0 - CONTACT_RISE_BIAS));
             float hides = rise * rise * lerp(1.0 - apart / reach, 1.0, beyond);
-            if ((gbuffer_bits_unpack(gbuffer_normal_texel(at)) & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u) hides *= CONTACT_THIN_SHARE;
+            // Even thin transmission in the reflectance target alone selects
+            // the general pipeline (pass_lets_through, pass_coat_only).
+            if (!MIRAI_GBUFFER_NO_LAYERS && !MIRAI_GBUFFER_COAT) {
+                uint bits = gbuffer_bits_unpack(gbuffer_normal_texel(at));
+                if (direct_thin(bits)) hides *= CONTACT_THIN_SHARE;
+            }
             if (hides > side) {
                 side = hides;
                 towards = to - n * dot(n, to);

@@ -64,6 +64,14 @@ Api_Profile_Zone_Params :: struct {
     thread:[16]u8 `mirai:"optional,text,label=main or workers; empty: main or else workers when only they have it"`,
     depth:int `mirai:"optional,min=1,max=8,label=Levels of the zones around and inside it; 1: those right around and right inside"`,
 }
+Api_Profile_Ignore_Params :: struct {
+    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or with include to take back; empty: only answers what is left out"`,
+    include:bool `mirai:"optional,label=Take name back into the totals"`,
+    clear:bool `mirai:"optional,label=Take every name back into the totals"`,
+}
+Api_Profile_Ignore :: struct {
+    ignored:[]string `mirai:"label=The zones and parts left out of the totals of profile.summary, profile.zone and profile.compare and of the Profiler, which leaves out the same"`,
+}
 Api_Profile_Compare_Params :: struct {
     base:int `mirai:"optional,min=0,label=Capture to compare against; 0 is the one before id"`,
     baseline:[PROFILE_BASELINE_NAME_BYTES]u8 `mirai:"optional,text,label=A baseline the project saved (profile.save) to compare against instead of base"`,
@@ -148,7 +156,8 @@ Api_Profile_Zone :: struct {
     total_ms:f32 `mirai:"label=Mean per frame"`,
     p95_ms:f32 `mirai:"label=Of the total per frame"`,
     max_ms:f32 `mirai:"label=Of the total per frame"`,
-    share:f32 `mirai:"label=self_ms over the mean frame"`,
+    share:f32 `mirai:"label=self_ms over the mean frame less the own time of what is ignored"`,
+    total_share:f32 `mirai:"label=total_ms over the same"`,
 }
 Api_Profile_Workers :: struct {
     threads:int `mirai:"label=Of the job system besides the main one"`,
@@ -193,6 +202,7 @@ Api_Profile_Summary :: struct {
     presentation:Api_Profile_Presentation `mirai:"optional,label=The images given to the display, the generated ones included"`,
     parts:[]Api_Profile_Stat `mirai:"optional,label=The parts of the frame by their mean time; other: what the frame took besides them; between: what ran between frames"`,
     zones:[]Api_Profile_Zone `mirai:"optional,label=The other zones that cost the most by their own time"`,
+    ignored:[]Api_Profile_Stat `mirai:"optional,label=The zones and parts of the main thread left out of parts, zones and the frame that share divides by (profile.ignore), by their own time"`,
     gpu:[]Api_Profile_Pass_Stat `mirai:"optional,label=The GPU passes that cost the most"`,
     workers:Api_Profile_Workers `mirai:"optional"`,
     gpu_memory:Api_Gpu_Memory `mirai:"label=GPU memory held, driver budget, and count of GPU-local resources spilled to system RAM"`,
@@ -308,7 +318,9 @@ Api_Profile_Zone_Detail :: struct {
     calls_per_frame:f32,
     total:Api_Profile_Spread `mirai:"label=Of its time per frame"`,
     self:Api_Profile_Spread `mirai:"label=Of its time per frame without the zones inside"`,
-    share:f32 `mirai:"label=The mean of self over the mean frame"`,
+    share:f32 `mirai:"label=The mean of self over the mean frame less the own time of what is ignored"`,
+    total_share:f32 `mirai:"label=The mean of total over the same"`,
+    ignored:bool `mirai:"optional,label=It is left out of the totals (profile.ignore)"`,
     parents:[]Api_Profile_Parent `mirai:"label=The zones around it, up to depth levels, the nearest first; empty on the workers"`,
     children:[]Api_Profile_Related `mirai:"label=The zones inside it per frame, up to depth levels: by level, then by time; parent makes the tree; empty on the workers"`,
     worst_frames:[]Api_Profile_Worst `mirai:"label=Where it took the longest"`,
@@ -355,6 +367,7 @@ Api_Profile_Compare :: struct {
     gpu:[]Api_Profile_Change `mirai:"optional,label=The GPU passes both have; the largest change first"`,
     only_in_base:[]string `mirai:"optional,label=Zones only base has"`,
     only_in_id:[]string `mirai:"optional,label=Zones only id has"`,
+    ignored:[]string `mirai:"optional,label=Zones of the main thread left out of zones (profile.ignore)"`,
     notes:[]string `mirai:"label=What to know before reading the changes"`,
 }
 
@@ -403,6 +416,7 @@ profile_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="profile.zone",summary="One zone across a capture: how its time spreads with and without what runs inside it, the zones around and inside it and the frames where it took the longest.",params=type_info_of(Api_Profile_Zone_Params),result=type_info_of(Api_Profile_Zone_Detail),flags={.Read_Only},run=api_profile_zone})
     api_register(s,st,{name="profile.samples",summary="Which functions the time of a capture recorded with samples:true went to, overall or inside one zone: the stacks of the threads sampled every ms, by the function on top (self) and by every function of the stack (inclusive), with file and line.",params=type_info_of(Api_Profile_Samples_Params),result=type_info_of(Api_Profile_Samples),flags={.Read_Only},run=api_profile_samples})
     api_register(s,st,{name="profile.instructions",summary="Where the self time of one function of a capture recorded with samples:true went, instruction by instruction: its code decoded from this process, each instruction with the samples that stopped at it and its line.",params=type_info_of(Api_Profile_Instructions_Params),result=type_info_of(Api_Profile_Instructions),flags={.Read_Only},run=api_profile_instructions})
+    api_register(s,st,{name="profile.ignore",summary="Leaves a zone or a part of the main thread out of the totals, as Ignore in totals of the Profiler does: profile.summary, profile.zone and profile.compare leave out its own time from the shares and their lists, and say so.",params=type_info_of(Api_Profile_Ignore_Params),result=type_info_of(Api_Profile_Ignore),run=api_profile_ignore})
     api_register(s,st,{name="profile.compare",summary="Two captures: whether they compare and, when they do, whether the later one saves time, with what changed the most zone by zone and pass by pass.",params=type_info_of(Api_Profile_Compare_Params),result=type_info_of(Api_Profile_Compare),defaults=&compare_default,flags={.Read_Only},run=api_profile_compare})
     api_register(s,st,{name="profile.save",summary="Keeps what profile.compare reads of a capture in the project as a baseline of that name, which profile.compare takes in a later session.",params=type_info_of(Api_Profile_Save_Params),result=type_info_of(Api_Profile_Saved),run=api_profile_save})
     load_default:=Api_Profile_Load_Params{top=PROFILE_LOAD_TOP}
@@ -500,7 +514,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
     for late:=0;s.app.profiler.recording && late<host.PROFILE_GPU_LATE;late+=1 {api_frames(s,1,p.dt)}
     host.profile_stop(s.app)
     profile_collect(s)
-    api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app)
+    api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app,profile_ignored_names(&s.profiles))
 }
 
 @(private)
@@ -509,7 +523,7 @@ api_profile_stop :: proc(s:^Session,call:^api.Call) {
     id:=s.profiles.recording
     if id==0 {api.call_fail(call,api.SERVER_ERROR,"Nothing is recording");return}
     host.profile_stop(s.app)
-    if c:=api_profile_get(s,call,id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app)}
+    if c:=api_profile_get(s,call,id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app,profile_ignored_names(&s.profiles))}
 }
 
 @(private)
@@ -535,7 +549,7 @@ api_profile_list :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_profile_summary :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Id_Params)
-    if c:=api_profile_get(s,call,p.id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app)}
+    if c:=api_profile_get(s,call,p.id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app,profile_ignored_names(&s.profiles))}
 }
 
 // ---------------------------------------------------------------- summary
@@ -556,7 +570,7 @@ profile_summary_notes :: proc(notes:[]string) -> []string {
     return kept[:] if len(kept)>0 else nil
 }
 
-profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_MS,details:=false,app:^host.App=nil) -> (out:Api_Profile_Summary) {
+profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_MS,details:=false,app:^host.App=nil,ignored:[]string=nil) -> (out:Api_Profile_Summary) {
     context.allocator=context.temp_allocator
     r:=&c.reading
     out.id,out.label,out.state=c.id,c.label,c.state
@@ -611,18 +625,31 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
         mean,p95,worst:=profile_ms(s.mean),profile_ms(s.p95),profile_ms(s.max)
         if mean>0 || p95>0 || worst>0 {append(parts,Api_Profile_Stat{name,mean,p95,worst})}
     }
+    // What is ignored leaves its own time out of the frame the shares divide.
+    whole:=spread.mean
+    left_out:=make([dynamic]Api_Profile_Stat)
+    for a in aggregates {
+        if a.worker || !profile_name_in(ignored,c.names[a.name]) {continue}
+        own:=profile_spread(a.self)
+        whole-=own.mean
+        append(&left_out,Api_Profile_Stat{c.names[a.name],profile_ms(own.mean),profile_ms(own.p95),profile_ms(own.max)})
+    }
+    slice.sort_by(left_out[:],proc(a,b:Api_Profile_Stat) -> bool {return a.mean_ms>b.mean_ms})
+    out.ignored=left_out[:]
     for a in aggregates {
         name:=c.names[a.name]
+        left:=!a.worker && profile_name_in(ignored,name)
         if !a.worker && profile_is_part(name) {
             for v,i in a.total {covered[i]+=v}
-            part_add(&parts,name,profile_spread(a.total))
+            if !left {part_add(&parts,name,profile_spread(a.total))}
             continue
         }
+        if left {continue}
         total,own:=profile_spread(a.total),profile_spread(a.self)
         append(&zones,Api_Profile_Zone{
             name=name,thread=a.worker?"workers":"main",owner=c.owners[a.name].owner,plugin=c.owners[a.name].plugin,calls_per_frame=profile_ms(f64(a.calls)/f64(n)),
             self_ms=profile_ms(own.mean),total_ms=profile_ms(total.mean),p95_ms=profile_ms(total.p95),max_ms=profile_ms(total.max),
-            share=spread.mean>0?profile_ms(own.mean/spread.mean):0,
+            share=whole>0?profile_ms(own.mean/whole):0,total_share=whole>0?profile_ms(total.mean/whole):0,
         })
     }
     // What the frame zone took besides its parts: the editor between its loops, input, Play.
@@ -808,12 +835,12 @@ api_profile_zone :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Zone_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
-    out,error:=profile_zone_detail(c,base.text_get(p.name[:]),base.text_get(p.thread[:]),max(p.depth,1))
+    out,error:=profile_zone_detail(c,base.text_get(p.name[:]),base.text_get(p.thread[:]),max(p.depth,1),profile_ignored_names(&s.profiles))
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Zone_Detail)^=out
 }
 
-profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1) -> (out:Api_Profile_Zone_Detail,error:string) {
+profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignored:[]string=nil) -> (out:Api_Profile_Zone_Detail,error:string) {
     context.allocator=context.temp_allocator
     if thread!="" && thread!="main" && thread!="workers" {return {},"thread is main or workers"}
     aggregates:=profile_aggregate(c)
@@ -839,7 +866,12 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1) -> (
     out.self={profile_ms(own.mean),profile_ms(own.p50),profile_ms(own.p95),profile_ms(own.max)}
     frames:=make([]f64,len(c.frames))
     for f,i in c.frames {frames[i]=profile_frame_ms(f)}
-    if mean:=profile_spread(frames).mean;mean>0 {out.share=profile_ms(own.mean/mean)}
+    whole:=profile_spread(frames).mean
+    for a in aggregates {
+        if !a.worker && profile_name_in(ignored,c.names[a.name]) {whole-=profile_spread(a.self).mean}
+    }
+    if whole>0 {out.share,out.total_share=profile_ms(own.mean/whole),profile_ms(total.mean/whole)}
+    out.ignored=!found.worker && profile_name_in(ignored,name)
 
     // Parents and children up to depth levels: on the main thread, where zones nest.
     if !found.worker {
@@ -906,6 +938,19 @@ api_profile_save :: proc(s:^Session,call:^api.Call) {
 }
 
 @(private)
+api_profile_ignore :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Profile_Ignore_Params)
+    name:=base.text_get(p.name[:])
+    if p.clear {s.profiles.ignored_count=0}
+    if p.include && name=="" {api.call_fail(call,api.INVALID_PARAMS,"include takes back a name: pass name, or clear to take back all");return}
+    if name!="" && !profile_ignore(&s.profiles,name,!p.include) {
+        api.call_failf(call,api.INVALID_PARAMS,"At most %d names are left out at once: take one back with include, or all with clear",PROFILE_IGNORED)
+        return
+    }
+    api.call_result(call,Api_Profile_Ignore)^={profile_ignored_names(&s.profiles)}
+}
+
+@(private)
 api_profile_compare :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Compare_Params)
     name:=base.text_get(p.baseline[:])
@@ -917,7 +962,7 @@ api_profile_compare :: proc(s:^Session,call:^api.Call) {
     if name!="" {
         before,error:=profile_baseline_load(s.project_root,name,call.allocator)
         if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
-        api.call_result(call,Api_Profile_Compare)^=profile_compare(&before,&after,p.top)
+        api.call_result(call,Api_Profile_Compare)^=profile_compare(&before,&after,p.top,profile_ignored_names(&s.profiles))
         return
     }
     base_id:=p.base
@@ -931,10 +976,10 @@ api_profile_compare :: proc(s:^Session,call:^api.Call) {
     if a==nil {return}
     if a==b {api.call_fail(call,api.INVALID_PARAMS,"base and id are the same capture");return}
     before:=profile_digest(a)
-    api.call_result(call,Api_Profile_Compare)^=profile_compare(&before,&after,p.top)
+    api.call_result(call,Api_Profile_Compare)^=profile_compare(&before,&after,p.top,profile_ignored_names(&s.profiles))
 }
 
-profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare) {
+profile_compare :: proc(a,b:^Profile_Digest,top:int,ignored:[]string=nil) -> (out:Api_Profile_Compare) {
     context.allocator=context.temp_allocator
     out.base,out.id,out.baseline=a.id,b.id,a.baseline
     out.differences=profile_differences(a,b)
@@ -997,6 +1042,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     for z in a.zones {
         key:=Key{z.name,z.worker}
         seen[key]=true
+        if !z.worker && profile_name_in(ignored,z.name) {continue}
         y,found:=mb[key]
         if !found {append(&only_a,z.name);continue}
         d:=delta(z.self_ms,y)
@@ -1006,6 +1052,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     slice.sort_by(changes[:],proc(x,y:Api_Profile_Change) -> bool {return abs(x.delta_ms)>abs(y.delta_ms)})
     out.zones=changes[:min(len(changes),top)]
     out.only_in_base,out.only_in_id=only_a[:min(len(only_a),top)],only_b[:min(len(only_b),top)]
+    out.ignored=ignored
 
     pb:=make(map[string]f64)
     for pass in b.passes {pb[pass.name]=pass.ms}

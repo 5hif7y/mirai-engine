@@ -18,6 +18,7 @@ import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/geom"
 import "mirai:std/serial"
+import "mirai:std/x86"
 
 @(private="file")
 MS :: i64(1_000_000)
@@ -375,6 +376,26 @@ the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
     testing.expect(t,error!="","no code known for it")
     _,error=profile_instructions_out(&c,"nope","","",0,symbolize,code_of)
     testing.expect(t,error!="","no sample stopped in it")
+}
+
+// The code of a function of this process, as profile.instructions reads it:
+// every byte of profile_instructions_out decodes to instructions LLVM wrote,
+// end to end.
+@(test)
+the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {return}
+    code,begin,ok:=profile_code_of(uintptr(rawptr(profile_instructions_out))+16)
+    if !testing.expect(t,ok,"its module has unwind data for it") {return}
+    testing.expect(t,begin<=uintptr(rawptr(profile_instructions_out)) && len(code)>64)
+    at,count:=0,0
+    for at<len(code) {
+        instruction,decoded:=x86.decode(code[at:],u64(begin)+u64(at))
+        if !testing.expectf(t,decoded && instruction.mnemonic!="(bad)","an instruction at +%d: % x",at,code[at:min(at+8,len(code))]) {return}
+        at+=instruction.length
+        count+=1
+    }
+    testing.expect_value(t,at,len(code))
+    testing.expect(t,count>16)
 }
 
 // A pass keeps the commands it recorded: a frame answers the sum of its

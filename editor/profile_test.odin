@@ -319,7 +319,7 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     _,error=profile_samples_out(&c,"nope","",16,symbolize)
     testing.expect(t,error!="")
     one,_:=profile_samples_out(&c,"","",1,symbolize)
-    testing.expect(t,len(one.functions)==1 && one.functions[0].name=="hot","top 1 lists one")
+    testing.expect(t,len(one.functions)==1 && one.functions[0].name==all.functions[0].name,"top 1 lists the first")
     c.sampled=false
     _,error=profile_samples_out(&c,"","",16,symbolize)
     testing.expect(t,error!="" && strings.contains(error,"samples:true"),"a capture without samples says how to record them")

@@ -67,21 +67,71 @@ of the runs, so a faster build contributes more frames. Times are in millisecond
 | Device, tail | Revision | Frames | FPS | GPU mean | Wall p95 | Wall p99 | Wall over 16.67 | Longest burst |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | M4, 600 s | 05d19a7e0 | 22,543 | 37.57 | 26.52 | 30.56 | 33.16 | 22,528 | 4,254 |
-| M4, 600 s | 0ce735912 | 35,112 | 58.52 | 17.08 | 19.39 | 21.55 | 21,134 | 478 |
+| M4, 600 s | bdca00791 | 37,734 | 62.89 | 15.90 | 18.15 | 20.92 | 8,871 | 170 |
 | RTX 3070, 180 s | 05d19a7e0 | 38,036 | 211.31 | 4.72 | 5.28 | 5.46 | 0 | 0 |
-| RTX 3070, 180 s | 0ce735912 | 50,671 | 281.51 | 3.54 | 3.91 | 4.02 | 0 | 0 |
+| RTX 3070, 180 s | bdca00791 | 53,728 | 298.49 | 3.33 | 3.65 | 3.80 | 0 | 0 |
 
-At 0ce735912 the M4 ran 43,800 measured draws in 739.66 s. The last 600 s missed
-the 15 ms GPU goal in 33,752 frames. One-second macmon samples on the two M4 runs
-averaged 1,055 and 1,038 MHz, 73.4 and 73.1 °C and over 99.8% GPU activity. Two long
+At bdca00791 the M4 ran 43,800 measured draws in 684.32 s. The last 600 s missed
+the 15 ms GPU goal in 29,114 frames. One-second macmon samples on the two M4 runs
+averaged 1,055 and 1,033 MHz, 73.4 and 73.1 °C and over 99.8% GPU activity. Two long
 wall intervals in the M4 base coincide with gaps in the sampling log. All wall intervals
-remain in the results. The headless test does not measure display pacing. These are
-separate runs on a fanless device. Do not infer a guaranteed frame rate from a short run.
+remain in the results. The headless test measures throughput. It cannot show display cadence.
+At the faster checkpoint 23.51% of M4 draws still exceeded the 60 Hz interval, even though
+the ten-minute average was above 60 FPS. The simulation ran at 60 Hz.
 
 A Vulkan check compared the 20 demo views to c19aa65cf at 67%. At 0ce735912 with
 the serial Metal cleanup, cost, stability and luminance passed. Both HDR-FLIP limits
 failed on raft_above, raft_under, raft_waterline, raft_dry_room, raft_swell and raft_storm.
 The visual gate remains open in issue #190. The thresholds and references are unchanged.
+
+## Isolated changes in the moving standalone player
+
+The standalone cockpit activates three materials with emission maps. These moved the view
+off the simple resolve even though the panels needed no normal or property textures. The
+simple shader now accepts emission with its own coordinates. A GPU test verifies that the
+renderer selected that pipeline and wrote the expected UV1 emission. No pipeline was added.
+
+Two separate experiments alternate choices by frame number. One out of every 23 frames
+has pass markers. Whole-frame GPU means omit those frames and their two neighbors on each
+side. Each group visits both choices in both orders. The markers include synchronization.
+
+| Work in the pilot | M4 ms | RTX 3070 ms | Groups favoring the change |
+|---|---:|---:|---|
+| Resolve with the panels, mean | 2.342 → 1.841 | 0.274 → 0.242 | 18/18 and 50/50 |
+| Whole GPU frame, same test | 16.224 → 15.855 | 3.379 → 3.365 | 13/18 and 38/50 |
+| Nearest glass points including the copy, median paired difference | −0.114 | −0.016 | 14/14 and 38/39 |
+
+The first experiment uses 144 draws per choice before switching, with 3,888 ordinary GPU
+frames per arm on M4 and 10,800 on RTX. A control without the panels changed sign with
+order on M4. Its median paired difference was −0.016 ms over 32 complete groups.
+
+In a medium, the deeper snapshot can cover the entire scene. Only rows within the nearest
+glass bounds can then change. The nearer copy keeps all other rows, including at coarser
+mip levels. It still copies the full input when it lacks that earlier snapshot. In a
+four-way test with a separate contact change, the copy saved 0.12 ms on average across
+M4 GPU frames and won 9/14 groups. Both GPUs matched every mip, coverage and final color
+byte for byte at 96×64, 127×101 and 257×143 across five cases. Sharing decoded normals
+in contact used 14,440 instead of 8,664 bytes per group and did not help on M4.
+
+TAA converts one distance per shared slot and remembers the nearest slot in the original
+tap order. This reduces depth conversions from 11.66 to 2.03 million at 1440×900 output.
+Its marker went from 1.26 to 1.19 ms on M4 and 0.201 to 0.199 ms on RTX. On each device,
+80 frames at 128×96 output matched all 4,915,200 half words of history and sample counts
+at each of 67% and native. Unrolling the filter changed low bits and was left out.
+
+In a separate Metal frame of bdca00791 at the helm, all 225 compiled stages matched
+the sources from the packaged project. The command buffer used 108 stages. The sparse
+resolve for simple paint with feedback off used 96 temporary registers, 704 spilled
+bytes and 3,793 instructions. The corresponding earlier simple variant in 97a98efc3 had
+96, 720 and 3,738. The new variant can also handle emission. TAA moved from 83 temporary
+registers to 81 and from 1,215 to 1,206 instructions with zero spill in either version.
+The two shade variants still used 96 temporary registers and spilled 96 and 192 bytes.
+The trace establishes compiled resource use. It does not measure live occupancy.
+
+Eight demo views on Vulkan passed against ae2101496 at 67%, including main_vitral,
+raft_under, raft_waterline, raft_dry_room and raft_swell. All nine Hadal scenarios
+and the scene check passed. This comparison isolates the three changes since ae2101496.
+It does not resolve the earlier differences against c19aa65cf.
 
 ## Measurements of work skipped in the pilot and the meadow
 

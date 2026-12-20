@@ -115,12 +115,16 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   instruction starts (none expected) or in code without unwind data. It refuses a capture begun
   before a reload of the code, as `profile.samples` does. `lines` sums its samples by line of the
   source.
+- **Export:** `profile.export` writes a capture as `format:"Chrome"` (trace events for Perfetto,
+  `chrome://tracing` or Spall), `"Folded"` (a line `thread;outer;...;zone ns` per call path of
+  zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope; of a
+  capture with `samples:true`, the sampled functions under each zone, the zone keeping the time
+  its samples do not explain) or
+  `"Dot"` (the call graph of every zone with calls and ms per frame, hue and width by share of the
+  frame, dotted under 8%; draw it with `dot -Tsvg`), to `path` or
+  `.mirai/profiles/profile-<id>.json` (`.folded`, `.dot`).
 - **Zone graph:** `profile.zone` with `depth:N` (up to 8) lists the zones around and inside one
-  that many levels; each child names its `parent`. `profile.export` writes `format:"Chrome"`
-  (trace), `"Folded"` (flame graph; of a capture with `samples:true`, the sampled functions under
-  each zone, the zone keeping the time its samples do not explain) or `"Dot"`: the call graph of
-  every zone with calls and ms per frame, hue and width by share of the frame, dotted under 8%;
-  draw it with `dot -Tsvg`.
+  that many levels; each child names its `parent`.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

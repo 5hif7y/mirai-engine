@@ -607,6 +607,28 @@ Blas_Build :: struct {
 	rebuild: bool,
 }
 
+// cmd_build_tlas may take same_members only for the same ordered BLAS ids,
+// custom indices and mask flags. A new, removed or compacted BLAS also changes
+// the native translation table (including active vs inactive on Vulkan).
+@(private)
+Tlas_History :: struct {
+	frame, blas_revision: u64,
+	count, remaining:     u32,
+}
+
+// Static trees keep their normal build flags. Only consecutive compatible
+// builds opt into updates, with a periodic rebuild to limit traversal cost.
+@(private)
+tlas_next :: proc "contextless" (h: ^Tlas_History, frame, revision: u64, count: u32,
+                                 same_members: bool) -> (allow_update, refit: bool) {
+	allow_update = same_members && count > 0 && count == h.count &&
+	               frame == h.frame + 1 && revision == h.blas_revision
+	refit = allow_update && h.remaining > 0
+	h.frame, h.blas_revision, h.count = frame, revision, count
+	h.remaining = (h.remaining - 1 if refit else 120) if allow_update else 0
+	return
+}
+
 // An instance of a TLAS as cmd_build_tlas reads it from a buffer, the same
 // on every backend: the CPU or a compute of the caller writes it, and the
 // translation of the RHI (tlas_translator_set) makes it native.

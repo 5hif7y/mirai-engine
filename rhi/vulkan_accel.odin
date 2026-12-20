@@ -159,12 +159,19 @@ tlas_create :: proc(d: ^Device, max_instances: u32, name: string = "tlas") -> Ac
 	sizes := vk.AccelerationStructureBuildSizesInfoKHR{sType = .ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR}
 	count := max(max_instances, 1)
 	d.dvk.GetAccelerationStructureBuildSizesKHR(d.handle, .DEVICE, &build, &count, &sizes)
+	build.flags += {.ALLOW_UPDATE}
+	moving := vk.AccelerationStructureBuildSizesInfoKHR{sType = .ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR}
+	d.dvk.GetAccelerationStructureBuildSizesKHR(d.handle, .DEVICE, &build, &count, &moving)
+	sizes.accelerationStructureSize = max(sizes.accelerationStructureSize, moving.accelerationStructureSize)
+	sizes.buildScratchSize = max(sizes.buildScratchSize, moving.buildScratchSize)
+	sizes.updateScratchSize = moving.updateScratchSize
 	return vk_create_accel(d, .TOP_LEVEL, sizes, {}, count, name)
 }
 
 accel_destroy :: proc(d: ^Device, accel: Accel) {
 	a, ok := pool_remove(&d.accels, base.Handle(accel))
 	if !ok {return}
+	if !a.top_level && a.built {d.blas_revision += 1}
 	compact_slot_give(d, a.compact_slot)
 	// Its range goes back to the arena once the frames that could use it are done.
 	vk_defer(d, {accel = a.handle, arena_block = a.block, arena_offset = a.offset, arena_size = a.size})
@@ -294,7 +301,10 @@ cmd_build_blases :: proc(c: ^Command_List, builds: []Blas_Build) {
 		}
 		c.timed_work = true
 		d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, u32(n), raw_data(infos), raw_data(range_ptrs))
-		for item in batch {item.accel.built = true}
+		for item in batch {
+			if !item.accel.built {d.blas_revision += 1}
+			item.accel.built = true
+		}
 		if !compact {continue}
 		// Slots are recycled in any order. Gather by query index, leaving
 		// holes for sizes still owned by earlier submissions.
@@ -379,6 +389,7 @@ cmd_compact_blases :: proc(c: ^Command_List) -> (replaced: int, freed: u64) {
 		a.handle, a.buffer, a.block, a.offset, a.size = handle, buffer, i32(block + 1), offset, taken
 		address_info := vk.AccelerationStructureDeviceAddressInfoKHR{sType = .ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, accelerationStructure = handle}
 		a.address = u64(d.dvk.GetAccelerationStructureDeviceAddressKHR(d.handle, &address_info))
+		d.blas_revision += 1
 		replaced += 1
 	}
 	return
@@ -389,12 +400,14 @@ cmd_compact_blases :: proc(c: ^Command_List) -> (replaced: int, freed: u64) {
 // translation makes them native in a buffer of the TLAS, which grows to
 // them, and the build reads that. False, with device_error, when it records
 // no build: the structure is then not to be traced.
-cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset: u64, count: u32) -> bool {
+cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset: u64,
+                       count: u32, same_members := false) -> bool {
 	d := c.device
 	assert(!c.in_render_pass)
 	a := pool_get(&d.accels, base.Handle(accel))
 	if a == nil || !a.top_level {set_error(d, "cmd_build_tlas: the accel is not a live TLAS"); return false}
 	// Until this build is recorded the structure must not be traced.
+	if !a.built {a.tlas_history = {}}
 	a.built = false
 	if count > a.max_instances {
 		set_error(d, "a TLAS made for %d instances was given %d: make it again with tlas_create for as many", a.max_instances, count)
@@ -468,6 +481,9 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 		flags = {.PREFER_FAST_BUILD}, mode = .BUILD, geometryCount = 1, pGeometries = &geometry,
 		dstAccelerationStructure = a.handle,
 	}
+	allow_update, refit := tlas_next(&a.tlas_history, d.frame_number, d.blas_revision, count, same_members)
+	if allow_update {build.flags += {.ALLOW_UPDATE}}
+	if refit {build.mode, build.srcAccelerationStructure = .UPDATE, a.handle}
 	build.scratchData.deviceAddress = vk.DeviceAddress(scratch)
 	range := vk.AccelerationStructureBuildRangeInfoKHR{primitiveCount = count}
 	ranges := cast([^]vk.AccelerationStructureBuildRangeInfoKHR)&range

@@ -1022,3 +1022,18 @@ batch_cancel_and_failure_release_the_block_and_invalidate_its_generation :: proc
 	testing.expect(t, !batch_remove(r, held) && batch_status(r, held) == .Failed)
 	testing.expect(t, batch_status(r, fresh) == .Ready && batch_remove(r, fresh))
 }
+
+@(test)
+tlas_members_keep_order_activity_and_batch_boundaries :: proc(t: ^testing.T) {
+	before := Tlas_Member{3, 7, 8, 1}
+	for key, i in ([]Tlas_Member{
+		before, {4, 7, 8, 1}, {3, 9, 8, 1}, {3, 7, 0, 1}, {3, 7, 6, 1},
+		{3, 7, 8, 0}, {3, 7, 8, 1 | rhi.TLAS_ALPHA_TESTED}, {GPU_NONE, 7, 8, 1},
+	}) {
+		members := [2]Tlas_Member{{GPU_NONE, 0, 1, 1}, before}
+		testing.expect_value(t, tlas_member_same(members[:], 1, key), i == 0)
+		testing.expect(t, tlas_member_same(members[:], 1, key))
+		testing.expect_value(t, members[0], Tlas_Member{GPU_NONE, 0, 1, 1})
+	}
+	testing.expect(t, !tlas_member_same(nil, 0, before), "no storage forces a rebuild")
+}

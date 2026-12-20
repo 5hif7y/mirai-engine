@@ -91,6 +91,7 @@ Vk_Accel :: struct {
 	built:         bool, // a build was recorded; tracing an unbuilt structure is undefined
 	// TLAS: the native instances its builds translate, kept and grown to the count asked.
 	native:        Buffer,
+	tlas_history:  Tlas_History,
 	native_room:   u32,
 	// BLAS of Blas_Desc.compact: the slot + 1 its compacted size waits in, and the frame that wrote it.
 	compact_slot:      i32,
@@ -237,6 +238,7 @@ Device :: struct {
 	textures:          Pool(Vk_Texture),
 	samplers:          Pool(vk.Sampler),
 	pipelines:         Grow_Pool(Vk_Pipeline),
+	blas_revision:     u64, // changes when the TLAS translation table changes
 	accels:            Pool(Vk_Accel),
 	heaps:             Pool(Vk_Heap),
 	immediate_pool:    vk.CommandPool,

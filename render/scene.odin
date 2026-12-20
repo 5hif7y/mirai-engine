@@ -554,6 +554,7 @@ Scene_State :: struct {
 	batch:                Batch_State,
 	tlas:                 rhi.Accel,
 	tlas_capacity:        u32,
+	tlas_members:         [dynamic]Tlas_Member,
 	tlas_instance_buffer: rhi.Buffer, // rhi.Tlas_Instance of the native TLAS, tlas_capacity: those of the scene, then of the batches rays meet
 	tlas_dirty:           bool,
 
@@ -675,6 +676,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	batches_init(r)
 	s.touched = make([dynamic]u64, a)
 	s.hw_instances = make([dynamic]rhi.Tlas_Instance, a)
+	s.tlas_members = make([dynamic]Tlas_Member, a)
 	s.lights = make([dynamic]Gpu_Light, a)
 	s.light_tree = make([dynamic]Gpu_Light_Node, a)
 	s.light_keys = make([dynamic]Light_Key, a)
@@ -3497,12 +3499,13 @@ deformables_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -
 	if !poses_refit(r, cmd, eyes) {return false}
 	if r.hardware_rt && s.tlas_dirty && s.tlas != 0 {
 		rhi.cmd_timestamp(cmd, "tlas build")
-		instances := tlas_instances_record(r, cmd)
-		if instances >= 0 && rhi.cmd_build_tlas(cmd, s.tlas, s.tlas_instance_buffer, 0, u32(instances)) {
+		instances, same := tlas_instances_record(r, cmd)
+		if instances >= 0 && rhi.cmd_build_tlas(cmd, s.tlas, s.tlas_instance_buffer, 0, u32(instances), same) {
 			s.ray_builds.tlas += 1
 			s.tlas_dirty = false
 			r.tlas_problem = ""
 		} else {
+			clear(&s.tlas_members)
 			// It stays dirty: the next frame tries again, and rays traced by
 			// hardware meet nothing until one builds it.
 			r.tlas_problem = fmt.bprintf(r.tlas_buffer[:], "the native TLAS of %d instances was not built (%s): rays traced by hardware meet nothing until it is. Fewer instances of batches that rays meet (Casts_Shadow, Ray_Visible), or rays traced by software (Settings.trace_mode = .Software), avoid it", len(s.hw_instances) + s.batch.hw_count, rhi.device_error(r.device))
@@ -3577,6 +3580,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.tlas_scratch_refs)
 	delete(s.touched)
 	delete(s.hw_instances)
+	delete(s.tlas_members)
 	delete(s.lights)
 	delete(s.light_tree)
 	delete(s.light_keys)

@@ -144,11 +144,16 @@ tlas_create :: proc(d: ^Device, max_instances: u32, name: string = "tlas") -> Ac
 	MTL.InstanceAccelerationStructureDescriptor_setInstanceDescriptorStride(instance, size_of(Mtl_Instance))
 	MTL.InstanceAccelerationStructureDescriptor_setInstanceCount(instance, NS.UInteger(count))
 	MTL.InstanceAccelerationStructureDescriptor_setInstancedAccelerationStructures(instance, empty)
-	sizes := MTL.Device_accelerationStructureSizesWithDescriptor(d.device, cast(^MTL.AccelerationStructureDescriptor)instance)
-	handle, block, offset, taken := mtl_accel_new(d, u64(sizes.accelerationStructureSize))
-	if handle == nil {set_error(d, "newAccelerationStructureWithSize(%d) failed for TLAS %s", sizes.accelerationStructureSize, name); return 0}
+	descriptor := cast(^MTL.AccelerationStructureDescriptor)instance
+	sizes := MTL.Device_accelerationStructureSizesWithDescriptor(d.device, descriptor)
+	MTL.AccelerationStructureDescriptor_setUsage(descriptor, {.Refit})
+	moving := MTL.Device_accelerationStructureSizesWithDescriptor(d.device, descriptor)
+	size := max(sizes.accelerationStructureSize, moving.accelerationStructureSize)
+	scratch := max(sizes.buildScratchBufferSize, moving.buildScratchBufferSize, moving.refitScratchBufferSize)
+	handle, block, offset, taken := mtl_accel_new(d, u64(size))
+	if handle == nil {set_error(d, "newAccelerationStructureWithSize(%d) failed for TLAS %s", size, name); return 0}
 	mtl_set_label(handle, name)
-	a := Mtl_Accel{handle = handle, top_level = true, max_instances = count, scratch_size = u64(sizes.buildScratchBufferSize), block = i32(block + 1), offset = offset, size = taken}
+	a := Mtl_Accel{handle = handle, top_level = true, max_instances = count, scratch_size = u64(scratch), block = i32(block + 1), offset = offset, size = taken}
 	a.referenced = make([dynamic]^MTL.Resource, d.allocator)
 	resource_name_set(&a.name, name)
 	return Accel(pool_add(&d.accels, a))
@@ -157,6 +162,7 @@ tlas_create :: proc(d: ^Device, max_instances: u32, name: string = "tlas") -> Ac
 accel_destroy :: proc(d: ^Device, accel: Accel) {
 	a, ok := pool_remove(&d.accels, base.Handle(accel))
 	if !ok {return}
+	if !a.top_level && a.built {d.blas_revision += 1}
 	compact_slot_give(d, a.compact_slot)
 	mtl_defer(d, a.handle)
 	mtl_defer_range(d, a.block, a.offset, a.size)
@@ -227,6 +233,7 @@ cmd_build_blas :: proc(c: ^Command_List, accel: Accel, rebuild := false) {
 	} else {
 		MTL.AccelerationStructureCommandEncoder_buildAccelerationStructure(encoder, a.handle, a.descriptor, scratch, NS.UInteger(offset))
 	}
+	if !a.built {d.blas_revision += 1}
 	a.built = true
 	if a.blas.compact && !a.blas.deformable {mtl_compact_size_write(c, a)}
 }
@@ -281,6 +288,7 @@ cmd_compact_blases :: proc(c: ^Command_List) -> (replaced: int, freed: u64) {
 		mtl_defer_range(d, a.block, a.offset, a.size)
 		freed += a.size - taken if a.size > taken else 0
 		a.handle, a.block, a.offset, a.size = handle, i32(block + 1), offset, taken
+		d.blas_revision += 1
 		replaced += 1
 	}
 	return
@@ -291,12 +299,14 @@ cmd_compact_blases :: proc(c: ^Command_List) -> (replaced: int, freed: u64) {
 // translation makes them native in a buffer of the TLAS, which grows to
 // them, and the build reads that. False, with device_error, when it records
 // no build: the structure is then not to be traced.
-cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset: u64, count: u32) -> bool {
+cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset: u64,
+                       count: u32, same_members := false) -> bool {
 	d := c.device
 	assert(!c.in_render_pass)
 	a := pool_get(&d.accels, base.Handle(accel))
 	if a == nil || !a.top_level {set_error(d, "cmd_build_tlas: the accel is not a live TLAS"); return false}
 	// Until this build is recorded the structure must not be traced.
+	if !a.built {a.tlas_history = {}}
 	a.built = false
 	if count > a.max_instances {
 		set_error(d, "a TLAS made for %d instances was given %d: make it again with tlas_create for as many", a.max_instances, count)
@@ -386,7 +396,16 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	encoder, scratch, offset := mtl_build_target(c, a.scratch_size)
 	if scratch == nil {mtl_release(array); set_error(d, "no scratch for a TLAS build"); return false}
 	MTL.AccelerationStructureCommandEncoder_useResources(encoder, transmute([]^MTL.Resource)blases[:], {.Read})
-	MTL.AccelerationStructureCommandEncoder_buildAccelerationStructure(encoder, a.handle, cast(^MTL.AccelerationStructureDescriptor)instance, scratch, NS.UInteger(offset))
+	descriptor := cast(^MTL.AccelerationStructureDescriptor)instance
+	allow_update, refit := tlas_next(&a.tlas_history, d.frame_number, d.blas_revision, built, same_members)
+	if allow_update {MTL.AccelerationStructureDescriptor_setUsage(descriptor, {.Refit})}
+	if refit {
+		MTL.AccelerationStructureCommandEncoder_refitAccelerationStructure(
+			encoder, a.handle, descriptor, a.handle, scratch, NS.UInteger(offset))
+	} else {
+		MTL.AccelerationStructureCommandEncoder_buildAccelerationStructure(
+			encoder, a.handle, descriptor, scratch, NS.UInteger(offset))
+	}
 
 	// Keep the referenced primitive structures (and the instance data) alive
 	// with the TLAS so that binds can make them resident with one call.

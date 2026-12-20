@@ -1424,14 +1424,35 @@ Gpu_Tlas_Batch :: struct {
 @(private)
 Tlas_Batches_Params :: struct {jobs, first, total, pad: u32}
 
+// One key per CPU instance or GPU batch. Batch starts and the total instance
+// count fix each run length. The RHI checks the total and native BLAS table.
+@(private)
+Tlas_Member :: struct {first, custom, blas, mask_flags: u32}
+
+@(private)
+tlas_member_same :: #force_inline proc "contextless" (previous: []Tlas_Member, i: int,
+                                                      key: Tlas_Member) -> bool {
+	if i >= len(previous) {return false}
+	if previous[i] == key {return true}
+	previous[i] = key
+	return false
+}
+
 // The instances of the native TLAS in its buffer: those of the scene, each
 // with the BLAS of the cut its rays trace, from the CPU; then those of the
 // batches drawn that rays meet, written on the GPU from their places in the
-// pool. How many, or -1 when they could not be written.
+// pool. How many (-1 on failure) and whether only transforms may have changed.
 @(private)
-tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
+tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> (int, bool) {
 	s := &r.scene
 	d := r.device
+	scene := len(s.hw_instances)
+	total := scene + s.batch.hw_count
+	if total > int(s.tlas_capacity) || s.tlas_instance_buffer == 0 {return -1, false}
+	n := scene + len(s.batch.hw)
+	same := len(s.tlas_members) == n
+	if !same && resize(&s.tlas_members, n) != nil {clear(&s.tlas_members)}
+	members := s.tlas_members[:]
 	for &h, i in s.hw_instances {
 		blas: rhi.Accel
 		if i < len(s.instance_pose) && s.instance_pose[i] != 0 {
@@ -1443,14 +1464,12 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 			if blas == 0 {blas = rays[ray_cut_always(s.meshes[mesh & INSTANCE_MESH_MASK])].blas}
 		}
 		h.blas = rhi.accel_id(d, blas)
+		same = tlas_member_same(members, i, {GPU_NONE, h.custom_index, h.blas, h.mask_flags}) && same
 	}
-	scene := len(s.hw_instances)
-	total := scene + s.batch.hw_count
-	if total > int(s.tlas_capacity) || s.tlas_instance_buffer == 0 {return -1}
-	if !upload_transient(r, cmd, s.hw_instances[:], s.tlas_instance_buffer) {return -1}
-	if len(s.batch.hw) == 0 {return scene}
+	if !upload_transient(r, cmd, s.hw_instances[:], s.tlas_instance_buffer) {return -1, false}
+	if len(s.batch.hw) == 0 {return scene, same}
 	jobs := rhi.frame_alloc(d, u64(len(s.batch.hw)) * size_of(Gpu_Tlas_Batch), 16)
-	if jobs.ptr == nil {return -1}
+	if jobs.ptr == nil {return -1, false}
 	rows := ([^]Gpu_Tlas_Batch)(jobs.ptr)[:len(s.batch.hw)]
 	first := u32(len(s.instances))
 	at := u32(scene)
@@ -1461,11 +1480,15 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 		if record.desc.pose != 0 {
 			if p := pose_get(s, record.desc.pose); p != nil && p.blas != 0 {batch_blas = p.blas}
 		}
-		rows[k] = {
-			words = record.words, first = at, custom = first + hw.slot, blas = rhi.accel_id(d, batch_blas),
-			mask_flags = tlas_mask_flags(hw.mask, hw.tested, s.meshes[record.desc.mesh].tested), anchor = {offset.x, offset.y, offset.z, 0},
+		row := Gpu_Tlas_Batch{
+			words = record.words, first = at, custom = first + hw.slot,
+			blas = rhi.accel_id(d, batch_blas),
+			mask_flags = tlas_mask_flags(hw.mask, hw.tested, s.meshes[record.desc.mesh].tested),
+			anchor = {offset.x, offset.y, offset.z, 0},
 			basis = batch_basis_rows(&record.desc),
 		}
+		same = tlas_member_same(members, scene + k, {at, row.custom, row.blas, row.mask_flags}) && same
+		rows[k] = row
 		at += record.count
 	}
 	params := Tlas_Batches_Params{jobs = u32(len(rows)), first = u32(scene), total = u32(s.batch.hw_count)}
@@ -1476,7 +1499,7 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 	set_params(cmd, &params)
 	batch_groups := groups(u32(s.batch.hw_count), 64)
 	rhi.cmd_dispatch(cmd, min(batch_groups, rhi.TLAS_DISPATCH_X), (batch_groups + rhi.TLAS_DISPATCH_X - 1) / rhi.TLAS_DISPATCH_X)
-	return total
+	return total, same
 }
 
 // What a batch is, as whoever goes through the batches reads it.

@@ -103,6 +103,7 @@ Mtl_Accel :: struct {
 	built:           bool,        // a build was recorded; tracing an unbuilt structure is undefined
 	// TLAS: the instance descriptors its builds translate, kept and grown to the count asked.
 	native:          Buffer,
+	tlas_history:    Tlas_History,
 	native_room:     u32,
 	block:           i32, // the heap of the arena it lives in + 1
 	offset, size:    u64, // its range of that heap
@@ -246,6 +247,7 @@ Device :: struct {
 	samplers:       Pool(^MTL.SamplerState),
 	pipelines:      Grow_Pool(Mtl_Pipeline),
 	shaders:        Grow_Pool(Mtl_Shader),
+	blas_revision:  u64, // changes when the TLAS translation table changes
 	accels:         Pool(Mtl_Accel),
 	heaps:          Pool(Mtl_Heap),
 	immediate:      Command_List,

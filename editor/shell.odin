@@ -85,6 +85,7 @@ Layout :: struct {
     left_width:f32,  // of the left panel, as its edge was dragged
     profiler_budget:Profiler_Budget, // the frame time the Profiler marks frames against
     profiler_tab:Profiler_Tab,       // of its breakdown
+    profiler_shares:bool,            // its zones in shares of the frame instead of ms
 }
 
 LAYOUT_DEFAULT :: Layout{left_open=true,right_open=true,library_tab=.Content,previous_library_tab=.Content}

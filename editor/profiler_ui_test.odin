@@ -239,6 +239,48 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
 }
 
 @(test)
+a_row_says_its_share_of_the_frame_in_its_tip :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    p.shown=sample_of(p,1,16,4,2)
+    a:=profiler_zone_index(p,"a",2,{})
+    p.shown.zone_total[a]=4
+    p.whole_ms=p.shown.frame_ms // nothing ignored (profiler_ignored_read)
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the frame")
+    testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0")
+    // No frame to share: the times alone.
+    p.shown.frame_ms,p.whole_ms=0,0
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the frame")
+}
+
+// What is ignored shows apart in the panel and leaves its own time out of
+// the frame the shares divide, as profile.summary does.
+@(test)
+what_is_ignored_leaves_the_shares_of_the_panel_too :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    g:=Editor_Ui{layout=LAYOUT_DEFAULT}
+    s:=Session{gui=&g,profiler=p}
+    p.shown=sample_of(p,1,16,4,2)
+    a:=profiler_zone_index(p,"a",2,{})
+    p.zones[a].part=PROFILER_PART_EDITOR
+    p.shown.zone_total[a]=4
+    p.shown.part_ms[PROFILER_PART_EDITOR]=5
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
+    testing.expect_value(t,profiler_time_text(p,true,2),"12.5%")
+    testing.expect_value(t,profiler_time_text(p,false,2),"2.00")
+
+    // a leaves its own 2 ms, editor the 1 ms a does not take of it.
+    testing.expect(t,profile_ignore(&s.profiles,"a",true) && profile_ignore(&s.profiles,"editor",true))
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==13 && p.zone_ignored[a] && p.part_ignored[PROFILER_PART_EDITOR])
+    testing.expect_value(t,profiler_zone_text(p,a),"a (ignored in totals): self 2.00 ms, 15.4%; total 4.00 ms, 30.8% of the frame less what is ignored")
+    testing.expect_value(t,profiler_part_text(p,PROFILER_PART_EDITOR),"editor: 5.00 ms, 38.5% of the frame less what is ignored")
+    s.profiles.ignored_count=0
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
+}
+
+@(test)
 the_gpu_passes_group_by_what_their_names_start_with :: proc(t:^testing.T) {
     Case :: struct {name:string,category:Profiler_Category}
     cases:=[]Case{
@@ -832,6 +874,10 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
         }
         testing.expectf(t,sum<=shown.part_ms[PROFILER_PART_GAME]+1e-3,"frame %d: the rows of game sum to %v of its %v",index,sum,shown.part_ms[PROFILER_PART_GAME])
         testing.expect(t,len(work)==3 && work[0]=="physics.step" && work[1]=="solve" && work[2]=="ai.step")
+        // A filter lists the rows whose names hold it, whatever their case, in the same order.
+        listed=profiler_zone_order(p,PROFILER_PART_GAME,&order,".STEP")
+        testing.expect(t,listed==2 && profiler_zone_name(&p.zones[order[0]])=="physics.step" && profiler_zone_name(&p.zones[order[1]])=="ai.step")
+        testing.expect_value(t,profiler_zone_order(p,PROFILER_PART_GAME,&order,"nothing"),0)
         // The bar: its parts sum to the frame, and the wait for jobs is none of the game's work.
         parts:=profiler_frame_parts(shown)
         total:f32

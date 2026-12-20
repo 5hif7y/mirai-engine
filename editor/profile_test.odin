@@ -456,6 +456,60 @@ the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) 
     testing.expect(t,count>16)
 }
 
+// What is ignored leaves its own time out of the frame the shares divide and
+// out of the lists, and every answer says what it left out.
+@(test)
+what_is_ignored_leaves_its_own_time_out_of_the_totals :: proc(t:^testing.T) {
+    s:Session
+    defer for &c in s.profiles.captures {profile_capture_free(&c)}
+    before,after:=&s.profiles.captures[0],&s.profiles.captures[1]
+    if !testing.expect(t,capture_fixture(before,1,12)) {return}
+    if !testing.expect(t,capture_fixture(after,2,4)) {return}
+    plain:=profile_summary(before,8)
+    testing.expect_value(t,len(plain.ignored),0)
+    testing.expect_value(t,plain.zones[0].share,profile_ms(7/f64(plain.frame.mean_ms)))
+
+    testing.expect(t,profile_ignore(&s.profiles,"pacing",true) && profile_ignore(&s.profiles,"b",true))
+    names:=profile_ignored_names(&s.profiles)
+    summary:=profile_summary(before,8,ignored=names)
+    for z in summary.zones {testing.expectf(t,z.name!="b","b is ignored, yet listed")}
+    for part in summary.parts {testing.expectf(t,part.name!="pacing","pacing is ignored, yet listed")}
+    testing.expect(t,len(summary.ignored)==2 && summary.ignored[0].name=="pacing" && summary.ignored[0].mean_ms==2 && summary.ignored[1].name=="b" && summary.ignored[1].mean_ms==1)
+    // The frame itself is what it took: only the shares leave them out.
+    testing.expect_value(t,summary.frame.mean_ms,plain.frame.mean_ms)
+    whole:=f64(plain.frame.mean_ms)-3
+    a:=summary.zones[0]
+    testing.expect(t,a.name=="a" && a.share==profile_ms(7/whole) && a.total_share==profile_ms(8/whole))
+
+    detail,error:=profile_zone_detail(before,"a","",1,names)
+    testing.expect(t,error=="" && !detail.ignored && detail.share==a.share && detail.total_share==a.total_share)
+    detail,error=profile_zone_detail(before,"b","",1,names)
+    testing.expect(t,error=="" && detail.ignored)
+
+    x,y:=profile_digest(before),profile_digest(after)
+    result:=profile_compare(&x,&y,8,names)
+    for z in result.zones {testing.expectf(t,z.name!="b","b is ignored, yet compared")}
+    testing.expect(t,len(result.ignored)==2 && result.zones[0].name=="a")
+
+    // Taken back, b counts again; a name past the panel's cut is the name it cuts.
+    testing.expect(t,profile_ignore(&s.profiles,"b",false) && !profile_is_ignored(&s.profiles,"b") && profile_is_ignored(&s.profiles,"pacing"))
+    long:="a_zone_whose_name_runs_past_what_the_panel_keeps_of_it"
+    testing.expect(t,profile_ignore(&s.profiles,long,true) && profile_is_ignored(&s.profiles,long[:PROFILER_NAME]) && s.profiles.ignored_count==2)
+    // At most PROFILE_IGNORED at once, and the one past them is refused.
+    names_buffer:[PROFILE_IGNORED][4]u8
+    for i in 0..<PROFILE_IGNORED-2 {
+        names_buffer[i]={'z',u8('a'+i/26),u8('a'+i%26),'x'}
+        testing.expect(t,profile_ignore(&s.profiles,string(names_buffer[i][:]),true))
+    }
+    testing.expect(t,!profile_ignore(&s.profiles,"one more",true) && s.profiles.ignored_count==PROFILE_IGNORED)
+
+    // The method: clear takes all back, include needs a name.
+    params:=Api_Profile_Ignore_Params{clear=true}
+    copy(params.name[:],"editor")
+    profile_answer_expect(t,&s,api_profile_ignore,&params,Api_Profile_Ignore_Params,Api_Profile_Ignore)
+    testing.expect(t,s.profiles.ignored_count==1 && profile_is_ignored(&s.profiles,"editor"))
+}
+
 // A pass keeps the commands it recorded: a frame answers the sum of its
 // passes, and the summary and the panel the most a frame recorded in each.
 @(test)
@@ -1671,4 +1725,32 @@ the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
     testing.expect(t,string(third.text[:third.length])=="add eax, 0x1" && third.offset==8 && third.piece==0 && third.line==12)
     profiler_instructions_take(p,{},2,"No sample of capture 1 stopped in \"f\"")
     testing.expect(t,p.instruction_count==0 && string(p.instruction_error[:p.instruction_error_length])=="No sample of capture 1 stopped in \"f\"","why it gave none replaces them")
+}
+
+// profile.ignore leaves its zones out of the levels of profile.zone and of the
+// call graph: what an ignored zone holds hangs from the zone around it.
+@(test)
+the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    ignored:=[]string{"a"}
+    deep,error:=profile_zone_detail(&c,"editor","main",2,ignored)
+    testing.expect_value(t,error,"")
+    testing.expect_value(t,deep.left_out,1)
+    names:=make([dynamic]string,context.temp_allocator)
+    for child in deep.children {
+        append(&names,child.name)
+        if child.name=="job" {testing.expect(t,child.parent=="editor" && child.depth==2,"the job inside a hangs from editor")}
+    }
+    has_a:=false
+    for name in names {has_a||=name=="a"}
+    testing.expectf(t,len(deep.children)==2 && !has_a,"children: %v",names[:])
+    job,_:=profile_zone_detail(&c,"job","main",3,ignored)
+    testing.expect(t,job.left_out==1 && len(job.parents)==1 && job.parents[0].name=="editor" && job.parents[0].depth==2)
+    b:=strings.builder_make(context.temp_allocator)
+    nodes,left_out:=profile_dot_ignoring(&c,strings.to_writer(&b),ignored)
+    text:=strings.to_string(b)
+    testing.expect(t,nodes==5 && left_out==1,"editor, b, job, pacing and the job of the worker")
+    testing.expectf(t,strings.count(text," -> ")==2 && strings.contains(text,"less 1 zones left out (profile.ignore)"),"editor to b and to job:\n%s",text)
 }

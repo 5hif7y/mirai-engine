@@ -317,7 +317,8 @@ _sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {
 }
 
 // The procedures of the ELF file of each module, by address: what
-// sampler_symbol names, from .symtab, or .dynsym when the file was stripped.
+// sampler_symbol names, from .symtab, or .dynsym when the file was stripped;
+// and the lines of its code, from .debug_line, when it has them.
 Elf_Symbol :: struct {
     address,size:uintptr,
     name:string,
@@ -326,6 +327,7 @@ Elf_Symbols :: struct {
     base,lo,hi:uintptr,
     module:string,
     symbols:[]Elf_Symbol, // by address
+    lines:Dwarf_Lines,
     file:[]u8,            // the names point into it
     path:string,          // read the first time an address falls in the module
     read:bool,
@@ -354,8 +356,9 @@ _sampler_symbols_open :: proc() -> bool {
 
 _sampler_symbols_close :: proc() {
     context.allocator=runtime.heap_allocator()
-    for table in sampler_symbol_tables {
+    for &table in sampler_symbol_tables {
         delete(table.symbols)
+        dwarf_lines_destroy(&table.lines)
         delete(table.file)
         delete(table.module)
         delete(table.path)
@@ -411,6 +414,10 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
             if file,error:=os.read_entire_file_from_path(table.path,runtime.heap_allocator());error==nil {
                 table.file=file
                 table.symbols=elf_symbols(file,table.base,runtime.heap_allocator())
+                if section:=elf_section(file,".debug_line");section!=nil {
+                    table.lines,_=dwarf_lines_read({line=section,line_str=elf_section(file,".debug_line_str"),str=elf_section(file,".debug_str"),
+                        info=elf_section(file,".debug_info"),abbrev=elf_section(file,".debug_abbrev")})
+                }
             }
         }
         // The last procedure that starts at or before at, if at is inside it.
@@ -421,6 +428,9 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
             s:=table.symbols[i-1]
             if at<s.address+max(s.size,1) {
                 symbol.name=strings.clone(s.name,allocator)
+                if file,line,found:=dwarf_line_of(&table.lines,u64(at-table.base));found {
+                    symbol.file,symbol.line=strings.clone(file,allocator),line
+                }
                 return symbol,true
             }
         }

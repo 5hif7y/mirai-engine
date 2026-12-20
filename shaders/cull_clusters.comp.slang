@@ -14,6 +14,7 @@
 // stands for the others. Blended clusters are the glass passes'. A cluster
 // of a material with a Surface program turns on the resolve of that program.
 #include "cut.slang"
+#include "visibility.slang"
 #include "cull_common.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
@@ -23,8 +24,8 @@
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint2> cluster_candidates : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 // The visible clusters of both phases as the cull lists them: the instance,
 // the cluster as a word of the index pool, its raster bin and depth bucket
-// (cull_listed_word) and the Surface program its pixels are resolved by (0:
-// its row).
+// (cull_listed_word) and the program and row properties for the resolve
+// (visible_program_word).
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint4> listed : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 // The pages of streamed meshes the cut asks for: the first word counts them,
 // the second the requests that found no entry, and from PAGE_REQUEST_FIRST a
@@ -112,7 +113,9 @@ uint4 cluster_pixels(float3 low, float3 high, bool boxed) {
 void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low, float3 high, bool boxed) {
     uint phase = min(params.phase, 1u);
     Instance inst = scene_instance(index);
-    Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
+    uint row = material_of(inst, cluster_material(mesh, c));
+    uint given = material_given(inst.material_values, row);
+    Material m = material_row_at(row, inst.material_values, given);
     uint base = phase == 0u ? 0u : min(cull_state[CULL_LISTED], params.visible_capacity);
     uint first = 0u;
     uint listing = WaveActiveCountBits(true);
@@ -131,7 +134,8 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
         bucket = depth_bucket(low, high);
         InterlockedAdd(depth_buckets[cull_depth_word(phase, bin & RASTER_BIN_TWO_SIDED, bucket)], 1u);
     }
-    listed[base + slot] = uint4(index, mesh_cluster_word(mesh, ordinal), cull_listed_word(bin, bucket), program);
+    uint word = visible_program_word(program, m, inst.material_values, given);
+    listed[base + slot] = uint4(index, mesh_cluster_word(mesh, ordinal), cull_listed_word(bin, bucket), word);
     for (uint b = 0u; b < RASTER_BINS; b++) {
         uint binned = WaveActiveCountBits(bin == b);
         if (WaveIsFirstLane() && binned != 0u) InterlockedAdd(cull_state[CULL_BIN_COUNTS + phase * RASTER_BINS + b], binned);

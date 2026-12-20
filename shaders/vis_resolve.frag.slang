@@ -68,6 +68,7 @@ RWTexture2D<uint4> resolve_layers : register(MIRAI_REGISTER(u, SLOT_PASS9), spac
 // gradients of its inputs.
 struct Resolve_Point {
     Raster_Input input;
+    uint given;
     float4 uv_gradients;  // of uv0: xy along x, zw along y
     float4 uv1_gradients;
     float3 world_dx, world_dy;
@@ -75,15 +76,14 @@ struct Resolve_Point {
 };
 
 // The point of the triangle `id` names at a pixel, with its instance, decoded
-// once (scene_instance), and its row as the instance shows it. The places of
+// once (scene_instance), and the address of its row override. The places of
 // the corners come first and give the weights of the point and of the next
 // pixels along x and y; then each corner adds what it has by those weights,
 // so what is held at once is a point and not three corners.
-Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Material m) {
+Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];
     inst = scene_instance(entry.instance);
-    m = material_row(entry.material, inst.material_values);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);
     Cluster_Block block = visible_block(mesh, cluster, entry);
@@ -92,7 +92,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     if (instance_batched(entry.instance)) gbuffer_cluster_moved(k, visible_moved[e * 2u], visible_moved[e * 2u + 1u]);
 #endif
     uint first = visibility_triangle(id) * 3u;
-    bool tangents = material_tangents(m);
+    bool tangents = (entry.program & VISIBLE_TANGENTS) != 0u;
     Gbuffer_Corner corners[3];
     float4 clip[3];
     [unroll] for (uint c = 0u; c < 3u; c++) {
@@ -106,6 +106,8 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     float3 wx = visibility_barycentrics(edges, pixel + float2(1.0, 0.0));
     float3 wy = visibility_barycentrics(edges, pixel + float2(0.0, 1.0));
     Resolve_Point s;
+    uint offset = entry.program >> VISIBLE_OVERRIDE_SHIFT;
+    s.given = offset == 0u ? 0u : inst.material_values + offset;
     s.input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
     s.world_dx = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - s.input.in_world;
     s.world_dy = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - s.input.in_world;
@@ -149,7 +151,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     // A two-sided card may carry the normal of the plant it represents.
     // When it points more along the card than out of it, crossing its horizon
     // must not turn the whole plant upside down. Use the plane before sway.
-    if (m.two_sided != 0u) {
+    if ((entry.program & VISIBLE_TWO_SIDED) != 0u) {
         float3 face = cross(corners[1].rest - corners[0].rest, corners[2].rest - corners[0].rest);
         float along = dot(normal, face);
         if (2.0 * along * along < dot(face, face) * dot(normal, normal)) s.input.in_flags |= RASTER_FLAG_TANGENTIAL;
@@ -256,8 +258,7 @@ Stage_Output main(float4 pixel : SV_Position) {
     // four): nothing is built, nor read through an id that names none.
     if (id == 0u) return (Stage_Output)0;
     Instance inst;
-    Material m;
-    Resolve_Point s = resolve_point(id, pixel.xy, inst, m);
+    Resolve_Point s = resolve_point(id, pixel.xy, inst);
 
     // What each neighbor shows, against what this triangle says it shows.
     uint2 odd = uint2(pixel.xy) & 1u;
@@ -283,6 +284,7 @@ Stage_Output main(float4 pixel : SV_Position) {
     // Once, or, where the quad evaluates again, once a triangle of its pixels,
     // each pixel keeping the round of its own: the material is inlined once.
     Stage_Output output = (Stage_Output)0;
+    Material m = material_row_at(material, inst.material_values, s.given);
     uint pending = own, built = id;
     texture_feedback_quiet = helper;
     for (uint round = 0u; round < 4u; round++) {
@@ -293,7 +295,8 @@ Stage_Output main(float4 pixel : SV_Position) {
             texture_feedback_quiet = pending != leader;
             // A triangle already built is not built again.
             if (leader != built) {
-                s = resolve_point(leader, pixel.xy, inst, m);
+                s = resolve_point(leader, pixel.xy, inst);
+                m = material_row_at(s.input.in_material, inst.material_values, s.given);
                 built = leader;
             }
             steady = bool2(true, true);

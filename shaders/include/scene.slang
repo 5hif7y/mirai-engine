@@ -641,14 +641,16 @@ float material_values_fade(uint block) {
 #endif
 }
 // A row as an instance shows it: its own of it, and the fade of a blended one.
-Material material_row(uint row, uint block) {
-    uint at = material_given(block, row);
+Material material_row_at(uint row, uint block, uint at) {
     Material m;
     if (at == 0u) m = material_row(row);
     else m = material_words<Material, MATERIAL_WORDS>(at);
     m.row = row;
     if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
     return m;
+}
+Material material_row(uint row, uint block) {
+    return material_row_at(row, block, material_given(block, row));
 }
 #if defined(MIRAI_BATCHES) && defined(MIRAI_PROGRAM_VERTEX)
 // The parameters of a row as an instance block shows it that the function

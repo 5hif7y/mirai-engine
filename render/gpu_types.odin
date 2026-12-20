@@ -496,6 +496,7 @@ Gpu_Draw :: struct {
 #assert(size_of(Gpu_Draw) == 16)
 
 // An entry of the visible list (Visible_Cluster of visibility.slang).
+// program holds visible_program_word in a view and the level in a sun map.
 Gpu_Visible_Cluster :: struct {
 	instance, cluster_word, program, material: u32,
 	vertices, triangles, page_word: u32,

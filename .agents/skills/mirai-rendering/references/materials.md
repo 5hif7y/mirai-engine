@@ -211,7 +211,9 @@ No engine stage evaluates a Surface program except `//! per surface program` sta
 
 - **Raster (`program_graphics`):** `vis_resolve.frag` resolves once per visible program at program
   depth (dual UVs via `mirai_uv0` evaluate once/pixel; plain `ddx` programs re-evaluate
-  discontinuous quads). Glass, translucents, overlays, and blended highlights bind per program.
+  discontinuous quads). The cluster cull packs the program id, tangent and sidedness decisions
+  and instance row offset into `visible_program_word`. Decode the id before indexing program
+  tables. Glass, translucents, overlays, and blended highlights bind per program.
 - **Rays (`points.odin`, `include/points.slang`):** Hits enqueue material points via `points_take`;
   `points.comp` buckets per program, `surface_points__<Program>.comp` writes packed results, and
   `points_resume` continues (`POINTS_MAX` overflow falls back to material row).

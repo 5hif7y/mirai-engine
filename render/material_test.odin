@@ -2098,6 +2098,31 @@ material_slots_instance_palette_preserves_triangle_partition_and_geometry :: pro
     testing.expect(t,fixture_frame(&f, {camera = OVERHEAD}),r.error)
     a=read_albedo(t,&f,OVERHEAD,at(0));b=read_albedo(t,&f,OVERHEAD,at(SLOTS-1))
     testing.expectf(t,a[0]>150 && a[0]<220 && a[2]<10 && b[2]>150 && b[2]<220 && b[0]<10,"Its tint, in the pool with its slots, multiplies both: %v, %v",a,b)
+    // Two instance rows after the slot palette. The resolve needs their different
+    // offsets even though every cluster has the same program depth.
+    rough,smooth:=red,blue
+    rough.roughness=0.7
+    smooth.roughness=0.25
+    instance_material_values_hold(r,&wide.material_values,1,red,rough)
+    instance_material_values_hold(r,&wide.material_values,3,blue,smooth)
+    scene_given(r,{wide},nil,{},{})
+    testing.expect(t,fixture_frame(&f, {camera = OVERHEAD}),r.error)
+    for k in ([2]int{0,SLOTS-1}) {
+        got:=read_normal(t,&f,OVERHEAD,at(k)).w
+        want:=rough.roughness if k==0 else smooth.roughness
+        testing.expectf(t,abs(got-want)<0.01,"slot %d: roughness %v, want %v",k,got,want)
+    }
+    rhi.device_wait_idle(f.device)
+    state:[1]Gpu_Cull_State
+    if !testing.expect(t,rhi.buffer_read_slice(f.device,r.scene.cull_state_buffer,0,state[:])) {return}
+    count:=min(state[0].listed[0]+state[0].listed[1],r.scene.cull_capacity[.Visible])
+    entries:=make([]Gpu_Visible_Cluster,count,context.temp_allocator)
+    if !testing.expect(t,count>0 && rhi.buffer_read_slice(f.device,r.scene.visible_buffer,0,entries)) {return}
+    for entry in entries {
+        offset:=u32(INSTANCE_VALUES_HEADER+SLOTS)+u32(entry.material==3)*INSTANCE_ROW_WORDS
+        testing.expect_value(t,entry.program>>18,offset)
+        testing.expect_value(t,entry.program&0xffff,u32(0))
+    }
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 

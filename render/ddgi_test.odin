@@ -333,3 +333,42 @@ probe_changes_keep_only_lamp_paths_the_motion_can_affect :: proc(t: ^testing.T) 
 		}
 	}
 }
+
+@(test)
+global_relighting_keeps_geometry_in_the_probe_change_history :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	r.settings.local_shadows = true
+	s, h := &r.scene, &r.probe_hits
+	if !testing.expect(t, scene_light_update(r, 0, {
+		position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30, range = 14, indirect = 1,
+	})) {return}
+	s.changes, s.occluders = {}, {}
+	occluder_changed(s, 1, {-1, -1, -1}, {1, 1, 1}, true)
+	occluder_changed(s, 2, {-2, -2, -2}, {2, 2, 2}, false, true)
+	scene_changed_seen(s, {3, 3, 3}, {4, 4, 4}, 1)
+	scene_changed_near(s, {0, 3, 0}, 14)
+
+	// Two slots remain. Only the moving caster and the other changed surface need them.
+	h.listed_count = len(h.listed) - 2
+	for &change in h.listed[:h.listed_count] {change = {kind = abi.PROBE_CHANGE_SEEN, stamp = 1}}
+	r.ddgi.lit_everywhere = 2
+	seen, lit := probe_changes_list(r, &s.changes, &s.occluders, 2)
+	testing.expect(t, seen && lit)
+	testing.expect_value(t, h.lost, u32(0))
+	testing.expect_value(t, h.listed_count, len(h.listed))
+	testing.expect_value(t, h.listed[0].kind, u32(abi.PROBE_CHANGE_CASTER))
+	testing.expect_value(t, h.listed[1].kind, u32(abi.PROBE_CHANGE_SEEN))
+	testing.expect_value(t, h.listed[1].stamp, u32(2))
+	testing.expect_value(t, h.listed[2].stamp, u32(1))
+
+	// The next update must still check local light paths.
+	seen, lit = probe_changes_list(r, &s.changes, &s.occluders, 3)
+	testing.expect(t, seen && lit)
+	testing.expect_value(t, h.lost, u32(1))
+	testing.expect_value(t, h.listed[5].stamp, u32(3))
+	testing.expect_value(t, h.listed[6].stamp, u32(2))
+}

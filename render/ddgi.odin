@@ -307,9 +307,12 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 		count^ += 1
 		return true
 	}
+	// A global relight covers every older hit. Keep only changes that can move
+	// the hit itself, so redundant light paths cannot evict geometry history.
+	relit := r.ddgi.lit_everywhere == stamp
 	seen, lit = true, true
 	for box in moved.boxes[:moved.count] {
-		if !box.probes_see && !box.medium {continue}
+		if !box.probes_see && (!box.medium || relit) {continue}
 		kind := u32(abi.PROBE_CHANGE_CASTER if box.probes_see else abi.PROBE_CHANGE_MEDIUM)
 		seen &&= add(&fresh, &count, {low = box.low, high = box.high, kind = kind, stamp = stamp})
 	}
@@ -326,12 +329,14 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 	if !seen {return false, false}
 	boxes := count
 	for sphere, i in changes.spheres[:changes.count] {
+		if relit {break}
 		low, high := changes.boxes[i][0].xyz, changes.boxes[i][1].xyz
-		if !changes.all && !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {
+		if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {
 			lit &&= add(&fresh, &count, {kind = abi.PROBE_CHANGE_LIGHT, stamp = stamp, light = sphere})
 		}
 	}
 	shadows: for box in moved.boxes[:moved.count] {
+		if relit {break}
 		if !box.probes_see && !box.medium {continue}
 		for light, i in s.lights {
 			// A shadowless lamp still sees changes in the medium along its path.

@@ -97,7 +97,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
     Gbuffer_Corner corners[3];
     float4 clip[3];
     [unroll] for (uint c = 0u; c < 3u; c++) {
-        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c, tangents);
+        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c, tangents, true);
         clip[c] = view_clip(corners[c].world);
     }
     Visibility_Edges edges = visibility_edges(clip[0], clip[1], clip[2]);
@@ -135,7 +135,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
         // with the color of that corner, which a hook may read as a number of
         // its own (the corner of a billboard), not one blended across the
         // triangle. Once a corner, and only while something moves.
-        if (!k.still) before += gbuffer_corner_world_previous(inst, mesh, cluster, block, k, p) * w[c];
+        if (!k.still) before += gbuffer_corner_world_previous(inst, k, p) * w[c];
     }
     uint2 surface = corners[0].v.surface;
     s.input.in_normal = normal;

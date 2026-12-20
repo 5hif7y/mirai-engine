@@ -1412,6 +1412,17 @@ material_program_moves_the_vertices_the_camera_the_rays_and_the_motion_see :: pr
 	frames(t, &f, above, 1)
 	still := target_at(t, &f, r.targets.motion, above, now)
 	testing.expectf(t, abs(still.x) < 0.01 && abs(still.y) < 0.01, "a piece that stopped draws no motion: %v", still)
+	// The vertex returns to its pivot while the instance moves 1.125 m.
+	// Together they move right 0.75 m across a view 2 * 5 * tan(30°) wide.
+	shift := placed(1, 1)
+	shift[0, 3] = 1.125
+	if !testing.expect(t, scene_move(r, {1}, {shift})) {return}
+	materials_update(r, {pieces_material(t, pieces, 1)}, {1})
+	frames(t, &f, above, 1)
+	both := target_at(t, &f, r.targets.motion, above, {1.125, 1, 0})
+	expected := -0.75 / (10 * math.tan(f32(math.PI / 6)))
+	testing.expectf(t, abs(both.x - expected) < 0.005 && abs(both.y) < 0.005,
+	                "motion with both the vertex and instance moving, got %v, expected %v along X", both, expected)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

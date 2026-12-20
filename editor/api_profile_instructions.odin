@@ -42,6 +42,12 @@ Api_Profile_Instructions :: struct {
     outside:int `mirai:"label=Of those, samples at addresses that are not the start of an instruction it decoded, or in code it found no unwind data for"`,
     truncated:bool `mirai:"optional,label=It has more than PROFILE_INSTRUCTIONS_MAX instructions: the rest are not listed"`,
     instructions:[]Api_Profile_Instruction,
+    lines:[]Api_Profile_Line `mirai:"optional,label=The lines of its source its samples stopped in, the most first: the samples of their instructions summed"`,
+}
+Api_Profile_Line :: struct {
+    line:int,
+    samples:int,
+    share:f32 `mirai:"label=samples over those of the function"`,
 }
 
 // The code of the function address is in, as it is in this process: its
@@ -146,10 +152,21 @@ profile_instructions_out :: proc(c:^Profile_Capture,function,zone,thread:string,
     } else {
         out.instructions=list[:]
     }
-    // Lines only of what is listed: DbgHelp takes microseconds an address.
-    for &instruction in out.instructions {
-        _,_,line,ok:=symbolize(pieces[instruction.piece].begin+uintptr(instruction.offset),false)
-        if ok {instruction.line=line}
+    // Lines only of what is listed, and of what has samples: DbgHelp takes
+    // microseconds an address. The lines sum the samples of their instructions.
+    line_of :: proc(symbolize:Profile_Symbolize,address:uintptr) -> int {
+        _,_,line,ok:=symbolize(address,false)
+        return line if ok else 0
     }
+    for &instruction in out.instructions {instruction.line=line_of(symbolize,pieces[instruction.piece].begin+uintptr(instruction.offset))}
+    by_line:=make(map[int]int)
+    for instruction in list {
+        if instruction.samples==0 {continue}
+        if line:=line_of(symbolize,pieces[instruction.piece].begin+uintptr(instruction.offset));line>0 {by_line[line]+=instruction.samples}
+    }
+    lines:=make([dynamic]Api_Profile_Line,0,len(by_line))
+    for line,samples in by_line {append(&lines,Api_Profile_Line{line,samples,profile_ms(f64(samples)/f64(out.samples))})}
+    slice.sort_by(lines[:],proc(a,b:Api_Profile_Line) -> bool {return a.samples!=b.samples?a.samples>b.samples:a.line<b.line})
+    out.lines=lines[:]
     return
 }

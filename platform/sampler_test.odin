@@ -1,6 +1,7 @@
 package platform
 
 import "base:intrinsics"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -122,4 +123,16 @@ sampling_busy_threads_of_every_kind_leaves_them_running :: proc(t:^testing.T) {
     // so the rounds slow down (docs/PLAN_PROFILE_SAMPLING.md); what holds is that none fails.
     testing.expectf(t,s.count>=100 && s.failed==0,"%d samples, %d failed in 2 s; per sample %d us stopped, %d bytes copied, %d us unwinding",s.count,s.failed,
         s.stopped_ns/1000/i64(max(s.count,1)),s.copied_bytes/i64(max(s.count,1)),s.unwind_ns/1000/i64(max(s.count,1)))
+}
+
+// DbgHelp finds the PDB beside a module only when its folder is on the path:
+// the folder of the program is.
+@(test)
+the_symbol_path_has_the_folder_of_the_program :: proc(t:^testing.T) {
+    when ODIN_OS==.Windows {
+        path:=string(sampler_symbol_path())
+        folder,error:=os.get_executable_directory(context.temp_allocator)
+        testing.expect(t,error==nil)
+        testing.expectf(t,strings.contains(strings.to_lower(path,context.temp_allocator),strings.to_lower(folder,context.temp_allocator)),"%q has %q",path,folder)
+    }
 }

@@ -5,6 +5,7 @@ package platform
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:thread"
 import "core:time"
 import win32 "core:sys/windows"
@@ -183,7 +184,34 @@ sampler_unwind :: proc(ctx:^win32.CONTEXT,stack:[]u8,copied:int,frames:[]uintptr
 
 _sampler_symbols_open :: proc() -> bool {
     win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
-    return bool(win32.SymInitialize(win32.GetCurrentProcess(),nil,true))
+    path:=sampler_symbol_path(context.temp_allocator)
+    return bool(win32.SymInitialize(win32.GetCurrentProcess(),path,true))
+}
+
+// The folders of the modules of this process, for DbgHelp to look for their
+// PDBs in: the path a module has of its PDB is where it was linked, a folder
+// the build moves the PDB out of, and DbgHelp looks beside a module only when
+// that folder is on its path.
+sampler_symbol_path :: proc(allocator:=context.temp_allocator) -> cstring {
+    modules:[1024]win32.HMODULE
+    needed:win32.DWORD
+    if !win32.EnumProcessModules(win32.GetCurrentProcess(),&modules[0],size_of(modules),&needed) {return nil}
+    count:=min(int(needed)/size_of(win32.HMODULE),len(modules))
+    folders:=make([dynamic]string,0,count,context.temp_allocator)
+    for module in modules[:count] {
+        name:[win32.MAX_PATH]u16
+        n:=int(win32.GetModuleFileNameW(module,&name[0],len(name)))
+        cut:=n
+        for cut>0 && name[cut-1]!='\\' && name[cut-1]!='/' {cut-=1}
+        if cut<=1 {continue}
+        folder,_:=win32.utf16_to_utf8(name[:cut-1],context.temp_allocator)
+        seen:=false
+        for f in folders {if f==folder {seen=true;break}}
+        if !seen {append(&folders,folder)}
+    }
+    if len(folders)==0 {return nil}
+    joined,_:=strings.join(folders[:],";",context.temp_allocator)
+    return strings.clone_to_cstring(joined,allocator)
 }
 
 _sampler_symbols_close :: proc() {win32.SymCleanup(win32.GetCurrentProcess())}

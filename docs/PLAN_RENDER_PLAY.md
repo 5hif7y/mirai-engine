@@ -67,16 +67,16 @@ of the runs, so a faster build contributes more frames. Times are in millisecond
 | Device, tail | Revision | Frames | FPS | GPU mean | Wall p95 | Wall p99 | Wall over 16.67 | Longest burst |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | M4, 600 s | 05d19a7e0 | 22,543 | 37.57 | 26.52 | 30.56 | 33.16 | 22,528 | 4,254 |
-| M4, 600 s | bdca00791 | 37,734 | 62.89 | 15.90 | 18.15 | 20.92 | 8,871 | 170 |
+| M4, 600 s | 8199fad60 | 37,324 | 62.21 | 16.07 | 18.44 | 20.82 | 9,470 | 140 |
 | RTX 3070, 180 s | 05d19a7e0 | 38,036 | 211.31 | 4.72 | 5.28 | 5.46 | 0 | 0 |
-| RTX 3070, 180 s | bdca00791 | 53,728 | 298.49 | 3.33 | 3.65 | 3.80 | 0 | 0 |
+| RTX 3070, 180 s | 8199fad60 | 54,106 | 300.59 | 3.31 | 3.62 | 3.77 | 0 | 0 |
 
-At bdca00791 the M4 ran 43,800 measured draws in 684.32 s. The last 600 s missed
-the 15 ms GPU goal in 29,114 frames. One-second macmon samples on the two M4 runs
-averaged 1,055 and 1,033 MHz, 73.4 and 73.1 °C and over 99.8% GPU activity. Two long
+At 8199fad60 the M4 ran 43,800 measured draws in 703.36 s. The last 600 s missed
+the 15 ms GPU goal in 30,718 frames. One-second macmon samples on the two M4 runs
+averaged 1,055 and 1,024 MHz, 73.4 and 73.5 °C and over 99.8% GPU activity. Two long
 wall intervals in the M4 base coincide with gaps in the sampling log. All wall intervals
 remain in the results. The headless test measures throughput. It cannot show display cadence.
-At the faster checkpoint 23.51% of M4 draws still exceeded the 60 Hz interval, even though
+At the faster checkpoint 25.37% of M4 draws still exceeded the 60 Hz interval, even though
 the ten-minute average was above 60 FPS. The simulation ran at 60 Hz.
 
 A Vulkan check compared the 20 demo views to c19aa65cf at 67%. At 0ce735912 with
@@ -132,6 +132,78 @@ Eight demo views on Vulkan passed against ae2101496 at 67%, including main_vitra
 raft_under, raft_waterline, raft_dry_room and raft_swell. All nine Hadal scenarios
 and the scene check passed. This comparison isolates the three changes since ae2101496.
 It does not resolve the earlier differences against c19aa65cf.
+
+## Matched fixed views in Hadal
+
+Three pairs of 300 frames each use the same render settings as the pilot. The editor
+runs headless at a fixed camera. Dive looks from (6, 20, −2) at (0, 17, −2). Surface looks
+from (5, 29, −12) at (0, 24, −15). Both use 67.03606 degrees of vertical field of view.
+The base is 05d19a7e0 with the whole-frame timer on Metal. The comparison uses 77d7d8954
+on Metal and 0ce735912 with the serial Metal cleanup on Vulkan. Compare within a device.
+
+| Device, view | Base GPU means (ms) | New GPU means (ms) | Median GPU | Glass markers | Fog markers | Caustics marker |
+|---|---|---|---|---|---|---|
+| M4, dive | 16.275, 19.031, 18.199 | 11.261, 12.586, 18.814 | 18.199 → 12.586 | 1.669 → 1.234 | 2.144 → 1.498 | 0.803 → 0.142 |
+| M4, surface | 21.937, 25.851, 31.41 | 14.806, 16.683, 22.581 | 25.851 → 16.683 | 8.268 → 4.992 | 1.795 → 1.221 | 0.849 → 0.137 |
+| RTX 3070, dive | 3.964, 3.964, 3.984 | 3.1, 3.062, 3.073 | 3.964 → 3.073 | 0.293 → 0.258 | 0.631 → 0.505 | 0.132 → 0.064 |
+| RTX 3070, surface | 5.235, 5.228, 5.262 | 4.017, 3.922, 4.48 | 5.235 → 4.017 | 1.33 → 1.063 | 0.531 → 0.471 | 0.132 → 0.064 |
+
+The last three columns are medians of independent per-pass captures, in ms. Glass includes
+the passes named glass, including the scene copy, and fog includes all fog passes. Water
+contributes to glass. Do not add the marker totals to the whole-frame timings. All M4
+captures apart from the first base dive reported Fair. The third M4 dive was slower on
+the newer build. The surface result on M4 still exceeds 16.67 ms in two of three runs.
+
+## Ray geometry, sunlight and texture sampling on the moving route
+
+The earlier bdca00791 run averaged 62.89 FPS and 15.90 ms of GPU time over the
+last ten minutes. Its GPU averaged 1,033 MHz. Of 37,734 intervals, 8,871 were late.
+The 8199fad60 result is close and slightly slower. The three focused tests below
+do not establish a speedup for the group.
+
+On 8199fad60 after 120 s, 8,831 GPU frames exceeded 16.67 ms. Multiplying a frame time
+by the mean GPU frequency over the corresponding second gives a rough work estimate.
+At a fixed 1,045 MHz, the median frequency in that period, that model gives 4,331 late
+frames, p95 of 16.94 ms and p99 of 17.51 ms. At 928 MHz, the tenth percentile, p95 is
+19.08 ms and p99 is 19.71 ms. That would require about 13% less work for p95 to meet
+16.67 ms. These estimates cannot separate changes within a second or predict a paced
+window with GPU idle time. No clock or thermal setting was changed.
+
+With an unchanged native acceleration structure table, a mesh can switch between
+two already built ray detail levels without changing the set of active instances.
+The renderer passes the selected geometry to the GPU every time. It can now refit the
+top-level structure for the same ordered members. A GPU test alternates between two
+levels on a live instance and checks actual ray hits against a full rebuild.
+
+| Device | Full builds before and after | Mean TLAS marker (ms) | Mean whole GPU (ms) | Whole GPU frames above 16.67 ms |
+|---|---|---|---|---|
+| M4 | 990 → 126 of 6,348 | 0.222 → 0.126 | 15.369 → 15.426 | 544 → 707 of 4,968 |
+| RTX 3070 | 718 → 262 of 20,148 | 0.041 → 0.039 | 3.346 → 3.342 | 0 of 15,768 |
+
+The pairs alternate in groups of four blocks, each block lasting 144 draws. Build counts
+include marked frames. Whole-frame samples omit the markers and two neighbors on each side.
+The TLAS marker improved in 20 of 23 groups on M4. There was no clear whole-frame win.
+
+When the sun uses maps and no tile needs local shadow samples, the two spread passes
+leave the local term in place. In a four-way test with a separate experiment on moving
+vertices the median paired change in this marker was −0.022 ms on M4 (9 of 14 groups)
+and −0.006 ms on RTX (38 of 38). The M4 frame improved in only 7 groups. The vertex
+experiment showed no consistent benefit across the two devices and was omitted.
+
+In the pilot, one of 161 textures asked for mip feedback. Its source had just one level.
+A source with no finer or coarser level can use the quiet material shader every frame.
+A single resident mip of a larger chain still needs feedback. The GPU fixture checks both
+cases, removal with reads in flight, capture, and reuse of the same handle.
+
+A separate 13-group Metal comparison on 8199fad60 switched between recording for all 161
+slots and none. Mean resolve went from 1.434 to 1.304 ms and GPU time from 11.708 to
+11.458 ms across 2,808 whole frames per arm. Nine groups favored skipping the work.
+The GPU averaged 1,394 MHz during this short test. Use the long run for sustained speed.
+
+At 8199fad60 the eight Vulkan views above passed against bdca00791 at 67%. The runner
+repeated control after a cost outlier. The scene and all nine gameplay scenarios passed.
+Both backends passed 15 tests of geometry and batches, the direct tile comparison,
+seven texture feedback tests and eight host texture tests under validation.
 
 ## Measurements of work skipped in the pilot and the meadow
 

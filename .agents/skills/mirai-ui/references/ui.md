@@ -215,7 +215,7 @@ without fading during editing. Transform uses a narrower label column for its th
 `graph(ctx, id, width, height, ^Graph, ^Graph_View)` (`graph.odin`) draws nodes and arrows that
 the pointer pans, zooms and selects. It returns `Graph_Event` (`clicked`, `double`, `right` as
 node+1). The caller keeps `Graph.nodes`/`edges` (strings live until the frame ends) and the view.
-It calls `graph_changed` when they change and `graph_fit` to show everything again.
+It calls `graph_changed` when they change and `graph_fit` to show all of it, however small.
 `Graph_View.layout` (`graph_layout.odin`):
 
 - `Horizontal`/`Vertical`: layers by longest path, as Graphviz dot. With `focus` (node+1) they

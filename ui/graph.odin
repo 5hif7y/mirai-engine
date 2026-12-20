@@ -75,6 +75,7 @@ Graph_View :: struct {
     press,last:[2]f32,
     dragging:bool,
     moved:bool,      // the pointer panned or zoomed it since it was laid out: Free no longer fits it
+    whole:bool,      // the next fit shows all of it, however small: graph_fit asked
 }
 
 Graph_Event :: struct {
@@ -86,7 +87,7 @@ Graph_Event :: struct {
 GRAPH_DRAG :: f32(4)       // a press that moves farther is a drag, not a click
 GRAPH_ZOOM_MIN :: f32(0.05)
 GRAPH_ZOOM_MAX :: f32(4)
-GRAPH_READABLE :: f32(0.6) // the first view of a big graph zooms out no further, centered
+GRAPH_READABLE :: f32(0.8) // the first view of a big graph zooms out no further
 GRAPH_PAD :: f32(8)        // inside a node, around its text
 GRAPH_BAND :: f32(4)
 GRAPH_NODE_WIDE :: f32(300) // a longer label ends in an ellipsis
@@ -96,8 +97,8 @@ GRAPH_EASE :: f32(14)      // of the move of a node to its place, per second
 // Once the nodes or the edges change: they are measured and laid out again.
 graph_changed :: proc(v:^Graph_View) {v.arranged=false;v.hover=0;v.held=0}
 
-// A view that fits the graph again the next time it is drawn.
-graph_fit :: proc(v:^Graph_View) {v.scale=0;v.moved=false}
+// A view that shows the whole graph the next time it is drawn.
+graph_fit :: proc(v:^Graph_View) {v.scale,v.moved,v.whole=0,false,true}
 
 // The graph in an area: lays it out when it changed, runs a step of Free,
 // answers the pointer and adds what draws it. g and v are read when the frame
@@ -216,7 +217,10 @@ graph_hit :: proc(g:^Graph,v:^Graph_View,rect:Rect,p:[2]f32) -> int {
 
 @(private)
 graph_input :: proc(ctx:^Context,id:Id,g:^Graph,v:^Graph_View,rect:Rect,it:Interaction) -> (event:Graph_Event) {
-    if v.scale<=0 {graph_view_fit(g,v,rect,v.layout!=.Free)}
+    if v.scale<=0 {
+        graph_view_fit(g,v,rect,v.layout!=.Free && !v.whole)
+        v.whole=false
+    }
     // While Free spreads out the first time, the view follows to show all of it.
     if v.layout==.Free && v.heat>0 && !v.moved {graph_view_fit(g,v,rect,false)}
     at:=ctx.pointer
@@ -285,7 +289,7 @@ graph_tone :: proc "contextless" (ctx:^Context,name:string,fallback:Color) -> Co
 @(private)
 graph_draw :: proc(ctx:^Context,r:Rect,g:^Graph,v:^Graph_View) {
     if g==nil || v==nil {return}
-    if v.scale<=0 {graph_view_fit(g,v,r,true)}
+    if v.scale<=0 {graph_view_fit(g,v,r,v.layout!=.Free && !v.whole)}
     field:=graph_tone(ctx,"field",{38,40,46,255})
     draw_rounded(ctx,r,4,color_alpha(field,140))
     clip_push(ctx,r)

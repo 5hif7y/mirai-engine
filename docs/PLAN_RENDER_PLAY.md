@@ -39,7 +39,54 @@ Different sessions and revisions. Surface on M4 was Fair. No original active Pla
 Never add estimated savings across views or nested passes. A marker includes adjacent work.
 Metal timestamps can split encoders. Use frame totals and compare against repeat noise.
 
-## Next decisions
+## Paired gameplay checkpoint, December 20
+
+Compare c19aa65cf plus the frame timer (05d19a7e0) with 036949ead. Both Metal
+checkouts also use the non-overlapping frame clock of 3b63777f8. Each arm has three
+360-frame captures at Medium, TAA, hardware rays and fixed 965×603 into 1440×900. The
+headless dev editor advances Play at the same ticks, starting at 513 in the moored cabin
+and 980 at the helm. M4 reported Fair throughout. The three pilot GPU means in the base
+span 24.58 to 29.37 ms. Thermal state alone does not guarantee the same clock frequency.
+
+GPU, CPU, elapsed and p95 are medians across runs in ms, from whole-frame profiling.
+Late counts sum elapsed intervals over 16.667 ms out of 1,080. They describe throughput.
+No display timing is available headless. Per-pass profiling changes scheduling on Metal.
+
+| Scene | GPU | CPU | Elapsed | p95 | Late |
+|---|---:|---:|---:|---:|---:|
+| M4 cabin | 21.64 → 13.22 | 5.40 → 4.24 | 21.52 → 13.14 | 23.97 → 14.21 | 1074 → 21 |
+| M4 helm | 28.93 → 16.24 | 6.45 → 5.11 | 28.77 → 16.15 | 31.86 → 16.86 | 1073 → 256 |
+| M4 helm, lamps off | 26.83 → 16.75 | 7.13 → 5.83 | 26.56 → 16.66 | 30.51 → 17.83 | 1072 → 426 |
+| RTX 3070 helm | 5.50 → 3.67 | 3.78 → 3.64 | 5.48 → 3.75 | 5.85 → 4.05 | 0 → 0 |
+
+- The cabin and helm do different work. The pilot still misses the 15 ms GPU goal.
+  Keep section 8 conditional. The sampled 62-lamp pilot had a longest list of 12, and
+  lights off did not eliminate the shortfall. Exact short lists avoid stochastic artifacts.
+- Frustum and layer tests now select material capabilities separately per view and batch.
+  Off-camera rows can still be prewarmed. Occluded rows inside the frustum can still affect
+  the choice. The mask of a nested view may need the wider parent attachment.
+- The common visible paint case needs only base color and mask maps. The corresponding
+  specialization reduced median resolve from 1.94 to 1.37 ms on M4 and 0.227 to 0.189 ms
+  on RTX in a separate experiment. Opaque programs omit the standard fallback.
+- Blended deformers with no ray consumers no longer maintain acceleration structures.
+  Consecutive compatible hardware instance sets refit the TLAS. The M4 TLAS marker fell
+  from 0.757 to 0.137 ms, the RTX marker from 0.180 to 0.039 ms. Incompatible sets rebuild.
+- Controlled tests of one flat sheet saved 0.55 ms on M4. The predicate did not hold in
+  any of the 30 normal samples. Keep the general peel for overlapping, moving surfaces.
+  The combined light and transmission shader took longer than separate dispatches.
+- In the moving pilot none of 256 consecutive sun-level pairs matched entirely. Identical
+  texels in most far tiles cannot justify reusing the full atlas. In a still meadow 64
+  level pairs matched on M4 and none on RTX. Neither result establishes a tile-cache gain.
+- Refracted light now lands at each receiver depth. In 120 consecutive water captures,
+  frame-to-frame brightness RMS on the test field fell from 0.432 to 0.177 and the share
+  changing by more than 0.5 fell from 21.64% to 2.05%. The RMS change on the rendered
+  post fell from 5.76 to 3.18 code values. This measures temporal variation in one shot.
+
+Measurements use separate samples for the frame, individual changes and images. Their
+deltas cannot be added. Raw summaries are under bin/p3. Earlier baselines below describe
+the revision and timing path in use at that point.
+
+## Original decisions and baselines
 
 The integrated pilot at 21.092 ms needs 4.43 ms to fit a frame and 6.09 ms for the GPU
 budget. Even removing all 5.719 ms of shade would leave 15.373 ms at unchanged other costs.

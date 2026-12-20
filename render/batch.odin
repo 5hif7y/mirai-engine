@@ -1376,7 +1376,7 @@ bits :: #force_inline proc "contextless" (v: u32) -> f32 {return transmute(f32)v
 // The box of a reference of the software TLAS: an instance, or past them a batch drawn.
 @(private)
 tlas_item :: proc "contextless" (s: ^Scene_State, ref: u32) -> ^mm.Aabb {
-	index := int(ref &~ TLAS_REF_GLASS)
+	index := int(ref)
 	if index < len(s.tlas_items) {return &s.tlas_items[index]}
 	return &s.batch.boxes[index - len(s.instances)]
 }

@@ -102,9 +102,6 @@ bool trace_step() {
     return true;
 }
 
-// The classes of instances a ray can meet. Those whose every material is
-// blended are a class apart, so a ray that goes through glass never visits
-// them (RAY_SOLID, RAY_GLASS and RAY_SMALL, the mask of an instance).
 // The solid instances a ray meets: every one, or, in the passes of the probe
 // volume (MIRAI_TRACE_PROBES), all but the small ones.
 #ifdef MIRAI_TRACE_PROBES
@@ -166,8 +163,6 @@ Hit trace_ray_impl(float3 origin, float3 direction, float t_min, float t_max, bo
 [[vk::binding(SLOT_BLAS_NODES, 0)]] StructuredBuffer<Bvh_Node> blas_nodes : register(MIRAI_REGISTER(t, SLOT_BLAS_NODES), space0);
 [[vk::binding(SLOT_BLAS_TRIANGLES, 0)]] StructuredBuffer<Bvh_Triangle> blas_triangles : register(MIRAI_REGISTER(t, SLOT_BLAS_TRIANGLES), space0);
 [[vk::binding(SLOT_TLAS_NODES, 0)]] StructuredBuffer<Bvh_Node> tlas_nodes : register(MIRAI_REGISTER(t, SLOT_TLAS_NODES), space0);
-// An instance index; TLAS_REF_GLASS marks the RAY_GLASS class, so a ray that
-// goes through glass leaves the instance without reading it.
 [[vk::binding(SLOT_TLAS_REFS, 0)]] StructuredBuffer<uint> tlas_refs : register(MIRAI_REGISTER(t, SLOT_TLAS_REFS), space0);
 
 // Slab test returning the entry distance, or FLT_MAX on a miss.
@@ -357,26 +352,19 @@ Hit trace_ray_impl(float3 origin, float3 direction, float t_min, float t_max, bo
     uint node_index = 0u;
     Bvh_Node root = tlas_nodes[0];
     if (ray_box(origin, inv_dir, root.bounds_min, root.bounds_max, t_min, t_max) == FLT_MAX) { hit.t = -1.0; return hit; }
-    // What rules a reference out: the glass bit for a ray that does not meet
-    // glass, its absence for one that meets nothing else.
-    uint unseen = (classes & RAY_GLASS) != 0u ? 0u : TLAS_REF_GLASS;
-    uint wanted = (classes & RAY_SOLID) != 0u ? 0u : TLAS_REF_GLASS;
     while (trace_step()) {
         Bvh_Node node = tlas_nodes[node_index];
         if (node.count > 0u) {
             for (uint i = 0u; i < node.count && trace_step(); i++) {
-                uint ref = tlas_refs[node.left_first + i];
-                if ((ref & unseen) != 0u || (~ref & wanted) != 0u) continue;
-                uint instance_index = ref & ~TLAS_REF_GLASS;
+                uint instance_index = tlas_refs[node.left_first + i];
                 // A reference past the instances is a batch, which has a tree of its own.
                 if (instance_batched(instance_index)) {
                     if (trace_batch(instance_index - frame.instance_count, origin, direction, t_min, hit, any_hit, blend, classes) && any_hit) return hit;
                     continue;
                 }
                 Instance inst = instances[instance_index];
-                if ((inst.meta.w & INSTANCE_FLAG_HIDDEN) != 0u) continue;
-                // Its class, as render.ray_class gives it: one of glass the reference let in.
-                bool unshadowed = (inst.meta.x & INSTANCE_UNSHADOWED) != 0u && (ref & TLAS_REF_GLASS) == 0u;
+                if ((inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED)) != 0u) continue;
+                bool unshadowed = (inst.meta.x & INSTANCE_UNSHADOWED) != 0u;
                 if (unshadowed ? (classes & RAY_UNSHADOWED) == 0u : ((inst.meta.w & INSTANCE_FLAG_SMALL) != 0u && (classes & RAY_SMALL) == 0u)) continue;
                 // The object-space direction is not renormalized, so t stays in
                 // world units across instances.

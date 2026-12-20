@@ -194,9 +194,7 @@ GPU_NONE :: max(u32)
 // Gpu_Mesh.rays: 0 is level 0.
 INSTANCE_MESH_MASK :: abi.INSTANCE_MESH_MASK
 INSTANCE_RAY_SHIFT :: abi.INSTANCE_RAY_SHIFT
-// meta.x bit 26: the instance casts no shadow (Instance_Desc.shadowless). It
-// is of the RAY_UNSHADOWED class, or RAY_GLASS if all glass, which no shadow
-// ray meets, and no map of the shadows draws it.
+// meta.x bit 26: the instance casts no shadow by ray or map (Instance_Desc.shadowless).
 INSTANCE_UNSHADOWED :: abi.INSTANCE_UNSHADOWED
 INSTANCE_FLAG_GLASS :: abi.INSTANCE_FLAG_GLASS
 // meta.x bit 28: a slot of the instance is a decal: it is in the decals of
@@ -226,7 +224,7 @@ INSTANCE_FLAG_ALPHA_TESTED :: abi.INSTANCE_FLAG_ALPHA_TESTED
 // The instance tint replaces vertex colors for every material consumer.
 INSTANCE_FLAG_UNIFORM_COLOR :: abi.INSTANCE_FLAG_UNIFORM_COLOR
 // Every material of the instance is blended or a decal: it has nothing for
-// the G-buffer, casts no shadow and belongs to the RAY_GLASS class.
+// the G-buffer and no scene ray meets it.
 INSTANCE_FLAG_BLENDED :: abi.INSTANCE_FLAG_BLENDED
 
 // Some of the triangles of the instance are blended: seeing it turns on the
@@ -253,12 +251,9 @@ highlight_drawn :: proc "contextless" (flags: u32) -> bool {
 
 // Classes of instances for rays, the mask of the instance in a native TLAS.
 RAY_SOLID :: abi.RAY_SOLID
-RAY_GLASS :: abi.RAY_GLASS
 RAY_SMALL :: abi.RAY_SMALL // the solid instances of INSTANCE_FLAG_SMALL
 RAY_SHADOW_ONLY :: abi.RAY_SHADOW_ONLY // the instances of a batch that casts shadows and that other rays do not see
 RAY_UNSHADOWED :: abi.RAY_UNSHADOWED // what rays see and casts no shadow: the instances of a batch without Casts_Shadow, and those of INSTANCE_UNSHADOWED
-// Set in the reference of a RAY_GLASS instance in the software TLAS.
-TLAS_REF_GLASS :: abi.TLAS_REF_GLASS
 
 // A cut of a mesh rays trace: the root of its tree and its first triangle
 // (Gpu_Bvh_Triangle) by software; with hardware, where the clusters and

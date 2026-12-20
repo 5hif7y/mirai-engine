@@ -2013,12 +2013,13 @@ pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
 	s := &r.scene
 	if !(p.dirty || p.behind || p.retrace) || mesh_pending(s, u32(p.source)) {return false}
 	distance, scale := max(f32), f32(0)
-	met := false
+	met, solid := false, false
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		inst := s.instances[index]
 		// Rays meet no hidden instance.
 		if inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED) != 0 {continue}
 		met = true
+		solid ||= inst.meta.w & INSTANCE_FLAG_BLENDED == 0
 		low, high := inst.bounds_min.xyz, inst.bounds_max.xyz
 		for eye in eyes {distance = min(distance, linalg.length(eye - linalg.clamp(eye, low, high)))}
 		for k in 0 ..< 3 {scale = max(scale, linalg.length(Vec3{inst.world[0][k], inst.world[1][k], inst.world[2][k]}))}
@@ -2026,6 +2027,15 @@ pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
 	if !met {return false}
 	// Rays meet a sway as it was when what else it reads last changed.
 	if p.sways {return p.retrace}
+	// Fully blended surfaces need fresh raster bounds but no ray geometry. A batch
+	// can share the vertices without appearing in the list of individual users.
+	if !solid && !p.has_skin {
+		for &row in s.batch.rows {
+			if row.pose_slot == p.header_word {return true}
+		}
+		p.behind, p.retrace = true, false
+		return false
+	}
 	if p.retrace || p.has_external || p.displaced_owned || p.moves || !p.has_skin || p.binding == nil || len(p.traced) != int(p.joint_count) {return true}
 	if len(eyes) == 0 {return true}
 	moved: f32

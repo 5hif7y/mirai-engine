@@ -242,6 +242,18 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 		job, queued = pose_bounds_job(q, 0)
 		testing.expectf(t, q.dirty && queued && job.rest == 0 && pose_traced(r, q, {eye}), "frame %d: a deformed pose is measured and traced", frame)
 	}
+	inst := &s.instances[q.first_instance]
+	inst.meta.w |= INSTANCE_FLAG_BLENDED
+	q.retrace = true
+	testing.expect(t, !pose_traced(r, q, {eye}) && q.behind && !q.retrace)
+	pose_settled(q)
+	_, queued = pose_bounds_job(q, 0)
+	testing.expect(t, !queued && !pose_traced(r, q, {eye}))
+	append(&s.batch.rows, Gpu_Instance{pose_slot = q.header_word})
+	testing.expect(t, pose_traced(r, q, {eye}), "a batch shares the deformed vertices")
+	pop(&s.batch.rows)
+	inst.meta.w &~= INSTANCE_FLAG_BLENDED
+	testing.expect(t, pose_traced(r, q, {eye}), "a solid needs them even without another move")
 	testing.expect(t, pose_remove(r, deformed))
 }
 

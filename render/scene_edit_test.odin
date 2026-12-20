@@ -333,12 +333,18 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
     scene_given(r,{original,Instance_Desc{object_id=2,mesh=handle,transform=Mat4(1),tint={0,1,0}}},nil,{},{})
     kept:=r.scene.instances[0]
     r.scene.instances_dirty=false
+    tlas_settle(&r.scene)
+    r.scene.tlas_nodes_dirty,r.scene.tlas_refs_dirty=false,false
+    testing.expect(t,r.scene.hw_instances[1].mask_flags&255!=0)
     replacement:=Instance_Desc{object_id=2,copy_owner=1,mesh=handle,transform=Mat4(1),material=2,tint={0,0,1}}
     r.scene.changes={}
     testing.expect(t,scene_update(r,1,{replacement}))
     testing.expect(t,!r.scene.changes.all && r.scene.changes.count==1,"the light changes around the instance before, not everywhere: the rays of the probes go through the glass it is after")
     testing.expect_value(t,r.scene.instances[0],kept)
     testing.expect(t,!r.scene.instances_dirty && r.scene.instances[1].meta.w&INSTANCE_FLAG_TRANSLUCENT!=0)
+    tlas_settle(&r.scene)
+    testing.expect(t,r.scene.hw_instances[1].mask_flags&255==0,"no scene ray meets an all-blended instance")
+    testing.expect(t,!r.scene.tlas_refs_dirty && !r.scene.tlas_nodes_dirty,"the same boxes keep the software tree")
     testing.expect_value(t,len(r.scene.translucent),1)
     testing.expect_value(t,r.scene.overlay_count,1)
     testing.expect(t,scene_update(r,2,{original}))

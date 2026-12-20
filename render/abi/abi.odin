@@ -206,11 +206,9 @@ POSED_BOUNDS_CONE       :: 2
 
 // The classes of instances for rays.
 RAY_SOLID       :: 1
-RAY_GLASS       :: 2
 RAY_SMALL       :: 4
 RAY_SHADOW_ONLY :: 8
 RAY_UNSHADOWED  :: 16
-TLAS_REF_GLASS  :: u32(1) << 31
 
 // Local lights and their tree.
 GPU_LIGHT_POINT            :: -2.0

@@ -351,7 +351,7 @@ LODs arrive prebuilt from import
 
 ### Glass in rays
 
-`trace_visible` skips `RAY_GLASS`. An ordinary pane casts no shadow. The water plugin can
+Scene rays skip fully blended instances. An ordinary pane casts no shadow. The water plugin can
 attenuate light over the known path of a ray with a `medium` hook. A textured light can
 project a colored image.
 

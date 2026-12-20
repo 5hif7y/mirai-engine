@@ -4368,7 +4368,7 @@ tlas_exact :: proc(s: ^Scene_State, node: int) -> (bmin, bmax: Vec3, ok: bool) {
 	ok = true
 	if n.count > 0 {
 		for ref in s.tlas_refs[n.left_first:][:n.count] {
-			item := s.tlas_items[ref &~ TLAS_REF_GLASS]
+			item := s.tlas_items[ref]
 			for axis in 0 ..< 3 {bmin[axis], bmax[axis] = min(bmin[axis], item.min[axis]), max(bmax[axis], item.max[axis])}
 		}
 	} else {

@@ -512,7 +512,6 @@ Scene_State :: struct {
 	tlas_stale:           bool,         // instances came or went: the tree is built again before the frame uploads it (tlas_settle)
 	tlas_moved:           bool,         // boxes changed: the tree is refit before the frame uploads it
 	ray_builds:           Ray_Builds,   // of the frame so far, which update_stats takes
-	tlas_classify:        bool,         // what rays see of instances changed: their references are classified again
 	instance_capacity:    int,
 	candidate_capacity:   int, // of the candidates: one per instance and per slot of a batch, then one per group of slots
 	tlas_node_capacity:   int,
@@ -1071,7 +1070,6 @@ instances_classify :: proc(s: ^Scene_State) {
 		}
 	}
 	overlay_count_update(s)
-	tlas_refs_classify(s)
 }
 
 @(private)
@@ -1153,17 +1151,6 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 	}
 	for &inst in s.instances {record_instance(s, &inst)}
 	for &inst in s.batch.rows {record_instance(s, &inst)}
-}
-
-// Marks the references of the instances that are glass for rays.
-@(private = "file")
-tlas_refs_classify :: proc(s: ^Scene_State) {
-	if s.tlas_off || s.tlas_node_count == 0 {return}
-	for &ref in s.tlas_refs {
-		index := ref &~ TLAS_REF_GLASS
-		if int(index) >= len(s.instances) {continue}
-		ref = index | (TLAS_REF_GLASS if s.instances[index].meta.w & INSTANCE_FLAG_BLENDED != 0 else 0)
-	}
 }
 
 // What the materials of an instance make of how it is traced and drawn.
@@ -1319,8 +1306,7 @@ instance_tlas_flags :: proc "contextless" (s: ^Scene_State, inst: Gpu_Instance) 
 
 @(private = "file")
 ray_class :: proc "contextless" (mesh_word, flags: u32) -> u8 {
-	if flags & INSTANCE_FLAG_HIDDEN != 0 || mesh_word & INSTANCE_VIEWMODEL != 0 {return 0}
-	if flags & INSTANCE_FLAG_BLENDED != 0 {return RAY_GLASS}
+	if flags & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED) != 0 || mesh_word & INSTANCE_VIEWMODEL != 0 {return 0}
 	if mesh_word & INSTANCE_UNSHADOWED != 0 {return RAY_UNSHADOWED}
 	return RAY_SMALL if flags & INSTANCE_FLAG_SMALL != 0 else RAY_SOLID
 }
@@ -1928,7 +1914,7 @@ TLAS_EMPTY :: Gpu_Bvh_Node{bounds_min = {1, 1, 1}, bounds_max = {-1, -1, -1}}
 
 TLAS_REFIT_SLACK :: 1.5 // how much worse than when it was built a refit tree may get before it is built again
 
-// The tree of the instances, their references classified, from tlas_items,
+// The tree of the instances from tlas_items,
 // and of the batches drawn that rays meet, from their boxes: a reference past
 // the instances names such a batch (tlas_item), whose own tree trace.slang walks.
 @(private)
@@ -1937,7 +1923,7 @@ tlas_build :: proc(s: ^Scene_State) {
 		s.tlas_stale = true
 		return
 	}
-	s.tlas_stale, s.tlas_moved, s.tlas_classify = false, false, false
+	s.tlas_stale, s.tlas_moved = false, false
 	items := s.tlas_items[:]
 	batches := s.batch.built && s.batch.built_instances == len(s.instances) && len(s.batch.traced) > 0
 	// The instances of the viewmodels are in no ray structure (viewmodel.odin).
@@ -1974,7 +1960,6 @@ tlas_build :: proc(s: ^Scene_State) {
 		s.tlas_stale, s.tlas_cost = true, 0
 		return
 	}
-	tlas_refs_classify(s)
 	s.tlas_cost = tlas_refit(s)
 }
 
@@ -2169,27 +2154,20 @@ bounds_settle :: proc(s: ^Scene_State) {
 	}
 }
 
-// The tree of the instances once a frame, whatever the updates before it
-// were: built again when instances came or went, else classified and refit
-// as their boxes and what rays see of them changed. Each update alone would
-// walk every instance.
+// Rebuild the tree when instances come or go, refit when boxes move.
+// Software rays read visibility from each instance, independent of its box.
 @(private)
 tlas_settle :: proc(s: ^Scene_State) {
 	// Instances that came, went, moved or were hidden by scene_update: the box of the scene follows.
 	if s.bounds_stale {bounds_settle(s)}
 	if s.tlas_off {
-		s.tlas_classify, s.tlas_moved = false, false
+		s.tlas_moved = false
 		return
 	}
 	if s.tlas_stale {
 		tlas_build(s)
 		s.tlas_nodes_dirty, s.tlas_refs_dirty = true, true
 		return
-	}
-	if s.tlas_classify {
-		s.tlas_classify = false
-		tlas_refs_classify(s)
-		s.tlas_nodes_dirty, s.tlas_refs_dirty = true, true
 	}
 	if s.tlas_moved {
 		s.tlas_moved = false
@@ -2783,7 +2761,6 @@ scene_update :: proc(r:^Renderer,first:u32,instances:[]Instance_Desc,truncate:bo
     if len(s.instances)!=old {
         s.tlas_stale,s.instances_dirty,s.bounds_stale,s.active_programs_dirty=true,true,true,true
     } else {
-        s.tlas_classify||=classification
         s.tlas_moved||=spatial
         s.bounds_stale||=classification || spatial
     }

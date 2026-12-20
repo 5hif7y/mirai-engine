@@ -485,7 +485,7 @@ the_tree_of_a_traced_batch_is_built_for_rays_traced_by_software_alone :: proc(t:
 		if len(s.instances) + len(s.batch.traced) == 0 {return s.tlas_nodes[0].bounds_min.x > s.tlas_nodes[0].bounds_max.x}
 		seen := 0
 		for ref in s.tlas_refs {
-			index := int(ref &~ TLAS_REF_GLASS)
+			index := int(ref)
 			if index >= len(s.instances) && !slice.contains(s.batch.traced[:], u32(index - len(s.instances))) {return false}
 			seen += 1
 		}

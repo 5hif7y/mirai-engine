@@ -254,11 +254,9 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"POSED_BOUNDS_CONE",abi.POSED_BOUNDS_CONE)
 
     u(&b,"RAY_SOLID",abi.RAY_SOLID)
-    u(&b,"RAY_GLASS",abi.RAY_GLASS)
     u(&b,"RAY_SMALL",abi.RAY_SMALL)
     u(&b,"RAY_SHADOW_ONLY",abi.RAY_SHADOW_ONLY)
     u(&b,"RAY_UNSHADOWED",abi.RAY_UNSHADOWED)
-    u(&b,"TLAS_REF_GLASS",abi.TLAS_REF_GLASS)
     u(&b,"TLAS_ALPHA_TESTED",rhi.TLAS_ALPHA_TESTED)
     u(&b,"TLAS_ALPHA_GEOMETRY",rhi.TLAS_ALPHA_GEOMETRY)
     u(&b,"TLAS_TABLE_HEADER",rhi.TLAS_TABLE_HEADER)

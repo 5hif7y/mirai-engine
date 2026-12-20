@@ -101,10 +101,10 @@ CONDITIONS :: [16]string{"o","no","b","ae","e","ne","be","a","s","ns","p","np","
 vex_name :: proc(mnemonic:string,allocator:mem.Allocator) -> (name:string,error:mem.Allocator_Error) {
     b:=strings.builder_make(allocator) or_return
     rest:=mnemonic
-    for name in strings.split_iterator(&rest,"|") {
+    for part in strings.split_iterator(&rest,"|") {
         if strings.builder_len(b)>0 {strings.write_byte(&b,'|')}
         strings.write_byte(&b,'v')
-        strings.write_string(&b,name)
+        strings.write_string(&b,part)
     }
     return strings.to_string(b),nil
 }

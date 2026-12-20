@@ -318,6 +318,9 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect_value(t,jobs.samples,2)
     workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
     testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    // Ignored (profile.ignore), a function on top leaves the count with its samples, and the list.
+    ignoring,_:=profile_samples_out(&c,"","",16,symbolize,[]string{"hot"})
+    testing.expect(t,ignoring.samples==2 && ignoring.ignored_samples==2 && find(ignoring,"hot").name=="" && find(ignoring,"job_fn").self==2 && find(ignoring,"job_fn").share==profile_ms(1))
     _,error=profile_samples_out(&c,"nope","",16,symbolize)
     testing.expect(t,error!="")
     one,_:=profile_samples_out(&c,"","",1,symbolize)

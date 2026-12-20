@@ -65,7 +65,7 @@ Api_Profile_Zone_Params :: struct {
     depth:int `mirai:"optional,min=1,max=8,label=Levels of the zones around and inside it; 1: those right around and right inside"`,
 }
 Api_Profile_Ignore_Params :: struct {
-    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or with include to take back; empty: only answers what is left out"`,
+    name:[PROFILER_NAME]u8 `mirai:"optional,text,label=A zone or a part of the main thread to leave out of the totals (its own time), or a sampled function to leave out of profile.samples; with include, to take back; empty: only answers what is left out"`,
     include:bool `mirai:"optional,label=Take name back into the totals"`,
     clear:bool `mirai:"optional,label=Take every name back into the totals"`,
 }

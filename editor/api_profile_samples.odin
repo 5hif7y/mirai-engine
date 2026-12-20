@@ -38,6 +38,8 @@ Api_Profile_Samples :: struct {
     stopped_us:f32 `mirai:"label=Per sample, the thread sampled stood still this long: what sampling costs it"`,
     unwind_us:f32 `mirai:"label=Per sample, unwinding its stack on the sampler's thread"`,
     functions:[]Api_Profile_Function `mirai:"label=By self, the most first"`,
+    ignored:[]string `mirai:"optional,label=Names profile.ignore leaves out: functions among them are not listed"`,
+    ignored_samples:int `mirai:"optional,label=Samples whose function on top is ignored: left out of samples and the shares"`,
 }
 
 // Names an address of a sample; returned: a return address. ok false: no symbol.
@@ -77,12 +79,16 @@ api_profile_samples :: proc(s:^Session,call:^api.Call) {
     symbols:platform.Sampler_Symbols
     context.user_ptr=profile_symbols_open(&symbols)
     defer platform.sampler_symbols_close(&symbols)
-    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize)
+    ignored:=profile_ignored_names(&s.profiles)
+    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize,ignored)
+    out.ignored=ignored
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Samples)^=out
 }
 
-profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbolize:Profile_Symbolize) -> (out:Api_Profile_Samples,error:string) {
+// ignored (profile.ignore): the samples whose function on top is one of them
+// leave the count and the shares, and those functions the list.
+profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbolize:Profile_Symbolize,ignored:[]string=nil) -> (out:Api_Profile_Samples,error:string) {
     context.allocator=context.temp_allocator
     inside,outside,problem:=profile_samples_inside(c,zone,thread)
     if problem!="" {return {},problem}
@@ -98,6 +104,11 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
     seen:[platform.SAMPLE_FRAMES]string
     for index in inside {
         sample:=&c.samples[index]
+        if len(ignored)>0 && len(sample.frames)>0 && profile_name_in(ignored,profile_symbol_name(&names,symbolize,sample.frames[0],false)) {
+            out.samples-=1
+            out.ignored_samples+=1
+            continue
+        }
         unique:=0
         for address,i in sample.frames {
             name:=profile_symbol_name(&names,symbolize,address,i>0)
@@ -118,6 +129,7 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
     period_ms:=f64(c.sample_period_us)/1000
     list:=make([dynamic]Api_Profile_Function)
     for name,count in counts {
+        if profile_name_in(ignored,name) {continue}
         f:=Api_Profile_Function{name=name,self=count.self,inclusive=count.inclusive,
             self_ms=profile_ms(f64(count.self)*period_ms/frames),inclusive_ms=profile_ms(f64(count.inclusive)*period_ms/frames),
             share=profile_ms(f64(count.self)/f64(max(out.samples,1)))}

@@ -4,7 +4,9 @@ package platform
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
 import "core:thread"
+import "core:time"
 import win32 "core:sys/windows"
 
 foreign import kernel32 "system:Kernel32.lib"
@@ -23,9 +25,10 @@ CONTEXT_INTEGER :: CONTEXT_AMD64|0x2 // the integer registers RtlVirtualUnwind r
 UNW_FLAG_NHANDLER :: 0
 TIMER_ALL_ACCESS :: 0x1F0003
 
-// Zeroes after the copied stack: an unwind that steps past the copy reads a
-// zero return address and ends, never memory past the buffer.
-SAMPLE_STACK_SLACK :: 64*1024
+// Zeroes after the copied stack: an unwind that steps past the copy, by the
+// size of a frame of a megabyte at most, reads a zero return address and ends,
+// never memory past the buffer.
+SAMPLE_STACK_SLACK :: 1024*1024
 
 // GetThreadContext wants its CONTEXT on 16 bytes.
 Aligned_Context :: struct #align(16) {using ctx:win32.CONTEXT}
@@ -34,10 +37,14 @@ Sampler_Native :: struct {
     handles:[SAMPLER_THREADS]win32.HANDLE,
     timer:win32.HANDLE,
     stack:[]u8, // SAMPLE_STACK_MAX+SAMPLE_STACK_SLACK, the copy of the stack sampled last
+    copied:int, // bytes of it that copy took
     worker:^thread.Thread,
 }
 
 _sampler_start :: proc(s:^Sampler) -> bool {
+    // The sampler outlives the call that starts it, which may run on a
+    // temporary allocator: its buffer and its thread are of the heap.
+    context.allocator=runtime.heap_allocator()
     n:=&s.native
     for t,i in s.threads {
         n.handles[i]=win32.OpenThread(win32.THREAD_SUSPEND_RESUME|win32.THREAD_GET_CONTEXT|win32.THREAD_QUERY_INFORMATION,false,win32.DWORD(t.os_id))
@@ -63,6 +70,7 @@ _sampler_start :: proc(s:^Sampler) -> bool {
 
 _sampler_stop :: proc(s:^Sampler) {
     if s.native.worker==nil {return}
+    context.allocator=runtime.heap_allocator()
     intrinsics.atomic_store(&s.stopping,true)
     thread.join(s.native.worker)
     thread.destroy(s.native.worker)
@@ -71,6 +79,7 @@ _sampler_stop :: proc(s:^Sampler) {
 }
 
 sampler_close :: proc(s:^Sampler) {
+    context.allocator=runtime.heap_allocator()
     n:=&s.native
     for &h in n.handles[:len(s.threads)] {
         if h!=nil {win32.CloseHandle(h)}
@@ -84,6 +93,8 @@ sampler_close :: proc(s:^Sampler) {
 sampler_run :: proc(data:rawptr) {
     s:=(^Sampler)(data)
     n:=&s.native
+    // The threads it samples may take every core: it runs before them, as briefly as it can.
+    win32.SetThreadPriority(win32.GetCurrentThread(),win32.THREAD_PRIORITY_TIME_CRITICAL)
     for !intrinsics.atomic_load(&s.stopping) {
         for t,i in s.threads {
             if s.count>=len(s.samples) {
@@ -112,6 +123,7 @@ sampler_run :: proc(data:rawptr) {
 sampler_take :: proc(s:^Sampler,h:win32.HANDLE,out:^Stack_Sample) -> bool {
     c:Aligned_Context
     c.ContextFlags=CONTEXT_CONTROL|CONTEXT_INTEGER
+    began:=time.tick_now()
     if win32.SuspendThread(h)==~win32.DWORD(0) {return false}
     got:=bool(win32.GetThreadContext(h,&c.ctx))
     out.clock=s.clock(s.clock_data)
@@ -125,9 +137,15 @@ sampler_take :: proc(s:^Sampler,h:win32.HANDLE,out:^Stack_Sample) -> bool {
         }
     }
     win32.ResumeThread(h)
+    s.stopped_ns+=time.duration_nanoseconds(time.tick_since(began))
+    s.copied_bytes+=i64(copied)
     if !got {return false}
-    runtime.mem_zero(&s.native.stack[copied],SAMPLE_STACK_SLACK)
+    // What a deeper copy before left past this one; past SAMPLE_STACK_MAX nothing is ever written.
+    if s.native.copied>copied {runtime.mem_zero(&s.native.stack[copied],s.native.copied-copied)}
+    s.native.copied=copied
+    unwinding:=time.tick_now()
     out.depth=u16(sampler_unwind(&c.ctx,s.native.stack,copied,out.frames[:]))
+    s.unwind_ns+=time.duration_nanoseconds(time.tick_since(unwinding))
     return true
 }
 
@@ -177,17 +195,26 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
     info:=cast(^win32.SYMBOL_INFOW)&data[0]
     info.SizeOfStruct=size_of(win32.SYMBOL_INFOW)
     info.MaxNameLen=255
-    if !win32.SymFromAddrW(process,at,nil,info) {return}
-    symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:info.NameLen],allocator)
+    // Without debug information DbgHelp names the nearest export, another
+    // procedure: as the crash handler, a name goes only with a line, else
+    // the module and the offset in it.
     line:win32.IMAGEHLP_LINEW64
     line.SizeOfStruct=size_of(line)
     displacement:win32.DWORD
-    if win32.SymGetLineFromAddrW64(process,at,&displacement,&line) {
+    if win32.SymGetLineFromAddrW64(process,at,&displacement,&line) && win32.SymFromAddrW(process,at,nil,info) {
+        symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:info.NameLen],allocator)
         file:=([^]u16)(line.FileName)
         length:=0
         for file[length]!=0 {length+=1}
         symbol.file,_=win32.utf16_to_utf8(file[:length],allocator)
         symbol.line=int(line.LineNumber)
+        return symbol,true
     }
+    module:win32.HMODULE
+    if !GetModuleHandleExW(MODULE_FROM_ADDRESS|MODULE_UNCHANGED_REFCOUNT,rawptr(uintptr(at)),&module) {return}
+    path:[260]u16
+    n:=win32.GetModuleFileNameW(module,&path[0],len(path))
+    name,_:=win32.utf16_to_utf8(crash_wide_base(path[:n]),context.temp_allocator)
+    symbol.name=fmt.aprintf("%s+0x%x",name,uintptr(at)-uintptr(module),allocator=allocator)
     return symbol,true
 }

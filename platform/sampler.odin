@@ -7,7 +7,7 @@ package platform
 
 SAMPLE_FRAMES :: 32          // of a sample, the innermost first
 SAMPLER_THREADS :: 64        // threads one sampler takes
-SAMPLE_STACK_MAX :: 256*1024 // bytes of used stack copied per sample; past them the outer frames are lost
+SAMPLE_STACK_MAX :: 1024*1024 // bytes of used stack copied per sample: a whole default stack, so every frame is in the copy
 
 Stack_Sample :: struct {
     clock:i64,  // of Sampler.clock, read while the thread was stopped
@@ -23,6 +23,7 @@ Sampler_Thread :: struct {
 
 Sampler_Clock :: #type proc "contextless" (data:rawptr) -> i64
 
+// threads and samples are read until sampler_stop returns: they outlive it.
 Sampler_Desc :: struct {
     threads:[]Sampler_Thread,
     period_us:int,           // between two rounds over the threads; 1000 when 0
@@ -36,6 +37,9 @@ Sampler :: struct {
     count:int,  // samples written
     lost:int,   // samples that found samples full
     failed:int, // stops that failed: the thread ended, or the system refused
+    stopped_ns:i64, // summed over the samples: the threads stood still this long
+    copied_bytes:i64,
+    unwind_ns:i64,  // summed: unwinding, after the threads ran again
     stopping:bool,
     native:Sampler_Native,
 }

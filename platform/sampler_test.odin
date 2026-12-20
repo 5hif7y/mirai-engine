@@ -1,6 +1,7 @@
 package platform
 
 import "base:intrinsics"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
@@ -62,11 +63,63 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
     }
     testing.expectf(t,found*10>=s.count*9,"sampler_test_spin in %d of %d samples, %d frames at most",found,s.count,deep)
     // The system's frames are named whether or not the test has its debug information.
-    if testing.expect(t,sampler_symbols_open()) {
+    if s.count>0 && testing.expect(t,sampler_symbols_open()) {
         defer sampler_symbols_close()
         sample:=&samples[s.count/2]
         outer,ok:=sampler_symbol(sample.frames[sample.depth-1],true)
-        testing.expectf(t,ok && outer.name=="RtlUserThreadStart","the outermost frame is %q",outer.name)
+        testing.expectf(t,ok && (outer.name=="RtlUserThreadStart" || strings.has_prefix(outer.name,"ntdll.dll+")),"the outermost frame is %q",outer.name)
     }
     testing.expect(t,!intrinsics.atomic_load(&spin.stop),"the sampled thread still runs")
+}
+
+// Threads that allocate, call the system and recurse while they are sampled
+// keep running, and the process with them.
+@(test)
+sampling_busy_threads_of_every_kind_leaves_them_running :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {return}
+    Busy :: struct {id:int,ready,stop:bool,kind:int,work:int}
+    // One of each kind: two take a core, two wait in the system, as a job system that keeps a core free.
+    busy:[4]Busy
+    workers:[4]^thread.Thread
+    deep :: proc(n:int) -> int {
+        buffer:[64]u8
+        buffer[n%64]=u8(n)
+        return n==0?int(buffer[0]):deep(n-1)+int(buffer[n%64])
+    }
+    for &b,i in busy {
+        b.kind=i
+        workers[i]=thread.create_and_start_with_data(&b,proc(data:rawptr) {
+            b:=(^Busy)(data)
+            intrinsics.atomic_store(&b.id,sync.current_thread_id())
+            intrinsics.atomic_store(&b.ready,true)
+            for !intrinsics.atomic_load(&b.stop) {
+                switch b.kind {
+                case 0: p:=new([4096]u8);p[0]=1;free(p)
+                case 1: thread.yield()
+                case 2: b.work+=deep(200)
+                case 3: time.sleep(50*time.Microsecond)
+                }
+                b.work+=1
+            }
+        })
+    }
+    defer for &b,i in busy {intrinsics.atomic_store(&b.stop,true);thread.join(workers[i]);thread.destroy(workers[i])}
+    threads:[4]Sampler_Thread
+    for &b,i in busy {
+        for !intrinsics.atomic_load(&b.ready) {thread.yield()}
+        threads[i]={os_id=intrinsics.atomic_load(&b.id),slot=i}
+    }
+    samples:=make([]Stack_Sample,20000)
+    defer delete(samples)
+    s:Sampler
+    if !testing.expect(t,sampler_start(&s,{threads=threads[:],period_us=1000,samples=samples,clock=sampler_test_clock})) {return}
+    before:=[4]int{}
+    for b,i in busy {before[i]=intrinsics.atomic_load(&busy[i].work)}
+    time.sleep(2*time.Second)
+    sampler_stop(&s)
+    for b,i in busy {testing.expectf(t,intrinsics.atomic_load(&busy[i].work)>before[i],"thread %d of kind %d stopped working",i,b.kind)}
+    // More busy threads than cores: a thread that waits for a core stops only once it gets one,
+    // so the rounds slow down (docs/PLAN_PROFILE_SAMPLING.md); what holds is that none fails.
+    testing.expectf(t,s.count>=100 && s.failed==0,"%d samples, %d failed in 2 s; per sample %d us stopped, %d bytes copied, %d us unwinding",s.count,s.failed,
+        s.stopped_ns/1000/i64(max(s.count,1)),s.copied_bytes/i64(max(s.count,1)),s.unwind_ns/1000/i64(max(s.count,1)))
 }

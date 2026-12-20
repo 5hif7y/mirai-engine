@@ -112,7 +112,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   the order of the code. A function the compiler split (a cold part moved away) comes in
   `pieces`, each instruction with its `piece` and `offset` in it. `outside` counts samples between
   instruction starts (none expected) or in code without unwind data. It refuses a capture begun
-  before a reload of the code, as `profile.samples` does. `lines` sums its samples by line of the source.
+  before a reload of the code, as `profile.samples` does. `lines` sums its samples by line of the
+  source.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

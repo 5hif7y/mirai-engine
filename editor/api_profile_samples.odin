@@ -74,7 +74,7 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
     context.allocator=context.temp_allocator
     if thread!="" && thread!="main" && thread!="workers" {return {},"thread is main or workers"}
     if c.sampling_failed {
-        return {},fmt.tprintf("Capture %d asked for samples, but the sampler could not start on this system (Linux: perf_event_open was refused, see /proc/sys/kernel/perf_event_paranoid; macOS: not supported yet)",c.id)
+        return {},fmt.tprintf("Capture %d asked for samples, but the sampler could not start on this system (Linux: perf_event_open was refused, see /proc/sys/kernel/perf_event_paranoid; macOS and ARM64: not supported yet)",c.id)
     }
     if !c.sampled {return {},fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
     out.id,out.lost,out.period_us=c.id,c.samples_lost,c.sample_period_us

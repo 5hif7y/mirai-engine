@@ -5,6 +5,10 @@ package platform
 // stack it uses, lets it run again and unwinds the copy. What it records is
 // addresses; naming them is the reader's (sampler_symbol).
 
+// Where a sampler runs: Windows and Linux on x86-64, whose registers and unwind
+// data it reads. Elsewhere (macOS, ARM64) sampler_start returns false.
+SAMPLER_SUPPORTED :: ODIN_OS==.Windows || (ODIN_OS==.Linux && ODIN_ARCH==.amd64)
+
 SAMPLE_FRAMES :: 32          // of a sample, the innermost first
 SAMPLER_THREADS :: 64        // threads one sampler takes
 SAMPLE_STACK_MAX :: 1024*1024 // bytes of used stack copied per sample: a whole default stack, so every frame is in the copy

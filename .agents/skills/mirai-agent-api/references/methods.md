@@ -103,7 +103,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   functions by self and inclusive samples and ms per frame, with file and line when the module has
   symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
   threads costs time (`stopped_us` per sample says how much): compare sampled captures only with
-  sampled ones.
+  sampled ones. A capture begun before a reload of the code is refused: its addresses may name
+  other code now.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

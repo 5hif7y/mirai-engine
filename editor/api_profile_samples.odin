@@ -49,11 +49,20 @@ profile_symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,li
     return symbol.name,symbol.file,symbol.line,found
 }
 
+// The code was reloaded after c began: the addresses of its samples may hold
+// other code now, which their names would be of.
+profile_code_reloaded :: proc(s:^Session,c:^Profile_Capture) -> bool {return c.run.library_generation!=s.library_generation}
+
+profile_code_reloaded_text :: proc(c:^Profile_Capture) -> string {
+    return fmt.tprintf("The code was reloaded after capture %d began: the addresses of its samples may now hold other code. Capture again",c.id)
+}
+
 @(private)
 api_profile_samples :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Samples_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
+    if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
     opened:=platform.sampler_symbols_open()
     defer if opened {platform.sampler_symbols_close()}
     out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize)

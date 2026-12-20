@@ -67,6 +67,7 @@ Profile_Run :: struct {
     camera:Record_Manifest_Camera,
     tick_before:u64,
     resized:bool,
+    library_generation:int, // of the code of this session when it began: a reload after it moves the code its samples name
 }
 
 Profile_Frame_Record :: struct {
@@ -294,6 +295,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
 profile_run :: proc(s:^Session) -> (run:Profile_Run) {
     if s.engine_stamp!="" {run.engine=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.engine_stamp))}
     if s.library_stamp!="" {run.project=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.library_stamp))}
+    run.library_generation=s.library_generation
     if d:=s.app.device;d!=nil {run.pipeline_store=fmt.aprint(rhi.device_stats(d).pipeline_store)}
     if r:=run_find(s,0);r!=nil {
         if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {run.tick_before=t.tick}

@@ -125,7 +125,8 @@ Step_Info :: struct {
     game:bool,      // the game of the project declares it, not the engine or a plugin
     // Where its procedure is: the file relative to the root of the project for
     // the packages of the project (its game and its plugins), else to the root
-    // of the engine, so that it reads the same on every machine; and the line.
+    // of the engine, or its package and file name (package:path/file.odin) when
+    // it is under neither, so that it reads the same on every machine; and the line.
     file:string,
     line:int,
 }

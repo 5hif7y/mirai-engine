@@ -335,7 +335,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 		}
 		if sparse {rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.layers)}
 		textures_feedback_bind(r, cmd)
-		resolve_programs_draw(r, cmd, id, decals, sparse)
+		resolve_programs_draw(p, id, decals, sparse)
 	}
 	rhi.cmd_end_render_pass(cmd)
 }
@@ -393,26 +393,26 @@ resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipe
 // once it is made (textures_feedback_turn). decals: it applies what the
 // decals of the view left (decal_buffer.slang), once its pipelines are made.
 @(private)
-resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals, sparse: bool) {
+resolve_programs_draw :: proc(p: ^Pass, id: Pipeline_Id, decals, sparse: bool) {
+	r, cmd := p.r, p.cmd
 	s := &r.scene
-	stages :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> (target, quiet: ^rhi.Pipeline) {
-		applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-		target = resolve_target(r, id, decals)
-		quiet = pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = {VIS_RESOLVE_FRAG_QUIET}, lacking = applied)
-		return
+	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
+	optional := rhi.Shader_Constants{}
+	if !textures_feedback_turn(r, 0) {optional += {VIS_RESOLVE_FRAG_QUIET}}
+	if sparse && pass_coat_only(p) && .Surface_Maps not_in p.gbuffer {
+		optional += {VIS_RESOLVE_FRAG_BASE}
 	}
-	pipeline :: proc(r: ^Renderer, target, quiet: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
-		return program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program)
-	}
-	target, quiet := stages(r, Pipeline_Id.Resolve_Sparse if sparse else id, decals)
-	rhi.cmd_bind_pipeline(cmd, pipeline(r, target, quiet, 0))
+	rows := pipeline_of(r, .Resolve_Sparse if sparse else id, applied + optional, optional, applied)
+	rhi.cmd_bind_pipeline(cmd, rows^)
 	rhi.cmd_draw_indirect(cmd, s.program_draws, 0, 1, size_of(Gpu_Program_Draw))
 	if s.active_opaque_count == 0 {return}
-	if sparse {target, quiet = stages(r, id, decals)}
+	target := resolve_target(r, id, decals)
+	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = {VIS_RESOLVE_FRAG_QUIET}, lacking = applied)
 	for program in renderer_programs(r) {
 		// Only programs actually referenced by live opaque/masked instances or batches have pixels there.
 		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
-		rhi.cmd_bind_pipeline(cmd, pipeline(r, target, quiet, program.id))
+		selected := target if textures_feedback_turn(r, program.id) else quiet
+		rhi.cmd_bind_pipeline(cmd, program_spared(r, target, selected, program.id))
 		rhi.cmd_draw_indirect(cmd, s.program_draws, u64(program.id) * size_of(Gpu_Program_Draw), 1, size_of(Gpu_Program_Draw))
 	}
 }

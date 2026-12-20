@@ -229,7 +229,7 @@ Batch_State :: struct {
 	hw:              [dynamic]Batch_Hw,          // the batches drawn that rays meet, whose instances a native TLAS holds
 	reserved_rays:   int,                        // ray instances with slots but no row yet
 	hw_count:        int,                        // those instances
-	reflective:      [dynamic]Reflective_Instance, // batches drawn whose materials need the reflectance target, by their index there
+	reflective:      [dynamic]Reflective_Instance, // drawn batches that affect the resolve or G-buffer layout
 	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, reflective and counts
 	groups:          Pool_Range,                 // the group table in the u32 pool, a word each group of slots, with room to grow
 	slots:           u32,                        // instance slots: past the last one held

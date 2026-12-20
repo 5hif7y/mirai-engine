@@ -88,10 +88,10 @@ Instance_Desc :: struct {
 // Aggregate once over the opaque slots, then union the sets the camera sees.
 // A program writing layers requires an attachment. A coat, fuzz or anisotropy
 // uses words beyond the first one of gbuffer_layers_pack.
-Gbuffer_Need :: enum u8 {Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat}
+Gbuffer_Need :: enum u8 {Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat, Surface_Maps}
 Gbuffer_Needs :: bit_set[Gbuffer_Need;u8]
 
-// An instance whose materials need more of the G-buffer than base color and metallic.
+// An instance whose materials affect the resolve or the G-buffer layout.
 Reflective_Instance :: struct {
 	instance: u32,
 	needs:    Gbuffer_Needs,
@@ -974,8 +974,17 @@ Material_Class :: struct {
 	specular_factor, ior:           f32,
 	transmissive, solid:            bool,
 	specular, specular_colored:     u32,
-	program_reflectance:            bool,
+	program_reflectance, surface_maps: bool,
 	decal:                          u32, // what a decal writes and its order
+}
+
+// The simple resolve samples only base color and coverage.
+@(private = "file")
+surface_maps :: proc "contextless" (textures: [asset.Material_Map_Kind]u32) -> bool {
+	for texture, kind in textures {
+		if kind != .Base_Color && kind != .Mask && texture != GPU_NONE {return true}
+	}
+	return false
 }
 
 @(private = "file")
@@ -986,6 +995,7 @@ material_class :: proc "contextless" (row: Gpu_Material_Row) -> Material_Class {
 		transmissive = row.transmission > 0, solid = row.transmission > 0 && row.thickness > 0,
 		specular = row.textures[.Specular], specular_colored = row.textures[.Specular_Color],
 		program_reflectance = row.volume.flags & abi.MATERIAL_PROGRAM_REFLECTANCE != 0,
+		surface_maps = surface_maps(row.textures),
 		decal = row.volume.flags >> abi.MATERIAL_DECAL_SHIFT,
 	}
 }
@@ -1237,6 +1247,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 if lit!={} && values.program_id!=0 && values.program_id<POINTS_PROGRAM_CAPACITY {a.needs+={.Program_Layers}}
                 if lit-{.Diffuse_Transmission,.Subsurface,.Stylized}!={} {a.needs+={.Wide}}
                 if lit-{.Coat}!={} {a.needs+={.Beyond_Coat}}
+                if surface_maps(values.textures) {a.needs+={.Surface_Maps}}
             }
         }
         if m != .Opaque || faded {a.tested |= 1 << u32(k)}

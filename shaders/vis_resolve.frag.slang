@@ -32,6 +32,7 @@
 //! constant nested MIRAI_NESTED_PIXELS
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant decals MIRAI_DECALS
+//! constant base MIRAI_ROWS_BASE
 #if defined(MIRAI_GBUFFER_PLAIN)
 // Without the reflectance target no instance with layers is in sight.
 #define MIRAI_MATERIAL_NO_LAYERS true
@@ -285,6 +286,13 @@ Stage_Output main(float4 pixel : SV_Position) {
     // each pixel keeping the round of its own: the material is inlined once.
     Stage_Output output = (Stage_Output)0;
     Material m = material_row_at(material, inst.material_values, s.given);
+#ifdef MIRAI_SPARSE_LAYERS
+    if (MIRAI_ROWS_BASE) {
+        m.layers &= MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_COAT;
+        [unroll] for (uint k = 0u; k < MATERIAL_MAPS; k++)
+            if (k != MATERIAL_MAP_BASE_COLOR && k != MATERIAL_MAP_MASK) m.textures[k] = INVALID;
+    }
+#endif
     uint pending = own, built = id;
     texture_feedback_quiet = helper;
     for (uint round = 0u; round < 4u; round++) {

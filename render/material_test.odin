@@ -421,6 +421,18 @@ material_normal_map_tilts_towards_its_axes :: proc(t: ^testing.T) {
 	scene_given(r, {{object_id = 1, mesh = quad, transform = Mat4(1), material = 1, tint = {1, 1, 1}}}, nil, {}, {})
 	frames(t, &f, below, 2)
 	testing.expectf(t, read_depth(t, &f, below, {0.2, 0, 0.1}) == 0, "a one-sided sheet shows nothing from behind")
+	// Keep the same visible coat. Editing only its map must switch the resolve both ways.
+	for with_map, i in ([3]bool{false, true, false}) {
+		paint := DEFAULT_MATERIAL
+		paint.coat.weight = 0.25
+		if with_map {paint.textures[.Normal] = right_texture}
+		testing.expect(t, materials_update(r, {paint}, {1}))
+		frames(t, &f, OVERHEAD, 1)
+		if i == 0 {renderer_pipelines_wait(r, all = true)}
+		frames(t, &f, OVERHEAD, 1)
+		x := read_normal(t, &f, OVERHEAD, {0.2, 0, 0.1}).x
+		testing.expectf(t, abs(x - (0.5 if with_map else 0.0)) < 0.03, "step %d: normal x %v", i, x)
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

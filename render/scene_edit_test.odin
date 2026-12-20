@@ -1233,6 +1233,37 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 }
 
 @(test)
+resolve_tracks_maps_added_to_and_removed_from_a_live_material :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	append(&r.textures.textures, 1)
+	defer delete(r.textures.textures)
+	r.textures.count = 1
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {0, 1})
+	if !testing.expect(t, ok) {return}
+	paint := DEFAULT_MATERIAL
+	paint.coat.weight = 1
+	testing.expect(t, materials_set(r, {paint}))
+	testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1}}, nil, {}, {}))
+	base := gbuffer_needs(&r.scene, nil)
+	testing.expect(t, .Layers in base)
+	for _, kind in paint.textures {
+		with := paint
+		with.textures[kind] = 1
+		testing.expect(t, materials_update(r, {with}, {1}))
+		testing.expectf(t, (gbuffer_needs(&r.scene, nil) == base) == (kind == .Base_Color || kind == .Mask), "%v", kind)
+		testing.expect(t, materials_update(r, {paint}, {1}))
+		testing.expect_value(t, gbuffer_needs(&r.scene, nil), base)
+	}
+}
+
+@(test)
 gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^testing.T) {
 	s := new(Scene_State)
 	defer free(s)
@@ -1241,7 +1272,7 @@ gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^tes
 	defer delete(s.batch.rows)
 	defer delete(s.batch.boxes)
 	defer delete(s.batch.reflective)
-	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers, .Beyond_Coat}
+	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers, .Beyond_Coat, .Surface_Maps}
 	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide}
 	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
 	append(&s.reflective, Reflective_Instance{0, sheet})

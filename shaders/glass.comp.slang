@@ -80,10 +80,14 @@ float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, uint ins
         face += covered * scene_refracted(g.position, normalize(outside), depth, g.roughness, uv)
             * surface_through(m, g.base_color, float3(reflection));
     }
-    Shading s = glass_shading(m, g);
-    float3 around = indirect_lobes(g.position, g.normal, g.view, s, INDIRECT_SPECULAR, g.occlusion).radiance;
+    float3 transmission = material_absorption(m, params.max_distance);
+    float3 around = float3(0.0);
+    if (any(transmission != 0.0)) {
+        Shading s = glass_shading(m, g);
+        around = indirect_lobes(g.position, g.normal, g.view, s, INDIRECT_SPECULAR, g.occlusion).radiance;
+    }
     float3 back = reflect(-g.view, g.normal);
-    float3 inside = around * material_absorption(m, params.max_distance)
+    float3 inside = around * transmission
         + solid_scatter(m, instance, g.position, back, params.max_distance, params.medium_top);
     return face + covered * inside * reflection;
 }

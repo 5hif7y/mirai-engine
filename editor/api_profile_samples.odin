@@ -103,7 +103,11 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
         if place,found:=names.places[name];found {f.file,f.line=place.file,place.line}
         append(&list,f)
     }
-    slice.sort_by(list[:],proc(a,b:Api_Profile_Function) -> bool {return a.self!=b.self?a.self>b.self:a.inclusive>b.inclusive})
+    slice.sort_by(list[:],proc(a,b:Api_Profile_Function) -> bool {
+        if a.self!=b.self {return a.self>b.self}
+        if a.inclusive!=b.inclusive {return a.inclusive>b.inclusive}
+        return a.name<b.name // the same order every time: counts is a map
+    })
     out.functions=list[:min(len(list),top)]
     return
 }

@@ -82,6 +82,10 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 - **Compact default:** `profile.capture` and `profile.summary` default to `top=8` zones/GPU passes,
   top 5 `allocation_sources`, and always include `gpu_memory` (with `host_memory`). Pass
   `details:true` for per-pass GPU `commands` and uncapped `allocation_sources`.
+- **Where a zone is:** a zone of a loop function gives `file` and `line` of that function in
+  `profile.summary`, `profile.zone` and the `args` of the Chrome export (relative to the project
+  root for the project's packages, else to the engine root); the Profiler shows them on hover and
+  Tracy as the zone's source. Parts, jobs and loads give none yet.
 - **`profile.gpu_memory`** reports buffers, textures and BLAS by name plus `host_memory` without
   advancing a frame. `baseline:"save"` replaces the session snapshot. `baseline:"diff"` compares
   GPU resource `bytes` and `host_bytes` with that snapshot. The CPU delta measures live tracked

@@ -161,6 +161,8 @@ Profiler_Zone :: struct {
     owner:Profile_Owner,
     plugin:[24]u8,
     plugin_length:u8,
+    place:[PROFILER_NAME]u8, // file:line of the loop function it measures; the end when it is long
+    place_length:u8,
 }
 
 Profiler_Pass :: struct {
@@ -428,6 +430,16 @@ profiler_zone_name :: proc "contextless" (z:^Profiler_Zone) -> string {return st
 @(private)
 profiler_pass_name :: proc "contextless" (pass:^Profiler_Pass) -> string {return string(pass.name[:pass.length])}
 
+// file:line in at most size bytes: the end that fits, from a folder on, so the file and its line stay.
+@(private)
+profiler_place_text :: proc(file:string,line,size:int) -> string {
+    place:=fmt.tprintf("%s:%d",file,line)
+    if len(place)<=size {return place}
+    cut:=len(place)-(size-3)
+    for cut<len(place) && place[cut-1]!='/' && place[cut-1]!='\\' {cut+=1}
+    return fmt.tprintf("...%s",place[cut:])
+}
+
 // The row of a zone of the main thread by its name, made the first time it is seen; -1 when no row is left.
 @(private)
 profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile_Zone_Owner) -> int {
@@ -444,6 +456,7 @@ profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile
     zone^={hash=hash,depth=u8(min(depth,255)),part=-1,owner=owner.owner}
     zone.length=u8(copy(zone.name[:],name))
     zone.plugin_length=u8(copy(zone.plugin[:],owner.plugin))
+    if owner.file!="" {zone.place_length=u8(copy(zone.place[:],profiler_place_text(owner.file,owner.line,len(zone.place))))}
     p.zone_count+=1
     return p.zone_count-1
 }
@@ -2151,10 +2164,12 @@ profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32)
         name:=profiler_zone_name(zone)
         // A wait for a job counter is no work of the zone around it.
         idle:=name==jobs.WAIT_ZONE
-        profiler_row(ctx,0,{name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),
+        place:=string(zone.place[:zone.place_length])
+        profiler_row(ctx,ui.id(ctx,"profiler_zone",i+1) if place!="" else 0,{name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),
             value="" if idle else profiler_ms_text(shown.zone_self[i]),share=profiler_ms_text(shown.zone_total[i]),
             bar=(shown.zone_total[i] if idle else shown.zone_self[i])/largest,color=series,indent=2+clamp(int(zone.depth)-2,0,2),idle=idle,
-            over="" if idle else profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i])})
+            over="" if idle else profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i]),
+            tip=fmt.tprintf("%s: %s",name,place) if place!="" else ""})
     }
 }
 

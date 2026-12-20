@@ -877,7 +877,7 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
     // The capture says who owns the zone of a cause, whether or not the panel has a row of it.
     step:=-1
     for name,i in c.names {if name=="physics.step" {step=i}}
-    c.owners[step]={.Plugin,"physics"}
+    c.owners[step]={owner=.Plugin,plugin="physics"}
     cause:=Profile_Cause{kind=.Zone,frame=1,name=step}
     out:=profile_cause_out(&c,cause)
     p.zone_count=0

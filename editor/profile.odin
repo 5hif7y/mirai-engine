@@ -407,6 +407,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         for name,i in names {
             c.owners[i]=profile_zone_owner(app.info.steps,name)
             c.owners[i].plugin=strings.clone(c.owners[i].plugin)
+            c.owners[i].file=strings.clone(c.owners[i].file) // the library that wrote it can be reloaded
         }
     }
     // Renderer stats describe the last submission, even when a frame drew several views.
@@ -715,14 +716,15 @@ profile_gpu_ms :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> 
 // a plugin or the engine. A zone that measures no loop function (a part of
 // the frame, a job) has none: zero.
 Profile_Owner :: enum u8 {Game=1,Plugin,Engine}
-Profile_Zone_Owner :: struct {owner:Profile_Owner,plugin:string}
+// file and line: where its procedure is (core.Step_Info), when the build wrote it.
+Profile_Zone_Owner :: struct {owner:Profile_Owner,plugin:string,file:string,line:int}
 
 profile_zone_owner :: proc(steps:[]core.Step_Info,name:string) -> Profile_Zone_Owner {
     for step in steps {
         if step.name!=name {continue}
-        if step.game {return {owner=.Game}}
-        if step.plugin!="" {return {.Plugin,step.plugin}}
-        return {owner=.Engine}
+        if step.game {return {owner=.Game,file=step.file,line=step.line}}
+        if step.plugin!="" {return {.Plugin,step.plugin,step.file,step.line}}
+        return {owner=.Engine,file=step.file,line=step.line}
     }
     return {}
 }

@@ -112,6 +112,11 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   other code now. Each function has its `module`, and its `file` and `line` are where it begins;
   `threads` gives the samples of each thread, whose number `thread` takes besides main and workers;
   `clock` says whether they count CPU time (Linux) or wall time (Windows).
+  With `function`, its `callers` and `callees` too: each stack with it counts once for the
+  function right outside it and once for the one right inside it. `profile.export format:"Dot"
+  function:` draws the call graph of the functions of the stacks with it (the 48 in the most
+  stacks), instead of the zones; the Profiler shows the first callers and callees above the
+  instructions of a function opened in Functions.
 - **`profile.instructions`:** for one `function` of `profile.samples`, its code decoded (`std/x86`)
   with the self samples that stopped at each instruction and its line; `top` keeps the hottest in
   the order of the code. A function the compiler split (a cold part moved away) comes in

@@ -169,6 +169,17 @@ Profiler_Function :: struct {
     self_ms:f32,
 }
 
+PROFILER_RELATIVES :: 3 // callers, and callees, of the function open shown
+
+// A caller or a callee of the function open, as profile.samples gives them.
+Profiler_Relative :: struct {
+    name:[PROFILER_NAME]u8,
+    length:u8,
+    callee:bool,
+    samples:int,
+    share:f32,
+}
+
 // An instruction of the function opened in Functions, as profile.instructions gives it.
 Profiler_Instruction :: struct {
     text:[64]u8,
@@ -267,6 +278,9 @@ Live_Profiler :: struct {
     instruction_samples,instruction_outside,instruction_pieces:int,
     instruction_error:[128]u8,
     instruction_error_length:u8,
+    // Of the function open too: who calls it and what it calls (profile.samples function).
+    relatives:[2*PROFILER_RELATIVES]Profiler_Relative,
+    relative_count:int,
     function_lost:int,
     function_stopped_us:f32,
     functions_error:[192]u8, // why profile.samples gave none
@@ -2466,9 +2480,31 @@ profiler_instruction_rows :: proc(s:^Session,c:^Profile_Capture,index:int) {
             context.user_ptr=nil
             if f.cut {error=fmt.tprintf("Its name is longer than %d bytes, all profile.instructions takes",PROFILER_FUNCTION_NAME)}
             profiler_instructions_take(p,out,f.self_ms,error)
+            p.relative_count=0
+            if !f.cut {
+                context.user_ptr=profile_symbols_open(&symbols)
+                callers,callees,_:=profile_samples_edges(c,"",threads[p.functions_thread],string(f.name[:f.length]),PROFILER_RELATIVES,profile_symbolize)
+                platform.sampler_symbols_close(&symbols)
+                context.user_ptr=nil
+                for list,k in ([2][]Api_Profile_Edge{callers,callees}) {
+                    for e in list {
+                        r:=&p.relatives[p.relative_count]
+                        r.length=u8(copy(r.name[:],e.name))
+                        r.callee,r.samples,r.share=k==1,e.samples,e.share
+                        p.relative_count+=1
+                    }
+                }
+            }
         }
     }
     small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
+    // Who calls it and what it calls, before where its own time went.
+    for &r,i in p.relatives[:p.relative_count] {
+        name:=string(r.name[:r.length])
+        profiler_row(ctx,ui.id(ctx,"profiler_relative",i+1),{name=name,note="it calls" if r.callee else "calls it",indent=2,
+            share=profiler_share_text(r.share,1),bar=r.share,color=ui.tone(ctx,"text_faint"),
+            tip=fmt.tprintf("%s %s in %d of the stacks with it",name,"is called by it" if r.callee else "calls it",r.samples)})
+    }
     if p.instruction_error_length>0 {
         if ui.box(ctx,{width=ui.GROW,padding={32,2,6,4}}) {
             ui.label(ctx,string(p.instruction_error[:p.instruction_error_length]),caption,ui.tone(ctx,"text_faint"),0)

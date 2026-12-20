@@ -87,6 +87,7 @@ Api_Profile_Export_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     format:Profile_Export_Format `mirai:"optional,label=Chrome: a trace of every zone; Folded: a line per call path of zones with its self time in ns, for a flame graph; Dot: the zones as a call graph, what calls what with calls and ms per frame"`,
     path:[API_PATH_BYTES]u8 `mirai:"optional,text,label=File to write; empty: .mirai/profiles/profile-<id>.json (or .folded or .dot) of the project"`,
+    function:[PROFILE_FUNCTION_NAME]u8 `mirai:"optional,text,label=Dot of a capture with samples: the call graph of the functions of the stacks with this one, as profile.samples names them, instead of the zones"`,
 }
 
 Api_Profile_Stat :: struct {
@@ -1152,6 +1153,22 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Export_Params)
     c:=api_profile_get(s,call,p.id)
     if c==nil {return}
+    // The graph of the functions around one: made before the file is, so that
+    // a function no sample has fails without writing anything.
+    graph:strings.Builder
+    graph_nodes:int
+    if function:=base.text_get(p.function[:]);function!="" {
+        if p.format!=.Dot {api.call_fail(call,api.INVALID_PARAMS,"function draws a call graph: format Dot");return}
+        if !c.sampled {api.call_failf(call,api.INVALID_PARAMS,"Capture %d sampled no stacks: record with profile.capture samples:true",c.id);return}
+        if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
+        symbols:platform.Sampler_Symbols
+        context.user_ptr=profile_symbols_open(&symbols)
+        defer platform.sampler_symbols_close(&symbols)
+        graph=strings.builder_make(context.temp_allocator)
+        error:string
+        graph_nodes,error=profile_function_dot(c,strings.to_writer(&graph),function,profile_symbolize)
+        if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
+    }
     path,native:=project.path_native(base.text_get(p.path[:]))
     if !native {api.call_failf(call,api.INVALID_PARAMS,"%s: %s",path,document_error_text(.Bad_Path));return}
     if path=="" {
@@ -1181,7 +1198,13 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
         } else {
             events=profile_folded(c,w)
         }
-    case .Dot:events,left_out=profile_dot_ignoring(c,w,profile_ignored_names(&s.profiles))
+    case .Dot:
+        if graph_nodes>0 {
+            io.write_string(w,strings.to_string(graph))
+            events=graph_nodes
+        } else {
+            events,left_out=profile_dot_ignoring(c,w,profile_ignored_names(&s.profiles))
+        }
     }
     if bufio.writer_flush(&out)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be written",path);return}
     size,_:=os.file_size(file)
@@ -1453,6 +1476,88 @@ profile_dot_ignoring :: proc(c:^Profile_Capture,w:io.Writer,ignored:[]string) ->
 }
 
 PROFILE_DOT_FAINT :: 0.08 // of the mean frame: an arrow that carries less is dotted
+PROFILE_DOT_FUNCTIONS :: 48 // functions of a call graph of functions, those in the most stacks
+
+// The call graph of the functions of the stacks with function, as Luke
+// Stackwalker draws the graph around a function: a box a function, with the
+// stacks it is in and those it is on top of; an arrow a function right inside
+// another, with the stacks it is in. Hue and width by share of the stacks with
+// function, dotted under PROFILE_DOT_FAINT; function framed bold.
+profile_function_dot :: proc(c:^Profile_Capture,w:io.Writer,function:string,symbolize:Profile_Symbolize) -> (nodes:int,error:string) {
+    context.allocator=context.temp_allocator
+    inside,_,problem:=profile_samples_inside(c,"","")
+    if problem!="" {return 0,problem}
+    Node :: struct {stacks,top:int}
+    Edge :: struct {from,to:string}
+    names:Profile_Symbol_Names
+    counts:=make(map[string]Node)
+    edges:=make(map[Edge]int)
+    holding:=0
+    stack:[platform.SAMPLE_FRAMES]string
+    for index in inside {
+        frames:=c.samples[index].frames
+        found:=false
+        for address,i in frames {
+            stack[i]=profile_symbol_name(&names,symbolize,address,i>0)
+            found||=stack[i]==function
+        }
+        if !found {continue}
+        holding+=1
+        // Each function and each arrow once a stack, however many times it recurses.
+        for name,i in stack[:len(frames)] {
+            if slice.contains(stack[:i],name) {continue}
+            n:=counts[name]
+            n.stacks+=1
+            if i==0 {n.top+=1}
+            counts[name]=n
+        }
+        for i in 1..<len(frames) {
+            e:=Edge{stack[i],stack[i-1]}
+            repeated:=false
+            for j in 1..<i {repeated||=stack[j]==e.from && stack[j-1]==e.to}
+            if !repeated {edges[e]+=1}
+        }
+    }
+    if holding==0 {return 0,fmt.tprintf("No sample of capture %d has %q in its stack: profile.samples lists the functions",c.id,function)}
+    // The functions in the most stacks, the one asked for always among them.
+    Ranked :: struct {name:string,stacks:int}
+    order:=make([dynamic]Ranked,0,len(counts))
+    for name,n in counts {append(&order,Ranked{name,n.stacks})}
+    slice.sort_by(order[:],proc(a,b:Ranked) -> bool {return a.stacks!=b.stacks?a.stacks>b.stacks:a.name<b.name})
+    kept:=make(map[string]int)
+    for r in order {
+        if len(kept)>=PROFILE_DOT_FUNCTIONS && r.name!=function {continue}
+        kept[r.name]=len(kept)
+    }
+    heat :: proc(n,whole:int) -> f64 {return clamp(f64(n)/f64(max(whole,1)),0,1)}
+    hue :: proc(h:f64) -> string {return fmt.tprintf("%.3f 0.85 0.80",0.33*(1-h))}
+    fmt.wprintf(w,"digraph \"capture %d: ",c.id)
+    dot_name(w,function)
+    fmt.wprintf(w,"\" {{\n    label=\"capture %d: the %d stacks with ",c.id,holding)
+    dot_name(w,function)
+    io.write_string(w,"\"; labelloc=t; fontname=\"Sans\";\n    node [shape=box, style=filled, fontname=\"Sans\", fontsize=11];\n    edge [fontname=\"Sans\", fontsize=9];\n")
+    for r in order {
+        name:=r.name
+        id,found:=kept[name]
+        if !found {continue}
+        n:=counts[name]
+        h:=heat(n.stacks,holding)
+        fmt.wprintf(w,"    n%d [label=\"",id)
+        dot_name(w,name)
+        fmt.wprintf(w,"\\n%d stacks, %d on top\", color=\"%s\", fillcolor=\"%.3f 0.25 1.0\", penwidth=%.1f%s];\n",n.stacks,n.top,hue(h),0.33*(1-h),1+2*h,", style=\"filled,bold\"" if name==function else "")
+    }
+    edge_keys,_:=slice.map_keys(edges)
+    slice.sort_by(edge_keys,proc(a,b:Edge) -> bool {return a.from!=b.from?a.from<b.from:a.to<b.to})
+    for e in edge_keys {
+        from,known_from:=kept[e.from]
+        to,known_to:=kept[e.to]
+        if !known_from || !known_to {continue}
+        h:=heat(edges[e],holding)
+        fmt.wprintf(w,"    n%d -> n%d [label=\"%d\", color=\"%s\", penwidth=%.1f%s];\n",from,to,edges[e],hue(h),1+3*h,", style=dotted" if h<PROFILE_DOT_FAINT else "")
+    }
+    io.write_string(w,"}\n")
+    return len(kept),""
+}
 
 // A name inside the quotes of a DOT label.
 @(private="file")

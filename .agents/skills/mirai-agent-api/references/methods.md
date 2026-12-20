@@ -128,12 +128,11 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   `chrome://tracing` or Spall), `"Folded"` (a line `thread;outer;...;zone ns` per call path of
   zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope; of a
   capture with `samples:true`, the sampled functions under each zone, the zone keeping the time
-  its samples do not explain) or
-  `"Dot"` (the call graph of every zone with calls and ms per frame, hue and width by share of the
-  frame, dotted under 8%; draw it with `dot -Tsvg`), to `path` or
-  `.mirai/profiles/profile-<id>.json` (`.folded`, `.dot`). Folded and Dot leave out what
-  `profile.ignore` ignores (`left_out` counts it): what an ignored zone holds hangs from the zone
-  around it, and the graph's frame loses its own time.
+  its samples do not explain) or `"Dot"` (the call graph of every zone with calls and ms per
+  frame, hue and width by share of the frame, dotted under 8%; draw it with `dot -Tsvg`), to `path`
+  or `.mirai/profiles/profile-<id>.json` (`.folded`, `.dot`). Folded and Dot leave out
+  what `profile.ignore` ignores (`left_out` counts it): what an ignored zone holds hangs from the
+  zone around it, and the graph's frame loses its own time.
 - **Zone graph:** `profile.zone` with `depth:N` (up to 8) lists the zones around and inside one
   that many levels; each child names its `parent`.
 - **`profile.ignore`:** leaves zones and parts of the main thread out of the totals, shared with

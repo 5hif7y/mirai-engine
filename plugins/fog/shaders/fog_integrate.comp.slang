@@ -101,7 +101,7 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
 // The scalar channel governs the background, whose RGB absorption is
 // already applied by the surface. All scattered light travels through both
 // media. Keep that path out of the history of the lighting in world space.
-void fog_accumulate(Fog_Ray ray, float near, float far, float4 cell, inout float4 seen) {
+void fog_accumulate(Fog_Ray ray, float near, float far, float4 cell, inout float4 seen, inout float4 glass) {
     if (fog.glass == 0u) {
         float through = exp(-cell.a);
         float mean = cell.a < 1e-3 ? 1.0 - 0.5 * cell.a : (1.0 - through) / cell.a;
@@ -109,8 +109,11 @@ void fog_accumulate(Fog_Ray ray, float near, float far, float4 cell, inout float
         seen.a *= through;
         return;
     }
-    float3 before = glass_depth_to(ray, near);
-    float3 depth = cell.a + max(glass_depth_to(ray, far) - before, 0.0);
+    // Adjacent slices share an endpoint. Empty slices can still span absorbing glass.
+    if (glass.w != near) glass.rgb = glass_depth_to(ray, near);
+    float3 before = glass.rgb;
+    glass = float4(glass_depth_to(ray, far), far);
+    float3 depth = cell.a + max(glass.rgb - before, 0.0);
     seen.rgb += seen.a * exp(-before) * cell.rgb * mean_transmittance(depth);
     seen.a *= exp(-cell.a);
 }
@@ -126,6 +129,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 integrated = float4(0.0, 0.0, 0.0, 1.0);
     float near = 0.0;
     float field_depth = 0.0;
+    float4 glass = float4(0.0, 0.0, 0.0, -1.0);
     for (uint z = 0u; z < fog.grid.z; z++) {
         float far = fog_slice_depth(float(z + 1u));
         float length = (far - near) * stretch;
@@ -144,7 +148,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         // Empty and occluded cells transmit the previous integral unchanged.
         if (amount > 0.0) {
             float4 cell = float4(amount * fog_tent(id.xy, z), medium.a);
-            fog_accumulate(ray, near * stretch, far * stretch, cell * length, integrated);
+            fog_accumulate(ray, near * stretch, far * stretch, cell * length, integrated, glass);
         }
         near = far;
         seen[int3(id.xy, z)] = integrated;
@@ -156,7 +160,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint j = 0u; j < fog.far; j++) {
         float3 b = j + 1u < fog.far ? position_from_depth(uv, fog_far_depth(j)) : a + eye_ray * FOG_ENDLESS;
         float4 slice = fog_beyond(a, b, eye_ray, around, fog_tent(id.xy, fog.grid.z + j));
-        fog_accumulate(ray, distance(ray.origin, a), distance(ray.origin, b), slice, integrated);
+        fog_accumulate(ray, distance(ray.origin, a), distance(ray.origin, b), slice, integrated, glass);
         seen[int3(id.xy, fog.grid.z + j)] = integrated;
         a = b;
     }

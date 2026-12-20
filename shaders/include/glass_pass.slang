@@ -141,13 +141,14 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
     }
     if (!leaving && eye.y > 0.0) far = min(far, (top - origin.y) / eye.y);
     if (far <= start) return color;
+    Ray_Gap gap = solid_gap(params.cuts, origin, eye, start, far);
+    if (gap.span.x <= start && gap.span.y >= far) return color;
     uint instance = params.medium - 1u;
     Material m = material_row(params.medium_row, material_values_of(instance));
     // The volumetric light is already integrated all the way to the eye.
     float4 fog = float4(0.0, 0.0, 0.0, 1.0);
     if (params.media.valid != 0u) fog = media_seen_from(view_media, params.media, uv, from, to, empty);
     float3 sent = 0.0, through = 1.0;
-    Ray_Gap gap = solid_gap(params.cuts, origin, eye, start, far);
     for (uint i = 0u; i <= params.cuts.count && start < far; i++) {
         bool cut = gap.span.y > gap.span.x;
         float path = (cut ? gap.span.x : far) - start;

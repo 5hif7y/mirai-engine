@@ -168,14 +168,14 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     Fog_Lit_Cell c = fog_lit_cell_of(id, word);
     if (!(c.amount > 0.0)) return float4(0.0);
     float3 scattered = max(c.mean.rgb + c.shafts - c.field_loss.rgb, 0.0);
-    float4 before;
-    bool held = fog_before(id, before) && before.a >= 0.99;
-    bool changed = (word & FOG_BLOCK_CHANGED) != 0u || fog_rays_changed(id);
+    float4 before = float4(0.0);
+    bool held = (word & FOG_BLOCK_CHANGED) == 0u && fog_before(id, before)
+        && before.a >= 0.99 && !fog_rays_changed(id);
     float3 light = render_units(c.glow);
     if (fog_sun_lights() && any(scattered > 0.0)) {
         float traced = 1.0;
         if (fog_sun_traced()) traced = fog_rays_sun(id);
-        uint count = held && !changed ? 1u : FOG_SUN_POINTS;
+        uint count = held ? 1u : FOG_SUN_POINTS;
         float3 sun = float3(0.0);
         [loop]
         for (uint k = 0u; k < count; k++) {
@@ -193,7 +193,7 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
     }
     float4 now = float4(light / c.amount, 1.0);
     if (cut) now.rgb += light_now[id].rgb;
-    if (held && !changed) now = lerp(now, before, FOG_HISTORY_WEIGHT);
+    if (held) now = lerp(now, before, FOG_HISTORY_WEIGHT);
 #ifdef FOG_FIELDS
     // Keep the same normalized source in fog_tent, but deny this history
     // next frame even if the field moves away or leaves the view.

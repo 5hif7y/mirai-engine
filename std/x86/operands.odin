@@ -26,6 +26,16 @@ decode_entry :: proc(d:^Decoder,e:^Entry,opcode:u8,out:^Instruction) {
     out.mnemonic=alternative(mnemonic,pick)
     if d.vex!=0 && opcode==0x77 && e.prefix==0 && e.operands=="" {out.mnemonic="vzeroall" if d.l!=0 else "vzeroupper"}
     if operands_need_modrm(e.operands) {modrm_read(d)}
+    // EVEX.b of a register form: L'L is the rounding mode and the vector is 512 bits.
+    rounding:=-1
+    if d.vex==4 && d.evex_broadcast && d.mod==3 {
+        switch {
+        case .Er in e.flags:  rounding=int(d.evex_ll)
+        case .Sae in e.flags: rounding=4
+        case:                 d.invalid=true
+        }
+        d.l=2
+    }
     rest:=e.operands
     for token in strings.split_iterator(&rest,",") {
         operand,kept:=operand_read(d,e,token,size,mmx,opcode)
@@ -35,7 +45,21 @@ decode_entry :: proc(d:^Decoder,e:^Entry,opcode:u8,out:^Instruction) {
             out.operand_count+=1
         }
     }
+    // vvvv that names no operand must be unused (1111), as must V' of EVEX.
+    if d.vex!=0 && !d.vvvv_used && (d.vvvv!=0 || d.v2) {d.invalid=true}
+    if d.vex==4 && d.mod!=3 {evex_memory(d,out)}
     if .Compare in e.flags {compare_name(d,out)}
+    if rounding>=0 && out.operand_count<MAX_OPERANDS {
+        // Before a last immediate or general register, as LLVM writes it.
+        at:=out.operand_count
+        last:=out.operands[at-1] if at>0 else {}
+        if last.kind==.Immediate || (last.kind==.Register && last.register.kind>=.Gpr8 && last.register.kind<=.Gpr64) {
+            out.operands[at]=out.operands[at-1]
+            at-=1
+        }
+        out.operands[at]={kind=.Rounding,immediate=i64(rounding)}
+        out.operand_count+=1
+    }
     if d.lock {out.prefix=.Lock}
     if .String in e.flags {
         switch d.rep {
@@ -45,6 +69,23 @@ decode_entry :: proc(d:^Decoder,e:^Entry,opcode:u8,out:^Instruction) {
     }
     out.branch=.Branch in e.flags
     if d.vex==4 {out.mask,out.zeroing=d.evex_mask,d.evex_zero}
+}
+
+// The memory operand of EVEX: a broadcast of one element (of 32 bits, 64
+// with W) when EVEX.b says so, and disp8 in units of what is read (disp8*N).
+@(private)
+evex_memory :: proc(d:^Decoder,out:^Instruction) {
+    for &o in out.operands[:out.operand_count] {
+        if o.kind!=.Memory {continue}
+        if d.evex_broadcast {
+            element:=u16(8 if d.w else 4)
+            if o.size<=element {d.invalid=true;return}
+            o.broadcast=u8(o.size/element)
+            o.size=element
+        }
+        if d.mod==1 {o.memory.displacement*=i64(max(o.size,1))}
+        return
+    }
 }
 
 // The name pick of a|b|c, or the last when there are fewer.
@@ -123,6 +164,8 @@ vector_size :: proc(d:^Decoder,s:string) -> (width,memory:int) {
     case "h": return max(16,length/2),length/2
     case "f": return 16,length/4
     case "e": return 16,length/8
+    case "xw": return length if d.w else max(16,length/2),length if d.w else length/2
+    case "m":  return length,8 if length==16 else length // movddup: 64 bits of 128, else all
     }
     return length,length
 }
@@ -138,11 +181,10 @@ operand_read :: proc(d:^Decoder,e:^Entry,whole:string,size:int,mmx:bool,opcode:u
     case "ax":   return gpr(d,2,0),true
     case "eax":  return gpr(d,4,0),true
     case "rAX":  return gpr(d,size,0),true
-    case "eAX":  return gpr(d,2 if d.operand16 else 4,0),true
+    case "eAX":  return gpr(d,2 if size==2 else 4,0),true
     case "xmm0": return vector(16,0),true
     case "fs":   return {kind=.Register,size=2,register={.Segment,4}},true
     case "gs":   return {kind=.Register,size=2,register={.Segment,5}},true
-    case "1":    return {kind=.Immediate,size=1,immediate=1},true
     }
     method,s:=token[0],token[1:]
     if mmx {
@@ -161,25 +203,33 @@ operand_read :: proc(d:^Decoder,e:^Entry,whole:string,size:int,mmx:bool,opcode:u
         if d.mod==3 {return gpr(d,n,rm),true}
         return memory_operand(d,n),true
     case 'G': return gpr(d,gpr_size(d,s,size),reg),true
-    case 'R': return gpr(d,gpr_size(d,s,size),rm),true
+    case 'R':
+        if d.mod!=3 {d.invalid=true}
+        return gpr(d,gpr_size(d,s,size),rm),true
     case 'M':
+        if d.mod==3 {d.invalid=true}
         n:=0
+        if s=="o" {return memory_operand(d,16 if d.w else 8),true}
         if s!="" {
             n=gpr_size(d,s,size)
             if s=="x" || s=="dq" || s=="qq" || s=="ps" || s=="pd" {_,n=vector_size(d,s)}
         }
         return memory_operand(d,n),true
-    case 'B': return gpr(d,gpr_size(d,s,size),d.vvvv),true
+    case 'B':
+        d.vvvv_used=true
+        return gpr(d,gpr_size(d,s,size),d.vvvv),true
     case 'V':
         width,_:=vector_size(d,s)
         return vector(width,reg|(u8(d.r2)<<4)),true
     case 'W','U':
+        if method=='U' && d.mod!=3 && d.vex!=4 {d.invalid=true}
         width,bytes:=vector_size(d,s)
         if d.mod==3 {return vector(width,rm|(u8(d.x && d.vex==4)<<4)),true}
         return memory_operand(d,bytes),true
     case 'H':
         if d.vex==0 {return {},false}
         if .Mod3_H in e.flags && d.mod!=3 {return {},false}
+        d.vvvv_used=true
         width,_:=vector_size(d,s)
         return vector(width,d.vvvv|(u8(d.v2)<<4)),true
     case 'L':
@@ -187,19 +237,59 @@ operand_read :: proc(d:^Decoder,e:^Entry,whole:string,size:int,mmx:bool,opcode:u
         v:=next(d)
         return vector(width,v>>4),true
     case 'P': return {kind=.Register,size=8,register={.Mmx,d.reg}},true
-    case 'N': return {kind=.Register,size=8,register={.Mmx,d.rm}},true
+    case 'N':
+        if d.mod!=3 {d.invalid=true}
+        return {kind=.Register,size=8,register={.Mmx,d.rm}},true
     case 'Q':
         if d.mod==3 {return {kind=.Register,size=8,register={.Mmx,d.rm}},true}
-        _,bytes:=vector_size(d,s)
-        if s=="q" || s=="x" {bytes=8}
-        return memory_operand(d,bytes),true
-    case 'S': return {kind=.Register,size=2,register={.Segment,d.reg}},true
+        // MMX memory is the 64 bits of a register, 32 for the unpacks of the low halves.
+        return memory_operand(d,4 if .Mmx_Dword in e.flags else 8),true
+    case 'T':
+        // VSIB: a SIB whose index is a vector, as wide as the vector length,
+        // or half of it for dword indices of qword elements.
+        if d.mod==3 || !d.has_sib {d.invalid=true;return {},true}
+        length:=16<<d.l
+        element:=8 if d.w else 4
+        index_width:=length
+        if s=="d" && d.w {index_width=max(16,length/2)}
+        o=memory_operand(d,element)
+        o.memory.riz=false
+        o.memory.scale=d.sib_scale
+        o.memory.index=vector(index_width,d.sib_index|(u8(d.v2 && d.vex==4)<<4)).register
+        return o,true
+    case 'K': return {kind=.Register,size=8,register={.Mask,d.reg}},true
+    case 'F':
+        d.vvvv_used=true
+        return {kind=.Register,size=8,register={.Mask,d.vvvv&7}},true
+    case 'A':
+        if d.mod==3 {return {kind=.Register,size=8,register={.Mask,d.rm}},true}
+        n:=0
+        switch s {
+        case "wq": n=8 if d.w else 2
+        case "bd": n=4 if d.w else 1
+        }
+        return memory_operand(d,n),true
+    case 'S':
+        if d.reg>5 {d.invalid=true}
+        return {kind=.Register,size=2,register={.Segment,d.reg}},true
     case 'C': return {kind=.Register,size=8,register={.Control,reg}},true
     case 'D': return {kind=.Register,size=8,register={.Debug,reg}},true
     case 'I':
-        n:=gpr_size(d,s,size)
-        if s=="z" {n=2 if size==2 else 4}
-        return {kind=.Immediate,size=u16(n),immediate=read_signed(d,n)},true
+        // LLVM writes an immediate as large as the data it is the value of
+        // (16 or 32 bits) and the imm8 of counts and selectors unsigned; data
+        // of 8 bits, and what extends to a larger size, signed.
+        n:=1
+        unsigned:=false
+        switch s {
+        case "s": n=1
+        case "b": n,unsigned=1,true
+        case "w": n,unsigned=2,d.operand16
+        case "ws": n=2
+        case "z": n=2 if size==2 else 4;unsigned=size!=8
+        case "v": n=size;unsigned=size!=8
+        case:     n=gpr_size(d,s,size)
+        }
+        return {kind=.Immediate,size=u16(n),immediate=read_signed(d,n),unsigned=unsigned},true
     case 'J':
         n:=1 if s=="b" else 4
         return {kind=.Relative,size=u16(n),immediate=read_signed(d,n)},true
@@ -208,6 +298,7 @@ operand_read :: proc(d:^Decoder,e:^Entry,whole:string,size:int,mmx:bool,opcode:u
         o.memory={}
         if d.segment!=0 {o.memory.segment={.Segment,d.segment-1}}
         o.memory.displacement=read_signed(d,4 if d.address32 else 8)
+        if d.address32 {o.memory.displacement=i64(u32(o.memory.displacement))}
         return o,true
     case 'Z': return gpr(d,gpr_size(d,s,size),(opcode&7)|(u8(d.b)<<3)),true
     case 'X','Y':
@@ -235,10 +326,13 @@ compare_name :: proc(d:^Decoder,out:^Instruction) {
     predicate:=u8(last.immediate)
     limit:u8=32 if d.vex!=0 else 8
     if predicate>=limit {return}
-    stem:=out.mnemonic[:len(out.mnemonic)-2] // cmp or vcmp
-    suffix:=out.mnemonic[len(out.mnemonic)-2:]
-    names:=COMPARE_PREDICATES
-    out.mnemonic=compare_mnemonic(stem,names[predicate],suffix)
+    k:=0
+    switch out.mnemonic[len(out.mnemonic)-2:] {
+    case "pd": k=1
+    case "ss": k=2
+    case "sd": k=3
+    }
+    out.mnemonic=d.tables.compare[1 if d.vex!=0 else 0][predicate][k]
     out.operand_count-=1
 }
 
@@ -248,26 +342,6 @@ COMPARE_PREDICATES :: [32]string{
     "eq_uq","nge","ngt","false","neq_oq","ge","gt","true",
     "eq_os","lt_oq","le_oq","unord_s","neq_us","nlt_uq","nle_uq","ord_s",
     "eq_us","nge_uq","ngt_uq","false_os","neq_os","ge_oq","gt_oq","true_us",
-}
-
-// Made once each, in a table of their own: 2 stems by 32 predicates by 4 suffixes.
-@(private)
-compare_names:[2][32][4]string
-@(private)
-compare_mnemonic :: proc(stem,predicate,suffix:string) -> string {
-    s:=0 if stem=="cmp" else 1
-    p:=0
-    names:=COMPARE_PREDICATES
-    for name,i in names {if name==predicate {p=i;break}}
-    k:=0
-    switch suffix {
-    case "pd": k=1
-    case "ss": k=2
-    case "sd": k=3
-    }
-    slot:=&compare_names[s][p][k]
-    if slot^=="" {slot^=name_make(stem,predicate,suffix)}
-    return slot^
 }
 
 // x87: D8 to DF, the operation in reg of the ModRM, on memory or on st(i).
@@ -285,7 +359,7 @@ decode_x87 :: proc(d:^Decoder,opcode:u8,out:^Instruction) {
         if out.mnemonic=="" {out.mnemonic="(bad)"}
         return
     }
-    st0:=Operand{kind=.Register,size=10,register={.X87,0}}
+    st0:=Operand{kind=.Register,size=10,register={.X87,X87_TOP}}
     sti:=Operand{kind=.Register,size=10,register={.X87,d.rm}}
     both :: proc(out:^Instruction,name:string,a,b:Operand) {
         out.mnemonic=name
@@ -340,13 +414,15 @@ decode_x87 :: proc(d:^Decoder,opcode:u8,out:^Instruction) {
         case 7: out.mnemonic="(bad)"
         }
     case 0xDC:
-        names:=[8]string{"fadd","fmul","fcom","fcomp","fsub","fsubr","fdiv","fdivr"}
+        // LLVM names the register forms of DC and DE with sub and subr, div
+        // and divr swapped, as the AT&T assemblers always have.
+        names:=[8]string{"fadd","fmul","fcom","fcomp","fsubr","fsub","fdivr","fdiv"}
         if d.reg==2 || d.reg==3 {one(out,names[d.reg],sti)} else {both(out,names[d.reg],sti,st0)}
     case 0xDD:
         names:=[8]string{"ffree","fxch","fst","fstp","fucom","fucomp","(bad)","(bad)"}
         if d.reg>=6 {out.mnemonic="(bad)"} else {one(out,names[d.reg],sti)}
     case 0xDE:
-        names:=[8]string{"faddp","fmulp","fcomp","","fsubp","fsubrp","fdivp","fdivrp"}
+        names:=[8]string{"faddp","fmulp","fcomp","","fsubrp","fsubp","fdivrp","fdivp"}
         switch {
         case d.reg==3: out.mnemonic="fcompp" if d.rm==1 else "(bad)"
         case d.reg==2: one(out,"fcomp",sti)
@@ -355,13 +431,17 @@ decode_x87 :: proc(d:^Decoder,opcode:u8,out:^Instruction) {
     case 0xDF:
         switch d.reg {
         case 4: if d.rm==0 {one(out,"fnstsw",gpr(d,2,0))} else {out.mnemonic="(bad)"}
-        case 5: both(out,"fucomip",st0,sti)
-        case 6: both(out,"fcomip",st0,sti)
+        case 5: both(out,"fucompi",st0,sti)
+        case 6: both(out,"fcompi",st0,sti)
         case 0: one(out,"ffreep",sti)
         case:   out.mnemonic="(bad)"
         }
     }
 }
+
+// st itself, as LLVM writes the top of the stack an instruction names
+// without a ModRM; st(i) of a ModRM is written st(0) when i is 0.
+X87_TOP :: 8
 
 @(private)
 X87_MEMORY :: [8][8]string{

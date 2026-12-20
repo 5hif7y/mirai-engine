@@ -16,7 +16,7 @@ format :: proc(b:^strings.Builder,instruction:Instruction) {
     for operand,i in instruction.operands[:instruction.operand_count] {
         strings.write_string(b," " if i==0 else ", ")
         operand_format(b,operand)
-        if i==0 && instruction.mask!=0 {fmt.sbprintf(b," {{k%d}}",instruction.mask)}
+        if i==0 && (instruction.mask!=0 || instruction.zeroing) {fmt.sbprintf(b," {{k%d}}",instruction.mask)}
         if i==0 && instruction.zeroing {strings.write_string(b," {z}")}
     }
 }
@@ -56,7 +56,7 @@ register_format :: proc(b:^strings.Builder,r:Register) {
     case .Segment:   strings.write_string(b,SEGMENTS[i&7])
     case .Control:   fmt.sbprintf(b,"cr%d",i)
     case .Debug:     fmt.sbprintf(b,"dr%d",i)
-    case .X87:       if i==0 {strings.write_string(b,"st")} else {fmt.sbprintf(b,"st(%d)",i)}
+    case .X87:       if i==X87_TOP {strings.write_string(b,"st")} else {fmt.sbprintf(b,"st(%d)",i)}
     case .Mmx:       fmt.sbprintf(b,"mm%d",i)
     case .Xmm:       fmt.sbprintf(b,"xmm%d",i)
     case .Ymm:       fmt.sbprintf(b,"ymm%d",i)
@@ -81,8 +81,16 @@ operand_format :: proc(b:^strings.Builder,o:Operand) {
     switch o.kind {
     case .None:
     case .Register: register_format(b,o.register)
-    case .Immediate: hex_signed(b,o.immediate,false)
+    case .Immediate:
+        if o.unsigned && o.size<8 {
+            fmt.sbprintf(b,"0x%x",u64(o.immediate)&(u64(1)<<(8*u64(o.size))-1))
+        } else {
+            hex_signed(b,o.immediate,false)
+        }
     case .Relative: fmt.sbprintf(b,"0x%x",u64(o.immediate))
+    case .Rounding:
+        modes:=[5]string{"{rn-sae}","{rd-sae}","{ru-sae}","{rz-sae}","{sae}"}
+        strings.write_string(b,modes[min(o.immediate,4)])
     case .Memory:
         switch o.size {
         case 1:  strings.write_string(b,"byte ptr ")
@@ -108,11 +116,18 @@ operand_format :: proc(b:^strings.Builder,o:Operand) {
         }
         if m.index.kind!=.None {
             if wrote {strings.write_string(b," + ")}
-            if m.scale>1 {fmt.sbprintf(b,"%d*",m.scale)}
+            // Without a base LLVM writes the scale even when it is 1.
+            if m.scale>1 || m.base.kind==.None {fmt.sbprintf(b,"%d*",m.scale)}
             register_format(b,m.index)
+            wrote=true
+        } else if m.riz {
+            if wrote {strings.write_string(b," + ")}
+            if m.scale>1 {fmt.sbprintf(b,"%d*",m.scale)}
+            strings.write_string(b,"eiz" if m.address32 else "riz")
             wrote=true
         }
         if m.displacement!=0 || !wrote {hex_signed(b,m.displacement,wrote)}
         strings.write_byte(b,']')
+        if o.broadcast>0 {fmt.sbprintf(b,"{{1to%d}}",o.broadcast)}
     }
 }

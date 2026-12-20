@@ -320,9 +320,14 @@ the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.
     testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
     _,error=profile_samples_out(&c,"nope","",16,symbolize)
     testing.expect(t,error!="")
+    one,_:=profile_samples_out(&c,"","",1,symbolize)
+    testing.expect(t,len(one.functions)==1 && one.functions[0].name==all.functions[0].name,"top 1 lists the first")
     c.sampled=false
     _,error=profile_samples_out(&c,"","",16,symbolize)
-    testing.expect(t,error!="","a capture without samples says how to record them")
+    testing.expect(t,error!="" && strings.contains(error,"samples:true"),"a capture without samples says how to record them")
+    c.sampling_failed=true
+    _,error=profile_samples_out(&c,"","",16,symbolize)
+    testing.expect(t,strings.contains(error,"could not start"),"a capture whose sampler did not start says so")
 }
 
 // profile.instructions: the self samples of one function, by the instruction
@@ -388,9 +393,12 @@ the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) 
     code,begin,ok:=profile_code_of(uintptr(rawptr(profile_instructions_out))+16)
     if !testing.expect(t,ok,"its module has unwind data for it") {return}
     testing.expect(t,begin<=uintptr(rawptr(profile_instructions_out)) && len(code)>64)
+    tables,error:=x86.tables_make()
+    if !testing.expect(t,error==nil) {return}
+    defer x86.tables_destroy(tables)
     at,count:=0,0
     for at<len(code) {
-        instruction,decoded:=x86.decode(code[at:],u64(begin)+u64(at))
+        instruction,decoded:=x86.decode(tables,code[at:],u64(begin)+u64(at))
         if !testing.expectf(t,decoded && instruction.mnemonic!="(bad)","an instruction at +%d: % x",at,code[at:min(at+8,len(code))]) {return}
         at+=instruction.length
         count+=1

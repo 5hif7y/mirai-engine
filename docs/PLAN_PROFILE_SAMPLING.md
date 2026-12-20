@@ -33,9 +33,9 @@ time into functions without new zones in the code.
 A thread of its own, started with a capture that asks for samples and stopped with it:
 
 1. Every period (1 ms by default) for each bound thread: `SuspendThread`, `GetThreadContext`
-   (`CONTEXT_CONTROL | CONTEXT_INTEGER`), copy the stack from `Rsp` up to a bound (16 KiB),
-   `ResumeThread`. Nothing that can take a lock the suspended thread may hold runs while it is
-   suspended: no allocation, no unwinder, no DbgHelp.
+   (`CONTEXT_CONTROL | CONTEXT_INTEGER`), copy the used stack from `Rsp` up to a bound (1 MiB,
+   the whole default stack), `ResumeThread`. Nothing that can take a lock the suspended thread
+   may hold runs while it is suspended: no allocation, no unwinder, no DbgHelp.
 2. After resuming, unwind offline: `RtlLookupFunctionEntry` + `RtlVirtualUnwind` with `Rsp` (and
    `Rbp` when it points into the copied range) moved into the copy, so the unwinder reads the
    copy instead of the live stack. LLVM emits `.pdata`/`.xdata` for Odin code on Windows.
@@ -62,14 +62,14 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
 
 - `profile.samples {id, zone?, thread?, top}`: the functions with their self and inclusive
   samples and ms (samples times the period), overall or inside one zone or thread, with file and
-  line. Ignored names (`profile.ignore`) leave the shares as they do in `profile.summary`.
+  line (file and line on Windows, from the PDB; Linux names from the ELF symbols, without lines).
 - `profile.capture {samples:true}` records them; captures without samples answer none.
 - `profile.export format=Folded` takes the sampled stacks under their zones when present.
-- The Profiler panel: a "Functions" list under CPU Zones for the zone selected, with the same rows.
+- The Profiler panel: a "Functions" list under CPU Zones for the whole capture, with the same rows.
 
 ### Cost and limits
 
-- A sample suspends a thread for the time of a context read and a 16 KiB copy (microseconds); at
+- A sample suspends a thread for the time of a context read and a copy of its used stack; at
   1 kHz over 17 threads that is on the order of 1-2% of one core, to measure with
   `mirai bench compare` with sampling on and off before anything else.
 - Measured in the demo (`profile.samples` answers `stopped_us` and `unwind_us` per sample): a
@@ -77,6 +77,11 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
   sampler unwinds each in 7-15 us after it runs again. The frame times of sampled and plain
   captures were not compared: the machine was building another project, and `mirai bench compare`
   measures two builds, not a switch of one capture.
+- Measured again on an idle machine, 4 pairs of 300-frame captures alternating plain and sampled
+  in the demo: the frame time did not move (6.8-7.0 ms both), CPU time per frame 3.33 ms plain and
+  3.38 ms sampled, inside the spread between captures of one kind; a thread stood still 12 us a
+  sample and the sampler unwound each in 3 us.
+- Linux stops no thread: `stopped_us` is 0 there, and `repeated` counts only on Windows.
 - Windows stops a thread only once it runs, so with more busy threads than cores a stop waits
   for the thread to get one. A thread that ran nothing since its last sample (`QueryThreadCycleTime`
   moved less than a stop itself costs) repeats that sample without being stopped: a thread that

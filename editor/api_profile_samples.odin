@@ -56,7 +56,7 @@ api_profile_samples :: proc(s:^Session,call:^api.Call) {
     if c==nil {return}
     opened:=platform.sampler_symbols_open()
     defer if opened {platform.sampler_symbols_close()}
-    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),max(p.top,8),profile_symbolize)
+    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize)
     if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
     api.call_result(call,Api_Profile_Samples)^=out
 }
@@ -103,7 +103,11 @@ profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbol
         if place,found:=names.places[name];found {f.file,f.line=place.file,place.line}
         append(&list,f)
     }
-    slice.sort_by(list[:],proc(a,b:Api_Profile_Function) -> bool {return a.self!=b.self?a.self>b.self:a.inclusive>b.inclusive})
+    slice.sort_by(list[:],proc(a,b:Api_Profile_Function) -> bool {
+        if a.self!=b.self {return a.self>b.self}
+        if a.inclusive!=b.inclusive {return a.inclusive>b.inclusive}
+        return a.name<b.name // the same order every time: counts is a map
+    })
     out.functions=list[:min(len(list),top)]
     return
 }
@@ -133,6 +137,9 @@ profile_symbol_name :: proc(n:^Profile_Symbol_Names,symbolize:Profile_Symbolize,
 profile_samples_inside :: proc(c:^Profile_Capture,zone,thread:string) -> (inside:[]int,outside:int,error:string) {
     context.allocator=context.temp_allocator
     if thread!="" && thread!="main" && thread!="workers" {return nil,0,"thread is main or workers"}
+    if c.sampling_failed {
+        return nil,0,fmt.tprintf("Capture %d asked for samples, but the sampler could not start on this system (Linux: perf_event_open was refused, see /proc/sys/kernel/perf_event_paranoid; macOS: not supported yet)",c.id)
+    }
     if !c.sampled {return nil,0,fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
     wanted:=-1
     if zone!="" {

@@ -28,6 +28,7 @@ Cfi_Frame :: struct {
     cfa_known:bool,    // false: an expression, which this does not evaluate
     rbp:Cfi_Rule,
     returned:Cfi_Rule,
+    signal:bool,       // a signal trampoline ('S'): its caller's state is in a signal frame
 }
 
 // The bytes of a table at the address they are mapped at: what reads it
@@ -46,7 +47,7 @@ Cfi_Reader :: struct {
 
 @(private="file")
 cfi_u8 :: proc(r:^Cfi_Reader) -> u8 {
-    if r.at>=len(r.bytes.data) {r.ok=false;return 0}
+    if r.at<0 || r.at>=len(r.bytes.data) {r.ok=false;return 0}
     v:=r.bytes.data[r.at]
     r.at+=1
     return v
@@ -54,11 +55,18 @@ cfi_u8 :: proc(r:^Cfi_Reader) -> u8 {
 
 @(private="file")
 cfi_fixed :: proc(r:^Cfi_Reader,size:int) -> u64 {
-    if r.at+size>len(r.bytes.data) {r.ok=false;return 0}
+    if r.at<0 || r.at+size>len(r.bytes.data) {r.ok=false;return 0}
     v:u64
     for i in 0..<size {v|=u64(r.bytes.data[r.at+i])<<(8*u64(i))}
     r.at+=size
     return v
+}
+
+// Skips size bytes; a size past the table ends the reading.
+@(private="file")
+cfi_skip :: proc(r:^Cfi_Reader,size:u64) {
+    if size>u64(len(r.bytes.data)-r.at) {r.ok=false;return}
+    r.at+=int(size)
 }
 
 @(private="file")
@@ -184,8 +192,12 @@ cfi_frame :: proc(image:Cfi_Bytes,fde:uintptr,pc:uintptr) -> (frame:Cfi_Frame,ok
             switch letter {
             case 'R': pointer_encoding=cfi_u8(&c)
             case 'L': _=cfi_u8(&c)
-            case 'P': personality:=cfi_u8(&c);_=cfi_pointer(&c,personality,0)
-            case 'S','B':
+            case 'P':
+                // Usually indirect (0x9B): only skipped here, never followed.
+                personality:=cfi_u8(&c)
+                _=cfi_pointer(&c,personality&0x7F,0)
+            case 'S': frame.signal=true
+            case 'B':
             case: return
             }
         }
@@ -194,7 +206,7 @@ cfi_frame :: proc(image:Cfi_Bytes,fde:uintptr,pc:uintptr) -> (frame:Cfi_Frame,ok
     // The FDE: where its code is.
     frame.begin=cfi_pointer(&r,pointer_encoding,0)
     frame.end=frame.begin+cfi_pointer(&r,pointer_encoding&0x0F,0)
-    if len(augmentation)>0 {r.at+=int(cfi_uleb(&r))}
+    if len(augmentation)>0 {cfi_skip(&r,cfi_uleb(&r))}
     if !r.ok || pc<frame.begin || pc>=frame.end {return}
     // The CIE's rules, then the FDE's to pc.
     state:Cfi_State
@@ -280,10 +292,10 @@ cfi_run :: proc(r:^Cfi_Reader,end:int,s:^Cfi_State,initial:^Cfi_State,pc,start:u
             case 0x0B:
                 if depth==0 {return false}
                 depth-=1
-                cfa_register,cfa_offset,cfa_known:=s.cfa_register,s.cfa_offset,s.cfa_known
+                // The whole row, the CFA rule with it, as libgcc and libunwind
+                // restore it: gcc remembers the state before an early return's
+                // epilogue moves the CFA and restores it after the ret.
                 s^=saved[depth]
-                // The CFA is not part of the state remembered.
-                s.cfa_register,s.cfa_offset,s.cfa_known=cfa_register,cfa_offset,cfa_known
             case 0x0C:
                 s.cfa_register=cfi_uleb(r)
                 s.cfa_offset=i64(cfi_uleb(r))
@@ -291,11 +303,11 @@ cfi_run :: proc(r:^Cfi_Reader,end:int,s:^Cfi_State,initial:^Cfi_State,pc,start:u
             case 0x0D: s.cfa_register=cfi_uleb(r)
             case 0x0E: s.cfa_offset=i64(cfi_uleb(r))
             case 0x0F:
-                r.at+=int(cfi_uleb(r))
+                cfi_skip(r,cfi_uleb(r))
                 s.cfa_known=false
             case 0x10,0x16:
                 register:=cfi_uleb(r)
-                r.at+=int(cfi_uleb(r))
+                cfi_skip(r,cfi_uleb(r))
                 cfi_rule_set(s,register,{kind=.Unknown})
             case 0x11:
                 register:=cfi_uleb(r)

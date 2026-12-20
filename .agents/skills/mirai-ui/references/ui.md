@@ -223,6 +223,8 @@ It calls `graph_changed` when they change and `graph_fit` to show everything aga
   the fewest crossings, nodes center on their neighbors, and cycle edges draw back as `back`.
 - `Free`: forces as Obsidian's graph view; it cools to still, and a dragged node warms it again.
 
+A graph too big to read whole first shows its focus, or the start of its layers, at a readable
+zoom. Edge labels show while there are few edges, else those of the hovered node.
 Switching layouts eases each node to its new place. Arranging uses `context.temp_allocator`
 only when the graph or layout changes; a frame allocates nothing. The graph is a `.Scroll` widget
 without content, so the wheel over it zooms and leaves any scroll area around it still.

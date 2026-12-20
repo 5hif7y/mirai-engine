@@ -139,7 +139,9 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 - **`profile.ignore`:** leaves zones and parts of the main thread out of the totals, shared with
   the Profiler's *Ignore in totals* (up to 16 names). `summary`, `zone` and `compare` drop their own
   time from `share`/`total_share` and their lists and echo them in `ignored`; frame times keep it.
-  `clear:true` takes all back.
+  `clear:true` takes all back. A sampled function named there leaves `profile.samples`: its samples
+  on top (`ignored_samples`) and its row; the Profiler's Functions does the same, and its rows take
+  Copy, Filter and Ignore by right click, and a zone's menu narrows them to the samples inside it.
 - **`profile.load`:** `control_frame` is 1-based from load start (`0` = unobserved); headless waits
   where windowed draws without. `variants:true` lists per-pipeline compilation timing and late
   frames.

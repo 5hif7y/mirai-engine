@@ -30,10 +30,10 @@ PROFILER_ZONES :: 128   // zones of the main thread by name; those past them cou
 PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
-PROFILER_FILTER :: 64   // bytes of the filter of the zones and the passes
 PROFILER_FUNCTIONS :: 12 // functions of a sampled capture listed
 PROFILER_FUNCTION_NAME :: PROFILE_FUNCTION_NAME // bytes of the name of a function: whole, as profile.instructions takes it
 PROFILER_INSTRUCTIONS :: 16 // the hottest instructions of the function opened, in the order of its code
+PROFILER_FILTER :: 64   // bytes of the filter of the zones and the passes
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
@@ -73,7 +73,7 @@ PROFILER_FOCUS :: [Profiler_Card]Profiler_Focus{
 }
 PROFILER_CARD_NAMES :: [Profiler_Card]string{.None="",.Frame="Frame",.Cpu="CPU",.Gpu="GPU",.Memory="Memory",.Scene="Scene",.Workers="Workers"}
 
-Profiler_Menu :: enum u8 {Zone,Pass,Part}
+Profiler_Menu :: enum u8 {Zone,Pass,Part,Function}
 
 // What a click on its title folds: a folded one takes its title alone.
 Profiler_Fold :: enum u8 {Capture,Frame,Timeline}
@@ -267,6 +267,9 @@ Live_Profiler :: struct {
     functions_capture:int,
     functions_thread:Profiler_Thread,       // what Functions lists: the samples of these threads
     functions_thread_read:Profiler_Thread,  // and those the rows were read for
+    functions_zone:[PROFILER_NAME]u8,       // only the samples inside this zone (profile.samples zone); empty: all
+    functions_zone_length:int,
+    functions_read_key:u64,                 // of the zone and the names ignored the rows were read for
     functions:[PROFILER_FUNCTIONS]Profiler_Function,
     function_count:int,
     function_samples:int,
@@ -2155,19 +2158,28 @@ profiler_row_menu :: proc(s:^Session) {
     ctx:=s.gui.ctx
     if ui.popup(ctx,ui.id(ctx,"profiler_row_menu"),{min_width=180}) {
         parts:=PROFILE_PARTS
-        count:=[Profiler_Menu]int{.Zone=p.zone_count,.Pass=p.pass_count,.Part=len(parts)}
+        count:=[Profiler_Menu]int{.Zone=p.zone_count,.Pass=p.pass_count,.Part=len(parts),.Function=p.function_count}
         if p.menu_index>=count[p.menu] {ui.popup_close(ctx);return}
         name,text:string
         switch p.menu {
         case .Zone: name,text=profiler_zone_name(&p.zones[p.menu_index]),profiler_zone_text(p,p.menu_index)
         case .Pass: name,text=profiler_pass_name(&p.passes[p.menu_index]),profiler_pass_text(p,p.menu_index)
         case .Part: name,text=parts[p.menu_index],profiler_part_text(p,p.menu_index)
+        case .Function:
+            f:=&p.functions[p.menu_index]
+            name,text=string(f.name[:f.length]),profiler_function_text(p,p.menu_index)
         }
         if ui.menu_item(ctx,ui.id(ctx,"profiler_row_copy"),"Copy",{icon=.Copy}) {
             if s.app==nil || !platform.clipboard_set(s.app.platform,text) {notify(s,"The row does not fit in the clipboard")}
         }
         if ui.menu_item(ctx,ui.id(ctx,"profiler_row_filter"),"Filter to this name",{icon=.Filter}) {
             p.filter_length=copy(p.filter[:],name)
+        }
+        if p.menu==.Zone {
+            // Functions lists the samples taken inside it (profile.samples zone).
+            if ui.menu_item(ctx,ui.id(ctx,"profiler_row_functions"),"Functions inside it",{icon=.Filter}) {
+                p.functions_zone_length=copy(p.functions_zone[:],name)
+            }
         }
         if p.menu!=.Pass {
             ignored:=profile_is_ignored(&s.profiles,name)
@@ -2396,14 +2408,19 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
         ui.label(ctx,"The code was reloaded after this capture began: capture again to name its functions",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
         return
     }
-    if p.functions_capture!=c.id || p.functions_thread_read!=p.functions_thread {
-        p.functions_capture,p.functions_thread_read,p.function_count,p.function_samples=c.id,p.functions_thread,0,0
+    // The rows are read again when the capture, the threads, the zone or what is ignored changes.
+    zone:=string(p.functions_zone[:p.functions_zone_length])
+    ignored:=profile_ignored_names(&s.profiles)
+    key:=base.hash64(transmute([]u8)zone)
+    for name in ignored {key=base.hash64(transmute([]u8)name,key)}
+    if p.functions_capture!=c.id || p.functions_thread_read!=p.functions_thread || p.functions_read_key!=key {
+        p.functions_capture,p.functions_thread_read,p.functions_read_key,p.function_count,p.function_samples=c.id,p.functions_thread,key,0,0
         p.function_lost,p.function_stopped_us,p.functions_error_length=0,0,0
         threads:=PROFILER_THREAD_NAMES
         p.function_open,p.instructions_of=0,0
         symbols:platform.Sampler_Symbols
         context.user_ptr=profile_symbols_open(&symbols)
-        out,error:=profile_samples_out(c,"",threads[p.functions_thread],PROFILER_FUNCTIONS,profile_symbolize)
+        out,error:=profile_samples_out(c,zone,threads[p.functions_thread],PROFILER_FUNCTIONS,profile_symbolize,ignored)
         platform.sampler_symbols_close(&symbols)
         context.user_ptr=nil
         p.functions_error_length=u8(copy(p.functions_error[:],error))
@@ -2431,7 +2448,14 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
     if p.function_stopped_us>0 {cost=fmt.tprintf("%s, %.0f µs stopped each",cost,p.function_stopped_us)}
     kit.section(ctx,"Functions",fmt.tprintf("%d samples%s",p.function_samples,cost))
     small:=ui.metric(ctx,"font_small")
-    if p.functions_error_length>0 && !c.sampled {
+    if zone!="" {
+        // Inside one zone, which the menu of a zone picked: a click takes all back.
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),gap=6,align_y=.Center}) {
+            ui.label(ctx,fmt.tprintf("Inside %s",zone),small,ui.tone(ctx,"text_muted"),0,fade=true)
+            if ui.button(ctx,ui.id(ctx,"profiler_functions_all"),{label="All",size=small,tip="The samples of the whole capture"}).clicked {p.functions_zone_length=0}
+        }
+    }
+    if p.functions_error_length>0 && (!c.sampled || zone!="") {
         ui.label(ctx,string(p.functions_error[:p.functions_error_length]),small,ui.tone(ctx,"text_faint"),0)
         return
     }
@@ -2448,17 +2472,32 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
     }
     profiler_columns(ctx,"Function","ms","Self")
     largest:=f32(max(p.functions[0].self,1))
+    filter:=profiler_filter_text(p)
+    shown:=0
     for &f,i in p.functions[:p.function_count] {
-        name,place:=string(f.name[:f.length]),string(f.place[:f.place_length])
+        name:=string(f.name[:f.length])
+        if !profiler_filter_shows(filter,false,name) {continue}
+        shown+=1
         open:=p.function_open==i+1
+        right:bool
         // Open: its instructions under it; a function with no self sample has none.
-        if profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
-            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),foldable=f.self>0,open=open,
-            tip=fmt.tprintf("%s: %d samples on top, %d with what it calls%s%s",name,f.self,f.inclusive,"; " if place!="" else "",place)}) {
+        if profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{right=&right,name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
+            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),foldable=f.self>0,open=open,tip=profiler_function_text(p,i)}) {
             p.function_open=0 if open else i+1
         }
+        if right {profiler_row_menu_open(p,ctx,.Function,i)}
         if p.function_open==i+1 {profiler_instruction_rows(s,c,i)}
     }
+    if shown==0 {profiler_filter_none(ctx,"No function matches the filter")}
+}
+
+// A function of Functions as a line of text: its tooltip and what Copy takes.
+@(private)
+profiler_function_text :: proc(p:^Live_Profiler,i:int) -> string {
+    f:=&p.functions[i]
+    place:=string(f.place[:f.place_length])
+    return fmt.tprintf("%s: %d samples on top (%s ms a frame, %s), %d with what it calls%s%s",string(f.name[:f.length]),f.self,profiler_ms_text(f.self_ms),
+        profiler_share_text(f32(f.self),f32(p.function_samples)),f.inclusive,"; " if place!="" else "",place)
 }
 
 // The hottest instructions of the function of row index, under it: where in

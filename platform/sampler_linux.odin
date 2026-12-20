@@ -27,6 +27,7 @@ Dl_Phdr_Info :: struct {
     name:cstring,
     phdr:[^]Elf64_Phdr,
     phnum:u16,
+    adds,subs:u64, // modules loaded and unloaded since the process began (glibc, musl)
 }
 Elf64_Phdr :: struct {
     type,flags:u32,
@@ -60,6 +61,7 @@ Sampler_Module :: struct {
 Sampler_Modules :: struct {
     list:[SAMPLER_MODULES]Sampler_Module,
     count:int,
+    adds,subs:u64, // of the loader when the list was read: another count, another list
 }
 
 Sampler_Native :: struct {
@@ -143,6 +145,9 @@ sampler_run :: proc(data:rawptr) {
     s:=(^Sampler)(data)
     for {
         stopping:=intrinsics.atomic_load(&s.stopping)
+        // A module unloaded since the list was read leaves its pointers dangling:
+        // the list is read again before unwinding with it.
+        if sampler_modules_changed(&s.native.modules) {sampler_modules_read(&s.native.modules)}
         for i in 0..<len(s.threads) {sampler_drain(s,i)}
         if stopping {break}
         // The rings hold several samples a thread: half a period between drains is plenty.
@@ -167,7 +172,18 @@ sampler_drain :: proc(s:^Sampler,i:int) {
         header_at:=tail%size
         kind:=u32(data[header_at])|u32(data[(header_at+1)%size])<<8|u32(data[(header_at+2)%size])<<16|u32(data[(header_at+3)%size])<<24
         length:=u64(data[(header_at+6)%size])|u64(data[(header_at+7)%size])<<8
-        if length<8 || int(length)>len(n.record) {break}
+        if length<8 {
+            // No record is that short: what is left of the ring is not read.
+            s.failed+=1
+            tail=head
+            break
+        }
+        if int(length)>len(n.record) {
+            // Longer than any sample it asked for: passed over, not read.
+            s.failed+=1
+            tail+=length
+            continue
+        }
         for b in 0..<length {n.record[b]=data[(tail+b)%size]}
         tail+=length
         record:=n.record[:length]
@@ -272,11 +288,27 @@ sampler_modules_frame :: proc(modules:^Sampler_Modules,pc:uintptr) -> (Cfi_Frame
     return {},false
 }
 
+// Whether the loader loaded or unloaded a module since modules were read, from
+// its counts (the first module gives them; the walk stops there). A loader
+// that has no counts says yes: the list is read every time.
+sampler_modules_changed :: proc(modules:^Sampler_Modules) -> bool {
+    Counts :: struct {adds,subs:u64,known:bool}
+    now:Counts
+    dl_iterate_phdr(proc "c" (info:^Dl_Phdr_Info,size:c.size_t,data:rawptr) -> c.int {
+        now:=(^Counts)(data)
+        if int(size)>=size_of(Dl_Phdr_Info) {now^={info.adds,info.subs,true}}
+        return 1
+    },&now)
+    return !now.known || now.adds!=modules.adds || now.subs!=modules.subs
+}
+
 // The modules mapped now, from the dynamic loader.
 sampler_modules_read :: proc(modules:^Sampler_Modules) {
     modules.count=0
+    modules.adds,modules.subs=0,0
     dl_iterate_phdr(proc "c" (info:^Dl_Phdr_Info,size:c.size_t,data:rawptr) -> c.int {
         modules:=(^Sampler_Modules)(data)
+        if modules.count==0 && int(size)>=size_of(Dl_Phdr_Info) {modules.adds,modules.subs=info.adds,info.subs}
         if modules.count==SAMPLER_MODULES {return 1}
         m:Sampler_Module
         m.base,m.name=info.addr,info.name
@@ -329,11 +361,12 @@ Elf_Symbols :: struct {
     path:string,          // read the first time an address falls in the module
     read:bool,
 }
-sampler_symbol_tables:[dynamic]Elf_Symbols
+Sampler_Symbols_Native :: struct {
+    tables:[dynamic]Elf_Symbols, // a module each, on the heap
+}
 
-_sampler_symbols_open :: proc() -> bool {
+_sampler_symbols_open :: proc(s:^Sampler_Symbols) -> bool {
     context.allocator=runtime.heap_allocator()
-    _sampler_symbols_close()
     modules:=new(Sampler_Modules,context.temp_allocator)
     sampler_modules_read(modules)
     for m in modules.list[:modules.count] {
@@ -344,18 +377,18 @@ _sampler_symbols_open :: proc() -> bool {
         table:=Elf_Symbols{base=m.base,lo=m.code_lo,hi=m.code_hi,module=module,path=full}
         appended:=false
         if module_error==nil && path_error==nil {
-            _,append_error:=append(&sampler_symbol_tables,table)
+            _,append_error:=append(&s.native.tables,table)
             appended=append_error==nil
         }
         if !appended {
             delete(module);delete(full)
-            _sampler_symbols_close()
+            _sampler_symbols_close(s)
             return false
         }
         if path=="/proc/self/exe" {
             if target,error:=os.read_link(path,context.temp_allocator);error==nil {
                 if renamed,clone_error:=strings.clone(target[strings.last_index_byte(target,'/')+1:]);clone_error==nil {
-                    last:=&sampler_symbol_tables[len(sampler_symbol_tables)-1]
+                    last:=&s.native.tables[len(s.native.tables)-1]
                     delete(last.module)
                     last.module=renamed
                 }
@@ -365,22 +398,21 @@ _sampler_symbols_open :: proc() -> bool {
     return true
 }
 
-_sampler_symbols_close :: proc() {
+_sampler_symbols_close :: proc(s:^Sampler_Symbols) {
     context.allocator=runtime.heap_allocator()
-    for &table in sampler_symbol_tables {
+    for &table in s.native.tables {
         delete(table.symbols)
         dwarf_lines_destroy(&table.lines)
         delete(table.file)
         delete(table.module)
         delete(table.path)
     }
-    delete(sampler_symbol_tables)
-    sampler_symbol_tables=nil
+    delete(s.native.tables)
 }
 
-_sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
+_sampler_symbol :: proc(s:^Sampler_Symbols,address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
     at:=address-1 if returned else address
-    for &table in sampler_symbol_tables {
+    for &table in s.native.tables {
         if at<table.lo || at>=table.hi {continue}
         if !table.read {
             // Only the modules the samples fall in are read: a capture names a

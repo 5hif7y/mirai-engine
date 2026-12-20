@@ -48,7 +48,9 @@ tid, as the Luke Stackwalker port does. The kernel samples a thread on the time 
 (`TASK_CLOCK`) and copies rbp, rsp, rip and the top 32 KiB of its stack into a ring the sampler
 thread drains; no thread is ever stopped. The copies are unwound with the `.eh_frame` of their
 modules, read by `platform/cfi.odin` (no libunwind or libdw), and named from the `.symtab` of
-their ELF files, without lines. macOS: `thread_suspend` + `thread_get_state`, later.
+their ELF files, with lines from `.debug_line` when they have them. The list of modules is read
+again when the loader's counts of loads and unloads change. macOS: `thread_suspend` +
+`thread_get_state`, later.
 
 ### Joining samples and zones
 

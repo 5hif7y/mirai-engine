@@ -1,6 +1,7 @@
 package platform
 
 import "base:intrinsics"
+import "core:dynlib"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -69,16 +70,17 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
     }
     testing.expectf(t,found*10>=s.count*9,"sampler_test_spin in %d of %d samples, %d frames at most",found,s.count,deep)
     // The system's frames are named whether or not the test has its debug information.
-    if s.count>0 && testing.expect(t,sampler_symbols_open()) {
-        defer sampler_symbols_close()
+    symbols:Sampler_Symbols
+    if s.count>0 && testing.expect(t,sampler_symbols_open(&symbols)) {
+        defer sampler_symbols_close(&symbols)
         sample:=&samples[s.count/2]
-        outer,ok:=sampler_symbol(sample.frames[sample.depth-1],sample.depth>1)
+        outer,ok:=sampler_symbol(&symbols,sample.frames[sample.depth-1],sample.depth>1)
         when ODIN_OS==.Windows {
             testing.expectf(t,ok && (outer.name=="RtlUserThreadStart" || strings.has_prefix(outer.name,"ntdll.dll+")),"the outermost frame is %q",outer.name)
         } else {
             // The thread's start in the C library, by its symbols or as libc.so.6+0x...
             testing.expectf(t,ok && outer.name!="","the outermost frame is %q",outer.name)
-            top,named:=sampler_symbol(sample.frames[0],false)
+            top,named:=sampler_symbol(&symbols,sample.frames[0],false)
             testing.expectf(t,named && strings.contains(top.name,"sampler_test_spin"),"the top frame is %q",top.name)
             // Built with its debug information, the line of the spin from .debug_line.
             when ODIN_DEBUG {
@@ -217,7 +219,26 @@ two_addresses_of_one_procedure_share_its_name :: proc(t:^testing.T) {
     // Symbols are not opened: a test built without them names as a game shipped without PDBs.
     begin,end,ok:=sampler_function(uintptr(rawptr(sampler_test_spin))+4)
     if !testing.expect(t,ok && end-begin>8) {return}
-    first,named:=sampler_symbol(begin+2,false)
-    second,_:=sampler_symbol(end-1,false)
+    closed:Sampler_Symbols // never opened: whatever other tests open is theirs
+    first,named:=sampler_symbol(&closed,begin+2,false)
+    second,_:=sampler_symbol(&closed,end-1,false)
     testing.expectf(t,named && first.name==second.name && strings.contains(first.name,"+0x"),"%q and %q",first.name,second.name)
+}
+
+// A module loaded after the list of modules was read: the loader's counts
+// say so, and once read again the list is current.
+@(test)
+the_modules_are_read_again_after_a_load :: proc(t:^testing.T) {
+    when ODIN_OS!=.Linux || ODIN_ARCH!=.amd64 {return} else {
+        modules:=new(Sampler_Modules)
+        defer free(modules)
+        sampler_modules_read(modules)
+        testing.expect(t,!sampler_modules_changed(modules),"nothing loaded since")
+        library,loaded:=dynlib.load_library("libanl.so.1")
+        if !loaded {return} // not on this system: nothing to load
+        defer dynlib.unload_library(library)
+        testing.expect(t,sampler_modules_changed(modules),"a module loaded since")
+        sampler_modules_read(modules)
+        testing.expect(t,!sampler_modules_changed(modules))
+    }
 }

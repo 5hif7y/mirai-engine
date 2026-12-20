@@ -2155,9 +2155,11 @@ profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
     }
     if p.functions_capture!=c.id {
         p.functions_capture,p.function_count,p.function_samples=c.id,0,0
-        opened:=platform.sampler_symbols_open()
+        symbols:platform.Sampler_Symbols
+        context.user_ptr=profile_symbols_open(&symbols)
         out,error:=profile_samples_out(c,"","",PROFILER_FUNCTIONS,profile_symbolize)
-        if opened {platform.sampler_symbols_close()}
+        platform.sampler_symbols_close(&symbols)
+        context.user_ptr=nil
         if error=="" {
             p.function_samples=out.samples
             for f in out.functions {

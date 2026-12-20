@@ -12,6 +12,7 @@ import "core:time"
 // The test program is also the child of the tests: started with PROBE as its
 // first argument, it does what the second one says and ends before the tests run.
 PROBE :: "mirai-subprocess-probe"
+PROBE_CPU :: 400*time.Millisecond
 
 @(init)
 probe_run :: proc "contextless" () {
@@ -73,12 +74,11 @@ probe_run :: proc "contextless" () {
         }
         code=int(held[len(held)-4096])
     case "spin":
-        // Keeps one processor busy for the milliseconds asked.
-        milliseconds,_:=strconv.parse_int(os.args[3])
+        // A busy runner can deschedule the child. Only the watchdog uses wall time.
         start:=time.tick_now()
-        spins:=0
-        for time.tick_since(start)<time.Duration(milliseconds)*time.Millisecond {spins+=1}
-        code=spins&0
+        for cpu_used()<PROBE_CPU {
+            if time.tick_since(start)>30*time.Second {os.exit(1)}
+        }
     case "priority":
         os.write_string(os.stdout,fmt.tprintf("%d",priority_rank()))
     case "stdin":
@@ -162,17 +162,15 @@ the_memory_a_child_holds_reads_while_it_runs_and_its_peak_after_it_exits :: proc
     testing.expectf(t,process.peak>=HELD,"peak once it exited: %d of %d",process.peak,HELD)
 }
 
-// The processor time of a child that kept one processor busy is about the
-// time it ran, in nanoseconds on every system.
+// Compare the child's own CPU clock with the parent's accounting after exit.
 @(test)
 the_processor_time_of_a_child_stays_once_it_exits :: proc(t:^testing.T) {
-    SPIN :: 400*time.Millisecond
-    process,error:=start({command=probe_command("spin","400")})
+    process,error:=start({command=probe_command("spin")})
     if !testing.expectf(t,error==nil,"start: %v",error) {return}
     defer release(&process)
     state,wait_error:=wait(&process)
     testing.expectf(t,wait_error==nil && state.exited && state.exit_code==0,"wait: %v %v",wait_error,state)
-    testing.expectf(t,process.cpu>=SPIN*8/10 && process.cpu<=SPIN*2,"processor time %v of a spin of %v",process.cpu,SPIN)
+    testing.expectf(t,process.cpu>=PROBE_CPU*8/10 && process.cpu<=PROBE_CPU*2,"processor time %v of a spin of %v",process.cpu,PROBE_CPU)
 }
 
 // A low child runs below a child started without a priority, which runs as

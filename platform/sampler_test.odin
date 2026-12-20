@@ -138,7 +138,7 @@ sampling_busy_threads_of_every_kind_leaves_them_running :: proc(t:^testing.T) {
     sampler_stop(&s)
     for b,i in busy {testing.expectf(t,intrinsics.atomic_load(&busy[i].work)>before[i],"thread %d of kind %d stopped working",i,b.kind)}
     // More busy threads than cores: a thread that waits for a core stops only once it gets one,
-    // so the rounds slow down (docs/PLAN_PROFILE_SAMPLING.md); what holds is that none fails.
+    // so the rounds slow down; what holds is that none fails.
     testing.expectf(t,s.count>=100 && s.failed==0,"%d samples, %d failed in 2 s; per sample %d us stopped, %d bytes copied, %d us unwinding",s.count,s.failed,
         s.stopped_ns/1000/i64(max(s.count,1)),s.copied_bytes/i64(max(s.count,1)),s.unwind_ns/1000/i64(max(s.count,1)))
 }

@@ -62,7 +62,9 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
 
 - `profile.samples {id, zone?, thread?, top}`: the functions with their self and inclusive
   samples and ms (samples times the period), overall or inside one zone or thread, with file and
-  line (file and line on Windows, from the PDB; Linux names from the ELF symbols, without lines).
+  line: on Windows from the PDB; on Linux the names from the ELF symbols and the lines from
+  `.debug_line` (`platform/dwarf_line.odin`, DWARF 2 to 5) when the module has them (`-g`,
+  `-debug`); sections the linker compressed are not read.
 - `profile.capture {samples:true}` records them; captures without samples answer none.
 - `profile.export format=Folded` takes the sampled stacks under their zones when present.
 - The Profiler panel: a "Functions" list under CPU Zones for the whole capture, with the same

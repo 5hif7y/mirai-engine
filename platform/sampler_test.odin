@@ -80,6 +80,10 @@ a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.
             testing.expectf(t,ok && outer.name!="","the outermost frame is %q",outer.name)
             top,named:=sampler_symbol(sample.frames[0],false)
             testing.expectf(t,named && strings.contains(top.name,"sampler_test_spin"),"the top frame is %q",top.name)
+            // Built with its debug information, the line of the spin from .debug_line.
+            when ODIN_DEBUG {
+                testing.expectf(t,strings.has_suffix(top.file,"sampler_test.odin") && top.line>0,"the top frame is at %s:%d",top.file,top.line)
+            }
         }
     }
     testing.expect(t,!intrinsics.atomic_load(&spin.stop),"the sampled thread still runs")

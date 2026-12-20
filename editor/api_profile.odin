@@ -149,6 +149,8 @@ Api_Profile_Zone :: struct {
     thread:string `mirai:"label=main or workers"`,
     owner:Profile_Owner `mirai:"optional,label=Who declares the loop function it measures; absent on a zone that measures none"`,
     plugin:string `mirai:"optional,label=Of a Plugin owner"`,
+    file:string `mirai:"optional,label=Of the loop function it measures: from the root of the project for its packages, else from the root of the engine"`,
+    line:int `mirai:"optional,label=Of the declaration of that function"`,
     calls_per_frame:f32,
     self_ms:f32 `mirai:"label=Mean per frame without the zones inside"`,
     total_ms:f32 `mirai:"label=Mean per frame"`,
@@ -311,6 +313,8 @@ Api_Profile_Zone_Detail :: struct {
     id:int,
     name:string,
     thread:string `mirai:"label=main or workers"`,
+    file:string `mirai:"optional,label=Of the loop function it measures: from the root of the project for its packages, else from the root of the engine"`,
+    line:int `mirai:"optional,label=Of the declaration of that function"`,
     frames_present:int `mirai:"label=Frames it ran in"`,
     calls:int,
     calls_per_frame:f32,
@@ -645,7 +649,8 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
         if left {continue}
         total,own:=profile_spread(a.total),profile_spread(a.self)
         append(&zones,Api_Profile_Zone{
-            name=name,thread=a.worker?"workers":"main",owner=c.owners[a.name].owner,plugin=c.owners[a.name].plugin,calls_per_frame=profile_ms(f64(a.calls)/f64(n)),
+            name=name,thread=a.worker?"workers":"main",owner=c.owners[a.name].owner,plugin=c.owners[a.name].plugin,
+            file=c.owners[a.name].file,line=c.owners[a.name].line,calls_per_frame=profile_ms(f64(a.calls)/f64(n)),
             self_ms=profile_ms(own.mean),total_ms=profile_ms(total.mean),p95_ms=profile_ms(total.p95),max_ms=profile_ms(total.max),
             share=whole>0?profile_ms(own.mean/whole):0,total_share=whole>0?profile_ms(total.mean/whole):0,
         })
@@ -857,6 +862,7 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignor
     }
     n:=f64(len(c.frames))
     out.id,out.name,out.thread=c.id,name,found.worker?"workers":"main"
+    if found.name<len(c.owners) {out.file,out.line=c.owners[found.name].file,c.owners[found.name].line}
     out.frames_present,out.calls=found.frames_present,found.calls
     out.calls_per_frame=profile_ms(f64(found.calls)/n)
     total,own:=profile_spread(found.total),profile_spread(found.self)
@@ -1216,7 +1222,14 @@ profile_trace :: proc(c:^Profile_Capture,w:io.Writer) -> (events:int) {
         event(w,&first)
         io.write_string(w,`{"name":`)
         io.write_string(w,serial.text_quote(c.names[zone.name]))
-        fmt.wprintf(w,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f}}`,zone.thread,f64(zone.start_ns)/1e3,f64(zone.ns)/1e3)
+        fmt.wprintf(w,`,"ph":"X","pid":1,"tid":%d,"ts":%.3f,"dur":%.3f`,zone.thread,f64(zone.start_ns)/1e3,f64(zone.ns)/1e3)
+        // Where a loop function is, for the viewers that show the args of an event.
+        if zone.name<len(c.owners) && c.owners[zone.name].file!="" {
+            io.write_string(w,`,"args":{"file":`)
+            io.write_string(w,serial.text_quote(c.owners[zone.name].file))
+            fmt.wprintf(w,`,"line":%d}}`,c.owners[zone.name].line)
+        }
+        io.write_byte(w,'}')
         events+=1
     }
     io.write_string(w,"\n]}\n")

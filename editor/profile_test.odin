@@ -1483,6 +1483,33 @@ the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
 // A zone two levels inside another with none between them (a lost zone):
 // it hangs from the zone open above it, not from one of an earlier branch.
 @(test)
+a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
+    steps:=[]core.Step_Info{{name="a",game=true,file="game/a.odin",line=12},{name="b",plugin="nav",file="plugins/nav/b.odin",line=7}}
+    owner:=profile_zone_owner(steps,"a")
+    testing.expect(t,owner.owner==.Game && owner.file=="game/a.odin" && owner.line==12)
+    testing.expect(t,profile_zone_owner(steps,"b")=={.Plugin,"nav","plugins/nav/b.odin",7})
+    testing.expect(t,profile_zone_owner(steps,"editor")==Profile_Zone_Owner{})
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    for name,i in c.names {if name=="a" {c.owners[i]=owner}}
+    summary:=profile_summary(&c,16)
+    found:=false
+    for zone in summary.zones {
+        if zone.name=="a" {found=true;testing.expect(t,zone.file=="game/a.odin" && zone.line==12)}
+        if zone.name=="b" {testing.expect(t,zone.file=="" && zone.line==0)}
+    }
+    testing.expect(t,found)
+    detail,error:=profile_zone_detail(&c,"a","")
+    testing.expect(t,error=="" && detail.file=="game/a.odin" && detail.line==12)
+    text,_:=export_text(&c,profile_trace)
+    testing.expect(t,strings.contains(text,`"name":"a","ph":"X"`) && strings.contains(text,`"args":{"file":"game/a.odin","line":12}}`))
+    testing.expect_value(t,strings.count(text,`"file":`),strings.count(text,`"name":"a","ph":"X"`))
+}
+// A zone that measures a loop function says where that function is, as the
+// build wrote it in its core.Step_Info: in profile.summary, profile.zone and
+// the args of the Chrome export. A zone of no loop function says nothing.
+@(test)
 a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     recording:=recording_fixture(4)
@@ -1510,3 +1537,4 @@ a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
     around,_:=profile_zone_detail(&c,"late","main",2)
     testing.expectf(t,len(around.parents)==1 && around.parents[0].name=="editor" && around.parents[0].depth==2,"%v",around.parents)
 }
+

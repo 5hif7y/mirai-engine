@@ -165,6 +165,8 @@ Profiler_Zone :: struct {
     owner:Profile_Owner,
     plugin:[24]u8,
     plugin_length:u8,
+    place:[PROFILER_NAME]u8, // file:line of the loop function it measures; the end when it is long
+    place_length:u8,
 }
 
 Profiler_Pass :: struct {
@@ -440,6 +442,16 @@ profiler_zone_name :: proc "contextless" (z:^Profiler_Zone) -> string {return st
 @(private)
 profiler_pass_name :: proc "contextless" (pass:^Profiler_Pass) -> string {return string(pass.name[:pass.length])}
 
+// file:line in at most size bytes: the end that fits, from a folder on, so the file and its line stay.
+@(private)
+profiler_place_text :: proc(file:string,line,size:int) -> string {
+    place:=fmt.tprintf("%s:%d",file,line)
+    if len(place)<=size {return place}
+    cut:=len(place)-(size-3)
+    for cut<len(place) && place[cut-1]!='/' && place[cut-1]!='\\' {cut+=1}
+    return fmt.tprintf("...%s",place[cut:])
+}
+
 // The row of a zone of the main thread by its name, made the first time it is seen; -1 when no row is left.
 @(private)
 profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile_Zone_Owner) -> int {
@@ -456,6 +468,7 @@ profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile
     zone^={hash=hash,depth=u8(min(depth,255)),part=-1,owner=owner.owner}
     zone.length=u8(copy(zone.name[:],name))
     zone.plugin_length=u8(copy(zone.plugin[:],owner.plugin))
+    if owner.file!="" {zone.place_length=u8(copy(zone.place[:],profiler_place_text(owner.file,owner.line,len(zone.place))))}
     p.zone_count+=1
     return p.zone_count-1
 }
@@ -2354,8 +2367,10 @@ profiler_zone_text :: proc(p:^Live_Profiler,i:int) -> string {
     shown:=&p.shown
     owner:=profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length]))
     ignored:=" (ignored in totals)" if p.zone_ignored[i] else ""
-    return fmt.tprintf("%s%s%s: self %s ms%s; total %s ms%s %s",profiler_zone_name(zone),fmt.tprintf(" (%s)",owner) if owner!="" else "",ignored,
-        profiler_ms_text(shown.zone_self[i]),profiler_share_suffix(shown.zone_self[i],p.whole_ms),profiler_ms_text(shown.zone_total[i]),profiler_share_suffix(shown.zone_total[i],p.whole_ms),profiler_whole_text(p))
+    place:=string(zone.place[:zone.place_length])
+    return fmt.tprintf("%s%s%s: self %s ms%s; total %s ms%s %s%s",profiler_zone_name(zone),fmt.tprintf(" (%s)",owner) if owner!="" else "",ignored,
+        profiler_ms_text(shown.zone_self[i]),profiler_share_suffix(shown.zone_self[i],p.whole_ms),profiler_ms_text(shown.zone_total[i]),profiler_share_suffix(shown.zone_total[i],p.whole_ms),profiler_whole_text(p),
+        fmt.tprintf("; %s",place) if place!="" else "")
 }
 
 // ", 12.5%" of whole; nothing when there is no whole to share.

@@ -68,6 +68,7 @@ Profile_Run :: struct {
     camera:Record_Manifest_Camera,
     tick_before:u64,
     resized:bool,
+    library_generation:int, // of the code of this session when it began: a reload after it moves the code its samples name
 }
 
 Profile_Frame_Record :: struct {
@@ -129,6 +130,13 @@ Profile_Pass_Record :: struct {
     commands:rhi.Pass_Commands,
 }
 
+// A stack sample: when, on which ring, and its addresses, the innermost first.
+Profile_Stack_Record :: struct {
+    ns:i64, // on the clock of the zones of its capture
+    thread:int,
+    frames:[]uintptr,
+}
+
 Profile_Capture :: struct {
     arena:vmem.Arena,
     id:int, // 0: the slot is free
@@ -149,6 +157,13 @@ Profile_Capture :: struct {
     lost_passes:u64,
     largest_sources:[]Profile_Allocation, // capture-wide, limited to the API maximum
     source_count:int,
+    samples:[]Profile_Stack_Record, // stacks of the threads with rings, when it asked for them (profile.samples)
+    sampled:bool,                   // it asked for them and the sampler ran
+    sampling_failed:bool,           // it asked for them and the sampler could not start
+    samples_lost:int,
+    sample_period_us:int,
+    sample_stopped_ns:i64, // the sampler's cost, summed over the samples: threads stopped
+    sample_unwind_ns:i64,  // and unwinding, on the sampler's thread
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
@@ -251,7 +266,7 @@ profile_find :: proc(s:^Session,id:int) -> ^Profile_Capture {
 
 // Starts recording frames into a new capture, which replaces the oldest when
 // all are taken. Fails while another records.
-profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^Profile_Capture,error:string) {
+profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=false) -> (c:^Profile_Capture,error:string) {
     profile_collect(s)
     ps:=&s.profiles
     if ps.recording!=0 {return nil,fmt.tprintf("Capture %d is still recording; profile.stop ends it",ps.recording)}
@@ -268,7 +283,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
     c.run=profile_run(s)
-    if !host.profile_start(s.app,frames,memory) {
+    if !host.profile_start(s.app,frames,memory,samples) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
     }
@@ -332,6 +347,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
 profile_run :: proc(s:^Session) -> (run:Profile_Run) {
     if s.engine_stamp!="" {run.engine=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.engine_stamp))}
     if s.library_stamp!="" {run.project=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.library_stamp))}
+    run.library_generation=s.library_generation
     if d:=s.app.device;d!=nil {run.pipeline_store=fmt.aprint(rhi.device_stats(d).pipeline_store)}
     if r:=run_find(s,0);r!=nil {
         if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {run.tick_before=t.tick}
@@ -355,6 +371,21 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         for zone in recording.zones {epoch=min(epoch,zone.start)}
     }
     c.after_ns-=epoch
+    // Stacks on the clock of the zones, moved as they are to the first frame.
+    c.sampled=recording.samples_asked && !recording.samples_failed
+    c.sampling_failed=recording.samples_asked && recording.samples_failed
+    c.samples_lost,c.sample_period_us=max(recording.samples_lost,0),recording.sample_period_us
+    c.sample_stopped_ns,c.sample_unwind_ns=recording.sample_stopped_ns,recording.sample_unwind_ns
+    if app!=nil && len(recording.samples)>0 {
+        c.samples=make([]Profile_Stack_Record,len(recording.samples))
+        for &sample,i in recording.samples {
+            c.samples[i]={
+                ns=base.profile_clock_ns(&app.profiler.profile,sample.clock)-epoch,
+                thread=int(sample.slot),
+                frames=slice.clone(sample.frames[:sample.depth]),
+            }
+        }
+    }
 
     // Zones end inner first, so what the children of a zone took is known when it ends.
     selfs:=make([]i64,len(recording.zones),context.temp_allocator)

@@ -102,6 +102,14 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   over-budget block, and p99/max above `budget_ms` (default 16.667 ms) with 3% duration tolerance.
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
+- **`profile.samples`:** a capture recorded with `samples:true` also samples the stacks of the
+  threads with rings every ms (Windows and Linux x64;
+  [sampling](../../mirai-platform/references/platform.md#sampling)). It answers the
+  functions by self and inclusive samples and ms per frame, with file and line when the module has
+  symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
+  threads costs time (`stopped_us` per sample says how much): compare sampled captures only with
+  sampled ones. A capture begun before a reload of the code is refused: its addresses may name
+  other code now.
 - **Export:** `profile.export` writes a capture as `format:"Chrome"` (trace events for Perfetto,
   `chrome://tracing` or Spall), `"Folded"` (a line `thread;outer;...;zone ns` per call path of
   zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope) or

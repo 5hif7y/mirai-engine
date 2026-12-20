@@ -31,6 +31,7 @@ PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
 PROFILER_FILTER :: 64   // bytes of the filter of the zones and the passes
+PROFILER_FUNCTIONS :: 12 // functions of a sampled capture listed
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
@@ -156,6 +157,15 @@ Profiler_Sample :: struct {
     allocations,allocated_bytes:u64,
 }
 
+Profiler_Function :: struct {
+    name:[PROFILER_NAME]u8,
+    length:u8,
+    place:[PROFILER_NAME]u8, // file:line
+    place_length:u8,
+    self,inclusive:int,
+    self_ms:f32,
+}
+
 Profiler_Zone :: struct {
     name:[PROFILER_NAME]u8,
     length:u8,
@@ -208,6 +218,7 @@ Profiler_Overview :: struct {
 Live_Profiler :: struct {
     frames:f64, // requested recording length, zero for the history length
     timing_only:bool,
+    stacks:bool, // Record samples the stacks of the threads too (profile.capture samples:true)
     paused:bool,
     selected:int,       // paused: the frame shown, of those kept, the oldest at 0
     capture:int,        // id of the Profile_Capture shown frozen; 0: the live history
@@ -230,6 +241,17 @@ Live_Profiler :: struct {
     zones:[PROFILER_ZONES]Profiler_Zone,
     zone_count:int,
     zone_seen:[PROFILER_ZONES]bool, // it ended since the last part did: that part is its own
+    // Of the capture shown when it sampled stacks: its functions as profile.samples gives them, read once.
+    functions_capture:int,
+    functions_thread:Profiler_Thread,       // what Functions lists: the samples of these threads
+    functions_thread_read:Profiler_Thread,  // and those the rows were read for
+    functions:[PROFILER_FUNCTIONS]Profiler_Function,
+    function_count:int,
+    function_samples:int,
+    function_lost:int,
+    function_stopped_us:f32,
+    functions_error:[192]u8, // why profile.samples gave none
+    functions_error_length:u8,
     part_open:[len(PROFILE_PARTS)+1]bool, // the last one: the zones under no part
     category_open:bit_set[Profiler_Category;u16],
     filter:[PROFILER_FILTER]u8, // the zones and passes listed are those whose names hold it, their parts and categories open
@@ -701,7 +723,7 @@ profiler_record_toggle :: proc(s:^Session) {
         host.profile_stop(s.app)
         return
     }
-    c,error:=profile_begin(s,profiler_frames(p),"profiler",memory=!p.timing_only)
+    c,error:=profile_begin(s,profiler_frames(p),"profiler",memory=!p.timing_only,samples=p.stacks)
     if error!="" {
         notify(s,error)
         return
@@ -1265,9 +1287,9 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row),gap=6,align_y=.Center}) {
             if p.frames==0 {p.frames=PROFILER_HISTORY}
             recording:=s.profiles.recording!=0
-            ui.number_field(ctx,ui.id(ctx,"profiler_frames"),&p.frames,{width=ui.fixed(60),decimals=0,speed=1,has_min=true,min=2,has_max=true,max=f64(host.PROFILE_FRAMES_MAX),disabled=recording})
-            ui.label(ctx,"frames",small,ui.tone(ctx,"text_muted"))
+            ui.number_field(ctx,ui.id(ctx,"profiler_frames"),&p.frames,{width=ui.fixed(56),unit="fr",decimals=0,speed=1,has_min=true,min=2,has_max=true,max=f64(host.PROFILE_FRAMES_MAX),disabled=recording})
             if ui.button(ctx,ui.id(ctx,"profiler_memory"),{label="Memory",active=!p.timing_only,variant="toggle",size=small,disabled=recording,tip="Sample memory during recording"}).clicked {p.timing_only=!p.timing_only}
+            if ui.button(ctx,ui.id(ctx,"profiler_stacks"),{label="Stacks",active=p.stacks,variant="toggle",size=small,disabled=recording,tip="Sample the stacks of the threads every ms during recording: Functions says where the time went"}).clicked {p.stacks=!p.stacks}
             ui.spacer(ctx)
             profiler_capture_menu(s,row)
         }
@@ -2317,6 +2339,81 @@ profiler_zone_rows :: proc(s:^Session) {
     }
     if !any {profiler_filter_none(ctx,"No zone matches the filter")}
     profiler_row_menu(s)
+    if c:=profile_find(s,p.capture);p.capture!=0 && c!=nil && (c.sampled || c.sampling_failed) {profiler_function_rows(s,c)}
+}
+
+// The threads whose samples Functions lists.
+Profiler_Thread :: enum u8 {Both,Main,Workers}
+PROFILER_THREAD_NAMES :: [Profiler_Thread]string{.Both="",.Main="main",.Workers="workers"}
+
+// The functions the stacks a capture sampled spent their time in, the most
+// first, as profile.samples gives them for the whole capture.
+@(private)
+profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    // Named once a capture: names taken before a reload of the code stay right.
+    if p.functions_capture!=c.id && profile_code_reloaded(s,c) {
+        kit.section(ctx,"Functions","")
+        ui.label(ctx,"The code was reloaded after this capture began: capture again to name its functions",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        return
+    }
+    if p.functions_capture!=c.id || p.functions_thread_read!=p.functions_thread {
+        p.functions_capture,p.functions_thread_read,p.function_count,p.function_samples=c.id,p.functions_thread,0,0
+        p.function_lost,p.function_stopped_us,p.functions_error_length=0,0,0
+        threads:=PROFILER_THREAD_NAMES
+        symbols:platform.Sampler_Symbols
+        context.user_ptr=profile_symbols_open(&symbols)
+        out,error:=profile_samples_out(c,"",threads[p.functions_thread],PROFILER_FUNCTIONS,profile_symbolize)
+        platform.sampler_symbols_close(&symbols)
+        context.user_ptr=nil
+        p.functions_error_length=u8(copy(p.functions_error[:],error))
+        if error=="" {
+            p.function_samples,p.function_lost,p.function_stopped_us=out.samples,out.lost,out.stopped_us
+            for f in out.functions {
+                row:=&p.functions[p.function_count]
+                row.length=u8(copy(row.name[:],f.name))
+                place:=fmt.tprintf("%s:%d",f.file,f.line) if f.file!="" else ""
+                if len(place)>len(row.place) {
+                    // The end that fits, from a folder on: the file and its line.
+                    cut:=len(place)-(len(row.place)-3)
+                    for cut<len(place) && place[cut-1]!='/' && place[cut-1]!='\\' {cut+=1}
+                    place=fmt.tprintf("...%s",place[cut:])
+                }
+                row.place_length=u8(copy(row.place[:],place))
+                row.self,row.inclusive,row.self_ms=f.self,f.inclusive,f.self_ms
+                p.function_count+=1
+            }
+        }
+    }
+    // What sampling lost and what it cost the threads, as profile.samples says them.
+    cost:=fmt.tprintf(", %d lost",p.function_lost) if p.function_lost>0 else ""
+    if p.function_stopped_us>0 {cost=fmt.tprintf("%s, %.0f µs stopped each",cost,p.function_stopped_us)}
+    kit.section(ctx,"Functions",fmt.tprintf("%d samples%s",p.function_samples,cost))
+    small:=ui.metric(ctx,"font_small")
+    if p.functions_error_length>0 && !c.sampled {
+        ui.label(ctx,string(p.functions_error[:p.functions_error_length]),small,ui.tone(ctx,"text_faint"),0)
+        return
+    }
+    // Of which threads: both, the main one or the workers, as profile.samples thread.
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=4,align_y=.Center}) {
+        labels:=[Profiler_Thread]string{.Both="Both",.Main="Main",.Workers="Workers"}
+        for label,thread in labels {
+            if ui.button(ctx,ui.id(ctx,"profiler_functions_thread",int(thread)),{label=label,active=p.functions_thread==thread,variant="toggle",size=small}).clicked {p.functions_thread=thread}
+        }
+    }
+    if p.function_count==0 {
+        ui.label(ctx,"No sample named a function",small,ui.tone(ctx,"text_faint"))
+        return
+    }
+    profiler_columns(ctx,"Function","ms","Self")
+    largest:=f32(max(p.functions[0].self,1))
+    for &f,i in p.functions[:p.function_count] {
+        name,place:=string(f.name[:f.length]),string(f.place[:f.place_length])
+        profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
+            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),
+            tip=fmt.tprintf("%s: %d samples on top, %d with what it calls%s%s",name,f.self,f.inclusive,"; " if place!="" else "",place)})
+    }
 }
 
 // The rows of the zones that ran under a part in the frame shown, by their

@@ -1,0 +1,192 @@
+package editor
+
+import "core:fmt"
+import "core:slice"
+import "mirai:editor/api"
+import "mirai:platform"
+import "mirai:std/base"
+
+// profile.samples: which functions the time of a capture went to, from the
+// stacks profile.capture samples with samples:true, overall or inside one
+// zone. A sample counts in the function on top of its stack (self) and once in
+// every function of its stack (inclusive); it is inside a zone when that zone
+// was open on its thread when it was taken, and one inside none is counted
+// apart: a worker waiting for jobs is no time of the frame's work.
+
+Api_Profile_Samples_Params :: struct {
+    id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
+    zone:[64]u8 `mirai:"optional,text,label=Only the samples taken inside this zone, or inside a zone it holds; empty: all of them"`,
+    thread:[16]u8 `mirai:"optional,text,label=main or workers; empty: both"`,
+    top:int `mirai:"optional,min=1,max=64,clamp,label=Functions listed"`,
+}
+Api_Profile_Function :: struct {
+    name:string `mirai:"label=The procedure, or its address when the module has no symbols"`,
+    file:string `mirai:"optional"`,
+    line:int `mirai:"optional"`,
+    self:int `mirai:"label=Samples it was on top of the stack in: its own time"`,
+    inclusive:int `mirai:"label=Samples it was anywhere in the stack of, once each: with what it calls"`,
+    self_ms:f32 `mirai:"label=Per frame: self samples times the period"`,
+    inclusive_ms:f32 `mirai:"label=Per frame, as self_ms"`,
+    share:f32 `mirai:"label=self over the samples asked for"`,
+}
+Api_Profile_Samples :: struct {
+    id:int,
+    samples:int `mirai:"label=Taken inside a zone, of what was asked for: the functions are of these"`,
+    outside:int `mirai:"label=Taken inside no zone: threads waiting for work, mostly; in no function"`,
+    lost:int `mirai:"label=Samples the capture had no room for"`,
+    period_us:int,
+    clock:string `mirai:"label=cpu: a thread is sampled as it runs (Linux, TASK_CLOCK); wall: every period, a waiting thread too (Windows). Compare captures of one clock"`,
+    stopped_us:f32 `mirai:"label=Per sample, the thread sampled stood still this long: what sampling costs it"`,
+    unwind_us:f32 `mirai:"label=Per sample, unwinding its stack on the sampler's thread"`,
+    functions:[]Api_Profile_Function `mirai:"label=By self, the most first"`,
+}
+
+// Names an address of a sample; returned: a return address. ok false: no symbol.
+Profile_Symbolize :: #type proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool)
+
+// The symbols of this process that profile_symbols_open opened for this call,
+// which context.user_ptr carries down to here (none: modules and offsets).
+profile_symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+    closed:platform.Sampler_Symbols
+    symbols:=(^platform.Sampler_Symbols)(context.user_ptr)
+    if symbols==nil {symbols=&closed}
+    symbol,found:=platform.sampler_symbol(symbols,address,returned)
+    return symbol.name,symbol.file,symbol.line,found
+}
+
+// Opens symbols for what profile_symbolize names in the context set from
+// here on: profile_symbols_open(&symbols); defer platform.sampler_symbols_close(&symbols).
+profile_symbols_open :: proc(symbols:^platform.Sampler_Symbols) -> rawptr {
+    platform.sampler_symbols_open(symbols)
+    return symbols
+}
+
+// The code was reloaded after c began: the addresses of its samples may hold
+// other code now, which their names would be of.
+profile_code_reloaded :: proc(s:^Session,c:^Profile_Capture) -> bool {return c.run.library_generation!=s.library_generation}
+
+profile_code_reloaded_text :: proc(c:^Profile_Capture) -> string {
+    return fmt.tprintf("The code was reloaded after capture %d began: the addresses of its samples may now hold other code. Capture again",c.id)
+}
+
+@(private)
+api_profile_samples :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Profile_Samples_Params)
+    c:=api_profile_get(s,call,p.id)
+    if c==nil {return}
+    if profile_code_reloaded(s,c) {api.call_fail(call,api.INVALID_PARAMS,profile_code_reloaded_text(c));return}
+    symbols:platform.Sampler_Symbols
+    context.user_ptr=profile_symbols_open(&symbols)
+    defer platform.sampler_symbols_close(&symbols)
+    out,error:=profile_samples_out(c,base.text_get(p.zone[:]),base.text_get(p.thread[:]),p.top if p.top>0 else 8,profile_symbolize)
+    if error!="" {api.call_fail(call,api.INVALID_PARAMS,error);return}
+    api.call_result(call,Api_Profile_Samples)^=out
+}
+
+profile_samples_out :: proc(c:^Profile_Capture,zone,thread:string,top:int,symbolize:Profile_Symbolize) -> (out:Api_Profile_Samples,error:string) {
+    context.allocator=context.temp_allocator
+    if thread!="" && thread!="main" && thread!="workers" {return {},"thread is main or workers"}
+    if c.sampling_failed {
+        return {},fmt.tprintf("Capture %d asked for samples, but the sampler could not start on this system (Linux: perf_event_open was refused, see /proc/sys/kernel/perf_event_paranoid; macOS and ARM64: not supported yet)",c.id)
+    }
+    if !c.sampled {return {},fmt.tprintf("Capture %d sampled no stacks: record with profile.capture samples:true",c.id)}
+    out.id,out.lost,out.period_us=c.id,c.samples_lost,c.sample_period_us
+    out.clock="cpu" when ODIN_OS==.Linux else "wall"
+    if taken:=len(c.samples);taken>0 {
+        out.stopped_us=f32(f64(c.sample_stopped_ns)/f64(taken)/1000)
+        out.unwind_us=f32(f64(c.sample_unwind_ns)/f64(taken)/1000)
+    }
+    wanted:=-1
+    if zone!="" {
+        for name,i in c.names {if name==zone {wanted=i;break}}
+        if wanted<0 {return {},fmt.tprintf("No zone %q in capture %d: profile.summary lists them",zone,c.id)}
+    }
+    // Zones and samples of each thread by time, swept together: the zones open
+    // when a sample was taken are those begun before it and not ended yet.
+    zones:=slice.clone(c.zones)
+    slice.sort_by(zones,proc(a,b:Profile_Zone_Record) -> bool {
+        if a.thread!=b.thread {return a.thread<b.thread}
+        if a.start_ns!=b.start_ns {return a.start_ns<b.start_ns}
+        return a.depth<b.depth
+    })
+    Key :: struct {thread:int,ns:i64,index:int}
+    order:=make([]Key,len(c.samples))
+    for sample,i in c.samples {order[i]={sample.thread,sample.ns,i}}
+    slice.sort_by(order,proc(a,b:Key) -> bool {return a.thread!=b.thread?a.thread<b.thread:a.ns<b.ns})
+    Count :: struct {self,inclusive:int}
+    counts:=make(map[string]Count)
+    Place :: struct {file:string,line:int}
+    places:=make(map[string]Place)
+    names:=make(map[[2]uintptr]string) // (address, returned) -> name, each symbolized once
+    name_of :: proc(names:^map[[2]uintptr]string,places:^map[string]Place,symbolize:Profile_Symbolize,address:uintptr,returned:bool) -> string {
+        key:=[2]uintptr{address,uintptr(returned)}
+        if name,found:=names[key];found {return name}
+        name,file,line,ok:=symbolize(address,returned)
+        if !ok || name=="" {name=fmt.tprintf("0x%x",address)}
+        names[key]=name
+        if ok && file!="" && name not_in places {places[name]={file,line}}
+        return name
+    }
+    Open :: struct {name:int,end_ns:i64}
+    open:[PROFILE_DEPTH_MAX]Open
+    height,next,current:=0,0,-1
+    seen:[platform.SAMPLE_FRAMES]string
+    for key in order {
+        sample:=&c.samples[key.index]
+        if thread=="main" && sample.thread!=0 {continue}
+        if thread=="workers" && sample.thread==0 {continue}
+        if sample.thread!=current {
+            current,height=sample.thread,0
+            for next<len(zones) && zones[next].thread<current {next+=1}
+        }
+        for next<len(zones) && zones[next].thread==current && zones[next].start_ns<=sample.ns {
+            // A zone takes the place of its depth: what was open there or deeper ended.
+            z:=zones[next]
+            depth:=clamp(z.depth,0,PROFILE_DEPTH_MAX-1)
+            for level in height..<depth {open[level]={name=-1}}
+            open[depth]={z.name,z.start_ns+z.ns}
+            height=depth+1
+            next+=1
+        }
+        for height>0 && open[height-1].end_ns<=sample.ns {height-=1}
+        inside:=wanted<0
+        for o in open[:height] {inside||=o.name==wanted}
+        if !inside {continue}
+        // Outside every zone a thread waits for work, or runs what no zone
+        // measures: counted apart, not in the functions.
+        if height==0 {out.outside+=1;continue}
+        out.samples+=1
+        unique:=0
+        for address,i in sample.frames {
+            name:=name_of(&names,&places,symbolize,address,i>0)
+            if i==0 {
+                count:=counts[name]
+                count.self+=1
+                counts[name]=count
+            }
+            if slice.contains(seen[:unique],name) {continue}
+            seen[unique]=name
+            unique+=1
+            count:=counts[name]
+            count.inclusive+=1
+            counts[name]=count
+        }
+    }
+    frames:=f64(max(len(c.frames),1))
+    period_ms:=f64(c.sample_period_us)/1000
+    list:=make([dynamic]Api_Profile_Function)
+    for name,count in counts {
+        f:=Api_Profile_Function{name=name,self=count.self,inclusive=count.inclusive,
+            self_ms=profile_ms(f64(count.self)*period_ms/frames),inclusive_ms=profile_ms(f64(count.inclusive)*period_ms/frames),
+            share=profile_ms(f64(count.self)/f64(max(out.samples,1)))}
+        if place,found:=places[name];found {f.file,f.line=place.file,place.line}
+        append(&list,f)
+    }
+    slice.sort_by(list[:],proc(a,b:Api_Profile_Function) -> bool {
+        if a.self!=b.self {return a.self>b.self}
+        if a.inclusive!=b.inclusive {return a.inclusive>b.inclusive}
+        return a.name<b.name // the same order every time: counts is a map
+    })
+    out.functions=list[:min(len(list),top)]
+    return
+}

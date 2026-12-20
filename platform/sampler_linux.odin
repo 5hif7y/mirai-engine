@@ -320,10 +320,6 @@ _sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {
 // The procedures of the ELF file of each module, by address: what
 // sampler_symbol names, from .symtab, or .dynsym when the file was stripped;
 // and the lines of its code, from .debug_line, when it has them.
-Elf_Symbol :: struct {
-    address,size:uintptr,
-    name:string,
-}
 Elf_Symbols :: struct {
     base,lo,hi:uintptr,
     module:string,
@@ -343,14 +339,28 @@ _sampler_symbols_open :: proc() -> bool {
     for m in modules.list[:modules.count] {
         path:=string(m.name)
         if path=="" {path="/proc/self/exe"}
-        table:=Elf_Symbols{base=m.base,lo=m.code_lo,hi=m.code_hi,module=strings.clone(path[strings.last_index_byte(path,'/')+1:]),path=strings.clone(path)}
+        module,module_error:=strings.clone(path[strings.last_index_byte(path,'/')+1:])
+        full,path_error:=strings.clone(path)
+        table:=Elf_Symbols{base=m.base,lo=m.code_lo,hi=m.code_hi,module=module,path=full}
+        appended:=false
+        if module_error==nil && path_error==nil {
+            _,append_error:=append(&sampler_symbol_tables,table)
+            appended=append_error==nil
+        }
+        if !appended {
+            delete(module);delete(full)
+            _sampler_symbols_close()
+            return false
+        }
         if path=="/proc/self/exe" {
             if target,error:=os.read_link(path,context.temp_allocator);error==nil {
-                delete(table.module)
-                table.module=strings.clone(target[strings.last_index_byte(target,'/')+1:])
+                if renamed,clone_error:=strings.clone(target[strings.last_index_byte(target,'/')+1:]);clone_error==nil {
+                    last:=&sampler_symbol_tables[len(sampler_symbol_tables)-1]
+                    delete(last.module)
+                    last.module=renamed
+                }
             }
         }
-        append(&sampler_symbol_tables,table)
     }
     return true
 }
@@ -366,42 +376,6 @@ _sampler_symbols_close :: proc() {
     }
     delete(sampler_symbol_tables)
     sampler_symbol_tables=nil
-}
-
-// The procedures of an ELF64 file, at base.
-elf_symbols :: proc(file:[]u8,base:uintptr,allocator:=context.allocator) -> []Elf_Symbol {
-    u16_at :: proc(b:[]u8,at:int) -> int {return at+2<=len(b)?int(b[at])|int(b[at+1])<<8:0}
-    u32_at :: proc(b:[]u8,at:int) -> int {return at+4<=len(b)?int(intrinsics.unaligned_load((^u32)(&b[at]))):0}
-    u64_at :: proc(b:[]u8,at:int) -> int {return at+8<=len(b)?int(intrinsics.unaligned_load((^u64)(&b[at]))):0}
-    if len(file)<64 || string(file[:4])!="\x7fELF" || file[4]!=2 {return nil}
-    sections,entry,count:=u64_at(file,0x28),u16_at(file,0x3A),u16_at(file,0x3C)
-    if entry<64 || sections<=0 || sections+entry*count>len(file) {return nil}
-    // .symtab when there is one, else .dynsym.
-    chosen:=-1
-    for i in 0..<count {
-        kind:=u32_at(file,sections+i*entry+4)
-        if kind==2 {chosen=i;break}
-        if kind==11 && chosen<0 {chosen=i}
-    }
-    if chosen<0 {return nil}
-    header:=sections+chosen*entry
-    offset,size,link,stride:=u64_at(file,header+0x18),u64_at(file,header+0x20),u32_at(file,header+0x28),u64_at(file,header+0x38)
-    if link>=count || stride<24 || offset+size>len(file) {return nil}
-    strings_header:=sections+link*entry
-    names,names_size:=u64_at(file,strings_header+0x18),u64_at(file,strings_header+0x20)
-    if names+names_size>len(file) {return nil}
-    list:=make([dynamic]Elf_Symbol,0,size/stride,allocator)
-    for at:=offset;at+24<=offset+size;at+=stride {
-        info:=file[at+4]
-        value,length:=u64_at(file,at+8),u64_at(file,at+16)
-        name:=u32_at(file,at)
-        if info&0xF!=2 || value==0 || name>=names_size {continue} // STT_FUNC
-        end:=names+name
-        for end<names+names_size && file[end]!=0 {end+=1}
-        append(&list,Elf_Symbol{base+uintptr(value),uintptr(length),string(file[names+name:end])})
-    }
-    slice.sort_by(list[:],proc(a,b:Elf_Symbol) -> bool {return a.address<b.address})
-    return list[:]
 }
 
 _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
@@ -428,9 +402,13 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
         if i>0 {
             s:=table.symbols[i-1]
             if at<s.address+max(s.size,1) {
-                symbol.name=strings.clone(s.name,allocator)
+                name,error:=strings.clone(s.name,allocator)
+                if error!=nil {return}
+                symbol.name=name
                 if file,line,found:=dwarf_line_of(&table.lines,u64(at-table.base));found {
-                    symbol.file,symbol.line=strings.clone(file,allocator),line
+                    copied,file_error:=strings.clone(file,allocator)
+                    if file_error!=nil {delete(name,allocator);return {},false}
+                    symbol.file,symbol.line=copied,line
                 }
                 return symbol,true
             }
@@ -439,7 +417,9 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
         // of one procedure share a name without its symbols.
         start:=at
         if begin,_,found:=_sampler_function(at);found {start=begin}
-        symbol.name=fmt.aprintf("%s+0x%x",table.module,start-table.base,allocator=allocator)
+        name,error:=strings.clone(fmt.tprintf("%s+0x%x",table.module,start-table.base),allocator)
+        if error!=nil {return}
+        symbol.name=name
         return symbol,true
     }
     return

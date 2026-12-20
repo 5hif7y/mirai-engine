@@ -230,7 +230,9 @@ _sampler_symbols_open :: proc() -> bool {
 sampler_symbol_path :: proc(allocator:=context.temp_allocator) -> cstring {
     buffer:=make([]u8,SYMBOL_PATH_MAX,context.temp_allocator)
     path:=symbol_path_write(buffer)
-    return strings.clone_to_cstring(string(path),allocator) if path!=nil else nil
+    if path==nil {return nil}
+    text,error:=strings.clone_to_cstring(string(path),allocator)
+    return text if error==nil else nil
 }
 
 SYMBOL_PATH_MAX :: 32*1024
@@ -306,6 +308,8 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
     // samples of one procedure share a name without its symbols.
     start:=uintptr(at)
     if begin,_,found:=_sampler_function(uintptr(at));found {start=begin}
-    symbol.name=fmt.aprintf("%s+0x%x",name,start-uintptr(module),allocator=allocator)
+    named,error:=strings.clone(fmt.tprintf("%s+0x%x",name,start-uintptr(module)),allocator)
+    if error!=nil {return}
+    symbol.name=named
     return symbol,true
 }

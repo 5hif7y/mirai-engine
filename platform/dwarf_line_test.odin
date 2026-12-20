@@ -1,5 +1,6 @@
 package platform
 
+import "core:math/rand"
 import "core:testing"
 
 @(private="file")
@@ -137,6 +138,24 @@ the_lines_of_a_program_name_its_addresses :: proc(t:^testing.T) {
     // Every cut of the bytes reads without reading past them.
     for end in 0..<len(section) {
         some,_:=dwarf_lines_read({line=section[:end],line_str=transmute([]u8)line_str})
+        dwarf_lines_destroy(&some)
+    }
+    // And random bytes changed in the line programs, .debug_info and .debug_abbrev.
+    state:=rand.create(11)
+    random:=rand.default_random_generator(&state)
+    for _ in 0..<3000 {
+        bad_line:=make([]u8,len(section),context.temp_allocator)
+        bad_info:=make([]u8,len(info),context.temp_allocator)
+        bad_abbrev:=make([]u8,len(abbrev),context.temp_allocator)
+        copy(bad_line,section[:]);copy(bad_info,info[:]);copy(bad_abbrev,abbrev[:])
+        for _ in 0..<3 {
+            switch rand.int_max(3,random) {
+            case 0: bad_line[rand.int_max(len(bad_line),random)]=u8(rand.uint32(random))
+            case 1: bad_info[rand.int_max(len(bad_info),random)]=u8(rand.uint32(random))
+            case 2: bad_abbrev[rand.int_max(len(bad_abbrev),random)]=u8(rand.uint32(random))
+            }
+        }
+        some,_:=dwarf_lines_read({line=bad_line,line_str=transmute([]u8)line_str,info=bad_info,abbrev=bad_abbrev})
         dwarf_lines_destroy(&some)
     }
 }

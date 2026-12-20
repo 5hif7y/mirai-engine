@@ -1,6 +1,5 @@
 package platform
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:mem"
 import vmem "core:mem/virtual"
@@ -59,7 +58,8 @@ dwarf_lines_read :: proc(sections:Dwarf_Sections) -> (lines:Dwarf_Lines,ok:bool)
     allocator:=vmem.arena_allocator(&lines.arena)
     folders:=dwarf_compile_folders(sections)
     // Growing on the heap leaves no copies behind, as it would in the arena.
-    rows:=make([dynamic]Dwarf_Line_Row,0,len(section)/16,runtime.heap_allocator())
+    rows,rows_error:=make([dynamic]Dwarf_Line_Row,0,len(section)/16,runtime.heap_allocator())
+    if rows_error!=nil {vmem.arena_destroy(&lines.arena);return {},false}
     files:=make([dynamic]string,allocator)
     for at:=0;at<len(section); {
         next,read:=dwarf_line_unit(section,at,line_str,str,folders[u64(at)] or_else "",&rows,&files,allocator)
@@ -142,7 +142,7 @@ dwarf_cstring :: proc(r:^Dwarf_Reader) -> string {
 }
 
 // The string at offset of a string section.
-@(private="file")
+@(private)
 dwarf_string_at :: proc(section:[]u8,offset:u64) -> (s:string,ok:bool) {
     if offset>=u64(len(section)) {return}
     end:=int(offset)
@@ -151,13 +151,13 @@ dwarf_string_at :: proc(section:[]u8,offset:u64) -> (s:string,ok:bool) {
 }
 
 @(private="file")
-dwarf_path :: proc(folder,name:string,allocator:mem.Allocator) -> string {
-    if folder=="" || (len(name)>0 && name[0]=='/') {return name}
-    joined:=make([]u8,len(folder)+1+len(name),allocator)
+dwarf_path :: proc(folder,name:string,allocator:mem.Allocator) -> (path:string,error:mem.Allocator_Error) {
+    if folder=="" || (len(name)>0 && name[0]=='/') {return name,nil}
+    joined:=make([]u8,len(folder)+1+len(name),allocator) or_return
     copy(joined,folder)
     joined[len(folder)]='/'
     copy(joined[len(folder)+1:],name)
-    return string(joined)
+    return string(joined),nil
 }
 
 DW_LNCT_PATH :: 1
@@ -196,6 +196,9 @@ dwarf_table5 :: proc(r:^Dwarf_Reader,offset_size:int,line_str,str:[]u8,folders:[
     if count>len(formats) {r.bad=true;return}
     for i in 0..<count {formats[i]={dwarf_uleb(r),dwarf_uleb(r)}}
     entries:=dwarf_uleb(r)
+    // Each entry takes a byte at least: more than the bytes left, or entries
+    // with no format, are no table.
+    if entries>0 && (count==0 || entries>u64(r.end-r.at)) {r.bad=true;return}
     for _ in 0..<entries {
         if r.bad {return}
         name:string
@@ -208,7 +211,9 @@ dwarf_table5 :: proc(r:^Dwarf_Reader,offset_size:int,line_str,str:[]u8,folders:[
         if folders==nil {
             append(out,name)
         } else {
-            append(out,dwarf_path(folders[folder] if folder<u64(len(folders)) else "",name,allocator))
+            path,error:=dwarf_path(folders[folder] if folder<u64(len(folders)) else "",name,allocator)
+            if error!=nil {r.bad=true;return}
+            append(out,path)
         }
     }
 }
@@ -251,7 +256,13 @@ dwarf_line_unit :: proc(section:[]u8,at:int,line_str,str:[]u8,compile_folder:str
         folders:=make([dynamic]string,context.temp_allocator)
         dwarf_table5(&r,offset_size,line_str,str,nil,&folders,allocator)
         // Directory 0 is the folder of the compilation; the others can be relative to it.
-        if len(folders)>1 {for &folder in folders[1:] {folder=dwarf_path(folders[0],folder,allocator)}}
+        if len(folders)>1 {
+            for &folder in folders[1:] {
+                joined,error:=dwarf_path(folders[0],folder,allocator)
+                if error!=nil {return}
+                folder=joined
+            }
+        }
         dwarf_table5(&r,offset_size,line_str,str,folders[:],files,allocator)
     } else {
         from=1
@@ -260,14 +271,18 @@ dwarf_line_unit :: proc(section:[]u8,at:int,line_str,str:[]u8,compile_folder:str
         for !r.bad {
             folder:=dwarf_cstring(&r)
             if folder=="" {break}
-            append(&folders,dwarf_path(compile_folder,folder,allocator))
+            joined,error:=dwarf_path(compile_folder,folder,allocator)
+            if error!=nil {return}
+            append(&folders,joined)
         }
         for !r.bad {
             name:=dwarf_cstring(&r)
             if name=="" {break}
             folder:=dwarf_uleb(&r)
             dwarf_uleb(&r);dwarf_uleb(&r) // time and size
-            append(files,dwarf_path(folders[folder] if folder<u64(len(folders)) else "",name,allocator))
+            path,error:=dwarf_path(folders[folder] if folder<u64(len(folders)) else "",name,allocator)
+            if error!=nil {return}
+            append(files,path)
         }
     }
     if r.bad {return}
@@ -318,30 +333,6 @@ dwarf_line_unit :: proc(section:[]u8,at:int,line_str,str:[]u8,compile_folder:str
         }
     }
     return next,!r.bad
-}
-
-// The bytes of the section of an ELF64 file named name; nil when it has none,
-// or when it is compressed.
-elf_section :: proc(file:[]u8,name:string) -> []u8 {
-    u16_at :: proc(b:[]u8,at:int) -> int {return at+2<=len(b)?int(b[at])|int(b[at+1])<<8:0}
-    u32_at :: proc(b:[]u8,at:int) -> int {return at+4<=len(b)?int(intrinsics.unaligned_load((^u32)(&b[at]))):0}
-    u64_at :: proc(b:[]u8,at:int) -> int {return at+8<=len(b)?int(intrinsics.unaligned_load((^u64)(&b[at]))):0}
-    if len(file)<64 || string(file[:4])!="\x7fELF" || file[4]!=2 {return nil}
-    sections,entry,count,names_index:=u64_at(file,0x28),u16_at(file,0x3A),u16_at(file,0x3C),u16_at(file,0x3E)
-    if entry<64 || sections<=0 || sections+entry*count>len(file) || names_index>=count {return nil}
-    names:=u64_at(file,sections+names_index*entry+0x18)
-    names_size:=u64_at(file,sections+names_index*entry+0x20)
-    if names<0 || names+names_size>len(file) {return nil}
-    for i in 0..<count {
-        header:=sections+i*entry
-        s,found:=dwarf_string_at(file[names:names+names_size],u64(u32_at(file,header)))
-        if !found || s!=name {continue}
-        if u64_at(file,header+0x08)&0x800!=0 || u32_at(file,header+4)==8 {return nil} // SHF_COMPRESSED, SHT_NOBITS
-        offset,size:=u64_at(file,header+0x18),u64_at(file,header+0x20)
-        if offset<0 || size<0 || offset+size>len(file) {return nil}
-        return file[offset:offset+size]
-    }
-    return nil
 }
 
 DW_AT_STMT_LIST :: 0x10
@@ -433,7 +424,10 @@ dwarf_attribute :: proc(r:^Dwarf_Reader,form:u64,offset_size,address_size,versio
     case 0x03: dwarf_skip(r,dwarf_fixed(r,2))                                         // block2
     case 0x04: dwarf_skip(r,dwarf_fixed(r,4))                                         // block4
     case 0x09, 0x18: dwarf_skip(r,dwarf_uleb(r))                                      // block exprloc
-    case 0x16: return dwarf_attribute(r,dwarf_uleb(r),offset_size,address_size,version,sections) // indirect
+    case 0x16: // indirect: the form follows, once; an indirect form of an indirect one is none
+        form:=dwarf_uleb(r)
+        if form==0x16 {r.bad=true;return}
+        return dwarf_attribute(r,form,offset_size,address_size,version,sections)
     case: r.bad=true
     }
     return

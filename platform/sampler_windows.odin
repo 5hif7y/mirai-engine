@@ -217,10 +217,21 @@ _sampler_function :: proc(address:uintptr) -> (begin,end:uintptr,ok:bool) {
     return uintptr(image)+uintptr(entry.BeginAddress),uintptr(image)+uintptr(entry.EndAddress),true
 }
 
-_sampler_symbols_open :: proc() -> bool {
+Sampler_Symbols_Native :: struct {
+    process:win32.HANDLE, // of this process, duplicated: the DbgHelp session of this opening
+}
+
+_sampler_symbols_open :: proc(s:^Sampler_Symbols) -> bool {
+    this:=win32.GetCurrentProcess()
+    if !win32.DuplicateHandle(this,this,this,&s.native.process,0,false,win32.DUPLICATE_SAME_ACCESS) {return false}
     win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
     path:=sampler_symbol_path(context.temp_allocator)
-    return bool(win32.SymInitialize(win32.GetCurrentProcess(),path,true))
+    if !win32.SymInitialize(s.native.process,path,true) {
+        win32.CloseHandle(s.native.process)
+        s.native.process=nil
+        return false
+    }
+    return true
 }
 
 // The folders of the modules of this process, for DbgHelp to look for their
@@ -230,7 +241,9 @@ _sampler_symbols_open :: proc() -> bool {
 sampler_symbol_path :: proc(allocator:=context.temp_allocator) -> cstring {
     buffer:=make([]u8,SYMBOL_PATH_MAX,context.temp_allocator)
     path:=symbol_path_write(buffer)
-    return strings.clone_to_cstring(string(path),allocator) if path!=nil else nil
+    if path==nil {return nil}
+    text,error:=strings.clone_to_cstring(string(path),allocator)
+    return text if error==nil else nil
 }
 
 SYMBOL_PATH_MAX :: 32*1024
@@ -273,10 +286,14 @@ symbol_path_write :: proc(buffer:[]u8) -> cstring {
     return cstring(&buffer[0])
 }
 
-_sampler_symbols_close :: proc() {win32.SymCleanup(win32.GetCurrentProcess())}
+_sampler_symbols_close :: proc(s:^Sampler_Symbols) {
+    if !s.opened {return}
+    win32.SymCleanup(s.native.process)
+    win32.CloseHandle(s.native.process)
+}
 
-_sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
-    process:=win32.GetCurrentProcess()
+_sampler_symbol :: proc(s:^Sampler_Symbols,address:uintptr,returned:bool,allocator:=context.temp_allocator) -> (symbol:Sampled_Symbol,ok:bool) {
+    process:=s.native.process
     at:=win32.DWORD64(address-1 if returned else address)
     data:[size_of(win32.SYMBOL_INFOW)+256*size_of(win32.WCHAR)]u8
     info:=cast(^win32.SYMBOL_INFOW)&data[0]
@@ -288,7 +305,7 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
     line:win32.IMAGEHLP_LINEW64
     line.SizeOfStruct=size_of(line)
     displacement:win32.DWORD
-    if win32.SymGetLineFromAddrW64(process,at,&displacement,&line) && win32.SymFromAddrW(process,at,nil,info) {
+    if s.opened && win32.SymGetLineFromAddrW64(process,at,&displacement,&line) && win32.SymFromAddrW(process,at,nil,info) {
         symbol.name,_=win32.utf16_to_utf8(([^]u16)(&info.Name[0])[:info.NameLen],allocator)
         file:=([^]u16)(line.FileName)
         length:=0
@@ -306,6 +323,8 @@ _sampler_symbol :: proc(address:uintptr,returned:bool,allocator:=context.temp_al
     // samples of one procedure share a name without its symbols.
     start:=uintptr(at)
     if begin,_,found:=_sampler_function(uintptr(at));found {start=begin}
-    symbol.name=fmt.aprintf("%s+0x%x",name,start-uintptr(module),allocator=allocator)
+    named,error:=strings.clone(fmt.tprintf("%s+0x%x",name,start-uintptr(module)),allocator)
+    if error!=nil {return}
+    symbol.name=named
     return symbol,true
 }

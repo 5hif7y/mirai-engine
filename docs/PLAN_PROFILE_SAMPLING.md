@@ -65,7 +65,9 @@ time (zones are sorted by thread and start, as `profile.export` folded does). Th
   line (file and line on Windows, from the PDB; Linux names from the ELF symbols, without lines).
 - `profile.capture {samples:true}` records them; captures without samples answer none.
 - `profile.export format=Folded` takes the sampled stacks under their zones when present.
-- The Profiler panel: a "Functions" list under CPU Zones for the whole capture, with the same rows. A function opens to its hottest instructions (`profile.instructions`), each with its offset, ms and share, and its line in the tooltip.
+- The Profiler panel: a "Functions" list under CPU Zones for the whole capture, with the same
+  rows. A function opens to its hottest instructions (`profile.instructions`): offset, ms and
+  share, and its line in the tooltip.
 
 ### Cost and limits
 

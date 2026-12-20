@@ -29,9 +29,10 @@ The entire editor UI runs in one `ui.Context` per frame (`Editor_Ui.ctx`); `shel
   `file:line` in the tip) of both threads, the main one or the workers, with the samples lost and
   how long a thread stood still each, as
   [`profile.samples`](../../mirai-agent-api/references/methods.md#profiling) gives them.
-  Clicking a function opens its hottest instructions under it (up to 16, in the order of the code:
-  disassembly, offset, ms and share of its self samples; the line in the tip), as
-  `profile.instructions` gives them.
+  Clicking a function opens, under it, the first 3 functions that call it and that it calls (by
+  stacks shared, as `profile.samples function` gives them), then its hottest instructions (up to 16,
+  in the order of the code: disassembly, offset, ms and share of its self samples; the line in the
+  tip), as `profile.instructions` gives them.
   CPU Zones, GPU Passes and Functions filter rows by name; a row's tip gives its share of the
   frame as `share`/`total_share`, and `%` (`Layout.profiler_shares`) shows CPU Zones in shares.
   Right click copies a row, filters to its name or, for a zone, part or function, toggles *Ignore

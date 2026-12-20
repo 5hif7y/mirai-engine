@@ -103,7 +103,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   On Metal, overlapping encoders count only non-hidden busy GPU time so passes sum to `gpu_ms`;
   an encoder that starts while the previous frame still runs counts from that frame's end.
 - **`profile.samples`:** a capture recorded with `samples:true` also samples the stacks of the
-  threads with rings every ms (Windows and Linux; `docs/PLAN_PROFILE_SAMPLING.md`). It answers the
+  threads with rings every ms (Windows and Linux x64;
+  [sampling](../../mirai-platform/references/platform.md#sampling)). It answers the
   functions by self and inclusive samples and ms per frame, with file and line when the module has
   symbols, overall or for `zone` (samples inside it or a zone it holds) and `thread`. Stopping the
   threads costs time (`stopped_us` per sample says how much): compare sampled captures only with
@@ -123,14 +124,18 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   instruction starts (none expected) or in code without unwind data. It refuses a capture begun
   before a reload of the code, as `profile.samples` does. `lines` sums its samples by line of the
   source.
+- **Export:** `profile.export` writes a capture as `format:"Chrome"` (trace events for Perfetto,
+  `chrome://tracing` or Spall), `"Folded"` (a line `thread;outer;...;zone ns` per call path of
+  zones with its self time summed over the frames, for flamegraph.pl, inferno or speedscope; of a
+  capture with `samples:true`, the sampled functions under each zone, the zone keeping the time
+  its samples do not explain) or
+  `"Dot"` (the call graph of every zone with calls and ms per frame, hue and width by share of the
+  frame, dotted under 8%; draw it with `dot -Tsvg`), to `path` or
+  `.mirai/profiles/profile-<id>.json` (`.folded`, `.dot`). Folded and Dot leave out what
+  `profile.ignore` ignores (`left_out` counts it): what an ignored zone holds hangs from the zone
+  around it, and the graph's frame loses its own time.
 - **Zone graph:** `profile.zone` with `depth:N` (up to 8) lists the zones around and inside one
-  that many levels; each child names its `parent`. `profile.export` writes `format:"Chrome"`
-  (trace), `"Folded"` (flame graph; of a capture with `samples:true`, the sampled functions under
-  each zone, the zone keeping the time its samples do not explain) or `"Dot"`: the call graph of
-  every zone with calls and ms per frame, hue and width by share of the frame, dotted under 8%;
-  draw it with `dot -Tsvg`.
-  Both leave out what `profile.ignore` ignores (`left_out` counts it): what an ignored zone holds
-  hangs from the zone around it, and the graph's frame loses its own time.
+  that many levels; each child names its `parent`.
 - **`profile.ignore`:** leaves zones and parts of the main thread out of the totals, shared with
   the Profiler's *Ignore in totals* (up to 16 names). `summary`, `zone` and `compare` drop their own
   time from `share`/`total_share` and their lists and echo them in `ignored`; frame times keep it.

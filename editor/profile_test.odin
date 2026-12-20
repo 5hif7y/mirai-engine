@@ -1765,3 +1765,34 @@ the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
     testing.expect(t,nodes==5 && left_out==1,"editor, b, job, pacing and the job of the worker")
     testing.expectf(t,strings.count(text," -> ")==2 && strings.contains(text,"less 1 zones left out (profile.ignore)"),"editor to b and to job:\n%s",text)
 }
+
+// A zone two levels inside another with none between them (a lost zone):
+// it hangs from the zone open above it, not from one of an earlier branch.
+@(test)
+a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    recording:=recording_fixture(4)
+    zones:=make([dynamic]base.Profile_Zone)
+    append(&zones,..recording.zones)
+    // In frame 5, after a ended (at 5 ms) and before b began: depth 3 under editor.
+    append(&zones,zone_at("late",5,0,3,6*MS+MS/5,MS/5))
+    recording.zones=zones[:]
+    c:=Profile_Capture{id=1,state=.Done,requested=2}
+    if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+    defer profile_capture_free(&c)
+    {
+        context.allocator=vmem.arena_allocator(&c.arena)
+        profile_build(&c,recording,nil)
+    }
+    deep,error:=profile_zone_detail(&c,"editor","main",2)
+    testing.expect_value(t,error,"")
+    found:=false
+    for child in deep.children {
+        if child.name!="late" {continue}
+        found=true
+        testing.expectf(t,child.parent=="editor","late hangs from %q",child.parent)
+    }
+    testing.expect(t,found)
+    around,_:=profile_zone_detail(&c,"late","main",2)
+    testing.expectf(t,len(around.parents)==1 && around.parents[0].name=="editor" && around.parents[0].depth==2,"%v",around.parents)
+}

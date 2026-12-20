@@ -889,27 +889,37 @@ profile_zone_detail :: proc(c:^Profile_Capture,name,thread:string,depth:=1,ignor
                 // Before it in the order they began, each zone less deep than the last found holds it.
                 need:=zone.depth
                 for j:=i-1;j>=0 && zone.depth-need<depth;j-=1 {
-                    if zones[j].depth>=need {continue}
+                    // Ended before it did: a zone of an earlier branch, not around it.
+                    if zones[j].depth>=need || zones[j].start_ns+zones[j].ns<zone.start_ns+zone.ns {continue}
                     need=zones[j].depth
                     if profile_name_in(ignored,c.names[zones[j].name]) {left_out[zones[j].name]=true;continue}
                     parents[{zones[j].name,zone.depth-need}]+=1
                 }
-                // After it, until one as shallow: the zone open one level up holds each;
-                // in place of an ignored one, the zone it is in.
-                open:[PROFILE_DEPTH_MAX]int
-                open[zone.depth%PROFILE_DEPTH_MAX]=zone.name
+                // After it, until one as shallow: the zone open nearest above holds
+                // each, still open when it began. A level a lost zone left empty, or an
+                // ignored zone left (profile.ignore), takes the one above it, never a
+                // zone of an earlier branch.
+                Held :: struct {name:int,end_ns:i64}
+                open:[PROFILE_DEPTH_MAX]Held
+                for &o in open {o={-1,0}}
+                open[zone.depth%PROFILE_DEPTH_MAX]={zone.name,zone.start_ns+zone.ns}
                 for j in i+1..<len(zones) {
                     inner:=zones[j]
                     if inner.depth<=zone.depth {break}
                     level:=inner.depth-zone.depth
                     if profile_name_in(ignored,c.names[inner.name]) {
-                        open[inner.depth%PROFILE_DEPTH_MAX]=open[(inner.depth-1)%PROFILE_DEPTH_MAX]
+                        open[inner.depth%PROFILE_DEPTH_MAX]={-1,inner.start_ns+inner.ns}
                         if level<=depth {left_out[inner.name]=true}
                         continue
                     }
-                    open[inner.depth%PROFILE_DEPTH_MAX]=inner.name
+                    open[inner.depth%PROFILE_DEPTH_MAX]={inner.name,inner.start_ns+inner.ns}
                     if level>depth {continue}
-                    key:=Inside{open[(inner.depth-1)%PROFILE_DEPTH_MAX],inner.name,level}
+                    parent:=zone.name
+                    for d:=inner.depth-1;d>zone.depth;d-=1 {
+                        held:=open[d%PROFILE_DEPTH_MAX]
+                        if held.name>=0 && held.end_ns>=inner.start_ns+inner.ns {parent=held.name;break}
+                    }
+                    key:=Inside{parent,inner.name,level}
                     v:=children[key]
                     children[key]={v[0]+1,v[1]+f64(inner.ns)/1e6}
                 }

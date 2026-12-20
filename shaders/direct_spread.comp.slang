@@ -110,9 +110,9 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float2 own = spread_parts[center];
     float2 result = own;
     if (spread_points[center].w > 0.5) {
-        float4 held = point_depth.Load(int3(p, 0));
         // The local lights, then the sun: a part below 0 is none, and spreads none.
-        float2 radius = float2(own.x >= 0.0 ? min(held.w, float(DIRECT_SPREAD_MAX)) : 0.0, own.y >= 0.0 ? min(held.y, float(DIRECT_SPREAD_MAX)) : 0.0);
+        float2 radius = spread_radii[center];
+        radius = float2(own.x >= 0.0 ? radius.x : 0.0, own.y >= 0.0 ? radius.y : 0.0);
         bool marked = own.x >= 1.5;
         float2 part = float2(spread_part(own.x), own.y);
         float2 sum = part, total = float2(1.0);

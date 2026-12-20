@@ -194,10 +194,10 @@ float3 filter_light(Pixel pixel, Shading s, float3 normal, float3 open, float pa
         uint list = grid_lights(pixel.position);
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.
-        uint walks = 1u | (scatter ? 2u : 0u) | (through ? 4u : 0u);
+        uint walks = through ? 3u : scatter ? 2u : 1u;
         [loop]
-        for (uint walk = 0u; walk < 3u; walk++) {
-            if ((walks & (1u << walk)) == 0u) continue;
+        for (uint walk = 0u; walk < walks; walk++) {
+            if (walk == 1u && !scatter) continue;
             Shading lit = walk == 2u ? shading_back(s) : s;
 #ifndef MIRAI_SHADE
             if (walk == 1u) lit = shading_lambert(s);

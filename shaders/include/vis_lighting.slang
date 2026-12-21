@@ -1,7 +1,11 @@
 #define MIRAI_NO_SHADOW_RAYS
 #define SUN_SHADOW_SLOT SLOT_PASS8
 #define MIRAI_RECT_LOBES
+#if defined(MIRAI_VIS_SIMPLE) && !defined(MIRAI_HAS_SURFACE_PROGRAM)
 #define MIRAI_VIS_SIMPLE_LAYERS MIRAI_VIS_SIMPLE
+#else
+#define MIRAI_VIS_SIMPLE_LAYERS false
+#endif
 #define MIRAI_VIS_SINGLE_WALK (MIRAI_MATERIAL_NO_LAYERS || MIRAI_VIS_SIMPLE_LAYERS)
 #include "light_lists.slang"
 #include "shadow_maps.slang"

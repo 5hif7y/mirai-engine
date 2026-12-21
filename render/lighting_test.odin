@@ -167,7 +167,7 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	testing.expect(t, modes.layers[4] == {.Fuzz})
 	Case :: struct {id: u32, unlayered, simple, directional: bool}
 	for c in ([]Case{{0, true, false, true}, {1, true, true, true}, {2, false, true, true},
-	                {3, false, false, false}, {4, false, false, true}}) {
+	                {3, false, true, false}, {4, false, false, true}}) {
 		flags := visibility_flags(&p, &modes, c.id, 0)
 		testing.expectf(t, (VIS_SHADE_COMP_UNLAYERED in flags) == c.unlayered &&
 		                   (VIS_SHADE_COMP_SIMPLE in flags) == c.simple &&

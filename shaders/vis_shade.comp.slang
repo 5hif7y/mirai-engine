@@ -56,7 +56,5 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         normal_out[pixel] = gbuffer_normal_pack(f.normal, flags);
         return;
     }
-    if ((frame.flags & FRAME_FLAG_MOTION) != 0u)
-        motion_out[pixel] = visibility_motion(input.in_clip, input.in_prev_clip);
     image_out[pixel] = visibility_light(f, input, int2(pixel));
 }

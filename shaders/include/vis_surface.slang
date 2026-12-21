@@ -31,7 +31,11 @@ Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input) {
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
     tangents = tangents || mirai_program_tangent;
 #endif
+#ifdef MIRAI_VIS_SHADE
+    bool motion = (frame.flags & FRAME_FLAG_MOTION) != 0u && params.output < 2u;
+#else
     bool motion = (frame.flags & FRAME_FLAG_MOTION) != 0u;
+#endif
     Gbuffer_Corner corners[3];
     float4 clip[3];
     // Keep each corner statically indexed across the unrolled loops.
@@ -58,6 +62,9 @@ Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input) {
         }
         input.in_clip = view_clip_unjittered(input.in_world);
         input.in_prev_clip = view_clip_previous(before);
+#ifdef MIRAI_VIS_SHADE
+        motion_out[int2(pixel)] = visibility_motion(input.in_clip, input.in_prev_clip);
+#endif
     }
 
     float3 wx = visibility_barycentrics(at + float3(edges.a.x, edges.b.x, edges.c.x) * (2.0 * frame.inv_resolution.x));

@@ -2,9 +2,9 @@
 
 ## Binding and painting
 
-Enable `"instruments"` in the project's plugin list. The runtime registers seven named `Draw`
-painters. Put their plain values in a game component or storage and bind one field per node.
-The game owns the readings, time and thresholds. Multiple nodes can read the same field.
+The `instruments` runtime registers named `Draw` painters. Put their plain values in a component or
+storage and bind one field per node. The game owns readings, time and thresholds. The structs are in
+`plugins/instruments/runtime`.
 
 ```odin
 import instruments "plugins:instruments/runtime"
@@ -34,39 +34,36 @@ Example document for `mirai ui write`:
 }
 ```
 
-Angles are degrees clockwise from the top. For Gauge, ProgressRing and Waveform, leave both
-bounds at zero for normalized values. Otherwise set `min < max`. Values saturate at either end.
-Invalid bounds or nonfinite readings give zero progress. A missing binding, wrong byte size or
-invalid rectangle draws nothing. Bind the exact type since `ui.draw_value` checks size and
-alignment only.
+Angles are degrees clockwise from the top. With both bounds at zero a value is normalized; otherwise
+`min < max`. Values saturate, and bad bounds or a reading that is not finite give zero. **Bind the
+exact type:** only size and alignment are checked, so another type of the same size draws garbage
+and one of another size draws nothing.
 
 | Draw name | Bound type | Behavior |
 | --- | --- | --- |
-| `instruments.gauge` | `Gauge` | Set `start_deg` and `end_deg` for a signed sweep up to one turn. Equal angles select -135 to 135. `ticks` gives 0–120 divisions. `warning` starts a band at a fraction strictly between 0 and 1. Modes are `Both`, `Arc` and `Needle`. |
-| `instruments.compass` | `Compass` | Center on `heading_deg`. `span_deg` defaults to 120. Set `count` and up to 32 absolute bearings in `markers`, each with `angle_deg` and a `style` of `Dot`, `Triangle` or `Bar`. |
-| `instruments.scale` | `Scale` | Center on `value`, increasing right or up (`vertical`). `step` defaults to 1, `divisions` to 10 and `major_every` to 5. Counts stop at 120. |
-| `instruments.radar` | `Radar` | Set `sweep_deg` and 1–16 `rings`. Each contact has `angle_deg`, normalized `range` and `intensity`, and `age` in seconds. Advance ages in the game. Positive `persistence` fades contacts linearly to zero over that many seconds. |
-| `instruments.waveform` | `Waveform` | Samples span the width, newest at right. Set `fill` to shade down to the lower bound. |
-| `instruments.progress_ring` | `ProgressRing` | Starts at `start_deg`. Use 2–120 `segments` for a divided ring with a partially filled last segment. |
-| `instruments.status_light` | `StatusLight` | `state` selects `Off`, `OK`, `Warn` or `Alert`. |
+| `instruments.gauge` | `Gauge` | Signed sweep between `start_deg` and `end_deg`, up to one turn; equal angles mean -135 to 135. `warning` starts a band at a fraction. |
+| `instruments.compass` | `Compass` | Centered on `heading_deg`, showing `span_deg` (120 by default) and up to 32 absolute `markers`. |
+| `instruments.scale` | `Scale` | Centered on `value`, increasing right or up (`vertical`). |
+| `instruments.radar` | `Radar` | Contacts have angle, normalized `range`, `intensity` and `age`. The game advances ages; `persistence` fades them over that many seconds. |
+| `instruments.waveform` | `Waveform` | Newest sample at the right. |
+| `instruments.progress_ring` | `ProgressRing` | `segments` divides it, the last one partly filled. |
+| `instruments.status_light` | `StatusLight` | `Off`, `OK`, `Warn` or `Alert`. |
 
-`push_contact` and `push_sample` reject nil destinations and nonfinite inputs. They overwrite
-the oldest entry after 64 contacts or 256 samples. In either buffer the oldest entry is at
-`first` and the next `count - 1` entries wrap at the array length. Clear both indices to reset.
+`push_contact` and `push_sample` overwrite the oldest entry when full (64 contacts, 256 samples) and
+reject values that are not finite.
 
 ## Styling
 
-Set `border` for stroke width (one layout unit when absent). The first corner radius sizes
-the gauge hub, compass markers, ruler pointer and radar contacts, and enables round arc caps
-when positive. Rectangular backgrounds and lamps use all four corners, including chamfers.
+`border` is the stroke width. The first corner radius sizes hubs, markers, pointers and contacts,
+and rounds arc caps.
 
 | Painter | Style roles |
 | --- | --- |
 | Gauge and progress ring | `fill` face, `track` empty arc, `mark` progress, `stroke` ticks, `knob` needle and warning |
-| Compass and scale | `fill` background, `stroke` ticks, `mark` pointer and dots, `knob` triangles, `track` bars. Set `font`, `size`, `color` and text effects for labels. |
+| Compass and scale | `fill` background, `stroke` ticks, `mark` pointer and dots, `knob` triangles, `track` bars; text style for labels |
 | Radar | `fill` face, `track` inner rings, `stroke` rim, `knob` sweep, `mark` contacts |
 | Waveform | `fill` background, `mark` trace, `track` area |
 | Status light | `stroke` border, `track` off, `mark` OK, `knob` warn, `fill` alert |
 
-Run `mirai test plugins/instruments/runtime --no-gpu` for geometry, styles, bounded buffers
-and hostile data. Check project bindings with `mirai ui check --project P` after building.
+Run `mirai test plugins/instruments/runtime --no-gpu`, and `mirai ui check --project P` for a
+project's bindings.

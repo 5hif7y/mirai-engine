@@ -36,6 +36,7 @@ pass `speeds` for walks that slide.
 
 - It never drops clips in silence: too many is `Capacity`, and `clips` narrows them. It says for
   each capability (locomotion, look, hands, feet, gestures) if it is ready and what it lacks.
+- A `.character` is one file, which the API shows by sections; it is not split on disk.
 - An existing set needs `replace:true`. Without a stored body it writes raw bone names, which do not
   work on another skeleton.
 - Modes are those of locomotion, so it needs the physics. Code uses `anim.character_calibrate`.

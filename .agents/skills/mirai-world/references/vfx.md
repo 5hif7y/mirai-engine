@@ -88,6 +88,8 @@ A `Particles` node of a `.ui` runs also in pause, without light or collision.
   prewarmed. **`Stateful`** simulates. The author does not choose: a layer passes to stateful when
   it needs it (collision, attractors, ribbons, sub-emitters, programs, depth sorting, lights, a
   surface...).
+- Both share format, modules and shaders of drawing: never a second format or backend for one of
+  them.
 - At run time one also passes for what its entity has, such as moving in world space.
   `particle.inspect` gives the reason. Losing it by accident in a layer with many particles is
   expensive.

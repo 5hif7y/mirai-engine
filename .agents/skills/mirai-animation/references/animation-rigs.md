@@ -1,96 +1,58 @@
 # Rigs and chain modifiers
 
-The `.character` tables `twist`, `bone_dynamics`, `dynamics_colliders`, `multi_ik`, `spline_ik`,
-`correctives`, `follow` and `curve_poses` extend
-[`.character` modifiers](animation.md#components-and-shared-data) as shared rows (no per-operation
-components; mismatched `CHARACTER_VERSION` is rejected). Math:
-[std/anim](../../mirai-std/references/anim-rigs.md). Row names are unique per table, use
-`*_DEFAULT` constants, and name bones via `Bone_Ref`.
+The operations over the pose are rows of tables of the `.character`, shared by every rig that plays
+it. Fields: `plugins/animation/runtime` and `std/anim`
+([math](../../mirai-std/references/anim-rigs.md)). Start from their `*_DEFAULT`. Names are unique in
+each table.
 
 ## Spatial targets
 
-`Spatial_Target` is the sole target type for IK, Look, Multi IK effectors, Spline IK controls,
-Follow and [warp windows](animation-actions.md#warping):
-
-- `kind`: `World`, `Entity`, `Bone` or `Socket` with local TRS offset (`Spatial_Definition` stores
-  kind/name/offset on the set; entity arrives per instance via `spatial_point`/`entity`/`bone`/
-  `socket`).
-- Bone/socket targets read `Playing.sampled` of this tick (warping reads previous tick), resolved
-  once on bind (zero tick allocs). Unresolved targets skip the operation that tick and report
-  `Missing_Target` in `modifier_request_error`.
+`Spatial_Target` (`spatial_point`, `spatial_entity`, `spatial_bone`, `spatial_socket`) is the one
+kind of target for IK, look, follow and [warp windows](animation-actions.md#warping). Bones and
+sockets are read from the pose sampled this tick (warping, the previous one). One that does not
+resolve skips the operation that tick and says it in `animation.inspect`, not at the call.
 
 ## Poles
 
-IK and Multi IK `pole` points (`rig_pole`) are unscaled meters in rig entity orientation/position
-(ignoring parent scale so 0.01-scaled cm rigs keep consistent poles; default `{0, 1, -1}` bends
-human knees/elbows forward). Missing entity/parent `Transform` skips pole ops and reports
-`animation.rig_parent`.
+The `pole` of an IK is in meters, oriented with the entity of the rig and without its scale, so a
+rig in centimeters keeps its poles. The default bends human knees and elbows.
 
 ## Operations
 
-- **Spline IK:** cubic Bezier over 4 targets keeping `up` and distributing `twist` (extends
-  straight if curve is shorter than chain; reports residual in `end`).
-- **Corrective (`Pose_Corrective`):** drives a helper `bone` from a `driver` bone's local delta
-  from rest via `Twist`, `Swing` or `Cone` mapped across `[min_angle, max_angle]` (optional
-  `smooth`), applying weighted additive local position/rotation/scale. Self-drives and cycles are
-  rejected at validation/bind; skipped under `lod.plain`.
-- **Follow:** copies target position/rotation/scale (each optional); `keep_world` preserves
-  current bone offset when targets switch.
-- **Twist:** distributes a source bone's animated twist along a disjoint chain (uniformly or per
-  weight).
-- **Bone Dynamics:** simulates `roots` subtrees (with `excluded` subtrees or explicit `tips`),
-  grading stiffness, damping, radius, gravity and wind along branches (leaves extend by
-  `dummy_bone_length`). Shared bone-local `dynamics_colliders` (sphere, capsule along local `+Y`,
-  plane on `+Y`, inside-sphere) constrain tips while preserving bone length; `cone_limit_deg` in
-  `(0, 180)` clamps swing half-angle. Resets on deactivation, skipped posing, or `>
-  teleport_distance` jump.
-- **Multi IK:** sole solver for chains > 2 bones (`Fixed` or `Translate` root resolved by name;
-  omitting joints includes all bones from effectors to root). Per-effector `use_pole` bends toward
-  rig-space `pole` without fighting joint limits; `reach` (`soft_distance`, `max_stretch`) softens
-  and stretches before solving (blended by op weight). Omitting effector name targets the sole
-  effector. Long chains near full extension need more iterations than default (e.g. 64 for 9
-  bones).
+- **IK** for chains of two bones, **Multi IK** for longer ones and several effectors. A chain near
+  its full length needs more iterations than the default (64 for 9 bones).
+- **Spline IK:** four targets that shape a chain. If the curve is shorter than the chain, the rest
+  goes straight.
+- **Bone dynamics:** hair, tails, capes ([guide](../../../../docs/game/animation/bone-dynamics.md)).
+  It restarts after a teleport, a skipped pose or being turned off.
+- **Corrective:** a helper bone moved by the turn of another. **Twist:** the turn of a bone spread
+  along a chain. **Follow:** copies a target, and `keep_world` keeps the offset when it changes.
 
 ## Curve poses
 
-Facial animation uses Float curves driving bone poses and morphs (no control-rig evaluator or
-curve expression engine in the plugin; bake control rigs to curves/poses/morphs):
-
-- `Curve_Pose` rows (`curve`, `bone`, `delta`) blend `full` transforms first (normalized past 1),
-  then sum additive parent-space deltas order-independently (author from a multi-pose clip via
-  `animation.modifier.poses`; ARKit captures map directly by curve name).
-- Followers read leader curves first, then own (`rig_curve`); morphs read own first, then leader
-  ([morph targets](animation.md#morph-targets)). Curve indices cache per row and re-search only
-  when curve layout changes. Material flips/glows use
-  [`@field/Material_Live`](animation.md#material-values-of-a-rig).
+Faces are float curves that drive bone poses (`Curve_Pose`), [morphs](animation.md#morph-targets)
+and [material values](animation.md#material-values-of-a-rig). `animation.modifier.poses` extracts
+the poses from a clip. There is no evaluator of control rigs or of expressions: bake them. ARKit
+captures match by the name of the curve.
 
 ## Order and state
 
-- **Evaluation order:** root removal -> leader follow -> curve poses -> grounding -> IK/Look ->
-  Multi IK -> twist -> bone dynamics -> Spline IK -> correctives -> Follow -> limits ->
-  attachments.
-- `Modifier_Runtime` (per world, generational entity index) keeps bindings, influence, overrides
-  and solver scratch only for rigs with modifiers/attachments; creating/retiring a rig leaves
-  others untouched, and profile reloads preserve requests by name. Multi IK weight 1 keeps solver
-  world poses directly; partial weights blend and recompose.
+Root removal, follow of the leader, curve poses, grounding, IK and look, Multi IK, twist, dynamics,
+Spline IK, correctives, follow, limits, attachments. State is per world, and a reload keeps the
+requests by name.
 
 ## Requests and diagnostics
 
-- `modifier` queues `Modifier_Request` with hashed rig/kind/name/effector identifiers (`goal=true`
-  sets target/force/contact; `goal=false` adjusts influence independently). Replacing one effector
-  keeps others; requests follow names across row reorders.
-- Inspect via `animation.inspect` (`Modifiers`, plus `diagnostics` for fade/solver) or
-  `animation_rig_diagnostic` (validity, position/penetration residual, angular error, iterations,
-  `reached`).
+`anim.modifier` names an operation: with `goal=true` it gives the target, without it the weight and
+whether it is on. `animation.inspect` (`Modifiers`) lists them with their error and the last request
+that failed.
 
 ## Bake
 
-`animation.retarget.bake` writes an editable retargeted `.anim` via `lib.retarget_map` (name/path,
-then `Body_Map` + spine fraction; unpaired bones keep rest):
+`animation.retarget.bake` writes an editable `.anim` for another skeleton with the same pairing as
+at [run time](animation.md#retarget).
 
-- Preserves destination translations/scales, curves, slots and markers; remaps root bone or clears
-  root flags if unpaired (never guesses by proximity).
-- Automatically runs `Lock_Feet` over source foot-contact frames when both skeletons have both
-  legs; optional `crotch_floor` applies `retarget_crotch_pose` (fails if either skeleton lacks
-  pelvis/hips/feet; only raises pelvis).
-- Publishes as a new asset transaction without mutating sources.
+- It keeps the proportions of the destination, curves and markers, and locks the feet that stand
+  when both skeletons have legs. `crotch_floor` keeps the hips up while the source crouches.
+- A bone without a pair stays at rest, and a root without one stops being root: it never guesses by
+  proximity.

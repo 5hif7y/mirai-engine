@@ -1,51 +1,41 @@
 # Render plugins
 
-Nine engine plugins extend the renderer via [`engine/render`][stages] ([hooks/views][ext]) without
-importing `render` or `rhi`. They own no GPU resources: each frame requests stage pipelines,
-per-view textures (`resource_declare`, `pass_texture_shape`), declares what each node binds
-(`frame_node` uses, `pass_resource`), and uploads frame data built in world space and shifted to
-`Pass.origin` per pass. Shared shader includes live in `engine/render/shaders` (e.g.
-`nested_face.slang` + `pass_nested_faces`). Each plugin's `Editor` part adds its Logic [Create
-card][cards], selection gizmos, and `portals` adds the `nested` inspection mode.
+Engine plugins that extend the renderer through [`engine/render`][stages] ([hooks and views][ext]),
+without importing `render` or `rhi`. They own no GPU resources: each frame they ask for pipelines
+and per-view textures, declare what each node binds, and upload data built in world space and
+shifted to `Pass.origin`. Shared includes live in `engine/render/shaders`. Their editor parts add a
+[Create card][cards] and gizmos.
 
-| Plugin | Component / Setting | Renderer hooks |
+| Plugin | Component or setting | Renderer hooks |
 | --- | --- | --- |
-| `decals` | `Decal` | `Surface` stage |
-| `deform` | `Deform` | Deformable meshes + `Geometry` stage |
-| `cloth` | `Cloth`, `Cloth_Colliders` | `Deform_Stack` (`posed_acquire_deform`), `recompute_tangents`, `pass_skin_bones_bind`, `Geometry` stage |
-| `hair_strands` | `Hair_Strands`, `Hair_Colliders` | Barycentric `Pose_Slot` scalp reads, posed ribbon `Pose_Slot` + `Geometry` stage |
+| `decals` | `Decal` | `Decal` stage |
+| `deform` | `Deform` | Deformable meshes and `Geometry` stage |
+| `cloth` | `Cloth`, `Cloth_Colliders` | Deform stack over the posed mesh |
+| `hair_strands` | `Hair_Strands`, `Hair_Colliders` | Live scalp triangles, posed ribbons |
 | `monitors` | `Screen` | [Texture views][vtex] |
-| `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray/light/probe hooks |
-| `fog` | `Fog_Volume`, `Fog_Settings` | `Lit` stage, 3D view history textures, traced shadows |
-| `fsr` | `Fsr_Settings` | Custom [pipeline][pipelines] replacing `Resolve` |
-| `lens` | `Lens`, `Lens_Volume` | `Blended` (DoF) and `Post` stages, mipped view textures |
+| `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray, light and probe hooks |
+| `fog` | `Fog_Volume` | `Lit` stage, traced shadows, 3D history |
+| `fsr`, `metalfx` | `Fsr_Settings` | [Antialiasing techniques][techniques] |
+| `lens` | `Lens`, `Lens_Volume` | `Blended` (depth of field) and `Post` stages |
 
 ## Decals
 
-`Decal` projects onto what is inside its entity's scale box, along local `+Y`, the way a material
-of [`Alpha_Mode.Decal`](../../mirai-rendering/references/materials.md#decals) changes a surface:
-in the `Decal` stage, into the decal targets of the view, which the resolve applies before the
-surface is lit (`order` low-to-high, after the mesh decals of the scene; no cap).
+`Decal` projects along local `+Y` onto what is inside its entity's scale box, in the decal targets
+of the view, so the surface is lit, shadowed and seen by GI with it
+([materials](../../mirai-rendering/references/materials.md#decals)).
 
-- `writes` (`asset.Decal_Writes`, default `Color` + `Normal`): `Color` from `color` and `texture`,
-  `Normal` from `normal_map` (R->local X, G->local Z; only with one), `Surface` from `roughness`
-  and `metallic` with an occlusion of 1, `Emission` from `emission` (nits; asks
-  `frame_decal_emission`). Coverage is the alpha of color times image, by `fade` against the
-  facing of the surface.
-- `decal_box.frag` finds the surface from the depth buffer (`pass_resource .Depth`) and its
-  normal from the depths around it; mip level from `frame.footprint` + box texels/m.
-- Not drawn on nested-view pixels or glass; lit, shadowed and seen by GI as the surface under it.
+- `writes` chooses the channels (`Color` and `Normal` by default). `Normal` needs a `normal_map`,
+  and `Emission` is in nits. `order` sorts them, after the scene's mesh decals.
+- Not drawn on glass or in nested views.
 
 ## Deform
 
-`Deform` deforms an entity's mesh on the GPU (`deform_render`: `deformable_create` + `posed_set` +
-`Geometry` pass writing `render.Gpu_Posed_Vertex` via `pass_deformable`), so raster, shadows,
-reflections, and motion vectors follow the shape. `speed == 0` rewrites only on parameter/VB change.
-Normals come from finite differences over the rest surface. Requires subdivided geometry
-(primitives `Cube`/`Plane`/`Cylinder` lack vertices); conservative bounds expand by `reach`;
-colliders stay at rest.
+`Deform` moves a mesh on the GPU, so raster, shadows, reflections and motion vectors follow. It
+needs subdivided geometry: the primitives lack vertices. `reach` expands the bounds and colliders
+stay at rest.
 
-Custom equation: add `name.comp.slang` in project/plugin `shaders/` (set `Deform.shape = "name"`):
+A custom equation is `name.comp.slang` in a project's or plugin's `shaders/`, with
+`Deform.shape = "name"`:
 
 ```slang
 // Example: demo/shaders/pulse.comp.slang
@@ -64,140 +54,74 @@ float3 deform_shape(float3 p, Deform_Shape shape) {
 
 ## Cloth
 
-`Cloth` simulates any static or skinned mesh as composable GPU XPBD cloth via
-`erender.posed_acquire_deform(..., recompute_tangents = true, level0_only = true)`
-(`Deform_Stack`): the entity draws level 0 at any distance, since the error its coarser levels
-were cut with knows nothing of folds. One path simulates the mesh of the entity or, with
-`Cloth.proxy`, an explicit coarser `.mesh`; the runtime derives no geometry of its own.
-`constraints.odin` welds cluster and UV seams into particles on the CPU and gives them physical
-units, so a sheet hangs the same in 200 vertices as in 2,000:
+`Cloth` simulates the entity's mesh, static or skinned, with XPBD on the GPU, or an explicit coarser
+`Cloth.proxy`. The entity draws level 0 at any distance, because its coarser levels know nothing of
+folds. Constraints use physical units, so a sheet hangs the same with 200 vertices as with 2,000.
 
-- **Mass and compliance.** A particle weighs `density` (kg/m^2) times a third of the area of its
-  triangles. `stretch_compliance` (m/N) and `bend_compliance` (1/(N m)) are those of the fabric:
-  an edge and a hinge scale them by their share of the surface, and the solver uses
-  `alpha = compliance * scale / sub_dt^2`. One pass per substep stretches fine triangles, so the
-  geodesic tethers (`tether_scale`, 1 by default) are what holds the length of the cloth.
-- **Bending.** Each hinge keeps the signed dihedral angle it was made with (`cloth_dihedral`,
-  `atan2`), so a shape made curved comes back from inside out and a flat one resists from the
-  first.
-- **Air.** `cloth_aero.comp.slang` runs before each predict: every live triangle takes
-  `0.5 * rho * area * ((drag - lift) * |V.n| * V + lift * |V| * (V.n) * n)` of the air relative
-  to its own velocity in the world, gathered per particle over its incident triangles (no
-  atomics). It also writes the live normal of each particle.
-- **Motion of the entity.** The simulation is in the space of the entity. Each substep carries
-  the particles through the share of the move of the entity it holds (`inertia_scale`), from the
-  world transforms of this frame and the one before; a move past `teleport_distance` resets.
-- **Animated pose.** Particles are posed on the GPU with the influences of their own mesh and
-  `skin_joints` (`erender.skin_bones_range`, `pass_skin_bones_bind`): the cloth reads no vertex
-  of the pose it writes. The influences of a proxy name the joints of the mesh by their bone
-  (`Rig_Joint.node`). Morph targets do not move this reference.
-- **Maps.** `Vertex_Colors` reads four per vertex, each a share of its scalar: red
-  `max_distance` (0 pins), green `backstop_distance`, blue `backstop_radius`, alpha `anim_drive`.
-  A mesh nobody painted, and `Auto_Top`, pin the band at the top of `pin_axis`;
-  `cloth_weights_set` overrides the first map from code.
-- **Colliders.** `Cloth_Colliders` attach spheres and capsules to the joints of the entity's
-  mesh (`bone < 0`: to the entity), given in the space of the bone and taken through its bind
-  (`erender.mesh_joint_binds`). `radius_b` tapers a capsule (0: uniform). Each substep meets
-  them where the bone is then, with Coulomb `friction` against the motion of the collider.
-- **Transfer.** `cloth_transfer.comp.slang` puts each bound vertex at its point of a triangle of
-  the cloth plus its rest offset in the frame the interpolated particle normals give
-  (`bind.odin`), so the mesh at rest is unchanged. A vertex is left to its skin when its
-  particle is pinned, when the proxy triangle nearest it has no free particle, or when it is
-  farther from the proxy than `bind_distance` (0: all follow): a body under a skirt stays as it
-  is.
-- **Proxy.** `cloth.proxy.generate` (editor part, `plugins/cloth/editor`) takes the `.mesh` an
-  entity draws and `edge_length`, and writes a new `.mesh` beside it for `Cloth.proxy`: the
-  outer sheet alone of a thin shell with two sides (back to back within 25 mm), simplified with
-  `geom.simplify` to triangles of that edge, each vertex keeping the colors and the skin of the
-  mesh.
-- **Problems.** A cloth that cannot be simulated says why with `core.report` and stays as its
-  mesh: `cloth.slots`, `cloth.transform` (no inverse), `cloth.topology`, `cloth.proxy`,
-  `cloth.pool`. Values that are not numbers are taken as their defaults, never passed to the GPU.
+- **Units.** `density` in kg/m², `stretch_compliance` in m/N, `bend_compliance` in 1/(N m).
+  `tether_scale` is what keeps the length: one pass per substep stretches fine triangles.
+- **Bending** keeps the angle each hinge was made with, so a curved shape comes back even from
+  inside out.
+- **Air** pushes each triangle by its speed relative to the wind, with drag and lift.
+- **Motion of the entity** reaches the cloth by `inertia_scale`; a move past `teleport_distance`
+  resets it.
+- **Animated pose.** Particles follow the skin of their mesh. Morph targets do not move this
+  reference.
+- **Maps.** `Vertex_Colors` gives a share per vertex: red `max_distance` (0 pins), green
+  `backstop_distance`, blue `backstop_radius`, alpha `anim_drive`. A mesh nobody painted pins the
+  band at the top of `pin_axis`.
+- **Colliders.** `Cloth_Colliders` attach spheres and capsules to bones, in the space of the bone
+  (`bone < 0`: the entity).
+- **Proxy.** `cloth.proxy.generate` writes one from the mesh an entity draws: the outer sheet,
+  simplified to triangles of `edge_length`. Vertices farther than `bind_distance` from it keep their
+  skin, so a body under a skirt stays as it is.
+- What cannot be simulated is a `cloth.*` [problem](../../mirai-core/references/core.md#problems)
+  and stays as its mesh.
 
 ## Hair Strands
 
-`Hair_Strands` anchors procedural or authored guide strands (`hair_strands_set_guides`)
-barycentrically to level-0 scalp triangles (`(primitive, bary_u, bary_v, normal_offset)` plus local
-TBN rest offsets). In `.Geometry`, `hair_sim.comp` reads live deformed scalp triangles directly from
-the scalp's `Pose_Slot` (`mesh_triangle_positions_posed`), runs register-resident XPBD substeps
-(root lock, rest-shape restoration that pulls the same whatever the substeps, 2-hop bend, stretch,
-gravity, wind, and `Hair_Colliders` via `pass_skin_bones_bind`). `render_per_guide` (1 by default,
-up to 16) increases the number of drawn strands without increasing the number of simulated guides.
-Each additional strand binds its own barycentric root on a nearby scalp triangle in the local
-neighborhood (independent of scalp tessellation) and blends live displacements from its primary
-guide and nearest neighbor (found via a spatial grid). `hair_ribbon.comp` writes stable,
-view-independent cross-oriented 3D ribbons into the shared `Pose_Slot` (consistent across shadows,
-reflections, mirrors, portals, and multiple viewports) using an exact cooked-vertex origin mapping.
-Simulation respects scalp and ribbon pose visibility gating (`pass_pose_active`) and resets cleanly
-on wake. Hair participates in deferred visibility, shadows, GI, reflections and ray tracing through
-`erender.instance_add`.
+`Hair_Strands` roots guides, procedural or authored (`hair_strands_set_guides`), on the triangles of
+a scalp that can be deformed, simulates them with XPBD and draws ribbons that shadows, reflections,
+portals and ray tracing see alike.
 
-Procedural roots obey `growth_min_dot` and `scalp_min_height`. The height runs from 0 at the low
-end of the mesh to 1 at the high end along `growth_axis`. A triangle that crosses the cutoff
-contributes only the area above it. Authored guides supply their own root positions. With no
-material asset selected, the ribbon uses the two-sided `Hair_Fiber` Surface program. Its adjustable
-specular lobes have different shifts along the strand and its transmission gives backlit scatter.
-
-`Hair_Fiber` also shades authored hair cards: a material of the card mesh names the program. Its
-fibers run from root to tip down v (roots at the top of the image, root darkening reads `uv0.y`),
-as on the ribbons of `hair_strands` and most cards; `along_u` turns them along u (roots at the
-left, `uv0.x`) for cards laid out sideways.
-
-- The direction comes from the MikkTSpace frame: `-w * cross(vertex_normal, tangent)` down v, the
-  tangent along u. Ribbons write that frame (tangent across the ribbon, `w = -1`), so halves with
-  mirrored uvs, mirrored instances and ribbons shift their lobes towards the root alike. The far
-  side of a two-sided sheet turns its whole frame around, as for every program.
-- The program sets no alpha: a `mask` material cuts its cards by `maps.mask` or the alpha of its
-  base color ([alpha](../../mirai-rendering/references/materials.md#alpha)) and is drawn by the
-  `opaque` use the program declares. A material that names no program pays nothing for it.
-
-`Hair_Colliders` are given as those of cloth: in the space of their bone of the scalp's mesh, or
-of the scalp. A scalp that moves past `teleport_distance` in a frame starts its strands again.
-A world has room for at most 8,192 guides, 65,536 guide points, 32,768 render strands and
-2,097,152 cooked ribbon vertices. A groom that exceeds capacity or fails to build is reported
-and stays inactive until its inputs change or another groom frees space.
+- `render_per_guide` (up to 16) draws more strands without simulating more. Procedural roots obey
+  `growth_min_dot` and `scalp_min_height`, from 0 to 1 along `growth_axis`.
+- `Hair_Colliders` are given like those of cloth. A scalp that moves past `teleport_distance` starts
+  again.
+- **`Hair_Fiber`** is the default program and also shades authored hair cards. Fibers run from root
+  to tip down v, with the roots at the top of the image; `along_u` is for cards laid out sideways.
+  It sets no alpha: cut cards with a `mask` material
+  ([alpha](../../mirai-rendering/references/materials.md#alpha)).
+- A world has room for 8,192 guides, 65,536 guide points and 32,768 drawn strands. A groom that does
+  not fit is reported and stays off until it changes or another leaves.
 
 ## Monitors
 
-`Screen` displays `camera` (an entity with `Camera`, `active = false` if not main view) on mesh
-material `slot` as emitted light (`brightness` nits).
+`Screen` shows a `camera` entity (with `active = false` unless it is the main view) as light emitted
+by a material `slot`.
 
-- Screens sharing `(camera, aspect)` share one **feed** at the max size/cadence/quality requested.
-- `monitors_render` sets `render.material_screen` on `Material_Live` (derived row via
-  `host.assets_material_derive`) and picks the coarsest mip level giving >= 1 texel/pixel (with
-  shrink hysteresis). New levels render `WARM_IMAGES` frames before display so history settles;
-  off-screen feeds drop to smallest level and slower cadence (kept alive for reflections/portals);
-  unreferenced cameras do not render.
-- To emit real scene light, pair with `Rect_Light` + `Light_Emission` on the same `slot` ([local
-  lights][lights]; keep cover glass thin so shadow rays clear the rect plane).
+- Screens of the same camera and aspect share one view, at the highest size, cadence and quality
+  asked. Off screen it drops to the smallest size and a slower cadence, still alive for reflections.
+  A camera no screen names does not render.
+- To light the scene for real, add a `Rect_Light` with `Light_Emission` on the same slot ([local
+  lights][lights]), and keep the cover glass thin so shadow rays pass.
 
 ## Portals
 
-`Portal{exit, mirror, ellipse, layers, wall}` opens the entity's local unit square facing `+Z`
-(inscribed ellipse when `ellipse = true`). Front continues behind `exit` rotated 180 deg around Y
-without scale (`through_of`). `mirror = true` reflects its own plane (`reflection`), ignoring
-`exit`, blocking travel, cutting no wall, and carrying no lights.
+`Portal` opens the entity's local unit square facing `+Z` and continues behind `exit`, turned 180
+degrees around Y and without scale. `mirror = true` reflects its own plane instead: no `exit`,
+travel, hole or lights.
 
-- **Render (`gpu.odin`, up to `PORTAL_CAPACITY`):** `Mask` stage assigns a [nested view][nested]
-  per facing portal (fullscreen scissored ray-plane mask via `nested_face.slang` avoids near-plane
-  clipping). Ray hook forwards reflections/GI/probes/shadows across one gate (`frame.portals`).
-  Mirrors place a 0-roughness metal backing behind the mask for secondary reflections. Probe hook
-  (`portals_probes.slang`) weights exit irradiance by opening form factor (continuous across
-  plane). Light hook brings up to `PORTAL_LIGHT_CAPACITY` exit-room lights
-  (`sphere_desc`/`rect_desc`) with two-segment shadows.
-- **Travel (`portals.odin`):** `portals_travel` (`fixed`, before `camera_drive`) moves `Traveler`
-  physics bodies/characters whose `point` crossed from front via `core.place` ([jump][jump]) +
-  `phys.set_velocity`, emitting `Portal_Crossings` (characters right via `character_through`;
-  owned `Move_Input` rotates automatically; custom look state rotates by `Crossing.turn`).
-- **Walls & half-crossed (`collision.odin`, `doubles.odin`):** Active `wall` gets a
-  [`phys.Collider_Cuts`][cuts] hole (`RIM_WIDTH` margin, depth raycast up to `WALL_DEPTH_MAX`, min
-  `RIM_DEPTH_MIN`) lined by 4 `Portal_Rim` boxes (`Portal_Frame`). Straddling travelers get a
-  `phys.Body_Twin` on the exit side, a behind-wall cut, and frame-instanced mesh doubles
-  (`portals_doubles`). `portals_view` projects eye-crossings between ticks, setting
-  `core.View.carried` (keeps history) or `core.View.cut` and easing tilt over `RIGHTING_TIME`.
-- **Limits:** No glass/particles/decals/overlays or recursive portals through portals; exit does
-  not scale; flat mirror/wall frames only; rectangular wall hole even for `ellipse`; one twin per
-  traveler (`sim.TWIN_CAPACITY`); covered portals still cost a nested view.
+- **Render.** Each facing portal is a [nested view][nested], up to `PORTAL_CAPACITY`. Reflections,
+  GI and shadows cross one gate; lights of the exit room reach through, up to a cap.
+- **Travel.** In the fixed step, before the camera, a `Traveler` that crossed from the front moves
+  with its velocity ([jump][jump]). `Move_Input` turns by itself; aim of your own turns by
+  `Crossing.turn`.
+- **Half crossed.** An active `wall` gets a [hole][cuts] with a rim, and a traveler in it a twin
+  body and a double of its mesh on the exit side.
+- **Limits.** No glass, particles, decals or overlays through a portal, nor a portal inside another.
+  Walls are flat and the hole rectangular, also for `ellipse`. A covered portal still costs its
+  view.
 
 ```odin
 // In a step reading `crossings: core.Ref(portals.Portal_Crossings)`, rotate custom aim state:
@@ -208,26 +132,20 @@ for c in crossings.items {
 
 ## Fog
 
-`Fog_Volume` is a [volume](../../mirai-gameplay/references/libraries.md#volume) medium (`Box`,
-`Sphere`, `Plane`, or `Outline`; unbounded reports `fog.volume` and fills nothing—world haze is
-`Sky` air Mie). `density` (1/m), `color` (albedo), `glow` (nits luminance per stopped meter),
-`anisotropy` (Henyey-Greenstein ±0.95), height `falloff` above `base`, and `variable` wisps
-(`WISP_OCTAVES`, `WISP_DRIFT`, `WISP_CHANGE`, mean = `density`, f64 `wisp_lattice` on CPU).
-`CAPACITY` limits each view to 16 volumes including plugin media. The lowest world priorities
-drop first. Fog lights every visible cell each frame. The previous depth of a column limits
-history taps at a newly uncovered wall. A zero-density `Replace` volume clears lower priorities
-at its pose.
+`Fog_Volume` is a medium in a [volume](../../mirai-gameplay/references/libraries.md#volume):
+`density` in 1/m, `color`, `glow` in nits, `anisotropy`, height `falloff` and `variable` wisps whose
+mean is `density`. An unbounded one is reported and fills nothing: the haze of the world is the
+`Sky`'s. A view takes 16 media, plugin ones included; the lowest priorities drop first. A
+zero-density `Replace` clears what is below it.
 
 ### Media from other plugins
 
-Enqueue boxes into `Fog_Media` via `medium_add` before `fog_render` (used by
-[water](../../mirai-world/references/water.md)): `dry` carves lower-priority `carved` media;
-`sun_only` receives sun shafts only; `glass`: the glass of the surface takes what it stops of the
-view, by `shade` (1/m of red, green and blue) on the way to the eye. What of the sun and the sky
-reaches a cell is not the medium's: it comes from the bodies the frame publishes
+Add boxes with `medium_add` before `fog_render`; [water](../../mirai-world/references/water.md)
+does. `dry` carves the media marked `carved` with lower priority. `sun_only` takes only sun shafts.
+With `glass`, the glass of the surface takes what the medium stops of the view, by `shade` (1/m per
+color). What sun and sky reach a cell comes from the bodies the frame publishes
 ([`frame_media`](../../mirai-rendering/references/views.md#extension-hooks-and-constants)), the same
-for surfaces, glass, particles and fog. Dry segments anywhere along the view ray contribute no water
-depth. Overlapping dry volumes cut their union out of the path once.
+for surfaces, glass, particles and fog.
 
 ```odin
 fog.medium_add(media, {
@@ -236,120 +154,57 @@ fog.medium_add(media, {
 })
 ```
 
-In `Lit`, `pass_media_fields` supplies [particle grids](../../mirai-world/references/vfx.md#volumes)
-from one world buffer per view. Fog takes the first fields that fit in the remaining slots.
-They contribute extinction, scattering, sun self-shadowing and independent glow to the near grid.
-Blocks with fields reject lighting history even as a field moves out. `fog_integrate.comp`
-stores the optical depth of the fields alone in a spare channel of `Medium`. Only views with
-fields bind `Reactive` in `fog_apply.comp`, adding their opacity on each side of glass to existing
-coverage. After applying that side, `pass_media_fields_applied` tells `Blend` which grids to skip.
+[Particle grids](../../mirai-world/references/vfx.md#volumes) join the near grid while they fit, and
+`pass_media_fields_applied` tells `Blend` which to skip.
 
-- **Render (`fog_render`, `Lit` stage):** Frustum froxel grid of `render.stage_media_grid`
-  (cells in pixels of the render resolution and slices to `MEDIA_DISTANCE` 128 m by
-  `Graphics_Settings.volumetric_fog`, [media
-  grid](../../mirai-rendering/references/settings.md#media-grid))
-  + far slices to `MEDIA_FAR_REACH` and sky. `fog_far.comp` / `fog_reach.comp` cull
-  occluded cells. `fog_medium.comp` writes each cell's medium of this frame (wisps from the 3D
-  noise `fog_noise.comp` makes once) and classes each 4x4x4 block (medium, shadowed or local
-  lights, glow, changed, volume mask); `fog_blocks.comp` sums extinction down each column and
-  marks blocks whose front lets through more than e^-6.9 (e^-11.5 with lights or glow) as seen,
-  lists the seen blocks (and those of them shadowed lights reach) for indirect dispatches and
-  zeroes the light of the others.
-  `fog_rays.comp` traces the shadowed locals with the cell's phase, in the colour of those the
-  rays reach (and the sun only where the view drew no sun map), at one visible cell per 2x2x1,
-  with history. `fog_around.comp` reads the probe ambient (`media_ambient`) once at each corner
-  of 2x2x1 cells of the seen blocks, kept in front of the depth. `fog_lit_cut.comp` evaluates
-  shadowed locals in the listed blocks they reach using the coloured ray ratio. `fog_lit.comp`
-  lights the listed seen blocks, adding that result to sun from the maps (1 sample with history, 4
-  on a miss or change), ambient between those corners, shadowless locals from the world light grid
-  lists and dynamic lights. `fog_far_light.comp` lights the far slices. History
-  (`FOG_HISTORY_WEIGHT`) resets on a camera cut or in blocks whose lights, casters or sun changed.
-  `fog_integrate.comp` writes `render.Render_Resource.Media` (`render.media_grid`, shared with
-  [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
-  nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor) and leaves 8x8 tiles whose
-  B-spline columns end at (0, 0, 0, 1) untouched; forward blends and particles take the same media
-  from that layer on (`media_over`). Cubic B-splines reconstruct columns while linear depth
-  interpolation keeps the same two slices at occlusion boundaries.
-- **Limits:** World panels draw after without fog; only nearest glass splits fog; past
-  `DISTANCE` no local lights/wisps and hard volume edges; point sun (no penumbra); portal lights
-  excluded.
+- **How it draws.** A froxel grid near ([media
+  grid](../../mirai-rendering/references/settings.md#media-grid)) and slices to the sky. Only blocks
+  the eye can see are lit, with history that resets on a cut or where lights, casters or sun
+  changed. The result is the frame's `Media`, shared with particles, and is composited around the
+  nearest layer of glass.
+- **Limits.** World panels draw after it, without fog; only the nearest glass splits it; far slices
+  have neither local lights nor wisps; the sun is a point; lights through portals do not reach it.
 
 ## FSR
 
-AMD FSR 3.1 (`fsr3`, [antialiasing technique][techniques]) registers its passes through
-`render.resolve`. The shaders in `shaders/fsr3` and `shaders/fsr3_*.comp.slang` take reversed
-depth, unjittered UV motion and separate shading and coverage masks. `Composition.r` is the
-accumulated coverage. The renderer uses `Composition.g` to choose depth and motion at glass.
-The exposure input holds current exposure and the ratio of render units to the previous frame.
-FSR requires a perspective camera. Other projections use the current image without history.
-The final accumulation or RCAS
-pass confirms `Taa` with `render.pass_resolved`. `Fsr_Settings.sharpness` enables RCAS and
-`Graphics_Settings.resolution` sets the input size. With `Graphics_Settings.frame_generation`,
-`runtime/framegen.odin` adds optical flow and interpolation after `Output`, reading UI-free
-`Ldr`. The last pass confirms `Generated` after inpainting and copying the source for the
-next [generated frame][fg].
+AMD FSR 3.1 as an [antialiasing technique][techniques]. It needs a perspective camera; any other
+gets the current image without history. `Fsr_Settings.sharpness` enables RCAS and
+`Graphics_Settings.resolution` sets the input size. With `Graphics_Settings.frame_generation` it
+interpolates frames from the image without UI ([generated frames][fg]). A pass confirms its output
+(`render.pass_resolved`) only when it finished.
 
 ## MetalFX
 
-Apple's MetalFX temporal scaler (`metalfx`, [antialiasing technique][techniques], macOS only, no
-Xcode: `vendor:darwin/MetalFX` binds the system framework). Offered when
-`MTLFXTemporalScalerDescriptor.supportsDevice` says so, never the default; `MIRAI_METALFX=0` hides
-it. A single `render.resolve` pass reads `Display`, `Depth`, `Motion` and a combined `Reactive`
-mask where the OS supports it. Each window view owns a scaler. A cut, a skipped or failed
-frame, replacement or a change of light units resets it. Retired scalers stay alive until
-frames using them have left the GPU queue. Confirm `Taa` only after a successful native encode.
-When textures or the scaler are unavailable, or the scale exceeds device limits, the renderer
-shows the current image and resamples it to the output size if necessary.
+Apple's temporal scaler, macOS only and without Xcode. Offered where the device supports it, never
+the default; `MIRAI_METALFX=0` hides it. A cut, a failed frame or a change of light units resets it.
+When it cannot run, the renderer shows the current image, resampled if needed.
 
 ## Lens
 
-Camera optics: depth of field in the `Blended` stage (render size, in place, before TAA, which
-resolves its edges), the rest in the `Post` stage (resolved output size, pre-tonemap); zero passes
-when all effects are off: `Lens` on camera overrides `Lens_Volume` (blends scalars by weight,
-toggles at `>= 0.5`). Aperture and shutter come from the view's `Exposure`
-([exposure](../../mirai-rendering/references/display.md#exposure)); focal length derives from FOV
-and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jitter after TAA).
+`Lens` on the camera overrides `Lens_Volume`, which blends numbers by weight and toggles at half.
+With every effect off it costs no pass. Aperture and shutter come from the view's `Exposure`
+([exposure](../../mirai-rendering/references/display.md#exposure)); the focal length, from the field
+of view and `Lens.sensor` (0.024 is full frame).
 
-- **Frame resources.** Lens combines the effects of the main camera and current split-screen
-  views. Only depth of field requests a `Blended` node. The `Post` node requests `Motion` and
-  `Opaque_Depth` only if a view has motion blur and positive shutter time. A frame with no elapsed
-  time skips the motion dispatches. Bloom alone reads the resolved image.
-- **Pass order (`Image` then `Image_Next`):**
-  1. **DoF:** thin-lens CoC capped at `COC_MAX`, half-res bokeh (`lens_dof_bokeh`) + `DOF_TILE`
-     foreground dilation; sharp pixels keep full res; in pixels of the render-size image, which
-     `lens_dof_apply` writes in place. No ortho DoF or shaped blades.
-  2. **Motion blur:** velocity scaled by `shutter / dt`, capped at `MOTION_MAX` (tile size); sky
-     uses camera turn.
-  3. **Bloom:** `BLOOM_LEVELS` downsample (Karis average on mip 0) into `lens blur`, then a 3×3
-     tent upsample into `lens bloom` (`BLOOM_LEVELS - 1` mips), which leaves `lens blur` whole;
-     energy-conserving blend by `bloom` (no threshold). `lens_bloom_tent` pairs adjacent
-     weights into four bilinear taps at the actual UV, including odd mip sizes. On the last
-     upsample each group also filters a one-texel border in shared memory, so the final
-     lens samples the filtered bloom just once, even in a distorted view.
-  4. **Final:** radial `distortion` (auto-scaled to fill), `chromatic_aberration`, `cos^4`
-     `vignette`. At display size `lens_finish` can apply `lens_color` in the tonemap draw.
-     A compatible following Post can include `lens_color.slang` from `programs/plugins/lens` and
-     use `params.post[0]` (effects) and `[1]` (optics), with the bloom chain at `SLOT_PASS4`.
-     GPU timers are `lens dof`, `lens motion`, `lens bloom` and, when separate, `lens`.
-- **Shared blur levels.** A `Post` pass recorded after `lens_render` samples the blurred image
-  (peripheral blur, glow, fringes): its node declares reading
-  `render.resource_declare(renderer, lens.BLURRED)` and binds it with `render.pass_resource`,
-  sampling the level it wants: no second downsample. Only in a frame whose lens has bloom (false
-  without it). It costs a second half-size RGBA16F chain (5.5 MB at 1080p) and takes 2 of the view's
-  `EXTENSION_TEXTURE_CAPACITY` (8) textures.
+- Depth of field runs before the temporal pass, which resolves its edges; motion blur, bloom and the
+  final optics run on the resolved image, before the tonemap. Sampling is the same every frame,
+  because nothing resolves noise after TAA.
+- Bloom has no threshold and conserves energy. There is no depth of field in orthographic views.
+- **Shared blur.** A `Post` pass after `lens_render` can sample the blurred image: declare
+  `lens.BLURRED` with `render.resource_declare` and bind it with `render.pass_resource`. It exists
+  only while the lens has bloom.
+- The last step can join the tonemap; a compatible `Post` can include `lens_color.slang`.
 
 ## Verification
 
-- `mirai check` touched `runtime/` and `editor/` packages; focal tests:
-  - CPU: `mirai test plugins/cloth/editor --no-gpu`, `mirai test plugins/lens/runtime --no-gpu`,
-    `mirai test plugins/portals/runtime --no-gpu`, `mirai test cook/shaders --no-gpu`.
-  - GPU (`MIRAI_VALIDATION=1`): `mirai test plugins/cloth/runtime`,
-    `mirai test plugins/hair_strands/runtime hair_gpu_test.odin`.
-- Live validation-clean captures (integrator/solo) in `demo`: `decals/decals.scene`,
-  `deform/deform.scene`, `monitors/monitors.scene`, `portals/portals.scene`,
-  `portals/portal_chamber.scene` ([portal game][game]), `portals/portal_lab.scene`,
-  `gallery/main.scene` (mirror), `church/church.scene` (hide `Haze` to isolate fog), and
-  `lights/night.scene` (`--reference` / `--repeat 2` for `Lens_Volume`).
+- CPU: `mirai test plugins/cloth/editor --no-gpu`, `mirai test plugins/lens/runtime --no-gpu`,
+  `mirai test plugins/portals/runtime --no-gpu`, `mirai test cook/shaders --no-gpu`.
+- GPU (`MIRAI_VALIDATION=1`): `mirai test plugins/cloth/runtime`,
+  `mirai test plugins/hair_strands/runtime hair_gpu_test.odin`.
+- Captures without validation errors in `demo`: `decals/decals.scene`, `deform/deform.scene`,
+  `monitors/monitors.scene`, `portals/portals.scene`, `portals/portal_chamber.scene` ([portal
+  game][game]), `portals/portal_lab.scene`, `gallery/main.scene` (mirror), `church/church.scene`
+  (fog) and `lights/night.scene` (`--repeat 2`, `Lens_Volume`).
 
 [ext]: ../../mirai-rendering/references/views.md#views-cameras-and-extensions
 [stages]: ../../mirai-rendering/references/views.md#extension-stages
@@ -360,6 +215,5 @@ and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jit
 [cuts]: ../../mirai-physics/references/physics.md#twins-and-cuts
 [nested]: ../../mirai-rendering/references/views.md#nested-views
 [game]: ../../mirai-gameplay/references/demo.md#portal-game
-[pipelines]: ../../mirai-rendering/references/views.md#render-pipelines
 [techniques]: ../../mirai-rendering/references/views.md#antialiasing-techniques
 [fg]: ../../mirai-rendering/references/views.md#frame-generation

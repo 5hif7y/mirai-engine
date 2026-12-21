@@ -1,17 +1,9 @@
 ---
 name: mirai-kai
-description: Kai, the native version control of Mirai and the org server that is its authority -
-  `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/20` wire), `kai/authority` (orgs,
-  members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
-  heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
-  `kai/cache` (peer and hosted DDC), `kai/hub` (the server `mirai kai serve`, R2, MPAK, Kai Pro,
-  Polar, signed releases, match leases, SQLite accounts and friends), `mirai release`,
-  `mirai account`, `mirai friends`, `cook/kai` (workspace and asset operations), `mirai kai` and
-  `kai.*` methods.
-  Use when versioning or sharing projects, resolving conflicts, inviting devices, publishing,
-  pulling, locking files, sharing derived data, deploying a server or diagnosing refused or
-  slow operations.
+description: Kai, Mirai's version control and org server. Use to commit, publish, pull, undo,
+  resolve conflicts, lock files, invite devices, set roles, share derived data (DDC), release or
+  install games, run or back up `mirai kai serve`, billing, accounts and friends, or when an
+  operation is refused or slow.
 ---
 
 # Mirai Kai
@@ -81,65 +73,40 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 
 ### Publish a game and manage devices
 
-- Keep the `game_id` in `project.mirai` across machines and releases. If it is missing, restore
-  the published ID before updating. For a new game only, generate a nonzero ID of 32 lowercase
-  hex digits. `mirai release publish` never assigns one.
-- A new public ID requires a working [Explore catalog](references/server.md#deployment).
-  The CLI checks every page for the same publisher and executable name, ignoring case,
-  directories and platform suffixes. Reuse the reported ID or pass `--allow-duplicate-name`
-  to skip the check for an intentionally separate game.
-- `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
-  to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
-  Game publication works without a Kai workspace. When present, Kai must be clean relative to
-  the parent of `@`. Commit locally or discard pending edits first. Publication checks disk
-  before building and verifies content before upload without changing the working copy or
-  publishing source to a bookmark. Local
-  [builds](../mirai-projects/references/build.md#shipped-game) can use pending edits.
-- Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
-  requests another page. Install and update check the publisher and current signed release,
-  then download and verify the native package as a guest without launching it; Play launches
-  an installed release. The launcher caches catalog artwork at `<game_id>/thumbnail.png`
-  for offline display and can read the cover from the installed game.
-  Explore and match downloads show bytes received. Cancel discards the staged download and
-  keeps existing versions. Uninstall moves all installed versions to the system trash after
-  confirmation. Saves and recovered copies stay in place. Local copies remain removable
-  when the catalog is offline or the game is delisted.
-- `mirai release publish` builds Linux x64, Windows x64 and macOS ARM64 on any one of those
-  machines. The editor's Kai tab offers Build All for local files and Publish Game or Update
-  Game for one signed release. The head advances after every upload succeeds.
-  Use `--visibility public` for Explore. Public builds require Release mode.
-- Each artifact is an MREL v2 archive: a tree of the files' content-defined store chunks,
-  then one MDC3 frame per distinct chunk. A v3 manifest signs the archive digest and the tree,
-  which the installed files rebuild. An install or update fetches the tree, then reads only the
-  frames no installed version of the game holds (gaps up to 64 KiB merge into one read). Each
-  chunk is checked against its address before it is written. Uploads still send the whole archive.
-- Select one or two platforms with a comma-separated `--target` for a partial update. Every artifact
-  in a manifest signs the same revision of the project, engine and build mode. Omitted platforms
-  can be retained from the current head without downloading them. When revisions differ, rebuild all
-  platforms together. See [deployment](references/server.md#deployment) before upgrading.
-- For prebuilt packages, omit `--target` and keep the complete output of `mirai build game`.
-  Use `--shipped DIR` to supply the native build or repeat `--shipped TARGET=DIR` for
-  other builds (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). Pass `--drop-targets`
-  to remove omitted platforms. One signature covers the combined release.
-- Keep networking and game content compatible across the builds. Each archive pins its Play
-  endpoint from `--play-service host:port`, then `MIRAI_PLAY_SERVICE`, then the Kai host on
-  TCP 7351. Use the same endpoint on every machine. The installer preserves the signed
-  template in `mirai.play.source` and writes `mirai.play` with the selected manifest's
-  game and release IDs. Verification checks both files before launch.
-- `mirai release play` verifies the selected build and passes `--saves-dir <dir>` to the
-  player. All installed versions of a game share the same saves outside the version folders.
-  Updating to the current head removes unchanged older builds after successful verification.
-  Explicit versions and match invitations never evict a newer build.
-  A failed fingerprint triggers a fresh verified download. The previous directory stays in
-  `releases/recovered-*/<release_id>` for manual recovery.
-- `mirai account me` lists devices and pending approvals. The account principal owns releases
-  across paired and recovered devices. Each device signs with its own key. Unbound pilot
-  devices use a principal derived from that key.
-- Registration, recovery, approval and revocation in the editor require a local Projects >
-  Account gesture. Recovery codes appear once in the UI and never in an RPC or MCP result.
-- `mirai friends list` shows relationships. Match invitations grant no project rights.
-  Match leases pin a release while a host renews. See
-  [networking](../mirai-networking/SKILL.md) for admission and direct play.
+- **Game id.** Keep `game_id` in `project.mirai` across machines and releases; if it is missing,
+  restore the published one. Only a new game generates a nonzero ID of 32 lowercase hex digits:
+  `mirai release publish` never assigns one. A new public ID is checked in
+  [Explore](references/server.md#deployment) for the same publisher and executable name; reuse the
+  reported ID or pass `--allow-duplicate-name`.
+- **State.** `mirai release status` checks local inputs. Publishing needs no Kai workspace; when
+  there is one, it must be clean against the parent of `@`. It never changes the working copy or
+  publishes source. Local [builds](../mirai-projects/references/build.md#shipped-game) can use
+  pending edits.
+- **Publish.** `mirai release publish` builds Linux x64, Windows x64 and macOS ARM64 on any of them;
+  the editor offers Publish Game or Update Game. The head advances only after every upload succeeds.
+  `--visibility public` lists the game in Explore and requires Release mode.
+- **Targets.** Every artifact of a manifest signs the same revision of project, engine and build
+  mode. A comma-separated `--target` updates some platforms and keeps the others from the current
+  head; if revisions differ, rebuild all. For prebuilt packages use `--shipped DIR` (native) or
+  repeat `--shipped TARGET=DIR` (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). `--drop-targets`
+  removes omitted platforms.
+- **Artifacts.** An archive is a tree of content-defined chunks that the manifest signs. An update
+  reads only the chunks no installed version holds, and each is checked before it is written.
+  Uploads send the whole archive.
+- **Play endpoint.** Each archive pins it from `--play-service host:port`, then
+  `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351: use the same on every machine. Verification
+  checks it before launch.
+- **Installs.** Explore installs and verifies as a guest and never launches by itself. Saves live
+  outside the version folders (`--saves-dir`) and survive updates and uninstalls. Updating removes
+  unchanged older builds; explicit versions and match invitations never evict a newer one. A build
+  whose files changed is downloaded again and the old folder kept in
+  `releases/recovered-*/<release_id>`.
+- **Accounts.** The account principal owns releases across paired and recovered devices, and each
+  device signs with its own key. Registration, recovery, approval and revocation in the editor need
+  a local Projects > Account gesture. Recovery codes appear once in the UI, never in an RPC or MCP
+  result.
+- **Friends and matches.** Match invitations grant no project rights. A match lease pins a release
+  while the host renews ([networking](../mirai-networking/SKILL.md)).
 
 ### Change Kai
 

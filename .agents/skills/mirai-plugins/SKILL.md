@@ -1,13 +1,9 @@
 ---
 name: mirai-plugins
-description: The Mirai plugin system - manifests (`plugin.mirai`), the runtime and editor parts,
-  dependencies and order, plugins from git and the catalog (`cook/install`, `mirai plugin`) - and
-  the tool, physics add-on and renderer plugins `paint`, `physics_cache`, `ragdoll`, `playtest`,
-  `previews`, `tracy`, `ui_inspector`, `instruments`, `prompts_kenney`, `decals`, `deform`, `cloth`,
-  `hair_strands`, `monitors`, `portals` (also mirrors), `fog`, `fsr`, `metalfx` and `lens`.
-  Use when creating, changing, splitting, installing or publishing a plugin, when a plugin must
-  extend the engine or integrate with the project world, or when working on one of those plugins.
-  The plugins of terrain, vegetation, water, particles, navigation and AI are in `mirai-world`.
+description: Create, split, install or publish a Mirai plugin (`plugin.mirai`, git plugins,
+  catalog), and work on decals, cloth, hair, portals, mirrors, monitors, fog, fsr, metalfx, lens,
+  deform, paint, ragdoll, physics_cache, playtest, previews, ui_inspector, instruments, tracy.
+  World plugins are in mirai-world.
 ---
 
 # Mirai plugins
@@ -33,61 +29,40 @@ project world. Layout, manifests and build:
   [workflow](#publish-a-plugin-in-the-catalog)
 - World content (`terrain`, `foliage`, `water`, `imprint`, `vfx`, `navigation`, `behavior`,
   `shapes` and their bridges): [mirai-world](../mirai-world/SKILL.md)
-- `paint` (vertex color brush, `paint.*`): [plugins.md#paint](references/plugins.md#paint)
-- `previews` (animation documents, animation and skeleton thumbnails; isolated `animation.capture` —
-  use Play `capture` filmstrips + `debug` for live locomotion per
-  [debugging cheatsheet](../mirai-agent-api/SKILL.md#debugging-and-verification-cheatsheet)):
+- Tools: [`paint`](references/plugins.md#paint); `previews` with its
   [animation document](references/previews.md#animation-document),
   [thumbnails](references/previews.md#animation-thumbnails),
   [capture](references/previews.md#animation-capture) and
-  [sound documents](references/previews.md#sound-documents)
-- `animation_physics` (automatic bridge of `animation` and `locomotion`: the mode, velocity and
-  request of each `Character` feed the motion matching of its `Animation`):
-  [locomotion](../mirai-animation/references/animation.md#locomotion-by-motion-matching)
-- `unreal` and its `unreal_*` bridges (import Unreal packages and maps in the editor) are not part
-  of the engine: they are installed from the catalog (`mirai plugin add unreal`) and a project
-  needs them only while importing
-  ([into a project](../mirai-imports/references/imports.md#into-a-project)); code and
-  documentation in <https://github.com/tomaszbk/mirai-unreal>
-- `streaming` (loading of `Spatial` sections by proximity and what crosses sections):
-  [libraries](../mirai-gameplay/references/libraries.md#plugin-streaming)
-- `physics_cache` (portable recording, `Geometry_Playback`):
-  [recording](references/physics-cache.md#recording),
-  [relation with animation](references/physics-cache.md#relation-with-animation) and
-  [playback](references/physics-cache.md#playback)
-- `ragdoll` (components and `ragdoll.setup`): [components](references/ragdoll.md#components),
+  [sound documents](references/previews.md#sound-documents); `ui_inspector` with its
+  [document](references/ui-inspector.md#document), [paths](references/ui-inspector.md#paths),
+  [API](references/ui-inspector.md#api) and [bar](references/ui-inspector.md#document-bar);
+  [`tracy`](references/profiling.md#tracy-runtime); `playtest`, in the
+  [debugging cheatsheet](../mirai-agent-api/SKILL.md#debugging-and-verification-cheatsheet).
+- `physics_cache`: [recording](references/physics-cache.md#recording),
+  [playback](references/physics-cache.md#playback) and
+  [relation with animation](references/physics-cache.md#relation-with-animation).
+- `ragdoll`: [components](references/ragdoll.md#components),
   [setup by API](references/ragdoll.md#setup-by-api),
   [state and errors](references/ragdoll.md#state-and-errors) and
-  [order and memory](references/ragdoll.md#order-and-memory)
-- `instruments` (style-driven game UI gauges, compass, scale, radar, waveform, progress ring
-  and status light): [binding and painting](references/instruments.md#binding-and-painting)
-- `ui_inspector` (`.ui` document, paths and the `ui.*` API):
-  [document](references/ui-inspector.md#document), [paths](references/ui-inspector.md#paths),
-  [API](references/ui-inspector.md#api) and
-  [document bar](references/ui-inspector.md#document-bar)
-- `playtest` (`play.observe`, `play.qa.*`, `play.explore`, `play.audit` and
-  `.claude/agents/playtester.md`): [plugins.md](references/plugins.md#first-party-plugins) and
-  [debugging cheatsheet](../mirai-agent-api/SKILL.md#debugging-and-verification-cheatsheet)
-- `tracy` (development, client in Odin):
-  [Tracy at runtime](references/profiling.md#tracy-runtime)
-- `decals`, `deform`, `cloth`, `hair_strands`, `monitors`, `portals` (portals and mirrors), `fog`,
-  `fsr`, `metalfx`, `lens` and plugins that extend the renderer:
-  [decals](references/render-plugins.md#decals), [deform](references/render-plugins.md#deform),
-  [cloth](references/render-plugins.md#cloth),
+  [order and memory](references/ragdoll.md#order-and-memory).
+- `instruments`, gauges and displays for game UI:
+  [binding and painting](references/instruments.md#binding-and-painting).
+- Renderer plugins: [decals](references/render-plugins.md#decals),
+  [deform](references/render-plugins.md#deform), [cloth](references/render-plugins.md#cloth),
   [hair_strands](references/render-plugins.md#hair-strands),
-  [monitors](references/render-plugins.md#monitors), [portals and
-  mirrors](references/render-plugins.md#portals), [fog](references/render-plugins.md#fog),
-  [fsr](references/render-plugins.md#fsr), [metalfx](references/render-plugins.md#metalfx) and
-  [renderer extensions](../mirai-rendering/references/views.md#extension-stages)
-- `prompts_kenney` (Kenney prompt pack and how it is regenerated):
-  [plugins.md](references/plugins.md#first-party-plugins)
-- `abilities` (attacks, combos, dashes and reactions as rows of game data: sheets with timeline
-  windows, cancel rules, statuses, attributes and effects; `abilities.*`):
-  [abilities skill](../mirai-abilities/SKILL.md)
-- `animation` (clips, motion matching, rigs, morphs, actions, authoring and its API):
-  [animation skill](../mirai-animation/SKILL.md)
-- `lens` (depth of field, motion blur, bloom, vignette, distortion and aberration; settings per
-  camera and per volume, consistent with exposure): [lens](references/render-plugins.md#lens)
+  [monitors](references/render-plugins.md#monitors),
+  [portals and mirrors](references/render-plugins.md#portals),
+  [fog](references/render-plugins.md#fog), [fsr](references/render-plugins.md#fsr),
+  [metalfx](references/render-plugins.md#metalfx), [lens](references/render-plugins.md#lens) and
+  [renderer extensions](../mirai-rendering/references/views.md#extension-stages).
+- With a skill of their own: [abilities](../mirai-abilities/SKILL.md),
+  [animation](../mirai-animation/SKILL.md) and its bridge with characters, `animation_physics`
+  ([locomotion](../mirai-animation/references/animation.md#locomotion-by-motion-matching)), and
+  [streaming](../mirai-gameplay/references/libraries.md#plugin-streaming).
+- `unreal` (imports Unreal packages and maps) is outside the engine: `mirai plugin add unreal`,
+  needed only while importing ([into a
+  project](../mirai-imports/references/imports.md#into-a-project)). Its code and documentation are
+  in <https://github.com/tomaszbk/mirai-unreal>.
 
 ## Workflow
 

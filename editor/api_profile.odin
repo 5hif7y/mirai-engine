@@ -969,7 +969,7 @@ api_profile_save :: proc(s:^Session,call:^api.Call) {
 api_profile_ignore :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Ignore_Params)
     name:=base.text_get(p.name[:])
-    if p.clear {s.profiles.ignored_count=0}
+    if p.clear {profile_include_all(&s.profiles)}
     if p.include && name=="" {api.call_fail(call,api.INVALID_PARAMS,"include takes back a name: pass name, or clear to take back all");return}
     if name!="" && !profile_ignore(&s.profiles,name,!p.include) {
         api.call_failf(call,api.INVALID_PARAMS,"At most %d names are left out at once: take one back with include, or all with clear",PROFILE_IGNORED)

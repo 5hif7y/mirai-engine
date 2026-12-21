@@ -43,8 +43,9 @@ The entire editor UI runs in one `ui.Context` per frame (`Editor_Ui.ctx`); `shel
   A capture's CPU Zones end with *Call graph* (`profiler_graph.odin`): the graph the Dot export
   writes, drawn with [`ui.graph`](../../mirai-ui/references/ui.md#graph). It shows the 64 hottest
   zones, or with Stacks the functions around the open one (callers above it). Nodes and edges
-  are colored by heat. *Expand* opens it in its own window over the editor (Escape closes it). A
-  double click on a zone opens Functions inside it, and on a function it centers the graph there.
+  are colored by heat. *Expand* opens it in its own window over the editor (Escape closes it).
+  With stacks, double-click a main thread zone to see its functions or a function to center it.
+  Choosing a capture without stacks returns the graph to *Zones* automatically.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, stays open across selection changes).
   Floating (default) or Docked (`Layout` preference, stays visible when empty to avoid viewport

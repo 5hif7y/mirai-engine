@@ -1,5 +1,6 @@
 package editor
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:slice"
@@ -27,18 +28,17 @@ PROFILER_GRAPH_LABEL :: 32    // of the label of an edge
 Profiler_Graph_Source :: enum u8 {Zones,Functions}
 
 Profiler_Graph :: struct {
+    owner:runtime.Allocator,
     source:Profiler_Graph_Source,
     function:[PROFILER_FUNCTION_NAME]u8, // Functions: the one the graph is around; empty: the one open, or the first
     function_length:int,
     read_capture:int,  // what nodes were read for; 0: not read
+    read_source:Profiler_Graph_Source,
     read_key:u64,
     names:[PROFILER_GRAPH_NODES][PROFILER_FUNCTION_NAME]u8,
-    name_lengths:[PROFILER_GRAPH_NODES]u16,
     details:[PROFILER_GRAPH_NODES][PROFILER_GRAPH_DETAIL]u8,
-    detail_lengths:[PROFILER_GRAPH_NODES]u8,
     labels:[PROFILER_GRAPH_EDGES][PROFILER_GRAPH_LABEL]u8,
-    label_lengths:[PROFILER_GRAPH_EDGES]u8,
-    // Their strings point into names, details and labels, set again each time the graph is built.
+    // Their strings point into names, details and labels, stable until the next cache miss.
     nodes:[PROFILER_GRAPH_NODES]ui.Graph_Node,
     edges:[PROFILER_GRAPH_EDGES]ui.Graph_Edge,
     bends:[PROFILER_GRAPH_BENDS][2]f32,
@@ -50,8 +50,7 @@ Profiler_Graph :: struct {
     error_length:u8,
     graph:ui.Graph,    // over nodes and edges: what ui.graph reads when the frame is drawn
     view:ui.Graph_View,
-    laid:bool,
-    window:bool,       // it is shown in its own window over the editor, not in the panel         // its layout was chosen: Vertical first, as dot draws
+    window:bool,
 }
 
 // From green (no heat) through amber to red (all of it).
@@ -63,12 +62,15 @@ profiler_graph_heat :: proc(h:f64) -> ui.Color {
     return {u8(c.x),u8(c.y),u8(c.z),255}
 }
 
-// Reads the graph of what is chosen into p.graph: once, until the capture, the
+// Reads the graph of what is chosen into s.profiles.graph: once, until the capture, the
 // source, the function or what is ignored change.
 @(private)
 profiler_graph_read :: proc(s:^Session,c:^Profile_Capture) {
     p:=s.profiler
-    pg:=&p.graph
+    pg:=s.profiles.graph
+    if !c.sampled && pg.source==.Functions {
+        pg.source,pg.function_length=.Zones,0
+    }
     function:=string(pg.function[:pg.function_length])
     if pg.source==.Functions && function=="" {
         // The function open in Functions, else the one the most samples are on top of.
@@ -79,22 +81,28 @@ profiler_graph_read :: proc(s:^Session,c:^Profile_Capture) {
             function=string(p.functions[0].name[:p.functions[0].length])
         }
     }
-    ignored:=profile_ignored_names(&s.profiles)
-    key:=base.hash64(transmute([]u8)function,u64(pg.source)+1)
-    for name in ignored {key=base.hash64(transmute([]u8)name,key)}
-    if pg.read_capture==c.id && pg.read_key==key {return}
-    pg.read_capture,pg.read_key=c.id,key
+    key:=s.profiles.ignored_revision
+    if pg.source==.Functions {
+        key=base.hash64(transmute([]u8)function,u64(profile_code_reloaded(s,c)))
+    }
+    if pg.read_capture==c.id && pg.read_source==pg.source && pg.read_key==key {return}
+    pg.read_capture,pg.read_source,pg.read_key=c.id,pg.source,key
     pg.node_count,pg.edge_count,pg.left_nodes,pg.error_length,pg.note_length=0,0,0,0,0
+    pg.graph={}
+    pg.view.selected=0
     ui.graph_changed(&pg.view)
     g:Profile_Graph
     switch pg.source {
     case .Zones:
-        g=profile_zone_graph(c,ignored)
+        ignored:[PROFILE_IGNORED]string
+        for i in 0..<s.profiles.ignored_count {
+            ignored[i]=string(s.profiles.ignored[i][:s.profiles.ignored_length[i]])
+        }
+        g=profile_zone_graph(c,ignored[:s.profiles.ignored_count])
         pg.view.focus=0
     case .Functions:
         error:string
         switch {
-        case !c.sampled: error="This capture sampled no stacks: record with Stacks on"
         case profile_code_reloaded(s,c): error="The code was reloaded after this capture began: capture again to name its functions"
         case function=="": error="No function to center the graph on: open one in Functions"
         case:
@@ -126,15 +134,15 @@ profiler_graph_read :: proc(s:^Session,c:^Profile_Capture) {
         if k>=PROFILER_GRAPH_NODES {pg.left_nodes+=1;continue}
         kept[node]=k+1
         n:=g.nodes[node]
-        pg.name_lengths[k]=u16(copy(pg.names[k][:],n.name))
+        length:=copy(pg.names[k][:],n.name)
         detail:string
         if pg.source==.Zones {
-            detail=fmt.tprintf("%s%.3f ms, self %.3f","workers · " if n.worker else "",n.ms,n.self_ms)
+            detail=fmt.bprintf(pg.details[k][:],"%s%.3f ms, self %.3f","workers · " if n.worker else "",n.ms,n.self_ms)
         } else {
-            detail=fmt.tprintf("%d stacks, %d on top",n.stacks,n.top)
+            detail=fmt.bprintf(pg.details[k][:],"%d stacks, %d on top",n.stacks,n.top)
         }
-        pg.detail_lengths[k]=u8(copy(pg.details[k][:],detail))
-        pg.nodes[k]={color=profiler_graph_heat(n.heat),muted=n.worker}
+        pg.nodes[k]={label=string(pg.names[k][:length]),detail=detail,
+            color=profiler_graph_heat(n.heat),muted=n.worker}
     }
     pg.node_count=min(len(g.nodes),PROFILER_GRAPH_NODES)
     if pg.source==.Functions {pg.view.focus=kept[g.function]}
@@ -147,11 +155,17 @@ profiler_graph_read :: proc(s:^Session,c:^Profile_Capture) {
     context.user_ptr=nil
     for index in edges {
         e:=g.edges[index]
-        if kept[e.from]==0 || kept[e.to]==0 || pg.edge_count==PROFILER_GRAPH_EDGES {continue}
+        if pg.edge_count==PROFILER_GRAPH_EDGES {break}
+        if kept[e.from]==0 || kept[e.to]==0 {continue}
         k:=pg.edge_count
-        label:=fmt.tprintf("%.2f calls, %.3f ms",e.calls,e.ms) if pg.source==.Zones else fmt.tprintf("%d",e.stacks)
-        pg.label_lengths[k]=u8(copy(pg.labels[k][:],label))
-        pg.edges[k]={from=kept[e.from]-1,to=kept[e.to]-1,color=ui.color_alpha(profiler_graph_heat(e.heat),210),
+        label:string
+        if pg.source==.Zones {
+            label=fmt.bprintf(pg.labels[k][:],"%.2f calls, %.3f ms",e.calls,e.ms)
+        } else {
+            label=fmt.bprintf(pg.labels[k][:],"%d",e.stacks)
+        }
+        pg.edges[k]={from=kept[e.from]-1,to=kept[e.to]-1,label=label,
+            color=ui.color_alpha(profiler_graph_heat(e.heat),210),
             width=f32(1+2*e.heat),dotted=e.heat<PROFILE_DOT_FAINT}
         pg.edge_count+=1
     }
@@ -162,26 +176,25 @@ profiler_graph_read :: proc(s:^Session,c:^Profile_Capture) {
     }
     if pg.left_nodes>0 {note=fmt.tprintf("%s, the %d hottest",note,PROFILER_GRAPH_NODES)}
     pg.note_length=u8(copy(pg.note[:],note))
-}
-
-// The strings of the nodes and edges, into their own bytes: where they are now.
-@(private)
-profiler_graph_strings :: proc(pg:^Profiler_Graph) -> ui.Graph {
-    for &node,k in pg.nodes[:pg.node_count] {
-        node.label=string(pg.names[k][:pg.name_lengths[k]])
-        node.detail=string(pg.details[k][:pg.detail_lengths[k]])
-    }
-    for &edge,k in pg.edges[:pg.edge_count] {edge.label=string(pg.labels[k][:pg.label_lengths[k]])}
-    return {nodes=pg.nodes[:pg.node_count],edges=pg.edges[:pg.edge_count],bends=pg.bends[:]}
+    pg.graph={nodes=pg.nodes[:pg.node_count],edges=pg.edges[:pg.edge_count],bends=pg.bends[:]}
 }
 
 @(private)
 profiler_graph_rows :: proc(s:^Session,c:^Profile_Capture) {
-    p:=s.profiler
-    pg:=&p.graph
     ctx:=s.gui.ctx
     small:=ui.metric(ctx,"font_small")
-    if !pg.laid {pg.view.layout,pg.laid=.Vertical,true}
+    pg:=s.profiles.graph
+    if pg==nil {
+        owner:=s.app.counter.inner
+        if owner.procedure==nil {owner=context.allocator}
+        data,err:=new(Profiler_Graph,owner)
+        if err!=nil {
+            ui.label(ctx,"Out of memory for the call graph",small,ui.tone(ctx,"text_faint"))
+            return
+        }
+        data.owner,data.view.layout=owner,.Vertical
+        s.profiles.graph,pg=data,data
+    }
     profiler_graph_read(s,c)
     kit.section(ctx,"Call graph",string(pg.note[:pg.note_length]))
     profiler_graph_bar(s,c,false)
@@ -197,7 +210,7 @@ profiler_graph_rows :: proc(s:^Session,c:^Profile_Capture) {
 // closes that: in the panel on two rows, in the window on one with its title.
 @(private)
 profiler_graph_bar :: proc(s:^Session,c:^Profile_Capture,window:bool) {
-    pg:=&s.profiler.graph
+    pg:=s.profiles.graph
     ctx:=s.gui.ctx
     small:=ui.metric(ctx,"font_small")
     sources :: proc(ctx:^ui.Context,pg:^Profiler_Graph,c:^Profile_Capture,small:f32) {
@@ -240,7 +253,7 @@ profiler_graph_bar :: proc(s:^Session,c:^Profile_Capture,window:bool) {
 @(private)
 profiler_graph_body :: proc(s:^Session,c:^Profile_Capture,height:ui.Size) {
     p:=s.profiler
-    pg:=&p.graph
+    pg:=s.profiles.graph
     ctx:=s.gui.ctx
     small:=ui.metric(ctx,"font_small")
     if pg.error_length>0 {
@@ -251,7 +264,6 @@ profiler_graph_body :: proc(s:^Session,c:^Profile_Capture,height:ui.Size) {
         ui.label(ctx,"No zone in this capture",small,ui.tone(ctx,"text_faint"))
         return
     }
-    pg.graph=profiler_graph_strings(pg)
     event:=ui.graph(ctx,ui.id(ctx,"profiler_graph"),ui.GROW,height,&pg.graph,&pg.view)
     if event.double>0 {
         name:=pg.graph.nodes[event.double-1].label
@@ -263,7 +275,12 @@ profiler_graph_body :: proc(s:^Session,c:^Profile_Capture,height:ui.Size) {
             pg.function_length=copy(pg.function[:],name)
         }
     }
-    hint:="Drag to move, the wheel to zoom; double click a zone to see Functions inside it" if pg.source==.Zones else "Drag to move, the wheel to zoom; double click a function to center the graph on it"
+    hint:="Drag to move and use the wheel to zoom"
+    if pg.source==.Functions {
+        hint="Drag to move, scroll to zoom or double-click a function to center it"
+    } else if c.sampled {
+        hint="Drag to move, scroll to zoom or double-click a main thread zone to see its functions"
+    }
     ui.label(ctx,hint,small,ui.tone(ctx,"text_faint"),0)
 }
 
@@ -272,8 +289,8 @@ profiler_graph_body :: proc(s:^Session,c:^Profile_Capture,height:ui.Size) {
 @(step="ui",after="editor_panels")
 profiler_graph_window :: proc(s:^Session,p:^Live_Profiler) {
     g:=s.gui
-    pg:=&p.graph
-    if !g.begun || !pg.window {return}
+    pg:=s.profiles.graph
+    if !g.begun || pg==nil || !pg.window {return}
     c:=profile_find(s,p.capture) if p.capture>0 else nil
     if c==nil || playing(s) {
         pg.window=false

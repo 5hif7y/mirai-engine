@@ -324,7 +324,6 @@ Live_Profiler :: struct {
     capture_memory:Api_Profile_Memory, // of the capture shown, when it sampled the memory
     loads:[host.Load_Kind]Profiler_Load,
     expanded:bit_set[Profiler_Fold;u8],
-    graph:Profiler_Graph, // of the capture shown
     overview:Profiler_Overview,
     timeline:Profiler_Timeline,
 }
@@ -2329,7 +2328,7 @@ profiler_zone_rows :: proc(s:^Session) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=6,padding={22,0,6,0},align_y=.Center}) {
             count:=s.profiles.ignored_count
             ui.label(ctx,fmt.tprintf("%d %s left out of the totals",count,"name" if count==1 else "names"),caption,ui.tone(ctx,"text_faint"),0)
-            if ui.button(ctx,ui.id(ctx,"profiler_include_all"),{label="Include all",variant="ghost",height=20,size=caption}).clicked {s.profiles.ignored_count=0}
+            if ui.button(ctx,ui.id(ctx,"profiler_include_all"),{label="Include all",variant="ghost",height=20,size=caption}).clicked {profile_include_all(&s.profiles)}
         }
     }
     cpu,series:=ui.tone(ctx,"profile_cpu"),ui.tone(ctx,"profile_series")

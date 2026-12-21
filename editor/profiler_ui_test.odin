@@ -277,7 +277,7 @@ what_is_ignored_leaves_the_shares_of_the_panel_too :: proc(t:^testing.T) {
     testing.expect(t,p.whole_ms==13 && p.zone_ignored[a] && p.part_ignored[PROFILER_PART_EDITOR])
     testing.expect_value(t,profiler_zone_text(p,a),"a (ignored in totals): self 2.00 ms, 15.4%; total 4.00 ms, 30.8% of the frame less what is ignored")
     testing.expect_value(t,profiler_part_text(p,PROFILER_PART_EDITOR),"editor: 5.00 ms, 38.5% of the frame less what is ignored")
-    s.profiles.ignored_count=0
+    profile_include_all(&s.profiles)
     profiler_ignored_read(&s)
     testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
 }
@@ -1129,4 +1129,53 @@ the_panel_shows_a_load_with_the_notes_profile_load_gives :: proc(t:^testing.T) {
     notes:=profile_load_notes(summary,false)
     testing.expect_value(t,string(slot.text[:slot.length]),strings.concatenate({strings.join(notes,"\n"),"\n"}))
     testing.expect(t,len(notes)>0 && slot.hidden==0)
+}
+
+@(test)
+the_call_graph_caches_a_capture_until_its_inputs_change :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_ui_init(&ctx,{}));defer ui.context_destroy(&ctx)
+    gui:=Editor_Ui{ctx=&ctx}
+    p:=new(Live_Profiler);defer free(p)
+    app:=new(host.App);defer free(app)
+    s:=Session{gui=&gui,profiler=p,app=app}
+    defer profiles_destroy(&s)
+    c:=&s.profiles.captures[0]
+    if !testing.expect(t,capture_fixture(c)) {return}
+    testing.expect(t,s.profiles.graph==nil && !c.sampled)
+    ui.frame_begin(&ctx,{size={900,900},pointer_absent=true})
+    profiler_graph_rows(&s,c)
+    _=ui.frame_end(&ctx)
+    pg:=s.profiles.graph
+    if !testing.expect(t,pg!=nil && pg.node_count==5 && pg.edge_count==1) {return}
+    profile_ignore(&s.profiles,"a",true)
+    profiler_graph_read(&s,c)
+    testing.expect(t,len(pg.graph.nodes)==4 && len(pg.graph.edges)==0)
+    pg.view.arranged=true
+    profile_ignore(&s.profiles,"a",true)
+    {
+        context.temp_allocator={}
+        profiler_graph_read(&s,c)
+    }
+    testing.expect(t,pg.view.arranged)
+    profile_include_all(&s.profiles)
+    profiler_graph_read(&s,c)
+    testing.expect(t,!pg.view.arranged && len(pg.graph.nodes)==5)
+    for node in pg.graph.nodes {testing.expect(t,node.label!="" && node.detail!="")}
+    testing.expect(t,len(pg.graph.edges)==1 && pg.graph.edges[0].label!="")
+    pg.source=.Functions
+    c.sampled=true
+    c.id+=1
+    profiler_graph_read(&s,c)
+    testing.expect(t,strings.contains(string(pg.error[:pg.error_length]),"No function"))
+    s.library_generation+=1
+    profiler_graph_read(&s,c)
+    testing.expect(t,strings.contains(string(pg.error[:pg.error_length]),"reloaded"))
+    testing.expect(t,len(pg.graph.nodes)==0 && len(pg.graph.edges)==0)
+    pg.function_length=copy(pg.function[:],"old")
+    c.sampled=false
+    c.id+=1
+    profiler_graph_read(&s,c)
+    testing.expect(t,pg.source==.Zones && pg.function_length==0 && pg.error_length==0)
+    testing.expect(t,len(pg.graph.nodes)==5 && len(pg.graph.edges)==1)
 }

@@ -10,8 +10,8 @@ A channel is only its name: the same text in the code that pushes and in the emi
 ```odin
 @(step="fixed")
 impacts :: proc(hits:^core.Table(Hit,.Read), births:^core.Births) {
-    for i in 0..<core.count(hits) {
-        hit:=core.at(hits, i)
+    it:=core.rows(hits)
+    for _,hit in core.each(&it) {
         core.birth(births, core.Birth{
             channel=core.birth_channel("impacts"), position=hit.point, velocity=hit.normal*6,
             count=12,

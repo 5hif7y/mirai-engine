@@ -1,15 +1,9 @@
 ---
 name: mirai-animation
-description: Mirai animation - the `animation` plugin (`plugins/animation/runtime` and
-  `plugins/animation/editor`) and `animation_physics`, covering `.anim` clips (markers/spans),
-  skeletons, skinning, `.character` sets (motion matching with `match_goal`, declarative chooser
-  rows, inertialization, layers, actions `play`/`stop`/`set`/`look`, additive aim-offset spaces,
-  warping, IK, look, grounding, rigs), root motion, retargeting, mirroring, morph targets, budget,
-  prop/field timelines, hit zones, authoring by intent/API, and template auto-rigging. Use when
-  animating characters or objects, building locomotion or actions, porting character/weapon motion
-  and events from another engine, looking for a locomotion state machine, animation graph, or
-  locomotion blend space (none exist; additive aim-offset blend spaces exist in `std/anim` and
-  `.character`), touching those packages/assets, or diagnosing a pose, skinning, or clip.
+description: Animate characters and objects in Mirai - `.anim`, `.character`, skeletons,
+  locomotion by motion matching, layers, actions, aim offsets, blend spaces, root motion, warping,
+  IK, foot grounding, retarget, morphs, auto-rig, timelines. Use to author or play animation, port
+  it from another engine, or fix a pose.
 ---
 
 # Mirai animation
@@ -21,13 +15,14 @@ locomotion automatically.
 
 ## Map
 
-- Core runtime, `.character` sets, motion matching, chooser, landing, additive spaces, FSM
-  replacements, retarget, mirroring, timelines, morphs & problems:
+- Core runtime, `.character` sets, motion matching, chooser, landing, FSM replacements, retarget,
+  mirroring, timelines, morphs & problems:
   [components](references/animation.md#components-and-shared-data),
-  [locomotion](references/animation.md#locomotion-by-motion-matching),
-  [timelines & morphs](references/animation.md#timelines-and-field-tracks),
-  [retarget](references/animation.md#retarget),
-  [problems](references/animation.md#problems).
+  [locomotion](references/animation.md#locomotion-by-motion-matching), [blend
+  spaces](references/animation.md#spaces), [what replaces a state
+  machine](references/animation.md#what-replaces-the-state-machine), [timelines &
+  morphs](references/animation.md#timelines-and-field-tracks),
+  [retarget](references/animation.md#retarget), [problems](references/animation.md#problems).
 - Layer stack, actions (`play`/`stop`/`set`/`look`), span suppression, overlays, root motion &
   warping: [layers](references/animation-actions.md#the-layer-stack),
   [actions](references/animation-actions.md#requests-and-lifecycle),
@@ -87,45 +82,27 @@ locomotion automatically.
 
 ## Invariants
 
-- **No locomotion state machine, animation graph, or locomotion blend space** (additive aim-offset
-  blend spaces DO exist in `std/anim` and `.character`). Physics owns mode and velocity; animation
-  reads `match_goal` each tick without keeping a copy.
-- **One locomotion goal:** optional chooser selects a database or clip (highest priority, then
-  first row; unmatched falls back to default search). Inspect via `animation.asset.inspect`
-  sections `Locomotion`, `Chooser`, `Actions`, `Rig`.
-- **Two authored kinds:** `.anim` clips and one shared `.character` set per body. Limbs/pelvis live
-  in `.skeleton` body (tables name bones only to override); all timed spans (sections, windows,
-  warps, match rules) are duration markers on `.anim` referenced by name.
-- **One stack, one play, one queue:** layers, whole-body/layered `play` actions, `stop`, `set`,
-  `look`, modifiers and warp targets all flow through `Animation_Requests`; events arrive in
-  `Animation_Events`. Root motion is a channel of the stack (`body_move` actions share it to
-  physics; all root layers move the base root bone).
-- **Replication & saves:** owning end records `play`/`stop`/sections in `Animation_Played` so
-  replicas play at the right tick offset. Saves store active actions and serials in
-  `Action_Progress` (seeding the serial counter before new plays, ignoring stale stops, and
-  resuming open windows without repeating starts/markers). `Animation` fields set initial
-  clip/clock; Play commands own runtime changes and retain requests while sources load.
-- **Zero stable-frame allocations:** buffers reserve at load/bind and release on retire; match
-  databases build at load within memory cap. Changes across stack slots and matching jumps blend
-  via inertialization (only the new clip evaluates); only parameter-driven layer weights fade.
-- **Registry & compression:** runtime, editor and previews read assets through the registry
-  (`host.assets_file`/`registry_read`), never disk paths, seeing unflushed undo steps. Project
-  `.anim` stores exact keys; runtime plays ACL-compressed streams cached in background jobs (scene
-  loads/Play wait for referenced `.anim`; late-swapped libraries keep playing previous clips while
-  compressing).
-- **Deterministic LOD & GPU skinning:** fixed-tick LOD depends only on distance to
-  `Simulation_Sources` (never views); clocks, events, root motion and gameplay-read rigs always run
-  in full. Skinning and morphs run together on GPU.
-- **Pose sharing & retargeting:** `Pose_Source` shares finished poses (same skeleton) or follows by
-  bone name (different skeleton, e.g. modular head). Different-proportion rigs retarget `.anim`
-  once on load/cook (shared per library+skeleton; never per-tick). Contacts are IK/grounding; faces
-  use `Curve_Pose` + morphs + `@field/Material_Live`.
-- **Pruned/unified surfaces (do not reintroduce):** multi-bone chains use `Multi_IK` (no
-  `Chain_IK`); command clips use the layer stack; material curves use `@field/Material_Live` (no
-  `Curve_Material`); retargeting lives in `Source_Assets` (no `Chain_Retarget` or
-  `Pose_Source.stage`); no `Distance_Key` or `Curve_Drive`.
-- **Problems, not counters:** runtime failures call `core.report` with `animation.*` codes and
-  actionable fixes.
+- **No locomotion state machine and no animation graph.** Physics owns mode and velocity, and
+  matching picks the clip each tick. To blend by parameters there are
+  [spaces](references/animation.md#spaces): a layer samples up to 3 clips of one, over the whole
+  body or a branch. It works as an additive layer; as the base of the whole body it is being tested.
+  Never pick locomotion clips with `if` in game code.
+- **Two authored kinds:** `.anim` clips and one `.character` per body. Limbs live in the body of the
+  `.skeleton`; everything timed is a marker with a duration on the clip, referenced by name.
+- **One stack, one queue:** layers, actions, `stop`, `set`, `look`, modifiers and warp targets go
+  through `Animation_Requests`; events come in `Animation_Events`. Root motion is a channel of the
+  stack.
+- **The owner of an entity plays and the replicas follow** (`Animation_Played`). Saves resume the
+  active actions with their serials.
+- **Stable frames do not allocate.** Changes blend by inertialization, evaluating only the new clip.
+- **Assets are read through the registry**, never by disk path, so edits not yet flushed are seen.
+  `.anim` files keep exact keys and what plays is a compressed copy made in the background.
+- **What a rig skips far away depends on `Simulation_Sources`, never on a view**; clocks, events,
+  root motion and rigs that gameplay reads always run whole.
+- **Retargets are made once per pair** of library and skeleton, on load or cook, never per tick.
+- **Do not reintroduce:** `Chain_IK` (use `Multi_IK`), `Curve_Material` (`@field/Material_Live`),
+  `Chain_Retarget` and `Pose_Source.stage`, `Distance_Key`, `Curve_Drive`.
+- **Failures are problems** `animation.*` that say the fix, not counters.
 
 ## Verification
 

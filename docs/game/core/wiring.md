@@ -26,24 +26,24 @@ A table and a storage have one writing library, whose functions write them in lo
 other library pushes into a queue storage that its owner takes in its own step.
 
 ```odin
-Hit :: struct {target:core.Entity, damage:f32}
+Payment :: struct {target:core.Entity, coins:i32}
 
 @(storage,queue)
-Hit_Requests :: struct {queue:core.Queue(Hit)}
+Payment_Requests :: struct {queue:core.Queue(Payment)}
 
-hit :: proc(requests:^Hit_Requests,target:core.Entity,damage:f32) {
-    core.push(&requests.queue,Hit{target,damage})
+pay :: proc(requests:^Payment_Requests,target:core.Entity,coins:i32) {
+    core.push(&requests.queue,Payment{target,coins})
 }
 
 @(step="fixed")
-game_hits :: proc(requests:^Hit_Requests,healths:^core.Table(Health)) {
+game_payments :: proc(requests:^Payment_Requests,wallets:^core.Table(Wallet)) {
     for request in core.take(&requests.queue) {
-        if health:=core.edit(healths,request.target);health!=nil {health.hp-=request.damage}
+        if wallet:=core.edit(wallets,request.target);wallet!=nil {wallet.coins+=request.coins}
     }
 }
 ```
 
-Any other function receives `^Hit_Requests` and calls `hit(requests,e,5)`. The engine's work the
+Any other function takes `^Payment_Requests` and calls `pay(requests,e,5)`. The engine's work the
 same way: `scene.spawn(spawner,"arena/Crate.prefab",at)`, `phys.set_velocity(bodies,e,v)`,
 `save.request_save(saves,"slot")`, `core.place(placer,e,position)` (teleport anything;
 `at_rest=true` also stops a body),
@@ -60,16 +60,16 @@ Finding what to act on: `core.first(table)` and `core.sole(table)` return an ent
 Score :: struct {points:i32}
 
 @(storage)
-Hit_Events :: struct {using queue:core.Events(Hit)}
+Payment_Events :: struct {using queue:core.Events(Payment)}
 
 @(step="fixed",stage="react")
-game_hit_events :: proc(events:^Hit_Events) {
-    // core.push(&events.queue,Hit{e,5})         // the owner pushes and never clears
+game_payment_events :: proc(events:^Payment_Events) {
+    // core.push(&events.queue,Payment{e,5})     // the owner pushes and never clears
 }
 
 @(step="fixed",stage="react")
-game_score :: proc(events:core.Ref(Hit_Events),score:^Score) {
-    for hit in events.items {score.points+=i32(hit.damage)}
+game_score :: proc(events:core.Ref(Payment_Events),score:^Score) {
+    for payment in events.items {score.points+=payment.coins}
 }
 ```
 

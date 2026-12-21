@@ -9,7 +9,7 @@ default runs from 0 to 1. Set `range` to `[empty, full, 0]` for other units. The
 values must increase. The last is zero because a bar has no input step.
 
 ```json
-{"kind":"Progress","bind_value":"Player.health","range":[0,100,0],"style":"bar"}
+{"kind":"Progress","bind_value":"@ability.health","range":[0,100,0],"style":"bar"}
 ```
 
 Here 25 fills a quarter of the bar. A value above 100 shows a full bar and leaves health

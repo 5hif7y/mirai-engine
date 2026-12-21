@@ -25,15 +25,17 @@ game_fall :: proc(runs:^core.Table(Run),players:^core.Table(Player),
         core.commands_add(commands,root,Run{})
         return
     }
-    run:=core.at(runs,0)
-    for row in 0..<core.count(players) {
-        e,player:=core.entity_at(players,row),core.at(players,row)
+    it:=core.rows(players)
+    for e,player in core.each(&it) {
         world,placed:=core.get(worlds,e)
         if !placed {continue}
-        if !player.spawn_ok {player.spawn,player.spawn_ok=world.position,true}
+        if !player.spawn_ok {
+            start:=core.edit(players,e)
+            start.spawn,start.spawn_ok=world.position,true
+        }
         if state,found:=core.get(states,e);found && state.submersion>0.2 {
             core.place(placer,e,player.spawn,at_rest=true)
-            run.deaths+=1
+            core.edit_at(runs,0).deaths+=1
         }
     }
 }

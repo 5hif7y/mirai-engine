@@ -14,7 +14,7 @@ description: Core of a Mirai game in Odin - project layout, components, storages
 - [Waits](core/waiting.md), [execution order, requests and events](core/wiring.md).
 - [Prefabs](core/prefabs.md), [gameplay](core/gameplay.md), [signals and movers](core/signals.md).
 - [Records](core/records.md), [inventory and crafting](core/inventory.md), [saves](core/saves.md).
-- Characters: [character](character.md); scenes, light: [world](world.md); ids: [assets](assets.md).
+- [Character](character.md), [health](character/abilities.md), [world](world.md), [ids](assets.md).
 
 ## Layout
 
@@ -31,11 +31,11 @@ tests/scenarios/  mirai play test .           .mirai/  generated, never edited (
 
 ```odin
 @(component)
-Health :: struct {
-    hp:f32 `mirai:"min=0"`,
-    hurt_at:f64 `mirai:"transient"`,   // derived: neither saved nor replicated
+Lantern :: struct {
+    oil:f32 `mirai:"min=0"`,
+    lit_at:f64 `mirai:"transient"`,    // derived: neither saved nor replicated
 }
-HEALTH_DEFAULT :: Health{hp=100}       // NAME_DEFAULT: new rows and literals start from it
+LANTERN_DEFAULT :: Lantern{oil=100}    // NAME_DEFAULT: new rows and literals start from it
 ```
 
 - `@(storage)` is one value per world, written by one library; a save keeps components only, and

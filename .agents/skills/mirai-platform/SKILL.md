@@ -1,9 +1,8 @@
 ---
 name: mirai-platform
-description: Mirai operating system layer (the `platform` package, over SDL3) and its audio library
-  (the `audio` package). Use when working on window and custom chrome, per-frame and per-tick input,
-  clock and frame pacing, crash reports, stack sampling for the profiler (its ELF, DWARF line and
-  CFI readers), file watching, paths, mixer, voices, buses, positional audio and WAV/OGG decoding.
+description: Window, custom chrome, input, gamepads, cursor, frame pacing, crash reports, stack
+  sampling, file watching, paths (package `platform`, SDL3) and the audio mixer, voices, buses,
+  effects, reverb, positional audio, WAV/OGG decoding (package `audio`) of Mirai.
 ---
 
 # Mirai platform and audio
@@ -14,17 +13,13 @@ SDL; `platform/audio_device.odin` is the only thing that joins the two.
 
 ## Map
 
-- Context, frame and pacing, input and injection, window, display scale, custom chrome, dialogs,
-  crashes, stack sampling, file watching, paths, trash, audio device:
-  [context](references/platform.md#context), [frame](references/platform.md#frame),
-  [input](references/platform.md#input), [window](references/platform.md#window),
-  [cursor and its images](references/platform.md#cursor),
+- Operating system: [context](references/platform.md#context),
+  [frame](references/platform.md#frame), [input](references/platform.md#input),
+  [window](references/platform.md#window), [cursor and its images](references/platform.md#cursor),
   [crashes](references/platform.md#crashes), [stack sampling](references/platform.md#sampling),
   [file watching](references/platform.md#file-watching), [paths](references/platform.md#paths) and
   [audio device](references/platform.md#audio-device).
-- Mixer, threads, sounds, decoders, Vorbis setups, feeds, voices, batches, buses, sends, filters,
-  bus effects, solo, meters, the master limiter, reverb, positional audio:
-  [mixer](references/audio.md#mixer),
+- Audio: [mixer](references/audio.md#mixer),
   [sounds](references/audio.md#sounds), [voices](references/audio.md#voices),
   [buses, sends and limiter](references/audio.md#buses),
   [reverb](references/audio.md#reverb) and [positional audio](references/audio.md#positional-audio).
@@ -47,11 +42,8 @@ SDL; `platform/audio_device.odin` is the only thing that joins the two.
   the main thread.
 - A headless `Platform` starts no SDL subsystem; it only uses its clock and its waits. It accepts
   the same API as one with a window.
-- These do not allocate: `frame_begin`, `frame_end`, `input_tick_take`, `input_inject*`,
-  `window_set_regions`, `window_hit_at` and `watch_poll`. These are transactions: `create`,
-  `watch_create`, `window_cursor_image_set`,
-  `audio_device_open`, `audio_device_switch`, the lists of displays and audio outputs, the
-  clipboard and the title with a window.
+- What runs each frame does not allocate. Creation, opening or switching a device, cursor images,
+  the lists of displays and outputs, the clipboard and the title are transactions and may.
 - `pressed` and `released` of `Input_Tick` hold for a single tick: `input_tick_take` delivers and
   clears them.
 - The mixer is used by two threads at most: `mixer_render` on one and everything else on another;

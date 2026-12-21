@@ -235,6 +235,7 @@ View :: struct {
     near,far:f32,
     size:[2]f32,   // pixels of what it draws into
     camera:Entity, // the entity of the camera; NONE for the editor viewport
+    look:Entity,   // the camera whose own View_Volume and Lens_Volume it takes: camera, or the one the editor viewport looks through
     cut:bool,      // the view jumped: history of the frame is discarded
     cinematic:bool, // the view is showing a cinematic shot
     projection:View_Projection,
@@ -261,7 +262,7 @@ View_Exposure :: struct {
     compensation:f32, // EV added to what the camera gives: +1 doubles the light of the image
     range:[2]f32,     // Auto: the lowest and highest EV100 it takes; zero: the renderer's
     adaptation:f32,   // Auto: seconds to come 95 % of the way to less light, half of that to more light; 0: at once
-    own:bool,         // the camera has an Exposure, which replaces that of the scene
+    own:bool,         // it replaces that of the scene, which is of where the view of the game is
     tint:[3]f32,      // multiplies the image before the display; zero: none
 }
 

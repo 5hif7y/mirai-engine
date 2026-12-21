@@ -264,11 +264,9 @@ viewmodel_fov :: proc "contextless" (v:Viewmodel) -> f32 {return camera_fov_vali
 
 Exposure_Mode :: enum u8 {Auto,Manual}
 
-// How the camera of its entity exposes its image. Without it, as the
-// View_Volume where it is. Auto meters the light on what the camera sees: a
-// middle gray card there becomes middle gray. Manual takes aperture, shutter
-// and ISO as a physical camera.
-@(component,description="Exposes the image of this camera: metered from the light on what it sees (Auto) or from aperture, shutter time and ISO (Manual), plus a compensation in EV. It replaces the exposure of the View_Volume where the camera is.")
+// How the views of a View_Volume expose their image. Auto meters the light on
+// what the view sees: a middle gray card there becomes middle gray. Manual
+// takes aperture, shutter and ISO as a physical camera.
 Exposure :: struct {
     mode:Exposure_Mode,
     compensation:f32 `mirai:"unit=EV"`,    // added to what the camera gives: +1 doubles the light of the image
@@ -297,12 +295,6 @@ ev100_for_gain :: proc "contextless" (gain:f32) -> f32 {
 // The linear light an SDR display shows for the card a meter takes as average.
 DISPLAY_GRAY :: gpu.DISPLAY_GRAY
 Display_Transform :: gpu.Display_Transform
-
-// The exposure of the view through a camera.
-exposure_of :: proc "contextless" (e:Exposure) -> core.View_Exposure {
-    if e.mode==.Manual {return {mode=.Manual,ev100=gpu.ev100_of(e.aperture,e.shutter,e.iso),compensation=e.compensation,own=true}}
-    return {mode=.Auto,compensation=e.compensation,range={e.min_ev100,max(e.min_ev100,e.max_ev100)},adaptation=e.adaptation,own=true}
-}
 
 Post_Process_Layer :: struct {
     material:base.Asset_Id, // a material whose program is a PostProcess one
@@ -768,7 +760,7 @@ active_camera :: proc(cameras:^core.Table(Camera,$A),
 // The camera of the game becomes its view.
 @(step="late",loops="game",stage="end")
 camera_view :: proc(
-    cameras:^core.Table(Camera,.Read),exposures:^core.Table(Exposure,.Read),worlds:^core.Table(core.World_Transform,.Read),chosen:core.Ref(View_Camera),view:^core.View,app:^host.App,problems:^core.Problems,
+    cameras:^core.Table(Camera,.Read),worlds:^core.Table(core.World_Transform,.Read),chosen:core.Ref(View_Camera),view:^core.View,app:^host.App,problems:^core.Problems,
     parents:^core.Table(core.Parent,.Read),draws:core.Ref(Draw_Transforms),frame:core.Frame_Time,
     locals:^core.Table(core.Transform,.Read),
 ) {
@@ -782,7 +774,7 @@ camera_view :: proc(
     }
     selected:=chosen.ptr!=nil && best==chosen.entity
     posed:=selected && chosen.posed
-    view_of_camera(view,cameras,exposures,worlds,best,host.app_scene_size(app),
+    view_of_camera(view,cameras,worlds,best,host.app_scene_size(app),
         posed?&chosen.pose:nil,chosen.ptr!=nil && chosen.cut,parents,draws,frame,locals,
         selected && chosen.live,selected && chosen.cinematic)
     if selected {view.own,view.fade,view.focus=chosen.own,chosen.fade,chosen.focus}
@@ -799,8 +791,8 @@ camera_pose :: proc "contextless" (c:Camera,world:mm.Transform) -> View_Pose {
 
 // The view through the camera e, of size pixels; the default view when e is
 // no placed camera. cut says that it jumped from the camera it had. With a
-// pose, the view is drawn from it with the exposure and clip plane of e.
-view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:^core.Table(Exposure,$B),
+// pose, the view is drawn from it with the look and clip plane of e.
+view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),
                       worlds:^core.Table(core.World_Transform,$C),e:core.Entity,size:[2]f32,
                       pose:^View_Pose=nil,cut:=false,parents:^core.Table(core.Parent,.Read)=nil,
                       draws:core.Ref(Draw_Transforms)={},frame:=core.FRAME_TIME_DEFAULT,
@@ -810,7 +802,7 @@ view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:
     world,placed:=core.get(worlds,e)
     if has_camera && placed {
         p:=pose!=nil?pose^:camera_pose(c,drawn_entity(world,frame,parents,worlds,e,draws,locals,live=live))
-        view.camera,view.cinematic=e,cinematic
+        view.camera,view.look,view.cinematic=e,e,cinematic
         view.position,view.rotation=p.position,p.rotation
         view.fov,view.near,view.far=p.fov,p.near,p.far
         view.projection=p.projection==.Orthographic && p.height>0?.Orthographic:.Perspective
@@ -818,7 +810,6 @@ view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:
         view.custom={}
         view.exposure={}
         view.own,view.fade,view.own_hidden,view.focus=0,0,p.own_hidden,p.focus
-        if exposure,exposed:=core.get(exposures,e);exposed {view.exposure=exposure_of(exposure)}
     } else {view^=core.VIEW_DEFAULT}
     view.size=size
     view.cut=pose==nil && (previous!=view.camera || cut)
@@ -1071,7 +1062,7 @@ render_sync :: proc(
     if preview.ptr!=nil && preview.section!=core.NONE {
         if at,placed:=core.get(worlds,preview.section);placed {looked=at.position}
     }
-    look:=view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},looked)
+    look:=view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},cameras,view.look,looked)
     exposure:=host.render_exposure(view_exposure_of(look))
     exposure.own=false
     gpu.scene_set_exposure(r,exposure)

@@ -20,10 +20,10 @@ only (zero constant floor).
 
 ## Exposure
 
-`Camera.exposure` / `Exposure` component (`render.Exposure`): every view exposes `EXPOSURE_BIAS` EV
+`View_Volume.exposure` (`render.Exposure`): every view exposes `EXPOSURE_BIAS` EV
 above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid-gray 0.18 card to
 `DISPLAY_GRAY`. Never alter `EXPOSURE_BIAS`; adjust scene brightness via `View_Volume`
-`compensation` (not camera `Exposure`, which is for views differing from their scene).
+`compensation` (not the one of a camera, which is for views differing from their scene).
 
 - **Manual:** Fixed `ev100` (from `aperture`/`shutter`/`iso` via `ev100_of`, or
   `engine/render.ev100_for_gain`), exact frame-to-frame even across light-scale changes (no
@@ -42,9 +42,10 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
 - **Discontinuities & captures:** Cuts, `scene_world`, view-count changes, and scene shader reloads
   snap exposure immediately (`exposure_generation`). Captures wait while
   `renderer_exposure_settling` exceeds `EXPOSURE_SETTLED` (within `CAPTURE_LIGHT_MAX`).
-- **Precedence:** (1) camera `Exposure.own`, (2) enclosing
-  [`View_Volume`](../../mirai-gameplay/references/libraries.md#render) (editor/captures use main
-  view), (3) `EXPOSURE_DEFAULT`. `View_Exposure.tint` multiplies post-exposure in tonemap.
+- **Precedence:** the [`View_Volume`](../../mirai-gameplay/references/libraries.md#render) rows that
+  hold the view, by priority, then the smaller. One without a `Volume` holds the whole world, or, on
+  a `Camera` entity, only the views whose `core.View.look` is that camera, and is the smallest
+  (`volume.gather_view`). `View_Exposure.tint` multiplies post-exposure in tonemap.
 - **GPU flow:** `exposure` pass runs at start of `Output`; `Gpu_Frame.exposure` lags 1 frame for
   relative emission while adapting (CPU-written on manual/discontinuity). HDR PostProcess sees
   exposed mid-gray (0.18 + bias); debug views are unexposed.

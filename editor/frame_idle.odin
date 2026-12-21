@@ -93,7 +93,7 @@ Editor_Ui_State :: struct {
     handle:Handle,
     view_mode:[VIEW_MODE_NAME_BYTES]u8,
     exposure:Viewport_Exposure,
-    camera_exposure:core.View_Exposure,
+    look:core.Entity,
     size,origin:[2]f32,
     ev100:f32,
     world:rawptr,
@@ -152,7 +152,7 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
     k.orbit,k.preferences,k.tool,k.plugin,k.aside=v.orbit,v.preferences,v.tool,v.plugin_tool,v.plugin_aside
     k.hovered,k.sun,k.studio,k.pick,k.handle=v.hovered,v.preview_sun,v.studio_light,v.pick,v.gizmo.hot
     k.view_mode,k.exposure,k.ev100=v.view_mode,v.exposure_source,v.ev100
-    k.camera_exposure,k.size,k.origin=v.exposure,v.size,v.origin
+    k.look,k.size,k.origin=v.look,v.size,v.origin
     k.world,k.activity=w.data,core.world_entities(w).activity_tree
     // Each counter only grows within a world, including on removal and undo.
     for &info in w.info.tables {

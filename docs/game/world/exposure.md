@@ -33,7 +33,8 @@ scene, not in the camera; a night or a lamp-lit scene meters whatever lamps are 
   is too low. Lower `compensation`.
 - **Brightness drifts as the camera turns:** `Auto` meters the lamps in view (night, interiors).
   Use `Manual`, or a narrow `min_ev100` to `max_ev100`.
-- **Editor and game differ:** a camera has its own `Exposure`, or a `View_Volume` zone applies.
+- **Editor and game differ:** the camera has a `View_Volume` of its own, or one with a `Volume`
+  applies there.
 - **Right brightness, but colors muted or gray:** not the exposure. The albedos are, or a
   grading layer is ([display transform](#display-transform)).
 - **Wrong only for a moment after a cut:** adaptation; `adaptation` is the seconds it takes, and
@@ -49,8 +50,11 @@ scene, not in the camera; a night or a lamp-lit scene meters whatever lamps are 
 3. Light that is out of balance (sun against sky, lamps against daylight) is fixed in the
    light, not the exposure ([units](../world.md#light)). A 1000 cd lamp is invisible at noon and
    lights a room at night.
-4. A view that must expose differently from its scene (a monitor, a cinematic camera) carries
-   its own `Exposure`; do not use it to fix a scene.
+4. A view that must look different from its scene (a monitor, a cinematic camera) carries a
+   `View_Volume` on the entity of its `Camera`, without a `Volume`. It replaces the look of the
+   place; with `zone.mode` `Add`, its `compensation`, `tint` and layers go on top. A zone goes over
+   it only with a higher `zone.priority`. `Lens_Volume` follows the same rule. Do not use it to fix
+   a scene.
 
 ## Display transform
 

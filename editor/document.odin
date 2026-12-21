@@ -514,7 +514,7 @@ document_opened :: proc(s:^Session) {
     if u:=core.world_storage_of(w,scene.Unresolved_References);u!=nil {s.edits.resolved=u.written}
     history.selection_clear(s.selection)
     outliner_clear(s.outliner)
-    s.viewport.exposure={}
+    s.viewport.look=core.NONE
     if s.viewport.exposure_source==.Camera {s.viewport.exposure_source=.Scene}
     s.view_cut=true
     // Opened with another world on screen, what was kept of this one's light is not of this scene.

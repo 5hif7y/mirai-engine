@@ -85,7 +85,7 @@ document_activate :: proc(s:^Session,index:int) -> bool {
     s.active_document=index
     s.gui.documents_reveal=true
     settings_load(s)
-    s.viewport.exposure={}
+    s.viewport.look=core.NONE
     if s.viewport.exposure_source==.Camera {s.viewport.exposure_source=.Scene}
     s.view_cut=true
     s.gui.drag,s.gui.placement={},{}

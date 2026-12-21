@@ -16,7 +16,7 @@ shifted to `Pass.origin`. Shared includes live in `engine/render/shaders`. Their
 | `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray, light and probe hooks |
 | `fog` | `Fog_Volume` | `Lit` stage, traced shadows, 3D history |
 | `fsr`, `metalfx` | `Fsr_Settings` | [Antialiasing techniques][techniques] |
-| `lens` | `Lens`, `Lens_Volume` | `Blended` (depth of field) and `Post` stages |
+| `lens` | `Lens_Volume` | `Blended` (depth of field) and `Post` stages |
 
 ## Decals
 
@@ -181,10 +181,11 @@ When it cannot run, the renderer shows the current image, resampled if needed.
 
 ## Lens
 
-`Lens` on the camera overrides `Lens_Volume`, which blends numbers by weight and toggles at half.
-With every effect off it costs no pass. Aperture and shutter come from the view's `Exposure`
-([exposure](../../mirai-rendering/references/display.md#exposure)); the focal length, from the field
-of view and `Lens.sensor` (0.024 is full frame).
+`Lens_Volume` blends numbers by weight and toggles at half; on the entity of a camera, as a
+`View_Volume` ([precedence](../../mirai-rendering/references/display.md#exposure)), it is of that
+camera alone. With every effect off it costs no pass. Aperture and shutter come from the
+`View_Volume` of the view; the focal length, from the field of view and `Lens.sensor` (0.024 is full
+frame).
 
 - Depth of field runs before the temporal pass, which resolves its edges; motion blur, bloom and the
   final optics run on the resolved image, before the tonemap. Sampling is the same every frame,

@@ -12,17 +12,16 @@ import volume "mirai:engine/volume"
 @(test_world)
 Fixture :: struct {
     using world:Test_World,
-    lenses:core.Table(Lens),
+    cameras:core.Table(render.Camera),
     zones:core.Table(Lens_Volume),
     places:core.Table(volume.Volume),
     worlds:core.Table(core.World_Transform),
-    exposures:core.Table(render.Exposure),
     view_volumes:core.Table(render.View_Volume),
 }
 
 @(private="file")
 look :: proc(f:^Fixture,view:core.View) -> View_Lens {
-    return view_lens(&f.lenses,&f.zones,{volumes=core.read(&f.places),worlds=core.read(&f.worlds)},&f.exposures,core.read(&f.view_volumes),view)
+    return view_lens(core.read(&f.zones),core.read(&f.view_volumes),core.read(&f.cameras),{volumes=core.read(&f.places),worlds=core.read(&f.worlds)},view)
 }
 
 // Half way into the border of a volume that replaces, its numbers are half
@@ -55,9 +54,9 @@ the_circle_of_confusion_follows_the_aperture_and_the_focal_length :: proc(t:^tes
 }
 
 // A view takes the Lens_Volume where it is and the aperture and shutter of the
-// View_Volume there; through a camera with its own Lens and Exposure, those.
+// View_Volume there; through a camera with its own, those.
 @(test)
-a_camera_with_its_own_lens_and_exposure_keeps_them :: proc(t:^testing.T) {
+a_camera_with_its_own_lens_and_look_takes_them :: proc(t:^testing.T) {
     f:Fixture
     if !test_world_init(t,&f) {return}
     defer test_world_destroy(&f)
@@ -75,19 +74,21 @@ a_camera_with_its_own_lens_and_exposure_keeps_them :: proc(t:^testing.T) {
     testing.expect_value(t,free.lens.bloom,f32(0.04))
     // Blended over the default by a weight of 1.
     testing.expect(t,math.abs(free.aperture-2.8)<1e-5 && math.abs(free.shutter-1.0/60)<1e-6)
-    core.add(&f.lenses,cam,Lens{depth_of_field=true,focus=3,sensor=0.024})
-    exposure:=render.EXPOSURE_DEFAULT
-    exposure.aperture=1.4
-    core.add(&f.exposures,cam,exposure)
+    core.add(&f.cameras,cam,render.CAMERA_DEFAULT)
+    core.add(&f.zones,cam,Lens_Volume{lens={depth_of_field=true,focus=3,sensor=0.024}})
+    view_volume.exposure.aperture=1.4
+    core.add(&f.view_volumes,cam,view_volume)
     test_world_settle(&f)
-    through:=look(&f,core.View{camera=cam})
+    through:=look(&f,core.View{camera=cam,look=cam})
     testing.expect(t,through.used && through.lens.depth_of_field && through.lens.bloom==0)
-    testing.expect_value(t,through.aperture,f32(1.4))
+    testing.expect(t,math.abs(through.aperture-1.4)<1e-5)
+    testing.expect_value(t,look(&f,core.View{position={0,1,0}}).lens.bloom,f32(0.04))
     // A lens with every effect off draws nothing.
     plain:=core.create(&f.entities)
-    core.add(&f.lenses,plain,LENS_DEFAULT)
+    core.add(&f.cameras,plain,render.CAMERA_DEFAULT)
+    core.add(&f.zones,plain,LENS_VOLUME_DEFAULT)
     test_world_settle(&f)
-    testing.expect(t,!look(&f,core.View{camera=plain}).used)
+    testing.expect(t,!look(&f,core.View{camera=plain,look=plain}).used)
 }
 
 @(test)
@@ -127,19 +128,19 @@ leaving_split_screen_releases_the_other_cameras_lens :: proc(t:^testing.T) {
     if !test_world_init(t,&f) {return}
     defer test_world_destroy(&f)
     cam:=core.create(&f.entities)
-    core.add(&f.lenses,cam,Lens{motion_blur=true})
-    core.add(&f.exposures,cam,render.Exposure{shutter=0.01})
+    core.add(&f.cameras,cam,render.CAMERA_DEFAULT)
+    core.add(&f.zones,cam,Lens_Volume{lens={motion_blur=true}})
+    core.add(&f.view_volumes,cam,render.View_Volume{exposure={shutter=0.01}})
     test_world_settle(&f)
     locals:camera.Local_Views
-    locals.items[1]={slot=2,camera=cam}
+    locals.items[1]={slot=2,camera=cam,look=cam}
     seats:=input.Seats{local_count=1}
     state:Lens_Gpu
     state.views[2]=look(&f,locals.items[1])
     testing.expect(t,state.views[2].used)
     r:=new(render.Renderer)
     defer free(r)
-    lens_render(&state,core.read(&f.lenses),core.read(&f.zones),core.read(&f.places),
-                core.read(&f.worlds),nil,nil,nil,core.read(&f.exposures),
-                core.read(&f.view_volumes),{camera=core.NONE},core.ref(&locals),core.ref(&seats),r)
+    lens_render(&state,core.read(&f.cameras),core.read(&f.zones),core.read(&f.places),
+                core.read(&f.worlds),nil,nil,nil,core.read(&f.view_volumes),{camera=core.NONE},core.ref(&locals),core.ref(&seats),r)
     testing.expect(t,!state.views[2].used && r.node_count==0)
 }

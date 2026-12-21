@@ -11,8 +11,6 @@
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
 // Coat and unlit only. Program bins also require simple vertex and row inputs.
 //! constant simple MIRAI_VIS_SIMPLE
-// Each lane shades one pixel. The cook omits this stage for programs
-// which need neighboring lanes to take derivatives.
 #define MIRAI_INDEPENDENT_PIXELS
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1

@@ -152,7 +152,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
-			if item.id == .Vis_Export || item.id == .Vis_Quad && !program.derivatives {continue}
+			if item.id == .Vis_Export {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
 			if code == nil {continue}
 			entry, found := program_graphics_entry(r, item.target, program.id)
@@ -229,7 +229,7 @@ programs_ask :: proc(r: ^Renderer) {
 		}
 		for program in renderer_programs(r) {
 			if program.id != row.program_id || program.domain != .Surface {continue}
-			if count == 0 && !program.derivatives && program.id < POINTS_PROGRAM_CAPACITY {
+			if count == 0 && program.id < POINTS_PROGRAM_CAPACITY {
 				program_compute(r, &r.visibility_shading.stages, program, "vis_shade", early = true)
 			}
 			points_pipeline(r, program, early = true)

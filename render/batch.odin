@@ -1253,9 +1253,8 @@ batch_programs_ready :: proc(r: ^Renderer, export: bool) -> [abi.VERTEX_PROGRAM_
 		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
 		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
 		if view == 0 || shadow == 0 || b.ready_count == len(b.ready) {continue}
-		if export || program.derivatives {
-			stage := Pipeline_Id.Vis_Export if export else .Vis_Quad
-			if !program_graphics_made(r, &r.pipelines[stage], program.id) {continue}
+		if export {
+			if !program_graphics_made(r, &r.pipelines[.Vis_Export], program.id) {continue}
 		} else if r.visibility_shading.stages.pipelines[program.id] == 0 {continue}
 		b.ready[b.ready_count] = program.id
 		b.ready_count += 1

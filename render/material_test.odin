@@ -1116,15 +1116,15 @@ material_program_pipelines_are_made_with_the_renderer :: proc(t: ^testing.T) {
 	if !fixture_init(t, &f, 64, 48, material_settings(), desc = {pipeline_thread = true}, programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	programs := [2]^Program{program_find(r, "Grid", .Surface), program_find(r, "Pieces", .Surface)}
-	if !testing.expect(t, programs[0] != nil && programs[1] != nil, "the tests have the Grid and Pieces programs") {return}
 	testing.expect_value(t, renderer_pipelines_pending(r), 0)
-	for program in programs {
-		testing.expectf(t, r.visibility_shading.stages.pipelines[program.id] != 0, "%s shades in compute", program.name)
-		for id in ([]Pipeline_Id{.Vis_Quad, .Vis_Export}) {
-			_, found := program_graphics_entry(r, &r.pipelines[id], program.id)
-			testing.expectf(t, !found, "%s did not prepare unused %v", program.name, id)
-		}
+	for name in ([]string{"Grid", "Pieces", "Sampled", "Tiled"}) {
+		program := program_find(r, name, .Surface)
+		if !testing.expectf(t, program != nil, "the tests have the %s program", name) {return}
+		code := r.visibility_shading.stages.codes[program.id]
+		testing.expectf(t, r.visibility_shading.stages.pipelines[program.id] != 0, "%s shades in compute", name)
+		testing.expect(t, code != nil && rhi.pipeline_bindings(code) <= rhi.MAX_PIPELINE_BINDINGS)
+		_, found := program_graphics_entry(r, &r.pipelines[.Vis_Export], program.id)
+		testing.expectf(t, !found, "%s did not prepare an unused export", name)
 		testing.expectf(t, r.points.stages.pipelines[program.id] != 0, "and that of its points")
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
@@ -1230,7 +1230,7 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	r := f.renderer
 	grid := program_find(r, "Grid", .Surface)
-	if !testing.expect(t, grid != nil && !grid.derivatives) {return}
+	if !testing.expect(t, grid != nil) {return}
 	paint := DEFAULT_MATERIAL
 	paint.program_id, paint.custom_params = grid.id, program_defaults(grid)
 	for name in ([]string{"color", "line_color"}) {
@@ -1286,26 +1286,41 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	frames(t, &f, camera, 1)
 	testing.expect(t, r.targets.normal != 0 && r.targets.albedo == 0 && r.targets.instance == 0)
 	plan.custom_uses -= {.Normal}
-	// The quad program shades only its half. The row half still shades in
-	// compute, including partial tiles at the right and bottom of the frame.
+	// Plain UV sampling and row shading share partial tiles at the image edges.
 	sampled := program_find(r, "Sampled", .Surface)
-	if !testing.expect(t, sampled != nil && sampled.derivatives) {return}
-	quad := DEFAULT_MATERIAL
-	quad.program_id, quad.custom_params = sampled.id, program_defaults(sampled)
-	if !testing.expect(t, materials_update(r, {quad}, {1}), r.error) {return}
+	if !testing.expect(t, sampled != nil) {return}
+	sample := DEFAULT_MATERIAL
+	sample.program_id, sample.custom_params = sampled.id, program_defaults(sampled)
+	// A correct mip averages the checker and keeps the two colored bands.
+	// Treating the view bias as an absolute footprint loses both bands.
+	side :: 256
+	checker := make([]u8, side * side * 4, context.temp_allocator)
+	for i in 0 ..< side * side {
+		y := i / side
+		v := u8(255 * ((i + y) % 2))
+		checker[i*4+1], checker[i*4+3] = v, 255
+		checker[i*4 + (0 if y < side / 2 else 2)] = 255
+	}
+	image, ok_image := texture_add(r, {pixels = checker, width = side, height = side,
+	                                  srgb = true, name = "plain UV checker"})
+	if !testing.expect(t, ok_image, r.error) {return}
+	testing.expect(t, program_parameter_set_texture(r, &sample.custom_params,
+	                                               program_parameter(sampled, "image"), image))
+	if !testing.expect(t, materials_update(r, {sample}, {1}), r.error) {return}
 	frames(t, &f, camera, 1)
 	renderer_pipelines_wait(r, all = true)
 	frames(t, &f, camera, 1)
 	mixed, _, _, mixed_ok := golden_capture(r)
 	if !testing.expect(t, mixed_ok, r.error) {return}
 	defer delete(mixed)
-	quad_flags := rhi.Shader_Constants{VIS_SHADE_FRAG_LIT, VIS_SHADE_FRAG_DRY,
-		VIS_SHADE_FRAG_UNLAYERED, VIS_SHADE_FRAG_DIRECTIONAL, VIS_SHADE_FRAG_UNSHADOWED}
-	quad_slot := pipeline_slot(r, .Vis_Quad, .Any, quad_flags)
-	quad_entry, ready := program_graphics_entry(r, quad_slot, sampled.id)
-	testing.expect(t, ready && quad_entry.pipeline != 0 &&
-		rhi.pipeline_bound(f.device, quad_entry.pipeline) != {},
-		"the derivative program drew with the view's lighting constants")
+	sample_flags := rhi.Shader_Constants{VIS_SHADE_COMP_LIT, VIS_SHADE_COMP_DRY,
+		VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_UNSHADOWED,
+		VIS_SHADE_COMP_SIMPLE}
+	slot := pipeline_slot(r, .Vis_Shade, .Any, sample_flags)
+	specialized, ready := program_graphics_entry(r, slot, sampled.id)
+	testing.expect(t, ready && specialized.pipeline != 0 &&
+		rhi.pipeline_bound(f.device, specialized.pipeline) != {},
+		"the plain UV program dispatched with the view's lighting constants")
 	testing.expect(t, r.targets.albedo == 0 && r.targets.hiz_partial)
 	plan.custom_uses += {.Albedo}
 	frames(t, &f, camera, 1)
@@ -1559,9 +1574,9 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
 }
 
-// Both derivative strategies must preserve the reference image across a material seam.
+// Plain and dual UVs must preserve the reference image across a material seam.
 @(test)
-visibility_shading_keeps_decals_across_a_uv_seam_with_both_gradient_sources :: proc(t: ^testing.T) {
+visibility_shading_keeps_decals_across_a_seam_with_plain_and_dual_uvs :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, material_settings(), programs = true) {return}
 	defer fixture_destroy(&f)
@@ -1590,7 +1605,6 @@ visibility_shading_keeps_decals_across_a_uv_seam_with_both_gradient_sources :: p
 		// The seam off the edges of the quads of the image.
 		camera.position.x = 0.03
 		frames(t, &f, camera, 4)
-		testing.expect_value(t, program.derivatives, name == "Sampled")
 		direct, _, _, captured := golden_capture(r, context.temp_allocator)
 		if !testing.expect(t, captured, r.error) {return}
 		red, blue, green := 0, 0, 0

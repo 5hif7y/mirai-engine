@@ -31,9 +31,8 @@ omit or interleave stages.
    Ordinary opaque views bin visible pixels by program. `vis_shade.comp` reconstructs the
    triangle, evaluates the material and lights it directly into the scene image. TAA, auto
    exposure, light lists, glass and GI do not require material attachments. Normal readers after
-   lighting need only the packed normal. Programs with quad derivatives
-   shade directly into HDR with `vis_shade.frag`. Both paths apply decals and can write
-   subsurface irradiance, radii and diffuse weights during lighting.
+   lighting need only the packed normal. All bins apply decals and can write subsurface
+   irradiance, radii and diffuse weights during lighting.
    Program shaders share the view's lighting constants and pipeline key cache.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
    -> rebuild pyramid for consumers (`Stats.cull_dropped` grows lists and caches peaks in

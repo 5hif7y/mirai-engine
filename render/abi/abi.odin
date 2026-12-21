@@ -587,7 +587,7 @@ Shader_Entry :: struct {
 // by its id and gives it up to PROGRAM_PARAMETER_BYTES of parameters, laid
 // out as the program reflects them.
 SHADER_CATALOG :: "catalog.json"
-SHADER_CATALOG_VERSION :: 13
+SHADER_CATALOG_VERSION :: 14
 
 Shader_Catalog :: struct {
     version:int,
@@ -710,7 +710,6 @@ Program :: struct {
     coverage:bool,                // of a Surface program: it sets alpha, which a masked material may not (its mask map cuts it)
     standard:bool,                // of a Surface program: it builds on the standard model of its material (mirai_surface_standard), whose maps it reads
     gi:bool,                      // of a Surface program: it may override diffuse albedo, emission or transmission for GI probe hits; false when standard and only altering non-GI outputs
-    derivatives:bool,            // of a Surface program: evaluation needs a pixel quad, or its probe was refused
     reads:Program_Reads,          // of a Surface program: what its evaluation reads of its context
     sun:bool,                     // of a Sky program: its evaluation reads the sun of its context, so its image is drawn again as the sun moves
     attributes:int,               // of a Vfx program: bytes of what it keeps of each particle

@@ -232,9 +232,12 @@ No engine stage evaluates a Surface program except `//! per surface program` sta
   shading can specialize `MIRAI_SIMPLE_INPUTS`. Explicit UV and tangent reads
   still follow program reflection. Batch hooks reuse moved positions when cached.
   On overflow only uncached corners reconstruct them from their rest positions.
-- **Raster (`program_graphics`)** uses `vis_shade.frag` for programs requiring screen
-  derivatives. Each distinct triangle in a quad supplies its own extrapolated attributes.
-  Only owner lanes write feedback and lighting. The explicit export uses the same reconstruction.
+- **Gradients** come from the triangle at the pixel and its two footprint axes. Plain UV
+  samples use UV0 gradients scaled by the mip bias in compute. If both gradients vanish,
+  they use the world footprint at one repeat per metre. For exact filtering after transforms,
+  use `mirai_uv0(ctx)`, `mirai_uv1(ctx)` or `mirai_world_position(ctx)` and keep the dual through
+  the transform, or pass explicit gradients.
+- **Raster** uses `vis_export.frag` for views requesting material attachments.
   The cluster cull packs the program id, tangent and sidedness decisions
   and instance row offset into `visible_program_word`. Decode the id before indexing program
   tables. Glass, translucents, overlays, and blended highlights bind per program.

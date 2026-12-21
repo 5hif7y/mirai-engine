@@ -171,10 +171,29 @@ Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading
             if ((asked & INDIRECT_COAT) != 0u) coat = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_COAT], FLT_MAX, true));
         } else {
             float4 around[PROBE_READS];
+#ifdef MIRAI_CONTACT_COARSE
+            if (MIRAI_CONTACT_COARSE) directions.wants = INDIRECT_DIFFUSE;
+#endif
             sample_probes_around(position, n, view_dir, directions, around);
             irradiance = around[PROBE_DIFFUSE].rgb * frame.indirect;
-            radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR], s.roughness, exterior) * frame.indirect;
-            coat = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT], s.coat_roughness, exterior) * frame.indirect;
+            bool reflect_sky = exterior;
+#ifdef MIRAI_CONTACT_COARSE
+            if (MIRAI_CONTACT_COARSE) {
+                // E / pi is the mean incident radiance. Restore direction only for
+                // the visible sky, keeping the probes' attenuation inside media.
+                float4 mean = around[PROBE_DIFFUSE];
+                around[PROBE_SPECULAR] = mean;
+                around[PROBE_COAT] = mean;
+                reflect_sky = all(medium_through(position, float3(0, 1, 0),
+                                                 FLT_MAX, true) == float3(1.0));
+            }
+#endif
+            if ((asked & INDIRECT_SPECULAR) != 0u)
+                radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR],
+                                          s.roughness, reflect_sky) * frame.indirect;
+            if ((asked & INDIRECT_COAT) != 0u)
+                coat = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT],
+                                      s.coat_roughness, reflect_sky) * frame.indirect;
         }
         if (side != 0u) {
             light.back_irradiance = irradiance;

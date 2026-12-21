@@ -947,11 +947,8 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         if collected!=.Plain {
             if strings.contains(text,"//! per vfx program") {for program in g.vfx {append(&programs,Of{name=program.name,folder=VFX_FOLDER,vfx=program.uses})}}
             if per_surface {
-                // Lanes drawn from a list of pixels do not form screen quads.
-                independent:=strings.contains(text,"#define MIRAI_INDEPENDENT_PIXELS")
-                quad:=strings.contains(text,"#define MIRAI_QUAD_PROGRAM")
                 for p in g.programs {
-                    if p.domain!=.Surface || independent && p.derivatives || quad && !p.derivatives {continue}
+                    if p.domain!=.Surface {continue}
                     append(&programs,Of{name=p.name,folder=SURFACE_FOLDER,uses=p.uses})
                 }
             }

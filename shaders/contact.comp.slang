@@ -3,6 +3,7 @@
 //! constant screen MIRAI_CONTACT_SCREEN
 //! constant gather_only MIRAI_GATHER_ONLY
 //! constant unlayered MIRAI_GATHER_UNLAYERED
+//! constant coarse MIRAI_CONTACT_COARSE
 // The probe gather always runs at the requested lighting rate. Contact optionally
 // attenuates the same lobes without another pass or an intermediate AO texture.
 #include "lighting.slang"
@@ -94,7 +95,7 @@ float contact_occlusion(float turn, float3 position, float3 n, float bias, float
 }
 
 // The contact occlusion of a point at `position` of pixel p, of linear depth
-// `depth`, from the depth of the view about it: along two perpendicular lines
+// `depth`, from the depth of the view about it: along one or two perpendicular lines
 // across the view, turned by `turn` (of a turn), each side keeps the highest
 // rise over the tangent plane of what its taps show within the reach, which
 // hides the cosine-weighted share sin^2 of that side. Near the eye what stands
@@ -114,9 +115,12 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
     float pixels = min(reach / width, frame.resolution.y * CONTACT_SCREEN_SHARE);
     if (pixels < 1.0) return 1.0;
     uint2 size = uint2(frame.resolution);
-    // All four sides use the same three radii, denser near the point.
-    float offset = frac(turn * 5.0 + 1.0 / 6.0);
-    float3 f = (float3(0.0, 1.0, 2.0) + offset) / 3.0;
+    // One axis still gives the 3x3 filter eighteen directions. Stagger its
+    // radii twice across the half turn to separate adjacent pairs of taps.
+    uint sides = MIRAI_CONTACT_COARSE ? 2u : 4u;
+    uint taps = MIRAI_CONTACT_COARSE ? 2u : 3u;
+    float offset = frac(turn * (MIRAI_CONTACT_COARSE ? 2.0 : 5.0) + 1.0 / 6.0);
+    float3 f = (float3(0.0, 1.0, 2.0) + offset) / float(taps);
     float3 radii = max(pixels * f * f, float3(1.0, 2.0, 3.0));
     float2 along = float2(cos(turn * PI), sin(turn * PI));
     Vis_Geometry_Steps steps = vis_geometry_steps(p);
@@ -125,11 +129,11 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
     bool transmission = !MIRAI_GATHER_UNLAYERED && params.transmission != 0u;
     float hidden = 0.0;
     [loop]
-    for (uint i = 0u; i < 4u; i++) {
+    for (uint i = 0u; i < sides; i++) {
         mhalf side = mhalf(0.0);
         float3 towards = float3(0.0);
         [loop]
-        for (uint k = 0u; k < 3u; k++) {
+        for (uint k = 0u; k < taps; k++) {
             int2 at = p + int2(floor(0.5 + along * radii[k]));
             if (any(uint2(at) >= size)) break;
             float d = opaque_depth_at(g_depth, at);
@@ -158,12 +162,12 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
             side = hides;
             towards = to - n * height;
         }
-        along = float2(-along.y, along.x);
+        along = MIRAI_CONTACT_COARSE ? -along : float2(-along.y, along.x);
         hidden += side;
         if (side > 0.0) away -= towards * (float(side) * rsqrt(max(dot(towards, towards), 1e-12)));
     }
-    hidden *= 0.25;
-    away *= 0.5;
+    hidden *= 1.0 / float(sides);
+    away *= 2.0 / float(sides);
     return lerp(saturate(1.0 - hidden * 1.5), 1.0 - hidden, beyond);
 }
 
@@ -424,7 +428,8 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     // the contact occlusion leaves open about the bent normal: the probes see
     // past what stands this near, and a lobe reads them at least as wide as
     // their narrow lobes (PROBE_GLOSS_ROUGHNESS).
-    if (!MIRAI_GATHER_ONLY) {
+    bool occlude = !MIRAI_GATHER_ONLY && contact < 1.0;
+    if (occlude) {
         light.radiance *= specular_cone_occlusion(n, bent, contact, dominant_direction(s),
                                                  max(s.roughness, PROBE_GLOSS_ROUGHNESS));
     }
@@ -434,7 +439,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     // which is around the same mirror direction, rather than none.
     if (layered) {
         if (s.coat > 0.0) {
-            if (!MIRAI_GATHER_ONLY) light.coat_radiance *= specular_cone_occlusion(n, bent, contact,
+            if (occlude) light.coat_radiance *= specular_cone_occlusion(n, bent, contact,
                 coat_dominant_direction(s), max(s.coat_roughness, PROBE_GLOSS_ROUGHNESS));
             specular = light_pack(light.coat_radiance);
         }

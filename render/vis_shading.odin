@@ -64,11 +64,7 @@ visibility_plan :: proc(p: ^Pass) {
 	if p.surface_inputs || s.active_opaque_count == 0 {return}
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
-		if program.derivatives {
-			p.quad_programs = true
-		} else {
-			program_compute(r, &r.visibility_shading.stages, program, "vis_shade")
-		}
+		program_compute(r, &r.visibility_shading.stages, program, "vis_shade")
 	}
 }
 
@@ -123,7 +119,7 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32) {
 		sampled, gathered, contact, samples: u32,
 		sun_radius: f32,
 		scatter, direct, meter: u32,
-		export_normal, marks, decals, view, detailed: u32,
+		export_normal, marks, decals, view: u32,
 	}
 	values := Params{
 		program = id, quiet = u32(!textures_feedback_turn(r, id)), count = programs,
@@ -133,7 +129,7 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32) {
 		sun_radius = r.settings.sun_radius,
 		scatter = u32(.Subsurface in p.surface_needs), direct = 2 if .Direct not_in p.plan.stages else u32(t.direct != 0),
 		meter = u32(exposure_of_camera(r, p.camera).mode == .Auto),
-		decals = decal_count(p, view), view = view, detailed = u32(view == 0 && r.programs.detailed),
+		decals = decal_count(p, view), view = view,
 		export_normal = u32(p.export_normal), marks = u32(t.direct_marks != 0),
 	}
 	set_params(p.cmd, &values)
@@ -144,60 +140,35 @@ decal_count :: proc(p: ^Pass, view: u32) -> u32 {
 	return 1 + u32(p.decal_emission) if p.decals && view == 0 else 0
 }
 
-// Only an explicit material reader needs the export. Otherwise only programs
-// taking screen derivatives draw, directly over the compute result.
+// Export material attachments only for views with explicit readers.
 @(private)
-visibility_fragments :: proc(p: ^Pass, view: u32, modes: ^Visibility_Modes = nil) {
+visibility_fragments :: proc(p: ^Pass, view: u32) {
 	r, cmd, t := p.r, p.cmd, p.t
 	details, detailed := program_details(r, cmd)
-	id := Pipeline_Id.Vis_Quad
-	pass := rhi.Render_Pass_Desc{color_count = 1, name = "visibility quads", area = {t.width, t.height}}
-	pass.colors[0] = {texture = t.display, load = .Load, store = .Store}
-	if p.surface_inputs {
-		id = .Vis_Export
-		if view != 0 {rhi.cmd_bind_texture(cmd, SLOT_VIEWS, t.views)}
-		pass = surface_pass(p, "surface export", .Clear if view == 0 else .Load)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, r.scene.visible_buffer))
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, r.scene.visible_moved))
-		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals else r.dummy_decals)
-		textures_feedback_bind(r, cmd)
-	}
+	if view != 0 {rhi.cmd_bind_texture(cmd, SLOT_VIEWS, t.views)}
+	pass := surface_pass(p, "surface export", .Clear if view == 0 else .Load)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, r.scene.visible_buffer))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, details))
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, r.scene.visible_moved))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals else r.dummy_decals)
+	textures_feedback_bind(r, cmd)
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	defer rhi.cmd_end_render_pass(cmd)
 	if !p.draw {return}
-	base := &r.pipelines[id]
-	draw :: proc(p: ^Pass, pipeline: rhi.Pipeline, program, view: u32, detailed: bool) {
-		rhi.cmd_bind_pipeline(p.cmd, pipeline)
-		if p.surface_inputs {
-			params := [5]u32{program, u32(!textures_feedback_turn(p.r, program)), decal_count(p, view), view, u32(detailed && view == 0)}
-			set_params(p.cmd, &params)
-		} else {
-			visibility_parameters(p, program, 0, view)
-		}
+	draw :: proc(p: ^Pass, program, view: u32, detailed: bool) {
+		pipe := program_graphics(p.r, &p.r.pipelines[.Vis_Export], program)
+		rhi.cmd_bind_pipeline(p.cmd, pipe)
+		params := [5]u32{program, u32(!textures_feedback_turn(p.r, program)), decal_count(p, view),
+		                 view, u32(detailed && view == 0)}
+		set_params(p.cmd, &params)
 		rhi.cmd_draw(p.cmd, 3)
 	}
-	if p.surface_inputs {draw(p, base^, 0, view, detailed)}
+	draw(p, 0, view, detailed)
 	for program in renderer_programs(r) {
-		if program.domain != .Surface || !p.surface_inputs && !program.derivatives {continue}
-		if !program_bit_has(&r.scene.active_opaque_programs, program.id) {continue}
-		flags: rhi.Shader_Constants
-		target := base
-		if modes != nil {
-			flags = visibility_flags(p, modes, program.id, view, true)
-			if slot := pipeline_slot(r, .Vis_Quad, .Any, flags); slot != nil {target = slot}
-		}
-		// The generic program can stand in only when it won't drop a decal.
-		pipe: rhi.Pipeline
-		if VIS_SHADE_FRAG_DECALS in flags {
-			pipe = program_graphics(r, target, program.id, now = true)
-			if pipe == 0 {pipe = program_graphics(r, base, program.id)}
-		} else {
-			pipe = program_spared(r, base, target, program.id)
-		}
-		draw(p, pipe, program.id, view, detailed)
+		if program.domain != .Surface || !program_bit_has(&r.scene.active_opaque_programs, program.id) {continue}
+		draw(p, program.id, view, detailed)
 	}
 }
 
@@ -237,7 +208,7 @@ visibility_layers :: proc(p: ^Pass, modes: ^Visibility_Modes) {
 		if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, id) {continue}
 		modes.layers[id] += program.layers
 		// Distance fades and programs awaiting compilation shade as their rows.
-		if program.detail > 0 || !program.derivatives && r.visibility_shading.stages.pipelines[id] == 0 {
+		if program.detail > 0 || r.visibility_shading.stages.pipelines[id] == 0 {
 			modes.layers[0] += modes.layers[id]
 		}
 	}
@@ -266,7 +237,7 @@ visibility_modes :: proc(p: ^Pass) -> (modes: Visibility_Modes) {
 
 @(private)
 visibility_flags :: proc(
-	p: ^Pass, modes: ^Visibility_Modes, id, view: u32, quad := false,
+	p: ^Pass, modes: ^Visibility_Modes, id, view: u32,
 ) -> (flags: rhi.Shader_Constants) {
 	layers := modes.layers[id] - {.Unlit}
 	flags = modes.common
@@ -275,7 +246,7 @@ visibility_flags :: proc(
 		flags += modes.unsampled
 	}
 	if layers == {} {flags += {VIS_SHADE_COMP_UNLAYERED}}
-	if quad || layers - {.Coat} != {} {return}
+	if layers - {.Coat} != {} {return}
 	// Bin zero always takes full inputs. A programmed simple bin restricts
 	// both layers and inputs. Nested culls overwrite the shared overflow count.
 	if id == 0 {
@@ -357,14 +328,12 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	base := pipeline_of(r, .Vis_Shade, rows, rows - {VIS_SHADE_COMP_DECALS})^
 	if !binned {run(p, base, 0, 0, view); return}
 	// Each dispatch owns disjoint pixels and updates feedback with atomics.
-	defer {if p.quad_programs {visibility_fragments(p, view, modes)}}
 	rhi.cmd_independent_dispatches(cmd, true)
 	defer rhi.cmd_independent_dispatches(cmd, false)
 	run(p, base, 0, programs, view)
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 		pid := program.id
-		if program.derivatives {continue}
 		flags := visibility_flags(p, modes, pid, view)
 		pipe := visibility_specialized(r, pid, flags)
 		if moved && VIS_SHADE_COMP_SIMPLE in flags && pipe != 0 && pipe != w.stages.pipelines[pid] {

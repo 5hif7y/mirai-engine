@@ -373,7 +373,7 @@ Pipeline_Id :: enum {
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
 	Visibility_Clip, Visibility_Two_Sided_Clip, Visibility_Tested_Clip, Visibility_Tested_Two_Sided_Clip,
-	Vis_Bin, Vis_Shade, Vis_Quad, Vis_Export,
+	Vis_Bin, Vis_Shade, Vis_Export,
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Program, Ui_Program_World, Ui_Thumbnail, Ui_Thumbnail_World,
 	Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
@@ -1209,10 +1209,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 			cull = .None if bin & RASTER_BIN_TWO_SIDED != 0 else .Back, name = "visibility",
 		})
 	}
-	graphics(list, r, .Vis_Quad, {
-		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Shade_Frag],
-		color_formats = {0 = .RGBA16_Float}, color_count = 1, name = "visibility quads",
-	})
 	graphics(list, r, .Vis_Export, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Export_Frag],
 		color_formats = SURFACE_FORMATS, color_count = len(SURFACE_FORMATS), name = "surface export",

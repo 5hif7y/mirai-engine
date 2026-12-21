@@ -1,5 +1,4 @@
-// Reconstruct each visible triangle once per pixel. Screen derivatives require
-// a fragment quad, while explicit gradients also work in a dense compute bin.
+// Compute shading and material export share the visible triangle and its gradients.
 #define MIRAI_TEXTURE_FEEDBACK
 #define MATERIAL_GRADIENTS
 #define MIRAI_BATCHES
@@ -10,12 +9,10 @@
 #define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
 #include "raster.slang"
 #include "vis_lighting.slang"
-#ifdef MIRAI_INDEPENDENT_PIXELS
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
 #define MIRAI_SIMPLE_INPUTS MIRAI_VIS_SIMPLE
 #else
 #define MIRAI_SIMPLE_INPUTS false
-#endif
 #endif
 #else
 #include "gbuffer_output.slang"
@@ -110,12 +107,12 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
         normal_y += n * wy[c];
         color += p.v.color * w[c];
         if (tangents) tangent += instance_tangent(inst, k.mirrored, p.v.tangent) * w[c];
-        if (mirai_program_uv0 || mapped || mirai_program_derivatives) {
+        if (mirai_program_uv0 || mapped) {
             uv += p.v.uv * w[c];
             uv_x += p.v.uv * wx[c];
             uv_y += p.v.uv * wy[c];
         }
-        if (mirai_program_uv1 || mapped || mirai_program_derivatives) {
+        if (mirai_program_uv1 || mapped) {
             uv1 += p.v.uv1 * w[c];
             uv1_x += p.v.uv1 * wx[c];
             uv1_y += p.v.uv1 * wy[c];
@@ -174,15 +171,11 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
 
 // Each distinct triangle runs over a complete quad, extrapolating its own
 // attributes across UV seams and silhouettes. Only owners report feedback
-// or write lighting, including when the other lanes belong to another view.
+// or export material values, including when other lanes belong to another view.
 bool visibility_fragment(float2 pixel, out Raster_Input input, out Fragment result) {
     int2 p = int2(pixel);
     uint id = IsHelperLane() ? 0u : visibility.Load(int3(p, 0));
-    if (id != 0u && (params.view != 0u
-#ifdef MIRAI_VIS_SHADE
-        || (frame.flags & FRAME_FLAG_NESTED) != 0u
-#endif
-        ) && pixel_view(p) != params.view) id = 0u;
+    if (id != 0u && params.view != 0u && pixel_view(p) != params.view) id = 0u;
     if (id != 0u && visibility_key(p, id) != params.program) id = 0u;
     uint pending = id;
     result = (Fragment)0;
@@ -201,7 +194,6 @@ bool visibility_fragment(float2 pixel, out Raster_Input input, out Fragment resu
             pending = 0u;
         }
     }
-    // Discard can demote to a helper. The caller also exits before lighting.
     return id != 0u;
 }
 #endif

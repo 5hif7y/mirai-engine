@@ -250,7 +250,7 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
 	testing.expect(t, r.pipelines[.Translucent] != 0, "translucency is ready")
-	for id in ([]Pipeline_Id{.Highlight, .Cluster_Draws, .Impostor, .Vis_Quad, .Vis_Export, .Vis_Shade}) {
+	for id in ([]Pipeline_Id{.Highlight, .Cluster_Draws, .Impostor, .Vis_Export, .Vis_Shade}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
 	for v in r.variants[:r.variant_count] {

@@ -96,7 +96,7 @@ sets Details card); parameters pack into a fixed reflected block.
 
 | Domain | Contract & key helpers |
 | --- | --- |
-| Surface | `mirai_material.slang`: `evaluate(Mirai_Surface_Context, Parameters)`, optional `//! vertex [reach <m>\|<param>]` + `vertex(...)` ([vertex functions](materials.md#vertex-functions)). Helpers: `mirai_surface_standard`, `mirai_surface_mix`, `mirai_noise`, `mirai_sample_triplanar`, `mirai_height_blend`, `origin.slang`, duals (`mirai_uv0`/`uv1`/`world_position`/`vertex_normal` avoid quad re-eval), `mirai_sample_texture_projected`, `mirai_ground_color`. `surface_probe` computes `abi.Program_Reads` (only `frame.time` marks `MATERIAL_PROGRAM_CHANGING`; failed probe assumes all reads + derivatives). `ctx.particle_*` populated on sprites/blended mesh particles (`ctx.vertex_color` stays mesh's). |
+| Surface | `mirai_material.slang`: `evaluate(Mirai_Surface_Context, Parameters)`, optional `//! vertex [reach <m>\|<param>]` + `vertex(...)` ([vertex functions](materials.md#vertex-functions)). Helpers: `mirai_surface_standard`, `mirai_surface_mix`, `mirai_noise`, `mirai_sample_triplanar`, `mirai_height_blend`, `origin.slang`, duals (`mirai_uv0`/`uv1`/`world_position`/`vertex_normal` carry gradients through transforms), `mirai_sample_texture_projected`, `mirai_ground_color`. `surface_probe` computes `abi.Program_Reads` (only `frame.time` marks `MATERIAL_PROGRAM_CHANGING`; failed probe assumes all reads). `ctx.particle_*` populated on sprites/blended mesh particles (`ctx.vertex_color` stays mesh's). |
 | Vfx | `mirai_vfx.slang`: `Attributes` (`<= ATTRIBUTE_BYTES`), `initialize`, `update`, `render`, optional `//! moves`, `//! births`, `//! resource <name> surface\|channel\|grid\|bones\|transform`, `//! stage <name> over particles\|<res> [iterations N]`. `mirai_vfx_trace` hits opaque outside `render`. |
 | PostProcess | `Mirai_PostProcess_Context`, `mirai_scene_color`/`depth`/`normal`, `mirai_outline`. Builtins: `Blur`, `ColorGrade`. |
 | UI | `evaluate(Mirai_Ui_Context, Parameters)` -> straight-alpha display color; up to 4 floats (16 B, no catalog defaults). Builtins: `shaders/materials/ui_*.slang`. |
@@ -155,7 +155,7 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 - **Visibility stages:** `//! specialize` inlines the per-Surface call tree before constant
   propagation. This drops work for unused inputs and lobes. Scope it to these stages because
   duplicating a large ray traversal increases both compiler time and driver work.
-  `MIRAI_INDEPENDENT_PIXELS` excludes programs that need screen-quad derivatives.
+  All opaque Surface programs run in independent compute bins with triangle gradients.
 - **Per-stage `extensions.slang`:** Defines only macros referenced by that stage's dependencies
   (`common.slang` names none; `depth.slang`/`pixel.slang`/`probe_light.slang` are opt-in).
 - **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` and fail
@@ -169,7 +169,7 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
   compiling it again.
 - **Reused tool facts:** the Slang version (`slang-version.txt`, keyed on its files' size and
   time), the frame reflection (`<digest>.frame.json`) and refused program probes (taken with
-  conservative reads and derivatives) are cached, so a no-op generation runs no compiler.
+  conservative reads) are cached, so a no-op generation runs no compiler.
 - **Workers:** the default stays one per logical processor; 8 of 16 measured slower.
 - **Stage sizes:** `mirai shaders` lists the largest compiled stages by instructions after
   inlining every call from the entry point and their `RayQuery` loops (`spirv_size`), and warns
@@ -220,8 +220,9 @@ is written, so the next generation reports it again.
 `program_check` (`check.odin`) validates any domain without publishing (`mirai shaders check`,
 `material.program.{check,create,edit}`):
 
-- Compiles `-O0` in temp dir (Surface checks frag + compute `ctx.ray`; Vfx checks plugin
-  `//! per vfx program` stages), suggesting `fix` on undefined identifiers.
+- Compiles at `-O0` in a temporary folder. Surface checks run the visibility compute stage
+  and raster and ray wrappers. Vfx checks run plugin `//! per vfx program` stages. Undefined
+  identifiers receive a suggested fix.
 - Graph rules (`mirai.<rule>` on [derived graph](materials.md#derived-graph)): errors on bad
   headers/entries, own textures, GLSL API, unpacked parameters (proposes `fix`), UI > 4 floats, Vfx
   `Attributes` overflow, and derivatives/`.Sample` in Surface/Vfx; warns on manual sRGB (except UI)

@@ -86,7 +86,6 @@ Pass :: struct {
 	surface_needs:  Surface_Needs,
 	decals:         bool, // the view can see a decal or an extension requests the Decal stage
 	decal_emission: bool, // and one of them emits: the view has the emission target
-	quad_programs:   bool, // visible programs using screen derivatives
 	nested_constants: [NESTED_VIEW_CAPACITY]rhi.Transient,
 	surface_inputs: bool, // a reader needs rasterized values for the whole scene
 	external_drawn: bool, // extensions replaced visibility IDs where they won depth
@@ -2000,7 +1999,10 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	constants := rhi.Shader_Constants{}
 	if r.settings.contact_occlusion {
 		rhi.cmd_timestamp(cmd, "gather + contact")
-		if !r.settings.detail_rays {constants += {CONTACT_COMP_SCREEN}}
+		if !r.settings.detail_rays {
+			constants += {CONTACT_COMP_SCREEN}
+			if r.settings.direct_samples <= 7 {constants += {CONTACT_COMP_COARSE}}
+		}
 	} else {
 		rhi.cmd_timestamp(cmd, "gather")
 		constants += {CONTACT_COMP_GATHER_ONLY}

@@ -775,10 +775,14 @@ void material_texel_feedback(uint texture_index, float2 dx, float2 dy, float lod
     if (longer > 0.0) texture_feedback(texture_index, log2(max(min(across, down), longer / MATERIAL_ANISOTROPY)) + lod - log2(size.x));
 #endif
 }
-// Rasterized surfaces (MATERIAL_RASTER, fragment shaders only) filter with the
-// screen-space derivatives of uv, and `lod` is a bias.
+// Raster lod biases the footprint. A ray supplies the level itself.
 float4 material_texel(uint texture_index, float2 uv, float lod) {
-#if defined(MATERIAL_RASTER) && !defined(MIRAI_INDEPENDENT_PIXELS)
+#ifdef MIRAI_INDEPENDENT_PIXELS
+    float4 g = material_plain_gradients(material_uv_gradients[0],
+                                       material_world_gradients[0], material_world_gradients[1]);
+    g *= exp2(lod);
+    return mirai_sample_texture_grad(texture_index, uv, g.xy, g.zw);
+#elif defined(MATERIAL_RASTER)
     material_texel_feedback(texture_index, ddx(uv), ddy(uv), lod);
     return material_textures[mirai_nonuniform(texture_index)].SampleBias(material_sampler, uv, lod);
 #else
@@ -896,16 +900,7 @@ float4 mirai_sample_texture_level(uint index, float2 uv, float level) {
 }
 float4 mirai_sample_texture_grad(uint index, float2 uv, float2 dx, float2 dy) {
     if (!material_has(index)) return float4(1);
-#ifdef MIRAI_TEXTURE_FEEDBACK
-    // As material_texel: the level anisotropic filtering reads of these gradients.
-    if (texture_feedback_on()) {
-        float2 size = float2(texture_size(material_textures[mirai_nonuniform(index)], 0));
-        float2 across2 = abs(dx * size), down2 = abs(dy * size);
-        float across = max(across2.x, across2.y), down = max(down2.x, down2.y);
-        float longer = max(across, down);
-        if (longer > 0.0) texture_feedback(index, log2(max(min(across, down), longer / MATERIAL_ANISOTROPY)) - log2(size.x));
-    }
-#endif
+    material_texel_feedback(index, dx, dy, 0.0);
     return material_textures[mirai_nonuniform(index)].SampleGrad(material_sampler, uv, dx, dy);
 }
 // A uv set at a point with its derivatives: of the triangle where the

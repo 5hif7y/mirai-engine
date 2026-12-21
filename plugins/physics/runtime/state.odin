@@ -217,10 +217,7 @@ Body_Request :: struct {
     scale:[3]f32,
     blend:f32,
     strength:f32,
-    falloff:sim.Radial_Falloff,
     filter:Query_Filter,
-    falloff_range:Weight_Range, // the zero value is {0,1}
-    noise:Field_Noise,
 }
 
 // The game moves bodies and characters by pushing here; the simulation takes
@@ -256,20 +253,16 @@ apply_force :: proc(requests:^Body_Requests,e:core.Entity,force:[3]f32,point:May
 apply_torque :: proc(requests:^Body_Requests,e:core.Entity,torque:[3]f32) {
     core.push(&requests.queue,Body_Request{entity=e,kind=.Force,angular=torque})
 }
-Radial_Falloff :: sim.Radial_Falloff
-Weight_Range :: sim.Weight_Range
-Field_Noise :: sim.Field_Noise
 // A force (N) on every body whose center of mass is in a volume placed at pose, in this tick: a blast, a
 // gust, a magnet. With impulse, an impulse (N s). With per_mass the strength is per kilogram of each body,
 // the same on any mass: an acceleration (m/s^2), or a change of velocity (m/s) with impulse. It
 // pushes away from the center of the volume, or along the up of a Plane (a negative strength pulls the
 // other way); with `along`, that way of the world instead. The body gets the strength by the weight of the volume
-// where it is, 1 inside and rising over blend metres from the border, through the falloff curve; range
-// and noise scale it. A pose without rotation or scale is one that neither turns nor scales.
-apply_area :: proc(requests:^Body_Requests,area:volume.Volume,pose:mm.Transform,strength:f32,along:[3]f32={},impulse:=false,per_mass:=false,blend:f32=0,falloff:Radial_Falloff=.Linear,filter:=QUERY_FILTER_DEFAULT,range:Weight_Range={},noise:Field_Noise={},outline_of:=core.NONE) {
+// where it is, 1 inside and rising from 0 over blend metres from the border. A pose without rotation or scale is one that neither turns nor scales.
+apply_area :: proc(requests:^Body_Requests,area:volume.Volume,pose:mm.Transform,strength:f32,along:[3]f32={},impulse:=false,per_mass:=false,blend:f32=0,filter:=QUERY_FILTER_DEFAULT,outline_of:=core.NONE) {
     core.push(&requests.queue,Body_Request{
         entity=outline_of,kind=impulse?.Area_Impulse:.Area_Force,area=area,position=pose.position,rotation=pose.rotation,scale=pose.scale,blend=blend,
-        strength=strength,linear=along,override=per_mass,falloff=falloff,filter=filter,falloff_range=range,noise=noise,
+        strength=strength,linear=along,override=per_mass,filter=filter,
     })
 }
 // A kinematic Rigid_Body owns its Transform. Request a pose to reach in one tick

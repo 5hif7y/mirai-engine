@@ -1533,8 +1533,8 @@ area_apply :: proc(s:^Sync,request:Body_Request) -> bool {
         force:=radial?[3]f32{request.strength,0,0}:linalg.normalize0(request.linear)*request.strength
         // Away from a plane is along its normal.
         if radial && place.area.shape==.Plane {radial,force=false,mm.quat_rotate(place.pose.rotation,[3]f32{0,1,0})*request.strength}
-        area:=sim.Area{bounds=volume.bounds(place.area,place.pose,place.outline),center=place.pose.position,rotation=place.pose.rotation,weight=weight,user=&place}
-        _,ok=sim.world_apply_area(&s.state.world,area,force,radial,request.kind==.Area_Impulse,request.override,request.falloff,request.filter,request.falloff_range,request.noise)
+        area:=sim.Area{bounds=volume.bounds(place.area,place.pose,place.outline),center=place.pose.position,weight=weight,user=&place}
+        _,ok=sim.world_apply_area(&s.state.world,area,force,radial,request.kind==.Area_Impulse,request.override,request.filter)
     }
     if !ok {area_problem(s,request)}
     return true
@@ -1841,7 +1841,7 @@ body_own :: proc(s:^Sync,e:core.Entity,l:^Link) -> ^Link {
 // A force or impulse over a volume that the simulation refused.
 @(private)
 area_problem :: proc(s:^Sync,request:Body_Request) {
-    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, its blend, its strength or its direction is not finite, its falloff is not a Radial_Falloff, or its noise scale is negative; send apply_area a volume of volume.box, volume.sphere, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size, finite values and a falloff and noise of physics",request.kind)
+    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, or its blend, its strength or its direction is not finite; send apply_area a volume of volume.box, volume.sphere, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size and finite values",request.kind)
 }
 
 // Brings back into the rows what the step left: the pose, the Motion and the state of the bodies it moved or

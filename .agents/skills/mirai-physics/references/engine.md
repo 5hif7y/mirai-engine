@@ -86,7 +86,8 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
 - Static colliders without a `Rigid_Body` attach as shapes on the world static body (`body_of` is
   none; kinematic moves/manipulations/joints promote them to an owned static body).
 - `Physics_Settings` fixes capacities at world creation (`hulls`, `meshes`, `heightfields`,
-  `events`, `breakables`/`pieces`/`bonds`). `Physics_State` is a shared storage with
+  `events`, `breakables`/`pieces`/`bonds`; `hulls` left at zero are 256 plus one per piece).
+  `Physics_State` is a shared storage with
   `physics_state_{copy,copy_kept,swap,free,diff,reset}`. Links hold only solver handles (sync reads
   row stamps and calls setters only on diff, so restored rows are no-ops); active holds live in an
   entity-indexed map walked directly by the step. `Collider_Meshes` caches XXH3-hashed mesh data
@@ -179,7 +180,7 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
 `Locomotion_State`), in three tiers by nature, not by genre:
 - **Tier 1 (`locomotion.odin`):** `Walk` (ground/air drive, sprint: `sprint_default` / 60 deg
   forward cone of `move_forward`, the share an ability's `Move_Forward` condition reads /
-  `backward_slowdown`, coyote-time jump to the apex `jump_height` held, whose
+  `backward_slowdown`, coyote-time and buffered jump to the apex `jump_height` held, whose
   launch `walk_jump_speed` solves `h=v*r+v^2/(2g)` for the rise hold `jump_rise`, crouch), `Fly`,
   `Swim`, each with its `turn_speed` toward the look; speed/gravity scales, layered moves and the
   geometric queries `ledge_find` (a ledge to climb) and `ledge_ahead` (ground falling away ahead).

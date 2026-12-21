@@ -150,7 +150,7 @@ world_state_fits :: proc(dst,src:^World) -> bool {
     for a,i in state_arrays(src) {
         if int(a.high)>len(to[i].bytes)/a.info.size {return false}
     }
-    if int(src.piece_hull_high)>len(dst.piece_hulls) {return false}
+    if int(src.piece_hull_high)>len(dst.piece_hulls) || int(src.hull_high)>len(dst.hulls) {return false}
     for &tree,i in src.trees {
         if int(tree.node_high)>len(dst.trees[i].nodes) {return false}
     }
@@ -194,6 +194,7 @@ world_kept_init :: proc(w,src:^World,allocator:mem.Allocator) -> bool {
     d.breakable_capacity=kept_room(used[.Breakables],d.breakable_capacity)
     d.piece_capacity=kept_room(used[.Pieces],d.piece_capacity)
     d.bond_capacity=kept_room(used[.Bonds],d.bond_capacity)
+    d.hull_capacity=kept_room(src.hull_high,d.hull_capacity)
     d.event_capacity,d.static_change_capacity=0,0
     if !world_make(w,d,true) {return false}
     if (src.breaking.made && !breakables_make(w)) || (src.rippled && !ripples_room(w)) {
@@ -254,7 +255,8 @@ world_kept_fit :: proc(w,src:^World) -> bool {
     ok:=grown(&w.bodies,slots[.Bodies],a) && grown(&w.islands,slots[.Islands],a) && grown(&w.shapes,slots[.Shapes],a) &&
         grown(&w.contacts,slots[.Contacts],a) && grown(&w.blocks,slots[.Blocks],a) &&
         grown(&w.joints,slots[.Joints],a) && grown(&w.joint_axes,slots[.Joints],a) && grown(&w.tire_joints,slots[.Tire_Joints],a) &&
-        grown(&w.characters,slots[.Characters],a) && grown(&w.fluids,slots[.Fluids],a) && grown(&w.fluid_paths,slots[.Fluids],a)
+        grown(&w.characters,slots[.Characters],a) && grown(&w.fluids,slots[.Fluids],a) && grown(&w.fluid_paths,slots[.Fluids],a) &&
+        (int(src.hull_high)<=len(w.hulls) || grown(&w.hulls,kept_room(src.hull_high,d.hull_capacity),a))
     if ok && w.fluid_ripples!=nil {ok=grown(&w.fluid_ripples,slots[.Fluids],a) && grown(&w.ripple_kernels,slots[.Fluids],a)}
     if ok && w.breaking.made {
         ok=grown(&w.breakables,slots[.Breakables],a) && grown(&w.pieces,slots[.Pieces],a) && grown(&w.bonds,slots[.Bonds],a) &&

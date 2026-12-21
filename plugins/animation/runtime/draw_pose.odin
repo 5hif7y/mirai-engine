@@ -33,7 +33,6 @@ animation_draw_poses :: proc(
 ) {
     if draws==nil || poses==nil {return}
     if poses.allocator.procedure!=nil {context.allocator=poses.allocator}
-    core.entity_map_clear(&draws.roots)
     core.entity_map_clear(&poses.draw_rigs)
     if playback.ptr==nil {return}
     if time.playing {

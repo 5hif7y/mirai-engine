@@ -112,6 +112,7 @@ slide_step :: proc(
             speed:=linalg.length(current)
             walks_now:=loco.mode==MODE_WALKING || loco.mode==MODE_CROUCHING || loco.mode==MODE_FALLING
             if !walks_now || !crouches || !ground.standing || s.cooldown>0 || loco.crouch_lock && crouch_down {continue}
+            if loco.jump_buffer>0 {continue} // its walk jumps on landing
             landing:=false
             if speed>=slide.land_speed && (s.buffer>0 || !walk.crouch_toggle && crouch_down) {
                 for change in events.items {

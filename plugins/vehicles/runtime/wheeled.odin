@@ -53,7 +53,7 @@ WHEELED_VEHICLE_DEFAULT :: Wheeled_Vehicle{
     max_ground_angle=1.05,
 }
 
-@(component,replicated,description="A wheel mounted under a Wheeled_Vehicle at its local Transform position (+Y up, +X axle, -Z forward).")
+@(component,replicated,description="A wheel mounted under a Wheeled_Vehicle at its local Transform position (+Y up, +X axle, -Z forward), drawn on its suspension, steered and rolling with what hangs from it.")
 Wheel :: struct {
     radius:f32 `mirai:"min=0.01,unit=m"`,
     half_width:f32 `mirai:"min=0,unit=m"`,
@@ -126,7 +126,6 @@ Wheel_State :: struct {
     saturated:bool `mirai:"transient,readonly"`,
     suspension_length:f32 `mirai:"transient,readonly,unit=m"`,
     steer_angle:f32 `mirai:"transient,readonly,angle"`,
-    spin_angle:f32 `mirai:"transient,readonly,angle"`,
     normal_force:f32 `mirai:"transient,readonly,unit=N"`,
     lateral_force:f32 `mirai:"transient,readonly,unit=N"`,
     rolling_force:f32 `mirai:"transient,readonly,unit=N"`,
@@ -177,11 +176,46 @@ wheel_contact_radius :: proc "contextless" (radius,half_width:f32,normal,axle:[3
     return radius*sa+half_width*ca
 }
 
-// Writes Move_Input for each seated Wheeled_Vehicle from VEHICLE_CONTEXT actions.
+// The span of the wheels of a car along its Z (m), when its Wheeled_Vehicle does not give it.
+@(private)
+wheelbase_of :: proc "contextless" (vehicle:Wheeled_Vehicle,min_z,max_z:f32) -> f32 {
+    if vehicle.wheelbase>0 {return vehicle.wheelbase}
+    span:=max_z-min_z
+    return span if span>=1e-3 else 2.5
+}
+
+// The length of a suspension from its mount in the world to a wheel that rests at point.
+@(private)
+wheel_length :: proc "contextless" (mount,up,axle,point,normal:[3]f32,wheel:Wheel) -> f32 {
+    cosine:=max(linalg.dot(up,normal),WHEEL_MIN_COSINE)
+    return clamp((linalg.dot(mount-point,normal)-wheel_contact_radius(wheel.radius,wheel.half_width,normal,axle))/cosine,0,wheel.max_length)
+}
+
+// The input context of the actions of a car, which bind the controls of VEHICLE_CONTEXT otherwise: the
+// Mount at its wheel puts the seat of its rider in it.
+@(name="car") CAR_CONTEXT : inp.Input_Context : 9
+
+// What a seat drives a Wheeled_Vehicle with, in CAR_CONTEXT.
+@(actions)
+Wheeled_Action :: enum u8 {Drive,Turn,Handbrake}
+
+// Drive accelerates forward, and backward it brakes and then reverses.
+wheeled_action_defaults :: proc "contextless" () -> [Wheeled_Action]inp.Action_Bindings {
+    defaults:=[Wheeled_Action]inp.Action_Bindings{
+        .Drive=inp.axis(.S,.W,.Right_Trigger),
+        .Turn=inp.axis(.A,.D,.Left_X),
+        .Handbrake=inp.button(.Space,.South),
+    }
+    defaults[.Drive].bindings[2]=inp.binding_gamepad_axis(.Left_Trigger,-1)
+    for &action in defaults {action.input_context=CAR_CONTEXT}
+    return defaults
+}
+
+// Writes Move_Input for each seated Wheeled_Vehicle from CAR_CONTEXT actions.
 @(step="fixed",stage="input",after="camera_drive")
 wheeled_vehicles_input :: proc(
     wheeled:core.Owned(Wheeled_Vehicle,.Read),moves:^core.Table(inp.Move_Input),
-    actions:inp.Input_Of(Vehicle_Action),
+    actions:inp.Input_Of(Wheeled_Action),
 ) {
     cars:=core.rows(wheeled)
     for e,_ in core.each(&cars) {
@@ -189,7 +223,7 @@ wheeled_vehicles_input :: proc(
         if seat==core.NONE {continue}
         move:=core.edit(moves,e)
         if move==nil || move.frame!=.Body {continue}
-        move.move={inp.seat_value(actions,seat,.Steer),inp.seat_value(actions,seat,.Rise),-inp.seat_value(actions,seat,.Throttle)}
+        move.move={inp.seat_value(actions,seat,.Turn),1 if inp.seat_down(actions,seat,.Handbrake) else 0,-inp.seat_value(actions,seat,.Drive)}
     }
 }
 
@@ -284,11 +318,7 @@ wheeled_vehicles_simulate :: proc(
         body,_:=phys.body_info(phys_ref,st.chassis_body)
         fwd:=mm.quat_forward(body.pose.rotation)
         forward_speed:=linalg.dot(body.linear,fwd)
-        st.wheelbase=vehicle.wheelbase
-        if !(st.wheelbase>0) {
-            st.wheelbase=st.min_z<st.max_z?st.max_z-st.min_z:0
-            if st.wheelbase<1e-3 {st.wheelbase=2.5}
-        }
+        st.wheelbase=wheelbase_of(vehicle,st.min_z,st.max_z)
         move,_:=core.get(view.moves,e)
         asked:=move_controls(move,body.pose.rotation)
         req_throttle:f32
@@ -350,7 +380,6 @@ wheeled_vehicles_simulate :: proc(
         world_wheel_q:=body.pose.rotation*local_wheel_q
         up:=mm.quat_rotate(world_wheel_q,{0,1,0})
         axle:=mm.quat_rotate(world_wheel_q,{1,0,0})
-        wheel_fwd:=mm.quat_forward(world_wheel_q)
         mount_world:=body.pose.position+mm.quat_rotate(body.pose.rotation,mount_pos)
 
         ts,joint_valid:=phys.tire_joint_state(phys_ref,ws.tire_joint)
@@ -361,7 +390,7 @@ wheeled_vehicles_simulate :: proc(
             ws.saturated=ts.saturated
         } else if ws.tire_joint!={} {
             phys.tire_joint_destroy(physics,ws.tire_joint)
-            ws^={suspension_length=wheel.max_length,spin_angle=ws.spin_angle}
+            ws^={suspension_length=wheel.max_length}
             joint_valid=false
         }
         tuning_stamp:=core.stamp(wheels,row)
@@ -378,9 +407,6 @@ wheeled_vehicles_simulate :: proc(
         hit,hit_ok:=wheel_query_ground(phys_ref,chassis,chassis_body,mount_world,world_wheel_q,up,wheel,vehicle.max_ground_angle)
         ws.steer_angle=steer_angle
         if hit_ok {
-            contact_r:=wheel_contact_radius(wheel.radius,wheel.half_width,hit.normal,axle)
-            cosine:=max(linalg.dot(up,hit.normal),WHEEL_MIN_COSINE)
-            geom_length:=clamp((linalg.dot(mount_world-hit.point,hit.normal)-contact_r)/cosine,0,wheel.max_length)
             if !joint_valid {
                 desc:=wheel_tire_desc(wheel,hit.body,chassis_body,phys.body_world_to_local(phys_ref,hit.body,hit.point),hit.normal,mount_pos,local_wheel_q)
                 ws.tire_joint=phys.tire_joint_create(physics,desc)
@@ -397,21 +423,16 @@ wheeled_vehicles_simulate :: proc(
             }
             ws.grounded=ws.tire_joint!={}
             ws.ground_body=hit.body
-            ws.suspension_length=geom_length
+            ws.suspension_length=wheel_length(mount_world,up,axle,hit.point,hit.normal,wheel)
             ws.contact_point=hit.point
             ws.contact_normal=hit.normal
             if ws.grounded {
                 vs.grounded_wheels+=1
                 vs.roll_up+=hit.normal
-                // Advance visual wheel spin from hub longitudinal velocity.
-                center:=body.pose.position+mm.quat_rotate(body.pose.rotation,body.center)
-                hub_vel:=body.linear+linalg.cross(body.angular,mount_world-center)
-                roll_speed:=linalg.dot(hub_vel,wheel_fwd)
-                ws.spin_angle=mm.angle_wrap(ws.spin_angle+roll_speed/max(wheel.radius,0.05)*dt)
             }
         } else {
             phys.tire_joint_destroy(physics,ws.tire_joint)
-            ws^={suspension_length=wheel.max_length,spin_angle=ws.spin_angle,steer_angle=steer_angle}
+            ws^={suspension_length=wheel.max_length,steer_angle=steer_angle}
         }
     }
 

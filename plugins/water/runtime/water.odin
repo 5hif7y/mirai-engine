@@ -41,7 +41,7 @@ Water :: struct {
     material:base.Asset_Id,                          // of its surface and its solid; zero: a glass of water with the program of Water_Settings and the values below
     attenuation_color:[3]f32 `mirai:"color"`,        // what the water leaves of white light that crosses attenuation_distance of it
     attenuation_distance:f32 `mirai:"min=0,unit=m"`,
-    scatter_color:[3]f32 `mirai:"color"`,            // of what it stops, the share it scatters towards the eye
+    scatter_color:[3]f32 `mirai:"color"`,            // of what it stops, the share it scatters towards the eye; under opacity, the color of its surface too
     opacity:f32 `mirai:"min=0,max=1"`,               // hides what lies behind the surface without darkening underwater diving (0: clear transmission, <1 keeps dry-box glass cuts, 1: opaque surface)
     roughness:f32 `mirai:"min=0,max=1"`,             // surface roughness of the water (0: default 0.02 smooth water; higher values give a softer, stylized satin sheen)
     caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun
@@ -347,11 +347,7 @@ surface_tint_for :: proc "contextless" (look:Water) -> (transmission,roughness:f
     opacity:=clamp(look.opacity,0,1)
     transmission=1-opacity
     roughness=look.roughness>0?clamp(look.roughness,0.02,1):0.02
-    if opacity>0 {
-        tint=look.atlas_color!={}?look.atlas_color*0.35:look.scatter_color*0.06
-    } else {
-        tint={1,1,1}
-    }
+    tint=opacity>0?look.scatter_color*0.06:{1,1,1}
     return
 }
 

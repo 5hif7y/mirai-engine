@@ -39,7 +39,8 @@ RWTexture2D<float2> motion_out : register(MIRAI_REGISTER(u, SLOT_MOTION), space0
 #include "compose.slang"
 
 bool visibility_scatter() {
-    // Every bin must invalidate non-scattering pixels in a shared diffusion target.
+    // vis_bin.comp marks every pixel off the subsurface for the lit bins. The
+    // others mark their own too: a view with one bin skips that pass.
     return !MIRAI_VIS_LIT && params.scatter != 0u;
 }
 

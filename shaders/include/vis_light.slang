@@ -72,6 +72,44 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
     return 1.0 - float(occlusion) * dist_fade * CONTACT_SHADOW_STRENGTH;
 }
 
+// The lights that reach the point, each by itself: those of the nodes from `at`
+// to `end`, then those of the list of its cell. Both trees are in preorder,
+// those with shadows first: a group out of reach is skipped whole and none is
+// held, so no thread keeps a stack (light_walk). `split`: the first node of the
+// lights without shadows. `part`: what of the light of the others gets there.
+// Every light goes through one call, as each is a copy of all the lobes, and
+// the lanes look for their next light together before they take it.
+float3 lights_each(Shading s, uint at, uint end, uint split, float part, uint list) {
+    uint count = list > LIGHT_GRID_LIST_WALK ? light_grid_word(list) : 0u;
+    float3 result = float3(0.0);
+    [loop]
+    while (true) {
+        uint light = INVALID;
+        float share = 1.0;
+        [loop]
+        while (MIRAI_VIS_LISTED && light == INVALID && at < end) {
+            Light_Node node = light_nodes[at];
+            float distance_squared;
+            if (!node_reaches(node, s.position, s.normal, distance_squared)) {
+                at += 2u * max(node.flags >> LIGHT_NODE_COUNT_SHIFT, 1u) - 1u;
+                continue;
+            }
+            if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
+                light = node.child;
+                if (at < split) share = part;
+            }
+            at++;
+        }
+        if (light == INVALID) {
+            if (count == 0u) break;
+            light = light_grid_word(list + count);
+            count--;
+        }
+        result += lamp_lighting(lights[light], s, LIGHT_SHARE_ALL) * share;
+    }
+    return result;
+}
+
 float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Points points,
                   bool scatter, out float3 lambert, out float visible) {
     visible = 0.0;
@@ -136,6 +174,9 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
         grid_lights(pixel.position) : LIGHT_GRID_LIST_EMPTY;
     bool listed = list != LIGHT_GRID_LIST_EMPTY || frame.dynamic_lights.x != 0u;
     bool sampled = !MIRAI_VIS_UNSAMPLED && part > 0.0 && open > 0.0;
+    uint split = frame.shadowless_lights != 0u ? frame.shadowless_lights : frame.light_nodes;
+    // A cell without room has no list: its lights come from their tree.
+    bool crowded = list == LIGHT_GRID_LIST_WALK;
     if (!MIRAI_NO_LOCAL_LIGHTS && (sampled || listed)) {
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.
@@ -150,15 +191,23 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
             if (sampled) {
                 // A filtered point supplies only visibility. The cosine, lobe
                 // and terminator are those of this pixel, including custom graphs.
-                if (frame.light_cells.w != 0u)
-                    local = local_lighting_of(lit, open, 0u, LIGHT_SHARE_ALL);
 #ifdef MIRAI_HOOK_LIGHTS
-                local += direct_lighting(lit, view_bias(pixel.distance), 0u, LIGHTS_EXTENSION,
-                                         float2(-1.0, 0.0), pixel_rest(p, depth));
+                local = direct_lighting(lit, view_bias(pixel.distance), 0u, LIGHTS_EXTENSION,
+                                        float2(-1.0, 0.0), pixel_rest(p, depth)) * part;
 #endif
-                local *= part;
             }
-            if (listed) local += grid_lights_lighting(lit, known, list);
+            // The walk of the lights with shadows, then of a cell without a list.
+            [loop]
+            for (uint tree = 0u; !MIRAI_VIS_LISTED && tree < 2u; tree++) {
+                bool shadowed = tree == 0u;
+                if (shadowed ? !sampled || frame.light_cells.w == 0u : !crowded) continue;
+                uint root = shadowed ? 0u : split;
+                float total = shadowed ? open
+                    : max(known, 0.0) + lights_estimate(lit.position, lit.normal, root);
+                local += local_lighting_of(lit, total, root, LIGHT_SHARE_ALL) * (shadowed ? part : 1.0);
+            }
+            local += lights_each(lit, sampled ? 0u : split, crowded ? frame.light_nodes : split, split, part, list);
+            if (!MIRAI_VIS_DIRECTIONAL) local += dynamic_lights_lighting(lit, LIGHT_SHARE_ALL);
             if (reflector) {
                 lambert += local;
                 continue;

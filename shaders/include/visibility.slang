@@ -21,17 +21,31 @@ struct Visible_Cluster {
     float along;
 };
 
-// Program id, corner inputs and override word offset.
+// Program id (below POINTS_PROGRAM_CAPACITY, 10 bits), the class of the layers of
+// the row, corner inputs and override word offset. Bits 12 to 15 are free.
+static const uint VISIBLE_LAYERS_SHIFT = 10u;
 static const uint VISIBLE_TANGENTS = 1u << 16u;
 static const uint VISIBLE_TWO_SIDED = 1u << 17u;
 static const uint VISIBLE_OVERRIDE_SHIFT = 18u;
+// Which row shader takes a row: VISIBLE_LAYERS_NONE of its layers (unlit has
+// none), the coat and stylized ones alone, or all of them.
+#define VISIBLE_LAYERS_NONE 0u
+#define VISIBLE_LAYERS_SIMPLE 1u
+#define VISIBLE_LAYERS_FULL 2u
+uint visible_layers_of(uint layers) {
+    layers &= ~MATERIAL_LAYER_UNLIT;
+    if (layers == 0u) return VISIBLE_LAYERS_NONE;
+    return (layers & ~(MATERIAL_LAYER_COAT | MATERIAL_LAYER_STYLIZED)) != 0u ? VISIBLE_LAYERS_FULL : VISIBLE_LAYERS_SIMPLE;
+}
+// The class goes with every program: its row shades what is pending or faded.
 uint visible_program_word(uint program, Material m, uint block, uint given) {
     uint offset = given == 0u ? 0u : given - block;
-    return program
+    return program | (visible_layers_of(m.layers) << VISIBLE_LAYERS_SHIFT)
         | (material_tangents(m) ? VISIBLE_TANGENTS : 0u)
         | (m.two_sided != 0u ? VISIBLE_TWO_SIDED : 0u) | (offset << VISIBLE_OVERRIDE_SHIFT);
 }
-uint visible_program_id(uint word) { return word & (VISIBLE_TANGENTS - 1u); }
+uint visible_program_id(uint word) { return word & ((1u << VISIBLE_LAYERS_SHIFT) - 1u); }
+uint visible_layers(uint word) { return (word >> VISIBLE_LAYERS_SHIFT) & 3u; }
 
 // Where the streams of a visible cluster start in the vertex pool.
 Cluster_Block visible_block(Mesh mesh, Cluster c, Visible_Cluster v) {

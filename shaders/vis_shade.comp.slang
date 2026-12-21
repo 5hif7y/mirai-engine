@@ -19,11 +19,14 @@
 #define MIRAI_TEXTURE_FEEDBACK
 #define MATERIAL_GRADIENTS
 #define MIRAI_BATCHES
-// Unsampled bins may still read the sun and temporal marks.
-#define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
+// The local lights of a bin (render.Visibility_Lights). Directional: none, or
+// with listed the few lamps of a scene without shadowed ones. Listed: each that
+// reaches the pixel by itself. Neither: the walk of the tree, whose held groups
+// (light_walk) cost every thread their private memory.
+// Directional bins may still read the sun and temporal marks of the points.
+#define MIRAI_VIS_UNSAMPLED MIRAI_VIS_DIRECTIONAL
 #define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
-#define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
-// With no tree walk the third bit skips sun shadows. Otherwise it skips shapes.
+// In directional bins the third bit skips sun shadows. In the others it skips shapes.
 #define MIRAI_VIS_UNSHADOWED (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LIGHT_FAST)
 #define MIRAI_LIGHTS_UNSHAPED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LIGHT_FAST)
 #include "raster.slang"

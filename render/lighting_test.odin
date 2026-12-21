@@ -1,5 +1,7 @@
 package mirai_render
 
+import "core:strconv"
+import "core:strings"
 import "core:testing"
 import "mirai:rhi"
 
@@ -46,6 +48,33 @@ lighting_visibility_reads_the_scene_and_writes_requested_attributes :: proc(t: ^
 		testing.expect(t, SLOT_PASS9 in reads && SLOT_MOTION in writes && SLOT_BLAS_NODES in writes)
 		testing.expectf(t, SLOT_DIRECT_BLOCKERS in reads && SLOT_GLASS_DEPTH in reads, "%s reads both contact pairs", code.name)
 		testing.expectf(t, SLOT_PASS7 in reads && SLOT_PASS8 in reads, "%s reads light points and the sun atlas", code.name)
+	}
+}
+
+// The cull leaves the class of the layers of a row between its program and the
+// bits of its inputs (visible_program_word), and the bins read it per pixel.
+@(test)
+visible_program_word_keeps_its_fields_apart :: proc(t: ^testing.T) {
+	source := string(#load("../shaders/include/visibility.slang"))
+	number :: proc(t: ^testing.T, source, name: string) -> uint {
+		at := strings.index(source, name)
+		if !testing.expectf(t, at >= 0, "%s is gone", name) {return 0}
+		rest := source[at + len(name):]
+		end := strings.index_byte(rest, 'u')
+		value, ok := strconv.parse_uint(rest[:max(end, 0)], 10)
+		testing.expectf(t, ok, "%s: %q", name, rest[:max(end, 0)])
+		return value
+	}
+	layers := number(t, source, "VISIBLE_LAYERS_SHIFT = ")
+	tangents := number(t, source, "VISIBLE_TANGENTS = 1u << ")
+	two_sided := number(t, source, "VISIBLE_TWO_SIDED = 1u << ")
+	override := number(t, source, "VISIBLE_OVERRIDE_SHIFT = ")
+	testing.expect(t, uint(1) << layers >= POINTS_PROGRAM_CAPACITY, "every program id fits under the class")
+	testing.expect(t, layers + 2 <= tangents && tangents < two_sided && two_sided < override)
+	// The CPU gives the row bins in the order of the classes: none, simple, full.
+	for name, class in ([3]string{"NONE", "SIMPLE", "FULL"}) {
+		define := strings.concatenate({"#define VISIBLE_LAYERS_", name, " "}, context.temp_allocator)
+		testing.expect_value(t, number(t, source, define), uint(class))
 	}
 }
 
@@ -252,14 +281,18 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	modes = visibility_modes(&p)
 	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 1, 0))
 	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 3, 0))
-	testing.expect(t, VIS_SHADE_COMP_LISTED not_in visibility_flags(&p, &modes, 3, 1))
+	testing.expect(t, visibility_flags(&p, &modes, 3, 1) & {VIS_SHADE_COMP_LISTED, VIS_SHADE_COMP_DIRECTIONAL} ==
+	                  {VIS_SHADE_COMP_LISTED}, "a nested view takes each light by itself, sampled ones included")
 	p.camera.projection = .Orthographic
 	testing.expect(t, visibility_modes(&p).unsampled == {})
 	p.camera.projection = .Perspective
 	r.frame_layout.light_hooks = true
 	modes = visibility_modes(&p)
-	testing.expect(t, modes.unsampled == {})
-	testing.expect(t, VIS_SHADE_COMP_UNSHADOWED not_in visibility_flags(&p, &modes, 3, 0))
+	testing.expect(t, modes.unsampled == {} && modes.classes == 2)
+	// The directional class reads the bit as a sun without shadows.
+	testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in visibility_flags(&p, &modes, 3, 0, .None), !sun_maps_needed(r))
+	testing.expect(t, VIS_SHADE_COMP_UNSHADOWED not_in visibility_flags(&p, &modes, 3, 0, .Each),
+	               "a light of an extension may have any shape")
 	r.frame_layout.light_hooks, p.maps = false, false
 	testing.expect(t, visibility_modes(&p).unsampled == {})
 
@@ -295,6 +328,7 @@ visibility_light_shapes_are_independent_of_list_overflow :: proc(t: ^testing.T) 
 	r := new(Renderer)
 	defer free(r)
 	defer delete(r.scene.lights)
+	defer delete(r.scene.light_tree)
 	p := Pass{r = r}
 	p.frame.shadowless_lights = 1
 	r.scene.sun.enabled = true
@@ -316,12 +350,14 @@ visibility_light_shapes_are_independent_of_list_overflow :: proc(t: ^testing.T) 
 		if c.projected {last.size.w = transmute(f32)GPU_LIGHT_TEXTURE}
 		r.scene.light_grid = light_grid_place(r.scene.lights[:], shadows = false)
 		p.frame.light_nodes = 2 * u32(c.count)
+		lighting_test_trees(&r.scene.light_tree, 0, c.count)
 		testing.expect_value(t, r.scene.light_grid.shaped, c.shaped)
 		for maps in ([2]bool{false, true}) {
 			r.settings.sun_shadows, p.maps, p.direct_points = maps, maps, maps
 			modes := visibility_modes(&p)
 			flags := visibility_flags(&p, &modes, 0, 0)
-			testing.expect(t, VIS_SHADE_COMP_LISTED in flags)
+			testing.expect_value(t, modes.classes, 1)
+			testing.expect_value(t, VIS_SHADE_COMP_LISTED in flags, c.count <= VISIBILITY_LIGHTS_FEW)
 			testing.expect_value(t, VIS_SHADE_COMP_DIRECTIONAL in flags, c.compact)
 			fast := !maps if c.compact else !c.shaped
 			testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in flags, fast)
@@ -331,6 +367,119 @@ visibility_light_shapes_are_independent_of_list_overflow :: proc(t: ^testing.T) 
 			}
 		}
 	}
+}
+
+// The roots of a tree of `shadowed` lights and of one of `alone` without
+// shadows, with the nodes between them that lead from one to the other.
+@(private = "file")
+lighting_test_trees :: proc(nodes: ^[dynamic]Gpu_Light_Node, shadowed, alone: int) {
+	clear(nodes)
+	for count, tree in ([2]int{shadowed, alone}) {
+		if count == 0 {
+			if tree == 0 {append(nodes, LIGHT_NODE_NONE)}
+			continue
+		}
+		root := u32(len(nodes))
+		for i in 0 ..< count - 1 {
+			append(nodes, Gpu_Light_Node{child = root + 2 * u32(i) + 2, flags = u32(count - i) << GPU_LIGHT_NODE_COUNT_SHIFT},
+			       Gpu_Light_Node{flags = GPU_LIGHT_NODE_LEAF | 1 << GPU_LIGHT_NODE_COUNT_SHIFT})
+		}
+		append(nodes, Gpu_Light_Node{flags = GPU_LIGHT_NODE_LEAF | 1 << GPU_LIGHT_NODE_COUNT_SHIFT})
+	}
+}
+
+// A shadowed light in view splits the tiles, so that only those it reaches
+// leave the directional shader, and only a crowd of lights walks their tree.
+@(test)
+visibility_tiles_split_by_the_local_lights_they_take :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	defer delete(r.scene.light_tree)
+	r.points.programs = 3
+	r.scene.sun.enabled, r.settings.sun_shadows = true, true
+	p := Pass{r = r, maps = true, direct_points = true}
+	p.unjittered = 1
+	mask := rhi.Shader_Constants{VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_LISTED}
+	none, each := rhi.Shader_Constants{VIS_SHADE_COMP_DIRECTIONAL}, rhi.Shader_Constants{VIS_SHADE_COMP_LISTED}
+	Case :: struct {shadowed, alone: int, dynamic_lights, debug, classes: u32, sole: rhi.Shader_Constants}
+	few :: VISIBILITY_LIGHTS_FEW
+	for c in ([]Case{
+		{1, 0, 0, 0, 2, {}},
+		{few, few, 0, 0, 2, {}},
+		{few + 1, 0, 0, 0, 3, {}},
+		{1, few + 1, 0, 0, 3, {}},
+		{1, 0, 1, 0, 1, each}, // Lights of the GPU may reach any tile.
+		{few + 1, 0, 1, 0, 3, {}},
+		{1, 0, 0, 1, 1, each}, // A debug view shows the points as they are.
+		{few + 1, 0, 0, 1, 1, {}},
+		{0, 1, 0, 0, 1, each},
+		{0, few + 1, 0, 0, 1, {}},
+	}) {
+		lighting_test_trees(&r.scene.light_tree, c.shadowed, c.alone)
+		p.frame.shadowless_lights = light_tree_shadowless(r.scene.light_tree[:])
+		p.frame.light_nodes = u32(len(r.scene.light_tree))
+		p.frame.dynamic_lights.x, p.frame.debug_view = c.dynamic_lights, c.debug
+		testing.expect_value(t, p.frame.shadowless_lights != 0, c.alone != 0)
+		modes := visibility_modes(&p)
+		testing.expectf(t, modes.classes == c.classes, "%v split into %d classes", c, modes.classes)
+		if modes.classes == 1 {
+			testing.expectf(t, visibility_flags(&p, &modes, 0, 0) & mask == c.sole, "%v", c)
+			continue
+		}
+		// The split needs the bins, and their buffers, even where one row shader draws every pixel.
+		testing.expect_value(t, modes.count, 3)
+		testing.expect(t, visibility_binned(&p))
+		for view in u32(0) ..= 1 {
+			testing.expect(t, visibility_flags(&p, &modes, 0, view, .None) & mask == none)
+			testing.expect(t, visibility_flags(&p, &modes, 0, view, .Each) & mask == each)
+			testing.expect(t, visibility_flags(&p, &modes, 0, view, .Walked) & mask == {})
+		}
+		// Only a light needs the shapes, only the sun its shadows.
+		testing.expect(t, VIS_SHADE_COMP_UNSHADOWED not_in visibility_flags(&p, &modes, 0, 0, .None))
+		testing.expect(t, VIS_SHADE_COMP_UNSHADOWED in visibility_flags(&p, &modes, 0, 0, .Each))
+		// Normals before the points of the direct light light nothing.
+		testing.expect_value(t, visibility_modes(&p, lighting = false).classes, 1)
+	}
+	// No shadowed light in view: one shader, as before any point is taken.
+	lighting_test_trees(&r.scene.light_tree, 0, 0)
+	p.frame = {}
+	modes := visibility_modes(&p)
+	testing.expect(t, modes.classes == 1 && modes.count == 0 && !visibility_binned(&p))
+	testing.expect(t, visibility_flags(&p, &modes, 0, 0) & mask == none)
+}
+
+// One subsurface in a cinematic shot leaves every other bin its lit shader:
+// the bins mark what does not scatter. Without bins the only shader does.
+@(test)
+visibility_only_scattering_bins_lose_the_lit_shader :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	p := Pass{r = r, surface_needs = {.Subsurface}}
+	modes := Visibility_Modes{programs = 3, count = 5, classes = 1, lit = true}
+	modes.layers[1], modes.layers[2] = {.Subsurface}, {.Coat}
+	modes.layers[3], modes.layers[4] = {.Coat}, {.Fuzz, .Subsurface}
+	lit :: proc(p: ^Pass, modes: ^Visibility_Modes, id: u32) -> bool {
+		return VIS_SHADE_COMP_LIT in visibility_flags(p, modes, id, 0)
+	}
+	for id in u32(0) ..< 5 {testing.expect_value(t, lit(&p, &modes, id), id != 1 && id != 4)}
+	// Outside a cinematic shot nothing spreads, whatever the materials hold.
+	p.surface_needs = {}
+	for id in u32(0) ..< 5 {testing.expect(t, lit(&p, &modes, id))}
+	p.surface_needs, modes.count = {.Subsurface}, 0
+	testing.expect(t, !lit(&p, &modes, 0))
+	// A debug view and given light keep the full outputs in every bin.
+	modes.count, modes.lit = 5, false
+	for id in u32(0) ..< 5 {testing.expect(t, !lit(&p, &modes, id))}
+	p.surface_needs = {}
+	testing.expect(t, visibility_modes(&p).lit)
+	p.frame.debug_view = 1
+	testing.expect(t, !visibility_modes(&p).lit)
+	p.frame.debug_view, p.frame.flags = 0, FRAME_FLAG_GI_GIVEN
+	testing.expect(t, !visibility_modes(&p).lit)
+	p.frame.flags, p.use_gi = 0, true
+	testing.expect(t, !visibility_modes(&p).lit)
+	p.gathered = true
+	testing.expect(t, visibility_modes(&p).lit)
 }
 
 // Both reference stages trace even when the regular stages of the frame

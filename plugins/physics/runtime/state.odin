@@ -508,7 +508,7 @@ raycast :: proc(physics:core.Ref(Physics_State),origin,direction:[3]f32,max_dist
 }
 
 // The ray against the colliders of one entity as if its body were at a pose, whatever they collide with: where
-// it was at another time, as the lag compensation of the network tells (physics_multiplayer).
+// it was at another time, as multiplayer.rewind_pose tells.
 raycast_at :: proc(physics:core.Ref(Physics_State),e:core.Entity,position:[3]f32,rotation:mm.Quat,origin,direction:[3]f32,max_distance:f32=1000) -> (hit:Hit,ok:bool) {
     translation,_:=query_prepare(physics,direction,max_distance,core.NONE,{}) or_return
     at:=sim.Transform{position,rotation}

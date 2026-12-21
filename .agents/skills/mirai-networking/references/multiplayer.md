@@ -143,9 +143,9 @@ The server judges an instant hit at the tick the shooter saw.
 
 - Weapons of [abilities](../../mirai-abilities/references/abilities.md#network) do it by themselves,
   hit zones included.
-- By hand: `Rewind` on the target, `multiplayer.rewind_tick` for the tick and `rewind_raycast` of
-  `physics_multiplayer`. **It only sees entities with `Rewind`**: cut the distance first with a ray
-  of the world, or shots cross walls
+- By hand: `Rewind` on the target, `multiplayer.rewind_tick` for the tick, `rewind_pose` for where
+  the target was and `phys.raycast_at` for a ray at that pose. **`raycast_at` sees that entity
+  alone**: cut the distance first with a ray of the world, or shots cross walls
   ([guide](../../../../docs/game/networking/lag-compensation.md)).
 - Nothing moves in the world, and a teleport is not interpolated. What the client says it saw is
   accepted within `rewind_tolerance`.

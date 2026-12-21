@@ -13,13 +13,12 @@ a tick remembers; more are reported as a problem.
 
 ## By hand, for a test that is not a weapon
 
-`rewind_raycast` tests **only the entities with `Rewind`**. Alone, it hits through walls: cast
-first a ray at the world and let what it finds limit the distance. Give players a category of their
-own ([players.md](players.md)), so that ray does not stop at where they are now.
+`multiplayer.rewind_pose` gives where a target was at a tick and `phys.raycast_at` casts a ray
+against **that entity alone**, as if it were there. Cast first a ray at the world and let what it
+finds limit the distance, or the shot crosses walls. Give players a category of their own
+([players.md](players.md)), so that ray does not stop at where they are now.
 
 ```odin
-import net_phys "plugins:physics_multiplayer/runtime"   // joins physics and multiplayer by itself
-
 // The nearest player along a line, no farther than the first wall, as connection saw it.
 rewound_hit :: proc(inputs:core.Ref(multiplayer.Remote_Inputs),history:^multiplayer.Rewind_History,
     physics:core.Ref(phys.Physics_State),marked:^core.Table(multiplayer.Rewind,.Read),time:core.Time,
@@ -32,7 +31,14 @@ rewound_hit :: proc(inputs:core.Ref(multiplayer.Remote_Inputs),history:^multipla
     }
     tick,seen:=multiplayer.rewind_tick(inputs,connection,time)
     if !seen {tick=f64(time.tick)}                        // no input yet: judge in the present
-    return net_phys.rewind_raycast(history,physics,marked,tick,origin,direction,reach,shooter)
+    it:=core.rows(marked)
+    for e,_ in core.each(&it) {
+        if e==shooter {continue}
+        position,rotation:=multiplayer.rewind_pose(history,e,tick) or_continue
+        found:=phys.raycast_at(physics,e,position,rotation,origin,direction,reach) or_continue
+        hit,ok,reach=found,true,found.distance
+    }
+    return
 }
 ```
 
@@ -41,9 +47,8 @@ rewound_hit :: proc(inputs:core.Ref(multiplayer.Remote_Inputs),history:^multipla
 - `rewind_tick` gives the tick, with fraction, the shooter showed the others at, never older than
   its `max_seconds` argument. The server corrects a client that claims more past than its link can
   explain.
-- Nothing in the world moves back. For another test, `multiplayer.rewind_pose(history,target,tick)`
-  gives the pose (the one before a teleport), and `phys.raycast_at` a ray against one entity as if
-  it were at a pose.
+- Nothing in the world moves back. `rewind_pose` gives the pose before a teleport, never one in
+  between.
 
 ## Pitfalls
 

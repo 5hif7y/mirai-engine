@@ -242,7 +242,9 @@ The physics facade in `tire_joints.odin` exposes contact, tuning, controls and s
 In the vehicles plugin, put `Wheeled_Vehicle` on a dynamic chassis and `Wheel` on each child
 at its suspension mount (+Y up, +X axle, -Z forward). The owner casts for ground before the
 physics step. Ground changes retain impulses. A new chassis body needs a new joint, and losing
-ownership releases the joints.
+ownership releases the joints. `wheels_draw` draws each wheel, with what hangs from it, on its
+suspension, steered and rolling, on every end: an observer finds the ground itself and steers by
+the replicated `Move_Input`. The `Transform` of a `Wheel` stays its mount.
 
 ## GJK
 

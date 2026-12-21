@@ -104,7 +104,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         inst.bounds_min.xyz -= reach;
         inst.bounds_max.xyz += reach;
     }
-    // A blended instance has nothing for the G-buffer: its own passes draw it.
+    // A blended instance has nothing for the visibility pass: its own passes draw it.
     bool blended = (inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u;
     bool visible = false;
     bool probed = !batched && params.probe == i + 1u;

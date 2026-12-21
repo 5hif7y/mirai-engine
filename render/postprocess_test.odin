@@ -98,7 +98,7 @@ postprocess_gpu_order_stage_filter_and_hdr_ldr_precision :: proc(t:^testing.T) {
         _,pass.plan=view_plan(r,0,true)
         testing.expect(t,opaque_targets_prepare(&pass) && transient_targets(&pass),r.error)
         testing.expect_value(t,pass.t.normal!=0,postprocess_reads_normal(&pass))
-        testing.expect(t,pass.t.albedo==0 && pass.t.direct_marks==0)
+        testing.expect(t,pass.t.motion==0 && pass.t.direct_marks==0)
         target:=postprocess_passes(&pass,input,after)
         testing.expect(t,rhi.frame_end(r.device,cmd),rhi.device_error(r.device))
         return target

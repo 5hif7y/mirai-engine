@@ -4,8 +4,7 @@
 // Frame graph (all GPU work, recorded every frame):
 //   upload      dirty instances/materials/lights/TLAS through the frame ring
 //   cull        compute frustum culling -> indexed indirect draws + stats
-//   gbuffer     indirect raster of the materials: base color + metallic,
-//               normal + flags, roughness + occlusion, emission, optional motion
+//   visibility  indexed raster of triangle identifiers and reversed depth
 //   lighting    sun + local lights with ray traced shadows (RIS above budget),
 //               reflected by the diffuse and GGX specular lobes of each pixel
 //   ddgi        probe batch: trace -> irradiance/distance blend -> relocate
@@ -361,7 +360,7 @@ Pipeline_Id :: enum {
 	Direct_Rays, Direct_Samples, Direct_Points,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Vis_Import, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
+	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
@@ -373,7 +372,7 @@ Pipeline_Id :: enum {
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
 	Visibility_Clip, Visibility_Two_Sided_Clip, Visibility_Tested_Clip, Visibility_Tested_Two_Sided_Clip,
-	Vis_Bin, Vis_Shade, Vis_Export,
+	Vis_Bin, Vis_Shade,
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Program, Ui_Program_World, Ui_Thumbnail, Ui_Thumbnail_World,
 	Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
@@ -418,12 +417,7 @@ PIPELINE_VARIANTS :: 64
 Frame_Targets :: struct {
 	depth:                   rhi.Texture,
 	visibility:              rhi.Texture, // R32 uint: the triangle nearest at each pixel (visibility.slang)
-	using opaque_targets: struct {
-		albedo, surface, layers, instance: rhi.Texture,
-		details:                 rhi.Texture, // roughness and ambient occlusion of the opaque surface
-		emission:                rhi.Texture,
-	},
-	rest:                    rhi.Texture, // RG32 uint: where the vertex hook moved each pixel from where it rests (gbuffer.slang), while a batch gives it values
+	rest:                    rhi.Texture, // RG32 uint: where the vertex hook moved each pixel from where it rests (rest.comp), while a batch gives it values
 	normal:                  rhi.Texture, // packed shading normal for surface or postprocess readers
 	motion:                  rhi.Texture,
 	post_hdr,post_ldr:        [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
@@ -467,7 +461,7 @@ Targets :: struct {
 	hiz:                     [2]rhi.Texture, // depth pyramids: this frame / last frame
 	hiz_levels:              u32,
 	hiz_valid:               bool, // the previous pyramid can cull occluded geometry
-	hiz_partial:             bool, // early occluders only, unavailable to a Gbuffer extension
+	hiz_partial:             bool, // early occluders only, unavailable to an extension
 	contact_scale:           u32, // the pixels across a point of contact
 	transient:               int, // 1 + the heap of Renderer.transients its transient targets are in (targets.odin); 0: none
 	ldr:                     rhi.Texture,
@@ -800,7 +794,6 @@ Renderer :: struct {
 	node_count:      int,
 	node_stages:     bit_set[Frame_Stage],
 	node_uses:       bit_set[Render_Resource],
-	early_surface:   bool, // a node consumes normals or motion before lighting
 	lit_writes:      bit_set[Render_Resource],
 	blend_reads_depth: bool, // some Blend node can draw behind a glass layer
 	blend_reads_opaque: bool, // some blend samples opaque depth while testing against the depth attachment
@@ -830,7 +823,6 @@ Renderer :: struct {
 	extension_buffers: [EXTENSION_BUFFER_CAPACITY]Extension_Buffer, // of pass_buffer, by world
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
-	extension_needs:   Surface_Needs, // of frame_gbuffer_mesh for the next frame
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
 	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
@@ -1173,7 +1165,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Vis_Shade, .Vis_Shade_Comp)
 	compute(list, r, .Vis_Shade, .Vis_Shade_Comp, constants = {VIS_SHADE_COMP_DECALS})
 	compute(list, r, .Rest, .Rest_Comp)
-	compute(list, r, .Vis_Import, .Vis_Import_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)
 	compute(list, r, .Taa, .Taa_Comp)
 	compute(list, r, .Hiz, .Hiz_Comp)
@@ -1209,10 +1200,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 			cull = .None if bin & RASTER_BIN_TWO_SIDED != 0 else .Back, name = "visibility",
 		})
 	}
-	graphics(list, r, .Vis_Export, {
-		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Export_Frag],
-		color_formats = SURFACE_FORMATS, color_count = len(SURFACE_FORMATS), name = "surface export",
-	})
 	graphics(list, r, .Nested_Prime, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],
 		color_formats = {0 = .R32_Uint}, color_count = 1, depth_format = .D32_Float,
@@ -1224,26 +1211,26 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
 	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
 	graphics(list, r, .Glass_Layer, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Layer_Frag],
+		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Layer_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer",
 	})
 	graphics(list, r, .Glass_Layer_Layers, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
+		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb, 6 = .RGBA32_Uint}, color_count = 7,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer with layers",
 	})
 	translucent := rhi.Graphics_Pipeline_Desc{
-		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
+		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
 		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm, 2 = .RG8_Unorm}, color_count = 3,
 		blend = {0 = .Multiply, 1 = .Additive, 2 = .Premultiplied},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal,
 		cull = .None, name = "translucent",
 	}
 	graphics(list, r, .Glass_Filter, translucent)
-	translucent.vertex = &r.shader_codes[.Translucent_Vert]
+	translucent.vertex = &r.shader_codes[.Cluster_Draw_Vert]
 	// The stage itself sends emission alone (the additive blends), and what
 	// lies past the layers is lit with the glass (Glass_Overflow): a program
 	// compiles no lighting for its additive blends. Overflow glass emits zero
@@ -1268,7 +1255,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	decal.color_formats[3], decal.blend[3], decal.color_count = .RGBA16_Float, .Premultiplied, 4
 	graphics(list, r, .Decal_Emissive, decal)
 	graphics(list, r, .Highlight, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_HIGHLIGHT}, fragment = &r.shader_codes[.Highlight_Frag],
+		vertex = &r.shader_codes[.Cluster_Draw_Vert], vertex_constants = {CLUSTER_DRAW_VERT_HIGHLIGHT}, fragment = &r.shader_codes[.Highlight_Frag],
 		color_formats = {0 = .RG32_Float}, color_count = 1,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "highlight mask",
@@ -2383,8 +2370,7 @@ opaque_targets_prepare :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.direct_marks)
 		t.direct_marks = 0
 	}
-	materials := p.surface_inputs || stage_asked(r, .Gbuffer)
-	if materials || p.export_normal {
+	if p.export_normal {
 		if !frame_target(r, t, &t.normal, .R32_Uint, HISTORY_USAGE, "surface normal") {return false}
 	} else if t.normal != 0 {
 		shared_target_release(r, t.normal)
@@ -2397,22 +2383,7 @@ opaque_targets_prepare :: proc(p: ^Pass) -> bool {
 		t.rest = 0
 	}
 	if .Subsurface in p.surface_needs && !subsurface_targets(r, t) {return false}
-	if !p.surface_inputs && !visibility_shade_prepare(p) {return false}
-	if !materials {
-		shared_targets_release(r, targets_frame(&t.opaque_targets))
-		return true
-	}
-	if !p.surface_inputs && t.instance != 0 {
-		shared_target_release(r, t.instance)
-		t.instance = 0
-	}
-	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
-	return frame_target(r, t, &t.albedo, .RGBA8_Srgb, attachment, "surface albedo") &&
-	       frame_target(r, t, &t.details, .RG8_Unorm, attachment, "roughness and occlusion") &&
-	       frame_target(r, t, &t.emission, .RG11B10_Float, attachment, "surface emission") &&
-	       frame_target(r, t, &t.surface, .RGBA8_Srgb, attachment, "surface reflectance") &&
-	       frame_target(r, t, &t.layers, .RGBA32_Uint, attachment, "surface layers") &&
-	       (!p.surface_inputs || frame_target(r, t, &t.instance, .R32_Uint, attachment, "instance ids"))
+	return visibility_shade_prepare(p)
 }
 
 @(private)
@@ -2421,7 +2392,7 @@ frame_target :: proc(r: ^Renderer, t: ^Targets, texture: ^rhi.Texture, format: r
 }
 
 // Where the vertex hook moved each pixel from where it rests, which the
-// resolve writes while a batch gives the hook values (gbuffer.slang).
+// resolve writes while a batch gives the hook values (rest.comp).
 @(private)
 ensure_rest_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	return target(r, nil, &t.rest, t.full_width, t.full_height, .RG32_Uint, {.Storage, .Sampled}, "rest", shared = true)
@@ -2894,7 +2865,6 @@ surface_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Surface_Needs) 
 @(private)
 view_surface_needs :: proc(p: ^Pass, f: ^Gpu_Frame) -> (needs: Surface_Needs) {
 	needs = surface_needs(&p.r.scene, f)
-	if stage_asked(p.r, .Gbuffer) {needs += p.r.extension_needs}
 	if !p.camera.cinematic || !p.r.settings.subsurface || view_inspected(p.inspection) {
 		needs -= {.Subsurface}
 	}

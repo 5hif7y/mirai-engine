@@ -100,14 +100,27 @@ read_target :: proc(t: ^testing.T, f: ^Fixture, target: rhi.Texture, $T: typeid,
 	return pixels
 }
 
+// Keep the same history and jitter when classifying the pixels of a moving viewmodel.
+@(private = "file")
+viewmodel_materials :: proc(t: ^testing.T, f: ^Fixture) -> []u32 {
+	ids := read_target(t, f, f.renderer.targets.visibility, u32, 1)
+	count: u32
+	for id in ids {if id != 0 {count = max(count, (id - 1) / CLUSTER_TRIANGLES + 1)}}
+	if count == 0 {return ids}
+	visible := make([]Gpu_Visible_Cluster, count, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(f.device, f.renderer.scene.visible_buffer, 0, visible), rhi.device_error(f.device)) {return ids}
+	for &id in ids {if id != 0 {id = visible[(id - 1) / CLUSTER_TRIANGLES].material}}
+	return ids
+}
+
 // The pixels of the weapon (red or green albedo), and the middle of its mark.
 @(private = "file")
 Weapon_Seen :: struct {pixels, marks: int, mark: Vec2, at: int}
 @(private = "file")
 weapon_seen :: proc(t: ^testing.T, f: ^Fixture) -> (seen: Weapon_Seen) {
-	albedo := read_target(t, f, f.renderer.targets.albedo, u8, 4)
+	rows := viewmodel_materials(t, f)
 	for i in 0 ..< WIDTH * HEIGHT {
-		red, green := albedo[i * 4] > 200 && albedo[i * 4 + 1] < 60, albedo[i * 4 + 1] > 200 && albedo[i * 4] < 60
+		red, green := rows[i] == 3, rows[i] == 2
 		if red || green {seen.pixels += 1}
 		if green {seen.mark += {f32(i % WIDTH) + 0.5, f32(i / WIDTH) + 0.5}; seen.marks += 1}
 	}
@@ -137,7 +150,6 @@ the_viewmodel_is_drawn_nearer_with_its_own_field_of_view :: proc(t: ^testing.T) 
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {sky = {1000, 1000, 1000}})
@@ -165,7 +177,6 @@ a_wall_as_near_as_a_character_goes_hides_none_of_the_viewmodel :: proc(t: ^testi
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})
@@ -209,7 +220,6 @@ the_body_shades_the_ground_as_without_a_viewmodel :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	// Its top 0.4 m under the eye, behind it; seen looking down.
@@ -225,11 +235,11 @@ the_body_shades_the_ground_as_without_a_viewmodel :: proc(t: ^testing.T) {
 	scene_given(r, {s.floor, body, s.bar, s.mark}, nil, sun, {})
 	draw(t, &f, down, 10)
 	with := light_of(t, &f)
-	albedo := read_target(t, &f, r.targets.albedo, u8, 4)
+	rows := viewmodel_materials(t, &f)
 	lit, shaded, apart, compared := f32(0), 0, 0, 0
 	for l in without {lit = max(lit, l)}
 	for i in 0 ..< WIDTH * HEIGHT {
-		red, green := albedo[i * 4] > 200 && albedo[i * 4 + 1] < 60, albedo[i * 4 + 1] > 200 && albedo[i * 4] < 60
+		red, green := rows[i] == 3, rows[i] == 2
 		if red || green || ground[i] == 0 {continue}
 		compared += 1
 		if without[i] < 0.5 * lit {shaded += 1}
@@ -247,7 +257,6 @@ the_motion_of_the_viewmodel_is_where_it_was_drawn :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	turned :: proc(yaw: f32) -> Camera {
@@ -372,7 +381,6 @@ the_history_of_the_view_leaves_no_trail_of_the_viewmodel :: proc(t: ^testing.T) 
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, settings) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	turned :: proc(yaw: f32) -> Camera {
@@ -399,11 +407,10 @@ the_history_of_the_view_leaves_no_trail_of_the_viewmodel :: proc(t: ^testing.T) 
 	}
 	// The pixels of the red bar, or of the green mark on it.
 	weapon_mask :: proc(t: ^testing.T, f: ^Fixture, mark := false) -> []bool {
-		albedo := read_target(t, f, f.renderer.targets.albedo, u8, 4)
+		rows := viewmodel_materials(t, f)
 		mask := make([]bool, WIDTH * HEIGHT, context.temp_allocator)
 		for &inside, i in mask {
-			red, green := albedo[i * 4], albedo[i * 4 + 1]
-			inside = green > 200 && red < 60 if mark else red > 200 && green < 60
+			inside = rows[i] == 2 if mark else rows[i] == 3
 		}
 		return mask
 	}
@@ -449,7 +456,6 @@ the_motion_of_the_viewmodel_stays_through_a_new_origin_and_a_cut :: proc(t: ^tes
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})
@@ -479,7 +485,6 @@ the_viewmodel_is_of_the_view_of_the_window_and_one_of_no_field_of_view_is_where_
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
-	fixture_reads(f.renderer, {.Albedo})
 	r := f.renderer
 	s := viewmodel_scene(r)
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})

@@ -90,20 +90,14 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 	}
 	c := Use_Check{r, pass, true, sizes}
 	check(&c, t.depth, .Depth, alias = .Opaque_Depth if t.opaque_depth == t.depth else .None)
-	check(&c, t.albedo, .Albedo)
 	check(&c, t.normal, .Normal)
-	check(&c, t.details, .Normal)
-	check(&c, t.emission, .Emission)
 	check(&c, t.motion, .Motion)
 	// The view index selects the ray of a negative depth.
 	if t.depth_copy != 0 && t.opaque_depth == t.depth_copy {
 		check(&c, t.depth_copy, .Opaque_Depth)
 		check(&c, t.views, .Opaque_Depth)
 	}
-	check(&c, t.surface, .Reflectance)
-	check(&c, t.layers, .Reflectance)
-	check(&c, t.instance, .Instance)
-	check(&c, t.rest, .Motion)
+	check(&c, t.rest, .Visibility)
 	if sizes == nil {
 		check(&c, t.aux_depth, .Depth, alias = .Opaque_Depth if t.opaque_depth == t.aux_depth else .None)
 	} else if t.opaque_depth == t.aux_depth {

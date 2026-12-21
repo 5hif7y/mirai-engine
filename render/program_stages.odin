@@ -111,17 +111,6 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 	return entry.pipeline if entry.pipeline != 0 else target^
 }
 
-// Whether the pipeline of a Surface program for the stage whose pipeline is
-// target^ is made, which it asks for as a draw does: the stage itself, which
-// a draw takes until then, is not that of the program.
-@(private)
-program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> bool {
-	if target == nil || program == 0 || program == GPU_NONE {return false}
-	program_graphics(r, target, program)
-	entry, found := program_graphics_entry(r, target, program)
-	return found && entry.pipeline != 0
-}
-
 // The pipeline of a Surface program for the stage of `spared`, a variant of
 // the stage of `base` with constants that only spare work: that of base while
 // the one of spared is made, which a frame asks for as it asks for any other
@@ -152,7 +141,6 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
-			if item.id == .Vis_Export {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
 			if code == nil {continue}
 			entry, found := program_graphics_entry(r, item.target, program.id)
@@ -374,7 +362,7 @@ pass_material_program :: proc(s: ^Stage_Pass, material: Material_Handle) -> u32 
 // The Surface programs of what the clusters of a mesh show with a material
 // (0: those of the mesh), each once and 0 for those without one, into
 // `programs`: how many there are, past its length too. A stage draws them
-// with the pipeline of each (pass_gbuffer_pipeline, Stage_Pipeline_Desc).
+// with the pipeline of each (pass_opaque_pipeline, Stage_Pipeline_Desc).
 pass_mesh_programs :: proc(s: ^Stage_Pass, mesh: Mesh_Handle, material: Material_Handle, programs: []u32) -> (count: int) {
 	add :: proc(programs: []u32, count: ^int, program: u32) {
 		for held in programs[:min(count^, len(programs))] {if held == program {return}}

@@ -2,8 +2,8 @@
 #define MATERIAL_RASTER
 #include "scene.slang"
 #include "exposure.slang"
-#define GBUFFER_NORMAL SLOT_PASS2
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS2
+#include "screen_normal.slang"
 #include "highlight.slang"
 #include <postprocess_programs.slang>
 #include "depth.slang"
@@ -19,10 +19,10 @@ float4 mirai_scene_color(Mirai_PostProcess_Context ctx, float2 uv) {
     color.rgb*=post_scale();
     return color;
 }
-// The G-buffer is at the internal resolution, whose targets a frame draws a part of.
+// The visibility pass is at the internal resolution, whose targets a frame draws a part of.
 float mirai_scene_depth(Mirai_PostProcess_Context ctx, float2 uv) {return depth_distance(opaque_depth_uv(post_depth,uv));}
 float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv) {
-    return gbuffer_normal(clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1));
+    return screen_normal(clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1));
 }
 Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx, float2 uv) {
     Mirai_Outline outline=(Mirai_Outline)0;

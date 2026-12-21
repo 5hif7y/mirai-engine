@@ -326,17 +326,29 @@ Particle_Light_Params :: struct {
 #assert(offset_of(Particle_Light_Params,emitter_first)==40)
 #assert(offset_of(Particle_Light_Params,fields)==44)
 
-Particle_Mesh_Params :: struct {
+Forward_Params :: struct {
+    light_budget:u32,
+    meter:u32,
+    pad0:u32,
+    pad1:u32,
+}
+#assert(size_of(Forward_Params)==16)
+#assert(offset_of(Forward_Params,light_budget)==0)
+#assert(offset_of(Forward_Params,meter)==4)
+#assert(offset_of(Forward_Params,pad0)==8)
+#assert(offset_of(Forward_Params,pad1)==12)
+
+Particle_Mesh_Vert_Params :: struct {
     emitter:u32,
     program:u32,
     choice:u32,
     pad1:u32,
 }
-#assert(size_of(Particle_Mesh_Params)==16)
-#assert(offset_of(Particle_Mesh_Params,emitter)==0)
-#assert(offset_of(Particle_Mesh_Params,program)==4)
-#assert(offset_of(Particle_Mesh_Params,choice)==8)
-#assert(offset_of(Particle_Mesh_Params,pad1)==12)
+#assert(size_of(Particle_Mesh_Vert_Params)==16)
+#assert(offset_of(Particle_Mesh_Vert_Params,emitter)==0)
+#assert(offset_of(Particle_Mesh_Vert_Params,program)==4)
+#assert(offset_of(Particle_Mesh_Vert_Params,choice)==8)
+#assert(offset_of(Particle_Mesh_Vert_Params,pad1)==12)
 
 Particle_Mesh_Blend_Params :: struct {
     emitter:u32,
@@ -634,7 +646,7 @@ SLOT_PARTICLE_EMIT_PARTICLE_FRAME :: 4 // ByteAddressBuffer
 SLOT_PARTICLE_EMIT_PARTICLE_QUEUE :: 5 // RWStructuredBuffer
 SLOT_PARTICLE_EMIT_PARTICLE_WORLD_BYTES :: 6 // RWByteAddressBuffer
 SLOT_PARTICLE_EMIT_G_DEPTH :: 7 // Texture2D
-SLOT_PARTICLE_EMIT_GBUFFER_NORMAL_TARGET :: 8 // Texture2D
+SLOT_PARTICLE_EMIT_SCREEN_NORMALS :: 8 // Texture2D
 SLOT_PARTICLE_EMIT_PARTICLE_DATA :: 9 // RWByteAddressBuffer
 
 // particle_finish.comp.slang
@@ -668,20 +680,30 @@ SLOT_PARTICLE_LIGHT_PARTICLE_WORLD_BYTES :: 6 // RWByteAddressBuffer
 SLOT_PARTICLE_LIGHT_VIEW_SHADOW_ATLAS :: 7 // Texture2D
 SLOT_PARTICLE_LIGHT_PARTICLE_DATA :: 9 // ByteAddressBuffer
 
+// particle_mesh.frag.slang
+SLOT_PARTICLE_MESH_FRAG_FORWARD_PARAMS :: 5 // ConstantBuffer
+particle_mesh_frag_constants_forward_params :: proc(pass:^mirai_render.Pass,value:Forward_Params) -> bool {
+    value:=value
+    return mirai_render.pass_constants(pass,SLOT_PARTICLE_MESH_FRAG_FORWARD_PARAMS,&value,size_of(value))
+}
+SLOT_PARTICLE_MESH_FRAG_LIGHT_GRID :: 7 // StructuredBuffer
+particle_mesh_frag_upload_light_grid :: proc(pass:^mirai_render.Pass,rows:[][4]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_FRAG_LIGHT_GRID,raw_data(rows),len(rows)*size_of([4]u32))}
+SLOT_PARTICLE_MESH_FRAG_VIEW_SHADOW_ATLAS :: 8 // Texture2D
+
 // particle_mesh.vert.slang
-particle_mesh_params :: proc(pass:^mirai_render.Pass,params:Particle_Mesh_Params) -> bool {
+particle_mesh_vert_params :: proc(pass:^mirai_render.Pass,params:Particle_Mesh_Vert_Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_PARTICLE_MESH_PARTICLES :: 0 // StructuredBuffer
-particle_mesh_upload_particles :: proc(pass:^mirai_render.Pass,rows:[]Particle) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_PARTICLES,raw_data(rows),len(rows)*size_of(Particle))}
-SLOT_PARTICLE_MESH_PARTICLE_EMITTERS :: 1 // StructuredBuffer
-particle_mesh_upload_particle_emitters :: proc(pass:^mirai_render.Pass,rows:[]Particle_Emitter) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_PARTICLE_EMITTERS,raw_data(rows),len(rows)*size_of(Particle_Emitter))}
-SLOT_PARTICLE_MESH_PARTICLE_LISTS :: 3 // StructuredBuffer
-particle_mesh_upload_particle_lists :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_PARTICLE_LISTS,raw_data(rows),len(rows)*size_of(u32))}
-SLOT_PARTICLE_MESH_PARTICLE_FRAME :: 4 // ByteAddressBuffer
-SLOT_PARTICLE_MESH_PARTICLE_WORLD_BYTES :: 6 // ByteAddressBuffer
-SLOT_PARTICLE_MESH_PARTICLE_DATA :: 9 // ByteAddressBuffer
+SLOT_PARTICLE_MESH_VERT_PARTICLES :: 0 // StructuredBuffer
+particle_mesh_vert_upload_particles :: proc(pass:^mirai_render.Pass,rows:[]Particle) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_VERT_PARTICLES,raw_data(rows),len(rows)*size_of(Particle))}
+SLOT_PARTICLE_MESH_VERT_PARTICLE_EMITTERS :: 1 // StructuredBuffer
+particle_mesh_vert_upload_particle_emitters :: proc(pass:^mirai_render.Pass,rows:[]Particle_Emitter) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_VERT_PARTICLE_EMITTERS,raw_data(rows),len(rows)*size_of(Particle_Emitter))}
+SLOT_PARTICLE_MESH_VERT_PARTICLE_LISTS :: 3 // StructuredBuffer
+particle_mesh_vert_upload_particle_lists :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_MESH_VERT_PARTICLE_LISTS,raw_data(rows),len(rows)*size_of(u32))}
+SLOT_PARTICLE_MESH_VERT_PARTICLE_FRAME :: 4 // ByteAddressBuffer
+SLOT_PARTICLE_MESH_VERT_PARTICLE_WORLD_BYTES :: 6 // ByteAddressBuffer
+SLOT_PARTICLE_MESH_VERT_PARTICLE_DATA :: 9 // ByteAddressBuffer
 
 // particle_mesh_blend.vert.slang
 particle_mesh_blend_params :: proc(pass:^mirai_render.Pass,params:Particle_Mesh_Blend_Params) -> bool {
@@ -743,7 +765,7 @@ SLOT_PARTICLE_SIMULATE_PARTICLE_FRAME :: 4 // ByteAddressBuffer
 SLOT_PARTICLE_SIMULATE_PARTICLE_QUEUE :: 5 // RWStructuredBuffer
 SLOT_PARTICLE_SIMULATE_PARTICLE_WORLD_BYTES :: 6 // RWByteAddressBuffer
 SLOT_PARTICLE_SIMULATE_G_DEPTH :: 7 // Texture2D
-SLOT_PARTICLE_SIMULATE_GBUFFER_NORMAL_TARGET :: 8 // Texture2D
+SLOT_PARTICLE_SIMULATE_SCREEN_NORMALS :: 8 // Texture2D
 SLOT_PARTICLE_SIMULATE_PARTICLE_DATA :: 9 // RWByteAddressBuffer
 
 // particle_sort.comp.slang

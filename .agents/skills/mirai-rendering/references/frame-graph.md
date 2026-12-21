@@ -15,17 +15,11 @@ omit or interleave stages.
 3. **visibility:** Per-round compute (`raster_lists.slang`, up to `RASTER_ROUNDS`;
    `raster_programs.comp` + indirect `raster_vertices__<Program>.comp` for vertex programs) ->
    indexed indirect `visibility.slang` (tested uses fade + [mask map](materials.md#alpha), no
-   programs). A raster extension clears the visibility ID where it wins depth. With no explicit
-   material reader, `vis_bin.comp` routes just those pixels (zero ID and positive depth) to
-   `vis_import.comp`. Empty depth belongs to the sky. Early attribute readers, requested
-   instance IDs and explicit material readers use `vis_export.frag` and import the full view.
-   Both raster paths have one layout. Albedo and reflectance use RGBA8 sRGB, normal uses
-   two signed 12-bit octahedral coordinates and a flag byte, emission uses RG11B10F at half
-   scale, roughness and occlusion use RG8, layers use RGBA32U, the ID uses R32U and motion
-   uses RG16F. Read material values through `include/gbuffer.slang`.
-   PostProcess requests a packed normal only when its shader retains the normal binding.
+   programs). An empty ID belongs to the sky. Normal readers request a packed word with two
+   signed 12-bit octahedral coordinates and a flag byte. Simulation uses the high byte for
+   roughness. A normal-only dispatch runs before lighting only for early readers.
    Shadow change marks need TAA or a temporal resolve reading the reactive mask.
-   Motion requires TAA, a declared reader, inspection or raster surface attachments.
+   RG16F motion requires TAA, a declared reader or motion inspection.
    The main depth is reversed D32. Only a simultaneous depth attachment and sample, a temporal
    sheet or a nested view can require separate storage for opaque depth.
    Ordinary opaque views bin visible pixels by program. `vis_shade.comp` reconstructs the
@@ -40,8 +34,8 @@ omit or interleave stages.
    `Simulate` and later stages read this frame's maps via `.Shadow_Atlas`). Direct visibility
    without shadow receivers or a `.Hiz` reader keeps only the early culling pyramid. Extensions
    never receive partial depth as a complete previous pyramid. Runs `Simulate` (1st window view, or
-   texture view if textures-only), `Gbuffer`, `Mask`, and [nested](views.md#nested-views)
-   visibility. [Decals](materials.md#decals) draw before shading and any material export.
+   texture view if textures-only), `Mask`, and [nested](views.md#nested-views)
+   visibility. [Decals](materials.md#decals) draw before shading.
    `rest.comp` writes swaying batch displacement (zero hook clears pixel without rebuilding
    triangle).
 5. **direct:** Build the light grid. Local shadow casters, light hooks and views requiring
@@ -55,6 +49,8 @@ omit or interleave stages.
 8. **composite:** Reconstruct nearby light samples, combine direct and indirect light, emission,
    air and background, then draw `Lit` (split around glass when visible). The same shader writes
    requested motion vectors for direct visibility surfaces.
+   Opaque Lit nodes draw once before glass. They update reversed depth, metered HDR color and
+   any requested motion or packed normal. The other Lit nodes run on each side of glass.
 9. **overlay:** Up to 4 Surface materials/instance over opaque/masked (depth-equal, no write, out
    of BVH/TLAS).
 10. **translucent:** Each glass or lit blend peel clears private reverse Z. Its fragment
@@ -92,7 +88,7 @@ omit or interleave stages.
 
 Unified editor (`Renderer.highlight`) and game (`Renderer.outlines`, `outline_level`) via
 `Instance_Desc.highlight` (editor overrides game). Drawn unjittered at point resolution after
-G-buffer (`mirai_outline` sees game styles only), occluded against 2x2 scene depth (`behind`
+visibility pass (`mirai_outline` sees game styles only), occluded against 2x2 scene depth (`behind`
 scale), filtered over conservative screen bounds into tonemap. `outline_only` draws mask only.
 
 ## Reference grid

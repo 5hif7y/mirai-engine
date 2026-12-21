@@ -55,8 +55,7 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
 in render units (`GBUFFER_EMISSION_RELATIVE`). Value `1` matches a white card before bias; does not
 illuminate GI (`hit_emission` = 0). Opaque shading excludes relative emission from its meter
 correction. A replacement pixel with unit alpha counts its displayed luminance.
-The opaque G-buffer stores relative emission before division by exposure. Its decoder applies
-the previous exposure so adaptation does not quantize the same glow differently every frame.
+Opaque shading applies the previous exposure to relative emission in registers.
 Decals arrive in render units and blend in the receiving surface's units.
 
 ## Temporal reconstruction

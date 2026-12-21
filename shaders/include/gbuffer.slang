@@ -1,8 +1,3 @@
-// Surface export attachments (gbuffer_output.slang).
-//   GBUFFER_ALBEDO   RGBA8 sRGB: base color, a metallic
-//   GBUFFER_NORMAL   R32U: octahedral shading normal and material flags
-//   GBUFFER_EMISSION RG11B10F: half the emission in render units or the relative value
-//   SLOT_DETAILS     RG8: roughness widened by specular AA, ambient occlusion
 #ifndef MIRAI_GBUFFER_SLANG
 #define MIRAI_GBUFFER_SLANG
 #include "scene.slang"
@@ -35,14 +30,6 @@ uint gbuffer_normal_pack(float3 normal, uint bits) {
 float3 gbuffer_normal_unpack(uint texel) {
     int2 q = int2(uint2(texel << 20u, texel << 8u)) >> 20;
     return oct_decode(float2(q) / 2047.0);
-}
-uint gbuffer_bits_unpack(uint texel) {
-    return texel >> 24u;
-}
-// The largest finite blue is 64512. Shift the exponent by one to keep
-// highlights through the finite range of the half-float lighting targets.
-float3 gbuffer_emission_pack(float3 emission) {
-    return clamp(emission, 0.0, MHALF_MAX) * 0.5;
 }
 // Diffuse transmission and subsurface
 // each take 21 bits (weight and tint or radii), stylized shading takes 32.
@@ -171,79 +158,7 @@ Material_Layers gbuffer_layers_unpack(uint4 v, uint bits) {
     if ((bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) == 0u) l.diffuse_transmission = 0.0;
     return l;
 }
-[[vk::binding(SLOT_LAYERS, 0)]] [[vk::image_format("unknown")]]
-Texture2D<uint4> gbuffer_layers_target : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
-// The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
-// alone without the others, or a pass that reads none.
-Material_Layers gbuffer_layers(int2 p, uint bits) {
-    Material_Layers l = material_layers_none();
-    l.bits = bits & MATERIAL_LAYER_UNLIT;
-    if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
-        l = gbuffer_layers_unpack(gbuffer_layers_target.Load(int3(p, 0)), bits);
-    }
-    return l;
-}
-
-// The rest target (RG32 uint): x where the vertex hook moved the point of a
-// pixel from where it rests, each axis in 10 bits, signed, in 511ths of the
-// range of 0.25, 1, 4 or 16 m the top 2 bits choose; y the bits of the linear
-// depth of the pixel it was written for, so that a pixel a surface of the
-// Gbuffer stage of an extension drew over reads none.
-uint rest_pack(float3 moved) {
-    float most = max(abs(moved.x), max(abs(moved.y), abs(moved.z)));
-    uint range = most <= 0.25 ? 0u : most <= 1.0 ? 1u : most <= 4.0 ? 2u : 3u;
-    uint3 q = uint3(int3(round(clamp(moved / (0.25 * exp2(2.0 * float(range))), -1.0, 1.0) * 511.0))) & 1023u;
-    return q.x | (q.y << 10u) | (q.z << 20u) | (range << 30u);
-}
-float3 rest_unpack(uint v) {
-    int3 q = int3(uint3(v << 22u, v << 12u, v << 2u)) >> 22;
-    return float3(q) * (0.25 * exp2(2.0 * float(v >> 30u)) / 511.0);
-}
-[[vk::binding(SLOT_REST, 0)]] Texture2D<uint2> pixel_rests : register(MIRAI_REGISTER(t, SLOT_REST), space0);
-// What the vertex hook moved the point of pixel p, of linear depth `depth`
-// as the G-buffer holds it, from where it rests: what rays and the maps that
-// draw it at rest meet is tested from there. 0 for every other pixel.
-float3 pixel_rest(int2 p, float depth) {
-    if ((frame.flags & FRAME_FLAG_SWAY) == 0u) return float3(0.0);
-    uint2 v = pixel_rests.Load(int3(p, 0));
-    return v.y == asuint(depth) ? rest_unpack(v.x) : float3(0.0);
-}
-#ifdef GBUFFER_REST_OUT
-// The rest target, for a pass that draws pixels the vertex hook or a wind
-// moved (rest.comp, and an extension through pass_rest_write).
-[[vk::binding(GBUFFER_REST_OUT, 0)]] [[vk::image_format("rg32ui")]] RWTexture2D<uint2> gbuffer_rest_out : register(MIRAI_REGISTER(u, GBUFFER_REST_OUT), space0);
-// What pixel p shows, of linear depth `depth` as the G-buffer holds it, was
-// moved by `moved` from where it rests.
-void gbuffer_rest_write(int2 p, float3 moved, float depth) {
-    if ((frame.flags & FRAME_FLAG_SWAY) != 0u) gbuffer_rest_out[p] = uint2(rest_pack(moved), asuint(depth));
-}
-#endif
-
-#ifdef GBUFFER_NORMAL
-[[vk::binding(GBUFFER_NORMAL, 0)]] Texture2D<uint> gbuffer_normal_target : register(MIRAI_REGISTER(t, GBUFFER_NORMAL), space0);
-[[vk::binding(SLOT_DETAILS, 0)]] Texture2D<float2> gbuffer_details : register(MIRAI_REGISTER(t, SLOT_DETAILS), space0);
-uint gbuffer_normal_texel(int2 p) { return gbuffer_normal_target.Load(int3(p, 0)); }
-float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_texel(p)); }
-float gbuffer_roughness(int2 p) { return gbuffer_details.Load(int3(p, 0)).r; }
-// The shading normal in xyz and its roughness in w.
-float4 gbuffer_normal_roughness(int2 p) {
-    return float4(gbuffer_normal(p), gbuffer_roughness(p));
-}
-#endif
-#ifdef GBUFFER_ALBEDO
-[[vk::binding(GBUFFER_ALBEDO, 0)]] Texture2D<float4> gbuffer_albedo_target : register(MIRAI_REGISTER(t, GBUFFER_ALBEDO), space0);
-float4 gbuffer_albedo(int2 p) { return gbuffer_albedo_target.Load(int3(p, 0)); }
-#endif
-#ifdef GBUFFER_EMISSION
-[[vk::binding(GBUFFER_EMISSION, 0)]] Texture2D<float4> gbuffer_emission_target : register(MIRAI_REGISTER(t, GBUFFER_EMISSION), space0);
-float3 gbuffer_emission(int2 p, bool relative) {
-    float3 emitted = gbuffer_emission_target.Load(int3(p, 0)).rgb * 2.0;
-    if (relative) emitted = emission_render_units(emitted, true);
-    return min(emitted, MHALF_MAX);
-}
-#endif
-
-// A pixel of the G-buffer.
+// Material values passed directly to lighting.
 struct Gbuffer_Pixel {
     float3 base_color;
     float metallic;
@@ -257,31 +172,20 @@ struct Gbuffer_Pixel {
     Material_Layers layers;
 };
 
-#if defined(GBUFFER_ALBEDO) && defined(GBUFFER_NORMAL)
-Gbuffer_Pixel gbuffer_read(int2 p) {
-    uint normal = gbuffer_normal_texel(p);
+Gbuffer_Pixel surface_pixel(Material_Sample values, float3 normal) {
     Gbuffer_Pixel g;
-    float4 albedo = gbuffer_albedo(p);
-    g.base_color = albedo.rgb;
-    g.metallic = albedo.a;
-    g.normal = gbuffer_normal_unpack(normal);
-    float2 details = gbuffer_details.Load(int3(p, 0));
-    g.roughness = details.r;
-    g.bits = gbuffer_bits_unpack(normal);
-    g.layers = gbuffer_layers(p, g.bits);
-    float4 specular = surface_specular.Load(int3(p, 0));
-    g.f0 = specular.rgb;
-    g.f90 = specular.a;
-#ifdef GBUFFER_EMISSION
-    g.emission = gbuffer_emission(p, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u);
-    g.occlusion = details.g;
-#else
-    g.emission = float3(0.0);
-    g.occlusion = 1.0;
-#endif
+    g.base_color = saturate(values.base_color);
+    g.metallic = values.metallic;
+    g.normal = normal;
+    g.roughness = values.roughness;
+    g.f0 = values.f0;
+    g.f90 = values.f90;
+    g.emission = values.emission;
+    g.occlusion = values.occlusion;
+    g.bits = values.layers.bits | (values.emission_relative ? GBUFFER_EMISSION_RELATIVE : 0u);
+    g.layers = values.layers;
     return g;
 }
-#endif
 
 // The emission of a pixel that shows in the image but lights nothing and is
 // not metered (GBUFFER_EMISSION_RELATIVE); zero for a physical one.

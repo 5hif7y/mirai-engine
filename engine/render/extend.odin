@@ -162,7 +162,7 @@ antialiasing_offered :: proc(renderer:^Renderer) -> []Antialiasing_Desc {
 }
 
 // Asks the next frame to call `record` at a stage with what it reads and
-// writes (Node_Desc.uses): every view for Instances, Gbuffer, Decal, Mask,
+// writes (Node_Desc.uses): every view for Instances, Decal, Mask,
 // Lit, Blend and Post, once for Geometry and Simulate. False without room for
 // another node, for uses it may not declare, and for Inspect: the pass of a
 // mode of inspection goes in the view that shows it, which the editor names
@@ -268,15 +268,9 @@ pass_rows_upload :: gpu.pass_rows_upload
 pass_rows :: gpu.pass_rows
 pass_counters :: gpu.pass_counters
 pass_readback :: gpu.pass_readback
-pass_gbuffer_begin :: gpu.pass_gbuffer_begin
+pass_opaque_begin :: gpu.pass_opaque_begin
 pass_depth_pyramid :: gpu.pass_depth_pyramid
-pass_rest_write :: gpu.pass_rest_write
 pass_depth_pyramid_build :: gpu.pass_depth_pyramid_build
-// The next frame draws a mesh with a material (0: those of the mesh) in its
-// Gbuffer stage: each view keeps what they reflect and their layers.
-frame_gbuffer_mesh :: proc(renderer:^Renderer,mesh:Mesh_Handle,material:Material_Handle) {
-    if renderer!=nil {gpu.frame_gbuffer_mesh(renderer,mesh,material)}
-}
 // The next frame has up to `capacity` lights the plugin writes on the GPU
 // (gpu.DYNAMIC_LIGHTS_MAX at most): lights without shadows, which a pass of
 // its Simulate stage copies into the renderer (pass_dynamic_lights_copy) from
@@ -286,7 +280,7 @@ frame_dynamic_lights :: proc(renderer:^Renderer,capacity:u32) {
 }
 DYNAMIC_LIGHTS_MAX :: gpu.DYNAMIC_LIGHTS_MAX
 pass_dynamic_lights_copy :: gpu.pass_dynamic_lights_copy
-pass_gbuffer_pipeline :: gpu.pass_gbuffer_pipeline
+pass_opaque_pipeline :: gpu.pass_opaque_pipeline
 pass_material_program :: gpu.pass_material_program
 material_program :: gpu.material_program
 pass_stage_pipeline :: gpu.pass_stage_pipeline

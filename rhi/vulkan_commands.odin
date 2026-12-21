@@ -864,19 +864,19 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 }
 
 // Copies mip 0 into a buffer as tightly packed rows, slice after slice of a 3D texture.
-cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, dst_offset: u64) {
+cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, dst_offset: u64, layer: u32 = 0) {
 	access_note(c, src, 0, false); access_note(c, 0, dst, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	t := pool_get(&d.textures, base.Handle(src))
 	b := pool_get(&d.buffers, base.Handle(dst))
-	if b == nil || t == nil {return}
+	if b == nil || t == nil || layer >= max(t.desc.layers, 1) {return}
 	hazard_levels(c, t, .Transfer_Read, 0, 1)
 	cmd_barrier_buffer(c, dst, .Transfer_Write)
 	vk_flush_barriers(c)
 	region := vk.BufferImageCopy{
 		bufferOffset = vk.DeviceSize(dst_offset),
-		imageSubresource = {aspectMask = t.aspect, mipLevel = 0, layerCount = 1},
+		imageSubresource = {aspectMask = t.aspect, mipLevel = 0, baseArrayLayer = layer, layerCount = 1},
 		imageExtent = {t.desc.width, t.desc.height, max(t.desc.depth, 1)},
 	}
 	c.timed_work = true

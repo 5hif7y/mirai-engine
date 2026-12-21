@@ -89,7 +89,6 @@ Frame_Layout :: struct {
     size:int,
     nested:bool,
     light_hooks:bool, // extension lights need shadow samples even without scene lights
-    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel (Render_Resource.Instance)
     extensions:[FRAME_EXTENSION_CAPACITY]Frame_Extension,
     extension_count:int,
 }
@@ -115,7 +114,7 @@ frame_layout_of :: proc(assets:^Shader_Assets) -> Frame_Layout {
         layout.extensions[i]={string(assets.catalog[at:][:len(extension.name)]),extension.offset,extension.size}
     }
     layout.light_hooks=frame.light_hooks
-    layout.size,layout.nested,layout.instance_ids,layout.extension_count=size,frame.nested,frame.instance_ids,len(frame.extensions)
+    layout.size,layout.nested,layout.extension_count=size,frame.nested,len(frame.extensions)
     return layout
 }
 

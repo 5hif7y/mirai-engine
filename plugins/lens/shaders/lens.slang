@@ -60,7 +60,7 @@ float lens_coc(float distance) {
 float2 lens_velocity(Texture2D<float4> motion, Texture2D<float4> linear_depth, float2 uv) {
     float2 moved = motion.Load(int3(lens_texel(motion, uv), 0)).rg;
     if (linear_depth.Load(int3(lens_texel(linear_depth, uv), 0)).r == 0.0) {
-        // As the G-buffer: the unjittered places of its direction in the frame before and in this one.
+        // As the visibility pass: the unjittered places of its direction in the frame before and in this one.
         float4 direction = float4(view_ray(uv), 0.0);
         float4 current = mul(frame.view_proj_unjittered, direction);
         float4 previous = mul(frame.prev_view_proj, direction);

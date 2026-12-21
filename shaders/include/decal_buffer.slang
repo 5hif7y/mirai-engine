@@ -29,10 +29,6 @@ void decal_apply(inout Fragment f, int2 pixel, float3 smooth) {
     }
     if (normal.a > 0.0 || surface.a > 0.0) f.values.roughness = specular_antialiasing(f.normal, f.material_roughness);
     if (emission.a > 0.0) {
-#ifdef MIRAI_DEFER_RELATIVE_EMISSION
-        // Decals arrive in render units. Blend in the receiver's storage units.
-        if (f.values.emission_relative) emission.rgb *= max(frame.exposure, 1e-30);
-#endif
         f.values.emission = f.values.emission * (1.0 - emission.a) + emission.rgb;
     }
 }

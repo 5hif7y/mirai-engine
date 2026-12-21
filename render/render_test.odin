@@ -3280,7 +3280,7 @@ views_of_one_size_share_the_targets_of_a_frame :: proc(t:^testing.T) {
         testing.expectf(t,texture==own[i],"the views share target %d of the frame",i)
         for other in shared[:i] {testing.expectf(t,texture==0 || texture!=other,"target %d of the frame of a view is one of its own",i)}
     }
-    testing.expect(t,a.albedo!=0 && a.taa[0]!=b.taa[0] && a.hiz[0]!=b.hiz[0],"each view keeps its histories")
+    testing.expect(t,a.display!=0 && a.taa[0]!=b.taa[0] && a.hiz[0]!=b.hiz[0],"each view keeps its histories")
     for _ in 0..<4 {testing.expect(t,renderer_frame(r,{camera=cameras[0]}),r.error)}
     pixels,w,_,ok=renderer_capture(r)
     testing.expect(t,ok)
@@ -4581,8 +4581,8 @@ Stages_Seen :: struct {
 	made:          [2]bool, // the buffer of the world, frame by frame
 	written:       bool,    // rows went into it
 	sides:         [Glass_Side]int,
-	gbuffer:       bool,    // a pass over the G-buffer began and ended
-	pyramid:       bool,    // the Gbuffer pass built the depth pyramid and bound it, with no previous one in the first frame; no other stage binds it
+	opaque:        bool,    // an opaque pass began and ended
+	pyramid:       bool,    // the opaque pass built the depth pyramid and bound it, with no previous one in the first frame; no other stage binds it
 	counters:      bool,    // the counters of a name were bound
 	effect:        Texture_Handle, // the texture of the effect view the Effect pass drew
 	effect_size:   [2]u32,
@@ -4648,14 +4648,6 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			seen.written = pass_buffer_write(s, {name = "test state", size = 64}, 16, &rows, size_of(rows)) && pass_buffer_fill(s, {name = "test state", size = 64}, 0, 16, 0)
 			seen.written &&= !pass_buffer_write(s, {name = "test state", size = 32}, 0, &rows, size_of(rows))
 			seen.counters = pass_counters(s, 1, "test counters")
-		case .Gbuffer:
-			pass_gbuffer_begin(s, "test gbuffer")
-			pass_end(s)
-			seen.gbuffer = s.pass.external_drawn
-			_, before := pass_depth_pyramid(s, 1, previous = true)
-			built := pass_depth_pyramid_build(s)
-			levels, now := pass_depth_pyramid(s, 0)
-			seen.pyramid = !before && built && now && levels == s.pass.t.hiz_levels
 		case .Blend:
 			seen.sides[s.glass] += 1
 			pass_blend_begin(s, "test blend")
@@ -4682,11 +4674,22 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			seen.image = pass_resource(s, 0, .Image)
 		}
 	}
+	opaque :: proc(s: ^Stage_Pass, user: rawptr) {
+		seen := (^Stages_Seen)(user)
+		seen.opaque = pass_opaque_begin(s)
+		if seen.opaque {pass_end(s)}
+		_, before := pass_depth_pyramid(s, 1, previous = true)
+		built := pass_depth_pyramid_build(s)
+		levels, now := pass_depth_pyramid(s, 0)
+		seen.pyramid = !before && built && now && levels == s.pass.t.hiz_levels
+	}
 	seen := Stages_Seen{light = resource_declare(r, "test light"), flat = resource_declare(r, "test flat"), depth = resource_declare(r, "test depth"), chain = resource_declare(r, "test chain")}
 	lit := []Render_Use{{resource = .Image, access = .Write}, {resource = seen.light, access = .Write}, {resource = seen.light, previous = true}, {resource = seen.flat, access = .Write}, {resource = seen.depth, access = .Write}}
 	post := []Render_Use{{resource = .Image}, {resource = .Image_Next, access = .Write}, {resource = seen.chain, access = .Write}}
 	blended := []Render_Use{{resource = .Image, access = .Write}}
-	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Gbuffer, .Decal, .Mask, .Lit, .Blend, .Blended, .Post, .Effect}) {
+	testing.expect(t, frame_node(r, {stage = .Lit, name = "opaque", record = opaque, user = &seen,
+		uses = {{resource = .Depth, access = .Write}, {resource = .Shadow_Atlas}}}), r.error)
+	for stage in ([]Frame_Stage{.Geometry, .Simulate, .Decal, .Mask, .Lit, .Blend, .Blended, .Post, .Effect}) {
 		uses := lit if stage == .Lit else post if stage == .Post else blended if stage == .Blended else nil
 		if stage == .Mask {uses = {{resource = .Nested_Views, access = .Write}}}
 		testing.expect(t, frame_node(r, {stage = stage, name = "test", uses = uses, record = record, user = &seen}), r.error)
@@ -4712,7 +4715,7 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	rhi.device_wait_idle(f.device)
 	expect_clean(t, f.device)
 	rhi.device_wait_idle(f.device)
-	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Gbuffer = 1, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Blended = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
+	testing.expect_value(t, seen.runs, [Frame_Stage]int{.Geometry = 1, .Instances = 0, .Simulate = 2, .Decal = 1, .Mask = 1, .Lit = 3, .Blend = 1, .Blended = 1, .Post = 1, .Effect = 1, .Custom = 0, .Inspect = 0})
 	testing.expect(t, seen.post && seen.blended && seen.mips)
 	testing.expect_value(t, seen.decal_targets, Decal_Targets{.Color, .Normal, .Surface})
 	testing.expect_value(t, seen.post_size, [2]u32{r.main.targets.output_width, r.main.targets.output_height})
@@ -4723,7 +4726,7 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 	// The buffer of a world is made once and kept for it.
 	testing.expect_value(t, seen.worlds, [2]u64{r.world_key, r.world_key})
 	testing.expect_value(t, seen.made, [2]bool{true, false})
-	testing.expect(t, seen.written && seen.gbuffer && seen.counters && seen.pyramid)
+	testing.expect(t, seen.written && seen.opaque && seen.counters && seen.pyramid)
 	testing.expect_value(t, seen.sides, [Glass_Side]int{.All = 1, .Behind = 0, .Front = 0})
 	values, counted := renderer_counters(r, "test counters")
 	testing.expect(t, counted && values == {})

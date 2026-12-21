@@ -12,7 +12,6 @@ import "core:strings"
 //   //! mirai frame <Struct> <name>          it declares <Struct>, which the constants of every view hold as <name>
 //   //! mirai shared <Struct>                its Odin code gets <Struct> as a buffer lays it out (odin_gen.odin)
 //   //! mirai needs nested_views             the stages are compiled with nested views
-//   //! mirai needs instance_ids             the G-buffer keeps the instance that drew each pixel
 //   //! mirai hook ray <function>            it defines the ray hook; one source of a generation may
 //   //! mirai hook lights <count> <light>    it defines lights of its own; those of every source add up
 //   //! mirai hook probes <function>         it defines the probe hook; one source of a generation may
@@ -25,7 +24,7 @@ import "core:strings"
 // hooks is included after the lighting includes, by the stages that trace.
 // The probe hook goes in a source of its own, which every stage that reads
 // the probe volume includes before it: it can use the frame constants and the
-// helpers of common.slang. So does the vertex hook, which the G-buffer
+// helpers of common.slang. So does the vertex hook, which the visibility pass
 // includes after the scene declarations, in two parts: float4
 // instance(float3 pivot, float4 params, float4 custom, float time) is what moves
 // a whole instance at `time` (frame.time), from its pivot, its batch parameters
@@ -51,7 +50,6 @@ Light_Hook :: struct {count,light:string}
 
 Extensions :: struct {
     nested:bool,
-    instance_ids:bool,
     fields:[]Frame_Field,
     frame_size:int, // of Frame_Data with what the generation adds; 0 without anything: render.Gpu_Frame alone
     ray:string,
@@ -215,8 +213,7 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
                 case "needs":
                     switch {
                     case len(words)==4 && words[3]=="nested_views": extensions.nested=true
-                    case len(words)==4 && words[3]=="instance_ids": extensions.instance_ids=true
-                    case: return {},fmt.aprintf("%s: `//! mirai needs nested_views` or `//! mirai needs instance_ids`",path,allocator=allocator)
+                    case: return {},fmt.aprintf("%s: `//! mirai needs nested_views`",path,allocator=allocator)
                     }
                 case "hook":
                     switch {
@@ -246,7 +243,7 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
             }
             if frame && (hooked || probed || vertexed) {return {},fmt.aprintf("%s: frame constants and hooks go in separate sources",path,allocator=allocator)}
             if hooked && probed {return {},fmt.aprintf("%s: the probe hook goes in a source of its own: the stages read the probes before the lighting the other hooks use",path,allocator=allocator)}
-            if vertexed && (hooked || probed) {return {},fmt.aprintf("%s: the vertex hook goes in a source of its own: the G-buffer includes it, without the lighting or the probes",path,allocator=allocator)}
+            if vertexed && (hooked || probed) {return {},fmt.aprintf("%s: the vertex hook goes in a source of its own: the visibility pass includes it, without the lighting or the probes",path,allocator=allocator)}
             if hooked {append(&hooks,included)}
         }
     }
@@ -399,11 +396,11 @@ extensions_frame_read :: proc(extensions:^Extensions,data:json.Object) -> (probl
 // as in a generation that lacks the feature. Frame_Extensions is no name: only
 // sources of the project and its plugins read the fields it adds, so a stage
 // has it when one of its sources is theirs (jobs_tailor).
-Extension_Feature :: enum u8 {Nested_Views,Instance_Ids,Hook_Ray,Hook_Lights,Hook_Probes,Hook_Vertex,Frame_Extensions}
+Extension_Feature :: enum u8 {Nested_Views,Hook_Ray,Hook_Lights,Hook_Probes,Hook_Vertex,Frame_Extensions}
 Extension_Features :: bit_set[Extension_Feature;u8]
 @(private)
 EXTENSION_MACROS :: [Extension_Feature]string{
-    .Nested_Views="MIRAI_NESTED_VIEWS",.Instance_Ids="MIRAI_INSTANCE_IDS",.Hook_Ray="MIRAI_HOOK_RAY",.Hook_Lights="MIRAI_HOOK_LIGHTS",
+    .Nested_Views="MIRAI_NESTED_VIEWS",.Hook_Ray="MIRAI_HOOK_RAY",.Hook_Lights="MIRAI_HOOK_LIGHTS",
     .Hook_Probes="MIRAI_HOOK_PROBES",.Hook_Vertex="MIRAI_HOOK_VERTEX",.Frame_Extensions="MIRAI_FRAME_EXTENSIONS",
 }
 
@@ -411,7 +408,6 @@ EXTENSION_MACROS :: [Extension_Feature]string{
 @(private)
 extensions_features :: proc(extensions:Extensions) -> (features:Extension_Features) {
     if extensions.nested {features+={.Nested_Views}}
-    if extensions.instance_ids {features+={.Instance_Ids}}
     if extensions.ray!="" {features+={.Hook_Ray}}
     if len(extensions.lights)>0 {features+={.Hook_Lights}}
     if extensions.probes!="" {features+={.Hook_Probes}}
@@ -428,7 +424,7 @@ extensions_text :: proc(extensions:Extensions,features:Extension_Features,alloca
     macros:=EXTENSION_MACROS
     text:=strings.builder_make(allocator)
     strings.write_string(&text,"// Generated by mirai shaders. DO NOT EDIT.\n#ifndef MIRAI_EXTENSIONS_SLANG\n#define MIRAI_EXTENSIONS_SLANG\n")
-    for feature in ([]Extension_Feature{.Nested_Views,.Instance_Ids,.Hook_Ray,.Hook_Lights,.Hook_Probes,.Hook_Vertex}) {
+    for feature in ([]Extension_Feature{.Nested_Views,.Hook_Ray,.Hook_Lights,.Hook_Probes,.Hook_Vertex}) {
         if feature in features {fmt.sbprintf(&text,"#define %s 1\n",macros[feature])}
     }
     // The nested views come before the fields of the extensions in Frame_Data:

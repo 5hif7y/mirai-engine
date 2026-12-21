@@ -570,7 +570,6 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.composition)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, rows if p.glass_medium != 0 else 0)
 	}
-	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, t.layers if t.layers != 0 else r.dummy_layers)
 	return true
 }
 
@@ -681,5 +680,4 @@ glass_inside :: proc(p: ^Pass) {
 	set_params(cmd, &params)
 	// Culling the boundary never culls the path from the eye to the scene.
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, t.layers if t.layers != 0 else r.dummy_layers)
 }

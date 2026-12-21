@@ -22,7 +22,6 @@
 #include "scene.slang"
 #include "grid.slang"
 #include "pixel.slang"
-#include "gbuffer.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1

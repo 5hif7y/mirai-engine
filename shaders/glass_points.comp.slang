@@ -11,7 +11,7 @@
 // point is the first pixel of its 2x2 that the layer lights,
 // in the order of glass_point_pixel. Its lobes widen by the spread of the
 // normal over the pixels it stands for, as those of the points of the direct
-// light of the opaque scene do (direct_point_gbuffer), or a highlight
+// light of the opaque scene do, or a highlight
 // narrower than a point would come and go as the jitter moves what it sees.
 #define GLASS_LIGHT
 #define GLASS_POINTS

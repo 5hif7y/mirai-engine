@@ -1609,7 +1609,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         if !ran || !readable {fail(&result,allocator,"could not compile the probe of the shared structs: %s",output);return}
         g.layouts=layouts_reflected(data,scratch)
     }
-    g.interface=base.hash64(transmute([]u8)fmt.tprint(g.identity,g.layouts,extensions.nested,extensions.instance_ids,extensions.fields,extensions.frame_size))
+    g.interface=base.hash64(transmute([]u8)fmt.tprint(g.identity,g.layouts,extensions.nested,extensions.fields,extensions.frame_size))
 
     // What a worker made lives in its arena, which goes with the generation.
     stage_arenas:[]virtual.Arena

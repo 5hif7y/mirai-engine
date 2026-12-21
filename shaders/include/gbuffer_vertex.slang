@@ -1,7 +1,4 @@
-// What a vertex of the G-buffer gives its fragment: the stage of the engine
-// (gbuffer.vert, gbuffer_build.slang) and those an extension draws into the
-// G-buffer with (render.pass_gbuffer_pipeline, gbuffer.frag) fill it and
-// place it with gbuffer_vertex_place.
+// Varyings shared by mesh raster passes and opaque mesh particles.
 #ifndef MIRAI_GBUFFER_VERTEX_SLANG
 #define MIRAI_GBUFFER_VERTEX_SLANG
 #include "scene.slang"

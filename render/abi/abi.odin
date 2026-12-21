@@ -44,15 +44,14 @@ SLOT_PASS7            :: 26
 SLOT_PASS8            :: 27
 SLOT_PASS9            :: 28
 SLOT_TLAS             :: 29
-SLOT_SURFACE          :: 30
 SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
-SLOT_DETAILS          :: 35 // opaque roughness and occlusion (gbuffer.slang)
+SLOT_MOTION           :: 35 // visibility motion output
 // The lists of the lights that cast no shadows of the cells of the grid of the lights (render/light_grid.odin).
 SLOT_LIGHT_LISTS      :: 36
-// Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
+// Where the vertex hook moved each pixel of the view from where it rests (rest.comp).
 SLOT_REST             :: 37
 // The aerial perspective of the view (render/air.odin): what the air between the eye and each place does to its light.
 SLOT_AERIAL           :: 38
@@ -335,7 +334,7 @@ WIND_VOLUMES :: 8
 // What a view shows instead of its lit image (DEBUG_* in the shaders).
 Debug_View :: enum u32 {
 	None, Albedo, Normal, Direct, Indirect, Probes, Motion, Depth, Roughness, Metallic, Emission, Unlit, Lighting,
-	Shadows, Lights,
+	Shadows, Lights, Specular,
 }
 
 // The header of the material points, in words. Points and heads go round the
@@ -605,7 +604,7 @@ Shader_Catalog :: struct {
 // Opaque: the rows of opaque and masked materials; Blend: those of additive
 // ones; Glass: those the layers of glass draw, transmissive ones, opaque or
 // blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
-// Mesh: the mesh instances a plugin draws into the G-buffer (the meshes of an
+// Mesh: the mesh instances a plugin draws directly (the meshes of an
 // effect, the micro layers of a pcg graph); Preview: the previews and
 // thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the
 // rows of decal materials.
@@ -676,7 +675,7 @@ TOOL_STAGES :: [?]string{
 }
 
 // A stage compiled for each Surface program built for one of its uses, by
-// its name in the manifest without a program (vis_export.frag).
+// its name in the manifest without a program (vis_shade.comp).
 Surface_Stage :: struct {name:string,uses:Program_Uses}
 
 // The constants of a view: Gpu_Frame, then the nested views when the
@@ -686,7 +685,6 @@ Frame_Catalog :: struct {
     size:int,
     nested:bool,
     light_hooks:bool, // extension lights need shadow samples even without scene lights
-    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel
     extensions:[]Frame_Extension,
 }
 Frame_Extension :: struct {name:string,offset,size:int}

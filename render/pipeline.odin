@@ -16,8 +16,8 @@ import "mirai:rhi"
 // pipeline of its own.
 Render_Stage :: enum u8 {
 	Custom,       // a pass of the pipeline: record dispatches over the resources it declares
-	Geometry,     // culling, visibility, depth pyramid, decals, surface export, the Decal, Simulate and Gbuffer stages of extensions and the selection mask
-	Nested,       // the Mask passes of extensions and the G-buffers of the nested views they add
+	Geometry,     // culling, visibility, depth pyramid, decals, the Decal and Simulate stages of extensions and the selection mask
+	Nested,       // the Mask passes of extensions and the visibility of the nested views they add
 	Direct,       // the sun and the local lights
 	World,        // the probe volume, with the first view of the window
 	Indirect,     // the light of the probe volume at each pixel, with its contact occlusion
@@ -31,18 +31,15 @@ Render_Stage :: enum u8 {
 // What the passes of a pipeline and the nodes of extensions (frame_node) read
 // and write. Custom0 to Custom47 are made by the pipeline that declares them,
 // for each view drawn with it. Where the linear depth is empty (nothing
-// drawn), Albedo, Normal, Emission and Reflectance hold nothing defined; the
+// drawn), Normal is undefined; the
 // motion there is 0. Those after Custom47 are of nodes alone (pass_resource).
 Render_Resource :: enum u8 {
 	None,
 	Depth,        // the depth buffer, reversed (1 nearest): stages write it, a custom pass reads it
 	Exposure,     // the buffer of the exposure of the view (Gpu_Exposure), as the Output stage of the frame before left it
-	Albedo,       // base color, metallic in alpha
-	Normal,       // packed world normal and flags; roughness and occlusion at SLOT_DETAILS
-	Emission,     // material emission (gbuffer_emission in gbuffer.slang)
+	Normal,       // packed world normal and material flags
 	Motion,       // motion vectors: the offset of each pixel to the previous frame in UV
 	Opaque_Depth, // reversed Z through openings, negative in a nested view; opaque_depth_at returns signed metres
-	Reflectance,  // exported surface F0, F90 and material layers
 	Hiz,          // the depth pyramid
 	Reactive,     // light or color changes the motion of a pixel cannot explain (R8)
 	Composition,  // RG8, accumulated transparent coverage and the nearest sheet's contribution
@@ -61,7 +58,6 @@ Render_Resource :: enum u8 {
 	Custom24, Custom25, Custom26, Custom27, Custom28, Custom29, Custom30, Custom31,
 	Custom32, Custom33, Custom34, Custom35, Custom36, Custom37, Custom38, Custom39,
 	Custom40, Custom41, Custom42, Custom43, Custom44, Custom45, Custom46, Custom47,
-	Instance,     // the instance that drew each pixel + 1 (R32 uint; 0: none, or a surface of the Gbuffer stage) while the shaders in use ask for it (`//! mirai needs instance_ids`); 0 everywhere without
 	Water_Depth,  // from Lit on, the linear depth of the nearest layer of water or glass (0 where there is none; nothing without them in view): a pass of Lit or Blend behind it draws only behind, one in front only in front; what depth of field focuses on
 	Shadow_Atlas, // the depth of the shadow maps of the view
 	Image,        // Lit and Inspect: the image of the view to read and write (rgba16f), as pass_resource tells; Post: the image so far, to read
@@ -196,7 +192,6 @@ Render_Plan :: struct {
 	lifetime:    [Render_Resource]Lifetime,
 	owner:       [CUSTOM_RESOURCE_CAPACITY]u8, // the resource whose allocation each one uses
 	custom_uses: bit_set[Render_Resource],
-	early_surface: bool, // a custom pass needs normals or motion before lighting
 	custom_previous: bit_set[Render_Resource],
 	resolve_inputs: bit_set[Render_Resource], // inputs of the passes producing the temporal outputs
 	output:      i8, // position in execution order
@@ -234,35 +229,35 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 	#partial switch stage {
 	case .Geometry:
 		use(pass, .Hiz, .Read, previous = true)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Hiz, .Highlight, .Shadow_Atlas, .Glass_Dispatch, .Visibility, .Decals)
+		writes(pass, .Depth, .Opaque_Depth, .Hiz, .Highlight, .Shadow_Atlas, .Glass_Dispatch, .Visibility, .Decals, .Normal)
 	case .Nested:
-		reads(pass, .Depth, .Motion, .Opaque_Depth, .Exposure)
+		reads(pass, .Depth, .Opaque_Depth, .Exposure)
 		use(pass, .Hiz, .Read, previous = true, optional = true)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Visibility, .Decals)
+		writes(pass, .Depth, .Opaque_Depth, .Visibility)
 	case .Direct:
-		reads(pass, .Opaque_Depth, .Motion, .Visibility)
+		reads(pass, .Opaque_Depth, .Visibility)
 		optional(pass, .Shadow_Atlas)
 		writes(pass, .Direct, .Change, .Direct_Work, .Light_Points)
 	case .World:
-		optional(pass, .Normal, .Opaque_Depth)
+		optional(pass, .Opaque_Depth)
 		writes(pass, .Probes)
 	case .Indirect:
-		reads(pass, .Opaque_Depth, .Motion, .Exposure, .Visibility)
+		reads(pass, .Opaque_Depth, .Exposure, .Visibility)
 		optional(pass, .Probes)
 		writes(pass, .Gi)
 	case .Composite:
-		reads(pass, .Albedo, .Normal, .Emission, .Opaque_Depth, .Motion, .Direct)
-		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)
+		reads(pass, .Opaque_Depth, .Direct)
+		optional(pass, .Gi, .Probes, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)
 		// The light of subsurfaces spread across the view is direct light.
 		writes(pass, .Display, .Direct, .Change, .Motion, .Normal)
 	case .Lit:
 		reads(pass, .Opaque_Depth, .Display)
-		optional(pass, .Depth, .Normal, .Reflectance, .Albedo, .Emission, .Hiz)
+		optional(pass, .Depth, .Normal, .Motion, .Hiz, .Shadow_Atlas, .Probes)
 		// With glass in view its layers are drawn first, which the Lit stage runs on each side of.
-		writes(pass, .Display, .Glass, .Water_Depth, .Reactive)
+		writes(pass, .Depth, .Opaque_Depth, .Motion, .Normal, .Display, .Glass, .Water_Depth, .Reactive)
 	case .Transparency:
 		reads(pass, .Depth, .Opaque_Depth, .Normal, .Display)
-		optional(pass, .Probes, .Media, .Shadow_Atlas, .Reflectance, .Glass, .Water_Depth, .Albedo, .Emission, .Hiz, .Change)
+		optional(pass, .Probes, .Media, .Shadow_Atlas, .Glass, .Water_Depth, .Hiz, .Change)
 		writes(pass, .Depth, .Motion, .Display, .Reactive, .Composition, .Glass, .Water_Depth, .Glass_Dispatch, .Glass_Points)
 	case .Resolve:
 		reads(pass, .Display, .Motion, .Opaque_Depth)
@@ -456,9 +451,6 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 		if pass.stage == .Custom {
 			for use in pass.uses[:pass.use_count] {
 				plan.custom_uses += {use.resource}
-				if .Composite not_in plan.stages && (use.resource == .Normal || use.resource == .Motion) {
-					plan.early_surface = true
-				}
 				if use.previous {plan.custom_previous += {use.resource}}
 			}
 			if .Gi in pass.writes {
@@ -832,7 +824,7 @@ mip_count :: proc "contextless" (width, height: u32) -> u32 {
 pass_resource_of :: proc(p: ^Pass, resource: Render_Resource, previous: bool) -> (rhi.Texture, rhi.Buffer) {
 	texture, buffer := view_resource(p.r, p.view, p.plan, resource, p.previous if previous else p.current, p.gi)
 	#partial switch resource {
-	case .Reflectance, .Highlight, .Probes: texture = texture_or_dummy(p.r, texture)
+	case .Highlight, .Probes: texture = texture_or_dummy(p.r, texture)
 	}
 	return texture, buffer
 }
@@ -846,12 +838,9 @@ view_resource :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, resou
 	#partial switch resource {
 	case .Depth:        return t.depth, 0
 	case .Exposure:     return 0, view.exposure
-	case .Albedo:       return t.albedo, 0
 	case .Normal:       return t.normal, 0
-	case .Emission:     return t.emission, 0
 	case .Motion:       return t.motion, 0
 	case .Opaque_Depth: return t.opaque_depth, 0
-	case .Reflectance:  return t.surface, 0
 	case .Hiz:          return t.hiz[at], 0
 	case .Reactive:     return t.reactive, 0
 	case .Composition:  return t.composition, 0

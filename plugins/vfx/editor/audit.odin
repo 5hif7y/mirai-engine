@@ -372,7 +372,7 @@ audit_layer :: proc(
                 }
                 continue
             case .Mesh:
-                // A sphere around the mesh also admits its own front in the G-buffer.
+                // A sphere around the mesh also admits its own front in the opaque pass.
                 front=2*d.mesh_extent*max(radius.x,radius.y,radius.z)
                 if pose.local_space || info.facing!=.Tumble || look.turn!={} {
                     longest:f32

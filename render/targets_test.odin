@@ -9,18 +9,21 @@ import "mirai:rhi"
 opaque_targets_match_their_formats_and_only_live_outputs :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
-	targets := Targets{albedo = 1, normal = 2, emission = 3, details = 4, surface = 5,
-	                   layers = 6, instance = 7, motion = 8, depth = 9, opaque_depth = 9}
-	p := Pass{r = r, t = &targets}
-	targets.visibility = 10
-	for export in ([]bool{false, true}) {
-		p.surface_inputs = export
-		pass := surface_pass(&p, "surface", .Clear)
-		testing.expect_value(t, int(pass.color_count), len(SURFACE_FORMATS))
-		for color, i in pass.colors[:pass.color_count] {
-			expected := rhi.Texture(i+1) if i != 6 || export else targets.visibility
-			testing.expect_value(t, color.texture, expected)
-			testing.expect_value(t, color.load == .Load, expected == targets.visibility)
+	for flags in 0 ..< 4 {
+		tgt := Targets{display = 1, depth = 2}
+		if flags & 1 != 0 {tgt.motion = 3}
+		if flags & 2 != 0 {tgt.normal = 4}
+		p := Pass{r = r, t = &tgt, motion = tgt.motion != 0, export_normal = tgt.normal != 0}
+		pass := opaque_pass(&p, "opaque")
+		testing.expect_value(t, pass.depth.texture, tgt.depth)
+		testing.expect_value(t, pass.depth.load, rhi.Load_Op.Load)
+		testing.expect_value(t, int(pass.color_count), 1 + int(p.motion) + int(p.export_normal))
+		at := 0
+		for texture in ([3]rhi.Texture{tgt.display, tgt.motion, tgt.normal}) {
+			if texture == 0 {continue}
+			testing.expect_value(t, pass.colors[at].texture, texture)
+			testing.expect_value(t, pass.colors[at].load, rhi.Load_Op.Load)
+			at += 1
 		}
 	}
 }

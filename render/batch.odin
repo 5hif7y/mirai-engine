@@ -1075,7 +1075,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	batch_values(r, &b.rows[k], desc)
 	held := b.rows[k].material_values
 	a := instance_alpha(s, mesh, material, held)
-	// A batch draws no glass: blended triangles leave the G-buffer, and
+	// A batch draws no glass: blended triangles leave the visibility pass, and
 	// one all of glass is neither drawn nor traced.
 	classes := batch_classes(desc.flags, record.small) if !a.glass else 0
 	layers := desc.layers & LAYERS_ALL if desc.layers & LAYERS_ALL != 0 else 1
@@ -1244,7 +1244,7 @@ batch_programs_update :: proc(r: ^Renderer) {
 
 // Move a batch only when its raster, shadow and shading stages agree on the vertex hook.
 @(private)
-batch_programs_ready :: proc(r: ^Renderer, export: bool) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
+batch_programs_ready :: proc(r: ^Renderer) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
 	b := &r.scene.batch
 	batch_programs_update(r)
 	b.ready_count = 0
@@ -1253,9 +1253,7 @@ batch_programs_ready :: proc(r: ^Renderer, export: bool) -> [abi.VERTEX_PROGRAM_
 		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
 		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
 		if view == 0 || shadow == 0 || b.ready_count == len(b.ready) {continue}
-		if export {
-			if !program_graphics_made(r, &r.pipelines[.Vis_Export], program.id) {continue}
-		} else if r.visibility_shading.stages.pipelines[program.id] == 0 {continue}
+		if r.visibility_shading.stages.pipelines[program.id] == 0 {continue}
 		b.ready[b.ready_count] = program.id
 		b.ready_count += 1
 	}

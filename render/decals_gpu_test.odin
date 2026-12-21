@@ -49,7 +49,7 @@ decal_pixel :: proc(r: ^Renderer, camera: Camera, world: Vec3) -> [2]int {
 	return {int((ndc.x * 0.5 + 0.5) * f32(r.targets.width)), int((0.5 - ndc.y * 0.5) * f32(r.targets.height))}
 }
 
-// The G-buffer where a point of the world shows after two frames: its base
+// The visibility pass where a point of the world shows after two frames: its base
 // color (sRGB bytes) with metallic, and its shading normal with roughness.
 @(private = "file")
 Decal_Seen :: struct {
@@ -59,16 +59,9 @@ Decal_Seen :: struct {
 
 @(private = "file")
 decal_seen :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, world: Vec3) -> (seen: Decal_Seen) {
-	r := f.renderer
-	fixture_reads(r, {.Albedo, .Normal})
-	for _ in 0 ..< 2 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
-	rhi.device_wait_idle(f.device)
-	p := decal_pixel(r, camera, world)
-	at := p.y * int(r.targets.width) + p.x
-	bytes := make([]u8, int(r.targets.width * r.targets.height) * 4, context.temp_allocator)
-	testing.expect(t, golden_read_texture(f.device, r.targets.albedo, bytes), rhi.device_error(f.device))
-	for i in 0 ..< 4 {seen.albedo[i] = int(bytes[at * 4 + i])}
-	seen.normal = read_normal_pixel(t, f, at)
+	testing.expect(t, fixture_frame(f, {camera = camera}), f.renderer.error)
+	seen.albedo = read_albedo(t, f, camera, world)
+	seen.normal = read_normal(t, f, camera, world)
 	return
 }
 
@@ -88,7 +81,7 @@ decal_lit :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, world: Vec3) -> Ve
 @(private = "file")
 DECAL_ABOVE :: Camera{position = {0, 3, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 
-@(private = "file")
+@(private)
 srgb_byte :: proc(linear: f32) -> int {
 	c := clamp(linear, 0, 1)
 	s := c * 12.92 if c <= 0.0031308 else 1.055 * math.pow(c, 1 / 2.4) - 0.055
@@ -153,7 +146,7 @@ decal_passes_are_requested_together :: proc(t: ^testing.T) {
 
 // A decal changes the surface under it before it is lit, exactly where it
 // lies on it: only what its material writes, by its coverage. It is in no
-// target of the G-buffer of its own, and the view has the decal targets only
+// target of the visibility pass of its own, and the view has the decal targets only
 // while the scene has a decal.
 @(test)
 a_decal_changes_only_what_it_writes_of_the_surface_under_it :: proc(t: ^testing.T) {
@@ -337,7 +330,7 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 	color.object_id, color.material = 3, 3
 	testing.expect(t, scene_given(r, {ground, far, color}, nil, sun, {}), r.error)
 	painted, drawn_color := image(t, &f)
-	testing.expect(t, drawn_color && r.targets.albedo == 0 && rhi.texture_desc(f.device, r.targets.decals).layers == 3 && !slice.equal(painted, before),
+	testing.expect(t, drawn_color && rhi.texture_desc(f.device, r.targets.decals).layers == 3 && !slice.equal(painted, before),
 	               "an unseen emitter adds no target to a color decal")
 	testing.expect(t, scene_given(r, {ground, decal}, nil, sun, {}), r.error)
 	with, drawn_with := image(t, &f)

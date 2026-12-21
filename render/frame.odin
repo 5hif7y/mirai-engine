@@ -41,8 +41,7 @@ SLOT_PASS7          :: abi.SLOT_PASS7
 SLOT_PASS8          :: abi.SLOT_PASS8
 SLOT_PASS9          :: abi.SLOT_PASS9
 SLOT_TLAS           :: abi.SLOT_TLAS
-SLOT_SURFACE        :: abi.SLOT_SURFACE
-SLOT_DETAILS        :: abi.SLOT_DETAILS
+SLOT_MOTION        :: abi.SLOT_MOTION
 SLOT_VIEWS          :: abi.SLOT_VIEWS
 SLOT_LAYERS         :: abi.SLOT_LAYERS
 SLOT_DISTANCE       :: abi.SLOT_DISTANCE
@@ -87,8 +86,6 @@ Pass :: struct {
 	decals:         bool, // the view can see a decal or an extension requests the Decal stage
 	decal_emission: bool, // and one of them emits: the view has the emission target
 	nested_constants: [NESTED_VIEW_CAPACITY]rhi.Transient,
-	surface_inputs: bool, // a reader needs rasterized values for the whole scene
-	external_drawn: bool, // extensions replaced visibility IDs where they won depth
 	export_normal: bool, // a postprocess reads the normal after shading
 	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
 	instance_count: u32,
@@ -109,7 +106,7 @@ Pass :: struct {
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
 	glass_layer: int, // the near face of a rear Blend pass
 	wet_blend: bool, // effects may draw between an open medium and the scene
-	media_fields: Media_Fields, // offered in Gbuffer and consumed by the media of this view
+	media_fields: Media_Fields, // offered in Mask and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
 	distortion_drawn: bool, // and that of some side of this frame
 	glass_layered: bool, // the layers of glass were drawn before the Lit stage, which runs on each side of them
@@ -156,10 +153,7 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, or_dummy(r, s.instance_buffer))
 	bind_scene_geometry(p)
 	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, or_dummy(r, s.material_buffer))
-	rhi.cmd_bind_texture(cmd, SLOT_SURFACE, texture_or_dummy(r, p.t.surface))
-	rhi.cmd_bind_texture(cmd, SLOT_DETAILS, texture_or_dummy(r, p.t.details))
 	rhi.cmd_bind_texture(cmd, SLOT_VIEWS, p.t.views if p.t.views != 0 else r.dummy_views)
-	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, p.t.layers if p.t.layers != 0 else r.dummy_layers)
 	rhi.cmd_bind_texture(cmd, SLOT_REST, p.t.rest if p.t.rest != 0 else r.dummy_rest)
 	// Without an atmosphere no pass reads the aerial perspective: any volume stands for it.
 	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.dummy_volume)
@@ -236,26 +230,6 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 	total: f32
 	for t in r.stats.timings {total += t.ms}
 	r.stats.gpu_ms = total
-}
-
-// Raster extensions clear the winning triangle ID. With a full material
-// export the instance attachment instead marks those pixels as external.
-@(private)
-SURFACE_FORMATS :: [8]rhi.Format{
-	.RGBA8_Srgb, .R32_Uint, .RG11B10_Float, .RG8_Unorm,
-	.RGBA8_Srgb, .RGBA32_Uint, .R32_Uint, .RG16_Float,
-}
-
-@(private)
-surface_pass :: proc(p: ^Pass, name: string, load: rhi.Load_Op) -> (pass: rhi.Render_Pass_Desc) {
-	t := p.t
-	ids := t.instance if p.surface_inputs else t.visibility
-	targets := [8]rhi.Texture{t.albedo, t.normal, t.emission, t.details, t.surface, t.layers, ids, t.motion}
-	pass = {color_count = len(targets), name = name, area = {t.width, t.height}}
-	for target, i in targets {
-		pass.colors[i] = {texture = target, load = .Load if target == t.visibility else load, store = .Store}
-	}
-	return
 }
 
 // The raster of the visibility target of a round into depth, a draw of each
@@ -575,10 +549,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
     defer {
-        r.node_count=0;r.node_stages={};r.node_uses={};r.early_surface=false;r.lit_writes={}
+        r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
         r.blend_reads_depth=false
         r.blend_reads_opaque=false
-        r.main_pipeline=0;r.extension_needs={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.main_pipeline=0;r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
         r.media_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
@@ -936,7 +910,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
     begun:=view_begin(&p)
     base.profile_end(zone)
     if !begun {return false}
-    failed:=false
+    failed,normal_ready:=false,false
     stages:=STAGE_ZONES
     for index in plan.order[:plan.order_count] {
         pass:=&plan.passes[index]
@@ -945,6 +919,15 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         if pass.stage!=.Custom {uses_check_begin(&p)}
         switch pass.stage {
         case .Custom:
+            if !normal_ready && p.export_normal {
+                for use in pass.uses[:pass.use_count] {
+                    if use.resource==.Normal {
+                        visibility_shade(&p,.Normal_Flags)
+                        normal_ready=true
+                        break
+                    }
+                }
+            }
             if !failed && (!pass.late || generate) && !custom_pass_record(&p,pass) {
                 if !pass.temporal {view_camera_cut(state);return false}
                 failed,shown=true,false
@@ -965,8 +948,10 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         case .Direct:      ok=pass_direct(&p)
         case .World:       ok=pass_world_lighting(&p)
         case .Indirect:    ok=pass_indirect(&p)
-        case .Composite:   pass_composite(&p)
-        case .Lit:         if r.node_count>0 && !view_inspected(p.inspection) {lit_run(&p)}
+        case .Composite:
+            pass_composite(&p)
+            normal_ready=true
+        case .Lit:         ok=lit_run(&p)
         case .Transparency: ok=pass_transparent(&p)
         case .Resolve:     pass_taa(&p)
         case .Output:      ok=pass_output(&p,frame,ui_written,!generate)
@@ -1211,7 +1196,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if !opaque_targets_prepare(p) || !transient_targets(p) {return false}
 	if t.rest != 0 {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
-	f.vertex_programs = batch_programs_ready(r, p.surface_inputs)
+	f.vertex_programs = batch_programs_ready(r)
 	if p.use_probes {ddgi_frame_constants(r, &f)}
 	frame_occluders(&f, &r.frame_occluders)
 	p.constants = rhi.frame_alloc(d, u64(r.frame_layout.size), 256)
@@ -1572,7 +1557,7 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 		}
 		// For culling alone the early pyramid is conservative. A late occluder
 		// can only make the next frame try more candidates, never hide one.
-		t.hiz_partial = !p.surface_inputs && !sun_maps_needed(r) && .Hiz not_in (p.plan.custom_uses + r.node_uses)
+		t.hiz_partial = !sun_maps_needed(r) && .Hiz not_in (p.plan.custom_uses + r.node_uses)
 		if !t.hiz_partial {
 			rhi.cmd_timestamp(cmd, "depth pyramid")
 			build_depth_pyramid(p, t.hiz[p.current])
@@ -1595,11 +1580,12 @@ pass_visibility :: proc(p: ^Pass) -> bool {
 	if p.cost != 0 && p.draw {cost_pixels(p)}
 	if p.decals {pass_decals(p)}
 	cull_stats_fold(r, cmd, false)
-	if p.surface_inputs {visibility_fragments(p, 0)}
 	rest_pass(p)
-	if p.first && stage_asked(r, .Simulate) {stage_run(p, .Simulate)}
+	if p.first && stage_asked(r, .Simulate) {
+		if stage_reads(r, .Simulate, .Normal) {visibility_shade(p, .Normal_Roughness)}
+		stage_run(p, .Simulate)
+	}
 	if p.first {dynamic_lights_grid(p)}
-	if stage_asked(r, .Gbuffer) {stage_run(p, .Gbuffer)}
 
 	if !p.texture && s.highlighted > 0 && ensure_highlight_targets(r, t) {
 		rhi.cmd_timestamp(cmd, "highlight")
@@ -1712,7 +1698,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		// Keep each camera's list and vertex stream until its shading dispatches.
 		p.nested_constants[at] = constants
 		visible, moved := s.visible_buffer, s.visible_moved
-		if p.draw && !p.surface_inputs {
+		if p.draw {
 			lists := &r.visibility_shading.nested[at]
 			if !visibility_buffer(r, &lists.visible, rhi.buffer_size(d, visible), "nested clusters") {return false}
 			if moved != 0 && !visibility_buffer(r, &lists.moved, rhi.buffer_size(d, moved), "nested vertices") {return false}
@@ -1754,7 +1740,6 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 			}
 		}
 		cull_stats_fold(r, cmd, true)
-		if p.surface_inputs {visibility_fragments(p, index)}
 		if !opaque_copy(p, index) {return false}
 	}
 	bind_scene_table(p)
@@ -1827,7 +1812,7 @@ direct_rays_needed :: proc(r: ^Renderer, projection: Projection, p: ^Pass = nil)
 	if projection == .Orthographic || nested_requested(r) {return true}
 	if !r.settings.detail_rays {return false}
 	if p != nil {return .Transmission in p.surface_needs}
-	return .Transmission in r.extension_needs || .Transmission in surface_needs(&r.scene, nil)
+	return .Transmission in surface_needs(&r.scene, nil)
 }
 
 @(private)
@@ -1959,7 +1944,7 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 // Nested views reuse the visible cluster list.
 @(private)
 visibility_ids_valid :: proc(p: ^Pass) -> bool {
-	return p.draw && p.nested_count == 0 && !(p.external_drawn && p.surface_inputs)
+	return p.draw && p.nested_count == 0
 }
 
 @(private)
@@ -2033,6 +2018,11 @@ pass_composite :: proc(p: ^Pass) {
 	visibility_shade(p)
 	if .Subsurface in p.surface_needs {pass_subsurface(p)}
 	p.shown = t.display
+	if .Lit not_in p.plan.stages {inspect_opaque(p)}
+}
+
+@(private)
+inspect_opaque :: proc(p: ^Pass) {
 	debug_views_pass(p)
 	if p.inspection.record != nil {stage_inspect(p)}
 }
@@ -2042,12 +2032,21 @@ pass_composite :: proc(p: ^Pass) {
 // nearest one as Blend does: behind it here, before the glass reads what it
 // has behind, and in front of it over the lit glass (pass_transparent).
 @(private)
-lit_run :: proc(p: ^Pass) {
-	if p.draw_glass && stage_asked(p.r, .Lit) {
+lit_run :: proc(p: ^Pass) -> bool {
+	if .Depth in p.r.lit_writes {
+		// Only changed main-camera depths can replace the signed depth of an opening.
+		if p.nested_count > 0 {rhi.cmd_copy_texture(p.cmd, p.t.depth, p.t.aux_depth)}
+		stage_run(p, .Lit, opaque = true)
+		if p.nested_count > 0 && !opaque_copy(p, 0) {return false}
+	}
+	inspect_opaque(p)
+	if view_inspected(p.inspection) || !stage_asked(p.r, .Lit) {return true}
+	if p.draw_glass {
 		glass_layers(p)
 		p.glass_layered = p.draw_glass
 	}
 	if p.glass_layered {side_run(p, .Lit, .Behind)} else {stage_run(p, .Lit)}
+	return true
 }
 
 // Blends only test depth. A single copy suffices for every draw that also

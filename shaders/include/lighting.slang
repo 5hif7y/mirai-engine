@@ -326,7 +326,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         if (light_is_rect(light) || light_is_capsule(light)) {
             base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
             if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
-            // In the stages that light the G-buffer (MIRAI_RECT_LOBES), a
+            // In the stages that light the visibility pass (MIRAI_RECT_LOBES), a
             // rectangle lights the lobes through their transformed cosines,
             // whatever the shape of the highlight it leaves; an anisotropic
             // base, and the blends, glass, particles, media and probes of the
@@ -1590,9 +1590,9 @@ static const bool SHADOW_RAYS = true;
 static const bool EXTENSION_RAYS = true;
 #endif
 
-// Only forward blends take shadowed lights from the cell. Glass points and
+// Forward fragments take shadowed lights from the cell. Glass points and
 // probe hits keep the cut of the tree and trace its rays on each lit side.
-#ifndef MIRAI_FORWARD_BLEND
+#ifndef MIRAI_FORWARD_GRID
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) { return light_cut(position, normal, budget, share); }
 uint point_light_item(uint i) { return light_cut_nodes[i]; }
 #endif
@@ -1663,8 +1663,8 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);
             float distance;
-#ifdef MIRAI_FORWARD_BLEND
-            // The blend grid gives individual lights, never internal nodes.
+#ifdef MIRAI_FORWARD_GRID
+            // The forward grid gives individual lights, never internal nodes.
             const bool direct_light = true;
 #else
             const bool direct_light = false;
@@ -1700,7 +1700,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         // only where it crossed such a surface: where it met nothing, what
         // hides the light from the maps is what the ray passed beside (the
         // edge of a penumbra).
-#ifdef MIRAI_FORWARD_BLEND
+#ifdef MIRAI_FORWARD_GRID
         bool thin = false;
 #else
         bool thin = (which & LIGHTS_THROUGH) != 0u && item <= local_items;

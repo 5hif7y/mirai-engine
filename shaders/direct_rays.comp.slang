@@ -4,7 +4,6 @@
 // points traces one ray through the scene BVH and records the hitting instance
 // so direct_samples.comp tests only nearby blockers in shared memory.
 #include "lighting.slang"
-#include "gbuffer.slang"
 #include "pixel.slang"
 #include "direct_samples.slang"
 #include "shadow_maps.slang"

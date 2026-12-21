@@ -248,7 +248,7 @@ public float2 dfg_lookup(float nov, float roughness) {
 public float3 shading_fresnel(Shading s, float voh) {
     if (!(s.eta > 0.0)) return fresnel_schlick(s.f0, s.f90, voh);
     float r = (s.eta - 1.0) / (s.eta + 1.0);
-    return saturate(s.f0 * (fresnel_dielectric(voh, s.eta) / max(r * r, 1e-6)));
+    return saturate(float3(s.f0) * (fresnel_dielectric(voh, s.eta) / max(float(mhalf(r * r)), 1e-6)));
 }
 
 // What the specular lobe reflects of light that comes evenly from around it,

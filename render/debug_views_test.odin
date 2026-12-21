@@ -39,7 +39,7 @@ debug_views_show_their_buffers_and_say_what_they_cannot_show :: proc(t: ^testing
 	scene_given(r, instances, lights[:], {direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 1 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.2, 0.3, 0.5}})
 	camera := Camera{position = {0, 6, 0.001}, forward = {0, -6, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 3 {renderer_frame(r, {camera = camera})}
-	albedo := r.main.targets.albedo
+	image := r.main.targets.display
 
 	read :: proc(r: ^Renderer, values: []f16) -> bool {return rhi.texture_read(r.device, r.main.targets.display, ([^]u8)(raw_data(values))[:len(values) * 2])}
 	width := int(r.main.targets.width)
@@ -53,8 +53,8 @@ debug_views_show_their_buffers_and_say_what_they_cannot_show :: proc(t: ^testing
 		testing.expectf(t, available == (reason == ""), "%v: available %v with reason %q", mode, available, reason)
 		for _ in 0 ..< 2 {testing.expectf(t, renderer_frame(r, {camera = camera, inspection = {mode = mode}}), "%v: %s", mode, r.error)}
 	}
-	testing.expect_value(t, r.main.targets.albedo, albedo)
-	testing.expect(t, albedo == 0 && r.main.targets.instance == 0 && r.main.targets.direct == 0)
+	testing.expect_value(t, r.main.targets.display, image)
+	testing.expect(t, r.main.targets.motion == 0 && r.main.targets.normal == 0 && r.main.targets.direct == 0)
 	shadows, _ := renderer_debug_view_status(r, .Shadows)
 	testing.expect(t, shadows)
 	// What the views can show is what the pipeline they were last drawn with leaves.

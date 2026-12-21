@@ -1,6 +1,6 @@
 #include "native.slang"
 // Where the vertex hook moved the point of each pixel of the view from where
-// it rests (the rest target of gbuffer.slang), after the resolve, while a
+// it rests (pixel_rest in pixel.slang), after the resolve, while a
 // batch gives the hook values: the triangle of a pixel of a batch is built
 // again with the function of the raster (gbuffer_build.slang), with what the
 // cull computed of the hook (cull_bins.comp) and without it, and taken at the
@@ -12,9 +12,20 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 #define MIRAI_BATCHES
-#define GBUFFER_REST_OUT SLOT_PASS3
-#include "gbuffer.slang"
 #include "visibility.slang"
+
+// The rest target (RG32 uint): x where the vertex hook moved the point of a
+// pixel from where it rests, each axis in 10 bits, signed, in 511ths of the
+// range of 0.25, 1, 4 or 16 m the top 2 bits choose; y the bits of the linear
+// depth of the pixel it was written for.
+uint rest_pack(float3 moved) {
+    float most = max(abs(moved.x), max(abs(moved.y), abs(moved.z)));
+    uint range = most <= 0.25 ? 0u : most <= 1.0 ? 1u : most <= 4.0 ? 2u : 3u;
+    uint3 q = uint3(int3(round(clamp(moved / (0.25 * exp2(2.0 * float(range))), -1.0, 1.0) * 511.0))) & 1023u;
+    return q.x | (q.y << 10u) | (q.z << 20u) | (range << 30u);
+}
+[[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rg32ui")]]
+RWTexture2D<uint2> rest_out : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 
 // The visible clusters (cull_bins.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -41,7 +52,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float4 moved_now = gbuffer_motion_row(e * MOVED_CLUSTER_WORDS + 1u);
     if (all(moved_now == 0.0)) {
         // The target persists. A still pixel may have the same depth as a previous sway.
-        gbuffer_rest_out[p] = uint2(0u);
+        rest_out[p] = uint2(0u);
         return;
     }
 #endif
@@ -60,5 +71,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     Gbuffer_Corner c = gbuffer_corner_place(inst, mesh, cluster, block, k, corner + 2u);
     float3 w = visibility_barycentrics(visibility_edges(view_clip(a.world), view_clip(b.world), view_clip(c.world)), float2(p) + 0.5);
     float3 moved = (a.world - a.rest) * w.x + (b.world - b.rest) * w.y + (c.world - c.rest) * w.z;
-    gbuffer_rest_write(p, moved, opaque_depth_at(g_depth, p));
+    rest_out[p] = uint2(rest_pack(moved), asuint(opaque_depth_at(g_depth, p)));
 }

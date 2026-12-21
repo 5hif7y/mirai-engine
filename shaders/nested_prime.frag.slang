@@ -1,5 +1,5 @@
 #include "native.slang"
-// The depth buffer of a nested view before its G-buffer is drawn: the farthest
+// The depth buffer of a nested view before its visibility pass is drawn: the farthest
 // depth in the pixels its mask named, so that its surfaces pass the test
 // there, and the nearest everywhere else (what the pass clears to), so that
 // nothing of it is drawn in a pixel of another view.

@@ -47,7 +47,7 @@ into app-shared `Foliage_Kinds` (`far.odin`) after `render.mesh_renderer_settled
 
 - **Octahedral impostors**: `render.impostor_capture` renders `IMPOSTOR_GRID`² upper-hemisphere
   views sized at `impostor_distance`; materials compile the `impostor` use via `.pcg`
-  `program_uses`. Mesh crossfades over `IMPOSTOR_BLEND` into Hi-Z-culled `Gbuffer` impostors
+  `program_uses`. Mesh crossfades over `IMPOSTOR_BLEND` into Hi-Z-culled `Lit` impostors
   (`foliage_impostor_cull.comp`).
 - **Crowns & rays**: far cells swap mesh batches for `Rays_Only` crowns (`crown_build`), merging
   into one `Shared_Crown` past `CELL_CROWN_REACH` x mesh reach. Unloaded sections (`scene.Far_Kept`)

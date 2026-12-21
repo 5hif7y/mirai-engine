@@ -189,7 +189,7 @@ pipeline_keys_resolve :: proc(r: ^Renderer, texts: []string, allocator := contex
 			e := text.extension
 			stage, staged := reflect.enum_from_name(Frame_Stage, e.frame_stage)
 			blend, blended := reflect.enum_from_name(rhi.Blend_Mode, e.blend)
-			if extensions == nil || !staged || !blended || stage == .Gbuffer {continue}
+			if extensions == nil || !staged || !blended {continue}
 			desc := Stage_Pipeline_Desc{stage = stage, shader = e.shader, name = e.shader, blend = blend, targets = transmute(Decal_Targets)e.targets, distortion = e.distortion}
 			if e.fragment != "-" {desc.fragment = e.fragment}
 			if e.program != "-" {

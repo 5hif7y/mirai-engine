@@ -43,7 +43,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     output.tangent = float4(along, scale.x * scale.y * scale.z < 0.0 ? -v.tangent.w : v.tangent.w);
     output.position = view_clip(world);
     // The color of the particle, and that of the mesh apart: a material without a
-    // program tints by both, as the G-buffer does; a program reads each.
+    // program tints by both, as the opaque pass does; a program reads each.
     output.color = look.color;
     output.vertex_color = v.color;
     // Lit, the light around it, and the sun the fragment shades by its normal where it reaches it.

@@ -23,11 +23,10 @@ glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^te
 	}
 }
 
-// External surfaces supply their material inputs separately, but consume the
-// same light samples and produce the same temporal signal as visible triangles.
 @(test)
-lighting_visibility_and_import_share_lighting_inputs_and_outputs :: proc(t: ^testing.T) {
-	for id in ([]Shader_Id{.Vis_Shade_Comp, .Vis_Import_Comp}) {
+lighting_visibility_reads_the_scene_and_writes_requested_attributes :: proc(t: ^testing.T) {
+	{
+		id := Shader_Id.Vis_Shade_Comp
 		code := &SHADERS[id]
 		writes, reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
@@ -39,10 +38,10 @@ lighting_visibility_and_import_share_lighting_inputs_and_outputs :: proc(t: ^tes
 		}
 		testing.expect(t, rhi.pipeline_bindings(code) <= rhi.MAX_PIPELINE_BINDINGS)
 		// Vertex hooks add the moved stream.
-		if id == .Vis_Shade_Comp {testing.expect(t, rhi.pipeline_bindings(code) + 1 <= rhi.MAX_PIPELINE_BINDINGS)}
+		testing.expect(t, rhi.pipeline_bindings(code) + 1 <= rhi.MAX_PIPELINE_BINDINGS)
 		testing.expectf(t, SLOT_PASS2 in writes && SLOT_TLAS_REFS in writes, "%s writes marks and scatter", code.name)
 		testing.expect(t, SLOT_PASS5 in writes)
-		testing.expect_value(t, SLOT_PASS9 in reads, id != .Vis_Import_Comp)
+		testing.expect(t, SLOT_PASS9 in reads && SLOT_MOTION in writes && SLOT_BLAS_NODES in writes)
 		testing.expectf(t, SLOT_DIRECT_BLOCKERS in reads && SLOT_GLASS_DEPTH in reads, "%s reads both contact pairs", code.name)
 		testing.expectf(t, SLOT_PASS7 in reads && SLOT_PASS8 in reads, "%s reads light points and the sun atlas", code.name)
 	}
@@ -227,7 +226,7 @@ simulation_declares_normals_only_for_compiled_readers :: proc(t: ^testing.T) {
 	r.shader_assets.extensions = {
 		{name = "emit.comp", bindings = {{slot = SLOT_PASS7, kind = .Sampled_Texture}}},
 		{name = "emit_hw.comp", bindings = {{slot = SLOT_PASS8, kind = .Sampled_Texture}}},
-		{name = "rough.comp", bindings = {{slot = SLOT_DETAILS, kind = .Sampled_Texture}}},
+		{name = "rough.comp", bindings = {{slot = SLOT_PASS8, kind = .Sampled_Texture}}},
 	}
 	testing.expect(t, !stage_compute_reads_normal(r, "emit", 8))
 	r.hardware_rt = true

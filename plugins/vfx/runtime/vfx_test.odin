@@ -1572,7 +1572,7 @@ ribbons_begin_again_where_emission_starts_again_or_the_emitter_jumps :: proc(t:^
 }
 
 // Mesh particles blend as the alpha mode of their material says: Opaque and
-// Mask go into the G-buffer, Blend and Additive over the lit scene; a Decal
+// Mask go into the opaque pass, Blend and Additive over the lit scene; a Decal
 // changes no surface of theirs and draws neither.
 @(test)
 mesh_particles_blend_as_the_alpha_mode_of_their_material :: proc(t:^testing.T) {

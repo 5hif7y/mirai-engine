@@ -1,4 +1,4 @@
-// A material evaluated at a rasterized fragment: what the G-buffer and the
+// A material evaluated at a rasterized fragment: what the visibility pass and the
 // translucent pass share. Fragment shaders only.
 #ifndef MIRAI_RASTER_SLANG
 #define MIRAI_RASTER_SLANG
@@ -30,7 +30,7 @@ float fragment_depth(Raster_Input input) { return dot(input.in_world - frame.cam
 // The input of a fragment with the side of its triangle it shows: a stage
 // sets it before it evaluates the material. The winding of an instance that
 // mirrors its mesh: the raster of the view and the resolve turn its triangles
-// back; a draw by the list of its mesh says so in its flags (gbuffer.vert).
+// back; a draw by the list of its mesh says so in its flags (cluster_draw.vert).
 Raster_Input raster_facing(Raster_Input input, bool front) {
     if (front == ((input.in_flags & RASTER_FLAG_TURNED) != 0u)) input.in_flags |= RASTER_FLAG_BACK;
     return input;
@@ -178,7 +178,7 @@ Mirai_Surface_Context fragment_context(Raster_Input input, Instance inst, Materi
 }
 
 // The context of a point a pass draws over the opaque scene: the depth the
-// G-buffer holds behind it.
+// visibility pass holds behind it.
 Mirai_Surface_Context material_context_over(Mirai_Surface_Context ctx, float opaque) {
     if (!depth_empty(opaque)) ctx.scene_depth = depth_distance(opaque);
     return ctx;
@@ -195,12 +195,7 @@ Fragment fragment_evaluate(Raster_Input input, Material material, float3 to_came
     if (f.material.program_id != 0u) n = fragment_facing(n, f.to_camera);
     f.normal = n;
     float3 emitted = sample_emission(f.values, dot(f.values.layers.coat_normal, f.to_camera));
-#ifdef MIRAI_DEFER_RELATIVE_EMISSION
-    // Keep a steady glow on the same RG11B10F value as exposure adapts.
-    f.values.emission = f.values.emission_relative ? emitted : render_units(emitted);
-#else
     f.values.emission = emission_render_units(emitted, f.values.emission_relative);
-#endif
     f.material_roughness = f.values.roughness;
     f.values.roughness = specular_antialiasing(n, f.values.roughness);
     if (f.values.layers.coat > 0.0) f.values.layers.coat_roughness = specular_antialiasing(f.values.layers.coat_normal, f.values.layers.coat_roughness);

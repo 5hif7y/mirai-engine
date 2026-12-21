@@ -27,7 +27,7 @@
   lines.
 - TAA resolves at 1 px/point (`Targets.resolved_width`: Post stage, HDR PostProcess, and TAA
   histories run here; tonemap scales bilinearly to drawable; frame generation uses drawable size;
-  UI, panels, lines, and outlines draw at full drawable resolution). G-buffer textures bias mip by
+  UI, panels, lines, and outlines draw at full drawable resolution). Surface textures bias mip by
   `log2(render / resolved)`.
 - `Graphics_Settings.resolution` defaults to Auto (0) and is never modified by presets (presets are
   applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
@@ -83,7 +83,7 @@
 ## Inspection modes
 
 `Frame_View.inspection` (`View_Inspection`, `render/debug_views.odin`) selects `Debug_View`
-(G-buffer/light channels in composite; shadow/local-light in `debug view` pass; no display
+(surface/light channels in composite; shadow/local-light in `debug view` pass; no display
 transform, glass, overlays, or sprites; light modes apply exposure; preserves targets/histories)
 plus optional extension `record`/`user` drawn in [`Inspect`](views.md#extension-stages).
 `renderer_debug_view_status` reports availability/reason; pipelines compile lazily on first use.

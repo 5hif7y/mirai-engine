@@ -1,6 +1,8 @@
 package portals
 
 import "core:fmt"
+import "core:mem"
+import "mirai:asset"
 import "core:math"
 import "core:math/linalg"
 import "core:path/filepath"
@@ -88,25 +90,8 @@ mirror_gate :: proc(shown: mm.Transform) -> Gate {
 	return gate
 }
 
-// The texel of a target at the middle of the view.
-@(private = "file")
-middle_texel :: proc(t: ^testing.T, f: ^Gpu_Fixture, target: rhi.Texture, x, y: int) -> []u8 {
-	desc := rhi.texture_desc(f.device, target)
-	size := rhi.format_size(desc.format)
-	bytes := make([]u8, int(desc.width) * int(desc.height) * size, context.temp_allocator)
-	testing.expect(t, rhi.texture_read(f.device, target, bytes), rhi.device_error(f.device))
-	at := (y * int(desc.width) + x) * size
-	return bytes[at:][:size]
-}
-
-@(private = "file")
-srgb_linear :: proc(b: u8) -> f32 {
-	v := f32(b) / 255
-	return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)
-}
-
 // A surface with its own F0 and a coat, behind the camera, seen only in a
-// mirror in front of it: the G-buffer of the view keeps what it reflects and
+// mirror in front of it: the visibility pass of the view keeps what it reflects and
 // its layers, which the frustum of the view alone does not see the need for,
 // and the pixels of the view itself reflect as they do without the target.
 @(test)
@@ -137,24 +122,27 @@ a_surface_seen_only_in_a_mirror_keeps_its_reflectance_and_layers :: proc(t: ^tes
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
-		testing.expect(t, gpu.frame_node(r, {stage = .Lit, name = "surface readback", uses = {{resource = .Albedo}}, record = proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
+		testing.expect(t, gpu.frame_node(r, {stage = .Lit, name = "surface readback", uses = {{resource = .Normal}}, record = proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
 		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
-		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, inspection = {mode = .Specular}}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
 	targets := &r.targets
-	if !testing.expect(t, targets.surface != 0 && targets.layers != 0, "the view takes the reflectance and the layers targets of what its mirror shows") {return}
-	x, y := int(targets.width) / 2, int(targets.height) / 2
-	f0 := middle_texel(t, f, targets.surface, x, y)
-	seen := [3]f32{srgb_linear(f0[0]), srgb_linear(f0[1]), srgb_linear(f0[2])}
+	w, h := int(targets.width), int(targets.height)
+	x, y := w / 2, h / 2
+	specular_pixels := make([][4]f16, w * h, context.temp_allocator)
+	normals := make([]u32, w * h, context.temp_allocator)
+	if !testing.expect(t, rhi.texture_read(f.device, targets.display, mem.slice_data_cast([]u8, specular_pixels)) &&
+	                     rhi.texture_read(f.device, targets.normal, mem.slice_data_cast([]u8, normals)), rhi.device_error(f.device)) {return}
+	f0 := specular_pixels[y * w + x]
+	seen := [3]f32{f32(f0[0]), f32(f0[1]), f32(f0[2])}
 	testing.expectf(t, abs(seen.x - 0.2 / 9) < 0.004 && abs(seen.y - 0.8 / 9) < 0.004 && abs(seen.z - 0.4 / 9) < 0.004, "the mirror shows the F0 of the surface: %v", seen)
-	layers := middle_texel(t, f, targets.layers, x, y)
-	coated := false
-	for b in layers {coated ||= b != 0}
+	_, flags := gpu.gbuffer_normal_decode(normals[y * w + x])
+	coated := .Coat in transmute(asset.Material_Layers)flags
 	testing.expect(t, coated, "the mirror shows the coat of the surface")
 	// The ground in front of the mirror, in the view itself: the default dielectric of its albedo.
-	ground := middle_texel(t, f, targets.surface, x, int(targets.height) - 2)
-	testing.expectf(t, abs(srgb_linear(ground[0]) - 0.04) < 0.005 && ground[3] == 255, "the view itself reflects what its albedo gives: %v", ground)
+	ground := specular_pixels[(h - 2) * w + x]
+	testing.expectf(t, abs(f32(ground[0]) - 0.04) < 0.005 && ground[3] == 1, "the view itself reflects what its albedo gives: %v", ground)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
@@ -186,19 +174,18 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
-		testing.expect(t, gpu.frame_node(r, {stage = .Lit, name = "surface readback", uses = {{resource = .Albedo}}, record = proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
 		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
-		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, inspection = {mode = .Albedo}}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
 	targets := &r.targets
 	count := int(targets.width * targets.height)
-	albedo := make([]u8, count * 4, context.temp_allocator)
+	albedo := make([]f16, count * 4, context.temp_allocator)
 	depths := make([]f32, count, context.temp_allocator)
-	testing.expect(t, rhi.texture_read(f.device, targets.albedo, albedo) && gpu.opaque_depth_read(f.device, targets, depths), rhi.device_error(f.device))
+	testing.expect(t, rhi.texture_read(f.device, targets.display, mem.slice_data_cast([]u8, albedo)) && gpu.opaque_depth_read(f.device, targets, depths), rhi.device_error(f.device))
 	body, weapon, nested, drawn := 0, 0, 0, 0
 	for i in 0 ..< count {
-		red, blue := albedo[i * 4] > 150 && albedo[i * 4 + 2] < 60, albedo[i * 4 + 2] > 150 && albedo[i * 4] < 60
+		red, blue := albedo[i * 4] > 0.3 && albedo[i * 4 + 2] < 0.05, albedo[i * 4 + 2] > 0.3 && albedo[i * 4] < 0.05
 		if depths[i] < 0 {
 			nested += 1
 			if blue {body += 1}
@@ -237,7 +224,7 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	targets := &r.targets
-	testing.expect(t, targets.albedo == 0 && targets.layers == 0)
+	testing.expect(t, targets.normal == 0)
 	count := int(targets.width * targets.height)
 	display := make([]f16, count * 4, context.temp_allocator)
 	depths := make([]f32, count, context.temp_allocator)

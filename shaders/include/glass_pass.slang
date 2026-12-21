@@ -8,6 +8,19 @@
 #include "media_grid.slang"
 #include "solid_cuts.slang"
 
+[[vk::binding(SLOT_LAYERS, 0)]] [[vk::image_format("unknown")]]
+Texture2D<uint4> glass_layer_values : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
+// The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
+// alone without the others, or a pass that reads none.
+Material_Layers glass_layers_at(int2 p, uint bits) {
+    Material_Layers l = material_layers_none();
+    l.bits = bits & MATERIAL_LAYER_UNLIT;
+    if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
+        l = gbuffer_layers_unpack(glass_layer_values.Load(int3(p, 0)), bits);
+    }
+    return l;
+}
+
 // light_budget: lights of a point of the layer (glass_points.comp);
 // snapshot: 0 integrates the path from the eye, 1 copies the scene,
 // 2 integrates the background in place, 3 preserves it before wet effects.
@@ -54,8 +67,7 @@ Glass glass_of(int2 p, float2 uv, float depth, float4 normal) {
     float4 specular = layer_albedo.Load(int4(p, 1, 0));
     g.f0 = specular.rgb;
     g.f90 = specular.a;
-    // The layers target of the layer is bound in place of the G-buffer's.
-    g.layers = gbuffer_layers(p, gbuffer_bits_unpack(normal));
+    g.layers = glass_layers_at(p, gbuffer_bits_unpack(normal));
     return g;
 }
 

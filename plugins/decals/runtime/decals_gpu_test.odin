@@ -73,39 +73,32 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         gpu.scene_update(r,0,{
             {object_id=1,mesh=cube.handle,transform=floor,material=1,tint=1},
         },true)
-        decals_submit(state,r)
-        testing.expect(t,gpu.frame_node(r,{stage=.Lit,name="surface readback",uses={{resource=.Albedo}},
-                                         record=proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
-        if !testing.expect(t,gpu.renderer_frame(r,{camera=camera}),r.error) {return}
-        rhi.device_wait_idle(device)
         w,h:=int(r.targets.width),int(r.targets.height)
-        albedo:=make([][4]u8,w*h,context.temp_allocator)
-        normal:=make([]u32,w*h,context.temp_allocator)
-        details:=make([][2]u8,w*h,context.temp_allocator)
-        read :: proc(t:^testing.T,device:^rhi.Device,texture:rhi.Texture,bytes:[]u8) -> bool {
-            return testing.expect(t,rhi.texture_read(device,texture,bytes),rhi.device_error(device))
+        albedo:=make([][4]f16,w*h,context.temp_allocator)
+        normal:=make([][4]f16,w*h,context.temp_allocator)
+        reflectance:=make([][4]f16,w*h,context.temp_allocator)
+        for mode,i in ([3]gpu.Debug_View{.Albedo,.Normal,.Specular}) {
+            decals_submit(state,r)
+            if !testing.expect(t,gpu.renderer_frame(r,{camera=camera,inspection={mode=mode}}),r.error) {return}
+            rhi.device_wait_idle(device)
+            values:=([3][][4]f16{albedo,normal,reflectance})[i]
+            if !testing.expect(t,rhi.texture_read(device,r.targets.display,mem.slice_data_cast([]u8,values)),rhi.device_error(device)) {return}
         }
-        if !read(t,device,r.targets.albedo,mem.slice_data_cast([]u8,albedo)) ||
-           !read(t,device,r.targets.normal,mem.slice_data_cast([]u8,normal)) ||
-           !read(t,device,r.targets.details,mem.slice_data_cast([]u8,details)) {return}
         center,outside:=h/2*w+w/2,h/2*w+w*7/8
-        n,_:=gpu.gbuffer_normal_decode(normal[center])
-        roughness:=f32(details[center].x)/255
+        n:=normal[center].xyz*2-1
+        roughness:=f32(normal[center].w)
         testing.expectf(t,n.x>0.29 && n.y>0.9,"decal tilts the normal toward its U axis: %v",n)
         testing.expectf(t,abs(roughness-0.5)<0.01,
                         "roughness blends through half opacity: %f",roughness)
-        testing.expectf(t,abs(f32(albedo[center].a)/255-0.5)<0.01,
+        testing.expectf(t,abs(f32(albedo[center].a)-0.5)<0.01,
                         "the lower decal gives half its metallic, the upper one none: %v",albedo[center])
         testing.expectf(t,albedo[center].b>albedo[center].r && albedo[center].b>albedo[center].g,
                         "the upper decal is blue: %v",albedo[center])
-        testing.expectf(t,abs(f32(details[outside].x)/255-0.8)<0.01 && albedo[outside].a==0,
+        testing.expectf(t,abs(f32(normal[outside].w)-0.8)<0.01 && albedo[outside].a==0,
                         "the floor outside the box keeps its material: %v %v",
                         normal[outside],albedo[outside])
-        testing.expect(t,r.targets.surface!=0)
         if custom_specular {
-            reflectance:=make([][4]u8,w*h,context.temp_allocator)
-            if !read(t,device,r.targets.surface,mem.slice_data_cast([]u8,reflectance)) {return}
-            testing.expectf(t,abs(f32(reflectance[center].a)/255-0.75)<0.01 &&
+            testing.expectf(t,abs(f32(reflectance[center].a)-0.75)<0.01 &&
                             reflectance[center].b>reflectance[center].r,
                             "the decal's metallic and base color affect stored reflectance: %v",
                             reflectance[center])
@@ -116,7 +109,7 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         if !testing.expect(t,gpu.renderer_frame(r,{camera=camera}),r.error) {return}
     }
     rhi.device_wait_idle(device)
-    testing.expect(t,r.targets.albedo==0 && r.targets.surface==0)
+    testing.expect(t,r.targets.normal==0)
     before:=rhi.device_stats(device)
     allocations:=tracker.total_allocation_count
     {

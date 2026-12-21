@@ -4,13 +4,13 @@
 // image: the overlays OVERLAY_CONTOURS and OVERLAY_SLOPE of Terrain3D
 // (src/shaders/overlays.glsl). They read the normal of the geometry, found
 // from the depth of the pixel and of its neighbours: the shading normal of
-// the G-buffer carries the normal maps of the materials, and stands in for it
+// the visibility pass carries the normal maps of the materials, and stands in for it
 // only where no neighbour is of the same surface. Terrain3D tints the albedo
 // before the light; here the slope tints the lit image, which is the same
 // for a diffuse surface, and the lines are drawn in their own color.
 #include "scene.slang"
-#define GBUFFER_NORMAL SLOT_PASS2
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS2
+#include "screen_normal.slang"
 #include "pixel.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -119,7 +119,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // The slope reads the smooth normal the surface is shaded with, as
     // Terrain3D reads that of its vertices; the contours know a flat surface
     // from its own triangle.
-    float3 shaded = gbuffer_normal(p);
+    float3 shaded = screen_normal(p);
     float3 normal = shaded;
     float3 face = cross(dy, dx);
     if (across && down && dot(face, face) > 1e-20) {

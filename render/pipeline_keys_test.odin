@@ -238,7 +238,7 @@ pipeline_keys_resolve_stages_of_extensions :: proc(t: ^testing.T) {
 	r := keys_renderer(t)
 	defer keys_renderer_free(r)
 	text := PIPELINE_KEYS_HEADER + "\n1 extension Lit fog_light - - Opaque 0 0\n1 extension Blend particle_sprite particle_distort - Additive 9 1\n" +
-		"1 extension Nowhere fog_light - - Opaque 0 0\n1 extension Lit fog_light - - Sideways 0 0\n1 extension Blend particle_sprite - No_Such_Program Alpha 0 0\n1 extension Gbuffer g - - Opaque 0 0\n"
+		"1 extension Nowhere fog_light - - Opaque 0 0\n1 extension Lit fog_light - - Sideways 0 0\n1 extension Blend particle_sprite - No_Such_Program Alpha 0 0\n1 extension Unknown g - - Opaque 0 0\n"
 	extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
 	keys, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)
 	testing.expect(t, listed && len(keys) == 0, problem)

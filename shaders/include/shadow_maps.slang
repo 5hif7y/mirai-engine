@@ -309,8 +309,8 @@ float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended
         return count > 0u ? float(lit) / float(count) : 1.0;
     }
     if (!shadow_map_point(m, frame.sun_direction.xyz, position, n, grow, t)) return 1.0;
-#ifdef MIRAI_FORWARD_BLEND
-    // A close transparent receiver magnifies the stair steps of a narrow
+#ifdef MIRAI_FORWARD_GRID
+    // A close forward receiver magnifies the stair steps of a narrow
     // opening. It has no lighting resolve to filter the shadow afterwards.
     float z = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
     float width = frame.footprint.x + frame.footprint.y * z;

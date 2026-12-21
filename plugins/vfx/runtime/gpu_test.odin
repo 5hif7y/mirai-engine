@@ -2643,7 +2643,7 @@ frames_of_one :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, 
 
 // Mesh particles of an additive material add its light over the lit scene
 // without hiding what is behind them; those of an opaque one go into the
-// G-buffer.
+// opaque pass.
 @(test)
 mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	f, initialized := gpu_fixture(t, 128, 64, taa = false)
@@ -2664,7 +2664,7 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	emitters := [2]Emitter_Desc{added, opaque}
 	frames_of_one(t, f, emitters[:], 8, FRONT)
 	testing.expect(t, f.sync.pool.meshes && f.sync.pool.sprites, "the opaque and additive meshes both draw")
-	testing.expect(t, r.targets.instance == 0, "opaque particles leave the wall in visibility shading")
+	testing.expect(t, r.targets.normal == 0 && r.targets.motion == 0, "opaque particles leave the wall in visibility shading")
 	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
 	glowing := pixel(pixels, w, project(r, FRONT, {-1.2, 0, 0.5}))
@@ -3062,7 +3062,7 @@ program_births_wait_for_their_emitter_to_emit :: proc(t: ^testing.T) {
 }
 
 // A Mesh particle takes the turn in the world and the scale along each axis
-// its program gives it, in place of the facing of its effect, in the G-buffer
+// its program gives it, in place of the facing of its effect, in the opaque pass
 // and blended over it (testdata/lay_across.slang).
 @(test)
 mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.T) {
@@ -3716,7 +3716,7 @@ particle_reset_clears_live_particles_and_program_state :: proc(t: ^testing.T) {
 	}
 }
 
-// Mesh particles with blend == .Distort bypass the G-buffer and refract what is
+// Mesh particles with blend == .Distort bypass the opaque pass and refract what is
 // behind them in the Distort pass, both with a normal-mapped material and using
 // mesh surface normals when no normal map is bound.
 @(test)
@@ -3761,7 +3761,7 @@ mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
 	lens.material = 1
 	mesh_choices(&lens, f.app.renderer, {f.cube}, {1})
 	mapped_edge, mapped_red := measure(t, f, {lens}, row, post_row)
-	testing.expect(t, !f.sync.pool.meshes && f.sync.pool.sprites, "distorting mesh particles stay out of the G-buffer")
+	testing.expect(t, !f.sync.pool.meshes && f.sync.pool.sprites, "distorting mesh particles stay out of the opaque pass")
 	testing.expectf(t, none_edge > 0 && none_edge - mapped_edge >= 4, "normal-mapped mesh shifts edge from %d to %d", none_edge, mapped_edge)
 	testing.expect_value(t, mapped_red, none_red)
 	// Without a normal map, a rotated cube uses its view-transverse geometric normal to distort.

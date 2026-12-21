@@ -53,15 +53,12 @@ visibility_plan :: proc(p: ^Pass) {
 			uses += {use.resource}
 		}
 	}
-	p.surface_inputs = p.plan.early_surface || r.early_surface ||
-	                   r.frame_layout.instance_ids && .Instance in uses ||
-	                   .Albedo in uses || .Emission in uses || .Reflectance in uses
-	p.motion = p.surface_inputs || stage_asked(r, .Gbuffer) || .Motion in uses ||
+	p.motion = .Motion in uses ||
 	           r.settings.taa && .Resolve in p.plan.stages || p.inspection.mode == .Motion
-	p.export_normal = !p.surface_inputs && (.Normal in uses || postprocess_reads_normal(p) ||
-	                                        debug_view_pass_needed(p.inspection.mode))
+	p.export_normal = .Normal in uses || postprocess_reads_normal(p) ||
+	                  debug_view_pass_needed(p.inspection.mode)
 	s := &r.scene
-	if p.surface_inputs || s.active_opaque_count == 0 {return}
+	if s.active_opaque_count == 0 {return}
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 		program_compute(r, &r.visibility_shading.stages, program, "vis_shade")
@@ -71,9 +68,8 @@ visibility_plan :: proc(p: ^Pass) {
 @(private)
 visibility_shade_prepare :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
-	if r.scene.active_opaque_count == 0 && !stage_asked(r, .Gbuffer) && !nested_requested(r) {return true}
-	// One extra bin for surfaces without a cluster, independent of the scene program limit.
-	capacity :: POINTS_PROGRAM_CAPACITY + 1
+	if r.scene.active_opaque_count == 0 && !nested_requested(r) {return true}
+	capacity :: POINTS_PROGRAM_CAPACITY
 	work := &r.visibility_shading
 	pixels := u64(t.full_width) * u64(t.full_height)
 	return visibility_buffer(r, &work.args, capacity * 9 * size_of(u32), "visibility dispatches", true) &&
@@ -94,10 +90,10 @@ visibility_bins :: proc(p: ^Pass, programs, view: u32, moved: bool) {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, w.list)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, w.args)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, s.cull_state_buffer)
-	Params :: struct {detailed, programs, mode, capacity, external, view: u32}
+	Params :: struct {detailed, programs, mode, capacity, view: u32}
 	params := Params{detailed = u32(detailed), programs = programs,
 	                 capacity = visibility_moved_capacity(p) if moved else 0,
-	                 external = u32(p.external_drawn && view == 0), view = view}
+	                 view = view}
 	for mode in u32(0) ..< 3 {
 		params.mode = mode
 		set_params(cmd, &params)
@@ -111,15 +107,19 @@ visibility_moved_capacity :: proc(p: ^Pass) -> u32 {
 	return MOVED_POSITION_WORDS / 6 if p.motion else MOVED_POSITION_WORDS / 3
 }
 
+// A normal-only dispatch serves readers before Composite without lighting the view twice.
 @(private)
-visibility_parameters :: proc(p: ^Pass, id, programs, view: u32) {
+Visibility_Output :: enum u32 {Color, Color_Normal, Normal_Roughness, Normal_Flags}
+
+@(private)
+visibility_parameters :: proc(p: ^Pass, id, programs, view: u32, output: Visibility_Output) {
 	r, t := p.r, p.t
 	Params :: struct {
 		program, quiet, count, scale: u32,
 		sampled, gathered, contact, samples: u32,
 		sun_radius: f32,
 		scatter, direct, meter: u32,
-		export_normal, marks, decals, view: u32,
+		output, marks, decals, view: u32,
 	}
 	values := Params{
 		program = id, quiet = u32(!textures_feedback_turn(r, id)), count = programs,
@@ -130,7 +130,7 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32) {
 		scatter = u32(.Subsurface in p.surface_needs), direct = 2 if .Direct not_in p.plan.stages else u32(t.direct != 0),
 		meter = u32(exposure_of_camera(r, p.camera).mode == .Auto),
 		decals = decal_count(p, view), view = view,
-		export_normal = u32(p.export_normal), marks = u32(t.direct_marks != 0),
+		output = u32(output), marks = u32(t.direct_marks != 0),
 	}
 	set_params(p.cmd, &values)
 }
@@ -138,38 +138,6 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32) {
 @(private)
 decal_count :: proc(p: ^Pass, view: u32) -> u32 {
 	return 1 + u32(p.decal_emission) if p.decals && view == 0 else 0
-}
-
-// Export material attachments only for views with explicit readers.
-@(private)
-visibility_fragments :: proc(p: ^Pass, view: u32) {
-	r, cmd, t := p.r, p.cmd, p.t
-	details, detailed := program_details(r, cmd)
-	if view != 0 {rhi.cmd_bind_texture(cmd, SLOT_VIEWS, t.views)}
-	pass := surface_pass(p, "surface export", .Clear if view == 0 else .Load)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, r.scene.visible_buffer))
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, details))
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, r.scene.visible_moved))
-	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals else r.dummy_decals)
-	textures_feedback_bind(r, cmd)
-	rhi.cmd_begin_render_pass(cmd, &pass)
-	defer rhi.cmd_end_render_pass(cmd)
-	if !p.draw {return}
-	draw :: proc(p: ^Pass, program, view: u32, detailed: bool) {
-		pipe := program_graphics(p.r, &p.r.pipelines[.Vis_Export], program)
-		rhi.cmd_bind_pipeline(p.cmd, pipe)
-		params := [5]u32{program, u32(!textures_feedback_turn(p.r, program)), decal_count(p, view),
-		                 view, u32(detailed && view == 0)}
-		set_params(p.cmd, &params)
-		rhi.cmd_draw(p.cmd, 3)
-	}
-	draw(p, 0, view, detailed)
-	for program in renderer_programs(r) {
-		if program.domain != .Surface || !program_bit_has(&r.scene.active_opaque_programs, program.id) {continue}
-		draw(p, program.id, view, detailed)
-	}
 }
 
 @(private)
@@ -260,65 +228,55 @@ visibility_flags :: proc(
 }
 
 @(private)
-visibility_shade :: proc(p: ^Pass) {
+visibility_shade :: proc(p: ^Pass, mode := Visibility_Output.Color) {
 	r, s := p.r, &p.r.scene
 	defer bind_scene_table(p)
-	modes: Visibility_Modes
-	if !p.surface_inputs {modes = visibility_modes(p)}
-	visibility_camera(p, 0, {s.visible_buffer, s.visible_moved}, &modes)
-	if p.surface_inputs {return}
+	output := Visibility_Output.Color_Normal if mode == .Color && p.export_normal else mode
+	modes := visibility_modes(p)
+	visibility_camera(p, 0, {s.visible_buffer, s.visible_moved}, &modes, output)
 	for constants, i in p.nested_constants[:p.nested_count] {
 		rhi.cmd_bind_transient(p.cmd, SLOT_FRAME, constants)
-		visibility_camera(p, u32(i + 1), r.visibility_shading.nested[i], &modes)
+		visibility_camera(p, u32(i + 1), r.visibility_shading.nested[i], &modes, output)
 	}
 }
 
 @(private)
-visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^Visibility_Modes) {
+visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^Visibility_Modes, output: Visibility_Output) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s, w := &r.scene, &r.visibility_shading
-	imported := p.surface_inputs || p.external_drawn && view == 0
-	binned := !p.surface_inputs && (s.active_opaque_count != 0 || imported || p.nested_count != 0)
-	programs := max(1, r.points.programs) + u32(imported) if binned else 0
+	binned := s.active_opaque_count != 0 || p.nested_count != 0
+	programs := max(1, r.points.programs) if binned else 0
 	moved := view == 0 && lists.moved != 0
 	if binned {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 		visibility_bins(p, programs, view, moved)
 	}
-	rhi.cmd_timestamp(cmd, "visibility lighting")
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_marks if t.direct_marks != 0 else r.dummy_marks)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display)
+	lighting := output == .Color || output == .Color_Normal
+	rhi.cmd_timestamp(cmd, "visibility lighting" if lighting else "visibility normals")
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_marks if lighting && t.direct_marks != 0 else r.dummy_marks)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display if lighting else r.dummy_direct)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.opaque_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points) if lighting else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.shadow_atlas.depth if p.maps else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_TLAS_REFS, t.subsurface[0] if .Subsurface in p.surface_needs else r.dummy_scatter)
+	rhi.cmd_bind_texture(cmd, SLOT_TLAS_REFS, t.subsurface[0] if lighting && .Subsurface in p.surface_needs else r.dummy_scatter)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
-	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, p.gi)
-	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.contact_back if p.gathered && .Contact_Layers in p.surface_needs else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_BLAS_TRIANGLES, t.direct if t.direct != 0 else r.dummy_direct)
-	run :: proc(p: ^Pass, pipeline: rhi.Pipeline, id, count, view: u32, table: u32 = 0) {
+	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, texture_or_dummy(r, p.gi) if lighting else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.contact_back if lighting && p.gathered && .Contact_Layers in p.surface_needs else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_BLAS_TRIANGLES, t.direct if lighting && t.direct != 0 else r.dummy_direct)
+	run :: proc(p: ^Pass, pipeline: rhi.Pipeline, id, count, view: u32, output: Visibility_Output, table: u32 = 0) {
 		rhi.cmd_bind_pipeline(p.cmd, pipeline)
-		visibility_parameters(p, id, count, view)
+		visibility_parameters(p, id, count, view, output)
 		if count == 0 {
 			rhi.cmd_dispatch(p.cmd, groups(p.t.width, 8), groups(p.t.height, 8))
 		} else {
 			rhi.cmd_dispatch_indirect(p.cmd, p.r.visibility_shading.args, u64(table * count + id) * 3 * size_of(u32))
 		}
 	}
-	if imported {
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.emission)
-		rhi.cmd_bind_texture(cmd, SLOT_BLAS_NODES, texture_or_dummy(r, t.motion))
-		rhi.cmd_bind_buffer(cmd, SLOT_TLAS_NODES, w.list if binned else r.dummy_buffer)
-		run(p, r.pipelines[.Vis_Import], programs - 1 if binned else 0, programs, view)
-		if !binned {return}
-	}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 	rhi.cmd_bind_texture(cmd, SLOT_BLAS_NODES, t.normal if p.export_normal else r.dummy_uint)
-	rhi.cmd_bind_texture(cmd, SLOT_DETAILS, t.motion if p.motion else r.dummy_motion)
+	rhi.cmd_bind_texture(cmd, SLOT_MOTION, t.motion if lighting && p.motion else r.dummy_motion)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, w.list if binned else r.dummy_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, lists.moved))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals && view == 0 else r.dummy_decals)
@@ -326,11 +284,11 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	// The default program handles both unprogrammed geometry and the sky.
 	rows := visibility_flags(p, modes, 0, view)
 	base := pipeline_of(r, .Vis_Shade, rows, rows - {VIS_SHADE_COMP_DECALS})^
-	if !binned {run(p, base, 0, 0, view); return}
+	if !binned {run(p, base, 0, 0, view, output); return}
 	// Each dispatch owns disjoint pixels and updates feedback with atomics.
 	rhi.cmd_independent_dispatches(cmd, true)
 	defer rhi.cmd_independent_dispatches(cmd, false)
-	run(p, base, 0, programs, view)
+	run(p, base, 0, programs, view, output)
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 		pid := program.id
@@ -338,10 +296,10 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 		pipe := visibility_specialized(r, pid, flags)
 		if moved && VIS_SHADE_COMP_SIMPLE in flags && pipe != 0 && pipe != w.stages.pipelines[pid] {
 			full := visibility_specialized(r, pid, flags - {VIS_SHADE_COMP_SIMPLE})
-			run(p, pipe, pid, programs, view, 1)
-			run(p, full if full != 0 else w.stages.pipelines[pid], pid, programs, view, 2)
+			run(p, pipe, pid, programs, view, output, 1)
+			run(p, full if full != 0 else w.stages.pipelines[pid], pid, programs, view, output, 2)
 		} else {
-			run(p, pipe if pipe != 0 else base, pid, programs, view)
+			run(p, pipe if pipe != 0 else base, pid, programs, view, output)
 		}
 	}
 }

@@ -195,8 +195,7 @@ scene_set_display :: proc(r: ^Renderer, d: Display_Transform) {r.scene.display =
 
 // Meters the light of the image before its temporal resolve (auto) into the
 // histogram of the view, at the end of the last stage that draws into it
-// (exposure_meter_stage), from the image and its depth alone: whatever path
-// shaded it, G-buffer or direct visibility, needs no surface of its own read.
+// (exposure_meter_stage), from image and depth, including forward draws.
 @(private)
 exposure_meter :: proc(p: ^Pass) -> bool {
 	r, cmd, view := p.r, p.cmd, p.view

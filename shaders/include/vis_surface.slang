@@ -1,26 +1,3 @@
-// Compute shading and material export share the visible triangle and its gradients.
-#define MIRAI_TEXTURE_FEEDBACK
-#define MATERIAL_GRADIENTS
-#define MIRAI_BATCHES
-#ifdef MIRAI_VIS_SHADE
-// Two bits cover all four modes. Unsampled bins can still read temporal marks.
-#define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
-#define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
-#define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
-#include "raster.slang"
-#include "vis_lighting.slang"
-#ifdef MIRAI_HAS_SURFACE_PROGRAM
-#define MIRAI_SIMPLE_INPUTS MIRAI_VIS_SIMPLE
-#else
-#define MIRAI_SIMPLE_INPUTS false
-#endif
-#else
-#include "gbuffer_output.slang"
-#include "pixel.slang"
-struct Params_Block { uint program, quiet, decals, view; uint detailed; };
-[[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-#endif
 #include "visibility.slang"
 #include "decal_buffer.slang"
 
@@ -36,7 +13,7 @@ struct Params_Block { uint program, quiet, decals, view; uint detailed; };
 
 // Interpolate each corner once for the pixel and its two footprint axes.
 // All three positions use this triangle, including at seams and silhouettes.
-Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input input) {
+Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];
     Instance inst = scene_instance(entry.instance);
@@ -54,7 +31,7 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
     tangents = tangents || mirai_program_tangent;
 #endif
-    bool motion = owner && (frame.flags & FRAME_FLAG_MOTION) != 0u;
+    bool motion = (frame.flags & FRAME_FLAG_MOTION) != 0u;
     Gbuffer_Corner corners[3];
     float4 clip[3];
     // Keep each corner statically indexed across the unrolled loops.
@@ -81,9 +58,6 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
         }
         input.in_clip = view_clip_unjittered(input.in_world);
         input.in_prev_clip = view_clip_previous(before);
-#ifdef MIRAI_VIS_SHADE
-        motion_out[int2(pixel)] = visibility_motion(input.in_clip, input.in_prev_clip);
-#endif
     }
 
     float3 wx = visibility_barycentrics(at + float3(edges.a.x, edges.b.x, edges.c.x) * (2.0 * frame.inv_resolution.x));
@@ -151,10 +125,8 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
     uint given = MIRAI_SIMPLE_INPUTS || offset == 0u ? 0u : inst.material_values + offset;
     Material m = material_row_at(input.in_material, inst.material_values, given);
     if (MIRAI_SIMPLE_INPUTS) m.textures[MATERIAL_MAP_NORMAL] = INVALID;
-#ifdef MIRAI_VIS_SHADE
     if (MIRAI_VIS_SIMPLE_LAYERS) m.layers &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
-#endif
-    texture_feedback_quiet = !owner || params.quiet != 0u;
+    texture_feedback_quiet = params.quiet != 0u;
     float3 to_camera = to_eye(input.in_world);
     float3 n;
     Mirai_Surface_Context ctx = fragment_context(input, inst, m, to_camera, n);
@@ -164,36 +136,3 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
     }
     return f;
 }
-
-#ifndef MIRAI_INDEPENDENT_PIXELS
-[[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<float> program_details : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
-#include "vis_key.slang"
-
-// Each distinct triangle runs over a complete quad, extrapolating its own
-// attributes across UV seams and silhouettes. Only owners report feedback
-// or export material values, including when other lanes belong to another view.
-bool visibility_fragment(float2 pixel, out Raster_Input input, out Fragment result) {
-    int2 p = int2(pixel);
-    uint id = IsHelperLane() ? 0u : visibility.Load(int3(p, 0));
-    if (id != 0u && params.view != 0u && pixel_view(p) != params.view) id = 0u;
-    if (id != 0u && visibility_key(p, id) != params.program) id = 0u;
-    uint pending = id;
-    result = (Fragment)0;
-    input = (Raster_Input)0;
-    for (uint round = 0u; round < 4u; ++round) {
-        uint a = QuadReadLaneAt(pending, 0u), b = QuadReadLaneAt(pending, 1u);
-        uint c = QuadReadLaneAt(pending, 2u), d = QuadReadLaneAt(pending, 3u);
-        uint leader = a != 0u ? a : b != 0u ? b : c != 0u ? c : d;
-        if (leader == 0u) break;
-        bool own = leader == pending;
-        Raster_Input lane;
-        Fragment f = visibility_surface(leader, pixel, own, lane);
-        if (own) {
-            result = f;
-            input = lane;
-            pending = 0u;
-        }
-    }
-    return id != 0u;
-}
-#endif

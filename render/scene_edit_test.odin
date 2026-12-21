@@ -1353,7 +1353,7 @@ opaque_materials_classify_lighting_layers_independently_of_reflectance :: proc(t
 		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
 		testing.expect_value(t, .Contact_Layers in a.needs, c.transmits || c.given.coat.weight > 0 || c.given.anisotropy.amount != 0)
 		testing.expectf(t, (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
-			"%s: G-buffer needs %v", c.name, a.needs)
+			"%s: visibility pass needs %v", c.name, a.needs)
 	}
 }
 
@@ -1499,7 +1499,7 @@ decal_writers_follow_camera_layers_and_material_edits :: proc(t: ^testing.T) {
 }
 
 @(test)
-gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^testing.T) {
+opaque_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^testing.T) {
 	s := new(Scene_State)
 	defer free(s)
 	defer delete(s.instances)

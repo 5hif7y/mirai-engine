@@ -11,8 +11,8 @@ struct Params_Block {
     uint lights_scale;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-#define GBUFFER_NORMAL SLOT_PASS1
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS1
+#include "screen_normal.slang"
 #include "pixel.slang"
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_display : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
@@ -67,7 +67,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     switch (params.mode) {
     case DEBUG_LIGHTS: {
         Pixel pixel = pixel_at(p, uv, depth);
-        float3 normal = gbuffer_normal(p);
+        float3 normal = screen_normal(p);
         uint count = lights_reaching(pixel.position, normal, 0u, params.lights_scale);
         if (frame.shadowless_lights != 0u && count < params.lights_scale) count += lights_reaching(pixel.position, normal, frame.shadowless_lights, params.lights_scale - count);
         for (uint k = 0u; k < dynamic_light_count() && count < params.lights_scale; k++) {

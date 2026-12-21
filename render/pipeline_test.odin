@@ -38,7 +38,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	{
 		full: Render_Plan
 		plan_compile(&full, {passes = standard_pipeline_passes(.Full)}, buffer[:])
-		want := []Render_Use{{.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Visibility, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
+		want := []Render_Use{{.Opaque_Depth, .Read, false}, {.Exposure, .Read, false}, {.Visibility, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
 		for &pass in full.passes[:full.pass_count] {
 			if pass.stage == .Indirect {testing.expectf(t, slice.equal(pass.uses[:pass.use_count], want), "the Indirect stage uses %v", pass.uses[:pass.use_count])}
 		}
@@ -74,8 +74,8 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Composite}}}, "no Output stage")
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry}, {stage = .Geometry}, {stage = .Output}}}, "second Geometry stage")
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Geometry, uses = []Render_Use{{.Display, .Read, false}}}, {stage = .Output}}}, "declares its own resources")
-	writes_albedo := []Render_Use{{.Albedo, .Write, false}}
-	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Custom, name = "paint", uses = writes_albedo, record = nothing}}}, "writes Albedo, which a custom pass can only read")
+	writes_normal := []Render_Use{{.Normal, .Write, false}}
+	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Custom, name = "paint", uses = writes_normal, record = nothing}}}, "writes Normal, which a custom pass can only read")
 	undeclared := []Render_Use{{.Custom3, .Write, false}}
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Custom, name = "own", uses = undeclared, record = nothing}}}, "does not declare in resources")
 	previous := []Render_Use{{.Display, .Read, true}}
@@ -625,7 +625,7 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	Case :: struct {stage: Frame_Stage, use: Render_Use, valid: bool}
 	cases := [?]Case{
 		{.Lit, {resource = .Opaque_Depth}, true},
-		{.Gbuffer, {resource = .Shadow_Atlas}, true},
+		{.Lit, {resource = .Shadow_Atlas}, true},
 		{.Simulate, {resource = .Ray_Scene}, true},
 		{.Lit, {resource = .Ray_Scene}, true},
 		{.Geometry, {resource = .Ray_Scene}, false},
@@ -650,12 +650,11 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Lit, {resource = .Taa}, false},
 		{.Lit, {resource = .Custom0}, false},
 		{.Lit, {resource = .None}, false},
-		{.Post, {resource = .Albedo}, false},
-		{.Post, {resource = .Emission}, false},
-		{.Lit, {resource = .Albedo}, true},
+		{.Simulate, {resource = .Motion}, false},
+		{.Lit, {resource = .Depth, access = .Write}, true},
 		{.Blend, {resource = .Water_Depth}, true},
 		{.Post, {resource = .Water_Depth}, false},
-		{.Gbuffer, {resource = .Water_Depth}, false},
+		{.Simulate, {resource = .Water_Depth}, false},
 		{.Post, {resource = .Reactive}, true},
 		{.Blend, {resource = .Reactive}, false},
 		{.Lit, {resource = .Glass}, false},
@@ -663,7 +662,7 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 		{.Mask, {resource = .Nested_Views, access = .Write}, true},
 		{.Mask, {resource = .Nested_Views}, false},
 		{.Mask, {resource = .Nested_Views, access = .Write, previous = true}, false},
-		{.Gbuffer, {resource = .Nested_Views, access = .Write}, false},
+		{.Lit, {resource = .Nested_Views, access = .Write}, false},
 	}
 	record :: proc(s: ^Stage_Pass, user: rawptr) {}
 	for c in cases {
@@ -704,7 +703,7 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	p.invalid_access = false
 	r.error = ""
 	testing.expect(t, !pass_resource(&s, 0, .Image) && r.error == "")
-	testing.expect(t, !pass_resource(&s, 0, .Albedo) && strings.contains(r.error, "test node"))
+	testing.expect(t, !pass_resource(&s, 0, .Normal) && strings.contains(r.error, "test node"))
 	r.error = ""
 	testing.expect(t, !pass_resource(&s, 0, shared, previous = true) && r.error != "")
 	r.error = ""

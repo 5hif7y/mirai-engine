@@ -91,12 +91,12 @@ an_extension_binding_an_undeclared_resource_rejects_the_frame :: proc(t: ^testin
 	r := f.renderer
 	frame := Frame_Desc{camera = {forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100}}
 	if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
-	bad :: proc(s: ^Stage_Pass, user: rawptr) {pass_resource(s, 4, .Albedo)}
+	bad :: proc(s: ^Stage_Pass, user: rawptr) {pass_resource(s, 4, .Normal)}
 	for stage in ([]Frame_Stage{.Geometry, .Lit, .Post}) {
 		before := r.main.frames
 		testing.expect(t, frame_node(r, {stage = stage, name = "bad node", record = bad}))
 		testing.expect(t, !renderer_frame(r, frame))
-		testing.expect(t, strings.contains(r.stats.problem, "bad node binds Albedo"), r.stats.problem)
+		testing.expect(t, strings.contains(r.stats.problem, "bad node binds Normal"), r.stats.problem)
 		testing.expect_value(t, r.main.frames, before)
 		testing.expect(t, renderer_frame(r, frame), r.error)
 	}
@@ -429,7 +429,7 @@ pipeline_first_use_is_the_bind_of_a_pass :: proc(t: ^testing.T) {
 			testing.expectf(t, record.state == .Placed && time.tick_diff(record.placed, record.used) >= 0, "%s was bound before it was in place", name)
 		}
 		// A frame of an empty scene composes its image and draws no glass.
-		if strings.has_prefix(name, r.shader_codes[.Vis_Shade_Comp].name) || strings.has_prefix(name, r.shader_codes[.Vis_Import_Comp].name) {composite ||= record.used != {}}
+		if strings.has_prefix(name, r.shader_codes[.Vis_Shade_Comp].name) {composite ||= record.used != {}}
 		if strings.has_prefix(name, "glass") {glass ||= record.used != {}}
 	}
 	testing.expectf(t, used > 0 && used < count && composite && !glass, "after two frames %d of %d say a pass bound them; the composite %v, the glass %v", used, count, composite, glass)
@@ -470,7 +470,7 @@ reflective_turn :: proc(t: ^testing.T, kept: bool) {
 
 	pipeline_threads_hold(r, true)
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = down}), r.error)}
-	testing.expect(t, r.pipelines[.Vis_Shade] != 0 && r.targets.albedo == 0)
+	testing.expect(t, r.pipelines[.Vis_Shade] != 0 && r.targets.normal == 0)
 	testing.expectf(t, renderer_pipelines_pending(r) == 0, "the frames of the floor are short of %d pipelines", renderer_pipelines_pending(r))
 	before, late := renderer_pipelines_asked(r), renderer_pipelines_late(r)
 	for at in 0 ..< TEXTURE_FEEDBACK_TURNS + 2 {
@@ -492,7 +492,7 @@ reflective_turn :: proc(t: ^testing.T, kept: bool) {
 	renderer_pipelines_wait(r, all = true)
 	for _ in 0 ..< TEXTURE_FEEDBACK_TURNS + 2 {testing.expect(t, renderer_frame(r, {camera = up}), r.error)}
 	with, _, _, _ := renderer_capture(r, context.temp_allocator)
-	testing.expect(t, r.targets.albedo == 0)
+	testing.expect(t, r.targets.normal == 0)
 	differ := 0
 	for value, i in with {differ = max(differ, abs(int(value) - int(without[i])))}
 	testing.expectf(t, len(with) == len(without) && differ <= 1, "the image with it differs by %d of 255 from the one without", differ)

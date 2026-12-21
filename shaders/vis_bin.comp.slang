@@ -2,14 +2,13 @@
 // A complete 8x8 tile of one program takes one entry. A mixed tile packs
 // individual pixels into dense groups. Even at a seam the bound is one
 // coordinate per pixel, and helper lanes never evaluate a material.
-#define MIRAI_VIS_SHADE
 #include "visibility.slang"
 #include "pixel.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 struct Params_Block {
-    uint detailed, programs, mode, capacity, external, view;
+    uint detailed, programs, mode, capacity, view;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // The visible clusters (cull_bins.comp).
@@ -63,9 +62,6 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
     if (inside && pixel_view(int2(pixel)) != params.view) inside = false;
     uint id = inside ? visibility.Load(int3(pixel, 0)) : 0u;
     uint key = !inside ? INVALID : id != 0u ? visibility_key(int2(pixel), id) : 0u;
-    // A raster extension won depth but has no cluster. Empty depth is still sky.
-    if (params.external != 0u && inside && id == 0u && g_depth.Load(int3(pixel, 0)).r > 0.0)
-        key = programs - 1u;
     // Keep all lanes active through the prefix. Even the first lane can
     // belong to the sky, or a program already counted.
     if (key >= programs) key = INVALID;

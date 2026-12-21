@@ -714,14 +714,14 @@ scene_init :: proc(r: ^Renderer) -> bool {
 MATERIAL_RANGES_MAX :: 64 // rows that go to the GPU in ranges; past them the whole table goes
 
 // Whether a row (its alpha_mode) is drawn over the lit scene by the passes of
-// the blends, out of the G-buffer, the maps of the shadows and rays.
+// the blends, out of the visibility pass, the maps of the shadows and rays.
 @(private)
 alpha_blended :: proc "contextless" (mode: u32) -> bool {
 	return mode <= u32(max(asset.Alpha_Mode)) && asset.alpha_blended(asset.Alpha_Mode(mode))
 }
 
 // Whether a row is drawn apart from the opaque scene: blended, or a decal
-// (decals.odin). Out of the G-buffer, the maps of the shadows and rays.
+// (decals.odin). Out of the visibility pass, the maps of the shadows and rays.
 @(private)
 alpha_apart :: proc "contextless" (mode: u32) -> bool {
 	return alpha_blended(mode) || mode == u32(asset.Alpha_Mode.Decal)

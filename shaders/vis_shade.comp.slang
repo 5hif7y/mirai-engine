@@ -16,6 +16,20 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 #define MIRAI_VIS_SHADE
+#define MIRAI_TEXTURE_FEEDBACK
+#define MATERIAL_GRADIENTS
+#define MIRAI_BATCHES
+// Two bits cover all four modes. Unsampled bins can still read temporal marks.
+#define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
+#define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
+#define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
+#include "raster.slang"
+#include "vis_lighting.slang"
+#ifdef MIRAI_HAS_SURFACE_PROGRAM
+#define MIRAI_SIMPLE_INPUTS MIRAI_VIS_SIMPLE
+#else
+#define MIRAI_SIMPLE_INPUTS false
+#endif
 #include "vis_surface.slang"
 
 #define VIS_BIN_SLOT SLOT_PASS3
@@ -28,11 +42,21 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     uint own = visibility.Load(int3(pixel, 0));
 #ifndef MIRAI_HAS_SURFACE_PROGRAM
     if (own == 0u) {
+        if (params.output >= 2u) { normal_out[pixel] = 0u; return; }
         image_out[pixel] = visibility_background(int2(pixel));
         return;
     }
 #endif
     Raster_Input input;
-    Fragment f = visibility_surface(own, float2(pixel) + 0.5, true, input);
+    Fragment f = visibility_surface(own, float2(pixel) + 0.5, input);
+    if (params.output >= 2u) {
+        // Visibility_Output: simulation reads roughness, other readers see material flags.
+        uint flags = params.output == 2u ? gbuffer_unorm(f.values.roughness, 8u)
+                                        : surface_pixel(f.values, f.normal).bits;
+        normal_out[pixel] = gbuffer_normal_pack(f.normal, flags);
+        return;
+    }
+    if ((frame.flags & FRAME_FLAG_MOTION) != 0u)
+        motion_out[pixel] = visibility_motion(input.in_clip, input.in_prev_clip);
     image_out[pixel] = visibility_light(f, input, int2(pixel));
 }

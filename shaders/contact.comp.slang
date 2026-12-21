@@ -31,7 +31,6 @@
 // scale: the pixels across a point, 1 or 2.
 struct Params_Block { uint scale; uint layers; uint transmission; uint geometry; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-#include "gbuffer.slang"
 #include "pixel.slang"
 #include "direct_samples.slang"
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);

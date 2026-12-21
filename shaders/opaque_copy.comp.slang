@@ -18,7 +18,10 @@ struct Params_Block { uint2 size; uint index; uint pad; };
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= params.size)) return;
     int3 p = int3(id.xy, 0);
-    if (views.Load(p) == params.index) {
+    if (params.index == 0u) {
+        float depth = main_depth.Load(p);
+        if (depth > nested_depth.Load(p)) result[id.xy] = depth;
+    } else if (views.Load(p) == params.index) {
         result[id.xy] = -nested_depth.Load(p);
     } else if (params.index == 1u) {
         result[id.xy] = main_depth.Load(p);

@@ -31,8 +31,8 @@
 // sun_radius: angular radius of the sun, radians.
 struct Params_Block { uint paths; uint bounces; uint reset; float sun_radius; uint resume; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-#define GBUFFER_NORMAL SLOT_PASS0
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS0
+#include "screen_normal.slang"
 #include "pixel.slang"
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> accumulated : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -82,7 +82,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         seed = hash_u32(hash_u32(hash_u32(uint(p.x) + 0x9E3779B9u) ^ uint(p.y)) + frame.frame_index * 0x85EBCA6Bu);
     }
     float depth = opaque_depth_at(g_depth, p);
-    float3 n0 = gbuffer_normal(p);
+    float3 n0 = screen_normal(p);
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(p, uv, depth);
     float3 start = offset_origin(pixel.position, n0, view_bias(pixel.distance));

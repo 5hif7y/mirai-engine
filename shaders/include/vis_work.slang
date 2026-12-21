@@ -1,7 +1,7 @@
 [[vk::binding(VIS_BIN_SLOT, 0)]] StructuredBuffer<uint> bins : register(MIRAI_REGISTER(t, VIS_BIN_SLOT), space0);
 bool visibility_pixel(uint3 group, uint lane, out uint2 pixel) {
     pixel = 0u;
-#if defined(MIRAI_IMPORT) || !defined(MIRAI_HAS_SURFACE_PROGRAM)
+#ifndef MIRAI_HAS_SURFACE_PROGRAM
     // With rows alone the ordinary 8x8 screen grid is already one bin.
     if (params.programs == 0u) {
         pixel = group.xy * 8u + uint2(lane & 7u, lane >> 3u);

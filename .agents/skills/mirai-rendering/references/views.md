@@ -88,8 +88,8 @@ pixels (`Features.clip_distance` required), sharing visibility, histories, and l
 - **Order** starts with main visibility and HiZ. The `Mask` stage seals opening depth. Each
   nested view culls, primes its masked pixels and writes visibility before depth merges.
   Contact and direct samples see the merged depth. Each camera keeps its cluster list and
-  frame constants until its pixels are shaded. Explicit readers receive the surface export
-  before each depth merge.
+  frame constants until its pixels are shaded. Forward draws replace signed depth only
+  where they pass the main camera depth test.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
   clip against sealed depth.
 
@@ -148,8 +148,8 @@ medium disable that limit. Inspections, orthographic and nested views skip the h
 rooms and clearings bound the fog estimate. Wisps alone never discard an instance.
 
 `pass_resource(pass, slot, resource, previous, mip)` is the one binding call, over
-`Render_Resource` tokens: surfaces (`Depth`, `Albedo`, `Normal`, `Emission`, `Motion`,
-`Opaque_Depth`, `Direct`, `Instance`, `Water_Depth`, `Shadow_Atlas`), the stage image (`Image`;
+`Render_Resource` tokens: surfaces (`Depth`, `Normal`, `Motion`,
+`Opaque_Depth`, `Direct`, `Water_Depth`, `Shadow_Atlas`), the stage image (`Image`;
 `Image_Next` in `Post`), `Media`, `Reactive` (R8 shading response), `Composition` (RG8 total
 coverage and nearest sheet contribution for temporal providers) and
 `Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
@@ -165,9 +165,7 @@ from `scene.slang` to recover signed metres, zero for sky. Decode each texel bef
 private copy for hardware tests, shared by all such draws in that view. When a temporal
 provider needs the dominant sheet in `Depth`, that copy keeps the surface behind it available
 as `Opaque_Depth` after the sheet replaces hardware Z.
-`Post` reads no `Albedo`/`Emission`. A bind the
-node did not declare is refused and sets the renderer error; so does `pass_media` without a
-declared `Media`.
+Bindings must match the declaration of the node, including `Media` for `pass_media`.
 A node, custom pass or inspection that traces scene rays declares a read of `.Ray_Scene`.
 The renderer binds the ray structures automatically. Do not call `pass_resource` for them.
 `Geometry` runs before ray updates and cannot read them. Pose refits and the hardware TLAS build
@@ -191,8 +189,8 @@ acceleration structures and node records (checked by `pass_resource`).
 | `Instances` | Per view pre-cull / `Geometry` | GPU-filled batches: `pass_batch_target` + `batch_instance_write` (`batch_instance.slang`). |
 | `Decal` | Per view / `Geometry` | Pre-resolve after scene decals: `pass_decal_targets`, `pass_decal_begin`, `frame_decal_emission`. |
 | `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, HW rays, probes, surfaces via `pass_resource`, `pass_dynamic_lights_copy`. |
-| `Gbuffer` | Per view / `Geometry` | Custom lit geometry (`frame_gbuffer_mesh`, `pass_gbuffer_begin`/`pipeline`, `pass_depth_pyramid`, `pass_rest_write`). |
 | `Mask` | Per view / `Nested` | Nested views: `pass_nested_add`/`faces`, `pass_mask_begin`..`pass_end`. |
+| `Lit` | Per view / `Lit` | Declare `Depth` write and `Shadow_Atlas` read for opaque geometry. Use `pass_depth_pyramid`, `pass_opaque_pipeline`, `pass_opaque_begin` and `pass_end` once before glass. |
 | `Lit` | Per view (no inspect) / `Lit` | RW `rgba16f` opaque image (`Image`, declared `Write`), `Behind`/`Front` around glass. |
 | `Blend` | Per view (no inspect) / `Transparency` | Forward blend (`pass_blend_begin`, TAA coverage) & distortion (`pass_distortion_begin`), `Behind`/`Front`. |
 | `Blended` | Per view (no inspect) / `Transparency` | Render-size image after every blend, before the resolve: RW `Image` in place (`Write`), which TAA or a pipeline's resolve reads. |
@@ -215,8 +213,6 @@ acceleration structures and node records (checked by `pass_resource`).
   in order with the first node's inputs, or an empty name to decline for this world or effect.
   Only accept if the final node's record can be skipped entirely for that view.
 - `pass_params` and `pass_upload` return `false` on frame-memory exhaustion (skip draw).
-- `pass_resource(..., .Instance)` returns `instance + 1` only when shaders declare
-  `//! mirai needs instance_ids` (else 0).
 - Single writers: `instance_wet_set` -> `water`; `colors_load`/`instance_colors_set` -> `paint`.
 - Renderer rebinds scene tables after each stage; plugins own no GPU objects (`pass_timestamp`
   groups timings).
@@ -237,7 +233,7 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 `extension_hooks.slang`, `extension_probes.slang`):
 
 - `//! mirai frame <Struct> <name>` (no engine types; separate file from hooks; written via
-  `pass_extension_data`), `//! mirai needs nested_views|instance_ids`, `//! mirai constant`, and
+  `pass_extension_data`), `//! mirai needs nested_views`, `//! mirai constant`, and
   `//! mirai hook ray|lights|probes|vertex`. Lights aggregate. Each other hook has at
   most one provider per generation.
 - **Media the light crosses** (`frame_media`, once a frame before the frame): up to

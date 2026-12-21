@@ -17,7 +17,7 @@ Fill_Test :: struct {
 	written: u32, // instances the stage writes; 0: no pass
 	target:  Batch_Target,
 	bound:   bool, // pass_batch_target bound it in the Instances stage
-	refused: bool, // and refused it in the Gbuffer stage
+	refused: bool, // and refused it in the Lit stage
 }
 
 @(private = "file")
@@ -29,7 +29,7 @@ Fill_Params :: struct {
 @(private = "file")
 fill_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	f := cast(^Fill_Test)user
-	if s.stage == .Gbuffer {
+	if s.stage == .Lit {
 		_, wrong := pass_batch_target(s, 0, f.handle)
 		f.refused = !wrong
 		return
@@ -88,7 +88,7 @@ a_batch_the_gpu_fills_draws_what_the_instances_stage_of_the_view_writes :: proc(
 		for _ in 0 ..< 4 {
 			if c.pass {
 				testing.expect(t, frame_node(r, {stage = .Instances, name = "fill_record", record = fill_record, user = &fill}))
-				testing.expect(t, frame_node(r, {stage = .Gbuffer, name = "fill_record", record = fill_record, user = &fill}))
+				testing.expect(t, frame_node(r, {stage = .Lit, name = "fill_record", record = fill_record, user = &fill}))
 			}
 			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 		}

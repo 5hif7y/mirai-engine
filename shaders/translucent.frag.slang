@@ -24,7 +24,7 @@
 #define MIRAI_LIGHT_MAPS
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_TEXTURE_FEEDBACK
-#define MIRAI_FORWARD_BLEND
+#define MIRAI_FORWARD_GRID
 #define MIRAI_POINT_LISTS
 #include "raster.slang"
 #include "glass.slang"
@@ -43,58 +43,7 @@ struct Params_Block { uint light_budget; uint near_layer; uint far_layer; uint o
 [[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);
 [[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
-#include "direct_grid.slang"
-
-// Shadowed lights of a forward blend point: brightest up to min(budget, TRANSLUCENT_LIGHTS)
-// from the world light_grid cell, capped at DIRECT_FEW cell entries so coarse cells never
-// trigger an unbounded per-fragment scan.
-#define TRANSLUCENT_LIGHTS 8u
-static uint given_lights[TRANSLUCENT_LIGHTS];
-
-uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
-    budget = min(budget, TRANSLUCENT_LIGHTS);
-    if (budget == 0u || frame.light_cells.w == 0u) return 0u;
-    uint4 row = direct_cell(position);
-    uint total = row.y + row.z;
-    if (total == 0u) return 0u;
-    uint limit = min(total, DIRECT_FEW);
-    // When a coarse cell exceeds DIRECT_FEW entries, scan the edged `apart`
-    // lights (at row.x + row.y .. row.x + row.y + row.z) before the table so
-    // directional spots/rects crossing the cell are never dropped.
-    uint apart = total > DIRECT_FEW ? min(row.z, limit) : 0u;
-    float weights[TRANSLUCENT_LIGHTS];
-    uint count = 0u;
-    float worst = FLT_MAX;
-    uint worst_at = 0u;
-    [loop]
-    for (uint i = 0u; i < limit; i++) {
-        uint slot = i < apart ? (row.y + i) : (i - apart);
-        uint light = light_grid[row.x + slot].x;
-        float w = light_weight(light_grid[frame.light_cells.w + LIGHT_WEIGHT_ROWS * light],
-            light_grid[frame.light_cells.w + LIGHT_WEIGHT_ROWS * light + 1u], position, normal);
-        if (!(w > 0.0)) continue;
-        if (count < budget) {
-            given_lights[count] = light;
-            weights[count] = w;
-            if (w < worst) { worst = w; worst_at = count; }
-            count++;
-        } else if (w > worst) {
-            given_lights[worst_at] = light;
-            weights[worst_at] = w;
-            worst = weights[0];
-            worst_at = 0u;
-            [loop]
-            for (uint j = 1u; j < count; j++) {
-                if (weights[j] < worst) { worst = weights[j]; worst_at = j; }
-            }
-        }
-    }
-    return count;
-}
-
-uint point_light_item(uint i) {
-    return given_lights[i];
-}
+#include "forward_grid.slang"
 
 struct Stage_Output {
     [[vk::location(0)]] float4 out_color : SV_Target0;

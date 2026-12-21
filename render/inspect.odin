@@ -36,7 +36,7 @@ Instance_Inspect :: struct {
 	low, high: Vec3, // its box in the world
 	distance:  f32,  // m from the eye of the view that culled it to the middle of its box; 0: untested
 	hidden:    bool,
-	blended:   bool, // its own passes draw it, not the G-buffer
+	blended:   bool, // its own passes draw it, not the visibility pass
 	cull:      Instance_Cull,
 	level:     int,  // the finest level of its mesh the cut takes; -1: not drawn
 	levels:    int,  // of its mesh

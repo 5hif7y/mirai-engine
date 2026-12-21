@@ -13,7 +13,6 @@
 // leaves from there through the thin surfaces in the way, each leaving what
 // the surface lets through (trace_shadow).
 #include "lighting.slang"
-#include "gbuffer.slang"
 #include <extension_hooks.slang>
 #include "pixel.slang"
 #include "direct_samples.slang"

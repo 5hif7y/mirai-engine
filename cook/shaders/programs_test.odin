@@ -1062,15 +1062,16 @@ vfx_variants_are_selected_for_the_programs_that_use_them :: proc(t:^testing.T) {
     }
 }
 
-// The micro layers of a pcg graph (foliage) and the meshes of an effect (vfx)
-// draw the Surface programs of their meshes with gbuffer.frag: each kind
-// declares a use that stage is compiled for, or a program draws as the
-// standard model of its material.
+// Both particle meshes and procedural meshes need specialized surface programs.
 @(test)
-gbuffer_frag_is_compiled_for_the_kinds_that_draw_program_meshes_into_the_g_buffer :: proc(t:^testing.T) {
-    data,read_error:=os.read_entire_file(ENGINE_ROOT+"/shaders/gbuffer.frag.slang",context.temp_allocator)
-    if !testing.expectf(t,read_error==nil,"gbuffer.frag.slang: %v",read_error) {return}
+mesh_programs_are_compiled_for_opaque_particle_draws :: proc(t:^testing.T) {
+    source:=ENGINE_ROOT+"/plugins/vfx/shaders/particle_mesh.frag.slang"
+    data,read_error:=os.read_entire_file(source,context.temp_allocator)
+    if !testing.expectf(t,read_error==nil,"%s: %v",source,read_error) {return}
     stage:=surface_variant_uses(string(data),"")
+    for variant in ([]string{"motion","normal","motion_normal"}) {
+        testing.expect_value(t,surface_variant_uses(string(data),variant),stage)
+    }
     for kind in ([]struct{plugin,extension:string}{{"pcg",".pcg"},{"vfx",".particle"}}) {
         manifest,error:=project.plugin_read(fmt.tprintf("%s/plugins/%s/%s",ENGINE_ROOT,kind.plugin,project.PLUGIN_FILE))
         if !testing.expectf(t,error.code==.None,"%s: %v",kind.plugin,error) {continue}
@@ -1081,7 +1082,7 @@ gbuffer_frag_is_compiled_for_the_kinds_that_draw_program_meshes_into_the_g_buffe
                 if use,known:=abi.program_use_named(base.text_get(name[:]));known {declared+={use}}
             }
         }
-        testing.expectf(t,declared&stage!={},"%s draws its programs with gbuffer.frag (%v) and declares %v",kind.extension,stage,declared)
+        testing.expectf(t,declared&stage!={},"%s uses mesh programs (%v) and declares %v",kind.extension,stage,declared)
     }
 }
 

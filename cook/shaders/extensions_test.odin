@@ -65,30 +65,21 @@ extensions_slang_of_a_stage_has_only_the_features_it_names :: proc(t:^testing.T)
 // A source that needs the instance ids defines them for the stages that name
 // them, and the catalog says so; another need is refused with the ones there are.
 @(test)
-a_source_asks_for_the_instance_ids :: proc(t:^testing.T) {
+a_source_rejects_unknown_frame_requirements :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
     if root=="" {return}
     folder:=path_join(root,"blend/shaders",allocator=context.temp_allocator)
     sources:=[]Source{{name="blend",folder=folder}}
     output:=path_join(root,"out",allocator=context.temp_allocator)
-    fixture_write(t,folder,"blend.comp.slang","//! mirai needs instance_ids\n")
-    files:Sources
-    sources_init(&files,context.temp_allocator)
-    extensions,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&files,context.temp_allocator)
-    testing.expect_value(t,error,"")
-    testing.expect(t,extensions.instance_ids && !extensions.nested)
-    testing.expect_value(t,extension_macros("#ifdef MIRAI_INSTANCE_IDS"),Extension_Features{.Instance_Ids})
-    text:=string(extensions_text(extensions,extensions_features(extensions),context.temp_allocator))
-    testing.expect(t,strings.contains(text,"#define MIRAI_INSTANCE_IDS 1\n"),text)
     fixture_write(t,folder,"blend.comp.slang","//! mirai needs object_ids\n")
     again:Sources
     sources_init(&again,context.temp_allocator)
-    _,error=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&again,context.temp_allocator)
-    testing.expect(t,strings.contains(error,"instance_ids"),error)
+    _,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&again,context.temp_allocator)
+    testing.expect(t,strings.contains(error,"nested_views"),error)
 }
 
 // The vertex hook of batches is one of a generation, in a source of its own,
-// and comes out in its include, which the G-buffer reads.
+// and comes out in its include, which the visibility pass reads.
 @(test)
 the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")

@@ -88,12 +88,8 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
             }
         }
         float2 uv = (float2(source) + 0.5) * frame.inv_resolution;
-#ifdef MIRAI_IMPORT
-        float3 tap = pixel_at(source, uv, tap_depth).position;
-#else
         // Direct shading binds the camera that owns this bin.
         float3 tap = position_from_depth(uv, depth_distance(tap_depth));
-#endif
         // The receiving plane rejects unrelated depths without another surface resolve.
         if (!direct_plane(position, normal, tap, float(scale))) continue;
         weight += w;

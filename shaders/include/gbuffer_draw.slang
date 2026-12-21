@@ -1,6 +1,6 @@
 // A draw of the clusters of an instance of the scene that a pass lists for
-// itself (render/cluster_draws.odin: gbuffer.vert for glass, overlays and the
-// highlight; translucent.vert for the forward blends; decal.vert): of the
+// itself (render/cluster_draws.odin: cluster_draw.vert for glass, overlays,
+// highlights and forward blends, decal.vert): of the
 // cluster of each run of CLUSTER_DRAW_VERTICES vertices, the corners of its
 // triangles in order, then nothing past them. The instance of the draw is
 // that of the scene. The list holds only the clusters the draw takes, of the

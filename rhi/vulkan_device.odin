@@ -835,7 +835,7 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		return false
 	}
 	if limits.maxColorAttachments < MAX_COLOR_TARGETS {
-		set_error(d, "device draws to %d color targets at once and the G-buffer needs %d", limits.maxColorAttachments, MAX_COLOR_TARGETS)
+		set_error(d, "device draws to %d color targets at once and the renderer needs %d", limits.maxColorAttachments, MAX_COLOR_TARGETS)
 		return false
 	}
 	d.info.features.fp16 = bool(v12.shaderFloat16)

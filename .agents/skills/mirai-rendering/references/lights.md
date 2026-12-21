@@ -176,6 +176,6 @@ frame from camera + sun + this frame's depth (zero temporal state):
   levels whose texel is narrower than half the sway reach (`shadow_map_moves`); coarser levels draw
   at rest.
 - **Rest-space coherence:** Rays and probes see batches at rest. `rest.comp` writes sway offset for
-  batch pixels (`pixel_rest` rejects stale non-batch texels via stored depth; impostors use
-  `pass_rest_write`) so shadow rays, contact occlusion, reflections, and probes query from rest
+  batch pixels. The depth check rejects stale offsets. Impostors reconstruct the rest point in
+  the fragment shader. Rays, contact occlusion, reflections and probes query from rest
   positions while sun maps query swayed positions.

@@ -218,11 +218,11 @@ shadow_receivers_box :: proc "contextless" (words: ^[abi.SHADOW_RECEIVER_RAYS]u3
 	}
 }
 
-// Gbuffer nodes can add surfaces after the maps. Extensions that sample
+// Extensions that sample
 // the atlas can also light points away from opaque depth, such as fog.
 @(private)
 shadow_receivers_air :: proc(p: ^Pass) -> bool {
-	return stage_asked(p.r, .Gbuffer) || .Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses
+	return .Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses
 }
 
 // Depth and air only add bits to the squares marked by forward surfaces.

@@ -1452,7 +1452,8 @@ cancelled_generation_publishes_nothing :: proc(t:^testing.T) {
 
 @(test)
 visibility_stages_have_one_layout_per_program :: proc(t:^testing.T) {
-    for file in ([]string{"vis_export.frag.slang","vis_shade.comp.slang"}) {
+    {
+        file :: "vis_shade.comp.slang"
         path:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders",file,allocator=context.temp_allocator)
         data,error:=os.read_entire_file(path,context.temp_allocator)
         if !testing.expect(t,error==nil) {return}

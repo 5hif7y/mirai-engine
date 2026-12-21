@@ -769,17 +769,17 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 }
 
 // Copies mip 0 into a buffer as tightly packed rows, slice after slice of a 3D texture.
-cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, dst_offset: u64) {
+cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, dst_offset: u64, layer: u32 = 0) {
 	access_note(c, src, 0, false); access_note(c, 0, dst, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	t := pool_get(&d.textures, base.Handle(src))
 	b := pool_get(&d.buffers, base.Handle(dst))
-	if b == nil || t == nil || t.handle == nil {return}
+	if b == nil || t == nil || t.handle == nil || layer >= max(t.desc.layers, 1) {return}
 	row, rows := format_rows(t.desc.format, t.desc.width, t.desc.height)
 	encoder := mtl_blit_encoder(c)
 	MTL.BlitCommandEncoder_copyFromTexture(
-		encoder, t.handle, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(t.desc.width), NS.UInteger(t.desc.height), NS.UInteger(max(t.desc.depth, 1))},
+		encoder, t.handle, NS.UInteger(layer), 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(t.desc.width), NS.UInteger(t.desc.height), NS.UInteger(max(t.desc.depth, 1))},
 		b.handle, NS.UInteger(dst_offset), NS.UInteger(row), NS.UInteger(row * rows),
 	)
 }

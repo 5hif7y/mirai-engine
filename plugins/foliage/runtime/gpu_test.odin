@@ -685,8 +685,8 @@ an_impostor_another_hides_is_not_drawn_and_shows_when_it_moves :: proc(t: ^testi
 	camera := gpu.Camera{position = {0, 1, 6}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	center := proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: int) -> (color: [3]i32, ok: bool) {
 		for _ in 0 ..< frames {
-			render.frame_node(&f.renderer,{stage=.Gbuffer,name="foliage impostors",record=foliage_impostors_record,user=&f.resident})
-			render.frame_node(&f.renderer,{stage=.Gbuffer,name="impostor draws read",record=impostor_draws_read})
+			render.frame_node(&f.renderer,{stage=.Lit,name="foliage impostors",uses={{resource=.Depth,access=.Write},{resource=.Shadow_Atlas}},record=foliage_impostors_record,user=&f.resident})
+			render.frame_node(&f.renderer,{stage=.Lit,name="impostor draws read",uses={{resource=.Normal},{resource=.Motion}},record=impostor_draws_read})
 			floor := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.05, 0.05, 0.05}}
 			// A sun that lights them from the first frame, whatever probes the light of the sky has reached.
 			gpu.scene_set_environment(&f.renderer, {direction = {-0.3, 1, 0.6}, color = {1, 1, 1}, illuminance = 3, enabled = true}, {sky = {0.4, 0.5, 0.6}})
@@ -705,6 +705,18 @@ an_impostor_another_hides_is_not_drawn_and_shows_when_it_moves :: proc(t: ^testi
 	ok: bool
 	if hidden, ok = center(t, f, camera, 8); !ok {return}
 	testing.expectf(t, hidden.g > hidden.r + 20, "the near one is in front, got %v", hidden)
+	targets := &f.renderer.targets
+	center_pixel :: HEIGHT / 2 * WIDTH + WIDTH / 2
+	normals: [WIDTH * HEIGHT]u32
+	depths: [WIDTH * HEIGHT]f32
+	motion: [WIDTH * HEIGHT][2]f16
+	if !testing.expect(t, rhi.texture_read(f.device, targets.normal, slice.to_bytes(normals[:])) &&
+	                      rhi.texture_read(f.device, targets.motion, slice.to_bytes(motion[:])) &&
+	                      gpu.opaque_depth_read(f.device, targets, depths[:]), rhi.device_error(f.device)) {return}
+	n, _ := gpu.gbuffer_normal_decode(normals[center_pixel])
+	testing.expectf(t, n.y > 0.99 && abs(depths[center_pixel] - 6) < 0.05,
+	                "the impostor writes its depth and normal: %v %v", depths[center_pixel], n)
+	testing.expect(t, motion[center_pixel] == {}, "the stationary impostor has no motion")
 	data, _, read := render.readback(&f.renderer, f.resident.world, "test impostor draws")
 	if testing.expect(t, read && len(data) == 32, "the draws were read back") {
 		draws := (^[8]u32)(raw_data(data))^

@@ -1,6 +1,6 @@
 // The test of a box against a depth pyramid of the view (hiz.comp): the
 // culls of the scene (cull_common.slang) and the passes of extensions in the
-// Gbuffer stage (render.pass_depth_pyramid) take it.
+// Lit stage (render.pass_depth_pyramid) take it.
 #ifndef MIRAI_PYRAMID_SLANG
 #define MIRAI_PYRAMID_SLANG
 #include "scene.slang"

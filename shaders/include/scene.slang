@@ -89,7 +89,6 @@ bool fade_pixel_left(uint2 pixel, float fade) {
 #endif
 [[vk::binding(SLOT_IRRADIANCE, 0)]] Texture2D<float4> irradiance_atlas : register(MIRAI_REGISTER(t, SLOT_IRRADIANCE), space0);
 [[vk::binding(SLOT_DISTANCE, 0)]] Texture2D<float4> distance_atlas : register(MIRAI_REGISTER(t, SLOT_DISTANCE), space0);
-[[vk::binding(SLOT_SURFACE, 0)]] Texture2D<float4> surface_specular : register(MIRAI_REGISTER(t, SLOT_SURFACE), space0);
 // The views target of the view while it has nested views (FRAME_FLAG_NESTED):
 // 1 + the nested view of each pixel, 0 for the view itself (pixel_view).
 [[vk::binding(SLOT_VIEWS, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> pixel_views : register(MIRAI_REGISTER(t, SLOT_VIEWS), space0);
@@ -200,7 +199,7 @@ float2 project_uv(float3 world) {
     return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 }
 
-// A pixel of the G-buffer in the world: where it is, the direction the eye
+// A pixel of the visibility pass in the world: where it is, the direction the eye
 // that drew it sees it in and how far from that eye. pixel_at
 // (pixel.slang) finds it.
 struct Pixel {
@@ -1441,7 +1440,7 @@ float material_alpha(Material m, Mirai_Surface_Context ctx, float3 tint, float3 
 }
 
 // Whether a point of a material with this alpha is there at all, for the
-// G-buffer and for rays: a masked one has holes and a blended one lets both
+// visibility pass and for rays: a masked one has holes and a blended one lets both
 // through (it is drawn on its own, and casts no shadow).
 bool material_covers(Material m, float alpha) {
     uint mode = m.alpha_mode;
@@ -1974,8 +1973,8 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
         float trilinear = tri.x * tri.y * tri.z;
         if (!probe_holds(probe, cell)) {
-#if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_LIGHT)
-            // Blends and glass layers have no depth in ddgi_mark. Keep the sky
+#if defined(MIRAI_FORWARD_GRID) || defined(GLASS_LIGHT)
+            // Forward and glass surfaces have no depth in ddgi_mark. Keep the sky
             // for the weight still waiting for its first trace, never for a
             // buried probe.
             if (any(probe.cell.xyz != cell) || (probe.cell.w & PROBE_BURIED) == 0) pending += trilinear;

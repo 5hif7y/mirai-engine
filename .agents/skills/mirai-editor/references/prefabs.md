@@ -1,85 +1,65 @@
 # Linked prefabs
 
-Code: `prefabs.odin`, `api_prefab.odin`. Binary format, `Prefab_Instance`/`Prefab_Member` storage
-and resolution rules live in [mirai-assets scenes](../../mirai-assets/references/scenes.md#prefab).
+Code: `prefabs.odin`, `api_prefab.odin`. The format and resolution rules are in
+[scenes](../../mirai-assets/references/scenes.md#prefab).
 
-- A prefab is a single-root `.prefab` asset (dropping a `.prefab` places a linked instance;
-  dropping a `.scene` places a `Scene_Reference`). Only an unsaved document can change kind via
-  `scene.write`.
-- Instances live as ordinary entity rows (`Prefab_Instance` on root, `Prefab_Member` on every
-  member, hidden from Details and `scene.write`), so undo, collaboration, Play copies and saves
-  carry them automatically. `prefab_link_of` looks up an entity's instance; `prefab_members` walks
-  its subtree.
+- A prefab is a `.prefab` with one root. Dropping one places a linked instance; dropping a `.scene`
+  places a `Scene_Reference`.
+- Instances are ordinary entity rows (`Prefab_Instance` on the root, `Prefab_Member` on every
+  member, both hidden from Details and `scene.write`), so undo, collaboration, Play and saving carry
+  them without code of their own.
 
 ## Operations
 
-All operations require `Edit` and act on one instance inside one gesture (`prefab_work_begin` ->
-`asset` ops -> `prefab_work_put` via `scene.update`): unrelated entities are untouched and surviving
-members keep handles. Prefab files written by Create / Create variant / Apply buffer in the
-registry as part of the undo step (reverted only in order) and flush at step end. Opening a scene
-refreshes stale instances silently before loading into `World`.
+They need `Edit` and act on one instance in one gesture: other entities are untouched and members
+that survive keep their handles. Prefab files they write are part of the undo step, reverted only in
+order.
 
-- `prefab_create` (`prefab.create`): creates a new `.prefab` (no overwrite) and links the selection
-  as its first instance (multi-selection wraps in a group keeping world poses; disabled on internal
-  instance members).
-- `prefab_instantiate`: places a linked instance with fresh IDs (drag/Assets, or `scene.write` with
-  `prefab`).
-- `prefab_apply` (`prefab.apply`): pushes overrides (and added subtrees) into the prefab, updates
-  all instances and enclosing prefabs; `target:"Base"` continues to a [variant](#variants)'s base.
-- `prefab_variant_create` (`prefab.variant.create`): writes a new [variant](#variants) asset.
-- `prefab_revert` (`prefab.revert`): restores prefab values and deletes added entities.
-- `prefab_unlink` (`prefab.unlink`): turns members into plain entities, exposing nested instances
-  (or unlinking them too with `recursive`).
-- `prefab_refresh` (`prefab.refresh`): updates stale instances in one step (auto-run when showing a
-  document with stale instances).
-- **Details & selection:** linked root header shows colored icon (double-click opens prefab) plus
-  Save variant, Apply changes, Unlink, Revert all (and Apply to base + "Variant of" on variants),
-  preserving root placement. Clicking a member from outside selects the root (double-click selects
-  member); once inside the instance, single-click selects members directly.
+- **Create** (`prefab.create`) writes a new `.prefab` and links the selection as its first instance;
+  several entities go in a group. It never overwrites.
+- **Apply** (`prefab.apply`) moves the overrides into the prefab and updates every instance and the
+  prefabs that contain it; `target:"Base"` goes on to the base of a [variant](#variants).
+- **Revert** (`prefab.revert`) restores the prefab's values and deletes what was added.
+- **Unlink** (`prefab.unlink`) leaves plain entities; inner instances stay linked unless
+  `recursive`.
+- **Refresh** (`prefab.refresh`) updates stale instances in one step; opening a document does it.
+- A click on a member from outside selects the root and a double click the member; once inside, a
+  click selects members.
 
 ## Prefab document
 
-Double-clicking a `.prefab` opens it in its own tab beside the scene (`Document.prefab`) with its
-own history, family/variants menu, and [studio light](panels.md#studio-light) preview sunlight
-(renderer-only, never alters entities/bounds/history). Saving rejects prefabs without exactly one
-root (`Not_One_Root`).
+A `.prefab` opens in its own tab with its own history and a preview sunlight
+([studio light](panels.md#studio-light)). Saving needs exactly one root (`Not_One_Root`).
 
 ## Overrides
 
-- Override kinds: `field` (`Component.field` or `name`), `added`, `removed`, `turned`, `child`
-  (entity added under a member). Turning off a member records an `added` `Disabled` component.
-  Root `Transform` is placement, never an override.
-- Overrides are derived on demand (`asset.scene_overrides_derive`, `prefab_overrides_of`) against
-  cached bases (`Prefabs.bases` keyed by prefab + stamp) and written on flush.
-- **Staleness:** an instance whose stamp differs from `prefab_stamp` (its prefab or a nested prefab
-  changed) is `stale`; `prefab.refresh` updates members while keeping overrides, deleting nodes the
-  prefab removed (with their added children). Missing prefab files mark the instance `missing` and
-  leave it intact. Revert arrows: [inspector](inspector.md#reversion-and-review).
+- Kinds: `field`, `added`, `removed`, `turned` (component on or off) and `child` (an entity added
+  under a member). The root's `Transform` is placement, never an override.
+- They are derived against the prefab on demand, never written by hand, and saved on flush.
+- An instance whose prefab, or one inside it, changed is `stale`. Refreshing keeps overrides and
+  deletes the nodes the prefab removed, with what was added under them. A missing file marks the
+  instance `missing` and leaves it intact. Arrows: [inspector](inspector.md#reversion-and-review).
 
 ## Hierarchy of an instance
 
-Anything created/pasted/moved under an instance becomes an added entity. Non-root members
-(`prefab_member_locked`) cannot be deleted, reparented out of the instance, or made a new prefab
-root (disable them instead; `scene.write` with `delete` disables members and fails on reparenting).
-Duplicating a root creates a new instance; duplicating a member creates an added entity.
+What is created, pasted or moved under an instance becomes an added entity. Members other than the
+root cannot be deleted, moved out or made a prefab of: disable them. `scene.write` with `delete`
+disables them. Duplicating a root makes another instance; duplicating a member, an added entity.
 
 ## Nested prefabs
 
-A document holds only its top-level instances; inner instances live inside the outer prefab file
-and are reconstructed via member `source` on Unlink and `prefab.inspect` (`links`). `prefab_apply`
-propagates outward to enclosing prefabs; self-containing cycles fail with `Cycle`.
+A document holds only its top-level instances; the inner ones live in the outer prefab's file.
+`prefab.inspect` lists them in `links`. A prefab that contains itself fails with `Cycle`.
 
 ## Variants
 
-A variant is an ordinary `.prefab` whose root is an instance of another prefab (its **base**,
-detected by `asset.prefab_variant_base`, nestable to any depth). Creating a variant writes a clean
-instance at the origin (1 undo step, not placed in the document). On a variant instance, Apply
-writes to the variant; Apply to base writes to the variant then pushes those selection overrides to
-the base (`Not_Variant` if not a variant), leaving variant-added entities on the variant.
+A variant is an ordinary `.prefab` whose root is an instance of another, its **base**, to any depth.
+Creating one (`prefab.variant.create`) does not place it in the document. Apply on its instance
+writes the variant; Apply to base then pushes those overrides to the base and leaves on the variant
+the entities it added (`Not_Variant` if it is none).
 
 ## Errors
 
-Failed component migration (`Out_Of_Memory` / `Rejected`) aborts inspector defaults, Apply, and
-document capture before writing. API mapping (`Prefab_Error`): missing/invalid entity, path, id,
-instance, or non-variant (`Not_Variant`) -> `INVALID_PARAMS`; all other failures -> `SERVER_ERROR`
+A component whose migration fails stops the operation before anything is written. Bad input gives
+`INVALID_PARAMS`, anything else `SERVER_ERROR`
 ([API](../../mirai-agent-api/references/methods.md#prefabs)).

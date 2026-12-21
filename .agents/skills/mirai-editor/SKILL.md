@@ -1,11 +1,9 @@
 ---
 name: mirai-editor
-description: The Mirai editor (package `editor`, with `editor/acp`, `editor/ai_store` and
-  `editor/history`) - session, Play, Simulate and networked Play, undo (`edits_*`, the journal),
-  viewport and tools (`tool_set`/`tool_on`), inspector, content browser, prefabs, live sessions of
-  a Kai repository (`--share`, `--join`), the Kai tab and `kai.*` methods, AI chats and
-  extensions. Use when changing the editor, adding a tool or panel of a plugin, editing the scene
-  from editor code or driving an open editor.
+description: Mirai editor (package `editor`) - Play, Simulate, undo, tabs, viewport tools, gizmo,
+  inspector, content browser, prefabs, profiler, live collaboration, Kai tab, AI chats and review,
+  reload. Use when changing the editor, adding a plugin's tool, panel, document or API method, or
+  editing scenes from code.
 ---
 
 # Mirai editor

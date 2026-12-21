@@ -179,7 +179,7 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
 `Locomotion_State`), in three tiers by nature, not by genre:
 - **Tier 1 (`locomotion.odin`):** `Walk` (ground/air drive, sprint: `sprint_default` / 60 deg
   forward cone of `move_forward`, the share an ability's `Move_Forward` condition reads /
-  `backward_slowdown`, coyote-time jump to the apex `jump_height` held, whose
+  `backward_slowdown`, coyote-time and buffered jump to the apex `jump_height` held, whose
   launch `walk_jump_speed` solves `h=v*r+v^2/(2g)` for the rise hold `jump_rise`, crouch), `Fly`,
   `Swim`, each with its `turn_speed` toward the look; speed/gravity scales, layered moves and the
   geometric queries `ledge_find` (a ledge to climb) and `ledge_ahead` (ground falling away ahead).

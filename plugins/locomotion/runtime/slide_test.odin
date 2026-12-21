@@ -124,6 +124,25 @@ crouch_toggles_and_a_press_in_the_air_slides_on_landing :: proc(t:^testing.T) {
     testing.expect(t,!loco_state(f).crouch_on,"moving at the end of the slide stands up")
 }
 
+// A jump pressed just before landing with crouch held, which slides on landing, jumps instead: the slide
+// does not take the press.
+@(test)
+a_jump_buffered_before_a_landing_that_slides_jumps :: proc(t:^testing.T) {
+    f:=new(Loco_Test)
+    defer free(f)
+    if !loco_test_init(t,f,{0,0,0}) {return}
+    defer loco_test_destroy(f)
+    core.add(&f.slides,f.e,SLIDE_DEFAULT)
+    loco_test_tick(f,{},20)
+    loco_test_tick(f,{0,0,-1},40)
+    loco_test_tick(f,{0,0,-1},1,JUMP)
+    loco_test_tick(f,{0,0,-1},10)
+    for tick:=0;tick<120 && !(loco_velocity(f).y<0 && loco_position(f).y<0.25);tick+=1 {loco_test_tick(f,{0,0,-1},1,CROUCH)}
+    testing.expect(t,!loco_found(f).standing)
+    for tick:=0;tick<8 && loco_velocity(f).y<1;tick+=1 {loco_test_tick(f,{0,0,-1},1,CROUCH|JUMP)}
+    testing.expectf(t,loco_state(f).jumped && loco_velocity(f).y>3,"it jumps: mode %v at %v",loco_state(f).mode,loco_velocity(f))
+}
+
 // With sprint_default it sprints forward without the sprint action, so a crouch while running slides.
 @(test)
 sprint_by_default_runs_at_sprint_speed_and_a_crouch_slides :: proc(t:^testing.T) {

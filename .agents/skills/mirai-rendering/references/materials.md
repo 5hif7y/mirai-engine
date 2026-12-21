@@ -61,7 +61,8 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 ## Layers (OpenPBR)
 
 `asset.material_layers` sets row `layers` bits. Surface programs add bits for fields written on
-`Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model.
+`Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model. With
+`//! optional layers` a program adds none: it gives those its material or entity turns on.
 `unlit` and `stylized` exclude all other layers. The `unlayered` specialization skips
 layer shading when no visible surface uses it. Glass selects its own layers variant.
 Stack order: fuzz over coat over base via

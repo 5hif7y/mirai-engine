@@ -41,6 +41,8 @@ import "mirai:std/serial"
 // parameter. What it reads of its context, the probe of the program says.
 // A Surface program whose row stands for it where its own detail is finer
 // than a pixel says `//! detail <metres>` (abi.Program.detail).
+// `//! optional layers`: of the layers its source names, it gives those its
+// material or the entity turns on (material_value) alone, and costs nothing for the others.
 
 MAX_PARAMETERS :: 32
 PARAMETER_BYTES :: abi.PROGRAM_PARAMETER_BYTES
@@ -177,7 +179,7 @@ Program_Directives :: struct {
     line:int, // from 1
     metadata:[dynamic][2]string, // field, json
     resources,stages:[dynamic][]string,
-    moves,births,prepare,rebase:bool,
+    moves,births,prepare,rebase,optional_layers:bool,
     vertex,detail:[]string,
     uses:[dynamic]string, // the words of its `//! use` lines
 }
@@ -198,6 +200,7 @@ program_directives :: proc(text:string,allocator:=context.temp_allocator) -> (d:
         case "//! births": d.births=true;continue
         case "//! prepare": d.prepare=true;continue
         case "//! rebase": d.rebase=true;continue
+        case "//! optional layers": d.optional_layers=true;continue
         }
         if !strings.has_prefix(line,"//!") {continue}
         if field,value,found:=parameter_metadata(line);found {
@@ -1751,6 +1754,7 @@ programs_generate :: proc(
             if vertex.declared {vertex.reads=e.vertex_reads}
             if detail,problem=program_detail(name,e.said.detail,standard,reflectance,layers,e.reads,allocator);problem!="" {append(&refused,problem);continue}
             if drawn,problem=program_uses_declared(name,e.said.uses[:],allocator);problem!="" {append(&refused,problem);continue}
+            if e.said.optional_layers {layers={}}
             drawn+=every
             for each in uses {if each.program==name {drawn+=each.uses}}
         } else if e.said.vertex!=nil {

@@ -90,7 +90,9 @@ Volumes pack top-4 weights in `uv0`/`uv1`.
   generated `layers_table` with biplanar projection, whiteout normals, `detile`, `variation`, and
   `far_tiling`. It reads one shown layer at a time into three slots (a fourth never shows) and
   keeps per-slot values in vectors picked by a mask, never in arrays indexed in a loop: the
-  resolve stage is register bound, and those arrays go to local memory.
+  resolve stage is register bound, and those arrays go to local memory. A stylized layer material
+  turns `stylized` on for the pieces of its source (`resident_layers_override`); softness and
+  shade blend by weight, 1 for the other layers.
 
 ### Volume interior
 

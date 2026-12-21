@@ -291,17 +291,20 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     }
 }
 
-// Surface opacity reduces transmission and tints the surface dark without touching underwater absorption.
+// Surface opacity reduces transmission without touching underwater absorption, and scatter_color alone tints it,
+// whatever the scatter term of a spectral sea has.
 @(test)
 surface_opacity_controls_transmission_and_tint_independently_of_absorption :: proc(t:^testing.T) {
-    atlas:=WATER_DEFAULT
-    scatter:=Water{scatter_color={0.2,0.5,0.8}}
+    look:=WATER_DEFAULT
+    red:=look
+    red.scatter_color={0.8,0.2,0.1}
+    with :: proc(look:Water,opacity,roughness:f32) -> (made:Water) {made=look;made.opacity,made.roughness=opacity,roughness;return}
     for c in ([]struct{name:string,look:Water,transmission,roughness:f32,tint:[3]f32}{
-        {"clear default",atlas,1,0.02,{1,1,1}},
-        {"murky ocean keeps small transmission",Water{opacity=0.96,roughness=0.28,atlas_color=atlas.atlas_color,scatter_color=atlas.scatter_color},0.04,0.28,atlas.atlas_color*0.35},
-        {"fully opaque clamps to zero transmission",Water{opacity=2,roughness=2,atlas_color=atlas.atlas_color},0,1,atlas.atlas_color*0.35},
-        {"negative opacity clamps to clear",Water{opacity=-0.5,roughness=-1,atlas_color=atlas.atlas_color},1,0.02,{1,1,1}},
-        {"fallback to scatter color without atlas",Water{opacity=0.8,scatter_color=scatter.scatter_color},0.2,0.02,scatter.scatter_color*0.06},
+        {"clear default",look,1,0.02,{1,1,1}},
+        {"murky ocean keeps small transmission",with(look,0.96,0.28),0.04,0.28,look.scatter_color*0.06},
+        {"fully opaque clamps to zero transmission",with(look,2,2),0,1,look.scatter_color*0.06},
+        {"negative opacity clamps to clear",with(look,-0.5,-1),1,0.02,{1,1,1}},
+        {"another scatter color over the defaults",with(red,0.8,0),0.2,0.02,red.scatter_color*0.06},
     }) {
         tr,rough,tint:=surface_tint_for(c.look)
         testing.expectf(t,abs(tr-c.transmission)<1e-6,"%s: transmission %v != %v",c.name,tr,c.transmission)

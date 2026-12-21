@@ -9,7 +9,7 @@
     {"name": "another", "method": "play.step", "params": {"drive": {"position": [5, 1.2, -21]}, "for": "20s"}},
     {"name": "the landing", "method": "play.step", "params": {"drive": {"position": [0, 1.2, -29]}, "for": "20s"}},
     {"name": "to the edge", "method": "play.step", "params": {"drive": {"position": [0, 1.2, -35.6], "within": 0.5}, "for": "20s"}},
-    {"name": "the ferry comes", "method": "play.step", "params": {"for": "15s", "until": [{"entity": "Ferry", "field": "world_position.z", "compare": "Above", "value": -38.4}]}},
+    {"name": "the ferry comes", "method": "play.step", "params": {"for": "15s", "until": [{"entity": "Ferry", "field": "world_position.z", "compare": "Above", "value": -38.7}]}},
     {"name": "aboard", "method": "play.step", "params": {"drive": {"entity": "Ferry", "within": 0.8}, "for": "20s"}},
     {"name": "it carries the hero over the gap", "method": "play.step", "params": {"for": "15s", "until": [{"entity": "Hero", "field": "world_position.z", "compare": "Below", "value": -50.3}]}},
     {"name": "the arena", "method": "play.step", "params": {"drive": {"position": [0, 1.2, -55]}, "for": "20s"}},

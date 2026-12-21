@@ -66,9 +66,10 @@ capture. Frames count from 0. Summaries are compact; `details:true` gives everyt
 - **Measuring well.** `advance:true` takes `measure.lock`, waits for `pending` and for the probe
   volume to stop gathering light, warms the clocks and records. `seconds` sets the clock the frames
   start at, so water, fog and moving lights repeat; a playing game goes by its ticks. `gpu_clock`
-  (needs `nvidia-smi`) and `conditions.thermal` say when the clocks were low. With `advance:false` a manual editor is never comparable. Validation, VSync or a frame
-  limit are refused unless `allow_limited:true`, which is not comparable either. Leave
-  `memory:false` for times. An asset error disqualifies the capture.
+  (needs `nvidia-smi`) and `conditions.thermal` say when the clocks were low. With `advance:false`
+  a manual editor is never comparable. Validation, VSync or a frame limit are refused unless
+  `allow_limited:true`, which is not comparable either. Leave `memory:false` for times. An asset
+  error disqualifies the capture.
 - **Whole frames** (`frame_only:true`) time the GPU with one interval. On Metal, timing each pass
   gives up the overlap between them
   ([statistics](../../mirai-rendering/references/frame-graph.md#statistics)), so use this for the

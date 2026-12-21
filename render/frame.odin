@@ -88,6 +88,7 @@ Pass :: struct {
 	nested_constants: [NESTED_VIEW_CAPACITY]rhi.Transient,
 	export_normal: bool, // a postprocess reads the normal after shading
 	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
+	direct_points:  bool, // pass_direct_points wrote t.direct_points for this view
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
@@ -1840,7 +1841,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	t.direct_scale = transient_scale(r)
 	light_grid_record(r, cmd)
 	if lights_listed(p.frame) {light_grid_stats_record(r, cmd)}
-	if direct_points_needed(p) {pass_direct_points(p)}
+	p.direct_points = direct_points_needed(p)
+	if p.direct_points {pass_direct_points(p)}
 	return true
 }
 

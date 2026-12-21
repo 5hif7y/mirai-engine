@@ -23,8 +23,8 @@
 // Open luminance, filtered sun visibility, shadow change and local visibility.
 [[vk::binding(SLOT_PASS6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_points : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 
-// The points a group holds, its own and one to each side.
-#define FILTER_APRON 1
+// The points a group holds, its own and three to each side for wide penumbrae.
+#define FILTER_APRON 3
 #define FILTER_TILE (MIRAI_GROUP_X + 2 * FILTER_APRON)
 groupshared float4 filter_points[FILTER_TILE * FILTER_TILE];  // w 1 for a surface, 2 for one a nested view drew
 groupshared float4 filter_normals[FILTER_TILE * FILTER_TILE]; // w the width of a point there, metres
@@ -69,16 +69,22 @@ float filter_part(int tap, bool sun) {
 // a ramp keeps its slope and a border its place.
 float filter_window(int2 at, int center, bool sun, float own, float n) {
     float own_variance = filter_variance(own, n);
-    float sum = own, total = 1.0;
-    for (int y = 0; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
+    // Weights [1, 2, 2, 2, 2, 2, 1] sum to 4 for each mod-3 residue, keeping
+    // all nine stratified direct_place offsets equally weighted over 7x7.
+    float sum = own * 4.0, total = 4.0;
+    for (int y = 0; y <= FILTER_APRON; y++) {
+        float wy = y == FILTER_APRON ? 1.0 : 2.0;
+        for (int x = -FILTER_APRON; x <= FILTER_APRON; x++) {
             if (y == 0 && x <= 0) continue;
+            float spatial = (abs(x) == FILTER_APRON ? 1.0 : 2.0) * wy;
+            float apart = float(max(abs(x), y));
             int ahead = (at.x + x) + (at.y + y) * FILTER_TILE;
             int behind = (at.x - x) + (at.y - y) * FILTER_TILE;
             float2 parts = float2(filter_part(ahead, sun), filter_part(behind, sun));
-            bool2 found = bool2(parts.x >= 0.0 && filter_same(center, ahead, 1.0), parts.y >= 0.0 && filter_same(center, behind, 1.0));
+            bool2 found = bool2(parts.x >= 0.0 && filter_same(center, ahead, apart), parts.y >= 0.0 && filter_same(center, behind, apart));
             float2 w = float2(found.x ? filter_alike(own, own_variance, parts.x, filter_variance(parts.x, n)) : 0.0, found.y ? filter_alike(own, own_variance, parts.y, filter_variance(parts.y, n)) : 0.0);
             if (found.x && found.y) w = float2(min(w.x, w.y), min(w.x, w.y));
+            w *= spatial;
             sum += dot(w, parts);
             total += w.x + w.y;
         }

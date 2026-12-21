@@ -145,7 +145,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		}
 	}
 	if .Direct in r.node_uses || .Direct in plan.custom_uses || p.inspection.record != nil {active += {.Direct}}
-	if .Direct in plan.stages && direct_points_needed(p) {
+	if .Direct in plan.stages && (t.direct_points != 0 || direct_points_needed(p)) {
 		active += {.Direct_Samples, .Direct_Points, .Direct_Sun}
 		if !r.hardware_rt {active += {.Direct_Blockers}}
 	}

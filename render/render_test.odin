@@ -4635,8 +4635,6 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			refused, _ := pass_texture_shape(s, {resource = seen.depth, format = .D32_Float, width = 8, height = 2})
 			seen.textures = (at == 0 || seen.textures) && kept_ok && bound && flat_ok && pass_resource(s, 3, seen.flat)
 			seen.refused = !refused && !pass_resource(s, 4, seen.depth)
-			_, pyramid := pass_depth_pyramid(s, 5)
-			seen.pyramid &&= !pyramid && !pass_depth_pyramid_build(s)
 			if at < len(seen.kept) {seen.kept[at], seen.flat_kept[at] = kept, flat_kept}
 		case .Simulate:
 			at := seen.runs[.Simulate] - 1
@@ -4666,6 +4664,8 @@ render_stages_run_once_a_frame_and_for_its_view :: proc(t: ^testing.T) {
 			seen.post = pass_resource(s, 0, .Image) && pass_resource(s, 1, .Image_Next) && s.pass.shown != image
 			made, _ := pass_texture_shape(s, {resource = seen.chain, format = .RGBA16_Float, width = 8, height = 4, mips = RENDER_MIPS_ALL})
 			seen.mips = made && pass_resource(s, 2, seen.chain, mip = 3) && !pass_resource(s, 3, seen.chain, mip = 4)
+			_, pyramid := pass_depth_pyramid(s, 5)
+			seen.pyramid &&= !pyramid && !pass_depth_pyramid_build(s)
 		case .Blended:
 			seen.blended = pass_resource(s, 0, .Image) && s.pass.shown == s.pass.t.display && s.width == s.pass.t.width
 		case .Instances, .Custom:

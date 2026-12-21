@@ -123,7 +123,7 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32, output: Visibil
 	}
 	values := Params{
 		program = id, quiet = u32(!textures_feedback_turn(r, id)), count = programs,
-		scale = transient_scale(r), sampled = u32(t.direct_points != 0),
+		scale = transient_scale(r), sampled = u32(p.direct_points),
 		gathered = u32(p.gathered), contact = u32(r.settings.contact_shadows),
 		samples = clamp(r.settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
 		sun_radius = r.settings.sun_radius,
@@ -193,7 +193,7 @@ visibility_modes :: proc(p: ^Pass) -> (modes: Visibility_Modes) {
 	if p.frame.media.counts.x == 0 {modes.common += {VIS_SHADE_COMP_DRY}}
 	if !sun_maps_needed(r) {modes.common += {VIS_SHADE_COMP_UNSHADOWED}}
 	// A mapped primary view may have points solely for transmitting surfaces.
-	if p.t.direct_points == 0 || p.maps && p.camera.projection == .Perspective &&
+	if !p.direct_points || p.maps && p.camera.projection == .Perspective &&
 	   !direct_local_points_needed(r, p) {
 		if lights_listed(p.frame) {modes.unsampled += {VIS_SHADE_COMP_LISTED}}
 		if modes.unsampled == {} || compact_lights(&p.frame, len(s.lights), &s.light_grid) {
@@ -210,7 +210,7 @@ visibility_flags :: proc(
 	layers := modes.layers[id] - {.Unlit}
 	flags = modes.common
 	if decal_count(p, view) != 0 {flags += {VIS_SHADE_COMP_DECALS}}
-	if p.t.direct_points == 0 || view == 0 && .Diffuse_Transmission not_in layers {
+	if !p.direct_points || view == 0 && .Diffuse_Transmission not_in layers {
 		flags += modes.unsampled
 	}
 	if layers == {} {flags += {VIS_SHADE_COMP_UNLAYERED}}
@@ -257,7 +257,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_marks if lighting && t.direct_marks != 0 else r.dummy_marks)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display if lighting else r.dummy_direct)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.opaque_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points) if lighting else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points) if lighting && p.direct_points else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.shadow_atlas.depth if p.maps else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_TLAS_REFS, t.subsurface[0] if lighting && .Subsurface in p.surface_needs else r.dummy_scatter)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))

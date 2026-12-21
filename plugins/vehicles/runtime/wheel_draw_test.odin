@@ -150,7 +150,7 @@ Drive_World :: struct {
     remotes:core.Table(core.Remote),
 }
 
-// In one context, the triggers accelerate and brake a car, and raise and lower a boat.
+// Each in its context, the triggers accelerate and brake a car, and raise and lower a boat.
 @(test)
 the_triggers_drive_a_car_and_raise_a_vehicle :: proc(t:^testing.T) {
     CAR :: inp.Action(len(Vehicle_Action))
@@ -170,6 +170,7 @@ the_triggers_drive_a_car_and_raise_a_vehicle :: proc(t:^testing.T) {
         {name="left trigger",left=1,car={0,0,1},boat={0,-1,0}},
         {name="the button",button={.South},car={0,1,0}},
         {name="W",keys={.W},car={0,0,-1},boat={0,0,-1}},
+        {name="D",keys={.D},car={1,0,0},boat={1,0,0}},
         {name="space",keys={.Space},car={0,1,0},boat={0,1,0}},
     }) {
         w:Drive_World
@@ -186,7 +187,7 @@ the_triggers_drive_a_car_and_raise_a_vehicle :: proc(t:^testing.T) {
             seat:=core.create(&w.entities)
             core.add(&w.seats,seat,inp.Seat{slot=u8(slot),body=body})
             state:=inp.seat_runtime_edit(&w.runtime,seat)
-            state.contexts={layers={0=VEHICLE_CONTEXT},count=1}
+            state.contexts={layers={0=CAR_CONTEXT if body==car else VEHICLE_CONTEXT},count=1}
             inp.actions_update(&state.actions,&m,&device,1.0/60,&state.contexts)
         }
         test_world_settle(&w)
@@ -194,7 +195,7 @@ the_triggers_drive_a_car_and_raise_a_vehicle :: proc(t:^testing.T) {
         inp.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,&problems)
         actions:=inp.Input_Of(Vehicle_Action){core.ref(&w.seat_state),core.ref(&w.runtime),core.read(&w.seats),0}
         remotes:=core.read(&w.remotes)
-        wheeled_vehicles_input({core.read(&w.wheeled),remotes},&w.inputs,actions,{actions.state,actions.runtime,actions.seats,CAR})
+        wheeled_vehicles_input({core.read(&w.wheeled),remotes},&w.inputs,{actions.state,actions.runtime,actions.seats,CAR})
         vehicles_input({core.read(&w.vehicles),remotes},&w.inputs,actions)
         got_car,_:=core.get(&w.inputs,car)
         got_boat,_:=core.get(&w.inputs,boat)

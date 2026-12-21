@@ -191,26 +191,31 @@ wheel_length :: proc "contextless" (mount,up,axle,point,normal:[3]f32,wheel:Whee
     return clamp((linalg.dot(mount-point,normal)-wheel_contact_radius(wheel.radius,wheel.half_width,normal,axle))/cosine,0,wheel.max_length)
 }
 
-// What a seat drives a Wheeled_Vehicle with besides Vehicle_Action.Steer, in VEHICLE_CONTEXT.
+// The input context of the actions of a car, which bind the controls of VEHICLE_CONTEXT otherwise: the
+// Mount at its wheel puts the seat of its rider in it.
+@(name="car") CAR_CONTEXT : inp.Input_Context : 9
+
+// What a seat drives a Wheeled_Vehicle with, in CAR_CONTEXT.
 @(actions)
-Wheeled_Action :: enum u8 {Drive,Handbrake}
+Wheeled_Action :: enum u8 {Drive,Turn,Handbrake}
 
 // Drive accelerates forward, and backward it brakes and then reverses.
 wheeled_action_defaults :: proc "contextless" () -> [Wheeled_Action]inp.Action_Bindings {
     defaults:=[Wheeled_Action]inp.Action_Bindings{
         .Drive=inp.axis(.S,.W,.Right_Trigger),
+        .Turn=inp.axis(.A,.D,.Left_X),
         .Handbrake=inp.button(.Space,.South),
     }
     defaults[.Drive].bindings[2]=inp.binding_gamepad_axis(.Left_Trigger,-1)
-    for &action in defaults {action.input_context=VEHICLE_CONTEXT}
+    for &action in defaults {action.input_context=CAR_CONTEXT}
     return defaults
 }
 
-// Writes Move_Input for each seated Wheeled_Vehicle from VEHICLE_CONTEXT actions.
+// Writes Move_Input for each seated Wheeled_Vehicle from CAR_CONTEXT actions.
 @(step="fixed",stage="input",after="camera_drive")
 wheeled_vehicles_input :: proc(
     wheeled:core.Owned(Wheeled_Vehicle,.Read),moves:^core.Table(inp.Move_Input),
-    actions:inp.Input_Of(Vehicle_Action),car_actions:inp.Input_Of(Wheeled_Action),
+    actions:inp.Input_Of(Wheeled_Action),
 ) {
     cars:=core.rows(wheeled)
     for e,_ in core.each(&cars) {
@@ -218,7 +223,7 @@ wheeled_vehicles_input :: proc(
         if seat==core.NONE {continue}
         move:=core.edit(moves,e)
         if move==nil || move.frame!=.Body {continue}
-        move.move={inp.seat_value(actions,seat,.Steer),1 if inp.seat_down(car_actions,seat,.Handbrake) else 0,-inp.seat_value(car_actions,seat,.Drive)}
+        move.move={inp.seat_value(actions,seat,.Turn),1 if inp.seat_down(actions,seat,.Handbrake) else 0,-inp.seat_value(actions,seat,.Drive)}
     }
 }
 

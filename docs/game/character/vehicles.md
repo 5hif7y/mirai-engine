@@ -43,7 +43,7 @@ each -1 to 1. Its children with a `veh.Thruster` push it.
   its depth, and `Rise` thrusters move it up and down.
 - The actions `veh.Vehicle_Action` (`throttle` W/S, `steer` A/D, `rise` Space/C, the left stick
   and the triggers) are in their own input context, `veh.VEHICLE_CONTEXT`: they take those keys
-  from walking only while the seat is in it. A car takes `steer` and `veh.Wheeled_Action` instead.
+  from walking only while the seat is in it. A car takes `veh.Wheeled_Action`.
 
 ## Aim
 
@@ -59,7 +59,7 @@ A `inp.Mount` is a place a body rides while its seat drives something else:
 
 - `drives`: what the seat drives from here (the hull, the turret base); none: the mount itself, a
   passenger seat.
-- `input_context`: the context the seat is in while it rides (`veh.VEHICLE_CONTEXT` at a helm).
+- `input_context`: its seat's context while it rides (`veh.VEHICLE_CONTEXT`; in a car `CAR_CONTEXT`).
 - `hide`: the rider is not drawn; `keep_input`: its own abilities still read the seat's actions.
 - `exits`: up to four places in the mount's axes, tried in order; a probe of the world finds the
   first with room. `rider` is written by the input library only.

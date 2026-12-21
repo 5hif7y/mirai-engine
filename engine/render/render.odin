@@ -264,10 +264,6 @@ viewmodel_fov :: proc "contextless" (v:Viewmodel) -> f32 {return camera_fov_vali
 
 Exposure_Mode :: enum u8 {Auto,Manual}
 
-// How Auto comes to a new light: in the same time whatever the change (Time),
-// or at the same EV a second, so that a larger change takes longer (Speed).
-Exposure_Adaptation :: enum u8 {Time,Speed}
-
 // How the camera of its entity exposes its image. Without it, as the
 // View_Volume where it is. Auto meters the light on what the camera sees: a
 // middle gray card there becomes middle gray. Manual takes aperture, shutter
@@ -281,8 +277,7 @@ Exposure :: struct {
     iso:f32 `mirai:"min=0"`,               // Manual
     min_ev100:f32 `mirai:"unit=EV"`,       // Auto: the darkest scene it exposes for
     max_ev100:f32 `mirai:"unit=EV"`,       // Auto: the brightest
-    adaptation_mode:Exposure_Adaptation,   // Auto: Time takes as long for any change of light; Speed changes as many EV a second, so a larger change takes longer
-    adaptation:f32 `mirai:"min=0,unit=s"`, // Auto: Time: to adapt 95 % of the way to less light, half that to more; Speed: for each EV of less light, a third of that for each EV of more, and exponentially within 1.5 EV
+    adaptation:f32 `mirai:"min=0,unit=s"`, // Auto: to adapt 95 % of the way to less light, half that to more
 }
 
 // Sunny 16 for Manual; for Auto, dim interiors to snow under the sun.
@@ -306,7 +301,7 @@ Display_Transform :: gpu.Display_Transform
 // The exposure of the view through a camera.
 exposure_of :: proc "contextless" (e:Exposure) -> core.View_Exposure {
     if e.mode==.Manual {return {mode=.Manual,ev100=gpu.ev100_of(e.aperture,e.shutter,e.iso),compensation=e.compensation,own=true}}
-    return {mode=.Auto,compensation=e.compensation,range={e.min_ev100,max(e.min_ev100,e.max_ev100)},adaptation=e.adaptation,adaptation_mode=e.adaptation_mode==.Speed?.Speed:.Time,own=true}
+    return {mode=.Auto,compensation=e.compensation,range={e.min_ev100,max(e.min_ev100,e.max_ev100)},adaptation=e.adaptation,own=true}
 }
 
 Post_Process_Layer :: struct {

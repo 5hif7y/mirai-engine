@@ -56,7 +56,7 @@ view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
     lerp(&e.adaptation,b.adaptation,weight)
     value.tint+=(by.tint-value.tint)*weight
     if weight>=0.5 {
-        e.mode,e.adaptation_mode=b.mode,b.adaptation_mode
+        e.mode=b.mode
         value.layers=by.layers
         value.display=by.display
     }

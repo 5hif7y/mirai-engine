@@ -37,8 +37,8 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
   takes the geometric mean between the 10th and 90th percentiles. No pixel counts more than
   `EXPOSURE_WHITE` (a white card) over that mean, solved exactly per histogram (`exposure_metered`).
   Highlights, lamps, glints and physical glows pull at most like a white card. A view
-  of one value meters it as mid-gray. The result is clamped to `range` and converges via `Time`
-  (exponential) or `Speed` (`adaptation == 0` is instant).
+  of one value meters it as mid-gray. The result is clamped to `range` and converges exponentially:
+  95 % of any change in `adaptation` seconds, half that to more light (0: at once).
 - **Discontinuities & captures:** Cuts, `scene_world`, view-count changes, and scene shader reloads
   snap exposure immediately (`exposure_generation`). Captures wait while
   `renderer_exposure_settling` exceeds `EXPOSURE_SETTLED` (within `CAPTURE_LIGHT_MAX`).

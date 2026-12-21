@@ -52,14 +52,17 @@ $P scene.write '{"entities":[{"name":"Haze","position":[0,0,0],"components":{
 
 ## Grading
 
-`ColorGrade` is a built-in PostProcess program: `tint`, `saturation`, `contrast` (around middle
-gray) and `gamma`, for the whole image and again for its shadows, midtones and highlights. Make a
-material with it and put it in a layer of the `View_Volume`; a layer off, or none, leaves the
-image exactly as it was.
+`ColorGrade` is a built-in PostProcess program of four values: `tint` multiplies each channel (the
+color of the lights), `offset` adds to it (the color of the shadows: `[-0.01,-0.01,0.02]` turns
+them blue), `contrast` pulls each channel away from middle gray, and `saturation`. They are the
+slope, offset, power and saturation of an ASC CDL. Make a material with it and put it in a layer of
+the `View_Volume`; the `fade` of the layer shows less of it, and a layer off leaves the image as it
+was. A grade that treats its shadows, midtones and highlights apart is a PostProcess program of the
+project.
 
 ```sh
 $P material.set '{"path":"looks/painted.mat","values":{"program":"ColorGrade"},
-  "parameters":{"saturation":[1.25,1.25,1.25],"contrast":[1.15,1.15,1.15]}}'
+  "parameters":{"saturation":1.25,"contrast":[1.15,1.15,1.15],"offset":[-0.005,-0.005,0.01]}}'
 $P scene.write '{"entities":[{"name":"Look","components":{"View_Volume":{
   "layers":[{"material":"looks/painted.mat","enabled":true}]}}}]}'
 ```

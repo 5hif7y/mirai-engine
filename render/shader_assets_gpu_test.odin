@@ -96,7 +96,7 @@ render_draws_the_same_image_with_a_generation_loaded_from_disk :: proc(t:^testin
     testing.expect(t,program!=nil)
     testing.expect_value(t,r.has_previous,previous)
     if program!=nil {
-        parameter:=program_parameter(program,"strength")
+        parameter:=program_parameter(program,"saturation")
         testing.expect(t,parameter!=nil && parameter.defaults[0]==0.25,"metadata publishes the new catalog")
     }
     invalid,invalid_error:=shader_assets_load(GENERATION)

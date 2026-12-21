@@ -25,9 +25,9 @@ Where it stood at 25d42157d, before PR #218:
 | M4, Dreamscape, native Medium | GPU 42 to 45 ms | Far from budget |
 | RTX 3070, Hadal helm, 67%, last 180 s | 304 FPS, slowest interval 5.64 ms | Met |
 
-With the cap, every interval over 25 ms fell in a second with the GPU clock below 925 MHz: the GPU
-slows down when it has idle time. The cause is not established. PR #218 reports its own numbers on
-another workload; they do not replace the sustained run.
+With the cap, every interval over 25 ms fell in a second with the GPU clock below 925 MHz. That is a
+correlation: why the clock varies more with the cap is not established. PR #218 reports its own
+numbers on another workload; they do not replace the sustained run.
 
 ## Decisions
 
@@ -66,7 +66,7 @@ Tried and rejected, so do not repeat without new evidence:
 
 1. **Sustained acceptance.** Repeat the ten-minute paced run on M4 with PR #218 and with real
    present intervals. Everything so far was headless and says nothing about display cadence.
-2. **The capped run.** Find why the GPU clock falls with idle time, or get enough headroom to
+2. **The capped run.** Find why the GPU clock varies more with the cap, or get enough headroom to
    survive it.
 3. **Visual gate.** Six water views of the demo failed both HDR-FLIP limits on Vulkan against
    c19aa65cf (`raft_above`, `raft_under`, `raft_waterline`, `raft_dry_room`, `raft_swell`,

@@ -194,6 +194,7 @@ the_pointer_selects_a_node_drags_the_view_and_zooms_around_itself :: proc(t:^tes
     test_frame(&ctx,&input,test_graph_build,&s)
     testing.expect_value(t,s.event.clicked,2)
     testing.expect_value(t,s.view.selected,2)
+    testing.expect(t,s.nodes[0].lit && s.nodes[1].lit && s.nodes[2].lit)
     // A drag in a layered layout moves the view, not the node.
     at:=s.nodes[1].at
     pan:=s.view.pan
@@ -246,7 +247,7 @@ in_free_a_drag_moves_the_node_and_switching_layouts_moves_the_nodes_there :: pro
     testing.expect(t,s.nodes[0].goal.y<s.nodes[1].goal.y && s.nodes[1].goal.y<s.nodes[2].goal.y)
     testing.expect(t,s.nodes[0].at!=s.nodes[0].goal,"it moves there over some frames")
     for _ in 0..<120 {test_frame(&ctx,&input,test_graph_build,&s)}
-    testing.expect(t,s.nodes[0].at==s.nodes[0].goal)
+    testing.expect(t,!s.view.easing && s.nodes[0].at==s.nodes[0].goal)
 }
 
 @(private="file")
@@ -319,6 +320,26 @@ an_edge_across_layers_bends_through_each_layer_beside_what_is_there :: proc(t:^t
     g.bends=nil
     graph_arrange_layers(&g,true)
     testing.expect(t,edges[2].bend_count==0)
+}
+
+@(test)
+an_edge_reaches_its_target_even_when_the_bends_exhaust_the_point_buffer :: proc(t:^testing.T) {
+    r:=Rect{0,0,800,600}
+    nodes:=[2]Graph_Node{{size={80,24}},{size={80,24},at={0,6000},goal={0,6000}}}
+    bends:[128][2]f32
+    for &bend,i in bends {bend={40,f32(i+1)*40}}
+    g:=Graph{nodes=nodes[:],bends=bends[:]}
+    points:[GRAPH_EDGE_POINTS][2]f32
+    v:=Graph_View{layout=.Vertical,scale=1}
+    for n in ([5]i32{0,31,32,62,128}) {
+        e:=Graph_Edge{from=0,to=1,bend_count=n}
+        count:=graph_edge_points(&g,&v,r,e,&points)
+        testing.expect_value(t,points[count-1],graph_to_screen(&v,r,{0,5988}))
+    }
+    v.layout=.Free
+    count:=graph_edge_points(&g,&v,r,{from=0,to=1},&points)
+    testing.expect_value(t,count,3)
+    testing.expect_value(t,points[1],graph_to_screen(&v,r,{0,3000}))
 }
 
 @(private="file")
@@ -435,4 +456,35 @@ fit_shows_the_whole_graph_however_small :: proc(t:^testing.T) {
     low:=graph_to_screen(&s.view,rect,{bounds.x,bounds.y})
     high:=graph_to_screen(&s.view,rect,{bounds.x+bounds.w,bounds.y+bounds.h})
     testing.expectf(t,rect_contains(rect,low) && rect_contains(rect,high),"all of it in %v: %v to %v",rect,low,high)
+}
+
+@(test)
+a_retained_graph_redraws_until_free_cools_then_replays_its_vertices :: proc(t:^testing.T) {
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_FONT))
+    defer context_destroy(&ctx)
+    nodes:=[2]Graph_Node{{label="one"},{label="two"}}
+    edges:=[1]Graph_Edge{{from=0,to=1}}
+    g:=Graph{nodes=nodes[:],edges=edges[:]}
+    v:=Graph_View{layout=.Free}
+    input:=test_input()
+    input.pointer_absent=true
+    builds:=0
+    count:=0
+    for i in 0..<250 {
+        frame_begin(&ctx,input)
+        if retained(&ctx,id(&ctx,"cache"),1) {
+            builds+=1
+            if box(&ctx,{width=fixed(400),height=fixed(300),float={to=.Surface,layer=3}}) {
+                graph(&ctx,id(&ctx,"graph"),GROW,GROW,&g,&v)
+            }
+        }
+        frame:=frame_end(&ctx)
+        if builds<=i {
+            testing.expect(t,v.heat==0 && builds>2 && count>0 && len(frame.vertices)==count)
+            return
+        }
+        count=len(frame.vertices)
+    }
+    testing.expect(t,false,"the stationary graph should replay")
 }

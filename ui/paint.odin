@@ -87,8 +87,10 @@ Paint :: struct {
     program:u32,             // of Rect, Panel, Bar, Box, Image and the bar of Progress: a ui program that colors the fill
     program_values:[4]f32,
     user_data:u64,           // of Replay: the retained subtree
-    draw:Draw_Node,          // of Draw: what Context.draw_user is handed, but its rect
-    graph:Graph_Paint,       // of Graph
+    using _:struct #raw_union {
+        draw:Draw_Node,      // of Draw: what Context.draw_user is handed, but its rect
+        graph:Graph_Paint,   // of Graph
+    },
     prompt:Prompt,
     segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill, // of a Progress

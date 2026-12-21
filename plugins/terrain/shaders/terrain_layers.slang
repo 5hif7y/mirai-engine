@@ -152,6 +152,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     mhalf3 bent_x = mhalf3(0.0), bent_y = mhalf3(0.0), bent_z = mhalf3(0.0);
     mhalf3 heights = mhalf3(0.0), height_blend = mhalf3(0.0);
     mhalf3 roughness = mhalf3(0.0), metallic = mhalf3(0.0);
+    bool have_variation = false;
+    float variation_noise = 0.0;
     [loop]
     for (int i = 0; i < 3; i++) {
         bool3 at = int3(0, 1, 2) == i;
@@ -172,8 +174,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         bent_z = select(at, direction.zzz, bent_z);
         float shade = 1.0;
         if (layer.variation > 0.0) {
-            float noise = 0.6 * mirai_noise(ctx, 31.0) + 0.4 * mirai_noise(ctx, 97.0);
-            shade = lerp(1.0, 0.75 + 0.5 * noise, layer.variation);
+            if (!have_variation) {
+                variation_noise = 0.6 * mirai_noise(ctx, 31.0) + 0.4 * mirai_noise(ctx, 97.0);
+                have_variation = true;
+            }
+            shade = lerp(1.0, 0.75 + 0.5 * variation_noise, layer.variation);
         }
         mhalf3 albedo = mhalf3(min(c.rgb * layer.tint * shade, MHALF_MAX));
         red = select(at, albedo.rrr, red);

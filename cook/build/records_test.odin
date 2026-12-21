@@ -333,7 +333,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         {"terrain","Terrain_Dust",`"channel": "dust"`},
         {"terrain","Terrain_Debris",`"pieces_per_tick": 8`},
         {"pcg_shapes","Pcg_Shapes_Output",`"form": "Shape"`},
-        {"pcg_terrain","Pcg_Terrain_Stamp",`"smooth": 8`},
+        {"pcg_terrain","Pcg_Terrain_Stamp",`"radius": 4`},
     }
     found:=make([]bool,len(unlocked))
     unavailable:=0

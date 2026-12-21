@@ -287,12 +287,11 @@ float shadow_texel_seen(Shadow_Map m, Shadow_Taps t) {
 // How much of the sun reaches a point past what level k holds, the
 // texel-based constants grown by grow.
 float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended,
-                     uint taps, float2 turn, float radius) {
+                     uint taps, float2 turn, float radius, float across) {
     Shadow_Map m = sun_level(k);
     Shadow_Taps t;
     // Opaque receivers turn a short PCF spiral over their projected footprint.
     if (taps != 0u) {
-        float across = frame.footprint.x + frame.footprint.y * view_depth(position);
         if (!shadow_map_taps(m, frame.sun_direction.xyz, position, n, radius, across, grow, t)) return 1.0;
         uint count = 0u, lit = 0u;
         float2 radii = t.radii * rsqrt(float(taps));
@@ -314,8 +313,8 @@ float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended
     // A close transparent receiver magnifies the stair steps of a narrow
     // opening. It has no lighting resolve to filter the shadow afterwards.
     float z = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
-    float across = frame.footprint.x + frame.footprint.y * z;
-    return shadow_hard_seen(m, t, saturate(1.5 - across / t.step));
+    float width = frame.footprint.x + frame.footprint.y * z;
+    return shadow_hard_seen(m, t, saturate(1.5 - width / t.step));
 #else
     return blended ? shadow_hard_seen(m, t) : shadow_texel_seen(m, t);
 #endif
@@ -327,7 +326,7 @@ float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended
 // normal of its surface, zero for a point of a medium. blended: between the
 // texels around the point; else by the texel it falls in alone.
 float sun_shadow_seen(float3 position, float3 n, bool blended = true,
-                      uint taps = 0u, float spin = 0.0, float radius = 0.0) {
+                      uint taps = 0u, float spin = 0.0, float radius = 0.0, float across = 0.0) {
     if (sun_levels() == 0u) return -1.0;
     Sun_Pick pick;
     if (!sun_pick(position, pick)) return 1.0;
@@ -338,7 +337,7 @@ float sun_shadow_seen(float3 position, float3 n, bool blended = true,
     for (uint i = 0u; i < (pick.blend > 0.0 ? 2u : 1u); i++) {
         uint k = pick.level + i;
         float level = k < sun_levels() ? sun_level_seen(k, i == 0u ? pick.grow : 1.0,
-            position, n, blended, taps, turn, radius) : 1.0;
+            position, n, blended, taps, turn, radius, across) : 1.0;
         seen = i == 0u ? level : lerp(seen, level, pick.blend);
     }
     return seen;

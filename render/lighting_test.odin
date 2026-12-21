@@ -27,6 +27,11 @@ glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^te
 // same light samples and produce the same temporal signal as visible triangles.
 @(test)
 lighting_visibility_and_import_share_lighting_inputs_and_outputs :: proc(t: ^testing.T) {
+	// Both stages receive the same mask. Only compute adds a simple-input bit.
+	quad := SHADERS[.Vis_Shade_Frag].constants
+	compute := SHADERS[.Vis_Shade_Comp].constants
+	testing.expect_value(t, len(quad), VIS_SHADE_COMP_SIMPLE)
+	for name, index in quad {testing.expect_value(t, name, compute[index])}
 	for id in ([]Shader_Id{.Vis_Shade_Comp, .Vis_Shade_Frag, .Vis_Import_Comp}) {
 		code := &SHADERS[id]
 		writes, reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]

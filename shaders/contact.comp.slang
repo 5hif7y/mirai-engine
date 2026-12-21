@@ -47,7 +47,7 @@ struct Params_Block { uint scale; uint layers; uint transmission; uint geometry;
 // is none, packed; untouched while MIRAI_GATHER_UNLAYERED.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_back : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
-// A one-point halo completes every 3x3 footprint. Depth retains the side of
+// A one-point halo completes both footprints. Depth retains the side of
 // the opening. The mean uses the hidden share so open ground stays exactly open.
 #define CONTACT_TILE (CONTACT_GROUP + 2)
 #define CONTACT_BORDER (CONTACT_TILE * CONTACT_TILE - CONTACT_GROUP * CONTACT_GROUP)
@@ -167,12 +167,37 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
     return lerp(saturate(1.0 - hidden * 1.5), 1.0 - hidden, beyond);
 }
 
+// Contact rays trace the undeformed mesh. Match the hemisphere to its plane
+// even on thin moving triangles with no continuous depth on one axis.
+float3 contact_rest_normal(uint id, float3 n) {
+    Visible_Cluster entry = vis_clusters[visibility_entry(id)];
+    Instance inst = scene_instance(entry.instance);
+    Mesh mesh = meshes[instance_mesh(inst)];
+    Cluster cluster = cluster_at(entry.cluster);
+    Cluster_Block block = visible_block(mesh, cluster, entry);
+    uint3 corners = block_triangle(block, visibility_triangle(id));
+    float3 a = block_rest_position(mesh, cluster, block, corners.x);
+    float3 b = block_rest_position(mesh, cluster, block, corners.y);
+    float3 c = block_rest_position(mesh, cluster, block, corners.z);
+    float3 face = cross(b - a, c - a);
+    if (dot(face, face) < 1e-20) return n;
+    face = transform_normal(inst.world_inv, face);
+    return dot(face, n) < 0.0 ? -face : face;
+}
+
 // The contact occlusion of point q, at pixel p of linear depth `depth`, where
 // `pixel` is and with that normal, and the bent normal of its horizon.
-float contact_point(int2 q, int2 p, float depth, Pixel pixel, float3 normal, out float3 bent) {
-    // Every 3x3 window has all nine turns. Since nine is odd, even the two
-    // perpendicular horizon lines have nine distinct orientations modulo 90 degrees.
-    float turn = float(direct_place(q.yx)) / 9.0;
+float contact_point(int2 q, int2 p, float depth, Pixel pixel, float3 normal, uint id,
+                    out float3 bent) {
+    float turn;
+    if (MIRAI_CONTACT_SCREEN) {
+        // Nine distinct orientations even modulo the two perpendicular lines.
+        turn = float(direct_place(q.yx)) / 9.0;
+    } else {
+        const uint turns[16] = {0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u,
+                                3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u};
+        turn = float(turns[(uint(q.x) & 3u) + 4u * (uint(q.y) & 3u)]) / 16.0;
+    }
     float bias = view_bias(pixel.distance);
     float beyond = probe_volume_beyond(pixel.position);
     float contact = 1.0;
@@ -181,8 +206,11 @@ float contact_point(int2 q, int2 p, float depth, Pixel pixel, float3 normal, out
         contact = contact_horizon(p, turn, pixel.position, normal, depth, bias, beyond, away);
         // Its rays leave from where the point rests: what they meet rests there.
         if (!MIRAI_CONTACT_SCREEN) {
-            float3 rest = pixel.position - pixel_rest(p, depth);
-            contact = min(contact, contact_occlusion(turn, rest, normal, bias, beyond));
+            float3 moved = pixel_rest(p, depth);
+            float3 rest = pixel.position - moved;
+            float3 axis = normal;
+            if (id != 0u && any(moved != 0.0)) axis = contact_rest_normal(id, normal);
+            contact = min(contact, contact_occlusion(turn, rest, axis, bias, beyond));
         }
     }
     bent = normalize(normal + away);
@@ -267,7 +295,7 @@ float filter_contact(uint3 group, uint3 local, uint index, int2 points, int scal
             view = -hit.view;
             id = vis_geometry_id(p);
             n = vis_geometry_plane(p, depth, hit, id);
-            float contact = contact_point(at, p, depth, hit, n, bent);
+            float contact = contact_point(at, p, depth, hit, n, id, bent);
             sum = mhalf4(float4(bent, 1.0 - contact));
         }
         uint i = uint(cell.x + cell.y * CONTACT_TILE);
@@ -286,17 +314,25 @@ float filter_contact(uint3 group, uint3 local, uint index, int2 points, int scal
     plane.dz = dot(n, steps.ray);
     plane.eye = float2(dot(n, steps.eye_dx), dot(n, steps.eye_dy));
     plane.ray = float2(dot(n, steps.ray_dx), dot(n, steps.ray_dy));
-    // The centre weighs one. All eight neighbours have the same kernel width.
+    // Each 2x2 of ray receivers shares a 4x4 window of all sixteen turns.
+    // The same one-point halo also surrounds each screen receiver's 3x3.
+    int2 direction = MIRAI_CONTACT_SCREEN ? int2(1) : 1 - 2 * int2(local.xy & 1u);
     float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
     plane.falloff = 1.44269504 / (width * float(scale + 1)); // log2(e) per kernel width
+    float far_falloff = 1.44269504 / (width * float(2 * scale + 1));
     mhalf weights = mhalf(1.0);
     [ForceUnroll]
-    for (int y = -1; y <= 1; y++) {
+    for (int y = -1; y <= 2; y++) {
         [ForceUnroll]
-        for (int x = -1; x <= 1; x++) {
+        for (int x = -1; x <= 2; x++) {
+            if (MIRAI_CONTACT_SCREEN && (x == 2 || y == 2)) continue;
             if (x == 0 && y == 0) continue;
-            uint i = uint(own.x + x + (own.y + y) * CONTACT_TILE);
-            mhalf w = contact_weight(i, p, int2(x, y) * scale, position, n, depth, plane);
+            int2 delta = int2(x, y) * direction;
+            int2 tap = own + delta;
+            uint i = uint(tap.x + tap.y * CONTACT_TILE);
+            Contact_Plane kernel = plane;
+            if (x == 2 || y == 2) kernel.falloff = far_falloff;
+            mhalf w = contact_weight(i, p, delta * scale, position, n, depth, kernel);
             sum += tile_bent_hidden[i] * w;
             weights += w;
         }

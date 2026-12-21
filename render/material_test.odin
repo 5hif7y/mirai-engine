@@ -1299,6 +1299,13 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	mixed, _, _, mixed_ok := golden_capture(r)
 	if !testing.expect(t, mixed_ok, r.error) {return}
 	defer delete(mixed)
+	quad_flags := rhi.Shader_Constants{VIS_SHADE_FRAG_LIT, VIS_SHADE_FRAG_DRY,
+		VIS_SHADE_FRAG_UNLAYERED, VIS_SHADE_FRAG_DIRECTIONAL, VIS_SHADE_FRAG_UNSHADOWED}
+	quad_slot := pipeline_slot(r, .Vis_Quad, .Any, quad_flags)
+	quad_entry, ready := program_graphics_entry(r, quad_slot, sampled.id)
+	testing.expect(t, ready && quad_entry.pipeline != 0 &&
+		rhi.pipeline_bound(f.device, quad_entry.pipeline) != {},
+		"the derivative program drew with the view's lighting constants")
 	testing.expect(t, r.targets.albedo == 0 && r.targets.hiz_partial)
 	plan.custom_uses += {.Albedo}
 	frames(t, &f, camera, 1)

@@ -126,7 +126,7 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32) {
 		scale = transient_scale(r), sampled = u32(t.direct_points != 0),
 		gathered = u32(p.gathered), contact = u32(r.settings.contact_shadows),
 		samples = clamp(r.settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
-		sun_radius = max(r.settings.sun_radius, SUN_RADIUS),
+		sun_radius = r.settings.sun_radius,
 		scatter = u32(.Subsurface in p.surface_needs), direct = 2 if .Direct not_in p.plan.stages else u32(t.direct != 0),
 		meter = u32(exposure_of_camera(r, p.camera).mode == .Auto),
 		decals = decal_count(p, view), view = view, detailed = u32(view == 0 && r.programs.detailed),
@@ -143,7 +143,7 @@ decal_count :: proc(p: ^Pass, view: u32) -> u32 {
 // Only an explicit material reader needs the export. Otherwise only programs
 // taking screen derivatives draw, directly over the compute result.
 @(private)
-visibility_fragments :: proc(p: ^Pass, view: u32) {
+visibility_fragments :: proc(p: ^Pass, view: u32, flags: rhi.Shader_Constants = {}) {
 	r, cmd, t := p.r, p.cmd, p.t
 	details, detailed := program_details(r, cmd)
 	id := Pipeline_Id.Vis_Quad
@@ -164,9 +164,13 @@ visibility_fragments :: proc(p: ^Pass, view: u32) {
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	defer rhi.cmd_end_render_pass(cmd)
 	if !p.draw {return}
-	target := &r.pipelines[id]
-	draw :: proc(p: ^Pass, target: ^rhi.Pipeline, program, view: u32, detailed: bool) {
-		rhi.cmd_bind_pipeline(p.cmd, program_graphics(p.r, target, program))
+	base := &r.pipelines[id]
+	target := base
+	if flags != {} {
+		if slot := pipeline_slot(r, .Vis_Quad, .Any, flags); slot != nil {target = slot}
+	}
+	draw :: proc(p: ^Pass, pipeline: rhi.Pipeline, program, view: u32, detailed: bool) {
+		rhi.cmd_bind_pipeline(p.cmd, pipeline)
 		if p.surface_inputs {
 			params := [5]u32{program, u32(!textures_feedback_turn(p.r, program)), decal_count(p, view), view, u32(detailed && view == 0)}
 			set_params(p.cmd, &params)
@@ -175,10 +179,19 @@ visibility_fragments :: proc(p: ^Pass, view: u32) {
 		}
 		rhi.cmd_draw(p.cmd, 3)
 	}
-	if p.surface_inputs {draw(p, target, 0, view, detailed)}
+	if p.surface_inputs {draw(p, base^, 0, view, detailed)}
 	for program in renderer_programs(r) {
-		if program.domain != .Surface || !program_bit_has(&r.scene.active_opaque_programs, program.id) {continue}
-		if p.surface_inputs || program.derivatives {draw(p, target, program.id, view, detailed)}
+		if program.domain != .Surface || !p.surface_inputs && !program.derivatives {continue}
+		if !program_bit_has(&r.scene.active_opaque_programs, program.id) {continue}
+		// The generic program can stand in only when it won't drop a decal.
+		pipe: rhi.Pipeline
+		if VIS_SHADE_FRAG_DECALS in flags {
+			pipe = program_graphics(r, target, program.id, now = true)
+			if pipe == 0 {pipe = program_graphics(r, base, program.id)}
+		} else {
+			pipe = program_spared(r, base, target, program.id)
+		}
+		draw(p, pipe, program.id, view, detailed)
 	}
 }
 
@@ -304,7 +317,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, simple: 
 	base := pipeline_of(r, .Vis_Shade, rows + applied, rows)^
 	if !binned {run(p, base, 0, 0, view); return}
 	// Each dispatch owns disjoint pixels and updates feedback with atomics.
-	defer {if p.quad_programs {visibility_fragments(p, view)}}
+	defer {if p.quad_programs {visibility_fragments(p, view, constants + applied)}}
 	rhi.cmd_independent_dispatches(cmd, true)
 	defer rhi.cmd_independent_dispatches(cmd, false)
 	run(p, base, 0, programs, view)

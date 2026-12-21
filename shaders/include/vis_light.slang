@@ -98,8 +98,9 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
         } else if (mapped) {
             uint taps = clamp((params.samples + 1u) / 2u, 4u, 12u);
             mhalf3 side = cosine > 0.0 ? s.normal : -s.normal;
+            float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
             sun = sun_shadow_seen(pixel.position, float3(side), true, taps,
-                                  shadow_spin(p), params.sun_radius);
+                                  shadow_spin(p), params.sun_radius, width * float(params.scale));
             if (params.marks != 0u && frame.moved.x > 0u && !points.changed)
                 points.changed = occluder_changed_in_cone(pixel.position, frame.sun_direction.xyz, 1e5, params.sun_radius);
         }

@@ -15,6 +15,10 @@ Stage_Output main(float4 pixel : SV_Position) {
         return (Stage_Output)0;
 #endif
     Raster_Input input;
-    Fragment f = visibility_fragment(pixel.xy, input);
+    Fragment f;
+    if (!visibility_fragment(pixel.xy, input, f)) {
+        discard;
+        return (Stage_Output)0;
+    }
     return gbuffer_output(input, f);
 }

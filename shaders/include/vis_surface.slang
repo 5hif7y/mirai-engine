@@ -4,6 +4,10 @@
 #define MATERIAL_GRADIENTS
 #define MIRAI_BATCHES
 #ifdef MIRAI_VIS_SHADE
+// Two bits cover all four modes. Only the sampled mode reads direct points.
+#define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
+#define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
+#define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
 #include "raster.slang"
 #include "vis_lighting.slang"
 #ifdef MIRAI_INDEPENDENT_PIXELS
@@ -171,7 +175,7 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
 // Each distinct triangle runs over a complete quad, extrapolating its own
 // attributes across UV seams and silhouettes. Only owners report feedback
 // or write lighting, including when the other lanes belong to another view.
-Fragment visibility_fragment(float2 pixel, out Raster_Input input) {
+bool visibility_fragment(float2 pixel, out Raster_Input input, out Fragment result) {
     int2 p = int2(pixel);
     uint id = IsHelperLane() ? 0u : visibility.Load(int3(p, 0));
     if (id != 0u && (params.view != 0u
@@ -181,7 +185,7 @@ Fragment visibility_fragment(float2 pixel, out Raster_Input input) {
         ) && pixel_view(p) != params.view) id = 0u;
     if (id != 0u && visibility_key(p, id) != params.program) id = 0u;
     uint pending = id;
-    Fragment result = (Fragment)0;
+    result = (Fragment)0;
     input = (Raster_Input)0;
     for (uint round = 0u; round < 4u; ++round) {
         uint a = QuadReadLaneAt(pending, 0u), b = QuadReadLaneAt(pending, 1u);
@@ -197,7 +201,7 @@ Fragment visibility_fragment(float2 pixel, out Raster_Input input) {
             pending = 0u;
         }
     }
-    if (id == 0u) discard;
-    return result;
+    // Discard can demote to a helper. The caller also exits before lighting.
+    return id != 0u;
 }
 #endif

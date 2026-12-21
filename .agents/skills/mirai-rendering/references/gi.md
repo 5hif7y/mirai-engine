@@ -46,16 +46,18 @@ Static row values provide roughness, coat and transmission hints. Only anisotrop
 interpolate the visible triangle's mesh tangent and rotate it by the row's anisotropy angle.
 Programs, maps and layer response run at the receiving pixel only.
 
-- **Screen horizon (Screen and Raytraced):** Per 2x2 or 1x1 point, `contact_horizon` probes depth
-  along 2 lines rotated by 4x4 pattern (12 taps within 0.6 m near / 6% view height), seeing what
-  casts no rays (e.g., non-traced grass). Each 16x16 group also searches its 3-point border into
-  groupshared and takes the bilateral mean of the 4x4 points around each, which hold every turn.
+- **Screen horizon (Screen and Raytraced):** At each lighting point, `contact_horizon` probes
+  depth along two lines (12 taps within 0.6 m near / 6% view height), including geometry that
+  casts no rays. Each 16x16 group loads an 18x18 tile. Screen uses a 3x3 bilateral filter with
+  nine rotations. Raytraced shares a 4x4 window of sixteen rotations per 2x2 block, weighting
+  the taps separately for each receiver.
 - **Rays (Raytraced contact occlusion):** Two 0.6 m rays attenuate through thin layers.
+  Swaying triangles launch rays from their rest positions along the resting hemisphere.
   Outside the volume, rays reach the sky. Keep the darker of rays and horizon.
 - **Probe light:** The same kernel reads diffuse/specular (and coat) probe light at the point and
   writes `Targets.contact` at points (RG32: occluded irradiance, specular, `light_pack`).
-- **Specular occlusion:** The horizon also leans a bent normal off its highest taps, meaned over
-  the 4x4 points like the occlusion. The specular and coat light keep the share of their lobe cone
+- **Specular occlusion:** The horizon bends the normal away from its highest taps. The same
+  filter averages it and the occlusion. Specular and coat light keep the share of their lobe cone
   (at least `PROBE_GLOSS_ROUGHNESS` wide) inside the open cone around the bent normal, relative to
   its share in the open hemisphere (`specular_cone_occlusion`). Open ground keeps it whole.
   Creases and interiors lose the probe light that leaks past near walls. It only darkens, so it

@@ -2,19 +2,15 @@
 //! per surface program =opaque
 //! specialize
 // Lit views need neither debug outputs nor subsurface diffusion.
-// Simple rows allow coat and unlit. Simple programs also have plain vertex inputs.
 //! constant lit MIRAI_VIS_LIT
-//! constant simple MIRAI_VIS_SIMPLE
 //! constant unshadowed MIRAI_VIS_UNSHADOWED
 //! constant directional MIRAI_VIS_DIRECTIONAL
 //! constant decals MIRAI_DECALS
 //! constant listed MIRAI_VIS_LISTED
 //! constant dry MIRAI_DRY_VIEW
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
-// Two bits cover all four modes. Only the sampled mode reads direct points.
-#define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
-#define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
-#define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
+// Only compute bins can restrict the row layers or vertex inputs.
+//! constant simple MIRAI_VIS_SIMPLE
 // Each lane shades one pixel. The cook omits this stage for programs
 // which need neighboring lanes to take derivatives.
 #define MIRAI_INDEPENDENT_PIXELS

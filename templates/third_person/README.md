@@ -32,7 +32,7 @@ reach the star. It is played in the scene `assets/level/main.scene`.
 - **Health** is an attribute of `Ability_User`. An attack is an ability whose window holds a hitbox,
   whose effect takes health from who has its `target_tags`. The interfaces read it with
   `@ability.health`: no code copies it. The hit gives the hero the status `hurt` for a second,
-  which blocks the next hit.
+  which blocks the next one; `dead` blocks them all, so nothing interrupts a death.
 - **Telegraph:** the first 0.6 s of `strike` hold no hitbox. The clip raises both fists and heats
   the `Material_Values` of the guard, and the window plays `alert.sound`.
 - **Death:** a blow and a fall both empty the health. `Depleted` starts the ability `death` of the

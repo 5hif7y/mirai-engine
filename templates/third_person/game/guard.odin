@@ -7,17 +7,21 @@ import abilities "plugins:abilities/runtime"
 import behavior "plugins:behavior/runtime"
 import nav "plugins:navigation/runtime"
 
-// The guard: it waits, chases the hero it sees and strikes from close. The strike (its
-// wind up, its hitbox, its damage) is an ability.
+// The guard: it waits at its post, chases the hero it sees near it and strikes from close. The
+// strike (its wind up, its hitbox, its damage) is an ability.
 
 TEAM_HERO :: behavior.Team(1)
 
 REACH :: f32(2.0)       // m from which it strikes
 STRIKE_TIME :: 1.25     // s it stands for a strike
 STRIKE_REST :: 1.8      // s between strikes
+LEASH :: f32(10.5)      // m from its post that it goes after someone
 
 @(component)
-Guard :: struct {strike:core.Record(abilities.Ability)}
+Guard :: struct {
+    strike:core.Record(abilities.Ability),
+    post:[3]f32 `mirai:"readonly"`, // where it started, which a save keeps
+}
 
 Guard_Act :: enum u8 {Wait,Chase,Strike}
 
@@ -35,6 +39,14 @@ guard_think :: proc(params:Guard_World) {
     behavior.minds_run(params,"guard",&acts,guard_propose)
 }
 
+@(step="fixed",server)
+guard_posts :: proc(guards:^core.Table(Guard),worlds:^core.Table(core.World_Transform,.Read)) {
+    it:=core.rows(guards)
+    for e,guard in core.each(&it) {
+        if world,placed:=core.get(worlds,e);placed && guard.post=={} {core.edit_at(guards,it.row).post=world.position}
+    }
+}
+
 // Whom the guard remembers best, and how far it was seen.
 guard_target :: proc(p:^Guard_World,e:core.Entity) -> (target:core.Entity,at:[3]f32,distance:f32) {
     mine,_:=core.get(p.perceptions,e)
@@ -46,13 +58,18 @@ guard_target :: proc(p:^Guard_World,e:core.Entity) -> (target:core.Entity,at:[3]
 
 guard_propose :: proc(p:^Guard_World,t:^ai.Think(Guard_Act)) {
     ai.propose(t,.Wait,0.1)
-    target,_,distance:=guard_target(p,behavior.agent(t))
-    if target==core.NONE {return}
+    target,at,distance:=guard_target(p,behavior.agent(t))
+    guard,_:=core.get(p.guards,behavior.agent(t))
+    if target==core.NONE || linalg.length(at-guard.post)>LEASH {return}
     ai.propose(t,.Chase,0.5)
     if distance<REACH && ai.mind_ready(t.mind,Guard_Act.Strike,t.tick,t.dt,STRIKE_REST) {ai.propose(t,.Strike,1)}
 }
 
-guard_wait :: proc(p:^Guard_World,a:^ai.Act(Guard_Act)) -> ai.Status {return .Running}
+guard_wait :: proc(p:^Guard_World,a:^ai.Act(Guard_Act)) -> ai.Status {
+    guard,_:=core.get(p.guards,behavior.agent(a))
+    if behavior.move_act(a,guard.post)==.Running {return .Running}
+    return ai.after(a,1)
+}
 
 guard_chase :: proc(p:^Guard_World,a:^ai.Act(Guard_Act)) -> ai.Status {
     target,_,_:=guard_target(p,behavior.agent(a))

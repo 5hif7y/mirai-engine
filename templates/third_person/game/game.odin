@@ -17,6 +17,7 @@ ATTRIBUTE_SPEED :: abilities.Ability_Attribute(2) // scales the walk: 0 while de
 ATTRIBUTE_JUMP :: abilities.Ability_Attribute(3)
 
 STATUS_HURT :: abilities.Ability_Status(1) // just hit: takes no other hit
+STATUS_DEAD :: abilities.Ability_Status(2) // no hit stops its death
 TAG_REACTION :: abilities.Ability_Tag(1)   // starts over whatever runs (Ability_Kit.interrupts)
 TAG_DEATH :: abilities.Ability_Tag(2)
 
@@ -52,14 +53,18 @@ Touch :: struct {
 
 @(step="fixed",stage="react",server)
 game_touches :: proc(
-    touches:^core.Table(Touch),heroes:^core.Table(Hero),mortals:^core.Table(Mortal,.Read),
+    touches:^core.Table(Touch),heroes:^core.Table(Hero),
+    users:^core.Table(abilities.Ability_User,.Read),locals:^core.Table(abilities.Ability_Local,.Read),
     events:core.Ref(phys.Physics_Events),shell:^Shell,requests:^abilities.Ability_Requests,
     saves:^save.Save_Requests,sounds:^audio.Sound_Requests,commands:core.Commands,
 ) {
     for event in events.overlap_begin.items {
         zone,body:=event.collider,event.other
         touch,found:=core.get(touches,zone)
-        if !found || !core.has(mortals,body) {continue}
+        user,_:=core.view(users,body)
+        local,_:=core.view(locals,body)
+        // A body that dies touches nothing: a blow into a checkpoint would save it dying.
+        if health,mortal:=abilities.ability_value(user.ptr,local.ptr,ATTRIBUTE_HEALTH);!found || !mortal || health<=0 {continue}
         if touch.kind==.Abyss {
             abilities.ability_effect(requests,body,{attribute=ATTRIBUTE_HEALTH,amount=FALL_DAMAGE})
             continue

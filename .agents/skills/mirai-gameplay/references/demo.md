@@ -12,7 +12,10 @@ mirai content my_game
   Surface shader.
 - **`game`**: playable sample (physics character, destructible wall, animated UI, audio, save,
   networking); see [README](../../../../templates/game/README.md).
-- Both ship `.mcp.json`, `.claude/settings.json` (`Stop` hook for
+- **`third_person`**: a small level from start to star (animated robot, orbit camera, melee and hit
+  reactions, a guard that strikes, `Mover` platforms, `Signals`, coins, checkpoints, respawn and
+  `@ability` HUD); see [README](../../../../templates/third_person/README.md).
+- All ship `.mcp.json`, `.claude/settings.json` (`Stop` hook for
   [external agents](../../mirai-editor/references/ai-tasks.md#agents-outside-the-editor)),
   `AGENTS.md`, and `CLAUDE.md`. Authored scenes/prefabs/`.ui` are tracked; `tools/content` runs
   via `mirai content <project>` and is excluded from game builds.

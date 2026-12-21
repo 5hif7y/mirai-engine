@@ -1,8 +1,8 @@
 ---
 name: mirai-ui
-description: Create and modify Mirai interfaces with the `ui` package (layout, fonts, widgets, data
-  trees, animations and world panels). Use when touching `ui/` or `assets/fonts/`, and when
-  building editor or game interfaces.
+description: Mirai interfaces with the `ui` package - layout, text, fonts, widgets, `.ui` files,
+  data trees, bindings, animations, world panels. Use when touching `ui/` or `assets/fonts/`, and
+  when building or fixing an editor or game interface.
 ---
 
 # Mirai UI
@@ -19,19 +19,9 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   [sheet](references/ui.md#sheet), [game interfaces](references/ui.md#game-interfaces),
   [data tree](references/ui.md#data-tree), [world panels](references/ui.md#world-panels),
   [known limits](references/ui.md#known-limits).
-- Source files of `ui/`:
-  - Frame/layout: `context.odin`, `layout.odin`, `element.odin`, `layout_tree.odin`, `text.odin`,
-    `retain.odin`.
-  - Drawing/fonts: `draw.odin`, `composition.odin`, `paint.odin`, `font.odin`, `font_kerning.odin`
-    (`third_party/freetype`; `shaders/ui.frag.slang` uses atlas coverage as alpha).
-  - Widgets/styles: `interact.odin`, `widgets.odin`, `text_edit.odin`, `number.odin`, `popup.odin`,
-    `scroll.odin`, `color.odin`, `icons.odin`, `markdown.odin`, `style.odin`, `graph.odin`,
-    `graph_layout.odin`; editor-only kit and theme loader live in `editor/kit`
-    (`assets/editor/theme.ui`).
-  - Game & data trees: `game.odin`, `anim.odin`, `world.odin`, `prompt.odin`, `game_source.odin`,
-    `tree.odin`, `tree_widgets.odin`, `tree_bind.odin`, `tree_data.odin`, `component.odin`,
-    `tree_link.odin`, `tree_names.odin`, `doc_load.odin` (resolution via `host/uitree`).
-  - Authoring: `cook/author/ui_json.odin`, `ui_document.odin`, `ui_patch.odin`, `ui_follow.odin`.
+- Code: one file per topic in `ui/`. The kit of the editor and its theme loader live in `editor/kit`
+  (`assets/editor/theme.ui`), the resolution of `.ui` files in `host/uitree`, and authoring in
+  `cook/author` (`ui_*.odin`).
 - Related: [game GUI](../mirai-gameplay/references/libraries.md#gui),
   [host bridge](../mirai-core/references/host.md#bridge-with-ui),
   [`ui_inspector`](../mirai-plugins/references/ui-inspector.md#document),
@@ -55,8 +45,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
 
 - **Explicit context, zero global state, zero per-frame allocations.** Everything lives in
   `ui.Context` (`Context_Desc` capacities + allocator). Overflow discards whole items into
-  `Stats.dropped_*`; only setup/growth/load transactions allocate (`context_init`, `context_grow`,
-  `context_set_density`, `font_*` between frames, `anim_library_init`, `tree_*_init`, `tree_load`).
+  `Stats.dropped_*`; only setup, growth and load transactions allocate, between frames.
 - **Immediate layout, single text leaf, one float model.** Layout rebuilds on first element per
   frame (`ui/layout_test.odin` locks layout/draw order). Text flows solely through `text.odin`
   (widgets never wrap text or inspect last frame's width). Floating surfaces are placed by layout,

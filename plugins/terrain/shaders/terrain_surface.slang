@@ -50,61 +50,71 @@ float4 terrain_map_at(uint map, float2 size, float2 at) {
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
-// The weights of the layers at texel coordinates at over a control map of
-// size texels, bilinear between its four texels around. The three layers of each texel are twelve candidates;
-// each takes the weight of the later ones of its layer, then the four
-// heaviest are kept. Every index is a constant once the loops unroll, so the
-// candidates stay in registers.
+float3 terrain_amounts(uint word) {
+    float first = float(word >> uint(WEIGHT_VALUES_SHIFT) & 255u);
+    float second = float(word >> uint(WEIGHT_VALUES_SHIFT + 8) & 255u);
+    return float3(first, second, max(float(WEIGHT_FULL) - first - second, 0.0));
+}
+
+// Bilinear weights at a point of the control map, in texels. A positive layer
+// occurs at most once per texel (weights_quantize). At its first positive
+// slot, add its shares from all later corners in order before ranking it.
 Terrain_Mix terrain_weights_at(uint control, float2 size, float2 at) {
     float2 f;
     int2 low = terrain_corner(size, at, f);
-    uint layers[12];
-    float weights[12];
-    uint mask = (1u << uint(WEIGHT_LAYER_BITS)) - 1u;
+    uint4 words;
+    float4 shares;
     [ForceUnroll]
     for (int corner = 0; corner < 4; corner++) {
         int2 offset = int2(corner & 1, corner >> 1);
-        float share = (offset.x == 1 ? f.x : 1.0 - f.x) * (offset.y == 1 ? f.y : 1.0 - f.y) / float(WEIGHT_FULL);
-        uint word = terrain_word(TERRAIN_TEXEL(control, min(low + offset, int2(size) - 1)));
-        float first = float(word >> uint(WEIGHT_VALUES_SHIFT) & 255u), second = float(word >> uint(WEIGHT_VALUES_SHIFT + 8) & 255u);
-        layers[3 * corner] = word & mask;
-        layers[3 * corner + 1] = word >> uint(WEIGHT_LAYER_BITS) & mask;
-        layers[3 * corner + 2] = word >> uint(2 * WEIGHT_LAYER_BITS) & mask;
-        weights[3 * corner] = share * first;
-        weights[3 * corner + 1] = share * second;
-        weights[3 * corner + 2] = share * max(float(WEIGHT_FULL) - first - second, 0.0);
-    }
-    [ForceUnroll]
-    for (int i = 0; i < 11; i++) {
-        [ForceUnroll]
-        for (int j = i + 1; j < 12; j++) {
-            bool same = layers[j] == layers[i] && weights[i] > 0.0;
-            weights[i] += same ? weights[j] : 0.0;
-            weights[j] = same ? 0.0 : weights[j];
-        }
+        shares[corner] = (offset.x == 1 ? f.x : 1.0 - f.x) *
+                         (offset.y == 1 ? f.y : 1.0 - f.y) / float(WEIGHT_FULL);
+        words[corner] = terrain_word(TERRAIN_TEXEL(control, min(low + offset, int2(size) - 1)));
     }
     Terrain_Mix m;
-    float total = 0.0;
+    m.weights = float4(-1.0);
+    m.layers = uint4(0u);
+    uint seen = 0u;
+    uint mask = (1u << uint(WEIGHT_LAYER_BITS)) - 1u;
     [ForceUnroll]
-    for (int slot = 0; slot < 4; slot++) {
-        float best = -1.0;
-        uint layer = 0u;
-        int pick = 0;
-        [ForceUnroll]
-        for (int i = 0; i < 12; i++) {
-            bool heavier = weights[i] > best;
-            best = heavier ? weights[i] : best;
-            layer = heavier ? layers[i] : layer;
-            pick = heavier ? i : pick;
+    for (int corner = 0; corner < 4; corner++) {
+        uint ids = words[corner];
+        float3 weights = terrain_amounts(ids) * shares[corner];
+        [loop]
+        for (int slot = 0; slot < 3; slot++) {
+            // Slots descend within a texel. Only the first four candidates
+            // can contribute zero-weight padding to a sparse mix.
+            if (3 * corner + slot >= 4 && weights.x <= 0.0) break;
+            uint layer = ids & mask;
+            ids >>= uint(WEIGHT_LAYER_BITS);
+            precise float weight = weights.x;
+            weights = weights.yzx;
+            uint bit = 1u << layer;
+            if (weight > 0.0 && (seen & bit) == 0u) {
+                seen |= bit;
+                [ForceUnroll]
+                for (int j = corner + 1; j < 4; j++) {
+                    uint word = words[j];
+                    uint3 other = uint3(word, word >> uint(WEIGHT_LAYER_BITS),
+                                        word >> uint(2 * WEIGHT_LAYER_BITS)) & mask;
+                    weight += shares[j] * dot(float3(other == layer), terrain_amounts(word));
+                }
+            } else {
+                weight = 0.0;
+            }
+            // Strict insertion keeps earlier slots first on ties.
+            if (weight > m.weights.w) {
+                bool4 before = weight > m.weights;
+                bool4 shift = bool4(false, before.xyz);
+                m.weights = select(shift, m.weights.xxyz,
+                                   select(before, float4(weight), m.weights));
+                m.layers = select(shift, m.layers.xxyz,
+                                  select(before, uint4(layer), m.layers));
+            }
         }
-        [ForceUnroll]
-        for (int i = 0; i < 12; i++) weights[i] = pick == i ? -1.0 : weights[i];
-        m.layers[slot] = layer;
-        m.weights[slot] = max(best, 0.0);
-        total += m.weights[slot];
     }
-    [ForceUnroll]
-    for (int slot = 0; slot < 4; slot++) m.weights[slot] = total > 0.0 ? m.weights[slot] / total : (slot == 0 ? 1.0 : 0.0);
+    float total = m.weights.x + m.weights.y + m.weights.z + m.weights.w;
+    m.weights = total > 0.0 ? m.weights / total : float4(1.0, 0.0, 0.0, 0.0);
     return m;
 }
 

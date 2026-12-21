@@ -190,7 +190,8 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         thin = direct_thin(receiver.layers);
         if (thin) {
             Material_Diffuse_Transmission leaf = materials[row_id].blocks.diffuse_transmission;
-            transmit = saturate(leaf.color) * saturate(leaf.weight) * (1.0 - saturate(receiver.metallic));
+            Shading receiver_surface = shading_surface(pixel.position, normal, -pixel.view, float3(0.0), receiver.metallic, receiver.roughness);
+            transmit = saturate(leaf.color) * saturate(leaf.weight) * (1.0 - saturate(receiver.metallic)) * base_diffuse_share(receiver_surface);
         }
     }
     float3 swayed = pixel_rest(source, depth);

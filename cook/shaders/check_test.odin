@@ -181,7 +181,9 @@ the_check_names_the_mistakes_of_a_program_with_their_fix :: proc(t:^testing.T) {
     expect_rule(t,result,"mirai.parameter_metadata",6,.Error)
     expect_rule(t,result,"mirai.parameter_missing",8)
     expect_rule(t,result,"mirai.parameter_unused",8)
-    expect_rule(t,result,"mirai.ray_derivatives",11,.Error)
+    edge:=expect_rule(t,result,"mirai.derivatives",11,.Error)
+    testing.expect(t,strings.contains(edge.fix,"mirai_uv0(ctx)") &&
+        strings.contains(edge.fix,"Mirai_Dual2") && strings.contains(edge.fix,"mirai_world_position(ctx)"))
     expect_rule(t,result,"mirai.srgb_conversion",12)
     base:=expect_rule(t,result,"mirai.base_color_range",13)
     testing.expect_value(t,base.node,"Rules/evaluate/out.base_color")
@@ -240,7 +242,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {Mirai_Surface s
 }
 
 @(test)
-the_check_compiles_a_program_in_raster_and_ray_stages_without_publishing :: proc(t:^testing.T) {
+the_check_compiles_surface_stages_without_publishing :: proc(t:^testing.T) {
     f:Check_Fixture
     if !check_fixture(t,&f) {return}
     clean:=check_text(t,&f,"pulse",`//! mirai surface Pulse
@@ -285,6 +287,15 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     testing.expect_value(t,d.node,"Pulse/evaluate/glow")
     testing.expect(t,strings.contains(d.fix,"mirai_sample_texture"),d.fix)
 
+    // Reflection and the raster and ray wrappers do not see this error.
+    only_visibility,_:=strings.replace(broken_text,"    float3 glow=p.color*brightness;",
+        "    float3 glow=p.color;\n#ifdef MIRAI_INDEPENDENT_PIXELS\n"+
+        "    glow*=brightness;\n#endif",1,context.temp_allocator)
+    visibility:=check_text(t,&f,"pulse",only_visibility)
+    issue,reported:=diagnostic_find(visibility,"E30015")
+    testing.expect(t,!visibility.compiled && reported && issue.stage=="vis_shade.comp",
+        diagnostics_text(visibility.diagnostics,context.temp_allocator))
+
     // A text checked in place of the file does not need the file to hold it.
     fixed,_:=strings.replace(broken_text,"*brightness","*2.0",1,context.temp_allocator)
     path:=path_join(f.project,"shaders/pulse.slang",allocator=context.temp_allocator)
@@ -323,7 +334,7 @@ float4 evaluate(Mirai_PostProcess_Context ctx, Parameters p) {
 }
 }
 `)
-    _,derivatives:=diagnostic_find(post,"mirai.ray_derivatives")
+    _,derivatives:=diagnostic_find(post,"mirai.derivatives")
     testing.expect(t,!derivatives)
     d,found:=diagnostic_find(post,"E30015")
     testing.expect(t,found && d.line==7 && strings.contains(d.fix,"mirai_scene_color"),diagnostics_text(post.diagnostics,context.temp_allocator))

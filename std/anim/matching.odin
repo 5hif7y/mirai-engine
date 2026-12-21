@@ -204,7 +204,7 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
     lanes:=MATCH_LANES_EXTRA if len(rig.extras)>0 else MATCH_LANES_BASE
     for span in spans {if span.kind>max(Match_Span_Kind) {return}}
     MAX_FRAMES :: 1<<20
-    total,longest:=0,0
+    total,longest,widest:=0,0,0
     events,blended_any,ruled:=false,false,false
     least_bias:f32
     for c in clips {
@@ -218,6 +218,8 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
         if blended {
             blended_any=true
         } else {
+            data:=clip_data(lib,c.clips[0])
+            if data.stream_bytes!=0 {widest=max(widest,len(clip_tracks(lib,c.clips[0])))}
             for marker in clip_markers(lib,c.clips[0]) {
                 if slice.contains(event,marker.id) {events=true}
                 if marker.duration>0 {for span in spans {if span.marker==marker.id {ruled=true}}}
@@ -229,6 +231,8 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
     ok:bool
     raw,e0:=make([][MATCH_LANES_EXTRA*4]f32,total);defer delete(raw)
     tracks,e1:=make([]Bone_Tracks,n);defer delete(tracks)
+    samples,sample_error:=make([]math.Vec4,widest);defer delete(samples)
+    if sample_error!=nil {return .Out_Of_Memory}
     local,e2:=make([]math.Transform,longest*n);defer delete(local)
     world,e3:=make([]math.Transform,(longest+1)*n);defer delete(world)
     rest,e4:=make([]math.Transform,n);defer delete(rest)
@@ -259,7 +263,7 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
             if !match_sample_blend(lib,c,skeleton,track_bones,blend,frames) {return}
             sum:f32;for w in c.weights {sum+=w}
             for w,k in c.weights {weights[k]=w/sum}
-        } else if !skeleton_bind(lib,c.clips[0],skeleton,tracks) || !frames_sample_clip(lib,c.clips[0],tracks,rest,nil,frames) {return}
+        } else if !skeleton_bind(lib,c.clips[0],skeleton,tracks) || !frames_sample_clip(lib,c.clips[0],tracks,rest,nil,frames,samples) {return}
         if c.mirror {
             for frame in 0..<count {
                 pose:=frames_pose(frames,frame)

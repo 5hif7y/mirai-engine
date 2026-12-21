@@ -123,6 +123,7 @@ VIEWPORT_PREFERENCES_DEFAULT :: Viewport_Preferences{fly_speed=VIEW_FLY_SPEED,gr
 @(storage)
 Viewport :: struct {
     orbit:Orbit,
+    before_shot:Maybe(Orbit), // editor orbit kept while this viewport shows a cinematic shot
     using preferences:Viewport_Preferences,
     tool:Tool,
     plugin_tool:u64, // the plugin tool that takes left presses on the scene; 0: the gizmo and the selection
@@ -278,6 +279,16 @@ orbit_of_camera :: proc "contextless" (pose:mm.Transform,camera:erender.Camera,d
     o.roll=math.atan2(-linalg.dot(camera_up,right),linalg.dot(camera_up,up))
     o.target=pose.position-orbit_offset(o)*o.distance
     return o,true
+}
+
+// Passing nil ends the preview, including when the timeline no longer has a shot at its head.
+viewport_shot :: proc(v:^Viewport,shot:Maybe(Orbit)) {
+    if orbit,ok:=shot.?;ok {
+        if v.before_shot==nil {v.before_shot=v.orbit}
+        v.orbit=orbit
+    } else if kept,ok:=v.before_shot.?;ok {
+        v.orbit,v.before_shot=kept,nil
+    }
 }
 
 orbit_basis :: proc "contextless" (o:Orbit) -> (forward,right,up:[3]f32) {
@@ -457,7 +468,7 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
     view.fov=v.orbit.fov
     view.near,view.far=VIEW_NEAR,0
     view.size=host.app_scene_size(s.app)
-    view.camera=core.NONE
+    view.camera,view.cinematic=core.NONE,s.mode==.Edit && v.before_shot!=nil
     view.projection,view.height,view.shift,view.custom=.Perspective,0,{},{}
     view.clip_plane,view.layers,view.carried,view.focus={},0,{},0
     view.cut=s.view_cut

@@ -1,14 +1,6 @@
-// The vertex of a corner of a cluster of an instance as the G-buffer draws
-// it: gbuffer.vert for a draw of one instance, raster_vertices.comp for the
-// vertices the raster of the visibility target draws, vis_resolve.frag for
-// the three corners of the triangle a pixel of it shows. One function, so
-// all place it at the same bits. With MIRAI_BATCHES the vertex hook of the
-// project (extension_vertex.slang, included before) moves the instances of
-// batches: its part of a whole instance is computed once for the cluster,
-// its part of a vertex for each corner. In a stage of a Surface program with
-// a function vertex (MIRAI_PROGRAM_VERTEX), that function moves each vertex
-// of an instance of a batch first (batch_programmed), in the space of its
-// mesh, now and, for the motion, in the frame before.
+// Raster and shading must place a vertex bit-identically. A batch program
+// moves it in mesh space before the project hook moves it in world space.
+// The visibility list can cache this and the previous frame's positions.
 #ifndef MIRAI_GBUFFER_BUILD_SLANG
 #define MIRAI_GBUFFER_BUILD_SLANG
 #include "gbuffer_vertex.slang"
@@ -48,6 +40,9 @@ struct Gbuffer_Cluster {
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
     float3 pivot;         // of the instance, in the world
     float4 moved, before; // mirai_batch_instance now and in the frame before; zero: at rest
+#if defined(MIRAI_READ_MOVED) || defined(MIRAI_RASTER_MOVED)
+    uint positions;       // first world position, in words of visible_moved, or 0
+#endif
 #endif
 #ifdef GBUFFER_PROGRAMMED
     bool programmed; // the function vertex of the program of the stage moves its vertices (batch_programmed), by the parameters it holds (program_parameters_hold)
@@ -116,6 +111,9 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
     k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     k.moved = float4(0.0);
     k.before = float4(0.0);
+#if defined(MIRAI_READ_MOVED) || defined(MIRAI_RASTER_MOVED)
+    k.positions = 0u;
+#endif
 #endif
 #ifdef GBUFFER_PROGRAMMED
     gbuffer_cluster_program(k, index, inst);
@@ -127,7 +125,8 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
 // What the vertex hook moves an instance by at a time: nothing of one of the scene.
 float4 gbuffer_moved(uint index, Instance inst, float time) {
     if (!instance_batched(index)) return float4(0.0);
-    return mirai_batch_instance(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), batch_vertex(batch_row(batch_of(index))), time);
+    return mirai_batch_instance(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w),
+                               batch_vertex(batch_row(batch_of(index))), instance_custom(inst), time);
 }
 
 void gbuffer_cluster_moved(inout Gbuffer_Cluster k, float4 moved, float4 before) {
@@ -135,6 +134,31 @@ void gbuffer_cluster_moved(inout Gbuffer_Cluster k, float4 moved, float4 before)
     k.before = before;
     k.still = k.still && all(moved == before);
 }
+
+#if defined(MIRAI_READ_MOVED) || defined(MIRAI_RASTER_MOVED)
+float4 gbuffer_motion_row(uint at) {
+    return asfloat(uint4(visible_moved[at], visible_moved[at + 1u], visible_moved[at + 2u], visible_moved[at + 3u]));
+}
+
+void gbuffer_visible_moved(inout Gbuffer_Cluster k, uint e) {
+    uint row = e * MOVED_CLUSTER_WORDS;
+#ifdef MIRAI_READ_MOVED
+    k.positions = visible_moved[row];
+    if (k.positions != 0u && (frame.flags & FRAME_FLAG_MOTION) == 0u) return;
+#endif
+    float4 moved = gbuffer_motion_row(row + 1u);
+    float4 before = moved;
+    if ((frame.flags & FRAME_FLAG_MOTION) != 0u) before = gbuffer_motion_row(row + 5u);
+    gbuffer_cluster_moved(k, moved, before);
+}
+
+uint gbuffer_position_stride() { return (frame.flags & FRAME_FLAG_MOTION) != 0u ? 6u : 3u; }
+#endif
+#ifdef MIRAI_READ_MOVED
+float3 gbuffer_position(uint at) {
+    return asfloat(uint3(visible_moved[at], visible_moved[at + 1u], visible_moved[at + 2u]));
+}
+#endif
 #endif
 
 // cut: the draw takes the cut of the view, whose islands are on their way to
@@ -185,7 +209,22 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
 #endif
     float3 offset = k.along != 0.0 ? block_island_offset(mesh, c, b, local, k.along) : float3(0.0);
     p.rest = transform_point(inst.world, p.v.position + offset);
+#ifdef MIRAI_READ_MOVED
+    if (k.positions != 0u) {
+        uint at = k.positions + local * gbuffer_position_stride();
+        p.world = gbuffer_position(at);
+        p.previous = float3(0.0);
+        if (motion && !k.still) p.previous = gbuffer_position(at + 3u);
+        return p;
+    }
+#endif
+#if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
+    // Cached dispatches already hold every moved vertex; overflow uses the general pipeline.
+    p.world = MIRAI_SIMPLE_INPUTS ? p.rest : gbuffer_hooked(k, p.rest, p.v.color, true);
+#else
+    // Uncached corners, including overflow, evaluate the hook from the same rest position.
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
+#endif
     p.previous = float3(0.0);
     if (motion && !k.still && !gbuffer_keeps_rest(k)) {
         float3 at = block_position_previous(mesh, c, b, local, k.previous, k.first_vertex);
@@ -208,18 +247,20 @@ Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster
 
 float3 gbuffer_corner_world_previous(Instance inst, Gbuffer_Cluster k, Gbuffer_Corner p) {
     if (k.still) return p.world;
+#ifdef MIRAI_READ_MOVED
+    if (k.positions != 0u) return p.previous;
+#endif
     float3 place = gbuffer_keeps_rest(k) ? p.rest : transform_point(inst.prev_world, p.previous);
+#if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
+    return MIRAI_SIMPLE_INPUTS ? place : gbuffer_hooked(k, place, p.v.color, false);
+#else
     return gbuffer_hooked(k, place, p.v.color, false);
+#endif
 }
 
 Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {
     Gbuffer_Vertex output = (Gbuffer_Vertex)0;
-#ifdef MIRAI_RASTER_STILL
-    const bool motion = false;
-#else
-    const bool motion = true;
-#endif
-    Gbuffer_Corner p = gbuffer_local_place(inst, mesh, c, b, k, local, true, motion);
+    Gbuffer_Corner p = gbuffer_local_place(inst, mesh, c, b, k, local, true, false);
     Mesh_Point v = p.v;
     output.out_normal = transform_normal(inst.world_inv, v.normal);
     output.out_tangent = instance_tangent(inst, k.mirrored, v.tangent);
@@ -234,11 +275,7 @@ Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster
     output.out_instance = index;
     output.out_uv = v.uv;
     output.out_uv1 = v.uv1;
-#ifdef MIRAI_RASTER_STILL
     gbuffer_vertex_place_now(output, p.world);
-#else
-    gbuffer_vertex_place(output, p.world, gbuffer_corner_world_previous(inst, k, p));
-#endif
     return output;
 }
 

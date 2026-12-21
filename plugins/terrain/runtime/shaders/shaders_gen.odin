@@ -153,4 +153,4 @@ terrain_view_params :: proc(pass:^mirai_render.Pass,params:Terrain_View_Params) 
 }
 SLOT_TERRAIN_VIEW_IMAGE :: 0 // RWTexture2D
 SLOT_TERRAIN_VIEW_LINEAR_DEPTH :: 1 // Texture2D
-SLOT_TERRAIN_VIEW_GBUFFER_NORMAL_TARGET :: 2 // Texture2D
+SLOT_TERRAIN_VIEW_SCREEN_NORMALS :: 2 // Texture2D

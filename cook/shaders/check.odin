@@ -10,12 +10,9 @@ import "core:strings"
 import "mirai:render/abi"
 import "mirai:std/jobs"
 
-// Checks one program without publishing it: the rules below read its source
-// for the mistakes programs are written with, and Slang compiles it where it
-// runs: a Surface program in a raster stage and in a stage of rays of the
-// check's own, a program of another domain in the stages of the engine that
-// evaluate it, against dispatchers that hold only it. Nothing of a generation
-// is written; the compilations go to a folder of their own.
+// Check the source and compile the program against its own generated include.
+// Surface checks cover compute visibility, fragment draws and ray hits.
+// All outputs stay in a temporary folder.
 
 Check_Options :: struct {
     root:   string,   // the engine
@@ -101,13 +98,11 @@ ENTRIES :: [Program_Domain]string{
 @(private="file")
 VERTEX_ENTRY :: "Mirai_Vertex vertex(Mirai_Vertex_Context ctx, Parameters p) {Mirai_Vertex v=mirai_vertex_default(ctx); ... return v;}"
 
-// The stages of the engine that evaluate a program of each domain; a Surface
-// program reaches many, and the check compiles it in two of its own; a Vfx
-// program, in the stages of plugins marked `//! per vfx program`; a Sky
-// program, with the include of its own as the stages of each Sky program.
+// Surface checks also compile raster and ray wrappers. Vfx checks use
+// the stages declared by the active plugins.
 @(private="file")
 CHECK_STAGES :: [Program_Domain][]string{
-    .Surface={},
+    .Surface={"vis_shade.comp.slang"},
     .Postprocess={"postprocess.frag.slang"},
     .Vfx={},
     .Ui={"ui.frag.slang"},
@@ -227,7 +222,12 @@ rules_code :: proc(c:^Checker) {
             for name in DERIVATIVES {
                 if callee.text!=name {continue}
                 #partial switch c.domain {
-                case .Surface: report(c,.Error,"mirai.ray_derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and Surface programs also run on ray hits (ctx.ray), which have none",name,allocator=c.allocator),"sample with mirai_sample_texture(ctx, index, uv, lod), which takes the level from ctx, and widen filters with ctx.lod")
+                case .Surface:
+                    report(c,.Error,"mirai.derivatives",at.line,at.column,
+                        fmt.aprintf("%s needs neighboring pixels, unavailable in Surface compute "+
+                            "shading and ray hits",name,allocator=c.allocator),
+                        "use mirai_uv0(ctx) or mirai_uv1(ctx) and keep UV transforms in Mirai_Dual2, "+
+                        "or read .dx and .dy from mirai_world_position(ctx) for the world footprint")
                 case .Vfx: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and Vfx programs run in compute and vertex stages, which have none",name,allocator=c.allocator),"read textures with mirai_vfx_texture(p.<texture parameter>, uv, level), which takes the level")
                 case .Sky: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and a Sky program draws an image of the sky in a compute stage, which has none",name,allocator=c.allocator),"soften an edge over ctx.texel, the angle from one direction drawn to the next, and read textures with mirai_sample_texture_level(p.<texture parameter>, uv, level)")
                 }
@@ -247,7 +247,11 @@ rules_code :: proc(c:^Checker) {
             for name in IMPLICIT_SAMPLES {
                 if callee.text!=name {continue}
                 #partial switch c.domain {
-                case .Surface: report(c,.Error,"mirai.ray_derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and Surface programs also run on ray hits",name,allocator=c.allocator),"use mirai_sample_texture(ctx, p.<texture parameter>, uv, 0)")
+                case .Surface:
+                    report(c,.Error,"mirai.derivatives",at.line,at.column,
+                        fmt.aprintf("%s needs implicit derivatives, unavailable in Surface compute "+
+                            "shading and ray hits",name,allocator=c.allocator),
+                        "use mirai_sample_texture(ctx, p.<texture parameter>, mirai_uv0(ctx))")
                 case .Vfx: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and Vfx programs run in compute and vertex stages",name,allocator=c.allocator),"use mirai_vfx_texture(p.<texture parameter>, uv, level)")
                 case .Sky: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and a Sky program draws in a compute stage",name,allocator=c.allocator),"use mirai_sample_texture_level(p.<texture parameter>, uv, level)")
                 }
@@ -661,29 +665,32 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
     if reflected && supported && (c.domain!=.Vfx || with_attributes) {
         // The includes of a generation that holds only this program.
         dispatchers:=dispatchers_make()
-        own,failure:string
+        own,failure,own_file,folder_name:string
         program_include:=strings.concatenate({label,"/",relative},context.temp_allocator)
         path:=strings.concatenate({"programs/",program_include},context.temp_allocator)
         #partial switch c.domain {
+        case .Surface:
+            own_file,folder_name=SURFACE_INCLUDE,SURFACE_FOLDER
+            own=surface_program_include(name,name,path,layout,directives.vertex!=nil,true,~abi.Program_Reads{})
         case .Vfx:
+            own_file,folder_name=VFX_INCLUDE,VFX_FOLDER
             own,failure=vfx_program_include(name,prelude,path,
                 layout,attributes,stages_declared,directives)
         case .Sky:
+            own_file,folder_name=SKY_INCLUDE,SKY_FOLDER
             own=sky_program_include(name,name,path,layout)
         case:
             dispatchers_add(&dispatchers,c.domain,1,name,program_include,layout)
         }
-        // The include of a Vfx or Sky program alone, which its stages take before those of the generation.
-        own_file:=SKY_INCLUDE if c.domain==.Sky else VFX_INCLUDE
-        own_folder:=path_join(include,SKY_FOLDER if c.domain==.Sky else VFX_FOLDER,name,allocator=context.temp_allocator)
-        owned:=c.domain==.Vfx || c.domain==.Sky
+        own_folder:=""
+        if own_file!="" {own_folder=path_join(include,folder_name,name,allocator=context.temp_allocator)}
         if failure!="" {
             line:=src.declared_line
             if fields:=src.structs["Attributes"];len(fields)>0 {line=fields[0].line}
             report(&c,.Error,"mirai.attributes",line,1,failure,fmt.aprintf("keep struct Attributes within %d bytes of float, int, uint and bool scalars and vectors: what the program needs again in the next step",ATTRIBUTE_BYTES,allocator=c.allocator))
         } else {
             failed:=dispatchers_write(&dispatchers,include)
-            if failed=="" && owned {
+            if failed=="" && own_file!="" {
                 os.make_directory_all(own_folder)
                 if !write_file(path_join(own_folder,own_file,allocator=context.temp_allocator),transmute([]u8)own) {failed=own_file}
             }
@@ -691,8 +698,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
                 result.error=fmt.aprintf("could not write %s for the check",failed,allocator=allocator)
                 return
             }
-            // own: the include of the Vfx or Sky program, before those of the generation. A stage reads
-            // its constants (`//! constant`) as the build gives them.
+            // The program's own include precedes the generation's default stubs.
             command :: proc(slangc,source,stage,output:string,own,include,root,project,folder:string,sources:[]Source,constants:[]Constant=nil,defines:[]string=nil) -> []string {
                 out:=make([dynamic]string,context.temp_allocator)
                 append(&out,slangc,source,"-entry","main","-matrix-layout-column-major","-O0","-line-directive-mode","none","-warnings-disable","40100,41035",SLANG_DIAGNOSTICS_FLAG,"-stage",stage)
@@ -716,8 +722,8 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
                     result.error=strings.clone("the stages of the check could not be written",allocator)
                     return
                 }
-                append(&compiles,Check_Compile{runner=&runner,stage="raster",command=command(slangc,raster_path,"fragment",raster_path,"",include,options.root,options.project,folder,options.sources)})
-                append(&compiles,Check_Compile{runner=&runner,stage="ray",command=command(slangc,ray_path,"compute",ray_path,"",include,options.root,options.project,folder,options.sources)})
+                append(&compiles,Check_Compile{runner=&runner,stage="raster",command=command(slangc,raster_path,"fragment",raster_path,own_folder,include,options.root,options.project,folder,options.sources)})
+                append(&compiles,Check_Compile{runner=&runner,stage="ray",command=command(slangc,ray_path,"compute",ray_path,own_folder,include,options.root,options.project,folder,options.sources)})
             }
             stages,kinds:=CHECK_STAGES,SLANG_STAGES
             sources:=make([dynamic]string,context.temp_allocator)
@@ -743,7 +749,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
                     }
                 }
                 append(&compiles,Check_Compile{runner=&runner,stage=strings.trim_suffix(stage,".slang"),
-                    command=command(slangc,source,kinds[kind],output,own_folder if owned else "",
+                    command=command(slangc,source,kinds[kind],output,own_folder,
                         include,options.root,options.project,folder,options.sources,
                         constants(text,context.temp_allocator),defines)})
             }

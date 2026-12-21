@@ -71,14 +71,21 @@ frames_layout :: proc "contextless" (duration,rate:f32,max_count:int) -> (count:
 
 // Samples a clip into out, whose rate, bones, curves and buffers the caller
 // sets from frames_layout. bindings come from skeleton_bind; curves are
-// tracks of the library sampled into the values.
-frames_sample_clip :: proc "contextless" (lib:^Library,clip:Clip,bindings:[]Bone_Tracks,rest:[]math.Transform,curves:[]Track,out:Frames) -> bool {
+// tracks of the library sampled into the values. With scratch for a value
+// per track, decode a compressed clip once per pose in stream order.
+frames_sample_clip :: proc "contextless" (lib:^Library,clip:Clip,bindings:[]Bone_Tracks,rest:[]math.Transform,curves:[]Track,out:Frames,scratch:[]math.Vec4=nil) -> bool {
     count:=frames_count(out)
     if count<2 || !anim_finite(out.rate) || out.rate<=0 || len(bindings)!=out.bones || len(rest)!=out.bones || len(curves)!=out.curves || len(out.values)!=count*out.curves || !clip_valid(lib,clip) {return false}
-    duration:=clip_duration(lib,clip)
+    data:=clip_data(lib,clip)
+    decoded:[]math.Vec4
+    if data.stream_bytes!=0 && len(scratch)>0 {
+        if int(data.track_count)>len(scratch) {return false}
+        decoded=scratch[:data.track_count]
+    }
     for frame in 0..<count {
-        time:=min(f32(frame)/out.rate,duration)
-        if !skeleton_sample(lib,bindings,rest,time,frames_pose(out,frame)) {return false}
+        time:=min(f32(frame)/out.rate,data.duration)
+        if len(decoded)>0 && !clip_sample(lib,clip,time,decoded) {return false}
+        if !skeleton_sample_at(lib,bindings,rest,time,frames_pose(out,frame),int(data.first_track),decoded) {return false}
         for track,i in curves {frames_values(out,frame)[i]=clip_evaluate(lib,track,time)}
     }
     return true

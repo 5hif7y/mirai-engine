@@ -66,6 +66,25 @@ compressed_chain_keeps_clip_data_and_moves_shell_points_within_precision :: proc
     testing.expect(t,clip_data(&lib,2).loop==.Loop && clip_tracks(&lib,clip)[0]==clip_tracks(&lib,2)[0])
     testing.expect_value(t,clip_markers(&lib,clip)[0],Marker{time=.2,id=11})
     for track,i in clip_tracks(&lib,clip) {testing.expectf(t,track.encoding==.Sampled && track.target==u64(i/3+11),"track %d: %v",i,track)}
+    bindings:[BONES]Bone_Tracks
+    rest:[BONES]math.Transform
+    for &binding,i in bindings {
+        binding={3*i,3*i+1,3*i+2}
+        rest[i]=math.TRANSFORM_IDENTITY
+    }
+    values:[BONES*3]math.Vec4
+    local:[BONES*COUNT]math.Transform
+    frames:=Frames{rate=30,bones=BONES,local=local[:]}
+    testing.expect(t,!frames_sample_clip(&lib,clip,bindings[:],rest[:],nil,frames,values[:1]))
+    if !testing.expect(t,frames_sample_clip(&lib,clip,bindings[:],rest[:],nil,frames,values[:])) {return}
+    for frame in 0..<COUNT {
+        expected:[BONES]math.Transform
+        testing.expect(t,skeleton_sample(&lib,bindings[:],rest[:],f32(frame)/frames.rate,expected[:]))
+        for pose,i in frames_pose(frames,frame) {
+            testing.expect(t,pose.position==expected[i].position && pose.scale==expected[i].scale)
+            testing.expect(t,abs(linalg.dot(pose.rotation,expected[i].rotation))>1-1e-6)
+        }
+    }
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
     worst:=compress_chain_error(&lib,clip,slices[:],1200,COMPRESS_DEFAULT.shell)
     context=saved

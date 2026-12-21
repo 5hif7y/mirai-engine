@@ -26,7 +26,7 @@ Stage_Output main(Billboard_Varyings input) {
     float fade = 1.0;
     float soft = input.emission_soft.y;
     if (soft > 0.0) {
-        float scene = scene_depth.Load(int3(pixel, 0)).r;
+        float scene = opaque_depth_at(scene_depth, pixel);
         fade = saturate((depth - frame.camera_position.w) / soft);
         if (!depth_empty(scene)) fade *= saturate((depth_distance(scene) - depth) / soft);
     }

@@ -1,6 +1,6 @@
 // A draw of the clusters of an instance of the scene that a pass lists for
-// itself (render/cluster_draws.odin: gbuffer.vert for glass, overlays and the
-// highlight; translucent.vert for the forward blends; decal.vert): of the
+// itself (render/cluster_draws.odin: cluster_draw.vert for glass, overlays,
+// highlights and forward blends, decal.vert): of the
 // cluster of each run of CLUSTER_DRAW_VERTICES vertices, the corners of its
 // triangles in order, then nothing past them. The instance of the draw is
 // that of the scene. The list holds only the clusters the draw takes, of the
@@ -40,6 +40,7 @@ Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight) {
     if (!draw_cluster_vertex(mesh, vertex_id, c, local)) return draw_vertex_none();
     Gbuffer_Vertex output = gbuffer_vertex_build(index, inst, mesh, c, local, !highlight);
     // The clusters have their triangles in the order of the mesh, which an instance that mirrors it turns.
+    if (highlight) output.position = view_clip_unjittered(output.out_world);
     if (instance_mirrored(inst)) output.out_flags |= RASTER_FLAG_TURNED;
     return output;
 }

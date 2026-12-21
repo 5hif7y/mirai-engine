@@ -196,6 +196,66 @@ rhi_buffer_round_trip_and_compute :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// Each dispatch owns a separate range of the same buffer. The next pass
+// consumes every range with no intervening copy or timestamp.
+@(test)
+rhi_independent_dispatches_publish_all_ranges_to_the_next_pass :: proc(t: ^testing.T) {
+	d := shared_device.create_or_skip(t, {
+		app_name = "independent writes", upload_bytes_per_frame = 1 << 20,
+	})
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	WORDS :: 64
+	PARTS :: 4
+	COUNT :: WORDS * PARTS
+	BYTES :: WORDS * size_of(f32)
+	pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("fill.comp")})
+	if !testing.expect(t, pipeline != 0, rhi.device_error(d)) {return}
+	defer rhi.pipeline_destroy(d, pipeline)
+	buffers: [3]rhi.Buffer
+	defer for b in buffers {rhi.buffer_destroy(d, b)}
+	for &b in buffers {
+		b = rhi.buffer_create(d, {size = COUNT * size_of(f32), usage = {.Storage}})
+		if !testing.expect(t, b != 0, rhi.device_error(d)) {return}
+	}
+	input: [COUNT]f32
+	for &v, i in input {v = f32(i)}
+	uploaded := rhi.buffer_upload_slice(d, buffers[0], 0, input[:])
+	if !testing.expect(t, uploaded, rhi.device_error(d)) {return}
+	Params :: struct {count: u32, scale, offset: f32, pad: u32}
+	for independent in ([2]bool{false, true}) {
+		cmd, ok := rhi.frame_begin(d)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		rhi.cmd_fill_buffer(cmd, buffers[1], 0, COUNT * size_of(f32), 0)
+		rhi.cmd_fill_buffer(cmd, buffers[2], 0, COUNT * size_of(f32), 0)
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		if independent {rhi.cmd_independent_dispatches(cmd, true)}
+		for part in 0 ..< PARTS {
+			params := Params{count = WORDS, scale = 2, offset = f32(part + 1)}
+			rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+			rhi.cmd_bind_buffer(cmd, 1, buffers[0], u64(part * BYTES), BYTES)
+			rhi.cmd_bind_buffer(cmd, 2, buffers[1], u64(part * BYTES), BYTES)
+			rhi.cmd_dispatch(cmd, 1)
+		}
+		if independent {rhi.cmd_independent_dispatches(cmd, false)}
+		params := Params{count = COUNT, scale = 3}
+		rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+		rhi.cmd_bind_buffer(cmd, 1, buffers[1])
+		rhi.cmd_bind_buffer(cmd, 2, buffers[2])
+		rhi.cmd_dispatch(cmd, PARTS)
+		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
+		rhi.device_wait_idle(d)
+		result: [COUNT]f32
+		read := rhi.buffer_read_slice(d, buffers[2], 0, result[:])
+		if !testing.expect(t, read, rhi.device_error(d)) {return}
+		for value, i in result {
+			want := (input[i] * 2 + f32(i / WORDS + 1)) * 3
+			if !testing.expect_value(t, value, want) {break}
+		}
+	}
+	expect_clean(t, d)
+}
+
 // Each invocation reads what the last invocations of the previous dispatch
 // wrote. No timestamp or copy separates the dispatches.
 @(test)
@@ -205,7 +265,8 @@ rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing
 	defer rhi.device_destroy(d)
 	COUNT :: 1 << 16
 	LINKS :: 12
-	buffers: [2]rhi.Buffer
+	FORK :: LINKS / 2
+	buffers: [3]rhi.Buffer
 	for &b in buffers {
 		b = rhi.buffer_create(d, {size = COUNT * size_of(u32), usage = {.Storage}, memory = .GPU, name = "chain"})
 		if !testing.expect(t, b != 0, rhi.device_error(d)) {return}
@@ -225,8 +286,17 @@ rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing
 			params := Params{count = COUNT, rounds = 4096}
 			rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
 			rhi.cmd_bind_buffer(cmd, 1, buffers[link % 2])
+			// Two independent outputs read the same link. The serial chain
+			// must resume with its pipeline intact after the fork.
+			fork := frame == 1 && link == FORK
+			if fork {rhi.cmd_independent_dispatches(cmd, true)}
 			rhi.cmd_bind_buffer(cmd, 2, buffers[(link + 1) % 2])
 			rhi.cmd_dispatch(cmd, COUNT / 64)
+			if fork {
+				rhi.cmd_bind_buffer(cmd, 2, buffers[2])
+				rhi.cmd_dispatch(cmd, COUNT / 64)
+				rhi.cmd_independent_dispatches(cmd, false)
+			}
 		}
 		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
 		rhi.device_wait_idle(d)
@@ -235,6 +305,10 @@ rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing
 		wrong := 0
 		for value in result {if value != LINKS {wrong += 1}}
 		testing.expectf(t, wrong == 0, "frame %d: %d of %d elements missed a write of the chain", frame, wrong, COUNT)
+		if frame == 1 {
+			testing.expect(t, rhi.buffer_read_slice(d, buffers[2], 0, result[:]), rhi.device_error(d))
+			for value in result {if !testing.expect_value(t, value, u32(FORK + 1)) {break}}
+		}
 	}
 	expect_clean(t, d)
 }

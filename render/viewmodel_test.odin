@@ -100,14 +100,27 @@ read_target :: proc(t: ^testing.T, f: ^Fixture, target: rhi.Texture, $T: typeid,
 	return pixels
 }
 
+// Keep the same history and jitter when classifying the pixels of a moving viewmodel.
+@(private = "file")
+viewmodel_materials :: proc(t: ^testing.T, f: ^Fixture) -> []u32 {
+	ids := read_target(t, f, f.renderer.targets.visibility, u32, 1)
+	count: u32
+	for id in ids {if id != 0 {count = max(count, (id - 1) / CLUSTER_TRIANGLES + 1)}}
+	if count == 0 {return ids}
+	visible := make([]Gpu_Visible_Cluster, count, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(f.device, f.renderer.scene.visible_buffer, 0, visible), rhi.device_error(f.device)) {return ids}
+	for &id in ids {if id != 0 {id = visible[(id - 1) / CLUSTER_TRIANGLES].material}}
+	return ids
+}
+
 // The pixels of the weapon (red or green albedo), and the middle of its mark.
 @(private = "file")
 Weapon_Seen :: struct {pixels, marks: int, mark: Vec2, at: int}
 @(private = "file")
 weapon_seen :: proc(t: ^testing.T, f: ^Fixture) -> (seen: Weapon_Seen) {
-	albedo := read_target(t, f, f.renderer.targets.albedo, u8, 4)
+	rows := viewmodel_materials(t, f)
 	for i in 0 ..< WIDTH * HEIGHT {
-		red, green := albedo[i * 4] > 200 && albedo[i * 4 + 1] < 60, albedo[i * 4 + 1] > 200 && albedo[i * 4] < 60
+		red, green := rows[i] == 3, rows[i] == 2
 		if red || green {seen.pixels += 1}
 		if green {seen.mark += {f32(i % WIDTH) + 0.5, f32(i / WIDTH) + 0.5}; seen.marks += 1}
 	}
@@ -126,8 +139,8 @@ project :: proc(p: Vec3, fov: f32) -> Vec2 {
 }
 
 @(private = "file")
-draw :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, frames := 2) {
-	for _ in 0 ..< frames {testing.expect(t, renderer_frame(f.renderer, {camera = camera}), f.renderer.error)}
+draw :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, frames := 2, mode := Debug_View.None) {
+	for _ in 0 ..< frames {testing.expect(t, renderer_frame(f.renderer, {camera = camera, inspection = {mode = mode}}), f.renderer.error)}
 }
 
 // The muzzle is where the projection of 55 degrees puts it, VIEWMODEL_SCALE
@@ -145,7 +158,8 @@ the_viewmodel_is_drawn_nearer_with_its_own_field_of_view :: proc(t: ^testing.T) 
 	if !testing.expectf(t, seen.marks > 0, "the mark is drawn") {return}
 	own, world := project(MARK, VIEWMODEL_FOV), project(MARK, math.to_radians(f32(70)))
 	testing.expectf(t, abs(seen.mark.x - own.x) < 0.75 && abs(seen.mark.y - own.y) < 0.75, "the mark is at %v, the projection of 55 degrees puts it at %v (that of the world: %v)", seen.mark, own, world)
-	depths := read_target(t, &f, r.targets.linear_depth, f32, 1)
+	depths := read_target(t, &f, r.targets.opaque_depth, f32, 1)
+	opaque_depth_decode(&r.targets, depths)
 	drawn := VIEWMODEL_SCALE * (-MARK.z - 0.005)
 	testing.expectf(t, abs(depths[seen.at] - drawn) < 0.02 * drawn, "the mark is drawn %v from the eye: %v", drawn, depths[seen.at])
 	other := FIRST_PERSON
@@ -216,15 +230,17 @@ the_body_shades_the_ground_as_without_a_viewmodel :: proc(t: ^testing.T) {
 	scene_given(r, {s.floor, body}, nil, sun, {})
 	draw(t, &f, down, 10)
 	without := light_of(t, &f)
+	// Fully shadowed ground can be black. Only empty depth identifies the sky.
+	ground := read_target(t, &f, r.targets.opaque_depth, f32, 1)
 	scene_given(r, {s.floor, body, s.bar, s.mark}, nil, sun, {})
 	draw(t, &f, down, 10)
 	with := light_of(t, &f)
-	albedo := read_target(t, &f, r.targets.albedo, u8, 4)
+	rows := viewmodel_materials(t, &f)
 	lit, shaded, apart, compared := f32(0), 0, 0, 0
 	for l in without {lit = max(lit, l)}
 	for i in 0 ..< WIDTH * HEIGHT {
-		red, green := albedo[i * 4] > 200 && albedo[i * 4 + 1] < 60, albedo[i * 4 + 1] > 200 && albedo[i * 4] < 60
-		if red || green || without[i] <= 0 {continue}
+		red, green := rows[i] == 3, rows[i] == 2
+		if red || green || ground[i] == 0 {continue}
 		compared += 1
 		if without[i] < 0.5 * lit {shaded += 1}
 		if abs(with[i] - without[i]) > 0.02 * lit {apart += 1}
@@ -258,11 +274,11 @@ the_motion_of_the_viewmodel_is_where_it_was_drawn :: proc(t: ^testing.T) {
 		return Vec2{f32(motion[at * 2]), f32(motion[at * 2 + 1])} * Vec2{WIDTH, HEIGHT}
 	}
 	place(r, &s, 0, {})
-	draw(t, &f, turned(0))
+	draw(t, &f, turned(0), mode = .Motion)
 	before := weapon_seen(t, &f)
 	YAW :: f32(0.05)
 	place(r, &s, YAW, {})
-	draw(t, &f, turned(YAW), 1)
+	draw(t, &f, turned(YAW), 1, mode = .Motion)
 	still := weapon_seen(t, &f)
 	held_motion := motion_at(t, &f, still.at)
 	floor_motion := motion_at(t, &f, (HEIGHT - 4) * WIDTH + WIDTH / 2)
@@ -270,7 +286,7 @@ the_motion_of_the_viewmodel_is_where_it_was_drawn :: proc(t: ^testing.T) {
 		"the mark stays at %v as the camera turns with it (%v), its motion %v", still.mark, before.mark, held_motion)
 	testing.expectf(t, abs(floor_motion.x) > 2, "the floor moves on the view: %v", floor_motion)
 	place(r, &s, YAW, {0.03, 0.02, 0})
-	draw(t, &f, turned(YAW), 1)
+	draw(t, &f, turned(YAW), 1, mode = .Motion)
 	moved := weapon_seen(t, &f)
 	given := motion_at(t, &f, moved.at)
 	testing.expectf(t, abs(given.x - (still.mark.x - moved.mark.x)) < 0.75 && abs(given.y - (still.mark.y - moved.mark.y)) < 0.75, "the motion of the mark is %v pixels, it moved %v", given, still.mark - moved.mark)
@@ -302,7 +318,8 @@ overlays_blends_and_glass_of_the_viewmodel_are_drawn :: proc(t: ^testing.T) {
 		scene_given(r, instances, nil, SUN, {})
 		draw(t, f, FIRST_PERSON, 3)
 		display := read_target(t, f, r.targets.display, f16, 4)
-		depths := read_target(t, f, r.targets.linear_depth, f32, 1)
+		depths := read_target(t, f, r.targets.opaque_depth, f32, 1)
+		opaque_depth_decode(&r.targets, depths)
 		count := 0
 		// The weapon, drawn within 0.3 m of the eye, but around the pane.
 		for i in 0 ..< WIDTH * HEIGHT {
@@ -390,11 +407,10 @@ the_history_of_the_view_leaves_no_trail_of_the_viewmodel :: proc(t: ^testing.T) 
 	}
 	// The pixels of the red bar, or of the green mark on it.
 	weapon_mask :: proc(t: ^testing.T, f: ^Fixture, mark := false) -> []bool {
-		albedo := read_target(t, f, f.renderer.targets.albedo, u8, 4)
+		rows := viewmodel_materials(t, f)
 		mask := make([]bool, WIDTH * HEIGHT, context.temp_allocator)
 		for &inside, i in mask {
-			red, green := albedo[i * 4], albedo[i * 4 + 1]
-			inside = green > 200 && red < 60 if mark else red > 200 && green < 60
+			inside = rows[i] == 2 if mark else rows[i] == 3
 		}
 		return mask
 	}
@@ -443,11 +459,11 @@ the_motion_of_the_viewmodel_stays_through_a_new_origin_and_a_cut :: proc(t: ^tes
 	r := f.renderer
 	s := viewmodel_scene(r)
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})
-	draw(t, &f, FIRST_PERSON, 3)
+	draw(t, &f, FIRST_PERSON, 3, mode = .Motion)
 	seen := weapon_seen(t, &f)
 	if !testing.expectf(t, seen.marks > 0, "the mark is drawn") {return}
 	renderer_origin_set(r, r.origin + {512, 0, 0})
-	draw(t, &f, FIRST_PERSON, 1)
+	draw(t, &f, FIRST_PERSON, 1, mode = .Motion)
 	rebased := motion_at(t, &f, seen.at)
 	testing.expectf(t, abs(rebased.x) < 0.25 && abs(rebased.y) < 0.25, "a new origin leaves the weapon still: its motion %v", rebased)
 	away := FIRST_PERSON
@@ -455,7 +471,7 @@ the_motion_of_the_viewmodel_stays_through_a_new_origin_and_a_cut :: proc(t: ^tes
 	moved := []^Instance_Desc{&s.floor, &s.bar, &s.mark}
 	for inst in moved {inst.transform[0, 3] += 40}
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})
-	testing.expect(t, renderer_frame(r, {camera = away, camera_cut = true}), r.error)
+	testing.expect(t, renderer_frame(r, {camera = away, camera_cut = true, inspection = {mode = .Motion}}), r.error)
 	cut := motion_at(t, &f, weapon_seen(t, &f).at)
 	testing.expectf(t, abs(cut.x) < 0.25 && abs(cut.y) < 0.25, "a cut leaves the weapon still: its motion %v", cut)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
@@ -487,7 +503,8 @@ the_viewmodel_is_of_the_view_of_the_window_and_one_of_no_field_of_view_is_where_
 	plain := weapon_seen(t, &f)
 	world := project(MARK, math.to_radians(f32(70)))
 	testing.expectf(t, plain.marks > 0 && abs(plain.mark.x - world.x) < 0.75 && abs(plain.mark.y - world.y) < 0.75, "of 0 degrees the mark is at %v, where it is at %v", plain.mark, world)
-	depths := read_target(t, &f, r.targets.linear_depth, f32, 1)
+	depths := read_target(t, &f, r.targets.opaque_depth, f32, 1)
+	opaque_depth_decode(&r.targets, depths)
 	testing.expectf(t, abs(depths[plain.at] - (-MARK.z - 0.005)) < 0.02, "and as far: %v", depths[plain.at])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

@@ -72,7 +72,7 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
 
 ## Instance batches
 
-`render/batch.odin`: dense instances of one mesh sharing cull, G-buffer, and rays with scene
+`render/batch.odin`: dense instances of one mesh sharing cull, visibility, and rays with scene
 instances (read via `scene_instance` past `instance_count`, anchored to snapped `ORIGIN_STEP`
 `batch_anchor`, scoped by `scene_world`; `meshes_clear` bumps `batches_epoch`):
 

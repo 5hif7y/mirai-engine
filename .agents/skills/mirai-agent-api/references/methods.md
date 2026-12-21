@@ -106,6 +106,8 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
 - **Heat:** `conditions.thermal` is the hottest macOS state seen at the start or end
   (`Unknown` elsewhere). Past `Nominal` a note says the clocks were lowered. In a paired
   comparison a missing reading matches `Unknown`. A different measured state rejects the pair.
+  With `nvidia-smi` (Windows, Linux), `gpu_clock` of an `advance` capture gives the MHz and the
+  P-state right after its last frame; from P3 on a note says the GPU ran below its clock.
 - **Where a zone is:** a zone of a loop function gives `file` and `line` of that function in
   `profile.summary`, `profile.zone` and the `args` of the Chrome export (relative to the project
   root for the project's packages, else to the engine root); the Profiler shows them on hover and
@@ -116,10 +118,15 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
   bytes when available. With `profile.capture` as the source it measures the change in allocated
   bytes per frame. The CPU diff is omitted if the sources differ or either is unavailable.
 - **Measurement hygiene:** `advance:true` acquires `measure.lock` up to `wait`, waits for `pending`
-  to clear, warms GPU clocks and records. `advance:false` in a manual editor is never comparable
-  (`Cold` loss when inter-frame gaps exceed `PROFILE_SETTLE_GAP`). Validation, VSync or frame
-  limits are refused unless `allow_limited:true` (`comparable:false`). Leave `memory:false` for
-  timing comparisons.
+  to clear, runs frames until the probe volume stops gathering light (at most 1200; 240 past its
+  warm-up where lights move, and a note says so), warms GPU clocks and records. The look at what
+  else loads the GPU waits 1.2 s first, so the frames just drawn do not count. `advance:false` in
+  a manual editor is never comparable (`Cold` loss when inter-frame gaps exceed
+  `PROFILE_SETTLE_GAP`). Validation, VSync or frame limits are refused unless `allow_limited:true`
+  (`comparable:false`). Leave `memory:false` for timing comparisons.
+- **Same animation (`seconds`):** with `advance`, the clock of the window the recorded frames start
+  at, as in `engine.step`, set once they settled and led into by 60 frames. Repeat it to measure
+  the same water, fog and moving lights. A game that plays goes by its ticks.
 - **Whole frames (`frame_only:true`):** that capture alone times the GPU with the one coarse
   `frame` interval (`rhi.timestamps_want(false)`), so Metal keeps the overlap that
   [pass times](../../mirai-rendering/references/frame-graph.md#statistics) give up. `gpu_ms`,
@@ -182,7 +189,19 @@ capture with the [Profiler](../../mirai-editor/references/panels.md#layout) (0-b
     `--size` (default 1920x1080), samples memory outside timings, and exits 1 on busy GPU,
     incomplete coverage or mismatched evidence. Raw reports go to `--out` (`bench.md`/`bench.json`).
     Each sample must contain named GPU passes, even when it omits `conditions.frame_only`.
-    A whole-frame interval or a conflicting mode makes the comparison invalid.
+    A whole-frame interval or a conflicting mode makes the comparison invalid. Every capture
+    starts at the same `seconds`, and `GPU clock, MHz` is a row of the table. A pair another
+    program used the GPU during is measured once more; only a second time rejects its case.
+    - **Cases:** one opening measures several. `--scene` or `--camera` again begins another view
+      (the cameras of a scene go after it) and `--preset Medium,High` measures each view at each
+      preset, set in the copies of the project. A rejected case leaves the others standing.
+    - **Baselines:** `--save-baseline <file>` keeps what the base measured in an accepted
+      comparison. `--baseline <file>` takes its place and its options: only the head is built and
+      measured. It refuses another project, build mode, size, frames or case before building, and
+      another device, preset, scene, camera or optimization once the head measured. It is not
+      paired, and the report warns so: confirm changes of a few percent with `--base`.
+  - `--size` (here and in `mirai session start`) opens the editor once when
+    `.mirai/view-borders.json` of the project has what the panels take of the window; else twice.
   - `mirai bench flight [project] <flight> [--limit MS]`: runs `tests/flights/<flight>.mirai` at
     Native resolution; use `--timings-only` to separate timing from memory sampling. Exits 1 past
     `--limit` or `rhi.WATCHDOG_EXIT_CODE` on GPU hang.

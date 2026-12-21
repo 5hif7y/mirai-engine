@@ -29,6 +29,12 @@ struct Params_Block { uint round; uint ids; uint pad1; uint pad2; };
 
 // Where the triangles of the cluster start among those listed.
 groupshared uint first_triangle;
+groupshared uint2 used[USED_WORDS], shown[SHOWN_WORDS];
+
+uint corner_rank(uint index) {
+    uint2 bits = used[index >> 5u];
+    return raster_rank(bits.x, bits.y, index);
+}
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -51,26 +57,31 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         }
         first_triangle = first;
     }
+    // Publish both prefixes alongside first_triangle.
+    if (lane.x < USED_WORDS + SHOWN_WORDS) {
+        bool vertex = lane.x < USED_WORDS;
+        uint word = vertex ? lane.x : lane.x - USED_WORDS;
+        uint address = record + (vertex ? RASTER_ENTRY_USED : RASTER_ENTRY_SHOWN);
+        uint first = 0u;
+        for (uint i = 0u; i < word; i++) first += countbits(raster_entries[address + i]);
+        uint2 bits = uint2(raster_entries[address + word], first);
+        if (vertex) used[word] = bits;
+        else shown[word] = bits;
+    }
     GroupMemoryBarrierWithGroupSync();
 
     uint first_vertex = raster_entries[record + RASTER_ENTRY_VERTICES];
     bool mirrored = raster_round_mirrored(listed_in);
-    uint shown[SHOWN_WORDS], used[USED_WORDS];
-    for (uint word = 0u; word < SHOWN_WORDS; word++) shown[word] = raster_entries[record + RASTER_ENTRY_SHOWN + word];
-    for (uint word = 0u; word < USED_WORDS; word++) used[word] = raster_entries[record + RASTER_ENTRY_USED + word];
     Cluster_Block b = (Cluster_Block)0;
     b.triangles = visible[e].triangles;
     for (uint turn = 0u; turn < TRIANGLE_TURNS; turn++) {
         uint t = lane.x + turn * MIRAI_GROUP_X;
-        if ((shown[t >> 5u] & (1u << (t & 31u))) == 0u) continue;
-        uint place = first_triangle;
-        for (uint word = 0u; word < SHOWN_WORDS; word++) place += countbits(raster_bits_before(shown[word], word, t));
+        uint2 bits = shown[t >> 5u];
+        if ((bits.x & (1u << (t & 31u))) == 0u) continue;
+        uint place = first_triangle + raster_rank(bits.x, bits.y, t);
         uint3 corners = block_triangle(b, t);
         if (mirrored) corners = corners.xzy;
-        uint3 at = uint3(first_vertex);
-        for (uint word = 0u; word < USED_WORDS; word++) {
-            at += uint3(countbits(raster_bits_before(used[word], word, corners.x)), countbits(raster_bits_before(used[word], word, corners.y)), countbits(raster_bits_before(used[word], word, corners.z)));
-        }
+        uint3 at = first_vertex + uint3(corner_rank(corners.x), corner_rank(corners.y), corner_rank(corners.z));
         raster_indices[place * 3u] = at.x;
         raster_indices[place * 3u + 1u] = at.y;
         raster_indices[place * 3u + 2u] = at.z;

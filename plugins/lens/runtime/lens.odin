@@ -3,6 +3,7 @@ package lens
 import "core:math"
 import "mirai:core"
 import camera "mirai:engine/camera"
+import input "mirai:engine/input"
 import render "mirai:engine/render"
 import scene "mirai:engine/scene"
 import volume "mirai:engine/volume"
@@ -141,15 +142,18 @@ Gpu_Params :: struct {
 @(step="render",loops="game editor")
 lens_render :: proc(
     state:^Lens_Gpu,lenses:^core.Table(Lens,.Read),zones:^core.Table(Lens_Volume,.Read),places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),
-    parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),exposures:^core.Table(render.Exposure,.Read),view_volumes:^core.Table(render.View_Volume,.Read),view:core.View,locals:core.Ref(camera.Local_Views),renderer:^render.Renderer,
+    parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),exposures:^core.Table(render.Exposure,.Read),view_volumes:^core.Table(render.View_Volume,.Read),
+    view:core.View,locals:core.Ref(camera.Local_Views),seats:core.Ref(input.Seats),renderer:^render.Renderer,
 ) {
     state.views={}
     if renderer==nil || core.count(lenses)==0 && core.count(zones)==0 {return}
     used:=false
     state.views[0]=view_lens(lenses,zones,{places,worlds,parents,sections,splines},exposures,view_volumes,view)
     used||=state.views[0].used
+    // Local_Views keeps the last camera of each slot even after split screen ends.
     for local,slot in locals.items {
-        if int(local.slot)!=slot+1 {continue}
+        if seats.local_count<2 || slot>=seats.local_count {break}
+        if int(local.slot)!=slot+1 || local.camera==core.NONE {continue}
         state.views[slot+1]=view_lens(lenses,zones,{places,worlds,parents,sections,splines},exposures,view_volumes,local)
         used||=state.views[slot+1].used
     }
@@ -167,16 +171,50 @@ lens_render :: proc(
 // depth of field before the temporal resolve, the rest after it.
 @(private)
 lens_node :: proc(renderer:^render.Renderer,state:^Lens_Gpu) -> bool {
+    // A node serves every camera slot. Only motion blur reads motion after the resolve.
+    focus,motion,bloom,final:=false,false,false,false
+    for v in state.views {
+        if !v.used {continue}
+        focus||=v.lens.depth_of_field
+        motion||=motion_used(v)
+        bloom||=v.lens.bloom>0
+        final||=final_used(v.lens)
+    }
     names:=LENS_TEXTURE_NAMES
     for &texture,at in state.textures {
+        switch at {
+        case .Dof,.Dof_Tiles,.Bokeh: if !focus {continue}
+        case .Tiles,.Neighbors: if !motion {continue}
+        case .Bloom,.Blur: if !bloom {continue}
+        }
         texture=render.resource_declare(renderer,names[at])
         if texture==.None {return false}
     }
     t:=state.textures
-    focus:=[?]render.Render_Use{{resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=t[.Dof],access=.Write},{resource=t[.Dof_Tiles],access=.Write},{resource=t[.Bokeh],access=.Write}}
-    if !render.frame_node(renderer,{stage=.Blended,name="lens focus",uses=focus[:],record=lens_focus_record,user=state}) {return false}
-    uses:=[?]render.Render_Use{{resource=.Image},{resource=.Image_Next,access=.Write},{resource=.Opaque_Depth},{resource=.Motion},{resource=t[.Tiles],access=.Write},{resource=t[.Neighbors],access=.Write},{resource=t[.Bloom],access=.Write},{resource=t[.Blur],access=.Write}}
-    return render.frame_node(renderer,{stage=.Post,name="lens",uses=uses[:],record=lens_record,user=state})
+    if focus {
+        uses:=[?]render.Render_Use{
+            {resource=.Image,access=.Write},{resource=.Opaque_Depth},
+            {resource=t[.Dof],access=.Write},{resource=t[.Dof_Tiles],access=.Write},
+            {resource=t[.Bokeh],access=.Write},
+        }
+        if !render.frame_node(renderer,{stage=.Blended,name="lens focus",uses=uses[:],
+                                       record=lens_focus_record,user=state}) {return false}
+    }
+    if !motion && !final {return true}
+    uses:[8]render.Render_Use
+    n:=copy(uses[:],[]render.Render_Use{{resource=.Image},{resource=.Image_Next,access=.Write}})
+    if motion {
+        n+=copy(uses[n:],[]render.Render_Use{
+            {resource=.Motion},{resource=.Opaque_Depth},
+            {resource=t[.Tiles],access=.Write},{resource=t[.Neighbors],access=.Write},
+        })
+    }
+    if bloom {
+        n+=copy(uses[n:],[]render.Render_Use{
+            {resource=t[.Bloom],access=.Write},{resource=t[.Blur],access=.Write},
+        })
+    }
+    return render.frame_node(renderer,{stage=.Post,name="lens",uses=uses[:n],record=lens_record,user=state})
 }
 
 // How a view looks through its lens: its camera's own, or the one of where it is.
@@ -193,8 +231,13 @@ view_lens :: proc(
     if e,has:=core.get(exposures,view.camera);view.camera!=core.NONE && has {exposure=e} else {exposure=render.view_volume_at(view_volumes,places,view.position).exposure}
     v.aperture,v.shutter=exposure.aperture,exposure.shutter
     l:=v.lens
-    v.used=l.depth_of_field || l.motion_blur && v.shutter>0 || final_used(l)
+    v.used=l.depth_of_field || motion_used(v) || final_used(l)
     return
+}
+
+@(private)
+motion_used :: proc "contextless" (v:View_Lens) -> bool {
+    return v.lens.motion_blur && v.shutter>0
 }
 
 @(private)
@@ -215,7 +258,7 @@ coc_infinity :: proc "contextless" (fov_y,sensor,aperture,focus:f32,height:u32) 
 }
 
 @(private)
-groups :: proc "contextless" (n:u32) -> u32 {return (n+7)/8}
+groups :: proc "contextless" (n:u32, side:u32=8) -> u32 {return (n+side-1)/side}
 
 @(private)
 sizes :: proc "contextless" (width,height:u32) -> [4]f32 {return {f32(width),f32(height),1/f32(width),1/f32(height)}}
@@ -230,7 +273,7 @@ lens_record :: proc(pass:^render.Pass,user:rawptr) {
     width,height:=pass.output_width,pass.output_height
     if width<2 || height<2 {return}
     params:=Gpu_Params{image=sizes(width,height)}
-    if l.motion_blur && v.shutter>0 && pass.delta_time>0 {
+    if motion_used(v) && pass.delta_time>0 {
         if !lens_motion(pass,state,&params,v.shutter/pass.delta_time) {return}
     }
     if final_used(l) {lens_final(pass,state,&params,l)}
@@ -358,7 +401,7 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
             w,h:=max(half_width>>u32(level),1),max(half_height>>u32(level),1)
             params.target=sizes(w,h)
             params.level={u32(level),0,0,0}
-            if !dispatch(pass,state.pipelines[.Bloom_Up],params,groups(w),groups(h)) {return}
+            if !dispatch(pass,state.pipelines[.Bloom_Up],params,groups(w,16),groups(h,16)) {return}
         }
     }
     distortion:=clamp(l.distortion,-0.5,0.5)
@@ -367,13 +410,10 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
     params.effects={clamp(l.bloom,0,1),f32(levels),clamp(l.vignette,0,1),distortion}
     params.optics={aberration,tan_half,f32(width)/f32(height),1/((1+max(distortion,0))*(1+aberration))}
     params.target=params.image
+    spread:=bloom.resource if levels>1 else chain.resource if levels==1 else render.Render_Resource.None
+    if render.pass_post_finish(pass,"lens_finish",spread,{params.effects,params.optics}) {return}
     render.pass_timestamp(pass,"lens")
-    // Without bloom the chains are not there: its slot reads the image, which the pass leaves alone.
-    switch {
-    case levels>1: render.pass_resource(pass,2,bloom.resource,mip=0)
-    case levels==1: render.pass_resource(pass,2,chain.resource,mip=0)
-    case: render.pass_resource(pass,2,.Image)
-    }
+    if levels>0 {render.pass_resource(pass,2,spread,mip=0)} else {render.pass_resource(pass,2,.Image)}
     render.pass_resource(pass,0,.Image)
     if !render.pass_resource(pass,1,.Image_Next) {return}
     dispatch(pass,state.pipelines[.Final],params,groups(width),groups(height))

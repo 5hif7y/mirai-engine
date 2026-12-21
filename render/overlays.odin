@@ -5,7 +5,7 @@ import "mirai:rhi"
 
 // Layers are camera effects on the opaque/masked base, before transparency
 // and TAA. Each one draws the clusters of its instance the cut of the view
-// takes, as the G-buffer did, without a second geometry or acceleration instance.
+// takes, as the visibility pass did, without a second geometry or acceleration instance.
 @(private)
 overlay_pipelines_list :: proc(r:^Renderer,list:^Pipeline_List) {
     for mode in asset.Overlay_Blend {
@@ -13,20 +13,20 @@ overlay_pipelines_list :: proc(r:^Renderer,list:^Pipeline_List) {
         switch mode {case .Alpha:blend=.Alpha;case .Additive:blend=.Additive;case .Multiply:blend=.Multiply}
         id:=overlay_pipeline_id(mode)
         descriptor:=rhi.Graphics_Pipeline_Desc{
-            vertex=&r.shader_codes[.Gbuffer_Vert],fragment=&r.shader_codes[.Overlay_Frag],
+            vertex=&r.shader_codes[.Cluster_Draw_Vert],fragment=&r.shader_codes[.Overlay_Frag],
             color_formats={0=.RGBA16_Float},color_count=1,blend={0=blend},
             depth_format=.D32_Float,depth_test=true,depth_write=false,depth_compare=.Equal,cull=.None,
             name="surface overlay",
         }
         if mode==.Multiply {
             descriptor.fragment=&r.shader_codes[.Overlay_Multiply_Frag]
-            pipeline_listed(list,{id=id,target=&r.pipelines[id],shaders={.Gbuffer_Vert,.Overlay_Multiply_Frag},required=true,graphics=true,desc=descriptor})
+            pipeline_listed(list,{id=id,target=&r.pipelines[id],shaders={.Cluster_Draw_Vert,.Overlay_Multiply_Frag},required=true,graphics=true,desc=descriptor})
             continue
         }
-        pipeline_listed(list,{id=id,target=pipeline_slot(r,id,.Software),shaders={.Gbuffer_Vert,.Overlay_Frag},rays=.Software,required=true,graphics=true,desc=descriptor})
+        pipeline_listed(list,{id=id,target=pipeline_slot(r,id,.Software),shaders={.Cluster_Draw_Vert,.Overlay_Frag},rays=.Software,required=true,graphics=true,desc=descriptor})
         descriptor.fragment=&r.shader_codes[.Overlay_Hw_Frag]
         descriptor.name="surface overlay hardware"
-        pipeline_listed(list,{id=id,target=pipeline_slot(r,id,.Hardware),shaders={.Gbuffer_Vert,.Overlay_Hw_Frag},rays=.Hardware,required=true,graphics=true,desc=descriptor})
+        pipeline_listed(list,{id=id,target=pipeline_slot(r,id,.Hardware),shaders={.Cluster_Draw_Vert,.Overlay_Hw_Frag},rays=.Hardware,required=true,graphics=true,desc=descriptor})
     }
 }
 @(private)
@@ -39,7 +39,7 @@ overlay_pass :: proc(p:^Pass) {
     s,t:=&r.scene,p.t
     if s.overlay_count==0 {return}
     rhi.cmd_timestamp(cmd,"overlays")
-    // The instances the view draws with a layer, an entry each: the clusters of the cut the G-buffer drew.
+    // The instances the view draws with a layer, an entry each: the clusters of the cut the visibility pass drew.
     entries:=make([dynamic]Cluster_Entry,0,s.overlay_count,context.temp_allocator)
     for &layers,index in s.overlays {
         if index>=int(instance_count) {break}

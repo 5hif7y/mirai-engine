@@ -949,7 +949,7 @@ camera_from_view :: proc "contextless" (view:core.View) -> render.Camera {
         position=view.position,forward=forward,up=up,
         fov_y=fov,near=view.near>0?view.near:0.1,far=max(view.far,0),
         projection=projection,height=view.height,shift=view.shift,custom=view.custom,clip_plane=view.clip_plane,layers=view.layers,own=view.own,fade=view.fade,own_hidden=view.own_hidden,slot=view.slot,focus=view.focus,
-        exposure=render_exposure(view.exposure),
+        exposure=render_exposure(view.exposure),cinematic=view.cinematic,
     }
 }
 

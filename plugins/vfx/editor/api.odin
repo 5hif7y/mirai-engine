@@ -148,7 +148,7 @@ Instance_Result :: struct {
     particle:base.Asset_Id,
     layer:u8 `mirai:"label=The layer it reads, 0 the primary"`,
     layers:u8 `mirai:"label=Of its effect, the primary one among them"`,
-    why:string `mirai:"label=The first link that keeps it from being seen (unresolved, invalid_program, hidden, culled, pool_full, missing_resource, zero_alive), or the pass that draws it (gbuffer, blend)"`,
+    why:string `mirai:"label=The first link that keeps it from being seen (unresolved, invalid_program, hidden, culled, pool_full, missing_resource, zero_alive), or the pass that draws it (opaque, blend)"`,
     space:string `mirai:"label=Where its particles move: local (with the entity) or world; their places here are in the world either way"`,
     values:effect.Particle_Info `mirai:"label=Of that layer of its effect with its own over them"`,
     overrides:serial.Json `mirai:"label=Its own values by their path: layers.N. names a layer, a parameter without it every layer that declares it"`,
@@ -573,7 +573,7 @@ particle_instance_write :: proc(s:^editor.Session,call:^api.Call,w:core.World_Re
         if at:=vfx.pool_slot_find(&sync.pool,id);at>=0 {
             slot:=&sync.pool.slots[at]
             facts.pooled=true
-            facts.gbuffer=info.render==.Mesh && !slot.desc.blended && !vfx.emitter_distorts(&slot.desc)
+            facts.opaque=info.render==.Mesh && !slot.desc.blended && !vfx.emitter_distorts(&slot.desc)
             r.mode,r.mode_reason=instance_layer_mode(&slot.desc)
             if slot.stateless {
                 samples,err:=make([]Gpu_Particle,min(slot.stateless_count,8),call.allocator)
@@ -694,7 +694,7 @@ Why_Facts :: struct {
     pooled:bool,     // the pool of its world holds it
     missing:bool,    // a resource it reads has no source
     alive:int,       // particles the GPU copied back; -1: none came back
-    gbuffer:bool,    // its opaque Mesh particles are drawn in the G-buffer
+    opaque:bool,    // its opaque Mesh particles are drawn in the opaque Lit pass
 }
 
 // The first link that keeps an emitter from being seen, or the pass that
@@ -709,7 +709,7 @@ instance_why :: proc(f:Why_Facts) -> string {
     case !f.pooled: return "pool_full"
     case f.missing: return "missing_resource"
     case f.alive==0: return "zero_alive"
-    case f.gbuffer: return "gbuffer"
+    case f.opaque: return "opaque"
     }
     return "blend"
 }

@@ -1,38 +1,47 @@
-// What the passes of glass share (glass_light.comp, glass.comp and
-// glass_inside.comp): the layer they light and, but in glass_light.comp
-// (GLASS_LIGHT), the scene behind it and where the view that leaves a solid
-// meets it on screen.
+// Shared peel, point lighting and scene inputs for glass.
 #ifndef MIRAI_GLASS_PASS_SLANG
 #define MIRAI_GLASS_PASS_SLANG
-#define MIRAI_GBUFFER_LAYERS_HELD
 #include "glass.slang"
 #include "gbuffer.slang"
+#include "display.slang"
 #include <extension_hooks.slang>
 #include "depth.slang"
 #include "media_grid.slang"
 #include "solid_cuts.slang"
 
+[[vk::binding(SLOT_LAYERS, 0)]] [[vk::image_format("unknown")]]
+Texture2D<uint4> glass_layer_values : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
+// Only the unlit bit survives when the pass skips material layers.
+Material_Layers glass_layers_at(int2 p, uint bits) {
+    bits = material_layers_allowed(bits);
+    Material_Layers l = material_layers_none();
+    l.bits = bits & MATERIAL_LAYER_UNLIT;
+    if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
+        l = gbuffer_layers_unpack(glass_layer_values.Load(int3(p, 0)), bits);
+    }
+    return l;
+}
+
 // light_budget: lights of a point of the layer (glass_points.comp);
-// max_distance: the farthest the view goes; snapshot: 1 copies the scene,
+// snapshot: 0 integrates the path from the eye, 1 copies the scene,
 // 2 integrates the background in place, 3 preserves it before wet effects.
 // medium: the instance plus one of the solid the camera
-// may be in, 0 none, and medium_row the row of its material. deeper: a
-// further peeled layer can bound the path behind the current one.
+// may be in, 0 none, and medium_row the row of its material.
 struct Params_Block {
-    uint light_budget; uint layered; float max_distance; uint snapshot;
-    uint medium; uint deeper; uint medium_row; float medium_top;
+    uint light_budget; uint points; float max_distance; uint snapshot;
+    uint medium; uint layers; uint medium_row; float medium_top;
     uint layer; uint copy_word; uint copy_levels; uint wet_blend;
     Solid_Cuts cuts;
     Media_Grid media;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);   // rgb base color, a metallic
-[[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);   // encoded as the normal target of the G-buffer
-[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> layer_emission : register(MIRAI_REGISTER(t, SLOT_PASS2), space0); // rgb emission, a alpha
-[[vk::binding(SLOT_PASS3, 0)]] Texture2D<uint2> layer_ids : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);     // material row, instance
+[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba32ui")]]
+Texture2D<uint4> layer_surface : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
+// RG32 or, with emission, RGBA32 (render.transient_format): missing words read (0, 1).
+[[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("unknown")]]
+Texture2D<uint4> layer_meta : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> layer_specular : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // rgb F0, a F90
 [[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] [[vk::image_format("rg8")]] RWTexture2D<float2> composition : register(MIRAI_REGISTER(u, SLOT_DIRECT_BLOCKERS), space0);
 
 // Red follows all coverage back to front. Only the nearest sheet can
@@ -43,44 +52,36 @@ void glass_coverage(int2 p, float covered, bool sheet = false) {
     composition[p] = float2(total, sheet && params.layer == 0u ? weight : 0.0);
 }
 
-// Whether glass_light.comp composes the layer over what is behind it at a
-// pixel of a surface of material m: one that lets nothing through, outside a
-// medium; glass.comp composes the others.
-bool glass_composed_here(Material m) { return !(m.transmission > 0.0) && params.medium == 0u; }
+uint glass_bits(uint4 surface) { return surface.w >> 20u; }
+float glass_roughness(uint4 surface) { return float(surface.w & 1023u) / 1023.0; }
+float3 glass_normal(int2 p) { return unpack_normal(layer_surface.Load(int3(p, 0)).z); }
 
-// The surface of the layer at a pixel.
-Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, float4 emission) {
+Glass glass_of(int2 p, float2 uv, float depth, uint4 surface, uint4 meta) {
+    float4 albedo = unpack_rgba8(surface.x);
+    float4 specular = unpack_rgba8(surface.y);
     Glass g;
     g.position = position_from_depth(uv, depth);
-    g.normal = gbuffer_normal_unpack(normal);
+    g.normal = unpack_normal(surface.z);
     g.view = -view_direction(uv);
-    g.base_color = albedo.rgb;
-    g.alpha = emission.a;
+    g.base_color = srgb_to_linear(albedo.rgb);
+    g.alpha = float((surface.w >> 10u) & 1023u) / 1023.0;
     g.metallic = albedo.a;
-    g.roughness = normal.z;
-    g.emission = emission.rgb;
+    g.roughness = glass_roughness(surface);
+    g.emission = float3(half_value(meta.z & 0xffffu), half_value(meta.z >> 16u),
+                        half_value(meta.w >> 16u));
     g.occlusion = 1.0;
-    float4 specular = layer_specular.Load(int3(p, 0));
-    g.f0 = specular.rgb;
+    g.f0 = srgb_to_linear(specular.rgb);
     g.f90 = specular.a;
-    // The layers target of the layer is bound in place of the G-buffer's.
-    g.layers = gbuffer_layers(p, gbuffer_bits_unpack(normal));
+    g.layers = glass_layers_at(p, glass_bits(surface));
     return g;
 }
 
-#ifdef GLASS_LIGHT
 // The points of the light of a layer around it (glass_points.comp): one for
 // each 2x2 pixels, at the first of them in this order the layer lights.
 int2 glass_points_size() { return (int2(frame.resolution) + 1) / 2; }
 int2 glass_point_pixel(uint i) { return int2(int(i & 1u), int(i >> 1u)); }
-// Where the layer has a surface glass_light.comp lights: the back faces of the
-// solid the camera is in are lit by glass_leave.
-bool glass_lit_at(int2 p, out float depth) {
-    depth = layer_depth.Load(int3(p, 0)).r;
-    return depth > 0.0 && (gbuffer_bits_unpack(layer_normal.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) == 0u;
-}
 // What a point holds its light over, as the opaque points do theirs
-// (filter_light of direct_filter.comp), and what it lets through diffusely.
+// (vis_direct in vis_light.slang), and what it lets through diffusely.
 float3 glass_point_reflectance(Shading s) { return max(s.diffuse + specular_albedo(s) + s.transmit, float3(0.02)); }
 
 // The light of the probe volume at a point (glass_points.comp) for the pixels
@@ -115,9 +116,14 @@ float3 glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular,
     light.coat_radiance = float3(0.0);
     return indirect_compose(s, light);
 }
-#else
+
+#ifndef GLASS_POINTS
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> scene : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);          // everything behind the layer, lit
+#ifdef GLASS_LIGHT
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> wet_effect : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+#else
 [[vk::binding(SLOT_PASS6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> wet_effect : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+#endif
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);        // the opaque scene
 
 [[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);
@@ -132,7 +138,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
     float top = params.medium_top;
     float start = stretch * from;
     bool opaque = !(to > 0.0);
-    float raw = opaque ? g_depth.Load(int3(p, 0)).r : 0.0;
+    float raw = opaque ? opaque_depth_at(g_depth, p) : 0.0;
     bool empty = opaque && depth_empty(raw);
     if (opaque) to = empty ? frame.camera_forward.w : depth_distance(raw);
     float far = to * stretch;
@@ -182,7 +188,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
 static const float SCATTER_SPREAD = 0.6;
 
 float opaque_depth(float2 uv) {
-    float depth = g_depth.SampleLevel(point_sampler, screen_uv(uv), 0.0).r;
+    float depth = opaque_depth_uv(g_depth, uv);
     return depth_empty(depth) ? frame.camera_forward.w : depth_distance(depth);
 }
 
@@ -231,12 +237,12 @@ float4 refracted_sample(float2 uv, float depth, uint sheet, float3 exit, float3 
         int2 side = int2(i & 1, i >> 1);
         int2 p = clamp(base + side, int2(0), int2(frame.resolution) - 1);
         int3 tap = int3(p, 0);
-        float raw = g_depth.Load(tap).r;
+        float raw = opaque_depth_at(g_depth, p);
         float behind = depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
         if (sheet != 0u) {
             // Each tap has its own surface depth, including on steep slopes.
             float layer = layer_depth.Load(tap).r;
-            if (!(layer > 0.0) || layer_ids.Load(tap).y + 1u != sheet || behind < layer) continue;
+            if (!(layer > 0.0) || layer_meta.Load(tap).y + 1u != sheet || behind < layer) continue;
         } else {
             float3 hit = position_from_depth((float2(p) + 0.5) * frame.inv_resolution, behind) - exit;
             if (behind < depth || dot(hit, direction) <= 0.0 || hit.y * direction.y < 0.0) continue;
@@ -307,14 +313,11 @@ float3 sheet_filtered(Material m, float roughness, float2 at, float behind, floa
 // again as far aside as that lies: a drop-off moves as much on both sides of
 // its edge, by its own depth, and a pixel over nothing (the far plane) moves
 // onto the ground beside it no farther than that ground lies.
-Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, bool integrated) {
+Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, float3 sharp, float4 effect) {
     Sheet_Seen seen;
     float behind = opaque_depth(uv);
     seen.travelled = length(position_from_depth(uv, behind) - g.position);
-    int2 pixel = int2(uv * frame.resolution);
-    float3 sharp = scene.Load(int3(pixel, 0)).rgb;
-    float4 effect = 0.0;
-    if (integrated) effect = wet_effect[pixel];
+    bool integrated = params.wet_blend != 0u;
     float ior = m.ior;
     float3 flat = abs(g.normal.y) > 0.3 ? float3(0.0, g.normal.y >= 0.0 ? 1.0 : -1.0, 0.0) : g.normal;
     float3 bent = refract(-g.view, g.normal, 1.0 / ior);

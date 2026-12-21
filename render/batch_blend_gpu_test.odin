@@ -79,7 +79,7 @@ the_instances_of_a_blended_batch_are_drawn_with_the_blends :: proc(t: ^testing.T
 
 // The Surface program of the material of a batch reads the four numbers the
 // game gives each of its instances (Mirai_Surface_Context.custom), in the
-// G-buffer and in the forward pass of the blends; an instance of the scene
+// visibility pass and in the forward pass of the blends; an instance of the scene
 // with the same material reads zeros.
 @(test)
 the_surface_program_of_a_batch_reads_the_custom_numbers_of_each_instance :: proc(t: ^testing.T) {

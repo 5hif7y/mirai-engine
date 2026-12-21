@@ -31,7 +31,7 @@ ByteAddressBuffer particle_data : register(MIRAI_REGISTER(t, SLOT_PASS9), space0
 // fog weighs them (fog_rays).
 float particle_lamps_through(Shading s) {
     bool changed = false;
-    float4 taken = medium_lamps(s, PARTICLE_LAMPS_BUDGET, 0u, changed);
+    float4 taken = medium_lamps<false>(s, PARTICLE_LAMPS_BUDGET, 0u, changed);
     return taken.a > 0.0 ? saturate(luminance(taken.rgb) / taken.a) : 1.0;
 }
 

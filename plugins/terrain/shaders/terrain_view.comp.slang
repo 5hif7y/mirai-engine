@@ -4,13 +4,13 @@
 // image: the overlays OVERLAY_CONTOURS and OVERLAY_SLOPE of Terrain3D
 // (src/shaders/overlays.glsl). They read the normal of the geometry, found
 // from the depth of the pixel and of its neighbours: the shading normal of
-// the G-buffer carries the normal maps of the materials, and stands in for it
+// the visibility pass carries the normal maps of the materials, and stands in for it
 // only where no neighbour is of the same surface. Terrain3D tints the albedo
 // before the light; here the slope tints the lit image, which is the same
 // for a diffuse surface, and the lines are drawn in their own color.
 #include "scene.slang"
-#define GBUFFER_NORMAL SLOT_PASS2
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS2
+#include "screen_normal.slang"
 #include "pixel.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -59,7 +59,7 @@ bool neighbour_step(int2 p, float depth, Pixel at, int2 axis, out float3 offset)
     for (int side = -1; side <= 1; side += 2) {
         int2 q = p + axis * side;
         if (any(q < int2(0)) || any(q >= int2(frame.resolution))) continue;
-        float d = linear_depth.Load(int3(q, 0)).r;
+        float d = opaque_depth_at(linear_depth, q);
         if (depth_empty(d) || !depth_same_side(d, depth) || pixel_view(q) != pixel_view(p)) continue;
         float gap = abs(depth_distance(d) - depth_distance(depth));
         if (gap >= nearest) continue;
@@ -107,7 +107,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // (Narkowicz), close to how Lit shows it.
     float3 x = image[p].rgb * frame.exposure;
     float3 color = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-    float depth = linear_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(linear_depth, p);
     if (depth_empty(depth) || params.mode == TERRAIN_VIEW_EXPOSED) {
         image[p] = float4(color, 1.0);
         return;
@@ -119,7 +119,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // The slope reads the smooth normal the surface is shaded with, as
     // Terrain3D reads that of its vertices; the contours know a flat surface
     // from its own triangle.
-    float3 shaded = gbuffer_normal(p);
+    float3 shaded = screen_normal(p);
     float3 normal = shaded;
     float3 face = cross(dy, dx);
     if (across && down && dot(face, face) > 1e-20) {

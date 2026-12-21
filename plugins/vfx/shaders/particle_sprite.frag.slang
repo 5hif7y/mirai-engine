@@ -73,10 +73,10 @@ Stage_Output main(Particle_Varyings input) {
     // A mesh blends as the alpha mode of its material says.
     bool additive = mesh ? m.alpha_mode == ALPHA_ADDITIVE : (flags & PARTICLE_FLAG_ADDITIVE) != 0u;
     bool multiply = !mesh && (flags & FLAG_MULTIPLY) != 0u;
-    float scene = g_depth.Load(int3(pixel, 0)).r;
+    float scene = opaque_depth_at(g_depth, pixel);
     float3 base_color, emission;
     float alpha, metallic = m.metallic, roughness = m.roughness;
-    // The color of a mesh tints it as it tints the mesh in the G-buffer.
+    // The color of a mesh tints it as it tints the mesh in the opaque pass.
     float4 tint = input.color * float4(material_vertex_tint(m, input.vertex_color.rgb), 1.0);
     Material_Sample values;
     float3 eye = to_eye(input.world);

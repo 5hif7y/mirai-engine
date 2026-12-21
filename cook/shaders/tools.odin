@@ -205,7 +205,7 @@ tool_run :: proc(runner:^Runner,command:[]string,allocator:=context.allocator,me
     run_unlist(runner,process.pid)
     state,wait_error:=subprocess.wait(&process)
     ok=wait_error==nil && state.exited && state.exit_code==0
-    run_cpu(runner,memory,state.user_time+state.system_time)
+    run_cpu(runner,memory,process.cpu)
     run_end(process.pid,memory,ok,process.peak)
     subprocess.release(&process)
     return string(lf_bytes(collected[:])),ok

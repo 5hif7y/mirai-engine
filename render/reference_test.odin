@@ -27,9 +27,9 @@ GI_REFERENCE_BOUNCES :: u32(32)
 REFERENCE_LIGHTS_GROUP :: u32(64)
 
 @(private = "file", rodata)
-REFERENCE_LIGHTS_USES := [?]Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Albedo, .Read, false}, {.Direct, .Write, false}}
+REFERENCE_LIGHTS_USES := [?]Render_Use{{.Ray_Scene, .Read, false}, {.Opaque_Depth, .Read, false}, {.Direct, .Write, false}}
 @(private = "file", rodata)
-REFERENCE_GI_USES := [?]Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Gi, .Write, false}}
+REFERENCE_GI_USES := [?]Render_Use{{.Ray_Scene, .Read, false}, {.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Gi, .Write, false}}
 
 // The pipeline of Full with the references of which in place of its stages.
 reference_pipeline :: proc(r: ^Renderer, which: Reference_Set, gi: ^Reference_Gi) -> Render_Pipeline_Handle {
@@ -64,14 +64,16 @@ reference_lights_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	r, cmd, t := p.r, p.cmd, p.t
 	pipeline := stage_pipeline(r, {stage = .Custom, shader = "reference_lights", name = "reference lights"})
 	if pipeline == 0 {return}
-	Params :: struct {sun_radius: f32, pad0, pad1, pad2: u32}
-	params := Params{sun_radius = r.settings.sun_radius}
+	Params :: struct {sun_radius: f32, quiet, decals, pad: u32}
+	params := Params{sun_radius = r.settings.sun_radius, quiet = 1, decals = decal_count(p, 0)}
 	rhi.cmd_bind_pipeline(cmd, pipeline)
 	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, r.scene.visible_buffer))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, r.scene.visible_moved))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.opaque_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals else r.dummy_decals)
 	rhi.cmd_dispatch(cmd, groups(t.width * t.height, REFERENCE_LIGHTS_GROUP))
 }
 
@@ -90,7 +92,7 @@ reference_gi_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	rhi.cmd_bind_pipeline(cmd, pipeline)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, p.gi)
 	points_bind(p)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))

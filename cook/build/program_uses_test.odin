@@ -1,5 +1,6 @@
 package build
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -19,7 +20,8 @@ uses_write :: proc(t:^testing.T,parts:..string,text:="") {
 // A material draws its program by its alpha mode, the material of an overlay
 // of another as an overlay, an entity of a scene the materials it gives
 // overlays and those its values make blended or opaque, and an asset of a kind whose plugin declares
-// program_uses so the program of the material it depends on. A transmissive
+// program_uses so the program of the material it depends on, as a mesh only
+// where it names one or draws the cube of one that names none. A transmissive
 // material draws glass, without a program too; a decal, decals.
 @(test)
 program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
@@ -36,6 +38,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     base.text_set(plugin.asset_kinds[0].kind[:],"SPRK")
     plugin.asset_kinds[0].version=1
     base.text_set(plugin.asset_kinds[0].program_uses[0][:],"particle_sprite")
+    base.text_set(plugin.asset_kinds[0].program_uses[1][:],"mesh")
     uses_write(t,root,"plugins","glow",project.PLUGIN_FILE,text=project.plugin_text(&plugin,context.temp_allocator))
 
     types:asset.Types
@@ -98,16 +101,29 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     level:=project.path(assets,"level.scene",allocator=context.temp_allocator)
     uses_write(t,level,text="")
     testing.expect_value(t,asset.scene_save(&scene,level),asset.Error.None)
-    Spark :: struct {material:base.Asset_Id}
-    doc:asset.Document
-    asset.document_init(&doc,asset.Fourcc(u32('S')|u32('P')<<8|u32('R')<<16|u32('K')<<24),{1,6},context.temp_allocator)
-    doc.kind_version=1
-    spark:=Spark{EMBER}
-    _,put:=asset.document_put_row(&doc,&types,"spark",&spark)
-    testing.expect_value(t,put,asset.Error.None)
-    fire:=project.path(root,"plugins/glow/assets/fire.spark",allocator=context.temp_allocator)
-    uses_write(t,fire,text="")
-    testing.expect_value(t,asset.document_save(&doc,fire),asset.Error.None)
+    Spark_Render :: enum u32 {Billboard,Ribbon,Mesh}
+    Spark :: struct {material,mesh:base.Asset_Id,render:Spark_Render}
+    ROCK :: base.Asset_Id{1,14}
+    material(t,&types,project.path(assets,"shard.mat",allocator=context.temp_allocator),{1,11},"Shard",.Opaque)
+    material(t,&types,project.path(assets,"cube.mat",allocator=context.temp_allocator),{1,12},"Cube",.Opaque)
+    material(t,&types,project.path(assets,"vein.mat",allocator=context.temp_allocator),{1,13},"Vein",.Opaque)
+    save :: proc(t:^testing.T,types:^asset.Types,path,kind,table:string,id:base.Asset_Id,row:^$T) {
+        doc:asset.Document
+        asset.document_init(&doc,asset.Fourcc(u32(kind[0])|u32(kind[1])<<8|u32(kind[2])<<16|u32(kind[3])<<24),id,context.temp_allocator)
+        doc.kind_version=1
+        _,put:=asset.document_put_row(&doc,types,table,row)
+        testing.expect_value(t,put,asset.Error.None)
+        uses_write(t,path,text="")
+        testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None)
+    }
+    // Only what the asset names matters of a mesh: here, the material of its vein.
+    rock:=Spark{material={1,13}}
+    save(t,&types,project.path(assets,"rock.mesh",allocator=context.temp_allocator),"MESH","mesh",ROCK,&rock)
+    for spark,i in ([]Spark{{material=EMBER,render=.Ribbon},{material={1,11},mesh=ROCK},{material={1,12},render=.Mesh}}) {
+        spark:=spark
+        file:=project.path(root,"plugins/glow/assets",fmt.tprintf("fire%d.spark",i),allocator=context.temp_allocator)
+        save(t,&types,file,"SPRK","spark",{2,u64(i+1)},&spark)
+    }
 
     p,error:=project.open(root,"")
     defer project.close(&p)
@@ -116,7 +132,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
     testing.expect(t,!layered,"no material draws layers")
-    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque,.Glass}},{"Tile",{.Opaque,.Glass}}}
+    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Cube",{.Opaque,.Particle_Sprite,.Mesh}},{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Shard",{.Opaque,.Particle_Sprite,.Mesh}},{"Stone",{.Opaque,.Glass}},{"Tile",{.Opaque,.Glass}},{"Vein",{.Opaque,.Particle_Sprite,.Mesh}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}

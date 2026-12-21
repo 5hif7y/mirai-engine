@@ -89,26 +89,39 @@ bool fade_pixel_left(uint2 pixel, float fade) {
 #endif
 [[vk::binding(SLOT_IRRADIANCE, 0)]] Texture2D<float4> irradiance_atlas : register(MIRAI_REGISTER(t, SLOT_IRRADIANCE), space0);
 [[vk::binding(SLOT_DISTANCE, 0)]] Texture2D<float4> distance_atlas : register(MIRAI_REGISTER(t, SLOT_DISTANCE), space0);
-[[vk::binding(SLOT_SURFACE, 0)]] Texture2D<float4> surface_specular : register(MIRAI_REGISTER(t, SLOT_SURFACE), space0);
 // The views target of the view while it has nested views (FRAME_FLAG_NESTED):
 // 1 + the nested view of each pixel, 0 for the view itself (pixel_view).
 [[vk::binding(SLOT_VIEWS, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> pixel_views : register(MIRAI_REGISTER(t, SLOT_VIEWS), space0);
-
-// F0 and the encoded F90 of a G-buffer pixel. Most scenes hold only the
-// default dielectric, whose reflectance its albedo (a = metallic) gives by
-// itself; the G-buffer keeps what each pixel evaluated (`stored`) while some
-// surface departs from it: specular maps and factors, another IOR, a program.
-float4 pixel_reflectance(int2 p, float4 albedo, bool stored) {
-    if (stored) return surface_specular.Load(int3(p, 0));
-    return float4(specular_f0(albedo.rgb, albedo.a), 1.0);
-}
 
 // ---------------------------------------------------------------- the view
 // The ray of the pixel at uv, for any projection: where it is at linear depth
 // 0, and what a unit of linear depth moves a point along it (not a unit vector).
 float3 view_origin(float2 uv) { return frame.eye_origin.xyz + frame.eye_du.xyz * uv.x + frame.eye_dv.xyz * uv.y; }
 float3 view_ray(float2 uv) { return frame.ray_origin.xyz + frame.ray_du.xyz * uv.x + frame.ray_dv.xyz * uv.y; }
-// A point of the view itself from its linear depth (G-buffer R32F), and the
+// Opaque_Depth is reversed hardware Z. In a masked opening the copy holds
+// the negative Z of the nested camera, whose projection is the same.
+// For perspective and orthographic cameras z = (P23 - d P22) / (P33 - d P32).
+// Only an oblique custom projection also needs the position on the screen.
+float opaque_depth_linear(float raw, int2 p) {
+    if (raw == 0.0) return 0.0;
+    float z = abs(raw);
+    float distance;
+    if (frame.proj[2][0] != 0.0 || frame.proj[2][1] != 0.0) {
+        float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
+        float4 eye = mul(frame.inv_view_proj, float4(uv * float2(2, -2) + float2(-1, 1), z, 1));
+        distance = dot(eye.xyz, frame.camera_forward.xyz) / eye.w;
+    } else {
+        distance = (frame.proj[2][3] - z * frame.proj[3][3]) / (frame.proj[2][2] - z * frame.proj[3][2]);
+    }
+    return raw < 0.0 ? -distance : distance;
+}
+float opaque_depth_at(Texture2D<float4> source, int2 p) {
+    return opaque_depth_linear(source.Load(int3(p, 0)).r, p);
+}
+float opaque_depth_uv(Texture2D<float4> source, float2 uv) {
+    return opaque_depth_at(source, clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1));
+}
+// A point of the view itself from its linear depth, and the
 // direction the eye sees it in. For a pixel that may be of a nested view, pixel_at.
 float3 position_from_depth(float2 uv, float linear_depth) { return view_origin(uv) + view_ray(uv) * linear_depth; }
 float3 view_direction(float2 uv) { return normalize(view_ray(uv)); }
@@ -186,7 +199,7 @@ float2 project_uv(float3 world) {
     return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 }
 
-// A pixel of the G-buffer in the world: where it is, the direction the eye
+// A pixel of the visibility pass in the world: where it is, the direction the eye
 // that drew it sees it in and how far from that eye. pixel_at
 // (pixel.slang) finds it.
 struct Pixel {
@@ -435,7 +448,7 @@ uint vertex_program_slot(uint program) {
 // that moves the vertices of an instance an index names: of a batch alone,
 // whose program is ready in the frame; 0: none. The stage of that program
 // places them (raster_vertices__<program>, which raster_programs.comp hands
-// its entries, and vis_resolve.frag with MIRAI_PROGRAM_VERTEX); those of the
+// its entries, and vis_surface.slang with MIRAI_PROGRAM_VERTEX); those of the
 // engine leave them to it. A posed instance of the scene moves by its pose
 // (render/displace.odin).
 uint batch_program_slot(uint index, uint row) {
@@ -656,21 +669,21 @@ Material material_row(uint row, uint block) {
 // The parameters of a row as an instance block shows it that the function
 // vertex of the program of the stage read last (program_parameters_hold),
 // and that row and block: the surface of that row at a point of that
-// instance takes them again without a load (vis_resolve.frag).
+// instance takes them again without a load (vis_surface.slang).
 #define PROGRAM_PARAMETERS_HELD
 static float4 program_parameters[16];
 static uint2 program_parameters_of = uint2(INVALID, INVALID);
 #endif
 // The parameters the program of a row reads at a point of an instance: those
 // of the row, or the instance's own of it.
-void material_parameters(uint row, uint block, out float4 parameters[16]) {
+void material_parameters(uint row, uint block, out float4 parameters[16], uint given = INVALID) {
 #ifdef PROGRAM_PARAMETERS_HELD
     if (all(program_parameters_of == uint2(row, block))) {
         parameters = program_parameters;
         return;
     }
 #endif
-    uint at = material_given(block, row);
+    uint at = given != INVALID ? given : material_given(block, row);
     if (at == 0u) parameters = materials[row].custom_params;
     else parameters = material_words<float4[16], PROGRAM_PARAMETER_BYTES / 4>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
 }
@@ -689,7 +702,7 @@ void program_parameters_hold(uint row, uint block) {
 #endif
 
 // While true, samples record nothing: a pixel of a quad that evaluates its
-// material for the derivatives of another (vis_resolve.frag).
+// material for the derivatives of another (vis_surface.slang).
 static bool texture_feedback_quiet = false;
 // Whether this is a helper of a quad of a fragment stage, which runs only for
 // the derivatives of the others: what it does to memory is dropped.
@@ -726,7 +739,8 @@ void texture_feedback(uint texture_index, float level) {
         if (first != entry) continue;
         uint least = WaveActiveMin(code);
         uint at = TEXTURE_FEEDBACK_FIRST + entry;
-        if (WaveIsFirstLane() && least < texture_feedback_words[at]) InterlockedMin(texture_feedback_words[at], least);
+        // Other waves and concurrent material dispatches can update this same entry.
+        if (WaveIsFirstLane()) InterlockedMin(texture_feedback_words[at], least);
         return;
     }
 #endif
@@ -740,16 +754,10 @@ float4 material_texel_at(uint texture_index, float2 uv, float lod) {
     return material_textures[mirai_nonuniform(texture_index)].SampleLevel(material_sampler, uv, lod + 0.5 * log2(size.x * size.y));
 }
 #ifdef MATERIAL_GRADIENTS
-// A surface resolved from the visibility target (vis_resolve.frag) is a
-// triangle rebuilt at a pixel: the exact screen gradients of its inputs are
-// set before its material runs, per uv set (xy along x, zw along y), and of
-// its place and its interpolated normal (along x, then along y). steady:
-// along each axis, the neighbor of the quad continues its surface, so a
-// difference across the quad is a derivative there.
+// Screen gradients reconstructed on one triangle, along x then y.
 static float4 material_uv_gradients[2];
 static float3 material_world_gradients[2];
 static float3 material_normal_gradients[2];
-static bool2 material_steady;
 #endif
 // That a sample of a rasterized surface reads where uv changes by dx and dy
 // (uv units) along the pixel: the level anisotropic filtering reads, over the
@@ -766,10 +774,14 @@ void material_texel_feedback(uint texture_index, float2 dx, float2 dy, float lod
     if (longer > 0.0) texture_feedback(texture_index, log2(max(min(across, down), longer / MATERIAL_ANISOTROPY)) + lod - log2(size.x));
 #endif
 }
-// Rasterized surfaces (MATERIAL_RASTER, fragment shaders only) filter with the
-// screen-space derivatives of uv, and `lod` is a bias.
+// Raster lod biases the footprint. A ray supplies the level itself.
 float4 material_texel(uint texture_index, float2 uv, float lod) {
-#ifdef MATERIAL_RASTER
+#ifdef MIRAI_INDEPENDENT_PIXELS
+    float4 g = material_plain_gradients(material_uv_gradients[0],
+                                       material_world_gradients[0], material_world_gradients[1]);
+    g *= exp2(lod);
+    return mirai_sample_texture_grad(texture_index, uv, g.xy, g.zw);
+#elif defined(MATERIAL_RASTER)
     material_texel_feedback(texture_index, ddx(uv), ddy(uv), lod);
     return material_textures[mirai_nonuniform(texture_index)].SampleBias(material_sampler, uv, lod);
 #else
@@ -887,16 +899,7 @@ float4 mirai_sample_texture_level(uint index, float2 uv, float level) {
 }
 float4 mirai_sample_texture_grad(uint index, float2 uv, float2 dx, float2 dy) {
     if (!material_has(index)) return float4(1);
-#ifdef MIRAI_TEXTURE_FEEDBACK
-    // As material_texel: the level anisotropic filtering reads of these gradients.
-    if (texture_feedback_on()) {
-        float2 size = float2(texture_size(material_textures[mirai_nonuniform(index)], 0));
-        float2 across2 = abs(dx * size), down2 = abs(dy * size);
-        float across = max(across2.x, across2.y), down = max(down2.x, down2.y);
-        float longer = max(across, down);
-        if (longer > 0.0) texture_feedback(index, log2(max(min(across, down), longer / MATERIAL_ANISOTROPY)) - log2(size.x));
-    }
-#endif
+    material_texel_feedback(index, dx, dy, 0.0);
     return material_textures[mirai_nonuniform(index)].SampleGrad(material_sampler, uv, dx, dy);
 }
 // A uv set at a point with its derivatives: of the triangle where the
@@ -997,17 +1000,12 @@ uint mask_uv_set(uint row) { return materials[row].map_transforms[MATERIAL_MAP_M
 
 // The layers a pass shades of those a material holds: all of them, the
 // unlit bit alone in a pass that only sees surfaces without layers
-// (MIRAI_MATERIAL_NO_LAYERS: true, or a constant of the stage), or with it a
-// thin diffuse transmission in one that sees no other (MIRAI_MATERIAL_THIN_LAYERS).
+// (MIRAI_MATERIAL_NO_LAYERS).
 uint material_layers_allowed(uint layers) {
 #ifdef MIRAI_MATERIAL_NO_LAYERS
     if (MIRAI_MATERIAL_NO_LAYERS) return layers & MATERIAL_LAYER_UNLIT;
 #endif
-#ifdef MIRAI_MATERIAL_THIN_LAYERS
-    return layers & (MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION);
-#else
     return layers;
-#endif
 }
 // A subsurface takes the place of a diffuse transmission, as a solid that of
 // a thin surface; neither is held with a weight of 0.
@@ -1018,10 +1016,10 @@ void material_layers_settle(inout Material_Layers l) {
     l.diffuse_transmission = 0.0;
 }
 // Whether a material reads the tangent of its surface: by its normal map, the
-// normal map of its coat, an anisotropic lobe or a program.
+// normal map of its coat, or an anisotropic lobe. Programs declare their own reads.
 bool material_tangents(Material m) {
     uint layers = material_layers_allowed(m.layers);
-    return m.program_id != 0u || material_has(m.textures[MATERIAL_MAP_NORMAL]) || (layers & MATERIAL_LAYER_ANISOTROPY) != 0u
+    return material_has(m.textures[MATERIAL_MAP_NORMAL]) || (layers & MATERIAL_LAYER_ANISOTROPY) != 0u
         || ((layers & MATERIAL_LAYER_COAT) != 0u && material_has(m.textures[MATERIAL_MAP_COAT_NORMAL]));
 }
 // The layers a material holds at a point (MATERIAL_LAYER_* of its row): the
@@ -1330,7 +1328,7 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
 }
 // The program of a material at a point; false without one, or in a stage that
 // runs none (it includes the empty surface_programs.slang).
-bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal) {
+bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal, uint given = INVALID) {
     values = (Material_Sample)0;
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
 #ifndef MATERIAL_GRADIENTS
@@ -1339,7 +1337,7 @@ bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
     float4 parameters[16];
-    material_parameters(m.row, ctx.material_values, parameters);
+    material_parameters(m.row, ctx.material_values, parameters, given);
     if (!mirai_evaluate_program(m.program_id, parameters, ctx, result)) return false;
     material_program_apply(m, result, tint, added_emission, values, normal);
     return true;
@@ -1383,12 +1381,12 @@ Material_Sample material_sample_finish(Material_Sample values, Material m, Mirai
     values.emission_relative = m.emission_mode == EMISSION_RELATIVE;
     return values;
 }
-Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal) {
+Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal, uint given = INVALID) {
     Material_Sample values;
 #if defined(MATERIAL_GRADIENTS) && defined(MIRAI_HAS_SURFACE_PROGRAM)
     // Program depth already selected this program, even for the triangles helpers
     // borrow. Only mirai_surface_standard needs the rest of the row's maps.
-    material_program(m, ctx, tint, added_emission, values, normal);
+    material_program(m, ctx, tint, added_emission, values, normal, given);
 #else
     if (!material_program(m, ctx, tint, added_emission, values, normal)) values = material_evaluate(m, ctx, tint, added_emission);
 #endif
@@ -1442,7 +1440,7 @@ float material_alpha(Material m, Mirai_Surface_Context ctx, float3 tint, float3 
 }
 
 // Whether a point of a material with this alpha is there at all, for the
-// G-buffer and for rays: a masked one has holes and a blended one lets both
+// visibility pass and for rays: a masked one has holes and a blended one lets both
 // through (it is drawn on its own, and casts no shadow).
 bool material_covers(Material m, float alpha) {
     uint mode = m.alpha_mode;
@@ -1975,8 +1973,8 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
         float trilinear = tri.x * tri.y * tri.z;
         if (!probe_holds(probe, cell)) {
-#if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_LIGHT)
-            // Blends and glass layers have no depth in ddgi_mark. Keep the sky
+#if defined(MIRAI_FORWARD_GRID) || defined(GLASS_LIGHT)
+            // Forward and glass surfaces have no depth in ddgi_mark. Keep the sky
             // for the weight still waiting for its first trace, never for a
             // buried probe.
             if (any(probe.cell.xyz != cell) || (probe.cell.w & PROBE_BURIED) == 0) pending += trilinear;
@@ -2115,6 +2113,24 @@ float probe_volume_beyond(float3 position) {
     float3 from_center = half - abs(position - probe_center(first)) / spacing - 1.5;
     float3 left = select(half >= 1.5 + 2.0 * band, from_center, inside);
     return saturate(1.0 - min(left.x, min(left.y, left.z)) / band);
+}
+
+// Whether a box of what changed since the frame before (frame.moved) reaches
+// into the cone from o along `axis` (unit), `far` metres long and `spread`
+// wider over each metre: what any shadow ray inside it may have met of it, at
+// one test a box for all of them (occluder_changed).
+bool occluder_changed_in_cone(float3 o, float3 axis, float far, float spread) {
+    uint count = frame.moved.x;
+    for (uint i = 0u; i < count; i++) {
+        float3 low = frame.moved_boxes[2u * i].xyz;
+        float3 high = frame.moved_boxes[2u * i + 1u].xyz;
+        float3 to = 0.5 * (low + high) - o;
+        float t = clamp(dot(to, axis), 0.0, far);
+        float3 off = to - axis * t;
+        float room = 0.5 * length(high - low) + spread * t;
+        if (dot(off, off) <= room * room) return true;
+    }
+    return false;
 }
 
 #endif

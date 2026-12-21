@@ -36,7 +36,7 @@ Light_Grid :: struct {
 	rows:   int,    // cells, light records, allocation cursor and upper bound on entries
 	words:  int,    // of the lists of the lights without shadows: the first LIGHT_GRID_LIST_HEADERS, a word for each cell and room for the lists
 	shadowed: bool, // some light has entries: without, the samples of a point find none in its cell
-	shaped:   bool, // a rectangle or capsule needs the full light evaluation
+	shaped:   bool, // a rectangle, capsule or projected texture needs full light evaluation
 }
 
 // Metres a side of a cell, unless the lights reach farther than
@@ -67,7 +67,7 @@ lights_listed :: proc "contextless" (f: Gpu_Frame) -> bool {return f.shadowless_
 // An empty shadow tree followed by a full binary tree of n lamps takes
 // 1 + (2n - 1) nodes. Equality proves every scene index names a listed
 // lamp. A capped grid can run out of words and use the grouped tree walk.
-// Rectangles and capsules need their area response even on a short list.
+// Even a short list may require an area response or projected texture.
 @(private)
 compact_lights :: proc "contextless" (f: ^Gpu_Frame, lights: int, grid: ^Light_Grid) -> bool {
 	return !grid.shaped && 0 < grid.words && grid.words < LIGHT_GRID_WORDS_MAX &&
@@ -110,7 +110,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 	for l, i in lights {
 		shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 		grid.shadowed ||= shadowed
-		grid.shaped ||= light_rect(l) || l.size.y > 0
+		grid.shaped ||= light_rect(l) || l.size.y > 0 || transmute(u32)l.size.w & GPU_LIGHT_TEXTURE != 0
 		if !shadowed && !listed {continue}
 		range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
 		reach := Vec3{range, range, range}
@@ -124,10 +124,17 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 	volume := f64(max(span.x, 1)) * f64(max(span.y, 1)) * f64(max(span.z, 1))
 	grid.cell = max(LIGHT_GRID_CELL, f32(math.cbrt(volume / f64(cell_limit))))
 	for {
-		// On a lattice of the cell: a light that moves the bounds does not move the cells of the others.
-		grid.origin = linalg.floor(lo / grid.cell) * grid.cell
-		extent := (hi - grid.origin) / grid.cell
-		grid.size = {u32(clamp(math.ceil(extent.x), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.y), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.z), 1, LIGHT_GRID_ROWS_MAX))}
+		// Keep a fixed lattice, with the coordinate planes just inside cells.
+		// Depth rounding on a floor at zero must not alternate sampling tables.
+		grid.origin = (linalg.floor(lo / grid.cell + LIGHT_LIST_MARGIN) - LIGHT_LIST_MARGIN) * grid.cell
+		// Cover the whole range even if a bound rounded onto a cell boundary.
+		for axis in 0 ..< 3 {
+			if grid.origin[axis] > lo[axis] {grid.origin[axis] -= grid.cell}
+			extent := (hi[axis] - grid.origin[axis]) / grid.cell
+			n := u32(clamp(math.ceil(extent), 1, LIGHT_GRID_ROWS_MAX))
+			if n < LIGHT_GRID_ROWS_MAX && grid.origin[axis] + f32(n) * grid.cell < hi[axis] {n += 1}
+			grid.size[axis] = n
+		}
 		cells := int(grid.size.x) * int(grid.size.y) * int(grid.size.z)
 		grid.rows = cells + LIGHT_GRID_WEIGHT_ROWS * len(lights) + 2
 		// One index per lamp and a count for each nonempty list.

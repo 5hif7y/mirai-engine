@@ -5,6 +5,7 @@ import "core:slice"
 import vmem "core:mem/virtual"
 import "mirai:std/base"
 import "core:strings"
+import "mirai:cook/workspace"
 import "mirai:host"
 
 // The reading of a capture: what its frames say, made once when the capture is
@@ -62,13 +63,17 @@ Profile_Reading :: struct {
     usual_pass:[]f64,    // by pass name: the median over the frames whose GPU times came back
     usual_wait,usual_jobs,usual_pacing,usual_unknown:f64,
     cause:Profile_Cause, // of the worst frame
+    clock:workspace.Gpu_Clock, // of the GPU right after the last frame, given before the capture is read; 0 MHz when not known
 }
+
+// Performance states from this one on are not those of a GPU that draws at its clock.
+PROFILE_PSTATE_SLOW :: 3
 
 // Reads the capture again: after it is built, or changed by hand.
 profile_read :: proc(c:^Profile_Capture) {
     context.allocator=vmem.arena_allocator(&c.arena)
     r:=&c.reading
-    r^={worst=-1,cause={frame=-1,name=-1}}
+    r^={worst=-1,cause={frame=-1,name=-1},clock=r.clock}
     n:=len(c.frames)
     r.losses=profile_limits(c.conditions)
     if c.asset_problem!="" {r.losses+={.Asset_Error}}
@@ -334,6 +339,7 @@ reading_texts :: proc(c:^Profile_Capture) {
     }
     if k.write_checks {append(&notes,"MIRAI_CHECK_WRITES is on: every function of the loops checks what it writes")}
     if k.thermal>.Nominal {append(&notes,fmt.aprintf("The system ran %v while it recorded: it lowers the clocks of the CPU and the GPU, so the times are not the cost of the frames; let it cool and record again",k.thermal))}
+    if r.clock.mhz>0 && r.clock.pstate>=PROFILE_PSTATE_SLOW {append(&notes,fmt.aprintf("The GPU ran at %d MHz in P%d right after the last frame: below its clock under load, so the GPU times are longer than those of a warm GPU; record again",r.clock.mhz,r.clock.pstate))}
     append(&notes,..c.loaded)
     if k.headless && !k.manual {append(&notes,"Headless: no display, so pacing and vsync do not apply")}
     if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}

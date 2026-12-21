@@ -46,16 +46,16 @@ pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^tes
 	translucent := Pipeline_Key{id = .Translucent}
 	samples := Pipeline_Key{id = .Direct_Samples, rays = .Hardware}
 	variant := Pipeline_Key{id = .Direct_Samples, rays = .Hardware, constants = {DIRECT_SAMPLES_COMP_UNLAYERED}}
-	composite := Pipeline_Key{id = .Composite}
+	subsurface := Pipeline_Key{id = .Subsurface}
 	cull := Pipeline_Key{id = .Cull}
 	threads: Pipeline_Thread
 	cases := []Case{
-		{"no list", nil, {translucent, samples, composite, cull}, {}, {variant}},
-		{"a list that is no list", {"mirai pipeline keys 0\n0 Composite any -\n"}, {translucent, samples, composite, cull}, {}, {variant}},
-		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, samples, composite}, {translucent, samples, composite}},
-		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Composite any -\n"}, {variant, composite, cull}, {translucent, samples}, {translucent, samples}},
+		{"no list", nil, {translucent, samples, subsurface, cull}, {}, {variant}},
+		{"a list that is no list", {"mirai pipeline keys 0\n0 Subsurface any -\n"}, {translucent, samples, subsurface, cull}, {}, {variant}},
+		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, samples, subsurface}, {translucent, samples, subsurface}},
+		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Subsurface any -\n"}, {variant, subsurface, cull}, {translucent, samples}, {translucent, samples}},
 		{"keys of what the shaders lack", {PIPELINE_KEYS_HEADER + "\n1 No_Such_Stage any -\n1 Direct_Samples hardware - no_such_constant\n1 Translucent any No_Such_Program\n1 Direct_Samples any -\n"},
-		 {cull}, {translucent, samples, composite}, {translucent, samples, composite, variant}},
+		 {cull}, {translucent, samples, subsurface}, {translucent, samples, subsurface, variant}},
 	}
 	for c in cases {
 		r.variants, r.variant_count, r.program_graphics, r.pipelines = {}, 0, {}, {}
@@ -97,7 +97,7 @@ shader_reload_counts_keyed_variants_before_their_generics :: proc(t: ^testing.T)
 	defer keys_renderer_free(r)
 	r.hardware_rt = true
 	keys := []Pipeline_Key{
-		{id = .Shade, constants = {DIRECT_FILTER_COMP_NO_LOCAL}},
+		{id = .Subsurface, constants = {SUBSURFACE_COMP_COARSE}},
 		{id = .Direct_Samples, rays = .Hardware, constants = {DIRECT_SAMPLES_COMP_UNLAYERED}},
 	}
 	list: Pipeline_List
@@ -110,15 +110,15 @@ shader_reload_counts_keyed_variants_before_their_generics :: proc(t: ^testing.T)
 		scene, probes := shader_reload_changes(r, &codes)
 		testing.expectf(t, scene == active && !probes, "%v active %v, scene %v, probes %v", id, active, scene, probes)
 	}
-	check(t, r, .Direct_Filter_Shade_Comp, false)
+	check(t, r, .Subsurface_Comp, false)
 	for build in builds {build.target^ = 1}
-	testing.expect_value(t, r.pipelines[.Shade], rhi.Pipeline(0))
-	check(t, r, .Direct_Filter_Shade_Comp, true)
-	check(t, r, .Direct_Filter_Comp, false)
+	testing.expect_value(t, r.pipelines[.Subsurface], rhi.Pipeline(0))
+	check(t, r, .Subsurface_Comp, true)
+	check(t, r, .Contact_Ao_Hw_Comp, false)
 	check(t, r, .Direct_Samples_Hw_Comp, true)
 	r.hardware_rt = false
 	check(t, r, .Direct_Samples_Hw_Comp, false)
-	check(t, r, .Direct_Filter_Shade_Comp, true)
+	check(t, r, .Subsurface_Comp, true)
 }
 
 // A pass that takes a generic stage left to the threads waits for it, and one
@@ -131,32 +131,32 @@ pipeline_keys_a_pass_waits_for_a_generic_left_for_later :: proc(t: ^testing.T) {
 	threads := new(Pipeline_Thread)
 	defer free(threads)
 	r.pipeline_thread = threads
-	threads.jobs[0] = {owner = &r.pipelines[.Composite], state = .Made, made = 7}
+	threads.jobs[0] = {owner = &r.pipelines[.Subsurface], state = .Made, made = 7}
 	threads.busy = 1
-	testing.expect_value(t, pipeline_of(r, .Composite, waits = false)^, 0)
-	testing.expect_value(t, pipeline_of(r, .Composite)^, 7)
+	testing.expect_value(t, pipeline_of(r, .Subsurface, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Subsurface)^, 7)
 	testing.expect_value(t, threads.busy, 0)
 
 	// The variant spares work; the generic it falls back to is not made.
-	r.pipelines[.Composite] = 0
-	spare := rhi.Shader_Constants{COMPOSITE_COMP_UNSCATTERED}
-	target := pipeline_slot(r, .Composite, .Any, spare)
+	r.pipelines[.Subsurface] = 0
+	spare := rhi.Shader_Constants{SUBSURFACE_COMP_COARSE}
+	target := pipeline_slot(r, .Subsurface, .Any, spare)
 	variant_of(r, target).state = .Asked
-	threads.jobs[0] = {owner = &r.pipelines[.Composite], state = .Asked}
+	threads.jobs[0] = {owner = &r.pipelines[.Subsurface], state = .Asked}
 	threads.jobs[1] = {owner = target, state = .Made, made = 9}
 	threads.busy = 2
-	testing.expect_value(t, pipeline_of(r, .Composite, spare, spare, waits = false)^, 0)
-	testing.expect_value(t, pipeline_of(r, .Composite, spare, spare), target)
+	testing.expect_value(t, pipeline_of(r, .Subsurface, spare, spare, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Subsurface, spare, spare), target)
 	testing.expect_value(t, target^, 9)
 	testing.expect_value(t, threads.busy, 1)
 
 	// Who only looks at a traced generic left for later does not make the
 	// frames wait for it.
-	traced := pipeline_slot(r, .Contact, .Software)
+	traced := pipeline_slot(r, .Contact_Ao, .Software)
 	variant_of(r, traced).state = .Asked
 	threads.jobs[2] = {owner = traced, state = .Asked}
 	threads.busy = 2
-	testing.expect_value(t, pipeline_of(r, .Contact, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Contact_Ao, waits = false)^, 0)
 	testing.expect_value(t, threads.jobs[2].needed, 0)
 }
 
@@ -171,7 +171,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 	for _ in 0 ..= PIPELINE_KEYS_MAX {strings.write_string(&many, "1 Cull any -\n")}
 	Case :: struct {name, text: string, keys: int}
 	cases := []Case{
-		{"a list", H + "3 Cull any -\r\n\n4 Direct_Filter any - unlayered no_local\n7 Translucent software Water_Surface\n", 3},
+		{"a list", H + "3 Cull any -\r\n\n4 Contact_Ao hardware - screen unlayered\n7 Translucent software Water_Surface\n", 3},
 		{"an empty list", H, 0},
 		{"nothing", "", -1},
 		{"another version", "mirai pipeline keys 2\n1 Cull any -\n", -1},
@@ -218,7 +218,7 @@ pipeline_keys_merge_and_expire :: proc(t: ^testing.T) {
 		{"none before", "", H},
 		{"sorted, once each, the latest day", H + "19990 Translucent hardware - unlayered\n19995 Cull any -\n19999 Cull any -\n",
 		 H + "19999 Cull any -\n19990 Translucent hardware - unlayered\n"},
-		{"one no run bound for long goes", fmt.tprintf("%s%d Cull any -\n%d Composite any -\n", H, today - PIPELINE_KEY_DAYS - 1, today - PIPELINE_KEY_DAYS), fmt.tprintf("%s%d Composite any -\n", H, today - PIPELINE_KEY_DAYS)},
+		{"one no run bound for long goes", fmt.tprintf("%s%d Cull any -\n%d Subsurface any -\n", H, today - PIPELINE_KEY_DAYS - 1, today - PIPELINE_KEY_DAYS), fmt.tprintf("%s%d Subsurface any -\n", H, today - PIPELINE_KEY_DAYS)},
 		{"a day past today is today", H + "30000 Cull any -\n", H + "20000 Cull any -\n"},
 		{"one that was no list", "mirai pipeline keys 0\n1 Cull any -\n", H},
 		{"stages of extensions as any other", H + "19999 extension Lit fog_light - - Opaque 0 0\n19990 extension Lit fog_light - - Opaque 0 0\n", H + "19999 extension Lit fog_light - - Opaque 0 0\n"},
@@ -238,7 +238,7 @@ pipeline_keys_resolve_stages_of_extensions :: proc(t: ^testing.T) {
 	r := keys_renderer(t)
 	defer keys_renderer_free(r)
 	text := PIPELINE_KEYS_HEADER + "\n1 extension Lit fog_light - - Opaque 0 0\n1 extension Blend particle_sprite particle_distort - Additive 9 1\n" +
-		"1 extension Nowhere fog_light - - Opaque 0 0\n1 extension Lit fog_light - - Sideways 0 0\n1 extension Blend particle_sprite - No_Such_Program Alpha 0 0\n1 extension Gbuffer g - - Opaque 0 0\n"
+		"1 extension Nowhere fog_light - - Opaque 0 0\n1 extension Lit fog_light - - Sideways 0 0\n1 extension Blend particle_sprite - No_Such_Program Alpha 0 0\n1 extension Unknown g - - Opaque 0 0\n"
 	extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
 	keys, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)
 	testing.expect(t, listed && len(keys) == 0, problem)
@@ -246,6 +246,52 @@ pipeline_keys_resolve_stages_of_extensions :: proc(t: ^testing.T) {
 	if len(extensions) == 2 {
 		testing.expect(t, extensions[0] == Stage_Pipeline_Desc{stage = .Lit, shader = "fog_light", name = "fog_light", blend = .Opaque})
 		testing.expect(t, extensions[1] == Stage_Pipeline_Desc{stage = .Blend, shader = "particle_sprite", name = "particle_sprite", fragment = "particle_distort", blend = .Additive, targets = {.Color, .Emission}, distortion = true})
+	}
+}
+
+@(test)
+pipeline_keys_replay_opaque_lit_attachments :: proc(t: ^testing.T) {
+	r := keys_renderer(t)
+	defer keys_renderer_free(r)
+	threads := new(Pipeline_Thread)
+	defer free(threads)
+	r.pipeline_thread, r.pipelines_async, threads.kept_unhealthy = threads, true, true
+	r.shader_assets.extensions = {r.shader_codes[.Ui_Vert], r.shader_codes[.Ui_Frag]}
+	r.shader_assets.extensions[0].name = "particle_mesh.vert"
+	p := Pass{r = r}
+	s := Stage_Pass{stage = .Lit, pass = &p}
+	for suffix, i in ([4]string{"", "_motion", "_normal", "_motion_normal"}) {
+		p.motion, p.export_normal = i & 1 != 0, i & 2 != 0
+		fragment := fmt.tprintf("particle_mesh%s", suffix)
+		r.shader_assets.extensions[1].name = fmt.tprintf("%s.frag", fragment)
+		pass_opaque_pipeline(&s, "particle_mesh")
+		if !testing.expect_value(t, r.extension_key_count, 1) {return}
+		key := r.extension_keys[0]
+		kept := string(key.fragment[:key.fragment_length])
+		testing.expect_value(t, kept, fragment)
+		stage_pipelines_destroy(r)
+		threads.jobs, threads.busy = {}, 0
+
+		text := fmt.tprintf("%s\n1 extension Lit particle_mesh %s - Opaque 0 0\n",
+		                    PIPELINE_KEYS_HEADER, kept)
+		extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
+		_, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)
+		if !testing.expect(t, listed && len(extensions) == 1, problem) {return}
+		pipeline_keys_ahead(r, extensions[:])
+		if !testing.expect_value(t, threads.busy, 1) {return}
+		job := &threads.jobs[0]
+		testing.expect_value(t, job.owner, &r.stage_pipelines[key.row].pipeline)
+		testing.expect_value(t, job.graphics.fragment, &r.shader_assets.extensions[1])
+		testing.expect(t, job.graphics.depth_write && job.graphics.depth_format == .D32_Float)
+		testing.expect_value(t, job.graphics.color_count, 1 + int(p.motion) + int(p.export_normal))
+		if p.motion {testing.expect_value(t, job.graphics.color_formats[1], .RG16_Float)}
+		if p.export_normal {
+			testing.expect_value(t, job.graphics.color_formats[1 + int(p.motion)], .R32_Uint)
+		}
+		pass_opaque_pipeline(&s, "particle_mesh")
+		testing.expect_value(t, threads.busy, 1)
+		stage_pipelines_destroy(r)
+		threads.jobs, threads.busy = {}, 0
 	}
 }
 

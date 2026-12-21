@@ -36,6 +36,13 @@ golden_read_texture :: proc(d:^rhi.Device,texture:rhi.Texture,out:[]u8,loc:=#cal
 }
 
 @(private)
+golden_read_depth :: proc(d:^rhi.Device,t:^Targets,out:[]f32,loc:=#caller_location) -> bool {
+    if !opaque_depth_read(d,t,out) {return false}
+    golden_check(mem.slice_data_cast([]u8,out[:int(t.width*t.height)]),.R32_Float,loc)
+    return true
+}
+
+@(private)
 golden_check :: proc(bytes:[]u8,format:rhi.Format,loc:=#caller_location) {
     setting,found:=os.lookup_env("MIRAI_GOLDEN",context.temp_allocator)
     if !found {return}

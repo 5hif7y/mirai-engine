@@ -308,13 +308,14 @@ graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testin
 the_wind_reaches_as_far_as_the_detail_and_nowhere_off :: proc(t:^testing.T) {
     cases:=[]struct{detail:Detail,wind:bool,distance:f32}{
         {.Low,true,30},{.Medium,true,60},{.High,true,120},{.Ultra,true,250},
-        {.Low,false,0},{.Ultra,false,0},
+        {.Low,false,30},{.Ultra,false,250},
     }
     for c in cases {
         g:=GRAPHICS_SETTINGS_DEFAULT
         g.detail,g.wind=c.detail,c.wind
         s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-        testing.expectf(t,s.wind_distance==c.distance,"%v with the wind %v: %v m, not %v",c.detail,c.wind,s.wind_distance,c.distance)
+        testing.expect_value(t,s.deformation_distance,c.distance)
+        testing.expect_value(t,gpu.wind_distance(&s),c.distance if c.wind else 0)
     }
     testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.wind)
     calm:=GRAPHICS_SETTINGS_DEFAULT
@@ -505,33 +506,40 @@ contact_shadows_and_subsurface_reach_the_renderer :: proc(t:^testing.T) {
     }
 }
 
-// Each preset sets every field of the quality, those of the shadows, the
-// contact shadows and occlusion, the subsurface and the foliage among them,
-// and reads back as itself from any other: what a step down costs comes down
-// with it.
+// Each preset sets every field of the quality, those of the indirect light,
+// the shadows, the contact shadows and occlusion, the subsurface and the
+// foliage among them, and reads back as itself from any other: what a step
+// down costs comes down with it. Low keeps the shadows with one sample of the
+// direct light and none of the rest; no preset touches the resolution, the
+// antialiasing or the pacing chosen.
 @(test)
 each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T) {
-    Case :: struct{preset:Graphics_Quality,scale:u32,samples:u32,occlusion:Contact_Occlusion,subsurface:Subsurface,fog:Volumetric_Fog,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
+    Case :: struct{preset:Graphics_Quality,scale:u32,samples:u32,light:Indirect_Light,occlusion:Contact_Occlusion,subsurface:Subsurface,fog:Volumetric_Fog,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
     cases:=[]Case{
-        {.Low,50,7,.Off,.Low,.Low,.Low,false,.Low},
-        {.Medium,67,7,.Screen,.Low,.Medium,.Medium,true,.Medium},
-        {.High,77,15,.Screen,.High,.High,.High,true,.High},
-        {.Ultra,100,31,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},
+        {.Low,50,1,.Off,.Off,.Off,.Low,.Low,false,.Low},
+        {.Medium,67,7,.Probes,.Screen,.Low,.Medium,.Medium,true,.Medium},
+        {.High,77,15,.Probes,.Screen,.High,.High,.High,true,.High},
+        {.Ultra,100,31,.Probes,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},
     }
     for c in cases {
         for from in Graphics_Quality {
             g:=GRAPHICS_SETTINGS_DEFAULT
             graphics_preset_apply(&g,from)
-            g.contact_occlusion,g.subsurface,g.shadows,g.contact_shadows,g.foliage=.Raytraced if c.occlusion!=.Raytraced else .Off,.Off,.Off,!c.contact,.Off
-            g.render_scale,g.light_samples,g.volumetric_fog=25,1,Volumetric_Fog(3-u8(c.fog))
+            g.indirect_light=.Off if c.light!=.Off else .Probes
+            g.contact_occlusion,g.subsurface,g.shadows,g.contact_shadows,g.foliage=.Raytraced if c.occlusion!=.Raytraced else .Off,.High if c.subsurface!=.High else .Off,.Off,!c.contact,.Off
+            g.render_scale,g.light_samples,g.volumetric_fog=25,3,Volumetric_Fog(3-u8(c.fog))
+            g.resolution,g.frame_limit,g.vsync,g.dynamic_resolution=RESOLUTION_NATIVE,0,false,false
+            base.text_set(g.antialiasing[:],"off")
             graphics_preset_apply(&g,c.preset)
             testing.expectf(t,g.render_scale==c.scale && g.light_samples==c.samples && g.volumetric_fog==c.fog,"%v from %v: %v",c.preset,from,g)
-            testing.expectf(t,g.contact_occlusion==c.occlusion && g.subsurface==c.subsurface && g.shadows==c.shadows && g.contact_shadows==c.contact && g.foliage==c.foliage,"%v from %v: %v",c.preset,from,g)
+            testing.expectf(t,g.indirect_light==c.light && g.contact_occlusion==c.occlusion && g.subsurface==c.subsurface && g.shadows==c.shadows && g.contact_shadows==c.contact && g.foliage==c.foliage,"%v from %v: %v",c.preset,from,g)
+            testing.expectf(t,g.resolution==RESOLUTION_NATIVE && g.frame_limit==0 && !g.vsync && !g.dynamic_resolution && base.text_get(g.antialiasing[:])=="off","%v from %v: %v",c.preset,from,g)
             testing.expect_value(t,graphics_quality_of(g),c.preset)
         }
     }
     // A field of them changed by hand is of no preset.
     for change in ([]proc(g:^Graphics_Settings){
+        proc(g:^Graphics_Settings) {g.indirect_light=.Off},
         proc(g:^Graphics_Settings) {g.shadows=.Off},
         proc(g:^Graphics_Settings) {g.contact_shadows=false},
         proc(g:^Graphics_Settings) {g.contact_occlusion=.Off},

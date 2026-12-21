@@ -195,7 +195,7 @@ scene_set_display :: proc(r: ^Renderer, d: Display_Transform) {r.scene.display =
 
 // Meters the light of the image before its temporal resolve (auto) into the
 // histogram of the view, at the end of the last stage that draws into it
-// (exposure_meter_stage), while the surfaces of the G-buffer are at hand.
+// (exposure_meter_stage), from image and depth, including forward draws.
 @(private)
 exposure_meter :: proc(p: ^Pass) -> bool {
 	r, cmd, view := p.r, p.cmd, p.view
@@ -210,10 +210,7 @@ exposure_meter :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Exposure_Histogram])
 		set_params(cmd, &meter)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.display)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.emission)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, view.exposure_histogram)
 		rhi.cmd_dispatch(cmd, groups(meter.grid.x, 16), groups(meter.grid.y, 16))
 	}

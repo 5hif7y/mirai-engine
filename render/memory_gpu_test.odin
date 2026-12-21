@@ -67,7 +67,8 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	for c, i in corners {vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, color = {1, 1, 1}}}
 	floor, _ := mesh_add(r, vertices[:], {0, 2, 1, 0, 3, 2})
 	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 3, enabled = true, indirect = 1, scattering = 1}
-	testing.expect(t, scene_given(r, {{object_id = 1, mesh = floor, transform = Mat4(1), tint = {1, 1, 1}}}, nil, sun, {sky = {0.2, 0.3, 0.5}}), r.error)
+	lights := []Light_Desc{{position = {0, 3, 0}, color = {1, 1, 1}, intensity = 20, range = 10}}
+	testing.expect(t, scene_given(r, {{object_id = 1, mesh = floor, transform = Mat4(1), tint = {1, 1, 1}}}, lights, sun, {sky = {0.2, 0.3, 0.5}}), r.error)
 	camera := Camera{position = {0, 2, 4}, forward = {0, -2, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	rhi.device_wait_idle(device)
@@ -76,7 +77,8 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	entry := &r.transients[targets.transient - 1]
 	alone: u64
 	testing.expect(t, targets.visibility != 0 && targets.direct_points != 0)
-	testing.expect(t, targets.decal_color == 0 && targets.glass_points == 0)
+	testing.expect(t, r.dummy_output != 0 && r.dummy_output != r.dummy_direct)
+	testing.expect(t, targets.decals == 0 && targets.glass_points == 0)
 	testing.expect(t, targets.contact_back == 0 && targets.post_hdr == {} && targets.post_ldr == {})
 	testing.expect_value(t, targets.direct_blockers == 0, r.hardware_rt)
 	testing.expect(t, targets.contact != 0)
@@ -122,6 +124,10 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	testing.expect(t, renderer_main_pipeline(r, renderer_standard_pipeline(r, .Light)))
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect(t, targets.contact == 0 && targets.contact_back == 0 && targets.direct_points != 0)
+	if !testing.expect(t, scene_lights_given(r, nil, sun, {}), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	testing.expect(t, targets.direct_points == 0 && targets.direct_samples == 0 &&
+	                  targets.direct_sun == 0 && targets.direct_blockers == 0)
 	fmt.printfln("transient targets at 1440x900: a heap of %.1f MiB in place of %.1f MiB", f64(heap) / (1 << 20), f64(alone) / (1 << 20))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

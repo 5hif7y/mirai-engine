@@ -325,6 +325,7 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 		r, d := f.renderer, f.device
 		if !fixture_traces(r, mode) {continue}
 		testing.expect_value(t, r.hardware_rt, mode != .Software && r.hardware_rt_verified)
+		fixture_reads(r, {.Ray_Scene})
 		s, b := &r.scene, &r.scene.batch
 		desc := Batch_Desc{mesh = trace_box(r), tint = 0.75, flags = {.Casts_Shadow, .Ray_Visible},
 		                   sway = 2, wind = 1}

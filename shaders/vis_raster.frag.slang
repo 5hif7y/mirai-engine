@@ -8,7 +8,7 @@
 // before they run.
 // tested: those of a masked material or of an instance that fades, whose
 // pixels its fade and the mask map of its material alone decide; no program
-// runs. The material runs once per pixel later (vis_resolve.frag).
+// runs. The material runs once per pixel later (vis_surface.slang).
 //! variant tested MIRAI_VISIBILITY_TESTED=1
 #define MIRAI_VISIBILITY
 #ifdef MIRAI_VISIBILITY_TESTED

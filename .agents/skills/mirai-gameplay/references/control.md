@@ -222,6 +222,8 @@ inp.hold(hold_req, seat, inp.action_of(actions, .Use), {1, 0}, ticks=2)
 - **Overrides & activation**: `camera_override`/`camera_override_remove` (`Camera_Requests`;
   failures report `camera.*`) settle in `camera_select` (`fixed`, `input`); `Cameras` is derived.
   `Camera_Activation{action, blend}` (`Aim` preset) overrides while holding `action`.
+  A [shot](cinematics.md#shots-and-actions) requests `cinematic=true`. Only the winning override
+  sets `core.View.cinematic` for its seat, even when several seats share a camera.
 - **Views & transitions**: `camera_blend` (`late`, `end`) writes `Camera_Views`, `input.Slot_Views`
   and
   `render.View_Camera` (`posed` preserves temporal history; no blend marks `cut`). Transitions

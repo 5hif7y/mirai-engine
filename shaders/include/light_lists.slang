@@ -24,6 +24,60 @@ uint grid_lights(float3 position) {
     return light_grid_word(LIGHT_GRID_LIST_HEADERS + cell);
 }
 
+// The lights that reach the point, each by itself: with `trees`, those of the
+// nodes from `at` to `end`; then those of the list of its cell; then, with
+// `dynamic`, those extensions write (dynamic_walk_next). Both trees are
+// in preorder, those with shadows first: a group out of reach is skipped whole
+// and none is held, so no thread keeps a stack (light_walk). `split`: the first
+// node of the lights without shadows. `part`: what of the light of the others
+// gets there. `share`: as for local_lighting. Every light goes through one
+// call, as each is a copy of all the lobes, and the lanes look for their next
+// light together before they take it.
+float3 lights_each(Shading s, bool trees, bool dynamic, uint at, uint end, uint split, float part, uint list, uint share = LIGHT_SHARE_ALL) {
+    uint count = list > LIGHT_GRID_LIST_WALK ? light_grid_word(list) : 0u;
+    Dynamic_Walk walk = (Dynamic_Walk)0;
+    if (dynamic) walk = dynamic_walk_begin();
+    float3 result = float3(0.0);
+    [loop]
+    while (true) {
+        uint light = INVALID;
+        float kept = 1.0;
+        [loop]
+        while (trees && light == INVALID && at < end) {
+            Light_Node node = light_nodes[at];
+            float distance_squared;
+            if (!node_reaches(node, s.position, s.normal, distance_squared, share)) {
+                at += 2u * max(node.flags >> LIGHT_NODE_COUNT_SHIFT, 1u) - 1u;
+                continue;
+            }
+            if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
+                light = node.child;
+                if (at < split) kept = part;
+            }
+            at++;
+        }
+        if (light == INVALID && count != 0u) {
+            light = light_grid_word(list + count);
+            count--;
+        }
+        if (dynamic && light == INVALID) light = dynamic_walk_next(walk, s.position);
+        if (light == INVALID) break;
+        result += lamp_lighting(lights[light], s, share) * kept;
+    }
+    return result;
+}
+
+#ifdef MIRAI_LIGHTS_EACH
+// The lights without shadows of a forward fragment, each by itself through one
+// copy of the lobes. A cell without room takes those of their tree, not the walk
+// of its groups, which is most of what the fragment would ask of a driver.
+float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
+    uint split = frame.shadowless_lights;
+    uint list = split != 0u ? first : LIGHT_GRID_LIST_EMPTY;
+    uint end = list == LIGHT_GRID_LIST_WALK ? frame.light_nodes : split;
+    return lights_each(s, true, true, split, end, split, 1.0, list, share);
+}
+#else
 // A cell without room takes the bounded walk. Where the entire scene fits
 // (compact_lights), all its lamp IDs are simply 0 through n - 1.
 float3 light_list_lighting(Shading s, float known, uint first, uint share) {
@@ -50,5 +104,6 @@ float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIG
     float3 gpu = MIRAI_LIGHTS_COMPACT ? float3(0.0) : dynamic_lights_lighting(s, share);
     return gpu + light_list_lighting(s, known, first, share);
 }
+#endif
 #endif
 #endif

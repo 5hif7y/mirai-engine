@@ -13,7 +13,7 @@ import mm "mirai:std/math"
 import pcg "plugins:pcg/runtime"
 
 // The far form of a layer with an impostor distance: past it its mesh gives
-// way to an octahedral impostor, which the Gbuffer stage draws (the fade of
+// way to an octahedral impostor, which the Lit stage draws (the fade of
 // the mesh and the appearance of the impostor share the pattern of the
 // batches, so the instance stays whole), and the rays meet its crown instead
 // of its leaves. Both are made once per asset a layer shows (its mesh or its
@@ -553,7 +553,7 @@ impostor_rows_build :: proc(resident:^Foliage_Resident) {
     }
 }
 
-// The impostors of the world into the G-buffer of each view: what changed
+// The impostors of the world in each view: what changed
 // goes to the buffer, and a quad of each in the band of its layer that the
 // view sees, in two phases as the scene is drawn: a dispatch keeps those the
 // depth pyramids of the view do not hide and one draw makes them, the
@@ -564,7 +564,7 @@ foliage_impostors_record :: proc(pass:^render.Pass,user:rawptr) {
     resident:=cast(^Foliage_Resident)user
     d:=&resident.impostors
     if pass.world!=render.world_key(resident.world) || d.count==0 || len(d.rows)==0 || len(d.bases)==0 {return}
-    draw:=render.pass_gbuffer_pipeline(pass,"foliage_impostor","foliage impostors","foliage_impostor")
+    draw:=render.pass_opaque_pipeline(pass,"foliage_impostor","foliage impostors")
     cull:=render.pass_stage_pipeline(pass,{stage=.Simulate,shader="foliage_impostor_cull",name="foliage impostor cull"})
     if draw==0 || cull==0 {return}
     held:=u64(len(d.instances))
@@ -643,13 +643,12 @@ impostors_phase :: proc(pass:^render.Pass,v:^Impostor_View,late:bool) -> (waited
     v.params.count[1],v.params.count[2],v.params.count[3]=late?1:0,max(levels,levels_before),(now?1:0)|(before?2:0)
     if !render.pass_params(pass,&v.params,size_of(v.params)) {return}
     if late {render.pass_dispatch_indirect(pass,v.waiting,0)} else {render.pass_dispatch(pass,(v.params.count.x+63)/64)}
-    render.pass_gbuffer_begin(pass,late?"foliage impostors late":"foliage impostors")
+    if !render.pass_opaque_begin(pass,late?"foliage impostors late":"foliage impostors") {return false}
     render.pass_pipeline(pass,v.draw)
     render.pass_buffer(pass,0,v.instances)
     render.pass_buffer(pass,1,v.visible)
     render.pass_rows(pass,3,v.rows)
     render.pass_rows(pass,4,v.bases)
-    render.pass_rest_write(pass,5)
     if render.pass_params(pass,&v.params,size_of(v.params)) {render.pass_draw_indirect(pass,v.args,late?16:0)}
     render.pass_end(pass)
     return before && !late

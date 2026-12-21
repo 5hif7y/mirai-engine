@@ -266,7 +266,7 @@ fsr3_constants :: proc(s:^render.Pass) -> Fsr3_Constants {
         max_render_size={(made.x+7)/8*8,(made.y+7)/8*8},max_upscale_size=output,
         device_to_view_depth=depth,
         jitter={s.jitter.x,s.jitter.y},previous_frame_jitter={s.previous_jitter.x,s.previous_jitter.y},
-        // The motion of the G-buffer is an offset in UV already.
+        // The motion of the visibility pass is an offset in UV already.
         motion_vector_scale={1,1},
         downscale_factor={f32(s.width)/f32(s.output_width),f32(s.height)/f32(s.output_height)},
         tan_half_fov=tan_half_fov,

@@ -65,8 +65,10 @@ via `mirai rpc describe cinematics.*`). It reuses runtime `cinematic_shot` and `
 
 - The tool wraps the
   [Tracks tool](../../mirai-animation/references/animation-authoring.md#tracks-tool) for the active
-  timeline with shot/action/actor creation and a Shot view toggle (previews blended shot camera
-  without roll; restores previous view on exit).
+  timeline with shot/action/actor creation and a Shot view toggle. Each viewport keeps its own
+  orbit while showing a blended shot. It restores that orbit on exit or when the head has no
+  shot. Like a winning runtime override, a valid preview marks the view as cinematic for
+  [subsurface diffusion](../../mirai-rendering/references/materials.md#subsurface).
 - Keys and markers belong to the clip (`animation.key.*`, `animation.track.set`,
   `animation.marker.set`); `cinematics.control` scrubs the Tracks tool in Edit or queues
   `anim.animation_command` in Play.

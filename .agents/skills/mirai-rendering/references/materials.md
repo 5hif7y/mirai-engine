@@ -37,16 +37,14 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 - **Vertex color & object space:** Common PBR multiplies base color by vertex color; programs read
   `ctx.vertex_color` (white if absent). Instance tint multiplies both (`uniform_color` skips vertex
   tint only). Particles pass `ctx.particle_color`, never `vertex_color`. `material_context_instance`
-  supplies object pivot, axes, and bounds across G-buffer, translucents, overlays, coverage, and
-  ray hits (each batch instance is its own object).
+  supplies object pivot, axes and bounds for visibility shading, translucents, overlays,
+  coverage and ray hits (each batch instance is its own object).
 - **Custom & wet:** `ctx.custom` reads 4 floats/batch instance (`batch_set` `custom`, 0 for scene
   instances). `ctx.wet` (0..1, set via [`instance_wet_set`](views.md#extension-stages)) runs
   `material_wet_apply` (Lagarde "Water drop 3b") after evaluation on non-transmissive lit materials
   (darkens rough dielectrics, lowers roughness, preserves F0).
-- **Reflectance target:** Allocated lazily only while non-default F0/F90 boxes lie in view/nested
-  frustums. `specular_factor == 0` encodes via `GBUFFER_SPECULAR_NONE` without needing the target;
-  a program sets `Program.reflectance` only when touching `specular_color`, `specular_ior`, or
-  non-zero `specular_factor`.
+- **Reflectance** goes directly to lighting. Explicit readers and raster extensions use
+  `specular_pack` for both F0 and F90 in the fixed surface layout.
 
 ## BRDF
 
@@ -62,12 +60,11 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 
 ## Layers (OpenPBR)
 
-`asset.material_layers` sets row `layers` bits; Surface programs add bits for fields written on
-`Mirai_Surface`. `unlit` and `stylized` exclude all other layers. Layers enable the
-[layers target](frame-graph.md#passes) only while visible; unused views run `unlayered`
-(`MIRAI_GBUFFER_NO_LAYERS`) at zero cost (glass uses its `layers` variant only when layered glass
-is visible). Diffuse transmission alone with default/no reflectance uses `GBUFFER_TRANSMISSION_THIN`
-in the reflectance target without a layers target. Stack order: fuzz over coat over base via
+`asset.material_layers` sets row `layers` bits. Surface programs add bits for fields written on
+`Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model.
+`unlit` and `stylized` exclude all other layers. The `unlayered` specialization skips
+layer shading when no visible surface uses it. Glass selects its own layers variant.
+Stack order: fuzz over coat over base via
 `shading_layers` (shared by raster, glass, surface shading, GI, and studio).
 
 | Layer | Behavior and shader contract |
@@ -76,7 +73,7 @@ in the reflectance target without a layers target. Stack order: fuzz over coat o
 | Fuzz | Zeltner-Burley-Chiang (2022) LTC + MaterialX adjustments; counted in diffuse filter lobe. |
 | Diffuse transmission | Thin-sheet OpenPBR / `KHR_materials_diffuse_transmission`: back lit via inverted Lambert (`shading_back`, `back_irradiance`, back lobe of the direct samples). `LIGHTS_THROUGH` / thin `trace_shadow` crosses masked transmitting sheets only; GI reflects diffuse part only. |
 | Anisotropy | Anisotropic GGX on MikkTSpace tangent rotated by `rotation`/map; bent normal for environment (Revie 2011) and `contact.comp`. |
-| Subsurface | `weight`, `color` (per-channel radius share), `radius` (m, max `MATERIAL_SUBSURFACE_RADIUS_MAX`); opaque G-buffer only; mutually exclusive with diffuse transmission. See [subsurface](#subsurface). |
+| Subsurface | `weight`, `color` (per-channel radius share), `radius` (m, max `MATERIAL_SUBSURFACE_RADIUS_MAX`); opaque surfaces only; mutually exclusive with diffuse transmission. See [subsurface](#subsurface). |
 | Stylized | `Material_Stylized` (`enabled`, `softness`, `shade`); no specular lobe; terminator `saturate(cos / softness) / cos` over Lambert; `indirect_compose` scales indirect by `shade`. |
 | Unlit | BSDF = 0; outputs emission (nits or [relative](display.md#exposure-relative-emission)). Base color/opacity still govern coverage. |
 
@@ -85,15 +82,22 @@ in the reflectance target without a layers target. Stack order: fuzz over coat o
 Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subsurface.comp`,
 `render/subsurface.odin`):
 
-- `direct_filter` and `composite` shade `diffuse * (1 - weight)` and write white Lambert irradiance
+- `vis_lighting.slang` shades `diffuse * (1 - weight)` and writes white Lambert irradiance
   (`shading_lambert` * aerial transmittance) to `t.subsurface[0]`, from the same light walk
-  (`filter_light` returns both); `subsurface.comp` blurs
+  as the base lobe. Two more slices hold RGB radii and the diffuse weights. Negative irradiance
+  alpha excludes sky and non-scattering pixels. `subsurface.comp` blurs
   separably by per-channel Gaussian (`sigma = radius / 2` via `frame.footprint`) and adds
   `weight * diffuse * subsurface_kept * spread` so base texture detail stays sharp.
 - Edge masks replace off-subsurface or depth-discontinuous taps with center so white furnaces stay
   normalized. Rays, probes, and GI read unspread light.
-- **Zero cost:** absent from frustum (or under inspection/nested views), passes run `unscattered`
-  (`MIRAI_NO_SUBSURFACE`) and allocate no targets.
+- A [cinematic shot](../../mirai-gameplay/references/control.md#cameras) with a visible writer
+  can use diffusion. `Graphics_Settings.subsurface` selects full taps (High), half the taps over
+  the same width (Low), or no diffusion (Off). Gameplay and inspected views skip the pass and
+  request no diffusion targets. Nested cameras use the parent shot settings.
+- `gpu_material_values` uses the reflected Surface program. A nonzero row weight counts for
+  ordinary materials and `Program.standard`. A program starting at `mirai_surface_default` needs
+  `Subsurface` in `Program.layers` to request diffusion. Reflection checks `subsurface_weight`
+  outside comments and conservatively includes conditional writes.
 
 ## Derived graph
 
@@ -123,8 +127,8 @@ soft from DDGI probes (no mirror-sharp SSR; explicit mirrors use `plugins/portal
 - **Pool & filtering:** Budget is `texture_pool_megabytes` minus
   [texture view](views.md#texture-views) targets (`Stats.view_target_bytes`);
   `host.assets_textures_reload` reloads smallest-to-largest on budget/size change. Shared trilinear
-  repeat anisotropic sampler; G-buffer biases mip by `log2(render / output)`. Table index is
-  `TEXTURE_RESERVED + handle - 1` (0 = DFG, then air, then LTC;
+  repeat anisotropic sampler. Visibility shading biases mip by `log2(render / output)`. The index
+  is `TEXTURE_RESERVED + handle - 1` (0 = DFG, then air, then LTC;
   [table](rhi.md#bindings-and-texture-table)).
 
 ## Residency by sampling
@@ -132,8 +136,8 @@ soft from DDGI probes (no mirror-sharp SSR; explicit mirrors use `plugins/portal
 Asset textures stream only sampled mips (`render/texture_residency.odin`,
 `host/assets_streaming.odin`); runtime/shared/extension textures keep uploaded levels.
 
-- **Feedback (`MIRAI_TEXTURE_FEEDBACK`):** G-buffer resolve (rotating every
-  `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns), extension `Gbuffer`, glass layers, probes,
+- **Feedback (`MIRAI_TEXTURE_FEEDBACK`):** visibility shading (rotating every
+  `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns), forward meshes, glass layers, probes,
   and material points write wave-atomic min mip (raster derivatives + bias, ray cones).
   `mirai_sample_texture_level`/`mirai_texture_size` pin all mips; `mirai_load_texture` skips
   feedback. UI images report the half-size gradients of their four taps once per pixel.
@@ -177,7 +181,7 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   overflow: `Glass_Overflow` (`translucent.frag` with constant `lit`), made with the glass, sun
   from the maps, local lights unshadowed, no ray. Outside a medium, any refracting pixel of the
   2x2 requests the scene, even when a blend represents the point. A layer without such pixels
-  skips the scene copy and `glass through`. Skips casting, G-buffer writes and bounces.
+  skips the scene copy and `glass through`. Skips casting, visibility writes and bounces.
 - **Additive (`additive`):** Forward pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`) that sends emission x coverage alone, unlit: the base
   `translucent.frag` has no lighting, so a program compiles no lighting for it.
@@ -196,13 +200,14 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 - `Scene_State.decals` sorts `(order, program, instance, slot)` once on change (identical across
   views; each view lists the clusters of the decal slot that show, `Cluster_Pick.Decal`, into
   multi-draws per program).
-- Draws after depth pyramid, before resolve against `t.depth` (`Greater_Equal`, no write, vertex
-  bias `DECAL_SLACK` px) into premultiplied `Targets.decal_targets` (emission target lazy). Resolve
-  applies via `decal_apply` (constant `decals`; skipped in nested views).
+- Draws against `t.depth` after the depth pyramid (`Greater_Equal`, no write, vertex bias
+  `DECAL_SLACK` px). `Targets.decals` holds premultiplied color, normal and surface slices,
+  with a fourth slice for emission when needed. `decal_apply` runs during visibility
+  shading. Nested views skip decals.
 - Without a potential writer in the camera frustum or a `Decal` stage, skip the pass and
-  resolve without `decals`. Emission is selected per view too. After first use the heap
-  retains space across camera moves until the last corresponding writer leaves the scene.
-- **Limits:** invisible to rays, probes, glass, and `Gbuffer`-stage surfaces (grass, mesh
+  specialize compute shading without `decals`. The heap retains space across camera moves
+  until the last corresponding writer leaves the scene.
+- **Limits:** invisible to rays, probes, glass, and forward surfaces (impostors, mesh
   particles); omitted from far meshes (`mirai scene check` warns).
 
 ## Ray hits
@@ -216,9 +221,24 @@ diffuse).
 No engine stage evaluates a Surface program except `//! per surface program` stages
 ([programs](shaders.md#programs-and-stages)):
 
-- **Raster (`program_graphics`):** `vis_resolve.frag` resolves once per visible program at program
-  depth (dual UVs via `mirai_uv0` evaluate once/pixel; plain `ddx` programs re-evaluate
-  discontinuous quads). The cluster cull packs the program id, tangent and sidedness decisions
+- **Direct visibility** uses three dispatches in `vis_bin.comp` to count, prefix and scatter.
+  Each complete 8x8 tile of one program takes one word. Mixed tiles and clipped edges pack
+  individual coordinates, at most one word per pixel plus five words per program. Each
+  indirect dispatch of `vis_shade__<Program>.comp` owns disjoint pixels. Only texture feedback
+  updates use shared atomics. The default program shades rows and sky. Without other programs
+  or imported pixels, one dispatch covers the screen without allocating a list.
+- `scene_active_programs_update` unions poses, row overrides, inherited normal maps, anisotropy
+  and far mesh surfaces over active instances and batches. Without any of those inputs, compute
+  shading can specialize `MIRAI_SIMPLE_INPUTS`. Explicit UV and tangent reads
+  still follow program reflection. Batch hooks reuse moved positions when cached.
+  On overflow only uncached corners reconstruct them from their rest positions.
+- **Gradients** come from the triangle at the pixel and its two footprint axes. Plain UV
+  samples use UV0 gradients scaled by the mip bias in compute. If both gradients vanish,
+  they use the world footprint at one repeat per metre. For exact filtering after transforms,
+  use `mirai_uv0(ctx)`, `mirai_uv1(ctx)` or `mirai_world_position(ctx)` and keep the dual through
+  the transform, or pass explicit gradients.
+- **Raster** uses per-program fragments for forward mesh particles.
+  The cluster cull packs the program id, tangent and sidedness decisions
   and instance row offset into `visible_program_word`. Decode the id before indexing program
   tables. Glass, translucents, overlays, and blended highlights bind per program.
 - **Rays (`points.odin`, `include/points.slang`):** Hits enqueue material points via `points_take`;
@@ -247,8 +267,16 @@ Declared via `//! vertex [reach <m>|<param>]` + `vertex(Mirai_Vertex_Context, Pa
 - **Single posed mesh (`displace.odin`):** `surface_vertices__<Program>.comp` writes level-0
   current/previous vertices before `Geometry` (refits BLAS like [skinning](scene.md#gpu-skinning),
   runs after skinning; deformables excluded). Dirty-only on transform/param/time change. Timed
-  sways (`Pose_Slot.sways`) pause past `Settings.wind_distance` and skip BLAS refit/bounds recompute
-  on time-only ticks when `reach` is declared (growing rest cluster boxes by `reach`).
+  sways (`Pose_Slot.sways`) pause past `Settings.deformation_distance` (`frame.cut.w`). Disabling
+  ambient wind clears its motion once, including frozen poses. Other timed motion and its sun
+  shadows keep the detail radius. Time-only ticks skip BLAS refit and, with declared `reach`,
+  reuse the rest cluster boxes grown by that amount. With no ray, GI, nested view or sun
+  shadow consumer, swaying poses outside every eye's padded side planes also pause. The
+  first frame back evaluates at the current time and resets motion history.
+- **Batch vertex hooks:** `raster_vertices.comp` saves moved world positions in a bounded
+  stream indexed by visible cluster and local vertex. A temporal view also saves previous
+  positions. Overflow and programs that can change other vertex attributes use the same
+  vertex evaluation at resolve. No hook in the project means no stream.
 - **Batches (programmable raster):** No pose written. Ready programs take up to
   `VERTEX_PROGRAM_SLOTS` (64) slots (`Gpu_Frame.vertex_programs`), growing cluster/shadow boxes by
   `reach * max_scale`. `raster_programs.comp` compacts per-slot entries for indirect

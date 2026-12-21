@@ -23,7 +23,7 @@ void main(uint3 column : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index
     float far = 0.0;
     for (int y = low.y + int(thread.y); y < high.y; y += MIRAI_GROUP_Y) {
         for (int x = low.x + int(thread.x); x < high.x; x += MIRAI_GROUP_X) {
-            float depth = linear_depth.Load(int3(x, y, 0)).r;
+            float depth = opaque_depth_at(linear_depth, int2(x, y));
             far = max(far, depth_empty(depth) ? FOG_ENDLESS : depth_distance(depth));
         }
     }

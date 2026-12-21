@@ -176,12 +176,12 @@ public struct Material {
     public uint row;                   // of the material table, where the rest of it follows
 };
 // Whether a material is drawn over the lit scene by the passes of the blends
-// (asset.alpha_blended): out of the G-buffer, the maps of the shadows and rays.
+// (asset.alpha_blended): out of the visibility pass, the maps of the shadows and rays.
 public bool material_blended(Material m) { return m.alpha_mode == ALPHA_BLEND || m.alpha_mode == ALPHA_ADDITIVE; }
 // Whether a material changes the surface under it before it is lit (decal.frag).
 public bool material_decal(Material m) { return m.alpha_mode == ALPHA_DECAL; }
 // Whether a material is drawn apart from the opaque scene, blended or as a
-// decal: out of the G-buffer, the maps of the shadows and rays.
+// decal: out of the visibility pass, the maps of the shadows and rays.
 public bool material_apart(Material m) { return material_blended(m) || material_decal(m); }
 // A row of the material table. Shading code holds its Material by value; where
 // a map is placed and what a program reads are fetched from the row at the

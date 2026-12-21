@@ -63,7 +63,8 @@ gpu_morphs_move_the_bind_shape_before_the_skin_with_motion_tangents_bounds_and_b
         palette:=[2]Mat4{Mat4(1),Mat4(1)}
         palette[1][1,1]=1.3;palette[1][0,3]=.25
         sun:=Sun_Desc{direction={-.4,1,.3},color={1,1,1},illuminance=2*math.PI,enabled=true,indirect=1,scattering=1}
-        scene_given(r,{{object_id=1,mesh=source,pose=skin,transform=Mat4(1),tint={1,.5,.2}}},nil,sun,{})
+        lights:=[]Light_Desc{{position={0,3,2},color={1,1,1},intensity=10,range=12}}
+        scene_given(r,{{object_id=1,mesh=source,pose=skin,transform=Mat4(1),tint={1,.5,.2}}},lights,sun,{})
         camera:=Camera{position={3,4,6},forward={-3,-3.2,-6},up={0,1,0},fov_y=50,near=.05,far=100,exposure=UNIT_EXPOSURE}
         testing.expect(t,skin_update(r,skin,palette[:],true,{.75}))
         if !testing.expect(t,renderer_frame(r,{camera=camera}),r.error) {return}
@@ -98,14 +99,14 @@ gpu_morphs_move_the_bind_shape_before_the_skin_with_motion_tangents_bounds_and_b
         image,_,_,captured:=golden_capture(r);defer delete(image)
         if !testing.expect(t,captured,r.error) {return}
         shape,_:=mesh_add(r,reference[:],indices[:])
-        scene_given(r,{{object_id=1,mesh=shape,transform=Mat4(1),tint={1,.5,.2}}},nil,sun,{})
+        scene_given(r,{{object_id=1,mesh=shape,transform=Mat4(1),tint={1,.5,.2}}},lights,sun,{})
         for _ in 0..<3 {testing.expect(t,renderer_frame(r,{camera=camera}),r.error)}
         expected_image,_,_,captured_reference:=golden_capture(r);defer delete(expected_image)
         if !testing.expect(t,captured_reference,r.error) {return}
         difference:=0
         for value,i in image {if abs(int(value)-int(expected_image[i]))>2 {difference+=1}}
         testing.expectf(t,difference<12,"the morphed raster and its rays differ from the shape they make (%d channels; hardware %v)",difference,hardware)
-        scene_given(r,{{object_id=1,mesh=source,pose=skin,transform=Mat4(1),tint={1,.5,.2}}},nil,sun,{})
+        scene_given(r,{{object_id=1,mesh=source,pose=skin,transform=Mat4(1),tint={1,.5,.2}}},lights,sun,{})
         for _ in 0..<3 {testing.expect(t,renderer_frame(r,{camera=camera}),r.error)}
         // What did not change is not made again.
         testing.expect(t,skin_update(r,skin,palette[:],false,{-1.5}))

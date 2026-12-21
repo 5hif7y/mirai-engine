@@ -181,6 +181,7 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_view_independently :: proc(t: ^test
 				app.extras.instances[0],
 			}, true), renderer.error)
 		}
+		hair_normal_reader(t, renderer)
 		if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 	}
 	rhi.device_wait_idle(device)
@@ -270,16 +271,27 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_view_independently :: proc(t: ^test
 	program := erender.program_find(&assets, HAIR_SURFACE_PROGRAM, .Surface)
 	material := host.assets_material_values(&assets, u32(app.extras.instances[0].material))
 	if !testing.expect(t, program != nil && material.program_id == program.id && material.two_sided) {return}
-	texels := make([][4]f16, renderer.targets.width * renderer.targets.height, context.temp_allocator)
+	texels := make([]u32, renderer.targets.width * renderer.targets.height, context.temp_allocator)
 	if !testing.expect(t, rhi.texture_read(device, renderer.targets.normal, mem.slice_data_cast([]u8, texels))) {return}
 	layers := transmute(u32)(asset.Material_Layers{.Coat, .Anisotropy, .Diffuse_Transmission})
 	shaded := 0
 	for texel in texels {
-		_, _, present := gpu.gbuffer_normal_decode([4]f32{f32(texel.x), f32(texel.y), f32(texel.z), f32(texel.w)})
+		_, present := gpu.gbuffer_normal_decode(texel)
 		if present & layers == layers {shaded += 1}
 	}
 	testing.expectf(t, shaded > 0, "Hair Fiber must write pixels with both lobes and transmission")
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// These tests read back the normal and the layer flags after the frame.
+@(private = "file")
+hair_normal_reader :: proc(t: ^testing.T, renderer: ^gpu.Renderer) {
+	read :: proc(s: ^erender.Pass, user: rawptr) {
+		testing.expect((^testing.T)(user), s.pass.t.normal != 0)
+	}
+	testing.expect(t, erender.frame_node(renderer, {
+		stage = .Lit, name = "hair normal", uses = {{resource = .Normal}}, record = read, user = t,
+	}), renderer.error)
 }
 
 // Proving test 2: hair strands collide cleanly with a bone-attached capsule
@@ -648,7 +660,7 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 		{"u of a masked material", true, false, false, true, {1, 0, 0}},
 	}
 	camera := gpu.Camera{position = {0, 0, 2}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	texels := make([][4]f16, renderer.targets.width * renderer.targets.height, context.temp_allocator)
+	texels := make([]u32, renderer.targets.width * renderer.targets.height, context.temp_allocator)
 	layers := transmute(u32)(asset.Material_Layers{.Coat, .Anisotropy, .Diffuse_Transmission})
 	for c, i in cases {
 		desc := host.assets_material_values(&assets, 0)
@@ -668,12 +680,13 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 			{object_id = u64(i + 1), mesh = cards[int(c.mirrored_uvs)], transform = transform, tint = {1, 1, 1}, material = erender.Material_Handle(row)},
 		}, true), renderer.error)
 		for _ in 0 ..< 2 {
+			hair_normal_reader(t, renderer)
 			if !testing.expect(t, gpu.renderer_frame(renderer, {camera = camera}), renderer.error) {return}
 		}
 		rhi.device_wait_idle(device)
 		if !testing.expect(t, rhi.texture_read(device, renderer.targets.normal, mem.slice_data_cast([]u8, texels))) {return}
 		texel := texels[(renderer.targets.height / 2) * renderer.targets.width + renderer.targets.width / 2]
-		normal, _, present := gpu.gbuffer_normal_decode([4]f32{f32(texel.x), f32(texel.y), f32(texel.z), f32(texel.w)})
+		normal, present := gpu.gbuffer_normal_decode(texel)
 		// normalize(n + 1.5 tan(0.4) along): 0.536 along the fiber and 0.844 towards the eye.
 		lean := linalg.dot(normal, c.along)
 		testing.expectf(t, present & layers == layers && abs(lean - 0.536) < 0.03 && abs(normal.z - 0.844) < 0.03,

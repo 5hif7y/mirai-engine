@@ -177,7 +177,7 @@ hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t
     if !testing.expect(t,found,"Hair_Fiber is in the catalog") {return}
     testing.expect_value(t,fiber.uses,abi.Program_Uses{.Opaque})
     testing.expect(t,!fiber.coverage,"it sets no alpha: a masked material may show it")
-    testing.expect(t,fiber.standard && fiber.reflectance,"it builds on the standard model of its material and sets its specular")
+    testing.expect(t,fiber.standard,"it builds on the standard model of its material")
     Parameter :: struct{name:string,kind:abi.Program_Kind,default,min,max:f64}
     parameters:=[]Parameter{
         {"primary_roughness",.Float,0.25,0.08,1},{"secondary_roughness",.Float,0.42,0.08,1},{"lobe_shift",.Float,0.12,0,0.4},
@@ -393,11 +393,26 @@ program_declaration_and_metadata_lines_are_recognized :: proc(t:^testing.T) {
 // program, and one more for the Attributes of a Vfx one.
 @(private="file")
 // The compilations of a cold reflection: a Surface program has its alpha
-// and its derivatives and reads probed too (alpha_probe, surface_probe), unless the
+// and its context reads probed too (alpha_probe, surface_probe), unless the
 // cache has them.
 reflections :: proc(catalog:Catalog,probes:=true) -> (runs:int) {
     for program in catalog.programs {runs+=program.domain==.Vfx?2:probes && program.domain==.Surface?3:1}
     return
+}
+
+@(test)
+surface_programs_report_the_model_and_subsurface_fields_of_their_code :: proc(t:^testing.T) {
+    for c in ([]struct{source:string,standard,subsurface:bool}{
+        {"s=mirai_surface_default(ctx);s.roughness=0.5;",false,false},
+        {"s=mirai_surface_standard(ctx);",true,false},
+        {"s=mirai_surface_default(ctx);s.subsurface_weight=p.weight;",false,true},
+        {"/* mirai_surface_standard(ctx) */ s=mirai_surface_default(ctx); // subsurface_weight",false,false},
+        {"s=mirai_surface_standard(ctx); // subsurface_weight\ns.subsurface_color=p.color;",true,false},
+    }) {
+        layers,standard,_,_:=program_surface_features(c.source)
+        testing.expect_value(t,standard,c.standard)
+        testing.expect_value(t,.Subsurface in layers,c.subsurface)
+    }
 }
 
 // A Surface program has coverage when it sets alpha, whatever it reads it
@@ -420,7 +435,7 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
         {"Built","s=mirai_surface_standard(ctx);s.emission+=p.tint;",false}, // the alpha of its material
         {"Rebuilt","s=mirai_surface_standard(ctx);s.alpha*=p.tint.z;",true},
         {"Specular","s.specular_factor=p.tint.x;",false},
-        {"Unspecular","s.specular_factor = 0.0;",false}, // reflects nothing: GBUFFER_SPECULAR_NONE
+        {"Unspecular","s.specular_factor = 0.0;",false},
     }
     for c in cases {
         fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\nnamespace %s {{struct Parameters {{float3 tint;uint map;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,c.name,c.body))
@@ -431,7 +446,7 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
         program,found:=program_named(catalog,c.name)
         testing.expectf(t,found && program.coverage==c.coverage,"%s: coverage %v",c.name,program.coverage)
         testing.expectf(t,program.standard==(c.name=="Built" || c.name=="Rebuilt"),"%s: only a program that names the standard model of its material builds on it",c.name)
-        testing.expectf(t,program.reflectance==(c.name=="Specular"),"%s: only a program that names a specular field may reflect other than its base color and metallic give",c.name)
+        testing.expectf(t,program_reflectance(c.body)==(c.name=="Specular"),"%s: only a program that names a specular field may reflect other than its base color and metallic give",c.name)
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
         testing.expectf(t,strings.contains(string(own),fmt.tprintf("value=%s::evaluate(",c.name)),"%s: its include evaluates it",c.name)
     }
@@ -469,6 +484,7 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
         command:=make([dynamic]string,a)
         append(&command,f.slangc,path_join(f.project,"sample.frag.slang",allocator=a))
         append(&command,..SLANG_FLAGS)
+        append(&command,..SLANG_BEGIN)
         append(&command,..SLANG_OPTIMIZATION)
         if c.name!="" {append(&command,"-I",path_join(include,SURFACE_FOLDER,c.name,allocator=a))}
         append(&command,"-I",include,"-I",path_join(path_clean(ENGINE_ROOT,a),"shaders/include",allocator=a))
@@ -500,11 +516,12 @@ resolve_decodes_tangents_only_for_materials_that_read_them :: proc(t:^testing.T)
     Material m=(Material)0;
     m.textures[MATERIAL_MAP_NORMAL]=INVALID;
     m.textures[MATERIAL_MAP_COAT_NORMAL]=INVALID;
+    bool program_tangent=false;
     FEATURES
     Gbuffer_Cluster k=(Gbuffer_Cluster)0;
     k.posed=POSE;
     return gbuffer_corner_place((Instance)0,(Mesh)0,(Cluster)0,(Cluster_Block)0,k,
-                                uint(pixel.x),material_tangents(m)).v.tangent;
+                                uint(pixel.x),material_tangents(m) || program_tangent).v.tangent;
 }`)
     output:=path_join(f.output,"corner.spv",allocator=a)
     for c in ([]struct{features,pose:string,reads:bool}{
@@ -513,7 +530,9 @@ resolve_decodes_tangents_only_for_materials_that_read_them :: proc(t:^testing.T)
         {"m.textures[MATERIAL_MAP_NORMAL]=0u;","INVALID",true},
         {"m.layers=MATERIAL_LAYER_COAT;m.textures[MATERIAL_MAP_COAT_NORMAL]=0u;","0u",true},
         {"m.layers=MATERIAL_LAYER_ANISOTROPY;","INVALID",true},
-        {"m.program_id=1u;","0u",true},
+        // The program id alone says nothing about the inputs of its stage.
+        {"m.program_id=1u;","0u",false},
+        {"m.program_id=1u;program_tangent=true;","0u",true},
     }) {
         command:=make([dynamic]string,a)
         append(&command,f.slangc,path_join(f.project,"corner.frag.slang",allocator=a))
@@ -530,42 +549,45 @@ resolve_decodes_tangents_only_for_materials_that_read_them :: proc(t:^testing.T)
     }
 }
 
-// The probe of a Surface program says whether its evaluation takes
-// derivatives across the pixels of a quad (in its include): a sample by a
-// plain uv or a derivative of its own does; one by a dual uv, by the
-// footprint of the point or by the standard model of its material does not.
-// And what it and its function vertex read of their contexts, a read behind a
-// branch a parameter turns off included; the cache keeps both, also of a probe
-// the compiler refuses.
+// The compiler keeps reads behind parameter-dependent branches and the
+// cache preserves them, including conservative reads when a probe fails.
 @(test)
-the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:^testing.T) {
+the_probe_of_a_surface_program_says_what_it_reads :: proc(t:^testing.T) {
     f:Programs_Fixture
     if !programs_fixture(t,&f) {return}
-    Case :: struct {name,body,vertex:string,derivatives:bool,reads,vertex_reads:abi.Program_Reads}
+    Case :: struct {name,body,vertex:string,reads,vertex_reads:abi.Program_Reads}
     cases:=[]Case{
-        {"Implicit","s.base_color=mirai_sample_texture(ctx,p.map,ctx.uv0*4.0,ctx.lod).rgb;","",true,{},{}},
-        {"Differenced","s.roughness=length(ddx(ctx.world_position));","",true,{.Place},{}},
-        {"Dual","Mirai_Dual2 uv=mirai_uv0(ctx)*4.0+sin(mirai_uv1(ctx));if (p.tint.x>0.5) {s.base_color=mirai_sample_texture(ctx,p.map,uv).rgb;}","",false,{},{}},
-        {"Projected","s.base_color=mirai_sample_triplanar(ctx,p.map,2.0,4.0).rgb;","",false,{.Place},{}},
-        {"Ground","s.base_color=mirai_ground_color(ctx,ctx.world_position,float4(p.tint,1.0)).rgb;","",false,{.Place},{}},
-        {"GroundFallback","s.base_color=mirai_ground_color(ctx,ctx.world_position,float4(ddx(ctx.uv0.x),ctx.time,p.tint.xy)).rgb;","",true,{.Place,.Time},{}},
-        {"Standard","s=mirai_surface_standard(ctx);s.emission+=p.tint;","",false,{},{}},
-        {"Plain","s.base_color=p.tint;","",false,{},{}},
-        {"Pulse","if (p.tint.x>2.0) {s.emission=p.tint*sin(ctx.time);}","",false,{.Time},{}},
-        {"Faded","s.alpha=saturate((ctx.scene_depth-ctx.depth)*p.tint.x);","",false,{.View},{}},
-        {"Sized","s.base_color=p.tint*mirai_object_scale(ctx).x;","",false,{.Place},{}},
-        {"Sparked","s.emission=ctx.particle_data[0].rgb*ctx.particle_random;","",false,{.Particle},{}},
-        {"Rimmed","s.emission=p.tint*pow(1.0-saturate(dot(ctx.normal,ctx.view_direction)),4.0);","",false,{.View},{}},
-        {"Near","s.alpha=saturate(ctx.eye_distance*p.tint.x);","",false,{.View},{}},
-        {"Sunlit","if (ctx.sun_direction.w>0.5) {s.emission=p.tint*ctx.sun_color;}","",false,{.View},{}},
-        {"Glinted","if (ctx.sun_direction.w>0.5) {s.roughness=length(ddx(ctx.world_position));}","",true,{.View,.Place},{}},
-        {"Aged","s.emission=ctx.particle_color.rgb*(1.0-ctx.particle_life);","",false,{.Particle},{}},
-        {"Framed","s.emission=float3(ctx.particle_frame);","",false,{.Particle},{}},
-        {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",false,{},{.Time}},
-        {"Spread","s.base_color=p.tint;","v.position+=v.normal*mirai_noise(ctx,1.0)*0.1;",false,{},{.Place}},
-        // What only the stages declare refuses the probe, which the cache keeps: it takes
-        // derivatives and reads everything.
-        {"Staged","s.base_color=p.tint*staged_value(p.map);","",true,~abi.Program_Reads{},{}},
+        {"Sampled","s.base_color=mirai_sample_texture(ctx,p.map,ctx.uv0,ctx.lod).rgb;","",{.UV0,.Position_Gradients},{}},
+        {"WorldUV","s.base_color=mirai_sample_texture(ctx,p.map,ctx.world_position.xz,0).rgb;","",{.Place,.UV0,.Position_Gradients},{}},
+        {"Differenced","s.roughness=length(mirai_world_position(ctx).dx);","",{.Position_Gradients},{}},
+        {"Dual","Mirai_Dual2 uv=mirai_uv0(ctx)*4.0+sin(mirai_uv1(ctx));if (p.tint.x>0.5) {s.base_color=mirai_sample_texture(ctx,p.map,uv).rgb;}","",{.UV0,.UV1},{}},
+        {"Projected","s.base_color=mirai_sample_triplanar(ctx,p.map,2.0,4.0).rgb;","",{.Place,.Position_Gradients},{}},
+        {"Second","s.base_color=float3(mirai_uv1(ctx).dx,ctx.lod1);","",{.UV1},{}},
+        {"Along","if (ctx.custom.x>0.0) {s.emission=ctx.tangent.xyz*ctx.tangent.w;}","",{.Tangent},{}},
+        {"Footprint","s.emission=ctx.position_dx+ctx.position_dy;","",{.Position_Gradients},{}},
+        {"NormalSlope","s.emission=mirai_vertex_normal(ctx).dx;","",{},{}},
+        {"Ground","s.base_color=mirai_ground_color(ctx,ctx.world_position,float4(p.tint,1.0)).rgb;","",{.Place,.Position_Gradients},{}},
+        {"GroundFallback","s.base_color=mirai_ground_color(ctx,ctx.world_position,float4(mirai_uv0(ctx).dx.x,ctx.time,p.tint.xy)).rgb;","",{.Place,.Time,.UV0,.Position_Gradients},{}},
+        {"Standard","s=mirai_surface_standard(ctx);s.emission+=p.tint;","",{.UV0,.UV1,.Tangent,.Position_Gradients},{}},
+        {"Wrapped","s=wrapped_standard(ctx);if (s.metallic>0.5) s.roughness=mirai_uv1(ctx).dx.x;","",{.UV0,.UV1,.Tangent,.Position_Gradients},{}},
+        {"Anisotropic","s.specular_anisotropy=p.tint.x;","",{.Tangent},{}},
+        {"Inherited","s.base_color=s.specular_tangent;","",{.Tangent},{}},
+        {"Plain","s.base_color=p.tint;","",{},{}},
+        {"Pulse","if (p.tint.x>2.0) {s.emission=p.tint*sin(ctx.time);}","",{.Time},{}},
+        {"Faded","s.alpha=saturate((ctx.scene_depth-ctx.depth)*p.tint.x);","",{.View},{}},
+        {"Sized","s.base_color=p.tint*mirai_object_scale(ctx).x;","",{.Place},{}},
+        {"Sparked","s.emission=ctx.particle_data[0].rgb*ctx.particle_random;","",{.Particle},{}},
+        {"Rimmed","s.emission=p.tint*pow(1.0-saturate(dot(ctx.normal,ctx.view_direction)),4.0);","",{.View},{}},
+        {"Near","s.alpha=saturate(ctx.eye_distance*p.tint.x);","",{.View},{}},
+        {"Sunlit","if (ctx.sun_direction.w>0.5) {s.emission=p.tint*ctx.sun_color;}","",{.View},{}},
+        {"Glinted","if (ctx.sun_direction.w>0.5) {s.roughness=length(mirai_world_position(ctx).dx);}","",{.View,.Position_Gradients},{}},
+        {"Aged","s.emission=ctx.particle_color.rgb*(1.0-ctx.particle_life);","",{.Particle},{}},
+        {"Framed","s.emission=float3(ctx.particle_frame);","",{.Particle},{}},
+        {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",{},{.Time,.Tangent}},
+        {"Spread","s.base_color=p.tint;","v.position+=v.normal*mirai_noise(ctx,1.0)*0.1;",{},{.Place,.Tangent}},
+        {"Shaped","s.base_color=p.tint;","v.position.x+=ctx.uv0.x+ctx.uv1.y;",{},{.Tangent,.UV0,.UV1}},
+        // A stage-only helper makes the probe assume all reads.
+        {"Staged","s.base_color=p.tint*staged_value(p.map);","",~abi.Program_Reads{},{}},
     }
     for c in cases {
         vertex,line:="",""
@@ -573,18 +595,30 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
             line="//! vertex reach 0.1\n"
             vertex=fmt.tprintf("Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {{Mirai_Vertex v=mirai_vertex_default(ctx);%sreturn v;}} ",c.vertex)
         }
-        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%s%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,line,"#include \"staged_value.slang\"\n" if c.name=="Staged" else "",c.name,vertex,c.body))
+        helper:=""
+        if c.name=="Staged" {helper="#include \"staged_value.slang\"\n"}
+        if c.name=="Wrapped" {helper="#include \"wrapped_standard.slang\"\n"}
+        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%s%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,line,helper,c.name,vertex,c.body))
     }
+    fixture_write(t,f.project,"shaders/wrapped_standard.slang","Mirai_Surface wrapped_standard(Mirai_Surface_Context ctx) {return mirai_surface_standard(ctx);}\n")
     fixture_write(t,f.project,"shaders/staged_value.slang","float staged_value(uint map) {\n#ifdef MIRAI_MATERIAL_REFLECTION\n    return 0.0;\n#else\n    return material_has(map)?1.0:0.0;\n#endif\n}\n")
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
     f.runner.runs=0
     warm,_:=programs_of(&f)
     testing.expect_value(t,f.runner.runs,0)
+    check_inputs :: proc(t:^testing.T,name,include:string,want:abi.Program_Reads) {
+        names:=PROBE_READ_NAMES
+        for field in ([]abi.Program_Read{.Tangent,.UV0,.UV1,.Position_Gradients}) {
+            declaration:=fmt.tprintf("mirai_program_%s = %v;",names[field],field in want)
+            testing.expectf(t,strings.contains(include,declaration),"%s declares %s",name,declaration)
+        }
+    }
+    rows,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
+    check_inputs(t,"rows",string(rows),~abi.Program_Reads{})
     for c in cases {
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
-        said:=fmt.tprintf("mirai_program_derivatives = %v;",c.derivatives)
-        testing.expectf(t,strings.contains(string(own),said),"%s: its include says %s",c.name,said)
+        check_inputs(t,c.name,string(own),~abi.Program_Reads{} if c.vertex!="" || c.name=="Standard" else c.reads)
         for read in ([]Catalog{catalog,warm}) {
             program,found:=program_named(read,c.name)
             testing.expectf(t,found && program.reads==c.reads && program.vertex.reads==c.vertex_reads,"%s reads %v and its vertex %v, not %v and %v",c.name,c.reads,c.vertex_reads,program.reads,program.vertex.reads)
@@ -592,16 +626,15 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
     }
     // A program that names the frame compiles in its probes as in its stages,
     // with the fields an extension adds: what it reads of them is the class
-    // of the field, and only time changes with nothing that says so. One
-    // that did not compile took derivatives and read everything.
+    // of the field, and only time changes with nothing that says so.
     fixture_write(t,f.project,"shaders/magic_frame.slang","//! mirai frame Magic_Frame magic\nstruct Magic_Frame {uint4 textures;float4 glow;};\n")
-    Framed :: struct {name,body,vertex:string,derivatives,coverage:bool,reads,vertex_reads:abi.Program_Reads}
+    Framed :: struct {name,body,vertex:string,coverage:bool,reads,vertex_reads:abi.Program_Reads}
     framed:=[]Framed{
-        {"Glowing","if (frame.magic.glow.w>0.0) {s.emission=frame.magic.glow.rgb*mirai_sample_texture_level(frame.magic.textures.w,ctx.uv0,0.0).r;}","",false,false,{.View},{}},
-        {"Ticking","s.emission=p.tint*sin(frame.time.x);","",false,false,{.Time},{}},
-        {"Placed","s.base_color=p.tint*float(frame.origin.x&1);","",false,false,{.Place},{}},
-        {"Veiled","s.alpha=frame.magic.glow.a;","",false,true,{.View},{}},
-        {"Swept","s.base_color=p.tint;","\n#ifndef MIRAI_MATERIAL_REFLECTION\nv.position.x+=frame.magic.glow.x;\n#endif\n",false,false,{.View},{.View}},
+        {"Glowing","if (frame.magic.glow.w>0.0) {s.emission=frame.magic.glow.rgb*mirai_sample_texture_level(frame.magic.textures.w,ctx.uv0,0.0).r;}","",false,{.View,.UV0},{}},
+        {"Ticking","s.emission=p.tint*sin(frame.time.x);","",false,{.Time},{}},
+        {"Placed","s.base_color=p.tint*float(frame.origin.x&1);","",false,{.Place},{}},
+        {"Veiled","s.alpha=frame.magic.glow.a;","",true,{.View},{}},
+        {"Swept","s.base_color=p.tint;","\n#ifndef MIRAI_MATERIAL_REFLECTION\nv.position.x+=frame.magic.glow.x;\n#endif\n",false,{.View},{.View,.Tangent}},
     }
     for c in framed {
         vertex,line:="",""
@@ -620,8 +653,7 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
     testing.expect(t,framed_problem=="" && f.runner.runs==0,"the reflection of the frame of the extensions is kept")
     for c in framed {
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
-        said:=fmt.tprintf("mirai_program_derivatives = %v;",c.derivatives)
-        testing.expectf(t,strings.contains(string(own),said),"%s: its include says %s",c.name,said)
+        check_inputs(t,c.name,string(own),~abi.Program_Reads{} if c.vertex!="" else c.reads)
         program,found:=program_named(framed_catalog,c.name)
         testing.expectf(t,found && program.reads==c.reads && program.vertex.reads==c.vertex_reads,"%s reads %v and its vertex %v, not %v and %v",c.name,c.reads,c.vertex_reads,program.reads,program.vertex.reads)
         testing.expectf(t,program.coverage==c.coverage,"%s: coverage %v",c.name,program.coverage)
@@ -891,7 +923,7 @@ programs_that_move_vertices_declare_their_function_and_reach :: proc(t:^testing.
     spread,has_spread:=program_named(catalog,"Spread")
     still,has_still:=program_named(catalog,"Still")
     if !testing.expect(t,has_sway && has_spread && has_still) {return}
-    testing.expect(t,sway.vertex.declared && sway.vertex.reads=={.Time} && sway.vertex.reach==0.25 && sway.vertex.reach_offset<0)
+    testing.expect(t,sway.vertex.declared && sway.vertex.reads=={.Time,.Tangent} && sway.vertex.reach==0.25 && sway.vertex.reach_offset<0)
     testing.expect(t,spread.vertex.declared && spread.vertex.reach_offset==12)
     testing.expect(t,!still.vertex.declared,"a program without the line moves no vertices")
     face,has_face:=program_named(catalog,"Face")
@@ -1030,16 +1062,19 @@ vfx_variants_are_selected_for_the_programs_that_use_them :: proc(t:^testing.T) {
     }
 }
 
-// The micro layers of a pcg graph (foliage) and the meshes of an effect (vfx)
-// draw the Surface programs of their meshes with gbuffer.frag: each kind
-// declares a use that stage is compiled for, or a program draws as the
-// standard model of its material.
+// The meshes of an effect need the stage of their Surface programs. The micro
+// layers of a pcg graph draw as batches of the scene, so a graph that asked for
+// that stage would compile it for nothing.
 @(test)
-gbuffer_frag_is_compiled_for_the_kinds_that_draw_program_meshes_into_the_g_buffer :: proc(t:^testing.T) {
-    data,read_error:=os.read_entire_file(ENGINE_ROOT+"/shaders/gbuffer.frag.slang",context.temp_allocator)
-    if !testing.expectf(t,read_error==nil,"gbuffer.frag.slang: %v",read_error) {return}
+mesh_programs_are_compiled_for_opaque_particle_draws :: proc(t:^testing.T) {
+    source:=ENGINE_ROOT+"/plugins/vfx/shaders/particle_mesh.frag.slang"
+    data,read_error:=os.read_entire_file(source,context.temp_allocator)
+    if !testing.expectf(t,read_error==nil,"%s: %v",source,read_error) {return}
     stage:=surface_variant_uses(string(data),"")
-    for kind in ([]struct{plugin,extension:string}{{"pcg",".pcg"},{"vfx",".particle"}}) {
+    for variant in ([]string{"motion","normal","motion_normal"}) {
+        testing.expect_value(t,surface_variant_uses(string(data),variant),stage)
+    }
+    for kind in ([]struct{plugin,extension:string,draws:bool}{{"pcg",".pcg",false},{"vfx",".particle",true}}) {
         manifest,error:=project.plugin_read(fmt.tprintf("%s/plugins/%s/%s",ENGINE_ROOT,kind.plugin,project.PLUGIN_FILE))
         if !testing.expectf(t,error.code==.None,"%s: %v",kind.plugin,error) {continue}
         declared:abi.Program_Uses
@@ -1049,7 +1084,7 @@ gbuffer_frag_is_compiled_for_the_kinds_that_draw_program_meshes_into_the_g_buffe
                 if use,known:=abi.program_use_named(base.text_get(name[:]));known {declared+={use}}
             }
         }
-        testing.expectf(t,declared&stage!={},"%s draws its programs with gbuffer.frag (%v) and declares %v",kind.extension,stage,declared)
+        testing.expectf(t,(declared&stage!={})==kind.draws,"%s draws mesh programs (%v): %v; it declares %v",kind.extension,stage,kind.draws,declared)
     }
 }
 

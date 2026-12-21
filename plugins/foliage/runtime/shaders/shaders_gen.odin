@@ -44,6 +44,18 @@ Foliage_Wind_Frame :: struct {
 #assert(offset_of(Foliage_Wind_Frame,trample)==1312)
 #assert(offset_of(Foliage_Wind_Frame,textures)==1328)
 
+Forward_Params :: struct {
+    light_budget:u32,
+    meter:u32,
+    pad0:u32,
+    pad1:u32,
+}
+#assert(size_of(Forward_Params)==16)
+#assert(offset_of(Forward_Params,light_budget)==0)
+#assert(offset_of(Forward_Params,meter)==4)
+#assert(offset_of(Forward_Params,pad0)==8)
+#assert(offset_of(Forward_Params,pad1)==12)
+
 Impostor_Instance :: struct {
     position:[3]f32,
     rotation:u32,
@@ -154,7 +166,14 @@ SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_ROWS :: 3 // StructuredBuffer
 foliage_impostor_frag_upload_impostor_rows :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Row) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_ROWS,raw_data(rows),len(rows)*size_of(Impostor_Row))}
 SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_BASES :: 4 // StructuredBuffer
 foliage_impostor_frag_upload_impostor_bases :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_BASES,raw_data(rows),len(rows)*size_of(u32))}
-SLOT_FOLIAGE_IMPOSTOR_FRAG_GBUFFER_REST_OUT :: 5 // RWTexture2D
+SLOT_FOLIAGE_IMPOSTOR_FRAG_FORWARD_PARAMS :: 5 // ConstantBuffer
+foliage_impostor_frag_constants_forward_params :: proc(pass:^mirai_render.Pass,value:Forward_Params) -> bool {
+    value:=value
+    return mirai_render.pass_constants(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_FORWARD_PARAMS,&value,size_of(value))
+}
+SLOT_FOLIAGE_IMPOSTOR_FRAG_LIGHT_GRID :: 7 // StructuredBuffer
+foliage_impostor_frag_upload_light_grid :: proc(pass:^mirai_render.Pass,rows:[][4]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_LIGHT_GRID,raw_data(rows),len(rows)*size_of([4]u32))}
+SLOT_FOLIAGE_IMPOSTOR_FRAG_VIEW_SHADOW_ATLAS :: 8 // Texture2D
 
 // foliage_impostor.vert.slang
 foliage_impostor_vert_params :: proc(pass:^mirai_render.Pass,params:Impostor_Params) -> bool {

@@ -9,7 +9,7 @@ import mm "mirai:std/math"
 
 // Many copies of the mesh of an entity at the cost of one: its Mesh_Renderer
 // drawn at each instance the game gives it, by one batch of the renderer
-// (batch_set), with the cull, G-buffer, shadow maps, rays and probe light of
+// (batch_set), with the cull, visibility pass, shadow maps, rays and probe light of
 // every batch. The game gives the instances of an entity in its own space
 // (instances_set or instances_edit); instances_draw sets its batch again in
 // the frames where they, the entity or what it shows changed, and in no

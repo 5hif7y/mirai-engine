@@ -196,9 +196,6 @@ public float fresnel_diffuse_transmittance(float eta) {
     return sum * (2.0 / 16.0);
 }
 
-// F0 and the grazing reflectance of a surface in a target of 8 bits per
-// channel: the color is stored as sRGB by the target, and alpha keeps f90.
-public float4 specular_pack(float3 f0, float f90) { return float4(saturate(f0), saturate(f90)); }
 public float diffuse_remaining(float3 reflectance) { return 1.0 - saturate(max(reflectance.r, max(reflectance.g, reflectance.b))); }
 
 // Smith's masking of the GGX lobe: the share of its microfacets a direction
@@ -248,7 +245,7 @@ public float2 dfg_lookup(float nov, float roughness) {
 public float3 shading_fresnel(Shading s, float voh) {
     if (!(s.eta > 0.0)) return fresnel_schlick(s.f0, s.f90, voh);
     float r = (s.eta - 1.0) / (s.eta + 1.0);
-    return saturate(s.f0 * (fresnel_dielectric(voh, s.eta) / max(r * r, 1e-6)));
+    return saturate(float3(s.f0) * (fresnel_dielectric(voh, s.eta) / max(float(mhalf(r * r)), 1e-6)));
 }
 
 // What the specular lobe reflects of light that comes evenly from around it,

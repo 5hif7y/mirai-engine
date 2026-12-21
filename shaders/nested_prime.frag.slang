@@ -1,5 +1,5 @@
 #include "native.slang"
-// The depth buffer of a nested view before its G-buffer is drawn: the farthest
+// The depth buffer of a nested view before its visibility pass is drawn: the farthest
 // depth in the pixels its mask named, so that its surfaces pass the test
 // there, and the nearest everywhere else (what the pass clears to), so that
 // nothing of it is drawn in a pixel of another view.
@@ -10,7 +10,8 @@ struct Params_Block { uint index; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> views : register(MIRAI_REGISTER(t, SLOT_PASS0), space0); // 1 + the nested view of each pixel
 
 [shader("fragment")]
-float main(float4 pixel : SV_Position) : SV_Depth {
+float main(float4 pixel : SV_Position, out uint id : SV_Target0) : SV_Depth {
     if (views.Load(int3(int2(pixel.xy), 0)) != params.index) discard;
+    id = 0u;
     return 0.0;
 }

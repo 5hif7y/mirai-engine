@@ -82,7 +82,7 @@ Profiler_Fold :: enum u8 {Capture,Frame,Timeline}
 // pass no rule names: one a plugin adds tomorrow shows there.
 Profiler_Category :: enum u8 {Shadow,Visibility,Direct,Contact,Probes,Subsurface,Foliage,Volumes,Antialias,Post,Other}
 PROFILER_CATEGORY_NAMES :: [Profiler_Category]string{
-    .Shadow="Shadow Atlas",.Visibility="G-Buffer / Visibility",.Direct="Direct Light",.Contact="Contact Occlusion",.Probes="DDGI Probes",
+    .Shadow="Shadow Atlas",.Visibility="Visibility",.Direct="Direct Light",.Contact="Contact Occlusion",.Probes="DDGI Probes",
     .Subsurface="Subsurface",.Foliage="Foliage Micro",.Volumes="Fog / Water",.Antialias="TAA / FSR",.Post="Post / UI",.Other="Other",
 }
 // They tell the categories apart beside their names, and say nothing by themselves.

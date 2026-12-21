@@ -19,8 +19,9 @@ struct Params_Block {
     uint4 ready[VERTEX_PROGRAM_TABLE / 2]; // One bit per Surface program.
     // bins: of a class of lights; programs: those of every class together.
     uint detailed, programs, mode, capacity, view, rows, check_ready, bins;
-    // scatter: lit bins leave the diffusion target to the clear here.
-    uint classes, scale, scatter, pad0;
+    // scatter: lit bins leave the diffusion target to the clear here;
+    // sampled: direct_points holds shadowed local lights for this view.
+    uint classes, scale, scatter, sampled;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // The visible clusters (cull_bins.comp).
@@ -81,7 +82,7 @@ uint pixel_lights(int2 pixel) {
         if (list != LIGHT_GRID_LIST_EMPTY) found |= TILE_LISTED;
         if (list == LIGHT_GRID_LIST_WALK) found |= TILE_CROWDED;
     }
-    if (params.classes > 2u) {
+    if (params.classes > 2u && params.sampled != 0u) {
         uint4 row = direct_cell(position);
         if (row.y + row.z > DIRECT_FEW) found |= TILE_CROWDED;
     }
@@ -132,7 +133,7 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
     if (key >= params.bins) key = INVALID;
     uint found = 0u;
     if (params.classes > 1u) {
-        found = tile_points(corner, local);
+        if (params.sampled != 0u) found = tile_points(corner, local);
         if (id != 0u) found |= pixel_lights(int2(pixel));
     }
     if (local == 0u) {

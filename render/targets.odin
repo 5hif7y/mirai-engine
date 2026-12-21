@@ -6,8 +6,8 @@ import "mirai:rhi"
 // The renderer records one view after another. Within a view only targets
 // whose inclusive lifetimes are disjoint may overlap in the heap.
 Transient_Target :: enum u8 {
-	Visibility, Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
-	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Sun_Points, Direct_Points, Direct,
+	Visibility, Decals,
+	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Points, Direct,
 	Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 	Glass_Albedo, Glass_Normal, Glass_Emission, Glass_Ids, Glass_Depth, Glass_Surface, Glass_Layers,
@@ -42,14 +42,10 @@ TRANSIENT_WRITTEN :: rhi.Texture_Usage{.Sampled, .Storage}
 
 TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Visibility        = {.Visibility, .Scene, .R32_Uint, TRANSIENT_DRAWN, "visibility"},
-	.Decal_Color       = {.Decals, .Scene, DECAL_FORMATS[.Color], TRANSIENT_DRAWN, "decal color"},
-	.Decal_Normal      = {.Decals, .Scene, DECAL_FORMATS[.Normal], TRANSIENT_DRAWN, "decal normal"},
-	.Decal_Surface     = {.Decals, .Scene, DECAL_FORMATS[.Surface], TRANSIENT_DRAWN, "decal surface"},
-	.Decal_Emission    = {.Decals, .Scene, DECAL_FORMATS[.Emission], TRANSIENT_DRAWN, "decal emission"},
+	.Decals            = {.Decals, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "decal layers"},
 	.Direct_Blockers   = {.Direct_Work, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
 	.Direct_Samples    = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
 	.Direct_Sun        = {.Direct_Work, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
-	.Direct_Sun_Points = {.Light_Points, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
 	.Direct            = {.Direct, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "direct light"},
 	.Direct_Points     = {.Light_Points, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct points"},
 	.Contact           = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact"},
@@ -84,6 +80,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 // pixels across a point of the direct light.
 Transient_Key :: struct {
 	width, height, resolved_width, resolved_height, output_width, output_height, scale: u32,
+	decal_layers: u32,
 	lives: [Transient_Target]Lifetime,
 }
 
@@ -116,14 +113,10 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Glass_Points:      return &t.glass_points
 	case .Glass_Probes:      return &t.glass_probes
 	case .Glass_Effect:      return &t.glass_effect
-	case .Decal_Color:       return &t.decal_color
-	case .Decal_Normal:      return &t.decal_normal
-	case .Decal_Surface:     return &t.decal_surface
-	case .Decal_Emission:    return &t.decal_emission
+	case .Decals:            return &t.decals
 	case .Direct_Blockers:   return &t.direct_blockers
 	case .Direct_Samples:    return &t.direct_samples
 	case .Direct_Sun:        return &t.direct_sun
-	case .Direct_Sun_Points: return &t.direct_sun_points
 	case .Post_Hdr:          return &t.post_hdr[0]
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]
@@ -150,19 +143,22 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	active := bit_set[Transient_Target]{.Visibility}
 	// A camera crossing a decal boundary toggles the pass without rebuilding the heap.
 	// Give its space back once the last possible writer leaves the scene.
-	if p.decals || t.decal_color != 0 && len(r.scene.decals) != 0 {
-		active += {.Decal_Color, .Decal_Normal, .Decal_Surface}
-		if p.decal_emission || t.decal_emission != 0 && r.scene.decal_emission {active += {.Decal_Emission}}
+	if p.decals || t.decals != 0 && len(r.scene.decals) != 0 {
+		active += {.Decals}
+		key.decal_layers = 3
+		if p.decal_emission || t.decals != 0 && r.scene.decal_emission && rhi.texture_desc(r.device, t.decals).layers == 4 {
+			key.decal_layers = 4
+		}
 	}
 	if .Direct in r.node_uses || .Direct in plan.custom_uses || p.inspection.record != nil {active += {.Direct}}
 	if .Direct in plan.stages && direct_points_needed(p) {
-		active += {.Direct_Samples, .Direct_Sun_Points, .Direct_Points, .Direct_Sun}
+		active += {.Direct_Samples, .Direct_Points, .Direct_Sun}
 		if !r.hardware_rt {active += {.Direct_Blockers}}
 	}
 	if .Indirect in plan.stages && p.use_gi {
 		active += {.Contact}
 		// Keep the heap when the last coat or transmitting surface leaves sight.
-		if t.contact_back != 0 || pass_contact_layers(p) || .Nested in plan.stages && nested_requested(r) {
+		if t.contact_back != 0 || .Contact_Layers in p.surface_needs || .Nested in plan.stages && nested_requested(r) {
 			active += {.Contact_Back}
 		}
 	}
@@ -203,6 +199,7 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 		if key.lives[target].first < 0 {continue}
 		extent := extents[desc.extent]
 		descs[target] = {width = extent.x, height = extent.y, format = desc.format, usage = desc.usage, name = desc.name}
+		if target == .Decals {descs[target].layers = key.decal_layers}
 		length[target], alignment[target] = rhi.texture_placement(d, descs[target])
 		if length[target] == 0 || alignment[target] == 0 {return}
 	}

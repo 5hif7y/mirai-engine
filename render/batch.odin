@@ -12,7 +12,7 @@ import "mirai:render/abi"
 import "mirai:std/base"
 
 // Instance batches: many instances of one mesh with its materials, drawn by
-// the same cull and G-buffer as the instances of the scene and met by the
+// the same culling and visibility passes as the instances of the scene and met by the
 // same rays, without a row of the instance table for each one.
 //
 // A batch keeps its instances in the u32 pool of the scene, BATCH_WORDS words
@@ -200,7 +200,7 @@ Batch_Record :: struct {
 	reserved_values:        u32,  // material values before the first draw
 	slot, groups:           u32,  // while prepared or drawn: its first instance slot and its groups of BATCH_GROUP slots
 	classes, tested:        u32,  // while drawn: the rays that meet it (batch_classes) and Gpu_Instance.tested of its row
-	needs:                  Gbuffer_Needs, // targets of its opaque materials and decals
+	needs:                  Surface_Needs, // targets of its opaque materials and decals
 	// While drawn: some of its slots blend (Blend, Additive) without
 	// transmission, which the forward pass draws an instance at a time, sorted
 	// with the other blended instances of each view (batches_translucent) as
@@ -230,7 +230,7 @@ Batch_State :: struct {
 	reserved_rays:   int,                        // ray instances with slots but no row yet
 	hw_count:        int,                        // those instances
 	hw_buffer:       rhi.Buffer,                 // where the last dispatch wrote their TLAS rows
-	writers:         [dynamic]Gbuffer_Writer, // drawn batches that affect the resolve or G-buffer layout
+	writers:         [dynamic]Surface_Writer, // drawn batches that affect lighting or decals
 	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, writers and counts
 	groups:          Pool_Range,                 // the group table in the u32 pool, a word each group of slots, with room to grow
 	slots:           u32,                        // instance slots: past the last one held
@@ -245,7 +245,7 @@ Batch_State :: struct {
 	tables:          u64,                        // counts the changes of the tables of the batches drawn
 	changed:         bool,                       // a batch left the tables since they were built
 	winds:           [dynamic]f32,               // by wind, the share of their sway the batches that sway in it take now (batches_wind)
-	hooked:          bool,                       // a batch drawn gives the vertex hook values (Batch_Desc.vertex): the resolve leaves where its pixels rest
+	hooked:          bool,                       // a batch drawn gives the vertex hook values (Batch_Desc.vertex): rest.comp records where its pixels rest
 	hooks:           int,                        // the batches drawn that give them
 	programmed:      int,                        // the batches drawn that the function vertex of a program moves (Batch_Record.programmed)
 	programs:        [POINTS_PROGRAM_WORDS]u64,  // those programs, whose stages place their vertices (raster_vertices__<program>)
@@ -288,7 +288,7 @@ batches_init :: proc(r: ^Renderer) {
 	b.boxes = make([dynamic]mm.Aabb, a)
 	b.traced = make([dynamic]u32, a)
 	b.hw = make([dynamic]Batch_Hw, a)
-	b.writers = make([dynamic]Gbuffer_Writer, a)
+	b.writers = make([dynamic]Surface_Writer, a)
 	for &owners in b.owners {owners = make([dynamic]u32, a)}
 	b.winds = make([dynamic]f32, a)
 	b.counts = make([dynamic]u32, a)
@@ -1172,7 +1172,7 @@ batch_lists :: proc(b: ^Batch_State, index: u32, hardware: bool) {
 	               mask = u8(record.classes), tested = record.tested, dirty = true}
 	batch_listed(b, &b.hw, .Hw, index, hw, ray && hardware)
 	if ray && hardware {b.hw_count += int(record.count)}
-	batch_listed(b, &b.writers, .Writers, index, Gbuffer_Writer{k, record.needs}, drawn && record.needs != {})
+	batch_listed(b, &b.writers, .Writers, index, Surface_Writer{k, record.needs}, drawn && record.needs != {})
 	batch_listed(b, &b.counts, .Counts, index, record.words - 1, drawn && record.filled)
 }
 
@@ -1243,9 +1243,8 @@ batch_programs_update :: proc(r: ^Renderer) {
 }
 
 // Move a batch only when its raster, shadow and shading stages agree on the vertex hook.
-// A visibility view already checked the compute stages of all active opaque programs.
 @(private)
-batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline, p: ^Pass = nil) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
+batch_programs_ready :: proc(r: ^Renderer, export: bool) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
 	b := &r.scene.batch
 	batch_programs_update(r)
 	b.ready_count = 0
@@ -1253,9 +1252,11 @@ batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline, p: ^Pass = ni
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
 		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
-		compute := p != nil && !p.surface_inputs && !program_bit_has(&p.raster_programs, program.id)
-		resolved := compute || program_graphics_made(r, resolve, program.id)
-		if view == 0 || shadow == 0 || !resolved || b.ready_count == len(b.ready) {continue}
+		if view == 0 || shadow == 0 || b.ready_count == len(b.ready) {continue}
+		if export || program.derivatives {
+			stage := Pipeline_Id.Vis_Export if export else .Vis_Quad
+			if !program_graphics_made(r, &r.pipelines[stage], program.id) {continue}
+		} else if r.visibility_shading.stages.pipelines[program.id] == 0 {continue}
 		b.ready[b.ready_count] = program.id
 		b.ready_count += 1
 	}

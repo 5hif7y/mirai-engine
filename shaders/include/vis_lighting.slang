@@ -5,10 +5,9 @@
 #define MIRAI_RECT_LOBES
 #ifdef MIRAI_IMPORT
 #define MIRAI_VIS_LIT false
-#define MIRAI_GBUFFER_NO_LAYERS false
+#define MIRAI_MATERIAL_NO_LAYERS false
 #define MIRAI_NO_LOCAL_LIGHTS false
 #else
-#define MIRAI_GBUFFER_NO_LAYERS MIRAI_MATERIAL_NO_LAYERS
 #define MIRAI_NO_LOCAL_LIGHTS MIRAI_VIS_DIRECTIONAL
 #endif
 #include "light_lists.slang"
@@ -22,7 +21,8 @@ struct Params_Block {
     uint sampled, gathered, contact, samples;
     float sun_radius;
     uint scatter, direct, meter;
-    uint export_normal, marks;
+    uint export_normal, marks, decals, view;
+    uint detailed;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
@@ -32,9 +32,10 @@ RWTexture2D<float> out_marks : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 RWTexture2D<float4> image_out : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 [[vk::binding(SLOT_BLAS_TRIANGLES, 0)]] [[vk::image_format("rgba16f")]]
 RWTexture2D<float4> direct_out : register(MIRAI_REGISTER(u, SLOT_BLAS_TRIANGLES), space0);
+// Three slices carry irradiance and distance, diffusion radii and reflected weight.
+[[vk::binding(SLOT_TLAS_REFS, 0)]] [[vk::image_format("rgba16f")]]
+RWTexture2DArray<float4> scatter : register(MIRAI_REGISTER(u, SLOT_TLAS_REFS), space0);
 #ifdef MIRAI_IMPORT
-[[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> scatter : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 [[vk::binding(SLOT_BLAS_NODES, 0)]] Texture2D<float2> g_motion : register(MIRAI_REGISTER(t, SLOT_BLAS_NODES), space0);
 #else
 [[vk::binding(SLOT_BLAS_NODES, 0)]] [[vk::image_format("r32ui")]]
@@ -47,10 +48,8 @@ RWTexture2D<float2> motion_out : register(MIRAI_REGISTER(u, SLOT_DETAILS), space
 
 float4 visibility_background(int2 p) {
     if (params.marks != 0u) out_marks[p] = 0.0;
-#ifdef MIRAI_IMPORT
-    if (params.scatter != 0u) scatter[p] = float4(0.0, 0.0, 0.0, -1.0);
-
-#else
+    if (params.scatter != 0u) scatter[int3(p, 0)] = float4(0.0, 0.0, 0.0, -1.0);
+#ifndef MIRAI_IMPORT
     if (params.export_normal != 0u) normal_out[p] = 0u;
     if ((frame.flags & FRAME_FLAG_MOTION) != 0u) motion_out[p] = 0.0;
 #endif
@@ -74,24 +73,15 @@ float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 moti
     if ((g.layers.bits & MATERIAL_LAYER_UNLIT) != 0u && frame.debug_view == 0u) {
         if (params.marks != 0u) out_marks[p] = 0.0;
         if (params.direct == 1u) direct_out[p] = 0.0;
-#ifdef MIRAI_IMPORT
-        if (params.scatter != 0u) scatter[p] = float4(0.0, 0.0, 0.0, -1.0);
-#endif
+        if (params.scatter != 0u) scatter[int3(p, 0)] = float4(0.0, 0.0, 0.0, -1.0);
         Air_Between empty_air;
         return metered_color(compose_air(uv, pixel, finite_or_zero(g.emission), empty_air), g);
     }
     Shading s = gbuffer_shading(g, pixel);
-#ifdef MIRAI_IMPORT
     bool scatters = params.scatter != 0u && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
-#else
-    const bool scatters = false;
-#endif
     float3 diffuse = s.diffuse;
     if (scatters) s.diffuse *= mhalf(1.0 - g.layers.subsurface);
     bool gathered = params.gathered != 0u;
-#ifndef MIRAI_IMPORT
-    gathered = gathered || MIRAI_VIS_GATHERED;
-#endif
     Light_Points points = light_points(p, pixel.position, g, depth, int(params.scale), gathered);
     float3 lambert;
     float visible = 0.0;
@@ -107,12 +97,17 @@ float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 moti
     Indirect light = compose_indirect(p, depth, g, s, gathered, points.around, frame.debug_view == DEBUG_PROBES);
     Air_Between air;
     float3 color = compose_surface(uv, pixel, g, s, direct, light, air);
-#ifdef MIRAI_IMPORT
     if (params.scatter != 0u) {
-        float3 around = light.irradiance * occlusion_bounced(diffuse, light.occlusion);
-        scatter[p] = scatters ? float4(finite_or_zero(lambert + around) * air.kept, pixel.distance) : float4(0.0, 0.0, 0.0, -1.0);
+        float4 point = float4(0.0, 0.0, 0.0, -1.0);
+        if (scatters) {
+            float3 around = light.irradiance * occlusion_bounced(diffuse, light.occlusion);
+            point = float4(finite_or_zero(lambert + around) * air.kept, pixel.distance);
+            float3 radius = g.layers.subsurface_radius * saturate(g.layers.subsurface_color);
+            scatter[int3(p, 1)] = float4(radius, max(radius.x, max(radius.y, radius.z)));
+            scatter[int3(p, 2)] = float4(g.layers.subsurface * diffuse * subsurface_kept(s), 0.0);
+        }
+        scatter[int3(p, 0)] = point;
     }
-#endif
     if (!MIRAI_VIS_LIT) switch (frame.debug_view) {
     case DEBUG_ALBEDO: color = g.base_color; break;
     case DEBUG_NORMAL: color = s.normal * 0.5 + 0.5; break;

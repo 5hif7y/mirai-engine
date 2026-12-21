@@ -17,10 +17,10 @@ import "mirai:render/abi"
 Frame_Stage :: enum u8 {
 	Geometry, // once a frame, before its views: the vertices an extension deforms, and the data of the frame without a view (pass_extension_data) the vertex programs of surfaces read
 	Instances, // each view, before its cull: the instances it draws of the batches the GPU fills (batch_reserve), which an extension writes (pass_batch_target)
-	Simulate, // once a frame, with the first view of the window after its G-buffer: what moves on the GPU against the depth of that view, the traced scene, its lights and probes
+	Simulate, // once a frame, with the first view of the window after visibility: what moves on the GPU against the depth of that view, the traced scene, its lights and probes
 	Gbuffer,  // each view, after Simulate: surfaces an extension draws into the G-buffer, lit like the scene (pass_gbuffer_begin)
-	Decal,    // each view, after its depth pyramid and the decals of the scene, before its resolve: what an extension changes of its surfaces before they are lit, into its decal targets (pass_decal_begin)
-	Mask,     // each view, after its G-buffer: the pixels of the nested views an extension adds to it
+	Decal,    // each view, after its depth pyramid and the decals of the scene, before shading: what an extension changes of its surfaces before they are lit, into its decal targets (pass_decal_begin)
+	Mask,     // each view, after visibility: the pixels of the nested views an extension adds to it
 	Lit,      // each view, after composite and before what is blended: dispatches over the lit image of the opaque scene (Image), on each side of glass
 	Blend,    // each view, where blended surfaces go: over the lit image before the temporal resolve, on each side of glass (pass_blend_begin)
 	Post,     // each view, as Output begins, after the exposure and before the PostProcess stack: dispatches over the resolved image, each writing the next one (Image_Next)
@@ -429,17 +429,13 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 	return
 }
 
-// Tells the next frame that its Gbuffer stage draws surfaces of a mesh of the
-// scene with a material (0: those of the mesh), wherever they are: every view
-// draws its G-buffer with the targets they need. Ask in each frame that draws
-// them.
+// Include this mesh in the frame's lighting decisions in every view.
 frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_Handle) {
 	s := &r.scene
 	if int(mesh) >= len(s.meshes) {return}
 	row := u32(material) if material != 0 && int(material) < len(s.materials) else GPU_NONE
 	a := instance_alpha(s, s.meshes[mesh], row)
-	r.gbuffer_asked += a.needs & {.Reflectance, .Layers, .Transmission, .Coat_Only}
-	if .Layers in a.needs {r.gbuffer_asked += {.Wide}}
+	r.extension_needs += a.needs & {.Layers, .Transmission, .Contact_Layers, .Subsurface}
 }
 
 // The lights an extension writes on the GPU, at most DYNAMIC_LIGHTS_MAX of a
@@ -668,7 +664,7 @@ stage_inspect :: proc(p: ^Pass) {
 //   Motion, Normal and Reactive, at the size of the targets of the view.
 // - Direct in Lit holds the reflected direct light in rgb and visibility of
 //   the sun on the front face in alpha. Depth (reversed: 1 nearest, 0 where
-//   nothing is) is what the Decal stage reads before the G-buffer is resolved.
+//   nothing is) is what the Decal stage reads before surface evaluation.
 // - Media and those of resource_declare: the texture of the view that a node
 //   made this frame (pass_texture_shape); false, binding nothing, while none did.
 //   With previous, the copy of a texture with history the frame before wrote.
@@ -960,10 +956,8 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 			made.color_formats, made.color_count, made.blend = {0 = .RGBA16_Float, 1 = .R8_Unorm}, 2, {0 = desc.blend, 1 = .Additive}
 			made.depth_format, made.depth_test, made.depth_compare = .D32_Float, true, .Greater
 		} else {
-			formats := DECAL_FORMATS
-			for format, target in formats {
-				if target not_in desc.targets {continue}
-				made.color_formats[made.color_count], made.blend[made.color_count] = format, desc.blend
+			for target in desc.targets {
+				made.color_formats[made.color_count], made.blend[made.color_count] = .RGBA16_Float, desc.blend
 				made.color_count += 1
 			}
 		}
@@ -1093,7 +1087,8 @@ Decal_Targets :: bit_set[Decal_Target;u8]
 // (frame_decal_emission).
 pass_decal_targets :: proc(s: ^Stage_Pass) -> Decal_Targets {
 	if s.stage != .Decal {return {}}
-	_, targets := decal_textures(s.pass)
+	targets := Decal_Targets{.Color, .Normal, .Surface}
+	if s.pass.decal_emission {targets += {.Emission}}
 	return targets
 }
 
@@ -1108,12 +1103,7 @@ frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 pass_gbuffer_begin :: proc(s: ^Stage_Pass, name := "extension surfaces") {
 	p := s.pass
 	rhi.cmd_timestamp(p.cmd, name)
-	targets, count := gbuffer_targets(p, external = true)
-	pass := rhi.Render_Pass_Desc{color_count = count, name = name, area = {p.t.width, p.t.height}}
-	for target, i in targets[:count] {
-		keep := raster_materials(p) || p.external_drawn || target == p.t.visibility
-		pass.colors[i] = {texture = target, load = .Load if keep else .Dont_Care, store = .Store}
-	}
+	pass := surface_pass(p, name, .Load if p.external_drawn || p.surface_inputs else .Dont_Care)
 	p.external_drawn = true
 	pass.depth = {texture = p.t.depth, load = .Load, store = .Store}
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
@@ -1164,23 +1154,20 @@ pass_depth_pyramid_build :: proc(s: ^Stage_Pass) -> bool {
 // into the targets of the G-buffer this view has, with the fragment of the
 // engine: what the scene is drawn with. With fragment, <fragment>.frag of the
 // shaders in use writes those targets instead, as gbuffer.frag does (the
-// packing of gbuffer.slang), and declares its variants plain
-// (MIRAI_GBUFFER_PLAIN), layers (MIRAI_GBUFFER_LAYERS) and their still,
-// still_plain and still_layers counterparts without velocity (MIRAI_STILL). program: the Surface program of the materials its draws
+// packing of gbuffer.slang). program: the Surface program its draws
 // show (pass_mesh_programs), whose fragment stage it takes; 0 for those
 // without one. 0 while the shaders in use do not have it, or without room for
 // another one.
 pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragment := "", program := u32(0)) -> rhi.Pipeline {
 	p := s.pass
 	r := p.r
-	variant := gbuffer_layout(p)
 	program := program if program != GPU_NONE else 0
 	// Until the pipeline of the program is made, that of the stage without it.
 	plain: rhi.Pipeline
 	if program != 0 {
 		if plain = pass_gbuffer_pipeline(s, shader, name, fragment); plain == 0 {return 0}
 	}
-	key := base.name_hash(shader) ~ base.name_hash(fragment) * 31 ~ (u64(Frame_Stage.Gbuffer) + 1) << 56 ~ u64(variant) << 48 ~ u64(p.motion) << 46 ~ u64(program) * 0x9E3779B97F4A7C15
+	key := base.name_hash(shader) ~ base.name_hash(fragment) * 31 ~ (u64(Frame_Stage.Gbuffer) + 1) << 56 ~ u64(program) * 0x9E3779B97F4A7C15
 	free, found := stage_pipeline_entry(r, key)
 	if found {return stage_pipeline_found(r, free, plain)}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", shader); return plain}
@@ -1192,12 +1179,11 @@ pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragme
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = name if name != "" else shader,
 	}
-	gbuffer_formats(&desc, variant, true, p.motion)
+	desc.color_formats, desc.color_count = SURFACE_FORMATS, len(SURFACE_FORMATS)
 	if fragment == "" {
-		desc.fragment = &r.shader_codes[gbuffer_stages(variant, p.motion).geometry]
+		desc.fragment = &r.shader_codes[.Gbuffer_Frag]
 	} else {
-		suffixes := [Gbuffer_Layout]string{.Plain = "_plain", .Reflectance = "", .Layers = "_layers", .Compact = "_layers"}
-		stage := fmt.bprintf(names[1][:], "%s%s%s.frag", fragment, "" if p.motion else "_still", suffixes[variant])
+		stage := fmt.bprintf(names[1][:], "%s.frag", fragment)
 		desc.fragment = extension_shader(r, stage)
 		if desc.fragment == nil {stage_missing(r, stage, false); return 0}
 	}
@@ -1245,18 +1231,12 @@ pass_blend_begin :: proc(s: ^Stage_Pass, name := "blended") {
 // Begins a pass over the decal targets of the view in the Decal stage, which
 // its fragments blend into: all it has (pass_decal_targets), in the order of
 // Decal_Target. The depth buffer is not attached, so a shader of the pass may
-// read it (pass_resource .Depth): the G-buffer is not resolved yet. Ends
+// read it (pass_resource .Depth): only visibility is ready. Ends
 // with pass_end.
 pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 	p := s.pass
-	textures, targets := decal_textures(p)
 	rhi.cmd_timestamp(p.cmd, name)
-	pass := rhi.Render_Pass_Desc{name = name, area = {p.t.width, p.t.height}}
-	for texture, target in textures {
-		if target not_in targets {continue}
-		pass.colors[pass.color_count] = {texture = texture, load = .Load, store = .Store}
-		pass.color_count += 1
-	}
+	pass := decal_pass(p, name, .Load)
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
 }
 

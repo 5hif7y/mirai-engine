@@ -77,7 +77,7 @@ omits outlines, grid, UI, and backdrop.
 ## Nested views
 
 `Nested_View` renders up to `NESTED_VIEW_CAPACITY` non-recursive rigid/mirror views inside masked
-pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lighting:
+pixels (`Features.clip_distance` required), sharing visibility, histories, and lighting:
 
 - **Encoding** uses negative reversed Z and `1 + index` in the R8 views target. Only cameras
   with a nested view merge the signed depths into a separate R32F target. After decoding to
@@ -85,8 +85,11 @@ pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lig
   `pixel.slang` (`pixel_at`).
 - A `Mask` node that calls `pass_nested_add` or `pass_nested_faces` declares a write to
   `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
-- **Order:** Main G-buffer + HiZ -> `Mask` stage seals opening depth -> per nested view cull,
-  masked depth, visibility, material resolve and depth merge.
+- **Order** starts with main visibility and HiZ. The `Mask` stage seals opening depth. Each
+  nested view culls, primes its masked pixels and writes visibility before depth merges.
+  Contact and direct samples see the merged depth. Each camera keeps its cluster list and
+  frame constants until its pixels are shaded. Explicit readers receive the surface export
+  before each depth merge.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
   clip against sealed depth.
 

@@ -94,15 +94,6 @@ bool fade_pixel_left(uint2 pixel, float fade) {
 // 1 + the nested view of each pixel, 0 for the view itself (pixel_view).
 [[vk::binding(SLOT_VIEWS, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> pixel_views : register(MIRAI_REGISTER(t, SLOT_VIEWS), space0);
 
-// F0 and the encoded F90 of a G-buffer pixel. Most scenes hold only the
-// default dielectric, whose reflectance its albedo (a = metallic) gives by
-// itself; the G-buffer keeps what each pixel evaluated (`stored`) while some
-// surface departs from it: specular maps and factors, another IOR, a program.
-float4 pixel_reflectance(int2 p, float4 albedo, bool stored) {
-    if (stored) return surface_specular.Load(int3(p, 0));
-    return float4(specular_f0(albedo.rgb, albedo.a), 1.0);
-}
-
 // ---------------------------------------------------------------- the view
 // The ray of the pixel at uv, for any projection: where it is at linear depth
 // 0, and what a unit of linear depth moves a point along it (not a unit vector).
@@ -458,7 +449,7 @@ uint vertex_program_slot(uint program) {
 // that moves the vertices of an instance an index names: of a batch alone,
 // whose program is ready in the frame; 0: none. The stage of that program
 // places them (raster_vertices__<program>, which raster_programs.comp hands
-// its entries, and vis_resolve.frag with MIRAI_PROGRAM_VERTEX); those of the
+// its entries, and vis_surface.slang with MIRAI_PROGRAM_VERTEX); those of the
 // engine leave them to it. A posed instance of the scene moves by its pose
 // (render/displace.odin).
 uint batch_program_slot(uint index, uint row) {
@@ -679,7 +670,7 @@ Material material_row(uint row, uint block) {
 // The parameters of a row as an instance block shows it that the function
 // vertex of the program of the stage read last (program_parameters_hold),
 // and that row and block: the surface of that row at a point of that
-// instance takes them again without a load (vis_resolve.frag).
+// instance takes them again without a load (vis_surface.slang).
 #define PROGRAM_PARAMETERS_HELD
 static float4 program_parameters[16];
 static uint2 program_parameters_of = uint2(INVALID, INVALID);
@@ -712,7 +703,7 @@ void program_parameters_hold(uint row, uint block) {
 #endif
 
 // While true, samples record nothing: a pixel of a quad that evaluates its
-// material for the derivatives of another (vis_resolve.frag).
+// material for the derivatives of another (vis_surface.slang).
 static bool texture_feedback_quiet = false;
 // Whether this is a helper of a quad of a fragment stage, which runs only for
 // the derivatives of the others: what it does to memory is dropped.
@@ -764,16 +755,10 @@ float4 material_texel_at(uint texture_index, float2 uv, float lod) {
     return material_textures[mirai_nonuniform(texture_index)].SampleLevel(material_sampler, uv, lod + 0.5 * log2(size.x * size.y));
 }
 #ifdef MATERIAL_GRADIENTS
-// A surface resolved from the visibility target (vis_resolve.frag) is a
-// triangle rebuilt at a pixel: the exact screen gradients of its inputs are
-// set before its material runs, per uv set (xy along x, zw along y), and of
-// its place and its interpolated normal (along x, then along y). steady:
-// along each axis, the neighbor of the quad continues its surface, so a
-// difference across the quad is a derivative there.
+// Screen gradients reconstructed on one triangle, along x then y.
 static float4 material_uv_gradients[2];
 static float3 material_world_gradients[2];
 static float3 material_normal_gradients[2];
-static bool2 material_steady;
 #endif
 // That a sample of a rasterized surface reads where uv changes by dx and dy
 // (uv units) along the pixel: the level anisotropic filtering reads, over the
@@ -1021,17 +1006,12 @@ uint mask_uv_set(uint row) { return materials[row].map_transforms[MATERIAL_MAP_M
 
 // The layers a pass shades of those a material holds: all of them, the
 // unlit bit alone in a pass that only sees surfaces without layers
-// (MIRAI_MATERIAL_NO_LAYERS: true, or a constant of the stage), or with it a
-// thin diffuse transmission in one that sees no other (MIRAI_MATERIAL_THIN_LAYERS).
+// (MIRAI_MATERIAL_NO_LAYERS).
 uint material_layers_allowed(uint layers) {
 #ifdef MIRAI_MATERIAL_NO_LAYERS
     if (MIRAI_MATERIAL_NO_LAYERS) return layers & MATERIAL_LAYER_UNLIT;
 #endif
-#ifdef MIRAI_MATERIAL_THIN_LAYERS
-    return layers & (MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION);
-#else
     return layers;
-#endif
 }
 // A subsurface takes the place of a diffuse transmission, as a solid that of
 // a thin surface; neither is held with a weight of 0.

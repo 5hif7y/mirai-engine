@@ -9,9 +9,13 @@
 
 float3 compose_background(int2 p, float2 uv) {
     float3 direction = view_direction(uv);
+#ifdef MIRAI_INDEPENDENT_PIXELS
+    uint view = params.view;
+#else
     uint view = pixel_view(p);
 #ifdef MIRAI_NESTED_VIEWS
     if (view != 0u) direction = transform_vector(frame.nested[view - 1u].to_world, direction);
+#endif
 #endif
     // The editor's reference grid goes behind transparency.
     float3 sky = sky_shown(direction);

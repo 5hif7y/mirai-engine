@@ -74,6 +74,8 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
             {object_id=1,mesh=cube.handle,transform=floor,material=1,tint=1},
         },true)
         decals_submit(state,r)
+        testing.expect(t,gpu.frame_node(r,{stage=.Lit,name="surface readback",uses={{resource=.Albedo}},
+                                         record=proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
         if !testing.expect(t,gpu.renderer_frame(r,{camera=camera}),r.error) {return}
         rhi.device_wait_idle(device)
         w,h:=int(r.targets.width),int(r.targets.height)
@@ -99,7 +101,7 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         testing.expectf(t,abs(f32(details[outside].x)/255-0.8)<0.01 && albedo[outside].a==0,
                         "the floor outside the box keeps its material: %v %v",
                         normal[outside],albedo[outside])
-        testing.expect_value(t,r.targets.surface!=0,custom_specular)
+        testing.expect(t,r.targets.surface!=0)
         if custom_specular {
             reflectance:=make([][4]u8,w*h,context.temp_allocator)
             if !read(t,device,r.targets.surface,mem.slice_data_cast([]u8,reflectance)) {return}
@@ -114,6 +116,7 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         if !testing.expect(t,gpu.renderer_frame(r,{camera=camera}),r.error) {return}
     }
     rhi.device_wait_idle(device)
+    testing.expect(t,r.targets.albedo==0 && r.targets.surface==0)
     before:=rhi.device_stats(device)
     allocations:=tracker.total_allocation_count
     {

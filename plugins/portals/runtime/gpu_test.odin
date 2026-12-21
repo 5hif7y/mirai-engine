@@ -137,6 +137,7 @@ a_surface_seen_only_in_a_mirror_keeps_its_reflectance_and_layers :: proc(t: ^tes
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
+		testing.expect(t, gpu.frame_node(r, {stage = .Lit, name = "surface readback", uses = {{resource = .Albedo}}, record = proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
 		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 	}
@@ -185,6 +186,7 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
+		testing.expect(t, gpu.frame_node(r, {stage = .Lit, name = "surface readback", uses = {{resource = .Albedo}}, record = proc(_: ^gpu.Stage_Pass, _: rawptr) {}}))
 		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 	}
@@ -235,6 +237,7 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	targets := &r.targets
+	testing.expect(t, targets.albedo == 0 && targets.layers == 0)
 	count := int(targets.width * targets.height)
 	display := make([]f16, count * 4, context.temp_allocator)
 	depths := make([]f32, count, context.temp_allocator)

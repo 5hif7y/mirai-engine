@@ -34,7 +34,7 @@ float_is_written_as_the_shortest_decimal_that_reads_back :: proc(t:^testing.T) {
 @(test)
 shader_entry_survives_the_manifest :: proc(t:^testing.T) {
     bindings:=[]Binding{{0,"Uniform_Buffer"},{2,"Sampler"},{35,"Texture_Table"}}
-    shader:=Shader{id="Gbuffer_Plain_Frag",name="gbuffer_plain.frag",stage=.Fragment,spv="gbuffer_plain.frag.spv",msl="gbuffer_plain.frag.metal",entry="main0",bindings=bindings,constants={"nested","other"},fingerprint="f",spv_hash="s",msl_hash="m",staged=true}
+    shader:=Shader{id="Gbuffer_Frag",name="gbuffer.frag",stage=.Fragment,spv="gbuffer.frag.spv",msl="gbuffer.frag.metal",entry="main0",bindings=bindings,constants={"nested","other"},fingerprint="f",spv_hash="s",msl_hash="m",staged=true}
     text,_:=serial.text_encode(shader,.Pretty,context.temp_allocator)
     read:Shader
     testing.expect_value(t,serial.text_decode(string(text),&read,context.temp_allocator),"")

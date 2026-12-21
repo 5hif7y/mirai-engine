@@ -177,7 +177,7 @@ hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t
     if !testing.expect(t,found,"Hair_Fiber is in the catalog") {return}
     testing.expect_value(t,fiber.uses,abi.Program_Uses{.Opaque})
     testing.expect(t,!fiber.coverage,"it sets no alpha: a masked material may show it")
-    testing.expect(t,fiber.standard && fiber.reflectance,"it builds on the standard model of its material and sets its specular")
+    testing.expect(t,fiber.standard,"it builds on the standard model of its material")
     Parameter :: struct{name:string,kind:abi.Program_Kind,default,min,max:f64}
     parameters:=[]Parameter{
         {"primary_roughness",.Float,0.25,0.08,1},{"secondary_roughness",.Float,0.42,0.08,1},{"lobe_shift",.Float,0.12,0,0.4},
@@ -435,7 +435,7 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
         {"Built","s=mirai_surface_standard(ctx);s.emission+=p.tint;",false}, // the alpha of its material
         {"Rebuilt","s=mirai_surface_standard(ctx);s.alpha*=p.tint.z;",true},
         {"Specular","s.specular_factor=p.tint.x;",false},
-        {"Unspecular","s.specular_factor = 0.0;",false}, // reflects nothing: GBUFFER_SPECULAR_NONE
+        {"Unspecular","s.specular_factor = 0.0;",false},
     }
     for c in cases {
         fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\nnamespace %s {{struct Parameters {{float3 tint;uint map;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,c.name,c.body))
@@ -446,7 +446,7 @@ surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^
         program,found:=program_named(catalog,c.name)
         testing.expectf(t,found && program.coverage==c.coverage,"%s: coverage %v",c.name,program.coverage)
         testing.expectf(t,program.standard==(c.name=="Built" || c.name=="Rebuilt"),"%s: only a program that names the standard model of its material builds on it",c.name)
-        testing.expectf(t,program.reflectance==(c.name=="Specular"),"%s: only a program that names a specular field may reflect other than its base color and metallic give",c.name)
+        testing.expectf(t,program_reflectance(c.body)==(c.name=="Specular"),"%s: only a program that names a specular field may reflect other than its base color and metallic give",c.name)
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
         testing.expectf(t,strings.contains(string(own),fmt.tprintf("value=%s::evaluate(",c.name)),"%s: its include evaluates it",c.name)
     }

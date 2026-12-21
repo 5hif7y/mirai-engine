@@ -27,7 +27,7 @@ glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^te
 // same light samples and produce the same temporal signal as visible triangles.
 @(test)
 lighting_visibility_and_import_share_lighting_inputs_and_outputs :: proc(t: ^testing.T) {
-	for id in ([]Shader_Id{.Vis_Shade_Comp, .Vis_Import_Comp}) {
+	for id in ([]Shader_Id{.Vis_Shade_Comp, .Vis_Shade_Frag, .Vis_Import_Comp}) {
 		code := &SHADERS[id]
 		writes, reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
@@ -38,9 +38,14 @@ lighting_visibility_and_import_share_lighting_inputs_and_outputs :: proc(t: ^tes
 			}
 		}
 		testing.expect(t, rhi.pipeline_bindings(code) <= rhi.MAX_PIPELINE_BINDINGS)
-		testing.expectf(t, SLOT_PASS2 in writes && SLOT_PASS5 in writes, "%s writes marks and HDR", code.name)
+		// Vertex hooks add the moved stream. Quad programs can also need the view mask.
+		if id == .Vis_Shade_Comp {testing.expect(t, rhi.pipeline_bindings(code) + 1 <= rhi.MAX_PIPELINE_BINDINGS)}
+		if id == .Vis_Shade_Frag {testing.expect(t, rhi.pipeline_bindings(code) + 2 <= rhi.MAX_PIPELINE_BINDINGS)}
+		testing.expectf(t, SLOT_PASS2 in writes && SLOT_TLAS_REFS in writes, "%s writes marks and scatter", code.name)
+		testing.expect_value(t, SLOT_PASS5 in writes, id != .Vis_Shade_Frag)
+		testing.expect_value(t, SLOT_PASS9 in reads, id != .Vis_Import_Comp)
 		testing.expectf(t, SLOT_DIRECT_BLOCKERS in reads && SLOT_GLASS_DEPTH in reads, "%s reads both contact pairs", code.name)
-		testing.expectf(t, SLOT_PASS7 in reads && SLOT_PASS8 in reads && SLOT_PASS9 in reads, "%s reads light points and the sun atlas", code.name)
+		testing.expectf(t, SLOT_PASS7 in reads && SLOT_PASS8 in reads, "%s reads light points and the sun atlas", code.name)
 	}
 }
 
@@ -63,7 +68,7 @@ lighting_allocates_only_for_active_consumers :: proc(t: ^testing.T) {
 	r.settings.contact_occlusion = true
 	check :: proc(t: ^testing.T, p: ^Pass, points, rays: bool, loc := #caller_location) {
 		key := transient_key(p)
-		for target in ([]Transient_Target{.Direct_Samples, .Direct_Sun, .Direct_Sun_Points, .Direct_Points, .Direct_Blockers}) {
+		for target in ([]Transient_Target{.Direct_Samples, .Direct_Sun, .Direct_Points, .Direct_Blockers}) {
 			active := points && (target != .Direct_Blockers || !p.r.hardware_rt)
 			testing.expectf(t, (key.lives[target].first >= 0) == active, "%v backed", target, loc = loc)
 		}

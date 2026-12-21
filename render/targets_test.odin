@@ -3,7 +3,6 @@ package mirai_render
 import "core:fmt"
 import "core:strings"
 import "core:testing"
-import "mirai:asset"
 import "mirai:rhi"
 
 @(test)
@@ -13,21 +12,15 @@ opaque_targets_match_their_formats_and_only_live_outputs :: proc(t: ^testing.T) 
 	targets := Targets{albedo = 1, normal = 2, emission = 3, details = 4, surface = 5,
 	                   layers = 6, instance = 7, motion = 8, depth = 9, opaque_depth = 9}
 	p := Pass{r = r, t = &targets}
-	for needs in ([4]Gbuffer_Needs{{}, {.Reflectance}, {.Reflectance, .Layers}, {.Reflectance, .Layers, .Wide}}) {
-		p.gbuffer = needs
-		for flags in 0 ..< 4 {
-			p.motion, r.frame_layout.instance_ids = flags & 1 != 0, flags & 2 != 0
-			desc: rhi.Graphics_Pipeline_Desc
-			gbuffer_formats(&desc, gbuffer_layout(&p), r.frame_layout.instance_ids, p.motion)
-			textures, n := gbuffer_targets(&p)
-			testing.expect_value(t, n, int(desc.color_count))
-			wanted := [9]rhi.Format{1 = .RGBA8_Srgb, 2 = .R32_Uint, 3 = .RG11B10_Float, 4 = .RG8_Unorm,
-			                       5 = .RGBA8_Srgb, 6 = layers_format(needs), 7 = .R32_Uint, 8 = .RG16_Float}
-			for texture, i in textures[:n] {
-				if !testing.expect(t, texture > 0 && texture < len(wanted)) {return}
-				testing.expect_value(t, desc.color_formats[i], wanted[texture])
-			}
-			testing.expect_value(t, textures[n - 1] == targets.motion, p.motion)
+	targets.visibility = 10
+	for export in ([]bool{false, true}) {
+		p.surface_inputs = export
+		pass := surface_pass(&p, "surface", .Clear)
+		testing.expect_value(t, int(pass.color_count), len(SURFACE_FORMATS))
+		for color, i in pass.colors[:pass.color_count] {
+			expected := rhi.Texture(i+1) if i != 6 || export else targets.visibility
+			testing.expect_value(t, color.texture, expected)
+			testing.expect_value(t, color.load == .Load, expected == targets.visibility)
 		}
 	}
 }
@@ -54,23 +47,10 @@ opaque_depth_traffic_counts_a_shared_attachment_once :: proc(t: ^testing.T) {
 
 @(test)
 opaque_normal_keeps_both_signed_axes_and_all_material_flags :: proc(t: ^testing.T) {
-	// Every combination of coat, fuzz, anisotropy, transmission and subsurface,
-	// plus the three mutually exclusive modes. These all allow either
-	// emission convention and either specular convention independently.
-	for flag in u32(0) ..< 4 {
-		check :: proc(t: ^testing.T, code, flag, layers: u32) {
-			n, bits := gbuffer_normal_decode(u32(2049) | (code << 24) | (flag << 30))
-			testing.expect_value(t, n, Vec3{-1, 0, 0})
-			specular_none := u32(1024) if flag & 1 != 0 else 0
-			relative := u32(128) if flag & 2 != 0 else 0
-			testing.expect_value(t, bits, layers | specular_none | relative)
-		}
-		for packed in u32(0) ..< 64 {
-			if .Unlit not_in transmute(asset.Material_Layers)packed {check(t, packed, flag, packed)}
-		}
-		check(t, 8, flag, transmute(u32)asset.Material_Layers{.Unlit})
-		check(t, 9, flag, transmute(u32)asset.Material_Layers{.Stylized})
-		check(t, 24, flag, transmute(u32)asset.Material_Layers{.Diffuse_Transmission} | 512)
+	for bits in u32(0) ..< 256 {
+		n, flags := gbuffer_normal_decode(u32(2049) | (bits << 24))
+		testing.expect_value(t, n, Vec3{-1, 0, 0})
+		testing.expect_value(t, flags, bits)
 	}
 	n, _ := gbuffer_normal_decode(u32(2049) << 12)
 	testing.expect_value(t, n, Vec3{0, -1, 0})
@@ -186,30 +166,30 @@ contact_keeps_the_heap_when_the_last_layer_leaves_sight :: proc(t: ^testing.T) {
 	plan: Render_Plan
 	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
 	if !testing.expect(t, ok, error) {return}
-	for needs in ([3]Gbuffer_Needs{{.Layers, .Coat_Only}, {.Transmission}, {.Layers, .Wide}}) {
+	for needs in ([2]Surface_Needs{{.Layers, .Contact_Layers}, {.Layers, .Contact_Layers, .Transmission}}) {
 		targets: Targets
 		p := glass_pass(r, &targets, &plan, {})
 		cold := transient_key(&p)
 		testing.expect(t, cold.lives[.Contact_Back].first < 0)
-		p.gbuffer = {.Layers, .Program_Layers}
-		testing.expect(t, pass_lets_through(&p) && !pass_contact_layers(&p) && transient_key(&p) == cold)
-		p.gbuffer += {.Subsurface}
-		testing.expect(t, !pass_contact_layers(&p) && transient_key(&p) == cold)
-		p.gbuffer = needs
-		testing.expect(t, pass_contact_layers(&p))
+		p.surface_needs = {.Layers}
+		testing.expect(t, .Layers in p.surface_needs && .Contact_Layers not_in p.surface_needs && transient_key(&p) == cold)
+		p.surface_needs += {.Subsurface}
+		testing.expect(t, .Contact_Layers not_in p.surface_needs && transient_key(&p) == cold)
+		p.surface_needs = needs
+		testing.expect(t, .Contact_Layers in p.surface_needs)
 		warm := transient_key(&p)
 		testing.expect(t, warm.lives[.Contact_Back].first >= 0)
 		// Disabling the horizon leaves both pairs at the same lighting rate.
 		r.settings.contact_occlusion = false
 		testing.expect(t, warm.lives[.Contact].first >= 0 && transient_key(&p) == warm)
 		r.settings.contact_occlusion = true
-		targets.contact_back, p.gbuffer = 1, {}
-		testing.expect(t, !pass_lets_through(&p) && transient_key(&p) == warm)
+		targets.contact_back, p.surface_needs = 1, {}
+		testing.expect(t, .Layers not_in p.surface_needs && transient_key(&p) == warm)
 		p.use_gi = false
 		off := transient_key(&p)
 		testing.expect(t, off.lives[.Contact_Back].first < 0 && off.lives[.Contact].first < 0)
 		p.use_gi = true
-		release_layer_targets(r, &targets)
+		targets.contact_back = 0
 		testing.expect(t, transient_key(&p) == cold)
 	}
 }

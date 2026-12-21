@@ -1451,17 +1451,17 @@ cancelled_generation_publishes_nothing :: proc(t:^testing.T) {
 }
 
 @(test)
-only_the_draw_of_rows_without_a_program_compiles_sparse_layers :: proc(t:^testing.T) {
-    path:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders","vis_resolve.frag.slang",allocator=context.temp_allocator)
-    data,error:=os.read_entire_file(path,context.temp_allocator)
-    if !testing.expect(t,error==nil) {return}
-    text:=string(data)
-    marked,only,problem:=surface_stage_marked(text)
-    testing.expect(t,marked && !only && problem=="",problem)
-    for name in ([3]string{"","plain","layers"}) {
-        testing.expect_value(t,surface_variant_uses(text,name),abi.Program_Uses{.Opaque})
+visibility_stages_have_one_layout_per_program :: proc(t:^testing.T) {
+    for file in ([]string{"vis_export.frag.slang","vis_shade.frag.slang","vis_shade.comp.slang"}) {
+        path:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders",file,allocator=context.temp_allocator)
+        data,error:=os.read_entire_file(path,context.temp_allocator)
+        if !testing.expect(t,error==nil) {return}
+        text:=string(data)
+        marked,only,problem:=surface_stage_marked(text)
+        testing.expect(t,marked && !only && problem=="",problem)
+        testing.expect_value(t,len(variants(text,context.temp_allocator)),1)
+        testing.expect_value(t,surface_variant_uses(text,""),abi.Program_Uses{.Opaque})
     }
-    testing.expect_value(t,surface_variant_uses(text,"sparse"),abi.Program_Uses{})
 }
 
 // The stages of the engine the rows of blended materials draw with are

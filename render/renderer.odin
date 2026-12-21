@@ -294,13 +294,6 @@ Stats :: struct {
 	raster_vertices:   u32, // the vertices the raster of the visibility target drew, of abi.RASTER_VERTEX_WORDS each
 	raster_triangles:  u32, // and its triangles, of those the cull found visible (visible_triangles): three indices and a word each
 	raster_deferred:   u32, // the clusters a round of it left to the next, their lists full; 0 once the lists hold a frame in a round
-	// While resolve_counted, what the resolve of the G-buffer of the last
-	// view culled shaded: each pixel of a triangle once, the lanes of their
-	// quads that ran only for derivatives, and the quads whose triangles do
-	// not continue one another that a program evaluated again, once per triangle.
-	resolved_pixels:   u32,
-	resolve_helpers:   u32,
-	resolve_quads_again: u32,
 	meshes:            u32,
 	triangles:         u64,
 	materials:         u32,
@@ -380,16 +373,12 @@ Pipeline_Id :: enum {
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
 	Visibility_Clip, Visibility_Two_Sided_Clip, Visibility_Tested_Clip, Visibility_Tested_Two_Sided_Clip,
-	Program_Depth, Program_Depth_Plain, Program_Depth_Layers, Program_Depth_Compact,
-	Program_Depth_Still, Program_Depth_Still_Plain, Program_Depth_Still_Layers, Program_Depth_Still_Compact,
-	Resolve, Resolve_Plain, Resolve_Layers, Resolve_Compact,
-	Resolve_Still, Resolve_Still_Plain, Resolve_Still_Layers, Resolve_Still_Compact,
-	Vis_Bin, Vis_Shade,
+	Vis_Bin, Vis_Shade, Vis_Quad, Vis_Export,
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Program, Ui_Program_World, Ui_Thumbnail, Ui_Thumbnail_World,
 	Ui_Composite, Ui_Blur, Debug_Lines, Debug_Triangles,
 	Skin, Pose_Bounds, Pose_Tangents_Accum, Pose_Tangents_Resolve, Skin_Triangles, Skin_Refit,
-	Nested_Prime, Nested_Prime_Motion, Nested_Reflectance, // of the nested views of a view
+	Nested_Prime, // of the nested views of a view
 	Opaque_Copy,
 	Debug_Views,
 	History_Scale,
@@ -430,14 +419,7 @@ Frame_Targets :: struct {
 	depth:                   rhi.Texture,
 	visibility:              rhi.Texture, // R32 uint: the triangle nearest at each pixel (visibility.slang)
 	using opaque_targets: struct {
-		program_depth:           rhi.Texture, // the depth of the Surface program of each pixel, which its resolve tests (vis_classify.frag)
-		albedo:                  rhi.Texture,
-		surface:                 rhi.Texture, // evaluated F0 as sRGB, encoded F90 in alpha; made when the scene first needs it
-		using layer_targets: struct {
-			layers:                  rhi.Texture, // material layers at the width the view needs (gbuffer.slang)
-			other_layers:            rhi.Texture, // the other width, once the view has needed both
-		},
-		instance:                rhi.Texture, // R32 uint: the instance that drew each pixel + 1, while the shaders ask for it (Frame_Layout.instance_ids)
+		albedo, surface, layers, instance: rhi.Texture,
 		details:                 rhi.Texture, // roughness and ambient occlusion of the opaque surface
 		emission:                rhi.Texture,
 	},
@@ -459,18 +441,12 @@ Frame_Targets :: struct {
 		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat, as contact; made when the view first shows what lets light through
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
-	using decal_targets: struct {
-		decal_color:             rhi.Texture,
-		decal_normal:            rhi.Texture,
-		decal_surface:           rhi.Texture,
-		decal_emission:          rhi.Texture, // while a decal emits
-	},
+	decals:                  rhi.Texture, // one array slice per Decal_Target
 	using direct_targets: struct {
 		direct_blockers:         rhi.Texture, // what stopped the ray each pixel traced for its direct light (direct_rays.comp)
 		direct_samples:          rhi.Texture, // at each point (direct_points of direct_samples.slang), the light of the local lights with nothing in the way over its reflectance, and the part of it that got there
 		direct_sun:              rhi.Texture, // at each point, how much of the sun gets there
 		direct_points:           rhi.Texture, // what the window of the samples gives each point (direct_points.comp)
-		direct_sun_points:       rhi.Texture, // the same of the part of the sun
 		direct_marks:            rhi.Texture, // 1 where a sample of the direct light met what changed, for TAA
 	},
 }
@@ -745,6 +721,7 @@ Renderer :: struct {
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
 	dummy_back:      rhi.Texture, // in place of contact_back (RG32 float storage) while no layers are drawn
+	dummy_decals, dummy_scatter: rhi.Texture,
 	dummy_volume:    rhi.Texture, // in place of a volume (the aerial perspective) while there is none
 	dfg:             rhi.Texture, // the split-sum table of the specular lobe, in the entry DFG_TEXTURE of the texture table
 	ltc:             rhi.Texture, // the inverse transforms of the GGX lobe (ltc_build), in the entry LTC_TEXTURE of the texture table
@@ -853,7 +830,7 @@ Renderer :: struct {
 	extension_buffers: [EXTENSION_BUFFER_CAPACITY]Extension_Buffer, // of pass_buffer, by world
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
-	gbuffer_asked:   Gbuffer_Needs, // of frame_gbuffer_mesh for the next frame
+	extension_needs:   Surface_Needs, // of frame_gbuffer_mesh for the next frame
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
 	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
@@ -873,7 +850,6 @@ Renderer :: struct {
 	frame:           u64,
 	stats:           Stats,
 	pipelines_compiled: int, // of rhi.Device_Stats, those made but not kept, at the last update_stats
-	resolve_counted: bool, // the resolve counts what it shades (Stats.resolved_pixels), an atomic per wave
 	submissions:     Gpu_Submissions,
 	error_buffer:    [512]u8,
 	error:           string,
@@ -932,6 +908,8 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.dummy_views = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Uint, usage = {.Sampled, .Color_Target}, name = "dummy views"})
 	r.dummy_rest = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Uint, usage = {.Sampled, .Storage}, name = "dummy rest"})
 	r.dummy_back = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Float, usage = {.Sampled, .Storage}, name = "dummy back"})
+	r.dummy_decals = rhi.texture_create(device, {width = 1, height = 1, layers = 4, format = .RGBA16_Float, usage = {.Sampled}, name = "unused decals"})
+	r.dummy_scatter = rhi.texture_create(device, {width = 1, height = 1, layers = 3, format = .RGBA16_Float, usage = {.Storage}, name = "unused diffusion"})
 	r.dummy_volume = rhi.texture_create(device, {width = 1, height = 1, depth = 2, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "dummy volume"})
 	r.stats_buffer = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), usage = {.Storage}, name = "cull stats"})
 	// Also the counts of a cull no frame reads (the nested views).
@@ -950,7 +928,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	for &b in r.ui_shape_buffers {b=rhi.buffer_create(device,{size=u64(r.ui_shape_capacity*size_of(Ui_Shape)),usage={.Storage},memory=.Upload,name="ui shapes"})}
 	r.debug_capacity = desc.debug_vertex_capacity if desc.debug_vertex_capacity > 0 else DEBUG_VERTEX_CAPACITY
 	for &b in r.debug_buffers {b = rhi.buffer_create(device, {size = u64(r.debug_capacity * size_of(Debug_Vertex)), usage = {.Storage}, memory = .Upload, name = "debug lines"})}
-	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 || r.dummy_marks == 0 || r.dummy_motion == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_back == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
+	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 || r.dummy_marks == 0 || r.dummy_motion == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_back == 0 || r.dummy_decals == 0 || r.dummy_scatter == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -1011,6 +989,10 @@ renderer_destroy :: proc(r: ^Renderer) {
 	extension_buffers_destroy(r)
 	extension_counters_destroy(r)
 	extension_readbacks_destroy(r)
+	for lists in r.visibility_shading.nested {
+		if lists.visible != 0 {rhi.buffer_destroy(d, lists.visible)}
+		if lists.moved != 0 {rhi.buffer_destroy(d, lists.moved)}
+	}
 	if r.visibility_shading.list != 0 {rhi.buffer_destroy(d, r.visibility_shading.list)}
 	if r.visibility_shading.args != 0 {rhi.buffer_destroy(d, r.visibility_shading.args)}
 	points_destroy(r)
@@ -1040,7 +1022,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	cost_destroy(r)
 	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state, r.shadow_receivers}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
-	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_motion, r.dummy_marks, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_back, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_motion, r.dummy_marks, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_back, r.dummy_decals, r.dummy_scatter, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}
@@ -1188,6 +1170,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Contact, .Contact_Comp, .Contact_Hw_Comp)
 	compute(list, r, .Vis_Bin, .Vis_Bin_Comp)
 	compute(list, r, .Vis_Shade, .Vis_Shade_Comp)
+	compute(list, r, .Vis_Shade, .Vis_Shade_Comp, constants = {VIS_SHADE_COMP_DECALS})
 	compute(list, r, .Rest, .Rest_Comp)
 	compute(list, r, .Vis_Import, .Vis_Import_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)
@@ -1210,7 +1193,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Skin_Triangles, .Skin_Triangles_Comp, .Software)
 	compute(list, r, .Skin_Refit, .Skin_Refit_Comp, .Software)
 	compute(list, r, .Debug_Views, .Debug_Views_Comp, required = false)
-	ids := r.frame_layout.instance_ids
 	// The raster of the visibility target: the id of the nearest triangle, by
 	// the depth test; the back faces of what is not two-sided are left out.
 	for id in Pipeline_Id.Visibility ..= Pipeline_Id.Visibility_Tested_Two_Sided_Clip {
@@ -1226,36 +1208,20 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 			cull = .None if bin & RASTER_BIN_TWO_SIDED != 0 else .Back, name = "visibility",
 		})
 	}
-	// Classify and resolve share the color attachments. Only resolve writes them.
-	for motion in ([2]bool{false, true}) {
-		for layout in Gbuffer_Layout {
-			stages := gbuffer_stages(layout, motion)
-			desc := rhi.Graphics_Pipeline_Desc{
-				vertex = &r.shader_codes[.Vis_Resolve_Vert],
-				fragment = &r.shader_codes[stages.shader],
-				depth_format = .D16_Unorm, depth_test = true, depth_compare = .Equal,
-				name = "resolve",
-			}
-			gbuffer_formats(&desc, layout, ids, motion)
-			graphics(list, r, stages.resolve, desc)
-			desc.vertex, desc.fragment = &r.shader_codes[.Fullscreen_Vert], &r.shader_codes[.Vis_Classify_Frag]
-			desc.name, desc.depth_write, desc.depth_compare = "program depth", true, .Always
-			for &blend in desc.blend[:desc.color_count] {blend = .Keep}
-			graphics(list, r, stages.classify, desc)
-		}
-	}
-	prime := rhi.Graphics_Pipeline_Desc{
-		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],
-		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Always, name = "nested view pixels",
-	}
-	graphics(list, r, .Nested_Prime, prime)
-	prime.fragment, prime.color_formats[0], prime.color_count = &r.shader_codes[.Nested_Prime_Motion_Frag], .RG16_Float, 1
-	graphics(list, r, .Nested_Prime_Motion, prime)
-	compute(list, r, .Opaque_Copy, .Opaque_Copy_Comp)
-	graphics(list, r, .Nested_Reflectance, {
-		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Reflectance_Frag],
-		color_formats = {0 = .RGBA8_Srgb}, color_count = 1, name = "reflectance of a view before its nested views",
+	graphics(list, r, .Vis_Quad, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Shade_Frag],
+		color_formats = {0 = .RGBA16_Float}, color_count = 1, name = "visibility quads",
 	})
+	graphics(list, r, .Vis_Export, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Export_Frag],
+		color_formats = SURFACE_FORMATS, color_count = len(SURFACE_FORMATS), name = "surface export",
+	})
+	graphics(list, r, .Nested_Prime, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],
+		color_formats = {0 = .R32_Uint}, color_count = 1, depth_format = .D32_Float,
+		depth_test = true, depth_write = true, depth_compare = .Always, name = "nested view pixels",
+	})
+	compute(list, r, .Opaque_Copy, .Opaque_Copy_Comp)
 	compute(list, r, .Glass, .Glass_Comp)
 	compute(list, r, .Glass_Mapped, .Glass_Light_Mapped_Comp)
 	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
@@ -1296,7 +1262,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	graphics(list, r, .Translucent_Cost, translucent, required = false)
 	decal := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Decal_Vert], fragment = &r.shader_codes[.Decal_Frag],
-		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA8_Unorm}, color_count = 3,
+		color_formats = {0 = .RGBA16_Float, 1 = .RGBA16_Float, 2 = .RGBA16_Float}, color_count = 3,
 		blend = {0 = .Premultiplied, 1 = .Premultiplied, 2 = .Premultiplied},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal, cull = .None,
 		name = "decals",
@@ -1823,7 +1789,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 		return .Glass, true
 	case .Decal, .Decal_Emissive:
 		return .Decals, true
-	case .Nested_Prime, .Nested_Prime_Motion, .Nested_Reflectance, .Opaque_Copy:
+	case .Nested_Prime, .Opaque_Copy:
 		return .Nested, true
 	case .Distortion:
 		return .Distortion, true
@@ -1917,8 +1883,7 @@ feature_ready :: proc(r: ^Renderer, feature: Render_Feature, tracer: Pipeline_Ra
 // compile of the threads, which no frame then waits for. early: ahead of the
 // frames that draw it, behind what frames go without, all of the threads. Of
 // the Surface programs, those of the rows of the scene the feature draws
-// (feature_programs), and with the decals what the resolve applies them with
-// (resolve_decals_listed): what the first frame that draws the feature takes,
+// (feature_programs). The first frame takes all of these,
 // asked for at once, so the driver has it all together and that frame asks
 // for nothing more. True while the feature is not all there: the threads have
 // some to make (renderer_feature says when they are in place), no job was
@@ -1937,7 +1902,6 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	listed := no_builds == nil && pipeline_builds(r, &list, &builds, wanted, true, feature, &only)
 	// What the runs bound of it (pipeline_keys.odin) comes with it.
 	listed &&= len(r.pipeline_keys) == 0 || pipeline_keys_listed(r, &list, &builds, wanted, r.pipeline_keys[:])
-	listed &&= feature != .Decals || resolve_decals_listed(r, &list, &builds)
 	asked := 0
 	if listed {
 		for build in builds {
@@ -1963,8 +1927,7 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	return true
 }
 
-// A pipeline listed to be made into target (pipeline_builds,
-// resolve_decals_listed) that is not asked for after all: its variant, the
+// A pipeline listed but never queued leaves its variant, the
 // entry of the stage of a program or the stage of its points or vertices is
 // as before it was listed. Those listed after it went first, so an entry that
 // goes is the last of its run in the table.
@@ -1979,48 +1942,6 @@ pipeline_unlisted :: proc(r: ^Renderer, target: ^rhi.Pipeline) {
 	                                   &r.vertex_stages, &r.raster_stages[.View], &r.raster_stages[.Shadow]}) {
 		if at := uintptr(target) - uintptr(&table.pipelines); at < size_of(table.pipelines) {table.asked[at / size_of(rhi.Pipeline)] = false}
 	}
-}
-
-// With the decals, into builds: the resolve that applies what they leave,
-// for the targets a view of the scene may have (gbuffer_layout: reflectance or
-// layers only where an instance has them) and for each Surface program of its
-// opaque materials. list: scratch. False when builds has no memory: what is
-// in builds is listed, and nothing else (pipeline_unlisted).
-@(private)
-resolve_decals_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build) -> bool {
-	s := &r.scene
-	needs := gbuffer_needs(s, nil) + r.gbuffer_asked
-	compact := layers_format(needs) == .R32_Uint
-	pipelines_list(r, list)
-	for item in list.items[:list.count] {
-		#partial switch item.id {
-		case .Resolve_Plain, .Resolve_Still_Plain:
-		case .Resolve, .Resolve_Still:        if .Reflectance not_in needs {continue}
-		case .Resolve_Layers, .Resolve_Still_Layers:  if compact || .Layers not_in needs {continue}
-		case .Resolve_Compact, .Resolve_Still_Compact: if !compact {continue}
-		case:                 continue
-		}
-		target := pipeline_slot(r, item.id, .Any, {VIS_RESOLVE_FRAG_DECALS}) if item.target == &r.pipelines[item.id] else nil
-		v := variant_of(r, target) if target != nil else nil
-		if v == nil || v.state != .None {continue}
-		graphics, _ := pipeline_desc(r, item, v.constants)
-		if _, error := append(builds, Pipeline_Build{target = target, graphics = graphics, cost = pipeline_cost(graphics, {})}); error != nil {return false}
-		v.state = .Asked
-		for program in renderer_programs(r) {
-			if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
-			entry, found := program_graphics_entry(r, target, program.id)
-			code := program_stage(r, graphics.fragment, program.id, report = false)
-			if entry == nil || found || code == nil {continue}
-			entry^ = {target = target, program = program.id, code = code}
-			desc := graphics
-			desc.fragment, desc.name = code, code.name
-			if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {
-				entry^ = {}
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // What a feature left for later draws arrived in the scene (glass, with what
@@ -2123,7 +2044,7 @@ renderer_shaders_idle :: proc(r: ^Renderer) -> (idle: [Shader_Id]bool) {
 @(private)
 pipeline_uses_clip_distance :: proc(id:Pipeline_Id)->bool {
     #partial switch id {
-    case .Visibility_Clip,.Visibility_Two_Sided_Clip,.Visibility_Tested_Clip,.Visibility_Tested_Two_Sided_Clip,.Nested_Prime,.Nested_Prime_Motion,.Nested_Reflectance,.Opaque_Copy: return true
+    case .Visibility_Clip,.Visibility_Two_Sided_Clip,.Visibility_Tested_Clip,.Visibility_Tested_Two_Sided_Clip,.Nested_Prime,.Opaque_Copy: return true
     }
     return false
 }
@@ -2430,9 +2351,9 @@ destroy_targets :: proc(r: ^Renderer, t: ^Targets, shadows := false) {
 // its first temporal read must not find uninitialized (NaNs would persist).
 // shared: a target of the frame (targets_frame).
 @(private)
-target :: proc(r: ^Renderer, cmd: ^rhi.Command_List, texture: ^rhi.Texture, width, height: u32, format: rhi.Format, usage: rhi.Texture_Usage, name: string, clear := false, shared := false) -> bool {
+target :: proc(r: ^Renderer, cmd: ^rhi.Command_List, texture: ^rhi.Texture, width, height: u32, format: rhi.Format, usage: rhi.Texture_Usage, name: string, clear := false, shared := false, layers := u32(1)) -> bool {
 	if texture^ != 0 {return true}
-	desc := rhi.Texture_Desc{width = width, height = height, format = format, usage = usage, name = name}
+	desc := rhi.Texture_Desc{width = width, height = height, layers = layers, format = format, usage = usage, name = name}
 	made := true
 	if shared {
 		texture^, made = shared_target(r, desc)
@@ -2457,7 +2378,6 @@ ensure_generated_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 // Opaque attachments exist only while the view has readers for them.
 @(private)
 opaque_targets_prepare :: proc(p: ^Pass) -> bool {
-	visibility_plan(p)
 	r, t := p.r, p.t
 	t.opaque_depth = t.depth
 	temporal := r.settings.taa && .Resolve in p.plan.stages || .Reactive in p.plan.resolve_inputs
@@ -2467,7 +2387,7 @@ opaque_targets_prepare :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.direct_marks)
 		t.direct_marks = 0
 	}
-	materials := raster_materials(p) || stage_asked(r, .Gbuffer)
+	materials := p.surface_inputs || stage_asked(r, .Gbuffer)
 	if materials || p.export_normal {
 		if !frame_target(r, t, &t.normal, .R32_Uint, HISTORY_USAGE, "surface normal") {return false}
 	} else if t.normal != 0 {
@@ -2480,83 +2400,28 @@ opaque_targets_prepare :: proc(p: ^Pass) -> bool {
 		shared_target_release(r, t.rest)
 		t.rest = 0
 	}
+	if .Subsurface in p.surface_needs && !subsurface_targets(r, t) {return false}
 	if !p.surface_inputs && !visibility_shade_prepare(p) {return false}
 	if !materials {
 		shared_targets_release(r, targets_frame(&t.opaque_targets))
 		return true
 	}
-	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
-	// sRGB keeps dark base colors free of banding in 8 bits; its alpha (metallic) stays linear.
-	ok := true
-	if raster_materials(p) {
-		ok = frame_target(r, t, &t.program_depth, .D16_Unorm, {.Depth_Target, .Transient}, "program depth")
-	} else if t.program_depth != 0 {
-		shared_target_release(r, t.program_depth)
-		t.program_depth = 0
+	if !p.surface_inputs && t.instance != 0 {
+		shared_target_release(r, t.instance)
+		t.instance = 0
 	}
-	ok &&= frame_target(r, t, &t.albedo, .RGBA8_Srgb, attachment, "gbuffer albedo")
-	ok &&= frame_target(r, t, &t.details, .RG8_Unorm, attachment, "gbuffer roughness and occlusion")
-	ok &&= frame_target(r, t, &t.emission, .RG11B10_Float, attachment, "gbuffer emission")
-	if !ok {return false}
-	if .Reflectance in p.gbuffer && !ensure_surface_target(r, t) {return false}
-	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
-	if .Subsurface in p.gbuffer && !subsurface_targets(r, t) {return false}
-	if r.frame_layout.instance_ids && !ensure_instance_target(r, t) {return false}
-	return true
+	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
+	return frame_target(r, t, &t.albedo, .RGBA8_Srgb, attachment, "surface albedo") &&
+	       frame_target(r, t, &t.details, .RG8_Unorm, attachment, "roughness and occlusion") &&
+	       frame_target(r, t, &t.emission, .RG11B10_Float, attachment, "surface emission") &&
+	       frame_target(r, t, &t.surface, .RGBA8_Srgb, attachment, "surface reflectance") &&
+	       frame_target(r, t, &t.layers, .RGBA32_Uint, attachment, "surface layers") &&
+	       (!p.surface_inputs || frame_target(r, t, &t.instance, .R32_Uint, attachment, "instance ids"))
 }
 
 @(private)
 frame_target :: proc(r: ^Renderer, t: ^Targets, texture: ^rhi.Texture, format: rhi.Format, usage: rhi.Texture_Usage, name: string) -> bool {
 	return target(r, nil, texture, t.full_width, t.full_height, format, usage, name, shared = true)
-}
-
-// The reflectance target of the G-buffer: F0 as a color and the grazing reflectance
-// (specular_pack in brdf.slang). It exists while a surface needs it.
-@(private)
-ensure_surface_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.surface, t.full_width, t.full_height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
-}
-
-// One word holds the narrow layer payloads of Surface programs.
-@(private)
-layers_format :: proc "contextless" (needs: Gbuffer_Needs) -> rhi.Format {
-	return .R32_Uint if {.Layers, .Program_Layers} <= needs && .Wide not_in needs else .RGBA32_Uint
-}
-
-@(private)
-release_layer_targets :: proc(r: ^Renderer, t: ^Targets) {
-	shared_targets_release(r, targets_frame(&t.layer_targets))
-	// Let the next transient key drop the back channel unless this world needs it.
-	t.contact_back = 0
-}
-
-@(private)
-ensure_layers_target :: proc(p: ^Pass) -> bool {
-	r, t := p.r, p.t
-	format := layers_format(p.gbuffer)
-	if t.layers != 0 && rhi.texture_desc(r.device, t.layers).format == format {return true}
-	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
-	if !target(r, nil, &t.other_layers, t.full_width, t.full_height, format, usage, "material layers", shared = true) {return false}
-	t.layers, t.other_layers = t.other_layers, t.layers
-	return true
-}
-
-// In the same order as gbuffer_targets and gbuffer_targets.slang.
-@(private)
-gbuffer_formats :: proc "contextless" (desc: ^rhi.Graphics_Pipeline_Desc, layout: Gbuffer_Layout, ids, motion: bool) {
-	desc.color_formats = {0 = .RGBA8_Srgb, 1 = .R32_Uint, 2 = .RG11B10_Float, 3 = .RG8_Unorm}
-	desc.color_count = 4
-	if layout != .Plain {desc.color_formats[4], desc.color_count = .RGBA8_Srgb, 5}
-	if layout == .Compact || layout == .Layers {
-		desc.color_formats[5], desc.color_count = .R32_Uint if layout == .Compact else .RGBA32_Uint, 6
-	}
-	if ids {desc.color_formats[desc.color_count] = .R32_Uint; desc.color_count += 1}
-	if motion {desc.color_formats[desc.color_count] = .RG16_Float; desc.color_count += 1}
-}
-
-@(private)
-ensure_instance_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.instance, t.full_width, t.full_height, .R32_Uint, {.Color_Target, .Sampled}, "instance ids", shared = true)
 }
 
 // Where the vertex hook moved each pixel from where it rests, which the
@@ -3007,10 +2872,9 @@ instance_view_box :: proc(s: ^Scene_State, f: ^Gpu_Frame, index: u32) -> (box: m
 	return {inst.bounds_min.xyz, inst.bounds_max.xyz}, true
 }
 
-// A nil frame asks what to prewarm for the entire scene. The attachments of
-// a draw depend only on its visible writers. Ray hits keep the world tables.
+// A nil frame includes all lighting and decal writers.
 @(private)
-gbuffer_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) {
+surface_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Surface_Needs) {
 	for entry in s.writers {
 		if entry.needs <= needs {continue}
 		if f != nil {
@@ -3032,9 +2896,9 @@ gbuffer_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) 
 }
 
 @(private)
-view_gbuffer_needs :: proc(p: ^Pass, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) {
-	needs = gbuffer_needs(&p.r.scene, f)
-	if stage_asked(p.r, .Gbuffer) {needs += p.r.gbuffer_asked}
+view_surface_needs :: proc(p: ^Pass, f: ^Gpu_Frame) -> (needs: Surface_Needs) {
+	needs = surface_needs(&p.r.scene, f)
+	if stage_asked(p.r, .Gbuffer) {needs += p.r.extension_needs}
 	if !p.camera.cinematic || !p.r.settings.subsurface || view_inspected(p.inspection) {
 		needs -= {.Subsurface}
 	}

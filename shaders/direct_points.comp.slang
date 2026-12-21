@@ -20,12 +20,8 @@
 // where it gives none.
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> samples_in : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float> sun_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-// What the window gives each point: the light of the local lights with nothing
-// in the way, and the part of it that got there, plus 2
-// where a sample met what changed; and the part of the sun that got there,
-// below 0 where it gives none.
+// Open luminance, filtered sun visibility, shadow change and local visibility.
 [[vk::binding(SLOT_PASS6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_points : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
-[[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("r16f")]] RWTexture2D<float> out_sun : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 
 // The points a group holds, its own and one to each side.
 #define FILTER_APRON 1
@@ -124,8 +120,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     int2 at = int2(local.xy) + FILTER_APRON;
     int center = at.x + at.y * FILTER_TILE;
     if (filter_points[center].w < 0.5) {
-        out_points[p] = float4(0.0, 0.0, 0.0, -1.0);
-        out_sun[p] = -1.0;
+        out_points[p] = float4(0.0, -1.0, 0.0, -1.0);
         return;
     }
     // The light with nothing in the way over the window of the pattern.
@@ -145,8 +140,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     float encoded = filter_samples[center].a;
     bool marked = (encoded >= 3.5 ? encoded - 4.0 : encoded) >= 1.5;
     float part = filter_window(at, center, false, filter_part(center, false), n);
-    out_points[p] = float4(finite_or_zero(open / taps), part + (marked ? 2.0 : 0.0));
     float sun = filter_suns[center];
     if (sun >= 0.0) sun = filter_window(at, center, true, sun, n);
-    out_sun[p] = sun;
+    out_points[p] = float4(luminance(finite_or_zero(open / taps)), sun, marked ? 1.0 : 0.0, part);
 }

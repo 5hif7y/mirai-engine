@@ -1292,12 +1292,9 @@ light_changes_past_their_room_join_the_nearest_place_of_their_kind :: proc(t: ^t
 	}
 }
 
-// A diffuse transmission alone on a surface that reflects the default
-// dielectric or none is thin: the reflectance target holds it, without the
-// layers target. With another layer or a reflectance of its own it is layered.
 @(test)
-a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testing.T) {
-	Case :: struct {name: string, given: Material_Desc, reflectance, layered, transmits: bool}
+opaque_materials_classify_lighting_layers_independently_of_reflectance :: proc(t: ^testing.T) {
+	Case :: struct {name: string, given: Material_Desc, layered, transmits: bool}
 	plain := DEFAULT_MATERIAL
 	thin := DEFAULT_MATERIAL
 	thin.diffuse_transmission.weight = 0.5
@@ -1309,6 +1306,8 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 	paint.coat.weight = 1
 	brushed := paint
 	brushed.anisotropy.amount = 0.45
+	grooves := brushed
+	grooves.coat.weight = 0
 	tinted := thin
 	tinted.specular_color = {0.5, 0.8, 1}
 	dense := thin
@@ -1325,18 +1324,19 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 	unlit_bare := DEFAULT_MATERIAL
 	unlit_bare.specular_factor = 0
 	cases := []Case{
-		{"plain", plain, false, false, false},
-		{"thin", thin, true, false, true},
-		{"thin metal", metal, true, false, true},
-		{"with a coat", coated, true, true, true},
-		{"coat alone", paint, true, true, false},
-		{"brushed paint", brushed, true, true, false},
-		{"with a specular color", tinted, true, true, true},
-		{"with another IOR", dense, true, true, true},
-		{"fuzz alone", fuzzy, true, true, false},
-		{"blended", blend, false, false, false},
-		{"thin without specular", bare, true, false, true},
-		{"without specular", unlit_bare, false, false, false},
+		{"plain", plain, false, false},
+		{"thin", thin, true, true},
+		{"thin metal", metal, true, true},
+		{"with a coat", coated, true, true},
+		{"coat alone", paint, true, false},
+		{"brushed paint", brushed, true, false},
+		{"anisotropy alone", grooves, true, false},
+		{"with a specular color", tinted, true, true},
+		{"with another IOR", dense, true, true},
+		{"fuzz alone", fuzzy, true, false},
+		{"blended", blend, false, false},
+		{"thin without specular", bare, true, true},
+		{"without specular", unlit_bare, false, false},
 	}
 	vertices, indices := edit_grid(2, 1)
 	defer delete(vertices)
@@ -1351,9 +1351,8 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
-		only_coat := c.given.coat.weight > 0 && !c.transmits && c.given.anisotropy.amount == 0
-		testing.expect_value(t, .Coat_Only in a.needs, only_coat)
-		testing.expectf(t, (.Reflectance in a.needs) == c.reflectance && (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
+		testing.expect_value(t, .Contact_Layers in a.needs, c.transmits || c.given.coat.weight > 0 || c.given.anisotropy.amount != 0)
+		testing.expectf(t, (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
 			"%s: G-buffer needs %v", c.name, a.needs)
 	}
 }
@@ -1398,7 +1397,7 @@ subsurface_writers_follow_the_surface_program_and_its_standard_model :: proc(t: 
 		row := &r.scene.materials[1]
 		testing.expect_value(t, transmute(asset.Material_Layers)row.layers, c.expected)
 		testing.expect_value(t, row.subsurface.weight, c.weight)
-		needs := gbuffer_needs(&r.scene, nil)
+		needs := surface_needs(&r.scene, nil)
 		testing.expect_value(t, .Subsurface in needs, c.mode != .Blend && .Subsurface in c.expected)
 		testing.expect_value(t, .Layers in needs, c.mode != .Blend && c.expected != {})
 	}
@@ -1410,9 +1409,9 @@ subsurface_diffusion_requires_a_cinematic_view_and_a_visible_writer :: proc(t: ^
 	defer free(r)
 	defer delete(r.scene.instances)
 	defer delete(r.scene.writers)
-	needs := Gbuffer_Needs{.Reflectance, .Layers, .Subsurface}
+	needs := Surface_Needs{.Layers, .Subsurface}
 	append(&r.scene.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT}})
-	append(&r.scene.writers, Gbuffer_Writer{0, needs})
+	append(&r.scene.writers, Surface_Writer{0, needs})
 	for c in ([]struct{cinematic, enabled, coarse: bool, mode: Debug_View, layers: u32, runs: bool}{
 		{false, true,  false, .None,   1, false},
 		{true,  true,  false, .None,   1, true},
@@ -1425,18 +1424,18 @@ subsurface_diffusion_requires_a_cinematic_view_and_a_visible_writer :: proc(t: ^
 		r.settings.subsurface, r.settings.subsurface_coarse = c.enabled, c.coarse
 		p := Pass{r = r, camera = {cinematic = c.cinematic}, inspection = {mode = c.mode}}
 		f := Gpu_Frame{layers = c.layers}
-		want := needs if c.layers == 1 else Gbuffer_Needs{}
+		want := needs if c.layers == 1 else Surface_Needs{}
 		if !c.runs {want -= {.Subsurface}}
-		testing.expect_value(t, view_gbuffer_needs(&p, &f), want)
+		testing.expect_value(t, view_surface_needs(&p, &f), want)
 	}
 	record :: proc(_: ^Stage_Pass, _: rawptr) {}
 	p := Pass{r = r, camera = {cinematic = true}, inspection = {record = record}}
-	testing.expect_value(t, view_gbuffer_needs(&p, nil), needs - {.Subsurface})
-	testing.expect_value(t, gbuffer_needs(&r.scene, nil), needs)
+	testing.expect_value(t, view_surface_needs(&p, nil), needs - {.Subsurface})
+	testing.expect_value(t, surface_needs(&r.scene, nil), needs)
 }
 
 @(test)
-resolve_tracks_maps_added_to_and_removed_from_a_live_material :: proc(t: ^testing.T) {
+texture_changes_keep_the_same_lighting_layers :: proc(t: ^testing.T) {
 	r := new(Renderer)
 	defer free(r)
 	r.allocator = context.allocator
@@ -1454,15 +1453,15 @@ resolve_tracks_maps_added_to_and_removed_from_a_live_material :: proc(t: ^testin
 	paint.coat.weight = 1
 	testing.expect(t, materials_set(r, {paint}))
 	testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1}}, nil, {}, {}))
-	base := gbuffer_needs(&r.scene, nil)
+	base := surface_needs(&r.scene, nil)
 	testing.expect(t, .Layers in base)
 	for _, kind in paint.textures {
 		with := paint
 		with.textures[kind] = 1
 		testing.expect(t, materials_update(r, {with}, {1}))
-		testing.expectf(t, (gbuffer_needs(&r.scene, nil) == base) == (kind == .Base_Color || kind == .Mask || kind == .Emission), "%v", kind)
+		testing.expect_value(t, surface_needs(&r.scene, nil), base)
 		testing.expect(t, materials_update(r, {paint}, {1}))
-		testing.expect_value(t, gbuffer_needs(&r.scene, nil), base)
+		testing.expect_value(t, surface_needs(&r.scene, nil), base)
 	}
 }
 
@@ -1487,16 +1486,16 @@ decal_writers_follow_camera_layers_and_material_edits :: proc(t: ^testing.T) {
 		{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1, layers = 1},
 		{object_id = 2, mesh = mesh, transform = Mat4(1), material = 2, layers = 2},
 	}, nil, {}, {}), r.error) {return}
-	for c in ([]struct{layers: u32, expected: Gbuffer_Needs}{
+	for c in ([]struct{layers: u32, expected: Surface_Needs}{
 		{1, {.Decals}}, {2, {.Decals, .Decal_Emission}}, {3, {.Decals, .Decal_Emission}}, {4, {}},
 	}) {
 		camera := Gpu_Frame{layers = c.layers}
-		testing.expect_value(t, gbuffer_needs(&r.scene, &camera), c.expected)
+		testing.expect_value(t, surface_needs(&r.scene, &camera), c.expected)
 	}
 	testing.expect(t, materials_update(r, {ink, ink}, {2}), r.error)
-	testing.expect_value(t, gbuffer_needs(&r.scene, nil), Gbuffer_Needs{.Decals})
+	testing.expect_value(t, surface_needs(&r.scene, nil), Surface_Needs{.Decals})
 	testing.expect(t, materials_update(r, {DEFAULT_MATERIAL, DEFAULT_MATERIAL}, {1, 2}), r.error)
-	testing.expect_value(t, gbuffer_needs(&r.scene, nil), Gbuffer_Needs{})
+	testing.expect_value(t, surface_needs(&r.scene, nil), Surface_Needs{})
 }
 
 @(test)
@@ -1508,22 +1507,22 @@ gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^tes
 	defer delete(s.batch.rows)
 	defer delete(s.batch.boxes)
 	defer delete(s.batch.writers)
-	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers}
-	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide, .Coat_Only}
+	sheet := Surface_Needs{.Layers, .Transmission, .Contact_Layers}
+	coat := Surface_Needs{.Layers, .Contact_Layers}
 	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
-	append(&s.writers, Gbuffer_Writer{0, sheet})
+	append(&s.writers, Surface_Writer{0, sheet})
 	append(&s.batch.rows, Gpu_Instance{meta = {0, 0, 0, 2 << INSTANCE_LAYERS_SHIFT}})
 	append(&s.batch.boxes, mm.Aabb{})
-	append(&s.batch.writers, Gbuffer_Writer{0, coat})
-	for c in ([]struct{layers, own: u32, expected: Gbuffer_Needs}{
+	append(&s.batch.writers, Surface_Writer{0, coat})
+	for c in ([]struct{layers, own: u32, expected: Surface_Needs}{
 		{1, 0, sheet}, {2, 0, coat}, {3, 0, sheet + coat}, {4, 0, {}},
 		{3 | 1 << 16, 1, coat}, {3 | 1 << 16, 2, sheet + coat},
 		{3, 1 | 65535 << 16, coat},
 	}) {
 		f := Gpu_Frame{layers = c.layers, own = c.own}
-		p := Pass{gbuffer = gbuffer_needs(s, &f)}
-		testing.expect_value(t, p.gbuffer, c.expected)
-		testing.expect_value(t, gbuffer_layout(&p) == .Compact, c.expected == sheet)
+		p := Pass{surface_needs = surface_needs(s, &f)}
+		testing.expect_value(t, p.surface_needs, c.expected)
+		testing.expect_value(t, .Contact_Layers in p.surface_needs, c.expected != {})
 	}
-	testing.expect_value(t, gbuffer_needs(s, nil), sheet + coat)
+	testing.expect_value(t, surface_needs(s, nil), sheet + coat)
 }

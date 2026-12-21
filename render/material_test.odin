@@ -1121,7 +1121,7 @@ material_program_pipelines_are_made_with_the_renderer :: proc(t: ^testing.T) {
 	testing.expect_value(t, renderer_pipelines_pending(r), 0)
 	for program in programs {
 		testing.expectf(t, r.visibility_shading.stages.pipelines[program.id] != 0, "%s shades in compute", program.name)
-		for id in Pipeline_Id.Resolve ..= Pipeline_Id.Resolve_Still_Compact {
+		for id in ([]Pipeline_Id{.Vis_Quad, .Vis_Export}) {
 			_, found := program_graphics_entry(r, &r.pipelines[id], program.id)
 			testing.expectf(t, !found, "%s did not prepare unused %v", program.name, id)
 		}
@@ -1249,7 +1249,7 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	_, plan := view_plan(r, 0, true)
 	frames(t, &f, camera, 2)
 	testing.expect(t, r.visibility_shading.list == 0 && r.visibility_shading.args == 0)
-	testing.expect(t, r.targets.albedo == 0 && r.targets.program_depth == 0)
+	testing.expect(t, r.targets.albedo == 0 && r.targets.instance == 0)
 	rows, _, _, captured := golden_capture(r)
 	if !testing.expect(t, captured, r.error) {return}
 	defer delete(rows)
@@ -1259,7 +1259,7 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	if !testing.expect(t, ok, r.error) {return}
 	defer delete(pixels)
 	if !testing.expect(t, len(rows) == len(pixels)) {return}
-	testing.expect(t, r.visibility_shading.list != 0 && r.targets.program_depth == 0)
+	testing.expect(t, r.visibility_shading.list != 0 && r.targets.instance == 0)
 	testing.expect(t, r.targets.hiz_valid && r.targets.hiz_partial)
 	plan.custom_uses += {.Hiz}
 	frames(t, &f, camera, 1)
@@ -1284,9 +1284,9 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	testing.expect(t, r.targets.albedo == 0 && r.targets.motion == 0)
 	plan.custom_uses += {.Normal}
 	frames(t, &f, camera, 1)
-	testing.expect(t, r.targets.normal != 0 && r.targets.albedo == 0 && r.targets.program_depth == 0)
+	testing.expect(t, r.targets.normal != 0 && r.targets.albedo == 0 && r.targets.instance == 0)
 	plan.custom_uses -= {.Normal}
-	// The quad program imports only its half. The row half still shades in
+	// The quad program shades only its half. The row half still shades in
 	// compute, including partial tiles at the right and bottom of the frame.
 	sampled := program_find(r, "Sampled", .Surface)
 	if !testing.expect(t, sampled != nil && sampled.derivatives) {return}
@@ -1299,7 +1299,7 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	mixed, _, _, mixed_ok := golden_capture(r)
 	if !testing.expect(t, mixed_ok, r.error) {return}
 	defer delete(mixed)
-	testing.expect(t, r.targets.program_depth != 0 && r.targets.hiz_partial)
+	testing.expect(t, r.targets.albedo == 0 && r.targets.hiz_partial)
 	plan.custom_uses += {.Albedo}
 	frames(t, &f, camera, 1)
 	reference, _, _, reference_ok := golden_capture(r)
@@ -1350,17 +1350,34 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// The resolve shades each pixel of a triangle once, whichever program it is
-// of, and runs the other pixels of its quads only as helpers: with the sky
-// and several programs in view, the draw of a program does not shade the
-// pixels of the others nor those where nothing is.
+@(private = "file")
+compare_visibility_export :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> int {
+	r := f.renderer
+	testing.expect(t, r.targets.albedo == 0 && r.targets.instance == 0)
+	depth: [64 * 64]f32
+	if !testing.expect(t, opaque_depth_read(f.device, &r.targets, depth[:])) {return 0}
+	covered := 0
+	for d in depth {covered += int(d > 0)}
+	direct, _, _, ok := golden_capture(r, context.temp_allocator)
+	if !testing.expect(t, ok, r.error) {return 0}
+	_, plan := view_plan(r, 0, true)
+	plan.custom_uses += {.Albedo}
+	defer plan.custom_uses -= {.Albedo}
+	frames(t, f, camera, 2)
+	reference, _, _, captured := golden_capture(r, context.temp_allocator)
+	if !testing.expect(t, captured && len(direct) == len(reference) && r.targets.albedo != 0) {return 0}
+	error := 0
+	for value, i in direct {error = max(error, abs(int(value) - int(reference[i])))}
+	testing.expectf(t, error <= 3, "direct and exported surfaces differ by %d of 255", error)
+	return covered
+}
+
 @(test)
-material_program_resolve_shades_each_pixel_once :: proc(t: ^testing.T) {
+visibility_shading_mixes_rows_compute_and_fragment_programs :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, material_settings(), programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	r.resolve_counted = true
 	grid, sampled := program_find(r, "Grid", .Surface), program_find(r, "Sampled", .Surface)
 	if !testing.expect(t, grid != nil && sampled != nil, "the tests have the Grid and Sampled programs") {return}
 	lined, imaged := DEFAULT_MATERIAL, DEFAULT_MATERIAL
@@ -1375,19 +1392,16 @@ material_program_resolve_shades_each_pixel_once :: proc(t: ^testing.T) {
 		transform[0, 3] = f32(i - 1) * 0.6
 		instance = {object_id = u64(i + 1), mesh = quad, transform = transform, material = Material_Handle(i + 1), tint = {1, 1, 1}}
 	}
-	scene_given(r, instances[:], nil, {}, {})
+	scene_given(r, instances[:], nil, {}, {sky = {1, 1, 1}})
 	testing.expect(t, renderer_frame(r, {}), r.error)
 	renderer_pipelines_wait(r)
 	frames(t, &f, OVERHEAD, 4)
-	pixels := r.targets.width * r.targets.height
-	testing.expectf(t, r.stats.resolved_pixels > 0 && r.stats.resolved_pixels < pixels / 2, "the resolve shades the pixels of the squares once: %d of %d", r.stats.resolved_pixels, pixels)
-	testing.expectf(t, r.stats.resolve_helpers <= 3 * r.stats.resolved_pixels, "and only the quads of those as helpers: %d", r.stats.resolve_helpers)
+	covered := compare_visibility_export(t, &f, OVERHEAD)
+	testing.expect(t, covered > 0 && covered < 64 * 64 / 2)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// Both halves start coated. A program without layers draws one bare half,
-// which keeps the old payload but clears its bit. Giving the program a
-// coat switches both draws to the layer attachment and back on removal.
+// The fixed export stores each pixel's own layer payload across program and view changes.
 @(test)
 material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing.T) {
 	Side :: 64
@@ -1409,12 +1423,12 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	if !testing.expect(t, materials_set(r, {a, a}), r.error) {return}
 	mesh := halves_quad(r, 1, 2)
 	if !testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = scale_matrix(3), tint = {1, 1, 1}}}, nil, {}, {}), r.error) {return}
-	payload, previous, first: [Side * Side][4]u32
+	payload, first: [Side * Side][4]u32
 	normal: [Side * Side]u32
 	for pair, i in ([5][2]Material_Desc{{a, a}, {bare, b}, {b, bare}, {coated_program, a}, {bare, b}}) {
 		if !testing.expect(t, materials_set(r, {pair[0], pair[1]}), r.error) {return}
 		frames(t, &f, camera, 2)
-		testing.expect_value(t, .Program_Layers in gbuffer_needs(&r.scene, nil), i == 3)
+		testing.expect(t, .Layers in surface_needs(&r.scene, nil))
 		testing.expect_value(t, r.scene.active_opaque_count > 0, i != 0)
 		if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, payload[:])), rhi.device_error(f.device)) {return}
 		if !testing.expect(t, rhi.texture_read(f.device, r.targets.normal, mem.slice_data_cast([]u8, normal[:])), rhi.device_error(f.device)) {return}
@@ -1424,7 +1438,7 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 			bits := transmute(asset.Material_Layers)flags
 			held := .Coat in bits
 			if held {coated += 1}
-			if i != 0 && i != 3 && (previous[p] != payload[p]) != held {wrong += 1}
+			if (payload[p] != {}) != held {wrong += 1}
 		}
 		full := i == 0 || i == 3
 		testing.expectf(t, full && coated == len(payload) ||
@@ -1432,13 +1446,11 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 		                   "frame %d: %d pixels with coat", i, coated)
 		testing.expectf(t, wrong == 0, "frame %d: %d layer writes disagree with their bits", i, wrong)
 		if i == 0 {first = payload}
-		previous = payload
 	}
-	// Another world with only the bare program can return the shared layer target.
 	scene_world(r, 2, true)
 	if !testing.expect(t, materials_set(r, {bare, bare}), r.error) {return}
 	frames(t, &f, camera, 2)
-	testing.expect(t, r.targets.layers == 0)
+	testing.expect(t, r.targets.layers != 0)
 	scene_world(r, 3, true)
 	if !testing.expect(t, materials_set(r, {a, a}), r.error) {return}
 	frames(t, &f, camera, 2)
@@ -1453,17 +1465,16 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	if !testing.expect(t, materials_set(r, {sheet, sheet}), r.error) {return}
 	frames(t, &f, camera, 2)
 	target := r.targets.layers
-	if !testing.expect(t, target != 0 && rhi.texture_desc(f.device, target).format == .R32_Uint) {return}
-	compact: [Side * Side]u32
-	if !testing.expect(t, rhi.texture_read(f.device, target, mem.slice_data_cast([]u8, compact[:])), rhi.device_error(f.device)) {return}
+	if !testing.expect(t, target != 0 && rhi.texture_desc(f.device, target).format == .RGBA32_Uint) {return}
+	sheet_pixels: [Side * Side][4]u32
+	if !testing.expect(t, rhi.texture_read(f.device, target, mem.slice_data_cast([]u8, sheet_pixels[:])), rhi.device_error(f.device)) {return}
 	pixel := [2]int{Side / 2, Side / 2}
 	f0 := read_reflectance(t, f.device, r, r.targets.surface, pixel)
-	testing.expect(t, compact[pixel.y * Side + pixel.x] != 0 && abs(f0.x - 0.01) < 0.001)
+	testing.expect(t, sheet_pixels[pixel.y * Side + pixel.x] != {} && abs(f0.x - 0.01) < 0.001)
 	away := camera
 	away.position.x += 100
 	frames(t, &f, away, 1)
 	testing.expect(t, r.targets.layers == target)
-	// A second, unprogrammed row with a coat forces all draws onto the wider attachment.
 	if !testing.expect(t, materials_set(r, {sheet, a}), r.error) {return}
 	frames(t, &f, camera, 2)
 	wide := r.targets.layers
@@ -1471,12 +1482,12 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	if !testing.expect(t, materials_set(r, {sheet, sheet}), r.error) {return}
 	frames(t, &f, camera, 2)
 	testing.expect_value(t, r.targets.layers, target)
-	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.layers).format, rhi.Format.R32_Uint)
+	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.layers).format, rhi.Format.RGBA32_Uint)
 	testing.expect(t, read_reflectance(t, f.device, r, r.targets.surface, pixel) == f0)
-	if rhi.texture_desc(f.device, r.targets.layers).format == .R32_Uint {
-		restored: [Side * Side]u32
+	if rhi.texture_desc(f.device, r.targets.layers).format == .RGBA32_Uint {
+		restored: [Side * Side][4]u32
 		if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, restored[:])), rhi.device_error(f.device)) {return}
-		testing.expect(t, compact == restored, "the same sheet returns to the same single word per pixel")
+		testing.expect(t, sheet_pixels == restored, "the same sheet returns to the same payload per pixel")
 	}
 	// Views with matching layouts still share the attachment.
 	scene_world(r, 5, true)
@@ -1484,15 +1495,13 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 		{camera = camera, rect = {0, 0, Side / 2, Side}},
 		{camera = camera, rect = {Side / 2, 0, Side / 2, Side}},
 	}
-	for expected, i in ([2]rhi.Format{.R32_Uint, .RGBA32_Uint}) {
+	for expected, i in ([2]rhi.Format{.RGBA32_Uint, .RGBA32_Uint}) {
 		if i == 1 && !testing.expect(t, materials_set(r, {sheet, a}), r.error) {return}
 		if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
 		layers := r.views[0].targets.layers
 		if !testing.expect(t, layers != 0 && r.views[1].targets.layers == layers) {return}
 		testing.expect_value(t, rhi.texture_desc(f.device, layers).format, expected)
 	}
-	// Cameras of the same size see different writers. The coat at x=100
-	// must not widen the sheet, even when its view records first.
 	other := scale_matrix(3)
 	other[0,3] = 100
 	if !testing.expect(t, scene_given(r, {
@@ -1505,12 +1514,14 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 		views[k].camera, views[1-k].camera = camera, away
 		if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
 		for view, i in r.views[:2] {
-			expected := rhi.Format.R32_Uint if i == k else rhi.Format.RGBA32_Uint
+			expected := rhi.Format.RGBA32_Uint
 			testing.expect_value(t, rhi.texture_desc(f.device, view.targets.layers).format, expected)
 			if turn == 0 {shared[i] = view.targets.layers}
 			testing.expect_value(t, view.targets.layers, shared[(i+k)%2])
 		}
 	}
+	_, plan := view_plan(r, 0, true)
+	plan.custom_uses -= {.Reflectance}
 	scene_world(r, 6, true)
 	if !testing.expect(t, materials_set(r, {bare, bare}), r.error) {return}
 	if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
@@ -1519,38 +1530,49 @@ material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing
 	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
 }
 
-// Where two halves of a square meet, each of its own material, a quad holds
-// two triangles that do not continue one another: a program that samples by
-// a plain uv evaluates such quads again, once per triangle, for derivatives
-// across them; one that carries the derivatives of its uv (Tiled) evaluates
-// each pixel once.
+// Both derivative strategies must preserve the reference image across a material seam.
 @(test)
-material_program_with_derivatives_of_its_own_evaluates_no_quad_again :: proc(t: ^testing.T) {
+visibility_shading_keeps_decals_across_a_uv_seam_with_both_gradient_sources :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, material_settings(), programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	r.resolve_counted = true
+	pixels := [16]u8{0, 255, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 0, 0, 255, 255}
+	image, ok := texture_add(r, {pixels = pixels[:], width = 2, height = 2, srgb = true, name = "seam"})
+	if !testing.expect(t, ok, r.error) {return}
+	paint := DEFAULT_MATERIAL
+	paint.alpha_mode, paint.base_color, paint.decal = .Decal, {1, 0, 0}, {writes = {.Color}}
+	patch := ground_quad(r)
 	for name in ([]string{"Sampled", "Tiled"}) {
 		program := program_find(r, name, .Surface)
 		if !testing.expectf(t, program != nil, "the tests have the %s program", name) {return}
 		material := DEFAULT_MATERIAL
 		material.program_id, material.custom_params = program.id, program_defaults(program)
-		materials_set(r, {material, material})
+		testing.expect(t, program_parameter_set_texture(r, &material.custom_params, program_parameter(program, "image"), image))
+		materials_set(r, {material, material, paint})
 		halves := halves_quad(r, 1, 2)
-		scene_given(r, {{object_id = 1, mesh = halves, transform = scale_matrix(3), tint = {1, 1, 1}}}, nil, {}, {})
+		testing.expect(t, scene_given(r, {
+			{object_id = 1, mesh = halves, transform = scale_matrix(3), tint = 1},
+			{object_id = 2, mesh = patch, material = 3, transform = scale_matrix(0.75), tint = 1},
+		}, nil, {}, {sky = {1, 1, 1}}), r.error)
 		testing.expect(t, renderer_frame(r, {}), r.error)
 		renderer_pipelines_wait(r)
 		camera := OVERHEAD
 		// The seam off the edges of the quads of the image.
 		camera.position.x = 0.03
 		frames(t, &f, camera, 4)
-		testing.expectf(t, r.stats.resolved_pixels > 0, "%s: the square is resolved", name)
-		if name == "Tiled" {
-			testing.expectf(t, r.stats.resolve_quads_again == 0, "%s: no quad is evaluated again: %d", name, r.stats.resolve_quads_again)
-		} else {
-			testing.expectf(t, r.stats.resolve_quads_again > 0 && r.stats.resolve_quads_again <= r.targets.height, "%s: the quads along the seam are evaluated again: %d", name, r.stats.resolve_quads_again)
+		testing.expect_value(t, program.derivatives, name == "Sampled")
+		direct, _, _, captured := golden_capture(r, context.temp_allocator)
+		if !testing.expect(t, captured, r.error) {return}
+		red, blue, green := 0, 0, 0
+		for i := 0; i < len(direct); i += 4 {
+			r, g, b := int(direct[i]), int(direct[i+1]), int(direct[i+2])
+			red += int(r > max(g, b) + 32)
+			blue += int(b > max(r, g) + 32)
+			green += int(g > max(r, b) + 32)
 		}
+		testing.expectf(t, red > 300 && green > 300 && blue > 300, "%s has %d red, %d green, %d blue pixels", name, red, green, blue)
+		testing.expect(t, compare_visibility_export(t, &f, camera) > 0)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
@@ -2485,19 +2507,14 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
     floor:=Instance_Desc{object_id=1,mesh=mesh,transform=scale_matrix(4),material=1,tint={1,1,1}}
     other:=Instance_Desc{object_id=2,mesh=mesh,transform=offscreen,material=2,tint={1,1,1}}
     scene_given(r,{floor,other},nil,{direction={0,1,0},color={1,1,1},illuminance=1 * math.PI,enabled=true,indirect=1,scattering=1},{})
-    testing.expect_value(t,len(r.scene.writers),1)
-    camera_needs_reflectance :: proc(r:^Renderer,camera:Camera)->bool {
-        view,proj,_:=camera_matrices(camera,1)
-        frame:=Gpu_Frame{frustum=transmute([6]Vec4)mm.frustum_from_matrix(proj*view),layers=LAYERS_ALL}
-        return .Reflectance in gbuffer_needs(&r.scene,&frame)
-    }
-    testing.expect(t,!camera_needs_reflectance(r,OVERHEAD),"An off-camera reflective surface uses the plain G-buffer")
+    testing.expect_value(t,len(r.scene.writers),0)
     frames(t, &f,OVERHEAD,2)
-    testing.expect(t,r.targets.surface==0,"Stored reflectance is allocated only when its surface enters the frustum")
+    testing.expect(t,r.targets.surface==0,"Stored reflectance requires a reader")
     baseline,returned:[32*32*4]f16
     testing.expect(t,golden_read_texture(f.device,r.targets.display,mem.slice_data_cast([]u8,baseline[:])),rhi.device_error(f.device))
     visible:=OVERHEAD;visible.position.x=20
-    testing.expect(t,camera_needs_reflectance(r,visible),"The same cached surface requires stored reflectance when the camera sees it")
+    frames(t, &f,visible,2)
+    testing.expect(t,r.targets.surface==0)
     _, plan := view_plan(r, 0, true)
     plan.custom_uses += {.Reflectance}
     frames(t, &f,visible,2)
@@ -2507,8 +2524,8 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
         value:=read_reflectance(t,f.device,r,r.targets.surface,{16,16})
         testing.expectf(t,abs(value.x-.008)<.004 && abs(value.y-.032)<.004 && abs(value.z-.016)<.004 && value.w>.99,"The visible surface retains its authored F0 and F90: %v",value)
     }
-    testing.expect(t,!camera_needs_reflectance(r,OVERHEAD),"Leaving the frustum restores the plain path while the target stays allocated")
     frames(t, &f,OVERHEAD,2)
+    testing.expect(t,r.targets.surface==0)
     testing.expect(t,golden_read_texture(f.device,r.targets.display,mem.slice_data_cast([]u8,returned[:])),rhi.device_error(f.device))
     max_error:f32
     for value,i in returned {max_error=max(max_error,abs(f32(value)-f32(baseline[i])))}
@@ -2538,8 +2555,8 @@ material_gbuffer_stage_surfaces_ask_for_their_targets :: proc(t:^testing.T) {
     materials_set(r,{plain,reflective,coated})
     mesh:=ground_quad(r)
     scene_given(r,{{object_id=1,mesh=mesh,transform=scale_matrix(4),material=1,tint={1,1,1}}},nil,{direction={0,1,0},color={1,1,1},illuminance=math.PI,enabled=true,indirect=1,scattering=1},{})
-    Seen :: struct {reflectance,layered:bool}
-    record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={.Reflectance in s.pass.gbuffer,.Layers in s.pass.gbuffer}}
+    Seen :: struct {contact,layered:bool}
+    record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={.Contact_Layers in s.pass.surface_needs,.Layers in s.pass.surface_needs}}
     drawn :: proc(t:^testing.T,f:^Fixture,mesh:Mesh_Handle,material:Material_Handle) -> (seen:Seen) {
         r:=f.renderer
         testing.expect(t,frame_node(r,{stage=.Gbuffer,name="record",record=record,user=rawptr(&seen)}))
@@ -2549,7 +2566,7 @@ material_gbuffer_stage_surfaces_ask_for_their_targets :: proc(t:^testing.T) {
     }
     testing.expect_value(t,drawn(t,&f,mesh,0),Seen{false,false})
     testing.expect_value(t,drawn(t,&f,mesh,1),Seen{false,false})
-    testing.expect_value(t,drawn(t,&f,mesh,2),Seen{true,false})
+    testing.expect_value(t,drawn(t,&f,mesh,2),Seen{false,false})
     testing.expect_value(t,drawn(t,&f,mesh,3),Seen{true,true})
     testing.expect(t,r.targets.surface!=0 && r.targets.layers!=0,"The targets the surfaces asked for are made")
     testing.expect_value(t,drawn(t,&f,mesh,0),Seen{false,false})
@@ -3556,7 +3573,7 @@ material_subsurface_costs_nothing_while_none_is_in_sight :: proc(t: ^testing.T) 
 	plan.custom_uses -= {.Reflectance}
 	frames(t, &f, shot, 4)
 	testing.expect(t, r.targets.subsurface[0] != 0 && r.targets.subsurface[1] != 0, "the first subsurface in sight makes its targets")
-	testing.expect(t, r.visibility_shading.list != 0, "the surrounding coat stays in visibility shading")
+	testing.expect(t, r.targets.albedo == 0 && r.targets.layers == 0, "skin and coat shade directly")
 	if ran, measured = timed(r); measured {testing.expect(t, ran, "and runs its passes")}
 	frames(t, &f, OVERHEAD, 4)
 	if ran, measured = timed(r); measured {testing.expect(t, !ran, "the shot ended")}

@@ -107,7 +107,7 @@ a_batch_the_gpu_fills_draws_what_the_instances_stage_of_the_view_writes :: proc(
 
 // A batch whose material uses a Surface program with `//! vertex` (Pieces)
 // runs through raster_programs.comp, raster_vertices__Pieces (view and sun
-// shadow) and vis_resolve__Pieces alongside a static batch in the same round:
+// shadow) and vis_shade__Pieces alongside a static batch in the same round:
 // pixels appear where vertex() places them, the rest footprint shows the dark
 // floor, and the static batch renders cleanly next to it.
 @(test)

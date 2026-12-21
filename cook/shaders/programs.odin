@@ -57,11 +57,7 @@ PARAMETER_GROUP_BYTES :: 32
 @(private)
 PROGRAM_LAYERS :: [asset.Material_Layer]string{.Coat="coat_weight",.Fuzz="fuzz_weight",.Anisotropy="specular_anisotropy",.Unlit="unlit",.Diffuse_Transmission="diffuse_transmission_weight",.Subsurface="subsurface_weight",.Stylized="stylized"}
 
-// Whether a Surface program may give a reflectance that its base color and
-// metallic do not, by the fields of Mirai_Surface its source names: the G-buffer
-// keeps what its pixels reflect only then (abi.Program.reflectance). A
-// specular_factor it only sets to a literal 0 reflects nothing, which the
-// normal target holds by itself (GBUFFER_SPECULAR_NONE).
+// Detail fading requires a row with matching dielectric reflectance.
 @(private)
 program_reflectance :: proc(text:string) -> bool {
     if word_in(text,"specular_color") || word_in(text,"specular_ior") {return true}
@@ -997,7 +993,7 @@ PROBE_STANDARD :: PROBE_FRAME+1
 // level, gradients or the footprint of the point): what is left of a
 // derivative, or of a sample or a level query that takes one, the program
 // asks for. The resolve of one without any evaluates no quad again
-// (vis_resolve.frag). Each class of the contexts (abi.Program_Read) comes from
+// (vis_surface.slang). Each class of the contexts (abi.Program_Read) comes from
 // a buffer of its own, which the optimized code still reads where the
 // program does. ok: the compiler ran. refused: it ran and refused the
 // evaluation alone (it names what only the stages declare), which the same
@@ -1865,7 +1861,7 @@ programs_generate :: proc(
             dispatchers_add(&dispatchers,of,id,name,relative,layout)
         }
         moves,births,prepare:=of==.Vfx && e.said.moves,of==.Vfx && e.said.births,of==.Vfx && e.said.prepare
-        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=standard,reflectance=reflectance,gi=gi,derivatives=of==.Surface && e.derivatives,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
+        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=standard,gi=gi,derivatives=of==.Surface && e.derivatives,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
     }
     // A project does without a program of its own that fails; nothing does without one of the engine.
     if len(broken)>0 {

@@ -1,7 +1,7 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
 // The points of receivers without thin transmission weigh only incoming light.
-//! constant unlayered MIRAI_GBUFFER_NO_LAYERS
+//! constant unlayered MIRAI_NO_TRANSMISSION
 // Unified RT direct-light sampling pass (direct_samples.slang): evaluates all
 // local shadowed lights, extension/portal lights, and (when sun CSM does not
 // cover the point) the sun using deterministic 3x3-stratified rays capped at
@@ -185,7 +185,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float footprint = frame.footprint.x + frame.footprint.y * pixel.distance;
     bool thin = false;
     float3 transmit = float3(0.0);
-    if (!MIRAI_GBUFFER_NO_LAYERS && row_id != INVALID) {
+    if (!MIRAI_NO_TRANSMISSION && row_id != INVALID) {
         Material receiver = material_row(row_id);
         thin = direct_thin(receiver.layers);
         if (thin) {

@@ -1,35 +1,24 @@
-// The same surface is evaluated for an attachment resolve and for direct lighting.
-#if defined(MIRAI_GBUFFER_PLAIN)
-// Without the reflectance target no instance with layers is in sight.
-#define MIRAI_MATERIAL_NO_LAYERS true
-#elif !defined(MIRAI_GBUFFER_LAYERS)
-// Without the layers target a thin diffuse transmission is the one layer in
-// sight, which the reflectance target holds (gbuffer_output.slang).
-#define MIRAI_MATERIAL_THIN_LAYERS
-#endif
+// Reconstruct each visible triangle once per pixel. Screen derivatives require
+// a fragment quad, while explicit gradients also work in a dense compute bin.
 #define MIRAI_TEXTURE_FEEDBACK
 #define MATERIAL_GRADIENTS
 #define MIRAI_BATCHES
 #ifdef MIRAI_VIS_SHADE
 #include "raster.slang"
 #include "vis_lighting.slang"
-typedef float4 Stage_Output;
 #else
 #include "gbuffer_output.slang"
+#include "pixel.slang"
+struct Params_Block { uint program, quiet, decals, view; uint detailed; };
+[[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 #endif
 #include "visibility.slang"
-#ifndef MIRAI_VIS_SHADE
 #include "decal_buffer.slang"
-#endif
-
 
 // The visible clusters (cull_bins.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<uint> visibility : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-#ifndef MIRAI_VIS_SHADE
-#include "cull_stats.slang"
-[[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<Stats_Block> resolve_stats : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
-#endif
 #include <extension_vertex.slang>
 #ifdef MIRAI_HOOK_VERTEX
 #define MIRAI_READ_MOVED
@@ -37,26 +26,12 @@ typedef float4 Stage_Output;
 #endif
 #include "gbuffer_build.slang"
 
-// A point of the triangle a pixel shows, at the pixel, with the screen
-// gradients of its inputs.
-struct Resolve_Point {
-    Raster_Input input;
-    uint given;
-    float4 uv_gradients;  // of uv0: xy along x, zw along y
-    float4 uv1_gradients;
-    float3 world_dx, world_dy;
-    float3 normal_x, normal_y; // the interpolated normal at the next pixels along x and y
-};
-
-// The point of the triangle `id` names at a pixel, with its instance, decoded
-// once (scene_instance), and the address of its row override. The places of
-// the corners come first and give the weights of the point and of the next
-// pixels along x and y; then each corner adds what it has by those weights,
-// so what is held at once is a point and not three corners.
-Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
+// Interpolate each corner once for the pixel and its two footprint axes.
+// All three positions use this triangle, including at seams and silhouettes.
+Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input input) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];
-    inst = scene_instance(entry.instance);
+    Instance inst = scene_instance(entry.instance);
     if (MIRAI_SIMPLE_INPUTS) inst.pose_slot = INVALID;
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);
@@ -71,13 +46,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
     tangents = tangents || mirai_program_tangent;
 #endif
-#ifdef MIRAI_VIS_SHADE
     bool motion = (frame.flags & FRAME_FLAG_MOTION) != 0u;
-#elif defined(MIRAI_STILL)
-    const bool motion = false;
-#else
-    const bool motion = true;
-#endif
     Gbuffer_Corner corners[3];
     float4 clip[3];
     // Keep each corner statically indexed across both loops.
@@ -93,21 +62,14 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
     float3 w = visibility_barycentrics(at);
     float3 wx = visibility_barycentrics(at + float3(edges.a.x, edges.b.x, edges.c.x) * (2.0 * frame.inv_resolution.x));
     float3 wy = visibility_barycentrics(at - float3(edges.a.y, edges.b.y, edges.c.y) * (2.0 * frame.inv_resolution.y));
-    Resolve_Point s;
     uint offset = entry.program >> VISIBLE_OVERRIDE_SHIFT;
-    s.given = MIRAI_SIMPLE_INPUTS || offset == 0u ? 0u : inst.material_values + offset;
-    s.input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
-#ifdef MIRAI_INDEPENDENT_PIXELS
-    const bool world_gradients = mirai_program_position_gradients;
-#else
-    // The raster resolve also tests the plane against adjacent pixels.
-    const bool world_gradients = true;
-#endif
-    if (world_gradients) {
-        s.world_dx = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - s.input.in_world;
-        s.world_dy = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - s.input.in_world;
+    uint given = MIRAI_SIMPLE_INPUTS || offset == 0u ? 0u : inst.material_values + offset;
+    input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
+    if (mirai_program_position_gradients) {
+        material_world_gradients[0] = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - input.in_world;
+        material_world_gradients[1] = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - input.in_world;
     } else {
-        s.world_dx = s.world_dy = float3(0.0);
+        material_world_gradients[0] = material_world_gradients[1] = float3(0.0);
     }
 
     float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0), before = float3(0.0);
@@ -139,176 +101,84 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
         if (motion && !k.still) before += gbuffer_corner_world_previous(inst, k, p) * w[c];
     }
     uint2 surface = MIRAI_SIMPLE_INPUTS ? uint2(0u) : corners[0].v.surface;
-    s.input.in_normal = normal;
-    s.input.in_vertex_color = color;
-    s.input.in_color = (k.tinted ? color.rgb : float3(1.0)) * instance_tint(entry.instance, inst);
+    input.in_normal = normal;
+    input.in_vertex_color = color;
+    input.in_color = (k.tinted ? color.rgb : float3(1.0)) * instance_tint(entry.instance, inst);
     // A far mesh: its emission joins that of the instance, and its roughness
     // and metallic replace those of its material.
-    s.input.in_emission = instance_emission(inst) + ((surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(surface.y) : float3(0.0));
-    s.input.in_surface = surface.x;
+    input.in_emission = instance_emission(inst) + ((surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(surface.y) : float3(0.0));
+    input.in_surface = surface.x;
     // What is linear in the triangle is taken to the clip spaces once.
-    s.input.in_clip = motion ? view_clip_unjittered(s.input.in_world) : float4(0.0);
-    s.input.in_prev_clip = motion ? view_clip_previous(k.still ? s.input.in_world : before) : s.input.in_clip;
-    s.input.in_flags = k.flags;
+    input.in_clip = motion ? view_clip_unjittered(input.in_world) : float4(0.0);
+    input.in_prev_clip = motion ? view_clip_previous(k.still ? input.in_world : before) : input.in_clip;
+    input.in_flags = k.flags;
     // A two-sided card may carry the normal of the plant it represents.
     // When it points more along the card than out of it, crossing its horizon
     // must not turn the whole plant upside down. Use the plane before sway.
     if ((entry.program & VISIBLE_TWO_SIDED) != 0u) {
         float3 face = cross(corners[1].rest - corners[0].rest, corners[2].rest - corners[0].rest);
         float along = dot(normal, face);
-        if (2.0 * along * along < dot(face, face) * dot(normal, normal)) s.input.in_flags |= RASTER_FLAG_TANGENTIAL;
+        if (2.0 * along * along < dot(face, face) * dot(normal, normal)) input.in_flags |= RASTER_FLAG_TANGENTIAL;
     }
-    s.input.in_uv = uv;
-    s.input.in_material = k.material;
-    s.input.in_instance = entry.instance;
-    s.input.in_uv1 = uv1;
-    s.input.in_tangent = tangent;
-    s.input = raster_facing(s.input, front);
-    s.uv_gradients = float4(uv_x - uv, uv_y - uv);
-    s.uv1_gradients = float4(uv1_x - uv1, uv1_y - uv1);
-    s.normal_x = normal_x;
-    s.normal_y = normal_y;
-    return s;
-}
+    input.in_uv = uv;
+    input.in_material = k.material;
+    input.in_instance = entry.instance;
+    input.in_uv1 = uv1;
+    input.in_tangent = tangent;
+    input = raster_facing(input, front);
+    material_uv_gradients[0] = float4(uv_x - uv, uv_y - uv);
+    material_uv_gradients[1] = float4(uv1_x - uv1, uv1_y - uv1);
+    float3 interpolated = normalize(input.in_normal);
+    material_normal_gradients[0] = normalize(normal_x) - interpolated;
+    material_normal_gradients[1] = normalize(normal_y) - interpolated;
 
-// Whether the point a neighbor of the quad shows, `step` pixels along an
-// axis, continues the surface of this one (of the same material): its place
-// and uv are within half a step of where the plane of this triangle puts
-// them, for what the bend of a smooth surface moves in a pixel. False across
-// a silhouette or a seam of the uv.
-bool resolve_continues(Resolve_Point s, float step, float3 world_d, float2 uv_d, float2 uv1_d, float3 world, float2 uv, float2 uv1) {
-    float3 off_world = world - (s.input.in_world + world_d * step);
-    float2 off_uv = uv - (s.input.in_uv + uv_d * step), off_uv1 = uv1 - (s.input.in_uv1 + uv1_d * step);
-    float slack = 1e-6 * fragment_depth(s.input);
-    return dot(off_world, off_world) <= 0.25 * dot(world_d, world_d) + slack * slack
-        && dot(off_uv, off_uv) <= 0.25 * dot(uv_d, uv_d) + 1e-14 && dot(off_uv1, off_uv1) <= 0.25 * dot(uv1_d, uv1_d) + 1e-14;
-}
-
-#ifndef MIRAI_VIS_SHADE
-// Counts what the resolve shades (Stats_Block.resolved), in a frame that asks
-// for it (FRAME_FLAG_RESOLVE_COUNTED): the pixels, and of each quad, by its
-// first pixel that is not a helper, its helpers and whether it evaluates
-// again; one atomic of each per wave.
-void resolve_count(bool helper, uint2 odd, bool again) {
-    uint live = helper ? 0u : 1u;
-    uint lives = QuadReadLaneAt(live, 0u) | (QuadReadLaneAt(live, 1u) << 1u) | (QuadReadLaneAt(live, 2u) << 2u) | (QuadReadLaneAt(live, 3u) << 3u);
-    if (helper) return;
-    bool first = firstbitlow(lives) == odd.y * 2u + odd.x;
-    uint3 counted = WaveActiveSum(uint3(1u, first ? 4u - countbits(lives) : 0u, first && again ? 1u : 0u));
-    if (WaveIsFirstLane()) {
-        InterlockedAdd(resolve_stats[0].resolved[0], counted.x);
-        if (counted.y != 0u) InterlockedAdd(resolve_stats[0].resolved[1], counted.y);
-        if (counted.z != 0u) InterlockedAdd(resolve_stats[0].resolved[2], counted.z);
-    }
-}
-
-// The first nonzero value of the four pixels of a quad, the same in all four.
-uint quad_first(uint value) {
-    uint l0 = QuadReadLaneAt(value, 0u), l1 = QuadReadLaneAt(value, 1u), l2 = QuadReadLaneAt(value, 2u), l3 = QuadReadLaneAt(value, 3u);
-    return l0 != 0u ? l0 : l1 != 0u ? l1 : l2 != 0u ? l2 : l3;
-}
-
-#endif
-Material resolve_material(uint row, uint block, uint given) {
-    Material m = material_row_at(row, block, given);
+    Material m = material_row_at(input.in_material, inst.material_values, given);
     if (MIRAI_SIMPLE_INPUTS) m.textures[MATERIAL_MAP_NORMAL] = INVALID;
-    return m;
-}
-
-Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 steady, int2 pixel) {
-    material_uv_gradients[0] = s.uv_gradients;
-    material_uv_gradients[1] = s.uv1_gradients;
-    material_world_gradients[0] = s.world_dx;
-    material_world_gradients[1] = s.world_dy;
-    // Of the normal, normalized, where specular antialiasing (an axis that is
-    // not steady) or a program (mirai_vertex_normal) reads them.
-    material_normal_gradients[0] = float3(0.0);
-    material_normal_gradients[1] = float3(0.0);
-    if (!all(steady) || m.program_id != 0u) {
-        float3 n = normalize(s.input.in_normal);
-        material_normal_gradients[0] = normalize(s.normal_x) - n;
-        material_normal_gradients[1] = normalize(s.normal_y) - n;
-    }
-    material_steady = steady;
-    float3 to_camera = to_eye(s.input.in_world);
+    texture_feedback_quiet = !owner || params.quiet != 0u;
+    float3 to_camera = to_eye(input.in_world);
     float3 n;
-    Mirai_Surface_Context ctx = fragment_context(s.input, inst, m, to_camera, n);
-    Fragment f = fragment_evaluate(s.input, m, to_camera, ctx, n, s.given);
-#ifdef MIRAI_VIS_SHADE
-    return visibility_light(f, s.input, pixel);
-#else
+    Mirai_Surface_Context ctx = fragment_context(input, inst, m, to_camera, n);
+    Fragment f = fragment_evaluate(input, m, to_camera, ctx, n, given);
     if (MIRAI_DECALS) {
-        float3 smooth = normalize(s.input.in_normal);
-        decal_apply(f, pixel, fragment_turned(s.input, to_camera) ? -smooth : smooth);
+        decal_apply(f, int2(pixel), fragment_turned(input, to_camera) ? -interpolated : interpolated);
     }
-    return gbuffer_output(s.input, f);
-#endif
+    return f;
 }
 
-#ifndef MIRAI_VIS_SHADE
-// The least cosine between the interpolated normals of two pixels of a quad
-// that continue one surface: below it they are across a hard edge.
-static const float RESOLVE_STEADY_LEAST = 0.9;
+#ifndef MIRAI_INDEPENDENT_PIXELS
+[[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<float> program_details : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+#include "vis_key.slang"
 
-Stage_Output resolve_pixel(float2 pixel, bool helper, uint own) {
-    uint across_x = QuadReadAcrossX(own), across_y = QuadReadAcrossY(own), across_d = QuadReadAcrossDiagonal(own);
-    uint id = own != 0u ? own : across_x != 0u ? across_x : across_y != 0u ? across_y : across_d;
-    // No pixel of the quad shows a triangle of this program (the same in all
-    // four): nothing is built, nor read through an id that names none.
-    if (id == 0u) return (Stage_Output)0;
-    Instance inst;
-    Resolve_Point s = resolve_point(id, pixel.xy, inst);
-
-    // What each neighbor shows, against what this triangle says it shows.
-    uint2 odd = uint2(pixel.xy) & 1u;
-    float2 step = float2(odd.x == 0u ? 1.0 : -1.0, odd.y == 0u ? 1.0 : -1.0);
-    float3 world = s.input.in_world;
-    float2 uv = s.input.in_uv, uv1 = s.input.in_uv1;
-    uint material = s.input.in_material;
-    bool2 steady;
-    steady.x = QuadReadAcrossX(material) == material && resolve_continues(s, step.x, s.world_dx, s.uv_gradients.xy, s.uv1_gradients.xy, QuadReadAcrossX(world), QuadReadAcrossX(uv), QuadReadAcrossX(uv1));
-    steady.y = QuadReadAcrossY(material) == material && resolve_continues(s, step.y, s.world_dy, s.uv_gradients.zw, s.uv1_gradients.zw, QuadReadAcrossY(world), QuadReadAcrossY(uv), QuadReadAcrossY(uv1));
-    uint broken = all(steady) ? 0u : 1u;
-    // The spread of the normal for specular antialiasing stops at a hard
-    // edge, where the place and the uv go on but the normal turns: there the
-    // interpolated normal of the triangle gives it. The derivatives of a
-    // program, which take uv and place, still hold across it.
-    float3 smooth = normalize(s.input.in_normal);
-    steady.x = steady.x && dot(QuadReadAcrossX(smooth), smooth) > RESOLVE_STEADY_LEAST;
-    steady.y = steady.y && dot(QuadReadAcrossY(smooth), smooth) > RESOLVE_STEADY_LEAST;
-    broken |= QuadReadAcrossX(broken) | QuadReadAcrossY(broken) | QuadReadAcrossDiagonal(broken);
-
-    bool again = broken != 0u && mirai_program_derivatives;
-    if ((frame.flags & FRAME_FLAG_RESOLVE_COUNTED) != 0u) resolve_count(helper, odd, again);
-    // Once, or, where the quad evaluates again, once a triangle of its pixels,
-    // each pixel keeping the round of its own: the material is inlined once.
-    Stage_Output output = (Stage_Output)0;
-    Material m = resolve_material(material, inst.material_values, s.given);
-    uint pending = own, built = id;
-    texture_feedback_quiet = helper;
-    for (uint round = 0u; round < 4u; round++) {
-        uint leader = id;
-        if (again) {
-            leader = quad_first(pending);
-            if (leader == 0u) break;
-            texture_feedback_quiet = pending != leader;
-            // A triangle already built is not built again.
-            if (leader != built) {
-                s = resolve_point(leader, pixel.xy, inst);
-                m = resolve_material(s.input.in_material, inst.material_values, s.given);
-                built = leader;
-            }
-            steady = bool2(true, true);
-        }
-        Stage_Output shaded = resolve_shade(inst, m, s, steady, int2(pixel.xy));
-        if (!again) return shaded;
-        if (pending == leader) {
-            output = shaded;
+// Each distinct triangle runs over a complete quad, extrapolating its own
+// attributes across UV seams and silhouettes. Only owners report feedback
+// or write lighting, including when the other lanes belong to another view.
+Fragment visibility_fragment(float2 pixel, out Raster_Input input) {
+    int2 p = int2(pixel);
+    uint id = IsHelperLane() ? 0u : visibility.Load(int3(p, 0));
+    if (id != 0u && (params.view != 0u
+#ifdef MIRAI_VIS_SHADE
+        || (frame.flags & FRAME_FLAG_NESTED) != 0u
+#endif
+        ) && pixel_view(p) != params.view) id = 0u;
+    if (id != 0u && visibility_key(p, id) != params.program) id = 0u;
+    uint pending = id;
+    Fragment result = (Fragment)0;
+    input = (Raster_Input)0;
+    for (uint round = 0u; round < 4u; ++round) {
+        uint a = QuadReadLaneAt(pending, 0u), b = QuadReadLaneAt(pending, 1u);
+        uint c = QuadReadLaneAt(pending, 2u), d = QuadReadLaneAt(pending, 3u);
+        uint leader = a != 0u ? a : b != 0u ? b : c != 0u ? c : d;
+        if (leader == 0u) break;
+        bool own = leader == pending;
+        Raster_Input lane;
+        Fragment f = visibility_surface(leader, pixel, own, lane);
+        if (own) {
+            result = f;
+            input = lane;
             pending = 0u;
         }
     }
-    texture_feedback_quiet = false;
-    return output;
+    if (id == 0u) discard;
+    return result;
 }
-
 #endif

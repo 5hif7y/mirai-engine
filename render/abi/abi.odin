@@ -112,10 +112,8 @@ FRAME_FLAG_GI_GIVEN     :: 2   // a custom pass of the pipeline wrote Gi: the co
 FRAME_FLAG_HW_RT        :: 4
 FRAME_FLAG_STUDIO       :: 8   // a preview lit by the analytic studio
 FRAME_FLAG_GRID         :: 16
-FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.resolved_pixels)
-FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
 FRAME_FLAG_MOTION       :: 128 // this view consumes pixel velocities
-FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
+FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: rest.comp records where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
 
 // Gpu_Instance.meta: the mesh and the cut rays trace in x, the flags in w.
@@ -360,7 +358,7 @@ POINTS_ARGS        :: 13 // three words: a thread per point of the window
 POINTS_HEAD_ARGS   :: 16 // three words: a thread per head of the round, in groups of POINTS_HEAD_GROUP
 POINTS_ARGS_PREFIX :: 6  // three words in material points args: 1 group when window is non-empty, else 0
 POINTS_ARGS_BINS   :: 9  // three words per Surface program bin in material points args
-POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and draws of the resolve of programs; Surface and Sky programs have ids below it
+POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and visibility bins; Surface and Sky programs have ids below it
 POINTS_HEADER      :: 20
 POINT_WORDS        :: 9
 RECORD_WORDS       :: 18
@@ -508,7 +506,6 @@ MATERIAL_BLOCK_WORDS     :: 28
 MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind)
 // The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
-MATERIAL_PROGRAM_REFLECTANCE :: 2 // it may give a reflectance its base color and metallic do not (Program.reflectance)
 MATERIAL_PROGRAM_GI          :: u32(1) << 8 // it may override diffuse albedo, emission or transmission for GI probe hits (Program.gi)
 MATERIAL_PROGRAM_VERTEX       :: u32(1) << 9  // it has a function vertex (Program.vertex), which moves the vertices of the instances of batches that show it
 MATERIAL_PROGRAM_VERTEX_TIMED :: u32(1) << 10 // that function reads the time
@@ -679,7 +676,7 @@ TOOL_STAGES :: [?]string{
 }
 
 // A stage compiled for each Surface program built for one of its uses, by
-// its name in the manifest without a program (vis_resolve_plain.frag).
+// its name in the manifest without a program (vis_export.frag).
 Surface_Stage :: struct {name:string,uses:Program_Uses}
 
 // The constants of a view: Gpu_Frame, then the nested views when the
@@ -712,7 +709,6 @@ Program :: struct {
     layers:asset.Material_Layers, // of a Surface program: those of the OpenPBR model its source writes
     coverage:bool,                // of a Surface program: it sets alpha, which a masked material may not (its mask map cuts it)
     standard:bool,                // of a Surface program: it builds on the standard model of its material (mirai_surface_standard), whose maps it reads
-    reflectance:bool,             // of a Surface program: its source names the specular color, factor or IOR of Mirai_Surface, so what it reflects may depart from what its base color and metallic give
     gi:bool,                      // of a Surface program: it may override diffuse albedo, emission or transmission for GI probe hits; false when standard and only altering non-GI outputs
     derivatives:bool,            // of a Surface program: evaluation needs a pixel quad, or its probe was refused
     reads:Program_Reads,          // of a Surface program: what its evaluation reads of its context
@@ -726,7 +722,7 @@ Program :: struct {
     prepare:bool,                 // of a Vfx program: it prepares each frame what its emitter keeps
     vertex:Program_Vertex,        // of a Surface program: its function vertex, which moves the vertices of what shows it
     uses:Program_Uses,            // of a Surface program: what it is drawn as, which its stages are compiled for
-    detail:f32,                   // of a Surface program: metres of the finest thing it adds to its row; where a pixel spans more, the resolve shows the row (vis_classify.frag); 0: the program everywhere
+    detail:f32,                   // of a Surface program: metres of the finest thing it adds to its row; where a pixel spans more, shading uses the row (vis_key.slang); 0: the program everywhere
 }
 
 // What a Surface program reads of the context of a point or of a vertex, as

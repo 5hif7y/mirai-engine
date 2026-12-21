@@ -124,8 +124,6 @@ FRAME_FLAG_GI_GIVEN     :: abi.FRAME_FLAG_GI_GIVEN
 FRAME_FLAG_HW_RT        :: abi.FRAME_FLAG_HW_RT
 FRAME_FLAG_STUDIO       :: abi.FRAME_FLAG_STUDIO
 FRAME_FLAG_GRID         :: abi.FRAME_FLAG_GRID
-FRAME_FLAG_RESOLVE_COUNTED :: abi.FRAME_FLAG_RESOLVE_COUNTED
-FRAME_FLAG_REFLECTANCE  :: abi.FRAME_FLAG_REFLECTANCE
 FRAME_FLAG_MOTION       :: abi.FRAME_FLAG_MOTION
 FRAME_FLAG_SWAY         :: abi.FRAME_FLAG_SWAY
 FRAME_FLAG_NESTED       :: abi.FRAME_FLAG_NESTED
@@ -576,7 +574,6 @@ Gpu_Cull_Stats :: struct {
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
 	dropped: [Cull_List]u32, // of the maps alone. The camera keeps its drops in Gpu_Cull_State.
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
-	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
 	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
 	lists: Light_List_Stats, // of the lists of the lights without shadows of the cells of the grid (light_grid.comp)
 	shadow: Shadow_Stats,
@@ -627,20 +624,10 @@ Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Impostor, Grass}
 // The parameters of a post-process effect (Post_Parameters of common.slang).
 Gpu_Post_Parameters :: struct {program,exposed,outlined:u32,fade:f32,values:[16]Vec4}
 
-// A texel of the normal target of the G-buffer as gbuffer.slang decodes it:
-// the shading normal (octahedral) and flags. Two unlit combinations
-// encode stylized and thin transmission, each exclusive of other layers.
+// Each signed octahedral coordinate takes 12 bits. The high byte holds material flags.
 gbuffer_normal_decode :: proc "contextless" (texel: u32) -> (normal: Vec3, layers: u32) {
 	x, y := i32(texel << 20) >> 20, i32(texel << 8) >> 20
-	flags := texel >> 24
-	extra := (flags & 128) | ((flags & 64) << 4)
-	held := transmute(asset.Material_Layers)(flags & 63)
-	if held == {.Unlit, .Coat} {held = {.Stylized}}
-	if held == {.Unlit, .Diffuse_Transmission} {
-		held = {.Diffuse_Transmission}
-		extra |= 512
-	}
-	return mm.octahedral_decode(Vec2{f32(x), f32(y)} / 2047), transmute(u32)held | extra
+	return mm.octahedral_decode(Vec2{f32(x), f32(y)} / 2047), texel >> 24
 }
 
 // The lists of the cull of a view: chunks of the instance pass, visible

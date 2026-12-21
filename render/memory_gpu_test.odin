@@ -76,7 +76,7 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	entry := &r.transients[targets.transient - 1]
 	alone: u64
 	testing.expect(t, targets.visibility != 0 && targets.direct_points != 0)
-	testing.expect(t, targets.decal_color == 0 && targets.glass_points == 0)
+	testing.expect(t, targets.decals == 0 && targets.glass_points == 0)
 	testing.expect(t, targets.contact_back == 0 && targets.post_hdr == {} && targets.post_ldr == {})
 	testing.expect_value(t, targets.direct_blockers == 0, r.hardware_rt)
 	testing.expect(t, targets.contact != 0)

@@ -4,7 +4,6 @@
 // meets it on screen.
 #ifndef MIRAI_GLASS_PASS_SLANG
 #define MIRAI_GLASS_PASS_SLANG
-#define MIRAI_GBUFFER_LAYERS_HELD
 #include "glass.slang"
 #include "gbuffer.slang"
 #include <extension_hooks.slang>

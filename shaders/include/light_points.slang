@@ -27,11 +27,6 @@ Indirect contact_point(int2 q, bool layered) {
     return light;
 }
 
-// Only the tree's error budget needs the open light. The surface supplies its color.
-float2 local_point(float4 texel) {
-    return float2(luminance(texel.rgb), texel.a >= 1.5 ? texel.a - 2.0 : texel.a);
-}
-
 // Points are at q * scale, not the middle of the pixels they stand for.
 // Even the other neighbours of such a pixel can mark a change and supply a
 // missing sun sample. At full resolution contact takes its own point whole.
@@ -82,19 +77,25 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
         float held = -1.0;
         if (sampled) {
             float4 texel = points_in.Load(int3(q, 0));
-            light.changed = light.changed || texel.a >= 1.5;
-            local = local_point(texel);
+            light.changed = light.changed || texel.z > 0.0;
+            local = texel.xw;
+            if (sample_sun) held = texel.y;
         }
         if (sample_sun) {
-            held = sun_points.Load(int3(q, 0)).r;
             if (held >= 0.0 && w > best_sun) {
                 best_sun = w;
                 nearest_sun = held;
             }
         }
-        Pixel tap = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, tap_depth);
+        float2 uv = (float2(source) + 0.5) * frame.inv_resolution;
+#ifdef MIRAI_IMPORT
+        float3 tap = pixel_at(source, uv, tap_depth).position;
+#else
+        // Direct shading binds the camera that owns this bin.
+        float3 tap = position_from_depth(uv, depth_distance(tap_depth));
+#endif
         // The receiving plane rejects unrelated depths without another surface resolve.
-        if (!direct_plane(position, normal, tap.position, float(scale))) continue;
+        if (!direct_plane(position, normal, tap, float(scale))) continue;
         weight += w;
         light.local += local * w;
         if (held >= 0.0) {
@@ -112,7 +113,7 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
     if (sampled) {
         if (weight > 0.0) light.local /= weight;
         else if (nearest.x >= 0) {
-            light.local = local_point(points_in.Load(int3(nearest, 0)));
+            light.local = points_in.Load(int3(nearest, 0)).xw;
         }
         light.sun = sun_weight > 0.0 ? light.sun / sun_weight
             : (mapped ? -1.0 : nearest_sun);

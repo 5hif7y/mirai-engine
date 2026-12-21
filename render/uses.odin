@@ -149,7 +149,6 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 		}
 	}
 	for desc, id in TRANSIENT_TARGETS {check(&c, transient_slot(t, id)^, desc.resource)}
-	check(&c, t.program_depth, .None, .Geometry)
 	for texture in ([]rhi.Texture{t.scene_copy, t.distortion}) {check(&c, texture, .None, .Transparency)}
 	for texture in ([]rhi.Texture{t.highlight_filtered, t.ui_blur[0], t.ui_blur[1]}) {check(&c, texture, .None, .Output)}
 	return c.ok

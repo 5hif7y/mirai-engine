@@ -16,7 +16,7 @@ import "mirai:rhi"
 // pipeline of its own.
 Render_Stage :: enum u8 {
 	Custom,       // a pass of the pipeline: record dispatches over the resources it declares
-	Geometry,     // culling, depth pyramid, decals, G-buffer, the Decal, Simulate and Gbuffer stages of extensions and the selection mask
+	Geometry,     // culling, visibility, depth pyramid, decals, surface export, the Decal, Simulate and Gbuffer stages of extensions and the selection mask
 	Nested,       // the Mask passes of extensions and the G-buffers of the nested views they add
 	Direct,       // the sun and the local lights
 	World,        // the probe volume, with the first view of the window
@@ -42,7 +42,7 @@ Render_Resource :: enum u8 {
 	Emission,     // material emission (gbuffer_emission in gbuffer.slang)
 	Motion,       // motion vectors: the offset of each pixel to the previous frame in UV
 	Opaque_Depth, // reversed Z through openings, negative in a nested view; opaque_depth_at returns signed metres
-	Reflectance,  // F0 and F90 of surfaces that reflect unlike the default
+	Reflectance,  // exported surface F0, F90 and material layers
 	Hiz,          // the depth pyramid
 	Reactive,     // light or color changes the motion of a pixel cannot explain (R8)
 	Composition,  // RG8, accumulated transparent coverage and the nearest sheet's contribution
@@ -252,7 +252,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 		writes(pass, .Gi)
 	case .Composite:
 		reads(pass, .Albedo, .Normal, .Emission, .Opaque_Depth, .Motion, .Direct)
-		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points, .Visibility, .Depth)
+		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)
 		// The light of subsurfaces spread across the view is direct light.
 		writes(pass, .Display, .Direct, .Change, .Motion, .Normal)
 	case .Lit:

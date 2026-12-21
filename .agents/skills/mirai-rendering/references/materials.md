@@ -43,10 +43,8 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
   instances). `ctx.wet` (0..1, set via [`instance_wet_set`](views.md#extension-stages)) runs
   `material_wet_apply` (Lagarde "Water drop 3b") after evaluation on non-transmissive lit materials
   (darkens rough dielectrics, lowers roughness, preserves F0).
-- **Reflectance target:** Allocated lazily only while non-default F0/F90 boxes lie in view/nested
-  frustums. `specular_factor == 0` encodes via `GBUFFER_SPECULAR_NONE` without needing the target;
-  a program sets `Program.reflectance` only when touching `specular_color`, `specular_ior`, or
-  non-zero `specular_factor`.
+- **Reflectance** goes directly to lighting. Explicit readers and raster extensions use
+  `specular_pack` for both F0 and F90 in the fixed surface layout.
 
 ## BRDF
 
@@ -64,11 +62,9 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 
 `asset.material_layers` sets row `layers` bits. Surface programs add bits for fields written on
 `Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model.
-`unlit` and `stylized` exclude all other layers. Layers enable the
-[layers target](frame-graph.md#passes) only while visible; unused views run `unlayered`
-(`MIRAI_GBUFFER_NO_LAYERS`) at zero cost (glass uses its `layers` variant only when layered glass
-is visible). Diffuse transmission alone with default/no reflectance uses `GBUFFER_TRANSMISSION_THIN`
-in the reflectance target without a layers target. Stack order: fuzz over coat over base via
+`unlit` and `stylized` exclude all other layers. The `unlayered` specialization skips
+layer shading when no visible surface uses it. Glass selects its own layers variant.
+Stack order: fuzz over coat over base via
 `shading_layers` (shared by raster, glass, surface shading, GI, and studio).
 
 | Layer | Behavior and shader contract |
@@ -77,7 +73,7 @@ in the reflectance target without a layers target. Stack order: fuzz over coat o
 | Fuzz | Zeltner-Burley-Chiang (2022) LTC + MaterialX adjustments; counted in diffuse filter lobe. |
 | Diffuse transmission | Thin-sheet OpenPBR / `KHR_materials_diffuse_transmission`: back lit via inverted Lambert (`shading_back`, `back_irradiance`, back lobe of the direct samples). `LIGHTS_THROUGH` / thin `trace_shadow` crosses masked transmitting sheets only; GI reflects diffuse part only. |
 | Anisotropy | Anisotropic GGX on MikkTSpace tangent rotated by `rotation`/map; bent normal for environment (Revie 2011) and `contact.comp`. |
-| Subsurface | `weight`, `color` (per-channel radius share), `radius` (m, max `MATERIAL_SUBSURFACE_RADIUS_MAX`); opaque G-buffer only; mutually exclusive with diffuse transmission. See [subsurface](#subsurface). |
+| Subsurface | `weight`, `color` (per-channel radius share), `radius` (m, max `MATERIAL_SUBSURFACE_RADIUS_MAX`); opaque surfaces only; mutually exclusive with diffuse transmission. See [subsurface](#subsurface). |
 | Stylized | `Material_Stylized` (`enabled`, `softness`, `shade`); no specular lobe; terminator `saturate(cos / softness) / cos` over Lambert; `indirect_compose` scales indirect by `shade`. |
 | Unlit | BSDF = 0; outputs emission (nits or [relative](display.md#exposure-relative-emission)). Base color/opacity still govern coverage. |
 
@@ -88,7 +84,8 @@ Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subs
 
 - `vis_lighting.slang` shades `diffuse * (1 - weight)` and writes white Lambert irradiance
   (`shading_lambert` * aerial transmittance) to `t.subsurface[0]`, from the same light walk
-  (`filter_light` returns both); `subsurface.comp` blurs
+  as the base lobe. Two more slices hold RGB radii and the diffuse weights. Negative irradiance
+  alpha excludes sky and non-scattering pixels. `subsurface.comp` blurs
   separably by per-channel Gaussian (`sigma = radius / 2` via `frame.footprint`) and adds
   `weight * diffuse * subsurface_kept * spread` so base texture detail stays sharp.
 - Edge masks replace off-subsurface or depth-discontinuous taps with center so white furnaces stay
@@ -96,7 +93,7 @@ Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subs
 - A [cinematic shot](../../mirai-gameplay/references/control.md#cameras) with a visible writer
   can use diffusion. `Graphics_Settings.subsurface` selects full taps (High), half the taps over
   the same width (Low), or no diffusion (Off). Gameplay and inspected views skip the pass and
-  request no diffusion targets. Nested cameras cannot request it for their parent.
+  request no diffusion targets. Nested cameras use the parent shot settings.
 - `gpu_material_values` uses the reflected Surface program. A nonzero row weight counts for
   ordinary materials and `Program.standard`. A program starting at `mirai_surface_default` needs
   `Subsurface` in `Program.layers` to request diffusion. Reflection checks `subsurface_weight`
@@ -203,12 +200,13 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 - `Scene_State.decals` sorts `(order, program, instance, slot)` once on change (identical across
   views; each view lists the clusters of the decal slot that show, `Cluster_Pick.Decal`, into
   multi-draws per program).
-- Draws after depth pyramid, before resolve against `t.depth` (`Greater_Equal`, no write, vertex
-  bias `DECAL_SLACK` px) into premultiplied `Targets.decal_targets` (emission target lazy). Resolve
-  applies via `decal_apply` (constant `decals`; skipped in nested views).
+- Draws against `t.depth` after the depth pyramid (`Greater_Equal`, no write, vertex bias
+  `DECAL_SLACK` px). `Targets.decals` holds premultiplied color, normal and surface slices,
+  with a fourth slice for emission when needed. `decal_apply` runs during direct shading or
+  material export. Nested views skip decals.
 - Without a potential writer in the camera frustum or a `Decal` stage, skip the pass and
-  resolve without `decals`. Emission is selected per view too. After first use the heap
-  retains space across camera moves until the last corresponding writer leaves the scene.
+  specialize compute shading without `decals`. The heap retains space across camera moves
+  until the last corresponding writer leaves the scene.
 - **Limits:** invisible to rays, probes, glass, and `Gbuffer`-stage surfaces (grass, mesh
   particles); omitted from far meshes (`mirai scene check` warns).
 
@@ -229,17 +227,15 @@ No engine stage evaluates a Surface program except `//! per surface program` sta
   indirect dispatch of `vis_shade__<Program>.comp` owns disjoint pixels. Only texture feedback
   updates use shared atomics. The default program shades rows and sky. Without other programs
   or imported pixels, one dispatch covers the screen without allocating a list.
-  Programs needing quad derivatives use the raster import bin. Independent programs prepare
-  compute stages up front and request attachment layouts only for views using them.
 - `scene_active_programs_update` unions poses, row overrides, inherited normal maps, anisotropy
-  and far mesh surfaces over active instances and batches. Without any of those inputs, both
-  visibility paths can specialize `MIRAI_SIMPLE_INPUTS`. Explicit UV and tangent reads
-  still follow program reflection. With batch hooks, the prefix pass also prepares a pair
-  of indirect dispatches per program. It gives the simple one all pixels if the moved
-  positions fit, and the generic one all pixels on overflow, without a CPU readback.
-- **Raster (`program_graphics`):** `vis_resolve.frag` resolves once per visible program at program
-  depth (dual UVs via `mirai_uv0` evaluate once/pixel; plain `ddx` programs re-evaluate
-  discontinuous quads). The cluster cull packs the program id, tangent and sidedness decisions
+  and far mesh surfaces over active instances and batches. Without any of those inputs, compute
+  shading can specialize `MIRAI_SIMPLE_INPUTS`. Explicit UV and tangent reads
+  still follow program reflection. Batch hooks reuse moved positions when cached.
+  On overflow only uncached corners reconstruct them from their rest positions.
+- **Raster (`program_graphics`)** uses `vis_shade.frag` for programs requiring screen
+  derivatives. Each distinct triangle in a quad supplies its own extrapolated attributes.
+  Only owner lanes write feedback and lighting. The explicit export uses the same reconstruction.
+  The cluster cull packs the program id, tangent and sidedness decisions
   and instance row offset into `visible_program_word`. Decode the id before indexing program
   tables. Glass, translucents, overlays, and blended highlights bind per program.
 - **Rays (`points.odin`, `include/points.slang`):** Hits enqueue material points via `points_take`;

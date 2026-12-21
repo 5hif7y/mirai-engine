@@ -4,7 +4,6 @@
 #define MIRAI_VIS_LIGHT_SLANG
 #include "direct_samples.slang"
 
-[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float> sun_points : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> points_in : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 #define CONTACT_SLOT SLOT_DIRECT_BLOCKERS
 #define CONTACT_BACK_SLOT SLOT_GLASS_DEPTH
@@ -85,7 +84,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     float cosine = dot(s.normal, frame.sun_direction.xyz);
     bool sun_on = frame.sun_direction.w > 0.5;
     float3 sunlight = sun_on ? sun_light(pixel.position) : float3(0.0);
-    bool through = !MIRAI_GBUFFER_NO_LAYERS && shading_transmits(s);
+    bool through = !MIRAI_MATERIAL_NO_LAYERS && shading_transmits(s);
     bool facing = sun_on && cosine > 0.0 && luminance(sunlight) > 0.0;
     float sun = 1.0;
     bool shadows = sun_on && frame.sun_direction.w < SUN_UNSHADOWED;
@@ -139,16 +138,12 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.
         uint walks = through ? 2u : 1u;
-#ifdef MIRAI_IMPORT
         if (scatter) walks++;
-#endif
         [loop]
         for (uint walk = 0u; walk < walks; walk++) {
             Shading lit = walk == 1u && through ? shading_back(s) : s;
-#ifdef MIRAI_IMPORT
             bool reflector = scatter && walk + 1u == walks;
             if (reflector) lit = shading_lambert(s);
-#endif
             float3 local = float3(0.0);
             if (sampled) {
                 // A filtered point supplies only visibility. The cosine, lobe
@@ -162,12 +157,10 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
                 local *= part;
             }
             if (listed) local += grid_lights_lighting(lit, known, list);
-#ifdef MIRAI_IMPORT
             if (reflector) {
                 lambert += local;
                 continue;
             }
-#endif
             light += local;
         }
     }

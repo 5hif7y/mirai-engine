@@ -6,18 +6,8 @@ import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
 
-// The raster stages of Surface programs (`//! per surface program`): a stage
-// of the engine compiled for one program, <stem>__<program>[_<variant>],
-// draws the materials of that program, and the stage itself those without
-// one. The pipeline of a program is that of the stage with the fragment stage
-// of the program, made with the renderer for every program of its shaders
-// (programs_listed). One whose stages changed since (an edit in the editor)
-// is asked for ahead of time when the program first gets rows in the scene
-// (programs_ask), or when a draw first needs it (pipeline_thread.odin); until
-// it is made, the stage itself draws those materials as their rows. The
-// resolve of the visibility target draws the pixels of one program
-// (resolve_programs_draw); a draw of the clusters of an instance, the clusters
-// of the materials of one program (instance_programs, cluster_draws.odin).
+// Surface stages are compiled per program. Until an updated stage is ready,
+// the engine stage draws the same pixels with their material rows.
 
 PROGRAM_GRAPHICS_CAPACITY :: 4096 // pipelines of raster stages of programs at once, a power of two: past them a program draws as its rows
 PROGRAM_MISSES :: 32 // programs drawn as what their stages were not compiled for, kept until the shaders are loaded again
@@ -162,9 +152,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
-			// A compute material needs an attachment pipeline only on a view
-			// that exports surfaces. Build the requested layout on that view.
-			if !program.derivatives && .Resolve <= item.id && item.id <= .Resolve_Still_Compact {continue}
+			if item.id == .Vis_Export || item.id == .Vis_Quad && !program.derivatives {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
 			if code == nil {continue}
 			entry, found := program_graphics_entry(r, item.target, program.id)

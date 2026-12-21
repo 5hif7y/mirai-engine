@@ -86,19 +86,13 @@ Instance_Desc :: struct {
 }
 
 // Aggregate once over the slots, then union the sets the camera sees.
-// A program writing layers requires an attachment. A coat, fuzz or anisotropy
-// uses words beyond the first one of gbuffer_layers_pack.
-Gbuffer_Need :: enum u8 {
-    Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide,
-    Coat_Only, // at least one opaque material can write a coat with no other lit layer
-    Decals, Decal_Emission,
-}
-Gbuffer_Needs :: bit_set[Gbuffer_Need;u16]
+Surface_Need :: enum u8 {Layers, Transmission, Contact_Layers, Subsurface, Decals, Decal_Emission}
+Surface_Needs :: bit_set[Surface_Need;u8]
 
-// An instance whose materials affect the resolve or the G-buffer layout.
-Gbuffer_Writer :: struct {
+// An instance whose materials affect the view lighting or decal passes.
+Surface_Writer :: struct {
 	instance: u32,
-	needs:    Gbuffer_Needs,
+	needs:    Surface_Needs,
 }
 
 @(private)
@@ -487,10 +481,7 @@ Scene_State :: struct {
 	instance_pose_prev:   [dynamic]i32,
 	overlays:             [dynamic]Instance_Overlays, // parallel to instances; never ray instances
 	overlay_count:        int,
-	// Opaque instances that need stored F0/F90, and those that need the
-	// layers of their materials too; checked against the camera frustum
-	// without walking their materials on every frame.
-	writers:              [dynamic]Gbuffer_Writer,
+	writers:              [dynamic]Surface_Writer,
 	materials:            [dynamic]Gpu_Material_Row, // the material table; row 0 is the default
 	program_rows:         [POINTS_PROGRAM_CAPACITY]u32, // rows of the table of each Surface program, by id
 	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
@@ -689,7 +680,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.instance_pose_next=make([dynamic]i32,a)
 	s.instance_pose_prev=make([dynamic]i32,a)
 	s.overlays = make([dynamic]Instance_Overlays, a)
-	s.writers = make([dynamic]Gbuffer_Writer, a)
+	s.writers = make([dynamic]Surface_Writer, a)
 	s.materials = make([dynamic]Gpu_Material_Row, a)
 	errors: [3]mem.Allocator_Error
 	s.material_ranges, errors[0] = make([dynamic]Pool_Range, 0, MATERIAL_RANGES_MAX + 1, a)
@@ -773,7 +764,7 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 			if !program.standard {layers -= {.Subsurface}}
 			layers += program.layers
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
-			if program.reflectance {result.volume.flags |= abi.MATERIAL_PROGRAM_REFLECTANCE}
+
 			if program.gi {result.volume.flags |= abi.MATERIAL_PROGRAM_GI}
 			if program.vertex.declared {result.volume.flags |= abi.MATERIAL_PROGRAM_VERTEX}
 			if program.vertex.declared && .Time in program.vertex.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_VERTEX_TIMED}
@@ -1032,32 +1023,15 @@ material_lit :: proc "contextless" (row: Gpu_Material_Row) -> Gpu_Material_Row {
 @(private = "file")
 Material_Class :: struct {
 	alpha_mode, program_id, layers: u32,
-	specular_color:                 Vec3,
-	specular_factor, ior:           f32,
 	transmissive, solid:            bool,
-	specular, specular_colored:     u32,
-	program_reflectance, surface_maps: bool,
 	decal:                          u32, // what a decal writes and its order
-}
-
-// The simple resolve samples base color, coverage and emission.
-@(private = "file")
-surface_maps :: proc "contextless" (textures: [asset.Material_Map_Kind]u32) -> bool {
-	for texture, kind in textures {
-		if kind != .Base_Color && kind != .Mask && kind != .Emission && texture != GPU_NONE {return true}
-	}
-	return false
 }
 
 @(private = "file")
 material_class :: proc "contextless" (row: Gpu_Material_Row) -> Material_Class {
 	return {
 		alpha_mode = row.alpha_mode, program_id = row.program_id, layers = row.layers,
-		specular_color = row.specular_color, specular_factor = row.specular_factor, ior = row.ior,
 		transmissive = row.transmission > 0, solid = row.transmission > 0 && row.thickness > 0,
-		specular = row.textures[.Specular], specular_colored = row.textures[.Specular_Color],
-		program_reflectance = row.volume.flags & abi.MATERIAL_PROGRAM_REFLECTANCE != 0,
-		surface_maps = surface_maps(row.textures),
 		decal = row.volume.flags >> abi.MATERIAL_DECAL_SHIFT,
 	}
 }
@@ -1160,7 +1134,7 @@ instance_lists_set :: proc(s: ^Scene_State, index: u32, a: Instance_Alpha) {
 	}
 	inst := &s.instances[index]
 	shown := inst.meta.w & INSTANCE_FLAG_HIDDEN == 0
-	listed(s, &s.writers, .Writers, Gbuffer_Writer{index, a.needs}, shown && a.needs != {})
+	listed(s, &s.writers, .Writers, Surface_Writer{index, a.needs}, shown && a.needs != {})
 	entry := a.translucent
 	entry.instance, entry.mesh = index, inst.meta.x & INSTANCE_MESH_MASK
 	listed(s, &s.translucent, .Translucent, entry, shown && a.blended)
@@ -1299,19 +1273,12 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 // What the materials of an instance make of how it is traced and drawn.
 // tested: the slots whose materials rays and the maps of the shadows ask, a
 // bit each (Gpu_Instance.tested); blended: some of its triangles are
-// blended; glass: all of them are blended or decals (INSTANCE_FLAG_BLENDED);
-// decals: a bit for each slot that is a decal (decals.odin); reflectance: one of its opaque materials
-// reflects other than the default dielectric, which the albedo and metallic
-// of the G-buffer give by themselves; layered: one of its opaque materials
-// has layers the reflectance target cannot hold; transmits: one of them a
-// diffuse transmission; subsurface: one of them a subsurface. A diffuse
-// transmission alone on a surface that reflects the default or nothing is
-// thin: the reflectance target holds it in place of the reflectance (gbuffer.slang).
+// blended; glass: all slots are blended or decals. Opaque layers select lighting work.
 @(private)
 Instance_Alpha :: struct {
 	tested, decals: u32,
 	blended, glass: bool,
-	needs: Gbuffer_Needs,
+	needs: Surface_Needs,
 	translucent: Translucent,
 }
 
@@ -1321,7 +1288,6 @@ Instance_Alpha :: struct {
 @(private)
 instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given: u32 = 0) -> (a: Instance_Alpha) {
     palette:=instance_slots(s,given)
-    defaults:=asset.MATERIAL_DEFAULTS
     a.glass = mesh.slot_count > 0
     a.translucent.glass_front, a.translucent.forward_front = true, true
     a.translucent.slots = u8(max(mesh.slot_count, 1))
@@ -1335,12 +1301,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             values:=instance_material(s,given,row)
             m=asset.Alpha_Mode(values.alpha_mode)
             decal:=m==.Decal
-            // A program departs where its source may give a reflectance of its own (abi.Program.reflectance).
             held:=&s.materials[row]
-            programmed:=values.program_id!=0 && (values.program_id!=held.program_id || held.volume.flags&abi.MATERIAL_PROGRAM_REFLECTANCE!=0)
-            // A specular factor of 0 reflects nothing, which the normal target holds without the reflectance target (GBUFFER_SPECULAR_NONE).
-            departs:=programmed || values.specular_factor!=0 && (values.specular_color!=defaults.specular_color || values.specular_factor!=defaults.specular_factor || values.ior!=defaults.ior ||
-                values.textures[.Specular]!=GPU_NONE || values.textures[.Specular_Color]!=GPU_NONE)
             lit:=transmute(asset.Material_Layers)values.layers-{.Unlit}
             if asset.alpha_blended(m) {
                 if !blended_seen {
@@ -1371,13 +1332,10 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 a.needs += {.Decals}
                 if decal_emits(held.volume.flags) {a.needs += {.Decal_Emission}}
             } else {
-                if departs || lit!={} {a.needs+={.Reflectance}}
-                if lit-{.Diffuse_Transmission}!={} || departs && .Diffuse_Transmission in lit {a.needs+={.Layers}}
+                if lit!={} {a.needs+={.Layers}}
+                if lit & {.Coat,.Anisotropy,.Diffuse_Transmission}!={} {a.needs+={.Contact_Layers}}
                 if .Diffuse_Transmission in lit {a.needs+={.Transmission}}
                 if .Subsurface in lit {a.needs+={.Subsurface}}
-                if lit!={} && values.program_id!=0 && values.program_id<POINTS_PROGRAM_CAPACITY {a.needs+={.Program_Layers}}
-                if lit-{.Diffuse_Transmission,.Subsurface,.Stylized}!={} {a.needs+={.Wide}}
-                if lit=={.Coat} || values.program_id!=0 && .Coat in lit {a.needs+={.Coat_Only}}
             }
         }
         if m != .Opaque || faded {a.tested |= 1 << u32(k)}

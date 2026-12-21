@@ -4,12 +4,12 @@
 // coordinate per pixel, and helper lanes never evaluate a material.
 #define MIRAI_VIS_SHADE
 #include "visibility.slang"
+#include "pixel.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 struct Params_Block {
-    uint detailed, programs, mode, capacity;
-    uint external, unwritten, scatter;
+    uint detailed, programs, mode, external, view;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // The visible clusters (cull_bins.comp).
@@ -18,23 +18,11 @@ struct Params_Block {
 // The detail of each Surface program by its id, metres; 0: none (render.program_details).
 [[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<float> program_details : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 // The reversed depth the raster of the visibility target left.
-[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float> depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 
 #include "vis_key.slang"
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> entries : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
-[[vk::binding(SLOT_PASS5, 0)]] Texture2D<uint> normals : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> commands : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
-
-[[vk::binding(SLOT_PASS7, 0)]] StructuredBuffer<uint> cull_state : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
-
-[[vk::binding(SLOT_PASS8, 0)]] [[vk::image_format("rgba16f")]]
-RWTexture2D<float4> scatter : register(MIRAI_REGISTER(u, SLOT_PASS8), space0);
-
-void dispatch_groups(uint p, uint groups) {
-    commands[3u * p] = min(groups, 65535u);
-    commands[3u * p + 1u] = max(1u, (groups + 65534u) / 65535u);
-    commands[3u * p + 2u] = 1u;
-}
 
 groupshared uint first_key;
 groupshared uint mixed;
@@ -47,7 +35,6 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
         if (local != 0u) return;
         // Two histograms, two scatter cursors, then the base for each program.
         uint base = 5u * programs;
-        bool cached = cull_state[CULL_MOVED_VERTICES] <= params.capacity;
         for (uint p = 0u; p < programs; ++p) {
             uint tiles = entries[p], pixels = entries[programs + p];
             entries[2u * programs + p] = base;
@@ -55,27 +42,20 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
             entries[4u * programs + p] = base;
             base += tiles + pixels;
             uint groups = tiles + (pixels + 63u) / 64u;
-            dispatch_groups(p, groups);
-            if (params.capacity != 0u) {
-                dispatch_groups(programs + p, cached ? groups : 0u);
-                dispatch_groups(2u * programs + p, cached ? 0u : groups);
-            }
+            commands[3u * p] = min(groups, 65535u);
+            commands[3u * p + 1u] = max(1u, (groups + 65534u) / 65535u);
+            commands[3u * p + 2u] = 1u;
         }
         return;
     }
     uint2 pixel = group.xy * 8u + uint2(local & 7u, local >> 3u);
     bool inside = all(pixel < uint2(frame.resolution));
+    if (inside && pixel_view(int2(pixel)) != params.view) inside = false;
     uint id = inside ? visibility.Load(int3(pixel, 0)) : 0u;
     uint key = !inside ? INVALID : id != 0u ? visibility_key(int2(pixel), id) : 0u;
-    if (params.unwritten != 0u && id != 0u && normals.Load(int3(pixel, 0)) != params.unwritten)
-        key = programs - 1u;
     // A raster extension won depth but has no cluster. Empty depth is still sky.
-    if (params.external != 0u && inside && id == 0u && depth.Load(int3(pixel, 0)) > 0.0)
+    if (params.external != 0u && inside && id == 0u && g_depth.Load(int3(pixel, 0)).r > 0.0)
         key = programs - 1u;
-    // The import writes its own scattering samples. Keep the separable
-    // filter from reading the preceding shot at every other coordinate.
-    if (params.scatter != 0u && params.mode == 2u && inside && key != programs - 1u)
-        scatter[pixel] = float4(0.0, 0.0, 0.0, -1.0);
     // Keep all lanes active through the prefix. Even the first lane can
     // belong to the sky, or a program already counted.
     if (key >= programs) key = INVALID;

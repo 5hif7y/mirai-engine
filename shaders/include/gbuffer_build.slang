@@ -1,14 +1,6 @@
-// The vertex of a corner of a cluster of an instance as the G-buffer draws
-// it: gbuffer.vert for a draw of one instance, raster_vertices.comp for the
-// vertices the raster of the visibility target draws, vis_resolve.frag for
-// the three corners of the triangle a pixel of it shows. One function, so
-// all place it at the same bits. With MIRAI_BATCHES the vertex hook of the
-// project (extension_vertex.slang, included before) moves the instances of
-// batches: its part of a whole instance is computed once for the cluster,
-// its part of a vertex is shared with the resolve when it fits. In a stage of a Surface program with
-// a function vertex (MIRAI_PROGRAM_VERTEX), that function moves each vertex
-// of an instance of a batch first (batch_programmed), in the space of its
-// mesh, now and, for the motion, in the frame before.
+// Raster and shading must place a vertex bit-identically. A batch program
+// moves it in mesh space before the project hook moves it in world space.
+// The visibility list can cache this and the previous frame's positions.
 #ifndef MIRAI_GBUFFER_BUILD_SLANG
 #define MIRAI_GBUFFER_BUILD_SLANG
 #include "gbuffer_vertex.slang"
@@ -226,12 +218,8 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
         return p;
     }
 #endif
-#if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
-    // In this dispatch all the moved vertices already have a position.
-    p.world = MIRAI_SIMPLE_INPUTS ? p.rest : gbuffer_hooked(k, p.rest, p.v.color, true);
-#else
+    // Uncached corners, including overflow, evaluate the hook from the same rest position.
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
-#endif
     p.previous = float3(0.0);
     if (motion && !k.still && !gbuffer_keeps_rest(k)) {
         float3 at = block_position_previous(mesh, c, b, local, k.previous, k.first_vertex);

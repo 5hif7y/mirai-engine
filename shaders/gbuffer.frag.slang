@@ -1,28 +1,6 @@
 #include "native.slang"
 //! per surface program mesh
-// What the Gbuffer stage of an extension draws into the G-buffer with its own
-// vertices (render.pass_gbuffer_pipeline), a fragment each: the scene is
-// resolved once per pixel from the visibility target (vis_resolve.frag).
-// plain: without the reflectance target, for a scene of default dielectrics
-// (pixel_reflectance in scene.slang). layers: with the reflectance and the
-// layers targets, while an instance whose materials have layers is in sight;
-// the others keep only the unlit bit of the layers.
-//! variant plain MIRAI_GBUFFER_PLAIN=1
-//! variant layers MIRAI_GBUFFER_LAYERS=1
-//! variant still MIRAI_STILL=1
-//! variant still_plain MIRAI_STILL=1 MIRAI_GBUFFER_PLAIN=1
-//! variant still_layers MIRAI_STILL=1 MIRAI_GBUFFER_LAYERS=1
-// Both are variants: a stage declares its targets, and a pipeline has them all.
-// Behind a constant, Vulkan warns of a write to an absent target at each draw,
-// and the Metal source, made once, writes a color the pipeline has no target for.
-#if defined(MIRAI_GBUFFER_PLAIN)
-// Without the reflectance target no instance with layers is in sight.
-#define MIRAI_MATERIAL_NO_LAYERS true
-#elif !defined(MIRAI_GBUFFER_LAYERS)
-// Without the layers target a thin diffuse transmission is the one layer in
-// sight, which the reflectance target holds (gbuffer_output.slang).
-#define MIRAI_MATERIAL_THIN_LAYERS
-#endif
+// Raster extensions write the shared surface layout and clear the triangle ID.
 // It reports the levels it samples of each texture (texture_feedback in scene.slang).
 #define MIRAI_TEXTURE_FEEDBACK
 #define MIRAI_EXTERNAL_SURFACE

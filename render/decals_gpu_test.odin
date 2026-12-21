@@ -95,14 +95,9 @@ srgb_byte :: proc(linear: f32) -> int {
 	return int(math.round(s * 255))
 }
 
-// With a window the decals left for later come whole: their passes and the
-// resolve that applies what they leave are asked of the threads by the first
-// frame with a decal, at once. Until all are in place the frames draw the
-// surface without the decal, short of those pipelines; the first one after
-// draws it as a renderer that started with all, and neither it nor those
-// after it are short of any.
+// The first visible decal requests its passes together, without stalling the frame.
 @(test)
-decals_left_for_later_come_with_the_resolve_that_applies_them :: proc(t: ^testing.T) {
+decal_passes_are_requested_together :: proc(t: ^testing.T) {
 	under := Vec3{0.1, 0, 0.1}
 	given :: proc(t: ^testing.T, f: ^Fixture) {
 		r := f.renderer
@@ -138,7 +133,7 @@ decals_left_for_later_come_with_the_resolve_that_applies_them :: proc(t: ^testin
 		resolves += int(strings.contains(pipeline_record_name(&record), "resolve"))
 		testing.expectf(t, record.asker == .Feature && record.needed != {} && record.waited == {}, "%s was asked by %v; a frame went without it %v, waited for it %v", pipeline_record_name(&record), record.asker, record.needed != {}, record.waited != {})
 	}
-	testing.expectf(t, resolves > 0 && decals > resolves, "the first frame with a decal asked for %d pipelines of the decals, %d of them of the resolve that applies them", decals, resolves)
+	testing.expectf(t, resolves == 0 && decals > 0, "the first frame with a decal asked for %d pipelines of the decals, %d of them of the resolve that applies them", decals, resolves)
 	testing.expectf(t, renderer_pipelines_pending(r) == decals, "the frames are short of %d pipelines, of the %d of the decals", renderer_pipelines_pending(r), decals)
 
 	pipeline_threads_hold(r, false)
@@ -192,7 +187,7 @@ a_decal_changes_only_what_it_writes_of_the_surface_under_it :: proc(t: ^testing.
 		seen := decal_seen(t, &f, DECAL_ABOVE, under)
 		outside := decal_seen(t, &f, DECAL_ABOVE, beside)
 		testing.expectf(t, outside == bare, "decal %d: beside it the surface is as it was: %v, %v", i, outside, bare)
-		testing.expect(t, len(r.scene.decals) == 1 && r.targets.decal_color != 0 && decal_memory(r) == 0, "the decal targets take ranges of the heap of the transient targets, no memory of their own")
+		testing.expect(t, len(r.scene.decals) == 1 && r.targets.decals != 0 && decal_memory(r) == 0, "the decal targets take ranges of the heap of the transient targets, no memory of their own")
 		switch i {
 		case 0:
 			testing.expectf(t, seen.albedo.rgb == {255, 0, 0} && seen.normal == bare.normal, "a color decal changes the color alone: %v", seen)
@@ -336,28 +331,28 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 	far.transform[0, 3] = 200
 	testing.expect(t, scene_given(r, {ground, far}, nil, sun, {}), r.error)
 	outside, drawn_far := image(t, &f)
-	testing.expect(t, !drawn_far && slice.equal(outside, before) && r.targets.decal_color == 0,
+	testing.expect(t, !drawn_far && slice.equal(outside, before) && r.targets.decals == 0,
 	               "a decal outside the view asks for no pass or attachments")
 	color := decal
 	color.object_id, color.material = 3, 3
 	testing.expect(t, scene_given(r, {ground, far, color}, nil, sun, {}), r.error)
 	painted, drawn_color := image(t, &f)
-	testing.expect(t, drawn_color && r.targets.decal_emission == 0 && !slice.equal(painted, before),
+	testing.expect(t, drawn_color && r.targets.albedo == 0 && rhi.texture_desc(f.device, r.targets.decals).layers == 3 && !slice.equal(painted, before),
 	               "an unseen emitter adds no target to a color decal")
 	testing.expect(t, scene_given(r, {ground, decal}, nil, sun, {}), r.error)
 	with, drawn_with := image(t, &f)
-	testing.expect(t, drawn_with && r.targets.decal_emission != 0 && decal_memory(r) == 0 && !slice.equal(with, before), "a decal that emits has its pass and the emission target, in the heap")
-	reserved := r.targets.decal_emission
+	testing.expect(t, drawn_with && rhi.texture_desc(f.device, r.targets.decals).layers == 4 && decal_memory(r) == 0 && !slice.equal(with, before), "a decal that emits has its pass and the emission target, in the heap")
+	reserved := r.targets.decals
 	testing.expect(t, scene_given(r, {ground, far}, nil, sun, {}), r.error)
 	away, drawn_away := image(t, &f)
-	testing.expect(t, !drawn_away && slice.equal(away, before) && r.targets.decal_emission == reserved,
+	testing.expect(t, !drawn_away && slice.equal(away, before) && r.targets.decals == reserved,
 	               "leaving the frustum stops the pass without rebuilding the heap")
 	testing.expect(t, scene_given(r, {ground, decal}, nil, sun, {}), r.error)
 	again, drawn_again := image(t, &f)
-	testing.expect(t, drawn_again && slice.equal(again, with) && r.targets.decal_emission == reserved)
+	testing.expect(t, drawn_again && slice.equal(again, with) && r.targets.decals == reserved)
 	testing.expect(t, scene_given(r, {ground}, nil, sun, {}), r.error)
 	after, drawn_after := image(t, &f)
-	testing.expect(t, !drawn_after && r.targets.decal_color == 0 && r.targets.decal_emission == 0 &&
+	testing.expect(t, !drawn_after && r.targets.decals == 0 &&
 	               slice.equal(after, before), "removing the last decal releases the targets and restores the original image")
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
@@ -365,6 +360,5 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 // The memory the decal targets of the view hold of their own.
 @(private = "file")
 decal_memory :: proc(r: ^Renderer) -> (bytes: u64) {
-	for texture in ([]rhi.Texture{r.targets.decal_color, r.targets.decal_normal, r.targets.decal_surface, r.targets.decal_emission}) {bytes += rhi.texture_bytes(r.device, texture)}
-	return
+	return rhi.texture_bytes(r.device, r.targets.decals)
 }

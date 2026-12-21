@@ -325,7 +325,7 @@ render_visibility_light_is_stable_with_and_without_direct_readback :: proc(t: ^t
 	wide := Light_Desc{position = {2, 3, 1}, color = {0.6, 0.8, 1}, intensity = 30 * math.PI, range = 10, radius = 0.4, indirect = 1, scattering = 1}
 	camera := Camera{position = {0, 8, 7}, forward = {0, -8, -7}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	above := Camera{position = {0, 10, 0.001}, forward = {0, -10, -0.001}, up = {0, 0, -1}, near = 0.05, far = 100, projection = .Orthographic, height = 12, exposure = UNIT_EXPOSURE}
-	Taken :: struct {image: []u8, direct, points, sun: [dynamic]u8}
+	Taken :: struct {image: []u8, direct, points: [dynamic]u8}
 	take :: proc(t: ^testing.T, f: ^Cube_Fixture, frame: Frame_Desc, read, points: bool, loc := #caller_location) -> (taken: Taken) {
 		r := f.renderer
 		_, plan := view_plan(r, 0, true)
@@ -335,7 +335,7 @@ render_visibility_light_is_stable_with_and_without_direct_readback :: proc(t: ^t
 		image, _, _, ok := golden_capture(r, context.temp_allocator)
 		testing.expect(t, ok, r.error, loc = loc)
 		taken.image = image
-		taken.direct.allocator, taken.points.allocator, taken.sun.allocator = context.temp_allocator, context.temp_allocator, context.temp_allocator
+		taken.direct.allocator, taken.points.allocator = context.temp_allocator, context.temp_allocator
 		views := []View_State{r.main} if len(frame.views) == 0 else r.views[:r.view_count]
 		for &view in views {
 			v := &view.targets
@@ -346,14 +346,11 @@ render_visibility_light_is_stable_with_and_without_direct_readback :: proc(t: ^t
 				testing.expect(t, rhi.texture_read(f.device, v.direct, taken.direct[start:]), loc = loc)
 			}
 			testing.expect_value(t, v.direct_points != 0, points, loc = loc)
-			testing.expect_value(t, v.direct_sun_points != 0, points, loc = loc)
 			if !points {continue}
 			count := int(groups(v.width, v.direct_scale) * groups(v.height, v.direct_scale))
-			at, sun := len(taken.points), len(taken.sun)
+			at := len(taken.points)
 			resize(&taken.points, at + count * 8)
-			resize(&taken.sun, sun + count * 2)
 			testing.expect(t, rhi.texture_read(f.device, v.direct_points, taken.points[at:]), loc = loc)
-			testing.expect(t, rhi.texture_read(f.device, v.direct_sun_points, taken.sun[sun:]), loc = loc)
 		}
 		return
 	}
@@ -365,7 +362,6 @@ render_visibility_light_is_stable_with_and_without_direct_readback :: proc(t: ^t
 		for other in ([2]Taken{b, c}) {
 			testing.expectf(t, slice.equal(a.image, other.image), "%s: display changed", what)
 			testing.expectf(t, slice.equal(a.points[:], other.points[:]), "%s: local points changed", what)
-			testing.expectf(t, slice.equal(a.sun[:], other.sun[:]), "%s: sun points changed", what)
 		}
 	}
 	plain := wide

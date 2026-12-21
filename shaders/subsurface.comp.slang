@@ -14,17 +14,14 @@
 // light does not cross an edge), so every tap keeps its weight and the light
 // spread is the light taken: the passes neither add nor lose any. The rays
 // and the probes never see the spread: they read the light of each point.
-#define GBUFFER_ALBEDO SLOT_PASS0
-#define GBUFFER_NORMAL SLOT_PASS1
-#include "gbuffer.slang"
-#include "pixel.slang"
+#include "scene.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
 struct Params_Block { uint vertical; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+[[vk::binding(SLOT_PASS0, 0)]] Texture2DArray<float4> profile : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 // rgb the light to spread, a the distance of the pixel, below 0 off the subsurface.
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> spread_in : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // Across: the light spread, a as spread_in. Down: the image, which takes what each pixel reflects of it.
@@ -36,6 +33,10 @@ struct Params_Block { uint vertical; uint pad0; uint pad1; uint pad2; };
 #define SUBSURFACE_TAPS 12
 #define SUBSURFACE_WIDEST 48.0
 
+float4 sample_light(int2 p) {
+    return params.vertical != 0u ? spread_in.Load(int3(p, 0)) : profile.Load(int4(p, 0, 0));
+}
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
@@ -43,15 +44,15 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 size = int2(frame.resolution);
     if (any(p >= size)) return;
     bool vertical = params.vertical != 0u;
-    float4 center = spread_in.Load(int3(p, 0));
+    float4 center = sample_light(p);
     if (!(center.a >= 0.0)) {
         if (!vertical) spread_out[p] = center;
         return;
     }
-    Material_Layers l = gbuffer_layers(p, gbuffer_bits_unpack(gbuffer_normal_texel(p)));
+    float4 radii = profile.Load(int4(p, 1, 0));
     // Metres a pixel spans at its distance, and the radius of each channel in pixels.
     float footprint = max(frame.footprint.x + frame.footprint.y * center.a, 1e-6);
-    float3 radius = l.subsurface_radius * l.subsurface_color;
+    float3 radius = radii.xyz;
     float3 sigma = clamp(0.5 * radius / footprint, float3(1e-3), float3(SUBSURFACE_WIDEST));
     float widest = max(sigma.r, max(sigma.g, sigma.b));
     float3 sum = center.rgb, weight = float3(1.0);
@@ -59,14 +60,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         int2 axis = vertical ? int2(0, 1) : int2(1, 0);
         int taps = MIRAI_SUBSURFACE_COARSE ? SUBSURFACE_TAPS / 2 : SUBSURFACE_TAPS;
         float step = max(1.0, 3.0 * widest / float(taps));
-        float reach = max(l.subsurface_radius, footprint);
+        float reach = max(radii.w, footprint);
         [loop]
         for (int i = 1; i <= taps; i++) {
             int offset = int(round(float(i) * step));
             float3 w = exp(-0.5 * float(offset * offset) / (sigma * sigma));
             for (int side = -1; side <= 1; side += 2) {
                 int2 q = p + axis * (offset * side);
-                float4 tap = all(q >= int2(0)) && all(q < size) ? spread_in.Load(int3(q, 0)) : float4(0.0, 0.0, 0.0, -1.0);
+                float4 tap = all(q >= int2(0)) && all(q < size) ? sample_light(q) : float4(0.0, 0.0, 0.0, -1.0);
                 // What the surface may climb over the step from the pixel to the tap, and what of the step is an edge.
                 float rise = abs(tap.a - center.a) - float(offset) * footprint;
                 float apart = tap.a >= 0.0 ? saturate(rise / reach) : 1.0;
@@ -80,9 +81,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         spread_out[p] = float4(spread, center.a);
         return;
     }
-    float depth = opaque_depth_at(g_depth, p);
-    Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
-    Shading s = gbuffer_shading(gbuffer_read(p), pixel);
-    float3 reflected = l.subsurface * s.diffuse * subsurface_kept(s) * spread;
+    float3 reflected = profile.Load(int4(p, 2, 0)).rgb * spread;
     spread_out[p] = float4(spread_out[p].rgb + finite_or_zero(reflected), 1.0);
 }

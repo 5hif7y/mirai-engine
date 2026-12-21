@@ -3,19 +3,13 @@
 // as one word: its entry of the visible list times CLUSTER_TRIANGLES, plus the
 // triangle, plus one. 0: no such triangle. The passes of raster_lists.slang
 // list the triangles of those clusters that show, vis_raster.frag writes the
-// word of each, vis_classify.frag gives each pixel the depth of its Surface
-// program and vis_resolve.frag runs the material of each pixel once.
+// word of each and visibility shading reads it once per pixel.
 #ifndef MIRAI_VISIBILITY_SLANG
 #define MIRAI_VISIBILITY_SLANG
 #include "scene.slang"
 
-// An entry of the visible list (cull_bins.comp): the instance, the cluster as
-// a word of the index pool, the Surface program it is resolved by and its
-// material row; then where its vertices and its triangles start in the
-// vertex pool, the word of its page entry, and how far its islands are on
-// their way to the next level (cluster_along). What a cluster gives each of
-// its vertices and pixels alike is found once, by the cull, and not by each
-// of them through the instance, the mesh and the page.
+// Cull computes material and geometry offsets once per cluster. The raster
+// and each winning pixel use the same entry, including the island transition.
 struct Visible_Cluster {
     uint instance;
     uint cluster;
@@ -27,18 +21,17 @@ struct Visible_Cluster {
     float along;
 };
 
-// Program id, cinematic diffusion, corner inputs and override word offset.
-static const uint VISIBLE_SUBSURFACE = 1u << 15u;
+// Program id, corner inputs and override word offset.
 static const uint VISIBLE_TANGENTS = 1u << 16u;
 static const uint VISIBLE_TWO_SIDED = 1u << 17u;
 static const uint VISIBLE_OVERRIDE_SHIFT = 18u;
 uint visible_program_word(uint program, Material m, uint block, uint given) {
     uint offset = given == 0u ? 0u : given - block;
-    return program | ((m.layers & MATERIAL_LAYER_SUBSURFACE) != 0u ? VISIBLE_SUBSURFACE : 0u)
+    return program
         | (material_tangents(m) ? VISIBLE_TANGENTS : 0u)
         | (m.two_sided != 0u ? VISIBLE_TWO_SIDED : 0u) | (offset << VISIBLE_OVERRIDE_SHIFT);
 }
-uint visible_program_id(uint word) { return word & (VISIBLE_SUBSURFACE - 1u); }
+uint visible_program_id(uint word) { return word & (VISIBLE_TANGENTS - 1u); }
 
 // Where the streams of a visible cluster start in the vertex pool.
 Cluster_Block visible_block(Mesh mesh, Cluster c, Visible_Cluster v) {
@@ -84,14 +77,6 @@ float3 visibility_barycentrics(Visibility_Edges e, float2 pixel) {
 // the screen: the sign of the homogeneous determinant, which holds behind
 // the eye too.
 bool visibility_counterclockwise(Visibility_Edges e, float4 a) { return dot(a.xyw, e.a) > 0.0; }
-
-// The depth a pixel of a Surface program (0: of none) is classified at, in
-// the 16-bit program depth target, which the resolve of that program tests
-// for equality; 0 where nothing is. A quarter of a step past the step of the
-// program: a device that rounds to the nearest step and one that truncates
-// store the same one, from the depth the classify writes and from the one
-// the resolve interpolates, whatever the last bit of either.
-float visibility_program_depth(uint program) { return (float(program + 1u) + 0.25) * (1.0 / 65535.0); }
 
 // The vertex of the raster of the visibility target that is not tested.
 struct Visibility_Vertex {

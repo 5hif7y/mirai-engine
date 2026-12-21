@@ -1,17 +1,11 @@
 // The surface of a far instance of foliage, from the frames of its type, into
 // the G-buffer as gbuffer.frag writes the scene: base color, normal and
 // depth where its leaves are, so that it is lit and shadowed as its mesh is.
-//! variant plain MIRAI_GBUFFER_PLAIN=1
-//! variant layers MIRAI_GBUFFER_LAYERS=1
-//! variant still MIRAI_STILL=1
-//! variant still_plain MIRAI_STILL=1 MIRAI_GBUFFER_PLAIN=1
-//! variant still_layers MIRAI_STILL=1 MIRAI_GBUFFER_LAYERS=1
 #include "foliage_impostor.slang"
 #define GBUFFER_REST_OUT SLOT_PASS5
 #include "gbuffer.slang"
 
 #define MIRAI_GBUFFER_DEPTH
-#define MIRAI_EXTERNAL_SURFACE
 #include "gbuffer_targets.slang"
 
 [shader("fragment")]
@@ -82,7 +76,6 @@ Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) 
     turned = dot(turned, turned) > 1e-12 ? normalize(turned) : to_eye(place);
     Stage_Output output;
     uint bits = 0u;
-#ifdef MIRAI_GBUFFER_LAYERS
     // The light its leaves let through, in the color its materials give it.
     Material_Layers layers = material_layers_none();
     if (terms.w > 0.0) {
@@ -92,19 +85,14 @@ Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) 
     }
     bits = layers.bits;
     output.g_layers = gbuffer_layers_pack(layers);
-#endif
     output.g_albedo = float4(saturate(color), metallic);
     output.g_normal = gbuffer_normal_pack(turned, bits);
     output.g_emission = float3(0.0);
     output.g_details = float2(roughness, terms.z);
-#ifndef MIRAI_STILL
     float4 current = view_clip_unjittered(place);
     float4 previous = view_clip_previous(place);
     output.g_motion = (previous.xy / previous.w - current.xy / current.w) * float2(0.5, -0.5);
-#endif
-#ifndef MIRAI_GBUFFER_PLAIN
     output.g_specular = specular_pack(lerp(float3(0.04, 0.04, 0.04), saturate(color), metallic), 1.0);
-#endif
     output.g_instance = 0u;
     float4 clip = view_clip(place);
     output.depth = clip.z / clip.w;

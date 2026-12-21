@@ -6,7 +6,7 @@
 //! constant simple MIRAI_SIMPLE_INPUTS
 //! constant unshadowed MIRAI_VIS_UNSHADOWED
 //! constant directional MIRAI_VIS_DIRECTIONAL
-//! constant gathered MIRAI_VIS_GATHERED
+//! constant decals MIRAI_DECALS
 //! constant compact MIRAI_LIGHTS_COMPACT
 //! constant dry MIRAI_DRY_VIEW
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
@@ -16,7 +16,6 @@
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
-#define MIRAI_GBUFFER_LAYERS
 #define MIRAI_VIS_SHADE
 #include "vis_surface.slang"
 
@@ -34,9 +33,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         return;
     }
 #endif
-    Instance inst;
-    Resolve_Point s = resolve_point(own, float2(pixel) + 0.5, inst);
-    Material m = resolve_material(s.input.in_material, inst.material_values, s.given);
-    texture_feedback_quiet = params.quiet != 0u;
-    image_out[pixel] = resolve_shade(inst, m, s, bool2(false, false), int2(pixel));
+    Raster_Input input;
+    Fragment f = visibility_surface(own, float2(pixel) + 0.5, true, input);
+    image_out[pixel] = visibility_light(f, input, int2(pixel));
 }

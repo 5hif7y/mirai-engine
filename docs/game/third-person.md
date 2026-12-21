@@ -34,8 +34,9 @@ $P scene.write '{"root":"Player","entities":[{
   "children":[
     {"name":"Player view","components":{
       "Camera":{"fov":1.2217,"near":0.05,"active":true},"Audio_Listener":{},
-      "Camera_Follow":{"offset":[0,1.5,0],"distance":5,"pitch":0.3,"min_pitch":-0.3,"max_pitch":1.2,
-                       "turn":true,"recenter":1.5}}},
+      "Camera_Follow":{"mode":"Orbit","offset":[0,1.5,0],"distance":5,"pitch":0.3,"min_pitch":-0.3,"max_pitch":1.2,
+                       "turn":true,"recenter":1.5,"half_life":0.08,"probe_radius":0.2,
+                       "hide_within":0.5}}},
     {"name":"Body","position":[0,0.9,0],"scale":[0.6,0.9,0.6],
      "components":{"Mesh_Renderer":{"shape":"Capsule"},"Material_Values":{"color":[0.9,0.45,0.25,1]}}}]}]}'
 ```
@@ -45,9 +46,11 @@ One `scene.write` changes the fields it names of `Player` and of the child named
 is.
 
 W goes where the camera looks and the body turns toward its movement: the camera under the body is
-the one its player sees through, and its mode says what forward is. `Camera_Follow` starts as the
-orbit camera, with a probe that keeps it out of walls; `pitch` is in radians and positive is above;
-the look action turns it and it swings back behind. Variable jump: hold or tap.
+the one its player sees through, and its mode says what forward is. The template looks through the
+eyes (`Eyes`, with the fields of an arm at 0), so give the `mode` and those fields: `probe_radius`
+keeps an `Orbit` out of walls and `hide_within` hides a body it is too near. `pitch` is in radians
+and positive is above; the look action turns it and it swings back behind. Variable jump: hold or
+tap.
 
 Move, jump, look and menu have their keys already. Your own actions:
 [actions-seats.md](character/actions-seats.md). Other cameras: [camera.md](character/camera.md).

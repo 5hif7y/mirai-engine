@@ -20,7 +20,7 @@ A player is a seat (`inp.Seat`) that drives a body (`Seat.body`); a body that wa
 - Lifts, moving floors, trigger zones: [platforms-triggers.md](character/platforms-triggers.md).
 - Water, swimming, the surface at a point: [swimming.md](character/swimming.md).
 - Boats, submarines, turrets, getting in and out of them: [vehicles.md](character/vehicles.md).
-- [Ability phases](character/abilities.md) for timed windows and follow-ups.
+- Health, damage, death and respawn, timed attacks: [abilities.md](character/abilities.md).
 - A gun, its magazine, headshots and recoil: [weapons.md](character/weapons.md).
 - [Enemies](ai.md), [clips that follow speed](animation.md) and [online play](networking.md).
 

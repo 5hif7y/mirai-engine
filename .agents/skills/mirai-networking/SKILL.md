@@ -1,14 +1,8 @@
 ---
 name: mirai-networking
-description: Mirai networking - the `net` package (UDP and in-memory transport, connections,
-  unified dual-stack route collector, v3 invites, Match_Ticket admission, native Play Noise TCP,
-  channels, delta replication, composite types made of fragments, scope and priority, messages,
-  authority, clock, inputs, rollback and the bitstream), the `multiplayer` plugin that connects it
-  with the data world (session, the player's `--server`/`--connect` arguments, connection seats) and
-  the `destruct_multiplayer` and `terrain_multiplayer` bridges (networked fractures and terrain
-  edits). Use when changing `net`, when declaring replicated
-  entities or `@(net_message)` messages in a game, or when changing how the client predicts and
-  corrects.
+description: Multiplayer in Mirai - replicated components, `@(net_message)`, server and clients,
+  prediction, rollback, lag compensation, seats, invitations, matches (`multiplayer`), and the
+  `net` transport, handshake, channels and replication. Use to network a game or to change `net`.
 ---
 
 # Mirai networking
@@ -85,9 +79,9 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   [multiplayer.md#opening-and-closing](references/multiplayer.md#opening-and-closing); dedicated
   server → [build](../mirai-projects/references/build.md#dedicated-server)
 - Replicated fractures →
-  [engine-destruct.md#red](../mirai-physics/references/engine-destruct.md#network)
+  [engine-destruct.md#network](../mirai-physics/references/engine-destruct.md#network)
 - Networked terrain edits (`terrain_multiplayer`: brush, check and pages, client prediction, base
-  on join) → [terrain.md#red](../mirai-world/references/terrain.md#network)
+  on join) → [terrain.md#network](../mirai-world/references/terrain.md#network)
 
 ## Workflow
 

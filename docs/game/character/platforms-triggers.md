@@ -2,27 +2,25 @@
 
 ## A platform that carries the character
 
-A platform is a kinematic body: `phys.RIGID_BODY_KINEMATIC` and a `Collider`. A character
-standing on it travels with it and turns with it. Request its pose every tick:
+A platform is a `scene.Mover` with a `Collider` and a kinematic `Rigid_Body`: no code. A character
+standing on it travels and turns with it. This lift goes up 6 m and back, forever:
 
-```odin
-@(component)
-Lift :: struct {from,to:[3]f32, seconds:f32}
-
-@(step="fixed")
-game_lifts :: proc(lifts:^core.Table(Lift,.Read),bodies:^phys.Body_Requests,time:core.Time) {
-    for row in 0..<core.count(lifts) {
-        lift:=core.at(lifts,row)
-        along:=0.5-0.5*math.cos(f32(time.seconds)/lift.seconds*2*math.PI)   // 0 to 1 and back
-        phys.move_kinematic(bodies,core.entity_at(lifts,row),lift.from+(lift.to-lift.from)*along)
-    }
-}
+```json
+{"method":"scene.write","params":{"entities":[{"name":"Lift","scale":[3,0.3,3],"components":{
+ "Mesh_Renderer":{"shape":"Cube"},"Collider":{"kind":"Box","size":[0.5,0.5,0.5]},
+ "Rigid_Body":{"type":"Kinematic"},
+ "Mover":{"points":[{"position":[0,6,0]}],"duration":3,"ease":"Quad_In_Out",
+          "auto_start":true,"loop":true,"loop_delay":1,"bounce":true,"bounce_delay":1}}}]}}
 ```
 
-`phys.move_kinematic(bodies,e,position,rotation)` takes a rotation too (default none). The scene
-entity has a mesh, a `Collider` (`phys.collider_box({0.5,0.5,0.5})` on a scaled cube fits it)
-and `Rigid_Body` set to `phys.RIGID_BODY_KINEMATIC`. A conveyor belt needs no code:
-`Collider.surface_speed` carries what stands on it.
+Its points are offsets from where it starts, up to 8, with turn and scale. To call it from a lever,
+a zone or a button, leave `auto_start` off and give that entity a `scene.Signals` whose output
+names the lift; from code, `scene.signal(requests,lift,.Activate)`
+([signals and movers](../core/signals.md)). It is saved and goes over the network by itself.
+
+Only a movement no path describes is moved by hand, from a `fixed` step every tick:
+`phys.move_kinematic(bodies,e,position,rotation)`, with `bodies:^phys.Body_Requests`. A conveyor
+belt needs no code: `Collider.surface_speed` carries what stands on it.
 
 - `phys.Character_State` says what the character stands on: `standing`, `ground_velocity`,
   `ground_turn`. A game that writes the `look_yaw` of a body adds `core.Vertical.turn` to it, or the
@@ -31,8 +29,9 @@ and `Rigid_Body` set to `phys.RIGID_BODY_KINEMATIC`. A conveyor belt needs no co
 ## Trigger zones
 
 A zone is an entity with a box, sphere or outline `Volume` and no `Collider`: the physics makes it a
-sensor that blocks nothing and reports what goes in and out of it. `Heal_Zone` is a component of
-the game, `@(component) Heal_Zone :: struct {amount:f32}`.
+sensor that blocks nothing and reports what goes in and out of it. To move, light or open something
+it needs no code: `scene.Signals` on the zone with `On_Entered` and `On_Exited`. For a rule of the
+game, `Heal_Zone` is a component of it, `@(component) Heal_Zone :: struct {amount:f32}`.
 
 ```json
 {"method":"scene.write","params":{"entities":[{"name":"Heal zone",
@@ -42,17 +41,19 @@ the game, `@(component) Heal_Zone :: struct {amount:f32}`.
 Read the events in `stage="react"`; each pair gives one event per side:
 
 ```odin
-@(step="fixed",stage="react")
-game_zones :: proc(zones:^core.Table(Heal_Zone,.Read),players:^core.Table(Player,.Read),
-                   events:core.Ref(phys.Physics_Events),healths:^core.Table(Health)) {
+@(step="fixed",stage="react",server)
+game_zones :: proc(zones:^core.Table(Heal_Zone,.Read),events:core.Ref(phys.Physics_Events),
+                   requests:^abilities.Ability_Requests) {
     for event in events.overlap_begin.items {
-        if !core.has(zones,event.collider) || !core.has(players,event.other) {continue}
-        zone,_:=core.get(zones,event.collider)
-        if health:=core.edit(healths,event.other);health!=nil {health.hp+=zone.amount}
+        zone,found:=core.get(zones,event.collider)
+        if !found {continue}
+        abilities.ability_effect(requests,event.other,
+            {attribute=ATTRIBUTE_HEALTH,amount=zone.amount},event.collider)
     }
 }
 ```
 
+What has no health takes nothing ([health](abilities.md#health-hit-death-and-respawn)).
 `event.collider` is the entity of the collider on this side and `event.entity` its body (the same
 unless the collider is a child of a body); `other` and `other_collider` are the other side's.
 `phys.Physics_Events` also has `overlap_end`, `contact_begin` and `contact_end` (a solid touch,

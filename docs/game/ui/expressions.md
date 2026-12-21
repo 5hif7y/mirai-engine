@@ -51,7 +51,7 @@ enum members are rejected. A `Field` commits on Enter, Tab or loss of focus. Ent
 `Submitted` for editable fields. Shift+Enter adds a line in a multiline field.
 
 A `List` bound to a component table can edit its rows. Inside the list, bind to the row field,
-such as `gain`. A path through an entity, such as `Target.entity.Health.current`, edits that
+such as `gain`. A path through an entity, such as `Target.entity.Wallet.coins`, edits that
 entity. The engine checks the destination's ownership and skips writes to `core.Remote` entities.
 Read-only fields and record lookups can display data and report `Changed`. A `set` requires a
 writable destination.

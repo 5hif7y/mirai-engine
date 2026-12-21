@@ -46,8 +46,8 @@ the driven body's `Move_Input` and any `replicated` components, including later 
 
 ```odin
 @(component,replicated)                    // replicated="owner" or "others" narrows who gets it
-Health :: struct {
-    hp:f32 `mirai:"min=0,max=100,precision=0.5"`,   // tags choose the wire precision
+Lantern :: struct {
+    oil:f32 `mirai:"min=0,max=100,precision=0.5"`,  // tags choose the wire precision
     flash:u32 `mirai:"local"`,                       // local fields stay on each end
 }
 ```
@@ -63,7 +63,7 @@ Replay hull motion and switch `core.Parent` with swim mode. The recipe covers ai
 
 ```odin
 @(step="fixed",server)       // runs on the server or alone, never on a client
-game_damage :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)) { ... }
+game_lanterns :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)) { ... }
 ```
 
 On both ends check `network.role` on `core.Ref(core.Network)` (`.Standalone`, `.Server`, `.Client`)

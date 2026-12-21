@@ -1,210 +1,96 @@
 # Asset types in detail
 
-Each kind lives in `asset/<type>.odin` with `*_document`/`*_save`, `*_view`, and `*_check` (also
-run by `mirai asset verify`). Non-obvious contracts per kind:
+Each kind is in `asset/<kind>.odin`, with its rules in `*_check`, which `mirai asset verify` runs.
+Here is what its file does not say.
 
 ## Fracture
 
-Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime model in
-[destruction](../../mirai-physics/references/destruction.md).
-
-- `Fracture_Info.source_mesh` optionally links intact mesh (0 = independent). Pieces are closed
-  meshes with local indices covering geometry exactly once; connection strength (m/s) 0 inherits
-  component strength.
-- `fracture_check` validates the pieces and connections. `Fracture_Builder` authors pieces and
-  connections; `fracture_connect_proximity(b,distance,strength=0)` bonds pieces closer than
-  `distance` with the area they really share.
-- `fracture_geometry` converts validated source for runtime/cook; non-uniform scale multiplies
-  areas by the largest two-axis product.
+Of the plugin `destruct` ([breakables](../../mirai-physics/references/destruction.md)). Pieces are
+closed convex meshes that cover the original once. A connection with strength 0 takes that of the
+component. `Fracture_Builder` makes one from code, and `fracture_connect_proximity` joins by
+distance.
 
 ## Mesh
 
-- **Clusters**: `Cluster` holds <= `CLUSTER_TRIANGLES` triangles of 1 slot (`u8` indices).
-  `Cluster_Vertex` (14 B, `#packed`) quantizes pos/uv on whole-mesh power-of-two grids
-  (`position_step`, `uv_step`, `uv1_step`) from cluster min corner (crack-free across seams) and
-  one 32-bit frame (`math.frame_pack`: 11+11-bit oct normal, 9-bit tangent angle about it, sign;
-  <= 0.08 deg normal, <= 0.36 deg tangent); `uv1`/`color` streams gated by
-  `Has_Uv1`/`Has_Colors`. Import stores a second UV stream only when at least one transformed
-  corner differs from the first set. Finite check (`vertices_finite`) rejects NaN/Inf.
-- **Pages**: `Mesh_Page` packs whole DAG groups of 1 level (<= `MESH_PAGE_WORDS`, contiguous
-  finest->coarsest). `mesh_page_layout` matches GPU words; `mesh_page_decode` decodes bit-exact
-  with zero allocs (`MESH_PAGE_SCRATCH_BYTES`). `page_data` codes each page
-  (`asset/mesh_page_code.odin`: bit fields of each stream into byte planes, then LZ; `coded_bytes`
-  0 = raw; `Codecs.None` still codes if valid). Pages
-  from `root_page` stay resident (`MESH_ROOT_WORDS`; skin/morphs/islands are all root).
-  `mesh_pages_pack` writes `page_data`.
-- **Builders & LOD**: `mesh_build` takes `Mesh_Source` (`Vertex` with MikkTSpace tangent + slot
-  index) and indices; `mesh_level_decode` unpacks a level; `mesh_tangents` runs
-  `geom.corner_tangents`. `Mesh_Level` DAG replaces by `error`/`parent_error` spheres, the one form
-  of levels a mesh has, static or skinned
-  ([LOD](../../mirai-imports/references/imports.md#levels-of-detail)); `ray_errors` cuts DAG for
-  tracing.
-- **Collision**: `colliders` hold authored shapes
-  ([collision](../../mirai-imports/references/imports.md#collision)). Cooked `piece_points` /
-  `piece_sizes` come from [cooking](../../mirai-projects/references/build.md#asset-cooking);
-  `mesh_collision_pieces` uses them or caches `geom.mesh_decompose` in `project.COLLISION_CACHE`
-  (shipped builds never decompose).
-- **Morphs & skin**: `asset/morph.odin` stores quantized `Morph_Cluster_Delta` (`morph_step`,
-  `MORPH_NORMAL_STEP`, `MORPH_TANGENT_STEP`), applied pre-skin via `Morph_Weights`. Skinned meshes
-  link `Mesh_Info.skeleton`, `joints` inverse-binds, 8 weights summing to 255
-  (`skin_weights_quantize`); palette:
-  `inverse(mesh_world)*rig_world*bone_model_pose*inverse_bind`. `MESH_VERSION` mismatch requires
-  reimport ([versions](formats.md#versions)).
-- `mesh_view` unpacks all pages into `Mesh_Geometry`; `mesh_check_indices` validates all indices,
-  weights, deltas, and colliders.
-
-```odin
-desc := asset.Mesh_Desc{id = id}
-if asset.mesh_build(source, indices, &desc.geometry, context.temp_allocator) {
-    err := asset.mesh_save(out_path, &types, desc)
-    _ = err
-}
-```
+- **Clusters** of up to 128 triangles, quantized over a grid of the whole mesh, so seams close. The
+  normal and tangent take 32 bits together.
+- **Pages** with whole groups of a level, which stream; the coarsest and all of a skin, morphs or
+  leaves are always resident.
+- The only levels of detail are those of its
+  [DAG](../../mirai-imports/references/imports.md#levels-of-detail).
+- **Colliders** are those of the [source](../../mirai-imports/references/imports.md#collision).
+  Convex pieces for bodies that move come from the
+  [cook](../../mirai-projects/references/build.md#asset-cooking), since a shipped game does not
+  decompose.
+- Morphs apply before the skin. Up to 8 weights that add up to 255.
+- From code: `asset.mesh_build` and `mesh_save`.
 
 ## Skeleton
 
-Reusable bone hierarchy (no per-bone ECS entities): unique bone paths, parent before child, valid
-TRS, unique socket names on valid bones. Optional `body` + `body_parts` store
-[body map](../../mirai-std/references/anim-body.md) (`skeleton_body_detect`). Cross-validate
-mesh joints via `mesh_skeleton_check`.
+Parents before children and unique paths. It can carry the
+[body](../../mirai-std/references/anim-body.md). `mesh_skeleton_check` checks a mesh against it.
+Bones are not entities.
 
 ## Texture
 
-- **Formats**: `RGBA8`, `BC1`, `BC5`, `BC7` (8-bit); `RGBA16` (16-bit linear); `RGBA16F`, `BC6H`
-  (unsigned HDR, no alpha). `Srgb` applies sRGB curve on `RGBA8`/`BC1`/`BC7`, linear elsewhere.
-  GPU encoding: [texture cooking](../../mirai-imports/references/imports.md#textures-cooktextures).
-- **Mips & streaming**: `texels` stores smallest mip first (Store splits on mip boundaries).
-  `texture_open` reads metadata, `texture_decode` decodes `[from, before)`, `texture_view` decodes
-  all, `texture_mip` slices a decoded mip.
-- **Field planes**: non-`Fast` block formats may split each mip into field planes (BC6H/BC7
-  mode-grouped; `Texture_Mip.size` includes mode table). `Codecs.None` keeps planes; compressed
-  picks smaller. `texture_decode(..., keep_fields=true)` passes planes directly to renderer.
-- **Layers & CPU decode**: `layers` (default 1; `Cube` = 6 faces `+X,-X,+Y,-Y,+Z,-Z`, square;
-  `texture_layer`). CPU helpers in `asset/texture_blocks.odin`: `texture_level_rgba8` (BC5 fills
-  blue Z), `texture_level_rgba16f`, `texture_level_linear`, `texture_bc6h_block_decode` (reserved
-  modes -> black).
-
-```odin
-a: asset.Asset
-if asset.asset_load(&a, tex_path) == .None {
-    defer asset.asset_close(&a)
-    if view, err := asset.texture_open(&a, &types); err == .None {
-        if asset.texture_decode(&a, &types, &view, from=0, before=2) == .None {
-            mip0 := asset.texture_mip(view, 0)
-            _ = mip0
-        }
-    }
-}
-```
+- `Srgb` counts in `RGBA8`, `BC1` and `BC7`; the others are linear.
+  [Encoding](../../mirai-imports/references/imports.md#textures-cooktextures).
+- Mips go from small to large, so a part of the file is already a usable texture. A cube has its
+  faces in `+X,-X,+Y,-Y,+Z,-Z`.
+- `texture_open` reads what it is, `texture_decode` a range of mips and `texture_view` everything.
 
 ## Material
 
-OpenPBR model (`material_layers`, `unlit` excludes layers, `emission_mode` `Physical` nits vs
-`Relative`; [model](../../mirai-rendering/references/materials.md#layers-openpbr)). Empty `program`
-= standard model; `parameters`, `overlays`, `hidden`; `two_sided` (default false); per-map
-`Material_Map` UV transform; `ior >= 1`. `material_view` validates ranges including `imported` and
-`imported_parameters`.
+OpenPBR ([model](../../mirai-rendering/references/materials.md#layers-openpbr)). Without `program`
+it is the standard one. `emission_mode` `Physical` is in nits.
 
 ### What was imported and what was changed
 
-Imported materials store `imported` (last import) beside `material` (current); without `imported`
-the material is its own base. Uses `asset/overrides.odin` (`value_leaves`, `overrides_mark`,
-`override_keep`, shared with [prefab overrides](scenes.md#prefab-instances)).
-
-- **Overrides**: leaf-by-leaf diff (`material_overrides`), no stored list; reverting to imported
-  value clears the override.
-- `material_follow(types, view, new_imported)` keeps overrides on reimport;
-  `material_revert(types, view, paths)` restores named paths (empty = all; bad path -> `.Invalid`).
-- `material_parameters_follow` follows `imported_parameters` by name, dropping removed source
-  params while keeping user-added params, `overlays`, and `hidden`.
-
-```odin
-if view, err := asset.material_view(&a, &types); err == .None {
-    merged := asset.material_follow(&types, view, fresh_imported)
-    reverted, bad_path, rev_err := asset.material_revert(&types, view, {"roughness"})
-    _ = merged; _ = reverted; _ = bad_path; _ = rev_err
-}
-```
+A material keeps what was imported beside what it is now, and the difference, field by field, is
+what a new import respects. Setting a field back to its imported value stops it from being a change.
+`material_revert` gives back the ones named. Parameters added by hand stay.
 
 ## Animation
 
-`asset/animation.odin`: project `.anim` keeps editable keys; cooked `.anim` keeps
-`anim.library_compress` streams ([storage](../../mirai-std/references/anim-storage.md)).
-
-- Track `target` is textual (escaped nominal paths for glTF, names for authored). Looping is not
-  stored. `Animation_Clip.root` holds root options; `Animation_Clip.skeleton` supplies rest pose
-  for compression. The optional `bases` of `animation_compress` selects earlier clips on the same
-  skeleton for local deltas. A cooked clip stores its one-based `base_clip` (zero for absolute).
-  Cook before splitting a prepared library into a segment database and bulk.
-- `verify` rejects a clip whose bone tracks match no bone of its `skeleton`. A clip without bone
-  tracks (an imported reference pose, or only morphs and fields) binds any skeleton at rest.
-- `animation_document` validates `ANIMATION_MAX_*`, names, key order, finiteness. `Cubic_Spline`
-  uses explicit tangents (Hermite); `Cubic` uses squad for rotations.
-- `animation_clips_add` populates `anim.Library` atomically (returns 0 on fail; `base.name_hash`,
-  marker `id` = row). `animation_compress` compresses with `Skeleton_Open`
-  (`skeleton_open_registry` / host) and `animation_parents`. `animation_cooked_document` writes
-  cooked; `animation_descs` rejects cooked. `.character` and API authoring live in
-  [animation](../../mirai-animation/references/animation.md) (atomic publish, outside scene undo).
+The project keeps editable keys and the cook, compressed streams
+([storage](../../mirai-std/references/anim-storage.md)). A target is text: a path or a name. Whether
+it loops is not of the clip. A clip whose bones match none of its `skeleton` is refused.
 
 ## Sound
 
-`asset/sound.odin`: `Lossless` (16-bit `audio.lossless_encode` in raw `lossless` bulk, zero-copy)
-or `File` (WAV/OGG in `file` bulk). The mixer copies either as it is and decodes it while playing
-([audio](../../mirai-platform/references/audio.md#sounds),
-[imports](../../mirai-imports/references/imports.md#sounds)).
+Samples without loss or the file as it is; the mixer
+[decodes it while it plays](../../mirai-platform/references/audio.md#sounds).
 
 ## Sound set
 
-`asset/sound_set.odin`: `mode` (`Random` weighted pick or `Layered` all in step), `.sound` refs
-(dependencies; weight 0 = 1, empty ignored) with per-entry `gain`, `pitch` (0 = 1) and `delay` (s,
-up to `SOUND_SET_DELAY_MAX`, for `Layered`), volume/pitch ranges, `hearing` for `audio.play`, up to
-4 named `parameters` (`glide` s) and 8 `curves` (parameter, `Gain`/`Pitch`/`Lowpass`, layer or all,
-up to 4 points; `sound_set_shape` evaluates them; a Layered pitch curve shapes all layers)
-([audio](../../mirai-gameplay/references/libraries.md#audio)). Validated by `sound_set_problem`;
-edited via `sound_set.set` or
-[previews](../../mirai-plugins/references/previews.md#sound-documents).
+`Random` picks one by weight; `Layered` plays all in step, with parameters that move gain, pitch and
+filter ([audio](../../mirai-gameplay/references/libraries.md#audio)).
 
 ## Interface
 
-A source `.ui` holds UTF-8 JSON with `"version": 1` (`asset.UI_SOURCE_VERSION`). Its top-level `id`
-is a 32-digit hex asset id. The registry indexes the source bytes by hash and resolves paths after
-all mounts have supplied their ids. Edit the file directly or use `mirai ui` or `ui.*`.
-
-- `uitree.read` (`host/uitree/uitree.odin`) reads sources and cooked files, including widget
-  imports. The editor theme uses the same [source
-  parser](../../mirai-ui/references/ui.md#data-tree).
-- `cook/uitree` validates and writes `UI_TABLE_*` tables and bulk `text` for `cook/build`.
-  `asset.ui_check` and `ui.tree_load` use the same `std/ui_format` string bounds checks.
+JSON with `version` and `id`, edited as text, with `mirai ui` or with `ui.*`
+([tree](../../mirai-ui/references/ui.md#data-tree)). The cook makes tables of it. Reader, cook and
+check share `std/ui_format`.
 
 ## Font
 
-`asset/font.odin`: bulk `file` holds raw TTF/OTF; 1 font per file (`font_check` rejects `ttcf` and
-web fonts). Loaded bytes stay resident while shown
-([content](../../mirai-core/references/host.md#content),
+One TTF or OTF per file ([content](../../mirai-core/references/host.md#content),
 [imports](../../mirai-imports/references/imports.md#fonts)).
 
 ## Texts
 
-`asset/strings.odin`: sole localization store (`Localized` `.ui` nodes, `core.Text`, `core.text`).
-`entries` map `(key, lang)` to UTF-8 slices in bulk `text`.
-
-- `host.app_texts` merges all `.strings` into `base.Texts` (`base.text`; duplicate keys use first
-  file by path, flagged by `mirai texts missing` along with glyphs missing from `ui.FONT_RANGES`).
-- Languages are data-driven; fallback strips region at last `-`, then falls back to the file's
-  first language (`UI_Settings.source`).
-- Authoring: `cook/author/texts.odin` (`texts_key`), RFC 4180 CSV (`cook/import/strings.odin`),
-  `mirai texts`, `texts.*` ([texts](../../../../docs/game/ui/texts.md)).
+`.strings` is the only store of translated texts. All of them join; of a repeated key the first file
+by path wins, which `mirai texts missing` tells, as well as letters without a glyph. A language
+falls back from `es-AR` to `es` and then to the first of the file. Guide:
+[texts](../../../../docs/game/ui/texts.md).
 
 ## Records
 
-`asset/records.odin`: typed [game data](../../mirai-core/references/core.md#game-data) tables.
-`records` names the row struct (`declares=true` includes `columns` `Records_Column` + `defaults`
-and generates the struct; `false` shares another file's type). `rows` stores 53-bit random `id`
-(`core.Record`), unique ASCII `name`, and `value` in file schema. Validated by
-`records_columns_problem` and `records_problem` (`records_view`/`records_document`).
+Typed tables of [game data](../../mirai-core/references/core.md#game-data). One file with `declares`
+gives the struct and others can add rows. A row has a random id, which references keep, and a unique
+name.
 
 ## Prompts
 
-`asset/prompts.odin`: maps `(family, input)` (`ui.Prompt_Family`/`ui.Prompt_Input`, compile-time
-count assert in `host`) to texture rects (textures are deps). `key` holds `core.Key` (`Keyboard`
-family covers keys and mouse). See [imports](../../mirai-imports/references/imports.md#prompts).
+From a family of controller and a button to a piece of a texture; `Keyboard` includes the mouse
+([imports](../../mirai-imports/references/imports.md#prompts)).

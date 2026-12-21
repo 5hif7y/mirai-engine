@@ -1,14 +1,9 @@
 ---
 name: mirai-abilities
-description: Mirai gameplay abilities - the `abilities` plugin (`plugins/abilities/runtime` and
-  `plugins/abilities/editor`) with `Ability` and `Ability_Kit` rows of game data, `Ability_User`,
-  statuses, tags, attributes, effects, hitboxes, ray hitboxes (hitscan, pellets, spread, hit zones,
-  headshots), wielded weapons with their own magazine, recoil kicks, cancel windows, input buffer,
-  cooldowns, charges and durability, the `abilities_multiplayer` lag compensation, and the
-  `abilities.*` methods. Use when building attacks, combos, dashes, blocks, skills, spells, hit
-  reactions, guns and other weapons, a shooter, or a gameplay ability system (GAS, Mantis,
-  fighting-game moves), when touching that plugin, or when diagnosing why an ability does not
-  start.
+description: Attacks, combos, dashes, blocks, spells, guns, hit reactions, health and damage in
+  Mirai with the `abilities` plugin (GAS-like) - ability and kit records, attributes, effects,
+  statuses, hitboxes, rays, weapons, cooldowns, input buffer. Use to build them, or when an
+  ability does not start.
 ---
 
 # Mirai abilities
@@ -63,53 +58,30 @@ own clock and active clip spans.
 
 ## Invariants
 
-- **No state machine and no transition graph.** What may follow an ability is decided by its
-  open cancel windows and by the kit's interrupts against the tags of the candidate; among valid
-  candidates the highest priority wins. `next` only adds one candidate when an ability completes.
-- **Compile phases once per generation.** `sheets_refresh` accumulates `phase` lengths separately
-  for World and Own. Cache both end times separately from the authored `duration`.
-  Use `ability_sheet` for kit input, simulation and inspection. Replay only reads that cache.
-  Never add a phase cursor to a user.
-- **Keep the run across saves.** Save and hash the start tick and local run data, including
-  own time, clip spans and target/window pairs already hit. Derive open windows, granted
-  statuses and modifiers each tick from the clocks and the immutable sheet. One ability runs per
-  user; a weapon is a user of its own (`Ability_Wielded`) that runs beside its wielder's.
-- **Combo input rules are data.** When a follow-up's input counts (`input.after`) and whether it
-  waits for the branch of the running ability (`input.wait` `running`) are fields of its sheet; a
-  branch that follows a clip in slow motion is a window on the `own` clock. The game does not
-  watch inputs or integrate clip time to ask for the next technique.
-- **Sheets are game data outside the `World`.** Play, copies and rollback copy only the rows of
-  the users and the queues; times are seconds in data and ticks at run time.
-- **One writer.** `abilities_step` is the only writer of `Ability_State`, `Ability_Tracking` and
-  `Ability_Local` (and of `Ability_User.kit`, by request); the game, other plugins and hitboxes ask
-  through `Ability_Requests`. `abilities_step` consumes pending requests before evaluating users.
-- **Authored, replicated and local rows by write rate.** `Ability_User` is authored (an attribute's
-  `base` is where it starts) and never written per tick. `Ability_State` (the run and the bases)
-  and `Ability_Tracking` (cooldowns, timers, regeneration deadlines) are what a client cannot work
-  out, written when they change. `Ability_Local` (statuses, current values, own time, input
-  buffer, hits, held socket) is worked out at each end and never sent. A steady tick writes no
-  replicated row.
-- **Read attributes with `ability_value`.** Before the local row exists this reads the clamped
-  authored base. A local zero is a real value. The `@ability` UI provider uses the same read
-  and exposes the user's configured maximum through `@ability.max.<attribute>`.
-  On spawn or restore, `abilities_prepare` initializes
-  new local rows from the base at the current tick. `abilities_step` applies modifiers from
-  timers and open windows, then sends the final scales to locomotion. A cost, effect or rate
-  change starts a new base line at `Ability_State.since`. Regeneration and `per_second` costs
-  change its slope without a write every tick.
-- **The end that decides an entity runs its abilities** (`core.owned`): a client predicts its
-  own character and the server decides what hits others; a replica only derives its local row
-  (statuses, values, window events).
-- **One-shot presentation is a cue of the sheet.** A window's `on_begin` and an effect's `on_hit`
-  play through `audio.cue_play` by the entity (no per-tick resimulation guard: the audio dedup
-  keeps them once); the plugin never imports `vfx`. Anything else answers an `Ability_Cue` id.
-- Pace and gravity changes during an ability (slow motion while charging, low gravity) are not
-  part of the plugin: the game sets `core.Own_Pace` from events, and gravity belongs to locomotion.
-  The plugin reads the pace for `own` windows and `Animation_Events` (`.Span_Begin`/`.Span_End`)
-  for clip-span-bound windows; it does not sample animation state directly.
-- A sheet, kit, attribute entry or effect that is not valid is a problem of its user that says
-  what to fix (`abilities.invalid`, `abilities.kit`, `abilities.attributes`, `abilities.effect`)
-  and never runs; `abilities.check` returns the same text.
+- **No state machine and no transition graph.** What may follow an ability is decided by its open
+  cancel windows and by the kit's interrupts against the tags of the candidate, and the highest
+  priority wins. `next` only adds one candidate when an ability completes. When an input counts
+  (`input.after`) and whether it waits (`input.wait`) are data of the sheet: the game does not watch
+  inputs to ask for the next technique.
+- **One ability runs per user.** A weapon is a user of its own (`Ability_Wielded`) that runs beside
+  its wielder's.
+- **Sheets are game data outside the `World`**: Play and rollback copy only the rows of the users.
+  Times are seconds in data and ticks at run time.
+- **One writer.** `abilities_step` writes `Ability_State`, `Ability_Tracking` and `Ability_Local`;
+  everything else asks through `Ability_Requests`.
+- **Rows are split by who can work them out.** `Ability_User` is authored. `Ability_State` and
+  `Ability_Tracking` replicate and are written only on a change, so a steady tick sends nothing.
+  `Ability_Local` (statuses, current values, own time, buffer, hits) is worked out at each end and
+  never sent. Saves and the world hash include it, so resuming a window does not hit twice.
+- **Phases compile once** into windows (`sheets_refresh`); never add a phase cursor to a user.
+- **Read attributes with `ability_value`**, which also answers before the local row exists. The UI
+  reads the same through `@ability.<attribute>` and `@ability.max.<attribute>`.
+- **The end that decides an entity runs its abilities** (`core.owned`): a client predicts its own
+  character, the server decides what hits others.
+- **One-shot presentation is a cue of the sheet** (`on_begin`, `on_hit`); the plugin never imports
+  `vfx`. Slow motion (`core.Own_Pace`) and gravity are of the game and of locomotion.
+- An invalid sheet, kit or effect never runs and is a problem of its user (`abilities.*`);
+  `abilities.check` gives the same text.
 
 ## Verification
 

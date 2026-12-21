@@ -10,272 +10,122 @@ plugins/<name>/
   editor/          editor package: tools, panels and editor-only data
   shaders/         Slang Surface and PostProcess programs; stages and hooks of a render extension
   assets/          assets that the plugin code refers to
+  recipes/         presets shown in Create
   plugins/         only in a project plugin: its companions, plugins with the same shape
 ```
 
-Location, validation, discovery and order of plugins:
-[the project package](../../mirai-projects/references/projects.md#the-project-package). The
-generator uses that order when sorting the functions of one stage
-([order](../../mirai-core/references/generator.md#order)): `after` and `before` name only
-functions of dependencies, so between plugins that do not depend on each other the stage orders
-them.
+Location, validation and order:
+[the project package](../../mirai-projects/references/projects.md#the-project-package). `after` and
+`before` name only functions of dependencies
+([order](../../mirai-core/references/generator.md#order)), so between plugins that do not depend on
+each other the stage orders them.
 
 ## What each part does
 
 - **`runtime/`** (`plugins:<n>/runtime` in the engine, `project:plugins/<n>/runtime` in a project)
-  goes to `World` and `Shared`, in game and editor, with what the plugin adds to the world.
-- **`editor/`** (`plugins:<n>/editor` or `project:plugins/<n>/editor`) goes to `Editor`, editor
-  only, with the default `editor` loop; it can import its `runtime/` and `mirai:editor`.
-- **`shaders/`** is not imported: it feeds the project's shader generation (`//! mirai surface
-  Name` or `postprocess`, with a unique name across engine, project and plugins) and the stages,
-  hooks and constants of a [render plugin](render-plugins.md).
-- **`cook/`** runs only while a game is cooked: a package built apart, into a library the cook
-  loads, that gives the `codec.Cook_Api` of a compression plugin through `codec.COOK_SYMBOL`. It
-  goes by the C convention and is never imported from `runtime/`.
-- **`assets/`** is mounted under `plugins/<n>/`; everything it has is a cook root, because its code
-  refers to it and no scene names it.
+  goes to the world, in game and editor.
+- **`editor/`** goes to `Editor` only; it can import its `runtime/` and `mirai:editor`.
+- **`shaders/`** is not imported: it feeds the project's shader generation and the
+  [render extensions](render-plugins.md). Program names are unique across engine, project and
+  plugins.
+- **`assets/`** mounts under `plugins/<n>/`. With a `Runtime` part all of it is cooked, because the
+  code names what no scene does.
 
 Rules:
 
-- A plugin component is one more component: it appears in `World_Info`, in scenes by name and in
-  what `save` stores. A scene that uses it needs the plugin enabled; otherwise
-  `scene.instantiate` counts the table as `unknown` and `scene.capture` keeps it from the previous
-  document.
-- An editor package cannot ask for the `game` loop or receive editor types in a `fixed` function:
-  the generator rejects it. What lasts between editing and Play lives in `World` components.
-- In development the build groups unedited engine plugins by part and keeps the last two
-  edited plugins and their dependents separate. This is independent of which plugins the
-  project selects. See
-  [plugin libraries](../../mirai-projects/references/projects.md#plugin-libraries).
-- Each library has its own type table: the engine does not find with `type_info_of` the `typeid`
-  of a type that a plugin declares. A `typeid` crosses libraries to be compared; what the engine
-  walks by reflection (rows, values, schemas) it receives as `^runtime.Type_Info`
-  (`editor.Held_Values.info`, `World_Info`). Tests compile plugin and engine into one binary and
-  do not see this: it shows in the project's editor.
-- A `development` plugin (manifest) enters the editor and the player, never a shipped game: that
-  game's world is generated without it and a game that reaches it does not compile.
+- A scene that uses a plugin's component needs it enabled. If it is not, the scene opens, counts the
+  table as `unknown` and keeps its data when saved.
+- What lasts between editing and Play lives in `World`. The generator rejects editor code in the
+  `game` loop.
+- **Type tables.** Each library has its own: the engine cannot find with `type_info_of` the `typeid`
+  of a plugin's type. A `typeid` crosses libraries only to be compared; what the engine walks by
+  reflection it receives as `^runtime.Type_Info`. Tests compile everything into one binary and do
+  not show this: it appears only in the project's editor.
+- A `development` plugin never enters a shipped game; a game that reaches it does not compile.
+- Building: [plugin libraries](../../mirai-projects/references/projects.md#plugin-libraries).
 
 ## Dependencies and compatibility
 
-- Manifest fields and their errors:
-  [manifests](../../mirai-projects/references/projects.md#manifests).
-- A plugin that only joins two others is `automatic`: it is enabled by itself when its
-  dependencies are there, and neither of the two knows the other.
-- The picker lists explicit choices. Dependencies and automatic integrations need no action.
-  For diagnostics, use `mirai rpc project.get detail=true` or `mirai rpc describe <plugin>`.
-- A plugin imports only its `dependencies` and theirs: the generator rejects any other import and
-  names the dependency to declare. Those that use physics name `physics`, which is also what
-  breaks things; only what works on `Destructible` entities names `destruct`.
-- Its tests also import its `test_dependencies`, which are never enabled with it (`multiplayer`
-  tests the network with `physics` bodies); `mirai test` rejects any other import before
-  compiling.
-- An incompatible engine change raises the version and updates the range of the first-party
-  plugins in the same task.
+- A plugin imports only its `dependencies` and theirs
+  ([manifests](../../mirai-projects/references/projects.md#manifests)); the generator names the one
+  to declare. Its tests may also import its `test_dependencies`.
+- A plugin that only joins two others is `automatic`: it is enabled when both are there, and neither
+  knows the other. Make a bridge only when folding it into either side would add a dependency. What
+  two plugins share through a `core` contract (`core.World_Queries`, `core.Ground_Queries`,
+  `core.Births`, `replicated="object"`) needs none
+  ([core](../../mirai-core/references/core.md#ground)).
+- `mirai rpc describe <plugin>` says why one is active.
+- An incompatible engine change raises the version and the range of the first-party plugins
+  together.
 
 ## Git plugins and catalog
 
-Each `project.mirai` source pins a Git repository and commit. Mirai installs it under
-`plugins/<name>/` and ignores that checkout in the project repository. A plugin may include one
-level of automatic companions under its own `plugins/`. They share its pin and lifecycle.
+Each source in `project.mirai` pins a repository and commit, installed under `plugins/<name>/` and
+ignored by the project's version control. It may include one level of companions under its own
+`plugins/`, with the same pin.
 
-- Import engine plugins as `plugins:<name>/...`, project plugins as `project:plugins/<name>/...`
-  and companions as `project:plugins/<name>/plugins/<companion>/...`.
-- `mirai plugin add <url|name> --project P` accepts a repository, a Git bundle or a catalog name.
-  Relative paths such as `./vendor/demo.bundle` start at `project.mirai`. Keep the bundle in the
-  project, outside the ignored checkout. Private remotes use the machine's credential helper.
-- `cook/install` stages a clone and validates the manifest, parts, engine range, companion names
-  and absence of links before moving the checkout into place. Installation runs no plugin code.
-  A failed project open rolls back the addition.
-- `mirai plugin sync --project P` restores pinned commits. Build, Edit and Play check pins
-  automatically. Sync keeps local edits and can restore Git metadata to a copied plugin folder.
-- `mirai plugin update <name> [--ref R]` moves the pin to a ref or the default branch. A failed
-  validation restores the previous commit. Update and remove require a clean checkout. Disable
-  active dependents before removing the plugin.
-- The editor and launcher run installation in a worker and rebuild after a change. Include all
-  required data and licenses in the repository.
+- Import a companion as `project:plugins/<name>/plugins/<companion>/...`.
+- `mirai plugin add <url|name>` takes a repository, a Git bundle or a catalog name. Relative paths
+  start at `project.mirai`; keep a bundle outside the ignored checkout. Private remotes use the
+  machine's credential helper.
+- Installing validates the manifest, parts, engine range and absence of links before moving anything
+  into place, and runs no plugin code. A failed addition or update goes back.
+- `mirai plugin sync` restores the pins; Build, Edit and Play check them. It keeps local edits.
+  `update` moves the pin (`--ref R`); it and `remove` need a clean checkout.
 
-The **catalog** is the `project.CATALOG_URL` repository with one file per plugin,
-`plugins/<name>.json` (`project.Catalog_File`; the name is the file's): each plugin with its
-description and repository URL. Installing by catalog name checks out that repository's default
-branch (or `--ref`) and pins the commit in `project.mirai`. The engine reads the format; what
-validates it on each PR is the catalog's CI
-([publishing](../SKILL.md#publish-a-plugin-in-the-catalog)). One is added with a PR that touches
-only its file, so two PRs never collide; an invalid file leaves the catalog unread and the error
-names the plugin. The machine keeps a checkout of the catalog in its machine folder
-(`project.machine_folder`). Next to the file, `plugins/<name>.png` (optional,
-`project.catalog_icon`) is the icon with which the editor shows it before installing it; once
-installed, the `icon` of its `plugin.mirai` applies
-([manifests](../../mirai-projects/references/projects.md#manifests)).
+The **catalog** (`project.CATALOG_URL`) has one file per plugin, `plugins/<name>.json`, and an
+optional `<name>.png`. Its CI validates each PR
+([publishing](../SKILL.md#publish-a-plugin-in-the-catalog)). An invalid file leaves the whole
+catalog unread, and the error names it.
 
 ## First-party plugins
 
-Engine plugins; each `plugin.mirai` says its parts and `demo/project.mirai` says which ones the
-demo enables. How an `editor/` adds steps, panels and tools:
-[editor extensions](../../mirai-editor/references/extensions.md).
+`plugin.mirai` gives parts and dependencies; `demo/project.mirai`, those the demo enables. How an
+`editor/` adds tools: [editor extensions](../../mirai-editor/references/extensions.md).
 
-- **`physics`**: the solver as its own package (`runtime/sim`) and its integration with the world;
-  the editor gets its collision rows, its API, Simulate with bodies and the Collision modes
-  ([physics](../../mirai-physics/SKILL.md)).
-- **`locomotion`** (`Runtime`, `Editor`; depends on `physics`): walking, jumping, flying and
-  swimming of a `Character` by its `Walk`, `Fly` or `Swim`, the layered moves and the seat that
-  drives it; it tells the editor's bots how fast a body walks
-  ([locomotion](../../mirai-physics/references/engine.md#locomotion)).
-- **`vehicles`** (`Runtime`; depends on `physics`): bodies that steer themselves (boats,
-  submarines, hovercraft, turrets): `Vehicle`, `Thruster` and `Aim`, their actions in their own
-  input context and the `Body`-frame `Move_Input` they read; seats get in through the engine's
-  `inp.Mount` ([vehicles](../../../../docs/game/character/vehicles.md)).
-- **`destruct`**: destructibles, fracture and pieces
-  ([destruction](../../mirai-physics/references/engine-destruct.md)).
-- **`shapes`** (`Runtime` and `Editor`; depends on `physics`): editable outlines and solids of
-  brush entities whose source is saved and whose mesh and collider are derived on a child
-  ([shapes](../../mirai-world/references/shapes.md)).
-- **`multiplayer`**: the game network, without physics, and the editor's networked Play
-  ([multiplayer](../../mirai-networking/references/multiplayer.md)).
-- **Automatic bridges**: `abilities_multiplayer` (the lag compensation of ray hitboxes and hit
-  zones, [abilities](../../mirai-abilities/references/abilities.md#network)),
-  `destruct_multiplayer` (replicated fractures), `physics_cache_destruct`
-  (the [recording of destructibles](physics-cache.md#recording)), `terrain_multiplayer` (the
-  [terrain edits](../../mirai-world/references/terrain.md#network) over the network) and
-  `spawn_physics` (the body
-  that the [editor's Play puts at a place](../../mirai-gameplay/references/control.md#spawn-points)
-  resting on what is below it). A bridge exists only when folding it into either side would add a
-  dependency: `terrain` already depends on `physics`, so the pieces and drops of digs are its
-  `Terrain_Debris` component. What two plugins share through a `core` contract needs no bridge:
-  the ground of [grounding](../../mirai-animation/references/animation-grounding.md) and the
-  arm of the cameras use `core.World_Queries`, which `physics` provides; pcg and navigation read
-  the ground of `core.Ground_Queries`, which `terrain` provides; births of effects go through
-  `core.Births`, which `vfx` reads; and a component declared `replicated="object"` (suppressed
-  pcg points) is replicated by `multiplayer` without a bridge
-  ([core](../../mirai-core/references/core.md#ground)).
-- **`navigation`** (`Runtime`, `Editor`; depends on `physics` and `locomotion`): automatic
-  navmesh from static collision, per agent class and by tiles that rebuild themselves, areas,
-  obstacles, manual and generated links, agents that write their `Move_Input` and cross links, the
-  scene's `.navmesh` and the `nav.*` methods. Contract in
-  [navigation](../../mirai-world/references/navigation.md).
-- **`behavior`** (`Runtime`, `Editor`; depends on `physics`, `locomotion` and `navigation`):
-  minds that the game runs by name in its functions, perception with memory, smart objects, place
-  queries, influence maps and the `behavior.*` methods. Contract in
-  [behavior](../../mirai-world/references/behavior.md).
-- **`abilities`** (`Runtime`, `Editor`; depends on `physics`, `locomotion` and `animation`):
-  abilities as `Ability` and `Ability_Kit` rows of game data, the `Ability_User` that runs them,
-  effects and the `abilities.*` methods. Contract in [abilities](../../mirai-abilities/SKILL.md).
-- **`inventory`** (`Runtime`, `Assets`): grid stacks, equipment, atomic transfers and crafting
-  jobs. The project supplies rows of `Inventory_Item` and `Craft_Recipe`
-  ([inventory](../../../../docs/game/core/inventory.md)).
-- **`spawn`** (`Runtime`, `Editor`): spawn points and bodies for the players, which it destroys
-  with their seat; the Spawn card of Create
-  ([spawn points](../../mirai-gameplay/references/control.md#spawn-points)).
-- **`cinematics`** (depends on `animation`): the shots and the actions the markers of a clip stage
-  ([cinematics](../../mirai-gameplay/references/cinematics.md)).
-- **`echo`** (`Runtime`): the echo of a bus, an effect of the mixer
-  ([bus effects](../../mirai-platform/references/audio.md#buses)) that `Bus_Echoes` in the
-  project settings gives to the buses that want it; `echo_buses` reserves the line of each, as
-  long as its seconds ask, when the settings change, fades it out before it frees it, and reports
-  `echo.memory` and `echo.slots` (`mirai test plugins/echo/runtime --no-gpu`).
+| Plugin | What it is |
+| --- | --- |
+| `physics`, `locomotion`, `destruct` | Solver, characters and destruction ([physics](../../mirai-physics/SKILL.md)). |
+| `vehicles` | Bodies that steer themselves ([vehicles](../../../../docs/game/character/vehicles.md)). |
+| `multiplayer` | Game network and networked Play, without physics ([multiplayer](../../mirai-networking/references/multiplayer.md)). |
+| `terrain`, `foliage`, `water`, `vfx`, `imprint`, `navigation`, `behavior`, `shapes` | World content ([mirai-world](../../mirai-world/SKILL.md)). |
+| `abilities` | Attacks and reactions as game data ([abilities](../../mirai-abilities/SKILL.md)). |
+| `animation` | Clips, motion matching, rigs ([animation](../../mirai-animation/SKILL.md)). |
+| `inventory` | Stacks, equipment, atomic transfers and crafting ([inventory](../../../../docs/game/core/inventory.md)). |
+| `spawn`, `spawn_physics` | Where players appear ([spawn points](../../mirai-gameplay/references/control.md#spawn-points)). |
+| `cinematics` | Shots and staged actions ([cinematics](../../mirai-gameplay/references/cinematics.md)). |
+| `ragdoll`, `physics_cache` | [Ragdolls](ragdoll.md) and [recorded geometry](physics-cache.md#recording). |
+| `decals`, `deform`, `cloth`, `hair_strands`, `monitors`, `portals`, `fog`, `fsr`, `metalfx`, `lens` | [Render plugins](render-plugins.md). |
+| `previews`, `ui_inspector` | [Animation and sound](previews.md) and [`.ui`](ui-inspector.md) documents. |
+| `echo` | The echo of a bus, given in `Bus_Echoes` ([bus effects](../../mirai-platform/references/audio.md#buses)). |
+| `paint` | Vertex colors per entity ([paint](#paint)). |
+| `prompts_kenney` | CC0 prompts for keyboard, mouse, Xbox and PlayStation. After changing its images run `mirai import plugins/prompts_kenney/assets/kenney.prompts.json` ([prompts](../../mirai-imports/references/imports.md#prompts)). |
+| `playtest` | Development: `play.observe`, the monitors of `play.qa.*` and the bot of `play.explore`, over the ticks the API runs ([runs](../../mirai-editor/references/extensions.md#runs-the-api-drives)). MCP does not list it; use `call`. |
+| `tracy` | Development: client of the Tracy GUI ([profiling](profiling.md)). |
 
-- **`paint`** (`Runtime`, `Editor`)
-  - Game: `Painted{colors}` names a `.paint`, the colors of the entity over the shared mesh its
-    `Mesh_Renderer` shows: one per vertex by index in the mesh (cluster order, every level), with
-    the position of each and the content hash of the mesh file painted on. The runtime gives them
-    to the instance through `engine/render` (`colors_load`, `instance_colors_set`); the mesh and
-    its levels stay shared and untouched. Colors of another number of vertices than the mesh has
-    are not shown and reported as `paint.mismatch`.
-  - Editor: vertex color brush that writes a `.paint` per stroke. API: [Paint](#paint).
-- **`terrain`** (`Runtime`, `Editor`, `Shaders`, `Assets`)
-  - Game: `Terrain{source, revision, solid}` and `terrain_update`. Heightfield or Volume
-    sources, derived chunks and immutable geometry replaced by region, material layers, levels of
-    detail and holes. Contract in [terrain](../../mirai-world/references/terrain.md).
-  - Editor: creation, sculpting, layer and hole painting with local preview, cancellation and
-    undo. `terrain_slope.slang` paints by slope; `terrain_layers.slang` blends the layers through
-    `assets/terrain_layers.mat`.
-- **`foliage`** (`Runtime`, `Editor`, `Shaders`; depends on `pcg` and `physics`): draws and
-  collides what the `Pcg_Graph` on its entity places, in cells, with no entity per instance:
-  instance batches, impostors, one static body per cell. Editor: the view of its cells and
-  `foliage.query`. Contract in [foliage](../../mirai-world/references/foliage.md).
-- **`previews`** (`Editor`)
-  - Animation [documents](previews.md), with their clips on rigid objects or compact skeletons.
-  - GPU skinning isolated from the world and its histories; what they edit is a step of the
-    document.
-- **`animation`** (`Runtime`, `Editor`)
-  - Game: clips, the one `.character` set (motion matching, layers and actions), dense poses, GPU
-    skinning, root motion and constraints. Contract in
-    [animation](../../mirai-animation/references/animation.md).
-  - Editor: per-instance inspector and
-    [authoring by API](../../mirai-animation/references/animation-authoring.md) of clips, curves,
-    skeletons, sockets and profiles, with preview and goal control. The dedicated visual window
-    is pending.
-- **`ragdoll`** (`Runtime`, `Editor`): [ragdolls](ragdoll.md) with bodies bound to bones, free
-  simulation, animated kinematics and physical animation motors; `ragdoll.setup` builds them from
-  the skeleton's body.
-- **`ui_inspector`** (`Editor`): [document](ui-inspector.md) that shows a `.ui` as the game builds
-  it and edits its nodes, layout, bindings and styles.
-- **`prompts_kenney`** (`Assets`): the Kenney prompt pack (CC0) for keyboard and mouse, Xbox and
-  PlayStation, enabled in the demo.
-  - `assets/` holds the PNGs of the `Double` variant of the package and `kenney.prompts.json`,
-    which gives an image to each `core.Key`, to the mouse buttons and movement and to the faces,
-    shoulders, triggers, sticks and their press, d-pad and its directions, Start and Back of each
-    gamepad (the colored buttons on the faces), and beside it `kenney.prompts`, imported with
-    `mirai import plugins/prompts_kenney/assets/kenney.prompts.json`, with its atlases
-    `kenney_atlas_<n>.tex` beside it ([prompts](../../mirai-imports/references/imports.md#prompts)).
-- **`playtest`** (`Editor`, development): `play.observe`, the monitors of `play.qa.*` with their
-  repros and the bot of `play.explore`, over the ticks the API runs
-  ([`Run_Provider`](../../mirai-editor/references/extensions.md#runs-the-api-drives)). The bot
-  only picks where to go: the drive of the editor walks it there. Whether a body is stuck is
-  measured once (`stuck_watch`), for the monitors, `play.observe` and the bot. The game
-  template enables it; none of its tools are listed by MCP by default, which the playtester
-  agent reaches through `call`. `play.audit` uses the same screen geometry as
-  [play.ui](../../mirai-agent-api/references/methods.md#play) to check clipped controls,
-  text fit, peer overlap and navigation. Binding failures come from the world's `core.Problems`
-  even when no screen was built.
-- **`tracy`** (`Runtime`, development): Tracy GUI client. See [profiling](profiling.md).
-- **`vfx`** (`Runtime`, `Editor`, `Shaders`; no dependencies: its particles take the gravity and
-  wind of the `engine/volume` volumes): GPU [particles](../../mirai-world/references/vfx.md), their
-  `.particle` format, the inspector and document of an effect and the `particle.*` methods.
-- **`fluids`** is not part of the engine: the plugin lives in
-  <https://github.com/tomaszbk/mirai-fluids>, with its `water_fluids` bridge, and is installed
-  from the catalog.
-- **`imprint`** (`Runtime`, `Shaders`; depends on `vfx` and `physics`): snow, mud and sand
-  [footprints](../../mirai-world/references/imprint.md) in a height clipmap on a `vfx` grid, with
-  the ground meshes displaced on the GPU for the raster and the rays.
-- **`water`** (`Runtime`, `Editor`, `Shaders`, `Assets`, `Recipes`; depends on `physics`, `fog`
-  and `vfx`): draws the fluids of `physics` and the light under them
-  ([water](../../mirai-world/references/water.md)). Create > Water places the seas of its recipes
-  and the Oceanography Laboratory, an optional screen (L) that compares every method of the water
-  while playing ([testbed](../../../../docs/oceanography/oceanography.md#testbed)).
-- **`decals`, `deform`, `monitors`, `portals`, `fog`**
-  - Parts: `Runtime`; `Shaders` except `monitors`; `Editor` except `deform`.
-  - Renderer extensions: decals before lighting, meshes deformed on the GPU with their own
-    equations, screens that show cameras, portals and flat mirrors, and volumetric fog. Contract in
-    [render plugins](render-plugins.md).
-  - Editor: Decal, Screen, Portal, Mirror and Fog cards of Create, with their icon and what they
-    show when selected.
-- **`lens`** (`Runtime`, `Shaders`): what a lens does to the resolved image (depth of field,
-  motion blur, bloom, vignette, distortion and chromatic aberration), per camera and per volume.
-  Contract in [render plugins](render-plugins.md#lens).
+- **Automatic bridges**: `abilities_multiplayer` (lag compensation,
+  [abilities](../../mirai-abilities/references/abilities.md#network)), `destruct_multiplayer`,
+  `physics_cache_destruct`, `terrain_multiplayer`
+  ([terrain](../../mirai-world/references/terrain.md#network)) and `spawn_physics`, among others:
+  the names say what they join.
+- `fluids` and `unreal` are outside the engine and come from the catalog.
 
 ## Paint
 
-Vertex color brush (shortcut **B**, code in `paint_editor.odin` and `canvas.odin`).
-
-- A stroke paints every vertex of every level of the mesh and writes the colors of the entity as
-  a `.paint`, a file of the stroke step (`editor.file_write`) that `Painted` names: the flush
-  writes it when the step ends, undo and cancel remove it, and the next stroke reads it through
-  `host.assets_file`. Another entity of the same mesh keeps its own colors.
-- A `.paint` whose mesh file changed (imported again) follows it: `paint_fit` gives each vertex
-  the color of the nearest painted position and writes it, as a step.
-- A stroke stamps the brush by distance in the world onto the vertices, with a soft falloff up to
-  the radius, and each vertex keeps the maximum of its stamps: passing twice in one stroke paints
-  once.
-- `paint.stroke` and `paint.clear` are the brush and **Clear paint** by API
-  ([methods](../../mirai-agent-api/references/methods.md#painting-and-shapes)): they load, stamp
-  and write the colors with the same procedures as the tool, on an entity by id and without
-  touching its state or the user's current stroke. The whole stroke is one undo step.
+- `Painted{colors}` names a `.paint` with one color per vertex of the mesh the entity shows. The
+  mesh stays shared and untouched. Colors for another number of vertices are not shown and reported
+  as `paint.mismatch`.
+- The brush (**B**) writes the `.paint` as part of the undo step of the stroke. Passing twice in one
+  stroke paints once.
+- After reimporting the mesh, each vertex takes the color of the nearest painted position.
+- `paint.stroke` and `paint.clear` do the same by API
+  ([methods](../../mirai-agent-api/references/methods.md#painting-and-shapes)), without touching the
+  user's tool.
 
 ## Changing a plugin
 
-- Each plugin defines how it publishes its authoring changes: file and reload, or immutable
-  generated resources. The component stores the identity and revision of its source.
+- Decide how it publishes its authoring changes: a file and a reload, or immutable generated
+  resources. The component keeps the identity and revision of its source.
 - Derived fields carry `transient`; those that must not travel over the network, `local`.
-- Test with `mirai generate demo`, `mirai check` on each part, and focal tests (e.g.,
-  `mirai test plugins/paint/editor --no-gpu` for paint flush/undo/API/reimport, plus `render` GPU
-  tests for per-instance vertex colors; pointer strokes require interactive verification).
+- Test with `mirai generate demo`, `mirai check` on each part and its focal tests. Pointer strokes
+  need an interactive check.

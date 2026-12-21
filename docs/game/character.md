@@ -51,15 +51,14 @@ A walker is a `Character` and a `Walk` of the `locomotion` plugin, which the pro
 (`import locomotion "plugins:locomotion/runtime"`); it starts walking, and a game that starts it
 flying or swimming asks `locomotion.set_mode`. Start from `locomotion.WALK_DEFAULT`, then set
 `max_speed`, `jump_height` and the rest (`component.list` on `Walk`: sprint, air control, coyote
-time, crouch). **`jump_height`** is the highest a jump goes, held to its apex, from walking, from
-a slide or out of the water, and the height navigation lets agents jump. With **`jump_rise`** a
-jump starts slower and keeps that speed while held for up to `jump_rise` seconds, so a tap goes
-lower than a held jump. **`jump_cut`** is the share of its upward speed a jump keeps when the
-button is let go while rising: `0.4` lets a tap make a short hop, `1` or `0` keeps all of it.
-A jump pressed up to **`jump_buffer`** seconds before landing (`0.1`) starts on landing.
-Locomotion steers from the seat's actions. For a jump pad use `locomotion.launch(requests,e,v)`
-with `requests:^locomotion.Locomotion_Requests`. Add `.Override` as the fourth argument to
-replace the velocity. Flying and swimming are components too
+time, crouch, a `jump_buffer` for a press just before landing). **`jump_height`** is the highest a
+jump goes, held to its apex, from walking, from a slide or out of the water, and the height
+navigation lets agents jump. With **`jump_rise`** a jump starts slower and keeps that speed while
+held for up to `jump_rise` seconds, so a tap goes lower than a held jump. **`jump_cut`** is the
+share of its upward speed a jump keeps when the button is let go while rising: `0.4` lets a tap
+make a short hop, `1` or `0` keeps all of it. Locomotion steers from the seat's actions. For a jump
+pad use `locomotion.launch(requests,e,v)` with `requests:^locomotion.Locomotion_Requests`. Add
+`.Override` as the fourth argument to replace the velocity. Flying and swimming are components too
 (`locomotion.Fly`, `locomotion.Swim`), and so are a slide and a climb onto ledges
 (`locomotion.Slide`, `locomotion.Mantle`). What costs stamina or energy (a sprint with an energy
 bar, a jump off a ledge with a boost) is data of the `abilities` plugin, not of locomotion: windows

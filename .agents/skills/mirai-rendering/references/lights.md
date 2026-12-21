@@ -10,10 +10,10 @@
 - **Analytic shading:** Horizon-clipped sphere diffuse (Snyder; Lagarde-de Rousiers), nearest-point
   sphere and capsule specular with energy-normalized widening (Karis). Rectangles light the
   isotropic base and the coat through the GGX linearly transformed cosine (Heitz et al. 2016,
-  `ltc_rect`) in the stages that light the G-buffer (`MIRAI_RECT_LOBES`: `direct_samples`,
-  `direct_filter`); blends, glass, particles, media and probes keep the nearest point. It uses the
-  64x64 half-float table of `render/ltc_ggx.bin` in `LTC_TEXTURE`, with the DFG albedo and its
-  energy for Fresnel. Spots fade
+  `ltc_rect`) in opaque shading (`MIRAI_RECT_LOBES` in
+  `direct_samples` and `vis_shade`). Blends, glass, particles, media and probes keep the nearest
+  point. Rectangles use the 64x64 half-float table of `render/ltc_ggx.bin` in `LTC_TEXTURE`,
+  with the DFG albedo and its energy for Fresnel. Spots fade
   smoothly from `inner` to `angle` (`inner == 1` hard edge, packed in `Gpu_Light.size.z`).
 - **Projected textures (`Spot_Light.texture`, `Rect_Light.texture`):** Multiplies light color
   across cone (`texture_axis` +X) or rect face (overrides `Light_Emission`; points ignore).
@@ -84,7 +84,7 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
   `Scene_State.light_grid_lists` (R32, `LIGHT_GRID_LIST_WIDTH` across: empty and walk lists, a
   header per cell, then lists), capped at `LIGHT_GRID_WORDS_MAX`. The view supplies the same
   `frame.light_grid` and `frame.light_cells` to the sampling table and to `grid_lights(position)`.
-  The first pass that needs the grid fills it. The direct filter, glass points, forward blends,
+  The first pass that needs the grid fills it. Visibility shading, glass points, forward blends,
   probe hits and fog read one list texture across views. Each lamp contributes its own share
   for bounces or scattering. `grid_lights_lighting` adds GPU lights from their own hash grid.
 - **Forward blends (`translucent.frag`):** Lit blends go through the glass layers; what lies
@@ -101,48 +101,35 @@ sampled ray per cut group. Lit particles sum omnidirectional unshadowed estimate
 ## Shadows
 
 - Sun levels use a fixed world-space filter width bounded in level texels; local shadows soften
-  with blocker distance and take no atlas space.
+  with light extent and take no atlas space.
 - Portal samples trace two segments (surface -> opening, transformed opening -> light); occlusion
   on either hides the sample.
 
 ## Direct light of a view
 
-`direct` pass ([frame graph](frame-graph.md#passes)) distributes `direct_samples`/point (cost
-scales with samples, never light count):
+The [direct pass](frame-graph.md#passes) prepares the light grid and sampled shadow points.
+Visibility shading evaluates the final direct light for the current pixel in `vis_light.slang`.
 
-- **Light grid (`render/light_grid.odin`, `light_grid.comp`):** World cells list reaching shadowed
-  lights (alias table past `DIRECT_FEW`) and the [shadowless lists](#lists-of-a-cell), rebuilt on
-  GPU when lights change (`light_weight.slang`).
-- **Systematic spread:** 3x3 screen-pattern systematic sampling over light weights evaluates exact
-  analytic shading once per chosen light times visible ratio.
-- **Sun:** Points store visibility only; pixels shade with full-res normals. Views with sun levels
-  read the atlas without spending samples; orthographic/unmapped views sample sun as a light.
-  Nested views trace sun because primary view culls outside its frustum.
-- **Rays & resolution:** `direct_half_resolution` uses 1 point/2x2 px. HW traces inline in
-  `direct_samples`; SW traces 1 sample/2x2 points in `direct_rays` sharing blockers. Individual
-  lights take up to `DIRECT_LIGHT_RAYS_MAX` (4) deterministic strata; extension lights trace both
-  segments.
-- **Filter & transmission:** `direct_points` averages 3x3; `direct_spread` filters penumbra;
-  `direct_filter` applies shadowless lists and traces no ray. Thin transmissive points
-  (`direct_thin`) weigh lights with a zero normal and add the back lobe (`shading_back`) to the
-  same samples; rays toward the back leave from there through thin sheets (`direct_hit` thin
-  mode), and extension lights are asked from both sides. Their sun visibility is that of the side
-  facing the sun, from the maps or from the rays (also over the maps with Ultra `detail_rays`,
-  `params.traced`, so stacked leaves dim it), which diffuse sun transmission reads at each pixel.
-  The back side's shadowless lights read the same cell list (it holds every normal), in the
-  same `grid_lights_lighting` call site as the surface and subsurface reflector.
-- On layered views with shadowless lights and up to 65535 tiles, `direct_classify` combines
-  the flags of covered pixels in each 8x8 tile. Empty and plain tiles use the simple filter.
-  Only mixed views with a material that can write a coat alone reserve a third dispatch.
-  It covers tiles whose only layer is coat.
-  Any other layer or thin transmission sends the entire tile to the general filter.
-  The two or three indirect `direct_filter` dispatches reuse the spread buffer.
-- **Sun contact shadow (`sun_contact_shadow`):** 5 full-res depth steps toward sun within 24 px
-  and <= 0.25 m (reads full depth, not depth pyramid, so grass blades stay grounded).
-- **Tiles (`direct_maps`):** Indirectly dispatches 8x8 ray tiles (16x16 SW) and 64x64 spread
-  blocks only where points need rays or wide filters; unsampled tiles keep `direct_maps` output.
-  Extensions sample the atlas via `erender.pass_resource(pass, slot, .Shadow_Atlas)` (declared in
-  the node's uses) + `shadow_maps.slang` (`sun_shadow_seen` returns -1 without levels).
+- **Sun.** Shading samples the atlas at the receiver with its final normal, including the
+  sun-facing side of a transmitting leaf. A contact shadow adds five full-resolution depth
+  samples over at most 24 pixels or 0.25 m. The atlas needs no intermediate light targets.
+  Extensions declare `.Shadow_Atlas` and bind it with `erender.pass_resource`.
+- **Grid.** World cells list reaching shadowed lights (alias table past `DIRECT_FEW`) and
+  [shadowless lights](#lists-of-a-cell). The GPU rebuilds them when lights change.
+  Shadowless lights use full material shading per pixel, with the same list on both sides.
+- **Shadow rays.** Local shadow casters, extension lights and sun receivers outside atlas
+  coverage (orthographic or nested views) require sampled points. With `detail_rays`, thin
+  sheets also trace through intervening leaves. The grid bounds the work per point by
+  `direct_samples`, independent of the number of lights.
+- **Receivers.** A point covers 2x2 pixels at half resolution, otherwise one pixel. Each
+  uses the geometric normal from visibility and depth plus constant row reflectance and
+  transmission, without material programs or texture lookups. Hardware traces inline in
+  `direct_samples`. Software shares blockers from `direct_rays` across 2x2 points.
+  Extension lights trace both segments.
+- **Reconstruction.** Deterministic sampling distributes weighted lights over a 3x3
+  pattern. `direct_points` filters visibility within that footprint. Each pixel applies
+  its own reflectance to the gathered estimate. A movement flag in alpha travels with
+  the points for temporal rejection.
 
 ## The shadow atlas
 
@@ -175,7 +162,7 @@ frame from camera + sun + this frame's depth (zero temporal state):
   and grows lists. Closed meshes (`MESH_FLAG_CLOSED`) without a mask draw only faces toward the
   sun (the first face a light line meets, so the depth is unchanged); open or tested ones draw
   both.
-- **Reading (`shadow_map_seen`):** `SHADOW_TAPS` spiral taps rotated by screen pattern over world
+- **Reading (`sun_level_seen`).** Use 4 to 12 spiral taps rotated by screen pattern over a world
   disc (`sun_radius * SHADOW_SUN_SOFT`, clamped `SHADOW_SOFT_MIN..MAX` texels, normal + slope
   offset, no blocker search). Read `Shadow_Stats` through `engine.status` with `detail:true`
   to include `shadow_maps`.

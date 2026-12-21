@@ -22,6 +22,32 @@ Lens_Params :: struct {
 #assert(offset_of(Lens_Params,optics)==80)
 #assert(offset_of(Lens_Params,level)==96)
 
+Exposure_State :: struct {
+    ev100:f32,
+    exposure:f32,
+    source:u32,
+    generation:u32,
+    target:f32,
+}
+#assert(size_of(Exposure_State)==20)
+#assert(offset_of(Exposure_State,ev100)==0)
+#assert(offset_of(Exposure_State,exposure)==4)
+#assert(offset_of(Exposure_State,source)==8)
+#assert(offset_of(Exposure_State,generation)==12)
+#assert(offset_of(Exposure_State,target)==16)
+
+Params_Block :: struct {
+    outline:[4]f32,
+    bounds:[4]f32,
+    wide:[4]f32,
+    post:[2][4]f32,
+}
+#assert(size_of(Params_Block)==80)
+#assert(offset_of(Params_Block,outline)==0)
+#assert(offset_of(Params_Block,bounds)==16)
+#assert(offset_of(Params_Block,wide)==32)
+#assert(offset_of(Params_Block,post)==48)
+
 // lens_bloom_down.comp.slang
 lens_bloom_down_params :: proc(pass:^mirai_render.Pass,params:Lens_Params) -> bool {
     params:=params
@@ -90,6 +116,17 @@ lens_final_params :: proc(pass:^mirai_render.Pass,params:Lens_Params) -> bool {
 SLOT_LENS_FINAL_IMAGE :: 0 // Texture2D
 SLOT_LENS_FINAL_RESULT :: 1 // RWTexture2D
 SLOT_LENS_FINAL_BLOOM :: 2 // Texture2D
+
+// lens_finish.frag.slang
+lens_finish_params :: proc(pass:^mirai_render.Pass,params:Params_Block) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_LENS_FINISH_IMAGE :: 0 // Texture2D
+SLOT_LENS_FINISH_HIGHLIGHT_MASK :: 1 // Texture2D
+SLOT_LENS_FINISH_EXPOSURE :: 3 // StructuredBuffer
+lens_finish_upload_exposure :: proc(pass:^mirai_render.Pass,rows:[]Exposure_State) -> bool {return mirai_render.pass_upload(pass,SLOT_LENS_FINISH_EXPOSURE,raw_data(rows),len(rows)*size_of(Exposure_State))}
+SLOT_LENS_FINISH_BLOOM :: 4 // Texture2D
 
 // lens_motion_blur.comp.slang
 lens_motion_blur_params :: proc(pass:^mirai_render.Pass,params:Lens_Params) -> bool {

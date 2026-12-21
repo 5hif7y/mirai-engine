@@ -1,10 +1,9 @@
 package editor
 
-import "core:slice"
 import "mirai:core"
 import ecamera "mirai:engine/camera"
 import "mirai:host"
-import "mirai:rhi"
+import gpu "mirai:render"
 
 // The camera and opaque depth at the resolution of the audit image.
 Audit_View :: struct {
@@ -33,8 +32,8 @@ audit_depth :: proc(out:Audit_View,source:[]f32,width,height:int) {
     }
 }
 
-// Between the game capture and the next frame. Equal-sized split views
-// share a target, so only its last writer still has its own depth.
+// Equal-sized views share hardware Z even if the last one also copied
+// it for glass or portals. Only the last writer has reliable depth.
 audit_views :: proc(app:^host.App,w:core.World_Ref,width,height:int) -> (views:[]Audit_View,ok:bool) {
     if app==nil || app.renderer==nil || width<=0 || height<=0 {return}
     r:=app.renderer
@@ -51,7 +50,7 @@ audit_views :: proc(app:^host.App,w:core.World_Ref,width,height:int) -> (views:[
             if app.views[i].disabled {continue}
             t=&r.views[i].targets
             for j in i+1..<r.view_count {
-                if !app.views[j].disabled && t.linear_depth==r.views[j].targets.linear_depth {continue each}
+                if !app.views[j].disabled && t.depth==r.views[j].targets.depth {continue each}
             }
             if local==nil || i>=len(local.items) {return}
             grid.view=local.items[i]
@@ -60,11 +59,11 @@ audit_views :: proc(app:^host.App,w:core.World_Ref,width,height:int) -> (views:[
         }
         grid.view.size={f32(grid.width),f32(grid.height)}
         grid.depth,err=make([]f32,grid.width*grid.height,context.temp_allocator)
-        if err!=nil || t.linear_depth==0 {return}
-        source,memory:=make([]f32,int(t.width)*int(t.height),app.allocator)
+        if err!=nil || t.opaque_depth==0 {return}
+        source,memory:=make([]f32,int(t.full_width)*int(t.full_height),app.allocator)
         if memory!=nil {return}
         defer delete(source,app.allocator)
-        if !rhi.texture_read(app.device,t.linear_depth,slice.to_bytes(source)) {return}
+        if !gpu.opaque_depth_read(app.device,t,source) {return}
         audit_depth(grid,source,int(t.width),int(t.height))
         list[count]=grid
         count+=1

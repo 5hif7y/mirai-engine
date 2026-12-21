@@ -108,7 +108,30 @@ float4 pixel_reflectance(int2 p, float4 albedo, bool stored) {
 // 0, and what a unit of linear depth moves a point along it (not a unit vector).
 float3 view_origin(float2 uv) { return frame.eye_origin.xyz + frame.eye_du.xyz * uv.x + frame.eye_dv.xyz * uv.y; }
 float3 view_ray(float2 uv) { return frame.ray_origin.xyz + frame.ray_du.xyz * uv.x + frame.ray_dv.xyz * uv.y; }
-// A point of the view itself from its linear depth (G-buffer R32F), and the
+// Opaque_Depth is reversed hardware Z. In a masked opening the copy holds
+// the negative Z of the nested camera, whose projection is the same.
+// For perspective and orthographic cameras z = (P23 - d P22) / (P33 - d P32).
+// Only an oblique custom projection also needs the position on the screen.
+float opaque_depth_linear(float raw, int2 p) {
+    if (raw == 0.0) return 0.0;
+    float z = abs(raw);
+    float distance;
+    if (frame.proj[2][0] != 0.0 || frame.proj[2][1] != 0.0) {
+        float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
+        float4 eye = mul(frame.inv_view_proj, float4(uv * float2(2, -2) + float2(-1, 1), z, 1));
+        distance = dot(eye.xyz, frame.camera_forward.xyz) / eye.w;
+    } else {
+        distance = (frame.proj[2][3] - z * frame.proj[3][3]) / (frame.proj[2][2] - z * frame.proj[3][2]);
+    }
+    return raw < 0.0 ? -distance : distance;
+}
+float opaque_depth_at(Texture2D<float4> source, int2 p) {
+    return opaque_depth_linear(source.Load(int3(p, 0)).r, p);
+}
+float opaque_depth_uv(Texture2D<float4> source, float2 uv) {
+    return opaque_depth_at(source, clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1));
+}
+// A point of the view itself from its linear depth, and the
 // direction the eye sees it in. For a pixel that may be of a nested view, pixel_at.
 float3 position_from_depth(float2 uv, float linear_depth) { return view_origin(uv) + view_ray(uv) * linear_depth; }
 float3 view_direction(float2 uv) { return normalize(view_ray(uv)); }
@@ -663,14 +686,14 @@ static uint2 program_parameters_of = uint2(INVALID, INVALID);
 #endif
 // The parameters the program of a row reads at a point of an instance: those
 // of the row, or the instance's own of it.
-void material_parameters(uint row, uint block, out float4 parameters[16]) {
+void material_parameters(uint row, uint block, out float4 parameters[16], uint given = INVALID) {
 #ifdef PROGRAM_PARAMETERS_HELD
     if (all(program_parameters_of == uint2(row, block))) {
         parameters = program_parameters;
         return;
     }
 #endif
-    uint at = material_given(block, row);
+    uint at = given != INVALID ? given : material_given(block, row);
     if (at == 0u) parameters = materials[row].custom_params;
     else parameters = material_words<float4[16], PROGRAM_PARAMETER_BYTES / 4>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
 }
@@ -726,7 +749,8 @@ void texture_feedback(uint texture_index, float level) {
         if (first != entry) continue;
         uint least = WaveActiveMin(code);
         uint at = TEXTURE_FEEDBACK_FIRST + entry;
-        if (WaveIsFirstLane() && least < texture_feedback_words[at]) InterlockedMin(texture_feedback_words[at], least);
+        // Other waves and concurrent material dispatches can update this same entry.
+        if (WaveIsFirstLane()) InterlockedMin(texture_feedback_words[at], least);
         return;
     }
 #endif
@@ -769,7 +793,7 @@ void material_texel_feedback(uint texture_index, float2 dx, float2 dy, float lod
 // Rasterized surfaces (MATERIAL_RASTER, fragment shaders only) filter with the
 // screen-space derivatives of uv, and `lod` is a bias.
 float4 material_texel(uint texture_index, float2 uv, float lod) {
-#ifdef MATERIAL_RASTER
+#if defined(MATERIAL_RASTER) && !defined(MIRAI_INDEPENDENT_PIXELS)
     material_texel_feedback(texture_index, ddx(uv), ddy(uv), lod);
     return material_textures[mirai_nonuniform(texture_index)].SampleBias(material_sampler, uv, lod);
 #else
@@ -1018,10 +1042,10 @@ void material_layers_settle(inout Material_Layers l) {
     l.diffuse_transmission = 0.0;
 }
 // Whether a material reads the tangent of its surface: by its normal map, the
-// normal map of its coat, an anisotropic lobe or a program.
+// normal map of its coat, or an anisotropic lobe. Programs declare their own reads.
 bool material_tangents(Material m) {
     uint layers = material_layers_allowed(m.layers);
-    return m.program_id != 0u || material_has(m.textures[MATERIAL_MAP_NORMAL]) || (layers & MATERIAL_LAYER_ANISOTROPY) != 0u
+    return material_has(m.textures[MATERIAL_MAP_NORMAL]) || (layers & MATERIAL_LAYER_ANISOTROPY) != 0u
         || ((layers & MATERIAL_LAYER_COAT) != 0u && material_has(m.textures[MATERIAL_MAP_COAT_NORMAL]));
 }
 // The layers a material holds at a point (MATERIAL_LAYER_* of its row): the
@@ -1330,7 +1354,7 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
 }
 // The program of a material at a point; false without one, or in a stage that
 // runs none (it includes the empty surface_programs.slang).
-bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal) {
+bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal, uint given = INVALID) {
     values = (Material_Sample)0;
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
 #ifndef MATERIAL_GRADIENTS
@@ -1339,7 +1363,7 @@ bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
     float4 parameters[16];
-    material_parameters(m.row, ctx.material_values, parameters);
+    material_parameters(m.row, ctx.material_values, parameters, given);
     if (!mirai_evaluate_program(m.program_id, parameters, ctx, result)) return false;
     material_program_apply(m, result, tint, added_emission, values, normal);
     return true;
@@ -1383,12 +1407,12 @@ Material_Sample material_sample_finish(Material_Sample values, Material m, Mirai
     values.emission_relative = m.emission_mode == EMISSION_RELATIVE;
     return values;
 }
-Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal) {
+Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal, uint given = INVALID) {
     Material_Sample values;
 #if defined(MATERIAL_GRADIENTS) && defined(MIRAI_HAS_SURFACE_PROGRAM)
     // Program depth already selected this program, even for the triangles helpers
     // borrow. Only mirai_surface_standard needs the rest of the row's maps.
-    material_program(m, ctx, tint, added_emission, values, normal);
+    material_program(m, ctx, tint, added_emission, values, normal, given);
 #else
     if (!material_program(m, ctx, tint, added_emission, values, normal)) values = material_evaluate(m, ctx, tint, added_emission);
 #endif
@@ -2115,6 +2139,24 @@ float probe_volume_beyond(float3 position) {
     float3 from_center = half - abs(position - probe_center(first)) / spacing - 1.5;
     float3 left = select(half >= 1.5 + 2.0 * band, from_center, inside);
     return saturate(1.0 - min(left.x, min(left.y, left.z)) / band);
+}
+
+// Whether a box of what changed since the frame before (frame.moved) reaches
+// into the cone from o along `axis` (unit), `far` metres long and `spread`
+// wider over each metre: what any shadow ray inside it may have met of it, at
+// one test a box for all of them (occluder_changed).
+bool occluder_changed_in_cone(float3 o, float3 axis, float far, float spread) {
+    uint count = frame.moved.x;
+    for (uint i = 0u; i < count; i++) {
+        float3 low = frame.moved_boxes[2u * i].xyz;
+        float3 high = frame.moved_boxes[2u * i + 1u].xyz;
+        float3 to = 0.5 * (low + high) - o;
+        float t = clamp(dot(to, axis), 0.0, far);
+        float3 off = to - axis * t;
+        float room = 0.5 * length(high - low) + spread * t;
+        if (dot(off, off) <= room * room) return true;
+    }
+    return false;
 }
 
 #endif

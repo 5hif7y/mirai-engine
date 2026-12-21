@@ -80,7 +80,7 @@ bool glass_lit_at(int2 p, out float depth) {
     return depth > 0.0 && (gbuffer_bits_unpack(layer_normal.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) == 0u;
 }
 // What a point holds its light over, as the opaque points do theirs
-// (filter_light of direct_filter.comp), and what it lets through diffusely.
+// (vis_direct in vis_light.slang), and what it lets through diffusely.
 float3 glass_point_reflectance(Shading s) { return max(s.diffuse + specular_albedo(s) + s.transmit, float3(0.02)); }
 
 // The light of the probe volume at a point (glass_points.comp) for the pixels
@@ -132,7 +132,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
     float top = params.medium_top;
     float start = stretch * from;
     bool opaque = !(to > 0.0);
-    float raw = opaque ? g_depth.Load(int3(p, 0)).r : 0.0;
+    float raw = opaque ? opaque_depth_at(g_depth, p) : 0.0;
     bool empty = opaque && depth_empty(raw);
     if (opaque) to = empty ? frame.camera_forward.w : depth_distance(raw);
     float far = to * stretch;
@@ -182,7 +182,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
 static const float SCATTER_SPREAD = 0.6;
 
 float opaque_depth(float2 uv) {
-    float depth = g_depth.SampleLevel(point_sampler, screen_uv(uv), 0.0).r;
+    float depth = opaque_depth_uv(g_depth, uv);
     return depth_empty(depth) ? frame.camera_forward.w : depth_distance(depth);
 }
 
@@ -231,7 +231,7 @@ float4 refracted_sample(float2 uv, float depth, uint sheet, float3 exit, float3 
         int2 side = int2(i & 1, i >> 1);
         int2 p = clamp(base + side, int2(0), int2(frame.resolution) - 1);
         int3 tap = int3(p, 0);
-        float raw = g_depth.Load(tap).r;
+        float raw = opaque_depth_at(g_depth, p);
         float behind = depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
         if (sheet != 0u) {
             // Each tap has its own surface depth, including on steep slopes.

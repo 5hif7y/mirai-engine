@@ -10,11 +10,15 @@
 // surface the spread is that of the interpolated normal of the triangle,
 // without its map.
 float specular_antialiasing(float3 n, float roughness) {
+#ifdef MIRAI_INDEPENDENT_PIXELS
+    float3 dx = material_normal_gradients[0], dy = material_normal_gradients[1];
+#else
     float3 dx = ddx(n);
     float3 dy = ddy(n);
 #ifdef MATERIAL_GRADIENTS
     if (!material_steady.x) dx = material_normal_gradients[0];
     if (!material_steady.y) dy = material_normal_gradients[1];
+#endif
 #endif
     return roughness_widened(roughness, 0.25 * (dot(dx, dx) + dot(dy, dy)));
 }

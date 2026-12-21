@@ -4,7 +4,7 @@
 // The subsurface of the opaque scene (OpenPBR subsurface), separable in
 // screen space (Jimenez et al. 2015, "Separable Subsurface Scattering"): the
 // light a white Lambert reflector takes at each pixel with a subsurface
-// (composite.comp), spread across the view (params.vertical 0) and then down
+// (vis_lighting.slang), spread across the view (params.vertical 0) and then down
 // it (1) by a Gaussian per channel as wide as the radius of that channel at
 // the pixel, which the second dispatch adds to the image by the weight of the
 // subsurface, the diffuse reflectance of the pixel and what its layers leave
@@ -80,7 +80,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         spread_out[p] = float4(spread, center.a);
         return;
     }
-    float depth = g_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(g_depth, p);
     Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
     Shading s = gbuffer_shading(gbuffer_read(p), pixel);
     float3 reflected = l.subsurface * s.diffuse * subsurface_kept(s) * spread;

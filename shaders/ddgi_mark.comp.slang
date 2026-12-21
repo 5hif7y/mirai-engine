@@ -10,10 +10,9 @@
 
 struct Params_Block { uint frame_number; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-#define GBUFFER_NORMAL SLOT_PASS0
-#include "gbuffer.slang"
 #include "pixel.slang"
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+#include "vis_geometry.slang"
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -21,11 +20,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint turn = hash_u32(frame.frame_index) & 63u;
     int2 p = int2(dispatch_id.xy) * 8 + int2(int(turn & 7u), int(turn >> 3u));
     if (any(p >= int2(frame.resolution))) return;
-    float depth = g_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(g_depth, p);
     if (depth_empty(depth)) return;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(p, uv, depth);
-    float3 n = gbuffer_normal(p);
+    uint row;
+    float3 n = vis_geometry_normal(p, depth, pixel, row);
     uint first = probe_first(pixel.position);
     uint cascade = probe_surrounding(first, pixel.position);
     if (cascade == first + probe_cascades()) return;

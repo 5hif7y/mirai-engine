@@ -126,8 +126,8 @@ project :: proc(p: Vec3, fov: f32) -> Vec2 {
 }
 
 @(private = "file")
-draw :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, frames := 2) {
-	for _ in 0 ..< frames {testing.expect(t, renderer_frame(f.renderer, {camera = camera}), f.renderer.error)}
+draw :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, frames := 2, mode := Debug_View.None) {
+	for _ in 0 ..< frames {testing.expect(t, renderer_frame(f.renderer, {camera = camera, inspection = {mode = mode}}), f.renderer.error)}
 }
 
 // The muzzle is where the projection of 55 degrees puts it, VIEWMODEL_SCALE
@@ -145,7 +145,8 @@ the_viewmodel_is_drawn_nearer_with_its_own_field_of_view :: proc(t: ^testing.T) 
 	if !testing.expectf(t, seen.marks > 0, "the mark is drawn") {return}
 	own, world := project(MARK, VIEWMODEL_FOV), project(MARK, math.to_radians(f32(70)))
 	testing.expectf(t, abs(seen.mark.x - own.x) < 0.75 && abs(seen.mark.y - own.y) < 0.75, "the mark is at %v, the projection of 55 degrees puts it at %v (that of the world: %v)", seen.mark, own, world)
-	depths := read_target(t, &f, r.targets.linear_depth, f32, 1)
+	depths := read_target(t, &f, r.targets.opaque_depth, f32, 1)
+	opaque_depth_decode(&r.targets, depths)
 	drawn := VIEWMODEL_SCALE * (-MARK.z - 0.005)
 	testing.expectf(t, abs(depths[seen.at] - drawn) < 0.02 * drawn, "the mark is drawn %v from the eye: %v", drawn, depths[seen.at])
 	other := FIRST_PERSON
@@ -258,11 +259,11 @@ the_motion_of_the_viewmodel_is_where_it_was_drawn :: proc(t: ^testing.T) {
 		return Vec2{f32(motion[at * 2]), f32(motion[at * 2 + 1])} * Vec2{WIDTH, HEIGHT}
 	}
 	place(r, &s, 0, {})
-	draw(t, &f, turned(0))
+	draw(t, &f, turned(0), mode = .Motion)
 	before := weapon_seen(t, &f)
 	YAW :: f32(0.05)
 	place(r, &s, YAW, {})
-	draw(t, &f, turned(YAW), 1)
+	draw(t, &f, turned(YAW), 1, mode = .Motion)
 	still := weapon_seen(t, &f)
 	held_motion := motion_at(t, &f, still.at)
 	floor_motion := motion_at(t, &f, (HEIGHT - 4) * WIDTH + WIDTH / 2)
@@ -270,7 +271,7 @@ the_motion_of_the_viewmodel_is_where_it_was_drawn :: proc(t: ^testing.T) {
 		"the mark stays at %v as the camera turns with it (%v), its motion %v", still.mark, before.mark, held_motion)
 	testing.expectf(t, abs(floor_motion.x) > 2, "the floor moves on the view: %v", floor_motion)
 	place(r, &s, YAW, {0.03, 0.02, 0})
-	draw(t, &f, turned(YAW), 1)
+	draw(t, &f, turned(YAW), 1, mode = .Motion)
 	moved := weapon_seen(t, &f)
 	given := motion_at(t, &f, moved.at)
 	testing.expectf(t, abs(given.x - (still.mark.x - moved.mark.x)) < 0.75 && abs(given.y - (still.mark.y - moved.mark.y)) < 0.75, "the motion of the mark is %v pixels, it moved %v", given, still.mark - moved.mark)
@@ -302,7 +303,8 @@ overlays_blends_and_glass_of_the_viewmodel_are_drawn :: proc(t: ^testing.T) {
 		scene_given(r, instances, nil, SUN, {})
 		draw(t, f, FIRST_PERSON, 3)
 		display := read_target(t, f, r.targets.display, f16, 4)
-		depths := read_target(t, f, r.targets.linear_depth, f32, 1)
+		depths := read_target(t, f, r.targets.opaque_depth, f32, 1)
+		opaque_depth_decode(&r.targets, depths)
 		count := 0
 		// The weapon, drawn within 0.3 m of the eye, but around the pane.
 		for i in 0 ..< WIDTH * HEIGHT {
@@ -443,11 +445,11 @@ the_motion_of_the_viewmodel_stays_through_a_new_origin_and_a_cut :: proc(t: ^tes
 	r := f.renderer
 	s := viewmodel_scene(r)
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})
-	draw(t, &f, FIRST_PERSON, 3)
+	draw(t, &f, FIRST_PERSON, 3, mode = .Motion)
 	seen := weapon_seen(t, &f)
 	if !testing.expectf(t, seen.marks > 0, "the mark is drawn") {return}
 	renderer_origin_set(r, r.origin + {512, 0, 0})
-	draw(t, &f, FIRST_PERSON, 1)
+	draw(t, &f, FIRST_PERSON, 1, mode = .Motion)
 	rebased := motion_at(t, &f, seen.at)
 	testing.expectf(t, abs(rebased.x) < 0.25 && abs(rebased.y) < 0.25, "a new origin leaves the weapon still: its motion %v", rebased)
 	away := FIRST_PERSON
@@ -455,7 +457,7 @@ the_motion_of_the_viewmodel_stays_through_a_new_origin_and_a_cut :: proc(t: ^tes
 	moved := []^Instance_Desc{&s.floor, &s.bar, &s.mark}
 	for inst in moved {inst.transform[0, 3] += 40}
 	scene_given(r, {s.floor, s.bar, s.mark}, nil, SUN, {})
-	testing.expect(t, renderer_frame(r, {camera = away, camera_cut = true}), r.error)
+	testing.expect(t, renderer_frame(r, {camera = away, camera_cut = true, inspection = {mode = .Motion}}), r.error)
 	cut := motion_at(t, &f, weapon_seen(t, &f).at)
 	testing.expectf(t, abs(cut.x) < 0.25 && abs(cut.y) < 0.25, "a cut leaves the weapon still: its motion %v", cut)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
@@ -487,7 +489,8 @@ the_viewmodel_is_of_the_view_of_the_window_and_one_of_no_field_of_view_is_where_
 	plain := weapon_seen(t, &f)
 	world := project(MARK, math.to_radians(f32(70)))
 	testing.expectf(t, plain.marks > 0 && abs(plain.mark.x - world.x) < 0.75 && abs(plain.mark.y - world.y) < 0.75, "of 0 degrees the mark is at %v, where it is at %v", plain.mark, world)
-	depths := read_target(t, &f, r.targets.linear_depth, f32, 1)
+	depths := read_target(t, &f, r.targets.opaque_depth, f32, 1)
+	opaque_depth_decode(&r.targets, depths)
 	testing.expectf(t, abs(depths[plain.at] - (-MARK.z - 0.005)) < 0.02, "and as far: %v", depths[plain.at])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

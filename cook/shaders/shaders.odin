@@ -35,7 +35,7 @@ import "mirai:store"
 // Names what the generator produces from a given source and compiler. It is
 // part of every fingerprint: raise it when the outputs change for a reason the
 // fingerprints do not see (another flag is already seen, as are the tools).
-GENERATOR_CONTRACT :: "mirai-shaders/11"
+GENERATOR_CONTRACT :: "mirai-shaders/12"
 
 // The folders of the engine every stage includes, under its root: the shaders
 // of the renderer and those engine/render gives the plugins that extend it.
@@ -74,9 +74,20 @@ SLANG_FLAGS :: []string{
 // --strip-debug: numeric names avoid Metal keywords such as the DDGI resource
 // ray_data. -O0 leaves Slang only these.
 @(private)
-SLANG_OPTIMIZATION :: []string{
+SLANG_BEGIN :: []string{
     "-O0","-Xspirv-opt...",
     "--wrap-opkill","--eliminate-dead-branches",
+}
+// The two visibility stages specialize a whole surface program. Inlining
+// there lets constant propagation discard unused vertex inputs and lobes
+// before either driver sees the stage. Keep the large ray stages out of it.
+@(private)
+SLANG_SPECIALIZE :: []string{
+    "--merge-return","--inline-entry-points-exhaustive","--eliminate-dead-functions",
+    "--ccp","--eliminate-dead-branches",
+}
+@(private)
+SLANG_OPTIMIZATION :: []string{
     "--eliminate-dead-functions","--eliminate-dead-code-aggressive","--private-to-local",
     "--eliminate-local-single-block","--eliminate-local-single-store","--eliminate-dead-code-aggressive",
     "--scalar-replacement=0","--convert-local-access-chains","--eliminate-local-single-block",
@@ -254,8 +265,6 @@ Generation :: struct {
     programs:     []abi.Program, // of the catalog
     interface:    u64, // what every stage of it binds and lays out against besides its own constants and program (job_abi)
     vfx:          []Vfx_Program_Uses, // the Vfx programs and their passes
-    surface:      []string, // the Surface programs: a stage marked `//! per surface program <uses>` is compiled for each built for one of those uses
-    surface_uses: []abi.Program_Uses, // by surface: what each is built for
     unlayered:    bool, // no Surface program is compiled with its LAYERS_VARIANT stages (Options.unlayered)
     deferred:     abi.Deferred_Stages, // Options.deferred of a generation of a project
     vertex:       []string, // those of them with a function vertex: a stage marked `//! per vertex program` is compiled once for each
@@ -279,6 +288,7 @@ Job :: struct {
     active:   bool, // a stage of the engine or of an extension that is not idle: Options.active_output waits for it
     defines:  []string, // of its variant, then each of its constants as the constant of native.slang it reads
     constants:[]string, // the names of its constants, by id
+    specialize:bool,
     includes: []string, // those of the generation, or before them a folder with the extensions.slang of the stage
     bases:    []Base,
     out,staging:string,
@@ -615,6 +625,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     if job.error!="" {return}
     configuration:=make([dynamic]u8,context.temp_allocator)
     append(&configuration,..g.configuration)
+    if job.specialize {append(&configuration,..transmute([]u8)strings.join(SLANG_SPECIALIZE," ",context.temp_allocator))}
     append(&configuration,..transmute([]u8)strings.join(job.defines,"\n",context.temp_allocator))
     digest:=fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources)
     backends:=job.backends
@@ -688,7 +699,10 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         append(&command,..SLANG_FLAGS)
         switch {
         case reflected_only(job.backends): append(&command,..SLANG_REFLECTION)
-        case: append(&command,..SLANG_OPTIMIZATION)
+        case:
+            append(&command,..SLANG_BEGIN)
+            if job.specialize {append(&command,..SLANG_SPECIALIZE)}
+            append(&command,..SLANG_OPTIMIZATION)
         }
         append(&command,SLANG_DIAGNOSTICS_FLAG)
         append(&command,"-stage",stage)
@@ -924,6 +938,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         // A stage of a Surface program is compiled for those built for one of the uses its variant serves.
         Of :: struct {name,folder:string,uses:abi.Program_Uses,vfx:Vfx_Uses}
         per_surface,surface_only,surface_problem:=surface_stage_marked(text)
+        specialize:=per_surface && strings.contains(text,"//! specialize")
         per_vertex:=strings.contains(text,"//! per vertex program")
         per_sky:=strings.contains(text,"//! per sky program")
         only:=strings.contains(text,VERTEX_ONLY) || per_sky || surface_only
@@ -931,7 +946,14 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         if collected!=.Programs && !only {append(&programs,Of{})}
         if collected!=.Plain {
             if strings.contains(text,"//! per vfx program") {for program in g.vfx {append(&programs,Of{name=program.name,folder=VFX_FOLDER,vfx=program.uses})}}
-            if per_surface {for name,i in g.surface {append(&programs,Of{name=name,folder=SURFACE_FOLDER,uses=g.surface_uses[i]})}}
+            if per_surface {
+                // Lanes drawn from a list of pixels do not form screen quads.
+                independent:=strings.contains(text,"#define MIRAI_INDEPENDENT_PIXELS")
+                for p in g.programs {
+                    if p.domain!=.Surface || independent && p.derivatives {continue}
+                    append(&programs,Of{name=p.name,folder=SURFACE_FOLDER,uses=p.uses})
+                }
+            }
             if per_vertex {for name in g.vertex {append(&programs,Of{name=name,folder=SURFACE_FOLDER})}}
             if per_sky {for name in g.sky {append(&programs,Of{name=name,folder=SKY_FOLDER})}}
         }
@@ -977,6 +999,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
                 includes=own[:]
             }
             job:=Job{source=source,name=name,stage=itself,program=program.name,defines=variant.defines,constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
+            job.specialize=specialize
             if rays {job.backends-={.Metal}}
             if rays {job.deferred+={.Software_Rays}}
             job.deferred&=g.deferred
@@ -1497,7 +1520,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     append(&bases,Base{"engine",g.root})
     g.includes,g.bases=includes,bases[:]
     g.programs=catalog.programs
-    g.catalog,g.vfx,g.surface,g.surface_uses,g.vertex,g.sky=catalog.fingerprint,catalog.vfx,catalog.surface,catalog.surface_uses,catalog.vertex,catalog.sky
+    g.catalog,g.vfx,g.vertex,g.sky=catalog.fingerprint,catalog.vfx,catalog.vertex,catalog.sky
     // A program that writes layers gives them to every material that draws it (render.gpu_material_values).
     g.unlayered=options.unlayered
     if g.project!="" {g.deferred=options.deferred}
@@ -1509,7 +1532,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         sha_begin(&hash)
         // The schema and the shared constants are includes of the stages, which take what they name of them.
         for text in ([]string{GENERATOR_CONTRACT,g.version,g.metal_tools,abi_text()}) {sha_text(&hash,text);sha_text(&hash,"\n")}
-        for flags in ([][]string{SLANG_FLAGS,SLANG_OPTIMIZATION,SPIRV_FLAGS,VALIDATE_FLAGS,METAL_FLAGS}) {sha_text(&hash,strings.join(flags," ",context.temp_allocator));sha_text(&hash,"\n")}
+        for flags in ([][]string{SLANG_FLAGS,SLANG_BEGIN,SLANG_OPTIMIZATION,SPIRV_FLAGS,VALIDATE_FLAGS,METAL_FLAGS}) {sha_text(&hash,strings.join(flags," ",context.temp_allocator));sha_text(&hash,"\n")}
         g.configuration=transmute([]u8)sha_hex(&hash,scratch)
     }
     g.tests_folder=path_join(g.root,"shaders/tests",allocator=scratch)

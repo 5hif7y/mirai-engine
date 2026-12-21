@@ -60,16 +60,15 @@ Decal_Seen :: struct {
 @(private = "file")
 decal_seen :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, world: Vec3) -> (seen: Decal_Seen) {
 	r := f.renderer
+	fixture_reads(r, {.Albedo, .Normal})
 	for _ in 0 ..< 2 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
 	rhi.device_wait_idle(f.device)
 	p := decal_pixel(r, camera, world)
 	at := p.y * int(r.targets.width) + p.x
 	bytes := make([]u8, int(r.targets.width * r.targets.height) * 4, context.temp_allocator)
-	halves := make([]f16, int(r.targets.width * r.targets.height) * 4, context.temp_allocator)
-	testing.expect(t, golden_read_texture(f.device, r.targets.albedo, bytes) && golden_read_texture(f.device, r.targets.normal, mem.slice_data_cast([]u8, halves)), rhi.device_error(f.device))
+	testing.expect(t, golden_read_texture(f.device, r.targets.albedo, bytes), rhi.device_error(f.device))
 	for i in 0 ..< 4 {seen.albedo[i] = int(bytes[at * 4 + i])}
-	normal, roughness, _ := gbuffer_normal_decode({f32(halves[at * 4]), f32(halves[at * 4 + 1]), f32(halves[at * 4 + 2]), f32(halves[at * 4 + 3])})
-	seen.normal = {normal.x, normal.y, normal.z, roughness}
+	seen.normal = read_normal_pixel(t, f, at)
 	return
 }
 

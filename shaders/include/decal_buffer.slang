@@ -10,10 +10,7 @@
 #define MIRAI_DECAL_BUFFER_SLANG
 #include "raster.slang"
 
-[[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> decal_color : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> decal_normal : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-[[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> decal_surface : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
-[[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> decal_emission : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
+#include "decal_textures.slang"
 
 // smooth: the normal of the surface without its normal map, facing the viewer.
 void decal_apply(inout Fragment f, int2 pixel, float3 smooth) {
@@ -31,6 +28,10 @@ void decal_apply(inout Fragment f, int2 pixel, float3 smooth) {
         f.normal = dot(turned, turned) > 1e-12 ? fragment_facing(normalize(turned), f.to_camera) : smooth;
     }
     if (normal.a > 0.0 || surface.a > 0.0) f.values.roughness = specular_antialiasing(f.normal, f.material_roughness);
-    if (emission.a > 0.0) f.values.emission = f.values.emission * (1.0 - emission.a) + emission.rgb;
+    if (emission.a > 0.0) {
+        // Decals arrive in render units. Blend in the receiver's storage units.
+        if (f.values.emission_relative) emission.rgb *= max(frame.exposure, 1e-30);
+        f.values.emission = f.values.emission * (1.0 - emission.a) + emission.rgb;
+    }
 }
 #endif

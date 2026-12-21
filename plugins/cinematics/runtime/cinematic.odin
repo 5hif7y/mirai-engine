@@ -228,7 +228,7 @@ cinematic_advance :: proc(
             continue
         }
         if !asked.active || asked.camera!=shot.camera || asked.seat!=seat {
-            cam.camera_override(audience.camera_requests,e,seat,shot.camera,blend=shot.blend)
+            cam.camera_override(audience.camera_requests,e,seat,shot.camera,blend=shot.blend,cinematic=true)
             if config.block_mask!=0 {input.input_block(audience.seat_requests,e,seat,config.block_mask)}
         } else if config.block_mask!=0 && !input.blocking(audience.seat_state,e) {input.input_block(audience.seat_requests,e,seat,config.block_mask)}
     }

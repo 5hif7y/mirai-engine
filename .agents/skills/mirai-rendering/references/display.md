@@ -29,12 +29,16 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
   `engine/render.ev100_for_gain`), exact frame-to-frame even across light-scale changes (no
   histogram/adaptation). Recommended (or narrow `min_ev100`/`max_ev100`) for night scenes with
   isolated lamp pools.
-- **Auto:** Incident-light metering (`exposure_histogram.comp` pre-TAA) divides non-emissive pixel
-  light by reflectance (so white/dark rooms do not pull to mid-gray). Physical emission counts;
-  relative emission is subtracted. Sky pixels meter a horizontal gray card under sky+sun
-  (`sky_card`, crossing `frame_eye_medium` underwater; skipped in ortho). `exposure_adapt.comp`
-  converges geometric mean (trimmed extremes) clamped to `range` via `Time` (exponential) or
-  `Speed` (`adaptation == 0` is instant).
+- **Auto:** Before TAA, `exposure_histogram.comp` reads scene color and depth. Opaque shading
+  supplies a gray-card correction in scene alpha from reflectance and physical emission.
+  Replacement surfaces with unit alpha meter their displayed luminance. Zero and non-finite
+  values are skipped. Sky pixels meter a horizontal gray card under sky+sun (`sky_card`, crossing
+  `frame_eye_medium` underwater; skipped in ortho and with a backdrop). `exposure_adapt.comp`
+  takes the geometric mean between the 10th and 90th percentiles. No pixel counts more than
+  `EXPOSURE_WHITE` (a white card) over that mean, solved exactly per histogram (`exposure_metered`).
+  Highlights, lamps, glints and physical glows pull at most like a white card. A view
+  of one value meters it as mid-gray. The result is clamped to `range` and converges via `Time`
+  (exponential) or `Speed` (`adaptation == 0` is instant).
 - **Discontinuities & captures:** Cuts, `scene_world`, view-count changes, and scene shader reloads
   snap exposure immediately (`exposure_generation`). Captures wait while
   `renderer_exposure_settling` exceeds `EXPOSURE_SETTLED` (within `CAPTURE_LIGHT_MAX`).
@@ -49,7 +53,19 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
 
 `Material_Info.emission_mode = Relative` (default for unlit and glTF): `emission / frame.exposure`
 in render units (`GBUFFER_EMISSION_RELATIVE`). Value `1` matches a white card before bias; does not
-illuminate GI (`hit_emission` = 0) and is excluded from auto-exposure.
+illuminate GI (`hit_emission` = 0). Opaque shading excludes relative emission from its meter
+correction. A replacement pixel with unit alpha counts its displayed luminance.
+The opaque G-buffer stores relative emission before division by exposure. Its decoder applies
+the previous exposure so adaptation does not quantize the same glow differently every frame.
+Decals arrive in render units and blend in the receiving surface's units.
+
+## Temporal reconstruction
+
+TAA reconstructs a 3x3 Gaussian in one dispatch. At native size the only sample offset is
+the projection jitter. A stationary history sample can reuse the point read for depth when
+its luma already rules out a gap. Fractional reprojection uses the five-tap Catmull-Rom filter.
+The sharpening mask uses half precision. Keep variance, history blending and HDR expansion in
+float because the inverse compression amplifies small errors near saturation.
 
 ## Display transform
 

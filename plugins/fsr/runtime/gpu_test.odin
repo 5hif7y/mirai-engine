@@ -282,7 +282,7 @@ fsr_prepares_coverage_depth_edges_and_motion_at_the_screen_boundary :: proc(t: ^
 		testing.expectf(t, abs(int(center) - 179) <= 2, "70%% composition has reactivity %d", center)
 		depth := make([]f32, WIDTH * HEIGHT, context.temp_allocator)
 		farthest := make([]f16, WIDTH * HEIGHT, context.temp_allocator)
-		if !testing.expect(t, rhi.texture_read(f.device, target.linear_depth, slice.to_bytes(depth))) {return}
+		if !testing.expect(t, gpu.opaque_depth_read(f.device, target, depth)) {return}
 		if !testing.expect(t, rhi.texture_read(f.device, texture(r, FARTHEST_DEPTH), slice.to_bytes(farthest))) {return}
 		found := false
 		for x in w / 2 ..< w - 1 {

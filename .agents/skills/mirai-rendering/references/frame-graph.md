@@ -11,39 +11,61 @@ omit or interleave stages.
    [atmosphere](gi.md#atmosphere) tables (`air`) / per-view sky row + aerial on move.
 2. **cull (phase 0):** `cull.comp`, `cull_clusters.comp`, `cull_bins.comp` (prev transform vs prev
    pyramid, cluster DAG `cut.slang`, frustum, normal cone). Bins clusters (two-sided/tested
-   depth-bucketed nearest-first), activates Surface program resolves and glass dispatches.
+   depth-bucketed nearest-first), records surface program IDs and activates glass dispatches.
 3. **visibility & resolve:** Per-round compute (`raster_lists.slang`, up to `RASTER_ROUNDS`;
    `raster_programs.comp` + indirect `raster_vertices__<Program>.comp` for vertex programs) ->
    indexed indirect `visibility.slang` (tested uses fade + [mask map](materials.md#alpha), no
-   programs) -> `vis_classify.frag` 16-bit program depth -> early-Z equal resolve once/pixel
+   programs). With material readers, `vis_classify.frag` writes 16-bit program depth for
+   early-Z equal resolve once/pixel
    (`gbuffer_build.slang`; read G-buffer strictly via `include/gbuffer.slang`). Reflectance/layers
-   targets follow each camera's opaque instances and batches. Ordinary writers alone use sparse
-   RGBA32 storage. When a coat is the only lit layer and visible materials use at most base
-   color, mask and emission maps, the sparse resolve drops the other map lookups. A map on a
-   slot or instance override counts too. With programmed layers, all draws use one attachment.
+   targets follow each camera's opaque instances and batches. All layer writers use one attachment.
+   Raster extensions clear the visibility ID where they win depth. With no material reader,
+   a separate bin shades just these pixels. Empty depth still belongs to the sky.
    Transmission, subsurface and stylized payloads fit R32 when no visible row needs a coat, fuzz
    or anisotropy and no extension requests layers. Matching views share the target.
    Mask stages that may add nested cameras reserve room for wider layers before the parent
    draws. Ray hits use the whole scene.
+   Raster material exports take 14 bytes per pixel before optional targets. Albedo and metallic use
+   RGBA8 sRGB. R32U packs the octahedral normal in two signed 12-bit coordinates plus a byte
+   of flags. RG8 holds roughness and ambient occlusion, bound together at `SLOT_DETAILS`.
+   RG11B10F stores half the emission so the blue channel covers the finite lighting range
+   through 65504 after decoding. Glass has separate formats and flags.
+   PostProcess requests a packed normal only when its shader retains the normal binding.
+   Shadow change marks need TAA or a temporal resolve reading the reactive mask.
+   Motion (RG16F) and previous positions require TAA, a declared reader or inspection.
+   The main depth is reversed D32. Only a simultaneous depth attachment and sample, a temporal
+   sheet or a nested view can require separate storage for opaque depth.
+   Ordinary opaque views bin visible pixels by program. `vis_shade.comp` reconstructs the
+   triangle, evaluates the material and lights it directly into the scene image. TAA, auto
+   exposure, light lists, glass and GI do not require material attachments. Normal readers after
+   lighting need only the packed normal. Quad derivatives, pending programs, decal coverage and
+   cinematic subsurface pixels use `vis_classify.frag` to select raster exports. The unused
+   signed 12-bit value -2048 marks untouched normals. `vis_bin.comp` routes exported pixels to
+   `vis_import.comp`, which uses the same lighting function in `vis_lighting.slang`. These sparse
+   writes still reserve full-size attachments. Early attribute readers, full material exports,
+   requested instance IDs, resolve counters and nested views can require a full export.
+   Program shaders share the view's lighting constants and pipeline key cache.
 4. **occlusion & extension geometry:** Farthest reversed-Z depth pyramid -> phase 1 retest/raster
-   -> rebuild pyramid (`Stats.cull_dropped` grows lists and caches peaks in `Capacity_Marks`) -> sun
-   atlas (`shadow receivers`/`cull`/`lists`/`raster`, when the plan has `Direct`, so `Simulate` and
-   later stages read this frame's maps via `.Shadow_Atlas`). Runs `Simulate` (1st window view, or
+   -> rebuild pyramid for consumers (`Stats.cull_dropped` grows lists and caches peaks in
+   `Capacity_Marks`) -> sun atlas (`shadow receivers`/`cull`/`lists`/`raster` with `Direct`, so
+   `Simulate` and later stages read this frame's maps via `.Shadow_Atlas`). Direct visibility
+   without shadow receivers or a `.Hiz` reader keeps only the early culling pyramid. Extensions
+   never receive partial depth as a complete previous pyramid. Runs `Simulate` (1st window view, or
    texture view if textures-only), `Gbuffer`, `Mask`, and [nested](views.md#nested-views) G-buffers.
    Pre-resolve [decals](materials.md#decals) (`cluster_draws.comp`, `decal.vert`/`frag`, `Decal`
    stage) apply in resolve (`decals` constant). Post-resolve `rest.comp` writes swaying batch
    displacement (zero hook clears pixel without rebuilding triangle).
-5. **direct:** Light grid, `direct_maps` (over the sun atlas drawn in step 4), SW-only
-   `direct_rays`, `direct_samples`, `direct_points`, `direct_spread`, tile classes
-   (`direct_classify`), `direct_filter` ([direct light](lights.md#direct-light-of-a-view)).
-6. **ddgi:** First window view updates [probe volume](gi.md#probe-volume) by priority (still scenes
-   update only time-reading Surface programs).
-7. **contact:** [Contact occlusion](gi.md#contact-occlusion) screen horizon (+ short rays with
-   `detail_rays`) + probe light.
-8. **composite:** `direct + indirect_compose + emission` (or
-   [inspection](settings.md#inspection-modes))
-   + aerial + background [grid](#reference-grid) + `Lit` (splits behind/front around glass when
-   glass is visible).
+5. **direct:** Build the light grid. Local shadow casters, light hooks and views requiring
+   sun rays use `direct_samples` and `direct_points`, with `direct_rays` for software traversal.
+   Ray scene maintenance follows readers, including explicit `.Ray_Scene` declarations.
+   Opaque [sun lighting](lights.md#direct-light-of-a-view) samples the atlas in visibility shading.
+6. **ddgi:** First window view updates [probe volume](gi.md#probe-volume) by priority.
+7. **gather:** Reconstruct the receiving plane from depth and visibility. Gather probe radiance
+   at the lighting resolution even with [contact occlusion](gi.md#contact-occlusion) off. When
+   enabled, the contact horizon and optional rays attenuate the gathered light.
+8. **composite:** Reconstruct nearby light samples, combine direct and indirect light, emission,
+   air and background, then draw `Lit` (split around glass when visible). The same shader writes
+   requested motion vectors for direct visibility surfaces.
 9. **overlay:** Up to 4 Surface materials/instance over opaque/masked (depth-equal, no write, out
    of BVH/TLAS).
 10. **translucent:** Each glass or lit blend peel clears private reverse Z. Its fragment

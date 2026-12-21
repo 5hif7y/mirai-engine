@@ -89,7 +89,7 @@ Instance_Desc :: struct {
 // A program writing layers requires an attachment. A coat, fuzz or anisotropy
 // uses words beyond the first one of gbuffer_layers_pack.
 Gbuffer_Need :: enum u8 {
-    Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide, Beyond_Coat, Surface_Maps,
+    Reflectance, Layers, Transmission, Subsurface, Program_Layers, Wide,
     Coat_Only, // at least one opaque material can write a coat with no other lit layer
     Decals, Decal_Emission,
 }
@@ -495,6 +495,7 @@ Scene_State :: struct {
 	program_rows:         [POINTS_PROGRAM_CAPACITY]u32, // rows of the table of each Surface program, by id
 	active_opaque_programs: [POINTS_PROGRAM_WORDS]u64, // opaque/masked Surface programs referenced by live non-hidden instances or batches
 	active_gi_programs:     [POINTS_PROGRAM_WORDS]u64, // subset of active_opaque_programs that override diffuse/emissive GI output
+	full_input_programs:    [POINTS_PROGRAM_WORDS]u64, // programs needing the full corner or row inputs
 	active_opaque_count:    u32,
 	active_gi_count:        u32,
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
@@ -553,12 +554,12 @@ Scene_State :: struct {
 	depth_buckets:        rhi.Buffer, // of each phase and tested raster bin, its clusters of each depth bucket, then where they start (cull_bins.comp); then the same of the triangles listed of them (raster_lists.slang)
 	listed_buffer:        rhi.Buffer, // and as the cull listed them, with their bins
 	raster_entries:       rhi.Buffer, // what each keeps between the passes that list its triangles for the raster (abi.RASTER_ENTRY_WORDS)
-	visible_moved:        rhi.Buffer, // of each of an instance of a batch, what the vertex hook moves it by now and in the frame before (cull_bins.comp)
+	visible_moved:        rhi.Buffer, // per-cluster hook values and a bounded stream of world positions
 	raster_vertices:      rhi.Buffer, // the vertices the raster of the visibility target draws of them (raster_vertices.comp)
 	raster_indices:       rhi.Buffer, // the triangles of them it draws, three of those vertices each (raster_triangles.comp)
 	raster_ids:           rhi.Buffer, // and the word the visibility target names each by
 	cluster_candidate_buffer: rhi.Buffer, // the clusters phase 0 found hidden
-	program_draws:        rhi.Buffer, // Gpu_Program_Draw of the resolve of each Surface program, POINTS_PROGRAM_CAPACITY of them
+
 	shadow_groups:        rhi.Buffer, // the groups of slots of the batches the pass by batch of the cull of the maps of the shadows lists for each map
 	shadow_chunks:        rhi.Buffer, // the chunks the instance pass of that cull hands its cluster pass
 	shadow_entries:       rhi.Buffer, // the clusters each map of the shadows draws (shadow_cull.slang)
@@ -764,11 +765,12 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 	}
 	info := m.info
 	layers := asset.material_layers(&info)
-	// A program gives the layers its source writes; the row holds the values
-	// of those it does not.
+	// Only mirai_surface_standard inherits the row's subsurface weight.
+	// A program starting from the default can still supply its own weight.
 	if m.program_id != 0 {
 		for program in renderer_programs(r) {
 			if program.id != m.program_id || program.domain != .Surface {continue}
+			if !program.standard {layers -= {.Subsurface}}
 			layers += program.layers
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
 			if program.reflectance {result.volume.flags |= abi.MATERIAL_PROGRAM_REFLECTANCE}
@@ -1257,6 +1259,7 @@ instance_opaque_program_mask :: proc "contextless" (s: ^Scene_State, index: u32)
 @(private)
 scene_active_programs_update :: proc(s: ^Scene_State) {
 	s.active_opaque_programs = {}
+	s.full_input_programs = {}
 	s.active_gi_programs = {}
 	s.active_opaque_count = 0
 	s.active_gi_count = 0
@@ -1268,6 +1271,8 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 		if int(mesh_id) >= len(s.meshes) {return}
 		mesh := s.meshes[mesh_id]
 		if mesh.slot_count == 0 {return}
+		full := inst.pose_slot != GPU_NONE || mesh.flags & MESH_FLAG_SURFACE != 0 ||
+		        len(instance_block_rows(instance_material_values_block(s, inst.material_values))) > 0
 		palette := instance_slots(s, inst.material_values)
 		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
 			row := instance_row(packed, inst.meta.y, palette)
@@ -1277,6 +1282,10 @@ scene_active_programs_update :: proc(s: ^Scene_State) {
 			pid := values.program_id
 			if pid == 0 || pid >= POINTS_PROGRAM_CAPACITY {continue}
 			if program_bit_set(&s.active_opaque_programs, pid) {s.active_opaque_count += 1}
+			if full || values.textures[.Normal] != GPU_NONE ||
+			   values.textures[.Coat_Normal] != GPU_NONE || .Anisotropy in transmute(asset.Material_Layers)values.layers {
+				program_bit_set(&s.full_input_programs, pid)
+			}
 			held := &s.materials[row]
 			if pid != held.program_id || held.volume.flags & abi.MATERIAL_PROGRAM_GI != 0 {
 				if program_bit_set(&s.active_gi_programs, pid) {s.active_gi_count += 1}
@@ -1368,9 +1377,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 if .Subsurface in lit {a.needs+={.Subsurface}}
                 if lit!={} && values.program_id!=0 && values.program_id<POINTS_PROGRAM_CAPACITY {a.needs+={.Program_Layers}}
                 if lit-{.Diffuse_Transmission,.Subsurface,.Stylized}!={} {a.needs+={.Wide}}
-                if lit-{.Coat}!={} {a.needs+={.Beyond_Coat}}
                 if lit=={.Coat} || values.program_id!=0 && .Coat in lit {a.needs+={.Coat_Only}}
-                if surface_maps(values.textures) {a.needs+={.Surface_Maps}}
             }
         }
         if m != .Opaque || faded {a.tested |= 1 << u32(k)}
@@ -3353,6 +3360,10 @@ instance_tables_room :: proc(r: ^Renderer, preparing: bool) -> bool {
 	                        size_of(u32), "tlas refs", 128, &s.instances_dirty)
 }
 
+// A view shares one round's worth of positions across its cull phases and
+// overflow rounds. Clusters beyond that budget use their original hook values.
+MOVED_POSITION_WORDS :: 3 * CULL_START[.Raster_Vertices]
+
 // Ensures GPU capacity for the current instance/light sets (between frames).
 @(private)
 ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
@@ -3377,9 +3388,6 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	}
 	if s.depth_buckets == 0 {
 		s.depth_buckets = rhi.buffer_create(d, {size = DEPTH_BUCKET_WORDS * size_of(u32), usage = {.Storage}, name = "depth buckets of the tested bins"})
-	}
-	if s.program_draws == 0 {
-		s.program_draws = rhi.buffer_create(d, {size = POINTS_PROGRAM_CAPACITY * size_of(Gpu_Program_Draw), usage = {.Storage, .Indirect}, name = "resolve draws of programs"})
 	}
 	// The region of the pages grows for those that found no room.
 	pages_region_need(r)
@@ -3409,7 +3417,15 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		also: [4]struct {buffer: ^rhi.Buffer, entry: u64, name: string, header: u64}
 		rows :: u64(abi.RASTER_PROGRAM_WORDS * size_of(u32))
 		#partial switch list {
-		case .Visible: also = {{&s.listed_buffer, size_of([4]u32), "visible clusters as listed", 0}, {&s.raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "visible clusters for the raster", 0}, {&s.visible_moved, size_of([2][4]f32), "visible clusters moved by the vertex hook", 0}, {&s.program_entries, size_of(u32), "visible clusters by vertex program", rows}}
+		case .Visible:
+			also = {{&s.listed_buffer, size_of([4]u32), "visible clusters as listed", 0}, {&s.raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "visible clusters for the raster", 0}, {&s.program_entries, size_of(u32), "visible clusters by vertex program", rows}, {}}
+			// Only a project with a batch hook declares this binding.
+			for binding in r.shader_codes[.Cull_Bins_Comp].bindings {
+				if binding.slot == SLOT_PASS3 {
+					also[3] = {&s.visible_moved, abi.MOVED_CLUSTER_WORDS * size_of(u32), "visible batch deformation", u64(MOVED_POSITION_WORDS) * size_of(u32)}
+					break
+				}
+			}
 		case .Shadow_Entries: also[0], also[1] = {&s.shadow_raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "shadow map clusters for the raster", 0}, {&s.shadow_program_entries, size_of(u32), "shadow map clusters by vertex program", rows}
 		case .Raster_Triangles: also[0] = {&s.raster_ids, size_of(u32), "triangles of the visibility raster by name", 0}
 		}
@@ -3445,7 +3461,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && drawn && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.cull_capacity[.Visible] != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && drawn && s.depth_buckets != 0 && s.cluster_candidate_buffer != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3559,10 +3575,10 @@ touched_settle :: proc(s: ^Scene_State) {
 
 // Records uploads of dirty scene data and the hardware TLAS build.
 @(private)
-upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
+upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, trace: bool) -> bool {
 	s := &r.scene
 	zone := render_zone_begin(r, "poses")
-	posed := poses_record(r, cmd, frame)
+	posed := poses_record(r, cmd, frame, trace)
 	base.profile_end(zone)
 	if !posed {return false}
 	// What the frame's transient memory has no room for stays dirty and goes
@@ -3621,10 +3637,11 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 // The trees of the poses that changed, once the extensions wrote their
 // vertices, and the native TLAS over them.
 @(private)
-deformables_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool {
+deformables_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3, trace: bool) -> bool {
 	s := &r.scene
-	if !poses_refit(r, cmd, eyes) {return false}
-	if r.hardware_rt && s.tlas_dirty && s.tlas != 0 {
+	if !poses_refit(r, cmd, eyes, trace) {return false}
+	// Keep the dirty instance list until a frame actually reads it.
+	if trace && r.hardware_rt && s.tlas_dirty && s.tlas != 0 {
 		rhi.cmd_timestamp(cmd, "tlas build")
 		instances, same := tlas_instances_record(r, cmd)
 		refit, built: bool
@@ -3672,7 +3689,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}
-	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.draws, s.draw_clusters, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
+	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.draws, s.draw_clusters, s.depth_buckets, s.cluster_candidate_buffer, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
 	if s.pool_regions[.Vertex].data != nil {base.region_release(&s.pool_regions[.Vertex])} else {delete(s.vertices)}

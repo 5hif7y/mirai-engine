@@ -34,7 +34,9 @@
   preset's `render_scale` (Low 50, Medium 67, High 77, Ultra 100 %). Antialiasing techniques have
   no independent scale.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
-  coarse subsurface, Low also drops the contact occlusion pass.
+  coarse subsurface. Low is the cheapest image that keeps shadow maps: no indirect light, contact
+  occlusion, contact shadows or subsurface, and 1 light sample. No preset changes antialiasing,
+  resolution, dynamic resolution, frame limit or VSync; Low keeps TAA for its Auto scale.
 - **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
   `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
   Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,

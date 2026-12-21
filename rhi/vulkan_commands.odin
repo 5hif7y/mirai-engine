@@ -712,6 +712,12 @@ cmd_draw_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64, draw_co
 	vk_pass_record(c, {kind = .Draw_Indirect, draw = {buffer = buffer, offset = offset, values = {draw_count, stride, 0, 0}}})
 }
 
+// The Vulkan hazard tracker orders accesses to whole storage images even
+// when dispatches own disjoint pixels. Keep those barriers for validation.
+cmd_independent_dispatches :: proc(c: ^Command_List, independent: bool) {
+	assert(!c.in_render_pass)
+}
+
 cmd_dispatch :: proc(c: ^Command_List, x: u32, y: u32 = 1, z: u32 = 1) {
 	assert(!c.in_render_pass, "rhi: dispatch inside a render pass")
 	if x == 0 || y == 0 || z == 0 {return}

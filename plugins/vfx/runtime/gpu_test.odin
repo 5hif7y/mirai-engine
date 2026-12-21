@@ -734,6 +734,7 @@ mesh_particles_of_a_blending_material_cover_by_their_alpha :: proc(t: ^testing.T
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, f.sync.pool.meshes, false)
+	testing.expect(t, r.targets.normal == 0, "blended meshes without surface reads need no normal attachment")
 	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
 	cover := pixel(pixels, w, project(r, camera, {-1.2, 0, 0.5}))
@@ -2662,7 +2663,8 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	mesh_choices(&opaque, f.app.renderer, {f.cube}, {1})
 	emitters := [2]Emitter_Desc{added, opaque}
 	frames_of_one(t, f, emitters[:], 8, FRONT)
-	testing.expect(t, f.sync.pool.meshes && f.sync.pool.sprites, "the opaque mesh goes into the G-buffer and the additive one over it")
+	testing.expect(t, f.sync.pool.meshes && f.sync.pool.sprites, "the opaque and additive meshes both draw")
+	testing.expect(t, r.targets.program_depth == 0, "opaque particles leave the wall in visibility shading")
 	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
 	glowing := pixel(pixels, w, project(r, FRONT, {-1.2, 0, 0.5}))

@@ -31,7 +31,7 @@
 // What the points around pixel p of the layer give it: the light of the
 // points over their reflectance, from those of the four around it that lie
 // on its surface, as the pixels of the opaque scene take theirs
-// (direct_filter.comp); where none does, from the nearest of its instance,
+// (vis_light.slang); where none does, from the nearest of its instance,
 // else from that of its own 2x2. The light of the probes comes from those on
 // its surface that read it alone (`probes`).
 struct Points_Seen {

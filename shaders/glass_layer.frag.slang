@@ -45,7 +45,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     // The private depth attachment selects the nearest survivor of this peel.
     if (!(pixel_position.z > opaque_z.Load(int3(p, 0)).r)) discard;
     float depth = fragment_depth(input);
-    float opaque = g_depth.Load(int3(p, 0)).r;
+    float opaque = opaque_depth_at(g_depth, p);
     if (behind_layer(depth, depth_distance(opaque))) discard;
     if (params.peeled != 0u && !behind_layer(depth, nearer_depth.Load(int3(p, 0)).r)) discard;
     uint bits = 0u;

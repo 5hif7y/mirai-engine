@@ -26,6 +26,31 @@ camera_matrices_give_a_view_along_forward_and_stay_finite :: proc(t:^testing.T) 
     }
 }
 
+@(test)
+opaque_depth_recovers_the_camera_distance_and_nested_sign :: proc(t:^testing.T) {
+    camera:=Camera{near=0.2,far=100,forward={0,0,-1},up={0,1,0},fov_y=90}
+    _,perspective,_:=camera_matrices(camera,1)
+    camera.far=0
+    _,infinite,_:=camera_matrices(camera,1)
+    camera.projection,camera.height=.Orthographic,2
+    _,parallel,_:=camera_matrices(camera,1,100)
+    oblique:=perspective
+    oblique[2,0],oblique[2,1]=0.002,-0.001
+    for projection in ([]Mat4{perspective,infinite,parallel,oblique}) {
+        // Centres of two opposite pixels. A column of padding is outside the active width.
+        targets:=Targets{width=2,height=2,full_width=3,full_height=2,depth_projection=projection}
+        distance:=f32(5)
+        w:=projection[3,3]-distance*projection[3,2]
+        a:=projection*Vec4{-0.5*w,0.5*w,-distance,1}
+        b:=projection*Vec4{0.5*w,-0.5*w,-distance,1}
+        samples:=[6]f32{a.z/a.w,0,1,0,-b.z/b.w,1}
+        opaque_depth_decode(&targets,samples[:])
+        for expected,i in ([4]f32{distance,0,0,-distance}) {
+            testing.expectf(t,abs(samples[i]-expected)<0.0001,"pixel %d: %v, want %v",i,samples[i],expected)
+        }
+    }
+}
+
 // What follows a cut starts the jitter and the pixels that share a ray over:
 // its frames do not depend on how many the view drew before it.
 @(test)

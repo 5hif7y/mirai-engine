@@ -7,13 +7,12 @@
 // the place it would show, is not pulled over it: the pixel keeps its own
 // color. The second target is the share of the pixel TAA keeps less history
 // of, by how far it moved.
-#include "common.slang"
+#include "scene.slang"
 #include "depth.slang"
 
 // size: what the view draws of its targets; uv_scale: that over their size.
 struct Params_Block { float2 size; float2 inv_size; float2 uv_scale; float2 pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_LINEAR_SAMPLER, 0)]] SamplerState linear_sampler : register(MIRAI_REGISTER(s, SLOT_LINEAR_SAMPLER), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> scene_copy : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> offsets : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
@@ -44,7 +43,7 @@ Stage_Output main(Stage_Input input, float4 pixel_position : SV_Position) {
     float2 uv = clamp((float2(pixel) + 0.5) * params.inv_size + offset, 0.5 * params.inv_size, 1.0 - 0.5 * params.inv_size);
     // The depth of what displaces the pixel, by the weights it added; the sky at the place is behind anything.
     float distorter = given.z / max(given.w, 1e-6);
-    float there = linear_depth.Load(int3(int2(uv * params.size), 0)).r;
+    float there = opaque_depth_at(linear_depth, int2(uv * params.size));
     if (!depth_empty(there) && depth_distance(there) < distorter * (1.0 - DISTORTION_FRONT)) discard;
     output.out_color = scene_copy.SampleLevel(linear_sampler, uv * params.uv_scale, 0.0);
     output.out_coverage = float4(saturate(shift / DISTORTION_REACTIVE_PIXELS), 0.0, 0.0, 0.0);

@@ -20,7 +20,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Stage_Output output;
     input = raster_facing(input, front_facing);
     int2 p = int2(pixel_position.xy);
-    float opaque = g_depth.Load(int3(p, 0)).r;
+    float opaque = opaque_depth_at(g_depth, p);
     if (!behind_layer(fragment_depth(input), last_layer_depth.Load(int3(p, 0)).r)
         || !fragment_forward(input, fragment_material(input), opaque, true)) discard;
     Fragment f = fragment_evaluate(input, opaque);

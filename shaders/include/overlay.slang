@@ -18,7 +18,7 @@ bool overlay_occluded(Texture2D<float4> scene_depth, float2 uv, float depth) {
     float visible = 0.0;
     for (int k = 0; k < 4; ++k) {
         int2 q = clamp(base + int2(k & 1, k >> 1), int2(0), size - 1);
-        float scene = scene_depth.Load(int3(q, 0)).x;
+        float scene = opaque_depth_at(scene_depth, q);
         // No surface was drawn there: nothing is in front of the overlay.
         float reach = depth_empty(scene) ? 1e30 : depth_distance(scene);
 #ifdef MIRAI_NESTED_VIEWS

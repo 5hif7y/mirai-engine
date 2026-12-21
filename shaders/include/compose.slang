@@ -1,11 +1,11 @@
-// Opaque composition shared by the separate pass and the shade variant of
-// direct_filter.comp. light_points.slang binds the two contact textures.
 #ifndef MIRAI_COMPOSE_SLANG
 #define MIRAI_COMPOSE_SLANG
 #include "grid.slang"
 #include "aerial.slang"
 #include "probe_light.slang"
+#ifdef CONTACT_SLOT
 #include "light_points.slang"
+#endif
 
 float3 compose_background(int2 p, float2 uv) {
     float3 direction = view_direction(uv);
@@ -18,8 +18,9 @@ float3 compose_background(int2 p, float2 uv) {
     return view == 0u ? ground_grid_background(sky, uv) : sky;
 }
 
-// Contact has every lobe. Without it read the probe volume once here, or the
-// sky where there is no volume. The probe inspection asks for diffuse alone.
+#ifdef CONTACT_SLOT
+// The gather supplies the lobes with or without contact occlusion.
+// Without a gather the view uses sky light or a custom diffuse input.
 Indirect compose_indirect(int2 p, float depth, Gbuffer_Pixel g, Shading s, bool gathered, Indirect around, bool probes) {
     if (gathered) {
         around.occlusion = g.occlusion;
@@ -34,9 +35,15 @@ Indirect compose_indirect(int2 p, float depth, Gbuffer_Pixel g, Shading s, bool 
     return light;
 }
 
-float3 compose_surface(float2 uv, Pixel pixel, Gbuffer_Pixel g, Shading s, float3 direct, Indirect light, out Air_Between air) {
-    float3 color = finite_or_zero(direct + indirect_compose(s, light) + g.emission);
+#endif
+
+float3 compose_air(float2 uv, Pixel pixel, float3 color, out Air_Between air) {
     air = air_between(uv, pixel.distance);
     return color * air.kept + air.sent;
+}
+
+float3 compose_surface(float2 uv, Pixel pixel, Gbuffer_Pixel g, Shading s, float3 direct, Indirect light, out Air_Between air) {
+    float3 color = finite_or_zero(direct + indirect_compose(s, light) + g.emission);
+    return compose_air(uv, pixel, color, air);
 }
 #endif

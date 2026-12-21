@@ -22,7 +22,8 @@
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 #include <extension_vertex.slang>
 #ifdef MIRAI_HOOK_VERTEX
-[[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<float4> visible_moved : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
+#define MIRAI_READ_MOVED
+[[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<uint> visible_moved : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 #endif
 #include "gbuffer_build.slang"
 
@@ -37,7 +38,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     Visible_Cluster entry = visible[e];
     if (!instance_batched(entry.instance) || batch_programmed(entry.instance, entry.material)) return;
 #ifdef MIRAI_HOOK_VERTEX
-    float4 moved_now = visible_moved[e * 2u];
+    float4 moved_now = gbuffer_motion_row(e * MOVED_CLUSTER_WORDS + 1u);
     if (all(moved_now == 0.0)) {
         // The target persists. A still pixel may have the same depth as a previous sway.
         gbuffer_rest_out[p] = uint2(0u);
@@ -51,6 +52,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
 #ifdef MIRAI_HOOK_VERTEX
     k.moved = moved_now;
+    k.positions = visible_moved[e * MOVED_CLUSTER_WORDS];
 #endif
     uint corner = visibility_triangle(own) * 3u;
     Gbuffer_Corner a = gbuffer_corner_place(inst, mesh, cluster, block, k, corner);
@@ -58,5 +60,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     Gbuffer_Corner c = gbuffer_corner_place(inst, mesh, cluster, block, k, corner + 2u);
     float3 w = visibility_barycentrics(visibility_edges(view_clip(a.world), view_clip(b.world), view_clip(c.world)), float2(p) + 0.5);
     float3 moved = (a.world - a.rest) * w.x + (b.world - b.rest) * w.y + (c.world - c.rest) * w.z;
-    gbuffer_rest_write(p, moved, g_depth.Load(int3(p, 0)).r);
+    gbuffer_rest_write(p, moved, opaque_depth_at(g_depth, p));
 }

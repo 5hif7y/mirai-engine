@@ -8,32 +8,20 @@
 // at a grazing angle, whose points stand metres apart, is not its light. The
 // part of it that got there, and the part of the sun that did, are taken over
 // the points of the window where they lie within the noise of the samples.
-// direct_spread.comp spreads those parts over their penumbrae, and
-// direct_filter.comp takes them to the pixels.
-#define GBUFFER_NORMAL SLOT_PASS0
-#define DIRECT_TILES_SLOT SLOT_PASS2
-#include "lighting.slang"
-#include "gbuffer.slang"
 #include "pixel.slang"
 #include "direct_samples.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// traced: the samples take the sun where the maps hold it too at a thin
-// surface that lets light through (direct_sun_sampled).
-struct Params_Block { uint scale; uint samples; uint traced; uint pad1; };
-[[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+#include "direct_receivers.slang"
 // What direct_samples.comp left at each point: the light of the local lights
 // and the part of it that got there; and the part of the sun that did, below 0
 // where it gives none.
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> samples_in : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float> sun_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-// z: 1 where the light of a point is whole over the window alone (direct_samples.comp).
-[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> point_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // What the window gives each point: the light of the local lights with nothing
-// in the way over the reflectance, and the part of it that got there, plus 2
+// in the way, and the part of it that got there, plus 2
 // where a sample met what changed; and the part of the sun that got there,
 // below 0 where it gives none.
 [[vk::binding(SLOT_PASS6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_points : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
@@ -76,6 +64,7 @@ float filter_alike(float own, float own_variance, float v, float variance) {
 float filter_part(int tap, bool sun) {
     if (sun) return filter_suns[tap];
     float a = filter_samples[tap].a;
+    if (a >= 3.5) a -= 4.0;
     return a >= 1.5 ? a - 2.0 : a;
 }
 
@@ -106,9 +95,7 @@ float filter_window(int2 at, int center, bool sun, float own, float n) {
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex) {
     int scale = int(max(params.scale, 1u));
     int2 size = direct_points(scale);
-    // While the view draws maps, the tiles with a point that takes samples:
-    // the others keep what direct_maps.comp gave them.
-    int2 tile = int2(direct_tile(DIRECT_TILES_SAMPLES_LIST, group.x, group.xy, scale));
+    int2 tile = int2(group.xy);
     int2 corner = tile * int2(MIRAI_GROUP_X, MIRAI_GROUP_Y) - FILTER_APRON;
     for (uint i = index; i < uint(FILTER_TILE * FILTER_TILE); i += uint(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         int2 q = corner + int2(int(i % uint(FILTER_TILE)), int(i / uint(FILTER_TILE)));
@@ -116,11 +103,12 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
         float sun = -1.0;
         if (all(q >= 0) && all(q < size)) {
             int2 source = q * scale;
-            float depth = g_depth.Load(int3(source, 0)).r;
+            float depth = opaque_depth_at(g_depth, source);
             if (!depth_empty(depth)) {
                 Pixel pixel = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, depth);
                 point = float4(pixel.position, depth_nested(depth) ? 2.0 : 1.0);
-                normal = float4(gbuffer_normal(source), float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth)));
+                uint row_id;
+                normal = float4(vis_geometry_normal(source, depth, pixel, row_id), float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth)));
                 texel = samples_in.Load(int3(q, 0));
                 sun = sun_in.Load(int3(q, 0));
             }
@@ -135,16 +123,15 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     if (any(p >= size)) return;
     int2 at = int2(local.xy) + FILTER_APRON;
     int center = at.x + at.y * FILTER_TILE;
-    // As direct_spread.comp leaves a point without a surface.
     if (filter_points[center].w < 0.5) {
         out_points[p] = float4(0.0, 0.0, 0.0, -1.0);
-        if (frame.sun_maps.x == 0u) out_sun[p] = -1.0;
+        out_sun[p] = -1.0;
         return;
     }
     // The light with nothing in the way over the window of the pattern.
     float3 open = filter_samples[center].rgb;
     float taps = 1.0;
-    if (point_depth.Load(int3(p, 0)).z > 0.5) {
+    if (filter_samples[center].a >= 3.5) {
         for (int y = -1; y <= 1; y++) {
             for (int x = -1; x <= 1; x++) {
                 int tap = (at.x + x) + (at.y + y) * FILTER_TILE;
@@ -154,18 +141,12 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
             }
         }
     }
-    float n = float(params.samples);
-    bool marked = filter_samples[center].a >= 1.5;
+    float n = float(params.rays);
+    float encoded = filter_samples[center].a;
+    bool marked = (encoded >= 3.5 ? encoded - 4.0 : encoded) >= 1.5;
     float part = filter_window(at, center, false, filter_part(center, false), n);
     out_points[p] = float4(finite_or_zero(open / taps), part + (marked ? 2.0 : 0.0));
-    // The samples took the sun where the maps do not hold it, and where they
-    // took it through what the maps take as opaque, as direct_maps.comp does.
-    bool thin = direct_thin(gbuffer_bits_unpack(gbuffer_normal_texel(p * scale)));
-    bool sun_traced = frame.sun_maps.x == 0u || filter_points[center].w > 1.5
-        || direct_sun_sampled(true, thin, params.traced) && direct_sun_weight(filter_points[center].xyz, float3(0.0)) > 0.0;
-    if (sun_traced) {
-        float sun = filter_suns[center];
-        if (sun >= 0.0) sun = filter_window(at, center, true, sun, n);
-        out_sun[p] = sun;
-    }
+    float sun = filter_suns[center];
+    if (sun >= 0.0) sun = filter_window(at, center, true, sun, n);
+    out_sun[p] = sun;
 }

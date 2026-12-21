@@ -365,7 +365,7 @@ world_panels_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,t:^Targets,slot:int,
             rhi.cmd_bind_buffer(cmd,SLOT_PASS4,r.ui_shape_buffers[slot])
             rhi.cmd_bind_texture(cmd,SLOT_PASS1,r.font)
             rhi.cmd_bind_texture(cmd,SLOT_PASS2,thumbnails)
-            rhi.cmd_bind_texture(cmd,SLOT_PASS3,t.linear_depth)
+            rhi.cmd_bind_texture(cmd,SLOT_PASS3,t.opaque_depth)
             rhi.cmd_bind_texture(cmd,SLOT_VIEWS,t.views if t.views!=0 else r.dummy_views)
             textures_feedback_bind(r,cmd)
             bound=true

@@ -7,7 +7,7 @@ import "mirai:rhi"
 // whose inclusive lifetimes are disjoint may overlap in the heap.
 Transient_Target :: enum u8 {
 	Visibility, Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
-	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread, Direct_Points, Direct,
+	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Sun_Points, Direct_Points, Direct,
 	Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 	Glass_Albedo, Glass_Normal, Glass_Emission, Glass_Ids, Glass_Depth, Glass_Surface, Glass_Layers,
@@ -49,9 +49,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Direct_Blockers   = {.Direct_Work, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
 	.Direct_Samples    = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
 	.Direct_Sun        = {.Direct_Work, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
-	.Direct_Depth      = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct depth"},
 	.Direct_Sun_Points = {.Light_Points, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
-	.Direct_Spread     = {.Direct_Work, .Points, .RG16_Float, TRANSIENT_WRITTEN, "direct spread"},
 	.Direct            = {.Direct, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "direct light"},
 	.Direct_Points     = {.Light_Points, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct points"},
 	.Contact           = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact"},
@@ -125,9 +123,7 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Direct_Blockers:   return &t.direct_blockers
 	case .Direct_Samples:    return &t.direct_samples
 	case .Direct_Sun:        return &t.direct_sun
-	case .Direct_Depth:      return &t.direct_depth
 	case .Direct_Sun_Points: return &t.direct_sun_points
-	case .Direct_Spread:     return &t.direct_spread
 	case .Post_Hdr:          return &t.post_hdr[0]
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]
@@ -158,15 +154,15 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 		active += {.Decal_Color, .Decal_Normal, .Decal_Surface}
 		if p.decal_emission || t.decal_emission != 0 && r.scene.decal_emission {active += {.Decal_Emission}}
 	}
-	if !p.shade {active += {.Direct}}
-	if .Direct in plan.stages {
-		active += {.Direct_Samples, .Direct_Sun, .Direct_Depth, .Direct_Sun_Points, .Direct_Spread, .Direct_Points}
+	if .Direct in r.node_uses || .Direct in plan.custom_uses || p.inspection.record != nil {active += {.Direct}}
+	if .Direct in plan.stages && direct_points_needed(p) {
+		active += {.Direct_Samples, .Direct_Sun_Points, .Direct_Points, .Direct_Sun}
 		if !r.hardware_rt {active += {.Direct_Blockers}}
 	}
-	if .Indirect in plan.stages && p.use_gi && r.settings.contact_occlusion {
+	if .Indirect in plan.stages && p.use_gi {
 		active += {.Contact}
 		// Keep the heap when the last coat or transmitting surface leaves sight.
-		if t.contact_back != 0 || pass_lets_through(p) || .Nested in plan.stages && nested_requested(r) {
+		if t.contact_back != 0 || pass_contact_layers(p) || .Nested in plan.stages && nested_requested(r) {
 			active += {.Contact_Back}
 		}
 	}
@@ -187,7 +183,7 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	for desc, target in TRANSIENT_TARGETS {
 		key.lives[target] = plan.lifetime[desc.resource] if target in active else Lifetime{-1, -1}
 	}
-	if !p.shade && (.Direct in r.node_uses || .Direct in plan.custom_uses) {
+	if (.Direct in r.node_uses || .Direct in plan.custom_uses) {
 		key.lives[.Direct].last = max(key.lives[.Direct].last, plan.output)
 	}
 	return

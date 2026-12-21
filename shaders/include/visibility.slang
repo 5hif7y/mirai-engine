@@ -27,17 +27,18 @@ struct Visible_Cluster {
     float along;
 };
 
-// A program depth fits in 16 bits. Above it, the two decisions the corners
-// need before shading and the word offset of an instance override (0 absent).
+// Program id, cinematic diffusion, corner inputs and override word offset.
+static const uint VISIBLE_SUBSURFACE = 1u << 15u;
 static const uint VISIBLE_TANGENTS = 1u << 16u;
 static const uint VISIBLE_TWO_SIDED = 1u << 17u;
 static const uint VISIBLE_OVERRIDE_SHIFT = 18u;
 uint visible_program_word(uint program, Material m, uint block, uint given) {
     uint offset = given == 0u ? 0u : given - block;
-    return program | (material_tangents(m) ? VISIBLE_TANGENTS : 0u)
+    return program | ((m.layers & MATERIAL_LAYER_SUBSURFACE) != 0u ? VISIBLE_SUBSURFACE : 0u)
+        | (material_tangents(m) ? VISIBLE_TANGENTS : 0u)
         | (m.two_sided != 0u ? VISIBLE_TWO_SIDED : 0u) | (offset << VISIBLE_OVERRIDE_SHIFT);
 }
-uint visible_program_id(uint word) { return word & 0xffffu; }
+uint visible_program_id(uint word) { return word & (VISIBLE_SUBSURFACE - 1u); }
 
 // Where the streams of a visible cluster start in the vertex pool.
 Cluster_Block visible_block(Mesh mesh, Cluster c, Visible_Cluster v) {
@@ -67,12 +68,17 @@ Visibility_Edges visibility_edges(float4 a, float4 b, float4 c) {
     e.c = cross(ra, rb);
     return e;
 }
-// The weights of the corners at a point of the screen, in pixels.
-float3 visibility_barycentrics(Visibility_Edges e, float2 pixel) {
+float3 visibility_weights(Visibility_Edges e, float2 pixel) {
     float3 p = float3(pixel.x * frame.inv_resolution.x * 2.0 - 1.0, 1.0 - pixel.y * frame.inv_resolution.y * 2.0, 1.0);
-    float3 w = float3(dot(e.a, p), dot(e.b, p), dot(e.c, p));
+    return float3(dot(e.a, p), dot(e.b, p), dot(e.c, p));
+}
+float3 visibility_barycentrics(float3 w) {
     float sum = w.x + w.y + w.z;
     return abs(sum) > 1e-30 ? w / sum : float3(1.0, 0.0, 0.0);
+}
+// The weights of the corners at a point of the screen, in pixels.
+float3 visibility_barycentrics(Visibility_Edges e, float2 pixel) {
+    return visibility_barycentrics(visibility_weights(e, pixel));
 }
 // Whether the triangle whose first corner is at `a` is counter-clockwise on
 // the screen: the sign of the homogeneous determinant, which holds behind

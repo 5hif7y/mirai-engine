@@ -56,7 +56,7 @@ generations_load_off_the_frames_in_the_order_they_were_asked_for :: proc(t:^test
     defer app_shaders_close(&app)
     same:=generation_renamed(t,"","")
     capture:=generation_renamed(t,"thumbnail_values.frag","changed capture")
-    compositor:=generation_renamed(t,"composite.comp","changed compositor")
+    compositor:=generation_renamed(t,"vis_shade.comp","changed compositor")
 
     // The codes the renderer runs: the catalog alone, without new pipelines.
     pipelines:=r.pipelines
@@ -77,9 +77,9 @@ generations_load_off_the_frames_in_the_order_they_were_asked_for :: proc(t:^test
     loads_settle(&app)
     testing.expect(t,!app_shaders_loading(&app,dropped) && !app_shaders_loading(&app,later))
     testing.expect_value(t,app.shaders.published,later)
-    testing.expect_value(t,r.shader_codes[.Composite_Comp].name,"changed compositor")
+    testing.expect_value(t,r.shader_codes[.Vis_Shade_Comp].name,"changed compositor")
     testing.expect_value(t,r.shader_codes[.Thumbnail_Values_Frag].name,"thumbnail_values.frag")
-    testing.expect(t,r.pipelines[.Composite]!=pipelines[.Composite] && r.pipelines[.Composite]!=0,"the code that changed has new pipelines")
+    testing.expect(t,r.pipelines[.Vis_Shade]!=pipelines[.Vis_Shade] && r.pipelines[.Vis_Shade]!=0,"the code that changed has new pipelines")
     testing.expect_value(t,app.shaders.reloads,u64(2))
     testing.expect_value(t,app.shaders.state,Shaders_State.Loaded)
 

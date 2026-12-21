@@ -9,6 +9,9 @@
 // the others keep only the unlit bit of the layers.
 //! variant plain MIRAI_GBUFFER_PLAIN=1
 //! variant layers MIRAI_GBUFFER_LAYERS=1
+//! variant still MIRAI_STILL=1
+//! variant still_plain MIRAI_STILL=1 MIRAI_GBUFFER_PLAIN=1
+//! variant still_layers MIRAI_STILL=1 MIRAI_GBUFFER_LAYERS=1
 // Both are variants: a stage declares its targets, and a pipeline has them all.
 // Behind a constant, Vulkan warns of a write to an absent target at each draw,
 // and the Metal source, made once, writes a color the pipeline has no target for.
@@ -22,6 +25,7 @@
 #endif
 // It reports the levels it samples of each texture (texture_feedback in scene.slang).
 #define MIRAI_TEXTURE_FEEDBACK
+#define MIRAI_EXTERNAL_SURFACE
 #include "gbuffer_output.slang"
 
 [shader("fragment")]

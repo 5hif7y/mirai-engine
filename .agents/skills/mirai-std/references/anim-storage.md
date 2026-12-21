@@ -60,6 +60,7 @@ Per-segment ACL search:
 - `clip_evaluate` serves keyed and streamed tracks identically; `clip_reader`/`clip_reader_next`
   and `clip_sample` decode a whole clip in one allocation-free pass (constants/keys first, then
   animated blocks, blending 4 rotations at a time) validating all stream reads before skipping
-  bounds checks.
+  bounds checks. Motion matching reuses one scratch buffer sized for the widest compressed
+  clip while sampling the database, decoding each pose in stream order.
 - Compression validates all inputs/parents/config before publishing; any error (including OOM)
   leaves the library intact.

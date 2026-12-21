@@ -26,6 +26,7 @@ import "mirai:std/base"
 Renderer :: gpu.Renderer // what a step or a function that reaches the renderer receives: nil without a GPU
 Stage :: gpu.Frame_Stage
 Stage_Proc :: gpu.Stage_Proc
+Post_After_Proc :: gpu.Post_After_Proc
 Pass :: gpu.Stage_Pass
 Pipeline :: rhi.Pipeline
 Stage_Pipeline_Desc :: gpu.Stage_Pipeline_Desc
@@ -219,6 +220,9 @@ frame_decal_emission :: proc(renderer:^Renderer) {
     if renderer!=nil {gpu.frame_decal_emission(renderer)}
 }
 
+// Query once per shader reload or program change when declaring simulation resources.
+stage_compute_reads_normal :: gpu.stage_compute_reads_normal
+
 // The pipeline of a stage, from the shaders in use; the renderer keeps it. 0
 // while those shaders do not have its stages: ask again in each frame.
 stage_pipeline :: proc(renderer:^Renderer,desc:Stage_Pipeline_Desc) -> Pipeline {
@@ -226,6 +230,7 @@ stage_pipeline :: proc(renderer:^Renderer,desc:Stage_Pipeline_Desc) -> Pipeline 
 }
 
 pass_extension_data :: gpu.pass_extension_data
+pass_post_finish :: gpu.pass_post_finish
 pass_nested_add :: gpu.pass_nested_add
 pass_mask_begin :: gpu.pass_mask_begin
 pass_decal_begin :: gpu.pass_decal_begin
@@ -689,9 +694,9 @@ batches_wind :: proc(renderer:^Renderer,wind:u32,share:f32) -> bool {
     return renderer!=nil && gpu.batches_wind(renderer,wind,share)
 }
 
-// Metres from the eye the wind moves what sways within (gpu.Settings.wind_distance,
+// Metres from the eye the wind moves what sways within (gpu.Settings.deformation_distance,
 // Graphics_Settings.wind); 0: the wind moves nothing, nor without a renderer.
-wind_distance :: proc(renderer:^Renderer) -> f32 {return renderer!=nil?renderer.settings.wind_distance:0}
+wind_distance :: proc(renderer:^Renderer) -> f32 {return renderer!=nil?gpu.wind_distance(&renderer.settings):0}
 
 // Changes when the renderer forgets every batch, along with every mesh (a
 // scene loaded again): those who keep batches set them again.

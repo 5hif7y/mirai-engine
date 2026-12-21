@@ -10,7 +10,7 @@ import "mirai:render/abi"
 // passes. An extension shows one of its own in the Inspect stage of the view.
 
 // What the shaders of the engine show instead of the lit image, with the
-// values of composite.comp (up to Lighting) and debug_views.comp.
+// values of vis_lighting.slang (up to Lighting) and debug_views.comp.
 Debug_View :: abi.Debug_View
 
 // What a view shows instead of its lit image: a mode of the engine, and over
@@ -67,7 +67,7 @@ debug_view_status :: proc(r: ^Renderer, plan: ^Render_Plan, mode: Debug_View) ->
 @(private)
 debug_view_pass_needed :: proc "contextless" (mode: Debug_View) -> bool {
 	#partial switch mode {
-	case .Shadows, .Lights: return true
+	case .Lights: return true
 	}
 	return false
 }
@@ -78,18 +78,13 @@ debug_views_pass :: proc(p: ^Pass) {
 	mode := p.inspection.mode
 	if !debug_view_pass_needed(mode) || !renderer_feature(r, .Debug) || r.pipelines[.Debug_Views] == 0 {return}
 	available, _ := debug_view_status(r, p.plan, mode)
-	source := r.dummy_texture
-	#partial switch mode {
-	case .Shadows: source = texture_or_dummy(r, t.direct_points)
-	}
 	rhi.cmd_timestamp(cmd, "debug view")
 	Params :: struct {mode, available, lights_scale: u32}
 	params := Params{mode = u32(mode), available = u32(available), lights_scale = DEBUG_LIGHTS_SCALE}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Debug_Views])
 	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, source)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.display)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }

@@ -3,34 +3,16 @@
 // depth where its leaves are, so that it is lit and shadowed as its mesh is.
 //! variant plain MIRAI_GBUFFER_PLAIN=1
 //! variant layers MIRAI_GBUFFER_LAYERS=1
+//! variant still MIRAI_STILL=1
+//! variant still_plain MIRAI_STILL=1 MIRAI_GBUFFER_PLAIN=1
+//! variant still_layers MIRAI_STILL=1 MIRAI_GBUFFER_LAYERS=1
 #include "foliage_impostor.slang"
 #define GBUFFER_REST_OUT SLOT_PASS5
 #include "gbuffer.slang"
 
-struct Stage_Output {
-    [[vk::location(0)]] float4 g_albedo : SV_Target0;
-    [[vk::location(1)]] float4 g_normal : SV_Target1;
-    [[vk::location(2)]] float4 g_emission : SV_Target2;
-    [[vk::location(3)]] float2 g_motion : SV_Target3;
-    [[vk::location(4)]] float g_depth : SV_Target4;
-#ifndef MIRAI_GBUFFER_PLAIN
-    [[vk::location(5)]] float4 g_specular : SV_Target5;
-#endif
-#ifdef MIRAI_GBUFFER_LAYERS
-    [[vk::location(6)]] uint4 g_layers : SV_Target6;
-#endif
-#ifdef MIRAI_INSTANCE_IDS
-    // No instance of the scene drew it: 0, as a surface of the Gbuffer stage.
-#if defined(MIRAI_GBUFFER_LAYERS)
-    [[vk::location(7)]] uint g_instance : SV_Target7;
-#elif defined(MIRAI_GBUFFER_PLAIN)
-    [[vk::location(5)]] uint g_instance : SV_Target5;
-#else
-    [[vk::location(6)]] uint g_instance : SV_Target6;
-#endif
-#endif
-    float depth : SV_Depth;
-};
+#define MIRAI_GBUFFER_DEPTH
+#define MIRAI_EXTERNAL_SURFACE
+#include "gbuffer_targets.slang"
 
 [shader("fragment")]
 Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) {
@@ -112,20 +94,20 @@ Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) 
     output.g_layers = gbuffer_layers_pack(layers);
 #endif
     output.g_albedo = float4(saturate(color), metallic);
-    output.g_normal = gbuffer_normal_pack(turned, roughness, bits);
-    output.g_emission = float4(0.0, 0.0, 0.0, terms.z);
+    output.g_normal = gbuffer_normal_pack(turned, bits);
+    output.g_emission = float3(0.0);
+    output.g_details = float2(roughness, terms.z);
+#ifndef MIRAI_STILL
     float4 current = view_clip_unjittered(place);
     float4 previous = view_clip_previous(place);
     output.g_motion = (previous.xy / previous.w - current.xy / current.w) * float2(0.5, -0.5);
-    output.g_depth = dot(place - frame.camera_position.xyz, frame.camera_forward.xyz);
+#endif
 #ifndef MIRAI_GBUFFER_PLAIN
     output.g_specular = specular_pack(lerp(float3(0.04, 0.04, 0.04), saturate(color), metallic), 1.0);
 #endif
-#ifdef MIRAI_INSTANCE_IDS
     output.g_instance = 0u;
-#endif
-    gbuffer_rest_write(int2(pixel), place - impostor_rest(place, float3(world[0].w, world[1].w, world[2].w), input.lean), output.g_depth);
     float4 clip = view_clip(place);
     output.depth = clip.z / clip.w;
+    gbuffer_rest_write(int2(pixel), place - impostor_rest(place, float3(world[0].w, world[1].w, world[2].w), input.lean), output.depth);
     return output;
 }

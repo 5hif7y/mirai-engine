@@ -49,11 +49,9 @@ bool raster_round_mirrored(uint word) { return (word & 1u) != 0u; }
 uint raster_depth_word(uint sided, uint bucket) { return CULL_DEPTH_WORDS + sided * RASTER_DEPTH_BUCKETS + bucket; }
 #define RASTER_DEPTH_STARTS (2u * RASTER_DEPTH_BUCKETS)
 
-// The bits of word `index` of a mask that come before bit `at` of the mask:
-// all of a word before its own, none of one after.
-uint raster_bits_before(uint word, uint index, uint at) {
-    uint own = at >> 5u;
-    return index < own ? word : index == own ? word & ((1u << (at & 31u)) - 1u) : 0u;
+// Add the bits before this word once per cluster, then count only this word.
+uint raster_rank(uint word, uint first, uint at) {
+    return first + countbits(word & ((1u << (at & 31u)) - 1u));
 }
 
 // Whether the raster may give a pixel to a triangle, from the clip positions

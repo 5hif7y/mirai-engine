@@ -124,10 +124,17 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 	volume := f64(max(span.x, 1)) * f64(max(span.y, 1)) * f64(max(span.z, 1))
 	grid.cell = max(LIGHT_GRID_CELL, f32(math.cbrt(volume / f64(cell_limit))))
 	for {
-		// On a lattice of the cell: a light that moves the bounds does not move the cells of the others.
-		grid.origin = linalg.floor(lo / grid.cell) * grid.cell
-		extent := (hi - grid.origin) / grid.cell
-		grid.size = {u32(clamp(math.ceil(extent.x), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.y), 1, LIGHT_GRID_ROWS_MAX)), u32(clamp(math.ceil(extent.z), 1, LIGHT_GRID_ROWS_MAX))}
+		// Keep a fixed lattice, with the coordinate planes just inside cells.
+		// Depth rounding on a floor at zero must not alternate sampling tables.
+		grid.origin = (linalg.floor(lo / grid.cell + LIGHT_LIST_MARGIN) - LIGHT_LIST_MARGIN) * grid.cell
+		// Cover the whole range even if a bound rounded onto a cell boundary.
+		for axis in 0 ..< 3 {
+			if grid.origin[axis] > lo[axis] {grid.origin[axis] -= grid.cell}
+			extent := (hi[axis] - grid.origin[axis]) / grid.cell
+			n := u32(clamp(math.ceil(extent), 1, LIGHT_GRID_ROWS_MAX))
+			if n < LIGHT_GRID_ROWS_MAX && grid.origin[axis] + f32(n) * grid.cell < hi[axis] {n += 1}
+			grid.size[axis] = n
+		}
 		cells := int(grid.size.x) * int(grid.size.y) * int(grid.size.z)
 		grid.rows = cells + LIGHT_GRID_WEIGHT_ROWS * len(lights) + 2
 		// One index per lamp and a count for each nonempty list.

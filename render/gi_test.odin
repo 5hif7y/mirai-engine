@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -167,7 +168,7 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		defer delete(image)
 		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image))) {return}
 		depth: [48][64]f32
-		testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth[:])))
+		testing.expect(t, opaque_depth_read(f.device, &r.main.targets, mem.slice_data_cast([]f32, depth[:])))
 		testing.expect(t, depth[24][12] > 0)
 		testing.expect_value(t, depth[24][48] < 0, distance > 0)
 		if distance == 100 {testing.expect(t, abs(depth[24][48] + 2.3) < 0.01)}
@@ -349,7 +350,7 @@ gi_mean_after :: proc(t: ^testing.T, f: ^Gi_Fixture, frames: int) -> f64 {
 	defer delete(texels)
 	depth := make([]f32, width * height)
 	defer delete(depth)
-	testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth)))
+	testing.expect(t, opaque_depth_read(f.device, &r.main.targets, depth))
 	testing.expect(t, gi_read_half(f, r.main.targets.display, image, texels))
 	sum: f64
 	count := 0
@@ -1755,7 +1756,7 @@ gi_measure :: proc(t: ^testing.T, f: ^Gi_Fixture, c: Gi_Case, references: []Gi_I
 		if !ok {return false}
 		if i < warm {continue}
 		k := i - warm
-		if !testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth))) {return false}
+		if !testing.expect(t, opaque_depth_read(f.device, &r.main.targets, depth)) {return false}
 		for d, p in depth {mask[p] = d != 0}
 		if !testing.expect(t, gi_read_half(f, r.main.targets.display, image, texels)) {return false}
 		for by in 0 ..< bh {
@@ -2041,7 +2042,7 @@ gi_benchmark_reports_noise_error_settling_and_cost :: proc(t: ^testing.T) {
 			fmt.printfln("| %s | %.0f | %.0f | %.0f | %.2f %% | %.1f %% | %.3f | %+.1f %% | %s | %s |", c.name, pan.hz, c.pan, gi_pan_speed(&pan, c.pan) * math.DEG_PER_RAD, e.pan_flicker * 100, e.moving[0].relative * 100, e.moving[0].ssim, e.moving[0].bias * 100, gi_ms(e.settle[1].t90), gi_ms(e.settle[1].t99))
 		}
 		fmt.println()
-		fmt.println("| Scene | ddgi | contact | GPU total | CPU frame | CPU lights | Probes | Traced |")
+		fmt.println("| Scene | ddgi | gather | GPU total | CPU frame | CPU lights | Probes | Traced |")
 		fmt.println("| --- | --- | --- | --- | --- | --- | --- | --- |")
 		for c, i in cases {
 			if !ran[i] {continue}
@@ -2051,7 +2052,7 @@ gi_benchmark_reports_noise_error_settling_and_cost :: proc(t: ^testing.T) {
 				for p in passes[:e.pass_count] {if p.name == name {return p.ms}}
 				return 0
 			}
-			fmt.printfln("| %s | %.3f | %.3f | %.3f | %.3f | %.3f | %d | %.0f |", c.name, pass(e, "ddgi"), pass(e, "contact"), e.gpu_ms, e.cpu_ms, e.light_ms, e.probes, e.traced)
+			fmt.printfln("| %s | %.3f | %.3f | %.3f | %.3f | %.3f | %d | %.0f |", c.name, pass(e, "ddgi"), pass(e, "gather + contact") + pass(e, "gather"), e.gpu_ms, e.cpu_ms, e.light_ms, e.probes, e.traced)
 		}
 		fmt.println("\n| Scene | Mean GPU | GPU of the slowest frame |")
 		fmt.println("| --- | --- | --- |")

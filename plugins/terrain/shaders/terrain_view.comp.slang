@@ -59,7 +59,7 @@ bool neighbour_step(int2 p, float depth, Pixel at, int2 axis, out float3 offset)
     for (int side = -1; side <= 1; side += 2) {
         int2 q = p + axis * side;
         if (any(q < int2(0)) || any(q >= int2(frame.resolution))) continue;
-        float d = linear_depth.Load(int3(q, 0)).r;
+        float d = opaque_depth_at(linear_depth, q);
         if (depth_empty(d) || !depth_same_side(d, depth) || pixel_view(q) != pixel_view(p)) continue;
         float gap = abs(depth_distance(d) - depth_distance(depth));
         if (gap >= nearest) continue;
@@ -107,7 +107,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // (Narkowicz), close to how Lit shows it.
     float3 x = image[p].rgb * frame.exposure;
     float3 color = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-    float depth = linear_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(linear_depth, p);
     if (depth_empty(depth) || params.mode == TERRAIN_VIEW_EXPOSED) {
         image[p] = float4(color, 1.0);
         return;

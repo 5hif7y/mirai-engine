@@ -49,6 +49,7 @@ SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
+SLOT_DETAILS          :: 35 // opaque roughness and occlusion (gbuffer.slang)
 // The lists of the lights that cast no shadows of the cells of the grid of the lights (render/light_grid.odin).
 SLOT_LIGHT_LISTS      :: 36
 // Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
@@ -113,6 +114,7 @@ FRAME_FLAG_STUDIO       :: 8   // a preview lit by the analytic studio
 FRAME_FLAG_GRID         :: 16
 FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.resolved_pixels)
 FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
+FRAME_FLAG_MOTION       :: 128 // this view consumes pixel velocities
 FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
 
@@ -155,6 +157,7 @@ MESH_FLAG_ISLANDS  :: 64
 // first_vertex, first_cluster, flags, lod_reach (f32 bits), bvh_root, triangle_offset.
 POSE_WORDS            :: 12
 POSE_FLAG_LEVEL0      :: 1  // only level 0 is posed: the cut stays at level 0
+POSE_FLAG_SWAYS       :: 2  // pure wind displacement with bounded rest boxes, never a skinned pose
 POSE_LEVEL_SHIFT      :: 8  // bits 8-15: finest level posed in a suffix of levels
 SKIN_DISPATCH_X       :: u32(32768)
 
@@ -247,32 +250,6 @@ DYNAMIC_LIGHT_BUCKETS      :: 8192
 DYNAMIC_LIGHT_CELLS        :: 27
 DYNAMIC_LIGHT_GRID_WORDS   :: DYNAMIC_LIGHT_BUCKETS + DYNAMIC_LIGHTS_MAX * (DYNAMIC_LIGHT_CELLS + 4) + 2
 DYNAMIC_LIGHT_GRID_LIGHTS  :: (1 + 2 * DYNAMIC_LIGHT_GRID_WORDS + 19) / 20
-
-// The tiles of the direct light of a view (render/frame.odin pass_direct)
-// while it draws maps: direct_maps.comp lists the tiles of DIRECT_TILE points
-// a side that take samples, the tiles of twice that whose rays those read
-// (direct_rays.comp) and the blocks of DIRECT_SPREAD_RUN points a side whose
-// penumbrae spread (direct_spread.comp), and the passes after take only those.
-// Six indirect dispatches (three words each) precede shared list storage.
-// Shadows need one word per point tile in each of DIRECT_TILES_REGIONS:
-// two membership maps and three lists. Each list packs x | y << 16 per tile.
-DIRECT_TILE                :: 8
-DIRECT_SPREAD_RUN          :: 64
-DIRECT_TILES_SAMPLES       :: 0
-DIRECT_TILES_RAYS          :: 3
-DIRECT_TILES_SPREAD        :: 6
-// After spread, simple and general tiles share a span from opposite ends.
-// A second span holds coat tiles when the view can also show other lobes.
-DIRECT_TILES_SIMPLE        :: 9
-DIRECT_TILES_LAYERED       :: 12
-DIRECT_TILES_COAT          :: 15
-DIRECT_TILES_HEADER        :: 18
-DIRECT_TILES_RAYS_LISTED   :: 0
-DIRECT_TILES_SPREAD_LISTED :: 1
-DIRECT_TILES_SAMPLES_LIST  :: 2
-DIRECT_TILES_RAYS_LIST     :: 3
-DIRECT_TILES_SPREAD_LIST   :: 4
-DIRECT_TILES_REGIONS       :: 5
 
 // The view constants hold one row set per sun level. The levels fill the D32
 // atlas, as many squares as the settings of the view let it take
@@ -432,6 +409,8 @@ CULL_DROPPED            :: 129 // of each list of the cull (render.Cull_List)
 CULL_RASTER_NEED        :: 137 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
 CULL_SHADOW_GROUPS      :: 139 // of a cull of the maps of the shadows, the groups of instances of batches it listed (shadow_maps.comp)
 CULL_INSTANCE_DISPATCH  :: 140 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
+CULL_MOVED_VERTICES     :: 143 // one reservation per visible cluster moved by a batch hook
+MOVED_CLUSTER_WORDS      :: 9   // position stream offset, then the two float4 results of the hook
 // The groups in a row of a dispatch of the cull that takes more of them than a dispatch has across.
 CULL_DISPATCH_X         :: u32(32768)
 // The phase of cull.comp, and of shadow_maps.comp, that tests each batch by its box before phase 0.
@@ -611,7 +590,7 @@ Shader_Entry :: struct {
 // by its id and gives it up to PROGRAM_PARAMETER_BYTES of parameters, laid
 // out as the program reflects them.
 SHADER_CATALOG :: "catalog.json"
-SHADER_CATALOG_VERSION :: 11
+SHADER_CATALOG_VERSION :: 13
 
 Shader_Catalog :: struct {
     version:int,
@@ -709,6 +688,7 @@ Surface_Stage :: struct {name:string,uses:Program_Uses}
 Frame_Catalog :: struct {
     size:int,
     nested:bool,
+    light_hooks:bool, // extension lights need shadow samples even without scene lights
     instance_ids:bool, // the G-buffer keeps the instance that drew each pixel
     extensions:[]Frame_Extension,
 }
@@ -734,6 +714,7 @@ Program :: struct {
     standard:bool,                // of a Surface program: it builds on the standard model of its material (mirai_surface_standard), whose maps it reads
     reflectance:bool,             // of a Surface program: its source names the specular color, factor or IOR of Mirai_Surface, so what it reflects may depart from what its base color and metallic give
     gi:bool,                      // of a Surface program: it may override diffuse albedo, emission or transmission for GI probe hits; false when standard and only altering non-GI outputs
+    derivatives:bool,            // of a Surface program: evaluation needs a pixel quad, or its probe was refused
     reads:Program_Reads,          // of a Surface program: what its evaluation reads of its context
     sun:bool,                     // of a Sky program: its evaluation reads the sun of its context, so its image is drawn again as the sun moves
     attributes:int,               // of a Vfx program: bytes of what it keeps of each particle
@@ -754,8 +735,9 @@ Program :: struct {
 // Time: time, previous_time. View: screen, screen_size, depth, scene_depth,
 // eye_distance, view_direction.
 // Place: world_position, origin and the object. Particle: what the particle
-// that draws the point gives.
-Program_Read :: enum u8 {Time,View,Place,Particle}
+// that draws the point gives. Tangent: the tangent and its sign. UV0 and UV1
+// include their own gradients and level. Position_Gradients: position_dx/dy.
+Program_Read :: enum u8 {Time,View,Place,Particle,Tangent,UV0,UV1,Position_Gradients}
 Program_Reads :: bit_set[Program_Read;u8]
 
 Program_Parameter :: struct {

@@ -309,7 +309,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	a := &t.shadow_atlas
 	a.levels = 0
 	sun := s.sun
-	if !sun.enabled || !r.settings.sun_shadows || sun.shadowless || p.camera.projection == .Orthographic {return false}
+	if !sun_maps_needed(r) || p.camera.projection == .Orthographic {return false}
 	maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
 	columns, rows := shadow_atlas_shape(shadow_sun_level_count(r.settings.sun_distance))
 	a.levels = u32(shadow_sun_levels(maps[:], sun.direction, p.frame.camera_position.xyz, r.origin,

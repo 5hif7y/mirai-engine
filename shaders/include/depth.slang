@@ -1,4 +1,4 @@
-// The depth of a pixel, as the linear depth target holds it: the distance
+// The depth of a pixel, as opaque_depth_at of scene.slang returns it: the distance
 // along the view, 0 where nothing was drawn and, with nested views,
 // negative in the pixels one of them drew. No arithmetic is done on the
 // raw value: these decode it. A source that decodes depth includes this, so

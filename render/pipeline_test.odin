@@ -38,7 +38,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	{
 		full: Render_Plan
 		plan_compile(&full, {passes = standard_pipeline_passes(.Full)}, buffer[:])
-		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
+		want := []Render_Use{{.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Visibility, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
 		for &pass in full.passes[:full.pass_count] {
 			if pass.stage == .Indirect {testing.expectf(t, slice.equal(pass.uses[:pass.use_count], want), "the Indirect stage uses %v", pass.uses[:pass.use_count])}
 		}
@@ -46,7 +46,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 
 	// A pass whose resource nothing reads is left out; the passes it would have read from stay.
 	{
-		unread := []Render_Use{{.Display, .Read, false}, {.Custom0, .Write, false}}
+		unread := []Render_Use{{.Display, .Read, false}, {.Ray_Scene, .Read, false}, {.Custom0, .Write, false}}
 		passes := []Render_Pass_Desc{
 			{stage = .Geometry}, {stage = .Direct}, {stage = .Composite},
 			{stage = .Custom, name = "unread", uses = unread, record = nothing},
@@ -58,6 +58,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 		testing.expect(t, ok, error)
 		testing.expect_value(t, plan.order_count, 4)
 		testing.expect(t, .Custom not_in plan.stages)
+		testing.expect(t, .Ray_Scene not_in plan.custom_uses)
 		testing.expect_value(t, plan.lifetime[.Custom0].first, i8(-1))
 	}
 	// Optional reads: a pipeline without reflections, screen GI or temporal resolve.
@@ -90,14 +91,14 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	expect_error(t, {passes = []Render_Pass_Desc{{stage = .Custom, name = "depth", uses = writes_depth, record = nothing}}}, "writes Depth")
 	// A custom pass in place of the Indirect stage gives Gi; beside it, the two would write it.
 	{
-		gives := []Render_Use{{.Normal, .Read, false}, {.Gi, .Write, false}}
+		gives := []Render_Use{{.Normal, .Read, false}, {.Ray_Scene, .Read, false}, {.Gi, .Write, false}}
 		for indirect in ([]bool{false, true}) {
 			passes := [?]Render_Pass_Desc{{stage = .Geometry}, {stage = .Direct}, {stage = .Indirect}, {stage = .Custom, name = "gi", uses = gives, record = nothing}, {stage = .Composite}, {stage = .Output}}
 			listed := passes[:] if indirect else []Render_Pass_Desc{passes[0], passes[1], passes[3], passes[4], passes[5]}
 			if indirect {expect_error(t, {passes = listed}, "leave the Indirect stage out"); continue}
 			plan: Render_Plan
 			ok, error := plan_compile(&plan, {passes = listed}, buffer[:])
-			testing.expect(t, ok && plan.gi_given, error)
+			testing.expect(t, ok && plan.gi_given && .Ray_Scene in plan.custom_uses, error)
 		}
 		standard: Render_Plan
 		plan_compile(&standard, {passes = standard_pipeline_passes(.Full)}, buffer[:])
@@ -442,8 +443,8 @@ pipeline_records_follow_each_pipeline_from_who_asked_to_where_frames_find_it :: 
 	defer pipeline_log_destroy(r)
 	log := r.pipeline_log
 	if !testing.expect(t, log != nil) {return}
-	code := rhi.Shader_Code{name = "composite.comp", constants = []string{"unlayered", "unscattered"}}
-	compute := rhi.Compute_Pipeline_Desc{shader = &code, constants = {1}, name = "Composite"}
+	code := rhi.Shader_Code{name = "contact.comp", constants = []string{"screen", "gather_only"}}
+	compute := rhi.Compute_Pipeline_Desc{shader = &code, constants = {1}, name = "Contact"}
 	Case :: struct {
 		name:    string,
 		asker:   Pipeline_Asker,
@@ -483,7 +484,7 @@ pipeline_records_follow_each_pipeline_from_who_asked_to_where_frames_find_it :: 
 	for c, i in cases {
 		record := &out[i]
 		testing.expectf(t, record.state == c.state && record.asker == c.asker, "%s: %v asked by %v", c.name, record.state, record.asker)
-		testing.expectf(t, pipeline_record_name(record) == "composite.comp +unscattered", "%s: named %q", c.name, pipeline_record_name(record))
+		testing.expectf(t, pipeline_record_name(record) == "contact.comp +gather_only", "%s: named %q", c.name, pipeline_record_name(record))
 		testing.expectf(t, (record.waited != {}) == c.making, "%s: the frames waited: %v", c.name, record.waited != {})
 		testing.expectf(t, (record.needed != {}) == (c.needed || c.asked_needed), "%s: needed %v", c.name, record.needed != {})
 		testing.expectf(t, record.started != {} && record.ended != {} && (record.placed != {}) == c.made, "%s: its times", c.name)
@@ -588,7 +589,7 @@ core_stages_check_view_buffers_and_the_last_extension_history :: proc(t: ^testin
 	cmd := new(rhi.Command_List)
 	defer free(cmd)
 	p := Pass{r = r, cmd = cmd, view = &r.main, t = &r.main.targets, previous = 1}
-	p.view.exposure, p.t.direct_tiles = 1, 2
+	p.view.exposure, p.view.glass_dispatch = 1, 2
 	for &e, i in p.view.extension_textures {
 		e.resource, e.history = .Extension0, true
 		e.textures = {rhi.Texture(2*i + 1), rhi.Texture(2*i + 2)}
@@ -599,7 +600,7 @@ core_stages_check_view_buffers_and_the_last_extension_history :: proc(t: ^testin
 	testing.expect(t, !stage_contract(.Transparency, &full))
 	for a in ([]rhi.Access_Entry{
 		{buffer = p.view.exposure}, {buffer = p.view.exposure, write = true},
-		{buffer = p.t.direct_tiles}, {texture = rhi.Texture(2*EXTENSION_TEXTURE_CAPACITY)},
+		{buffer = p.view.glass_dispatch}, {texture = rhi.Texture(2*EXTENSION_TEXTURE_CAPACITY)},
 	}) {
 		r.error = ""
 		uses_check_begin(&p)
@@ -625,6 +626,11 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	cases := [?]Case{
 		{.Lit, {resource = .Opaque_Depth}, true},
 		{.Gbuffer, {resource = .Shadow_Atlas}, true},
+		{.Simulate, {resource = .Ray_Scene}, true},
+		{.Lit, {resource = .Ray_Scene}, true},
+		{.Geometry, {resource = .Ray_Scene}, false},
+		{.Lit, {resource = .Ray_Scene, access = .Write}, false},
+		{.Lit, {resource = .Ray_Scene, previous = true}, false},
 		{.Lit, {resource = .Normal, access = .Write}, false},
 		{.Lit, {resource = .Direct, previous = true}, false},
 		{.Lit, {resource = .Image, access = .Write}, true},

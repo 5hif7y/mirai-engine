@@ -81,7 +81,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // other pixels in other frames.
         seed = hash_u32(hash_u32(hash_u32(uint(p.x) + 0x9E3779B9u) ^ uint(p.y)) + frame.frame_index * 0x85EBCA6Bu);
     }
-    float depth = g_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(g_depth, p);
     float3 n0 = gbuffer_normal(p);
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(p, uv, depth);

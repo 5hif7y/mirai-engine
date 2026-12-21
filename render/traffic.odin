@@ -62,6 +62,13 @@ pass_traffic :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, pass: 
 			texture, buffer := view_resource(r, view, plan, use.resource, 1 - at if use.previous else at, gi)
 			bytes = 0
 			if texture != 0 {bytes = rhi.texture_desc_bytes(rhi.texture_desc(r.device, texture))} else if buffer != 0 {bytes = rhi.buffer_size(r.device, buffer)}
+		} else if use.resource == .Opaque_Depth && view.targets.opaque_depth == view.targets.depth {
+			// The shader reads the same attachment the depth test used.
+			// Charge it once per access even when a stage declares both names.
+			bytes = sizes.current[.Depth]
+			for peer in pass.uses[:pass.use_count] {
+				if peer.resource == .Depth && peer.access == use.access && !peer.previous {bytes = 0; break}
+			}
 		} else if pass.stage == .Direct || pass.stage == .Composite {
 			fused := view.targets.direct == 0
 			if use.resource == .Change && fused != (pass.stage == .Composite) {continue}

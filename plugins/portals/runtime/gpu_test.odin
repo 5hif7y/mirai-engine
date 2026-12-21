@@ -193,7 +193,7 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 	count := int(targets.width * targets.height)
 	albedo := make([]u8, count * 4, context.temp_allocator)
 	depths := make([]f32, count, context.temp_allocator)
-	testing.expect(t, rhi.texture_read(f.device, targets.albedo, albedo) && rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))
+	testing.expect(t, rhi.texture_read(f.device, targets.albedo, albedo) && gpu.opaque_depth_read(f.device, targets, depths), rhi.device_error(f.device))
 	body, weapon, nested, drawn := 0, 0, 0, 0
 	for i in 0 ..< count {
 		red, blue := albedo[i * 4] > 150 && albedo[i * 4 + 2] < 60, albedo[i * 4 + 2] > 150 && albedo[i * 4] < 60
@@ -238,7 +238,7 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	count := int(targets.width * targets.height)
 	display := make([]f16, count * 4, context.temp_allocator)
 	depths := make([]f32, count, context.temp_allocator)
-	testing.expect(t, rhi.texture_read(f.device, targets.display, ([^]u8)(raw_data(display))[:count * 8]) && rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))
+	testing.expect(t, rhi.texture_read(f.device, targets.display, ([^]u8)(raw_data(display))[:count * 8]) && gpu.opaque_depth_read(f.device, targets, depths), rhi.device_error(f.device))
 	mirrored, direct: [dynamic]f32
 	mirrored.allocator, direct.allocator = context.temp_allocator, context.temp_allocator
 	for i in 0 ..< count {
@@ -320,7 +320,7 @@ portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: i
 		if !testing.expect(t, rhi.texture_read(f.device, targets.display, ([^]u8)(raw_data(texels))[:count * 8]), rhi.device_error(f.device)) {return}
 		for &sum, i in light {sum += (0.2126 * f32(texels[i * 4]) + 0.7152 * f32(texels[i * 4 + 1]) + 0.0722 * f32(texels[i * 4 + 2])) / f32(frames)}
 	}
-	return light, depths, testing.expect(t, rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))
+	return light, depths, testing.expect(t, gpu.opaque_depth_read(f.device, targets, depths), rhi.device_error(f.device))
 }
 
 // A rectangle of light behind a portal casts through it the penumbra it

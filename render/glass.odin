@@ -390,7 +390,7 @@ glass_layers :: proc(p: ^Pass) {
 		params := Params{peeled = u32(k), medium = p.glass_medium, can_exit = u32(glass_can_exit(p)), cuts = p.glass_cuts}
 		target := &r.pipelines[.Glass_Layer_Layers if layered else .Glass_Layer]
 		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.opaque_depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, nearer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.depth)
 		textures_feedback_bind(r, cmd)
@@ -418,7 +418,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	pass.colors[0] = {texture = t.display, load = .Load, store = .Store}
 	pass.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
 	pass.colors[2] = {texture = t.composition, load = .Load if p.composed else .Clear, store = .Store}
-	pass.depth = {texture = t.depth, load = .Load, store = .Store}
+	pass.depth = {texture = blend_depth(p, t.opaque_depth), load = .Load, store = .Store}
 	Params :: struct {
 		light_budget, near_layer, far_layer, overflow: u32,
 		media: Media_Grid,
@@ -432,7 +432,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	bind_light_maps(p, p.frame.sun_maps.x != 0)
 	textures_feedback_bind(r, cmd)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, texture_or_dummy(r, near_layer))
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, texture_or_dummy(r, far_layer))
 	// Behind the glass the fog from the eye to its nearest layer is laid later over it all (fog_apply).
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.dummy_volume)
@@ -550,7 +550,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
 		if p.blend {
 			if p.wet_blend {
 				params.snapshot = 3
@@ -589,7 +589,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.scene_copy)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS6, effect)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, layer_through)
 	}
 	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, t.layers if t.layers != 0 else r.dummy_layers)
@@ -683,7 +683,7 @@ glass_layer_bind :: proc(p: ^Pass, k: int) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, layer.emission)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, layer.ids)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, layer.depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.opaque_depth)
 }
 
 // The camera under some instance of glass may be inside it: what the solid

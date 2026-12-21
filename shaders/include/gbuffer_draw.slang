@@ -40,6 +40,7 @@ Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight) {
     if (!draw_cluster_vertex(mesh, vertex_id, c, local)) return draw_vertex_none();
     Gbuffer_Vertex output = gbuffer_vertex_build(index, inst, mesh, c, local, !highlight);
     // The clusters have their triangles in the order of the mesh, which an instance that mirrors it turns.
+    if (highlight) output.position = view_clip_unjittered(output.out_world);
     if (instance_mirrored(inst)) output.out_flags |= RASTER_FLAG_TURNED;
     return output;
 }

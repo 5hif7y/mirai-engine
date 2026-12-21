@@ -38,10 +38,10 @@ Render_Resource :: enum u8 {
 	Depth,        // the depth buffer, reversed (1 nearest): stages write it, a custom pass reads it
 	Exposure,     // the buffer of the exposure of the view (Gpu_Exposure), as the Output stage of the frame before left it
 	Albedo,       // base color, metallic in alpha
-	Normal,       // world normal, roughness in alpha
-	Emission,     // emission, occlusion in alpha
+	Normal,       // packed world normal and flags; roughness and occlusion at SLOT_DETAILS
+	Emission,     // material emission (gbuffer_emission in gbuffer.slang)
 	Motion,       // motion vectors: the offset of each pixel to the previous frame in UV
-	Opaque_Depth, // distance along the view to the opaque scene; negative in a nested view: what fog, absorption, refraction and occlusion measure against
+	Opaque_Depth, // reversed Z through openings, negative in a nested view; opaque_depth_at returns signed metres
 	Reflectance,  // F0 and F90 of surfaces that reflect unlike the default
 	Hiz,          // the depth pyramid
 	Reactive,     // light or color changes the motion of a pixel cannot explain (R8)
@@ -49,6 +49,7 @@ Render_Resource :: enum u8 {
 	Highlight,    // the selection mask
 	Direct,       // reflected direct light
 	Gi,           // the light of the probe volume at each point of the direct light (a point for each scale x scale pixels): around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
+	Ray_Scene,    // scene acceleration structures, bound by the renderer for tracing
 	Probes,       // the irradiance of the probe volume, shared by every view
 	Display,      // the image before temporal resolve
 	Taa,          // the resolved image at output size, kept for the next frame
@@ -195,6 +196,7 @@ Render_Plan :: struct {
 	lifetime:    [Render_Resource]Lifetime,
 	owner:       [CUSTOM_RESOURCE_CAPACITY]u8, // the resource whose allocation each one uses
 	custom_uses: bit_set[Render_Resource],
+	early_surface: bool, // a custom pass needs normals or motion before lighting
 	custom_previous: bit_set[Render_Resource],
 	resolve_inputs: bit_set[Render_Resource], // inputs of the passes producing the temporal outputs
 	output:      i8, // position in execution order
@@ -238,21 +240,21 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 		use(pass, .Hiz, .Read, previous = true, optional = true)
 		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Visibility, .Decals)
 	case .Direct:
-		reads(pass, .Normal, .Opaque_Depth, .Albedo, .Motion)
-		optional(pass, .Reflectance, .Shadow_Atlas)
+		reads(pass, .Opaque_Depth, .Motion, .Visibility)
+		optional(pass, .Shadow_Atlas)
 		writes(pass, .Direct, .Change, .Direct_Work, .Light_Points)
 	case .World:
 		optional(pass, .Normal, .Opaque_Depth)
 		writes(pass, .Probes)
 	case .Indirect:
-		reads(pass, .Normal, .Opaque_Depth, .Motion, .Exposure)
-		optional(pass, .Reflectance, .Probes)
+		reads(pass, .Opaque_Depth, .Motion, .Exposure, .Visibility)
+		optional(pass, .Probes)
 		writes(pass, .Gi)
 	case .Composite:
 		reads(pass, .Albedo, .Normal, .Emission, .Opaque_Depth, .Motion, .Direct)
-		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points)
+		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points, .Visibility, .Depth)
 		// The light of subsurfaces spread across the view is direct light.
-		writes(pass, .Display, .Direct, .Change)
+		writes(pass, .Display, .Direct, .Change, .Motion, .Normal)
 	case .Lit:
 		reads(pass, .Opaque_Depth, .Display)
 		optional(pass, .Depth, .Normal, .Reflectance, .Albedo, .Emission, .Hiz)
@@ -406,7 +408,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 	// What each pass reads is written before it, or is the previous frame's.
 	for &pass, at in plan.passes[:plan.pass_count] {
 		for use, u in pass.uses[:pass.use_count] {
-			if use.access != .Read || use.previous || use.resource == .Probes || use.resource == .Exposure || pass.optional[u] {continue}
+			if use.access != .Read || use.previous || use.resource == .Probes || use.resource == .Ray_Scene || use.resource == .Exposure || pass.optional[u] {continue}
 			if custom_resource(use.resource) && plan.resources[custom_index(use.resource)].kept {continue}
 			if plan_writer(plan, use.resource, at) < 0 {
 				return fail(buffer, "render pipeline: pass %d (%s) reads %v, which no pass before it writes; declare a pass that writes it earlier", at, plan_pass_name(&pass), use.resource)
@@ -454,6 +456,9 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 		if pass.stage == .Custom {
 			for use in pass.uses[:pass.use_count] {
 				plan.custom_uses += {use.resource}
+				if .Composite not_in plan.stages && (use.resource == .Normal || use.resource == .Motion) {
+					plan.early_surface = true
+				}
 				if use.previous {plan.custom_previous += {use.resource}}
 			}
 			if .Gi in pass.writes {
@@ -845,7 +850,7 @@ view_resource :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, resou
 	case .Normal:       return t.normal, 0
 	case .Emission:     return t.emission, 0
 	case .Motion:       return t.motion, 0
-	case .Opaque_Depth: return t.linear_depth, 0
+	case .Opaque_Depth: return t.opaque_depth, 0
 	case .Reflectance:  return t.surface, 0
 	case .Hiz:          return t.hiz[at], 0
 	case .Reactive:     return t.reactive, 0

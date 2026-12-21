@@ -47,12 +47,14 @@ float4 shadow_atlas_window(Shadow_Map m) {
     return float4(float(m.rect.x), bottom, float(m.rect.x + m.rect.z), bottom + float(m.rect.z));
 }
 
-// Where a map chooses the detail of what it draws from: its light, a pixel
-// being a texel of the map where the cluster lies, so that what it holds
-// does not depend on the eye.
+// The first two sun levels take the view's error in texels. At eight times
+// the finest width a filtered shadow allows twice that error. Both the
+// instance range and the cluster cut use this same footprint.
 Detail shadow_map_detail(Shadow_Map m) {
     Detail d;
     float across = (m.span.z - m.span.x) / float(max(m.rect.z, 1u));
+    float finest = shadow_map_texel(sun_level(0u));
+    across *= 1.0 + smoothstep(2.0 * finest, 8.0 * finest, across);
     d.eye = float4(m.origin, 0.0);
     d.footprint = float4(across, 0.0, 0.0, 0.0);
     d.axis = m.forward;
@@ -132,12 +134,18 @@ bool shadow_map_moves(Shadow_Map m, float metres) {
     return metres > 0.5 * shadow_map_texel(m);
 }
 
+// Stop motion at a level boundary, where the filtered levels already blend.
+// A timed pose may still move when the wind stops.
+bool shadow_map_sways(Shadow_Map m, float radius) {
+    return 0.5 * (m.span.z - m.span.x) <= radius;
+}
+
 // How far the box of an instance of a batch grows in a map: by what moves it
 // there (shadow_map_moves), the vertex hook and the function vertex of its
 // programs each.
 float shadow_map_grown(Shadow_Map m, Instance row) {
     float swayed = batch_swayed(row), reach = batch_programmed_reach(row);
-    return (shadow_map_moves(m, swayed) ? swayed : 0.0) + (shadow_map_moves(m, reach) ? reach : 0.0);
+    return (shadow_map_sways(m, frame.cut.z) && shadow_map_moves(m, swayed) ? swayed : 0.0) + (shadow_map_moves(m, reach) ? reach : 0.0);
 }
 
 #endif

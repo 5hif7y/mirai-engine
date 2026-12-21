@@ -30,7 +30,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint width = uint(frame.resolution.x);
     int2 p = int2(dispatch_id.x % width, dispatch_id.x / width);
     if (p.y >= int(frame.resolution.y)) return;
-    float depth = g_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(g_depth, p);
     if (depth_empty(depth)) { out_direct[p] = float4(0.0); return; }
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(p, uv, depth);

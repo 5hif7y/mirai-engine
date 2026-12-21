@@ -62,8 +62,9 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
 
 ## Layers (OpenPBR)
 
-`asset.material_layers` sets row `layers` bits; Surface programs add bits for fields written on
-`Mirai_Surface`. `unlit` and `stylized` exclude all other layers. Layers enable the
+`asset.material_layers` sets row `layers` bits. Surface programs add bits for fields written on
+`Mirai_Surface` and inherit [subsurface](#subsurface) only through the standard model.
+`unlit` and `stylized` exclude all other layers. Layers enable the
 [layers target](frame-graph.md#passes) only while visible; unused views run `unlayered`
 (`MIRAI_GBUFFER_NO_LAYERS`) at zero cost (glass uses its `layers` variant only when layered glass
 is visible). Diffuse transmission alone with default/no reflectance uses `GBUFFER_TRANSMISSION_THIN`
@@ -85,15 +86,21 @@ in the reflectance target without a layers target. Stack order: fuzz over coat o
 Separable screen-space diffusion (Jimenez et al. 2015) on opaque surfaces (`subsurface.comp`,
 `render/subsurface.odin`):
 
-- `direct_filter` and `composite` shade `diffuse * (1 - weight)` and write white Lambert irradiance
+- `vis_lighting.slang` shades `diffuse * (1 - weight)` and writes white Lambert irradiance
   (`shading_lambert` * aerial transmittance) to `t.subsurface[0]`, from the same light walk
   (`filter_light` returns both); `subsurface.comp` blurs
   separably by per-channel Gaussian (`sigma = radius / 2` via `frame.footprint`) and adds
   `weight * diffuse * subsurface_kept * spread` so base texture detail stays sharp.
 - Edge masks replace off-subsurface or depth-discontinuous taps with center so white furnaces stay
   normalized. Rays, probes, and GI read unspread light.
-- **Zero cost:** absent from frustum (or under inspection/nested views), passes run `unscattered`
-  (`MIRAI_NO_SUBSURFACE`) and allocate no targets.
+- A [cinematic shot](../../mirai-gameplay/references/control.md#cameras) with a visible writer
+  can use diffusion. `Graphics_Settings.subsurface` selects full taps (High), half the taps over
+  the same width (Low), or no diffusion (Off). Gameplay and inspected views skip the pass and
+  request no diffusion targets. Nested cameras cannot request it for their parent.
+- `gpu_material_values` uses the reflected Surface program. A nonzero row weight counts for
+  ordinary materials and `Program.standard`. A program starting at `mirai_surface_default` needs
+  `Subsurface` in `Program.layers` to request diffusion. Reflection checks `subsurface_weight`
+  outside comments and conservatively includes conditional writes.
 
 ## Derived graph
 
@@ -216,6 +223,20 @@ diffuse).
 No engine stage evaluates a Surface program except `//! per surface program` stages
 ([programs](shaders.md#programs-and-stages)):
 
+- **Direct visibility** uses three dispatches in `vis_bin.comp` to count, prefix and scatter.
+  Each complete 8x8 tile of one program takes one word. Mixed tiles and clipped edges pack
+  individual coordinates, at most one word per pixel plus five words per program. Each
+  indirect dispatch of `vis_shade__<Program>.comp` owns disjoint pixels. Only texture feedback
+  updates use shared atomics. The default program shades rows and sky. Without other programs
+  or imported pixels, one dispatch covers the screen without allocating a list.
+  Programs needing quad derivatives use the raster import bin. Independent programs prepare
+  compute stages up front and request attachment layouts only for views using them.
+- `scene_active_programs_update` unions poses, row overrides, inherited normal maps, anisotropy
+  and far mesh surfaces over active instances and batches. Without any of those inputs, both
+  visibility paths can specialize `MIRAI_SIMPLE_INPUTS`. Explicit UV and tangent reads
+  still follow program reflection. With batch hooks, the prefix pass also prepares a pair
+  of indirect dispatches per program. It gives the simple one all pixels if the moved
+  positions fit, and the generic one all pixels on overflow, without a CPU readback.
 - **Raster (`program_graphics`):** `vis_resolve.frag` resolves once per visible program at program
   depth (dual UVs via `mirai_uv0` evaluate once/pixel; plain `ddx` programs re-evaluate
   discontinuous quads). The cluster cull packs the program id, tangent and sidedness decisions
@@ -247,8 +268,16 @@ Declared via `//! vertex [reach <m>|<param>]` + `vertex(Mirai_Vertex_Context, Pa
 - **Single posed mesh (`displace.odin`):** `surface_vertices__<Program>.comp` writes level-0
   current/previous vertices before `Geometry` (refits BLAS like [skinning](scene.md#gpu-skinning),
   runs after skinning; deformables excluded). Dirty-only on transform/param/time change. Timed
-  sways (`Pose_Slot.sways`) pause past `Settings.wind_distance` and skip BLAS refit/bounds recompute
-  on time-only ticks when `reach` is declared (growing rest cluster boxes by `reach`).
+  sways (`Pose_Slot.sways`) pause past `Settings.deformation_distance` (`frame.cut.w`). Disabling
+  ambient wind clears its motion once, including frozen poses. Other timed motion and its sun
+  shadows keep the detail radius. Time-only ticks skip BLAS refit and, with declared `reach`,
+  reuse the rest cluster boxes grown by that amount. With no ray, GI, nested view or sun
+  shadow consumer, swaying poses outside every eye's padded side planes also pause. The
+  first frame back evaluates at the current time and resets motion history.
+- **Batch vertex hooks:** `raster_vertices.comp` saves moved world positions in a bounded
+  stream indexed by visible cluster and local vertex. A temporal view also saves previous
+  positions. Overflow and programs that can change other vertex attributes use the same
+  vertex evaluation at resolve. No hook in the project means no stream.
 - **Batches (programmable raster):** No pose written. Ready programs take up to
   `VERTEX_PROGRAM_SLOTS` (64) slots (`Gpu_Frame.vertex_programs`), growing cluster/shadow boxes by
   `reach * max_scale`. `raster_programs.comp` compacts per-slot entries for indirect

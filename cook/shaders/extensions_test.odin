@@ -100,7 +100,7 @@ the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
         data,_:=os.read_entire_file(path_join(output,"include",name,allocator=context.temp_allocator),context.temp_allocator)
         return string(data)
     }
-    fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\nfloat4 wind_lean(float3 p, float4 q, float t) { return q; }\nfloat3 wind_bend(float3 w, float3 p, float4 c, float4 m) { return w; }\n")
+    fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\nfloat4 wind_lean(float3 p, float4 q, float4 c, float t) { return q + c; }\nfloat3 wind_bend(float3 w, float3 p, float4 c, float4 m) { return w; }\n")
     files:Sources
     sources_init(&files,context.temp_allocator)
     extensions,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&files,context.temp_allocator)
@@ -111,7 +111,7 @@ the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(read(output,EXTENSIONS_INCLUDE),"#define MIRAI_HOOK_VERTEX 1"))
     vertex:=read(output,VERTEX_INCLUDE)
     testing.expect(t,strings.contains(vertex,`#include "programs/plugins/wind/wind_vertex.slang"`),vertex)
-    testing.expect(t,strings.contains(vertex,"return wind_lean(pivot,params,time);") && strings.contains(vertex,"return wind_bend(world,pivot,color,moved);"),vertex)
+    testing.expect(t,strings.contains(vertex,"return wind_lean(pivot,params,custom,time);") && strings.contains(vertex,"return wind_bend(world,pivot,color,moved);"),vertex)
 
     fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\n//! mirai hook ray gate_ray\n")
     again:Sources

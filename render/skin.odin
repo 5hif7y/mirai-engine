@@ -277,7 +277,7 @@ Pose_Slot :: struct {
 	cluster_count:      u32,
 	first_vertex:       u32,
 	vertices_posed:     u32,
-	flags:              u32, // POSE_FLAG_LEVEL0 | (first_level << POSE_LEVEL_SHIFT)
+	flags:              u32, // POSE_FLAG_LEVEL0 | POSE_FLAG_SWAYS | (first_level << POSE_LEVEL_SHIFT)
 	// Skinning
 	has_skin:           bool,
 	binding:            ^Skin_Binding,
@@ -296,8 +296,9 @@ Pose_Slot :: struct {
 	displaced_owned:    bool,
 	displaced_pending:  bool,
 	moves:              bool,
-	sways:              bool, // displaced_owned, and its programs read the time: the wind moves it (pose_sway)
+	sways:              bool, // displaced_owned, and its programs read the time (pose_sway)
 	swayed:             f32,  // the time its sway was last moved to
+	wind_on:            bool, // ambient wind when the hook last ran
 	reach:              f32,
 	inputs:             u64,
 	// Dirty / motion / bounds
@@ -329,6 +330,7 @@ Pose_Slot :: struct {
 	refits:             int,
 	trace:              bool,
 	retrace:            bool,
+	deferred_retrace:   bool,       // forced refit whose raster bounds are already current
 	behind:             bool,       // vertices moved since last ray refit
 	traced:             [][3]Vec4,  // joint transforms at last ray refit (for pose_traced error skipping)
 	traced_morph:       []f32,      // morph weights at last ray refit
@@ -725,6 +727,9 @@ pose_unlink_instance :: proc(s: ^Scene_State, index: u32) {
 
 @(private)
 pose_link_instance :: proc(s: ^Scene_State, index: u32, handle: Pose_Handle) {
+	if int(index) < len(s.instance_pose) && (s.instance_pose[index] == 0) != (handle == 0) {
+		s.active_programs_dirty = true
+	}
 	pose_unlink_instance(s, index)
 	p := pose_get(s, handle)
 	if p == nil {return}
@@ -1538,6 +1543,7 @@ pose_remove :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
 		s.instance_pose_prev[index], s.instance_pose_next[index] = -1, -1
 		if int(index) < len(s.instances) {
 			s.instances[index].pose_slot = GPU_NONE
+			s.active_programs_dirty = true
 			instance_touch(s, u32(index))
 		}
 		index = next
@@ -1759,29 +1765,54 @@ pose_instance_box :: proc(s: ^Scene_State, index: u32) -> bool {
 	return true
 }
 
+// The side planes of a view, padded by one pixel for jitter and rounding.
+// No depth cutoff here. The ordinary pose test handles reach and casts.
+@(private)
+pose_side_planes :: proc(cam: Camera, t: ^Targets) -> mm.Frustum {
+	if cam.projection == .Custom || t == nil || t.full_width == 0 || t.full_height == 0 {return {}}
+	view, proj, _ := camera_matrices(cam, f32(t.full_width) / f32(t.full_height))
+	for axis, i in ([2]u32{t.width, t.height}) {
+		proj[i, i] *= f32(axis) / (f32(axis) + 2)
+	}
+	f := transmute(mm.Frustum)frustum_from_eye(proj * matrix_from_eye(view), cam.position)
+	f.planes[.Far], f.planes[.Near] = {}, {}
+	return f
+}
+
 // A Mask node can add eyes anywhere after the poses are drawn. An empty
 // list keeps every visible pose in range until those eyes are known.
 @(private)
-frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera) -> []Camera {
+frame_cameras :: proc(r: ^Renderer, frame: Frame_Desc, cams: ^[VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera, sides: []mm.Frustum) -> []Camera {
 	if nested_requested(r) {return nil}
-	count := 0
+	count, slot := 0, 0
 	window := false
 	for view in frame.views {
+		if view.texture == 0 {slot += 1}
 		if view.disabled || count >= len(cams) - 2 {continue}
+		if len(sides) > 0 {
+			if view.texture == 0 {
+				target := &r.main.targets if r.view_count == 0 else &r.views[slot-1].targets
+				sides[count] = pose_side_planes(view.camera, target)
+			} else if state := texture_view_find(r, view.texture); state != nil {
+				sides[count] = pose_side_planes(view.camera, &state.targets)
+			}
+		}
 		cams[count] = view.camera; count += 1
 		window ||= view.texture == 0
 	}
-	if !window {cams[count] = frame.camera; count += 1}
+	if !window {
+		if len(sides) > 0 {sides[count] = pose_side_planes(frame.camera, &r.main.targets)}
+		cams[count] = frame.camera; count += 1
+	}
 	if frame.detail.on {cams[count] = frame.detail.camera; count += 1}
 	return cams[:count]
 }
 
 // Whether a Pose_Slot is needed by any visible instance within conservative
 // camera screen-size, shadow, or GI probe-volume reach for the current frame.
-// Never frustum-culls so nearby offscreen shadow casters, reflections, and GI
-// bounce contributors remain up to date.
+// Only bounded sway with no offscreen readers can be rejected by the side planes.
 @(private)
-pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera) -> bool {
+pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cams: []Camera, sides: []mm.Frustum) -> bool {
 	if frame.ui_only {return false}
 	if p.external_read {return true}
 	if p.first_instance < 0 {return false}
@@ -1807,7 +1838,8 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 		}
 		radius := 0.5 * linalg.length(high - low)
 		casts_sun := sun_reach > 0 && inst.meta.x & INSTANCE_UNSHADOWED == 0
-		for cam in cams {
+		for cam, k in cams {
+			if k < len(sides) && !mm.frustum_overlaps_aabb(sides[k], {low, high}) {continue}
 			dist := linalg.length(cam.position - linalg.clamp(cam.position, low, high))
 			if casts_sun && dist <= sun_reach {return true}
 			far_limit := cam.far if cam.far > 0 else max(f32)
@@ -1828,22 +1860,24 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 	return false
 }
 
-// A pose its programs sway with time (Pose_Slot.sways) moves again when the
-// time moved and the wind reaches it: within Settings.wind_distance of an eye
-// (0: the wind moves nothing). Past it, it keeps the sway it last had. Time alone
-// traces nothing again and measures no box (pose_traced, pose_bounds_job).
+// A timed hook can combine wind and other motion. Turning wind off reevaluates
+// even a distant frozen pose once. Other motion keeps its own detail radius.
 @(private)
 pose_sway :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) {
-	if !p.sways || p.swayed == r.time || !pose_in_wind(r, p, cams) {return}
+	if !p.sways {return}
+	wind := wind_distance(&r.settings) > 0
+	if p.wind_on == wind && p.swayed == r.time {return}
+	if !p.dirty && !(p.wind_on && !wind) && !pose_in_reach(r, p, cams) {return}
+	p.wind_on = wind
 	p.swayed = r.time
 	p.dirty = true
 	p.settle = !p.fresh
 }
 
-// Whether an instance of a pose is within Settings.wind_distance of an eye.
+// Whether an instance of a pose is within the deformation radius of an eye.
 @(private)
-pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
-	reach := r.settings.wind_distance
+pose_in_reach :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
+	reach := r.settings.deformation_distance
 	if !(reach > 0) {return false}
 	if len(cams) == 0 {return true}
 	s := &r.scene
@@ -1859,10 +1893,13 @@ pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 // Single batched compute skinning dispatch across all dirty/settling active poses,
 // plus dirty-range uploads of the persistent GPU bone & morph weight buffers.
 @(private)
-poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
+poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc, trace: bool) -> bool {
 	s := &r.scene
 	cams_buf: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
-	cams := frame_cameras(r, frame, &cams_buf)
+	sides_buf: [len(cams_buf)]mm.Frustum
+	sides: []mm.Frustum
+	if !trace && !frame.ui_only && !r.settings.gi_enabled && !r.settings.sun_shadows {sides = sides_buf[:]}
+	cams := frame_cameras(r, frame, &cams_buf, sides)
 
 	// Gate visibility/distance per pose before uploading joint pools so newly
 	// awakened poses snap previous = current to avoid stale motion vectors.
@@ -1870,10 +1907,12 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 		p := pose_get(s, handle)
 		if p == nil || mesh_pending(s, u32(p.source)) {continue}
 		p.external_written = false
-		p.active_frame = pose_active_in_frame(r, p, frame, cams)
+		// Initialize at least once. Only time can change a clean bounded sway.
+		reject := p.sways && p.reach > 0 && !p.fresh && !p.dirty
+		p.active_frame = pose_active_in_frame(r, p, frame, cams, sides if reject else nil)
 		p.external_read = false
 		if !p.active_frame {
-			if p.dirty || p.settle {
+			if p.dirty || p.settle || p.sways {
 				p.gated = true
 				if p.dirty {p.behind = true}
 			}
@@ -2009,7 +2048,15 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 // (preserving error-based refit skipping when joint displacement is below the
 // ray error threshold at the camera distance).
 @(private)
-pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
+pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3, trace := true) -> bool {
+	// A forced refit also refreshes raster bounds and tangents. Hold only
+	// the refit across frames without rays, including a sway at rest.
+	if !trace {
+		p.deferred_retrace ||= p.retrace
+		p.retrace = false
+		return false
+	}
+	if p.deferred_retrace {p.retrace, p.deferred_retrace = true, false}
 	s := &r.scene
 	if !(p.dirty || p.behind || p.retrace) || mesh_pending(s, u32(p.source)) {return false}
 	distance, scale := max(f32), f32(0)
@@ -2204,7 +2251,7 @@ pose_bounds_job :: proc(p: ^Pose_Slot, start_group: u32) -> (job: Pose_Bounds_Jo
 // computes exact per-cluster bounds/cones in one batched dispatch, refits SW
 // BVH or HW BLAS on each pose's coarse ray cut, and settles pose motion state.
 @(private)
-poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool {
+poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3, trace: bool) -> bool {
 	if !poses_recompute_tangents(r, cmd) {return false}
 	s := &r.scene
 	fresh_copied := false
@@ -2255,7 +2302,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 		p := pose_get(s, handle)
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		p.trace = false
-		if !pose_traced(r, p, eyes) {
+		if !pose_traced(r, p, eyes, trace) {
 			if p.dirty && !p.sways {p.behind = true}
 			continue
 		}

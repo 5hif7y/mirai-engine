@@ -52,7 +52,7 @@
 #ifndef MIRAI_RASTER_SHADOW
 struct Params_Block {
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
-    float margin; uint slot; uint pad1; uint pad2; // slot: of the stage of a program, that of the program
+    float margin; uint slot; uint moved_offset; uint moved_words;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 #endif
@@ -69,8 +69,12 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS9, 0)]] StructuredBuffer<uint> program_entries : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
 #endif
 #if defined(MIRAI_HOOK_VERTEX) && !defined(MIRAI_RASTER_SHADOW)
-// Of the view, what the vertex hook moves the instance of each visible cluster by (cull_bins.comp).
-[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<float4> visible_moved : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+#define MIRAI_RASTER_MOVED
+groupshared uint moved_positions;
+[[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> visible_moved : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+void store_position(uint at, float3 world) {
+    [unroll] for (uint i = 0u; i < 3u; i++) visible_moved[at + i] = asuint(world[i]);
+}
 #endif
 #include <extension_vertex.slang>
 #include "gbuffer_build.slang"
@@ -84,6 +88,7 @@ struct Params_Block {
 groupshared float4 clips[CLUSTER_VERTICES];
 // A bit a vertex a triangle that shows uses, and a bit a triangle that shows.
 groupshared uint used[USED_WORDS];
+groupshared uint used_first[USED_WORDS];
 groupshared uint shown[SHOWN_WORDS];
 // Its triangles smaller than a pixel (raster_triangle_shows).
 groupshared uint small_count;
@@ -173,7 +178,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 #if defined(MIRAI_HOOK_VERTEX) && defined(MIRAI_RASTER_SHADOW)
         // The maps leave the vertex hook of a batch out, but where they draw
         // one that sways as it sways (shadow_map_moves).
-        bool hooked = full == 0u && instance_batched(entry.instance) && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
+        bool hooked = full == 0u && instance_batched(entry.instance) && shadow_map_sways(sun_level(entry.program), frame.cut.z)
+            && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
             && shadow_map_moves(sun_level(entry.program), batch_swayed(batch_row(batch_of(entry.instance))));
         cluster_moved = hooked ? gbuffer_moved(entry.instance, inst, frame.time.x) : float4(0.0);
 #endif
@@ -204,8 +210,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     k.first_vertex = 0u;
     if (inst.pose_slot != INVALID) {
         Pose_Slot p = pose_at(inst.pose_slot);
-        k.posed = p.posed_word;
-        k.first_vertex = p.first_vertex;
+        if ((p.flags & POSE_FLAG_SWAYS) == 0u || shadow_map_sways(map, frame.cut.w)) {
+            k.posed = p.posed_word;
+            k.first_vertex = p.first_vertex;
+        }
     }
     k.along = entry.along;
 #ifdef MIRAI_HOOK_VERTEX
@@ -223,7 +231,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     bool turned = false;
     Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
 #ifdef MIRAI_HOOK_VERTEX
-    if (instance_batched(entry.instance)) k.moved = visible_moved[e * 2u];
+    if (instance_batched(entry.instance)) gbuffer_visible_moved(k, e);
 #endif
 #endif
 
@@ -277,7 +285,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 
     if (lane.x == 0u) {
         uint vertices = 0u, triangles = 0u;
-        for (uint word = 0u; word < USED_WORDS; word++) vertices += countbits(used[word]);
+        for (uint word = 0u; word < USED_WORDS; word++) {
+            used_first[word] = vertices;
+            vertices += countbits(used[word]);
+        }
         for (uint word = 0u; word < SHOWN_WORDS; word++) triangles += countbits(shown[word]);
         uint first = 0u, before = 0u;
         bool listed = true;
@@ -322,6 +333,21 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (listed && small_count != 0u) InterlockedAdd(stats[0].small[kind], small_count);
 #endif
         first_vertex = listed && triangles != 0u ? first : INVALID;
+#ifdef MIRAI_RASTER_MOVED
+        // A cluster owns its range only in the round that draws it. Keep local
+        // indices for the resolve. Surface programs also change the attributes.
+        moved_positions = 0u;
+        if (first_vertex != INVALID && instance_batched(entry.instance)) {
+            if (params.slot == 0u && (any(k.moved != 0.0) || any(k.before != 0.0))) {
+                uint begin;
+                InterlockedAdd(cull_state[CULL_MOVED_VERTICES], vertex_count, begin);
+                uint stride = gbuffer_position_stride();
+                if (begin + vertex_count <= params.moved_words / stride)
+                    moved_positions = params.moved_offset + begin * stride;
+            }
+            visible_moved[e * MOVED_CLUSTER_WORDS] = moved_positions;
+        }
+#endif
         if (listed) {
             raster_entries[record + RASTER_ENTRY_VERTICES] = first;
             raster_entries[record + RASTER_ENTRY_TRIANGLES] = triangles;
@@ -336,10 +362,20 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     for (uint turn = 0u; turn < VERTEX_TURNS; turn++) {
         uint local = lane.x + turn * MIRAI_GROUP_X;
         if (local >= vertex_count || (used[local >> 5u] & (1u << (local & 31u))) == 0u) continue;
-        uint place = first_vertex;
-        for (uint word = 0u; word < USED_WORDS; word++) place += countbits(raster_bits_before(used[word], word, local));
+        uint place = first_vertex + raster_rank(used[local >> 5u], used_first[local >> 5u], local);
         Raster_Vertex v;
         v.position = positions[turn];
+#ifdef MIRAI_RASTER_MOVED
+        if (moved_positions != 0u) {
+            uint at = moved_positions + local * gbuffer_position_stride();
+            store_position(at, v.position);
+            if ((frame.flags & FRAME_FLAG_MOTION) != 0u && !k.still) {
+                // A batch keeps its transform. Only the hook moves it in time.
+                k.moved = k.before;
+                store_position(at + 3u, gbuffer_local_place(inst, mesh, c, b, k, local).world);
+            }
+        }
+#endif
         v.source = raster_source(e, local);
 #ifdef MIRAI_RASTER_SHADOW
         if ((bin & RASTER_BIN_TESTED) == 0u) v.source = entry.program;

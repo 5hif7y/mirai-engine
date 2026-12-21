@@ -110,10 +110,10 @@ render_draws_the_same_image_with_a_generation_loaded_from_disk :: proc(t:^testin
     different,different_error:=shader_assets_load(GENERATION)
     testing.expect_value(t,different_error,"")
     if different_error!="" {return}
-    delete(different.codes[.Composite_Comp].name,different.allocator)
-    different.codes[.Composite_Comp].name=strings.clone("changed compositor",different.allocator)
+    delete(different.codes[.Vis_Shade_Comp].name,different.allocator)
+    different.codes[.Vis_Shade_Comp].name=strings.clone("changed compositor",different.allocator)
     testing.expect(t,renderer_reload_shaders(r,&different),r.error)
-    testing.expect(t,r.pipelines[.Composite]!=pipelines[.Composite] && r.pipelines[.Composite]!=0,"a changed GPU contract gets new pipelines")
+    testing.expect(t,r.pipelines[.Vis_Shade]!=pipelines[.Vis_Shade] && r.pipelines[.Vis_Shade]!=0,"a changed GPU contract gets new pipelines")
     testing.expect(t,!r.targets.taa_valid && r.ddgi.probes!=0 && r.ddgi.probes==probes.probes,"changed GPU code resets the accumulation of the image and keeps the probes, which no changed stage gathers")
     camera:=Camera{position={0,3,2},forward={0,-3,-2},up={0,1,0},fov_y=60,near=0.05,far=50,exposure=UNIT_EXPOSURE}
     for _ in 0..<3 {testing.expect(t,renderer_frame(r, {camera = camera}),r.error)}
@@ -123,8 +123,8 @@ render_draws_the_same_image_with_a_generation_loaded_from_disk :: proc(t:^testin
     preview,preview_error:=shader_assets_load(GENERATION)
     testing.expect_value(t,preview_error,"")
     if preview_error!="" {return}
-    for id in ([]Shader_Id{.Composite_Comp,.Thumbnail_Values_Frag}) {delete(preview.codes[id].name,preview.allocator)}
-    preview.codes[.Composite_Comp].name=strings.clone("changed compositor",preview.allocator)
+    for id in ([]Shader_Id{.Vis_Shade_Comp,.Thumbnail_Values_Frag}) {delete(preview.codes[id].name,preview.allocator)}
+    preview.codes[.Vis_Shade_Comp].name=strings.clone("changed compositor",preview.allocator)
     preview.codes[.Thumbnail_Values_Frag].name=strings.clone("changed capture",preview.allocator)
     accumulated,before,volume:=r.targets,r.pipelines,r.ddgi.probes
     testing.expect(t,accumulated.taa_valid,"the scene has accumulated")
@@ -135,8 +135,8 @@ render_draws_the_same_image_with_a_generation_loaded_from_disk :: proc(t:^testin
     gathers,gathers_error:=shader_assets_load(GENERATION)
     testing.expect_value(t,gathers_error,"")
     if gathers_error!="" {return}
-    for id in ([]Shader_Id{.Composite_Comp,.Thumbnail_Values_Frag,.Ddgi_Irradiance_Comp}) {delete(gathers.codes[id].name,gathers.allocator)}
-    gathers.codes[.Composite_Comp].name=strings.clone("changed compositor",gathers.allocator)
+    for id in ([]Shader_Id{.Vis_Shade_Comp,.Thumbnail_Values_Frag,.Ddgi_Irradiance_Comp}) {delete(gathers.codes[id].name,gathers.allocator)}
+    gathers.codes[.Vis_Shade_Comp].name=strings.clone("changed compositor",gathers.allocator)
     gathers.codes[.Thumbnail_Values_Frag].name=strings.clone("changed capture",gathers.allocator)
     gathers.codes[.Ddgi_Irradiance_Comp].name=strings.clone("changed irradiance",gathers.allocator)
     testing.expect(t,renderer_reload_shaders(r,&gathers),r.error)

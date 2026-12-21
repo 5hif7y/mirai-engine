@@ -25,13 +25,14 @@ Slot_Binding :: struct {
 // and ended when another kind is needed; a render encoder exists exactly
 // between cmd_begin_render_pass and cmd_end_render_pass. Bindings are recorded
 // per slot and applied to the encoder at the next draw or dispatch.
-// A serial compute encoder makes every dispatch's writes visible to the
+// By default a serial compute encoder makes every dispatch's writes visible to the
 // next one. Metal ignores memoryBarrierWithScope on that encoder. Tracked
 // resources and placement heaps order accesses between encoders.
 Command_List :: struct {
 	device:           ^Device,
 	cmd:              ^MTL.CommandBuffer,
 	immediate:        bool,
+	independent:      bool, // independent compute dispatches until the scope closes
 	encoder_kind:     Mtl_Encoder_Kind,
 	encoder:          ^MTL.CommandEncoder,
 	render:           ^MTL.RenderCommandEncoder,
@@ -64,6 +65,7 @@ Command_List :: struct {
 @(private)
 mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.cmd = cmd
+	c.independent = false
 	c.encoder_kind = .None
 	c.encoder = nil
 	c.render = nil
@@ -164,12 +166,20 @@ mtl_sample_slot :: proc(c: ^Command_List) -> (buffer: ^MTL.CounterSampleBuffer, 
 	return f.queries, index, true
 }
 
+// Inside this scope dispatches may only share reads, disjoint writes or atomics.
+// Tracked resources order both edges against the surrounding serial commands.
+cmd_independent_dispatches :: proc(c: ^Command_List, independent: bool) {
+	assert(!c.in_render_pass && c.independent != independent)
+	mtl_end_encoder(c)
+	c.independent = independent
+}
+
 @(private)
 mtl_compute_encoder :: proc(c: ^Command_List) -> ^MTL.ComputeCommandEncoder {
 	if c.encoder_kind == .Compute {return c.compute}
 	assert(!c.in_render_pass, "rhi: compute work inside a render pass")
 	mtl_end_encoder(c)
-	dispatch := MTL.DispatchType.Serial
+	dispatch := MTL.DispatchType.Concurrent if c.independent else MTL.DispatchType.Serial
 	if buffer, index, sampled := mtl_sample_slot(c); sampled {
 		desc := MTL.ComputePassDescriptor_computePassDescriptor()
 		MTL.ComputePassDescriptor_setDispatchType(desc, dispatch)
@@ -224,7 +234,7 @@ mtl_accel_encoder :: proc(c: ^Command_List) -> ^MTL.AccelerationStructureCommand
 }
 
 // Explicit accesses still belong to the frame graph's access log. They
-// require no layout transition or explicit barrier on a serial encoder.
+// need no layout transition. Dependent dispatches always use serial encoders.
 cmd_barrier_buffer :: proc(c: ^Command_List, buffer: Buffer, access: Access) {
 	assert(!c.in_render_pass, "rhi: buffer barriers must be recorded outside render passes")
 	access_note(c, 0, buffer, access_is_write(access))

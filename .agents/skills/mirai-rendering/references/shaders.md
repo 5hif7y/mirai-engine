@@ -152,6 +152,10 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 - **Declaration-level fingerprint (`declarations.odin`):** Hashes tools, flags, ABI,
   `GENERATOR_CONTRACT`, own source, and reachable transitive declarations only (`__LINE__`/
   `__COUNTER__`/raw strings/binary modules hash full file).
+- **Visibility stages:** `//! specialize` inlines the per-Surface call tree before constant
+  propagation. This drops work for unused inputs and lobes. Scope it to these stages because
+  duplicating a large ray traversal increases both compiler time and driver work.
+  `MIRAI_INDEPENDENT_PIXELS` excludes programs that need screen-quad derivatives.
 - **Per-stage `extensions.slang`:** Defines only macros referenced by that stage's dependencies
   (`common.slang` names none; `depth.slang`/`pixel.slang`/`probe_light.slang` are opt-in).
 - **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` and fail

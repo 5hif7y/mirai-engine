@@ -185,7 +185,9 @@ unrequested effects.
   `effect.particle_layer_static_mode` forces `Stateful` for collision, restricted `medium`,
   attractors, vortices, ribbons, sub-emitters, Vfx programs, `Surface` shapes, distance emission,
   depth sorting, particle lights, multiple meshes, lit sprites, and blended meshes needing traced
-  sun shadows (opaque meshes use deferred lighting). `emitter_layer_mode` also promotes on resolved
+  sun shadows. Only opaque mesh writers register a G-buffer pass. Simulation requests surface
+  attachments when the compiled emit or simulate shader reads normals or roughness.
+  `emitter_layer_mode` also promotes on resolved
   mesh materials, non-silent listeners, moving world-space emitters, off-axis orbit acceleration, or
   overlapping gravity/wind volumes.
 - `Emitter_Clock.births` records rate/burst/prewarm windows for both modes (coalesced; > 8 live

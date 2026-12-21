@@ -34,7 +34,7 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
     float metres = length(ray);
     float3 eye_ray = ray / max(metres, 1e-8);
     // Along the ray in linear depth: from the near plane to the scene, or to or from the glass of the pass.
-    float scene = g_depth.Load(int3(pixel, 0)).r;
+    float scene = opaque_depth_at(g_depth, pixel);
     float near = frame.camera_position.w, far = depth_empty(scene) ? frame.camera_forward.w : depth_distance(scene);
     // Behind the glass, the media from the eye to it are laid later over it all (fog_apply).
     float media_from = 0.0;

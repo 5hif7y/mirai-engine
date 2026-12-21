@@ -29,8 +29,8 @@ struct Params_Block { uint phase; uint capacity; uint pad0; uint pad1; };
 // The same by bin.
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 #ifdef MIRAI_HOOK_VERTEX
-// Of each of an instance of a batch: gbuffer_moved now, and in the frame before.
-[[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<float4> visible_moved : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
+// One row per visible cluster, then a bounded pool of positions filled by raster_vertices.
+[[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint> visible_moved : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 #endif
 // Of each phase and tested bin, the clusters of each depth bucket, then the cursors of the buckets (cull_depth_word).
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> depth_buckets : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
@@ -38,6 +38,12 @@ struct Params_Block { uint phase; uint capacity; uint pad0; uint pad1; };
 [[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint> raster_entries : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 #include <extension_vertex.slang>
 #include "gbuffer_build.slang"
+
+#ifdef MIRAI_HOOK_VERTEX
+void store_motion(uint at, float4 moved) {
+    [unroll] for (uint i = 0u; i < 4u; i++) visible_moved[at + i] = asuint(moved[i]);
+}
+#endif
 
 #define BUCKETS_PER_THREAD (2u * RASTER_DEPTH_BUCKETS / CULL_BINS_GROUP)
 // Where the clusters of each depth bucket of both tested bins of the phase start.
@@ -119,8 +125,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
     visible[place] = v;
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.x)) {
-        visible_moved[place * 2u] = gbuffer_moved(entry.x, inst, frame.time.x);
-        visible_moved[place * 2u + 1u] = gbuffer_moved(entry.x, inst, frame.time.y);
+        uint row = place * MOVED_CLUSTER_WORDS;
+        store_motion(row + 1u, gbuffer_moved(entry.x, inst, frame.time.x));
+        if ((frame.flags & FRAME_FLAG_MOTION) != 0u)
+            store_motion(row + 5u, gbuffer_moved(entry.x, inst, frame.time.y));
     }
 #endif
     raster_entries[place * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(entry.z, batch_program_slot(entry.x, v.material));

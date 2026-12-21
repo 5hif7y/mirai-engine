@@ -236,6 +236,7 @@ View :: struct {
     size:[2]f32,   // pixels of what it draws into
     camera:Entity, // the entity of the camera; NONE for the editor viewport
     cut:bool,      // the view jumped: history of the frame is discarded
+    cinematic:bool, // the view is showing a cinematic shot
     projection:View_Projection,
     height:f32,        // Orthographic: metres it covers from bottom to top
     shift:[2]f32,      // where the center of the projection is, in halves of the view: an off-center frustum

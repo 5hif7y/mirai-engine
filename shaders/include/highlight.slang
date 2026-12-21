@@ -18,7 +18,7 @@ float highlight_seen_depth(Texture2D<float4> scene_depth, float2 p, float2 mask_
     float seen = 0.0;
     for (int k=0; k<4; ++k) {
         int2 q = clamp(base + int2(k & 1, k >> 1), int2(0), size - 1);
-        seen = max(seen, depth_distance(scene_depth.Load(int3(q, 0)).x));
+        seen = max(seen, depth_distance(opaque_depth_at(scene_depth, q)));
     }
     return seen;
 }

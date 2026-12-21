@@ -6,7 +6,6 @@
 // depth comes nearer the eye by DECAL_SLACK pixels of footprint, more as it
 // turns away from the eye, and the place its fragment evaluates stays where
 // it is.
-#define MIRAI_RASTER_STILL
 #include "gbuffer_draw.slang"
 
 #define DECAL_SLACK 2.0

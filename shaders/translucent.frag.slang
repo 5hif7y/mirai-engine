@@ -146,7 +146,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         }
         return translucent_output(material, emission_render_units(emissive + input.in_emission, material.emission_mode == EMISSION_RELATIVE) * covered, covered, medium, air);
     }
-    Fragment f = fragment_evaluate(input, material, inst, g_depth.Load(int3(p, 0)).r);
+    Fragment f = fragment_evaluate(input, material, inst, opaque_depth_at(g_depth, p));
     Glass g = fragment_glass(f, input.in_world);
     if (!overflow && !(g.alpha > 0.0)) discard;
     float3 color = emissive ? g.emission * saturate(g.alpha) : glass_light(g, glass_shading(f.material, g), overflow ? 0.08 : 0.0, params.light_budget);

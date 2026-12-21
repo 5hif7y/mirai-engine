@@ -219,7 +219,7 @@ pipeline_keys_resolve :: proc(r: ^Renderer, texts: []string, allocator := contex
 			for program in renderer_programs(r) {
 				if program.domain == .Surface && program.name == text.program {key.program = program.id}
 			}
-			if key.program == 0 || !item.graphics {continue}
+			if key.program == 0 || !item.graphics && key.id != .Vis_Shade {continue}
 		}
 		if !slice.contains(keys[:], key) {append(&keys, key)}
 	}
@@ -242,7 +242,7 @@ pipeline_stage_listed :: proc(keys: []Pipeline_Key, id: Pipeline_Id, rays: Pipel
 @(private)
 pipeline_deferrable :: proc "contextless" (id: Pipeline_Id) -> bool {
 	#partial switch id {
-	case .Translucent, .Direct_Samples, .Direct_Filter, .Shade, .Contact, .Composite, .Subsurface,
+	case .Translucent, .Direct_Samples, .Contact, .Subsurface,
 	     .Overlay_Alpha, .Overlay_Additive, .Overlay_Multiply, .Ground_Bake, .Ddgi_Trace, .Ddgi_Light:
 		return true
 	}
@@ -265,18 +265,22 @@ pipeline_keys_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynam
 		target := item.target if key.constants == {} else pipeline_slot(r, key.id, key.rays, key.constants)
 		if target == nil {continue}
 		graphics, compute := pipeline_desc(r, item, key.constants)
-		if v := variant_of(r, target); v != nil && v.state == .None && target^ == 0 && !pipeline_asked(r, target) {
+		if v := variant_of(r, target); (key.program == 0 || item.graphics) && v != nil && v.state == .None && target^ == 0 && !pipeline_asked(r, target) {
 			if _, error := append(builds, Pipeline_Build{target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {return false}
 			v.state = .Asked
 		}
 		if key.program == 0 {continue}
 		entry, found := program_graphics_entry(r, target, key.program)
-		code := program_stage(r, graphics.fragment, key.program, report = false)
+		code := program_stage(r, graphics.fragment if item.graphics else compute.shader, key.program, report = false)
 		if entry == nil || found || code == nil {continue}
 		entry^ = {target = target, program = key.program, code = code}
-		desc := graphics
-		desc.fragment, desc.name = code, code.name
-		if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {
+		if item.graphics {
+			graphics.fragment, graphics.name = code, code.name
+		} else {
+			compute.shader, compute.name = code, code.name
+		}
+		build := Pipeline_Build{&entry.pipeline, graphics, compute, pipeline_cost(graphics, compute)}
+		if _, error := append(builds, build); error != nil {
 			entry^ = {}
 			return false
 		}

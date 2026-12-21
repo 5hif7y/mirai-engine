@@ -2,10 +2,9 @@
 // encoded by gbuffer_output.slang and decoded here alone. A pass defines the slots
 // it binds the targets it reads to before it includes this:
 //   GBUFFER_ALBEDO   RGBA8 sRGB: base color, a metallic
-//   GBUFFER_NORMAL   RGBA16F: xy the shading normal (octahedral), z its
-//                    roughness widened by specular antialiasing, w its
-//                    MATERIAL_LAYER_* bits and the GBUFFER_* bits below
-//   GBUFFER_EMISSION RGBA16F: emission in render units, a ambient occlusion
+//   GBUFFER_NORMAL   R32U: octahedral shading normal and material flags
+//   GBUFFER_EMISSION RG11B10F: half the emission in render units or the relative value
+//   SLOT_DETAILS     RG8: roughness widened by specular AA, ambient occlusion
 // The other targets of the G-buffer are bound for every pass: the views
 // target pixel_views (pixel_view), the reflectance target surface_specular
 // (pixel_reflectance, or a thin diffuse transmission: GBUFFER_TRANSMISSION_THIN),
@@ -14,11 +13,12 @@
 // hook values (FRAME_FLAG_SWAY), the rest target pixel_rests, which rest.comp
 // writes after the resolve (pixel_rest). The motion target (RG16F, the offset
 // of each pixel to the previous frame in UV) is bound by the passes that read
-// it. The linear depth keeps its own decoders (depth_* of common.slang).
+// it. The opaque depth has its own decoder (opaque_depth_at of scene.slang).
 #ifndef MIRAI_GBUFFER_SLANG
 #define MIRAI_GBUFFER_SLANG
 #include "scene.slang"
 
+// Glass keeps a separate RGBA16F normal with the roughness and glass flags.
 float4 gbuffer_normal_pack(float3 normal, float roughness, uint layers) {
     return float4(oct_encode(normal), roughness, float(layers));
 }
@@ -47,6 +47,36 @@ uint gbuffer_bits_unpack(float4 texel) { return uint(texel.w + 0.5); }
 // every variant, with the reflectance target, without it or with a thin
 // diffuse transmission in its place.
 #define GBUFFER_SPECULAR_NONE 1024u
+// Unlit and stylized each exclude all other layers. Two otherwise impossible
+// unlit combinations identify stylized and thin-only surfaces, leaving two
+// independent bits for relative emission and zero specular. Keep 12 signed
+// bits per coordinate: narrow anisotropic highlights amplify normal error.
+#define GBUFFER_STYLE_CODE (MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_COAT)
+#define GBUFFER_THIN_CODE (MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION)
+uint gbuffer_normal_pack(float3 normal, uint bits) {
+    uint2 q = uint2(int2(round(oct_encode(normal) * 2047.0))) & 4095u;
+    uint layers = bits & 63u;
+    if ((bits & MATERIAL_LAYER_STYLIZED) != 0u) layers = GBUFFER_STYLE_CODE;
+    if ((bits & GBUFFER_TRANSMISSION_THIN) != 0u) layers = GBUFFER_THIN_CODE;
+    uint flags = layers | (bits & GBUFFER_EMISSION_RELATIVE) | ((bits & GBUFFER_SPECULAR_NONE) >> 4u);
+    return q.x | (q.y << 12u) | (flags << 24u);
+}
+float3 gbuffer_normal_unpack(uint texel) {
+    int2 q = int2(uint2(texel << 20u, texel << 8u)) >> 20;
+    return oct_decode(float2(q) / 2047.0);
+}
+uint gbuffer_bits_unpack(uint texel) {
+    uint flags = texel >> 24u;
+    uint layers = flags & 63u;
+    if (layers == GBUFFER_STYLE_CODE) layers = MATERIAL_LAYER_STYLIZED;
+    if (layers == GBUFFER_THIN_CODE) layers = MATERIAL_LAYER_DIFFUSE_TRANSMISSION | GBUFFER_TRANSMISSION_THIN;
+    return layers | (flags & GBUFFER_EMISSION_RELATIVE) | ((flags & 64u) << 4u);
+}
+// The largest finite blue is 64512. Shift the exponent by one to keep
+// highlights through the finite range of the half-float lighting targets.
+float3 gbuffer_emission_pack(float3 emission) {
+    return clamp(emission, 0.0, MHALF_MAX) * 0.5;
+}
 // F0 and F90 of a pixel with GBUFFER_SPECULAR_NONE (material_specular with a factor of 0).
 float4 gbuffer_specular_none(float4 albedo) { return float4(albedo.rgb * albedo.a, albedo.a); }
 // A thin diffuse transmission as the reflectance target (RGBA8 sRGB) holds it:
@@ -248,13 +278,14 @@ void gbuffer_rest_write(int2 p, float3 moved, float depth) {
 #endif
 
 #ifdef GBUFFER_NORMAL
-[[vk::binding(GBUFFER_NORMAL, 0)]] Texture2D<float4> gbuffer_normal_target : register(MIRAI_REGISTER(t, GBUFFER_NORMAL), space0);
-float4 gbuffer_normal_texel(int2 p) { return gbuffer_normal_target.Load(int3(p, 0)); }
+[[vk::binding(GBUFFER_NORMAL, 0)]] Texture2D<uint> gbuffer_normal_target : register(MIRAI_REGISTER(t, GBUFFER_NORMAL), space0);
+[[vk::binding(SLOT_DETAILS, 0)]] Texture2D<float2> gbuffer_details : register(MIRAI_REGISTER(t, SLOT_DETAILS), space0);
+uint gbuffer_normal_texel(int2 p) { return gbuffer_normal_target.Load(int3(p, 0)); }
 float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_texel(p)); }
+float gbuffer_roughness(int2 p) { return gbuffer_details.Load(int3(p, 0)).r; }
 // The shading normal in xyz and its roughness in w.
 float4 gbuffer_normal_roughness(int2 p) {
-    float4 texel = gbuffer_normal_texel(p);
-    return float4(gbuffer_normal_unpack(texel), texel.z);
+    return float4(gbuffer_normal(p), gbuffer_roughness(p));
 }
 #endif
 #ifdef GBUFFER_ALBEDO
@@ -263,6 +294,11 @@ float4 gbuffer_albedo(int2 p) { return gbuffer_albedo_target.Load(int3(p, 0)); }
 #endif
 #ifdef GBUFFER_EMISSION
 [[vk::binding(GBUFFER_EMISSION, 0)]] Texture2D<float4> gbuffer_emission_target : register(MIRAI_REGISTER(t, GBUFFER_EMISSION), space0);
+float3 gbuffer_emission(int2 p, bool relative) {
+    float3 emitted = gbuffer_emission_target.Load(int3(p, 0)).rgb * 2.0;
+    if (relative) emitted = emission_render_units(emitted, true);
+    return min(emitted, MHALF_MAX);
+}
 #endif
 
 // A pixel of the G-buffer.
@@ -282,13 +318,14 @@ struct Gbuffer_Pixel {
 #if defined(GBUFFER_ALBEDO) && defined(GBUFFER_NORMAL)
 // stored: the reflectance target holds what each pixel reflects. Without
 // GBUFFER_EMISSION, the pixel has no emission and no occlusion.
-Gbuffer_Pixel gbuffer_read(int2 p, bool stored, float4 normal) {
+Gbuffer_Pixel gbuffer_read(int2 p, bool stored, uint normal) {
     Gbuffer_Pixel g;
     float4 albedo = gbuffer_albedo(p);
     g.base_color = albedo.rgb;
     g.metallic = albedo.a;
     g.normal = gbuffer_normal_unpack(normal);
-    g.roughness = normal.z;
+    float2 details = gbuffer_details.Load(int3(p, 0));
+    g.roughness = details.r;
     g.bits = gbuffer_bits_unpack(normal);
     g.layers = gbuffer_layers(p, g.bits);
     float4 specular = (g.bits & GBUFFER_SPECULAR_NONE) != 0u ? gbuffer_specular_none(albedo)
@@ -296,9 +333,8 @@ Gbuffer_Pixel gbuffer_read(int2 p, bool stored, float4 normal) {
     g.f0 = specular.rgb;
     g.f90 = specular.a;
 #ifdef GBUFFER_EMISSION
-    float4 emission = gbuffer_emission_target.Load(int3(p, 0));
-    g.emission = emission.rgb;
-    g.occlusion = emission.a;
+    g.emission = gbuffer_emission(p, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u);
+    g.occlusion = details.g;
 #else
     g.emission = float3(0.0);
     g.occlusion = 1.0;
@@ -317,11 +353,11 @@ float3 gbuffer_relative_emission(Gbuffer_Pixel g) { return (g.bits & GBUFFER_EMI
 // takes away from what the pixel shows and counts as nothing.
 float3 gbuffer_relative_emission(int2 p) {
     if ((gbuffer_bits_unpack(gbuffer_normal_target.Load(int3(p, 0))) & GBUFFER_EMISSION_RELATIVE) == 0u) return float3(0.0);
-    return gbuffer_emission_target.Load(int3(p, 0)).rgb;
+    return gbuffer_emission(p, true);
 }
 float3 gbuffer_physical_emission(int2 p) {
     if ((gbuffer_bits_unpack(gbuffer_normal_target.Load(int3(p, 0))) & GBUFFER_EMISSION_RELATIVE) != 0u) return float3(0.0);
-    return gbuffer_emission_target.Load(int3(p, 0)).rgb;
+    return gbuffer_emission(p, false);
 }
 #endif
 

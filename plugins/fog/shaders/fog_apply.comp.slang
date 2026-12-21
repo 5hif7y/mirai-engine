@@ -87,7 +87,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
         return;
     }
     // What lies from the eye to the glass goes over it later.
-    float depth = linear_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(linear_depth, p);
 #ifdef FOG_FIELDS
     field_coverage(p, uv, layer, depth_empty(depth) ? fog.distance : depth_distance(depth));
 #endif

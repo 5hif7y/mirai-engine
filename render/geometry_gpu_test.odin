@@ -20,6 +20,7 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 	defer fixture_destroy(&f)
 	r, device := f.renderer, f.device
 	if !r.hardware_rt {return}
+	fixture_reads(r, {.Ray_Scene})
 	// A rolling grid: its DAG has coarser cuts rays may trace far away.
 	CELLS :: 48
 	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
@@ -513,7 +514,7 @@ gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
 			if count == 4 && dropped != 0 && frame < rhi.MAX_FRAMES_IN_FLIGHT + 1 {continue}
 			testing.expect_value(t, dropped, u32(0))
 			depth: [48][64]f32
-			if !testing.expect(t, rhi.texture_read(device, r.targets.linear_depth, mem.slice_data_cast([]u8, depth[:]))) {return}
+			if !testing.expect(t, opaque_depth_read(device, &r.targets, mem.slice_data_cast([]f32, depth[:]))) {return}
 			testing.expectf(t, abs(depth[24][12] - 10) < 0.01 && abs(depth[24][48] + 4) < 0.01,
 			                "%d sheets, frame %d: main depth %v, nearest nested depth %v",
 			                count, frame, depth[24][12], depth[24][48])

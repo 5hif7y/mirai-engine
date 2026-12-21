@@ -1,6 +1,5 @@
 package mirai_render
 
-import "core:slice"
 import "core:testing"
 import "mirai:rhi"
 
@@ -24,15 +23,12 @@ glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^te
 	}
 }
 
-// The two filters use the same tile dispatch and specialization mask. The
-// composed variant consumes emission and both contact pairs. Its only stores
-// are the final image and the change mask.
+// External surfaces supply their material inputs separately, but consume the
+// same light samples and produce the same temporal signal as visible triangles.
 @(test)
-lighting_filters_share_dispatch_but_only_shade_reads_contact :: proc(t: ^testing.T) {
-	filter, shade := &SHADERS[.Direct_Filter_Comp], &SHADERS[.Direct_Filter_Shade_Comp]
-	testing.expect_value(t, shade.threadgroup, filter.threadgroup)
-	testing.expect(t, slice.equal(shade.constants, filter.constants))
-	for code in ([2]^rhi.Shader_Code{filter, shade}) {
+lighting_visibility_and_import_share_lighting_inputs_and_outputs :: proc(t: ^testing.T) {
+	for id in ([]Shader_Id{.Vis_Shade_Comp, .Vis_Import_Comp}) {
+		code := &SHADERS[id]
 		writes, reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
 			#partial switch b.kind {
@@ -42,12 +38,106 @@ lighting_filters_share_dispatch_but_only_shade_reads_contact :: proc(t: ^testing
 			}
 		}
 		testing.expect(t, rhi.pipeline_bindings(code) <= rhi.MAX_PIPELINE_BINDINGS)
-		if code == shade {
-			testing.expect(t, writes == {SLOT_PASS2, SLOT_PASS5})
-			testing.expect(t, SLOT_PASS6 in reads && SLOT_DIRECT_BLOCKERS in reads && SLOT_GLASS_DEPTH in reads)
-		} else {
-			testing.expect(t, writes == {SLOT_PASS2, SLOT_PASS5, SLOT_PASS6})
-			testing.expect(t, SLOT_DIRECT_BLOCKERS not_in reads && SLOT_GLASS_DEPTH not_in reads)
-		}
+		testing.expectf(t, SLOT_PASS2 in writes && SLOT_PASS5 in writes, "%s writes marks and HDR", code.name)
+		testing.expectf(t, SLOT_DIRECT_BLOCKERS in reads && SLOT_GLASS_DEPTH in reads, "%s reads both contact pairs", code.name)
+		testing.expectf(t, SLOT_PASS7 in reads && SLOT_PASS8 in reads && SLOT_PASS9 in reads, "%s reads light points and the sun atlas", code.name)
 	}
+}
+
+// Shadowless lamps stay in the grid. GI, glass and extension nodes need
+// ray structures independently of the transient direct sampling targets.
+@(test)
+lighting_allocates_only_for_active_consumers :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	if !testing.expect(t, pipelines_init(r), r.error) {return}
+	_, plan := view_plan(r, 0, true)
+	targets := Targets{full_width = 800, full_height = 600}
+	p := Pass{r = r, t = &targets, plan = plan, draw = true}
+	defer delete(r.scene.light_tree)
+	defer delete(r.scene.translucent)
+	leaf := Gpu_Light_Node{flags = GPU_LIGHT_NODE_LEAF}
+	append(&r.scene.light_tree, LIGHT_NODE_NONE, leaf)
+	append(&r.scene.translucent, Translucent{additive = true, forward = true})
+	r.scene.sun.enabled = true
+	r.settings.contact_occlusion = true
+	check :: proc(t: ^testing.T, p: ^Pass, points, rays: bool, loc := #caller_location) {
+		key := transient_key(p)
+		for target in ([]Transient_Target{.Direct_Samples, .Direct_Sun, .Direct_Sun_Points, .Direct_Points, .Direct_Blockers}) {
+			active := points && (target != .Direct_Blockers || !p.r.hardware_rt)
+			testing.expectf(t, (key.lives[target].first >= 0) == active, "%v backed", target, loc = loc)
+		}
+		testing.expect_value(t, frame_rays_needed(p.r, {camera = p.camera}), rays, loc = loc)
+	}
+	check(t, &p, false, false)
+	r.settings.sun_shadows = true
+	// Sun filtering stays in visibility shading for every perspective quality.
+	for samples in ([3]u32{1, 7, 15}) {
+		r.settings.direct_samples = samples
+		check(t, &p, false, false)
+	}
+	p.camera.projection = .Orthographic
+	check(t, &p, true, true)
+	p.camera.projection = .Perspective
+	r.settings.detail_rays = true
+	check(t, &p, true, true)
+	r.hardware_rt = true
+	check(t, &p, true, true)
+	r.hardware_rt = false
+	r.settings.detail_rays = false
+	r.scene.sun.shadowless = true
+	check(t, &p, false, false)
+	r.scene.light_tree[0] = leaf
+	check(t, &p, true, true)
+	r.scene.light_tree[0] = LIGHT_NODE_NONE
+	r.frame_layout.light_hooks = true
+	check(t, &p, true, true)
+	r.frame_layout.light_hooks = false
+	r.node_uses = {.Ray_Scene}
+	check(t, &p, false, true)
+	r.node_uses = {}
+	r.settings.gi_enabled, p.use_gi = true, true
+	check(t, &p, false, true)
+	testing.expect(t, transient_key(&p).lives[.Contact].first >= 0)
+	r.settings.gi_enabled, p.use_gi = false, false
+	r.scene.translucent[0].glass = true
+	check(t, &p, false, true)
+	r.scene.translucent[0].glass = false
+	check(t, &p, false, false)
+}
+
+// Both reference stages trace even when the regular stages of the frame
+// need no rays. A disabled view must not keep the ray structures live.
+@(test)
+reference_passes_request_rays_in_active_views :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	if !testing.expect(t, pipelines_init(r), r.error) {return}
+	gi: Reference_Gi
+	for which in ([3]Reference_Set{{.Lights}, {.Gi}, {.Lights, .Gi}}) {
+		handle := reference_pipeline(r, which, &gi)
+		if !testing.expect(t, handle != 0) {continue}
+		testing.expect(t, renderer_main_pipeline(r, handle) && frame_rays_needed(r, {}))
+		testing.expect(t, renderer_main_pipeline(r, 0) && !frame_rays_needed(r, {}))
+		views := [2]Frame_View{{}, {texture = 1, pipeline = handle}}
+		testing.expect(t, frame_rays_needed(r, {views = views[:]}))
+		views[1].disabled = true
+		testing.expect(t, !frame_rays_needed(r, {views = views[:]}))
+	}
+}
+
+@(test)
+simulation_declares_normals_only_for_compiled_readers :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.shader_assets.extensions = {
+		{name = "emit.comp", bindings = {{slot = SLOT_PASS7, kind = .Sampled_Texture}}},
+		{name = "emit_hw.comp", bindings = {{slot = SLOT_PASS8, kind = .Sampled_Texture}}},
+		{name = "rough.comp", bindings = {{slot = SLOT_DETAILS, kind = .Sampled_Texture}}},
+	}
+	testing.expect(t, !stage_compute_reads_normal(r, "emit", 8))
+	r.hardware_rt = true
+	testing.expect(t, stage_compute_reads_normal(r, "emit", 8))
+	testing.expect(t, stage_compute_reads_normal(r, "rough", 8))
+	testing.expect(t, !stage_compute_reads_normal(r, "emit", 10))
 }

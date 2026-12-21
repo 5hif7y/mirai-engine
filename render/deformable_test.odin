@@ -154,13 +154,10 @@ pose_settled :: proc(p: ^Pose_Slot) {
 	p.dirty, p.retrace, p.settle, p.fresh = false, false, false, false
 }
 
-// A displaced pose whose program reads the time sways: the time moves it again
-// each frame where the wind reaches it, but traces it again and measures its
-// boxes for nothing, which stay those of where it rests grown by its reach;
-// what else it reads does both. What does not sway, a pose moved by a program
-// that reads no time or by a deformer, is traced and measured each time it moves.
+// A time-only update within the deformation radius keeps a bounded pose's
+// rays and boxes. Other inputs, untimed poses and deformers update both.
 @(test)
-a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :: proc(t: ^testing.T) {
+a_sway_keeps_its_rays_and_boxes_and_moves_in_range_even_without_wind :: proc(t: ^testing.T) {
 	r := new(Renderer); defer free(r)
 	r.allocator = context.allocator
 	scene_init(r)
@@ -181,14 +178,46 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 	pose := s.instance_pose[0]
 	p := pose_get(s, pose)
 	if !testing.expect(t, p != nil && pose_displaced(s, pose) && p.sways && p.reach == 0.5, "a displaced pose whose program reads the time sways") {return}
+	testing.expect(t, gpu_pose(p^).flags & POSE_FLAG_SWAYS != 0, "only bounded sway can cast at rest in distant levels")
 	eye := Vec3{1, 0, 1}
 	near := []Camera{{position = eye}}
 	far := []Camera{{position = {1000, 0, 1}}}
 	job, queued := pose_bounds_job(p, 0)
 	testing.expect(t, p.dirty && p.retrace && pose_traced(r, p, {eye}), "its first frame traces it")
 	testing.expect(t, queued && job.rest == 1 && job.reach == 0.5, "and measures its boxes from where it rests, grown by its reach")
+	testing.expect(t, !pose_traced(r, p, {eye}, false))
 	pose_settled(p)
-	r.settings.wind_distance = 30
+	_, queued = pose_bounds_job(p, 0)
+	testing.expect(t, !queued && !pose_traced(r, p, {eye}, false))
+	testing.expect(t, pose_traced(r, p, {eye}), "the first ray frame catches up a stationary sway")
+	pose_settled(p)
+	{
+		// A whole window uses main even when it appears in the list of views.
+		r.main.targets.full_width, r.main.targets.width = 800, 800
+		r.main.targets.full_height, r.main.targets.height = 600, 600
+		defer r.main.targets = {}
+		away := Camera{position = {0, 0, 12}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 60}
+		frame := Frame_Desc{views = {{camera = away, rect = {0, 0, 800, 600}}}}
+		eyes: [VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY + 2]Camera
+		sides: [len(eyes)]mm.Frustum
+		cams := frame_cameras(r, frame, &eyes, sides[:])
+		testing.expect(t, !pose_active_in_frame(r, p, frame, cams, sides[:]), "a clean sway behind the view can sleep")
+		testing.expect(t, pose_active_in_frame(r, p, frame, cams, nil), "a ray or shadow reader keeps it active")
+		p.external_read = true
+		testing.expect(t, pose_active_in_frame(r, p, frame, cams, sides[:]))
+		p.external_read = false
+		eyes[1] = away
+		eyes[1].forward.z = -1
+		sides[1] = pose_side_planes(eyes[1], &r.main.targets)
+		testing.expect(t, pose_active_in_frame(r, p, frame, eyes[:2], sides[:]), "visible to the second eye")
+	}
+	r.settings.deformation_distance = 30
+	r.time = 0.001
+	pose_sway(r, p, near)
+	testing.expect(t, p.dirty && frame_cut(&r.settings).zw == Vec2{0, 30},
+	               "timed motion and its shadows have a radius even at startup without wind")
+	pose_settled(p)
+	r.settings.wind = true
 	for frame in 1 ..= 3 {
 		r.previous_time, r.time = r.time, f32(frame) / 60
 		displaced_prepare(r)
@@ -202,12 +231,29 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 	r.previous_time, r.time = r.time, 1
 	pose_sway(r, p, far)
 	testing.expect(t, !p.dirty, "past the wind it keeps the sway it had")
-	r.settings.wind_distance = 0
 	pose_sway(r, p, near)
-	testing.expect(t, !p.dirty, "wind_distance 0 moves nothing")
-	r.settings.wind_distance = 30
+	pose_settled(p)
+	r.settings.wind = false
+	pose_sway(r, p, far)
+	testing.expect(t, p.dirty && !p.retrace, "wind off clears a frozen sway even when paused")
+	pose_settled(p)
+	r.time += 1
+	pose_sway(r, p, far)
+	testing.expect(t, !p.dirty, "a distant pose is cleared just once")
 	pose_sway(r, p, near)
-	testing.expect(t, p.dirty, "turning wind back on moves it near")
+	testing.expect(t, p.dirty && frame_cut(&r.settings).zw == Vec2{0, 30},
+	               "nearby timed motion still moves and casts without wind")
+	pose_settled(p)
+	pose_sway(r, p, near)
+	testing.expect(t, !p.dirty, "paused motion needs no repeat evaluation")
+	r.time += 1
+	pose_sway(r, p, near)
+	testing.expect(t, p.dirty && !p.retrace, "a timed effect continues while wind is off")
+	pose_settled(p)
+	r.settings.wind = true
+	pose_sway(r, p, near)
+	testing.expect(t, p.dirty && frame_cut(&r.settings).zw == Vec2{30, 30},
+	               "wind back on restores the animated sun levels even while paused")
 	pose_settled(p)
 	pose_sway(r, p, near)
 	testing.expect(t, !p.dirty, "a time that stands moves nothing")
@@ -225,6 +271,7 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 	displaced_prepare(r)
 	job, queued = pose_bounds_job(p, 0)
 	testing.expect(t, !p.sways && p.dirty && pose_traced(r, p, {eye}), "what reads no time does not sway")
+	testing.expect(t, gpu_pose(p^).flags & POSE_FLAG_SWAYS == 0, "static displacement casts its posed geometry")
 	testing.expect(t, queued && job.rest == 0 && job.reach == 0, "its boxes are of where its vertices are")
 	// A deformer moves its pose each frame: each is measured and traced.
 	deformed, made := deformable_create(r, source)
@@ -235,6 +282,7 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 	displaced_prepare(r)
 	q := pose_get(s, deformed)
 	if !testing.expect(t, q != nil && q.has_external && q.first_instance >= 0 && !q.sways) {return}
+	testing.expect(t, gpu_pose(q^).flags & POSE_FLAG_SWAYS == 0, "an external deformer keeps its pose at every shadow level")
 	for frame in 0 ..< 2 {
 		pose_settled(q)
 		testing.expect(t, deformable_update(r, deformed, s.meshes[source].bounds_min, s.meshes[source].bounds_max + f32(frame)))

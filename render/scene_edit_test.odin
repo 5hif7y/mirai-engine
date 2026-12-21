@@ -1351,14 +1351,88 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
-		p := Pass{gbuffer = a.needs}
 		only_coat := c.given.coat.weight > 0 && !c.transmits && c.given.anisotropy.amount == 0
 		testing.expect_value(t, .Coat_Only in a.needs, only_coat)
-		testing.expectf(t, pass_coat_only(&p) == only_coat,
-			"%s: only the coat may need a layer, got %v", c.name, p.gbuffer)
 		testing.expectf(t, (.Reflectance in a.needs) == c.reflectance && (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
 			"%s: G-buffer needs %v", c.name, a.needs)
 	}
+}
+
+@(test)
+subsurface_writers_follow_the_surface_program_and_its_standard_model :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	r.programs = {loaded = true, programs = {
+		{id = 1, domain = .Surface},
+		{id = 2, domain = .Surface, standard = true},
+		{id = 3, domain = .Surface, layers = {.Subsurface}},
+		{id = 4, domain = .Surface, layers = {.Stylized}},
+		{id = 5, domain = .Surface, standard = true, layers = {.Subsurface}},
+	}}
+	scene_init(r)
+	defer scene_destroy(r)
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {0, 1})
+	if !testing.expect(t, ok) {return}
+	if !testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1},
+	}, nil, {}, {}), r.error) {return}
+	for c in ([]struct{program: u32, weight: f32, mode: asset.Alpha_Mode, expected: asset.Material_Layers}{
+		{0, 0.85, .Opaque, {.Subsurface}},
+		{1, 0.85, .Opaque, {}},
+		{1, 0.85, .Mask,   {}},
+		{2, 0.85, .Mask,   {.Subsurface}},
+		{2, 0,    .Opaque, {}},
+		{3, 0,    .Opaque, {.Subsurface}},
+		{3, 0,    .Blend,  {.Subsurface}},
+		{4, 0.85, .Opaque, {.Stylized}},
+		{5, 0,    .Opaque, {.Subsurface}},
+		{0, 0,    .Opaque, {}},
+	}) {
+		m := DEFAULT_MATERIAL
+		m.program_id, m.subsurface.weight, m.alpha_mode = c.program, c.weight, c.mode
+		if !testing.expect(t, materials_update(r, {m}, {1}), r.error) {return}
+		row := &r.scene.materials[1]
+		testing.expect_value(t, transmute(asset.Material_Layers)row.layers, c.expected)
+		testing.expect_value(t, row.subsurface.weight, c.weight)
+		needs := gbuffer_needs(&r.scene, nil)
+		testing.expect_value(t, .Subsurface in needs, c.mode != .Blend && .Subsurface in c.expected)
+		testing.expect_value(t, .Layers in needs, c.mode != .Blend && c.expected != {})
+	}
+}
+
+@(test)
+subsurface_diffusion_requires_a_cinematic_view_and_a_visible_writer :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	defer delete(r.scene.instances)
+	defer delete(r.scene.writers)
+	needs := Gbuffer_Needs{.Reflectance, .Layers, .Subsurface}
+	append(&r.scene.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT}})
+	append(&r.scene.writers, Gbuffer_Writer{0, needs})
+	for c in ([]struct{cinematic, enabled, coarse: bool, mode: Debug_View, layers: u32, runs: bool}{
+		{false, true,  false, .None,   1, false},
+		{true,  true,  false, .None,   1, true},
+		{true,  true,  true,  .None,   1, true},
+		{true,  false, false, .None,   1, false},
+		{true,  true,  false, .Direct, 1, false},
+		{true,  true,  false, .None,   2, false},
+		{false, true,  true,  .None,   1, false},
+	}) {
+		r.settings.subsurface, r.settings.subsurface_coarse = c.enabled, c.coarse
+		p := Pass{r = r, camera = {cinematic = c.cinematic}, inspection = {mode = c.mode}}
+		f := Gpu_Frame{layers = c.layers}
+		want := needs if c.layers == 1 else Gbuffer_Needs{}
+		if !c.runs {want -= {.Subsurface}}
+		testing.expect_value(t, view_gbuffer_needs(&p, &f), want)
+	}
+	record :: proc(_: ^Stage_Pass, _: rawptr) {}
+	p := Pass{r = r, camera = {cinematic = true}, inspection = {record = record}}
+	testing.expect_value(t, view_gbuffer_needs(&p, nil), needs - {.Subsurface})
+	testing.expect_value(t, gbuffer_needs(&r.scene, nil), needs)
 }
 
 @(test)
@@ -1434,27 +1508,22 @@ gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^tes
 	defer delete(s.batch.rows)
 	defer delete(s.batch.boxes)
 	defer delete(s.batch.writers)
-	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers, .Beyond_Coat, .Surface_Maps}
+	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers}
 	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide, .Coat_Only}
 	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
 	append(&s.writers, Gbuffer_Writer{0, sheet})
 	append(&s.batch.rows, Gpu_Instance{meta = {0, 0, 0, 2 << INSTANCE_LAYERS_SHIFT}})
 	append(&s.batch.boxes, mm.Aabb{})
 	append(&s.batch.writers, Gbuffer_Writer{0, coat})
-	for c in ([]struct{layers, own: u32, expected: Gbuffer_Needs, sparse: bool}{
-		{1, 0, sheet, false}, {2, 0, coat, true}, {3, 0, sheet + coat, false}, {4, 0, {}, false},
-		{3 | 1 << 16, 1, coat, true}, {3 | 1 << 16, 2, sheet + coat, false},
-		{3, 1 | 65535 << 16, coat, true},
+	for c in ([]struct{layers, own: u32, expected: Gbuffer_Needs}{
+		{1, 0, sheet}, {2, 0, coat}, {3, 0, sheet + coat}, {4, 0, {}},
+		{3 | 1 << 16, 1, coat}, {3 | 1 << 16, 2, sheet + coat},
+		{3, 1 | 65535 << 16, coat},
 	}) {
 		f := Gpu_Frame{layers = c.layers, own = c.own}
 		p := Pass{gbuffer = gbuffer_needs(s, &f)}
 		testing.expect_value(t, p.gbuffer, c.expected)
-		testing.expect_value(t, resolve_sparse(&p, false), c.sparse)
-		testing.expect(t, !resolve_sparse(&p, true))
 		testing.expect_value(t, gbuffer_layout(&p) == .Compact, c.expected == sheet)
-		testing.expect_value(t, pass_coat_only(&p), c.expected == coat)
-		p.nested_count = 1
-		testing.expect(t, !pass_coat_only(&p))
 	}
 	testing.expect_value(t, gbuffer_needs(s, nil), sheet + coat)
 }

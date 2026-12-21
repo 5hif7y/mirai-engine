@@ -1242,18 +1242,10 @@ batch_programs_update :: proc(r: ^Renderer) {
 	}
 }
 
-// The programs whose function vertex moves the batches drawn in the frame:
-// those of Batch_State.programs whose stages of the view and of the maps, and
-// whose resolve for the stage whose pipeline is resolve^ (resolve_target), are
-// made take a slot each, by id (Batch_State.ready), and the table of the frame
-// says which (vertex_program_table). One whose stages are not made yet, or
-// past VERTEX_PROGRAM_SLOTS, leaves the batches it moves at rest in every
-// stage, raster and resolve alike, while the others move theirs: the resolve
-// of the engine, which a draw takes until that of the program is made, reads
-// the triangles at rest. Each asks for its stages every frame until they are
-// made.
+// Move a batch only when its raster, shadow and shading stages agree on the vertex hook.
+// A visibility view already checked the compute stages of all active opaque programs.
 @(private)
-batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
+batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline, p: ^Pass = nil) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
 	b := &r.scene.batch
 	batch_programs_update(r)
 	b.ready_count = 0
@@ -1261,7 +1253,8 @@ batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline) -> [abi.VERTE
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
 		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
-		resolved := program_graphics_made(r, resolve, program.id)
+		compute := p != nil && !p.surface_inputs && !program_bit_has(&p.raster_programs, program.id)
+		resolved := compute || program_graphics_made(r, resolve, program.id)
 		if view == 0 || shadow == 0 || !resolved || b.ready_count == len(b.ready) {continue}
 		b.ready[b.ready_count] = program.id
 		b.ready_count += 1

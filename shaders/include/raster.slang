@@ -186,23 +186,28 @@ Mirai_Surface_Context material_context_over(Mirai_Surface_Context ctx, float opa
 
 // The material of a fragment in its context (fragment_context), where its
 // normal is n.
-Fragment fragment_evaluate(Raster_Input input, Material material, float3 to_camera, Mirai_Surface_Context ctx, float3 n) {
+Fragment fragment_evaluate(Raster_Input input, Material material, float3 to_camera, Mirai_Surface_Context ctx, float3 n, uint given = INVALID) {
     Fragment f;
     f.to_camera = to_camera;
     f.material = material;
-    f.values = material_sample(f.material, ctx, input.in_color, input.in_emission, n);
+    f.values = material_sample(f.material, ctx, input.in_color, input.in_emission, n, given);
     material_surface_apply(f.values, f.material, input.in_surface);
     if (f.material.program_id != 0u) n = fragment_facing(n, f.to_camera);
     f.normal = n;
-    f.values.emission = emission_render_units(sample_emission(f.values, dot(f.values.layers.coat_normal, f.to_camera)), f.values.emission_relative);
+    float3 emitted = sample_emission(f.values, dot(f.values.layers.coat_normal, f.to_camera));
+#ifdef MIRAI_DEFER_RELATIVE_EMISSION
+    // Keep a steady glow on the same RG11B10F value as exposure adapts.
+    f.values.emission = f.values.emission_relative ? emitted : render_units(emitted);
+#else
+    f.values.emission = emission_render_units(emitted, f.values.emission_relative);
+#endif
     f.material_roughness = f.values.roughness;
     f.values.roughness = specular_antialiasing(n, f.values.roughness);
     if (f.values.layers.coat > 0.0) f.values.layers.coat_roughness = specular_antialiasing(f.values.layers.coat_normal, f.values.layers.coat_roughness);
     return f;
 }
-// m: its fragment_material; opaque: what the linear depth target of the
-// opaque scene holds at the pixel of a fragment drawn over it; 0 for one that
-// is not.
+// m: its fragment_material. opaque: signed metres to the opaque scene
+// for a fragment drawn over it, 0 otherwise.
 Fragment fragment_evaluate(Raster_Input input, Material material, float opaque) {
     float3 to_camera = to_eye(input.in_world);
     float3 n;

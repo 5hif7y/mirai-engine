@@ -165,7 +165,7 @@ debug_lines_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,t:^Targets,slot:int,b
         if !bound || kind!=pipeline {
             rhi.cmd_bind_pipeline(cmd,r.pipelines[kind])
             rhi.cmd_bind_buffer(cmd,SLOT_PASS0,r.debug_buffers[slot])
-            rhi.cmd_bind_texture(cmd,SLOT_PASS1,t.linear_depth)
+            rhi.cmd_bind_texture(cmd,SLOT_PASS1,t.opaque_depth)
             rhi.cmd_bind_texture(cmd,SLOT_VIEWS,t.views if t.views!=0 else r.dummy_views)
             bound,pipeline=true,kind
         }

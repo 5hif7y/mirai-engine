@@ -54,6 +54,7 @@ debug_views_show_their_buffers_and_say_what_they_cannot_show :: proc(t: ^testing
 		for _ in 0 ..< 2 {testing.expectf(t, renderer_frame(r, {camera = camera, inspection = {mode = mode}}), "%v: %s", mode, r.error)}
 	}
 	testing.expect_value(t, r.main.targets.albedo, albedo)
+	testing.expect(t, albedo == 0 && r.main.targets.program_depth == 0 && r.main.targets.direct == 0)
 	shadows, _ := renderer_debug_view_status(r, .Shadows)
 	testing.expect(t, shadows)
 	// What the views can show is what the pipeline they were last drawn with leaves.

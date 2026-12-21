@@ -51,7 +51,6 @@ float shadow_map_distance(Shadow_Map m, float depth) { return m.far - depth * (m
 float shadow_map_texel(Shadow_Map m) { return (m.span.z - m.span.x) / float(m.rect.z); }
 
 // The filter spans the angle of the sun at SHADOW_SUN_SOFT metres.
-#define SHADOW_TAPS 12u
 #define SHADOW_SUN_SOFT 4.0
 #define SHADOW_SOFT_MIN 1.5
 #define SHADOW_SOFT_MAX 16.0
@@ -83,15 +82,12 @@ struct Shadow_Taps {
     float2 texel;
     float2 radii;  // of the ellipse its taps cover, texels, its first along axis (shadow_map_taps)
     float2 axis;
-    float d, step, bias, skip, c, grow;
-    float soft;    // the radius of the disc of its filter, metres
-    float2 slope;
+    float d, step, bias, skip;
+    float2 slope; // metres of depth per texel along each map axis
 };
 bool shadow_map_point(Shadow_Map m, float3 toward, float3 position, float3 n, float grow, out Shadow_Taps t) {
     t = (Shadow_Taps)0;
-    t.grow = grow;
-    t.c = dot(n, toward);
-    if (!(t.c > 0.0) && any(n != 0.0)) return false;
+    if (!(dot(n, toward) > 0.0) && any(n != 0.0)) return false;
     t.step = shadow_map_texel(m);
     // Off the surface along its normal, by its texel, so that it does not
     // hide itself however wide its filter.
@@ -100,10 +96,8 @@ bool shadow_map_point(Shadow_Map m, float3 toward, float3 position, float3 n, fl
     float2 unit = shadow_map_unit(m, local);
     if (any(abs(unit) >= 1.0)) return false;
     t.texel = float2(unit.x * 0.5 + 0.5, 0.5 - unit.y * 0.5) * float(m.rect.z);
-    // The plane of the surface on the axes of the map, along the ray of the
-    // light through the point: how far its depth goes with a texel, in texels.
     float3 normal = float3(dot(n, m.right), dot(n, m.up), dot(n, m.forward));
-    t.slope = float2(normal.x, -normal.y) / max(-normal.z, SHADOW_SLOPE_FACING);
+    t.slope = float2(normal.x, -normal.y) * (t.step / max(-normal.z, SHADOW_SLOPE_FACING));
     // Two texels, or the smallest bias the depth buffer can resolve.
     t.bias = max(2.0 * grow * t.step, (m.far - m.near) * SHADOW_DEPTH_STEPS);
     // What lies nearer the light than this is its body, not what it shines past.
@@ -114,7 +108,6 @@ bool shadow_map_point(Shadow_Map m, float3 toward, float3 position, float3 n, fl
 bool shadow_map_taps(Shadow_Map m, float3 toward, float3 position, float3 n, float radius, float across, float grow, out Shadow_Taps t) {
     if (!shadow_map_point(m, toward, position, n, grow, t)) return false;
     float disc = clamp(radius * SHADOW_SUN_SOFT / t.step, SHADOW_SOFT_MIN * grow, SHADOW_SOFT_MAX * grow);
-    t.soft = disc * t.step;
     // The ellipse of the point in texels: its long axis along the way the view goes over the surface.
     float3 eye = normalize(frame.camera_position.xyz - position);
     float facing = abs(dot(n, eye));
@@ -128,15 +121,15 @@ bool shadow_map_taps(Shadow_Map m, float3 toward, float3 position, float3 n, flo
 
 // The depth along the map of the surface of a point at an offset from its
 // texel, texels, by its plane.
-float shadow_surface(Shadow_Taps t, float2 off) { return t.d + dot(off, t.slope) * t.step; }
+float shadow_surface(Shadow_Taps t, float2 off) { return t.d + dot(off, t.slope); }
 
 // Whether a blocker `b` along a map hides the surface of a point read at an
 // offset from its texel: the depth the map holds of the surface at the middle
 // of a texel is the plane there, nearer than where the offset falls by as
 // much as the plane rises to it, which the bias takes twice.
-bool shadow_blocks(Shadow_Taps t, float b, float2 off) {
+bool shadow_blocks(Shadow_Taps t, float b, float2 off, bool centered = false) {
     float2 middle = floor(t.texel + off) + 0.5 - t.texel;
-    float rise = 2.0 * max(dot(off - middle, t.slope), 0.0) * t.step;
+    float rise = centered ? 0.0 : 2.0 * max(dot(off - middle, t.slope), 0.0);
     return b > t.skip && b < shadow_surface(t, off) - rise - t.bias;
 }
 
@@ -248,42 +241,12 @@ bool shadow_blocker(Shadow_Map m, int2 texel, out float b) {
     return true;
 }
 
-// Tap i of count over an ellipse of radii texels around a point, its first
-// radius along axis: a spiral of even density, turned by spin.
-float2 shadow_tap(uint i, uint count, float spin, float2 radii, float2 axis) {
-    float a = float(i) * 2.39996323 + spin;
-    float2 disc = float2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / float(count)) * radii;
-    return axis * disc.x + float2(-axis.y, axis.x) * disc.y;
-}
-
 // How the taps of a point are turned: a fixed pattern of the screen whose
-// neighbours differ most, so that the spread over a penumbra evens them out.
+// neighbours differ most, to decorrelate taps without temporal jitter.
 float shadow_spin(int2 p) {
     return 2.0 * PI * frac(52.9829189 * frac(0.06711056 * float(p.x) + 0.00583715 * float(p.y)));
 }
 
-// What map m of a light says of a point: the share of the taps of its disc
-// (shadow_map_taps) that see past what the map holds, the same for the sun
-// and for a local light. A point stretched on its surface (ground seen at a
-// grazing angle far away) takes them over its ellipse, which the jitter of
-// the view does not move as it moves a hard border. spread: where the taps
-// disagree, at the border of a shadow, the width in metres direct_spread.comp
-// evens them out over, that of the disc across.
-float shadow_map_seen(Shadow_Map m, Shadow_Taps t, float spin, out float spread) {
-    spread = 0.0;
-    uint taps = 0u, lit = 0u;
-    for (uint i = 0u; i < SHADOW_TAPS; i++) {
-        float2 off = shadow_tap(i, SHADOW_TAPS, spin, t.radii, t.axis);
-        // A tap past the square tells nothing.
-        float b;
-        if (!shadow_blocker(m, int2(floor(t.texel + off)), b)) continue;
-        taps++;
-        if (!shadow_blocks(t, b, off)) lit++;
-    }
-    if (taps == 0u || lit == taps) return 1.0;
-    spread = 2.0 * t.soft;
-    return float(lit) / float(taps);
-}
 // A 2x2 comparison, widening to a bilinearly placed 3x3 box where
 // transparent surfaces magnify shadow texels. A gather returns the lower
 // row left to right, then the upper row right to left.
@@ -298,16 +261,17 @@ float shadow_hard_seen(Shadow_Map m, Shadow_Taps t, float wide = 0.0) {
         if (wide > 0.0) low += 2.0 * float2(i & 1u, i >> 1u) - 1.0;
         float2 uv = (float2(m.rect.xy) + low + 1.0) * scale;
         float4 depths = view_shadow_atlas.GatherRed(point_sampler, uv);
-        [unroll]
-        for (uint j = 0u; j < 4u; j++) {
-            float2 at = low + float2(j == 1u || j == 2u ? 1.0 : 0.0, j < 2u ? 1.0 : 0.0);
-            if (any(at < 0.0) || any(at >= float(m.rect.z))) continue;
-            float2 off = at + 0.5 - t.texel;
-            float2 w = lerp(saturate(1.0 - abs(off)), saturate(2.0 - abs(off)) / 3.0, wide);
-            float weight = w.x * w.y;
+        // Weights of the two columns and rows, masked at the edge of the cascade.
+        float4 at = low.xyxy + float4(0, 0, 1, 1);
+        float4 off = at + 0.5 - t.texel.xyxy;
+        float4 w = lerp(saturate(1.0 - abs(off)), saturate(2.0 - abs(off)) / 3.0, wide);
+        w = select(at == clamp(at, 0.0, float(m.rect.z - 1u)), w, float4(0.0));
+        float4 weights = w.xzzx * w.wwyy;
+        [unroll] for (uint j = 0u; j < 4u; j++) {
+            float2 offset = float2(off.xzzx[j], off.wwyy[j]);
             float b = shadow_map_distance(m, depths[j]);
-            seen += shadow_blocks(t, b, off) ? 0.0 : weight;
-            total += weight;
+            seen += shadow_blocks(t, b, offset, true) ? 0.0 : weights[j];
+            total += weights[j];
         }
     }
     return total > 0.0 ? seen / total : 1.0;
@@ -322,9 +286,29 @@ float shadow_texel_seen(Shadow_Map m, Shadow_Taps t) {
 
 // How much of the sun reaches a point past what level k holds, the
 // texel-based constants grown by grow.
-float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended) {
+float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended,
+                     uint taps, float2 turn, float radius) {
     Shadow_Map m = sun_level(k);
     Shadow_Taps t;
+    // Opaque receivers turn a short PCF spiral over their projected footprint.
+    if (taps != 0u) {
+        float across = frame.footprint.x + frame.footprint.y * view_depth(position);
+        if (!shadow_map_taps(m, frame.sun_direction.xyz, position, n, radius, across, grow, t)) return 1.0;
+        uint count = 0u, lit = 0u;
+        float2 radii = t.radii * rsqrt(float(taps));
+        [loop]
+        for (uint i = 0u; i < taps; i++) {
+            float2 disc = turn * sqrt(float(i) + 0.5) * radii;
+            float2 off = t.axis * disc.x + float2(-t.axis.y, t.axis.x) * disc.y;
+            // Turn by the golden angle (2.39996323 rad), including skipped taps.
+            turn = turn * -0.737368878 + float2(-turn.y, turn.x) * 0.675490294;
+            float b;
+            if (!shadow_blocker(m, int2(floor(t.texel + off)), b)) continue;
+            count++;
+            if (!shadow_blocks(t, b, off)) lit++;
+        }
+        return count > 0u ? float(lit) / float(count) : 1.0;
+    }
     if (!shadow_map_point(m, frame.sun_direction.xyz, position, n, grow, t)) return 1.0;
 #ifdef MIRAI_FORWARD_BLEND
     // A close transparent receiver magnifies the stair steps of a narrow
@@ -342,12 +326,21 @@ float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended
 // level the sun reaches it whole, which its outer band blends into. n: the
 // normal of its surface, zero for a point of a medium. blended: between the
 // texels around the point; else by the texel it falls in alone.
-float sun_shadow_seen(float3 position, float3 n, bool blended = true) {
+float sun_shadow_seen(float3 position, float3 n, bool blended = true,
+                      uint taps = 0u, float spin = 0.0, float radius = 0.0) {
     if (sun_levels() == 0u) return -1.0;
     Sun_Pick pick;
     if (!sun_pick(position, pick)) return 1.0;
-    float seen = sun_level_seen(pick.level, pick.grow, position, n, blended);
-    if (pick.blend > 0.0) seen = lerp(seen, pick.level + 1u < sun_levels() ? sun_level_seen(pick.level + 1u, 1.0, position, n, blended) : 1.0, pick.blend);
+    float2 turn = float2(cos(spin), sin(spin));
+    // Share the filter between the level and its neighbour in the blend band.
+    float seen = 1.0;
+    [loop]
+    for (uint i = 0u; i < (pick.blend > 0.0 ? 2u : 1u); i++) {
+        uint k = pick.level + i;
+        float level = k < sun_levels() ? sun_level_seen(k, i == 0u ? pick.grow : 1.0,
+            position, n, blended, taps, turn, radius) : 1.0;
+        seen = i == 0u ? level : lerp(seen, level, pick.blend);
+    }
     return seen;
 }
 

@@ -270,7 +270,7 @@ Mirai_Vfx_View mirai_vfx_view() {
 float mirai_vfx_scene_depth(float2 uv) {
 #ifdef PARTICLE_SCENE_READ
     if (any(uv < float2(0.0)) || any(uv >= float2(1.0))) return 0.0;
-    return g_depth.Load(int3(int2(uv * frame.resolution), 0)).r;
+    return opaque_depth_at(g_depth, int2(uv * frame.resolution));
 #else
     return 0.0;
 #endif

@@ -449,6 +449,23 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 	}
 }
 
+// A floor through the origin must choose the same sampling table on both
+// sides of the depth reconstruction error. Keep both ends of the range.
+@(test)
+the_light_grid_keeps_the_coordinate_planes_inside_cells :: proc(t: ^testing.T) {
+	for reach in ([?]f32{1, 1 - LIGHT_LIST_MARGIN, 1 + LIGHT_LIST_MARGIN, 200}) {
+		lamp := Gpu_Light{position_range = {0, 0, 0, reach}}
+		lamp.direction_cone.w = GPU_LIGHT_POINT
+		grid := light_grid_place({lamp})
+		for origin, axis in grid.origin {
+			testing.expect(t, origin <= -reach && origin + f32(grid.size[axis]) * grid.cell >= reach)
+			low := math.floor((-1e-5 - origin) / grid.cell)
+			high := math.floor((1e-5 - origin) / grid.cell)
+			testing.expect_value(t, low, high)
+		}
+	}
+}
+
 // A cell, the records, a cursor and a row of what the lists hold, then the
 // entries of the lights that cast shadows. Those that cast none take a cell
 // and words for the list of each cell they reach, no entry; without shadows

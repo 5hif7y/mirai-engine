@@ -1,3 +1,4 @@
+//! variant motion MIRAI_MOTION=1
 #include "native.slang"
 // The depth buffer of a nested view before its G-buffer is drawn: the farthest
 // depth in the pixels its mask named, so that its surfaces pass the test
@@ -10,7 +11,15 @@ struct Params_Block { uint index; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> views : register(MIRAI_REGISTER(t, SLOT_PASS0), space0); // 1 + the nested view of each pixel
 
 [shader("fragment")]
-float main(float4 pixel : SV_Position) : SV_Depth {
+float main(float4 pixel : SV_Position
+#ifdef MIRAI_MOTION
+    , out float2 motion : SV_Target0
+#endif
+) : SV_Depth {
     if (views.Load(int3(int2(pixel.xy), 0)) != params.index) discard;
+#ifdef MIRAI_MOTION
+    // Sky behind the opening must not inherit motion from the room it replaced.
+    motion = float2(0.0);
+#endif
     return 0.0;
 }

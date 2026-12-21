@@ -43,6 +43,7 @@ void probe_volume_light(float3 position, float3 normal, float3 view_dir, float v
 void sample_probes_around(float3 position, float3 normal, float3 view_dir, Probe_Directions directions, out float4 light[PROBE_READS], float viewer_distance = -1.0, bool surface = true) {
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) light[d] = float4(0.0);
+#ifndef MIRAI_VIS_SHADE
     if (frame.volume_atlas.w == 0u || directions.wants == 0u) return;
     if (viewer_distance < 0.0) viewer_distance = eye_distance(position);
     probe_volume_light(position, normal, view_dir, viewer_distance, directions, surface, light);
@@ -66,6 +67,7 @@ void sample_probes_around(float3 position, float3 normal, float3 view_dir, Probe
         light[2] = d == 2u ? mixed : light[2];
     }
 #endif
+#endif
 }
 float3 sample_probes_towards(float3 position, float3 normal, float3 view_dir, float3 direction, float viewer_distance = -1.0, bool surface = true) {
     float4 light[PROBE_READS];
@@ -77,7 +79,13 @@ float3 sample_probes(float3 position, float3 normal, float3 view_dir, float view
 }
 
 // Whether the probe volume holds the light around: GI is on and its probes traced.
-bool indirect_cached() { return (frame.flags & FRAME_FLAG_GI) != 0u && frame.volume_atlas.w != 0u; }
+bool indirect_cached() {
+#ifdef MIRAI_VIS_SHADE
+    return false;
+#else
+    return (frame.flags & FRAME_FLAG_GI) != 0u && frame.volume_atlas.w != 0u;
+#endif
+}
 
 // The irradiance around the normal of a point that the view gets from what
 // holds the light around: the probe volume, or without it the sky, which

@@ -37,14 +37,25 @@ uses_check_end :: proc(p: ^Pass, pass: ^Plan_Pass) -> bool {
 		set_error(r, "stage %v exceeded the access log capacity of %d", pass.stage, rhi.ACCESS_LOG_CAPACITY)
 		return false
 	}
-	return view_bindings(p.r, p.view, p.t, p.current, pass, nil)
+	// A fused Post moves its declared texture read into the display draw.
+	if pass.stage == .Output && p.post_source != .None {
+		output := pass^
+		if output.use_count >= len(output.uses) {
+			set_error(r, "no room for the Post texture in Output")
+			return false
+		}
+		output.uses[output.use_count] = {resource = p.post_source}
+		output.use_count += 1
+		return view_bindings(r, p.view, p.t, p.current, &output, nil)
+	}
+	return view_bindings(r, p.view, p.t, p.current, pass, nil)
 }
 
 // Validation and the traffic report use the same mapping from physical objects to the plan.
 @(private)
 view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int, pass: ^Plan_Pass, sizes: ^Binding_Sizes) -> bool {
 	previous := 1 - current
-	check :: proc(c: ^Use_Check, handle: $T, resource: Render_Resource, owner := Render_Stage.Custom, previous := false) {
+	check :: proc(c: ^Use_Check, handle: $T, resource: Render_Resource, owner := Render_Stage.Custom, previous := false, alias := Render_Resource.None) {
 		if handle == 0 || !c.ok {return}
 		if sizes := c.sizes; sizes != nil {
 			if resource == .None {return}
@@ -69,7 +80,7 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 				set_error(c.r, "stage %v reaches a target of the %v stage", pass.stage, owner)
 			} else {
 				for use in pass.uses[:pass.use_count] {
-					if use.resource == resource && use.previous == previous && (use.access == .Write || !entry.write) {return}
+					if (use.resource == resource || !entry.write && use.resource == alias) && use.previous == previous && (use.access == .Write || !entry.write) {return}
 				}
 				set_error(c.r, "stage %v %s %v%s, which it does not declare", pass.stage, "writes" if entry.write else "reads", resource, " of the frame before" if previous else "")
 			}
@@ -78,19 +89,26 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 		}
 	}
 	c := Use_Check{r, pass, true, sizes}
-	check(&c, t.depth, .Depth)
+	check(&c, t.depth, .Depth, alias = .Opaque_Depth if t.opaque_depth == t.depth else .None)
 	check(&c, t.albedo, .Albedo)
 	check(&c, t.normal, .Normal)
+	check(&c, t.details, .Normal)
 	check(&c, t.emission, .Emission)
 	check(&c, t.motion, .Motion)
-	// The view index selects the ray of a negative linear depth.
-	check(&c, t.linear_depth, .Opaque_Depth)
-	check(&c, t.views, .Opaque_Depth)
+	// The view index selects the ray of a negative depth.
+	if t.depth_copy != 0 && t.opaque_depth == t.depth_copy {
+		check(&c, t.depth_copy, .Opaque_Depth)
+		check(&c, t.views, .Opaque_Depth)
+	}
 	check(&c, t.surface, .Reflectance)
 	check(&c, t.layers, .Reflectance)
 	check(&c, t.instance, .Instance)
 	check(&c, t.rest, .Motion)
-	check(&c, t.nested_depth, .Depth)
+	if sizes == nil {
+		check(&c, t.aux_depth, .Depth, alias = .Opaque_Depth if t.opaque_depth == t.aux_depth else .None)
+	} else if t.opaque_depth == t.aux_depth {
+		check(&c, t.aux_depth, .Opaque_Depth)
+	}
 	check(&c, t.hiz[current], .Hiz)
 	check(&c, t.hiz[previous], .Hiz, previous = true)
 	check(&c, t.highlight, .Highlight)
@@ -116,7 +134,6 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 		check(&c, r.ddgi.distance, .Probes)
 	}
 	check(&c, t.glass_zbuffer, .Glass)
-	check(&c, t.direct_tiles, .Light_Points)
 	if view != nil {
 		check(&c, view.glass_dispatch, .Glass_Dispatch)
 		check(&c, view.exposure, .Exposure)

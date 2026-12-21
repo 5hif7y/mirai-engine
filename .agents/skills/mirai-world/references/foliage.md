@@ -77,7 +77,7 @@ into app-shared `Foliage_Kinds` (`far.odin`) after `render.mesh_renderer_settled
   vertex color R = bend, R x G = flutter. Crossing gusts (`foliage_gust`) and turbulence stay
   bounded inside `hook_reach`/`shadow_sway`, reading whole multiples of per-instance `foliage_beat`
   so motion vectors match.
-- Wind fades over the last quarter of `Settings.wind_distance` (`GRAPHICS_WIND_DISTANCE`:
+- Wind fades over the last quarter of `render.wind_distance(renderer)` (`GRAPHICS_WIND_DISTANCE`:
   30/60/120/250 m; off = 0). Shadow casters `>= SHADOW_SWAY_HEIGHT` sway in sun cascades where
   motion exceeds texel size; rays always hit foliage at rest ([what sways][sway]).
 - `Foliage_Sway` on standalone `Mesh_Renderer` entities draws via the same hook

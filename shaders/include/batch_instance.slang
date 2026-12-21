@@ -25,6 +25,17 @@ float4 batch_rotation(uint packed) {
 // 0 along an axis of a scale of 0: a hidden instance (render.batch_instance_hidden)
 // is a point of finite transforms that covers no pixel and meets no ray.
 void batch_instance_placement(float3 p, uint rotation, uint2 packed, out float4 world[3], out float4 inverse[3]) {
+    // Instances distributed by position alone (identity quaternion, three half ones).
+    const uint identity = (3u << 30u) | (511u << 20u) | (511u << 10u) | 511u;
+    if (rotation == identity && packed.x == 0x3c003c00u && packed.y == 0x3c00u) {
+        world[0] = float4(1.0, 0.0, 0.0, p.x);
+        world[1] = float4(0.0, 1.0, 0.0, p.y);
+        world[2] = float4(0.0, 0.0, 1.0, p.z);
+        inverse[0] = float4(1.0, 0.0, 0.0, -p.x);
+        inverse[1] = float4(0.0, 1.0, 0.0, -p.y);
+        inverse[2] = float4(0.0, 0.0, 1.0, -p.z);
+        return;
+    }
     float4 q = batch_rotation(rotation);
     // Positive half floats, without the 16-bit types a device may lack: the
     // bits of the half moved into those of a float, times 2^112.

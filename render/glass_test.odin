@@ -250,7 +250,7 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
 	testing.expect(t, r.pipelines[.Translucent] != 0, "translucency is ready")
-	for id in ([]Pipeline_Id{.Highlight, .Cluster_Draws, .Impostor, .Resolve, .Composite}) {
+	for id in ([]Pipeline_Id{.Highlight, .Cluster_Draws, .Impostor, .Resolve, .Vis_Shade}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
 	for v in r.variants[:r.variant_count] {
@@ -1542,7 +1542,7 @@ temporal_inputs_follow_the_dominant_surface_through_glass :: proc(t: ^testing.T)
 			rhi.device_wait_idle(d)
 			v := &r.main.targets
 			ok := golden_read_texture(d, v.depth, mem.slice_data_cast([]u8, depth[:]))
-			ok &&= golden_read_texture(d, v.linear_depth, mem.slice_data_cast([]u8, opaque[:]))
+			ok &&= golden_read_depth(d, v, opaque[:])
 			ok &&= golden_read_texture(d, v.motion, mem.slice_data_cast([]u8, motion[:]))
 			ok &&= golden_read_texture(d, v.composition, mem.slice_data_cast([]u8, coverage[:]))
 			if !testing.expect(t, ok, rhi.device_error(d)) {return}

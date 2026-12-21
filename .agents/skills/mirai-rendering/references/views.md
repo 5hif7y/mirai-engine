@@ -79,13 +79,14 @@ omits outlines, grid, UI, and backdrop.
 `Nested_View` renders up to `NESTED_VIEW_CAPACITY` non-recursive rigid/mirror views inside masked
 pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lighting:
 
-- **Encoding:** Negative linear depth + `1 + index` in R8 views target (allocated lazily when
-  `FRAME_FLAG_NESTED` is set; zero cost when unused). Decode only via `depth.slang`
-  (`depth_empty`/`distance`/`nested`/`same_side`) and `pixel.slang` (`pixel_at`).
+- **Encoding** uses negative reversed Z and `1 + index` in the R8 views target. Only cameras
+  with a nested view merge the signed depths into a separate R32F target. After decoding to
+  metres, use `depth.slang` (`depth_empty`/`distance`/`nested`/`same_side`) and
+  `pixel.slang` (`pixel_at`).
 - A `Mask` node that calls `pass_nested_add` or `pass_nested_faces` declares a write to
   `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
 - **Order:** Main G-buffer + HiZ -> `Mask` stage seals opening depth -> per nested view cull,
-  masked depth, visibility + `nested` resolve.
+  masked depth, visibility, material resolve and depth merge.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
   clip against sealed depth.
 
@@ -154,9 +155,21 @@ another's). `Water_Depth` is read-only. `Lit` splits at the nearest glass or lit
 `Blend` runs behind each layer up to the next layer, then in front of the nearest.
 `blend_depth.slang` uses the bound layer depth and the other peel in `SLOT_GLASS_DEPTH` to
 place each fragment in one interval. `Effect` has no glass.
+`Opaque_Depth` normally aliases the reversed-Z hardware depth buffer. Bind it as
+`Texture2D<float4>` and call `opaque_depth_at(source, pixel)` or `opaque_depth_uv(source, uv)`
+from `scene.slang` to recover signed metres, zero for sky. Decode each texel before filtering.
+`Depth` always sees the nearest opening. A blend that samples its depth attachment gets one
+private copy for hardware tests, shared by all such draws in that view. When a temporal
+provider needs the dominant sheet in `Depth`, that copy keeps the surface behind it available
+as `Opaque_Depth` after the sheet replaces hardware Z.
 `Post` reads no `Albedo`/`Emission`. A bind the
 node did not declare is refused and sets the renderer error; so does `pass_media` without a
 declared `Media`.
+A node, custom pass or inspection that traces scene rays declares a read of `.Ray_Scene`.
+The renderer binds the ray structures automatically. Do not call `pass_resource` for them.
+`Geometry` runs before ray updates and cannot read them. Pose refits and the hardware TLAS build
+wait for a frame with a consumer across all views. Raster bounds and pose motion still update.
+
 Recording order is unchanged by uses (M1 of the render graph); they are the data a later scheduler
 orders by.
 
@@ -187,6 +200,17 @@ acceleration structures and node records (checked by `pass_resource`).
 
 ## Restrictions of the `pass_*`
 
+- Call `pass_post_finish(pass, fragment, source, values)` before binding `Image_Next`. Declare
+  `Image` and `Image_Next` (write), plus `Opaque_Depth` and the extension texture `source` if read.
+  The fullscreen fragment gets these inputs at `SLOT_PASS0`, `SLOT_PASS2` and `SLOT_PASS4`.
+  `source` and the two vectors in `params.post` are optional. Return the same HDR pixel as the
+  dispatch through `tonemap(input, pixel_position, hdr)`. On true, return from the node.
+  On false, dispatch normally. Scaling, active HDR effects, inspection, wide capture or a
+  pending pipeline need the intermediate image.
+- A later Post normally needs that image too. A final node that only reads the image and
+  optionally depth can offer `post_after`. Return a fragment that runs both pixel functions
+  in order with the first node's inputs, or an empty name to decline for this world or effect.
+  Only accept if the final node's record can be skipped entirely for that view.
 - `pass_params` and `pass_upload` return `false` on frame-memory exhaustion (skip draw).
 - `pass_resource(..., .Instance)` returns `instance + 1` only when shaders declare
   `//! mirai needs instance_ids` (else 0).
@@ -230,6 +254,9 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,
   two-part batch vertex hook (runs before per-material `//! vertex`, raster + swaying maps only,
   rays see rest), and `mirai_extension_light_count`/`Extension_Light` (hard-ray lights in direct).
+- The instance part of a batch vertex hook receives `float3 pivot, float4 params, float4 custom,
+  float time`. Supply static per-instance values through `instances_set` or `batch_set` custom.
+  The raster shares moved positions with the resolve across rounds when the stream has room.
 - A vertex hook can define `MIRAI_BATCH_REACH` as a function of pivot, batch vertex parameters,
   box top (origin-relative y) and declared growth in metres. Return a conservative displacement
   bound for this view. Instance and cluster culls can tighten the view and sun boxes, except

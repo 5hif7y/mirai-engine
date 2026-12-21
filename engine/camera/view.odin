@@ -39,6 +39,7 @@ Camera_View :: struct {
     turned:mm.Quat,        // the rotation of the camera it blends into when it left: what turns what it left
     pose:render.View_Pose, // what it is drawn from
     blending:bool,
+    cinematic:bool,
     cut:bool,              // it jumped this frame
     live:bool,             // true when Camera_Follow already interpolated its World_Transform in late
     fade:f32,              // how much of the body its camera follows it leaves out, the camera being near it: 1 all of it
@@ -72,7 +73,7 @@ camera_blend :: proc(
             continue
         }
         seat:=seat_state.local_count>0?input.local_seat(seats,slot):core.NONE
-        camera,through:=camera_selected(shown,seats,cameras,hierarchy,carried,seat)
+        camera,through:=camera_selected(shown,seats,cameras,hierarchy,carried,seat,&v.cinematic)
         body:=input.body_of(seats,seat)
         view_update(v,camera,through,body,cameras,follows,states,worlds,frame,parents,draws,locals)
         slot_views.views[slot]=view_seen(v.camera,body,follows,parents,worlds,verticals)
@@ -94,6 +95,7 @@ camera_blend :: proc(
     focus:=&views.slots[focus_slot]
     chosen.entity,chosen.posed,chosen.cut,chosen.live=focus.camera,focus.blending,focus.cut,focus.live
     chosen.own=u8(focus_slot+1)
+    chosen.cinematic=focus.cinematic
     chosen.fade,chosen.focus=focus.fade,focus.pose.focus
     if focus.blending {chosen.pose=focus.pose}
 }
@@ -295,7 +297,9 @@ camera_local_views :: proc(
         rects[slot]=host.app_player_rect(app,slot,n)
         seen:=&slots.slots[slot]
         view:=&views.items[slot]
-        render.view_of_camera(view,cameras,exposures,worlds,seen.camera,{f32(rects[slot].z),f32(rects[slot].w)},seen.blending?&seen.pose:nil,seen.cut,parents,draws,frame,locals,seen.live)
+        render.view_of_camera(view,cameras,exposures,worlds,seen.camera,
+            {f32(rects[slot].z),f32(rects[slot].w)},seen.blending?&seen.pose:nil,
+            seen.cut,parents,draws,frame,locals,seen.live,seen.cinematic)
         look:=render.view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},view.position)
         if !view.exposure.own {view.exposure=render.view_exposure_of(look)}
         render.view_postprocess_sync(app.assets,app.renderer,slot+1,look.layers,&views.effects[slot],view_volumes,problems)

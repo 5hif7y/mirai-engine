@@ -205,7 +205,8 @@ rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing
 	defer rhi.device_destroy(d)
 	COUNT :: 1 << 16
 	LINKS :: 12
-	buffers: [2]rhi.Buffer
+	FORK :: LINKS / 2
+	buffers: [3]rhi.Buffer
 	for &b in buffers {
 		b = rhi.buffer_create(d, {size = COUNT * size_of(u32), usage = {.Storage}, memory = .GPU, name = "chain"})
 		if !testing.expect(t, b != 0, rhi.device_error(d)) {return}
@@ -225,8 +226,17 @@ rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing
 			params := Params{count = COUNT, rounds = 4096}
 			rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
 			rhi.cmd_bind_buffer(cmd, 1, buffers[link % 2])
+			// Two independent outputs read the same link. The serial chain
+			// must resume with its pipeline intact after the fork.
+			fork := frame == 1 && link == FORK
+			if fork {rhi.cmd_independent_dispatches(cmd, true)}
 			rhi.cmd_bind_buffer(cmd, 2, buffers[(link + 1) % 2])
 			rhi.cmd_dispatch(cmd, COUNT / 64)
+			if fork {
+				rhi.cmd_bind_buffer(cmd, 2, buffers[2])
+				rhi.cmd_dispatch(cmd, COUNT / 64)
+				rhi.cmd_independent_dispatches(cmd, false)
+			}
 		}
 		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
 		rhi.device_wait_idle(d)
@@ -235,6 +245,10 @@ rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing
 		wrong := 0
 		for value in result {if value != LINKS {wrong += 1}}
 		testing.expectf(t, wrong == 0, "frame %d: %d of %d elements missed a write of the chain", frame, wrong, COUNT)
+		if frame == 1 {
+			testing.expect(t, rhi.buffer_read_slice(d, buffers[2], 0, result[:]), rhi.device_error(d))
+			for value in result {if !testing.expect_value(t, value, u32(FORK + 1)) {break}}
+		}
 	}
 	expect_clean(t, d)
 }

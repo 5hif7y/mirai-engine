@@ -3,7 +3,78 @@ package mirai_render
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:rhi"
+
+@(test)
+opaque_targets_match_their_formats_and_only_live_outputs :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	targets := Targets{albedo = 1, normal = 2, emission = 3, details = 4, surface = 5,
+	                   layers = 6, instance = 7, motion = 8, depth = 9, opaque_depth = 9}
+	p := Pass{r = r, t = &targets}
+	for needs in ([4]Gbuffer_Needs{{}, {.Reflectance}, {.Reflectance, .Layers}, {.Reflectance, .Layers, .Wide}}) {
+		p.gbuffer = needs
+		for flags in 0 ..< 4 {
+			p.motion, r.frame_layout.instance_ids = flags & 1 != 0, flags & 2 != 0
+			desc: rhi.Graphics_Pipeline_Desc
+			gbuffer_formats(&desc, gbuffer_layout(&p), r.frame_layout.instance_ids, p.motion)
+			textures, n := gbuffer_targets(&p)
+			testing.expect_value(t, n, int(desc.color_count))
+			wanted := [9]rhi.Format{1 = .RGBA8_Srgb, 2 = .R32_Uint, 3 = .RG11B10_Float, 4 = .RG8_Unorm,
+			                       5 = .RGBA8_Srgb, 6 = layers_format(needs), 7 = .R32_Uint, 8 = .RG16_Float}
+			for texture, i in textures[:n] {
+				if !testing.expect(t, texture > 0 && texture < len(wanted)) {return}
+				testing.expect_value(t, desc.color_formats[i], wanted[texture])
+			}
+			testing.expect_value(t, textures[n - 1] == targets.motion, p.motion)
+		}
+	}
+}
+
+@(test)
+opaque_depth_traffic_counts_a_shared_attachment_once :: proc(t: ^testing.T) {
+	view := new(View_State)
+	defer free(view)
+	view.targets.depth = 1
+	sizes: Binding_Sizes
+	sizes.current[.Depth], sizes.current[.Opaque_Depth] = 400, 500
+	pass := Plan_Pass{stage = .Lit, use_count = 1}
+	pass.uses[0], pass.uses[1] = {.Opaque_Depth, .Read, false}, {.Depth, .Read, false}
+	for nested in ([]bool{false, true}) {
+		view.targets.opaque_depth = 2 if nested else 1
+		for n in 1 ..= 2 {
+			pass.use_count = n
+			read, _ := pass_traffic(nil, view, nil, &pass, 0, 0, &sizes)
+			want := u64(400) if !nested else u64(500) if n == 1 else u64(900)
+			testing.expect_value(t, read, want)
+		}
+	}
+}
+
+@(test)
+opaque_normal_keeps_both_signed_axes_and_all_material_flags :: proc(t: ^testing.T) {
+	// Every combination of coat, fuzz, anisotropy, transmission and subsurface,
+	// plus the three mutually exclusive modes. These all allow either
+	// emission convention and either specular convention independently.
+	for flag in u32(0) ..< 4 {
+		check :: proc(t: ^testing.T, code, flag, layers: u32) {
+			n, bits := gbuffer_normal_decode(u32(2049) | (code << 24) | (flag << 30))
+			testing.expect_value(t, n, Vec3{-1, 0, 0})
+			specular_none := u32(1024) if flag & 1 != 0 else 0
+			relative := u32(128) if flag & 2 != 0 else 0
+			testing.expect_value(t, bits, layers | specular_none | relative)
+		}
+		for packed in u32(0) ..< 64 {
+			if .Unlit not_in transmute(asset.Material_Layers)packed {check(t, packed, flag, packed)}
+		}
+		check(t, 8, flag, transmute(u32)asset.Material_Layers{.Unlit})
+		check(t, 9, flag, transmute(u32)asset.Material_Layers{.Stylized})
+		check(t, 24, flag, transmute(u32)asset.Material_Layers{.Diffuse_Transmission} | 512)
+	}
+	n, _ := gbuffer_normal_decode(u32(2049) << 12)
+	testing.expect_value(t, n, Vec3{0, -1, 0})
+}
 
 @(private = "file")
 Glass_Case :: struct {
@@ -34,7 +105,7 @@ glass_cases :: proc() -> []Glass_Case {
 glass_pass :: proc(r: ^Renderer, t: ^Targets, plan: ^Render_Plan, c: Glass_Case) -> Pass {
 	t^ = {full_width = 965, full_height = 603, resolved_width = 1440, resolved_height = 900, output_width = 1440, output_height = 900}
 	t.glass_count, t.glass_materials = c.layers, c.materials
-	return Pass{r = r, t = t, plan = plan, shade = true, use_gi = true}
+	return Pass{r = r, t = t, plan = plan, use_gi = true}
 }
 
 // The glass layers a view drew take the heap of its transient targets for
@@ -115,18 +186,28 @@ contact_keeps_the_heap_when_the_last_layer_leaves_sight :: proc(t: ^testing.T) {
 	plan: Render_Plan
 	ok, error := plan_compile(&plan, {passes = standard_pipeline_passes(.Full)}, buffer[:])
 	if !testing.expect(t, ok, error) {return}
-	for needs in ([2]Gbuffer_Needs{{.Layers, .Coat_Only}, {.Transmission}}) {
+	for needs in ([3]Gbuffer_Needs{{.Layers, .Coat_Only}, {.Transmission}, {.Layers, .Wide}}) {
 		targets: Targets
 		p := glass_pass(r, &targets, &plan, {})
 		cold := transient_key(&p)
 		testing.expect(t, cold.lives[.Contact_Back].first < 0)
+		p.gbuffer = {.Layers, .Program_Layers}
+		testing.expect(t, pass_lets_through(&p) && !pass_contact_layers(&p) && transient_key(&p) == cold)
+		p.gbuffer += {.Subsurface}
+		testing.expect(t, !pass_contact_layers(&p) && transient_key(&p) == cold)
 		p.gbuffer = needs
+		testing.expect(t, pass_contact_layers(&p))
 		warm := transient_key(&p)
 		testing.expect(t, warm.lives[.Contact_Back].first >= 0)
+		// Disabling the horizon leaves both pairs at the same lighting rate.
+		r.settings.contact_occlusion = false
+		testing.expect(t, warm.lives[.Contact].first >= 0 && transient_key(&p) == warm)
+		r.settings.contact_occlusion = true
 		targets.contact_back, p.gbuffer = 1, {}
 		testing.expect(t, !pass_lets_through(&p) && transient_key(&p) == warm)
 		p.use_gi = false
-		testing.expect(t, transient_key(&p).lives[.Contact_Back].first < 0)
+		off := transient_key(&p)
+		testing.expect(t, off.lives[.Contact_Back].first < 0 && off.lives[.Contact].first < 0)
 		p.use_gi = true
 		release_layer_targets(r, &targets)
 		testing.expect(t, transient_key(&p) == cold)
@@ -238,7 +319,9 @@ transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.
 
 	shared := &r.transients[3]
 	shared.key = key
-	for &texture, target in shared.textures {texture = rhi.Texture(100 + int(target))}
+	for &texture, target in shared.textures {
+		if key.lives[target].first >= 0 {texture = rhi.Texture(100 + int(target))}
+	}
 	r.error = ""
 	testing.expect(t, transient_targets(&p), r.error)
 	testing.expect_value(t, targets.transient, 4)

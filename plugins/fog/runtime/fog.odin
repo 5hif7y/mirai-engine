@@ -305,7 +305,7 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
     t:=&state.textures
     uses:=[?]render.Render_Use{
         {resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Shadow_Atlas},{resource=.Media,access=.Write},
-        {resource=.Reactive,access=.Write},
+        {resource=.Reactive,access=.Write},{resource=.Ray_Scene},
         {resource=t[.Far],access=.Write},{resource=t[.Far],previous=true},{resource=t[.Reach],access=.Write},
         {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},
         {resource=t[.Blocks],access=.Write},{resource=t[.Noise],access=.Write},{resource=t[.Rays],access=.Write},{resource=t[.Rays],previous=true},

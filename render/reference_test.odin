@@ -27,9 +27,9 @@ GI_REFERENCE_BOUNCES :: u32(32)
 REFERENCE_LIGHTS_GROUP :: u32(64)
 
 @(private = "file", rodata)
-REFERENCE_LIGHTS_USES := [?]Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Albedo, .Read, false}, {.Direct, .Write, false}}
+REFERENCE_LIGHTS_USES := [?]Render_Use{{.Ray_Scene, .Read, false}, {.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Albedo, .Read, false}, {.Direct, .Write, false}}
 @(private = "file", rodata)
-REFERENCE_GI_USES := [?]Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Gi, .Write, false}}
+REFERENCE_GI_USES := [?]Render_Use{{.Ray_Scene, .Read, false}, {.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Gi, .Write, false}}
 
 // The pipeline of Full with the references of which in place of its stages.
 reference_pipeline :: proc(r: ^Renderer, which: Reference_Set, gi: ^Reference_Gi) -> Render_Pipeline_Handle {
@@ -69,7 +69,7 @@ reference_lights_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	rhi.cmd_bind_pipeline(cmd, pipeline)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
 	rhi.cmd_dispatch(cmd, groups(t.width * t.height, REFERENCE_LIGHTS_GROUP))
@@ -90,7 +90,7 @@ reference_gi_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	rhi.cmd_bind_pipeline(cmd, pipeline)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, p.gi)
 	points_bind(p)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))

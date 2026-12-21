@@ -12,6 +12,7 @@ import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import "mirai:host"
 import gpu "mirai:render"
+import "mirai:render/abi"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
@@ -457,7 +458,7 @@ canopy_seen :: proc(t: ^testing.T, f: ^Gpu_Fixture, pixels: []u8, camera: gpu.Ca
 	width, height := int(f.renderer.targets.width), int(f.renderer.targets.height)
 	depths := make([]f32, width * height)
 	defer delete(depths)
-	if !testing.expect(t, rhi.texture_read(f.device, f.renderer.targets.linear_depth, slice.to_bytes(depths))) {return false}
+	if !testing.expect(t, gpu.opaque_depth_read(f.device, &f.renderer.targets, depths)) {return false}
 	for center, k in c.centers {
 		sum, seen := i32(0), i32(0)
 		// Its corners sway, each stirring on its own, and its two triangles span them.
@@ -567,17 +568,26 @@ a_kind_that_flutters_moves_its_leaves_on_their_own_and_one_that_does_not_stands 
 	}
 	testing.expectf(t, changed[0][0] > 10, "the leaves of the kind that flutters move: %d pixels", changed[0][0])
 	testing.expectf(t, changed[0][1] == 0 && changed[1] == {}, "what holds still stands: %d pixels of its stem, %v of the kind that does not flutter", changed[0][1], changed[1])
-	// Of the clusters drawn, those of the instance that flutters all carry one value.
-	visible := int(f.renderer.stats.visible_clusters)
-	moved := make([][2][4]f32, visible)
-	defer delete(moved)
-	if !testing.expect(t, visible > 0 && rhi.buffer_read_slice(f.device, f.renderer.scene.visible_moved, 0, moved), "the clusters drawn are read back") {return}
+	// cull_bins writes the current hook only for batch rows. The position offset
+	// and optional previous result share its header, even without motion vectors.
+	Moved_Cluster :: struct {positions: u32, current, previous: [4]f32}
+	#assert(size_of(Moved_Cluster) == abi.MOVED_CLUSTER_WORDS * size_of(u32))
+	scene := &f.renderer.scene
+	state: [1]gpu.Gpu_Cull_State
+	if !testing.expect(t, rhi.buffer_read_slice(f.device, scene.cull_state_buffer, 0, state[:])) {return}
+	visible := min(state[0].listed[0] + state[0].listed[1], scene.cull_capacity[.Visible])
+	entries := make([]gpu.Gpu_Visible_Cluster, visible, context.temp_allocator)
+	moved := make([]Moved_Cluster, visible, context.temp_allocator)
+	if !testing.expect(t, visible > 0 && rhi.buffer_read_slice(f.device, scene.visible_buffer, 0, entries) &&
+	                    rhi.buffer_read_slice(f.device, scene.visible_moved, 0, moved), "the clusters drawn are read back") {return}
 	fluttering: int
 	first: [4]f32
-	for m in moved {
-		if !(m[0].z > 0) {continue}
-		if fluttering == 0 {first = m[0]}
-		testing.expectf(t, m[0] == first, "a cluster of the instance moves by %v, another by %v", m[0], first)
+	for entry, i in entries {
+		if entry.instance < u32(len(scene.instances)) {continue}
+		m := moved[i].current
+		if !(m.z > 0) {continue}
+		if fluttering == 0 {first = m}
+		testing.expectf(t, m == first, "a cluster of the instance moves by %v, another by %v", m, first)
 		fluttering += 1
 	}
 	testing.expectf(t, fluttering > 1, "%d clusters of the instance that flutters are drawn", fluttering)

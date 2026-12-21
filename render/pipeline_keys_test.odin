@@ -46,16 +46,16 @@ pipeline_keys_start_with_what_runs_bound_and_leave_generics_last :: proc(t: ^tes
 	translucent := Pipeline_Key{id = .Translucent}
 	samples := Pipeline_Key{id = .Direct_Samples, rays = .Hardware}
 	variant := Pipeline_Key{id = .Direct_Samples, rays = .Hardware, constants = {DIRECT_SAMPLES_COMP_UNLAYERED}}
-	composite := Pipeline_Key{id = .Composite}
+	subsurface := Pipeline_Key{id = .Subsurface}
 	cull := Pipeline_Key{id = .Cull}
 	threads: Pipeline_Thread
 	cases := []Case{
-		{"no list", nil, {translucent, samples, composite, cull}, {}, {variant}},
-		{"a list that is no list", {"mirai pipeline keys 0\n0 Composite any -\n"}, {translucent, samples, composite, cull}, {}, {variant}},
-		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, samples, composite}, {translucent, samples, composite}},
-		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Composite any -\n"}, {variant, composite, cull}, {translucent, samples}, {translucent, samples}},
+		{"no list", nil, {translucent, samples, subsurface, cull}, {}, {variant}},
+		{"a list that is no list", {"mirai pipeline keys 0\n0 Subsurface any -\n"}, {translucent, samples, subsurface, cull}, {}, {variant}},
+		{"the keys first, the generics no run bound last", {recorded}, {variant, cull}, {translucent, samples, subsurface}, {translucent, samples, subsurface}},
+		{"a generic a run bound", {recorded, PIPELINE_KEYS_HEADER + "\n20000 Subsurface any -\n"}, {variant, subsurface, cull}, {translucent, samples}, {translucent, samples}},
 		{"keys of what the shaders lack", {PIPELINE_KEYS_HEADER + "\n1 No_Such_Stage any -\n1 Direct_Samples hardware - no_such_constant\n1 Translucent any No_Such_Program\n1 Direct_Samples any -\n"},
-		 {cull}, {translucent, samples, composite}, {translucent, samples, composite, variant}},
+		 {cull}, {translucent, samples, subsurface}, {translucent, samples, subsurface, variant}},
 	}
 	for c in cases {
 		r.variants, r.variant_count, r.program_graphics, r.pipelines = {}, 0, {}, {}
@@ -97,7 +97,7 @@ shader_reload_counts_keyed_variants_before_their_generics :: proc(t: ^testing.T)
 	defer keys_renderer_free(r)
 	r.hardware_rt = true
 	keys := []Pipeline_Key{
-		{id = .Shade, constants = {DIRECT_FILTER_COMP_NO_LOCAL}},
+		{id = .Subsurface, constants = {SUBSURFACE_COMP_COARSE}},
 		{id = .Direct_Samples, rays = .Hardware, constants = {DIRECT_SAMPLES_COMP_UNLAYERED}},
 	}
 	list: Pipeline_List
@@ -110,15 +110,15 @@ shader_reload_counts_keyed_variants_before_their_generics :: proc(t: ^testing.T)
 		scene, probes := shader_reload_changes(r, &codes)
 		testing.expectf(t, scene == active && !probes, "%v active %v, scene %v, probes %v", id, active, scene, probes)
 	}
-	check(t, r, .Direct_Filter_Shade_Comp, false)
+	check(t, r, .Subsurface_Comp, false)
 	for build in builds {build.target^ = 1}
-	testing.expect_value(t, r.pipelines[.Shade], rhi.Pipeline(0))
-	check(t, r, .Direct_Filter_Shade_Comp, true)
-	check(t, r, .Direct_Filter_Comp, false)
+	testing.expect_value(t, r.pipelines[.Subsurface], rhi.Pipeline(0))
+	check(t, r, .Subsurface_Comp, true)
+	check(t, r, .Contact_Hw_Comp, false)
 	check(t, r, .Direct_Samples_Hw_Comp, true)
 	r.hardware_rt = false
 	check(t, r, .Direct_Samples_Hw_Comp, false)
-	check(t, r, .Direct_Filter_Shade_Comp, true)
+	check(t, r, .Subsurface_Comp, true)
 }
 
 // A pass that takes a generic stage left to the threads waits for it, and one
@@ -131,22 +131,22 @@ pipeline_keys_a_pass_waits_for_a_generic_left_for_later :: proc(t: ^testing.T) {
 	threads := new(Pipeline_Thread)
 	defer free(threads)
 	r.pipeline_thread = threads
-	threads.jobs[0] = {owner = &r.pipelines[.Composite], state = .Made, made = 7}
+	threads.jobs[0] = {owner = &r.pipelines[.Subsurface], state = .Made, made = 7}
 	threads.busy = 1
-	testing.expect_value(t, pipeline_of(r, .Composite, waits = false)^, 0)
-	testing.expect_value(t, pipeline_of(r, .Composite)^, 7)
+	testing.expect_value(t, pipeline_of(r, .Subsurface, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Subsurface)^, 7)
 	testing.expect_value(t, threads.busy, 0)
 
 	// The variant spares work; the generic it falls back to is not made.
-	r.pipelines[.Composite] = 0
-	spare := rhi.Shader_Constants{COMPOSITE_COMP_UNSCATTERED}
-	target := pipeline_slot(r, .Composite, .Any, spare)
+	r.pipelines[.Subsurface] = 0
+	spare := rhi.Shader_Constants{SUBSURFACE_COMP_COARSE}
+	target := pipeline_slot(r, .Subsurface, .Any, spare)
 	variant_of(r, target).state = .Asked
-	threads.jobs[0] = {owner = &r.pipelines[.Composite], state = .Asked}
+	threads.jobs[0] = {owner = &r.pipelines[.Subsurface], state = .Asked}
 	threads.jobs[1] = {owner = target, state = .Made, made = 9}
 	threads.busy = 2
-	testing.expect_value(t, pipeline_of(r, .Composite, spare, spare, waits = false)^, 0)
-	testing.expect_value(t, pipeline_of(r, .Composite, spare, spare), target)
+	testing.expect_value(t, pipeline_of(r, .Subsurface, spare, spare, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Subsurface, spare, spare), target)
 	testing.expect_value(t, target^, 9)
 	testing.expect_value(t, threads.busy, 1)
 
@@ -171,7 +171,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 	for _ in 0 ..= PIPELINE_KEYS_MAX {strings.write_string(&many, "1 Cull any -\n")}
 	Case :: struct {name, text: string, keys: int}
 	cases := []Case{
-		{"a list", H + "3 Cull any -\r\n\n4 Direct_Filter any - unlayered no_local\n7 Translucent software Water_Surface\n", 3},
+		{"a list", H + "3 Cull any -\r\n\n4 Contact hardware - screen unlayered\n7 Translucent software Water_Surface\n", 3},
 		{"an empty list", H, 0},
 		{"nothing", "", -1},
 		{"another version", "mirai pipeline keys 2\n1 Cull any -\n", -1},
@@ -218,7 +218,7 @@ pipeline_keys_merge_and_expire :: proc(t: ^testing.T) {
 		{"none before", "", H},
 		{"sorted, once each, the latest day", H + "19990 Translucent hardware - unlayered\n19995 Cull any -\n19999 Cull any -\n",
 		 H + "19999 Cull any -\n19990 Translucent hardware - unlayered\n"},
-		{"one no run bound for long goes", fmt.tprintf("%s%d Cull any -\n%d Composite any -\n", H, today - PIPELINE_KEY_DAYS - 1, today - PIPELINE_KEY_DAYS), fmt.tprintf("%s%d Composite any -\n", H, today - PIPELINE_KEY_DAYS)},
+		{"one no run bound for long goes", fmt.tprintf("%s%d Cull any -\n%d Subsurface any -\n", H, today - PIPELINE_KEY_DAYS - 1, today - PIPELINE_KEY_DAYS), fmt.tprintf("%s%d Subsurface any -\n", H, today - PIPELINE_KEY_DAYS)},
 		{"a day past today is today", H + "30000 Cull any -\n", H + "20000 Cull any -\n"},
 		{"one that was no list", "mirai pipeline keys 0\n1 Cull any -\n", H},
 		{"stages of extensions as any other", H + "19999 extension Lit fog_light - - Opaque 0 0\n19990 extension Lit fog_light - - Opaque 0 0\n", H + "19999 extension Lit fog_light - - Opaque 0 0\n"},

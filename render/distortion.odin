@@ -46,7 +46,7 @@ pass_distortion_begin :: proc(s: ^Stage_Pass, name := "distortion") -> bool {
 	rhi.cmd_timestamp(p.cmd, name)
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = name, area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.distortion, load = .Load if p.distorted else .Clear, store = .Store}
-	pass.depth = {texture = t.depth, load = .Load, store = .Store}
+	pass.depth = {texture = extension_blend_depth(s), load = .Load, store = .Store}
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
 	p.distorted = true
 	p.distortion_drawn = true
@@ -75,7 +75,7 @@ distortion_apply :: proc(p: ^Pass) {
 	rhi.cmd_bind_sampler(cmd, SLOT_LINEAR_SAMPLER, r.linear_sampler)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, source, 0)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.distortion)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 	rhi.cmd_draw(cmd, 3)
 	rhi.cmd_end_render_pass(cmd)
 	p.blended = true

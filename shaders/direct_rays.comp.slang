@@ -3,10 +3,7 @@
 // Software-RT blocker pre-pass for direct_samples.comp: one thread per 2x2
 // points traces one ray through the scene BVH and records the hitting instance
 // so direct_samples.comp tests only nearby blockers in shared memory.
-#define GBUFFER_NORMAL SLOT_PASS0
-#define DIRECT_TILES_SLOT SLOT_PASS4
 #include "lighting.slang"
-#include "gbuffer.slang"
 #include "pixel.slang"
 #include "direct_samples.slang"
 #include "shadow_maps.slang"
@@ -14,9 +11,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; uint traced; uint pad4; uint pad5; uint pad6; };
-[[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+#include "direct_receivers.slang"
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("r32ui")]] RWTexture2D<uint> out_blockers : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint4> light_grid : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 #include "direct_grid.slang"
@@ -25,7 +20,7 @@ struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uin
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     int scale = int(max(params.scale, 1u));
-    int2 p = int2((direct_tile(DIRECT_TILES_RAYS_LIST, group.x, group.xy, scale) * 8u + local.xy) * 2u);
+    int2 p = int2((group.xy * 8u + local.xy) * 2u);
     int2 source = p * scale;
     int2 size = direct_points(scale);
     if (any(p >= size)) return;
@@ -33,16 +28,16 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         int2 q = p + int2(int(other & 1u), int(other >> 1u));
         if (all(q < size)) out_blockers[q] = DIRECT_NONE;
     }
-    float depth = g_depth.Load(int3(source, 0)).r;
+    float depth = opaque_depth_at(g_depth, source);
     if (depth_empty(depth)) {
         out_blockers[p] = DIRECT_NONE;
         return;
     }
     Pixel pixel = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, depth);
-    float4 texel = gbuffer_normal_texel(source);
-    float3 normal = gbuffer_normal_unpack(texel);
-    // Weighed and traced as direct_samples.comp does.
-    bool thin = direct_thin(gbuffer_bits_unpack(texel));
+    uint row_id;
+    float3 normal = vis_geometry_normal(source, depth, pixel, row_id);
+    bool thin = false;
+    if (row_id != INVALID) thin = direct_thin(material_row(row_id).layers);
     float3 weighed = thin ? float3(0.0) : normal;
     float3 swayed = pixel_rest(source, depth);
     float3 rest = pixel.position - swayed;

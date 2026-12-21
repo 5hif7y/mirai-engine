@@ -1,10 +1,10 @@
 #include "native.slang"
 // The exposure value of a view for this frame. Metered: the geometric mean of
 // what its histogram counts, each pixel of sky as a middle gray card under the
-// open sky and sun (sky_card), the luminance of a middle gray card, between the
-// darkest EXPOSURE_LOW and the brightest EXPOSURE_HIGH of its pixels, is made
-// middle gray (a light meter of K = 12.5 gives EV100 = log2(L * 100 / K)) and
-// kept to the range of the camera. The view comes to it exponentially, as in
+// open sky and sun (sky_card), between the darkest EXPOSURE_LOW and the
+// brightest EXPOSURE_HIGH of its pixels, and none above a white card in the
+// light it meters (exposure_metered), is made middle gray (a light meter of
+// K = 12.5 gives EV100 = log2(L * 100 / K)) and kept to the range of the camera. The view comes to it exponentially, as in
 // Unity and Godot: whatever the change, 95 % of the way in params.adaptation
 // seconds when the light falls and in EXPOSURE_UP of that when it grows. At
 // params.speed, as in Bevy: params.adaptation seconds for each EV
@@ -23,6 +23,9 @@
 // The shares of the pixels, darkest first, between which the meter reads.
 #define EXPOSURE_LOW 0.1
 #define EXPOSURE_HIGH 0.9
+// Stops of a white card over a middle gray one: the most any pixel counts
+// over what the meter reads.
+#define EXPOSURE_WHITE (-log2(MIDDLE_GRAY))
 // The share of params.adaptation the view takes to come to more light.
 #define EXPOSURE_UP 0.5
 // Time constants in params.adaptation: exp(-3) leaves 5 % of a change.
@@ -70,6 +73,46 @@ float exposure_estimate() {
     return exposure_first(params.light_scale, params.range);
 }
 
+// Log2 in nits of the bin `i` of the histogram.
+float exposure_bin_log(uint i) {
+    return lerp(EXPOSURE_LOG_MIN, EXPOSURE_LOG_MAX, (float(i) + 0.5) / float(EXPOSURE_BINS));
+}
+
+// Log2 in nits of the card the counts meter, or false without any: the mean
+// over the pixels between the shares EXPOSURE_LOW and EXPOSURE_HIGH, each
+// counted at most EXPOSURE_WHITE over the mean itself. Without the image
+// telling light from what glows, a glow, relative to the exposure or in nits,
+// a lamp or a glint weighs no more than a white card in the light metered, and
+// a whole view of one value makes it middle gray. The mean m solves
+// m = (below + (m + EXPOSURE_WHITE) * above) / weight over the bins under the
+// ceiling m + EXPOSURE_WHITE: one root, as the right side grows slower than m
+// while any bin lies under the ceiling, found exactly at the first bin after
+// which the next lies over it.
+bool exposure_metered(out float metered) {
+    metered = 0.0;
+    float total = 0.0;
+    for (uint i = 0u; i < EXPOSURE_BINS; i++) total += float(counts[i]);
+    float low = total * EXPOSURE_LOW;
+    float high = total * EXPOSURE_HIGH;
+    float weight = high - low;
+    if (!(weight > 0.0)) return false;
+    float before = 0.0, under = 0.0, sum = 0.0;
+    for (uint i = 0u; i < EXPOSURE_BINS; i++) {
+        float count = float(counts[i]);
+        float kept = clamp(before + count, low, high) - clamp(before, low, high);
+        under += kept;
+        sum += kept * exposure_bin_log(i);
+        before += count;
+        if (!(under > 0.0)) continue;
+        float m = (sum + EXPOSURE_WHITE * (weight - under)) / under;
+        if (i + 1u == EXPOSURE_BINS || m + EXPOSURE_WHITE < exposure_bin_log(i + 1u)) {
+            metered = m;
+            return true;
+        }
+    }
+    return false;
+}
+
 // From `current` toward `target`, EV100, over dt seconds.
 float exposure_adapt(float current, float target, float dt) {
     float apart = target - current;
@@ -101,25 +144,13 @@ void main(uint index : SV_GroupIndex) {
     float target = ev100;
     uint source = EXPOSURE_METERED;
     if (params.manual == 0u) {
-        float total = 0.0;
-        for (uint i = 0u; i < EXPOSURE_BINS; i++) total += float(counts[i]);
-        float low = total * EXPOSURE_LOW;
-        float high = total * EXPOSURE_HIGH;
-        float below = 0.0, sum = 0.0, weight = 0.0;
-        for (uint i = 0u; i < EXPOSURE_BINS; i++) {
-            float count = float(counts[i]);
-            float kept = clamp(below + count, low, high) - clamp(below, low, high);
-            sum += kept * lerp(EXPOSURE_LOG_MIN, EXPOSURE_LOG_MAX, (float(i) + 0.5) / float(EXPOSURE_BINS));
-            weight += kept;
-            below += count;
-        }
-        if (weight > 0.0) {
-            target = clamp(sum / weight + log2(100.0 / 12.5), params.range.x, params.range.y);
+        float metered;
+        if (exposure_metered(metered)) {
+            target = clamp(metered + log2(100.0 / 12.5), params.range.x, params.range.y);
             ev100 = held && params.adaptation > 0.0 ? exposure_adapt(s.ev100, target, params.dt) : target;
         } else if (!held) {
-            // Nothing to meter (a backdrop, or what glows relative to the
-            // exposure) and nothing metered yet: the next frame that meters
-            // takes its value at once.
+            // Nothing to meter (a backdrop, or nothing shown) and nothing
+            // metered yet: the next frame that meters takes its value at once.
             ev100 = exposure_estimate();
             target = ev100;
             source = EXPOSURE_ESTIMATED;

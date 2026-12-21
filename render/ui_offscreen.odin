@@ -283,7 +283,7 @@ effect_views_record :: proc(p:^Pass,views:[]Effect_View) {
         clear.depth={texture=target.depth,load=.Clear,store=.Store}
         rhi.cmd_begin_render_pass(cmd,&clear)
         rhi.cmd_end_render_pass(cmd)
-        t:=Targets{width=target.size.x,height=target.size.y,display=target.hdr,reactive=target.coverage,depth=target.depth,linear_depth=target.empty}
+        t:=Targets{width=target.size.x,height=target.size.y,display=target.hdr,reactive=target.coverage,depth=target.depth,opaque_depth=target.empty}
         p.t,p.glass,p.blended=&t,.All,true
         s:=Stage_Pass{stage=.Effect,width=t.width,height=t.height,eye=f.eye,view_projection=view_proj,camera=camera,world=r.world_key,frame=r.frame,time=r.time,pass=p,texture=view.texture}
         for &node in r.nodes[:r.node_count] {
@@ -339,7 +339,7 @@ depth_probes_record :: proc(p:^Pass) {
     for probe,i in o.asked[p.slot][:count] {params.pixels[i]={probe.pixel.x,probe.pixel.y,f32(probe.view),0}}
     rhi.cmd_bind_pipeline(cmd,r.pipelines[.Depth_Probe])
     set_params(cmd,&params)
-    rhi.cmd_bind_texture(cmd,SLOT_PASS0,t.linear_depth)
+    rhi.cmd_bind_texture(cmd,SLOT_PASS0,t.opaque_depth)
     rhi.cmd_bind_buffer(cmd,SLOT_PASS1,o.probes)
     rhi.cmd_dispatch(cmd,DEPTH_PROBE_CELLS/8,DEPTH_PROBE_CELLS/8,u32(count))
 }

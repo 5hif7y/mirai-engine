@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -167,7 +168,7 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		defer delete(image)
 		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image))) {return}
 		depth: [48][64]f32
-		testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth[:])))
+		testing.expect(t, opaque_depth_read(f.device, &r.main.targets, mem.slice_data_cast([]f32, depth[:])))
 		testing.expect(t, depth[24][12] > 0)
 		testing.expect_value(t, depth[24][48] < 0, distance > 0)
 		if distance == 100 {testing.expect(t, abs(depth[24][48] + 2.3) < 0.01)}
@@ -333,6 +334,75 @@ gi_outer_cascades_keep_an_open_wall_lit :: proc(t: ^testing.T) {
 	}
 }
 
+// A smooth white metal sees the blue gloss tiles. Only coarse screen contact
+// uses the red diffuse tiles instead, with the green sky where they see it.
+@(test)
+gi_coarse_contact_reflects_only_the_visible_sky :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.taa, settings.direct_half_resolution = false, true
+	settings.detail_rays, settings.direct_samples = false, 7
+	settings.probe_grid, settings.probe_cascades = 12, 2
+	SIZE :: 36
+	f: Fixture
+	if !fixture_init(t, &f, SIZE, SIZE, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := gi_cube(r)
+	if !testing.expect(t, added) {return}
+	metal := DEFAULT_MATERIAL
+	metal.base_color, metal.metallic, metal.roughness = {1, 1, 1}, 1, 0.1
+	metal.coat.weight, metal.coat.roughness = 1, 0.1
+	if !testing.expect(t, materials_set(r, {metal}), r.error) {return}
+	wall := Instance_Desc{object_id = 1, mesh = cube, material = 1, tint = {1, 1, 1},
+	                     transform = gi_span({-3, -3, -2.2}, {3, 3, -2})}
+	if !testing.expect(t, scene_given(r, {wall}, nil, {}, {sky = {0, 1, 0}}), r.error) {return}
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05,
+	                 far = 50, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+	}
+	atlas := r.ddgi.irradiance
+	desc := rhi.texture_desc(f.device, atlas)
+	texels := make([][4]f16, desc.width * desc.height)
+	defer delete(texels)
+	gloss := ddgi_rows(&r.ddgi.atlas) * IRRADIANCE_TILE * desc.width
+	for &v in texels[gloss:] {v = {0, 0, 1, 0}}
+	cases := [?]struct {samples: u32, contact, rays: bool, sky: f16, channel: int}{
+		{7, true, false, 0, 0},
+		{7, true, false, 1, 1},
+		{15, true, false, 0, 2},
+		{7, false, false, 0, 2},
+		{7, true, true, 0, 2},
+	}
+	for c in cases {
+		r.settings.direct_samples = c.samples
+		r.settings.contact_occlusion, r.settings.detail_rays = c.contact, c.rays
+		for &v in texels[:gloss] {v = {1, 0, 0, c.sky}}
+		if !testing.expect(t, rhi.texture_upload(f.device, atlas, slice.to_bytes(texels),
+		                                        desc.width * 8)) {return}
+		frame := Frame_Desc{camera = camera, offscreen = true, inspection = {mode = .Lighting}}
+		if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+		// What the filter reads is made only while something writes it.
+		testing.expect_value(t, r.main.targets.contact_raw != 0, c.contact)
+		pixels: [SIZE][SIZE][4]f16
+		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display,
+		                                        slice.to_bytes(pixels[:]))) {return}
+		// At half resolution the last two points on either axis are in a partial group.
+		for y in ([4]int{18, 30, 32, 34}) {
+			// The reflected sky fades toward 35% below the horizon (sky_gradient).
+			minimum := f16(0.35) if c.sky > 0 && y > 18 else f16(0.5)
+			for x in ([4]int{18, 30, 32, 34}) {
+				p := pixels[y][x]
+				for i in 0 ..< 3 {
+					testing.expectf(t, p[i] > minimum if i == c.channel else p[i] < 0.01,
+					                "%v at (%d, %d) reflected %v", c, x, y, p)
+				}
+			}
+		}
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // The mean of the indirect light of the view in nits, over what it sees, the
 // frame `frames` frames after the last one drawn.
 @(private = "file")
@@ -349,7 +419,7 @@ gi_mean_after :: proc(t: ^testing.T, f: ^Gi_Fixture, frames: int) -> f64 {
 	defer delete(texels)
 	depth := make([]f32, width * height)
 	defer delete(depth)
-	testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth)))
+	testing.expect(t, opaque_depth_read(f.device, &r.main.targets, depth))
 	testing.expect(t, gi_read_half(f, r.main.targets.display, image, texels))
 	sum: f64
 	count := 0
@@ -1755,7 +1825,7 @@ gi_measure :: proc(t: ^testing.T, f: ^Gi_Fixture, c: Gi_Case, references: []Gi_I
 		if !ok {return false}
 		if i < warm {continue}
 		k := i - warm
-		if !testing.expect(t, rhi.texture_read(f.device, r.main.targets.linear_depth, slice.to_bytes(depth))) {return false}
+		if !testing.expect(t, opaque_depth_read(f.device, &r.main.targets, depth)) {return false}
 		for d, p in depth {mask[p] = d != 0}
 		if !testing.expect(t, gi_read_half(f, r.main.targets.display, image, texels)) {return false}
 		for by in 0 ..< bh {
@@ -2041,7 +2111,7 @@ gi_benchmark_reports_noise_error_settling_and_cost :: proc(t: ^testing.T) {
 			fmt.printfln("| %s | %.0f | %.0f | %.0f | %.2f %% | %.1f %% | %.3f | %+.1f %% | %s | %s |", c.name, pan.hz, c.pan, gi_pan_speed(&pan, c.pan) * math.DEG_PER_RAD, e.pan_flicker * 100, e.moving[0].relative * 100, e.moving[0].ssim, e.moving[0].bias * 100, gi_ms(e.settle[1].t90), gi_ms(e.settle[1].t99))
 		}
 		fmt.println()
-		fmt.println("| Scene | ddgi | contact | GPU total | CPU frame | CPU lights | Probes | Traced |")
+		fmt.println("| Scene | ddgi | gather | GPU total | CPU frame | CPU lights | Probes | Traced |")
 		fmt.println("| --- | --- | --- | --- | --- | --- | --- | --- |")
 		for c, i in cases {
 			if !ran[i] {continue}
@@ -2051,7 +2121,7 @@ gi_benchmark_reports_noise_error_settling_and_cost :: proc(t: ^testing.T) {
 				for p in passes[:e.pass_count] {if p.name == name {return p.ms}}
 				return 0
 			}
-			fmt.printfln("| %s | %.3f | %.3f | %.3f | %.3f | %.3f | %d | %.0f |", c.name, pass(e, "ddgi"), pass(e, "contact"), e.gpu_ms, e.cpu_ms, e.light_ms, e.probes, e.traced)
+			fmt.printfln("| %s | %.3f | %.3f | %.3f | %.3f | %.3f | %d | %.0f |", c.name, pass(e, "ddgi"), pass(e, "contact") + pass(e, "gather"), e.gpu_ms, e.cpu_ms, e.light_ms, e.probes, e.traced)
 		}
 		fmt.println("\n| Scene | Mean GPU | GPU of the slowest frame |")
 		fmt.println("| --- | --- | --- |")

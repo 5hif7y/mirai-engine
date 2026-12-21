@@ -67,6 +67,9 @@ with the actions of `Cinematic.block_mask` blocked. A marker on another actor pl
 its name there until a span ends, or the clip for a moment, driven by the clip (`anim.play_at`):
 paused, sought or scrubbed in the editor, the actor shows the pose of that time.
 
+Screen-space subsurface scattering runs only in shots, including the editor's Shot view.
+`Graphics_Settings.subsurface` selects High, Low (half the samples) or Off.
+
 "The camera moves from A to B, then cuts to C while the character waves" is a timeline entity
 (`Animation` + `Cinematic`), the cameras `Cam` and `C` and the character `Hero` as actors, and one
 clip: Position and Rotation keys of `Cam` from A at 0 to B at 3, a marker `Shot` on `Cam` at 0, a

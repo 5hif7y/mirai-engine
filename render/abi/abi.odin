@@ -44,14 +44,14 @@ SLOT_PASS7            :: 26
 SLOT_PASS8            :: 27
 SLOT_PASS9            :: 28
 SLOT_TLAS             :: 29
-SLOT_SURFACE          :: 30
 SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
+SLOT_MOTION           :: 35 // visibility motion output
 // The lists of the lights that cast no shadows of the cells of the grid of the lights (render/light_grid.odin).
 SLOT_LIGHT_LISTS      :: 36
-// Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
+// Where the vertex hook moved each pixel of the view from where it rests (rest.comp).
 SLOT_REST             :: 37
 // The aerial perspective of the view (render/air.odin): what the air between the eye and each place does to its light.
 SLOT_AERIAL           :: 38
@@ -111,9 +111,8 @@ FRAME_FLAG_GI_GIVEN     :: 2   // a custom pass of the pipeline wrote Gi: the co
 FRAME_FLAG_HW_RT        :: 4
 FRAME_FLAG_STUDIO       :: 8   // a preview lit by the analytic studio
 FRAME_FLAG_GRID         :: 16
-FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.resolved_pixels)
-FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
-FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
+FRAME_FLAG_MOTION       :: 128 // this view consumes pixel velocities
+FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: rest.comp records where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
 
 // Gpu_Instance.meta: the mesh and the cut rays trace in x, the flags in w.
@@ -155,6 +154,7 @@ MESH_FLAG_ISLANDS  :: 64
 // first_vertex, first_cluster, flags, lod_reach (f32 bits), bvh_root, triangle_offset.
 POSE_WORDS            :: 12
 POSE_FLAG_LEVEL0      :: 1  // only level 0 is posed: the cut stays at level 0
+POSE_FLAG_SWAYS       :: 2  // pure wind displacement with bounded rest boxes, never a skinned pose
 POSE_LEVEL_SHIFT      :: 8  // bits 8-15: finest level posed in a suffix of levels
 SKIN_DISPATCH_X       :: u32(32768)
 
@@ -248,32 +248,6 @@ DYNAMIC_LIGHT_CELLS        :: 27
 DYNAMIC_LIGHT_GRID_WORDS   :: DYNAMIC_LIGHT_BUCKETS + DYNAMIC_LIGHTS_MAX * (DYNAMIC_LIGHT_CELLS + 4) + 2
 DYNAMIC_LIGHT_GRID_LIGHTS  :: (1 + 2 * DYNAMIC_LIGHT_GRID_WORDS + 19) / 20
 
-// The tiles of the direct light of a view (render/frame.odin pass_direct)
-// while it draws maps: direct_maps.comp lists the tiles of DIRECT_TILE points
-// a side that take samples, the tiles of twice that whose rays those read
-// (direct_rays.comp) and the blocks of DIRECT_SPREAD_RUN points a side whose
-// penumbrae spread (direct_spread.comp), and the passes after take only those.
-// Six indirect dispatches (three words each) precede shared list storage.
-// Shadows need one word per point tile in each of DIRECT_TILES_REGIONS:
-// two membership maps and three lists. Each list packs x | y << 16 per tile.
-DIRECT_TILE                :: 8
-DIRECT_SPREAD_RUN          :: 64
-DIRECT_TILES_SAMPLES       :: 0
-DIRECT_TILES_RAYS          :: 3
-DIRECT_TILES_SPREAD        :: 6
-// After spread, simple and general tiles share a span from opposite ends.
-// A second span holds coat tiles when the view can also show other lobes.
-DIRECT_TILES_SIMPLE        :: 9
-DIRECT_TILES_LAYERED       :: 12
-DIRECT_TILES_COAT          :: 15
-DIRECT_TILES_HEADER        :: 18
-DIRECT_TILES_RAYS_LISTED   :: 0
-DIRECT_TILES_SPREAD_LISTED :: 1
-DIRECT_TILES_SAMPLES_LIST  :: 2
-DIRECT_TILES_RAYS_LIST     :: 3
-DIRECT_TILES_SPREAD_LIST   :: 4
-DIRECT_TILES_REGIONS       :: 5
-
 // The view constants hold one row set per sun level. The levels fill the D32
 // atlas, as many squares as the settings of the view let it take
 // (render.shadow_atlas_shape).
@@ -360,7 +334,7 @@ WIND_VOLUMES :: 8
 // What a view shows instead of its lit image (DEBUG_* in the shaders).
 Debug_View :: enum u32 {
 	None, Albedo, Normal, Direct, Indirect, Probes, Motion, Depth, Roughness, Metallic, Emission, Unlit, Lighting,
-	Shadows, Lights,
+	Shadows, Lights, Specular,
 }
 
 // The header of the material points, in words. Points and heads go round the
@@ -383,7 +357,7 @@ POINTS_ARGS        :: 13 // three words: a thread per point of the window
 POINTS_HEAD_ARGS   :: 16 // three words: a thread per head of the round, in groups of POINTS_HEAD_GROUP
 POINTS_ARGS_PREFIX :: 6  // three words in material points args: 1 group when window is non-empty, else 0
 POINTS_ARGS_BINS   :: 9  // three words per Surface program bin in material points args
-POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and draws of the resolve of programs; Surface and Sky programs have ids below it
+POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and visibility bins; Surface and Sky programs have ids below it
 POINTS_HEADER      :: 20
 POINT_WORDS        :: 9
 RECORD_WORDS       :: 18
@@ -432,6 +406,8 @@ CULL_DROPPED            :: 129 // of each list of the cull (render.Cull_List)
 CULL_RASTER_NEED        :: 137 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
 CULL_SHADOW_GROUPS      :: 139 // of a cull of the maps of the shadows, the groups of instances of batches it listed (shadow_maps.comp)
 CULL_INSTANCE_DISPATCH  :: 140 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
+CULL_MOVED_VERTICES     :: 143 // one reservation per visible cluster moved by a batch hook
+MOVED_CLUSTER_WORDS      :: 9   // position stream offset, then the two float4 results of the hook
 // The groups in a row of a dispatch of the cull that takes more of them than a dispatch has across.
 CULL_DISPATCH_X         :: u32(32768)
 // The phase of cull.comp, and of shadow_maps.comp, that tests each batch by its box before phase 0.
@@ -529,7 +505,6 @@ MATERIAL_BLOCK_WORDS     :: 28
 MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind)
 // The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
-MATERIAL_PROGRAM_REFLECTANCE :: 2 // it may give a reflectance its base color and metallic do not (Program.reflectance)
 MATERIAL_PROGRAM_GI          :: u32(1) << 8 // it may override diffuse albedo, emission or transmission for GI probe hits (Program.gi)
 MATERIAL_PROGRAM_VERTEX       :: u32(1) << 9  // it has a function vertex (Program.vertex), which moves the vertices of the instances of batches that show it
 MATERIAL_PROGRAM_VERTEX_TIMED :: u32(1) << 10 // that function reads the time
@@ -611,7 +586,7 @@ Shader_Entry :: struct {
 // by its id and gives it up to PROGRAM_PARAMETER_BYTES of parameters, laid
 // out as the program reflects them.
 SHADER_CATALOG :: "catalog.json"
-SHADER_CATALOG_VERSION :: 11
+SHADER_CATALOG_VERSION :: 14
 
 Shader_Catalog :: struct {
     version:int,
@@ -629,10 +604,10 @@ Shader_Catalog :: struct {
 // Opaque: the rows of opaque and masked materials; Blend: those of additive
 // ones; Glass: those the layers of glass draw, transmissive ones, opaque or
 // blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
-// Mesh: the mesh instances a plugin draws into the G-buffer (the meshes of an
-// effect, the micro layers of a pcg graph); Preview: the previews and
-// thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the
-// rows of decal materials.
+// Mesh: the mesh instances a plugin draws directly (the meshes of an effect;
+// the micro layers of a pcg graph are batches of the scene, whose rows draw as
+// Opaque); Preview: the previews and thumbnails of the editor; Impostor: the
+// frames of a far impostor; Decal: the rows of decal materials.
 Program_Use :: enum u8 {Opaque,Blend,Glass,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
 Program_Uses :: bit_set[Program_Use;u16]
 PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Glass="glass",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
@@ -700,7 +675,7 @@ TOOL_STAGES :: [?]string{
 }
 
 // A stage compiled for each Surface program built for one of its uses, by
-// its name in the manifest without a program (vis_resolve_plain.frag).
+// its name in the manifest without a program (vis_shade.comp).
 Surface_Stage :: struct {name:string,uses:Program_Uses}
 
 // The constants of a view: Gpu_Frame, then the nested views when the
@@ -709,7 +684,7 @@ Surface_Stage :: struct {name:string,uses:Program_Uses}
 Frame_Catalog :: struct {
     size:int,
     nested:bool,
-    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel
+    light_hooks:bool, // extension lights need shadow samples even without scene lights
     extensions:[]Frame_Extension,
 }
 Frame_Extension :: struct {name:string,offset,size:int}
@@ -732,7 +707,6 @@ Program :: struct {
     layers:asset.Material_Layers, // of a Surface program: those of the OpenPBR model its source writes
     coverage:bool,                // of a Surface program: it sets alpha, which a masked material may not (its mask map cuts it)
     standard:bool,                // of a Surface program: it builds on the standard model of its material (mirai_surface_standard), whose maps it reads
-    reflectance:bool,             // of a Surface program: its source names the specular color, factor or IOR of Mirai_Surface, so what it reflects may depart from what its base color and metallic give
     gi:bool,                      // of a Surface program: it may override diffuse albedo, emission or transmission for GI probe hits; false when standard and only altering non-GI outputs
     reads:Program_Reads,          // of a Surface program: what its evaluation reads of its context
     sun:bool,                     // of a Sky program: its evaluation reads the sun of its context, so its image is drawn again as the sun moves
@@ -745,7 +719,7 @@ Program :: struct {
     prepare:bool,                 // of a Vfx program: it prepares each frame what its emitter keeps
     vertex:Program_Vertex,        // of a Surface program: its function vertex, which moves the vertices of what shows it
     uses:Program_Uses,            // of a Surface program: what it is drawn as, which its stages are compiled for
-    detail:f32,                   // of a Surface program: metres of the finest thing it adds to its row; where a pixel spans more, the resolve shows the row (vis_classify.frag); 0: the program everywhere
+    detail:f32,                   // of a Surface program: metres of the finest thing it adds to its row; where a pixel spans more, shading uses the row (vis_key.slang); 0: the program everywhere
 }
 
 // What a Surface program reads of the context of a point or of a vertex, as
@@ -754,8 +728,9 @@ Program :: struct {
 // Time: time, previous_time. View: screen, screen_size, depth, scene_depth,
 // eye_distance, view_direction.
 // Place: world_position, origin and the object. Particle: what the particle
-// that draws the point gives.
-Program_Read :: enum u8 {Time,View,Place,Particle}
+// that draws the point gives. Tangent: the tangent and its sign. UV0 and UV1
+// include their own gradients and level. Position_Gradients: position_dx/dy.
+Program_Read :: enum u8 {Time,View,Place,Particle,Tangent,UV0,UV1,Position_Gradients}
 Program_Reads :: bit_set[Program_Read;u8]
 
 Program_Parameter :: struct {

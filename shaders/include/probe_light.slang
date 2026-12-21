@@ -43,6 +43,7 @@ void probe_volume_light(float3 position, float3 normal, float3 view_dir, float v
 void sample_probes_around(float3 position, float3 normal, float3 view_dir, Probe_Directions directions, out float4 light[PROBE_READS], float viewer_distance = -1.0, bool surface = true) {
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) light[d] = float4(0.0);
+#ifndef MIRAI_VIS_SHADE
     if (frame.volume_atlas.w == 0u || directions.wants == 0u) return;
     if (viewer_distance < 0.0) viewer_distance = eye_distance(position);
     probe_volume_light(position, normal, view_dir, viewer_distance, directions, surface, light);
@@ -66,6 +67,7 @@ void sample_probes_around(float3 position, float3 normal, float3 view_dir, Probe
         light[2] = d == 2u ? mixed : light[2];
     }
 #endif
+#endif
 }
 float3 sample_probes_towards(float3 position, float3 normal, float3 view_dir, float3 direction, float viewer_distance = -1.0, bool surface = true) {
     float4 light[PROBE_READS];
@@ -77,7 +79,13 @@ float3 sample_probes(float3 position, float3 normal, float3 view_dir, float view
 }
 
 // Whether the probe volume holds the light around: GI is on and its probes traced.
-bool indirect_cached() { return (frame.flags & FRAME_FLAG_GI) != 0u && frame.volume_atlas.w != 0u; }
+bool indirect_cached() {
+#ifdef MIRAI_VIS_SHADE
+    return false;
+#else
+    return (frame.flags & FRAME_FLAG_GI) != 0u && frame.volume_atlas.w != 0u;
+#endif
+}
 
 // The irradiance around the normal of a point that the view gets from what
 // holds the light around: the probe volume, or without it the sky, which
@@ -117,6 +125,27 @@ float3 probe_specular(float4 around, float3 direction, float roughness, bool ext
 // irradiance around its other side unless INDIRECT_NO_BACK is set. Both sides
 // read in one call in the source: a second would be a second copy of the read
 // in every stage, whatever `wants` asks at run time.
+Indirect indirect_sky(float3 position, float3 normal, Shading s, float occlusion) {
+    Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
+    light.coat_radiance = float3(0.0);
+    float3 up_through = medium_through(position, float3(0, 1, 0), FLT_MAX, true);
+    light.irradiance = sky_irradiance(normal) * frame.indirect * up_through;
+    float3 spec_dir = dominant_direction(s);
+    light.radiance = sky_reflected(spec_dir, s.roughness) * frame.indirect * medium_through(position, spec_dir, FLT_MAX, true);
+    if (s.coat > 0.0) {
+        float3 coat_dir = coat_dominant_direction(s);
+        light.coat_radiance = sky_reflected(coat_dir, s.coat_roughness) * frame.indirect * medium_through(position, coat_dir, FLT_MAX, true);
+    }
+#ifdef MIRAI_VIS_SINGLE_WALK
+    if (!MIRAI_VIS_SINGLE_WALK && shading_transmits(s)) {
+#else
+    if (shading_transmits(s)) {
+#endif
+        light.back_irradiance = sky_irradiance(-normal) * frame.indirect * up_through;
+    }
+    return light;
+}
+
 Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading s, uint wants, float occlusion, bool exterior = false) {
     Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
     light.coat_radiance = float3(0.0);
@@ -142,10 +171,29 @@ Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading
             if ((asked & INDIRECT_COAT) != 0u) coat = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_COAT], FLT_MAX, true));
         } else {
             float4 around[PROBE_READS];
+#ifdef MIRAI_CONTACT_COARSE
+            if (MIRAI_CONTACT_COARSE) directions.wants = INDIRECT_DIFFUSE;
+#endif
             sample_probes_around(position, n, view_dir, directions, around);
             irradiance = around[PROBE_DIFFUSE].rgb * frame.indirect;
-            radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR], s.roughness, exterior) * frame.indirect;
-            coat = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT], s.coat_roughness, exterior) * frame.indirect;
+            bool reflect_sky = exterior;
+#ifdef MIRAI_CONTACT_COARSE
+            if (MIRAI_CONTACT_COARSE) {
+                // E / pi is the mean incident radiance. Restore direction only for
+                // the visible sky, keeping the probes' attenuation inside media.
+                float4 mean = around[PROBE_DIFFUSE];
+                around[PROBE_SPECULAR] = mean;
+                around[PROBE_COAT] = mean;
+                reflect_sky = all(medium_through(position, float3(0, 1, 0),
+                                                 FLT_MAX, true) == float3(1.0));
+            }
+#endif
+            if ((asked & INDIRECT_SPECULAR) != 0u)
+                radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR],
+                                          s.roughness, reflect_sky) * frame.indirect;
+            if ((asked & INDIRECT_COAT) != 0u)
+                coat = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT],
+                                      s.coat_roughness, reflect_sky) * frame.indirect;
         }
         if (side != 0u) {
             light.back_irradiance = irradiance;

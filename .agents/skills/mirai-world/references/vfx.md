@@ -150,7 +150,7 @@ height clamped by `VIEW_NEAR`; leaving last writer clears once.
 A flat grid reports `vfx.volume`. For each perspective or orthographic view, `volumes_offer`
 compares the particle cell size with the widest column and longest slice crossing the box.
 If neither exceeds the cell size and the box fits between the clipping planes within the
-near grid, `Gbuffer` offers it to [fog](../../mirai-plugins/references/render-plugins.md#fog)
+near grid, `Mask` offers it to [fog](../../mirai-plugins/references/render-plugins.md#fog)
 via `pass_media_field`.
 
 Without a media writer, `Simulate` lights all volumes together. Otherwise the first view needing
@@ -185,7 +185,9 @@ unrequested effects.
   `effect.particle_layer_static_mode` forces `Stateful` for collision, restricted `medium`,
   attractors, vortices, ribbons, sub-emitters, Vfx programs, `Surface` shapes, distance emission,
   depth sorting, particle lights, multiple meshes, lit sprites, and blended meshes needing traced
-  sun shadows (opaque meshes use deferred lighting). `emitter_layer_mode` also promotes on resolved
+  sun shadows. Only opaque mesh writers register a depth-writing Lit pass. Simulation requests a
+  packed normal when the compiled emit or simulate shader reads normals or roughness.
+  `emitter_layer_mode` also promotes on resolved
   mesh materials, non-silent listeners, moving world-space emitters, off-axis orbit acceleration, or
   overlapping gravity/wind volumes.
 - `Emitter_Clock.births` records rate/burst/prewarm windows for both modes (coalesced; > 8 live
@@ -237,10 +239,10 @@ unrequested effects.
 | `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Init ranges; spawn step/channel/event births; program stages & grid swaps; forces, curl, drag, `World` `trace_ray`, events |
 | `Simulate` (frame) | `surface` / `stage` clear / `light` / `volume light` / `finish` | Posed surface CDFs; clear entered grid cells; half-rate particle lighting before late births; light volumes (`_hw`); indirect draws & tiled sort |
 | `Blend` (view) | `volumes` / `sprites` / `distortion` | Raymarch volumes; draw sorted sprites/ribbons/beams & blended `Mesh` (`particle_mesh_blend.vert`), `.Water_Depth` split; then `Distort` (`particle_distort.frag`) |
-| `Effect` / `Gbuffer` | `effects` / `meshes` | UI effect views; opaque/masked `Mesh` particles |
+| `Effect` / `Lit` | `effects` / `meshes` | UI effect views; opaque/masked `Mesh` particles |
 
 - Surface programs on sprites/blended meshes read `ctx.particle_color`, `ctx.particle_life`,
-  `render` data, and `ctx.vertex_color` (G-buffer meshes tint program output instead). Unlit
+  `render` data, and `ctx.vertex_color` (opaque meshes tint program output instead). Unlit
   sprites/ blended meshes use `Particle_Info.emission_mode` (`Relative` default); lit ones use their
   material's mode.
 - Lit sprites/blended meshes sample half-rate center `lit` RGBE; blended meshes and sprites with a
@@ -269,7 +271,7 @@ length). `ribbon_axis` `Emitter_Up` widens along pose +Y, else camera-facing.
 
 ## Mesh particles
 
-Opaque/masked meshes draw in `Gbuffer` via `particle_mesh.vert` (1 draw/mesh/program); blended and
+Opaque/masked meshes draw in `Lit` with `particle_mesh` (one draw per mesh and program). Blended and
 `.Distort` meshes draw in `Blend` via `particle_mesh_blend.vert`; a streamed mesh draws its
 always-resident root. Motion vectors use previous emitter pose (and re-evaluated previous age for
 stateless meshes; 0 elapsed when paused).

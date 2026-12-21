@@ -205,6 +205,41 @@ a_refit_light_tree_keeps_its_bounds_and_is_the_built_one_where_the_lights_stay :
 }
 
 @(test)
+shadowed_lights_need_points_only_when_their_reach_meets_the_view :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator, r.settings = context.allocator, DEFAULT_SETTINGS
+	scene_init(r)
+	defer scene_destroy(r)
+	camera := Camera{position = {17, 3, 8}, forward = {0, 0, -1}, up = {0, 1, 0},
+	                 fov_y = 60, near = 0.1, far = 20}
+	view, projection, _ := camera_matrices(camera, 1)
+	p := Pass{r = r, camera = camera, unjittered = projection * matrix_from_eye(view)}
+	lamp := Light_Desc{color = {1, 1, 1}, intensity = 10, range = 1, radius = 0.05}
+	lights := [3]Light_Desc{lamp, lamp, lamp}
+	// The parent sphere spans the view. Only the shadowless lamp is inside.
+	lights[0].position = {17, 3, 13}
+	lights[1].position = {17, 3, -20}
+	lights[2].position, lights[2].shadowless = {17, 3, 3}, true
+	if !testing.expect(t, scene_lights_given(r, lights[:], {}, {}), r.error) {return}
+	testing.expect(t, !direct_points_needed(&p))
+	p.frame.frustum = frustum_from_eye(p.unjittered, camera.position)
+	testing.expect(t, !direct_points_needed(&p))
+	r.frame_layout.light_hooks = true
+	testing.expect(t, direct_points_needed(&p))
+	r.frame_layout.light_hooks = false
+	r.frame_layout.nested, r.node_uses = true, {.Nested_Views}
+	testing.expect(t, direct_points_needed(&p))
+	r.node_uses = {}
+	for z in ([2]f32{8.5, 3}) {
+		// First behind the eye but reaching past it, then entirely in view.
+		lights[0].position.z = z
+		if !testing.expect(t, scene_lights_given(r, lights[:], {}, {}), r.error) {return}
+		testing.expect(t, direct_points_needed(&p))
+	}
+}
+
+@(test)
 the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
 	r.allocator = context.allocator
@@ -446,6 +481,23 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 		grid := light_grid_place(lights[:])
 		testing.expectf(t, grid.rows > 0 && grid.rows <= LIGHT_GRID_ROWS_MAX, "range %v: %d rows", range, grid.rows)
 		testing.expectf(t, grid.size.x >= 1 && grid.size.y >= 1 && grid.size.z >= 1 && grid.cell >= LIGHT_GRID_CELL, "range %v: %v cells of %v m", range, grid.size, grid.cell)
+	}
+}
+
+// A floor through the origin must choose the same sampling table on both
+// sides of the depth reconstruction error. Keep both ends of the range.
+@(test)
+the_light_grid_keeps_the_coordinate_planes_inside_cells :: proc(t: ^testing.T) {
+	for reach in ([?]f32{1, 1 - LIGHT_LIST_MARGIN, 1 + LIGHT_LIST_MARGIN, 200}) {
+		lamp := Gpu_Light{position_range = {0, 0, 0, reach}}
+		lamp.direction_cone.w = GPU_LIGHT_POINT
+		grid := light_grid_place({lamp})
+		for origin, axis in grid.origin {
+			testing.expect(t, origin <= -reach && origin + f32(grid.size[axis]) * grid.cell >= reach)
+			low := math.floor((-1e-5 - origin) / grid.cell)
+			high := math.floor((1e-5 - origin) / grid.cell)
+			testing.expect_value(t, low, high)
+		}
 	}
 }
 

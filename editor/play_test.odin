@@ -329,11 +329,37 @@ a_camera_set_while_playing_holds_the_view_until_given_back :: proc(t:^testing.T)
     game:=[3]f32{4,2,9}
     cases:=[?]struct{held,editor:bool}{{false,false},{true,true},{false,false}}
     for c,i in cases {
-        world.view={camera=core.Entity(7),position=game,rotation=1,fov=1,near=0.1}
+        world.view={camera=core.Entity(7),position=game,rotation=1,fov=1,near=0.1,cinematic=true}
         s.play_camera_held=c.held
         view_write(&s,ref)
+        testing.expect_value(t,world.view.cinematic,!c.editor)
         testing.expectf(t,(world.view.camera==core.NONE)==c.editor,"case %d: the editor's camera %v",i,c.editor)
         testing.expectf(t,(world.view.position==orbit_position(v.orbit))==c.editor,"case %d: seen from the editor's camera %v",i,c.editor)
+    }
+}
+
+@(test)
+shot_previews_keep_the_orbit_of_each_viewport :: proc(t:^testing.T) {
+    world:Detail_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    ref:=test_world_ref(&world)
+    app:host.App
+    s:=Session{app=&app,mode=.Edit}
+    a,b:=ORBIT_DEFAULT,ORBIT_DEFAULT
+    b.distance=5
+    first,second:=Viewport{orbit=a},Viewport{orbit=b}
+    defer viewport_free(&first)
+    defer viewport_free(&second)
+    for c in ([]struct{v:^Viewport,shot:Maybe(Orbit),seen:Orbit}{
+        {&first,b,b},{&second,nil,b},{&second,a,a},{&first,a,a},{&first,b,b},
+        {&second,nil,b},{&first,nil,a},
+    }) {
+        s.viewport=c.v
+        viewport_shot(c.v,c.shot)
+        view_write(&s,ref)
+        testing.expect_value(t,world.view.cinematic,c.shot!=nil)
+        testing.expect_value(t,world.view.position,orbit_position(c.seen))
     }
 }
 

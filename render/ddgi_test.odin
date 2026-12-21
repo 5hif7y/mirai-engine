@@ -184,6 +184,19 @@ points_scope_tracks_only_active_opaque_and_gi_programs :: proc(t: ^testing.T) {
 	testing.expect_value(t, points_needed(r, .Mask, &mask), true)
 	empty_mask := instance_opaque_program_mask(s, 0)
 	testing.expect_value(t, points_needed(r, .Mask, &empty_mask), false)
+
+	// Any live use of the program can require the full inputs.
+	row := &s.materials[1]
+	row.textures[.Normal] = GPU_NONE
+	for i in 0 ..< 5 {
+		s.instances[3].pose_slot = 0 if i == 3 else GPU_NONE
+		row.textures[.Coat_Normal] = 1 if i == 0 else GPU_NONE
+		row.layers = transmute(u32)asset.Material_Layers{.Anisotropy} if i == 1 else 0
+		s.meshes[0].flags = MESH_FLAG_SURFACE if i == 2 else 0
+		scene_active_programs_update(s)
+		testing.expect_value(t, program_bit_has(&s.full_input_programs, 1), i != 4)
+		testing.expect(t, program_bit_has(&s.full_input_programs, 2))
+	}
 }
 
 // A unit box centred on the origin: half a metre each way, 0.87 m from its centre to a corner.

@@ -244,7 +244,7 @@ demo enables. How an `editor/` adds steps, panels and tools:
   while playing ([testbed](../../../../docs/oceanography/oceanography.md#testbed)).
 - **`decals`, `deform`, `monitors`, `portals`, `fog`**
   - Parts: `Runtime`; `Shaders` except `monitors`; `Editor` except `deform`.
-  - Renderer extensions: decals on the G-buffer, meshes deformed on the GPU with their own
+  - Renderer extensions: decals before lighting, meshes deformed on the GPU with their own
     equations, screens that show cameras, portals and flat mirrors, and volumetric fog. Contract in
     [render plugins](render-plugins.md).
   - Editor: Decal, Screen, Portal, Mirror and Fog cards of Create, with their icon and what they

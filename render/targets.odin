@@ -6,20 +6,21 @@ import "mirai:rhi"
 // The renderer records one view after another. Within a view only targets
 // whose inclusive lifetimes are disjoint may overlap in the heap.
 Transient_Target :: enum u8 {
-	Visibility, Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
-	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread, Direct_Points, Direct,
-	Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
+	Visibility, Decals,
+	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Points, Direct,
+	Contact_Raw, Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
-	Glass_Albedo, Glass_Normal, Glass_Emission, Glass_Ids, Glass_Depth, Glass_Surface, Glass_Layers,
-	Glass_Albedo_2, Glass_Normal_2, Glass_Emission_2, Glass_Ids_2, Glass_Depth_2, Glass_Surface_2, Glass_Layers_2,
+	Glass_Surface, Glass_Meta, Glass_Depth, Glass_Layers,
+	Glass_Surface_2, Glass_Meta_2, Glass_Depth_2, Glass_Layers_2,
 }
 
-// The targets of each layer of glass, in the order of Glass_Layer and of the
-// colors of its pass (glass_layers): the depth of the nearest is Water_Depth.
+// Raster attachment order. Only layered materials need the last target.
 @(private)
-GLASS_TARGETS :: [GLASS_LAYERS_MAX][7]Transient_Target{
-	{.Glass_Albedo, .Glass_Normal, .Glass_Emission, .Glass_Ids, .Glass_Depth, .Glass_Surface, .Glass_Layers},
-	{.Glass_Albedo_2, .Glass_Normal_2, .Glass_Emission_2, .Glass_Ids_2, .Glass_Depth_2, .Glass_Surface_2, .Glass_Layers_2},
+GLASS_BASE_TARGETS :: 3
+@(private)
+GLASS_TARGETS :: [GLASS_LAYERS_MAX][GLASS_BASE_TARGETS + 1]Transient_Target{
+	{.Glass_Surface, .Glass_Meta, .Glass_Depth, .Glass_Layers},
+	{.Glass_Surface_2, .Glass_Meta_2, .Glass_Depth_2, .Glass_Layers_2},
 }
 
 // What a transient target is as large as: the scene, the points of the direct
@@ -42,18 +43,13 @@ TRANSIENT_WRITTEN :: rhi.Texture_Usage{.Sampled, .Storage}
 
 TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Visibility        = {.Visibility, .Scene, .R32_Uint, TRANSIENT_DRAWN, "visibility"},
-	.Decal_Color       = {.Decals, .Scene, DECAL_FORMATS[.Color], TRANSIENT_DRAWN, "decal color"},
-	.Decal_Normal      = {.Decals, .Scene, DECAL_FORMATS[.Normal], TRANSIENT_DRAWN, "decal normal"},
-	.Decal_Surface     = {.Decals, .Scene, DECAL_FORMATS[.Surface], TRANSIENT_DRAWN, "decal surface"},
-	.Decal_Emission    = {.Decals, .Scene, DECAL_FORMATS[.Emission], TRANSIENT_DRAWN, "decal emission"},
+	.Decals            = {.Decals, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "decal layers"},
 	.Direct_Blockers   = {.Direct_Work, .Points, .R32_Uint, TRANSIENT_WRITTEN, "direct blockers"},
 	.Direct_Samples    = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct samples"},
 	.Direct_Sun        = {.Direct_Work, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun"},
-	.Direct_Depth      = {.Direct_Work, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct depth"},
-	.Direct_Sun_Points = {.Light_Points, .Points, .R16_Float, TRANSIENT_WRITTEN, "direct sun points"},
-	.Direct_Spread     = {.Direct_Work, .Points, .RG16_Float, TRANSIENT_WRITTEN, "direct spread"},
 	.Direct            = {.Direct, .Scene, .RGBA16_Float, TRANSIENT_WRITTEN, "direct light"},
 	.Direct_Points     = {.Light_Points, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "direct points"},
+	.Contact_Raw       = {.Gi_Work, .Points, .RG32_Uint, TRANSIENT_WRITTEN, "contact raw"},
 	.Contact           = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact"},
 	.Contact_Back      = {.Gi, .Points, .RG32_Float, TRANSIENT_WRITTEN, "contact back"},
 	.Composition       = {.Composition, .Scene, .RG8_Unorm, TRANSIENT_DRAWN + {.Storage}, "composition"},
@@ -64,19 +60,13 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
 	.Post_Ldr_2        = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
-	.Glass_Albedo      = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass albedo"},
-	.Glass_Normal      = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass normal"},
-	.Glass_Emission    = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass emission"},
-	.Glass_Ids         = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass ids"},
+	.Glass_Surface     = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass surface"},
+	.Glass_Meta        = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass metadata"},
 	.Glass_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth"},
-	.Glass_Surface     = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass surface"},
 	.Glass_Layers      = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers"},
-	.Glass_Albedo_2    = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass albedo 2"},
-	.Glass_Normal_2    = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass normal 2"},
-	.Glass_Emission_2  = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass emission 2"},
-	.Glass_Ids_2       = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass ids 2"},
+	.Glass_Surface_2   = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass surface 2"},
+	.Glass_Meta_2      = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass metadata 2"},
 	.Glass_Depth_2     = {.Glass, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth 2"},
-	.Glass_Surface_2   = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass surface 2"},
 	.Glass_Layers_2    = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers 2"},
 }
 #assert(len(Transient_Target) <= rhi.HEAP_TEXTURES)
@@ -86,6 +76,8 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 // pixels across a point of the direct light.
 Transient_Key :: struct {
 	width, height, resolved_width, resolved_height, output_width, output_height, scale: u32,
+	decal_layers: u32,
+	glass_emission: bool,
 	lives: [Transient_Target]Lifetime,
 }
 
@@ -112,33 +104,25 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Visibility:        return &t.visibility
 	case .Direct:            return &t.direct
 	case .Direct_Points:     return &t.direct_points
+	case .Contact_Raw:       return &t.contact_raw
 	case .Contact:           return &t.contact
 	case .Contact_Back:      return &t.contact_back
 	case .Composition:       return &t.composition
 	case .Glass_Points:      return &t.glass_points
 	case .Glass_Probes:      return &t.glass_probes
 	case .Glass_Effect:      return &t.glass_effect
-	case .Decal_Color:       return &t.decal_color
-	case .Decal_Normal:      return &t.decal_normal
-	case .Decal_Surface:     return &t.decal_surface
-	case .Decal_Emission:    return &t.decal_emission
+	case .Decals:            return &t.decals
 	case .Direct_Blockers:   return &t.direct_blockers
 	case .Direct_Samples:    return &t.direct_samples
 	case .Direct_Sun:        return &t.direct_sun
-	case .Direct_Depth:      return &t.direct_depth
-	case .Direct_Sun_Points: return &t.direct_sun_points
-	case .Direct_Spread:     return &t.direct_spread
 	case .Post_Hdr:          return &t.post_hdr[0]
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]
 	case .Post_Ldr_2:        return &t.post_ldr[1]
-	case .Glass_Albedo, .Glass_Albedo_2:     return &t.glass[0 if target == .Glass_Albedo else 1].albedo
-	case .Glass_Normal, .Glass_Normal_2:     return &t.glass[0 if target == .Glass_Normal else 1].normal
-	case .Glass_Emission, .Glass_Emission_2: return &t.glass[0 if target == .Glass_Emission else 1].emission
-	case .Glass_Ids, .Glass_Ids_2:           return &t.glass[0 if target == .Glass_Ids else 1].ids
-	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[0 if target == .Glass_Depth else 1].depth
-	case .Glass_Surface, .Glass_Surface_2:   return &t.glass[0 if target == .Glass_Surface else 1].surface
-	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[0 if target == .Glass_Layers else 1].layers
+	case .Glass_Surface, .Glass_Surface_2:   return &t.glass[int(target == .Glass_Surface_2)].surface
+	case .Glass_Meta, .Glass_Meta_2:         return &t.glass[int(target == .Glass_Meta_2)].meta
+	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[int(target == .Glass_Depth_2)].depth
+	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[int(target == .Glass_Layers_2)].layers
 	}
 	return nil
 }
@@ -154,19 +138,25 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	active := bit_set[Transient_Target]{.Visibility}
 	// A camera crossing a decal boundary toggles the pass without rebuilding the heap.
 	// Give its space back once the last possible writer leaves the scene.
-	if p.decals || t.decal_color != 0 && len(r.scene.decals) != 0 {
-		active += {.Decal_Color, .Decal_Normal, .Decal_Surface}
-		if p.decal_emission || t.decal_emission != 0 && r.scene.decal_emission {active += {.Decal_Emission}}
+	if p.decals || t.decals != 0 && len(r.scene.decals) != 0 {
+		active += {.Decals}
+		key.decal_layers = 3
+		if p.decal_emission || t.decals != 0 && r.scene.decal_emission && rhi.texture_desc(r.device, t.decals).layers == 4 {
+			key.decal_layers = 4
+		}
 	}
-	if !p.shade {active += {.Direct}}
-	if .Direct in plan.stages {
-		active += {.Direct_Samples, .Direct_Sun, .Direct_Depth, .Direct_Sun_Points, .Direct_Spread, .Direct_Points}
+	if .Direct in r.node_uses || .Direct in plan.custom_uses || p.inspection.record != nil {active += {.Direct}}
+	if .Direct in plan.stages &&
+	   (t.direct_points != 0 && direct_rays_needed(r, p.camera.projection) ||
+	    direct_points_needed(p)) {
+		active += {.Direct_Samples, .Direct_Points, .Direct_Sun}
 		if !r.hardware_rt {active += {.Direct_Blockers}}
 	}
-	if .Indirect in plan.stages && p.use_gi && r.settings.contact_occlusion {
+	if .Indirect in plan.stages && p.use_gi {
 		active += {.Contact}
+		if r.settings.contact_occlusion {active += {.Contact_Raw}}
 		// Keep the heap when the last coat or transmitting surface leaves sight.
-		if t.contact_back != 0 || pass_lets_through(p) || .Nested in plan.stages && nested_requested(r) {
+		if t.contact_back != 0 || .Contact_Layers in p.surface_needs || .Nested in plan.stages && nested_requested(r) {
 			active += {.Contact_Back}
 		}
 	}
@@ -174,10 +164,11 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	// Keep the peak capacity when panes leave sight so the heap stays in use.
 	if .Transparency in plan.stages {
 		glass := GLASS_TARGETS
-		for layer in glass[:t.glass_count] {
-			active += {layer[0], layer[1], layer[2], layer[3], layer[4], layer[5]}
-			if t.glass_materials {active += {layer[6]}}
+		count := GLASS_BASE_TARGETS + int(t.glass_materials)
+		for &layer in glass[:t.glass_count] {
+			for target in layer[:count] {active += {target}}
 		}
+		key.glass_emission = t.glass_emission && t.glass_count > 0
 		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
 		if t.glass_wet {active += {.Glass_Effect}}
 		if t.glass_count > 0 || t.composition != 0 || p.draw_forward || .Composition in plan.custom_uses {active += {.Composition}}
@@ -187,10 +178,19 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	for desc, target in TRANSIENT_TARGETS {
 		key.lives[target] = plan.lifetime[desc.resource] if target in active else Lifetime{-1, -1}
 	}
-	if !p.shade && (.Direct in r.node_uses || .Direct in plan.custom_uses) {
+	if (.Direct in r.node_uses || .Direct in plan.custom_uses) {
 		key.lives[.Direct].last = max(key.lives[.Direct].last, plan.output)
 	}
 	return
+}
+
+// The format of a target of a key. The metadata of the glass widens to hold
+// emission beside its ids: a binding more would not fit glass_light.comp.
+@(private)
+transient_format :: proc "contextless" (key: Transient_Key, target: Transient_Target) -> rhi.Format {
+	if key.glass_emission && (target == .Glass_Meta || target == .Glass_Meta_2) {return .RGBA32_Uint}
+	descs := TRANSIENT_TARGETS
+	return descs[target].format
 }
 
 @(private)
@@ -206,7 +206,8 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 	for desc, target in TRANSIENT_TARGETS {
 		if key.lives[target].first < 0 {continue}
 		extent := extents[desc.extent]
-		descs[target] = {width = extent.x, height = extent.y, format = desc.format, usage = desc.usage, name = desc.name}
+		descs[target] = {width = extent.x, height = extent.y, format = transient_format(key, target), usage = desc.usage, name = desc.name}
+		if target == .Decals {descs[target].layers = key.decal_layers}
 		length[target], alignment[target] = rhi.texture_placement(d, descs[target])
 		if length[target] == 0 || alignment[target] == 0 {return}
 	}

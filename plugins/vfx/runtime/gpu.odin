@@ -382,7 +382,7 @@ Pool :: struct {
     draws:[]Pool_Draw,
     pending:Slot_Bits,       // slots put since the last frame simulated: their births add up
     dirty:Slot_Bits,         // slots whose rows are built and written again
-    meshed:[]u16,            // live slots whose Mesh particles the G-buffer draws, mesh_count of them
+    meshed:[]u16,            // live slots whose Mesh particles the opaque pass draws, mesh_count of them
     mesh_count:int,
     // What the live emitters ask, found with the spans of the programs.
     sprites,meshes:bool,     // some draws them
@@ -1073,6 +1073,7 @@ emitter_lights :: proc "contextless" (d:^Emitter_Desc) -> bool {
 // variant of a stage (the one particle_simulate gives changes).
 Particle_Pipelines :: struct {
     shift,data_copy,begin,emit,simulate,light,finish,sort,mesh_draws,surface,bones,stage,volume_light,world_texture,volume:erender.Pipeline,
+    reads_normal:bool,
     groups:[dynamic]Program_Group, // first: emitters without a program
     by_program:map[u32]int,
     reloads:u64,
@@ -1088,7 +1089,7 @@ Program_Group :: struct {
 
 // What the live emitters ask of the frame, found again when they change: whether
 // some draw sprites, meshes or into an effect view, or report, and the slots
-// whose Mesh particles the G-buffer draws. The rows of those that start
+// whose Mesh particles the opaque pass draws. The rows of those that start
 // particles in another are built again: its slot may have moved.
 @(private)
 pool_kinds :: proc(pool:^Pool) {
@@ -1138,6 +1139,7 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
     ready:=true
     clear(&p.groups)
     clear(&p.by_program)
+    p.reads_normal=false
     if reserve(&p.groups,pool.order_count+1)!=nil {return false}
     append(&p.groups,Program_Group{emit=p.emit,simulate=p.simulate,stage=p.stage})
     for at in pool.order[:pool.order_count] {
@@ -1159,8 +1161,12 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
                 name:=base.text_get(s.desc.info.program[:])
                 program:=erender.program_find(assets,name,.Vfx)
                 each:=Program_Group{program=id}
-                each.emit=erender.stage_pipeline(renderer,{stage=.Simulate,shader=fmt.tprintf("particle_emit__%s",name),name="particle emit"})
-                each.simulate=erender.stage_pipeline(renderer,{stage=.Simulate,shader=fmt.tprintf("particle_simulate__%s",name),name="particle simulate"})
+                emit:=fmt.tprintf("particle_emit__%s",name)
+                simulate:=fmt.tprintf("particle_simulate__%s",name)
+                each.emit=erender.stage_pipeline(renderer,{stage=.Simulate,shader=emit,name="particle emit"})
+                each.simulate=erender.stage_pipeline(renderer,{stage=.Simulate,shader=simulate,name="particle simulate"})
+                p.reads_normal||=erender.stage_compute_reads_normal(renderer,emit,8) ||
+                                 erender.stage_compute_reads_normal(renderer,simulate,8)
                 each.rebase=erender.stage_pipeline(renderer,{
                     stage=.Geometry,shader=fmt.tprintf("particle_shift__%s",name),name="particle rebase",
                 })
@@ -1270,16 +1276,18 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
     }
     world_textures_make(sync,app.renderer)
     if pool.made && pool.stateful_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="particles shift",record=particles_shift,user=sync})}
-    erender.frame_node(app.renderer,{stage=.Simulate,name="particles simulate",uses={{resource=.Opaque_Depth},{resource=.Normal},{resource=.Shadow_Atlas}},record=particles_simulate,user=sync})
+    uses:=[4]erender.Render_Use{{resource=.Opaque_Depth},{resource=.Shadow_Atlas},{resource=.Ray_Scene},{resource=.Normal}}
+    count:=4 if p.reads_normal else 3
+    erender.frame_node(app.renderer,{stage=.Simulate,name="particles simulate",uses=uses[:count],record=particles_simulate,user=sync})
     if sync.world_texture_count>0 || sync.world_shown.names!={} {erender.frame_node(app.renderer,{stage=.Mask,name="vfx world textures",record=world_textures_frame,user=sync})}
-    erender.frame_node(app.renderer,{stage=.Gbuffer,name="particles meshes",record=particles_meshes,user=sync})
-    // The G-buffer of each view needs the targets those meshes write.
-    for at in pool.meshed[:pool.mesh_count] {
-        s:=&pool.slots[at]
-        if s.desc.blended || emitter_distorts(&s.desc) {continue}
-        for choice in s.desc.meshes[:min(s.desc.mesh_count,effect.PARTICLE_MESHES)] {
-            erender.frame_gbuffer_mesh(app.renderer,choice.handle,s.desc.material)
-        }
+    if pool.meshes {
+        erender.frame_node(app.renderer,{stage=.Lit,name="particle meshes",
+            uses={{resource=.Depth,access=.Write},{resource=.Shadow_Atlas}},
+            record=particles_meshes,user=sync})
+    }
+    if sync.grids.volume_cells>0 {
+        erender.frame_node(app.renderer,{stage=.Mask,name="particle media",
+            record=particles_media,user=sync})
     }
     if sync.grids.volume_cells>0 {erender.frame_node(app.renderer,{stage=.Blend,name="particles volumes",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_volumes,user=sync})}
     if pool.sprites {erender.frame_node(app.renderer,{stage=.Blend,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})}
@@ -1343,7 +1351,7 @@ simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Pa
     pool,p:=&sync.pool,&sync.pipelines
     params:=input^
     erender.pass_resource(pass,7,.Opaque_Depth)
-    erender.pass_resource(pass,8,.Normal)
+    if p.reads_normal {erender.pass_resource(pass,8,.Normal)}
     // An interval of the profiler per kind of pass, each to the next mark: those of the first
     // step, then the steps after it together.
     erender.pass_timestamp(pass,"particle begin")
@@ -1815,20 +1823,24 @@ sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,s:^Po
     }
 }
 
-// Mesh particles into the G-buffer after the scene: lit, shadowed and
-// reflected by the passes that follow like any surface.
+// Offer simulated fields once per view before fog chooses how to integrate them.
+@(private)
+particles_media :: proc(pass:^erender.Pass,user:rawptr) {
+    sync:=cast(^Particle_Sync)user
+    if pass.world==sync.world && sync.pool.volume_count>0 && erender.pass_media_requested(pass) &&
+       pool_drawable(pass,sync) {volumes_offer(sync,pass)}
+}
+
 @(private)
 particles_meshes :: proc(pass:^erender.Pass,user:rawptr) {
     sync:=cast(^Particle_Sync)user
     pool:=&sync.pool
     if pass.world!=sync.world || !pool_drawable(pass,sync) {return}
-    if pool.volume_count>0 && erender.pass_media_requested(pass) {volumes_offer(sync,pass)}
-    if !pool.meshes {return}
-    pipeline:=erender.pass_gbuffer_pipeline(pass,"particle_mesh","particle meshes")
+    pipeline:=erender.pass_opaque_pipeline(pass,"particle_mesh","particle meshes")
     if pipeline==0 {return}
     shown:=draw_list(pool,pass,true)
     if len(shown)==0 || !mesh_draws_prepare(sync,pass,shown) {return}
-    erender.pass_gbuffer_begin(pass,"particle meshes")
+    if !erender.pass_opaque_begin(pass,"particle meshes") {return}
     erender.pass_pipeline(pass,pipeline)
     erender.pass_buffer(pass,0,pool_buffer(pool,.Particles))
     pool_bind_frame(pass,sync)
@@ -1846,7 +1858,7 @@ particles_meshes :: proc(pass:^erender.Pass,user:rawptr) {
             programs:[MESH_PROGRAMS]u32
             count:=erender.pass_mesh_programs(pass,choice.handle,desc.material,programs[:])
             for program in programs[:min(count,len(programs))] {
-                want:=erender.pass_gbuffer_pipeline(pass,shader,"particle meshes",program=program)
+                want:=erender.pass_opaque_pipeline(pass,shader,"particle meshes",program=program)
                 if want==0 {continue}
                 if want!=bound {erender.pass_pipeline(pass,want);bound=want}
                 params:=Params{emitter=draw.slot,program=program if count>1 else max(u32),choice=u32(c)}

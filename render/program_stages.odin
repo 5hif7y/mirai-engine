@@ -6,18 +6,8 @@ import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
 
-// The raster stages of Surface programs (`//! per surface program`): a stage
-// of the engine compiled for one program, <stem>__<program>[_<variant>],
-// draws the materials of that program, and the stage itself those without
-// one. The pipeline of a program is that of the stage with the fragment stage
-// of the program, made with the renderer for every program of its shaders
-// (programs_listed). One whose stages changed since (an edit in the editor)
-// is asked for ahead of time when the program first gets rows in the scene
-// (programs_ask), or when a draw first needs it (pipeline_thread.odin); until
-// it is made, the stage itself draws those materials as their rows. The
-// resolve of the visibility target draws the pixels of one program
-// (resolve_programs_draw); a draw of the clusters of an instance, the clusters
-// of the materials of one program (instance_programs, cluster_draws.odin).
+// Surface stages are compiled per program. Until an updated stage is ready,
+// the engine stage draws the same pixels with their material rows.
 
 PROGRAM_GRAPHICS_CAPACITY :: 4096 // pipelines of raster stages of programs at once, a power of two: past them a program draws as its rows
 PROGRAM_MISSES :: 32 // programs drawn as what their stages were not compiled for, kept until the shaders are loaded again
@@ -77,7 +67,7 @@ Program_Graphics :: struct {
 	target:   ^rhi.Pipeline, // where the renderer keeps the pipeline of the stage itself; nil: a free entry
 	program:  u32,
 	pipeline: rhi.Pipeline, // 0: not made yet, or the shaders in use have no stage of the program
-	code:     ^rhi.Shader_Code, // the fragment stage of the program it is made with
+	code:     ^rhi.Shader_Code, // the program fragment or specialized compute stage
 }
 
 // The entry of a stage and a program in the open table, or the free one
@@ -121,17 +111,6 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 	return entry.pipeline if entry.pipeline != 0 else target^
 }
 
-// Whether the pipeline of a Surface program for the stage whose pipeline is
-// target^ is made, which it asks for as a draw does: the stage itself, which
-// a draw takes until then, is not that of the program.
-@(private)
-program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> bool {
-	if target == nil || program == 0 || program == GPU_NONE {return false}
-	program_graphics(r, target, program)
-	entry, found := program_graphics_entry(r, target, program)
-	return found && entry.pipeline != 0
-}
-
 // The pipeline of a Surface program for the stage of `spared`, a variant of
 // the stage of `base` with constants that only spare work: that of base while
 // the one of spared is made, which a frame asks for as it asks for any other
@@ -161,7 +140,9 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 		for item in list.items[:list.count] {
 			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
+			// Dark glass peels serve non-emissive rows alone; any Surface program widens meta (glass_emits).
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
+			if item.id == .Glass_Layer_Dark || item.id == .Glass_Layer_Layers_Dark {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
 			if code == nil {continue}
 			entry, found := program_graphics_entry(r, item.target, program.id)
@@ -176,10 +157,10 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 		}
 		if program.id >= POINTS_PROGRAM_CAPACITY {continue}
 		// The stages of a frame that counts the cost come when one asks for them.
-		computes := [4]^Program_Computes{&r.points.stages, &r.vertex_stages, &r.raster_stages[.View], &r.raster_stages[.Shadow]}
-		stems := [4]string{"surface_points", "surface_vertices", "raster_vertices", "raster_vertices"}
+		computes := [5]^Program_Computes{&r.visibility_shading.stages, &r.points.stages, &r.vertex_stages, &r.raster_stages[.View], &r.raster_stages[.Shadow]}
+		stems := [5]string{"vis_shade", "surface_points", "surface_vertices", "raster_vertices", "raster_vertices"}
 		variants := RASTER_PROGRAM_VARIANTS
-		suffixes := [4]string{"", "", variants[.View], variants[.Shadow]}
+		suffixes := [5]string{"", "", "", variants[.View], variants[.Shadow]}
 		for table, i in computes {
 			if table.asked[program.id] {continue}
 			name: [192]u8
@@ -196,14 +177,14 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 // The stages the materials of a row are drawn with on the camera: count of
 // ids. Glass and the lit blends are drawn in the glass layers.
 @(private)
-row_stages :: proc "contextless" (row: Gpu_Material_Row, compact := false) -> (ids: [3]Pipeline_Id, count: int) {
+row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
 	switch {
 	case alpha_blended(row.alpha_mode) && (row.transmission > 0 || row.alpha_mode == u32(asset.Alpha_Mode.Blend)):
 		return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}
-	return {.Resolve, .Resolve_Plain, .Resolve_Compact if compact else .Resolve_Layers}, 3
+	return {}, 0
 }
 
 // The Surface programs of the rows of the scene that a feature left for later
@@ -228,17 +209,20 @@ programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.programs_arrived = false
 	if !r.pipelines_async || r.ui_only {return}
-	compact := layers_format(gbuffer_needs(s, nil) + r.gbuffer_asked) == .R32_Uint
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
-		ids, count := row_stages(row, compact)
+		ids, count := row_stages(row)
 		for id in ids[:count] {
 			target := pipeline_of(r, id, waits = false)
 			feature, optional := pipeline_feature(id)
 			if target^ != 0 || optional && feature in r.features_making {program_graphics(r, target, row.program_id, early = true)}
 		}
 		for program in renderer_programs(r) {
-			if program.id == row.program_id && program.domain == .Surface {points_pipeline(r, program, early = true)}
+			if program.id != row.program_id || program.domain != .Surface {continue}
+			if count == 0 && program.id < POINTS_PROGRAM_CAPACITY {
+				program_compute(r, &r.visibility_shading.stages, program, "vis_shade", early = true)
+			}
+			points_pipeline(r, program, early = true)
 		}
 	}
 }
@@ -276,6 +260,7 @@ program_stages_publish :: proc(r: ^Renderer, next: []rhi.Shader_Code, moved: []u
 	for entry in kept {
 		if slot, _ := program_graphics_entry(r, entry.target, entry.program); slot != nil {slot^ = entry}
 	}
+	program_computes_publish(r, &r.visibility_shading.stages, next, moved)
 	program_computes_publish(r, &r.points.stages, next, moved)
 	ground_stale(r)
 	program_computes_publish(r, &r.vertex_stages, next, moved)
@@ -379,7 +364,7 @@ pass_material_program :: proc(s: ^Stage_Pass, material: Material_Handle) -> u32 
 // The Surface programs of what the clusters of a mesh show with a material
 // (0: those of the mesh), each once and 0 for those without one, into
 // `programs`: how many there are, past its length too. A stage draws them
-// with the pipeline of each (pass_gbuffer_pipeline, Stage_Pipeline_Desc).
+// with the pipeline of each (pass_opaque_pipeline, Stage_Pipeline_Desc).
 pass_mesh_programs :: proc(s: ^Stage_Pass, mesh: Mesh_Handle, material: Material_Handle, programs: []u32) -> (count: int) {
 	add :: proc(programs: []u32, count: ^int, program: u32) {
 		for held in programs[:min(count^, len(programs))] {if held == program {return}}

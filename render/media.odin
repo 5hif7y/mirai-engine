@@ -78,10 +78,10 @@ pass_media_requested :: proc(s:^Stage_Pass) -> bool {
     return .Media in s.pass.r.lit_writes
 }
 
-// Offer a field in Gbuffer, after simulation. The view reads at most one
+// Offer a field in Mask, after simulation. The view reads at most one
 // buffer. Every field it does not take stays with its owner in Blend.
 pass_media_field :: proc(s:^Stage_Pass,buffer:Extension_Buffer_Desc,field:Media_Field) -> bool {
-    if s==nil || s.pass==nil || s.stage!=.Gbuffer {return false}
+    if s==nil || s.pass==nil || s.stage!=.Mask {return false}
     fields:=&s.pass.media_fields
     if fields.count==len(fields.rows) || fields.count>0 && fields.buffer!=buffer {return false}
     if buffer.name=="" || buffer.size>u64(max(u32)) || buffer.size%4!=0 || field.layers==0 ||

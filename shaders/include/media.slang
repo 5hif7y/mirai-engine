@@ -42,16 +42,10 @@ bool media_local_reaches(float3 center, float radius) {
 // share of their light media scatter, as direct_lighting gives a surface the
 // same in every frame: those with shadows through their maps or a ray each
 // while they fit in MEDIA_LIGHT_BUDGET and groups that stand for them past
-// it, those without by the walks of their trees. changed: also whether a
-// light that reaches the point moved, or what casts shadows changed on the
-// way of a ray, since the frame before (occluder_changed of trace.slang).
-float3 media_local_light(float3 position, float3 eye_ray, float g, inout bool changed) {
-    if (frame.light_nodes == 0u && frame.dynamic_lights.x == 0u) return float3(0.0);
-    return direct_lighting(shading_medium(position, -eye_ray, g, media_across), 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_CHANGES, float2(-1.0, 0.0), changed);
-}
+// it, those without by the walks of their trees.
 float3 media_local_light(float3 position, float3 eye_ray, float g) {
-    bool changed = false;
-    return media_local_light(position, eye_ray, g, changed);
+    if (frame.light_nodes == 0u && frame.dynamic_lights.x == 0u) return float3(0.0);
+    return direct_lighting(shading_medium(position, -eye_ray, g, media_across), 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED);
 }
 
 #ifndef MIRAI_NO_SHADOW_RAYS
@@ -102,7 +96,7 @@ bool media_sun_changed(float3 position) {
 // What of the sun reaches a point of a medium through the scene: 1 where
 // nothing stops it. A pass with the maps of the view (SUN_SHADOW_SLOT) takes
 // from them what stops the sun, and a ray in a view that drew no level of it.
-// changed: as for media_local_light.
+// changed: also whether what it takes may have changed (media_sun_changed).
 float media_sun_through(float3 position, inout bool changed) {
     float reach = sun_reach(position, frame.sun_direction.xyz);
 #ifdef SUN_SHADOW_SLOT

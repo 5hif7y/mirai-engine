@@ -5,6 +5,7 @@
 //! parameter layers {"kind":"texture"}
 //! parameter piece {"default":[2,2,0,1],"min":0,"max":100000}
 //! parameter palette {"default":[0,1,2,3],"min":0,"max":31}
+import base;
 #include "terrain_blend.slang"
 #include "terrain_projection.slang"
 #include "terrain_surface.slang"
@@ -25,42 +26,54 @@ struct Parameters {
     float4 piece;float4 palette;
 };
 
-// A texture laid along a projection at scale repeats a metre, shifted by
-// offset repeats, filtered by the footprint of the point.
-float4 projected(Mirai_Surface_Context ctx, uint index, Projection p, float scale, float2 offset) {
-    float2 shift = float2(origin_phase(ctx.origin, p.u * scale), origin_phase(ctx.origin, p.v * scale));
-    float2 uv = shift + float2(dot(ctx.world_position, p.u), dot(ctx.world_position, p.v)) * scale + offset;
-    float widen = ctx.ray ? scale : scale * exp2(ctx.lod);
-    float2 dx = float2(dot(ctx.position_dx, p.u), dot(ctx.position_dx, p.v)) * widen;
-    float2 dy = float2(dot(ctx.position_dy, p.u), dot(ctx.position_dy, p.v)) * widen;
-    return TERRAIN_SAMPLE(index, uv, dx, dy);
-}
-
 // The base color (its alpha the height) and the normal map of a layer along
 // a projection at one scale. With detile, a slow noise of the world (a
 // feature every few repeats) runs through bands, each with a shift of the
 // repeats of its own; a point blends the shifts of the two bands it lies
 // between, the higher texel (alpha) first: no repeat lines up with the next.
-void tiled(Mirai_Surface_Context ctx, Terrain_Layer l, Projection p, float scale, out float4 c, out float4 n) {
-    if (l.detile <= 0.0) {
-        c = projected(ctx, l.color, p, scale, float2(0.0));
-        n = l.normal_strength > 0.0 ? projected(ctx, l.normal, p, scale, float2(0.0)) : float4(0.5, 0.5, 1.0, 1.0);
-        return;
+void tiled(Mirai_Surface_Context ctx, Terrain_Layer l, Projection p, float scale,
+           out float4 c, out float2 n) {
+    float2 shift = float2(origin_phase(ctx.origin, p.u * scale),
+                          origin_phase(ctx.origin, p.v * scale));
+    float2 uv = shift + float2(dot(ctx.world_position, p.u), dot(ctx.world_position, p.v)) * scale;
+    float2 a = uv, b = uv;
+    float fraction = 0.0;
+    if (l.detile > 0.0) {
+        float k = mirai_noise(ctx, 4.0 / scale) * 8.0;
+        int band = int(floor(k));
+        fraction = k - float(band);
+        a += float2(mirai_cell_value(int3(band, 1, 0)),
+                    mirai_cell_value(int3(band, 2, 0))) * l.detile;
+        b += float2(mirai_cell_value(int3(band + 1, 1, 0)),
+                    mirai_cell_value(int3(band + 1, 2, 0))) * l.detile;
     }
-    float k = mirai_noise(ctx, 4.0 / scale) * 8.0;
-    int band = int(floor(k));
-    float2 a = float2(mirai_cell_value(int3(band, 1, 0)), mirai_cell_value(int3(band, 2, 0))) * l.detile;
-    float2 b = float2(mirai_cell_value(int3(band + 1, 1, 0)), mirai_cell_value(int3(band + 1, 2, 0))) * l.detile;
-    float4 ca = projected(ctx, l.color, p, scale, a), cb = projected(ctx, l.color, p, scale, b);
-    float t = smoothstep(0.2, 0.8, k - float(band) + 0.5 * (cb.a - ca.a));
-    c = lerp(ca, cb, t);
-    n = l.normal_strength > 0.0 ? lerp(projected(ctx, l.normal, p, scale, a), projected(ctx, l.normal, p, scale, b), t) : float4(0.5, 0.5, 1.0, 1.0);
+    float widen = ctx.ray ? scale : scale * exp2(ctx.lod);
+    float2 dx = float2(dot(ctx.position_dx, p.u), dot(ctx.position_dx, p.v)) * widen;
+    float2 dy = float2(dot(ctx.position_dy, p.u), dot(ctx.position_dy, p.v)) * widen;
+    c = float4(1.0);
+    float t = 0.0;
+    if (l.color != 0xffffffffu) {
+        c = TERRAIN_SAMPLE(l.color, a, dx, dy);
+        if (l.detile > 0.0) {
+            float4 other = TERRAIN_SAMPLE(l.color, b, dx, dy);
+            t = smoothstep(0.2, 0.8, fraction + 0.5 * (other.a - c.a));
+            c = lerp(c, other, t);
+        }
+    } else if (l.detile > 0.0) {
+        t = smoothstep(0.2, 0.8, fraction);
+    }
+    n = float2(0.5);
+    if (l.normal_strength > 0.0) {
+        n = TERRAIN_SAMPLE(l.normal, t >= 1.0 ? b : a, dx, dy).rg;
+        if (t > 0.0 && t < 1.0) n = lerp(n, TERRAIN_SAMPLE(l.normal, b, dx, dy).rg, t);
+    }
 }
 
 // The base color and the normal in the world of a layer: each projection
 // turns its normal map onto the surface (whiteout); far away its far tiling
 // takes over from its tiling, over an octave of the footprint.
-void layer_read(Mirai_Surface_Context ctx, Terrain_Layer l, float3 n, float3 weights, out float4 c, out float3 bent) {
+void layer_read(Mirai_Surface_Context ctx, Terrain_Layer l, float3 n, float3 weights,
+                out float4 c, out float3 bent) {
     c = float4(0.0);
     bent = float3(0.0);
     // Without maps every projection reads white and turns no normal.
@@ -76,19 +89,21 @@ void layer_read(Mirai_Surface_Context ctx, Terrain_Layer l, float3 n, float3 wei
         float w = which == 0 ? weights.x : which == 1 ? weights.y : weights.z;
         if (w <= 0.0) continue;
         Projection p = projection(which, n);
-        float4 color = float4(0.0), map = float4(0.0);
+        float4 color = float4(0.0);
+        float2 map = float2(0.0);
         [loop]
-        for (int tiling = 0; tiling < 2; tiling++) {
+        for (int tiling = far >= 1.0 ? 1 : 0; tiling < 2; tiling++) {
             float share = tiling == 0 ? 1.0 - far : far;
-            if (share <= 0.0) continue;
-            float4 a, b;
+            float4 a;
+            float2 b;
             tiled(ctx, l, p, tiling == 0 ? l.scale : l.far_scale, a, b);
             color += share * a; map += share * b;
+            if (far <= 0.0) break;
         }
         c += w * color;
         float3 t = float3(0.0, 0.0, 1.0);
         if (l.normal_strength > 0.0) {
-            float2 xy = (map.rg * 2.0 - 1.0) * l.normal_strength;
+            float2 xy = (map * 2.0 - 1.0) * l.normal_strength;
             t = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
         }
         float3 r = float3(t.x + dot(n, p.u), t.y + dot(n, p.up), abs(t.z) * dot(n, p.axis));
@@ -133,36 +148,56 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     // read at a time, so only its samples are live, and what it gives waits
     // for the blend of their heights. A component is picked by a mask, since
     // an array indexed in the loop would be held in memory.
-    float3 red = float3(0.0), green = float3(0.0), blue = float3(0.0);
-    float3 bent_x = float3(0.0), bent_y = float3(0.0), bent_z = float3(0.0);
-    float3 heights = float3(0.0), height_blend = float3(0.0), roughness = float3(0.0), metallic = float3(0.0);
+    mhalf3 red = mhalf3(0.0), green = mhalf3(0.0), blue = mhalf3(0.0);
+    mhalf3 bent_x = mhalf3(0.0), bent_y = mhalf3(0.0), bent_z = mhalf3(0.0);
+    mhalf3 heights = mhalf3(0.0), height_blend = mhalf3(0.0);
+    mhalf3 roughness = mhalf3(0.0), metallic = mhalf3(0.0);
+    bool have_variation = false;
+    float variation_noise = 0.0;
     [loop]
     for (int i = 0; i < 3; i++) {
-        float3 at = float3(int3(0, 1, 2) == i);
-        if (dot(at, share) <= 0.0) continue;
-        Terrain_Layer layer = terrain_layer(p.layers, uint(dot(at, float3(layers))));
+        bool3 at = int3(0, 1, 2) == i;
+        if (dot(float3(at), share) <= 0.0) continue;
+        Terrain_Layer layer = terrain_layer(p.layers, uint(dot(float3(at), float3(layers))));
+        height_blend = select(at, mhalf3(layer.height_blend), height_blend);
+        roughness = select(at, mhalf3(layer.roughness), roughness);
+        metallic = select(at, mhalf3(layer.metallic), metallic);
         float4 c;
         float3 bent;
         layer_read(ctx, layer, n, weights, c, bent);
-        float shade = 1.0;
-        if (layer.variation > 0.0) shade = lerp(1.0, 0.75 + 0.5 * (0.6 * mirai_noise(ctx, 31.0) + 0.4 * mirai_noise(ctx, 97.0)), layer.variation);
-        float3 albedo = c.rgb * layer.tint * shade;
-        red += at * albedo.r; green += at * albedo.g; blue += at * albedo.b;
-        bent_x += at * bent.x; bent_y += at * bent.y; bent_z += at * bent.z;
         // The alpha of the base color map is the height of the layer.
-        heights += at * c.a;
-        height_blend += at * layer.height_blend;
-        roughness += at * layer.roughness;
-        metallic += at * layer.metallic;
+        heights = select(at, mhalf3(c.a), heights);
+        // Whiteout adds the surface slope before the final normalization.
+        mhalf3 direction = mhalf3(clamp(bent, -MHALF_MAX, MHALF_MAX));
+        bent_x = select(at, direction.xxx, bent_x);
+        bent_y = select(at, direction.yyy, bent_y);
+        bent_z = select(at, direction.zzz, bent_z);
+        float shade = 1.0;
+        if (layer.variation > 0.0) {
+            if (!have_variation) {
+                variation_noise = 0.6 * mirai_noise(ctx, 31.0) + 0.4 * mirai_noise(ctx, 97.0);
+                have_variation = true;
+            }
+            shade = lerp(1.0, 0.75 + 0.5 * variation_noise, layer.variation);
+        }
+        mhalf3 albedo = mhalf3(min(c.rgb * layer.tint * shade, MHALF_MAX));
+        red = select(at, albedo.rrr, red);
+        green = select(at, albedo.ggg, green);
+        blue = select(at, albedo.bbb, blue);
     }
-    float3 blend = terrain_height_blend(float4(share, 0.0), float4(heights, 0.0), float4(height_blend, 0.0)).xyz;
-    float3 color = float3(dot(blend, red), dot(blend, green), dot(blend, blue));
-    float3 normal = float3(dot(blend, bent_x), dot(blend, bent_y), dot(blend, bent_z));
+    float3 blend = terrain_height_blend(float4(share, 0.0), float4(heights, 0.0),
+                                        float4(height_blend, 0.0)).xyz;
+    float3 color = float3(dot(blend, float3(red)), dot(blend, float3(green)),
+                          dot(blend, float3(blue)));
+    float3 normal = float3(dot(blend, float3(bent_x)), dot(blend, float3(bent_y)),
+                           dot(blend, float3(bent_z)));
     s.normal = normalize(dot(normal, normal) > 1e-12 ? normal : n);
     // The colors of a Mesh source and what is painted tint the layers, as they tint a material.
     s.base_color = color * ctx.vertex_color.rgb * paint.rgb;
-    s.roughness = saturate(dot(blend, roughness) + (paint.a * 255.0 - float(PAINT_ROUGHNESS_NEUTRAL)) / (255.0 - float(PAINT_ROUGHNESS_NEUTRAL)));
-    s.metallic = dot(blend, metallic);
+    float neutral = float(PAINT_ROUGHNESS_NEUTRAL);
+    s.roughness = saturate(dot(blend, float3(roughness)) + (paint.a * 255.0 - neutral) /
+                          (255.0 - neutral));
+    s.metallic = dot(blend, float3(metallic));
     return s;
 }
 }

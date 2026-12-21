@@ -10,6 +10,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:core"
+import "mirai:cook/workspace"
 import "mirai:editor/api"
 import erender "mirai:engine/render"
 import "mirai:editor/history"
@@ -982,6 +983,47 @@ a_capture_records_once_the_frames_that_ran_back_to_back_stop_getting_faster :: p
     clear(&samples)
     frames_add(&samples,PROFILE_RECENT,0.5)
     testing.expect(t,profile_settled(samples[:],tick_after(samples[:],1)))
+}
+
+// A capture waits for the probe volume to gather the light of a world shown
+// anew, and never for ever: where lights move it stops after PROFILE_GI_STEADY.
+@(test)
+a_capture_waits_for_the_indirect_light_and_never_for_ever :: proc(t:^testing.T) {
+    // The renderer warms for the first warm frames and gathers for busy in all; flicker: every third later frame too.
+    cases:=[?]struct {name:string,warm,busy:int,flicker:bool,frames:int,settled:bool}{
+        {"quiet",0,0,false,PROFILE_GI_QUIET-1,true},
+        {"a world shown anew at the least budget",1024,1030,false,1030+PROFILE_GI_QUIET-1,true},
+        {"lights that move",0,max(int),false,PROFILE_GI_STEADY-1,false},
+        {"lights that move after the warm-up",500,max(int),false,500+PROFILE_GI_STEADY-1,false},
+        {"work that comes and goes",0,0,true,3*(PROFILE_GI_STEADY-1),false},
+        {"a warm-up that never ends",max(int),max(int),false,PROFILE_GI_MAX,false},
+    }
+    for c in cases {
+        w:Profile_Gi_Wait
+        ran:=0
+        for ran<=2*PROFILE_GI_MAX && profile_gi_next(&w,ran<c.busy || c.flicker && ran%3==0,ran<c.warm) {ran+=1}
+        testing.expectf(t,ran==c.frames && w.frames==ran && (w.quiet>=PROFILE_GI_QUIET)==c.settled,"%s: %d frames, %v",c.name,ran,w)
+    }
+}
+
+// The clock of the GPU stays with the capture when it is read, is answered with
+// it, and a performance state below that of a GPU that draws is said.
+@(test)
+a_capture_answers_the_clock_of_the_gpu :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    cases:=[?]struct {clock:workspace.Gpu_Clock,said:bool}{{{},false},{{2625,0},false},{{2500,2},false},{{810,5},true},{{1800,-1},false}}
+    for k in cases {
+        c:Profile_Capture
+        if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+        defer profile_capture_free(&c)
+        c.reading.clock=k.clock
+        profile_read(&c)
+        summary:=profile_summary(&c,4)
+        testing.expect_value(t,summary.gpu_clock,k.clock)
+        testing.expectf(t,strings.contains(strings.join(summary.notes,"\n"),"below its clock")==k.said,"%v: %v",k.clock,summary.notes)
+        text,_:=serial.text_encode(summary,.Line,sparse=true)
+        testing.expectf(t,strings.contains(string(text),`"gpu_clock"`)==(k.clock.mhz>0),"%v",k.clock)
+    }
 }
 
 @(private="file")

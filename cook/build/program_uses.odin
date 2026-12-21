@@ -18,7 +18,8 @@ import "mirai:std/base"
 // as an overlay; an entity of a scene or a prefab draws so the materials it
 // gives overlays and those whose alpha its values change. An asset of a kind whose plugin declares program_uses
 // (project.Asset_Kind) draws so the programs of the materials it depends on,
-// and of those the meshes it depends on name. What a program says of itself
+// and of those the meshes it depends on name; as a mesh, only one that shows
+// meshes: it names one, or draws a cube (drawing_mesh_rows). What a program says of itself
 // (`//! use`) the generation adds. Sorted by program; problem: a plugin
 // names a use that does not exist. features: what every material of the
 // project draws of the optional features of the renderer, by its values and
@@ -27,7 +28,7 @@ import "mirai:std/base"
 // them, so given, draws layers (material_layered).
 program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,layered:bool,problem:string) {
     Material :: struct {program:string,info:asset.Material_Info,overlays:[]base.Asset_Id}
-    Drawing :: struct {dependencies:[]base.Asset_Id,uses:abi.Program_Uses}
+    Drawing :: struct {dependencies:[]base.Asset_Id,uses:abi.Program_Uses,mesh_rows:bool}
     // An entity whose Material_Values give it overlays or values of its own.
     Look :: struct {renderer:Uses_Renderer,slots:Uses_Slots,values:Uses_Values}
     materials:=make(map[base.Asset_Id]Material,context.temp_allocator)
@@ -90,7 +91,9 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
             drawn,draws:=kinds[extension]
             if !draws {return}
             dependencies:=make([dynamic]base.Asset_Id,context.temp_allocator)
-            if _,_,_,error:=asset.import_peek(path,types,&dependencies);error==.None {append(drawings,Drawing{dependencies[:],drawn})}
+            if _,_,_,error:=asset.import_peek(path,types,&dependencies);error==.None {
+                append(drawings,Drawing{dependencies[:],drawn,.Mesh in drawn && drawing_mesh_rows(path,extension[1:],types)})
+            }
         }
     }
     for folder in project.asset_folders(p,context.temp_allocator) {
@@ -143,15 +146,38 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
         }
     }
     for drawing in drawings {
+        uses:=drawing.uses
+        shows_meshes:=drawing.mesh_rows
+        for id in drawing.dependencies {shows_meshes||=id in meshes}
+        if !shows_meshes {uses-={.Mesh}}
         for id in drawing.dependencies {
-            add(&found,materials,id,drawing.uses)
-            for material in meshes[id] {add(&found,materials,material,drawing.uses)}
+            add(&found,materials,id,uses)
+            for material in meshes[id] {add(&found,materials,material,uses)}
         }
     }
     list:=make([dynamic]shaders.Program_Uses_Of,0,len(found),allocator)
     for name,drawn in found {append(&list,shaders.Program_Uses_Of{strings.clone(name,allocator),drawn})}
     slice.sort_by(list[:],proc(a,b:shaders.Program_Uses_Of) -> bool {return a.program<b.program})
     return list[:],features,layered,""
+}
+
+// What a row of an asset of a plugin draws, by the name of its field render.
+@(private="file")
+Uses_Render :: enum u32 {Other,Mesh}
+@(private="file")
+Uses_Row :: struct {render:Uses_Render}
+
+// Whether a row of the table of an asset of a plugin draws as a Mesh, whether
+// or not it names one: an effect without meshes shows a cube.
+@(private="file")
+drawing_mesh_rows :: proc(path,table:string,types:^asset.Types) -> bool {
+    file:asset.Asset
+    if asset.asset_load(&file,path,context.temp_allocator)!=.None {return false}
+    defer asset.asset_close(&file)
+    rows,error:=asset.asset_rows(&file,types,table,"",Uses_Row)
+    if error!=.None {return false}
+    for row in rows {if row.render==.Mesh {return true}}
+    return false
 }
 
 // Whether the renderer draws a material with layers, which its stages write in

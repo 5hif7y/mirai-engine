@@ -27,14 +27,16 @@
   lines.
 - TAA resolves at 1 px/point (`Targets.resolved_width`: Post stage, HDR PostProcess, and TAA
   histories run here; tonemap scales bilinearly to drawable; frame generation uses drawable size;
-  UI, panels, lines, and outlines draw at full drawable resolution). G-buffer textures bias mip by
+  UI, panels, lines, and outlines draw at full drawable resolution). Surface textures bias mip by
   `log2(render / resolved)`.
 - `Graphics_Settings.resolution` defaults to Auto (0) and is never modified by presets (presets are
   applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
   preset's `render_scale` (Low 50, Medium 67, High 77, Ultra 100 %). Antialiasing techniques have
   no independent scale.
 - **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
-  coarse subsurface, Low also drops the contact occlusion pass.
+  coarse subsurface. Low is the cheapest image that keeps shadow maps: no indirect light, contact
+  occlusion, contact shadows or subsurface, and 1 light sample. No preset changes antialiasing,
+  resolution, dynamic resolution, frame limit or VSync; Low keeps TAA for its Auto scale.
 - **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
   `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
   Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,
@@ -81,7 +83,7 @@
 ## Inspection modes
 
 `Frame_View.inspection` (`View_Inspection`, `render/debug_views.odin`) selects `Debug_View`
-(G-buffer/light channels in composite; shadow/local-light in `debug view` pass; no display
+(surface/light channels in composite; shadow/local-light in `debug view` pass; no display
 transform, glass, overlays, or sprites; light modes apply exposure; preserves targets/histories)
 plus optional extension `record`/`user` drawn in [`Inspect`](views.md#extension-stages).
 `renderer_debug_view_status` reports availability/reason; pipelines compile lazily on first use.

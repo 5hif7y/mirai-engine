@@ -135,6 +135,8 @@ Component fields are discoverable via `component.list`; engine-layer invariants:
   with `Frame_Time.alpha` interpolation (`Draw_Offset` smooths network corrections; `Highlight`
   overrides `Outline`). Plugins extend rendering via `extend.odin`. `Graphics_Settings` and
   `Display_Settings` (game window only; bad monitor -> `render.display`) are machine settings.
+  [Subsurface diffusion](../../mirai-rendering/references/materials.md#subsurface) applies to
+  cinematic views only, including the Shot preview in the editor.
 
 ## `input`
 

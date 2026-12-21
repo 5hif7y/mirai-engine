@@ -1,7 +1,7 @@
 //! mirai constant IMPOSTOR_NONE uint ../runtime/far.odin
 // The far foliage drawn as octahedral impostors (foliage.Impostor_Row and
 // Impostor_Instance; render.impostor_capture made their frames), in the
-// Gbuffer stage. A dispatch keeps the instances a view sees
+// Lit stage. A dispatch keeps the instances a view sees
 // (foliage_impostor_cull.comp), and one draw puts each on a quad that faces
 // the eye and holds the sphere of its type; the fragment blends the three
 // frames nearest the direction it is seen from, each moved by the depth it
@@ -53,7 +53,7 @@ struct Impostor_Varyings {
     [[vk::location(6)]] nointerpolation float4 world1 : TEXCOORD6;
     [[vk::location(7)]] nointerpolation float4 world2 : TEXCOORD7;
     [[vk::location(8)]] nointerpolation uint color : TEXCOORD8;     // its tint and wetness (render.batch_color)
-    [[vk::location(9)]] nointerpolation float2 lean : TEXCOORD9;    // how it leans in the wind about where it stands (impostor_lean)
+    [[vk::location(9)]] nointerpolation float4 lean : TEXCOORD9;    // how it leans in the wind about where it stands (impostor_lean)
 };
 
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Impostor_Instance> impostor_instances : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -107,8 +107,8 @@ float3 impostor_rest(float3 place, float3 pivot, float2 lean) {
 // whole there, or it is gone, or its type has no frames. It leans whole about
 // where it stands by `lean`, as the top of its mesh leans in the wind there,
 // for the cull and the draw alike.
-bool impostor_shape(Impostor_Instance inst, Impostor_Row row, out Impostor_Shape s, out float2 lean) {
-    lean = float2(0.0);
+bool impostor_shape(Impostor_Instance inst, Impostor_Row row, out Impostor_Shape s, out float4 lean) {
+    lean = float4(0.0);
     batch_instance_placement(inst.position + impostor_params.anchor.xyz, inst.rotation, inst.scale, s.world, s.inverse);
     float3 low, high;
     box_transformed(s.world, row.low.xyz, row.high.xyz, low, high);
@@ -118,8 +118,11 @@ bool impostor_shape(Impostor_Instance inst, Impostor_Row row, out Impostor_Shape
     float fade = row.far.z > 0.0 ? foliage_wind_fade(pivot) : 0.0;
     if (fade > 0.0) {
         float4 wind = wind_at(frame.foliage_wind.wind, pivot);
-        lean = foliage_wind_lean(wind.xyz, foliage_gust(wind.w, foliage_wave(pivot, frame.origin.xyz), frame.time.x), fade, row.far.z);
-        impostor_lean(lean, s.world, s.inverse);
+        Foliage_Wave wave = foliage_wave(pivot, frame.origin.xyz);
+        lean.xy = foliage_wind_lean(wind.xyz, foliage_gust(wind.w, wave, frame.time.x), fade, row.far.z);
+        if ((frame.flags & FRAME_FLAG_MOTION) != 0u)
+            lean.zw = foliage_wind_lean(wind.xyz, foliage_gust(wind.w, wave, frame.time.y), fade, row.far.z);
+        impostor_lean(lean.xy, s.world, s.inverse);
     }
     s.center = transform_point(s.world, row.sphere.xyz);
     float scale = max(max(length(float3(s.world[0].x, s.world[1].x, s.world[2].x)), length(float3(s.world[0].y, s.world[1].y, s.world[2].y))), length(float3(s.world[0].z, s.world[1].z, s.world[2].z)));

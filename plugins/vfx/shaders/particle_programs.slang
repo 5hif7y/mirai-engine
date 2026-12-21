@@ -14,8 +14,8 @@
 // the first view of the window.
 #ifdef PARTICLE_SCENE_READ
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
-#define GBUFFER_NORMAL SLOT_PASS8
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS8
+#include "screen_normal.slang"
 #include "depth.slang"
 #endif
 float4 mirai_vfx_texture(uint index, float2 uv, float level) {
@@ -270,17 +270,17 @@ Mirai_Vfx_View mirai_vfx_view() {
 float mirai_vfx_scene_depth(float2 uv) {
 #ifdef PARTICLE_SCENE_READ
     if (any(uv < float2(0.0)) || any(uv >= float2(1.0))) return 0.0;
-    return g_depth.Load(int3(int2(uv * frame.resolution), 0)).r;
+    return opaque_depth_at(g_depth, int2(uv * frame.resolution));
 #else
     return 0.0;
 #endif
 }
 
-// Where nothing is drawn, the G-buffer holds no surface: no normal, rough.
+// Simulation reads the pre-lighting normal with roughness in its high byte.
 float3 mirai_vfx_scene_normal(float2 uv) {
 #ifdef PARTICLE_SCENE_READ
     if (depth_empty(mirai_vfx_scene_depth(uv))) return float3(0.0);
-    return normalize(gbuffer_normal(int2(uv * frame.resolution)));
+    return normalize(screen_normal(int2(uv * frame.resolution)));
 #else
     return float3(0.0);
 #endif
@@ -289,7 +289,7 @@ float3 mirai_vfx_scene_normal(float2 uv) {
 float mirai_vfx_scene_roughness(float2 uv) {
 #ifdef PARTICLE_SCENE_READ
     if (depth_empty(mirai_vfx_scene_depth(uv))) return 1.0;
-    return gbuffer_normal_roughness(int2(uv * frame.resolution)).w;
+    return float(screen_normals.Load(int3(int2(uv * frame.resolution), 0)) >> 24u) / 255.0;
 #else
     return 1.0;
 #endif

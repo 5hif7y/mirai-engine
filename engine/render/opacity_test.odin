@@ -40,12 +40,18 @@ a_fade_is_given_to_its_instance_alone_without_a_row_or_an_allocation :: proc(t:^
     }
     // An opaque entity fades by the pixels of its raster and stays opaque:
     // never blended nor glass to rays, which test it while it fades.
+    // With no lights or probes, this check is the only reader of the TLAS.
+    inspect :: proc(s:^Pass,user:rawptr) {
+        testing.expect((^testing.T)(user),!s.pass.r.scene.tlas_dirty,"rays see the current opacity")
+    }
     alphas:=[9]f32{1,0.5,0,1,0.75,0.25,0.5,0,1}
     whole:=0
     for alpha,pass in alphas {
         core.edit(&w.values,entities[0]).color.a=alpha
         host.app_frame_begin(app)
         draw(&sync,app,&w)
+        testing.expect(t,frame_node(app.renderer,{stage=.Simulate,name="inspect opacity",
+            uses={{resource=.Ray_Scene}},record=inspect,user=t}))
         if pass>0 {
             touched:=app.renderer.scene.touched[0]
             testing.expect(t,touched&1!=0 && touched&2==0 && len(sync.made)==0,"the instance whose opacity changed goes alone, and is not made again")

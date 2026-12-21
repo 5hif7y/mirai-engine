@@ -6,6 +6,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 import render "mirai:engine/render"
 import scene "mirai:engine/scene"
+import "mirai:host"
 import mm "mirai:std/math"
 
 // What the seats read to drive their bodies and turn their cameras.
@@ -239,6 +240,57 @@ the_view_each_slot_draws_is_the_view_its_seat_takes :: proc(t:^testing.T) {
     testing.expectf(t,first.kind==.Apart && abs(mm.angle_wrap(first.yaw+math.PI/2))<1e-4 && abs(first.pitch)<1e-4,"the free orbit: %v",first)
     testing.expectf(t,second.kind==.Body && abs(second.yaw-0.3)<1e-4 && abs(second.pitch)<1e-4,"the eyes: %v",second)
     testing.expect_value(t,w.slot_views.views[2],input.Seat_View{})
+}
+
+@(test)
+only_the_seat_showing_the_selected_shot_has_a_cinematic_view :: proc(t:^testing.T) {
+    w:=new(Drive_World)
+    defer free(w)
+    if !drive_init(t,w) {return}
+    defer test_world_destroy(w)
+    w.seat_state.local_count=2
+    seats:[2]core.Entity
+    for &seat,slot in seats {
+        seat=core.create(&w.entities)
+        core.add(&w.seats,seat,input.Seat{slot=u8(slot)})
+    }
+    camera:=core.create(&w.entities)
+    core.add(&w.cameras,camera,render.CAMERA_DEFAULT)
+    core.add(&w.worlds,camera,core.World_Transform{transform=mm.TRANSFORM_IDENTITY})
+    timeline,aim:=core.create(&w.entities),core.create(&w.entities)
+    drive_settle(w)
+    input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
+    camera_override(&w.requests,seats[1],seats[1],camera)
+    app:=host.App{drawable={1280,720},density=1}
+    view:core.View
+    local:Local_Views
+    exposures:core.Table(render.Exposure)
+    problems:core.Problems
+    for c in ([]struct{owner:core.Entity,add,cinematic,shown:bool}{
+        {timeline,true,true,true},
+        {aim,true,false,false},
+        {aim,false,false,true},
+        {timeline,false,false,false},
+    }) {
+        if c.add {
+            camera_override(&w.requests,c.owner,seats[0],camera,cinematic=c.cinematic)
+        } else {camera_override_remove(&w.requests,c.owner)}
+        drive_holds(w,&problems)
+        camera_blend(&w.views,core.ref(&w.shown),core.ref(&w.seat_state),core.read(&w.seats),
+            core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.carried),
+            core.read(&w.cameras),core.read(&w.follows),core.read(&w.states),core.read(&w.worlds),
+            &w.chosen,&w.view_bodies,&w.slot_views,core.read(&w.verticals),core.FRAME_TIME_DEFAULT,{},nil)
+        render.camera_view(core.read(&w.cameras),core.read(&exposures),core.read(&w.worlds),
+            core.ref(&w.chosen),&view,&app,&problems,core.read(&w.parents),{},core.FRAME_TIME_DEFAULT,nil)
+        testing.expect_value(t,view.camera,camera)
+        testing.expect_value(t,host.camera_from_view(view).cinematic,c.shown)
+        camera_local_views(&local,core.ref(&w.seat_state),core.ref(&w.views),
+            core.read(&w.cameras),core.read(&exposures),core.read(&w.worlds),&app,
+            nil,nil,core.read(&w.parents),nil,nil,&problems,{},core.FRAME_TIME_DEFAULT,nil)
+        testing.expect_value(t,app.views[0].camera.cinematic,c.shown)
+        testing.expect(t,!app.views[1].disabled && !app.views[1].camera.cinematic)
+    }
+    testing.expect(t,problems.count==0)
 }
 
 @(private="file")

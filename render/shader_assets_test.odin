@@ -45,10 +45,8 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
     testing.expect(t,m==3 && lit[0]==.Glass_Layer && lit[2]==.Glass_Overflow)
     additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)})
     testing.expect(t,a==1 && additive[0]==.Translucent)
-    for expected,i in ([2]Pipeline_Id{.Resolve_Layers,.Resolve_Compact}) {
-        opaque,count:=row_stages({},i==1)
-        testing.expect(t,count==3 && opaque[2]==expected)
-    }
+    _,count:=row_stages({})
+    testing.expect(t,count==0,"opaque rows request their compute program")
 }
 
 // The stages that count the cost of a frame are those of the frame with their
@@ -256,7 +254,7 @@ shader_generation_with_a_broken_manifest_is_not_loaded :: proc(t:^testing.T) {
     Case :: struct {edit:proc(manifest:string)->string,expected:string}
     cases:=[]Case{
         {proc(manifest:string)->string {changed,_:=strings.replace(manifest,"\"id\": \"Blit_Frag\"","\"id\": \"No_Such_Shader\"",1,context.temp_allocator);return changed},"unknown shader"},
-        {proc(manifest:string)->string {changed,_:=strings.replace(manifest,"\"id\": \"Composite_Comp\"","\"id\": \"Blit_Frag\"",1,context.temp_allocator);return changed},"duplicate shader id"},
+        {proc(manifest:string)->string {changed,_:=strings.replace(manifest,"\"id\": \"Vis_Shade_Comp\"","\"id\": \"Blit_Frag\"",1,context.temp_allocator);return changed},"duplicate shader id"},
         {proc(manifest:string)->string {changed,_:=strings.replace(manifest,"\"spv\": \"blit.frag.spv\"","\"spv\": \"missing.spv\"",1,context.temp_allocator);changed,_=strings.replace(changed,"\"msl\": \"blit.frag.metal\"","\"msl\": \"missing.metal\"",1,context.temp_allocator);return changed},"cannot read"},
         {proc(manifest:string)->string {changed,_:=strings.replace(manifest,"\"kind\": \"Uniform_Buffer\"","\"kind\": \"Push_Constant\"",1,context.temp_allocator);return changed},"invalid binding kind"},
         {proc(manifest:string)->string {changed,_:=strings.replace(manifest,"\"slot\": 1,","\"slot\": 77,",1,context.temp_allocator);return changed},"invalid binding slot"},

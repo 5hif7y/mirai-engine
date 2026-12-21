@@ -91,12 +91,12 @@ an_extension_binding_an_undeclared_resource_rejects_the_frame :: proc(t: ^testin
 	r := f.renderer
 	frame := Frame_Desc{camera = {forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100}}
 	if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
-	bad :: proc(s: ^Stage_Pass, user: rawptr) {pass_resource(s, 4, .Albedo)}
+	bad :: proc(s: ^Stage_Pass, user: rawptr) {pass_resource(s, 4, .Normal)}
 	for stage in ([]Frame_Stage{.Geometry, .Lit, .Post}) {
 		before := r.main.frames
 		testing.expect(t, frame_node(r, {stage = stage, name = "bad node", record = bad}))
 		testing.expect(t, !renderer_frame(r, frame))
-		testing.expect(t, strings.contains(r.stats.problem, "bad node binds Albedo"), r.stats.problem)
+		testing.expect(t, strings.contains(r.stats.problem, "bad node binds Normal"), r.stats.problem)
 		testing.expect_value(t, r.main.frames, before)
 		testing.expect(t, renderer_frame(r, frame), r.error)
 	}
@@ -224,7 +224,7 @@ pipeline_passes_run_between_stages_over_the_resources_they_declare :: proc(t: ^t
 		}
 		composite := false
 		for pass in traffic[:count] {composite ||= pass.stage == .Composite && pass.read > 0 && pass.written >= 3 * display}
-		testing.expect(t, composite, "the composite of the three views reads the G-buffer and writes three displays")
+		testing.expect(t, composite, "the composite of the three views reads scene data and writes three displays")
 	}
 
 	read :: proc(t: ^testing.T, device: ^rhi.Device, texture: rhi.Texture, pixels: []u16) -> bool {
@@ -379,26 +379,25 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 	if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = true}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	fixture_read_direct(r)
 	testing.expect(t, pipeline_slot(r, .Cull_Clusters, .Any, {CULL_CLUSTERS_COMP_CANDIDATES})^ != 0, "the renderer starts with the variants a pass cannot go without")
-	// What an empty frame asks of the composite: neither layers nor a subsurface.
-	spare := rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED}
-	unlayered := pipeline_slot(r, .Composite, .Any, spare)
+	// An empty frame needs no back or coat radiance from the probe gather.
+	spare := rhi.Shader_Constants{CONTACT_COMP_UNLAYERED}
+	unlayered := pipeline_slot(r, .Contact, .Any, spare)
 	testing.expect(t, unlayered^ == 0, "and without those that spare work")
 
 	// As a change of the shaders that the driver fails to compile.
-	rhi.device_refuse_pipeline(f.device, r.shader_codes[.Composite_Comp].name, spare)
+	rhi.device_refuse_pipeline(f.device, r.shader_codes[.Contact_Comp].name, spare)
 	defer rhi.device_refuse_pipeline(f.device, "", {})
 	camera := Camera{position = {0, 2, 2}, forward = {0, -2, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 100 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	renderer_pipelines_wait(r, all = true)
 	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, rhi.device_refused_pipelines(f.device) == 1, "the refused variant was asked for %d times in 102 frames", rhi.device_refused_pipelines(f.device))
-	// An empty frame has no layers: the composite of layers without a subsurface was never asked for.
+	// Ray-traced contact never requests the gather-only variant.
 	for v in r.variants[:r.variant_count] {
-		testing.expectf(t, !(v.id == .Composite && v.constants == {COMPOSITE_COMP_UNSCATTERED}) || v.pipeline == 0 && v.state == .None, "a variant no frame asked for was made: %v", v.constants)
+		testing.expectf(t, !(v.id == .Contact && v.constants == {CONTACT_COMP_GATHER_ONLY, CONTACT_COMP_UNLAYERED}) || v.pipeline == 0 && v.state == .None, "a variant no frame asked for was made: %v", v.constants)
 	}
-	testing.expectf(t, strings.contains(renderer_stats(r).problem, "refused the pipeline Composite"), "the frames say it: %s", renderer_stats(r).problem)
+	testing.expectf(t, strings.contains(renderer_stats(r).problem, "refused the pipeline Contact"), "the frames say it: %s", renderer_stats(r).problem)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -428,22 +427,14 @@ pipeline_first_use_is_the_bind_of_a_pass :: proc(t: ^testing.T) {
 			testing.expectf(t, record.state == .Placed && time.tick_diff(record.placed, record.used) >= 0, "%s was bound before it was in place", name)
 		}
 		// A frame of an empty scene composes its image and draws no glass.
-		if strings.has_prefix(name, r.shader_codes[.Composite_Comp].name) || strings.has_prefix(name, r.shader_codes[.Direct_Filter_Shade_Comp].name) {composite ||= record.used != {}}
+		if strings.has_prefix(name, r.shader_codes[.Vis_Shade_Comp].name) {composite ||= record.used != {}}
 		if strings.has_prefix(name, "glass") {glass ||= record.used != {}}
 	}
 	testing.expectf(t, used > 0 && used < count && composite && !glass, "after two frames %d of %d say a pass bound them; the composite %v, the glass %v", used, count, composite, glass)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// A view that turns to a surface with a reflectance of its own takes another
-// stage of the resolve, which the renderer started with. Its variant without
-// the texture feedback only spares work: the threads make it while the frames
-// draw the same image without it, and none of them is short of a pipeline,
-// so a load or a capture finds nothing to wait for. Its record says a frame
-// asked, that none went without it, and when a pass first bound it. So it is
-// when the device keeps the variant across runs (the first turn leaves it in
-// its store): the frame that asks does not stop to make what it draws the
-// same without.
+// While a lighting specialization compiles, the general pipeline must match its output.
 @(test)
 a_view_that_turns_to_a_reflective_surface_is_short_of_no_pipeline :: proc(t: ^testing.T) {
 	for kept in ([]bool{false, true}) {reflective_turn(t, kept)}
@@ -464,7 +455,7 @@ reflective_turn :: proc(t: ^testing.T, kept: bool) {
 	for c, i in ([4]Vec3{{-10, 0, -10}, {10, 0, -10}, {10, 0, 10}, {-10, 0, 10}}) {vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, uv = {c.x, c.z}, color = {1, 1, 1}}}
 	sheet, _ := mesh_add(r, vertices[:], []u32{0, 2, 1, 0, 3, 2})
 	mirror := DEFAULT_MATERIAL
-	mirror.ior = 1.8
+	mirror.ior, mirror.coat.weight = 1.8, 0.5
 	materials_set(r, {mirror})
 	raised := Mat4(1)
 	raised[1, 3] = 10
@@ -477,8 +468,7 @@ reflective_turn :: proc(t: ^testing.T, kept: bool) {
 
 	pipeline_threads_hold(r, true)
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = down}), r.error)}
-	quiet := pipeline_slot(r, .Resolve, .Any, {VIS_RESOLVE_FRAG_QUIET})
-	testing.expect(t, r.pipelines[.Resolve] != 0 && quiet^ == 0, "the renderer starts with the resolve of a reflectance, and without its variant that spares the feedback")
+	testing.expect(t, r.pipelines[.Vis_Shade] != 0 && r.targets.normal == 0)
 	testing.expectf(t, renderer_pipelines_pending(r) == 0, "the frames of the floor are short of %d pipelines", renderer_pipelines_pending(r))
 	before, late := renderer_pipelines_asked(r), renderer_pipelines_late(r)
 	for at in 0 ..< TEXTURE_FEEDBACK_TURNS + 2 {
@@ -488,8 +478,6 @@ reflective_turn :: proc(t: ^testing.T, kept: bool) {
 	testing.expectf(t, renderer_pipelines_late(r) == late, "%d frames of the turn count as late", renderer_pipelines_late(r) - late)
 	without, _, _, captured := renderer_capture(r, context.temp_allocator)
 	testing.expect(t, captured, r.error)
-	variant := variant_of(r, quiet)
-	testing.expectf(t, variant != nil && variant.state == .Asked && quiet^ == 0, "kept %v: the turn asked the threads for the variant", kept)
 	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
 	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
 	testing.expectf(t, count > 0, "the turn asked for %d pipelines", count)
@@ -502,16 +490,16 @@ reflective_turn :: proc(t: ^testing.T, kept: bool) {
 	renderer_pipelines_wait(r, all = true)
 	for _ in 0 ..< TEXTURE_FEEDBACK_TURNS + 2 {testing.expect(t, renderer_frame(r, {camera = up}), r.error)}
 	with, _, _, _ := renderer_capture(r, context.temp_allocator)
-	testing.expect(t, quiet^ != 0, "the threads made it")
+	testing.expect(t, r.targets.normal == 0)
 	differ := 0
 	for value, i in with {differ = max(differ, abs(int(value) - int(without[i])))}
 	testing.expectf(t, len(with) == len(without) && differ <= 1, "the image with it differs by %d of 255 from the one without", differ)
 	bound := 0
 	renderer_pipeline_records(r, before, before + u64(count), records)
 	for &record in records[:count] {
-		if strings.contains(pipeline_record_name(&record), "resolve") {bound += int(record.used != {} && time.tick_diff(record.placed, record.used) >= 0)}
+		if strings.contains(pipeline_record_name(&record), "vis_shade") {bound += int(record.used != {} && time.tick_diff(record.placed, record.used) >= 0)}
 	}
-	testing.expectf(t, bound > 0, "no record of the resolve the turn asked for says a pass bound it, of %d", count)
+	testing.expectf(t, bound > 0, "no record of the visibility shader the turn asked for says a pass bound it, of %d", count)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

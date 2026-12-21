@@ -65,30 +65,21 @@ extensions_slang_of_a_stage_has_only_the_features_it_names :: proc(t:^testing.T)
 // A source that needs the instance ids defines them for the stages that name
 // them, and the catalog says so; another need is refused with the ones there are.
 @(test)
-a_source_asks_for_the_instance_ids :: proc(t:^testing.T) {
+a_source_rejects_unknown_frame_requirements :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
     if root=="" {return}
     folder:=path_join(root,"blend/shaders",allocator=context.temp_allocator)
     sources:=[]Source{{name="blend",folder=folder}}
     output:=path_join(root,"out",allocator=context.temp_allocator)
-    fixture_write(t,folder,"blend.comp.slang","//! mirai needs instance_ids\n")
-    files:Sources
-    sources_init(&files,context.temp_allocator)
-    extensions,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&files,context.temp_allocator)
-    testing.expect_value(t,error,"")
-    testing.expect(t,extensions.instance_ids && !extensions.nested)
-    testing.expect_value(t,extension_macros("#ifdef MIRAI_INSTANCE_IDS"),Extension_Features{.Instance_Ids})
-    text:=string(extensions_text(extensions,extensions_features(extensions),context.temp_allocator))
-    testing.expect(t,strings.contains(text,"#define MIRAI_INSTANCE_IDS 1\n"),text)
     fixture_write(t,folder,"blend.comp.slang","//! mirai needs object_ids\n")
     again:Sources
     sources_init(&again,context.temp_allocator)
-    _,error=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&again,context.temp_allocator)
-    testing.expect(t,strings.contains(error,"instance_ids"),error)
+    _,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&again,context.temp_allocator)
+    testing.expect(t,strings.contains(error,"nested_views"),error)
 }
 
 // The vertex hook of batches is one of a generation, in a source of its own,
-// and comes out in its include, which the G-buffer reads.
+// and comes out in its include, which the visibility pass reads.
 @(test)
 the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
@@ -100,7 +91,7 @@ the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
         data,_:=os.read_entire_file(path_join(output,"include",name,allocator=context.temp_allocator),context.temp_allocator)
         return string(data)
     }
-    fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\nfloat4 wind_lean(float3 p, float4 q, float t) { return q; }\nfloat3 wind_bend(float3 w, float3 p, float4 c, float4 m) { return w; }\n")
+    fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\nfloat4 wind_lean(float3 p, float4 q, float4 c, float t) { return q + c; }\nfloat3 wind_bend(float3 w, float3 p, float4 c, float4 m) { return w; }\n")
     files:Sources
     sources_init(&files,context.temp_allocator)
     extensions,error:=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&files,context.temp_allocator)
@@ -111,7 +102,7 @@ the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(read(output,EXTENSIONS_INCLUDE),"#define MIRAI_HOOK_VERTEX 1"))
     vertex:=read(output,VERTEX_INCLUDE)
     testing.expect(t,strings.contains(vertex,`#include "programs/plugins/wind/wind_vertex.slang"`),vertex)
-    testing.expect(t,strings.contains(vertex,"return wind_lean(pivot,params,time);") && strings.contains(vertex,"return wind_bend(world,pivot,color,moved);"),vertex)
+    testing.expect(t,strings.contains(vertex,"return wind_lean(pivot,params,custom,time);") && strings.contains(vertex,"return wind_bend(world,pivot,color,moved);"),vertex)
 
     fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\n//! mirai hook ray gate_ray\n")
     again:Sources

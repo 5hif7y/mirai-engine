@@ -140,6 +140,7 @@ Camera_Override :: struct {
     fov,near:f32,
     blend:Camera_Blend,
     order:u64,
+    cinematic:bool, // the override shows a shot of a cinematic
     held:bool, // holds the look of seat instead of showing camera; each owner has one of each
     move:bool, // held: the body the seat drives stays too, its move 0
     active:bool,
@@ -177,8 +178,11 @@ Camera_Requests :: struct {
 // The seat sees through camera while owner asks, with its own lens or,
 // with fov above zero, that one; the view blends into it and out of it as
 // blend says.
-camera_override :: proc(r:^Camera_Requests,owner,seat,camera:core.Entity,fov:f32=0,near:f32=0,blend:=Camera_Blend{}) {
-    core.offer(&r.queue,Camera_Request{add=true,override={owner=owner,seat=seat,camera=camera,fov=fov,near=near,blend=blend}})
+camera_override :: proc(r:^Camera_Requests,owner,seat,camera:core.Entity,fov:f32=0,near:f32=0,
+                        blend:=Camera_Blend{},cinematic:=false) {
+    core.offer(&r.queue,Camera_Request{add=true,override={
+        owner=owner,seat=seat,camera=camera,fov=fov,near=near,blend=blend,cinematic=cinematic,
+    }})
 }
 camera_override_remove :: proc(r:^Camera_Requests,owner:core.Entity) {
     core.offer(&r.queue,Camera_Request{override={owner=owner}})
@@ -225,8 +229,13 @@ Sight :: struct {
 
 // The camera a seat sees through: its latest override, and otherwise the
 // camera of its body; none without a valid one. With the blend an override asked for.
-camera_selected :: proc(cameras_state:core.Ref(Cameras),seats:^core.Table(input.Seat,.Read),cameras:^core.Table(render.Camera,.Read),hierarchy:core.Ref(core.Hierarchy),carried:^core.Table(core.Carried,.Read),seat:core.Entity) -> (core.Entity,Camera_Blend) {
-    if chosen:=override_chosen(cameras_state,cameras,seat);chosen!=nil {return chosen.camera,chosen.blend}
+camera_selected :: proc(cameras_state:core.Ref(Cameras),seats:^core.Table(input.Seat,.Read),
+                       cameras:^core.Table(render.Camera,.Read),hierarchy:core.Ref(core.Hierarchy),
+                       carried:^core.Table(core.Carried,.Read),seat:core.Entity,
+                       cinematic:^bool=nil) -> (core.Entity,Camera_Blend) {
+    chosen:=override_chosen(cameras_state,cameras,seat)
+    if cinematic!=nil {cinematic^=chosen!=nil && chosen.cinematic}
+    if chosen!=nil {return chosen.camera,chosen.blend}
     return body_camera(hierarchy,cameras,carried,input.body_of(seats,seat)),{}
 }
 

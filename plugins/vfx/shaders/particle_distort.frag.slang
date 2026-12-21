@@ -44,7 +44,7 @@ Stage_Output main(Particle_Varyings input) {
             ? particle_flipbook_texel(m.textures[MATERIAL_MAP_BASE_COLOR], uv.xy, dx, dy).a
             : lerp(particle_flipbook_texel(m.textures[MATERIAL_MAP_BASE_COLOR], uv.xy, dx, dy).a, particle_flipbook_texel(m.textures[MATERIAL_MAP_BASE_COLOR], uv.zw, dx, dy).a, t);
     }
-    alpha = saturate(alpha * input.color.a) * particle_soft(params.emitter, g_depth.Load(int3(pixel, 0)).r, depth) * input.particle.w;
+    alpha = saturate(alpha * input.color.a) * particle_soft(params.emitter, opaque_depth_at(g_depth, pixel), depth) * input.particle.w;
     if (alpha <= 1e-4) discard;
     float3 shift;
     if (material_has(m.textures[MATERIAL_MAP_NORMAL])) {

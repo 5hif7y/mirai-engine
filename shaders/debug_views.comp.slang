@@ -1,9 +1,5 @@
 #include "native.slang"
-// The modes of inspection that show what other passes left (render/debug_views.odin),
-// over the display target composite wrote: the share of light the shadows of
-// the sun and the blocks of shadows of the other lights let through, and how
-// many local lights reach each pixel. A mode the frame cannot show leaves the
-// view black.
+// Count the local lights reaching the surface in the Lights inspection.
 #include "lighting.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -15,9 +11,8 @@ struct Params_Block {
     uint lights_scale;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> source : register(MIRAI_REGISTER(t, SLOT_PASS0), space0); // the buffer of the mode
-#define GBUFFER_NORMAL SLOT_PASS1
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS1
+#include "screen_normal.slang"
 #include "pixel.slang"
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_display : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
@@ -65,23 +60,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 p = int2(dispatch_id.xy);
     if (any(p >= int2(frame.resolution))) return;
     if (params.available == 0u) { out_display[p] = float4(0.0, 0.0, 0.0, 1.0); return; }
-    float depth = g_depth.Load(int3(p, 0)).r;
+    float depth = opaque_depth_at(g_depth, p);
     if (depth_empty(depth)) return;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     float3 color = out_display[p].rgb;
     switch (params.mode) {
-    // The part of the light with nothing in the way that got there (direct_samples.comp).
-    case DEBUG_SHADOWS: {
-        uint width, height;
-        source.GetDimensions(width, height);
-        // The points the view draws of the target, made at the most it draws (frame.screen).
-        float part = source.Load(int3(int2(float2(p) * float2(width, height) * frame.screen.xy / frame.resolution), 0)).a;
-        color = float3(part >= 1.5 ? part - 2.0 : part);
-        break;
-    }
     case DEBUG_LIGHTS: {
         Pixel pixel = pixel_at(p, uv, depth);
-        float3 normal = gbuffer_normal(p);
+        float3 normal = screen_normal(p);
         uint count = lights_reaching(pixel.position, normal, 0u, params.lights_scale);
         if (frame.shadowless_lights != 0u && count < params.lights_scale) count += lights_reaching(pixel.position, normal, frame.shadowless_lights, params.lights_scale - count);
         for (uint k = 0u; k < dynamic_light_count() && count < params.lights_scale; k++) {

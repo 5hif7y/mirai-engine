@@ -1,7 +1,7 @@
 #include "native.slang"
 // What a decal changes of the surface under the pixels its box covers, into
 // the decal targets of the view (render.pass_decal_begin), as decal.frag of
-// the engine writes them: before the G-buffer is resolved, so the surface is
+// the engine writes them: before the visibility pass is resolved, so the surface is
 // found from the depth buffer, its normal from the depths around it.
 //
 // emissive: the view has the emission target.

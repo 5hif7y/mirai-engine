@@ -42,7 +42,7 @@ only_continuous_fog_around_the_eye_occludes :: proc(t:^testing.T) {
 fog_fields_keep_their_grid_and_only_replace_the_march_where_applied :: proc(t:^testing.T) {
     pass:render.Pass
     view:type_of(pass.pass^)
-    pass.pass,pass.stage=&view,.Gbuffer
+    pass.pass,pass.stage=&view,.Mask
     buffer:=render.Buffer_Desc{"fields",16+2*2*2*2*3*16}
     field:=render.Media_Field{id=4,cells={2,2,2},layers=3,phase={1,0,1},offset=16,parity=4,
         corner={1,-2,3},cell_size=0.5,density=2,albedo={0.25,0.5,1},anisotropy=-0.35,emission={4,0,1}}

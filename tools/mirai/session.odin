@@ -361,12 +361,15 @@ session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:in
     return session_fit(root,folder,mode,timeout,editor_args,size)
 }
 
-// Opens the editor so that its view renders size: in a window of size first
-// and, when the panels and the bars take part of it, once more in a window
-// larger by what they take. One that renders another size is closed.
+// Opens the editor so that its view renders size: in a window larger by what
+// the panels and the bars took the last time (view_border_read) and, when they
+// take something else now, once more in the one that fits. One that renders
+// another size is closed.
 @(private="file")
 session_fit :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_args:[]string,size:[2]int) -> (file:api.Port_File,code:int) {
-    window:=size
+    density:=view_density(editor_args)
+    border:=view_border_read(folder,density)
+    window:=size+border
     for _ in 0..<2 {
         args:=make([dynamic]string,context.temp_allocator)
         append(&args,..editor_args)
@@ -376,7 +379,10 @@ session_fit :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_args:[
         // Scaled, it spans size and renders less: fitted as Native would be.
         if slice.contains(editor_args,"--render-scale") {rendered=shown}
         fitted,problem:=view_window(size,window,rendered,shown,said)
-        if problem=="" && fitted==window {return file,0}
+        if problem=="" && fitted==window {
+            if window-size!=border {view_border_write(folder,density,window-size)}
+            return file,0
+        }
         session_close(folder,file,true,"session start")
         if problem!="" {fmt.eprintfln("mirai session: the editor %s; it was closed",problem);return {},1}
         window=fitted

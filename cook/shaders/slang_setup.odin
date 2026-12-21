@@ -7,7 +7,7 @@ import "mirai:cook/workspace"
 import "mirai:project"
 
 // The Slang release the engine's shaders are generated with.
-SLANG_VERSION :: "2026.23"
+SLANG_VERSION :: "2026.24.2"
 
 @(private)
 Slang_Package :: struct {suffix,sha256:string}
@@ -16,10 +16,10 @@ Slang_Package :: struct {suffix,sha256:string}
 @(private)
 slang_package :: proc() -> (package_info:Slang_Package,ok:bool) {
     packages:=#partial [workspace.Target]Slang_Package{
-        .Macos_Arm64={"macos-aarch64.tar.gz","74cf600026e89e714540d07e200d59c9496be773b95fc39fe2495e8684216d88"},
-        .Linux_X64={"linux-x86_64.tar.gz","04b9bb43ec35431dac1d2edf3579885cdc2275be10b5d4e5f9581274f9243331"},
-        .Linux_Arm64={"linux-aarch64.tar.gz","a1c0e8acaf3fe41eb3d4decec4148b7ed9192ee321e75b4bf505ac3af0233aea"},
-        .Windows_X64={"windows-x86_64.zip","9fce5e31cc458a6e5752843c7b32f2f3c523efffdc65fad2031208fc0495c8b2"},
+        .Macos_Arm64={"macos-aarch64.tar.gz","e32ec16326f23a1fe707d8006c185497f74e85075645ecf87c628d7d7b1f362f"},
+        .Linux_X64={"linux-x86_64.tar.gz","3f44ec49175057f46ec4391d632c0ee32088e44c84b621694f744684cf39bafc"},
+        .Linux_Arm64={"linux-aarch64.tar.gz","baed51d976d78514d89d1715cc5a6420ac1b4374d909c3f4326558cd5dd3d830"},
+        .Windows_X64={"windows-x86_64.zip","fb138ece3d9d67ecd34006a19cd08e60e089e3bbe2fab6949f6ae7f09bada757"},
     }
     package_info=packages[workspace.TARGET]
     return package_info,package_info.suffix!=""

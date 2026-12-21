@@ -70,7 +70,7 @@ Gpu_Frame :: struct {
 	volume_center:    Vec4, // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
 	detail_footprint: Vec4, // xy as footprint, zw mean extinction (1/m) and its reach (m)
-	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z the metres from the eye the wind moves things within (Settings.wind_distance); 0: none
+	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z and w the radii in metres of ambient wind and timed vertex programs respectively, 0 disables each
 	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
 	moved:            [4]u32, // what casts shadows and changed since the frame before (Occluder_Changes): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
 	moved_boxes:      [OCCLUDER_CHANGES_MAX][2]Vec4, // low (w: the instance, as bits; OCCLUDERS_MANY: several) and high, relative to the origin
@@ -124,8 +124,7 @@ FRAME_FLAG_GI_GIVEN     :: abi.FRAME_FLAG_GI_GIVEN
 FRAME_FLAG_HW_RT        :: abi.FRAME_FLAG_HW_RT
 FRAME_FLAG_STUDIO       :: abi.FRAME_FLAG_STUDIO
 FRAME_FLAG_GRID         :: abi.FRAME_FLAG_GRID
-FRAME_FLAG_RESOLVE_COUNTED :: abi.FRAME_FLAG_RESOLVE_COUNTED
-FRAME_FLAG_REFLECTANCE  :: abi.FRAME_FLAG_REFLECTANCE
+FRAME_FLAG_MOTION       :: abi.FRAME_FLAG_MOTION
 FRAME_FLAG_SWAY         :: abi.FRAME_FLAG_SWAY
 FRAME_FLAG_NESTED       :: abi.FRAME_FLAG_NESTED
 
@@ -224,7 +223,7 @@ INSTANCE_FLAG_ALPHA_TESTED :: abi.INSTANCE_FLAG_ALPHA_TESTED
 // The instance tint replaces vertex colors for every material consumer.
 INSTANCE_FLAG_UNIFORM_COLOR :: abi.INSTANCE_FLAG_UNIFORM_COLOR
 // Every material of the instance is blended or a decal: it has nothing for
-// the G-buffer and no scene ray meets it.
+// the visibility pass and no scene ray meets it.
 INSTANCE_FLAG_BLENDED :: abi.INSTANCE_FLAG_BLENDED
 
 // Some of the triangles of the instance are blended: seeing it turns on the
@@ -303,6 +302,7 @@ Gpu_Pose :: struct {
 #assert(size_of(Gpu_Pose) == abi.POSE_WORDS * size_of(u32))
 POSE_WORDS       :: abi.POSE_WORDS
 POSE_FLAG_LEVEL0 :: abi.POSE_FLAG_LEVEL0
+POSE_FLAG_SWAYS  :: abi.POSE_FLAG_SWAYS
 POSE_LEVEL_SHIFT :: abi.POSE_LEVEL_SHIFT
 SKIN_DISPATCH_X  :: abi.SKIN_DISPATCH_X
 // Level 0 is closed: a cluster of it seen from behind the cone of its normals is hidden.
@@ -499,15 +499,6 @@ Gpu_Visible_Cluster :: struct {
 }
 #assert(size_of(Gpu_Visible_Cluster) == 32)
 
-// The resolve draw of a Surface program (vis_resolve.vert): its draw, and the
-// rectangle of the pixels its clusters cover, from the lowest x and y to past
-// the highest (cull_clusters.comp).
-Gpu_Program_Draw :: struct {
-	draw: Gpu_Draw,
-	rect: [4]u32,
-}
-#assert(size_of(Gpu_Program_Draw) == 32)
-
 // What the cull passes of a view count, in words of the buffer of its state
 // (CULL_* of render/abi). The draws of each round and raster bin go first:
 // each draws the triangles the round listed of its clusters
@@ -538,7 +529,9 @@ Gpu_Cull_State :: struct {
 	raster_need:        [2]u32, // the vertices and the triangles the rounds of the view wrote and its last left out
 	shadow_groups:      u32, // of a cull of the maps: the groups of slots of the batches it listed, past the capacity too
 	instance_dispatch:  [3]u32, // groups of the cull by instance: of the instances of the scene, then of the batches listed
+	moved_vertices:     u32, // shared across all rounds of the view, never by the shadow maps
 }
+#assert(offset_of(Gpu_Cull_State, moved_vertices) == abi.CULL_MOVED_VERTICES * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, instance_dispatch) == abi.CULL_INSTANCE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, shadow_groups) == abi.CULL_SHADOW_GROUPS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, dropped) == abi.CULL_DROPPED * size_of(u32))
@@ -581,7 +574,6 @@ Gpu_Cull_Stats :: struct {
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
 	dropped: [Cull_List]u32, // of the maps alone. The camera keeps its drops in Gpu_Cull_State.
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
-	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
 	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
 	lists: Light_List_Stats, // of the lists of the lights without shadows of the cells of the grid (light_grid.comp)
 	shadow: Shadow_Stats,
@@ -632,10 +624,10 @@ Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Impostor, Grass}
 // The parameters of a post-process effect (Post_Parameters of common.slang).
 Gpu_Post_Parameters :: struct {program,exposed,outlined:u32,fade:f32,values:[16]Vec4}
 
-// A texel of the normal target of the G-buffer as gbuffer.slang decodes it:
-// the shading normal (octahedral), its roughness and the layer bits.
-gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roughness: f32, layers: u32) {
-	return mm.octahedral_decode(texel.xy), texel.z, u32(texel.w + 0.5)
+// Each signed octahedral coordinate takes 12 bits. The high byte holds material flags.
+gbuffer_normal_decode :: proc "contextless" (texel: u32) -> (normal: Vec3, layers: u32) {
+	x, y := i32(texel << 20) >> 20, i32(texel << 8) >> 20
+	return mm.octahedral_decode(Vec2{f32(x), f32(y)} / 2047), texel >> 24
 }
 
 // The lists of the cull of a view: chunks of the instance pass, visible

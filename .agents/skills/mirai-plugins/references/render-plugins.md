@@ -310,6 +310,10 @@ toggles at `>= 0.5`). Aperture and shutter come from the view's `Exposure`
 ([exposure](../../mirai-rendering/references/display.md#exposure)); focal length derives from FOV
 and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jitter after TAA).
 
+- **Frame resources.** Lens combines the effects of the main camera and current split-screen
+  views. Only depth of field requests a `Blended` node. The `Post` node requests `Motion` and
+  `Opaque_Depth` only if a view has motion blur and positive shutter time. A frame with no elapsed
+  time skips the motion dispatches. Bloom alone reads the resolved image.
 - **Pass order (`Image` then `Image_Next`):**
   1. **DoF:** thin-lens CoC capped at `COC_MAX`, half-res bokeh (`lens_dof_bokeh`) + `DOF_TILE`
      foreground dilation; sharp pixels keep full res; in pixels of the render-size image, which
@@ -318,9 +322,15 @@ and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jit
      uses camera turn.
   3. **Bloom:** `BLOOM_LEVELS` downsample (Karis average on mip 0) into `lens blur`, then a 3×3
      tent upsample into `lens bloom` (`BLOOM_LEVELS - 1` mips), which leaves `lens blur` whole;
-     energy-conserving blend by `bloom` (no threshold).
+     energy-conserving blend by `bloom` (no threshold). `lens_bloom_tent` pairs adjacent
+     weights into four bilinear taps at the actual UV, including odd mip sizes. On the last
+     upsample each group also filters a one-texel border in shared memory, so the final
+     lens samples the filtered bloom just once, even in a distorted view.
   4. **Final:** radial `distortion` (auto-scaled to fill), `chromatic_aberration`, `cos^4`
-     `vignette`. GPU timers: `lens dof`, `lens motion`, `lens bloom`, `lens`.
+     `vignette`. At display size `lens_finish` can apply `lens_color` in the tonemap draw.
+     A compatible following Post can include `lens_color.slang` from `programs/plugins/lens` and
+     use `params.post[0]` (effects) and `[1]` (optics), with the bloom chain at `SLOT_PASS4`.
+     GPU timers are `lens dof`, `lens motion`, `lens bloom` and, when separate, `lens`.
 - **Shared blur levels.** A `Post` pass recorded after `lens_render` samples the blurred image
   (peripheral blur, glow, fringes): its node declares reading
   `render.resource_declare(renderer, lens.BLURRED)` and binds it with `render.pass_resource`,

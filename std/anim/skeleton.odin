@@ -90,6 +90,15 @@ skeleton_bind :: proc "contextless" (lib:^Library,clip:Clip,s:Skeleton,out:[]Bon
 }
 
 skeleton_sample :: proc "contextless" (lib:^Library,bindings:[]Bone_Tracks,rest:[]math.Transform,time:f32,out:[]math.Transform) -> bool {
+    return skeleton_sample_at(lib,bindings,rest,time,out,0,nil)
+}
+
+@(private)
+skeleton_sample_at :: proc "contextless" (lib:^Library,bindings:[]Bone_Tracks,rest:[]math.Transform,time:f32,out:[]math.Transform,first:int,decoded:[]math.Vec4) -> bool {
+    read :: #force_inline proc "contextless" (lib:^Library,index:int,time:f32,first:int,values:[]math.Vec4) -> math.Vec4 {
+        if index>=first && index-first<len(values) {return values[index-first]}
+        return clip_evaluate(lib,lib.tracks[index],time)
+    }
     if len(bindings)!=len(rest) || len(out)!=len(rest) || !anim_finite(time) || !anim_pose_valid(rest) {return false}
     for binding in bindings {
         indices:=[3]int{binding.position,binding.rotation,binding.scale}
@@ -97,9 +106,9 @@ skeleton_sample :: proc "contextless" (lib:^Library,bindings:[]Bone_Tracks,rest:
     }
     for binding,i in bindings {
         value:=rest[i]
-        if binding.position>=0 {value.position=clip_evaluate(lib,lib.tracks[binding.position],time).xyz}
-        if binding.rotation>=0 {value.rotation=linalg.normalize0(vec4_quat(clip_evaluate(lib,lib.tracks[binding.rotation],time)))}
-        if binding.scale>=0 {value.scale=clip_evaluate(lib,lib.tracks[binding.scale],time).xyz}
+        if binding.position>=0 {value.position=read(lib,binding.position,time,first,decoded).xyz}
+        if binding.rotation>=0 {value.rotation=linalg.normalize0(vec4_quat(read(lib,binding.rotation,time,first,decoded)))}
+        if binding.scale>=0 {value.scale=read(lib,binding.scale,time,first,decoded).xyz}
         if !anim_transform_valid(value) {return false}
         out[i]=value
     }

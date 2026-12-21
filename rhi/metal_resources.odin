@@ -806,9 +806,10 @@ buffer_read :: proc(d: ^Device, buffer: Buffer, offset: u64, out: []u8) -> bool 
 }
 
 // Blocking readback of mip 0 as tightly packed rows of texels or blocks.
-texture_read :: proc(d: ^Device, texture: Texture, out: []u8) -> bool {
+texture_read :: proc(d: ^Device, texture: Texture, out: []u8, layer: u32 = 0) -> bool {
 	t := pool_get(&d.textures, base.Handle(texture))
 	if t == nil || t.handle == nil {set_error(d, "texture_read needs a valid texture"); return false}
+	if layer >= max(t.desc.layers, 1) {set_error(d, "texture_read layer %d out of range", layer); return false}
 	row, rows := format_rows(t.desc.format, t.desc.width, t.desc.height)
 	size := row * rows * u64(max(t.desc.depth, 1))
 	if u64(len(out)) < size {set_error(d, "texture_read output too small"); return false}
@@ -817,7 +818,7 @@ texture_read :: proc(d: ^Device, texture: Texture, out: []u8) -> bool {
 	defer mtl_release_buffer_now(d, staging)
 	cmd := immediate_begin(d)
 	if cmd == nil {return false}
-	cmd_copy_texture_to_buffer(cmd, texture, staging, 0)
+	cmd_copy_texture_to_buffer(cmd, texture, staging, 0, layer)
 	if !immediate_end(d, cmd) {return false}
 	mem.copy(raw_data(out), buffer_mapped(d, staging), int(size))
 	return true

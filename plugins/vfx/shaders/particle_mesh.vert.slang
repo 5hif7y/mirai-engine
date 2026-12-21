@@ -35,21 +35,26 @@ Gbuffer_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vu
     float3 scale = particle_look_scale(params.emitter, look);
     float3 shape = v.position * look.size * scale;
     float3 world = particle_world(params.emitter, p.position) + particle_mesh_vector(params.emitter, rotation, shape, turned);
-    uint slot = params.emitter;
-    uint flags = particle_emitters[slot].range.w;
-    float dt = (flags & PARTICLE_FLAG_PAUSED) != 0u ? 0.0 : particle_frame_step().x;
-    float3 previous = p.position - p.velocity * dt;
-    float3x3 previous_rotation = rotation;
-    float3 previous_shape = shape;
-    if ((flags & FLAG_STATELESS) != 0u && dt > 0.0) {
-        Particle prior = particle_at_age(slot, launch, max(p.age - dt, 0.0));
-        previous = prior.position;
-        previous_rotation = particle_mesh_rotation(slot, prior, particle_birth_pose(slot, 1.0));
-        previous_shape = v.position * particle_look(slot, prior).size * scale;
+    if ((frame.flags & FRAME_FLAG_MOTION) != 0u) {
+        uint slot = params.emitter;
+        uint flags = particle_emitters[slot].range.w;
+        float dt = (flags & PARTICLE_FLAG_PAUSED) != 0u ? 0.0 : particle_frame_step().x;
+        float3 previous = p.position - p.velocity * dt;
+        float3x3 previous_rotation = rotation;
+        float3 previous_shape = shape;
+        if ((flags & FLAG_STATELESS) != 0u && dt > 0.0) {
+            Particle prior = particle_at_age(slot, launch, max(p.age - dt, 0.0));
+            previous = prior.position;
+            previous_rotation = particle_mesh_rotation(slot, prior, particle_birth_pose(slot, 1.0));
+            previous_shape = v.position * particle_look(slot, prior).size * scale;
+        }
+        float4 before[3] = particle_emitters[slot].previous;
+        if ((flags & PARTICLE_FLAG_LOCAL) != 0u) previous = transform_point(before, previous);
+        float3 prev_world = previous + particle_mesh_vector_by(slot, before, previous_rotation, previous_shape, turned);
+        gbuffer_vertex_place(output, world, prev_world);
+    } else {
+        gbuffer_vertex_place_now(output, world);
     }
-    float4 before[3] = particle_emitters[slot].previous;
-    if ((flags & PARTICLE_FLAG_LOCAL) != 0u) previous = transform_point(before, previous);
-    float3 prev_world = previous + particle_mesh_vector_by(slot, before, previous_rotation, previous_shape, turned);
     output.out_normal = particle_mesh_normal(params.emitter, rotation, v.normal, scale, turned);
     output.out_tangent = float4(particle_unit(particle_mesh_vector(params.emitter, rotation, v.tangent.xyz * scale, turned), v.tangent.xyz), v.tangent.w);
     output.out_color = material_vertex_tint(row, v.color.rgb) * look.color.rgb;
@@ -60,6 +65,5 @@ Gbuffer_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vu
     output.out_instance = INVALID;
     output.out_uv = v.uv;
     output.out_uv1 = v.uv1;
-    gbuffer_vertex_place(output, world, prev_world);
     return output;
 }

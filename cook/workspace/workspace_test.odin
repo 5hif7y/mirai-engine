@@ -654,6 +654,26 @@ an_unattended_program_runs_on_the_card_of_the_turns :: proc(t:^testing.T) {
     }
 }
 
+// What nvidia-smi writes of the clock, with what a driver that does not say it writes instead.
+@(test)
+the_clock_of_the_gpu_is_read_from_what_nvidia_smi_writes :: proc(t:^testing.T) {
+    cases:=[?]struct {line:string,clock:Gpu_Clock,known:bool}{
+        {"2625, P0",{2625,0},true},
+        {" 210 , P8 ",{210,8},true},
+        {"1800, [N/A]",{1800,-1},true},
+        {"1800",{1800,-1},true},
+        {"1800, P99",{1800,-1},true},
+        {"[N/A], P0",{},false},
+        {"0, P0",{},false},
+        {"-5, P0",{},false},
+        {"",{},false},
+    }
+    for c in cases {
+        clock,known:=gpu_clock_parse(c.line)
+        testing.expectf(t,known==c.known && (!known || clock==c.clock),"%q: %v %v",c.line,clock,known)
+    }
+}
+
 // The turns of one measurement run at once beyond the card while no one else
 // holds a turn; beside another holder they need the room.
 @(test)

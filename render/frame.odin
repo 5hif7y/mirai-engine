@@ -41,7 +41,7 @@ SLOT_PASS7          :: abi.SLOT_PASS7
 SLOT_PASS8          :: abi.SLOT_PASS8
 SLOT_PASS9          :: abi.SLOT_PASS9
 SLOT_TLAS           :: abi.SLOT_TLAS
-SLOT_SURFACE        :: abi.SLOT_SURFACE
+SLOT_MOTION        :: abi.SLOT_MOTION
 SLOT_VIEWS          :: abi.SLOT_VIEWS
 SLOT_LAYERS         :: abi.SLOT_LAYERS
 SLOT_DISTANCE       :: abi.SLOT_DISTANCE
@@ -81,14 +81,14 @@ Pass :: struct {
 	use_gi, use_probes: bool,
 	pyramid_previous: bool, // the depth pyramid of the frame before holds what the view drew then (pass_depth_pyramid)
 	pyramid:          bool, // that of this frame holds what the view drew of the opaque scene
-	gbuffer:        Gbuffer_Needs, // the attachments and lighting needed by this view
+	motion:         bool, // a temporal pass, inspection or extension reads velocity
+	surface_needs:  Surface_Needs,
 	decals:         bool, // the view can see a decal or an extension requests the Decal stage
 	decal_emission: bool, // and one of them emits: the view has the emission target
-	shade:          bool, // reconstruct direct and indirect light together in Composite
-	classified:     bool, // the pixel tiles of the direct light have separate lists
-	coat_tiles:     bool, // classify separates coat tiles from general layered tiles
-	scattered:      bool, // the direct light of the view left the light of its subsurfaces in t.subsurface[0]
+	nested_constants: [NESTED_VIEW_CAPACITY]rhi.Transient,
+	export_normal: bool, // a postprocess reads the normal after shading
 	maps:           bool, // the view drew the maps of the sun this frame (shadow_atlas_pass)
+	direct_points:  bool, // pass_direct_points wrote t.direct_points for this view
 	instance_count: u32,
 	batch_slots:    u32, // instance slots of the batches drawn, after the instances
 
@@ -101,12 +101,13 @@ Pass :: struct {
 	glass_material_layers: bool,
 	glass_layers: int,          // the layers of glass it draws
 	blend:   bool,       // the view runs the Blend stage of extensions
+	depth_copied: bool, // the first blend testing against a sampled attachment copied it
 	blended: bool,       // a pass of it drew in reactive (Blend stage, additive forward blends): TAA reads the coverage drawn
 	composed: bool,      // this view wrote Composition in a translucent pass
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
 	glass_layer: int, // the near face of a rear Blend pass
 	wet_blend: bool, // effects may draw between an open medium and the scene
-	media_fields: Media_Fields, // offered in Gbuffer and consumed by the media of this view
+	media_fields: Media_Fields, // offered in Mask and consumed by the media of this view
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
 	distortion_drawn: bool, // and that of some side of this frame
 	glass_layered: bool, // the layers of glass were drawn before the Lit stage, which runs on each side of them
@@ -117,6 +118,9 @@ Pass :: struct {
 	gi:    rhi.Texture, // the light of the probe volume at each point of contact.comp, or what a custom pass writes as Gi
 	gathered: bool, // gi holds the light of the probe volume (pass_contact)
 	shown: rhi.Texture, // the image so far: the Display or the Taa a pass last wrote, which the Output stage finishes
+	post_source:  Render_Resource,
+	post_values:  [2]Vec4,
+	post_finish: rhi.Pipeline, // the last Post and the display transform in one draw
 	nested:       [NESTED_VIEW_CAPACITY]Nested_View,
 	nested_count: int,
 	cost:         rhi.Buffer, // the count of a request the view adds to (cost.odin); 0: none
@@ -150,9 +154,7 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, or_dummy(r, s.instance_buffer))
 	bind_scene_geometry(p)
 	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, or_dummy(r, s.material_buffer))
-	rhi.cmd_bind_texture(cmd, SLOT_SURFACE, texture_or_dummy(r, p.t.surface))
 	rhi.cmd_bind_texture(cmd, SLOT_VIEWS, p.t.views if p.t.views != 0 else r.dummy_views)
-	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, p.t.layers if p.t.layers != 0 else r.dummy_layers)
 	rhi.cmd_bind_texture(cmd, SLOT_REST, p.t.rest if p.t.rest != 0 else r.dummy_rest)
 	// Without an atmosphere no pass reads the aerial perspective: any volume stands for it.
 	rhi.cmd_bind_texture(cmd, SLOT_AERIAL, p.t.aerial if p.t.aerial != 0 else r.dummy_volume)
@@ -219,7 +221,6 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.occluded_instances = stats.occluded_instances
 		r.stats.probes_traced = stats.probes_traced
 		r.stats.probe_rays_traced, r.stats.probe_hits_lit = stats.probe_rays[0], stats.probe_rays[1]
-		r.stats.resolved_pixels, r.stats.resolve_helpers, r.stats.resolve_quads_again = stats.resolved[0], stats.resolved[1], stats.resolved[2]
 		r.stats.light_lists = stats.lists
 		r.stats.shadow = stats.views_shadow
 		r.stats.shadow_rows = stats.shadow_rows
@@ -232,50 +233,18 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 	r.stats.gpu_ms = total
 }
 
-// Whether the passes after the G-buffer light layers (their constant
-// MIRAI_GBUFFER_NO_LAYERS off): those of the layers target, or a thin diffuse
-// transmission the reflectance target holds.
-@(private)
-pass_lets_through :: proc "contextless" (p: ^Pass) -> bool {return .Layers in p.gbuffer || .Transmission in p.gbuffer}
-
-@(private)
-pass_coat_only :: proc "contextless" (p: ^Pass) -> bool {
-	return p.nested_count == 0 && .Layers in p.gbuffer && .Beyond_Coat not_in p.gbuffer
-}
-
-@(private)
-Gbuffer_Layout :: enum u8 {Plain, Reflectance, Layers, Compact}
-
-@(private)
-gbuffer_layout :: proc "contextless" (p: ^Pass, sparse := false) -> Gbuffer_Layout {
-	if .Layers in p.gbuffer && !sparse {return .Compact if layers_format(p.gbuffer) == .R32_Uint else .Layers}
-	return .Reflectance if .Reflectance in p.gbuffer else .Plain
-}
-
-// The targets of the G-buffer a view draws to: the reflectance and the
-// layers only while a surface in sight needs them, then the instance ids
-// while the shaders ask for them.
-@(private)
-gbuffer_targets :: proc(p: ^Pass, sparse := false) -> (targets: [8]rhi.Texture, count: int) {
-	t := p.t
-	targets = {t.albedo, t.normal, t.emission, t.motion, t.linear_depth, t.surface, t.layers, 0}
-	count = 7 if .Layers in p.gbuffer && !sparse else 6 if .Reflectance in p.gbuffer else 5
-	if p.r.frame_layout.instance_ids {targets[count] = t.instance; count += 1}
-	return
-}
-
 // The raster of the visibility target of a round into depth, a draw of each
 // raster bin, indexed by the triangles the round listed of its clusters
 // (raster_round_record); a view with a clip plane draws nothing behind it.
 // ids, depth: what the pass does first with the visibility target and depth.
 @(private)
-visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_target: rhi.Texture, keep_depth, clip: bool) {
+visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_target: rhi.Texture, clip: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	names := [abi.RASTER_ROUNDS]string{0 = "visibility", 1 = "visibility late"}
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = names[round] if names[round] != "" else "visibility of what found no room", area = {t.width, t.height}}
 	pass.colors[0] = {texture = t.visibility, load = ids, store = .Store}
-	pass.depth = {texture = depth_target, load = depth, store = .Store if keep_depth else .Dont_Care, clear = 0}
+	pass.depth = {texture = depth_target, load = depth, store = .Store, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
@@ -291,65 +260,8 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 	rhi.cmd_end_render_pass(cmd)
 }
 
-// The G-buffer from the visibility target, in one pass: the depth of the
-// Surface program of each pixel, then the resolve of each program the cull
-// saw a cluster of, which runs where that depth is its own. A nested view
-// resolves its own pixels over those of its view.
-#assert(POINTS_PROGRAM_CAPACITY < 65534, "the 16-bit program depth holds a step for each program and one for none")
-@(private)
-resolve_pass :: proc(p: ^Pass, nested: bool) {
-	r, cmd, t := p.r, p.cmd, p.t
-	cull_stats_fold(r, cmd, nested)
-	render_zone(r, "material resolve")
-	s := &r.scene
-	// A nested view, whose depth is not kept, shows its programs everywhere.
-	details, detailed := program_details(r, cmd)
-	detailed &&= !nested && s.programmed_rows > 0
-	sparse := resolve_sparse(p, nested)
-	targets, count := gbuffer_targets(p, sparse)
-	pass := rhi.Render_Pass_Desc{color_count = count, name = "nested view resolve" if nested else "resolve", area = {t.width, t.height}}
-	for target, i in targets[:count] {
-		pass.colors[i] = {texture = target, load = .Load if nested else .Clear, store = .Store}
-	}
-	pass.depth = {texture = t.program_depth, load = .Clear, store = .Dont_Care, clear = 0}
-	rhi.cmd_begin_render_pass(cmd, &pass)
-	if p.draw {
-		id := resolve_id(p, nested)
-		classify := [Gbuffer_Layout]Pipeline_Id{
-			.Plain = .Program_Depth_Plain, .Reflectance = .Program_Depth,
-			.Layers = .Program_Depth_Layers, .Compact = .Program_Depth_Compact,
-		}
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[classify[gbuffer_layout(p, sparse)]])
-		Classify :: struct {detailed, pad0, pad1, pad2: u32}
-		params := Classify{detailed = 1 if detailed else 0}
-		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, details if details != 0 else r.dummy_buffer)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.depth if detailed else r.dummy_texture)
-		rhi.cmd_draw(cmd, 3)
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-		// A nested view counts with its cull, apart.
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.scratch_buffer if nested else r.stats_buffer, atomic = true)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.program_draws)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.visible_moved)
-		// The decals of the view, which a nested view does not show.
-		decals := p.decals && !nested
-		textures, drawn := decal_textures(p)
-		for texture, target in textures {
-			rhi.cmd_bind_texture(cmd, SLOT_PASS5 + u32(target), texture if decals && target in drawn && texture != 0 else r.dummy_texture)
-		}
-		if sparse {rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.layers)}
-		textures_feedback_bind(r, cmd)
-		resolve_programs_draw(p, id, decals, sparse)
-	}
-	rhi.cmd_end_render_pass(cmd)
-}
-
 // Where the vertex hook moved each pixel from where it rests (rest.comp),
-// after the resolve of the view, while a batch gives the hook values.
+// while a batch gives the hook values.
 @(private)
 rest_pass :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -358,71 +270,10 @@ rest_pass :: proc(p: ^Pass) {
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Rest])
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, r.scene.visible_buffer)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.rest)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, r.scene.visible_moved)
+	if r.scene.visible_moved != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS4, r.scene.visible_moved)}
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-}
-
-// A storage image has only one writer in the pass. If a Surface program
-// can write layers too, all draws use the layer attachment.
-@(private)
-resolve_sparse :: proc "contextless" (p: ^Pass, nested: bool) -> bool {
-	return .Layers in p.gbuffer && !nested && .Program_Layers not_in p.gbuffer
-}
-
-// The stage of the Surface programs of this view. When the rows alone
-// can write layers the programs write only through the reflectance target.
-@(private)
-resolve_id :: proc "contextless" (p: ^Pass, nested: bool) -> Pipeline_Id {
-	ids := [2][Gbuffer_Layout]Pipeline_Id{
-		{.Plain = .Resolve_Plain, .Reflectance = .Resolve,
-		 .Layers = .Resolve_Layers, .Compact = .Resolve_Compact},
-		{.Plain = .Resolve_Nested_Plain, .Reflectance = .Resolve_Nested,
-		 .Layers = .Resolve_Nested_Layers, .Compact = .Resolve_Nested_Compact},
-	}
-	return ids[1 if nested else 0][gbuffer_layout(p, resolve_sparse(p, nested))]
-}
-
-// Where the pipeline of the resolve of stage id is kept, with what the decals
-// of the view left applied: the stage the resolve of each Surface program is
-// made from, which it falls back to.
-@(private)
-resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipeline {
-	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-	return pipeline_of(r, id, applied, lacking = applied)
-}
-
-// The resolve of the materials without a program, then that of each Surface
-// program of the scene, with the stage of the program, or with that of
-// `target` while the shaders in use have none. The draw of a program has an
-// instance only when the cull of the view saw a cluster of it (cull_bins.comp).
-// Off its feedback turn a program takes the pipeline without the recording,
-// once it is made (textures_feedback_turn). decals: it applies what the
-// decals of the view left (decal_buffer.slang), once its pipelines are made.
-@(private)
-resolve_programs_draw :: proc(p: ^Pass, id: Pipeline_Id, decals, sparse: bool) {
-	r, cmd := p.r, p.cmd
-	s := &r.scene
-	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-	optional := rhi.Shader_Constants{}
-	if !textures_feedback_turn(r, 0) {optional += {VIS_RESOLVE_FRAG_QUIET}}
-	if sparse && pass_coat_only(p) && .Surface_Maps not_in p.gbuffer {
-		optional += {VIS_RESOLVE_FRAG_BASE}
-	}
-	rows := pipeline_of(r, .Resolve_Sparse if sparse else id, applied + optional, optional, applied)
-	rhi.cmd_bind_pipeline(cmd, rows^)
-	rhi.cmd_draw_indirect(cmd, s.program_draws, 0, 1, size_of(Gpu_Program_Draw))
-	if s.active_opaque_count == 0 {return}
-	target := resolve_target(r, id, decals)
-	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = {VIS_RESOLVE_FRAG_QUIET}, lacking = applied)
-	for program in renderer_programs(r) {
-		// Only programs actually referenced by live opaque/masked instances or batches have pixels there.
-		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
-		selected := target if textures_feedback_turn(r, program.id) else quiet
-		rhi.cmd_bind_pipeline(cmd, program_spared(r, target, selected, program.id))
-		rhi.cmd_draw_indirect(cmd, s.program_draws, u64(program.id) * size_of(Gpu_Program_Draw), 1, size_of(Gpu_Program_Draw))
-	}
 }
 
 // Editor selection mask: the highlighted instances alone, in full detail
@@ -701,7 +552,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     defer {
         r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
         r.blend_reads_depth=false
-        r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.blend_reads_opaque=false
+        r.main_pipeline=0;r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
         r.media_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
@@ -843,13 +695,9 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     recorded_ok=recorded_ok && font_record(r,cmd,slot) && ground_table_record(r,cmd)
     base.profile_end(zone)
     zone=render_zone_begin(r,"scene tables")
-    recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)
-    if recorded_ok {
-        if switched && .Layers not_in (gbuffer_needs(s,nil)+r.gbuffer_asked) {
-            for view in views_all(r) {release_layer_targets(r, &view.targets)}
-        }
-        if r.scene.programs_arrived {programs_ask(r)}
-    }
+    trace:=!frame.ui_only && frame_rays_needed(r,frame)
+    recorded_ok=recorded_ok && upload_scene(r,cmd,frame,trace) && viewmodels_place(r,cmd,frame)
+    if recorded_ok && r.scene.programs_arrived {programs_ask(r)}
     base.profile_end(zone)
     zone=render_zone_begin(r,"decals and air")
     recorded_ok=recorded_ok && decals_order(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
@@ -871,7 +719,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     if recorded_ok && !frame.ui_only {
         zone=render_zone_begin(r,"extensions")
         // The constants of the frame without a view: what extensions write in this stage, the vertex programs read.
-        geometry:=Pass{r=r,cmd=cmd,slot=slot,constants=frame_constants(r,{time={r.time,r.previous_time,r.delta_time,0},resolution={f32(r.window_width),f32(r.window_height)}})}
+        geometry:=Pass{r=r,cmd=cmd,slot=slot,constants=frame_constants(r,{time={r.time,r.previous_time,r.delta_time,0},resolution={f32(r.window_width),f32(r.window_height)},cut=frame_cut(&r.settings)})}
         stage_run(&geometry,.Geometry)
         base.profile_end(zone)
         zone=render_zone_begin(r,"programs")
@@ -879,7 +727,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         base.profile_end(zone)
         zone=render_zone_begin(r,"ray structures")
         eyes:[VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY+2]Vec3
-        recorded_ok=recorded_ok && deformables_record(r,cmd,frame_eyes(frame,&eyes))
+        recorded_ok=recorded_ok && deformables_record(r,cmd,frame_eyes(frame,&eyes),trace)
         base.profile_end(zone)
     }
     // The views drawn into a texture come first: those of the window may show
@@ -1028,7 +876,7 @@ histories_rescale :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	}
 }
 
-// One view of the frame, from its G-buffer to its image in t.ldr. frame: what
+// One view of the frame, from visibility to its image in t.ldr. frame: what
 // is drawn over the image of a view of the window.
 @(private)
 record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Frame_View,frame:Frame_Desc,slot:int,ui_written:^int,first:bool,index:=0) -> bool {
@@ -1063,7 +911,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
     begun:=view_begin(&p)
     base.profile_end(zone)
     if !begun {return false}
-    failed:=false
+    failed,normal_ready:=false,false
     stages:=STAGE_ZONES
     for index in plan.order[:plan.order_count] {
         pass:=&plan.passes[index]
@@ -1072,6 +920,15 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         if pass.stage!=.Custom {uses_check_begin(&p)}
         switch pass.stage {
         case .Custom:
+            if !normal_ready && p.export_normal {
+                for use in pass.uses[:pass.use_count] {
+                    if use.resource==.Normal {
+                        visibility_shade(&p,.Normal_Flags)
+                        normal_ready=true
+                        break
+                    }
+                }
+            }
             if !failed && (!pass.late || generate) && !custom_pass_record(&p,pass) {
                 if !pass.temporal {view_camera_cut(state);return false}
                 failed,shown=true,false
@@ -1087,13 +944,15 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
                     }
                 }
             }
-        case .Geometry:    ok=pass_gbuffer(&p)
+        case .Geometry:    ok=pass_visibility(&p)
         case .Nested:      ok=pass_nested(&p)
         case .Direct:      ok=pass_direct(&p)
         case .World:       ok=pass_world_lighting(&p)
         case .Indirect:    ok=pass_indirect(&p)
-        case .Composite:   pass_composite(&p)
-        case .Lit:         if r.node_count>0 && !view_inspected(p.inspection) {lit_run(&p)}
+        case .Composite:
+            pass_composite(&p)
+            normal_ready=true
+        case .Lit:         ok=lit_run(&p)
         case .Transparency: ok=pass_transparent(&p)
         case .Resolve:     pass_taa(&p)
         case .Output:      ok=pass_output(&p,frame,ui_written,!generate)
@@ -1175,6 +1034,12 @@ media_visibility :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	}
 }
 
+@(private)
+frame_cut :: proc "contextless" (settings: ^Settings) -> Vec4 {
+	return {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0,
+	        wind_distance(settings), settings.deformation_distance}
+}
+
 // The constants of the view and what it decides for all its passes.
 @(private)
 view_begin :: proc(p: ^Pass) -> bool {
@@ -1230,7 +1095,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		light_grid = light_grid, light_cells = light_cells,
 		dynamic_lights = dynamic_lights_of(r),
 		instance_count = u32(len(s.instances)),
-		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, settings.wind_distance, 0},
+		cut = frame_cut(settings),
 		batches = {s.batch.slots, s.batch.groups.first, u32(len(s.batch.drawn)), u32(len(s.batch.traced))},
 		debug_view = DEBUG_VIEW_EXTENSION if p.inspection.mode == .None && p.inspection.record != nil else u32(p.inspection.mode),
 		indirect = s.indirect,
@@ -1241,7 +1106,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if !p.view.has_previous {p.view.prev_resolution = f.resolution}
 	share := target_share(t)
 	f.screen = {share.x, share.y, p.view.prev_resolution.x, p.view.prev_resolution.y}
-	frame_view_constants(&f, camera, view, shift * proj, proj, forward, f32(t.height))
+	t.depth_projection = shift * proj
+	frame_view_constants(&f, camera, view, t.depth_projection, proj, forward, f32(t.height))
 	// The levels of detail follow the pixels of the targets as made, not what this frame draws of them.
 	f.detail_footprint.xy *= f32(t.height) / f32(max(t.full_height, 1))
 	// The detail is that of the views of the window, also those of a frame that captures it.
@@ -1274,6 +1140,17 @@ view_begin :: proc(p: ^Pass) -> bool {
 	}
 	p.draw_overlays = p.draw && transparency && s.overlay_count > 0
 	p.blend = transparency && stage_asked(r, .Blend)
+	nested := .Nested in p.plan.stages && nested_requested(r)
+	if !nested && t.depth_copy != 0 {
+		shared_target_release(r, t.depth_copy)
+		t.depth_copy = 0
+	}
+	if p.draw_forward || p.draw_glass || p.blend && r.blend_reads_opaque {
+		if !aux_depth(p) {return false}
+	} else if !nested && t.aux_depth != 0 {
+		shared_target_release(r, t.aux_depth)
+		t.aux_depth = 0
+	}
 	p.wet_blend &&= p.draw_glass && r.blend_reads_depth && f.media.counts.x != 0 &&
 	                (p.glass_refracts || p.glass_medium != 0)
 	t.glass_wet ||= p.wet_blend
@@ -1306,29 +1183,21 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.use_gi && p.plan.gi_given {f.flags |= FRAME_FLAG_GI_GIVEN}
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
-	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
-	p.gbuffer = gbuffer_needs(s, &f)
-	if p.inspection.mode != .None || !settings.subsurface {p.gbuffer -= {.Subsurface}}
-	p.scattered = false
-	if stage_asked(r, .Gbuffer) {p.gbuffer += r.gbuffer_asked}
-	// The Mask stage can add cameras after the parent has written its layers.
-	// Its children may need all four words of that same attachment.
-	if layers_format(p.gbuffer) == .R32_Uint && .Nested in p.plan.stages && nested_requested(r) &&
-	   .Wide in gbuffer_needs(s, nil) {p.gbuffer += {.Wide}}
-	if .Reflectance in p.gbuffer && !ensure_surface_target(r, t) {return false}
-	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
-	if .Subsurface in p.gbuffer && !subsurface_targets(r, t) {return false}
-	p.decals = (p.draw && .Decals in p.gbuffer || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
-	p.decal_emission = p.decals && (p.draw && .Decal_Emission in p.gbuffer || r.decal_emission_asked)
-	p.shade = .Direct in p.plan.stages && !p.plan.gi_given && .Subsurface not_in p.gbuffer &&
-	          !view_inspected(p.inspection) && .Direct not_in p.plan.custom_uses && .Direct not_in r.node_uses
-	if !transient_targets(p) {return false}
-	if r.frame_layout.instance_ids && !ensure_instance_target(r, t) {return false}
-	if s.batch.hooked && !ensure_rest_target(r, t) {return false}
-	if .Reflectance in p.gbuffer {f.flags |= FRAME_FLAG_REFLECTANCE}
-	if s.batch.hooked {f.flags |= FRAME_FLAG_SWAY}
+	visibility_plan(p)
+	if p.motion {
+		if !target(r, nil, &t.motion, t.full_width, t.full_height, .RG16_Float, HISTORY_USAGE, "motion", shared = true) {return false}
+		f.flags |= FRAME_FLAG_MOTION
+	} else if t.motion != 0 {
+		shared_target_release(r, t.motion)
+		t.motion = 0
+	}
+	p.surface_needs = view_surface_needs(p, &f)
+	p.decals = (p.draw && .Decals in p.surface_needs || stage_asked(r, .Decal)) && renderer_feature(r, .Decals)
+	p.decal_emission = p.decals && (p.draw && .Decal_Emission in p.surface_needs || r.decal_emission_asked)
+	if !opaque_targets_prepare(p) || !transient_targets(p) {return false}
+	if t.rest != 0 {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
-	f.vertex_programs = batch_programs_ready(r, resolve_target(r, resolve_id(p, false), p.decals))
+	f.vertex_programs = batch_programs_ready(r)
 	if p.use_probes {ddgi_frame_constants(r, &f)}
 	frame_occluders(&f, &r.frame_occluders)
 	p.constants = rhi.frame_alloc(d, u64(r.frame_layout.size), 256)
@@ -1428,7 +1297,7 @@ cull_bins_dispatch :: proc(r: ^Renderer, cmd: ^rhi.Command_List, phase: u32) {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.cull_state_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.listed_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, s.visible_buffer)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.visible_moved)
+	if s.visible_moved != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.visible_moved)}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.raster_entries)
 	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, bins_dispatch)) + u64(phase) * size_of([3]u32))
@@ -1493,7 +1362,7 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 	rhi.cmd_dispatch(cmd, 1)
 	margin := raster_margin(rhi.device_info(r.device).subpixel_bits)
-	Vertices_Params :: struct {round, last, vertex_capacity, triangle_capacity: u32, margin: f32, slot: u32, pad: [2]u32}
+	Vertices_Params :: struct {round, last, vertex_capacity, triangle_capacity: u32, margin: f32, slot, moved_offset, moved_words: u32}
 	// The stage of the engine, which leaves out the entries of the slots of
 	// programs, then, while the function vertex of programs moves batches,
 	// the stage of each of those programs over the entries of its slot that
@@ -1513,11 +1382,12 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 			// maps grew them to: what finds no room is drawn by the round after, over
 			// the depth of those before.
 			params := Vertices_Params{round = round, last = u32(last), margin = margin, slot = slot}
+			params.moved_offset, params.moved_words = s.cull_capacity[.Visible] * abi.MOVED_CLUSTER_WORDS, MOVED_POSITION_WORDS
 			params.vertex_capacity = min(s.raster_share[0], s.cull_capacity[.Raster_Vertices])
 			params.triangle_capacity = min(s.raster_share[1], s.cull_capacity[.Raster_Triangles])
 			rhi.cmd_bind_pipeline(cmd, pipeline)
 			set_params(cmd, &params)
-			rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.visible_moved)
+			if s.visible_moved != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.visible_moved)}
 		}
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats, atomic = true) // raster_vertices.comp only counts into it
@@ -1582,7 +1452,6 @@ cull_bind :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats: rhi.Bu
 	// The cluster pass asks for pages and stamps their slots.
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, or_dummy(r, s.pages.request_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(r, s.pages.stamp_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, s.program_draws)
 }
 
 // The passes of a phase of the cull: before phase 0, by batch, which lists
@@ -1632,26 +1501,17 @@ cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glas
 	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
 }
 
-// Culling and the G-buffer. Phase 0 rasters into the visibility target what
-// last frame's depth pyramid says is visible; the pyramid of this frame then
-// rescues occlusion-rejected instances and clusters that are visible after
-// all (phase 1), so the result is exact with no popping. The material of each
-// pixel then runs once (resolve_pass). The pyramid is built before any nested
-// view is drawn: it holds the depths of the view alone.
+// Phase 0 uses last frame's pyramid. Phase 1 retests its rejects against
+// this view's depth before nested cameras replace any visible triangles.
 @(private)
-pass_gbuffer :: proc(p: ^Pass) -> bool {
+pass_visibility :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	threads := p.instance_count + p.batch_slots
 	occlusion := threads > 0
-	// The classify of the resolve reads the depth where a program has a detail.
-	_, detailed := program_details(r, cmd)
-	keep_depth := occlusion || p.decals || p.draw_glass || p.draw_overlays || p.blend ||
-	              stage_asked(r, .Gbuffer) || .Depth in r.node_uses || .Depth in p.plan.custom_uses ||
-	              .Nested in p.plan.stages && nested_requested(r) || detailed && s.programmed_rows > 0
 	clip := p.camera.clip_plane != {}
 	glass_groups := [4]u32{groups(t.width, 8), groups(t.height, 8), groups((t.width + 1) / 2, 8), groups((t.height + 1) / 2, 8)} if p.draw_glass else {}
-	p.pyramid_previous = t.hiz_valid
+	p.pyramid_previous = t.hiz_valid && !t.hiz_partial
 	if r.probe.instance > 0 {r.probe.eye = p.camera.position}
 	// The batches the GPU fills draw what the Instances stage of this view writes alone.
 	if len(s.batch.counts) > 0 && s.index_buffer != 0 {
@@ -1669,7 +1529,7 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	rhi.cmd_timestamp(cmd, "visible triangles")
 	if p.draw {raster_round_record(r, cmd, 0, false, r.stats_buffer, cost = p.cost)}
 	rhi.cmd_timestamp(cmd, "visibility")
-	visibility_pass(p, 0, .Clear, .Clear, t.depth, keep_depth, clip)
+	visibility_pass(p, 0, .Clear, .Clear, t.depth, clip)
 	if occlusion && p.draw {
 		rhi.cmd_timestamp(cmd, "occlusion")
 		build_depth_pyramid(p, t.hiz[p.current])
@@ -1689,17 +1549,20 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 		rhi.cmd_timestamp(cmd, "visible triangles late")
 		raster_round_record(r, cmd, 1, false, r.stats_buffer, cost = p.cost)
 		rhi.cmd_timestamp(cmd, "visibility late")
-		visibility_pass(p, 1, .Load, .Load, t.depth, keep_depth, clip)
+		visibility_pass(p, 1, .Load, .Load, t.depth, clip)
 		// What found no room in the lists of the rounds of both phases.
 		rhi.cmd_timestamp(cmd, "visibility rest")
 		for round in u32(2) ..< abi.RASTER_ROUNDS {
 			raster_round_record(r, cmd, round, round == abi.RASTER_ROUNDS - 1, r.stats_buffer, cost = p.cost)
-			visibility_pass(p, round, .Load, .Load, t.depth, keep_depth, clip)
+			visibility_pass(p, round, .Load, .Load, t.depth, clip)
 		}
-		// The pyramid the next frame tests against holds what both phases drew:
-		// what phase 1 rescued hides what is behind it from the next phase 0.
-		rhi.cmd_timestamp(cmd, "depth pyramid")
-		build_depth_pyramid(p, t.hiz[p.current])
+		// For culling alone the early pyramid is conservative. A late occluder
+		// can only make the next frame try more candidates, never hide one.
+		t.hiz_partial = !sun_maps_needed(r) && .Hiz not_in (p.plan.custom_uses + r.node_uses)
+		if !t.hiz_partial {
+			rhi.cmd_timestamp(cmd, "depth pyramid")
+			build_depth_pyramid(p, t.hiz[p.current])
+		}
 		t.hiz_valid, p.pyramid = true, true
 	} else {
 		t.hiz_valid = false
@@ -1710,15 +1573,20 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 		zone := render_zone_begin(r, "shadow maps")
 		p.maps = shadow_atlas_pass(p)
 		base.profile_end(zone)
+		if !p.maps && p.draw && sun_maps_needed(r) && p.camera.projection != .Orthographic {
+			if r.error == "" {set_error(r, "missing sun shadow atlas for a perspective view")}
+			return false
+		}
 	}
 	if p.cost != 0 && p.draw {cost_pixels(p)}
 	if p.decals {pass_decals(p)}
-	rhi.cmd_timestamp(cmd, "resolve")
-	resolve_pass(p, false)
+	cull_stats_fold(r, cmd, false)
 	rest_pass(p)
-	if p.first && stage_asked(r, .Simulate) {stage_run(p, .Simulate)}
+	if p.first && stage_asked(r, .Simulate) {
+		if stage_reads(r, .Simulate, .Normal) {visibility_shade(p, .Normal_Roughness)}
+		stage_run(p, .Simulate)
+	}
 	if p.first {dynamic_lights_grid(p)}
-	if stage_asked(r, .Gbuffer) {stage_run(p, .Gbuffer)}
 
 	if !p.texture && s.highlighted > 0 && ensure_highlight_targets(r, t) {
 		rhi.cmd_timestamp(cmd, "highlight")
@@ -1727,13 +1595,13 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	return true
 }
 
-// The masks extensions draw in the Mask stage and the G-buffers of the nested
+// The masks extensions draw in the Mask stage and the visibility of the nested
 // views they add.
 @(private)
 pass_nested :: proc(p: ^Pass) -> bool {
 	if !stage_asked(p.r, .Mask) {return true}
 	stage_run(p, .Mask)
-	return nested_targets(p) && nested_views_record(p)
+	return nested_views_record(p)
 }
 
 // What the view sees of the world through a nested view: its frustum carried
@@ -1746,39 +1614,36 @@ nested_frustum :: proc(frustum: [6]Vec4, nested: ^Nested_View) -> (carried: [6]V
 	return
 }
 
-// The reflectance and the layers targets the nested views need besides
-// those of the view, known once the Mask stage added them. A view whose
-// G-buffer was drawn without its reflectance target gets it, with what its
-// own pixels reflect, and its constants say from then on that the G-buffer
-// keeps it: every pass that reads it comes after.
+// The same scratch attachment serves the nested cameras, then the blends
+// that sample the depth against which the hardware tests their fragments.
 @(private)
-nested_targets :: proc(p: ^Pass) -> bool {
-	r, cmd, t := p.r, p.cmd, p.t
-	if p.nested_count == 0 || .Layers in p.gbuffer {return true}
-	original := p.gbuffer
-	f: Gpu_Frame
-	for &nested in p.nested[:p.nested_count] {
-		f.frustum = nested_frustum(p.frame.frustum, &nested)
-		f.layers = nested.layers & LAYERS_ALL if nested.layers & LAYERS_ALL != 0 else LAYERS_ALL
-		p.gbuffer += gbuffer_needs(&r.scene, &f) - {.Subsurface}
-	}
-	if .Layers in p.gbuffer && !ensure_layers_target(p) {return false}
-	if .Reflectance not_in p.gbuffer || .Reflectance in original {return true}
-	if !ensure_surface_target(r, t) {return false}
-	rhi.cmd_timestamp(cmd, "nested view reflectance")
-	fill := rhi.Render_Pass_Desc{color_count = 1, name = "reflectance of the view", area = {t.width, t.height}}
-	fill.colors[0] = {texture = t.surface, load = .Dont_Care, store = .Store}
-	rhi.cmd_begin_render_pass(cmd, &fill)
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Nested_Reflectance])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
-	rhi.cmd_draw(cmd, 3)
-	rhi.cmd_end_render_pass(cmd)
-	p.frame.flags |= FRAME_FLAG_REFLECTANCE
-	(^Gpu_Frame)(p.constants.ptr).flags = p.frame.flags
+aux_depth :: proc(p: ^Pass) -> bool {
+	t := p.t
+	return target(p.r, nil, &t.aux_depth, t.full_width, t.full_height, .D32_Float,
+	              {.Depth_Target, .Sampled, .Transfer_Dst}, "secondary depth", shared = true)
+}
+
+// The opening itself stays in the hardware depth buffer of the view.
+// Shading sees through it to the nested surface instead.
+@(private)
+opaque_copy :: proc(p: ^Pass, index: u32) -> bool {
+	t, cmd := p.t, p.cmd
+	if !target(p.r, nil, &t.depth_copy, t.full_width, t.full_height, .R32_Float,
+	           {.Storage, .Sampled}, "nested scene depth", shared = true) {return false}
+	rhi.cmd_bind_pipeline(cmd, p.r.pipelines[.Opaque_Copy])
+	Params :: struct {width, height, index, pad: u32}
+	params := Params{t.width, t.height, index, 0}
+	set_params(cmd, &params)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.aux_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.views)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.depth_copy)
+	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
+	t.opaque_depth = t.depth_copy
 	return true
 }
 
-// The G-buffers of the nested views an extension added in the Mask stage.
+// The visible triangles of the nested views an extension added in the Mask stage.
 // Each one is drawn from its own camera into the targets of the view, with a
 // depth buffer that lets through the pixels its mask gave it and no other.
 @(private)
@@ -1787,7 +1652,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	d := r.device
 	s := &r.scene
-	if !target(r, nil, &t.nested_depth, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "nested view depth", shared = true) {return false}
+	if !aux_depth(p) {return false}
 	rhi.cmd_timestamp(cmd, "nested views")
 	for &nested, at in p.nested[:p.nested_count] {
 		index := u32(at + 1)
@@ -1822,12 +1687,25 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		f.layers = nested.layers & LAYERS_ALL if nested.layers & LAYERS_ALL != 0 else LAYERS_ALL
 		// A mirror or a portal shows the body its view hides.
 		f.own = 0
+		p.surface_needs += view_surface_needs(p, &f) & {.Layers, .Transmission, .Contact_Layers, .Subsurface}
+		if .Subsurface in p.surface_needs && !subsurface_targets(r, t) {return false}
 		constants := rhi.frame_alloc(d, u64(r.frame_layout.size), 256)
 		if constants.ptr == nil {set_error(r, "nested view constants: %s", rhi.device_error(d)); return false}
 		mem.copy(constants.ptr, p.constants.ptr, r.frame_layout.size)
 		mem.copy(constants.ptr, &f, size_of(Gpu_Frame))
 		frame_exposure_copy(p, constants)
 		rhi.cmd_bind_transient(cmd, SLOT_FRAME, constants)
+
+		// Keep each camera's list and vertex stream until its shading dispatches.
+		p.nested_constants[at] = constants
+		visible, moved := s.visible_buffer, s.visible_moved
+		if p.draw {
+			lists := &r.visibility_shading.nested[at]
+			if !visibility_buffer(r, &lists.visible, rhi.buffer_size(d, visible), "nested clusters") {return false}
+			if moved != 0 && !visibility_buffer(r, &lists.moved, rhi.buffer_size(d, moved), "nested vertices") {return false}
+			s.visible_buffer, s.visible_moved = lists.visible, lists.moved if moved != 0 else 0
+		}
+		defer {s.visible_buffer, s.visible_moved = visible, moved}
 
 		// What the nested camera sees, without the pyramid of the view: its depths are of another camera.
 		if !cull_reset(r, cmd, p.instance_count) {return false}
@@ -1837,7 +1715,9 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 
 		// Its pixels alone pass the depth test of its draws: the farthest depth where the mask named it, the nearest elsewhere.
 		prime := rhi.Render_Pass_Desc{name = "nested view pixels", area = {t.width, t.height}}
-		prime.depth = {texture = t.nested_depth, load = .Clear, store = .Store, clear = 1}
+		prime.depth = {texture = t.aux_depth, load = .Clear, store = .Store, clear = 1}
+		prime.color_count = 1
+		prime.colors[0] = {texture = t.visibility, load = .Load, store = .Store}
 		rhi.cmd_begin_render_pass(cmd, &prime)
 		Prime_Params :: struct {index, pad0, pad1, pad2: u32}
 		prime_params := Prime_Params{index = index}
@@ -1851,35 +1731,21 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		rhi.cmd_draw(cmd, 3)
 		rhi.cmd_end_render_pass(cmd)
 
-		// Its visibility target holds its own pixels alone, which it resolves over those of the view.
-		visibility_pass(p, 0, .Clear, .Load, t.nested_depth, p.draw, true)
+		visibility_pass(p, 0, .Load, .Load, t.aux_depth, true)
 		// It has one phase: the rounds after it take what found no room in its lists.
 		if p.draw {
 			for round in u32(1) ..< abi.RASTER_ROUNDS - 1 {
 				last := round == abi.RASTER_ROUNDS - 2
 				raster_round_record(r, cmd, round, last, r.scratch_buffer)
-				visibility_pass(p, round, .Load, .Load, t.nested_depth, !last, true)
+				visibility_pass(p, round, .Load, .Load, t.aux_depth, true)
 			}
 		}
-		resolve_pass(p, true)
+		cull_stats_fold(r, cmd, true)
+		if !opaque_copy(p, index) {return false}
 	}
 	bind_scene_table(p)
 	return true
 }
-
-// The tiles of the direct light a view that draws maps takes after
-// direct_maps.comp (abi.DIRECT_TILES_REGIONS).
-DIRECT_TILE           :: abi.DIRECT_TILE
-DIRECT_SPREAD_RUN     :: abi.DIRECT_SPREAD_RUN
-DIRECT_TILES_SAMPLES  :: abi.DIRECT_TILES_SAMPLES
-DIRECT_TILES_RAYS     :: abi.DIRECT_TILES_RAYS
-DIRECT_TILES_SPREAD   :: abi.DIRECT_TILES_SPREAD
-DIRECT_TILES_SIMPLE   :: abi.DIRECT_TILES_SIMPLE
-DIRECT_TILES_LAYERED  :: abi.DIRECT_TILES_LAYERED
-DIRECT_TILES_COAT     :: abi.DIRECT_TILES_COAT
-DIRECT_TILES_HEADER   :: abi.DIRECT_TILES_HEADER
-DIRECT_TILE_LIMIT     :: 65535
-DIRECT_TILES_REGIONS  :: abi.DIRECT_TILES_REGIONS
 
 // Shadow rays at a hit of a ray of the probe volume: what it gathers is
 // blurred over many rays and probes.
@@ -1893,234 +1759,145 @@ direct_light_rays :: proc "contextless" (samples: u32, half: bool) -> u32 {
 	return min((n + 8) / 9 if half else n, 4)
 }
 
-// The sun levels list the tiles that need samples. Hardware traces each
-// sample inline. Software first gathers likely blockers per 2x2 points.
-// The filter reconstructs light at each pixel from the sampled points.
+// The views share the same posed vertices and ray structures. Include custom
+// pipelines and inspection before omitting the build for the whole frame.
+@(private)
+frame_rays_needed :: proc(r: ^Renderer, frame: Frame_Desc) -> bool {
+	if .Ray_Scene in r.node_uses {return true}
+	stages: bit_set[Render_Stage]
+	window := false
+	for &view in frame.views {
+		if view.disabled {continue}
+		window ||= view.texture == 0
+		_, plan := view_plan(r, view.pipeline, view.texture == 0)
+		if view_rays_needed(r, plan, view.camera.projection, view.inspection) {return true}
+		stages += plan.stages
+	}
+	if !window && (!frame.offscreen || len(frame.views) == 0) {
+		_, plan := view_plan(r, 0, true)
+		if view_rays_needed(r, plan, frame.camera.projection, frame.inspection) {return true}
+		stages += plan.stages
+	}
+	if .World in stages && (r.settings.gi_enabled || ground_bake_next(r) != nil) {return true}
+	if .Indirect in stages && r.settings.gi_enabled && r.settings.contact_occlusion && r.settings.detail_rays {return true}
+	if .Transparency in stages {
+		if r.scene.overlay_count > 0 {return true}
+		for entry in r.scene.translucent {if translucent_in_layers(entry) {return true}}
+	}
+	return false
+}
+
+@(private)
+view_rays_needed :: proc(r: ^Renderer, plan: ^Render_Plan, projection: Projection, inspection: View_Inspection) -> bool {
+	if .Direct in plan.stages && direct_rays_needed(r, projection) {return true}
+	if .Ray_Scene in plan.custom_uses {return true}
+	if inspection.record != nil {
+		for i in 0 ..< min(inspection.use_count, len(inspection.uses)) {
+			if inspection.uses[i].resource == .Ray_Scene {return true}
+		}
+	}
+	return false
+}
+
+@(private)
+direct_points_needed :: proc(p: ^Pass) -> bool {
+	return direct_rays_needed(p.r, p.camera.projection, p)
+}
+
+// Ray structures are shared and prepared before view culling. Once a view
+// is known, only its transmitting receivers need detail rays through leaves.
+@(private)
+direct_rays_needed :: proc(r: ^Renderer, projection: Projection, p: ^Pass = nil) -> bool {
+	if direct_local_points_needed(r, p) {return true}
+	if !sun_maps_needed(r) {return false}
+	if projection == .Orthographic || nested_requested(r) {return true}
+	if !r.settings.detail_rays {return false}
+	if p != nil {return .Transmission in p.surface_needs}
+	return .Transmission in surface_needs(&r.scene, nil)
+}
+
+@(private)
+sun_maps_needed :: proc(r: ^Renderer) -> bool {
+	return r.scene.sun.enabled && r.settings.sun_shadows && !r.scene.sun.shadowless
+}
+
+// Shadowless local lights come from the grid. The first tree holds only
+// shadow casters. A light hook can supply its own even in an empty scene.
+@(private)
+direct_local_points_needed :: proc(r: ^Renderer, p: ^Pass = nil) -> bool {
+	if r.frame_layout.light_hooks {return true}
+	nodes := r.scene.light_tree[:]
+	if len(nodes) == 0 || !light_node_holds(nodes[0]) {return false}
+	if p == nil || nested_requested(r) || p.nested_count != 0 {return true}
+	// Target allocation precedes p.frame. The eye-relative projection is
+	// already final and encloses the view even if media tighten the far plane.
+	planes := frustum_from_eye(p.unjittered, p.camera.position)
+	return shadowed_lights_reach(nodes, transmute(mm.Frustum)planes)
+}
+
 @(private)
 pass_direct :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
-	s := &r.scene
-	settings := &r.settings
-	scale := u32(2) if settings.direct_half_resolution else 1
-	if !ensure_direct_targets(r, cmd, t, scale) {return false}
+	t.direct_scale = transient_scale(r)
 	light_grid_record(r, cmd)
 	if lights_listed(p.frame) {light_grid_stats_record(r, cmd)}
+	p.direct_points = direct_points_needed(p)
+	if p.direct_points {pass_direct_points(p)}
+	return true
+}
+
+@(private)
+pass_direct_points :: proc(p: ^Pass) {
+	r, cmd, t := p.r, p.cmd, p.t
+	s, settings, scale := &r.scene, &r.settings, t.direct_scale
 	// traced: thin surfaces that let light through take the sun by the rays of
 	// their points, which take what they cross, also where the maps hold it.
-	Params :: struct {every, samples: u32, sun_radius: f32, scale, hard, skip_rays, rays, contact: u32, traced, pad4, pad5, pad6: u32}
+	Params :: struct {samples: u32, sun_radius: f32, scale, rays, traced, geometry, pad0, pad1: u32}
 	params := Params{
-		every       = 1 if r.direct_every else 0,
-		scale       = scale,
-		samples     = clamp(settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
-		rays        = direct_light_rays(settings.direct_samples, settings.direct_half_resolution),
-		sun_radius  = settings.sun_radius,
-		hard        = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
-		skip_rays   = 1 if r.hardware_rt else 0,
-		contact     = 1 if settings.contact_shadows else 0,
-		traced      = 1 if settings.detail_rays else 0,
+		samples    = clamp(settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
+		sun_radius = settings.sun_radius,
+		scale      = scale,
+		rays       = direct_light_rays(settings.direct_samples, settings.direct_half_resolution),
+		traced     = u32(settings.detail_rays),
+		geometry   = u32(visibility_ids_valid(p)),
+	}
+	receivers :: proc(p: ^Pass, params: ^Params) {
+		cmd, t := p.cmd, p.t
+		set_params(cmd, params)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.visibility)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(p.r, p.r.scene.visible_buffer))
 	}
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
 	grid := or_dummy(r, s.light_grid_buffer)
-	maps := p.maps
-	atlas := t.shadow_atlas.depth if maps else r.dummy_texture
-	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_SAMPLES_COMP_UNLAYERED}
-	#assert(DIRECT_SAMPLES_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
-	tiles := t.direct_tiles
-	tiles_across := [2]u32{groups(points.x, DIRECT_TILE), groups(points.y, DIRECT_TILE)}
-	// Indirect X must fit the portable workgroup limit.
-	classify := pass_lets_through(p) && lights_listed(p.frame) && !r.direct_every &&
-	            direct_tile_count(t.width, t.height) <= DIRECT_TILE_LIMIT
-	p.coat_tiles = classify && .Coat_Only in p.gbuffer && !pass_coat_only(p)
-	if maps || classify {
-		rhi.cmd_timestamp(cmd, "direct tiles")
-		header := [DIRECT_TILES_HEADER]u32{
-			DIRECT_TILES_SAMPLES + 1 = 1, DIRECT_TILES_SAMPLES + 2 = 1,
-			DIRECT_TILES_RAYS + 1 = 1, DIRECT_TILES_RAYS + 2 = 1,
-			DIRECT_TILES_SPREAD + 1 = DIRECT_SPREAD_RUN, DIRECT_TILES_SPREAD + 2 = 1,
-			DIRECT_TILES_SIMPLE + 1 = 1, DIRECT_TILES_SIMPLE + 2 = 1,
-			DIRECT_TILES_LAYERED + 1 = 1, DIRECT_TILES_LAYERED + 2 = 1,
-			DIRECT_TILES_COAT + 1 = 1, DIRECT_TILES_COAT + 2 = 1,
-		}
-		if !upload_transient(r, cmd, header[:], tiles) {return false}
-	}
-	if maps {
-		region := u64(tiles_across.x * tiles_across.y) * size_of(u32)
-		run := u32(DIRECT_SPREAD_RUN / DIRECT_TILE)
-		if !r.hardware_rt {
-			rays := u64(groups(tiles_across.x, 2) * groups(tiles_across.y, 2)) * size_of(u32)
-			rhi.cmd_fill_buffer(cmd, tiles, DIRECT_TILES_HEADER * size_of(u32), rays, 0)
-		}
-		rhi.cmd_fill_buffer(cmd, tiles, DIRECT_TILES_HEADER * size_of(u32) + region, u64(groups(tiles_across.x, run) * groups(tiles_across.y, run)) * size_of(u32), 0)
-		rhi.cmd_timestamp(cmd, "direct maps")
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Maps])
-		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_points)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_depth)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_sun_points)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.direct_samples)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
-		rhi.cmd_dispatch(cmd, tiles_across.x, tiles_across.y)
-	}
+	unlayered := rhi.Shader_Constants{} if .Transmission in p.surface_needs else {DIRECT_SAMPLES_COMP_UNLAYERED}
 	// A thread for each square of 2x2 points, and a group of the samples for
 	// each 4x4 of them (direct_group_pixel), a tile. HWRT skips direct_rays.
 	squares := (points.x + 1) / 2
 	if !r.hardware_rt {
 		rhi.cmd_timestamp(cmd, "direct rays")
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Rays])
-		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		receivers(p, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_blockers)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
-		if maps {
-			rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_RAYS * size_of(u32))
-		} else {
-			rhi.cmd_dispatch(cmd, groups(squares, 8), groups((points.y + 1) / 2, 8))
-		}
+		rhi.cmd_dispatch(cmd, groups(squares, 8), groups((points.y + 1) / 2, 8))
 	}
 	rhi.cmd_timestamp(cmd, "direct samples")
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Samples, unlayered, {DIRECT_SAMPLES_COMP_UNLAYERED})^)
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	receivers(p, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_samples)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
 	if !r.hardware_rt {rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, t.direct_blockers)}
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, grid)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_sun)
-	if maps {
-		rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_SAMPLES * size_of(u32))
-	} else {
-		rhi.cmd_dispatch(cmd, groups(squares, 4), groups(points.y, 8))
-	}
+	rhi.cmd_dispatch(cmd, groups(squares, 4), groups(points.y, 8))
 	// What the window of the pattern gives each point (single pass, no copy-back).
 	rhi.cmd_timestamp(cmd, "direct points")
-	Window :: struct {scale, samples, traced, pad1: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Points])
-	window := Window{scale = scale, samples = params.rays, traced = params.traced}
-	set_params(cmd, &window)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, tiles)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.direct_depth)
+	receivers(p, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct_samples)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_sun)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.direct_points)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_sun_points)
-	if maps {
-		rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_SAMPLES * size_of(u32))
-	} else {
-		rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
-	}
-	rhi.cmd_timestamp(cmd, "direct spread")
-	Spread :: struct {axis, scale, samples, even: u32}
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Spread])
-	for axis in u32(0) ..< 2 {
-		spread := Spread{axis = axis, scale = scale, samples = params.rays, even = 1 if maps else 0}
-		set_params(cmd, &spread)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_spread)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.direct_points)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct_sun_points)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.direct_depth)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS5, tiles)
-		// A group for each run along the axis of each block of
-		// DIRECT_SPREAD_RUN points a side.
-		if maps {
-			rhi.cmd_dispatch_indirect(cmd, tiles, DIRECT_TILES_SPREAD * size_of(u32))
-		} else {
-			rhi.cmd_dispatch(cmd, groups(points.x, DIRECT_SPREAD_RUN), DIRECT_SPREAD_RUN, groups(points.y, DIRECT_SPREAD_RUN))
-		}
-	}
-	// The class of each tile of pixels (direct_classify.comp), for the batches of the pixels.
-	if classify {
-		rhi.cmd_timestamp(cmd, "direct classify")
-		Classify :: struct {tiles: [2]u32, coat, pad: u32}
-		classes := Classify{
-			tiles = {groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE)},
-			coat = u32(p.coat_tiles),
-		}
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Direct_Classify])
-		set_params(cmd, &classes)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, tiles)
-		rhi.cmd_dispatch(cmd, classes.tiles.x, classes.tiles.y)
-	}
-	p.classified = classify
-	if !p.shade {pass_direct_pixels(p)}
-	return true
-}
-
-@(private)
-pass_direct_pixels :: proc(p: ^Pass) {
-	r, cmd, t := p.r, p.cmd, p.t
-	s, settings := &r.scene, &r.settings
-	classify, tiles := p.classified, t.direct_tiles
-	atlas := t.shadow_atlas.depth if p.maps else r.dummy_texture
-	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_FILTER_COMP_UNLAYERED}
-	rhi.cmd_timestamp(cmd, "shade" if p.shade else "direct pixels")
-	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED})
-	if p.shade && p.gathered && compact_lights(&p.frame, len(s.lights), &s.light_grid) {
-		filter += {DIRECT_FILTER_COMP_COMPACT}
-	}
-	// A nested view can see lights outside the main frustum.
-	if p.nested_count == 0 && !shadowed_lights_reach(s.light_tree[:], transmute(mm.Frustum)p.frame.frustum) {
-		filter += {DIRECT_FILTER_COMP_NO_LOCAL}
-	}
-	Filter :: struct {scale, hard, contact, gathered, batch: u32, pad: [3]u32}
-	pixels := Filter{
-		scale = t.direct_scale, hard = clamp(settings.light_budget, 1, LIGHT_CUT_MAX),
-		contact = u32(settings.contact_shadows), gathered = u32(p.gathered),
-	}
-	lists := light_grid_lists(r)
-	offsets := [3]u32{DIRECT_TILES_SIMPLE, DIRECT_TILES_LAYERED, DIRECT_TILES_COAT}
-	batches := 3 if p.coat_tiles else 2 if classify else 1
-	for offset in offsets[:batches] {
-		constants := filter
-		simple := classify && offset == DIRECT_TILES_SIMPLE
-		if simple {constants += {DIRECT_FILTER_COMP_UNLAYERED}}
-		coat := offset == DIRECT_TILES_COAT || !simple && pass_coat_only(p)
-		if coat {constants += {DIRECT_FILTER_COMP_COAT}}
-		// Shade has no scatter target. Only the split filter specializes this constant.
-		if !p.shade && (simple || coat || .Subsurface not_in p.gbuffer) {
-			constants += {DIRECT_FILTER_COMP_UNSCATTERED}
-		}
-		pixels.batch = offset if classify else 0
-		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Shade if p.shade else .Direct_Filter, constants, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_COMPACT, DIRECT_FILTER_COMP_COAT})^)
-		set_params(cmd, &pixels)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.display if p.shade else t.direct)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct_sun_points)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.direct_marks)
-		if p.shade {
-			rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.emission)
-			rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, p.gi)
-			rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.contact_back if p.gathered && pass_lets_through(p) else r.dummy_texture)
-		} else {
-			rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if .Subsurface in p.gbuffer else r.dummy_texture)
-		}
-		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.direct_points)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS8, atlas)
-		rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, lists)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS9, tiles)
-		if classify {
-			rhi.cmd_dispatch_indirect(cmd, tiles, u64(offset) * size_of(u32))
-		} else {
-			rhi.cmd_dispatch(cmd, groups(t.width, DIRECT_TILE), groups(t.height, DIRECT_TILE))
-		}
-	}
-	p.scattered = .Subsurface in p.gbuffer
+	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 }
 
 // Updates over PROBE_WARM_BUDGET probes that gather the light of a world shown
@@ -2165,25 +1942,23 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 	return true
 }
 
-// The light around each pixel beside the probe volume, which the composition
-// reads at each pixel: its contact occlusion. Without it (Settings.contact_occlusion)
-// each pixel takes the light of the volume as it is.
+// A raster extension clears the triangle ID unless it has a separate instance target.
+// Nested views reuse the visible cluster list.
+@(private)
+visibility_ids_valid :: proc(p: ^Pass) -> bool {
+	return p.draw && p.nested_count == 0
+}
+
 @(private)
 pass_indirect :: proc(p: ^Pass) -> bool {
 	if !p.use_gi {
 		p.gi = p.r.dummy_texture
 		return true
 	}
-	if !p.r.settings.contact_occlusion {return true}
 	return pass_contact(p)
 }
 
-// The light of the probe volume at each point of the direct light by its
-// contact occlusion (contact.comp), which the composition takes to the pixels
-// in p.gi. It reads the probes as the atlases hold them, with the place of the
-// cascades they were updated for (ddgi_frame_constants), which before the
-// update of the frame are those of the frame before.
-// Rays of each point.
+// Sample the probes at the lighting rate with the cascade origins of the held atlas.
 CONTACT_RAYS :: abi.CONTACT_RAYS
 @(private)
 pass_contact :: proc(p: ^Pass) -> bool {
@@ -2192,7 +1967,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	scale := transient_scale(r)
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
-	through := pass_lets_through(p)
+	layers := .Contact_Layers in p.surface_needs
 	held := p.use_probes && r.ddgi.valid
 	if held {
 		constants := rhi.frame_alloc(r.device, u64(r.frame_layout.size), 256)
@@ -2205,58 +1980,57 @@ pass_contact :: proc(p: ^Pass) -> bool {
 		frame_exposure_copy(p, constants)
 		rhi.cmd_bind_transient(cmd, SLOT_FRAME, constants)
 	}
-	Params :: struct {scale, pad0, pad1, pad2: u32}
-	params := Params{scale = scale}
-	rhi.cmd_timestamp(cmd, "contact")
-	constants := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
-	if !through {constants += {CONTACT_COMP_UNLAYERED}}
-	if pass_coat_only(p) {constants += {CONTACT_COMP_COAT}}
-	// Without its rays a point sees less, so the screen search waits for its
-	// own pipeline: a stand-in with rays would cost what they do meanwhile.
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, constants, {CONTACT_COMP_UNLAYERED, CONTACT_COMP_COAT})^)
+	Params :: struct {scale, layers, transmission, geometry: u32}
+	params := Params{scale = scale, layers = u32(layers), transmission = u32(.Transmission in p.surface_needs),
+	                 geometry = u32(visibility_ids_valid(p))}
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.visibility)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, or_dummy(r, r.scene.visible_buffer))
 	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+	occluded := r.settings.contact_occlusion
+	gather := rhi.Shader_Constants{} if occluded else {CONTACT_COMP_GATHER_ONLY}
+	// Only the layers may use the general pipeline during specialization.
+	if occluded {
+		contact := rhi.Shader_Constants{}
+		if !r.settings.detail_rays {
+			contact += {CONTACT_AO_COMP_SCREEN}
+			gather += {CONTACT_COMP_SCREEN}
+			if r.settings.direct_samples <= 7 {
+				contact += {CONTACT_AO_COMP_COARSE}
+				gather += {CONTACT_COMP_COARSE}
+			}
+		}
+		if .Transmission not_in p.surface_needs {contact += {CONTACT_AO_COMP_UNLAYERED}}
+		rhi.cmd_timestamp(cmd, "contact")
+		rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Ao, contact, {CONTACT_AO_COMP_UNLAYERED})^)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_raw)
+		rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
+	}
+	rhi.cmd_timestamp(cmd, "gather")
+	if !layers {gather += {CONTACT_COMP_UNLAYERED}}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, gather, {CONTACT_COMP_UNLAYERED})^)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if through else r.dummy_back)
-	rhi.cmd_dispatch(cmd, groups(points.x, CONTACT_GROUP), groups(points.y, CONTACT_GROUP))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if layers else r.dummy_back)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_raw if occluded else r.dummy_rest)
+	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 	if held {rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)}
 	p.gi, p.gathered = t.contact, true
 	return true
 }
 
-// The points across a group of contact.comp.
-CONTACT_GROUP :: 16
-
 // The lit image of the opaque scene, in t.display, where the mode
 // of inspection of the view replaces it.
 @(private)
 pass_composite :: proc(p: ^Pass) {
-	r, cmd, t := p.r, p.cmd, p.t
-	if p.shade {
-		pass_direct_pixels(p)
-		p.shown = t.display
-		return
-	}
-	rhi.cmd_timestamp(cmd, "composite")
-	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if .Subsurface in p.gbuffer else {COMPOSITE_COMP_UNSCATTERED})
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
-	Params :: struct {gathered, scattered, scale, pad: u32}
-	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered), scale = max(t.contact_scale, 1)}
-	set_params(cmd, &params)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.emission)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.direct)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, p.gi)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if .Subsurface in p.gbuffer else r.dummy_texture)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.motion)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.display)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.contact_back if p.gathered && pass_lets_through(p) else r.dummy_texture)
-	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-	if .Subsurface in p.gbuffer {pass_subsurface(p)}
+	t := p.t
+	visibility_shade(p)
+	if .Subsurface in p.surface_needs {pass_subsurface(p)}
 	p.shown = t.display
+	if .Lit not_in p.plan.stages {inspect_opaque(p)}
+}
+
+@(private)
+inspect_opaque :: proc(p: ^Pass) {
 	debug_views_pass(p)
 	if p.inspection.record != nil {stage_inspect(p)}
 }
@@ -2266,12 +2040,34 @@ pass_composite :: proc(p: ^Pass) {
 // nearest one as Blend does: behind it here, before the glass reads what it
 // has behind, and in front of it over the lit glass (pass_transparent).
 @(private)
-lit_run :: proc(p: ^Pass) {
-	if p.draw_glass && stage_asked(p.r, .Lit) {
+lit_run :: proc(p: ^Pass) -> bool {
+	if .Depth in p.r.lit_writes {
+		// Only changed main-camera depths can replace the signed depth of an opening.
+		if p.nested_count > 0 {rhi.cmd_copy_texture(p.cmd, p.t.depth, p.t.aux_depth)}
+		stage_run(p, .Lit, opaque = true)
+		if p.nested_count > 0 && !opaque_copy(p, 0) {return false}
+	}
+	inspect_opaque(p)
+	if view_inspected(p.inspection) || !stage_asked(p.r, .Lit) {return true}
+	if p.draw_glass {
 		glass_layers(p)
 		p.glass_layered = p.draw_glass
 	}
 	if p.glass_layered {side_run(p, .Lit, .Behind)} else {stage_run(p, .Lit)}
+	return true
+}
+
+// Blends only test depth. A single copy suffices for every draw that also
+// samples the attachment, and a registered node may never start a draw.
+@(private)
+blend_depth :: proc(p: ^Pass, sampled: rhi.Texture) -> rhi.Texture {
+	t := p.t
+	if sampled != t.depth {return t.depth}
+	if !p.depth_copied {
+		rhi.cmd_copy_texture(p.cmd, t.depth, t.aux_depth)
+		p.depth_copied = true
+	}
+	return t.aux_depth
 }
 
 // What is drawn over the lit opaque scene: overlays, glass and the Blend
@@ -2323,11 +2119,17 @@ temporal_inputs :: proc(p: ^Pass) {
 	uses := p.plan.resolve_inputs
 	if p.draw_glass && p.glass_refracts && (.Depth in uses || .Motion in uses) {
 		rhi.cmd_timestamp(cmd, "temporal sheet")
-		pass := rhi.Render_Pass_Desc{color_count = 1, name = "temporal sheet", area = {t.width, t.height}}
-		pass.colors[0] = {texture = t.motion, load = .Load, store = .Store}
+		// The sheet replaces hardware Z. Post and readback still need the opaque
+		// surface behind it. Blends have finished with their read-only copy.
+		if t.opaque_depth == t.depth {t.opaque_depth = blend_depth(p, t.depth)}
+		pass := rhi.Render_Pass_Desc{name = "temporal sheet", area = {t.width, t.height}}
+		if p.motion {
+			pass.color_count = 1
+			pass.colors[0] = {texture = t.motion, load = .Load, store = .Store}
+		}
 		pass.depth = {texture = t.depth, load = .Load, store = .Store}
 		rhi.cmd_begin_render_pass(cmd, &pass)
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Temporal_Sheet])
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Temporal_Sheet if p.motion else .Temporal_Sheet_Still])
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass[0].depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.composition)
 		rhi.cmd_draw(cmd, 3)
@@ -2368,8 +2170,8 @@ pass_taa :: proc(p: ^Pass, spatial := false) {
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Taa])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.motion)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, texture_or_dummy(r, t.motion))
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 	output := taa_output(t, p.current)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, r.dummy_texture if spatial else t.taa[p.previous])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, output)
@@ -2420,13 +2222,17 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 	ldr_pass.colors[0] = {texture = t.ldr, load = .Dont_Care, store = .Store}
 	rhi.cmd_begin_render_pass(cmd, &ldr_pass)
 	// One premultiplied editor coat sample per drawable pixel after TAA.
-	tonemap := Tonemap_Params{outline = {1 if outline else 0, glow, points.x, points.y}, bounds = highlight_bounds}
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Tonemap])
+	tonemap := Tonemap_Params{post = p.post_values, outline = {1 if outline else 0, glow, points.x, points.y}, bounds = highlight_bounds}
+	rhi.cmd_bind_pipeline(cmd, p.post_finish if p.post_finish != 0 else r.pipelines[.Tonemap])
 	set_params(cmd, &tonemap)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, coat)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, p.view.exposure)
+	if p.post_finish != 0 {
+		texture, _ := extension_texture_held(p, p.post_source)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS4, texture_or_dummy(r, texture))
+	}
 	rhi.cmd_draw(cmd, 3)
 	// The UI goes in the pass of the tonemap, unless effects of the stack come between them.
 	open := true
@@ -2467,7 +2273,7 @@ pass_output :: proc(p: ^Pass, frame: Frame_Desc, ui_written: ^int, overlays := t
 		set_params(cmd, &wide)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, coat)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.opaque_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, p.view.exposure)
 		rhi.cmd_draw(cmd, 3)
 		rhi.cmd_end_render_pass(cmd)
@@ -2570,7 +2376,7 @@ update_stats :: proc(r: ^Renderer) {
 		// The rays the probes traced, and the sun and the lights of its cut at each hit they lit.
 		rays += u64(s.probe_rays_traced) + u64(s.probe_hits_lit) * u64(1 + min(s.lights, PROBE_LIGHT_BUDGET))
 		// The contact occlusion: CONTACT_RAYS short rays of each point.
-		rays += points(t, t.contact_scale) * CONTACT_RAYS
+		if r.settings.contact_occlusion && r.settings.detail_rays {rays += points(t, t.contact_scale) * CONTACT_RAYS}
 	}
 	s.rays_per_frame = rays
 }

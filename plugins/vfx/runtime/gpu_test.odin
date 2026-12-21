@@ -734,6 +734,7 @@ mesh_particles_of_a_blending_material_cover_by_their_alpha :: proc(t: ^testing.T
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, f.sync.pool.meshes, false)
+	testing.expect(t, r.targets.normal == 0, "blended meshes without surface reads need no normal attachment")
 	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
 	cover := pixel(pixels, w, project(r, camera, {-1.2, 0, 0.5}))
@@ -741,6 +742,61 @@ mesh_particles_of_a_blending_material_cover_by_their_alpha :: proc(t: ^testing.T
 	wall := pixel(pixels, w, project(r, camera, {0, 1.5, 0}))
 	testing.expectf(t, cover[0] > wall[0] + 80 && cover[0] > cover[1] + 60, "the cube of full alpha %v must show its red over the wall %v", cover, wall)
 	testing.expectf(t, abs(clear[0] - wall[0]) < 12 && abs(clear[1] - wall[1]) < 12, "the cube of no alpha %v must leave the wall %v as it is", clear, wall)
+}
+
+// An opaque mesh particle takes the light of the lamps without shadows, and of
+// those of particles, that the same mesh of the scene takes beside it: where
+// its cell lists them, and where they are more than a list holds and each that
+// reaches it comes from their tree (lights_each of light_lists.slang). The mesh
+// of the scene takes groups of a crowd there, which stand for lamps in one
+// place as they are and for lamps apart with an error.
+@(test)
+opaque_mesh_particles_take_the_light_a_mesh_of_the_scene_takes :: proc(t: ^testing.T) {
+	Case :: struct {name: string, lamps, flying: int, walked, apart: bool, error: f32}
+	CROWD :: 160
+	for c in ([]Case{
+		{"a few lamps", 12, 0, false, true, 0.01},
+		{"lights of particles", 0, 2, false, true, 0.01},
+		{"a crowd of lamps in two places", CROWD, 0, true, false, 0.01},
+		{"a crowd of lamps", CROWD, 0, true, true, 0.06},
+		{"a crowd and lights of particles", CROWD, 2, true, true, 0.06},
+	}) {
+		f, initialized := gpu_fixture(t, 128, 64, taa = false, gi = false)
+		if !initialized {return}
+		r := &f.renderer
+		gpu.scene_set_environment(r, {}, {sky = {0.001, 0.001, 0.001}})
+		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({1, 0, 0}, {1, 1, 1}), tint = {0.6, 0.6, 0.6}}}, true)
+		// The same lamps on both sides of the plane between the two.
+		for i in 0 ..< c.lamps {
+			row, side := i / 2, f32(1) if i % 2 == 0 else -1
+			at := [3]f32{side * (0.2 + 0.2 * f32(row % 10)), -0.9 + 0.25 * f32(row / 10), 1.6 + 0.1 * f32(row % 3)} if c.apart else {side * 1.1, 0.2, 1.7}
+			testing.expect(t, gpu.scene_light_update(r, u32(i), {position = at, color = {1, 0.8, 0.6}, intensity = 24 / f32(c.lamps), range = 6, radius = 0.02, indirect = 1, scattering = 1, shadowless = true}))
+		}
+		emitters := make([dynamic]Emitter_Desc, context.temp_allocator)
+		cube := test_emitter(1, {-1, 0, 0})
+		cube.info.render, cube.info.lifetime, cube.info.size, cube.info.facing = .Mesh, {100, 100}, {1, 1}, .Emitter
+		cube.info.colors, cube.info.intensity, cube.info.lit = {{0.6, 0.6, 0.6, 1}, {0.6, 0.6, 0.6, 1}}, 1, true
+		if !testing.expect(t, mesh_choices(&cube, f.app.renderer, {f.cube}, {1})) {return}
+		cube.spawns = test_burst(1)
+		append(&emitters, cube)
+		for k in 0 ..< c.flying {append(&emitters, light_emitter(u64(k + 2), {f32(k * 2 - 1), 0.3, 1.8}, {}, 3, 5))}
+		for i in 0 ..< 10 {
+			testing.expect(t, frame_emitters(f, &f.sync, emitters[:], 1.0 / 60))
+			testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) / 60}), r.error)
+			for &e in emitters {e.spawns = {}}
+		}
+		lists := r.stats.light_lists
+		testing.expectf(t, (lists.walked > 0) == c.walked, "%s: cells with more lamps than a list holds: %v", c.name, lists)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		for y in ([]f32{-0.3, 0, 0.3}) {
+			for x in ([]f32{0.75, 1, 1.25}) {
+				particle, mesh := pixel(pixels, w, project(r, FRONT, {-x, y, 0.5})), pixel(pixels, w, project(r, FRONT, {x, y, 0.5}))
+				testing.expectf(t, mesh.x > 40, "%s light the mesh of the scene at %v, %v: %v", c.name, x, y, mesh)
+				for k in 0 ..< 3 {testing.expectf(t, abs(particle[k] - mesh[k]) <= c.error * mesh[k] + 1, "%s at %v, %v: the particle %v, the mesh of the scene %v", c.name, x, y, particle, mesh)}
+			}
+		}
+	}
 }
 
 // Two faces 1 across that meet in a ridge toward +z, one turned to -x and one
@@ -2642,7 +2698,7 @@ frames_of_one :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, 
 
 // Mesh particles of an additive material add its light over the lit scene
 // without hiding what is behind them; those of an opaque one go into the
-// G-buffer.
+// opaque pass.
 @(test)
 mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	f, initialized := gpu_fixture(t, 128, 64, taa = false)
@@ -2662,7 +2718,8 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	mesh_choices(&opaque, f.app.renderer, {f.cube}, {1})
 	emitters := [2]Emitter_Desc{added, opaque}
 	frames_of_one(t, f, emitters[:], 8, FRONT)
-	testing.expect(t, f.sync.pool.meshes && f.sync.pool.sprites, "the opaque mesh goes into the G-buffer and the additive one over it")
+	testing.expect(t, f.sync.pool.meshes && f.sync.pool.sprites, "the opaque and additive meshes both draw")
+	testing.expect(t, r.targets.normal == 0 && r.targets.motion == 0, "opaque particles leave the wall in visibility shading")
 	pixels, w, ok := capture_pixels(t, r)
 	if !ok {return}
 	glowing := pixel(pixels, w, project(r, FRONT, {-1.2, 0, 0.5}))
@@ -3060,7 +3117,7 @@ program_births_wait_for_their_emitter_to_emit :: proc(t: ^testing.T) {
 }
 
 // A Mesh particle takes the turn in the world and the scale along each axis
-// its program gives it, in place of the facing of its effect, in the G-buffer
+// its program gives it, in place of the facing of its effect, in the opaque pass
 // and blended over it (testdata/lay_across.slang).
 @(test)
 mesh_particles_take_the_turn_and_the_scale_of_their_program :: proc(t: ^testing.T) {
@@ -3714,7 +3771,7 @@ particle_reset_clears_live_particles_and_program_state :: proc(t: ^testing.T) {
 	}
 }
 
-// Mesh particles with blend == .Distort bypass the G-buffer and refract what is
+// Mesh particles with blend == .Distort bypass the opaque pass and refract what is
 // behind them in the Distort pass, both with a normal-mapped material and using
 // mesh surface normals when no normal map is bound.
 @(test)
@@ -3759,7 +3816,7 @@ mesh_particles_distort_what_is_behind :: proc(t: ^testing.T) {
 	lens.material = 1
 	mesh_choices(&lens, f.app.renderer, {f.cube}, {1})
 	mapped_edge, mapped_red := measure(t, f, {lens}, row, post_row)
-	testing.expect(t, !f.sync.pool.meshes && f.sync.pool.sprites, "distorting mesh particles stay out of the G-buffer")
+	testing.expect(t, !f.sync.pool.meshes && f.sync.pool.sprites, "distorting mesh particles stay out of the opaque pass")
 	testing.expectf(t, none_edge > 0 && none_edge - mapped_edge >= 4, "normal-mapped mesh shifts edge from %d to %d", none_edge, mapped_edge)
 	testing.expect_value(t, mapped_red, none_red)
 	// Without a normal map, a rotated cube uses its view-transverse geometric normal to distort.

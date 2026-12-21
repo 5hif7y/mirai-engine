@@ -84,14 +84,6 @@ Glass fragment_glass(Fragment f, float3 position) {
 }
 #endif
 
-// The parts of the light of a surface glass_light gives: the sun and the
-// emission (GLASS_LIGHT_SUN), the local lights and those of extensions
-// (GLASS_LIGHT_POINT), and the probe volume (GLASS_LIGHT_PROBES).
-#define GLASS_LIGHT_SUN 1u
-#define GLASS_LIGHT_POINT 2u
-#define GLASS_LIGHT_PROBES 4u
-#define GLASS_LIGHT_ALL 7u
-
 // The light of the probe volume the surface `s` sends to the viewer where it
 // covers, before its cover. A surface that shows less than `faint` of what is
 // around does not read the probes for its specular lobes; their share comes
@@ -108,36 +100,26 @@ float3 glass_indirect(Glass g, Shading s, float faint, float covered, bool exter
     return indirect_compose(s, light);
 }
 
-// Light the surface `s` (glass_shading) sends to the viewer by itself, where
-// it covers: those of `parts` of its direct light, the probe volume for the
-// indirect part (glass_indirect, with `faint`) and its emission.
-// front: a surface is lit on its front alone, as one that does not transmit is. A pass that knows no surface
-// of its glass transmits (glass_light.comp, MIRAI_GLASS_LIGHT_FRONT) compiles without the back: the same light,
-// in fewer registers.
-float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false, bool exterior = false, uint parts = GLASS_LIGHT_ALL) {
-    float covered = saturate(g.alpha);
-    if (!(covered > 0.0)) return float3(0.0);
-    uint which = ((parts & GLASS_LIGHT_SUN) != 0u ? LIGHTS_SUN : 0u) | ((parts & GLASS_LIGHT_POINT) != 0u ? LIGHTS_LOCAL | LIGHTS_EXTENSION : 0u);
-    float3 emission = (parts & GLASS_LIGHT_SUN) != 0u ? g.emission : float3(0.0);
-    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return emission * covered;
-#ifdef MIRAI_GLASS_MAPPED
-    // This pass lights only the front with the sun. The atlas always answers
-    // it. Keep the four-tap filter even without a compiled shadow ray.
-    float3 sun;
-    if (direct_sun(s, 1.0, true, sun)) emission += sun * sun_shadow_seen(s.position, s.normal, true);
-    return emission * covered;
-#else
-    float bias = view_bias(eye_distance(g.position));
-    float3 color = float3(0.0);
+// One traversal call site for the two sides of a thin material.
+float3 glass_direct(Shading s, uint light_budget, uint which, bool front) {
+    float bias = view_bias(eye_distance(s.position));
     uint sides = shading_transmits(s) && !front ? 2u : 1u;
-    // One direct_lighting call site in the loop so Slang does not inline it twice.
+    float3 color = 0.0;
     [loop]
     for (uint side = 0u; side < sides; side++) {
         color += direct_lighting(side == 0u ? s : shading_back(s), bias, light_budget, side == 0u ? which : (which | LIGHTS_THROUGH));
     }
-    if ((parts & GLASS_LIGHT_PROBES) != 0u) color += glass_indirect(g, s, faint, covered, exterior);
-    return (color + emission) * covered;
-#endif
+    return color;
+}
+
+// Forward overflow lights the whole surface.
+float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
+    float covered = saturate(g.alpha);
+    if (!(covered > 0.0)) return float3(0.0);
+    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
+    float3 color = glass_direct(s, light_budget, LIGHTS_SUN | LIGHTS_LOCAL | LIGHTS_EXTENSION, false);
+    color += glass_indirect(g, s, faint, covered, false);
+    return (color + g.emission) * covered;
 }
 
 // What a solid with a scatter color sends towards the eye from `path` of it

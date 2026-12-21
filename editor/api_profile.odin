@@ -29,11 +29,19 @@ PROFILE_NOTE_BYTES :: 256
 PROFILE_LOAD_TOP :: 8     // slowest assets and loop functions of each load in profile.load
 PROFILE_SUMMARY_TOP :: 8  // default top zones and GPU passes in profile.capture / profile.summary
 PROFILE_SUMMARY_ALLOC_CAP :: 5 // default cap on allocation_sources in profile.summary
+// The frames advance runs until the probe volume stops gathering light. A world
+// shown anew takes up to 1024 at the least budget of a preset
+// (gpu.GI_WARM_UPDATES); one whose lights move never stops.
+PROFILE_GI_MAX :: 1200
+PROFILE_GI_STEADY :: 240 // of those, past the warm-up
+PROFILE_GI_QUIET :: 4    // in a row without work: the GPU says what it traced some frames late
+PROFILE_LEAD :: 60       // drawn before seconds, so that what builds up over frames follows the jump of the clock
 
 Api_Profile_Capture_Params :: struct {
     frames:int `mirai:"optional,min=1,max=3600,label=Frames to record"`,
-    advance:bool `mirai:"optional,label=Run the frames inside the call and answer with the summary; first it waits until nothing they draw is being made, and runs frames until they stop getting faster, unless those that ran just before already did, since a GPU that idled starts at a lower clock. false records the frames the loop runs next (of a window or engine.step or editor.input or play.step) and answers at once: profile.summary answers once they ran"`,
+    advance:bool `mirai:"optional,label=Run the frames inside the call and answer with the summary; first it waits until nothing they draw is being made, and runs frames until they stop getting faster, unless those that ran just before already did, since a GPU that idled starts at a lower clock, and until the indirect light gathered. false records the frames the loop runs next (of a window or engine.step or editor.input or play.step) and answers at once: profile.summary answers once they ran"`,
     dt:f32 `mirai:"optional,min=0.0001,max=0.25,unit=s,label=Of each frame a manual editor runs"`,
+    seconds:f64 `mirai:"optional,min=-1,max=1e9,unit=s,label=With advance: the clock of the window when the recorded frames start, which water and fog and lights that animate draw by, set once the frames settled; below 0 it goes on. Captures from the same seconds with the same dt and frames draw the same animation. A game that plays goes by its ticks"`,
     label:[32]u8 `mirai:"optional,text,label=Name to tell the capture by"`,
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes in the summary"`,
     wait:int `mirai:"optional,min=0,max=900,unit=s,label=With advance: how long to queue for a compilation or another measurement that runs and for what the frames draw to be made (the pending of engine.status); past it the call fails"`,
@@ -212,6 +220,7 @@ Api_Profile_Summary :: struct {
     command_buffers:int `mirai:"optional,label=The most command buffers a frame submitted whose passes came back; included when details is true"`,
     traffic:Api_Profile_Traffic `mirai:"optional,label=Analytic: the bytes the passes of the views of the last frame read and write by what they declare, each resource used once whole at the size and format the view holds it; leaves out the scene, the targets a stage keeps to itself, caches and compression; included when details is true"`,
     workers:Api_Profile_Workers `mirai:"optional"`,
+    gpu_clock:workspace.Gpu_Clock `mirai:"optional,label=Of a capture with advance: the clock of the GPU in MHz right after its last frame and its performance state (0 the fastest), where nvidia-smi says them. Captures at other clocks differ in time by the clock"`,
     gpu_memory:Api_Gpu_Memory `mirai:"label=GPU memory held, driver budget, and count of GPU-local resources spilled to system RAM"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
@@ -425,7 +434,7 @@ Api_Profile_Saved :: struct {
 
 @(private)
 profile_api_register :: proc(s:^Session,st:^Api_State) {
-    capture_default:=Api_Profile_Capture_Params{frames=120,advance=true,dt=HEADLESS_DT,top=PROFILE_SUMMARY_TOP,wait=PROFILE_WAIT,budget_ms=PROFILE_BUDGET_MS}
+    capture_default:=Api_Profile_Capture_Params{frames=120,advance=true,dt=HEADLESS_DT,seconds=-1,top=PROFILE_SUMMARY_TOP,wait=PROFILE_WAIT,budget_ms=PROFILE_BUDGET_MS}
     id_default:=Api_Profile_Id_Params{top=PROFILE_SUMMARY_TOP,budget_ms=PROFILE_BUDGET_MS}
     frames_default:=Api_Profile_Frames_Params{worst=5,first=-1,count=1,depth=3,min_ms=0.02}
     compare_default:=Api_Profile_Compare_Params{top=12}
@@ -465,9 +474,36 @@ api_profile_get :: proc(s:^Session,call:^api.Call,id:int) -> ^Profile_Capture {
     return c
 }
 
+// The frames that ran for the probe volume, and how many in a row found it quiet.
+Profile_Gi_Wait :: struct {frames,steady,quiet:int}
+
+// Whether one more frame runs, from what the renderer says after the last:
+// settling, it still gathers light (gpu.renderer_gi_settling); warming, that of
+// a world shown anew. It settled once quiet reaches PROFILE_GI_QUIET.
+profile_gi_next :: proc "contextless" (w:^Profile_Gi_Wait,settling,warming:bool) -> bool {
+    w.quiet=settling?0:w.quiet+1
+    if settling && !warming {w.steady+=1}
+    if w.quiet>=PROFILE_GI_QUIET || w.frames>=PROFILE_GI_MAX || w.steady>=PROFILE_GI_STEADY {return false}
+    w.frames+=1
+    return true
+}
+
+// Runs frames until the probe volume stops gathering light: how many, and whether it did.
+@(private)
+profile_gi_settle :: proc(s:^Session,dt:f32) -> (frames:int,settled:bool) {
+    r:=s.app.renderer
+    if r==nil {return 0,true}
+    w:Profile_Gi_Wait
+    for profile_gi_next(&w,renderer.renderer_gi_settling(r),r.gi_warm || r.gi_warm_spread>0) {
+        if api_frames(s,1,dt)==0 || s.quit {break}
+    }
+    return w.frames,w.quiet>=PROFILE_GI_QUIET
+}
+
 @(private)
 api_profile_capture :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Capture_Params)
+    if p.seconds>=0 && !p.advance {api.call_fail(call,api.INVALID_PARAMS,"seconds needs advance: without it the frames run in engine.step, which takes its own seconds");return}
     started:=time.tick_now()
     if !p.allow_limited {
         conditions:Profile_Conditions
@@ -518,9 +554,18 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
     warmup,settled:=0,true
     if p.advance && s.profiles.recording==0 {
         if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
+        // The light first: while it gathers, the frames cost more than those after.
+        gathered,quiet:=profile_gi_settle(s,p.dt)
+        if !quiet {append(&loaded,fmt.aprintf("The indirect light still gathered after %d frames, as where lights move: part of the time of ddgi is that work",gathered,allocator=call.allocator))}
         warmup,settled=profile_settle(s,p.dt)
+        warmup+=gathered
+        if p.seconds>=0 {
+            s.app.seconds=max(p.seconds-PROFILE_LEAD*f64(p.dt),0)
+            warmup+=api_frames(s,PROFILE_LEAD,p.dt)
+        }
         // What the frames of the warmup found being made.
         if ok,_:=api_view_wait(s,call,p.dt,started,wait);!ok {return}
+        if p.seconds>=0 {s.app.seconds=p.seconds}
     }
     c,error:=profile_begin(s,p.frames,base.text_get(p.label[:]),memory=p.memory,samples=p.samples,frame_only=p.frame_only)
     if c==nil {api.call_fail(call,api.SERVER_ERROR,error);return}
@@ -534,6 +579,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
     // The GPU times of the last frames come back in the frames after them.
     for late:=0;s.app.profiler.recording && late<host.PROFILE_GPU_LATE;late+=1 {api_frames(s,1,p.dt)}
     host.profile_stop(s.app)
+    if s.app.device!=nil {c.reading.clock,_=workspace.gpu_clock()}
     profile_collect(s)
     api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms,p.details,s.app,profile_ignored_names(&s.profiles))
 }
@@ -616,6 +662,7 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     out.comparable=r.losses=={}
     out.losses=profile_losses_out(r)
     out.notes=profile_summary_notes(r.notes)
+    out.gpu_clock=r.clock
     out.gpu_memory=api_gpu_memory(app)
     out.lost_zones=c.lost
     out.lost_passes=c.lost_passes

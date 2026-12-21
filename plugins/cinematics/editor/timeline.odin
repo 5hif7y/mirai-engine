@@ -24,20 +24,12 @@ NAMES :: 64 // entities the lists of the panel offer
 Cinematic_Editor :: struct {
     timeline:core.Entity,
     shot_view:bool, // the viewport looks through the shot at the head
-    viewing:bool,   // the view of the viewport is kept in kept
-    kept:editor.Orbit,
     target:core.Entity,
     camera:core.Entity,
     blend:f64,      // s, of a shot added
     duration:f64,   // s, of an action added; 0: until the clip ends
     action:[64]u8,  // the name of an action added
     action_length:int,
-}
-
-// Stops looking through the shot: the viewport goes back to its view.
-view_restore :: proc(s:^editor.Session,c:^Cinematic_Editor) {
-    if c.viewing {s.viewport.orbit=c.kept}
-    c.viewing=false
 }
 
 // The timeline the tool edits: the one it had, else the one of the selection, else the first of the scene.
@@ -67,17 +59,20 @@ actors_of :: proc(w:core.World_Ref,timeline:core.Entity) -> (entities:[]core.Ent
 
 @(step="frame")
 cinematics_frame :: proc(s:^editor.Session,c:^Cinematic_Editor) {
-    if editor.playing(s) || !editor.tool_on(s,TOOL) {view_restore(s,c);return}
+    shot:Maybe(editor.Orbit)
+    defer editor.viewport_shot(s.viewport,shot)
+    if editor.playing(s) || !editor.tool_on(s,TOOL) {return}
     w:=editor.edited_world(s)
     timeline_choose(s,c,w)
-    if c.timeline==core.NONE {view_restore(s,c);return}
+    if c.timeline==core.NONE {return}
     aed.tracks_open(s,c.timeline,TOOL)
     head,_,shown:=aed.tracks_head(s,c.timeline)
-    if !c.shot_view || !shown {view_restore(s,c);return}
-    if _,pose,ok:=shot_view(s,w,c.timeline,head);ok {
-        if !c.viewing {c.kept,c.viewing=s.viewport.orbit,true}
-        if orbit,made:=editor.orbit_of_camera({pose.position,pose.rotation,1},{fov=pose.fov,near=pose.near},max(s.viewport.orbit.distance,1));made {s.viewport.orbit=orbit}
-    }
+    if !c.shot_view || !shown {return}
+    _,pose,ok:=shot_view(s,w,c.timeline,head)
+    if !ok {return}
+    orbit,made:=editor.orbit_of_camera({pose.position,pose.rotation,1},
+        {fov=pose.fov,near=pose.near},max(s.viewport.orbit.distance,1))
+    if made {shot=orbit}
 }
 
 @(step="ui",after="editor_panels")

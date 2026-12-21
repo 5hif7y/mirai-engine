@@ -78,8 +78,8 @@ why_names_the_first_broken_link :: proc(t:^testing.T) {
         {{told=true,culled=true,pooled=true},"culled"},
         {{told=true,missing=true},"pool_full"},
         {{told=true,pooled=true,missing=true},"missing_resource"},
-        {{told=true,pooled=true,gbuffer=true},"zero_alive"},
-        {{told=true,pooled=true,alive=3,gbuffer=true},"gbuffer"},
+        {{told=true,pooled=true,opaque=true},"zero_alive"},
+        {{told=true,pooled=true,alive=3,opaque=true},"opaque"},
         {{told=true,pooled=true,alive=3},"blend"},
         {{told=true,pooled=true,alive=-1},"blend"},
     }

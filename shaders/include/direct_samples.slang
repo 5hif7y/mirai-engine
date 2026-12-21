@@ -1,6 +1,6 @@
 // How a pixel of a view takes its direct light from samples
 // (render/frame.odin pass_direct): what direct_rays.comp, direct_samples.comp
-// and direct_filter.comp share, and the points composite.comp takes the light
+// and vis_light.slang share, and the points light_points.slang takes the light
 // of the probe volume from; what weighs lights only after lighting.slang.
 //
 // Each point weighs its shadowed grid lights, extension lights and any sun
@@ -29,48 +29,6 @@ float direct_start(uint place) { return (float(place) + 0.5) / 9.0; }
 // first of each `scale` x `scale` of them; what follows counts in points.
 int2 direct_points(int scale) { return (int2(frame.resolution) + scale - 1) / scale; }
 
-// While the view draws maps, direct_maps.comp lists the tiles of points the
-// passes after it take (render/abi DIRECT_TILES_REGIONS): the tiles of
-// DIRECT_TILE points a side across the view, where a region of their buffer
-// starts, and a tile listed in it.
-int2 direct_tiles_across(int scale) { return (direct_points(scale) + DIRECT_TILE - 1) / DIRECT_TILE; }
-uint direct_tiles_region(uint region, int scale) {
-    int2 tiles = direct_tiles_across(scale);
-    return DIRECT_TILES_HEADER + region * uint(tiles.x * tiles.y);
-}
-uint2 direct_tile_unpack(uint word) { return uint2(word & 0xFFFFu, word >> 16u); }
-#ifdef DIRECT_TILES_SLOT
-[[vk::binding(DIRECT_TILES_SLOT, 0)]] StructuredBuffer<uint> direct_tiles : register(MIRAI_REGISTER(t, DIRECT_TILES_SLOT), space0);
-// The tile a group takes: entry `entry` of the list while the view draws
-// maps, else the one its place in the dispatch gives (`own`).
-uint2 direct_tile(uint list, uint entry, uint2 own, int scale) {
-    if (frame.sun_maps.x == 0u) return own;
-    return direct_tile_unpack(direct_tiles[direct_tiles_region(list, scale) + entry]);
-}
-#endif
-
-#if defined(GBUFFER_ALBEDO) && defined(GBUFFER_NORMAL)
-// The G-buffer of the point at pixel `source`, which stands for `scale` x
-// `scale` pixels: its lobes widen by the spread of the normal over them, as
-// those of a pixel do over it (roughness_widened), or a highlight narrower
-// than a point would come and go as the jitter moves what the point sees. The
-// spread is that between the pixel and those beside it on its surface; what a
-// pixel spans of it is in its roughness already.
-Gbuffer_Pixel direct_point_gbuffer(int2 source, int scale) {
-    Gbuffer_Pixel g = gbuffer_read(source);
-    if (scale <= 1) return g;
-    int2 last = int2(frame.resolution) - 1;
-    float3 across = gbuffer_normal(min(source + int2(1, 0), last));
-    float3 down = gbuffer_normal(min(source + int2(0, 1), last));
-    float3 dx = dot(across, g.normal) >= 0.9 ? across - g.normal : float3(0.0);
-    float3 dy = dot(down, g.normal) >= 0.9 ? down - g.normal : float3(0.0);
-    float variance = 0.25 * float(scale * scale - 1) * (dot(dx, dx) + dot(dy, dy));
-    g.roughness = roughness_widened(g.roughness, variance);
-    if (g.layers.coat > 0.0) g.layers.coat_roughness = roughness_widened(g.layers.coat_roughness, variance);
-    return g;
-}
-#endif
-
 // The pixel of thread t of a group of 4x4 squares of 2x2 pixels, the threads
 // of a square together.
 int2 direct_group_pixel(uint2 group, uint t) {
@@ -78,32 +36,16 @@ int2 direct_group_pixel(uint2 group, uint t) {
     return int2(square * 2u + uint2(t & 1u, (t >> 1u) & 1u));
 }
 
+bool direct_plane(float3 center, float4 normal, float3 point, float apart) {
+    return abs(dot(point - center, normal.xyz)) <= 2.0 * normal.w * apart + 1e-4;
+}
+
 // Whether a point at `point`, with that normal, lies on the surface of a
 // center at `center` with its normal and the width of a point there (w),
 // `apart` points away.
 bool direct_surface(float3 center, float4 normal, float3 point, float3 point_normal, float apart) {
-    if (dot(normal.xyz, point_normal) < 0.9) return false;
-    return abs(dot(point - center, normal.xyz)) <= 2.0 * normal.w * apart + 1e-4;
+    return dot(normal.xyz, point_normal) >= 0.9 && direct_plane(center, normal, point, apart);
 }
-
-// The most points a penumbra spreads the part of the light that got there to
-// each side (direct_spread.comp), and that reach over the width of the
-// penumbra: the weights of the spread fall off to nothing at it, and so wide
-// they ramp the border of a hard shadow as the disc of a light does.
-#define DIRECT_SPREAD_MAX 16
-#define DIRECT_SPREAD_REACH 0.62
-
-#ifdef MIRAI_LIGHTING_SLANG
-// The width in metres of the penumbra a sample towards `light` (the sun for
-// INVALID), which reaches `reach` metres, casts with what hid it `near` metres
-// away: the angle of the sun, or the width of the light, by that distance over
-// the one from what hid it to the light.
-float direct_penumbra(uint light, float reach, float near, float sun_radius) {
-    if (light == INVALID) return 2.0 * sun_radius * near;
-    float radius = light_extent(lights[light]);
-    return 2.0 * radius * near / max(reach + radius - near, radius);
-}
-#endif
 
 // Whether a pixel traces one of its samples through the whole scene: one of
 // each 2x2, so that a group traces 16 rays.
@@ -141,12 +83,12 @@ float direct_sun_weight(float3 position, float3 normal) {
 }
 #endif
 
-// Whether a point of G-buffer bits `bits` is a thin surface that lets light
+// Whether a point of material bits `bits` is a thin surface that lets light
 // through whose samples take the lights of both of its sides: it weighs them
 // with a normal of zero (light_weight_at), and the ray of a sample towards its
 // other side leaves from there through the thin surfaces in the way
 // (direct_samples.comp), so that the pixels take that light from the points as
-// they take the rest (direct_filter.comp). Of the sun, its points say what
+// they take the rest (vis_light.slang). Of the sun, its points say what
 // reaches the side that faces it.
 bool direct_thin(uint bits) {
     return (bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;

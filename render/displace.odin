@@ -155,7 +155,7 @@ displaced_reconcile :: proc(r: ^Renderer) {
 // Before the boxes of the poses: reconciles displaced poses and detects input
 // changes on both displaced-owned poses and skinned/external poses with //! vertex.
 // The time is an input of the latter alone: a displaced pose whose programs read
-// it sways (Pose_Slot.sways), moved by the time where the wind reaches (pose_sway).
+// it sways (Pose_Slot.sways), updated within the deformation radius (pose_sway).
 @(private)
 displaced_prepare :: proc(r: ^Renderer) {
 	s := &r.scene
@@ -172,6 +172,11 @@ displaced_prepare :: proc(r: ^Renderer) {
 			if v.timed && !p.displaced_owned {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)r.time) << 32 | u64(transmute(u32)r.previous_time))}
 		}
 		p.sways = p.displaced_owned && v.timed
+		// Only a sway with conservative rest bounds can cast at rest in distant sun levels.
+		if at_rest := p.sways && v.reach > 0; at_rest != (p.flags & POSE_FLAG_SWAYS != 0) {
+			p.flags ~= POSE_FLAG_SWAYS
+			pose_header_write(s, p)
+		}
 		if !p.displaced_owned && v.moves != p.moves {
 			p.moves = v.moves
 			p.dirty, p.retrace = true, true

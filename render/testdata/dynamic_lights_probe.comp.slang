@@ -23,7 +23,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float grid = luminance(dynamic_lights_lighting(s, LIGHT_SHARE_ALL));
     float every = 0.0;
     uint count = dynamic_light_count();
-    for (uint k = 0u; k < count; k++) every += luminance(dynamic_light_lighting(k, s, LIGHT_SHARE_ALL));
+    for (uint k = 0u; k < count; k++) {
+        Light light = dynamic_light(k);
+        float3 to = light.position_range.xyz - s.position;
+        if (dot(to, to) < light.position_range.w * light.position_range.w) every += luminance(lamp_lighting(light, s, LIGHT_SHARE_ALL));
+    }
     uint read = 0u;
     uint half = dynamic_grid_half();
     uint levels = count > 0u ? dynamic_grid_word(DYNAMIC_GRID_LEVELS, half) : 0u;

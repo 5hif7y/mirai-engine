@@ -43,7 +43,7 @@ void main(uint3 c : SV_DispatchThreadID) {
     // A corner behind a wall would take the light of the other side of it.
     float depth = fog_slice_depth(float(corner.z));
     int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
-    float raw = linear_depth.Load(int3(p, 0)).r;
+    float raw = opaque_depth_at(linear_depth, p);
     if (!depth_empty(raw)) depth = min(depth, depth_distance(raw));
     float3 around = media_ambient(position_from_depth(uv, depth), -view_direction(uv));
     around_now[c] = float4(finite_or_zero(around), 1.0);

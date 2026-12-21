@@ -172,9 +172,9 @@ moved_grid :: proc(t: ^testing.T, r: ^Renderer) -> (source: Mesh_Handle, pieces:
 	return
 }
 
-// A readback consumes the separate image just as a custom pass would.
+// An out-of-band readback consumes the same resources as a custom pass.
 @(private)
-fixture_read_direct :: proc(r: ^Renderer, pipeline: Render_Pipeline_Handle = 0) {
+fixture_reads :: proc(r: ^Renderer, resources: bit_set[Render_Resource], pipeline: Render_Pipeline_Handle = 0) {
 	_, plan := view_plan(r, pipeline, true)
-	plan.custom_uses += {.Direct}
+	plan.custom_uses += resources
 }

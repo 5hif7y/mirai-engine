@@ -5,16 +5,9 @@ import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
 
-// Decals: surfaces of materials of asset.Alpha_Mode.Decal change the surface
-// under them before it is lit, and are never lit themselves. Each view draws
-// them, after its depth pyramid and before its resolve, against its final
-// depth without writing it, into decal targets of its own that blend
-// premultiplied (decal.vert, decal.frag); the Decal stage of extensions draws
-// into the same targets after them. The resolve applies what they hold to
-// the surface of each pixel before it packs the G-buffer (decal_buffer.slang).
-// A view has the targets, the pass and the constant of the resolve only while
-// a decal can reach it or an extension asks for the stage. Only an emitter
-// in that set needs the emission attachment.
+// Draw scene and extension decals against final depth. Premultiplied slices
+// blend in material order. Visibility shading and explicit surface exports
+// sample them before lighting. Only emitting decals need the fourth slice.
 //
 // The decals of the scene are a list of its instances, and of the instances
 // of the batches drawn, and the slots of their meshes that are decals,
@@ -39,10 +32,6 @@ Decal_Entry :: struct {
 Decal_Run :: struct {
 	program, first, count: u32,
 }
-
-// The decal targets of a view and the formats they have (decal.frag).
-@(private)
-DECAL_FORMATS :: [Decal_Target]rhi.Format{.Color = .RGBA8_Srgb, .Normal = .RGBA16_Float, .Surface = .RGBA8_Unorm, .Emission = .RGBA16_Float}
 
 @(private)
 decal_emits :: proc "contextless" (flags: u32) -> bool {
@@ -117,13 +106,13 @@ decals_order :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
-// The decal targets of the view: those it has, in the order of Decal_Target.
+// One array binding, with independent blending into each slice.
 @(private)
-decal_textures :: proc(p: ^Pass) -> (textures: [Decal_Target]rhi.Texture, targets: Decal_Targets) {
-	t := p.t
-	textures = {.Color = t.decal_color, .Normal = t.decal_normal, .Surface = t.decal_surface, .Emission = t.decal_emission}
-	targets = {.Color, .Normal, .Surface}
-	if p.decal_emission {targets += {.Emission}}
+decal_pass :: proc(p: ^Pass, name: string, load: rhi.Load_Op) -> (pass: rhi.Render_Pass_Desc) {
+	pass = {name = name, area = {p.t.width, p.t.height}, color_count = 3 + int(p.decal_emission)}
+	for &color, i in pass.colors[:pass.color_count] {
+		color = {texture = p.t.decals, layer = u32(i), load = load, store = .Store}
+	}
 	return
 }
 
@@ -136,15 +125,9 @@ pass_decals :: proc(p: ^Pass) {
 	s := &r.scene
 	render_zone(r, "decals")
 	rhi.cmd_timestamp(cmd, "decals")
-	textures, targets := decal_textures(p)
-	pass := rhi.Render_Pass_Desc{name = "decals", area = {t.width, t.height}}
-	for texture, target in textures {
-		if target not_in targets {continue}
-		pass.colors[pass.color_count] = {texture = texture, load = .Clear, store = .Store}
-		pass.color_count += 1
-	}
+	pass := decal_pass(p, "decals", .Clear)
 	first, listed := u32(0), false
-	if p.draw && .Decals in p.gbuffer && len(s.decals) > 0 {
+	if p.draw && .Decals in p.surface_needs && len(s.decals) > 0 {
 		rows := cluster_rows(p, len(s.decals))
 		for entry in s.decals {cluster_entry_add(&rows, entry.instance, entry.slot, cluster_room(s, entry.mesh))}
 		first, listed = cluster_draws_record(p, rows, .Decal, true)

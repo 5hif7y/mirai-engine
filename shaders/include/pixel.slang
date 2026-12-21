@@ -1,11 +1,25 @@
-// The pixels of the G-buffer in the world, whichever view drew them. A source
+// The pixels of the visibility pass in the world, whichever view drew them. A source
 // that reads them includes this, so only its stages change with nested views.
 #ifndef MIRAI_PIXEL_SLANG
 #define MIRAI_PIXEL_SLANG
 #include "scene.slang"
 #include "depth.slang"
 
-// The view a pixel of the G-buffer was drawn by: 0 for the view itself.
+float3 rest_unpack(uint v) {
+    int3 q = int3(uint3(v << 22u, v << 12u, v << 2u)) >> 22;
+    return float3(q) * (0.25 * exp2(2.0 * float(v >> 30u)) / 511.0);
+}
+[[vk::binding(SLOT_REST, 0)]] Texture2D<uint2> pixel_rests : register(MIRAI_REGISTER(t, SLOT_REST), space0);
+// What the vertex hook moved the point of pixel p, of linear depth `depth`
+// from where it rests: what rays and the maps that
+// draw it at rest meet is tested from there. 0 for every other pixel.
+float3 pixel_rest(int2 p, float depth) {
+    if ((frame.flags & FRAME_FLAG_SWAY) == 0u) return float3(0.0);
+    uint2 v = pixel_rests.Load(int3(p, 0));
+    return v.y == asuint(depth) ? rest_unpack(v.x) : float3(0.0);
+}
+
+// The view a pixel of the visibility pass was drawn by: 0 for the view itself.
 uint pixel_view(int2 p) {
 #ifdef MIRAI_NESTED_VIEWS
     if ((frame.flags & FRAME_FLAG_NESTED) == 0u) return 0u;

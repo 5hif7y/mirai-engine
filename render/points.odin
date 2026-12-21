@@ -109,6 +109,7 @@ points_destroy :: proc(r: ^Renderer) {
 // With the GPU idle: when the shaders they were made from go.
 @(private)
 points_pipelines_destroy :: proc(r: ^Renderer) {
+	program_computes_destroy(r, &r.visibility_shading.stages)
 	program_computes_destroy(r, &r.points.stages)
 	program_computes_destroy(r, &r.vertex_stages)
 	for &table in r.raster_stages {program_computes_destroy(r, &table)}

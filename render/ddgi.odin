@@ -591,8 +591,7 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ddgi_Mark])
 		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PROBES, g.probes)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
 		rhi.cmd_dispatch(cmd, groups(groups(t.width, 8), 8), groups(groups(t.height, 8), 8))
 	}
 	rhi.cmd_timestamp(cmd, "ddgi select")

@@ -1,7 +1,7 @@
 // The aerial perspective of a view (air_aerial.comp, render/air.odin): what
 // the air between the eye and a place keeps of the light that place sends and
 // what it sends towards the eye itself, for every surface the image shows:
-// the opaque scene (composite.comp), glass (glass.comp) and forward blends
+// the opaque scene (vis_lighting.slang), glass (glass.comp) and forward blends
 // (translucent.frag) take it alike. Without an atmosphere it keeps all and
 // sends nothing.
 #ifndef MIRAI_AERIAL_SLANG

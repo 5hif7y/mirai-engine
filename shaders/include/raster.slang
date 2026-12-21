@@ -1,4 +1,4 @@
-// A material evaluated at a rasterized fragment: what the G-buffer and the
+// A material evaluated at a rasterized fragment: what the visibility pass and the
 // translucent pass share. Fragment shaders only.
 #ifndef MIRAI_RASTER_SLANG
 #define MIRAI_RASTER_SLANG
@@ -20,9 +20,6 @@ struct Raster_Input {
     [[vk::location(11)]] float4 in_tangent : TEXCOORD11; // xyz in the world, w the sign of the bitangent
     [[vk::location(12)]] nointerpolation uint in_surface : TEXCOORD12; // of a far mesh: its roughness and metallic
     [[vk::location(13)]] float4 in_vertex_color : TEXCOORD13; // of the mesh, as data for a program; in_color has it for the others
-#ifdef MIRAI_VISIBILITY
-    [[vk::location(14)]] nointerpolation uint in_first : TEXCOORD14; // the first triangle of the draw among those listed (raster_lists.slang)
-#endif
 };
 
 float fragment_depth(Raster_Input input) { return dot(input.in_world - frame.camera_position.xyz, frame.camera_forward.xyz); }
@@ -30,7 +27,7 @@ float fragment_depth(Raster_Input input) { return dot(input.in_world - frame.cam
 // The input of a fragment with the side of its triangle it shows: a stage
 // sets it before it evaluates the material. The winding of an instance that
 // mirrors its mesh: the raster of the view and the resolve turn its triangles
-// back; a draw by the list of its mesh says so in its flags (gbuffer.vert).
+// back; a draw by the list of its mesh says so in its flags (cluster_draw.vert).
 Raster_Input raster_facing(Raster_Input input, bool front) {
     if (front == ((input.in_flags & RASTER_FLAG_TURNED) != 0u)) input.in_flags |= RASTER_FLAG_BACK;
     return input;
@@ -178,7 +175,7 @@ Mirai_Surface_Context fragment_context(Raster_Input input, Instance inst, Materi
 }
 
 // The context of a point a pass draws over the opaque scene: the depth the
-// G-buffer holds behind it.
+// visibility pass holds behind it.
 Mirai_Surface_Context material_context_over(Mirai_Surface_Context ctx, float opaque) {
     if (!depth_empty(opaque)) ctx.scene_depth = depth_distance(opaque);
     return ctx;
@@ -186,23 +183,23 @@ Mirai_Surface_Context material_context_over(Mirai_Surface_Context ctx, float opa
 
 // The material of a fragment in its context (fragment_context), where its
 // normal is n.
-Fragment fragment_evaluate(Raster_Input input, Material material, float3 to_camera, Mirai_Surface_Context ctx, float3 n) {
+Fragment fragment_evaluate(Raster_Input input, Material material, float3 to_camera, Mirai_Surface_Context ctx, float3 n, uint given = INVALID) {
     Fragment f;
     f.to_camera = to_camera;
     f.material = material;
-    f.values = material_sample(f.material, ctx, input.in_color, input.in_emission, n);
+    f.values = material_sample(f.material, ctx, input.in_color, input.in_emission, n, given);
     material_surface_apply(f.values, f.material, input.in_surface);
     if (f.material.program_id != 0u) n = fragment_facing(n, f.to_camera);
     f.normal = n;
-    f.values.emission = emission_render_units(sample_emission(f.values, dot(f.values.layers.coat_normal, f.to_camera)), f.values.emission_relative);
+    float3 emitted = sample_emission(f.values, dot(f.values.layers.coat_normal, f.to_camera));
+    f.values.emission = emission_render_units(emitted, f.values.emission_relative);
     f.material_roughness = f.values.roughness;
     f.values.roughness = specular_antialiasing(n, f.values.roughness);
     if (f.values.layers.coat > 0.0) f.values.layers.coat_roughness = specular_antialiasing(f.values.layers.coat_normal, f.values.layers.coat_roughness);
     return f;
 }
-// m: its fragment_material; opaque: what the linear depth target of the
-// opaque scene holds at the pixel of a fragment drawn over it; 0 for one that
-// is not.
+// m: its fragment_material. opaque: signed metres to the opaque scene
+// for a fragment drawn over it, 0 otherwise.
 Fragment fragment_evaluate(Raster_Input input, Material material, float opaque) {
     float3 to_camera = to_eye(input.in_world);
     float3 n;

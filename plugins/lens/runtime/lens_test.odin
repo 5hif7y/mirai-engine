@@ -3,6 +3,8 @@ package lens
 import "core:math"
 import "core:testing"
 import "mirai:core"
+import camera "mirai:engine/camera"
+import input "mirai:engine/input"
 import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 
@@ -86,4 +88,58 @@ a_camera_with_its_own_lens_and_exposure_keeps_them :: proc(t:^testing.T) {
     core.add(&f.lenses,plain,LENS_DEFAULT)
     test_world_settle(&f)
     testing.expect(t,!look(&f,core.View{camera=plain}).used)
+}
+
+@(test)
+lens_nodes_declare_the_effects_of_the_active_views :: proc(t:^testing.T) {
+    cases:=[?]struct {
+        main,local:View_Lens,
+        focus,motion,bloom,post:bool,
+    }{
+        {},
+        {main={used=true,lens={bloom=0.18},shutter=0.01},bloom=true,post=true},
+        {main={used=true,lens={motion_blur=true,vignette=1}},post=true},
+        {main={used=true,lens={motion_blur=true,bloom=0.1},shutter=-1},bloom=true,post=true},
+        {main={used=true,lens={motion_blur=true},shutter=0.01},motion=true,post=true},
+        {main={used=true,lens={depth_of_field=true}},focus=true},
+        {main={used=true,lens={bloom=0.1}},
+         local={used=true,lens={motion_blur=true,depth_of_field=true},shutter=0.01},
+         focus=true,motion=true,bloom=true,post=true},
+    }
+    for c in cases {
+        r:=new(render.Renderer)
+        defer free(r)
+        state:Lens_Gpu
+        state.views[0],state.views[1]=c.main,c.local
+        if !testing.expect(t,lens_node(r,&state)) {return}
+        testing.expect_value(t,.Blended in r.node_stages,c.focus)
+        testing.expect_value(t,.Post in r.node_stages,c.post)
+        testing.expect_value(t,.Motion in r.node_uses,c.motion)
+        testing.expect_value(t,.Opaque_Depth in r.node_uses,c.focus || c.motion)
+        testing.expect_value(t,.Image_Next in r.node_uses,c.post)
+        testing.expect_value(t,render.resource_declare(r,BLURRED) in r.node_uses,c.bloom)
+    }
+}
+
+@(test)
+leaving_split_screen_releases_the_other_cameras_lens :: proc(t:^testing.T) {
+    f:Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    cam:=core.create(&f.entities)
+    core.add(&f.lenses,cam,Lens{motion_blur=true})
+    core.add(&f.exposures,cam,render.Exposure{shutter=0.01})
+    test_world_settle(&f)
+    locals:camera.Local_Views
+    locals.items[1]={slot=2,camera=cam}
+    seats:=input.Seats{local_count=1}
+    state:Lens_Gpu
+    state.views[2]=look(&f,locals.items[1])
+    testing.expect(t,state.views[2].used)
+    r:=new(render.Renderer)
+    defer free(r)
+    lens_render(&state,core.read(&f.lenses),core.read(&f.zones),core.read(&f.places),
+                core.read(&f.worlds),nil,nil,nil,core.read(&f.exposures),
+                core.read(&f.view_volumes),{camera=core.NONE},core.ref(&locals),core.ref(&seats),r)
+    testing.expect(t,!state.views[2].used && r.node_count==0)
 }

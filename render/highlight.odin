@@ -17,7 +17,7 @@ outline_level :: proc "contextless" (style: u8) -> u8 {return style == 0 || styl
 // What the tonemap pass reads of the outline: x enabled, y glow radius and zw
 // window size in points; bounds, the conservative screen region (min/max UV);
 // wide.x, the View_Wide the pass writes, 0 for the image of the window.
-Tonemap_Params :: struct {outline: Vec4, bounds: Vec4, wide: Vec4}
+Tonemap_Params :: struct {outline: Vec4, bounds: Vec4, wide: Vec4, post: [2]Vec4}
 
 // The Params_Block of highlight_filter.comp. Colors are in display space;
 // filtering premultiplied values avoids fringes when Retina upsamples them.
@@ -103,7 +103,7 @@ highlight_filter_pass :: proc(p: ^Pass, points: Vec2, bounds: Vec4) {
     rhi.cmd_bind_pipeline(cmd, r.pipelines[.Highlight_Filter])
     set_params(cmd, &params)
     rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.highlight)
-    rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
+    rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.opaque_depth)
     rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.highlight_filtered)
     rhi.cmd_dispatch(cmd, groups(end_x - x, 8), groups(end_y - y, 8))
 }

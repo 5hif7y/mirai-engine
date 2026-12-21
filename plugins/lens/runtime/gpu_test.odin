@@ -141,7 +141,7 @@ the_depth_of_field_blurs_the_image_before_the_resolve :: proc(t: ^testing.T) {
 				testing.expect(t, lens_node(r, &f.state))
 				blended := false
 				for node in r.nodes[:r.node_count] {blended ||= node.stage == .Blended}
-				testing.expect(t, blended, "the lens asks for a node before the resolve")
+				testing.expect_value(t, blended, l.depth_of_field)
 			}
 			lens_frame(t, f, camera, l, i == 0)
 		}

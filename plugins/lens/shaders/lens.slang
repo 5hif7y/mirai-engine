@@ -7,8 +7,11 @@
 #ifndef LENS_SLANG
 #define LENS_SLANG
 #include "scene.slang"
-#define MIRAI_GROUP_X 8
-#define MIRAI_GROUP_Y 8
+#ifndef LENS_TILE
+#define LENS_TILE 8
+#endif
+#define MIRAI_GROUP_X LENS_TILE
+#define MIRAI_GROUP_Y LENS_TILE
 #define MIRAI_GROUP_Z 1
 // Pixels of the layer of the depth of field on a side of a tile (lens.DOF_TILE).
 #define LENS_DOF_TILE 32
@@ -35,13 +38,15 @@ int2 lens_texel(Texture2D<float4> target, float2 uv) {
 // Distance along the view of what the pixel at uv shows, m: what nothing was
 // drawn on is infinitely far. A nested view counts as what it shows.
 float lens_distance(Texture2D<float4> linear_depth, float2 uv) {
-    float depth = linear_depth.Load(int3(lens_texel(linear_depth, uv), 0)).r;
+    float depth = opaque_depth_at(linear_depth, lens_texel(linear_depth, uv));
     return depth == 0.0 ? 1e30 : abs(depth);
 }
 
 // Where to sample a layer of the depth of field at a place in its texels:
 // inside what is drawn of it (lens.target).
 float2 lens_layer_uv(float2 place) { return clamp(place, 0.5, lens.target.xy - 0.5) * lens.target.zw; }
+
+#include "lens_color.slang"
 
 // The radius of the circle of confusion at a distance, pixels of the image:
 // below 0 in front of the focus.
@@ -55,7 +60,7 @@ float lens_coc(float distance) {
 float2 lens_velocity(Texture2D<float4> motion, Texture2D<float4> linear_depth, float2 uv) {
     float2 moved = motion.Load(int3(lens_texel(motion, uv), 0)).rg;
     if (linear_depth.Load(int3(lens_texel(linear_depth, uv), 0)).r == 0.0) {
-        // As the G-buffer: the unjittered places of its direction in the frame before and in this one.
+        // As the visibility pass: the unjittered places of its direction in the frame before and in this one.
         float4 direction = float4(view_ray(uv), 0.0);
         float4 current = mul(frame.view_proj_unjittered, direction);
         float4 previous = mul(frame.prev_view_proj, direction);

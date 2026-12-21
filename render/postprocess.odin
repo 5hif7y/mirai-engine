@@ -42,6 +42,17 @@ postprocess_active :: proc(p:^Pass,after:bool)->bool {
     return false
 }
 
+// The stack shares a fragment shader. When Slang drops the normal binding,
+// none of the effects in its catalog can read it.
+@(private)
+postprocess_reads_normal :: proc(p:^Pass)->bool {
+    if !postprocess_active(p,false) && !postprocess_active(p,true) {return false}
+    for b in p.r.shader_codes[.Postprocess_Frag].bindings {
+        if b.slot==SLOT_PASS2 {return true}
+    }
+    return false
+}
+
 @(private)
 postprocess_next :: proc(t:^Targets,current:rhi.Texture,after:bool)->rhi.Texture {
     pair:=t.post_ldr if after else t.post_hdr
@@ -49,7 +60,7 @@ postprocess_next :: proc(t:^Targets,current:rhi.Texture,after:bool)->rhi.Texture
 }
 // The effects at one side of the tonemap, each over the image the one before
 // left. Besides that image they read what the Output stage declares it reads
-// (stage_contract): the linear depth, the normal and the outline mask. Each
+// (stage_contract): the opaque depth, the normal and the outline mask. Each
 // records its GPU time by its side and its place in the list ("postprocess hdr 1").
 postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
     r,cmd,t:=p.r,p.cmd,p.t
@@ -81,7 +92,7 @@ postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
         set_params(cmd,&params)
         rhi.cmd_bind_texture(cmd,SLOT_PASS0,current)
         rhi.cmd_bind_texture(cmd,SLOT_PASS1,depth)
-        rhi.cmd_bind_texture(cmd,SLOT_PASS2,normal)
+        rhi.cmd_bind_texture(cmd,SLOT_PASS2,normal if normal!=0 else r.dummy_uint)
         rhi.cmd_bind_buffer(cmd,SLOT_PASS3,p.view.exposure)
         rhi.cmd_bind_texture(cmd,SLOT_PASS4,mask)
         rhi.cmd_draw(cmd,3)

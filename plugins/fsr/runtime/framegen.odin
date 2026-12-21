@@ -180,7 +180,7 @@ Fi_Pyramid_Constants :: struct {
 // The constants of the frame, as ffxFrameInterpolationPrepare and
 // ffxFrameInterpolationDispatch fill them for the whole display, without the
 // image without the interface (HUDLessAttachedFactor 0) nor a distortion
-// field. The motion of the G-buffer is an offset in UV already.
+// field. The motion of the visibility pass is an offset in UV already.
 fi_constants :: proc(s:^render.Pass) -> Fi_Constants {
     depth,tan_half_fov:=fsr3_view_depth(s)
     size:=[2]i32{i32(s.width),i32(s.height)}

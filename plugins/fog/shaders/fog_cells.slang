@@ -210,7 +210,7 @@ float3 fog_cell_center(uint3 id, out float2 uv, out float depth) {
     uv = (float2(id.xy) + 0.5) / float2(fog.grid.xy);
     depth = fog_slice_depth(float(id.z) + 0.5);
     int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
-    float raw = linear_depth.Load(int3(p, 0)).r;
+    float raw = opaque_depth_at(linear_depth, p);
     if (!depth_empty(raw)) {
         float near = fog_slice_depth(float(id.z));
         float wall = depth_distance(raw);
@@ -228,7 +228,7 @@ float3 fog_cell_sample(uint3 id, float3 offset, out float2 uv, out float depth) 
     float sample_slice = float(id.z) + offset.z;
     depth = fog_slice_depth(sample_slice);
     int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
-    float raw = linear_depth.Load(int3(p, 0)).r;
+    float raw = opaque_depth_at(linear_depth, p);
     if (!depth_empty(raw)) {
         float wall = depth_distance(raw);
         float far_guard = fog_slice_depth(float(id.z) + 2.5);
@@ -258,7 +258,7 @@ bool fog_sample_seen(uint3 id, float3 offset) {
     float depth;
     fog_cell_sample(id, offset, uv, depth);
     int2 p = clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1);
-    float raw = linear_depth.Load(int3(p, 0)).r;
+    float raw = opaque_depth_at(linear_depth, p);
     return depth_empty(raw) || depth <= depth_distance(raw);
 }
 #endif

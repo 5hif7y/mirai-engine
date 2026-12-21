@@ -2,10 +2,13 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
+import "mirai:project"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
@@ -100,11 +103,12 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
 }
 
 // Opens the editor as headless_open does so that its view renders size, or
-// at a scale under 100 spans it and renders that share of it: at a window of
-// size first and, when the panels and the bars take part of it, once more at
-// a window larger by what they take.
+// at a scale under 100 spans it and renders that share of it: at a window
+// larger by what the panels and the bars took the last time (view_border_read)
+// and, when they take something else now, once more at the one that fits.
 headless_fit :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0),scale:=100) -> bool {
-    window:=size
+    border:=view_border_read(project,1)
+    window:=size+border
     for attempt in 0..<2 {
         if !headless_open(e,tool,label,editor,project,checkout,log,window,port,given if attempt==0 else nil,charge,scale) {return false}
         rendered,shown,said:=view_sizes(e.port)
@@ -113,6 +117,7 @@ headless_fit :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:s
         if problem!="" {fmt.eprintfln("mirai %s: %s %s",tool,label,problem);return false}
         if fitted==window {
             e.rendered=rendered
+            if window-size!=border {view_border_write(project,1,window-size)}
             return true
         }
         headless_close(e)
@@ -154,6 +159,56 @@ view_window :: proc(asked,window,rendered,shown:[2]int,said:bool) -> (fitted:[2]
     return fitted,""
 }
 
+// <project>/.mirai/VIEW_BORDERS_FILE: the points the panels and the bars took
+// of the window of the last editor of the project opened to render a size, by
+// the pixels per point of its window. The next one opens at the window that
+// fits at once; what its view says it renders still decides.
+VIEW_BORDERS_FILE :: "view-borders.json"
+VIEW_BORDER_MAX :: 4096 // points; a file that says more is not one of ours
+
+View_Border :: struct {density:f32,border:[2]int}
+
+// A copy of a project under its .mirai/tmp/, which goes with its session, shares the project's.
+@(private="file")
+view_borders_path :: proc(folder:string) -> string {
+    slashed,_:=strings.replace_all(folder,"\\","/",context.temp_allocator)
+    if at:=strings.index(slashed,"/.mirai/tmp/");at>=0 {slashed=slashed[:at]}
+    return project.path(slashed,".mirai",VIEW_BORDERS_FILE,allocator=context.temp_allocator)
+}
+
+@(private="file")
+view_borders_load :: proc(folder:string) -> (list:[]View_Border) {
+    data,error:=os.read_entire_file(view_borders_path(folder),context.temp_allocator)
+    if error!=nil || serial.text_decode(string(data),&list,context.temp_allocator)!="" {return nil}
+    return
+}
+
+// What was kept for that density; zero without it.
+view_border_read :: proc(folder:string,density:f32) -> [2]int {
+    for kept in view_borders_load(folder) {
+        b:=kept.border
+        if kept.density==density && min(b.x,b.y)>=0 && max(b.x,b.y)<=VIEW_BORDER_MAX {return b}
+    }
+    return {}
+}
+
+// Without the file the next editor opens twice, as the first did: a failure is not said.
+view_border_write :: proc(folder:string,density:f32,border:[2]int) {
+    list:=make([dynamic]View_Border,context.temp_allocator)
+    for kept in view_borders_load(folder) {if kept.density!=density {append(&list,kept)}}
+    append(&list,View_Border{density,border})
+    text,_:=serial.text_encode(list[:],.Line,context.temp_allocator)
+    _=serial.file_write_atomic(view_borders_path(folder),text)
+}
+
+// The pixels per point of the window of an editor opened with args: its --density, 1 without it.
+view_density :: proc(args:[]string) -> f32 {
+    at,given:=slice.linear_search(args,"--density")
+    if !given || at+1>=len(args) {return 1}
+    density,ok:=strconv.parse_f32(args[at+1])
+    return density if ok else 1
+}
+
 headless_close :: proc(e:^Headless_Editor) {
     if e.port==0 {return}
     session_close(e.project,{port=e.port,pid=e.process.pid},true)
@@ -167,7 +222,14 @@ Camera_Set :: struct {
     exposure:string,
     ev100:f64 `mirai:"optional"`,
 }
-Profile_Capture :: struct {frames:int,advance:bool,label:string,top:int,details:bool}
+Profile_Capture :: struct {
+    frames:int,
+    advance:bool,
+    label:string,
+    top:int,
+    details:bool,
+    seconds:f64 `mirai:"optional"`, // the clock of the window the frames start at; 0: it goes on
+}
 
 // One call. A build older than the caller does not take every field of params:
 // the call goes again without each one its error names, which dropped lists.

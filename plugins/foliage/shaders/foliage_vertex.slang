@@ -55,7 +55,7 @@ float2 foliage_trampled(float3 pivot, float time) {
 // the metres its leaves flutter in z (foliage_wind_flutter), and in w the
 // beat its leaves and blades stir at (foliage_beat), which runs wherever a
 // wind moves something of it. All zero: it rests.
-float4 foliage_lean(float3 pivot, float4 params, float time) {
+float4 foliage_lean(float3 pivot, float4 params, float4 custom, float time) {
     if (!(params.y > 0.0)) return float4(0.0);
     float2 lean = foliage_trampled(pivot, time);
     float2 flutter = float2(0.0);

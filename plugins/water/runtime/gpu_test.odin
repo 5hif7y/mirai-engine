@@ -565,11 +565,15 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
 		// F0, before the view angle and the reflection of the sky.
 		surface := f.renderer.main.targets.glass[0].surface
-		texels := make([][4]u8, WIDTH * HEIGHT, context.temp_allocator)
-		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
-		centre := texels[HEIGHT / 2 * WIDTH + WIDTH / 2]
+		texels := make([][4]u32, WIDTH * HEIGHT, context.temp_allocator)
+		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)),
+			rhi.device_error(f.device)) {return}
+		specular := texels[HEIGHT / 2 * WIDTH + WIDTH / 2].y
 		r := (WATER_IOR - 1) / (WATER_IOR + 1)
-		testing.expectf(t, abs(mm.srgb_to_linear(f32(centre.r) / 255) - r*r) < 0.002, "%v water F0 in sRGB: %v", mode, centre)
+		f0 := mm.rgba8_to_linear(specular).rgb
+		for channel in f0 {
+			testing.expectf(t, abs(channel - r*r) < 0.002, "%v water F0 %v, expected %v", mode, f0, r*r)
+		}
 		// A broad reflection still follows the slopes of the surface.
 		program := erender.program_find(&f.assets, SURFACE_PROGRAM, .Surface)
 		if !testing.expect(t, program != nil) {return}

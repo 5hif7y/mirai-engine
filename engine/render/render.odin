@@ -739,6 +739,7 @@ View_Camera :: struct {
     posed:bool,
     cut:bool,
     live:bool, // true when Camera_Follow already wrote an interpolated pose into World_Transform.transform
+    cinematic:bool,
     own:u8,
     fade:f32,
     focus:f32, // of entity, posed or not (core.View.focus)
@@ -784,10 +785,12 @@ camera_view :: proc(
     if c,found:=core.get(cameras,best);found && !camera_fov_valid(c.fov) {
         core.report(problems,best,"render.camera_fov","Camera.fov is %v, outside 0 to %v radians (175°), and is drawn at 60°: give the vertical field of view in radians (degrees times pi/180), or 0 for 60°",c.fov,CAMERA_FOV_MAX)
     }
-    posed:=chosen.ptr!=nil && best==chosen.entity && chosen.posed
-    live:=chosen.ptr!=nil && best==chosen.entity && chosen.live
-    view_of_camera(view,cameras,exposures,worlds,best,host.app_scene_size(app),posed?&chosen.pose:nil,chosen.ptr!=nil && chosen.cut,parents,draws,frame,locals,live)
-    if chosen.ptr!=nil && best==chosen.entity {view.own,view.fade,view.focus=chosen.own,chosen.fade,chosen.focus}
+    selected:=chosen.ptr!=nil && best==chosen.entity
+    posed:=selected && chosen.posed
+    view_of_camera(view,cameras,exposures,worlds,best,host.app_scene_size(app),
+        posed?&chosen.pose:nil,chosen.ptr!=nil && chosen.cut,parents,draws,frame,locals,
+        selected && chosen.live,selected && chosen.cinematic)
+    if selected {view.own,view.fade,view.focus=chosen.own,chosen.fade,chosen.focus}
 }
 
 // The pose a camera is drawn from: where it is and its lens.
@@ -802,13 +805,17 @@ camera_pose :: proc "contextless" (c:Camera,world:mm.Transform) -> View_Pose {
 // The view through the camera e, of size pixels; the default view when e is
 // no placed camera. cut says that it jumped from the camera it had. With a
 // pose, the view is drawn from it with the exposure and clip plane of e.
-view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:^core.Table(Exposure,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,size:[2]f32,pose:^View_Pose=nil,cut:=false,parents:^core.Table(core.Parent,.Read)=nil,draws:core.Ref(Draw_Transforms)={},frame:=core.FRAME_TIME_DEFAULT,locals:^core.Table(core.Transform,.Read)=nil,live:=false) {
+view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:^core.Table(Exposure,$B),
+                      worlds:^core.Table(core.World_Transform,$C),e:core.Entity,size:[2]f32,
+                      pose:^View_Pose=nil,cut:=false,parents:^core.Table(core.Parent,.Read)=nil,
+                      draws:core.Ref(Draw_Transforms)={},frame:=core.FRAME_TIME_DEFAULT,
+                      locals:^core.Table(core.Transform,.Read)=nil,live:=false,cinematic:=false) {
     previous:=view.camera
     c,has_camera:=core.get(cameras,e)
     world,placed:=core.get(worlds,e)
     if has_camera && placed {
         p:=pose!=nil?pose^:camera_pose(c,drawn_entity(world,frame,parents,worlds,e,draws,locals,live=live))
-        view.camera=e
+        view.camera,view.cinematic=e,cinematic
         view.position,view.rotation=p.position,p.rotation
         view.fov,view.near,view.far=p.fov,p.near,p.far
         view.projection=p.projection==.Orthographic && p.height>0?.Orthographic:.Perspective

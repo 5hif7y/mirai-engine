@@ -37,7 +37,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     shading_layers(surface, values.layers, values.metallic);
     float bias = view_bias(eye_distance(input.in_world));
     float3 color = direct_lighting(surface, bias, params.light_budget);
-    // Indirect light as composite.comp gives it to the surface under the layer;
+    // Indirect light as vis_lighting.slang gives it to the surface under the layer;
     // a layer has no traced reflection, so the probes answer for all of its lobe.
     Indirect light = indirect_lobes(input.in_world, normal, view, surface, INDIRECT_DIFFUSE | INDIRECT_SPECULAR | (surface.coat > 0.0 ? INDIRECT_COAT : 0u), values.occlusion);
     color += indirect_compose(surface, light);

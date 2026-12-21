@@ -34,6 +34,9 @@ float2 media_span(Media_Body b, float top, float3 origin, float3 direction) {
 // survives a wave. ambient: a local estimate of the light around in place of
 // missing probes, of the body at origin alone: what comes down to it.
 float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bool ambient = false) {
+#ifdef MIRAI_DRY_VIEW
+    if (MIRAI_DRY_VIEW) return float3(1.0);
+#endif
     uint count = frame.media.counts.x;
     if (count == 0u) return float3(1.0);
     if (ambient) {
@@ -185,6 +188,9 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
     r.beam = float3(1.0);
     r.down = float3(0.0);
     r.toward = sun;
+#ifdef MIRAI_DRY_VIEW
+    if (MIRAI_DRY_VIEW) return r;
+#endif
     uint count = frame.media.counts.x;
     if (count == 0u) return r;
     // The body that holds the point: the first in priority order.

@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import vmem "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -1836,6 +1837,27 @@ engine_step_from_seconds_starts_the_clock_there_whatever_ran_before :: proc(t:^t
     testing.expect(t,clock!=nil && clock.tick==2,"the paused game ran no tick of its own")
     error,_=probe_call(f,"engine.step",`{"seconds":-2}`)
     testing.expect_value(t,error.code,api.INVALID_PARAMS)
+    // profile.capture records from its seconds however many frames settled it.
+    if api.method_find(&api_state(&f.s).server,"profile.capture")==nil {profile_api_register(&f.s,api_state(&f.s))}
+    // The recorder keeps its memory for as long as the application, which here has no end: it goes with the arena.
+    arena:vmem.Arena
+    if !testing.expect(t,vmem.arena_init_growing(&arena)==nil) {return}
+    f.app.allocator=vmem.arena_allocator(&arena)
+    defer {
+        profiles_destroy(&f.s)
+        f.app.profiler,f.app.counter.profile,f.app.load_profile.zones={},nil,nil
+        f.app.allocator=context.allocator
+        vmem.arena_destroy(&arena)
+    }
+    ends:[2]f64
+    for &end in ends {
+        if error,_=probe_call(f,"engine.step",`{"frames":5}`);!testing.expect_value(t,error.code,0) {return}
+        if error,_=probe_call(f,"profile.capture",`{"frames":3,"seconds":5}`);!testing.expectf(t,error.code==0,"%v",error) {return}
+        end=f.app.seconds
+    }
+    testing.expectf(t,ends[0]==ends[1] && ends[0]>=5+3*f64(HEADLESS_DT)-1e-6,"captures from 5 s end at %v",ends)
+    error,_=probe_call(f,"profile.capture",`{"frames":3,"seconds":5,"advance":false}`)
+    testing.expect(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,"advance"),"without advance the frames run elsewhere")
 }
 
 @(private="file")

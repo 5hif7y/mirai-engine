@@ -4,7 +4,7 @@
 // of a probe, the farthest metres along the view of its pixels, 0 where one
 // of them shows nothing. A cell that leaves the view and a probe of another
 // view are left as they are.
-#include "common.slang"
+#include "scene.slang"
 #include "depth.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -39,7 +39,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     bool empty = false;
     for (int y = first.y; y < last.y; y++) {
         for (int x = first.x; x < last.x; x++) {
-            float depth = linear_depth.Load(int3(x, y, 0)).r;
+            float depth = opaque_depth_at(linear_depth, int2(x, y));
             if (depth_empty(depth)) empty = true;
             else farthest = max(farthest, depth_distance(depth));
         }

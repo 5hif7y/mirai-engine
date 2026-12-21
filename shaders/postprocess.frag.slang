@@ -2,13 +2,13 @@
 #define MATERIAL_RASTER
 #include "scene.slang"
 #include "exposure.slang"
-#include "gbuffer.slang"
+#define NORMAL_SLOT SLOT_PASS2
+#include "screen_normal.slang"
 #include "highlight.slang"
 #include <postprocess_programs.slang>
 #include "depth.slang"
 [[vk::binding(SLOT_PASS0,0)]] Texture2D<float4> post_color : register(MIRAI_REGISTER(t,SLOT_PASS0),space0);
 [[vk::binding(SLOT_PASS1,0)]] Texture2D<float4> post_depth : register(MIRAI_REGISTER(t,SLOT_PASS1),space0);
-[[vk::binding(SLOT_PASS2,0)]] Texture2D<float4> post_normal : register(MIRAI_REGISTER(t,SLOT_PASS2),space0);
 [[vk::binding(SLOT_PASS3,0)]] StructuredBuffer<Exposure_State> exposure : register(MIRAI_REGISTER(t,SLOT_PASS3),space0);
 [[vk::binding(SLOT_PASS4,0)]] Texture2D<float4> post_outline : register(MIRAI_REGISTER(t,SLOT_PASS4),space0);
 [[vk::binding(SLOT_PARAMS,0)]] ConstantBuffer<Post_Parameters> post_params : register(MIRAI_REGISTER(b,SLOT_PARAMS),space0);
@@ -19,9 +19,11 @@ float4 mirai_scene_color(Mirai_PostProcess_Context ctx, float2 uv) {
     color.rgb*=post_scale();
     return color;
 }
-// The G-buffer is at the internal resolution, whose targets a frame draws a part of.
-float mirai_scene_depth(Mirai_PostProcess_Context ctx, float2 uv) {return depth_distance(post_depth.SampleLevel(point_sampler,screen_uv(uv),0).x);}
-float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv) {return gbuffer_normal_unpack(post_normal.SampleLevel(point_sampler,screen_uv(uv),0));}
+// The visibility pass is at the internal resolution, whose targets a frame draws a part of.
+float mirai_scene_depth(Mirai_PostProcess_Context ctx, float2 uv) {return depth_distance(opaque_depth_uv(post_depth,uv));}
+float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv) {
+    return screen_normal(clamp(int2(uv * frame.resolution), int2(0), int2(frame.resolution) - 1));
+}
 Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx, float2 uv) {
     Mirai_Outline outline=(Mirai_Outline)0;
     if (post_params.outlined==0u) return outline;
@@ -41,8 +43,8 @@ float4 main(Post_Input input):SV_Target0 {
     uint width,height;post_color.GetDimensions(width,height);
     ctx.uv=input.uv;ctx.resolution=float2(width,height);
     ctx.color=post_color.SampleLevel(linear_sampler,input.uv,0);
-    ctx.depth=depth_distance(post_depth.SampleLevel(point_sampler,screen_uv(input.uv),0).x);
-    ctx.normal=gbuffer_normal_unpack(post_normal.SampleLevel(point_sampler,screen_uv(input.uv),0));
+    ctx.depth=mirai_scene_depth(ctx,input.uv);
+    ctx.normal=mirai_scene_normal(ctx,input.uv);
     ctx.time=frame.time.x;
     float scale=post_scale();
     ctx.color.rgb*=scale;

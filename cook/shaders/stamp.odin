@@ -104,7 +104,7 @@ request_digest :: proc(
         sha_text(&hash,text)
         sha_bytes(&hash,zero[:])
     }
-    for flags in ([][]string{SLANG_FLAGS,SLANG_OPTIMIZATION,PROBE_OPTIMIZATION,SPIRV_FLAGS,VALIDATE_FLAGS,METAL_FLAGS}) {
+    for flags in ([][]string{SLANG_FLAGS,SLANG_BEGIN,SLANG_SPECIALIZE,SLANG_OPTIMIZATION,PROBE_OPTIMIZATION,SPIRV_FLAGS,VALIDATE_FLAGS,METAL_FLAGS}) {
         sha_text(&hash,strings.join(flags," ",context.temp_allocator))
         sha_bytes(&hash,zero[:])
     }

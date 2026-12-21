@@ -75,7 +75,7 @@ Code: `document.odin`. State lives in `Vfx_Editor.document` (Preview left, Effec
   (NaN lifetimes count as alive).
 - `particle.instance.inspect` waits `WATCH_WAIT` frames on first watch to answer in one call and
   reports `why` (`instance_why`: `unresolved`, `invalid_program`, `hidden`, `culled`, `pool_full`,
-  `missing_resource` / `vfx.resource_missing`, `zero_alive`, or draw pass `gbuffer`/`blend`).
+  `missing_resource` / `vfx.resource_missing`, `zero_alive`, or draw pass `opaque`/`blend`).
 
 ## Thumbnails
 

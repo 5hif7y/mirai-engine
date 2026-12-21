@@ -11,10 +11,12 @@
 #define MIRAI_VIS_UNSAMPLED false
 #define MIRAI_NO_LOCAL_LIGHTS false
 #endif
-#ifndef MIRAI_VIS_SIMPLE
-#define MIRAI_VIS_SIMPLE false
+#if defined(MIRAI_VIS_SIMPLE) && !defined(MIRAI_HAS_SURFACE_PROGRAM)
+#define MIRAI_VIS_SIMPLE_LAYERS MIRAI_VIS_SIMPLE
+#else
+#define MIRAI_VIS_SIMPLE_LAYERS false
 #endif
-#define MIRAI_VIS_SINGLE_WALK (MIRAI_MATERIAL_NO_LAYERS || MIRAI_VIS_SIMPLE)
+#define MIRAI_VIS_SINGLE_WALK (MIRAI_MATERIAL_NO_LAYERS || MIRAI_VIS_SIMPLE_LAYERS)
 #include "light_lists.slang"
 #include "shadow_maps.slang"
 #include "gbuffer.slang"
@@ -177,7 +179,7 @@ float4 visibility_light(Fragment f, Raster_Input input, int2 p) {
         g.layers = (Material_Layers)0;
         g.layers.bits = f.values.layers.bits & MATERIAL_LAYER_UNLIT;
     }
-    if (MIRAI_VIS_SIMPLE) g.layers.bits &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
+    if (MIRAI_VIS_SIMPLE_LAYERS) g.layers.bits &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
     if (params.export_normal != 0u) normal_out[p] = gbuffer_normal_pack(g.normal, g.bits);
     return illuminate(p, pixel, g, opaque_depth_at(g_depth, p), motion);
 }

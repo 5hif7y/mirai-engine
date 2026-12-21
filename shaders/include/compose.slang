@@ -31,6 +31,9 @@ Indirect compose_indirect(int2 p, float depth, Gbuffer_Pixel g, Shading s, bool 
         if (s.coat <= 0.0) around.coat_radiance = float3(0.0);
         return around;
     }
+#ifdef MIRAI_VIS_LIT
+    if (MIRAI_VIS_LIT) return indirect_sky(s.position, s.normal, s, g.occlusion);
+#endif
     bool given = !probes && (frame.flags & (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN)) == (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN);
     uint wants = probes ? INDIRECT_DIFFUSE | INDIRECT_NO_BACK
         : (s.coat > 0.0 ? INDIRECT_COAT : 0u) | INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE);

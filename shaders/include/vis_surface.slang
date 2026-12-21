@@ -151,7 +151,7 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
     Material m = material_row_at(input.in_material, inst.material_values, given);
     if (MIRAI_SIMPLE_INPUTS) m.textures[MATERIAL_MAP_NORMAL] = INVALID;
 #ifdef MIRAI_VIS_SHADE
-    if (MIRAI_VIS_SIMPLE) m.layers &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
+    if (MIRAI_VIS_SIMPLE_LAYERS) m.layers &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
 #endif
     texture_feedback_quiet = !owner || params.quiet != 0u;
     float3 to_camera = to_eye(input.in_world);

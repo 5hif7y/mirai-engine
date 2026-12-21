@@ -125,6 +125,27 @@ float3 probe_specular(float4 around, float3 direction, float roughness, bool ext
 // irradiance around its other side unless INDIRECT_NO_BACK is set. Both sides
 // read in one call in the source: a second would be a second copy of the read
 // in every stage, whatever `wants` asks at run time.
+Indirect indirect_sky(float3 position, float3 normal, Shading s, float occlusion) {
+    Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
+    light.coat_radiance = float3(0.0);
+    float3 up_through = medium_through(position, float3(0, 1, 0), FLT_MAX, true);
+    light.irradiance = sky_irradiance(normal) * frame.indirect * up_through;
+    float3 spec_dir = dominant_direction(s);
+    light.radiance = sky_reflected(spec_dir, s.roughness) * frame.indirect * medium_through(position, spec_dir, FLT_MAX, true);
+    if (s.coat > 0.0) {
+        float3 coat_dir = coat_dominant_direction(s);
+        light.coat_radiance = sky_reflected(coat_dir, s.coat_roughness) * frame.indirect * medium_through(position, coat_dir, FLT_MAX, true);
+    }
+#ifdef MIRAI_VIS_SINGLE_WALK
+    if (!MIRAI_VIS_SINGLE_WALK && shading_transmits(s)) {
+#else
+    if (shading_transmits(s)) {
+#endif
+        light.back_irradiance = sky_irradiance(-normal) * frame.indirect * up_through;
+    }
+    return light;
+}
+
 Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading s, uint wants, float occlusion, bool exterior = false) {
     Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
     light.coat_radiance = float3(0.0);

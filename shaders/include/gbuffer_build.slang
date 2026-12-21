@@ -218,8 +218,13 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
         return p;
     }
 #endif
+#if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
+    // Cached dispatches already hold every moved vertex; overflow uses the general pipeline.
+    p.world = MIRAI_SIMPLE_INPUTS ? p.rest : gbuffer_hooked(k, p.rest, p.v.color, true);
+#else
     // Uncached corners, including overflow, evaluate the hook from the same rest position.
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
+#endif
     p.previous = float3(0.0);
     if (motion && !k.still && !gbuffer_keeps_rest(k)) {
         float3 at = block_position_previous(mesh, c, b, local, k.previous, k.first_vertex);
@@ -246,7 +251,11 @@ float3 gbuffer_corner_world_previous(Instance inst, Gbuffer_Cluster k, Gbuffer_C
     if (k.positions != 0u) return p.previous;
 #endif
     float3 place = gbuffer_keeps_rest(k) ? p.rest : transform_point(inst.prev_world, p.previous);
+#if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
+    return MIRAI_SIMPLE_INPUTS ? place : gbuffer_hooked(k, place, p.v.color, false);
+#else
     return gbuffer_hooked(k, place, p.v.color, false);
+#endif
 }
 
 Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {

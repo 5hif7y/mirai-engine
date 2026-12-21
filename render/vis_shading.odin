@@ -82,12 +82,12 @@ visibility_shade_prepare :: proc(p: ^Pass) -> bool {
 	capacity :: POINTS_PROGRAM_CAPACITY + 1
 	work := &r.visibility_shading
 	pixels := u64(t.full_width) * u64(t.full_height)
-	return visibility_buffer(r, &work.args, capacity * 3 * size_of(u32), "visibility dispatches", true) &&
+	return visibility_buffer(r, &work.args, capacity * 9 * size_of(u32), "visibility dispatches", true) &&
 	       visibility_buffer(r, &work.list, (pixels + capacity * 5) * size_of(u32), "visibility by program")
 }
 
 @(private)
-visibility_bins :: proc(p: ^Pass, programs, view: u32) {
+visibility_bins :: proc(p: ^Pass, programs, view: u32, moved: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s, w := &r.scene, &r.visibility_shading
 	rhi.cmd_timestamp(cmd, "surface bins")
@@ -99,8 +99,10 @@ visibility_bins :: proc(p: ^Pass, programs, view: u32) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.opaque_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, w.list)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, w.args)
-	Params :: struct {detailed, programs, mode, external, view: u32}
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, s.cull_state_buffer)
+	Params :: struct {detailed, programs, mode, capacity, external, view: u32}
 	params := Params{detailed = u32(detailed), programs = programs,
+	                 capacity = MOVED_POSITION_WORDS / 3 if moved else 0,
 	                 external = u32(p.external_drawn && view == 0), view = view}
 	for mode in u32(0) ..< 3 {
 		params.mode = mode
@@ -235,10 +237,11 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, simple: 
 	imported := p.surface_inputs || p.external_drawn && view == 0
 	binned := !p.surface_inputs && (s.active_opaque_count != 0 || imported || p.nested_count != 0)
 	programs := max(1, r.points.programs) + u32(imported) if binned else 0
+	moved := view == 0 && lists.moved != 0
 	if binned {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-		visibility_bins(p, programs, view)
+		visibility_bins(p, programs, view, moved)
 	}
 	rhi.cmd_timestamp(cmd, "visibility lighting")
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_marks if t.direct_marks != 0 else r.dummy_marks)
@@ -251,13 +254,13 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, simple: 
 	rhi.cmd_bind_texture(cmd, SLOT_DIRECT_BLOCKERS, p.gi)
 	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.contact_back if p.gathered && .Contact_Layers in p.surface_needs else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_BLAS_TRIANGLES, texture_or_dummy(r, t.direct))
-	run :: proc(p: ^Pass, pipeline: rhi.Pipeline, id, count, view: u32) {
+	run :: proc(p: ^Pass, pipeline: rhi.Pipeline, id, count, view: u32, table: u32 = 0) {
 		rhi.cmd_bind_pipeline(p.cmd, pipeline)
 		visibility_parameters(p, id, count, view)
 		if count == 0 {
 			rhi.cmd_dispatch(p.cmd, groups(p.t.width, 8), groups(p.t.height, 8))
 		} else {
-			rhi.cmd_dispatch_indirect(p.cmd, p.r.visibility_shading.args, u64(id) * 3 * size_of(u32))
+			rhi.cmd_dispatch_indirect(p.cmd, p.r.visibility_shading.args, u64(table * count + id) * 3 * size_of(u32))
 		}
 	}
 	if imported {
@@ -280,7 +283,8 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, simple: 
 	// The default program handles both unprogrammed geometry and the sky.
 	// All constants remove work already guarded by the same view conditions.
 	constants := rhi.Shader_Constants{}
-	if p.frame.debug_view == 0 && .Subsurface not_in p.surface_needs {
+	if p.frame.debug_view == 0 && .Subsurface not_in p.surface_needs &&
+	   (p.gathered || !p.use_gi) && (p.frame.flags & FRAME_FLAG_GI_GIVEN == 0) {
 		constants += {VIS_SHADE_COMP_LIT}
 	}
 	if p.frame.media.counts.x == 0 {constants += {VIS_SHADE_COMP_DRY}}
@@ -309,10 +313,15 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, simple: 
 		pid := program.id
 		if program.derivatives {continue}
 		flags := constants + applied
-		if simple && applied == {} && !program_bit_has(&s.full_input_programs, pid) {
+		if applied == {} && !program_bit_has(&s.full_input_programs, pid) {
 			flags += {VIS_SHADE_COMP_SIMPLE}
 		}
 		pipe := visibility_specialized(r, pid, flags)
-		run(p, pipe if pipe != 0 else base, pid, programs, view)
+		if moved && VIS_SHADE_COMP_SIMPLE in flags && pipe != 0 && pipe != w.stages.pipelines[pid] {
+			run(p, pipe, pid, programs, view, 1)
+			run(p, w.stages.pipelines[pid], pid, programs, view, 2)
+		} else {
+			run(p, pipe if pipe != 0 else base, pid, programs, view)
+		}
 	}
 }

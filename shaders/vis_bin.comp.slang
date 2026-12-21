@@ -9,7 +9,7 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 struct Params_Block {
-    uint detailed, programs, mode, external, view;
+    uint detailed, programs, mode, capacity, external, view;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // The visible clusters (cull_bins.comp).
@@ -23,6 +23,13 @@ struct Params_Block {
 #include "vis_key.slang"
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> entries : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> commands : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+[[vk::binding(SLOT_PASS7, 0)]] StructuredBuffer<uint> cull_state : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+
+void dispatch_groups(uint p, uint groups) {
+    commands[3u * p] = min(groups, 65535u);
+    commands[3u * p + 1u] = max(1u, (groups + 65534u) / 65535u);
+    commands[3u * p + 2u] = 1u;
+}
 
 groupshared uint first_key;
 groupshared uint mixed;
@@ -35,6 +42,7 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
         if (local != 0u) return;
         // Two histograms, two scatter cursors, then the base for each program.
         uint base = 5u * programs;
+        bool cached = cull_state[CULL_MOVED_VERTICES] <= params.capacity;
         for (uint p = 0u; p < programs; ++p) {
             uint tiles = entries[p], pixels = entries[programs + p];
             entries[2u * programs + p] = base;
@@ -42,9 +50,11 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
             entries[4u * programs + p] = base;
             base += tiles + pixels;
             uint groups = tiles + (pixels + 63u) / 64u;
-            commands[3u * p] = min(groups, 65535u);
-            commands[3u * p + 1u] = max(1u, (groups + 65534u) / 65535u);
-            commands[3u * p + 2u] = 1u;
+            dispatch_groups(p, groups);
+            if (params.capacity != 0u) {
+                dispatch_groups(programs + p, cached ? groups : 0u);
+                dispatch_groups(2u * programs + p, cached ? 0u : groups);
+            }
         }
         return;
     }

@@ -15,8 +15,6 @@
 #define CONTACT_RADIUS 0.6
 // Metres: how far what hides the sky from a point beyond the probe volume can stand.
 #define SKY_REACH 1e4
-// Depth taps on each side of both perpendicular horizon lines.
-#define CONTACT_STEPS 3u
 // Of the height of the view, the farthest a tap of the horizon search lands.
 #define CONTACT_SCREEN_SHARE 0.06
 // Of its distance, how far what hides the sky from a point beyond the probe
@@ -49,18 +47,13 @@ struct Params_Block { uint scale; uint layers; uint transmission; uint geometry;
 // is none, packed; untouched while MIRAI_GATHER_UNLAYERED.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_back : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
-// The points a group takes the mean of the contact occlusion over: its own
-// and the 2 before and the 1 after them along each axis, from its first point
-// less 2. Each holds its position in xyz, and in w the side of the opening of
-// a nested view times 1 + its contact occlusion (0: none there).
-// Decode both normals once per cell, not at every tap of the 4x4 filter.
-// The bent normal's z fits beside the surface normal, keeping the three arrays
-// under 16 KiB even where a shared float3 has the stride of a float4.
-#define CONTACT_TILE (CONTACT_GROUP + 3)
+// A one-point halo completes every 3x3 footprint. Depth retains the side of
+// the opening. The mean uses the hidden share so open ground stays exactly open.
+#define CONTACT_TILE (CONTACT_GROUP + 2)
 #define CONTACT_BORDER (CONTACT_TILE * CONTACT_TILE - CONTACT_GROUP * CONTACT_GROUP)
-groupshared float4 tile_points[CONTACT_TILE * CONTACT_TILE];
-groupshared float4 tile_normals[CONTACT_TILE * CONTACT_TILE];
-groupshared float2 tile_bent_xy[CONTACT_TILE * CONTACT_TILE];
+groupshared float tile_depth[CONTACT_TILE * CONTACT_TILE];
+groupshared mhalf3 tile_normals[CONTACT_TILE * CONTACT_TILE];
+groupshared mhalf4 tile_bent_hidden[CONTACT_TILE * CONTACT_TILE];
 
 // The contact occlusion of a point by its rays, turned by `turn` (of a turn).
 // bias: by how much they leave the surface (view_bias of the distance from the
@@ -112,56 +105,62 @@ float contact_occlusion(float turn, float3 position, float3 n, float bias, float
 // not taken for its horizon. away: the mean over the lines of the tangent
 // ways towards the highest tap of each side by what that side hides, which
 // leans the normal off what hides it (the bent normal, n + away).
-float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth, float bias, float beyond, out float3 away) {
+float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth,
+                      float bias, float beyond, out float3 away) {
     away = float3(0.0);
     float linear = depth_distance(depth);
     float width = frame.footprint.x + frame.footprint.y * linear;
     float reach = lerp(CONTACT_RADIUS, max(CONTACT_RADIUS, linear * SKY_SCREEN_SHARE), beyond);
     float pixels = min(reach / width, frame.resolution.y * CONTACT_SCREEN_SHARE);
     if (pixels < 1.0) return 1.0;
-    int2 size = int2(frame.resolution);
-    // Where along each side the taps fall, by the point as its turn: the 4x4
-    // points about a pixel take every turn and every offset once.
-    float offset = frac(turn * 5.0 + 0.5 / float(CONTACT_STEPS));
-    float2 angles = float2(turn, turn + 0.5) * 3.14159265;
-    float2 x = cos(angles), y = sin(angles);
+    uint2 size = uint2(frame.resolution);
+    // All four sides use the same three radii, denser near the point.
+    float offset = frac(turn * 5.0 + 1.0 / 6.0);
+    float3 f = (float3(0.0, 1.0, 2.0) + offset) / 3.0;
+    float3 radii = max(pixels * f * f, float3(1.0, 2.0, 3.0));
+    float2 along = float2(cos(turn * PI), sin(turn * PI));
+    Vis_Geometry_Steps steps = vis_geometry_steps(p);
+    float bias2 = bias * bias, reach2 = reach * reach;
+    float attenuation = (1.0 - beyond) / reach;
+    bool transmission = !MIRAI_GATHER_UNLAYERED && params.transmission != 0u;
     float hidden = 0.0;
     [loop]
     for (uint i = 0u; i < 4u; i++) {
-        float2 axis = i < 2u ? float2(x.x, y.x) : float2(x.y, y.y);
-        float2 along = (i & 1u) != 0u ? -axis : axis;
-        float side = 0.0;
+        mhalf side = mhalf(0.0);
         float3 towards = float3(0.0);
         [loop]
-        for (uint k = 0u; k < CONTACT_STEPS; k++) {
-            // Denser near the point, where contact shows.
-            float f = (float(k) + offset) / float(CONTACT_STEPS);
-            int2 at = int2(floor(float2(p) + 0.5 + along * max(pixels * f * f, float(k) + 1.0)));
-            if (any(at < 0) || any(at >= size)) break;
+        for (uint k = 0u; k < 3u; k++) {
+            int2 at = p + int2(floor(0.5 + along * radii[k]));
+            if (any(uint2(at) >= size)) break;
             float d = opaque_depth_at(g_depth, at);
             if (depth_empty(d) || !depth_same_side(d, depth)) continue;
             // A tap farther away on the camera axis cannot be in the search sphere.
             if (!depth_nested(depth) && abs(d - depth) >= reach) continue;
-            float3 to = vis_geometry_offset(p, depth, position, at, d, at);
+            float3 to = vis_geometry_offset(p, depth, position, at, d, at, steps);
             float height = dot(n, to);
             if (height <= 0.0) continue;
-            float apart = length(to);
-            if (apart <= bias || apart >= reach) continue;
-            float rise = saturate((height / apart - CONTACT_RISE_BIAS) / (1.0 - CONTACT_RISE_BIAS));
-            float hides = rise * rise * lerp(1.0 - apart / reach, 1.0, beyond);
-            if (!MIRAI_GATHER_UNLAYERED && params.transmission != 0u) {
-                // Transmission can only lower the tap. A smaller one needs no material read.
-                if (hides <= side) continue;
+            float apart2 = dot(to, to);
+            if (apart2 <= bias2 || apart2 >= reach2) continue;
+            if (height * height <= (CONTACT_RISE_BIAS * CONTACT_RISE_BIAS) * apart2) continue;
+            float inverse = rsqrt(apart2);
+            mhalf rise = mhalf(saturate((height * inverse - CONTACT_RISE_BIAS)
+                                        / (1.0 - CONTACT_RISE_BIAS)));
+            mhalf hides = rise * rise * mhalf(1.0 - apart2 * inverse * attenuation);
+            // Transmission can only lower the tap. A smaller one needs no material read.
+            if (hides <= side) continue;
+            if (transmission) {
                 uint row = vis_geometry_material(at);
-                if (row != INVALID && direct_thin(materials[row].shared.layers)) hides *= CONTACT_THIN_SHARE;
+                if (row != INVALID && direct_thin(materials[row].shared.layers)) {
+                    hides *= mhalf(CONTACT_THIN_SHARE);
+                    if (hides <= side) continue;
+                }
             }
-            if (hides > side) {
-                side = hides;
-                towards = to - n * height;
-            }
+            side = hides;
+            towards = to - n * height;
         }
+        along = float2(-along.y, along.x);
         hidden += side;
-        away -= towards * (side * rsqrt(max(dot(towards, towards), 1e-12)));
+        if (side > 0.0) away -= towards * (float(side) * rsqrt(max(dot(towards, towards), 1e-12)));
     }
     hidden *= 0.25;
     away *= 0.5;
@@ -171,10 +170,9 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
 // The contact occlusion of point q, at pixel p of linear depth `depth`, where
 // `pixel` is and with that normal, and the bent normal of its horizon.
 float contact_point(int2 q, int2 p, float depth, Pixel pixel, float3 normal, out float3 bent) {
-    // The 4x4 pattern a point turns by, in sixteenths of a turn: by the point, not by
-    // where it is, which the jitter of the view moves a little in every frame.
-    const uint turns[16] = {0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u};
-    float turn = float(turns[(uint(q.x) & 3u) + 4u * (uint(q.y) & 3u)]) / 16.0;
+    // Every 3x3 window has all nine turns. Since nine is odd, even the two
+    // perpendicular horizon lines have nine distinct orientations modulo 90 degrees.
+    float turn = float(direct_place(q.yx)) / 9.0;
     float bias = view_bias(pixel.distance);
     float beyond = probe_volume_beyond(pixel.position);
     float contact = 1.0;
@@ -182,35 +180,39 @@ float contact_point(int2 q, int2 p, float depth, Pixel pixel, float3 normal, out
     if (beyond > 0.0 || bias < CONTACT_RADIUS) {
         contact = contact_horizon(p, turn, pixel.position, normal, depth, bias, beyond, away);
         // Its rays leave from where the point rests: what they meet rests there.
-        if (!MIRAI_CONTACT_SCREEN) contact = min(contact, contact_occlusion(turn, pixel.position - pixel_rest(p, depth), normal, bias, beyond));
+        if (!MIRAI_CONTACT_SCREEN) {
+            float3 rest = pixel.position - pixel_rest(p, depth);
+            contact = min(contact, contact_occlusion(turn, rest, normal, bias, beyond));
+        }
     }
     bent = normalize(normal + away);
     return contact;
 }
 
-// The cell of the tile of border point k: the 2 rows above, the row below,
-// then the 2 columns before and the column after between them.
-int2 contact_border_cell(uint k) {
-    uint n = uint(CONTACT_TILE), inner = uint(CONTACT_GROUP);
-    if (k < 2u * n) return int2(int(k % n), int(k / n));
-    k -= 2u * n;
-    if (k < n) return int2(int(k), CONTACT_TILE - 1);
-    k -= n;
-    if (k < 2u * inner) return int2(int(k & 1u), 2 + int(k >> 1u));
-    return int2(CONTACT_TILE - 1, 2 + int(k - 2u * inner));
-}
+// Project the increments of vis_geometry_offset onto the plane once per receiver.
+// Each tap then needs only the signed depth to recover its height above the plane.
+struct Contact_Plane {
+    float dz;
+    float2 eye, ray;
+    float falloff;
+};
 
-// How much a point of the tile weighs in the mean of one at `position` with
-// normal `n`. Falloff is the reciprocal width of the kernel in metres.
-// Points across an opening or off that surface have zero weight.
-float contact_weight(uint cell, float3 position, float3 n, float depth, float falloff) {
-    float4 point = tile_points[cell];
-    if (point.w == 0.0 || !depth_same_side(point.w, depth)) return 0.0;
-    float facing = dot(tile_normals[cell].xyz, n);
-    if (facing < 0.5) return 0.0;
-    float facing2 = facing * facing;
-    facing2 *= facing2;
-    return exp(-abs(dot(point.xyz - position, n)) * falloff) * facing2 * facing2;
+mhalf contact_weight(uint cell, int2 p, int2 offset, float3 position, float3 n, float depth,
+                     Contact_Plane plane) {
+    float d = tile_depth[cell];
+    if (depth_empty(d) || !depth_same_side(d, depth)) return mhalf(0.0);
+    mhalf facing = mhalf(saturate(dot(tile_normals[cell], mhalf3(n))));
+    if (facing < 0.5) return mhalf(0.0);
+    float height = plane.dz * (d - depth) + dot(float2(offset), plane.eye + plane.ray * d);
+#ifdef MIRAI_NESTED_VIEWS
+    if (depth_nested(depth)) {
+        int2 tap = p + offset;
+        height = dot(n, vis_geometry_offset(p, depth, position, tap, d, tap));
+    }
+#endif
+    mhalf facing2 = facing * facing;
+    mhalf facing4 = facing2 * facing2;
+    return mhalf(exp2(-abs(height) * plane.falloff)) * facing4 * facing4;
 }
 
 // Only anisotropic points need mesh tangents. Use the visible cut and posed
@@ -239,64 +241,68 @@ float3 contact_anisotropy_axis(int2 p, uint id, float3 normal, float2 rotation) 
 float filter_contact(uint3 group, uint3 local, uint index, int2 points, int scale,
                      out float3 position, out float3 view, out float depth, out uint id,
                      out float3 n, out float3 bent) {
-    position = view = float3(0.0);
-    id = 0u;
-    depth = 0.0;
-    n = bent = float3(0.0);
-    int2 corner = int2(group.xy) * CONTACT_GROUP - 2;
+    int2 corner = int2(group.xy) * CONTACT_GROUP - 1;
+    int2 own = int2(local.xy) + 1;
+    int2 cell = own;
+    // Pair opposite edges. The first 32 lanes cover the two columns without
+    // corners and the next 36 cover both complete rows. Every lane ends on its own point.
+    bool border = index < uint(CONTACT_BORDER);
+    if (border) {
+        int edge = int(index & 1u) * (CONTACT_TILE - 1);
+        int k = int(index >> 1u);
+        cell = k < CONTACT_GROUP ? int2(edge, k + 1) : int2(k - CONTACT_GROUP, edge);
+    }
+    mhalf4 sum;
     [loop]
-    for (uint job = 0u; job < 2u; job++) {
-        bool mine = job == 1u;
-        if (!mine && index >= uint(CONTACT_BORDER)) continue;
-        int2 cell = mine ? int2(local.xy) + 2 : contact_border_cell(index);
+    for (;;) {
         int2 at = corner + cell;
         int2 p = at * scale;
-        bool inside = all(at >= 0) && all(at < points);
-        float d = inside ? opaque_depth_at(g_depth, p) : 0.0;
-        float4 point = float4(0.0);
-        float3 normal = float3(0.0), leaned = float3(0.0);
-        if (!depth_empty(d)) {
-            Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, d);
-            // The halo needs only the plane. Look up the material after filtering.
-            uint owner = vis_geometry_id(p);
-            normal = vis_geometry_plane(p, d, hit, owner);
-            if (mine) {
-                view = -hit.view;
-                id = owner;
-                depth = d;
-            }
-            float contact = contact_point(at, p, d, hit, normal, leaned);
-            point = float4(hit.position, (d < 0.0 ? -1.0 : 1.0) * (1.0 + contact));
+        depth = all(uint2(at) < uint2(points)) ? opaque_depth_at(g_depth, p) : 0.0;
+        position = view = n = bent = float3(0.0);
+        id = 0u;
+        sum = mhalf4(0.0);
+        if (!depth_empty(depth)) {
+            Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
+            position = hit.position;
+            view = -hit.view;
+            id = vis_geometry_id(p);
+            n = vis_geometry_plane(p, depth, hit, id);
+            float contact = contact_point(at, p, depth, hit, n, bent);
+            sum = mhalf4(float4(bent, 1.0 - contact));
         }
         uint i = uint(cell.x + cell.y * CONTACT_TILE);
-        tile_points[i] = point;
-        tile_normals[i] = float4(normal, leaned.z);
-        tile_bent_xy[i] = leaned.xy;
+        tile_depth[i] = depth;
+        tile_normals[i] = mhalf3(n);
+        tile_bent_hidden[i] = sum;
+        if (!border) break;
+        border = false;
+        cell = own;
     }
     GroupMemoryBarrierWithGroupSync();
     if (depth_empty(depth)) return 1.0;
-    uint own = uint(int(local.x) + 2 + (int(local.y) + 2) * CONTACT_TILE);
-    position = tile_points[own].xyz;
-    n = tile_normals[own].xyz;
-    // The 4x4 footprint contains only three Chebyshev distances: 0, 1 and 2.
+    int2 p = (corner + own) * scale;
+    Vis_Geometry_Steps steps = vis_geometry_steps(p);
+    Contact_Plane plane;
+    plane.dz = dot(n, steps.ray);
+    plane.eye = float2(dot(n, steps.eye_dx), dot(n, steps.eye_dy));
+    plane.ray = float2(dot(n, steps.ray_dx), dot(n, steps.ray_dy));
+    // The centre weighs one. All eight neighbours have the same kernel width.
     float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
-    float3 falloff = 1.0 / (width * float3(1.0, float(scale + 1), float(scale * 2 + 1)));
-    float contact = 0.0, weights = 0.0;
-    [loop]
-    for (int y = 0; y < 4; y++) {
-        [loop]
-        for (int x = 0; x < 4; x++) {
-            uint cell = uint(int(local.x) + x + (int(local.y) + y) * CONTACT_TILE);
-            int radius = max(abs(x - 2), abs(y - 2));
-            float k = radius == 0 ? falloff.x : radius == 1 ? falloff.y : falloff.z;
-            float w = contact_weight(cell, position, n, depth, k);
-            contact += (abs(tile_points[cell].w) - 1.0) * w;
-            if (w > 0.0) bent += float3(tile_bent_xy[cell], tile_normals[cell].w) * w;
+    plane.falloff = 1.44269504 / (width * float(scale + 1)); // log2(e) per kernel width
+    mhalf weights = mhalf(1.0);
+    [ForceUnroll]
+    for (int y = -1; y <= 1; y++) {
+        [ForceUnroll]
+        for (int x = -1; x <= 1; x++) {
+            if (x == 0 && y == 0) continue;
+            uint i = uint(own.x + x + (own.y + y) * CONTACT_TILE);
+            mhalf w = contact_weight(i, p, int2(x, y) * scale, position, n, depth, plane);
+            sum += tile_bent_hidden[i] * w;
             weights += w;
         }
     }
-    bent = normalize(bent);
-    return contact / weights;
+    bent = normalize(float3(sum.xyz));
+    return saturate(1.0 - float(sum.w) / float(weights));
 }
 
 [shader("compute")]
@@ -336,15 +342,28 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     // and layer response are evaluated once at the receiving pixel.
     uint row = vis_geometry_row(id);
     float roughness = 0.5;
-    if (row != INVALID) roughness = materials[row].shared.roughness;
-    Shading s = shading_surface(position, n, view, float3(0.0), 0.0, roughness);
-    if (layered) {
+    uint bits = 0u;
+    if (row != INVALID) {
+        roughness = materials[row].shared.roughness;
+        if (layered) {
+            bits = materials[row].shared.layers & (MATERIAL_LAYER_DIFFUSE_TRANSMISSION
+                                                 | MATERIAL_LAYER_COAT | MATERIAL_LAYER_ANISOTROPY);
+        }
+    } else if (layered && params.transmission != 0u) {
+        bits = MATERIAL_LAYER_DIFFUSE_TRANSMISSION;
+    }
+    // Only the layers use BRDF albedo here. Zero reflectance skips its lookup
+    // while still setting up the same mirror direction and width for the probes.
+    Shading s;
+    if (bits == 0u) {
+        s = shading_surface(position, n, view, float3(0.0), 0.0, roughness, float3(0.0), 0.0);
+    } else {
+        s = shading_surface(position, n, view, float3(0.0), 0.0, roughness);
         Material_Layers layers = material_layers_none();
-        if (row != INVALID) {
-            uint bits = materials[row].shared.layers;
-            layers.bits = bits & (MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_COAT);
-            if ((bits & MATERIAL_LAYER_ANISOTROPY) != 0u) {
-                Material_Anisotropy grooves = materials[row].blocks.anisotropy;
+        layers.bits = bits & (MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_COAT);
+        if ((bits & MATERIAL_LAYER_ANISOTROPY) != 0u) {
+            Material_Anisotropy grooves = materials[row].blocks.anisotropy;
+            if (grooves.amount > 0.0) {
                 float3 axis = contact_anisotropy_axis(p, id, n, grooves.rotation);
                 if (dot(axis, axis) > 1e-8) {
                     layers.bits |= MATERIAL_LAYER_ANISOTROPY;
@@ -352,25 +371,27 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
                     layers.anisotropy = grooves.amount;
                 }
             }
-            if ((bits & MATERIAL_LAYER_COAT) != 0u) {
-                layers.coat = 1.0;
-                layers.coat_normal = n;
-                layers.coat_roughness = materials[row].blocks.coat.roughness;
-            }
-        } else if (params.transmission != 0u) {
-            layers.bits = MATERIAL_LAYER_DIFFUSE_TRANSMISSION;
+        }
+        if ((bits & MATERIAL_LAYER_COAT) != 0u) {
+            layers.coat = 1.0;
+            layers.coat_normal = n;
+            layers.coat_roughness = materials[row].blocks.coat.roughness;
         }
         layers.diffuse_transmission = 1.0;
         shading_layers(s, layers, 0.0);
     }
     uint wants = INDIRECT_DIFFUSE | INDIRECT_SPECULAR | (s.coat > 0.0 ? INDIRECT_COAT : 0u);
+    bool thin = direct_thin(bits);
+    if (!thin) wants |= INDIRECT_NO_BACK;
     Indirect light = indirect_lobes(position - pixel_rest(p, depth), n, view, s, wants, 1.0);
     // The light around each lobe keeps the share of its cone within the cone
     // the contact occlusion leaves open about the bent normal: the probes see
     // past what stands this near, and a lobe reads them at least as wide as
     // their narrow lobes (PROBE_GLOSS_ROUGHNESS).
-    if (!MIRAI_GATHER_ONLY) light.radiance *= specular_cone_occlusion(n, bent, contact, dominant_direction(s),
-                                             max(s.roughness, PROBE_GLOSS_ROUGHNESS));
+    if (!MIRAI_GATHER_ONLY) {
+        light.radiance *= specular_cone_occlusion(n, bent, contact, dominant_direction(s),
+                                                 max(s.roughness, PROBE_GLOSS_ROUGHNESS));
+    }
     float specular = light_pack(light.radiance);
     out_light[q] = float2(light_pack(light.irradiance * contact), specular);
     // A coated pixel next to a point without coat takes its specular light,
@@ -381,6 +402,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
                 coat_dominant_direction(s), max(s.coat_roughness, PROBE_GLOSS_ROUGHNESS));
             specular = light_pack(light.coat_radiance);
         }
-        out_back[q] = float2(light_pack(light.back_irradiance), specular);
+        float back = thin ? light_pack(light.back_irradiance) : light_pack(float3(0.0));
+        out_back[q] = float2(back, specular);
     }
 }

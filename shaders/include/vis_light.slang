@@ -43,7 +43,7 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
     float min_bias = max(pixel_size * 0.75, 1e-4 * d);
     float thickness = max(ray_length * 0.35, pixel_size * 3.0);
     int2 res = int2(frame.resolution);
-    float occlusion = 0.0;
+    mhalf occlusion = mhalf(0.0);
 
     [loop]
     for (uint i = 0u; i < CONTACT_SHADOW_STEPS; i++) {
@@ -61,7 +61,7 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
                     float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 20.0);
                     float tail = 1.0 - smoothstep(0.65, 1.0, sample_t);
                     float depth_fade = 1.0 - smoothstep(thickness * 0.6, thickness, diff);
-                    occlusion = max(occlusion, edge * tail * depth_fade);
+                    occlusion = max(occlusion, mhalf(edge * tail * depth_fade));
                 }
             }
         }
@@ -69,7 +69,7 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
         if (occlusion >= 1.0) break;
         sample_t += step_t;
     }
-    return 1.0 - occlusion * dist_fade * CONTACT_SHADOW_STRENGTH;
+    return 1.0 - float(occlusion) * dist_fade * CONTACT_SHADOW_STRENGTH;
 }
 
 float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Points points,
@@ -84,7 +84,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     float cosine = dot(s.normal, frame.sun_direction.xyz);
     bool sun_on = frame.sun_direction.w > 0.5;
     float3 sunlight = sun_on ? sun_light(pixel.position) : float3(0.0);
-    bool through = !MIRAI_MATERIAL_NO_LAYERS && shading_transmits(s);
+    bool through = !MIRAI_VIS_SINGLE_WALK && shading_transmits(s);
     bool facing = sun_on && cosine > 0.0 && luminance(sunlight) > 0.0;
     float sun = 1.0;
     bool shadows = sun_on && frame.sun_direction.w < SUN_UNSHADOWED;
@@ -93,12 +93,13 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
 #endif
     if (shadows && (facing || through)) {
         bool mapped = sun_map_covers(depth_nested(depth));
-        if (points.sun >= 0.0 && (!mapped || through)) {
+        if (!MIRAI_VIS_UNSAMPLED && points.sun >= 0.0 && (!mapped || through)) {
             sun = points.sun;
         } else if (mapped) {
             uint taps = clamp((params.samples + 1u) / 2u, 4u, 12u);
-            float3 side = cosine > 0.0 ? float3(s.normal) : -float3(s.normal);
-            sun = sun_shadow_seen(pixel.position, side, true, taps, shadow_spin(p), params.sun_radius);
+            mhalf3 side = cosine > 0.0 ? s.normal : -s.normal;
+            sun = sun_shadow_seen(pixel.position, float3(side), true, taps,
+                                  shadow_spin(p), params.sun_radius);
             if (params.marks != 0u && frame.moved.x > 0u && !points.changed)
                 points.changed = occluder_changed_in_cone(pixel.position, frame.sun_direction.xyz, 1e5, params.sun_radius);
         }
@@ -133,7 +134,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
     uint list = !MIRAI_NO_LOCAL_LIGHTS && frame.shadowless_lights != 0u ?
         grid_lights(pixel.position) : LIGHT_GRID_LIST_EMPTY;
     bool listed = list != LIGHT_GRID_LIST_EMPTY || frame.dynamic_lights.x != 0u;
-    bool sampled = part > 0.0 && open > 0.0;
+    bool sampled = !MIRAI_VIS_UNSAMPLED && part > 0.0 && open > 0.0;
     if (!MIRAI_NO_LOCAL_LIGHTS && (sampled || listed)) {
         // One walk in the source, run again for the reflector and for the
         // other side, keeps the driver to one copy of it.

@@ -6,6 +6,13 @@
 #ifdef MIRAI_VIS_SHADE
 #include "raster.slang"
 #include "vis_lighting.slang"
+#ifdef MIRAI_INDEPENDENT_PIXELS
+#ifdef MIRAI_HAS_SURFACE_PROGRAM
+#define MIRAI_SIMPLE_INPUTS MIRAI_VIS_SIMPLE
+#else
+#define MIRAI_SIMPLE_INPUTS false
+#endif
+#endif
 #else
 #include "gbuffer_output.slang"
 #include "pixel.slang"
@@ -46,10 +53,10 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
     tangents = tangents || mirai_program_tangent;
 #endif
-    bool motion = (frame.flags & FRAME_FLAG_MOTION) != 0u;
+    bool motion = owner && (frame.flags & FRAME_FLAG_MOTION) != 0u;
     Gbuffer_Corner corners[3];
     float4 clip[3];
-    // Keep each corner statically indexed across both loops.
+    // Keep each corner statically indexed across the unrolled loops.
     [ForceUnroll] for (uint c = 0u; c < 3u; c++) {
         corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c, tangents, motion);
         clip[c] = view_clip(corners[c].world);
@@ -60,11 +67,26 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
     // Edge functions are linear before the perspective divide.
     float3 at = visibility_weights(edges, pixel);
     float3 w = visibility_barycentrics(at);
+    input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
+    input.in_clip = input.in_prev_clip = float4(0.0);
+    if (motion) {
+        float3 before = input.in_world;
+        if (!k.still) {
+            // A previous hook may use each corner's color as data, before interpolation.
+            before = float3(0.0);
+            [ForceUnroll] for (uint c = 0u; c < 3u; c++) {
+                before += gbuffer_corner_world_previous(inst, k, corners[c]) * w[c];
+            }
+        }
+        input.in_clip = view_clip_unjittered(input.in_world);
+        input.in_prev_clip = view_clip_previous(before);
+#ifdef MIRAI_VIS_SHADE
+        motion_out[int2(pixel)] = visibility_motion(input.in_clip, input.in_prev_clip);
+#endif
+    }
+
     float3 wx = visibility_barycentrics(at + float3(edges.a.x, edges.b.x, edges.c.x) * (2.0 * frame.inv_resolution.x));
     float3 wy = visibility_barycentrics(at - float3(edges.a.y, edges.b.y, edges.c.y) * (2.0 * frame.inv_resolution.y));
-    uint offset = entry.program >> VISIBLE_OVERRIDE_SHIFT;
-    uint given = MIRAI_SIMPLE_INPUTS || offset == 0u ? 0u : inst.material_values + offset;
-    input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
     if (mirai_program_position_gradients) {
         material_world_gradients[0] = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - input.in_world;
         material_world_gradients[1] = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - input.in_world;
@@ -72,7 +94,7 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
         material_world_gradients[0] = material_world_gradients[1] = float3(0.0);
     }
 
-    float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0), before = float3(0.0);
+    float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0);
     float4 color = float4(0.0), tangent = float4(0.0);
     float2 uv = float2(0.0), uv_x = float2(0.0), uv_y = float2(0.0);
     float2 uv1 = float2(0.0), uv1_x = float2(0.0), uv1_y = float2(0.0);
@@ -94,11 +116,6 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
             uv1_x += p.v.uv1 * wx[c];
             uv1_y += p.v.uv1 * wy[c];
         }
-        // The point in the frame before: where the hook put each corner then,
-        // with the color of that corner, which a hook may read as a number of
-        // its own (the corner of a billboard), not one blended across the
-        // triangle. Once a corner, and only while something moves.
-        if (motion && !k.still) before += gbuffer_corner_world_previous(inst, k, p) * w[c];
     }
     uint2 surface = MIRAI_SIMPLE_INPUTS ? uint2(0u) : corners[0].v.surface;
     input.in_normal = normal;
@@ -108,9 +125,6 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
     // and metallic replace those of its material.
     input.in_emission = instance_emission(inst) + ((surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(surface.y) : float3(0.0));
     input.in_surface = surface.x;
-    // What is linear in the triangle is taken to the clip spaces once.
-    input.in_clip = motion ? view_clip_unjittered(input.in_world) : float4(0.0);
-    input.in_prev_clip = motion ? view_clip_previous(k.still ? input.in_world : before) : input.in_clip;
     input.in_flags = k.flags;
     // A two-sided card may carry the normal of the plant it represents.
     // When it points more along the card than out of it, crossing its horizon
@@ -132,8 +146,13 @@ Fragment visibility_surface(uint id, float2 pixel, bool owner, out Raster_Input 
     material_normal_gradients[0] = normalize(normal_x) - interpolated;
     material_normal_gradients[1] = normalize(normal_y) - interpolated;
 
+    uint offset = entry.program >> VISIBLE_OVERRIDE_SHIFT;
+    uint given = MIRAI_SIMPLE_INPUTS || offset == 0u ? 0u : inst.material_values + offset;
     Material m = material_row_at(input.in_material, inst.material_values, given);
     if (MIRAI_SIMPLE_INPUTS) m.textures[MATERIAL_MAP_NORMAL] = INVALID;
+#ifdef MIRAI_VIS_SHADE
+    if (MIRAI_VIS_SIMPLE) m.layers &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
+#endif
     texture_feedback_quiet = !owner || params.quiet != 0u;
     float3 to_camera = to_eye(input.in_world);
     float3 n;

@@ -32,10 +32,7 @@ Indirect contact_point(int2 q, bool layered) {
 // missing sun sample. At full resolution contact takes its own point whole.
 Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth, int scale, bool gathered) {
     Light_Points light = (Light_Points)0;
-    bool sampled = params.sampled != 0u;
-#ifdef MIRAI_VIS_DIRECTIONAL
-    sampled = sampled && !MIRAI_VIS_DIRECTIONAL;
-#endif
+    bool sampled = !MIRAI_VIS_UNSAMPLED && params.sampled != 0u;
     bool mapped = sun_map_covers(depth_nested(depth));
     bool sample_sun = sampled && (!mapped || direct_thin(g.layers.bits)) &&
         frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED;

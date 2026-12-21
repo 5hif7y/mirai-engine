@@ -1,5 +1,6 @@
 package mirai_render
 
+import "mirai:asset"
 import "mirai:rhi"
 
 @(private)
@@ -10,6 +11,8 @@ Visibility_Shading :: struct {
 	list, args: rhi.Buffer,
 	stages: Program_Computes,
 	nested: [NESTED_VIEW_CAPACITY]Visibility_Lists,
+	material_epoch: u64,
+	wide_layers: bool,
 }
 
 @(private)
@@ -177,20 +180,56 @@ visibility_fragments :: proc(p: ^Pass, view: u32) {
 	}
 }
 
+// Contact_Layers includes anisotropy. Check the table on edits and the separate
+// rows of layered instances before restricting a view to coat and unlit.
+@(private)
+visibility_simple_layers :: proc(p: ^Pass) -> bool {
+	if .Layers not_in p.surface_needs {return true}
+	if .Contact_Layers not_in p.surface_needs ||
+	   p.surface_needs & {.Transmission, .Subsurface} != {} {return false}
+	wide :: proc "contextless" (row: ^Gpu_Material) -> bool {
+		layers := transmute(asset.Material_Layers)row.layers
+		return layers - {.Coat, .Unlit} != {} && !alpha_apart(row.alpha_mode)
+	}
+	s, w := &p.r.scene, &p.r.visibility_shading
+	if w.material_epoch != s.material_epoch {
+		w.material_epoch, w.wide_layers = s.material_epoch, false
+		for &row in s.materials {
+			if wide(&row.shared) {
+				w.wide_layers = true
+				break
+			}
+		}
+	}
+	if w.wide_layers {return false}
+	// Batches select table rows by slot. Only instances can replace row values.
+	for writer in s.writers {
+		if .Layers not_in writer.needs {continue}
+		values := s.instances[writer.instance].material_values
+		if values == 0 {continue}
+		rows := instance_block_rows(instance_material_values_block(s, values))
+		for at := 0; at < len(rows); at += INSTANCE_ROW_WORDS {
+			if wide(cast(^Gpu_Material)&rows[at + 1]) {return false}
+		}
+	}
+	return true
+}
+
 @(private)
 visibility_shade :: proc(p: ^Pass) {
 	r, s := p.r, &p.r.scene
 	defer bind_scene_table(p)
-	visibility_camera(p, 0, {s.visible_buffer, s.visible_moved})
+	simple := !p.surface_inputs && visibility_simple_layers(p)
+	visibility_camera(p, 0, {s.visible_buffer, s.visible_moved}, simple)
 	if p.surface_inputs {return}
 	for constants, i in p.nested_constants[:p.nested_count] {
 		rhi.cmd_bind_transient(p.cmd, SLOT_FRAME, constants)
-		visibility_camera(p, u32(i + 1), r.visibility_shading.nested[i])
+		visibility_camera(p, u32(i + 1), r.visibility_shading.nested[i], simple)
 	}
 }
 
 @(private)
-visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists) {
+visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, simple: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s, w := &r.scene, &r.visibility_shading
 	imported := p.surface_inputs || p.external_drawn && view == 0
@@ -241,14 +280,24 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists) {
 	// The default program handles both unprogrammed geometry and the sky.
 	// All constants remove work already guarded by the same view conditions.
 	constants := rhi.Shader_Constants{}
-	if p.frame.debug_view == 0 {constants += {VIS_SHADE_COMP_LIT}}
+	if p.frame.debug_view == 0 && .Subsurface not_in p.surface_needs {
+		constants += {VIS_SHADE_COMP_LIT}
+	}
 	if p.frame.media.counts.x == 0 {constants += {VIS_SHADE_COMP_DRY}}
 	if .Layers not_in p.surface_needs {constants += {VIS_SHADE_COMP_UNLAYERED}}
 	if !sun_maps_needed(r) {constants += {VIS_SHADE_COMP_UNSHADOWED}}
-	if t.direct_points == 0 && !lights_listed(p.frame) {constants += {VIS_SHADE_COMP_DIRECTIONAL}}
-	if compact_lights(&p.frame, len(s.lights), &s.light_grid) {constants += {VIS_SHADE_COMP_COMPACT}}
+	// Two bits select sampled, directional, listed or compact listed lighting.
+	if t.direct_points == 0 {
+		listed := lights_listed(p.frame)
+		if listed {constants += {VIS_SHADE_COMP_LISTED}}
+		if !listed || compact_lights(&p.frame, len(s.lights), &s.light_grid) {
+			constants += {VIS_SHADE_COMP_DIRECTIONAL}
+		}
+	}
 	applied := rhi.Shader_Constants{VIS_SHADE_COMP_DECALS} if decal_count(p, view) != 0 else {}
-	base := pipeline_of(r, .Vis_Shade, constants + applied, constants)^
+	rows := constants
+	if simple && .Layers in p.surface_needs {rows += {VIS_SHADE_COMP_SIMPLE}}
+	base := pipeline_of(r, .Vis_Shade, rows + applied, rows)^
 	if !binned {run(p, base, 0, 0, view); return}
 	// Each dispatch owns disjoint pixels and updates feedback with atomics.
 	defer {if p.quad_programs {visibility_fragments(p, view)}}
@@ -260,7 +309,9 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists) {
 		pid := program.id
 		if program.derivatives {continue}
 		flags := constants + applied
-		if applied == {} && !program_bit_has(&s.full_input_programs, pid) {flags += {VIS_SHADE_COMP_SIMPLE}}
+		if simple && applied == {} && !program_bit_has(&s.full_input_programs, pid) {
+			flags += {VIS_SHADE_COMP_SIMPLE}
+		}
 		pipe := visibility_specialized(r, pid, flags)
 		run(p, pipe if pipe != 0 else base, pid, programs, view)
 	}

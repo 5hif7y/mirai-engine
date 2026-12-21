@@ -1,11 +1,9 @@
 ---
 name: mirai-std
-description: Mirai standard library for games, with the packages `std/base`, `std/jobs`, `std/math`,
-  `std/anim` (clips, poses, motion matching, inertialization, IK), `std/ai` (A*, tiled navmesh,
-  avoidance, minds, considerations), `std/input`, `std/geom`, `std/spatial`, `std/subprocess`,
-  `std/diff` (line diff of texts and three-way merge) and `std/x86` (x86-64 decoder). Use when
-  changing, extending or consuming any of those packages; enemies and NPCs that decide are in
-  `mirai-world`.
+description: Standard library of Mirai - `std/base` (allocators, handles, containers, hashing),
+  `jobs`, `math`, `anim`, `ai` (A*, navmesh, avoidance, minds), `geom`, `spatial`, `input`,
+  `subprocess`, `diff`, `x86`. Use to change or consume any of them, or before writing a generic
+  algorithm or container.
 ---
 
 # Mirai standard library

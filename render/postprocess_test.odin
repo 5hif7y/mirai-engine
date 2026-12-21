@@ -96,6 +96,7 @@ postprocess_gpu_order_stage_filter_and_hdr_ldr_precision :: proc(t:^testing.T) {
         rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler);rhi.cmd_bind_sampler(cmd,SLOT_POINT_SAMPLER,r.point_sampler)
         pass:=Pass{r=r,cmd=cmd,view=&r.main,t=&r.main.targets,inspection=inspection}
         _,pass.plan=view_plan(r,0,true)
+        visibility_plan(&pass)
         testing.expect(t,opaque_targets_prepare(&pass) && transient_targets(&pass),r.error)
         testing.expect_value(t,pass.t.normal!=0,postprocess_reads_normal(&pass))
         testing.expect(t,pass.t.motion==0 && pass.t.direct_marks==0)
@@ -188,6 +189,7 @@ the_color_grade_saturates_around_luminance_and_contrasts_around_middle_gray :: p
         rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler);rhi.cmd_bind_sampler(cmd,SLOT_POINT_SAMPLER,r.point_sampler)
         pass:=Pass{r=r,cmd=cmd,view=&r.main,t=&r.main.targets}
         _,pass.plan=view_plan(r,0,true)
+        visibility_plan(&pass)
         testing.expect(t,opaque_targets_prepare(&pass) && transient_targets(&pass),r.error)
         target:=postprocess_passes(&pass,r.targets.display,false)
         testing.expect(t,rhi.frame_end(d,cmd),rhi.device_error(d))
@@ -232,6 +234,7 @@ postprocess_reads_the_image_around_its_pixel :: proc(t:^testing.T) {
     rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler);rhi.cmd_bind_sampler(cmd,SLOT_POINT_SAMPLER,r.point_sampler)
     pass:=Pass{r=r,cmd=cmd,view=&r.main,t=&r.main.targets}
     _,pass.plan=view_plan(r,0,true)
+    visibility_plan(&pass)
     testing.expect(t,opaque_targets_prepare(&pass) && transient_targets(&pass),r.error)
     target:=postprocess_passes(&pass,r.targets.display,false)
     testing.expect(t,rhi.frame_end(d,cmd),rhi.device_error(d))

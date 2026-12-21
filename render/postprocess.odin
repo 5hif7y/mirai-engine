@@ -92,7 +92,7 @@ postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
         set_params(cmd,&params)
         rhi.cmd_bind_texture(cmd,SLOT_PASS0,current)
         rhi.cmd_bind_texture(cmd,SLOT_PASS1,depth)
-        if normal!=0 {rhi.cmd_bind_texture(cmd,SLOT_PASS2,normal)}
+        rhi.cmd_bind_texture(cmd,SLOT_PASS2,normal if normal!=0 else r.dummy_uint)
         rhi.cmd_bind_buffer(cmd,SLOT_PASS3,p.view.exposure)
         rhi.cmd_bind_texture(cmd,SLOT_PASS4,mask)
         rhi.cmd_draw(cmd,3)

@@ -10,7 +10,7 @@ struct Params_Block { uint2 size; uint index; uint pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float> main_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float> nested_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-[[vk::binding(SLOT_PASS2, 0)]] Texture2D<uint> views : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+[[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> views : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> result : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 
 [shader("compute")]

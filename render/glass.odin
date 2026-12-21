@@ -652,7 +652,7 @@ glass_layer_bind :: proc(p: ^Pass, k: int, media: rhi.Texture) {
 	layer := t.glass[k]
 	if !p.draw_glass {
 		// The eye path still runs when the boundary is outside the frustum.
-		layer = {r.dummy_decals, r.dummy_decals, r.dummy_uint, t.opaque_depth, r.dummy_layers}
+		layer = {r.dummy_decals, r.dummy_decals, r.dummy_rest, t.opaque_depth, r.dummy_layers}
 	}
 	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, layer.layers if p.glass_material_layers else r.dummy_layers)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, layer.albedo)

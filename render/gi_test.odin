@@ -384,9 +384,17 @@ gi_coarse_contact_reflects_only_the_visible_sky :: proc(t: ^testing.T) {
 		pixels: [32][32][4]f16
 		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display,
 		                                        slice.to_bytes(pixels[:]))) {return}
-		p := pixels[16][16]
-		for i in 0 ..< 3 {
-			testing.expectf(t, p[i] > 0.5 if i == c.channel else p[i] < 0.01, "%v reflected %v", c, p)
+		// At half resolution the last two points on either axis are in a partial group.
+		for y in ([4]int{16, 26, 28, 30}) {
+			// The reflected sky fades toward 35% below the horizon (sky_gradient).
+			minimum := f16(0.35) if c.sky > 0 && y > 16 else f16(0.5)
+			for x in ([4]int{16, 26, 28, 30}) {
+				p := pixels[y][x]
+				for i in 0 ..< 3 {
+					testing.expectf(t, p[i] > minimum if i == c.channel else p[i] < 0.01,
+					                "%v at (%d, %d) reflected %v", c, x, y, p)
+				}
+			}
 		}
 	}
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)

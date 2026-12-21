@@ -2003,14 +2003,16 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, or_dummy(r, r.scene.visible_buffer))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if layers else r.dummy_back)
-	rhi.cmd_dispatch(cmd, groups(points.x, CONTACT_GROUP), groups(points.y, CONTACT_GROUP))
+	stride := u32(CONTACT_GROUP if CONTACT_COMP_GATHER_ONLY in constants else CONTACT_OUT)
+	rhi.cmd_dispatch(cmd, groups(points.x, stride), groups(points.y, stride))
 	if held {rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)}
 	p.gi, p.gathered = t.contact, true
 	return true
 }
 
-// The points across a group of contact.comp.
+// Contact uses the outer ring as a halo. Gather alone writes the whole group.
 CONTACT_GROUP :: 16
+CONTACT_OUT :: CONTACT_GROUP - 2
 
 // The lit image of the opaque scene, in t.display, where the mode
 // of inspection of the view replaces it.

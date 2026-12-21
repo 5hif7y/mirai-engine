@@ -32,19 +32,20 @@ Indirect contact_point(int2 q, bool layered) {
 // missing sun sample. At full resolution contact takes its own point whole.
 Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth, int scale, bool gathered) {
     Light_Points light = (Light_Points)0;
-    bool sampled = !MIRAI_VIS_UNSAMPLED && params.sampled != 0u;
+    bool sampled_local = !MIRAI_VIS_UNSAMPLED && params.sampled != 0u;
     // A mapped bin can skip sun samples while a neighbouring thin sheet still
     // contributes a moving occluder's temporal mark.
     bool marks = params.sampled != 0u && params.marks != 0u && frame.moved.x != 0u;
     bool mapped = sun_map_covers(depth_nested(depth));
-    bool sample_sun = sampled && (!mapped || direct_thin(g.layers.bits)) &&
+    bool sample_sun = params.sampled != 0u && (!mapped || direct_thin(g.layers.bits)) &&
         frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED;
+    bool read_points = sampled_local || sample_sun || marks;
     if (!sample_sun) light.sun = -1.0;
     // The receiving pixel decides. A coated pixel uses the second pair
     // even at points without a coat. A view with neither lobe binds a dummy.
     bool layered = (g.layers.bits & (MATERIAL_LAYER_COAT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION)) != 0u;
     bool interpolate = gathered && scale > 1;
-    if (!sampled && !marks && !interpolate) {
+    if (!read_points && !interpolate) {
         if (gathered) light.around = contact_point(p, layered);
         return light;
     }
@@ -75,10 +76,10 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
         }
         float2 local = float2(0.0);
         float held = -1.0;
-        if (sampled || marks) {
+        if (read_points) {
             float4 texel = points_in.Load(int3(q, 0));
             light.changed = light.changed || texel.z > 0.0;
-            if (sampled) local = texel.xw;
+            if (sampled_local) local = texel.xw;
             if (sample_sun) held = texel.y;
         }
         if (sample_sun) {
@@ -106,11 +107,13 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
             light.around.coat_radiance += point.coat_radiance * w;
         }
     }
-    if (sampled) {
+    if (sampled_local) {
         if (weight > 0.0) light.local /= weight;
         else if (nearest.x >= 0) {
             light.local = points_in.Load(int3(nearest, 0)).xw;
         }
+    }
+    if (sample_sun) {
         light.sun = sun_weight > 0.0 ? light.sun / sun_weight
             : (mapped ? -1.0 : nearest_sun);
     }

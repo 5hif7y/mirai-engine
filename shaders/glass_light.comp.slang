@@ -3,6 +3,9 @@
 //! variant mapped MIRAI_NO_SHADOW_RAYS=1
 // front: while no glass in sight may transmit diffusely (Translucent.transmits), the back of none is lit.
 //! constant front MIRAI_GLASS_LIGHT_FRONT
+//! constant dry MIRAI_DRY_VIEW
+//! constant blend MIRAI_GLASS_BLEND
+//! constant unlayered MIRAI_MATERIAL_NO_LAYERS
 // Shade a peel once. Only the sun can cast a per-pixel shadow here.
 // Local and extension lights come from the half-resolution points.
 #define GLASS_LIGHT
@@ -78,19 +81,24 @@ float pane_thickness(uint instance, float3 normal, out float3 across) {
     Instance inst = instances[instance];
     Mesh mesh = meshes[instance_mesh(inst)];
     float3 half_size = 0.5 * (mesh.bounds_max.xyz - mesh.bounds_min.xyz);
-    float3 extent;
-    float3 axes[3];
-    for (int i = 0; i < 3; i++) {
+    float thickness = FLT_MAX, sides = FLT_MAX;
+    uint thin = 0u;
+    across = 0.0;
+    [ForceUnroll]
+    for (uint i = 0u; i < 3u; i++) {
         float3 axis = float3(inst.world[0][i], inst.world[1][i], inst.world[2][i]);
         float scale = length(axis);
-        extent[i] = 2.0 * half_size[i] * scale;
-        axes[i] = scale > 0.0 ? axis / scale : float3(0.0);
+        float extent = 2.0 * half_size[i] * scale;
+        sides = min(sides, max(thickness, extent));
+        if (extent < thickness) {
+            thickness = extent;
+            thin = i;
+            across = scale > 0.0 ? axis / scale : float3(0.0);
+        }
     }
-    int thin = extent.x <= extent.y ? (extent.x <= extent.z ? 0 : 2) : (extent.y <= extent.z ? 1 : 2);
-    float sides = min(extent[(thin + 1) % 3], extent[(thin + 2) % 3]);
-    across = dot(axes[thin], normal) < 0.0 ? -axes[thin] : axes[thin];
-    bool slab = ((mesh.slab_axes >> uint(thin)) & 1u) != 0u;
-    return slab && extent[thin] <= 0.2 * sides && dot(across, normal) >= 0.98 ? extent[thin] : 0.0;
+    if (dot(across, normal) < 0.0) across = -across;
+    bool slab = ((mesh.slab_axes >> thin) & 1u) != 0u;
+    return slab && thickness <= 0.2 * sides && dot(across, normal) >= 0.98 ? thickness : 0.0;
 }
 
 // The way of the view across a closed solid: a slab as thick as its pane, or
@@ -189,7 +197,7 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     Material m = material_row(ids.x, material_values_of(ids.y));
     Glass g = glass_of(p, uv, depth, normal);
     float covered = saturate(g.alpha);
-    if ((bits & GBUFFER_GLASS_EXIT) != 0u) {
+    if (!MIRAI_GLASS_BLEND && (bits & GBUFFER_GLASS_EXIT) != 0u) {
         glass_coverage(p, covered);
         return glass_leave(p, uv, depth, g, m, ids.y);
     }
@@ -200,15 +208,16 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     if (covered > 0.0 && !matched) own = glass_lit(p, g, s, ids.y, sheet, covered);
     Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
     // Lit blends outside a medium need no scene copy.
-    if (!(m.transmission > 0.0) && params.medium == 0u) {
+    if (MIRAI_GLASS_BLEND || (!(m.transmission > 0.0) && params.medium == 0u)) {
         glass_coverage(p, covered);
         return own * air.kept + (1.0 - covered) * out_color[p].rgb + covered * air.sent;
     }
     float3 sharp = scene.Load(int3(p, 0)).rgb;
+    float4 effect = 0.0;
     float3 behind = sharp;
-    if (sheet && params.wet_blend != 0u && covered < 1.0) {
-        float4 effect = wet_effect[p];
-        behind = max(0.0, behind * (1.0 - effect.a) + effect.rgb);
+    if (sheet && params.wet_blend != 0u) {
+        effect = wet_effect[p];
+        if (covered < 1.0) behind = max(0.0, behind * (1.0 - effect.a) + effect.rgb);
     }
     if (!(covered > 0.0)) return behind;
     behind *= 1.0 - covered;
@@ -220,18 +229,19 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
         return own * air.kept + behind + scene_through(uv, depth, roughness, sharp, opaque_depth(uv)) * through
             + saturate(1.0 - passed) * air.sent;
     }
-    float3 direction = refract(-g.view, g.normal, 1.0 / m.ior);
+    float3 direction;
     float3 radiance;
     float path;
     float3 absorbed;
     if (sheet) {
-        Sheet_Seen seen = sheet_through(m, g, uv, ids.y, params.wet_blend != 0u);
+        Sheet_Seen seen = sheet_through(m, g, uv, ids.y, sharp, effect);
         absorbed = seen.absorbed;
         radiance = seen.radiance;
         path = seen.travelled;
         direction = seen.direction;
     } else {
         float3 exit;
+        direction = refract(-g.view, g.normal, 1.0 / m.ior);
         float3 outside = direction;
         path = solid_exit(m, g, ids.y, outside, exit);
         absorbed = material_absorption(m, path);

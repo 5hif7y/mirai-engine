@@ -70,7 +70,7 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
         mixed = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
-    if (key != first_key) InterlockedOr(mixed, 1u);
+    if (WaveActiveAnyTrue(key != first_key) && WaveIsFirstLane()) InterlockedOr(mixed, 1u);
     GroupMemoryBarrierWithGroupSync();
     uint cursor = params.mode == 0u ? 0u : 2u * programs;
     if (mixed == 0u) {

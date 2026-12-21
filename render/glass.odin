@@ -10,12 +10,15 @@ import mm "mirai:std/math"
 GLASS_LAYERS_MAX :: 2
 
 // Cull starts the view and point dispatches. Points mark each layer's through
-// dispatch and its scene copy, one dispatch per level. The storage range
-// that points write starts at an offset any device can bind.
+// dispatch and a pair for the scene copy and each mip batch (after and before
+// wet effects). Their storage range starts at an offset any device can bind.
 GLASS_DISPATCH_POINTS :: 16
 GLASS_DISPATCH_THROUGH :: 256
 GLASS_DISPATCH_COPY :: GLASS_DISPATCH_THROUGH + 16 * GLASS_LAYERS_MAX
-GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_COPY + 16 * rhi.MAX_TEXTURE_MIPS * GLASS_LAYERS_MAX
+GLASS_DISPATCH_PAIR :: 32
+GLASS_MIP_BATCHES :: (rhi.MAX_TEXTURE_MIPS - 1 + DEPTH_PYRAMID_BATCH - 1) / DEPTH_PYRAMID_BATCH
+GLASS_DISPATCH_LAYER :: GLASS_DISPATCH_PAIR * (1 + GLASS_MIP_BATCHES)
+GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_LAYERS_MAX
 
 Glass_Layer :: struct {
 	albedo:   rhi.Texture, // base color + metallic, then F0 + F90
@@ -506,12 +509,20 @@ glass_shade :: proc(p: ^Pass) -> bool {
 
 	rhi.cmd_timestamp(cmd, "glass")
 	params, media := glass_params(p)
-	front := rhi.Shader_Constants{} if p.glass_transmits else {GLASS_LIGHT_COMP_FRONT}
-	light := pipeline_of(r, .Glass_Mapped)^ if glass_mapped(p) else pipeline_of(r, .Glass_Light, front, front)^
 	through := p.glass_refracts || p.glass_medium != 0
-	// A coat or normal variation over a pixel can widen even a smooth pane's lobe.
 	if through {params.copy_levels = glass_scene_levels(t)}
-	params.points = u32(p.use_gi || lights_listed(p.frame) || direct_local_points_needed(r))
+	modes: rhi.Shader_Constants
+	if !p.glass_material_layers {modes += {GLASS_LIGHT_COMP_UNLAYERED}}
+	if !through {modes += {GLASS_LIGHT_COMP_BLEND}}
+	if p.frame.media.counts.x == 0 {modes += {GLASS_LIGHT_COMP_DRY}}
+	id := Pipeline_Id.Glass_Light
+	if glass_mapped(p) {
+		id = .Glass_Mapped
+	} else if !p.glass_transmits {
+		modes += {GLASS_LIGHT_COMP_FRONT}
+	}
+	light := pipeline_of(r, id, modes, modes)^
+	params.points = u32(p.use_gi || lights_listed(p.frame) || direct_local_points_needed(r, p))
 	points: rhi.Pipeline
 	if through || params.points != 0 {
 		local := rhi.Shader_Constants{} if p.glass_transmits else {GLASS_POINTS_COMP_FRONT}
@@ -524,7 +535,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		// In a medium every occupied row needs the copy, including exits.
 		// Outside, lit blends can extend past the last refracting row.
 		rows := u64(GLASS_DISPATCH_THROUGH + 16 * k)
-		snapshot := u64(GLASS_DISPATCH_COPY + 16 * rhi.MAX_TEXTURE_MIPS * k)
+		snapshot := u64(GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * k)
 		params.layer = u32(k)
 		params.copy_word = u32((snapshot - GLASS_DISPATCH_THROUGH) / 4)
 		glass_layer_bind(p, k, media)
@@ -541,7 +552,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 			if p.wet_blend {
 				// Preserve the raw background, then attenuate it before effects blend.
 				params.snapshot = 3
-				glass_snapshot(p, &params, effect, snapshot)
+				glass_snapshot(p, &params, effect, snapshot + 16)
 				rhi.cmd_timestamp(cmd, "glass background")
 				params.snapshot = 2
 				rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass])
@@ -590,6 +601,8 @@ glass_snapshot :: proc(p: ^Pass, params: ^Glass_Params, effect: rhi.Texture, sna
 		glass_scene_levels_record(p, snapshot, params.copy_levels)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass[k].albedo)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.glass[k].normal)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.glass[k].ids)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.glass[k].depth)
 	}
 }
 
@@ -603,18 +616,31 @@ glass_scene_levels :: proc(t: ^Targets) -> u32 {
 	return clamp(widest, 1, min(full, rhi.MAX_TEXTURE_MIPS))
 }
 
-// Each level of the scene the layer reads from the one before (glass_levels.comp).
+// Each group reduces its tile through up to four levels (glass_levels.comp).
 @(private)
 glass_scene_levels_record :: proc(p: ^Pass, snapshot: u64, levels: u32) {
 	r, cmd, t := p.r, p.cmd, p.t
-	Params :: struct {source_size: [2]i32, first, pad: u32}
+	Params :: struct {source_size: [2]i32, first, count: u32}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Glass_Levels])
-	for level in 1 ..< levels {
-		params := Params{source_size = {i32(max(t.width >> (level - 1), 1)), i32(max(t.height >> (level - 1), 1))}, first = 1 if level == 1 else 0}
+	offset := snapshot
+	for first: u32 = 1; first < levels; first += DEPTH_PYRAMID_BATCH {
+		count := min(DEPTH_PYRAMID_BATCH, levels - first)
+		params := Params{
+			source_size = {i32(max(t.width >> (first - 1), 1)), i32(max(t.height >> (first - 1), 1))},
+			first = u32(first == 1), count = count,
+		}
 		set_params(cmd, &params)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.scene_copy, i32(level - 1))
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.scene_copy, i32(level))
-		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, snapshot + 16 * u64(level))
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.scene_copy, i32(first - 1))
+		for i in 0 ..< count {
+			rhi.cmd_bind_texture(cmd, SLOT_PASS1 + i, t.scene_copy, i32(first + i))
+		}
+		// Binding a writable mip twice would force another Vulkan barrier batch.
+		unused := [3]rhi.Texture{r.dummy_output, r.dummy_direct, r.dummy_texture}
+		for i in count ..< u32(DEPTH_PYRAMID_BATCH) {
+			rhi.cmd_bind_texture(cmd, SLOT_PASS1 + i, unused[i - count])
+		}
+		offset += GLASS_DISPATCH_PAIR
+		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, offset)
 	}
 }
 

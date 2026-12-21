@@ -191,8 +191,7 @@ visibility_modes :: proc(p: ^Pass) -> (modes: Visibility_Modes) {
 		modes.common += {VIS_SHADE_COMP_LIT}
 	}
 	if p.frame.media.counts.x == 0 {modes.common += {VIS_SHADE_COMP_DRY}}
-	if !sun_maps_needed(r) {modes.common += {VIS_SHADE_COMP_UNSHADOWED}}
-	// A mapped primary view may have points solely for transmitting surfaces.
+	// A mapped primary view can sample the sun independently of local lights.
 	if !p.direct_points || p.maps && p.camera.projection == .Perspective &&
 	   !direct_local_points_needed(r, p) {
 		if lights_listed(p.frame) {modes.unsampled += {VIS_SHADE_COMP_LISTED}}
@@ -210,8 +209,13 @@ visibility_flags :: proc(
 	layers := modes.layers[id] - {.Unlit}
 	flags = modes.common
 	if decal_count(p, view) != 0 {flags += {VIS_SHADE_COMP_DECALS}}
-	if !p.direct_points || view == 0 && .Diffuse_Transmission not_in layers {
-		flags += modes.unsampled
+	if !p.direct_points || view == 0 {flags += modes.unsampled}
+	// Eight constants fit. Directional and compact bins already exclude shapes,
+	// so their last light bit can specialize away sun shadows instead.
+	if VIS_SHADE_COMP_DIRECTIONAL in flags {
+		if !sun_maps_needed(p.r) {flags += {VIS_SHADE_COMP_UNSHADOWED}}
+	} else if !p.r.scene.light_grid.shaped && !p.r.frame_layout.light_hooks {
+		flags += {VIS_SHADE_COMP_UNSHADOWED}
 	}
 	if layers == {} {flags += {VIS_SHADE_COMP_UNLAYERED}}
 	// Bin zero always takes full inputs and restricts layers to coat/stylized/unlit.
@@ -254,7 +258,7 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	lighting := output == .Color || output == .Color_Normal
 	rhi.cmd_timestamp(cmd, "visibility lighting" if lighting else "visibility normals")
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.direct_marks if lighting && t.direct_marks != 0 else r.dummy_marks)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display if lighting else r.dummy_direct)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.display if lighting else r.dummy_output)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.opaque_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, texture_or_dummy(r, t.direct_points) if lighting && p.direct_points else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.shadow_atlas.depth if p.maps else r.dummy_texture)

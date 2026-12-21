@@ -222,7 +222,8 @@ feedback_views :: proc(frame: Frame_Desc) -> u64 {
 // (MIRAI_TEXTURE_FEEDBACK in scene.slang).
 @(private)
 textures_feedback_bind :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
-	rhi.cmd_bind_buffer(cmd, TEXTURE_FEEDBACK_SLOT, or_dummy(r, r.textures.residency.feedback))
+	rhi.cmd_bind_buffer(cmd, TEXTURE_FEEDBACK_SLOT, or_dummy(r, r.textures.residency.feedback),
+	                    atomic = true)
 }
 
 // What the passes of the frame sampled goes back to the CPU.

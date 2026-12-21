@@ -55,7 +55,7 @@ float4 visibility_background(int2 p) {
 float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 motion) {
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     bool unlit = (g.layers.bits & MATERIAL_LAYER_UNLIT) != 0u;
-    if (unlit && frame.debug_view == 0u) {
+    if (unlit && (MIRAI_VIS_LIT || frame.debug_view == 0u)) {
         if (params.marks != 0u) out_marks[p] = 0.0;
         if (params.direct == 1u) direct_out[p] = 0.0;
         if (visibility_scatter()) scatter[int3(p, 0)] = float4(0.0, 0.0, 0.0, -1.0);

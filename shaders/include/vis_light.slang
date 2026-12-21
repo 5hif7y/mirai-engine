@@ -93,7 +93,7 @@ float3 vis_direct(int2 p, Pixel pixel, float depth, Shading s, inout Light_Point
 #endif
     if (shadows && (facing || through)) {
         bool mapped = sun_map_covers(depth_nested(depth));
-        if (!MIRAI_VIS_UNSAMPLED && points.sun >= 0.0 && (!mapped || through)) {
+        if (points.sun >= 0.0 && (!mapped || through)) {
             sun = points.sun;
         } else if (mapped) {
             uint taps = clamp((params.samples + 1u) / 2u, 4u, 12u);

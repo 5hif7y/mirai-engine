@@ -36,7 +36,7 @@ Light_Grid :: struct {
 	rows:   int,    // cells, light records, allocation cursor and upper bound on entries
 	words:  int,    // of the lists of the lights without shadows: the first LIGHT_GRID_LIST_HEADERS, a word for each cell and room for the lists
 	shadowed: bool, // some light has entries: without, the samples of a point find none in its cell
-	shaped:   bool, // a rectangle or capsule needs the full light evaluation
+	shaped:   bool, // a rectangle, capsule or projected texture needs full light evaluation
 }
 
 // Metres a side of a cell, unless the lights reach farther than
@@ -67,7 +67,7 @@ lights_listed :: proc "contextless" (f: Gpu_Frame) -> bool {return f.shadowless_
 // An empty shadow tree followed by a full binary tree of n lamps takes
 // 1 + (2n - 1) nodes. Equality proves every scene index names a listed
 // lamp. A capped grid can run out of words and use the grouped tree walk.
-// Rectangles and capsules need their area response even on a short list.
+// Even a short list may require an area response or projected texture.
 @(private)
 compact_lights :: proc "contextless" (f: ^Gpu_Frame, lights: int, grid: ^Light_Grid) -> bool {
 	return !grid.shaped && 0 < grid.words && grid.words < LIGHT_GRID_WORDS_MAX &&
@@ -110,7 +110,7 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 	for l, i in lights {
 		shadowed, listed := light_grid_holds(l, i, shadowless, shadows)
 		grid.shadowed ||= shadowed
-		grid.shaped ||= light_rect(l) || l.size.y > 0
+		grid.shaped ||= light_rect(l) || l.size.y > 0 || transmute(u32)l.size.w & GPU_LIGHT_TEXTURE != 0
 		if !shadowed && !listed {continue}
 		range := min(l.position_range.w, LIGHT_GRID_REACH_MAX)
 		reach := Vec3{range, range, range}

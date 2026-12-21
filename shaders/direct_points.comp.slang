@@ -55,41 +55,56 @@ float filter_alike(float own, float own_variance, float v, float variance) {
     return exp(-apart * apart / (2.0 * FILTER_ALIKE * FILTER_ALIKE * (own_variance + variance)));
 }
 
-// The part of the local lights (sun false) or of the sun a tap holds, below 0
-// where it holds none.
-float filter_part(int tap, bool sun) {
-    if (sun) return filter_suns[tap];
+// Local visibility without the rare-sample and change flags.
+float filter_part(int tap) {
     float a = filter_samples[tap].a;
     if (a >= 3.5) a -= 4.0;
     return a >= 1.5 ? a - 2.0 : a;
 }
 
-// The part `own` of the center over the points of the window alike in it. A
-// pair of taps across the center weighs as the less alike of the two, so that
-// a ramp keeps its slope and a border its place.
-float filter_window(int2 at, int center, bool sun, float own, float n) {
-    float own_variance = filter_variance(own, n);
+// Opposite taps take the smaller weight to keep a ramp's slope and a border's place.
+// Return the weighted visibility and the sum of weights.
+float2 filter_pair(float2 parts, bool2 same, float spatial, float own, float variance, float n) {
+    bool2 found = bool2(same.x && parts.x >= 0.0, same.y && parts.y >= 0.0);
+    float2 w = float2(
+        found.x ? filter_alike(own, variance, parts.x, filter_variance(parts.x, n)) : 0.0,
+        found.y ? filter_alike(own, variance, parts.y, filter_variance(parts.y, n)) : 0.0);
+    if (all(found)) w = min(w.x, w.y);
+    w *= spatial;
+    return float2(dot(w, parts), w.x + w.y);
+}
+
+void filter_window(int center, bool local, float n, inout float part, inout float sun) {
+    bool sunlight = sun >= 0.0;
+    if (!local && !sunlight) return;
+    float local_variance = filter_variance(part, n);
+    float sun_variance = filter_variance(sun, n);
     // Weights [1, 2, 2, 2, 2, 2, 1] sum to 4 for each mod-3 residue, keeping
     // all nine stratified direct_place offsets equally weighted over 7x7.
-    float sum = own * 4.0, total = 4.0;
+    float2 locals = float2(part * 4.0, 4.0), suns = float2(sun * 4.0, 4.0);
     for (int y = 0; y <= FILTER_APRON; y++) {
         float wy = y == FILTER_APRON ? 1.0 : 2.0;
         for (int x = -FILTER_APRON; x <= FILTER_APRON; x++) {
             if (y == 0 && x <= 0) continue;
             float spatial = (abs(x) == FILTER_APRON ? 1.0 : 2.0) * wy;
             float apart = float(max(abs(x), y));
-            int ahead = (at.x + x) + (at.y + y) * FILTER_TILE;
-            int behind = (at.x - x) + (at.y - y) * FILTER_TILE;
-            float2 parts = float2(filter_part(ahead, sun), filter_part(behind, sun));
-            bool2 found = bool2(parts.x >= 0.0 && filter_same(center, ahead, apart), parts.y >= 0.0 && filter_same(center, behind, apart));
-            float2 w = float2(found.x ? filter_alike(own, own_variance, parts.x, filter_variance(parts.x, n)) : 0.0, found.y ? filter_alike(own, own_variance, parts.y, filter_variance(parts.y, n)) : 0.0);
-            if (found.x && found.y) w = float2(min(w.x, w.y), min(w.x, w.y));
-            w *= spatial;
-            sum += dot(w, parts);
-            total += w.x + w.y;
+            int delta = x + y * FILTER_TILE;
+            int ahead = center + delta, behind = center - delta;
+            bool2 same = bool2(filter_same(center, ahead, apart),
+                               filter_same(center, behind, apart));
+            if (!any(same)) continue;
+            if (local) {
+                float2 parts = float2(filter_part(ahead), filter_part(behind));
+                locals += filter_pair(parts, same, spatial, part, local_variance, n);
+            }
+            if (sunlight) {
+                float2 parts = float2(filter_suns[ahead], filter_suns[behind]);
+                suns += filter_pair(parts, same, spatial, sun, sun_variance, n);
+            }
         }
     }
-    return sum / total;
+    if (local) part = locals.x / locals.y;
+    if (sunlight) sun = suns.x / suns.y;
 }
 
 [shader("compute")]
@@ -142,11 +157,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
             }
         }
     }
-    float n = float(params.rays);
     float encoded = filter_samples[center].a;
     bool marked = (encoded >= 3.5 ? encoded - 4.0 : encoded) >= 1.5;
-    float part = filter_window(at, center, false, filter_part(center, false), n);
+    float light = luminance(finite_or_zero(open / taps));
+    float part = filter_part(center);
     float sun = filter_suns[center];
-    if (sun >= 0.0) sun = filter_window(at, center, true, sun, n);
-    out_points[p] = float4(luminance(finite_or_zero(open / taps)), sun, marked ? 1.0 : 0.0, part);
+    filter_window(center, light > 0.0, float(params.rays), part, sun);
+    out_points[p] = float4(light, sun, marked ? 1.0 : 0.0, part);
 }

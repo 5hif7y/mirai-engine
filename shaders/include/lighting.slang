@@ -57,11 +57,14 @@ float light_window(float distance, float range) {
 #ifndef MIRAI_LIGHTS_COMPACT
 #define MIRAI_LIGHTS_COMPACT false
 #endif
+#ifndef MIRAI_LIGHTS_UNSHAPED
+#define MIRAI_LIGHTS_UNSHAPED MIRAI_LIGHTS_COMPACT
+#endif
 // A hook can supply shapes outside the scene light table.
 #ifdef MIRAI_HOOK_LIGHTS
 static const bool LIGHTS_SHAPED = true;
 #else
-static const bool LIGHTS_SHAPED = !MIRAI_LIGHTS_COMPACT;
+static const bool LIGHTS_SHAPED = !MIRAI_LIGHTS_UNSHAPED;
 #endif
 bool light_is_rect(Light light) { return LIGHTS_SHAPED && light.direction_cone.w < 0.5 * (LIGHT_POINT + LIGHT_RECT); }
 bool light_is_capsule(Light light) { return LIGHTS_SHAPED && !light_is_rect(light) && light.size.y > 0.0; }
@@ -157,7 +160,9 @@ float2 rect_place(Light light, float3 offset) {
 }
 
 // Whether a light projects a texture (LIGHT_TEXTURE in its image word).
-bool light_projects(Light light) { return (asuint(light.size.w) & LIGHT_TEXTURE) != 0u; }
+bool light_projects(Light light) {
+    return LIGHTS_SHAPED && (asuint(light.size.w) & LIGHT_TEXTURE) != 0u;
+}
 
 // The bits of size.z of a spot (light_spot_bits of render/scene.odin): the
 // right of the texture it projects, octahedral in 12 bits an axis, and in the

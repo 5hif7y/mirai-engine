@@ -920,8 +920,22 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 // renderer_init asks for the keys of a list (pipeline_keys.odin).
 @(private)
 stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := false, opaque: ^Pass = nil) -> rhi.Pipeline {
+	// A Lit key with a fragment identifies a forward draw and its attachments.
+	// Recover the same cache slot a live pass requests without formatting on a hit.
+	suffix := [4]string{"", "_motion", "_normal", "_motion_normal"}
+	variant := -1
+	if opaque != nil {
+		variant = int(opaque.motion) + 2 * int(opaque.export_normal)
+	} else if early && desc.stage == .Lit && desc.fragment != "" {
+		if !strings.has_prefix(desc.fragment, desc.shader) {return 0}
+		for ending, i in suffix {
+			if desc.fragment[len(desc.shader):] == ending {variant = i; break}
+		}
+		if variant < 0 {return 0}
+	}
 	finish := desc.stage == .Post && desc.fragment != ""
-	compute := opaque == nil && !finish && desc.stage != .Mask && desc.stage != .Blend && desc.stage != .Effect && desc.stage != .Decal
+	compute := variant < 0 && !finish && desc.stage != .Mask && desc.stage != .Blend &&
+	           desc.stage != .Effect && desc.stage != .Decal
 	hardware := compute && r.hardware_rt
 	program := desc.program if !compute && desc.program != GPU_NONE else 0
 	plain: rhi.Pipeline
@@ -930,12 +944,18 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 		without.program = 0
 		plain = stage_pipeline_of(r, without, early, opaque)
 	}
+	desc := desc
+	if variant >= 0 {desc.fragment = ""}
 	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
-	if opaque != nil {key ~= u64(opaque.motion) << 35 ~ u64(opaque.export_normal) << 34}
+	if variant >= 0 {key ~= u64(variant) << 34}
 	free, found := stage_pipeline_entry(r, key)
 	if found {return stage_pipeline_found(r, free, plain)}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", desc.shader); return plain}
-	if opaque == nil {extension_key_keep(r, free, desc)}
+	variant_name: [192]u8
+	if variant >= 0 {
+		desc.fragment = fmt.bprintf(variant_name[:], "%s%s", desc.shader, suffix[variant])
+	}
+	extension_key_keep(r, free, desc)
 	names: [2][192]u8
 	switch {
 	case compute:
@@ -945,20 +965,18 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 	case:
 		vertex := extension_shader(r, fmt.bprintf(names[0][:], "%s.vert", desc.shader))
 		fragment_name := fmt.bprintf(names[1][:], "%s.frag", desc.fragment if desc.fragment != "" else desc.shader)
-		if opaque != nil {
-			suffix := [4]string{"", "_motion", "_normal", "_motion_normal"}
-			which := int(opaque.motion) + 2 * int(opaque.export_normal)
-			fragment_name = fmt.bprintf(names[1][:], "%s%s.frag", desc.shader, suffix[which])
-			if vertex == nil {stage_missing(r, fmt.bprintf(names[0][:], "%s.vert", desc.shader), early); break}
+		if variant >= 0 && vertex == nil {
+			stage_missing(r, fmt.bprintf(names[0][:], "%s.vert", desc.shader), early)
+			break
 		}
 		fragment := extension_shader(r, fragment_name)
 		if finish || vertex == nil {vertex = &r.shader_codes[.Fullscreen_Vert]}
 		if fragment == nil {stage_missing(r, fragment_name, early); break}
 		made := rhi.Graphics_Pipeline_Desc{vertex = vertex, fragment = fragment, cull = .None, name = desc.name}
-		if opaque != nil {
+		if variant >= 0 {
 			made.color_formats[0], made.color_count = .RGBA16_Float, 1
-			if opaque.motion {made.color_formats[made.color_count] = .RG16_Float; made.color_count += 1}
-			if opaque.export_normal {made.color_formats[made.color_count] = .R32_Uint; made.color_count += 1}
+			if variant & 1 != 0 {made.color_formats[made.color_count] = .RG16_Float; made.color_count += 1}
+			if variant & 2 != 0 {made.color_formats[made.color_count] = .R32_Uint; made.color_count += 1}
 			made.depth_format, made.depth_test, made.depth_write, made.depth_compare = .D32_Float, true, true, .Greater
 		} else if finish {
 			made.color_formats, made.color_count = {0 = .RGBA8_Unorm}, 1

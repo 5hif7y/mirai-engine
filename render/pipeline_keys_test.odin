@@ -249,6 +249,52 @@ pipeline_keys_resolve_stages_of_extensions :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+pipeline_keys_replay_opaque_lit_attachments :: proc(t: ^testing.T) {
+	r := keys_renderer(t)
+	defer keys_renderer_free(r)
+	threads := new(Pipeline_Thread)
+	defer free(threads)
+	r.pipeline_thread, r.pipelines_async, threads.kept_unhealthy = threads, true, true
+	r.shader_assets.extensions = {r.shader_codes[.Ui_Vert], r.shader_codes[.Ui_Frag]}
+	r.shader_assets.extensions[0].name = "particle_mesh.vert"
+	p := Pass{r = r}
+	s := Stage_Pass{stage = .Lit, pass = &p}
+	for suffix, i in ([4]string{"", "_motion", "_normal", "_motion_normal"}) {
+		p.motion, p.export_normal = i & 1 != 0, i & 2 != 0
+		fragment := fmt.tprintf("particle_mesh%s", suffix)
+		r.shader_assets.extensions[1].name = fmt.tprintf("%s.frag", fragment)
+		pass_opaque_pipeline(&s, "particle_mesh")
+		if !testing.expect_value(t, r.extension_key_count, 1) {return}
+		key := r.extension_keys[0]
+		kept := string(key.fragment[:key.fragment_length])
+		testing.expect_value(t, kept, fragment)
+		stage_pipelines_destroy(r)
+		threads.jobs, threads.busy = {}, 0
+
+		text := fmt.tprintf("%s\n1 extension Lit particle_mesh %s - Opaque 0 0\n",
+		                    PIPELINE_KEYS_HEADER, kept)
+		extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
+		_, listed, problem := pipeline_keys_resolve(r, {text}, context.temp_allocator, &extensions)
+		if !testing.expect(t, listed && len(extensions) == 1, problem) {return}
+		pipeline_keys_ahead(r, extensions[:])
+		if !testing.expect_value(t, threads.busy, 1) {return}
+		job := &threads.jobs[0]
+		testing.expect_value(t, job.owner, &r.stage_pipelines[key.row].pipeline)
+		testing.expect_value(t, job.graphics.fragment, &r.shader_assets.extensions[1])
+		testing.expect(t, job.graphics.depth_write && job.graphics.depth_format == .D32_Float)
+		testing.expect_value(t, job.graphics.color_count, 1 + int(p.motion) + int(p.export_normal))
+		if p.motion {testing.expect_value(t, job.graphics.color_formats[1], .RG16_Float)}
+		if p.export_normal {
+			testing.expect_value(t, job.graphics.color_formats[1 + int(p.motion)], .R32_Uint)
+		}
+		pass_opaque_pipeline(&s, "particle_mesh")
+		testing.expect_value(t, threads.busy, 1)
+		stage_pipelines_destroy(r)
+		threads.jobs, threads.busy = {}, 0
+	}
+}
+
 // What a frame goes without goes first, then what no frame needed, and the
 // generic pipelines a list left for later after all of those.
 @(test)

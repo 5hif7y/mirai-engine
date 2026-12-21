@@ -3,7 +3,7 @@
 //! specialize
 // Lit views need neither debug outputs nor subsurface diffusion.
 //! constant lit MIRAI_VIS_LIT
-//! constant unshadowed MIRAI_VIS_UNSHADOWED
+//! constant unshadowed MIRAI_VIS_LIGHT_FAST
 //! constant directional MIRAI_VIS_DIRECTIONAL
 //! constant decals MIRAI_DECALS
 //! constant listed MIRAI_VIS_LISTED
@@ -19,10 +19,13 @@
 #define MIRAI_TEXTURE_FEEDBACK
 #define MATERIAL_GRADIENTS
 #define MIRAI_BATCHES
-// Two bits cover all four modes. Unsampled bins can still read temporal marks.
+// Unsampled bins may still read the sun and temporal marks.
 #define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
 #define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
 #define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)
+// With no tree walk the third bit skips sun shadows. Otherwise it skips shapes.
+#define MIRAI_VIS_UNSHADOWED (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LIGHT_FAST)
+#define MIRAI_LIGHTS_UNSHAPED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LIGHT_FAST)
 #include "raster.slang"
 #include "vis_lighting.slang"
 #ifdef MIRAI_HAS_SURFACE_PROGRAM

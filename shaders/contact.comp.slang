@@ -49,11 +49,10 @@ struct Params_Block { uint scale; uint layers; uint transmission; uint geometry;
 
 // A one-point halo completes both footprints. Depth retains the side of
 // the opening. The mean uses the hidden share so open ground stays exactly open.
-#define CONTACT_TILE (CONTACT_GROUP + 2)
-#define CONTACT_BORDER (CONTACT_TILE * CONTACT_TILE - CONTACT_GROUP * CONTACT_GROUP)
-groupshared float tile_depth[CONTACT_TILE * CONTACT_TILE];
-groupshared mhalf3 tile_normals[CONTACT_TILE * CONTACT_TILE];
-groupshared mhalf4 tile_bent_hidden[CONTACT_TILE * CONTACT_TILE];
+#define CONTACT_OUT (CONTACT_GROUP - 2)
+groupshared float tile_depth[CONTACT_GROUP * CONTACT_GROUP];
+groupshared mhalf3 tile_normals[CONTACT_GROUP * CONTACT_GROUP];
+groupshared mhalf4 tile_bent_hidden[CONTACT_GROUP * CONTACT_GROUP];
 
 // The contact occlusion of a point by its rays, turned by `turn` (of a turn).
 // bias: by how much they leave the surface (view_bias of the distance from the
@@ -268,58 +267,17 @@ float3 contact_anisotropy_axis(int2 p, uint id, float3 normal, float2 rotation) 
     return axis - normal * dot(normal, axis);
 }
 
-// Every lane contributes before the barrier, including the last partial group.
-float filter_contact(uint3 group, uint3 local, uint index, int2 points, int scale,
-                     out float3 position, out float3 view, out float depth, out uint id,
-                     out float3 n, out float3 bent) {
-    int2 corner = int2(group.xy) * CONTACT_GROUP - 1;
-    int2 own = int2(local.xy) + 1;
-    int2 cell = own;
-    // Pair opposite edges. The first 32 lanes cover the two columns without
-    // corners and the next 36 cover both complete rows. Every lane ends on its own point.
-    bool border = index < uint(CONTACT_BORDER);
-    if (border) {
-        int edge = int(index & 1u) * (CONTACT_TILE - 1);
-        int k = int(index >> 1u);
-        cell = k < CONTACT_GROUP ? int2(edge, k + 1) : int2(k - CONTACT_GROUP, edge);
-    }
-    mhalf4 sum;
-    [loop]
-    for (;;) {
-        int2 at = corner + cell;
-        int2 p = at * scale;
-        depth = all(uint2(at) < uint2(points)) ? opaque_depth_at(g_depth, p) : 0.0;
-        position = view = n = bent = float3(0.0);
-        id = 0u;
-        sum = mhalf4(0.0);
-        if (!depth_empty(depth)) {
-            Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
-            position = hit.position;
-            view = -hit.view;
-            id = vis_geometry_id(p);
-            n = vis_geometry_plane(p, depth, hit, id);
-            float contact = contact_point(at, p, depth, hit, n, id, bent);
-            sum = mhalf4(float4(bent, 1.0 - contact));
-        }
-        uint i = uint(cell.x + cell.y * CONTACT_TILE);
-        tile_depth[i] = depth;
-        tile_normals[i] = mhalf3(n);
-        tile_bent_hidden[i] = sum;
-        if (!border) break;
-        border = false;
-        cell = own;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (depth_empty(depth)) return 1.0;
-    int2 p = (corner + own) * scale;
+float filter_contact(int2 q, int2 own, int scale, float3 position, float3 n, float depth,
+                     mhalf4 sum, out float3 bent) {
+    int2 p = q * scale;
     Vis_Geometry_Steps steps = vis_geometry_steps(p);
     Contact_Plane plane;
     plane.dz = dot(n, steps.ray);
     plane.eye = float2(dot(n, steps.eye_dx), dot(n, steps.eye_dy));
     plane.ray = float2(dot(n, steps.ray_dx), dot(n, steps.ray_dy));
-    // Each 2x2 of ray receivers shares a 4x4 window of all sixteen turns.
-    // The same one-point halo also surrounds each screen receiver's 3x3.
-    int2 direction = MIRAI_CONTACT_SCREEN ? int2(1) : 1 - 2 * int2(local.xy & 1u);
+    // The even output stride keeps every 2x2 pair together. Its 4x4 window
+    // reaches one cell past the pair, just like the 3x3 around a screen point.
+    int2 direction = MIRAI_CONTACT_SCREEN ? int2(1) : 1 - 2 * (q & 1);
     float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
     plane.falloff = 1.44269504 / (width * float(scale + 1)); // log2(e) per kernel width
     float far_falloff = 1.44269504 / (width * float(2 * scale + 1));
@@ -332,7 +290,7 @@ float filter_contact(uint3 group, uint3 local, uint index, int2 points, int scal
             if (x == 0 && y == 0) continue;
             int2 delta = int2(x, y) * direction;
             int2 tap = own + delta;
-            uint i = uint(tap.x + tap.y * CONTACT_TILE);
+            uint i = uint(tap.x + tap.y * CONTACT_GROUP);
             Contact_Plane kernel = plane;
             if (x == 2 || y == 2) kernel.falloff = far_falloff;
             mhalf w = contact_weight(i, p, delta * scale, position, n, depth, kernel);
@@ -350,28 +308,36 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     int scale = int(params.scale);
     bool layered = !MIRAI_GATHER_UNLAYERED && params.layers != 0u;
     int2 points = direct_points(scale);
-    int2 q = int2(group.xy) * CONTACT_GROUP + int2(local.xy);
+    int2 own = int2(local.xy);
+    int2 q = MIRAI_GATHER_ONLY ? int2(group.xy) * CONTACT_GROUP + own
+                               : int2(group.xy) * CONTACT_OUT + own - 1;
     int2 p = q * scale;
-    float depth, contact = 1.0;
-    float3 n, bent;
-    float3 position, view;
-    uint id;
-    if (MIRAI_GATHER_ONLY) {
-        if (any(q >= points)) return;
-        depth = opaque_depth_at(g_depth, p);
-        id = 0u;
-        position = view = n = bent = float3(0.0);
-        if (!depth_empty(depth)) {
-            Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
-            position = pixel.position;
-            view = -pixel.view;
-            id = vis_geometry_id(p);
-            n = vis_geometry_plane(p, depth, pixel, id);
-        }
-    } else {
-        contact = filter_contact(group, local, index, points, scale, position, view, depth, id, n, bent);
-        if (any(q >= points)) return;
+    bool inside = all(uint2(q) < uint2(points));
+    float depth = 0.0, contact = 1.0;
+    if (inside) depth = opaque_depth_at(g_depth, p);
+    float3 n = 0.0, bent = 0.0, position = 0.0, view = 0.0;
+    uint id = 0u;
+    if (!depth_empty(depth)) {
+        Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
+        position = hit.position;
+        view = -hit.view;
+        id = vis_geometry_id(p);
+        n = vis_geometry_plane(p, depth, hit, id);
+        if (!MIRAI_GATHER_ONLY) contact = contact_point(q, p, depth, hit, n, id, bent);
     }
+    if (!MIRAI_GATHER_ONLY) {
+        // Even lanes outside the view supply their cell before the halo retires.
+        mhalf4 sum = mhalf4(float4(bent, 1.0 - contact));
+        tile_depth[index] = depth;
+        tile_normals[index] = mhalf3(n);
+        tile_bent_hidden[index] = sum;
+        GroupMemoryBarrierWithGroupSync();
+        if (any(own == 0) || any(own == CONTACT_GROUP - 1)) return;
+        if (!depth_empty(depth)) {
+            contact = filter_contact(q, own, scale, position, n, depth, sum, bent);
+        }
+    }
+    if (!inside) return;
     if (depth_empty(depth)) {
         out_light[q] = float2(0.0);
         if (layered) out_back[q] = float2(0.0);

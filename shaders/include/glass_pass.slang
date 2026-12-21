@@ -13,6 +13,7 @@ Texture2D<uint4> glass_layer_values : register(MIRAI_REGISTER(t, SLOT_LAYERS), s
 // The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
 // alone without the others, or a pass that reads none.
 Material_Layers glass_layers_at(int2 p, uint bits) {
+    bits = material_layers_allowed(bits);
     Material_Layers l = material_layers_none();
     l.bits = bits & MATERIAL_LAYER_UNLIT;
     if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
@@ -75,12 +76,6 @@ Glass glass_of(int2 p, float2 uv, float depth, float4 normal) {
 // each 2x2 pixels, at the first of them in this order the layer lights.
 int2 glass_points_size() { return (int2(frame.resolution) + 1) / 2; }
 int2 glass_point_pixel(uint i) { return int2(int(i & 1u), int(i >> 1u)); }
-// Where the layer has a surface glass_light.comp lights: the back faces of the
-// solid the camera is in are lit by glass_leave.
-bool glass_lit_at(int2 p, out float depth) {
-    depth = layer_depth.Load(int3(p, 0)).r;
-    return depth > 0.0 && (gbuffer_bits_unpack(glass_normal(p)) & GBUFFER_GLASS_EXIT) == 0u;
-}
 // What a point holds its light over, as the opaque points do theirs
 // (vis_direct in vis_light.slang), and what it lets through diffusely.
 float3 glass_point_reflectance(Shading s) { return max(s.diffuse + specular_albedo(s) + s.transmit, float3(0.02)); }
@@ -314,14 +309,11 @@ float3 sheet_filtered(Material m, float roughness, float2 at, float behind, floa
 // again as far aside as that lies: a drop-off moves as much on both sides of
 // its edge, by its own depth, and a pixel over nothing (the far plane) moves
 // onto the ground beside it no farther than that ground lies.
-Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, bool integrated) {
+Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance, float3 sharp, float4 effect) {
     Sheet_Seen seen;
     float behind = opaque_depth(uv);
     seen.travelled = length(position_from_depth(uv, behind) - g.position);
-    int2 pixel = int2(uv * frame.resolution);
-    float3 sharp = scene.Load(int3(pixel, 0)).rgb;
-    float4 effect = 0.0;
-    if (integrated) effect = wet_effect[pixel];
+    bool integrated = params.wet_blend != 0u;
     float ior = m.ior;
     float3 flat = abs(g.normal.y) > 0.3 ? float3(0.0, g.normal.y >= 0.0 ? 1.0 : -1.0, 0.0) : g.normal;
     float3 bent = refract(-g.view, g.normal, 1.0 / ior);

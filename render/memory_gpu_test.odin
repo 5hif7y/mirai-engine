@@ -77,6 +77,7 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	entry := &r.transients[targets.transient - 1]
 	alone: u64
 	testing.expect(t, targets.visibility != 0 && targets.direct_points != 0)
+	testing.expect(t, r.dummy_output != 0 && r.dummy_output != r.dummy_direct)
 	testing.expect(t, targets.decals == 0 && targets.glass_points == 0)
 	testing.expect(t, targets.contact_back == 0 && targets.post_hdr == {} && targets.post_ldr == {})
 	testing.expect_value(t, targets.direct_blockers == 0, r.hardware_rt)
@@ -123,6 +124,10 @@ gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testi
 	testing.expect(t, renderer_main_pipeline(r, renderer_standard_pipeline(r, .Light)))
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect(t, targets.contact == 0 && targets.contact_back == 0 && targets.direct_points != 0)
+	if !testing.expect(t, scene_lights_given(r, nil, sun, {}), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	testing.expect(t, targets.direct_points == 0 && targets.direct_samples == 0 &&
+	                  targets.direct_sun == 0 && targets.direct_blockers == 0)
 	fmt.printfln("transient targets at 1440x900: a heap of %.1f MiB in place of %.1f MiB", f64(heap) / (1 << 20), f64(alone) / (1 << 20))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

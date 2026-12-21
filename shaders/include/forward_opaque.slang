@@ -1,7 +1,6 @@
 // Forward draws precede glass and the integration of the view's media.
 #define MIRAI_NO_SHADOW_RAYS
 #define MIRAI_LIGHT_MAPS
-#define MIRAI_RECT_LOBES
 #define MIRAI_FORWARD_GRID
 #define MIRAI_POINT_LISTS
 #define SUN_SHADOW_SLOT SLOT_PASS8

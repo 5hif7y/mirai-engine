@@ -165,22 +165,28 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	p := Pass{r = r, t = &targets, maps = true, direct_points = true, surface_needs = surface_needs(&r.scene, nil)}
 	modes := visibility_modes(&p)
 	testing.expect(t, modes.layers[4] == {.Fuzz})
-	Case :: struct {id: u32, unlayered, simple, directional: bool}
-	for c in ([]Case{{0, true, false, true}, {1, true, true, true}, {2, false, true, true},
-	                {3, false, true, false}, {4, false, false, true}}) {
+	Case :: struct {id: u32, unlayered, simple: bool}
+	for c in ([]Case{{0, true, false}, {1, true, true}, {2, false, true},
+	                {3, false, true}, {4, false, false}}) {
 		flags := visibility_flags(&p, &modes, c.id, 0)
 		testing.expectf(t, (VIS_SHADE_COMP_UNLAYERED in flags) == c.unlayered &&
 		                   (VIS_SHADE_COMP_SIMPLE in flags) == c.simple &&
-		                   (VIS_SHADE_COMP_DIRECTIONAL in flags) == c.directional,
+		                   VIS_SHADE_COMP_DIRECTIONAL in flags,
 		                "program %d has flags %v", c.id, flags)
 	}
 	testing.expect(t, VIS_SHADE_COMP_DIRECTIONAL not_in visibility_flags(&p, &modes, 1, 1))
 	p.frame.shadowless_lights = 1
 	modes = visibility_modes(&p)
 	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 1, 0))
-	testing.expect(t, VIS_SHADE_COMP_LISTED not_in visibility_flags(&p, &modes, 3, 0))
-	r.frame_layout.light_hooks = true
+	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 3, 0))
+	testing.expect(t, VIS_SHADE_COMP_LISTED not_in visibility_flags(&p, &modes, 3, 1))
+	p.camera.projection = .Orthographic
 	testing.expect(t, visibility_modes(&p).unsampled == {})
+	p.camera.projection = .Perspective
+	r.frame_layout.light_hooks = true
+	modes = visibility_modes(&p)
+	testing.expect(t, modes.unsampled == {})
+	testing.expect(t, VIS_SHADE_COMP_UNSHADOWED not_in visibility_flags(&p, &modes, 3, 0))
 	r.frame_layout.light_hooks, p.maps = false, false
 	testing.expect(t, visibility_modes(&p).unsampled == {})
 
@@ -197,6 +203,49 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	r.scene.visible_moved, p.nested_count = 1, 1
 	testing.expect(t, VIS_SHADE_COMP_SIMPLE not_in visibility_flags(&p, &modes, 1, 0))
 	r.scene.visible_moved = 0
+}
+
+@(test)
+visibility_light_shapes_are_independent_of_list_overflow :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	defer delete(r.scene.lights)
+	p := Pass{r = r}
+	p.frame.shadowless_lights = 1
+	r.scene.sun.enabled = true
+	Case :: struct {count: int, cone, half_length: f32, projected, compact, shaped: bool}
+	for c in ([]Case{
+		{2, 0.7, 0, false, true, false},
+		{78, GPU_LIGHT_POINT, 0, false, false, false},
+		{78, 0.7, 0, false, false, false},
+		{2, 0.7, 0, true, false, true},
+		{78, GPU_LIGHT_POINT, 1, false, false, true},
+		{78, GPU_LIGHT_RECT, 1, false, false, true},
+	}) {
+		resize(&r.scene.lights, c.count)
+		for &l in r.scene.lights {
+			l = {position_range = {0, 0, 0, 2}, direction_cone = {0, 0, 0, GPU_LIGHT_POINT}}
+		}
+		last := &r.scene.lights[c.count - 1]
+		last.direction_cone.w, last.size.y = c.cone, c.half_length
+		if c.projected {last.size.w = transmute(f32)GPU_LIGHT_TEXTURE}
+		r.scene.light_grid = light_grid_place(r.scene.lights[:], shadows = false)
+		p.frame.light_nodes = 2 * u32(c.count)
+		testing.expect_value(t, r.scene.light_grid.shaped, c.shaped)
+		for maps in ([2]bool{false, true}) {
+			r.settings.sun_shadows, p.maps, p.direct_points = maps, maps, maps
+			modes := visibility_modes(&p)
+			flags := visibility_flags(&p, &modes, 0, 0)
+			testing.expect(t, VIS_SHADE_COMP_LISTED in flags)
+			testing.expect_value(t, VIS_SHADE_COMP_DIRECTIONAL in flags, c.compact)
+			fast := !maps if c.compact else !c.shaped
+			testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in flags, fast)
+			if maps {
+				nested := visibility_flags(&p, &modes, 0, 1)
+				testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in nested, !c.shaped)
+			}
+		}
+	}
 }
 
 // Both reference stages trace even when the regular stages of the frame

@@ -49,14 +49,14 @@ Points_Seen glass_points_at(int2 p, Glass g, uint instance) {
         float4 texel = points.Load(int3(q, 0));
         if (!(texel.a > 0.5)) continue;
         int2 source = min(q * 2 + glass_point_pixel(uint(texel.a) - 1u), int2(frame.resolution) - 1);
-        if (layer_ids.Load(int3(source, 0)).y != instance) continue;
+        if (layer_meta.Load(int3(source, 0)).y != instance) continue;
         float w = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y) + 1e-4;
         if (w > best) {
             best = w;
             nearest = texel.rgb;
         }
         float3 position = position_from_depth((float2(source) + 0.5) * frame.inv_resolution, layer_depth.Load(int3(source, 0)).r);
-        if (!direct_surface(g.position, normal, position, gbuffer_normal_unpack(glass_normal(source)), 2.0)) continue;
+        if (!direct_surface(g.position, normal, position, glass_normal(source), 2.0)) continue;
         sum += w * texel.rgb;
         weight += w;
         float4 d = point_probes.Load(int3(glass_probes_texel(q, 0u), 0));
@@ -191,21 +191,22 @@ float3 glass_lit(int2 p, Glass g, Shading s, uint instance, bool sheet, float co
 }
 
 float3 glass_composite(int2 p, float2 uv, float depth) {
-    float4 normal = glass_normal(p);
-    uint bits = gbuffer_bits_unpack(normal);
-    uint2 ids = layer_ids.Load(int3(p, 0));
-    Material m = material_row(ids.x, material_values_of(ids.y));
-    Glass g = glass_of(p, uv, depth, normal);
+    uint4 surface = layer_surface.Load(int3(p, 0));
+    uint4 meta = layer_meta.Load(int3(p, 0));
+    uint bits = glass_bits(surface);
+    uint instance = meta.y;
+    Material m = material_row(meta.x, material_values_of(instance));
+    Glass g = glass_of(p, uv, depth, surface, meta);
     float covered = saturate(g.alpha);
     if (!MIRAI_GLASS_BLEND && (bits & GBUFFER_GLASS_EXIT) != 0u) {
         glass_coverage(p, covered);
-        return glass_leave(p, uv, depth, g, m, ids.y);
+        return glass_leave(p, uv, depth, g, m, instance);
     }
     bool sheet = (bits & GBUFFER_GLASS_SHEET) != 0u;
     Shading s = glass_shading(m, g);
     float3 own = g.emission * covered;
     bool matched = m.transmission == 1.0 && g.f90 == 0.0 && all(g.f0 == 0.0) && g.layers.bits == 0u;
-    if (covered > 0.0 && !matched) own = glass_lit(p, g, s, ids.y, sheet, covered);
+    if (covered > 0.0 && !matched) own = glass_lit(p, g, s, instance, sheet, covered);
     Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
     // Lit blends outside a medium need no scene copy.
     if (MIRAI_GLASS_BLEND || (!(m.transmission > 0.0) && params.medium == 0u)) {
@@ -234,7 +235,7 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     float path;
     float3 absorbed;
     if (sheet) {
-        Sheet_Seen seen = sheet_through(m, g, uv, ids.y, sharp, effect);
+        Sheet_Seen seen = sheet_through(m, g, uv, instance, sharp, effect);
         absorbed = seen.absorbed;
         radiance = seen.radiance;
         path = seen.travelled;
@@ -243,12 +244,13 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
         float3 exit;
         direction = refract(-g.view, g.normal, 1.0 / m.ior);
         float3 outside = direction;
-        path = solid_exit(m, g, ids.y, outside, exit);
+        path = solid_exit(m, g, instance, outside, exit);
         absorbed = material_absorption(m, path);
         radiance = scene_refracted(exit, outside, depth, g.roughness, uv) * absorbed;
     }
     // Through a top that faces up the view entered at the height of the top.
-    float3 scattered = solid_scatter(m, ids.y, g.position, direction, path, g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
+    float3 scattered = solid_scatter(m, instance, g.position, direction, path,
+                                     g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
     float3 passed = (1.0 - covered) + absorbed * through;
     glass_coverage(p, 1.0 - luminance(saturate(passed)), sheet && covered >= 0.5);
     return (own + scattered * through) * air.kept + behind + radiance * through + saturate(1.0 - passed) * air.sent;

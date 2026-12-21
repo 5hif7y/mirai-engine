@@ -84,7 +84,7 @@ void glass_dispatch(uint rows, uint needs) {
 float normal_step(float3 normal, int2 beside) {
     beside = min(beside, int2(frame.resolution) - 1);
     if (!(layer_depth.Load(int3(beside, 0)).r > 0.0)) return 0.0;
-    float3 there = gbuffer_normal_unpack(glass_normal(beside));
+    float3 there = glass_normal(beside);
     float3 step = dot(there, normal) >= 0.9 ? there - normal : float3(0.0);
     return dot(step, step);
 }
@@ -97,20 +97,20 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float depth = 0.0;
     uint place = 0u, needs = 0u;
     int2 p = int2(0);
-    float4 normal = 0.0;
+    uint4 surface = 0u;
     bool copy = false;
     for (uint i = 0u; i < 4u; i++) {
         int2 at = min(q * 2 + glass_point_pixel(i), int2(frame.resolution) - 1);
         float d = layer_depth.Load(int3(at, 0)).r;
         if (!(d > 0.0)) continue;
-        float4 n = glass_normal(at);
-        uint bits = gbuffer_bits_unpack(n);
+        uint4 candidate = layer_surface.Load(int3(at, 0));
+        uint bits = glass_bits(candidate);
         bool leaving = (bits & GBUFFER_GLASS_EXIT) != 0u;
         if (place == 0u && !leaving) {
             place = i + 1u;
             p = at;
             depth = d;
-            normal = n;
+            surface = candidate;
         }
         if (params.copy_levels == 0u) break;
         bool through = (bits & GBUFFER_GLASS_THROUGH) != 0u;
@@ -118,7 +118,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         // A sheet can scatter even below the mirror cutoff. Exits use
         // ordinary scene_through, including its roughness cutoff.
         bool sheet = !leaving && (bits & GBUFFER_GLASS_SHEET) != 0u;
-        if (sheet || (through && n.z > MIRROR_ROUGHNESS)) needs |= BLUR;
+        if (sheet || (through && glass_roughness(candidate) > MIRROR_ROUGHNESS)) needs |= BLUR;
         if (params.wet_blend != 0u && sheet) needs |= WET_SHEET;
         else needs |= CHANGED;
         if (place != 0u && (needs & BLUR) != 0u &&
@@ -135,9 +135,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         return;
     }
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
-    uint2 ids = layer_ids.Load(int3(p, 0));
-    Material m = material_row(ids.x, material_values_of(ids.y));
-    Glass g = glass_of(p, uv, depth, normal);
+    uint4 meta = layer_meta.Load(int3(p, 0));
+    Material m = material_row(meta.x, material_values_of(meta.y));
+    Glass g = glass_of(p, uv, depth, surface, meta);
     // What it sends where it covers: each pixel weighs it by its own cover.
     float roughness = g.roughness;
     float variance = 0.75 * (normal_step(g.normal, p + int2(1, 0)) + normal_step(g.normal, p + int2(0, 1)));

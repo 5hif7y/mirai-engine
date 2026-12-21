@@ -115,12 +115,14 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 		}
 		for layer, k in GLASS_TARGETS {
 			for target, i in layer {
-				backed := drawn && k < c.layers && (i != 6 || c.materials)
+				backed := drawn && k < c.layers && (i < 3 || c.materials)
 				want := Lifetime{-1, -1}
 				if backed {want = plan.lifetime[.Water_Depth] if target == .Glass_Depth else plan.lifetime[.Glass]}
 				testing.expectf(t, key.lives[target] == want, "%s: %v lives %v, not %v", c.name, target, key.lives[target], want)
 				resource := Render_Resource.Water_Depth if target == .Glass_Depth else .Glass
 				testing.expectf(t, descs[target].resource == resource, "%v is of %v", target, descs[target].resource)
+				format := rhi.Format.R32_Float if i == 2 else .RGBA32_Uint
+				testing.expect_value(t, descs[target].format, format)
 			}
 		}
 		testing.expect(t, key.lives[.Glass_Effect].first < 0, c.name)
@@ -133,7 +135,8 @@ glass_layers_live_where_the_plan_declares_them :: proc(t: ^testing.T) {
 		// What lives before the glass or after it shares its bytes; Water_Depth meets the post effects.
 		for other in ([]Transient_Target{.Visibility, .Direct_Samples, .Direct_Points, .Contact, .Post_Hdr}) {
 			if key.lives[other].first < 0 {continue}
-			testing.expectf(t, !overlap(key.lives[.Glass_Albedo], key.lives[other]), "%s: the glass overlaps %v", c.name, other)
+			testing.expectf(t, !overlap(key.lives[.Glass_Surface], key.lives[other]),
+				"%s: the glass overlaps %v", c.name, other)
 		}
 		testing.expect(t, key.lives[.Glass_Depth].last == plan.output, c.name)
 	}
@@ -268,12 +271,12 @@ transient_placement_shares_only_disjoint_lifetimes :: proc(t: ^testing.T) {
 	lives: [Transient_Target]Lifetime
 	length, alignment: [Transient_Target]u64
 	for &life in lives {life = {-1, -1}}
-	lives[.Visibility], lives[.Glass_Albedo], lives[.Glass_Normal] = {0, 0}, {1, 2}, {2, 3}
-	length[.Visibility], length[.Glass_Albedo], length[.Glass_Normal] = 300, 100, 10
-	alignment[.Visibility], alignment[.Glass_Albedo] = 256, 256
+	lives[.Visibility], lives[.Glass_Surface], lives[.Glass_Meta] = {0, 0}, {1, 2}, {2, 3}
+	length[.Visibility], length[.Glass_Surface], length[.Glass_Meta] = 300, 100, 10
+	alignment[.Visibility], alignment[.Glass_Surface] = 256, 256
 	offsets, size := transient_place(lives, length, alignment)
-	testing.expect_value(t, offsets[.Glass_Albedo], u64(0))
-	testing.expect_value(t, offsets[.Glass_Normal], u64(100))
+	testing.expect_value(t, offsets[.Glass_Surface], u64(0))
+	testing.expect_value(t, offsets[.Glass_Meta], u64(100))
 	testing.expect_value(t, size, u64(300))
 	fmt.printfln("transient targets at 965x603 with decals and contact:%s", strings.to_string(report))
 }
@@ -298,7 +301,7 @@ transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.
 	testing.expect(t, !transient_targets(&p))
 	testing.expectf(t, strings.contains(r.error, "heaps the views share are in use"), "the error says %q", r.error)
 	testing.expect_value(t, targets.transient, 0)
-	testing.expect(t, targets.glass[0].albedo == 0 && targets.glass[1].layers == 0)
+	testing.expect(t, targets.glass[0].surface == 0 && targets.glass[1].layers == 0)
 
 	shared := &r.transients[3]
 	shared.key = key
@@ -311,8 +314,10 @@ transient_heaps_are_shared_by_key_and_refused_past_capacity :: proc(t: ^testing.
 	testing.expect_value(t, shared.users, 2)
 	for layer, k in GLASS_TARGETS {
 		for target in layer {testing.expect_value(t, transient_slot(&targets, target)^, rhi.Texture(100 + int(target)))}
-		testing.expect_value(t, targets.glass[k].albedo, shared.textures[layer[0]])
-		testing.expect_value(t, targets.glass[k].layers, shared.textures[layer[6]])
+		testing.expect_value(t, targets.glass[k].surface, shared.textures[layer[0]])
+		testing.expect_value(t, targets.glass[k].meta, shared.textures[layer[1]])
+		testing.expect_value(t, targets.glass[k].depth, shared.textures[layer[2]])
+		testing.expect_value(t, targets.glass[k].layers, shared.textures[layer[3]])
 	}
 	// The layers went with a change of settings; the heap that holds them gives them back.
 	targets.glass = {}
@@ -332,12 +337,13 @@ glass_layer_accesses_are_checked_against_the_stage_contracts :: proc(t: ^testing
 	cmd := new(rhi.Command_List)
 	defer free(cmd)
 	p := Pass{r = r, cmd = cmd, view = &r.main, t = &r.main.targets, previous = 1}
-	albedo, near, far := rhi.Texture(11), rhi.Texture(12), rhi.Texture(13)
-	p.t.glass[0].albedo, p.t.glass[0].depth, p.t.glass[1].depth = albedo, near, far
+	surface, near, far := rhi.Texture(11), rhi.Texture(12), rhi.Texture(13)
+	p.t.glass[0].surface, p.t.glass[0].depth, p.t.glass[1].depth = surface, near, far
 	Case :: struct {stage: Render_Stage, texture: rhi.Texture, write, valid: bool}
 	for c in ([]Case{
-		{.Lit, albedo, true, true}, {.Transparency, albedo, false, true}, {.Transparency, far, true, true},
-		{.Resolve, albedo, false, false}, {.Output, far, false, false}, {.Composite, near, false, false},
+		{.Lit, surface, true, true}, {.Transparency, surface, false, true},
+		{.Transparency, far, true, true},
+		{.Resolve, surface, false, false}, {.Output, far, false, false}, {.Composite, near, false, false},
 		{.Resolve, near, false, true}, {.Output, near, false, true}, {.Output, near, true, false},
 	}) {
 		stage := Plan_Pass{stage = c.stage}

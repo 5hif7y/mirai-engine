@@ -2,26 +2,18 @@
 #define MIRAI_GBUFFER_SLANG
 #include "scene.slang"
 
-// Glass keeps a separate RGBA16F normal with the roughness and glass flags.
-float4 gbuffer_normal_pack(float3 normal, float roughness, uint layers) {
-    return float4(oct_encode(normal), roughness, float(layers));
-}
-float3 gbuffer_normal_unpack(float4 texel) { return oct_decode(texel.xy); }
-// The layer bits are a whole number below 2048, exact in a half float.
-uint gbuffer_bits_unpack(float4 texel) { return uint(texel.w + 0.5); }
-
-// The bits of the normal target besides the layers of the material
-// (MATERIAL_LAYER_*):
-// Its emission is relative to the exposure (EMISSION_RELATIVE): it shows in
-// the image, but neither lights the scene nor is metered.
+// The opaque normal and the glass surface share material flags in bits 0..6.
+// Relative emission on an opaque surface is visible without lighting the scene
+// or contributing to metering (EMISSION_RELATIVE).
 #define GBUFFER_EMISSION_RELATIVE 128u
 // In a glass layer emission is absolute. The same bit marks an open
 // absorbing surface. Coverage decides whether it owns TAA.
 #define GBUFFER_GLASS_SHEET 128u
 // A layer of glass that is a back face of the solid the camera is in: the view leaves the solid there.
 #define GBUFFER_GLASS_EXIT 256u
-// Glass stores all material layers separately. Its bit 512 requests a scene copy.
+// A transmitting surface requests a scene copy.
 #define GBUFFER_GLASS_THROUGH 512u
+
 uint gbuffer_normal_pack(float3 normal, uint bits) {
     uint2 q = uint2(int2(round(oct_encode(normal) * 2047.0))) & 4095u;
     uint flags = bits & 255u;

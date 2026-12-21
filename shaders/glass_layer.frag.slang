@@ -16,6 +16,7 @@
 #define MIRAI_TEXTURE_FEEDBACK
 #include "raster.slang"
 #include "gbuffer.slang"
+#include "display.slang"
 #include "depth.slang"
 #include "solid_cuts.slang"
 
@@ -26,16 +27,18 @@ struct Params_Block { uint peeled; uint medium; uint can_exit; uint pad; Solid_C
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> opaque_z : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 
 struct Stage_Output {
-    [[vk::location(0)]] float4 out_albedo : SV_Target0;
-    [[vk::location(1)]] float4 out_normal : SV_Target1;
-    [[vk::location(2)]] float4 out_emission : SV_Target2;
-    [[vk::location(3)]] uint2 out_ids : SV_Target3;
-    [[vk::location(4)]] float out_depth : SV_Target4;
-    [[vk::location(5)]] float4 out_specular : SV_Target5;
+    [[vk::location(0)]] uint4 out_surface : SV_Target0;
+    [[vk::location(1)]] uint4 out_meta : SV_Target1;
+    [[vk::location(2)]] float out_depth : SV_Target2;
 #ifdef MIRAI_GLASS_LAYERS
-    [[vk::location(6)]] uint4 out_layers : SV_Target6;
+    [[vk::location(3)]] uint4 out_layers : SV_Target3;
 #endif
 };
+
+uint glass_color_pack(float3 color, float weight) {
+    return packUnorm4x8(float4(linear_to_srgb(saturate(color)), saturate(weight)));
+}
+
 [shader("fragment")]
 Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool front_facing : SV_IsFrontFace) {
     Stage_Output output;
@@ -67,11 +70,16 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
 #ifdef MIRAI_GLASS_LAYERS
     output.out_layers = gbuffer_layers_pack(f.values.layers);
 #endif
-    output.out_albedo = float4(clamp(f.values.base_color, 0.0, 1.0), f.values.metallic);
-    output.out_normal = gbuffer_normal_pack(f.normal, f.values.roughness, bits);
-    output.out_emission = float4(f.values.emission, f.values.alpha);
-    output.out_ids = uint2(input.in_material, input.in_instance);
+    // The point pass can test roughness and flags without reading the metadata.
+    output.out_surface = uint4(
+        glass_color_pack(f.values.base_color, f.values.metallic),
+        glass_color_pack(f.values.f0, f.values.f90),
+        packSnorm2x16(oct_encode(f.normal)),
+        gbuffer_unorm(f.values.roughness, 10u) | (gbuffer_unorm(f.values.alpha, 10u) << 10u)
+            | (bits << 20u));
+    float3 emission = clamp(f.values.emission, 0.0, 65504.0);
+    output.out_meta = uint4(input.in_material, input.in_instance,
+        half_nearest(emission.r) | (half_nearest(emission.g) << 16u), half_nearest(emission.b));
     output.out_depth = depth;
-    output.out_specular = specular_pack(f.values.f0, f.values.f90);
     return output;
 }

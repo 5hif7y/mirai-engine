@@ -16,8 +16,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     if (params.snapshot == 0u) {
         bool leaving = false;
-        if (depth > 0.0 && layer_ids.Load(int3(p, 0)).y + 1u == params.medium) {
-            leaving = (gbuffer_bits_unpack(glass_normal(p)) & GBUFFER_GLASS_EXIT) != 0u;
+        if (depth > 0.0 && layer_meta.Load(int3(p, 0)).y + 1u == params.medium) {
+            leaving = (glass_bits(layer_surface.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) != 0u;
             if (!leaving) return;
         }
         float3 seen = solid_segment(p, uv, out_color[p].rgb, 0.0, depth, leaving);
@@ -32,15 +32,16 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float coverage = depth > 0.0 ? 1.0 : 0.0;
     if (background && depth <= 0.0) return;
     if (params.snapshot != 3u && depth > 0.0 && (params.wet_blend != 0u || params.medium != 0u)) {
-        uint2 ids = layer_ids.Load(int3(p, 0));
-        float4 surface = glass_normal(p);
-        uint bits = gbuffer_bits_unpack(surface);
+        uint4 surface = layer_surface.Load(int3(p, 0));
+        uint bits = glass_bits(surface);
         if (params.wet_blend != 0u && (bits & (GBUFFER_GLASS_SHEET | GBUFFER_GLASS_EXIT)) == GBUFFER_GLASS_SHEET) {
             if (background) {
+                uint2 ids = layer_meta.Load(int3(p, 0)).xy;
                 Material m = material_row(ids.x, material_values_of(ids.y));
                 float behind = opaque_depth(uv);
                 float path = max(behind - depth, 0.0) * length(view_ray(uv));
-                color = sheet_filtered(m, surface.z, uv, behind, color, path, material_absorption(m, path));
+                color = sheet_filtered(m, glass_roughness(surface), uv, behind, color, path,
+                                       material_absorption(m, path));
                 wet_effect[p] = float4(finite_or_zero(color), 0.0);
                 coverage = 0.0;
             } else {
@@ -54,7 +55,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         } else if (!background && params.wet_blend != 0u) {
             // A tap on the same mesh can land on an exit or a thin texel.
             wet_effect[p] = 0.0;
-        } else if (params.medium != 0u && ids.y + 1u != params.medium
+        } else if (params.medium != 0u && layer_meta.Load(int3(p, 0)).y + 1u != params.medium
             && (meshes[instance_mesh(instances[params.medium - 1u])].flags & MESH_FLAG_CLOSED) == 0u) {
             float to = params.layer + 1u < params.layers ? deeper_depth.Load(int3(p, 0)).r : 0.0;
             color = solid_segment(p, uv, color, depth, to, false);

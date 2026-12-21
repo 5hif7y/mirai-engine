@@ -10,16 +10,17 @@ Transient_Target :: enum u8 {
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Points, Direct,
 	Contact, Contact_Back, Glass_Points, Glass_Probes, Glass_Effect, Composition,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
-	Glass_Albedo, Glass_Normal, Glass_Ids, Glass_Depth, Glass_Layers,
-	Glass_Albedo_2, Glass_Normal_2, Glass_Ids_2, Glass_Depth_2, Glass_Layers_2,
+	Glass_Surface, Glass_Meta, Glass_Depth, Glass_Layers,
+	Glass_Surface_2, Glass_Meta_2, Glass_Depth_2, Glass_Layers_2,
 }
 
-// Raster attachment order. Matching formats share one array binding, with
-// emission and specular in slice 1 of the normal and albedo arrays.
+// Raster attachment order. Only layered materials need the last target.
 @(private)
-GLASS_TARGETS :: [GLASS_LAYERS_MAX][7]Transient_Target{
-	{.Glass_Albedo, .Glass_Normal, .Glass_Normal, .Glass_Ids, .Glass_Depth, .Glass_Albedo, .Glass_Layers},
-	{.Glass_Albedo_2, .Glass_Normal_2, .Glass_Normal_2, .Glass_Ids_2, .Glass_Depth_2, .Glass_Albedo_2, .Glass_Layers_2},
+GLASS_BASE_TARGETS :: 3
+@(private)
+GLASS_TARGETS :: [GLASS_LAYERS_MAX][GLASS_BASE_TARGETS + 1]Transient_Target{
+	{.Glass_Surface, .Glass_Meta, .Glass_Depth, .Glass_Layers},
+	{.Glass_Surface_2, .Glass_Meta_2, .Glass_Depth_2, .Glass_Layers_2},
 }
 
 // What a transient target is as large as: the scene, the points of the direct
@@ -58,14 +59,12 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Post_Hdr_2        = {.Post_Hdr, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
 	.Post_Ldr_2        = {.Post_Ldr, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
-	.Glass_Albedo      = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass albedo"},
-	.Glass_Normal      = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass normal"},
-	.Glass_Ids         = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass ids"},
+	.Glass_Surface     = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass surface"},
+	.Glass_Meta        = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass metadata"},
 	.Glass_Depth       = {.Water_Depth, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth"},
 	.Glass_Layers      = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers"},
-	.Glass_Albedo_2    = {.Glass, .Scene, .RGBA8_Srgb, TRANSIENT_DRAWN, "glass albedo 2"},
-	.Glass_Normal_2    = {.Glass, .Scene, .RGBA16_Float, TRANSIENT_DRAWN, "glass normal 2"},
-	.Glass_Ids_2       = {.Glass, .Scene, .RG32_Uint, TRANSIENT_DRAWN, "glass ids 2"},
+	.Glass_Surface_2   = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass surface 2"},
+	.Glass_Meta_2      = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass metadata 2"},
 	.Glass_Depth_2     = {.Glass, .Scene, .R32_Float, TRANSIENT_DRAWN, "glass depth 2"},
 	.Glass_Layers_2    = {.Glass, .Scene, .RGBA32_Uint, TRANSIENT_DRAWN, "glass material layers 2"},
 }
@@ -117,11 +116,10 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]
 	case .Post_Ldr_2:        return &t.post_ldr[1]
-	case .Glass_Albedo, .Glass_Albedo_2:     return &t.glass[0 if target == .Glass_Albedo else 1].albedo
-	case .Glass_Normal, .Glass_Normal_2:     return &t.glass[0 if target == .Glass_Normal else 1].normal
-	case .Glass_Ids, .Glass_Ids_2:           return &t.glass[0 if target == .Glass_Ids else 1].ids
-	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[0 if target == .Glass_Depth else 1].depth
-	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[0 if target == .Glass_Layers else 1].layers
+	case .Glass_Surface, .Glass_Surface_2:   return &t.glass[int(target == .Glass_Surface_2)].surface
+	case .Glass_Meta, .Glass_Meta_2:         return &t.glass[int(target == .Glass_Meta_2)].meta
+	case .Glass_Depth, .Glass_Depth_2:       return &t.glass[int(target == .Glass_Depth_2)].depth
+	case .Glass_Layers, .Glass_Layers_2:     return &t.glass[int(target == .Glass_Layers_2)].layers
 	}
 	return nil
 }
@@ -162,9 +160,9 @@ transient_key :: proc(p: ^Pass) -> (key: Transient_Key) {
 	// Keep the peak capacity when panes leave sight so the heap stays in use.
 	if .Transparency in plan.stages {
 		glass := GLASS_TARGETS
+		count := GLASS_BASE_TARGETS + int(t.glass_materials)
 		for &layer in glass[:t.glass_count] {
-			for target in layer[:6] {active += {target}}
-			if t.glass_materials {active += {layer[6]}}
+			for target in layer[:count] {active += {target}}
 		}
 		if t.glass_count > 0 {active += {.Glass_Points, .Glass_Probes}}
 		if t.glass_wet {active += {.Glass_Effect}}
@@ -196,10 +194,6 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 		extent := extents[desc.extent]
 		descs[target] = {width = extent.x, height = extent.y, format = desc.format, usage = desc.usage, name = desc.name}
 		if target == .Decals {descs[target].layers = key.decal_layers}
-		GLASS_ARRAYS :: bit_set[Transient_Target]{
-			.Glass_Albedo, .Glass_Albedo_2, .Glass_Normal, .Glass_Normal_2,
-		}
-		if target in GLASS_ARRAYS {descs[target].layers = 2}
 		length[target], alignment[target] = rhi.texture_placement(d, descs[target])
 		if length[target] == 0 || alignment[target] == 0 {return}
 	}

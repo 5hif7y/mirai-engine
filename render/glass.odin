@@ -21,9 +21,8 @@ GLASS_DISPATCH_LAYER :: GLASS_DISPATCH_PAIR * (1 + GLASS_MIP_BATCHES)
 GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_LAYERS_MAX
 
 Glass_Layer :: struct {
-	albedo:   rhi.Texture, // base color + metallic, then F0 + F90
-	normal:   rhi.Texture, // normal + roughness + flags, then emission + alpha
-	ids:      rhi.Texture, // material row, instance
+	surface:  rhi.Texture, // base color, metallic, F0, F90, normal, roughness, alpha and flags
+	meta:     rhi.Texture, // material row, instance and RGB half-float emission
 	depth:    rhi.Texture, // linear view depth; 0 where the layer is empty
 	layers:   rhi.Texture, // the layers of the material (gbuffer_layers_pack), while a blended instance has them
 }
@@ -382,11 +381,13 @@ glass_layers :: proc(p: ^Pass) {
 	for k in 0 ..< p.glass_layers {
 		nearer := t.glass[k - 1].depth if k > 0 else r.dummy_texture
 		layered := p.glass_material_layers
-		pass := rhi.Render_Pass_Desc{color_count = 7 if layered else 6, name = "glass layer", area = {t.width, t.height}}
+		pass := rhi.Render_Pass_Desc{
+			color_count = GLASS_BASE_TARGETS + int(layered),
+			name = "glass layer", area = {t.width, t.height},
+		}
 		for &color, i in pass.colors[:pass.color_count] {
 			color = {texture = transient_slot(t, targets[k][i])^, load = .Clear, store = .Store}
 		}
-		pass.colors[2].layer, pass.colors[5].layer = 1, 1
 		pass.depth = glass_depth_attachment(p)
 		Params :: struct {peeled, medium, can_exit, pad: u32, cuts: Solid_Cuts}
 		params := Params{peeled = u32(k), medium = p.glass_medium, can_exit = u32(glass_can_exit(p)), cuts = p.glass_cuts}
@@ -599,10 +600,7 @@ glass_snapshot :: proc(p: ^Pass, params: ^Glass_Params, effect: rhi.Texture, sna
 	rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, snapshot)
 	if params.copy_levels > 1 {
 		glass_scene_levels_record(p, snapshot, params.copy_levels)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.glass[k].albedo)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.glass[k].normal)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.glass[k].ids)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.glass[k].depth)
+		glass_peel_bind(cmd, t.glass[k])
 	}
 }
 
@@ -672,19 +670,23 @@ glass_params :: proc(p: ^Pass) -> (Glass_Params, rhi.Texture) {
 }
 
 @(private)
+glass_peel_bind :: proc(cmd: ^rhi.Command_List, layer: Glass_Layer) {
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, layer.surface)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, layer.meta)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS4, layer.depth)
+}
+
+@(private)
 glass_layer_bind :: proc(p: ^Pass, k: int, media: rhi.Texture) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media)
 	layer := t.glass[k]
 	if !p.draw_glass {
 		// The eye path still runs when the boundary is outside the frustum.
-		layer = {r.dummy_decals, r.dummy_decals, r.dummy_rest, t.opaque_depth, r.dummy_layers}
+		layer = {r.dummy_layers, r.dummy_layers, t.opaque_depth, r.dummy_layers}
 	}
 	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, layer.layers if p.glass_material_layers else r.dummy_layers)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, layer.albedo)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, layer.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, layer.ids)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, layer.depth)
+	glass_peel_bind(cmd, layer)
 }
 
 // The camera under some instance of glass may be inside it: what the solid

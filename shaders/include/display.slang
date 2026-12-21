@@ -9,6 +9,10 @@ float3 linear_to_srgb(float3 c) {
     return lerp(c * 12.92, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), c));
 }
 
+float3 srgb_to_linear(float3 c) {
+    return lerp(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), step(float3(0.04045), c));
+}
+
 // Khronos PBR Neutral: the base color of a material comes out as it is up to
 // its highlights, which roll off toward white.
 float3 pbr_neutral(float3 color) {

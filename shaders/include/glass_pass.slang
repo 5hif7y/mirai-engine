@@ -3,6 +3,7 @@
 #define MIRAI_GLASS_PASS_SLANG
 #include "glass.slang"
 #include "gbuffer.slang"
+#include "display.slang"
 #include <extension_hooks.slang>
 #include "depth.slang"
 #include "media_grid.slang"
@@ -10,8 +11,7 @@
 
 [[vk::binding(SLOT_LAYERS, 0)]] [[vk::image_format("unknown")]]
 Texture2D<uint4> glass_layer_values : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
-// The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
-// alone without the others, or a pass that reads none.
+// Only the unlit bit survives when the pass skips material layers.
 Material_Layers glass_layers_at(int2 p, uint bits) {
     bits = material_layers_allowed(bits);
     Material_Layers l = material_layers_none();
@@ -35,9 +35,10 @@ struct Params_Block {
     Media_Grid media;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS0, 0)]] Texture2DArray<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
-[[vk::binding(SLOT_PASS1, 0)]] Texture2DArray<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-[[vk::binding(SLOT_PASS3, 0)]] Texture2D<uint2> layer_ids : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);     // material row, instance
+[[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba32ui")]]
+Texture2D<uint4> layer_surface : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
+[[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba32ui")]]
+Texture2D<uint4> layer_meta : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 [[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] [[vk::image_format("rg8")]] RWTexture2D<float2> composition : register(MIRAI_REGISTER(u, SLOT_DIRECT_BLOCKERS), space0);
@@ -50,25 +51,27 @@ void glass_coverage(int2 p, float covered, bool sheet = false) {
     composition[p] = float2(total, sheet && params.layer == 0u ? weight : 0.0);
 }
 
-float4 glass_normal(int2 p) { return layer_normal.Load(int4(p, 0, 0)); }
+uint glass_bits(uint4 surface) { return surface.w >> 20u; }
+float glass_roughness(uint4 surface) { return float(surface.w & 1023u) / 1023.0; }
+float3 glass_normal(int2 p) { return unpack_normal(layer_surface.Load(int3(p, 0)).z); }
 
-Glass glass_of(int2 p, float2 uv, float depth, float4 normal) {
-    float4 albedo = layer_albedo.Load(int4(p, 0, 0));
-    float4 emission = layer_normal.Load(int4(p, 1, 0));
+Glass glass_of(int2 p, float2 uv, float depth, uint4 surface, uint4 meta) {
+    float4 albedo = unpack_rgba8(surface.x);
+    float4 specular = unpack_rgba8(surface.y);
     Glass g;
     g.position = position_from_depth(uv, depth);
-    g.normal = gbuffer_normal_unpack(normal);
+    g.normal = unpack_normal(surface.z);
     g.view = -view_direction(uv);
-    g.base_color = albedo.rgb;
-    g.alpha = emission.a;
+    g.base_color = srgb_to_linear(albedo.rgb);
+    g.alpha = float((surface.w >> 10u) & 1023u) / 1023.0;
     g.metallic = albedo.a;
-    g.roughness = normal.z;
-    g.emission = emission.rgb;
+    g.roughness = glass_roughness(surface);
+    g.emission = float3(half_value(meta.z & 0xffffu), half_value(meta.z >> 16u),
+                        half_value(meta.w));
     g.occlusion = 1.0;
-    float4 specular = layer_albedo.Load(int4(p, 1, 0));
-    g.f0 = specular.rgb;
+    g.f0 = srgb_to_linear(specular.rgb);
     g.f90 = specular.a;
-    g.layers = glass_layers_at(p, gbuffer_bits_unpack(normal));
+    g.layers = glass_layers_at(p, glass_bits(surface));
     return g;
 }
 
@@ -238,7 +241,7 @@ float4 refracted_sample(float2 uv, float depth, uint sheet, float3 exit, float3 
         if (sheet != 0u) {
             // Each tap has its own surface depth, including on steep slopes.
             float layer = layer_depth.Load(tap).r;
-            if (!(layer > 0.0) || layer_ids.Load(tap).y + 1u != sheet || behind < layer) continue;
+            if (!(layer > 0.0) || layer_meta.Load(tap).y + 1u != sheet || behind < layer) continue;
         } else {
             float3 hit = position_from_depth((float2(p) + 0.5) * frame.inv_resolution, behind) - exit;
             if (behind < depth || dot(hit, direction) <= 0.0 || hit.y * direction.y < 0.0) continue;

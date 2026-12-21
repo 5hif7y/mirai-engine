@@ -1227,18 +1227,18 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Glass_Mapped, .Glass_Light_Mapped_Comp)
 	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
 	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
-	graphics(list, r, .Glass_Layer, {
+	peel := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Layer_Frag],
-		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
+		color_count = GLASS_BASE_TARGETS,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer",
-	})
-	graphics(list, r, .Glass_Layer_Layers, {
-		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
-		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb, 6 = .RGBA32_Uint}, color_count = 7,
-		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
-		name = "glass layer with layers",
-	})
+	}
+	descs := TRANSIENT_TARGETS
+	for target, i in GLASS_TARGETS[0] {peel.color_formats[i] = descs[target].format}
+	graphics(list, r, .Glass_Layer, peel)
+	peel.fragment, peel.name = &r.shader_codes[.Glass_Layer_Layers_Frag], "glass layer with layers"
+	peel.color_count += 1
+	graphics(list, r, .Glass_Layer_Layers, peel)
 	translucent := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
 		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm, 2 = .RG8_Unorm}, color_count = 3,

@@ -226,7 +226,9 @@ Match_Playing :: struct {
     chooser_query:Chooser_Query, // replayed on demand for inspection
     chooser_row:i32, // -1 when no chooser rule matched
     range:i32,     // of the database its clip is; -1: none
-    clip:u64,      // name in the library of the clip it plays; 0: none yet
+    clip:u64,      // name in the library of the clip it plays (of a space, the one with the most weight); 0: none yet
+    space:u64,     // base.name_hash of the space its chooser row plays; 0: none
+    place:mm.Vec3, // where that space is sampled, in its axes
     loop:bool,
     phase:Match_Phase,
     mode:u16,      // the one its clip serves
@@ -303,7 +305,7 @@ animation_match_database :: proc(matches:core.Ref(Character_Assets),library:^hos
     for &content in matches.contents {
         if content.id!=state.program.asset || content.revision!=state.program.revision || !content.valid {continue}
         row:=state.program.match.chooser_row
-        if row>=0 && int(row)<len(content.set.chooser) && content.set.chooser[row].target==.Clip {return nil}
+        if row>=0 && int(row)<len(content.set.chooser) && content.set.chooser[row].target!=.Database {return nil}
         for &built in content.databases {if built.key==key && built.error==.None {return &built.database}}
     }
     return nil

@@ -282,3 +282,19 @@ a_program_whose_clips_differ_in_root_channels_is_refused_before_clocks_or_events
     testing.expect_value(t,state.program.error,Program_Error.Incompatible_Root)
     testing.expect(t,state.program.frame==0 && len(events.items)==0 && state.motion.translation=={})
 }
+
+@(test)
+clips_of_a_space_share_a_phase_when_the_markers_they_name_are_at_the_same_point :: proc(t:^testing.T) {
+    content:host.Content_Animation;defer program_test_content_free(&content)
+    state:=program_test_content(t,&content);defer playing_free(&state)
+    program_test_sync_markers(&content)
+    walk,run:=lib.clip_find(&content.lib,base.name_hash("walk")),lib.clip_find(&content.lib,base.name_hash("run"))
+    markers:=lib.clip_markers(&content.lib,run)
+    if !testing.expect(t,len(markers)>=2) {return}
+    long_walk,long_run:=lib.clip_duration(&content.lib,walk),lib.clip_duration(&content.lib,run)
+    for &marker,i in markers {marker.time=lib.clip_markers(&content.lib,walk)[i].time/long_walk*long_run}
+    testing.expect(t,space_phase_apart(&content,walk,run)<1e-4)
+    for &marker in markers {marker.time+=long_run*.4;if marker.time>long_run {marker.time-=long_run}}
+    apart:=space_phase_apart(&content,walk,run)
+    testing.expectf(t,abs(apart-.4)<1e-3 && apart>SPACE_PHASE_APART,"%v",apart)
+}

@@ -76,10 +76,8 @@ multiple_animation_sources_keep_duplicate_clip_names_curves_markers_root_and_act
     samples:=[2]Blend_Sample{{position={0,0},speed=1},{position={1,0},speed=1,animation=sources[1].id}}
     for &sample in samples {base.text_set(sample.clip[:],"Walk")}
     assets:host.Assets;app:=host.App{assets=&assets,allocator=context.allocator}
-    names:=make([]u64,2);names[0],names[1]=base.name_hash("Walk"),base.name_hash("Walk")
     spaces:=[1]Blend_Info{{dimension=.One,x={min=0,max=1}}};base.text_set(spaces[0].name[:],"speeds");base.text_set(spaces[0].x.name[:],"speed")
-    points:=[2]mm.Vec2{{0,0},{1,0}};space,_:=lib.blend_space_prepare(points[:],.One)
-    ready:=make([]Space_Ready,1);ready[0]={space=space,names=names,axis_names={0=base.name_hash("speed")}}
+    ready:=make([]Space_Ready,1);ready[0],_=space_ready_make(spaces[0],samples[:],context.allocator)
     characters:Character_Assets;defer character_assets_free(&characters)
     animation.asset={101,3}
     append(&characters.contents,Character_Content{id=animation.asset,checked=assets_stamp(app.assets),revision=1,valid=true,set={info={animation=sources[0].id},spaces=spaces[:],space_samples=samples[:]},spaces=ready})

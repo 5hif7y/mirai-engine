@@ -500,8 +500,9 @@ stack_parameters :: proc(runtime:core.Ref(Action_Runtime),characters:core.Ref(Ch
         space:=int(plan.layers[i].space)-1
         if space<0 || content==nil || space>=len(content.spaces) {continue}
         info:=content.set.spaces[space]
-        axes:=[2]Blend_Axis{info.x,info.y}
-        for &axis,a in axes[:2 if info.dimension==.Two else 1] {
+        axes:=space_axes(info)
+        for &axis,a in axes {
+            if axis.name[0]==0 {continue}
             if count>=len(out) {break}
             row:=Stack_Parameter_Info{value=clamp(value_of(state,content.spaces[space].axis_names[a],0),axis.min,axis.max),min=axis.min,max=axis.max,axis=true}
             copy(row.name[:],axis.name[:]);out[count]=row;count+=1

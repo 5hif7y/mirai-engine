@@ -68,9 +68,11 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         query=chooser_query(goal,runtime.match.tags,facing)
         if !has_goal {query.speed=linalg.length(runtime.match.body)}
         params:=state.stack.parameters[:] if state.stack!=nil else nil
+        // The axes of a space keep what set gave them while another row plays.
+        for &ready in content.spaces {for name in ready.axis_names {stack_parameter(params,name)}}
         index,chosen,_=chooser_select(content.set.chooser,query,params,filter_names=content.filter_names)
     }
-    direct:=chosen.target==.Clip
+    direct:=chosen.target!=.Database
     if content==nil || !direct && len(content.set.match.clips)==0 {
         tags:=runtime.match.tags
         if runtime.matched || runtime.player_count>0 {runtime^={}}
@@ -95,7 +97,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     previous:=m.chooser_row
     same_set:=runtime.ready && runtime.asset==animation.asset && runtime.revision==revision
     was_direct:=same_set && previous>=0 && int(previous)<len(content.set.chooser) &&
-        content.set.chooser[previous].target==.Clip
+        content.set.chooser[previous].target!=.Database
     force:=same_set && previous!=i32(index) && chosen.interrupt==.Force
     // A continuing clip keeps its database's range, blends and mirror until the next search.
     keep:=same_set && !direct && !was_direct && chosen.interrupt==.Keep_Current &&
@@ -117,24 +119,32 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     noted:=playback_searched(playback,state)
     if direct {
         if noted!=nil {noted^={}}
-        clip:=source_clip_name(library.id,source,base.name_hash(base.text_get(chosen.clip[:])))
+        clip:=source_clip_name(library.id,source,base.name_hash(base.text_get(chosen.clip[:]))) if chosen.target==.Clip else 0
+        space:=base.name_hash(base.text_get(chosen.space[:])) if chosen.target==.Space else 0
         runtime.transition=0
         start:=f32(0)
-        if reset || !was_direct || force || m.clip!=clip {
+        entered:=reset || !was_direct || force || m.space!=space || space==0 && m.clip!=clip
+        if entered {
             runtime.epoch+=1
             runtime.transition=fade if m.clip!=0 && fade>0 else -1
         } else if m.loop!=chosen.loop {start=state.time}
-        m.clip,m.mode,m.range,m.loop=clip,goal.mode,-1,chosen.loop
+        m.clip,m.space,m.mode,m.range,m.loop=clip,space,goal.mode,-1,chosen.loop
         m.rate,m.speed,m.cost,m.phase=chosen.speed,0,0,.Matching
         if has_goal {m.reference,m.body=goal.reference,{goal.velocity.x,0,goal.velocity.z}}
         m.travel,m.lag,m.lag_velocity={},{},{}
-        output^={count=1}
-        output.leaves[0]={clip=clip,weight=1,speed=chosen.speed,loop=chosen.loop,start=start}
-        ok=true
+        if space!=0 {
+            if entered && !space_enter(state,content,library,source,chosen,problems) {runtime.error=.Missing_Clip;return nil,true,false}
+            ok=space_output(state,output,content,library.id,source,chosen,dt,entered)
+        } else {
+            output^={count=1}
+            output.leaves[0]={clip=clip,weight=1,speed=chosen.speed,loop=chosen.loop,start=start}
+            ok=true
+        }
     } else {
         // The joined library also contains the old source's clips. A failed search
         // must fall back to a clip from the selected source.
         if force || was_direct || swapped && len(content.set.chooser)>0 {m.clip=0}
+        m.space=0
         ok=match_output(state,output,content,library,source,dt,facing,app.assets,app.allocator,
             problems,noted,goal,has_goal,fade,keep)
         if force || was_direct || swapped {runtime.transition=fade if fade>0 else -1}
@@ -149,6 +159,73 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     for &leaf in output.leaves[:output.count] {leaf.key+=u32(runtime.epoch)<<16}
     runtime.asset,runtime.revision,runtime.library=animation.asset,revision,source
     runtime.ready=ok
+    return
+}
+// The clips of the space a chooser row plays at the place its axes are at, in one phase over the
+// mean of their durations by weight.
+@(private)
+space_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,id,source:base.Asset_Id,row:Chooser_Row,dt:f32,entered:bool) -> bool {
+    m:=&state.program.match
+    at:=character_space(content.set,row.space)
+    if at<0 || at>=len(content.spaces) {return false}
+    info,ready:=content.set.spaces[at],&content.spaces[at]
+    space_follow(&m.place,state.stack.parameters[:] if state.stack!=nil else nil,info,ready,dt,entered)
+    weights:=space_sample(info,ready,m.place) or_return
+    output^={normalized=true}
+    most:f32
+    for weight,k in weights.weights[:weights.count] {
+        if weight<=0 {continue}
+        index:=int(weights.samples[k])
+        sample:=content.set.space_samples[ready.first+index]
+        clip:=source_clip_name(id,source_effective(sample.animation,source,{}),ready.names[index])
+        output.leaves[output.count]={clip=clip,key=u32(index)+1,weight=weight,speed=sample.speed*row.speed,loop=true,sync=true}
+        output.count+=1
+        if weight>most {most,m.clip=weight,clip}
+    }
+    return output.count>0
+}
+// Shares of a cycle a marker of two clips of a space may be apart: past it, one steps with the left
+// foot while the other steps with the right.
+SPACE_PHASE_APART :: .25
+// Checks the clips of a space as a rig enters it: false for one its library does not have. Clips that
+// name a marker (a foot that lands) at another point of the cycle are told, and play.
+@(private)
+space_enter :: proc(state:^Playing,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,row:Chooser_Row,problems:^core.Problems) -> bool {
+    at:=character_space(content.set,row.space)
+    if at<0 || at>=len(content.spaces) {return false}
+    ready:=&content.spaces[at]
+    first:lib.Clip
+    for name,i in ready.names {
+        sample:=content.set.space_samples[ready.first+i]
+        clip:=lib.clip_find(&library.lib,source_clip_name(library.id,source_effective(sample.animation,source,{}),name))
+        if clip==0 || int(clip)>library.clip_count {return false}
+        if first==0 {
+            if len(lib.clip_markers(&library.lib,clip))>0 {first=clip}
+            continue
+        }
+        if clip==first {continue}
+        if apart:=space_phase_apart(library,first,clip);apart>SPACE_PHASE_APART {
+            a,b,named:=source_clip_label(library,first),source_clip_label(library,clip),row.space
+            core.report(problems,state.entity,"animation.space_phase","the space %s mixes %s and %s in one phase, and a marker both have is %.0f%% of the cycle apart, so the feet cross; start both clips at the same point of the step in their source, or take one out of the space",base.text_get(named[:]),base.text_get(a[:]),base.text_get(b[:]),apart*100)
+        }
+    }
+    return true
+}
+@(private)
+space_phase_apart :: proc(library:^host.Content_Animation,a,b:lib.Clip) -> (apart:f32) {
+    long_a,long_b:=lib.clip_duration(&library.lib,a),lib.clip_duration(&library.lib,b)
+    if !(long_a>0) || !(long_b>0) {return}
+    for one in lib.clip_markers(&library.lib,a) {
+        if one.duration>0 || int(one.id)>=len(library.markers) {continue}
+        // The nearest marker of that name: a clip of two steps has each foot twice.
+        nearest:=f32(1)
+        for other in lib.clip_markers(&library.lib,b) {
+            if other.duration>0 || int(other.id)>=len(library.markers) || library.markers[other.id].name!=library.markers[one.id].name {continue}
+            away:=abs(one.time/long_a-other.time/long_b)
+            nearest=min(nearest,away,1-away)
+        }
+        if nearest<1 {apart=max(apart,nearest)}
+    }
     return
 }
 @(private)

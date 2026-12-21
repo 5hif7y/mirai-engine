@@ -351,13 +351,12 @@ match_fixture :: proc(t:^testing.T,f:^Match_Fixture,memory:u32=MATCH_INFO_DEFAUL
     owned_spans:=make([]Match_Span,len(spans));copy(owned_spans,spans)
     character:=Character_Set{info={animation=f.content.id},match={info=info,clips=clips,spans=owned_spans},actions=set,spaces=spaces,space_samples=samples,motion={warp=POSE_WARP_PROFILE_DEFAULT}}
     if !testing.expect(t,character_check(character)) {return false}
-    points:=[2]mm.Vec2{blend_position(spaces[0],samples[0].position),blend_position(spaces[0],samples[1].position)}
-    space,prepared:=lib.blend_space_prepare(points[:],.One)
-    ready:=make([]Space_Ready,1);names:=make([]u64,2);names[0],names[1]=base.name_hash("aim_left"),base.name_hash("aim_right")
-    ready[0]={space=space,names=names,axis_names={0=base.name_hash("aim_yaw")}}
+    ready:=make([]Space_Ready,1)
+    failure:lib.Blend_Error
+    ready[0],failure=space_ready_make(spaces[0],samples,context.allocator)
     f.graphs.allocator=context.allocator
     append(&f.graphs.contents,Character_Content{id=MATCH_TEST_ID,checked=assets_stamp(f.app.assets),revision=1,valid=true,set=character,spaces=ready})
-    if !testing.expect(t,prepared) {return false}
+    if !testing.expect(t,failure==.None) {return false}
     f.state=state_get(&f.playback,f.rig)
     return f.state!=nil && skeleton_bind(&f.playback,f.state,&f.definition,&f.content,&f.transforms)
 }
@@ -1950,4 +1949,75 @@ chooser_parameters_persist_until_set_even_when_an_earlier_row_wins :: proc(t:^te
         param:=f.state.stack.parameters[i]
         testing.expect(t,param.name==base.name_hash(name) && param.used)
     }
+}
+
+@(test)
+chooser_space_plays_the_clips_of_two_levels_in_phase_wherever_its_axes_go :: proc(t:^testing.T) {
+    f:Match_Fixture
+    defer match_fixture_free(&f)
+    if !testing.expect(t,match_fixture(t,&f)) {return}
+    content:=&f.graphs.contents[0]
+    info:=Blend_Info{dimension=.One,x={min=0,max=1},levels={min=0,max=1}}
+    info.levels.smooth=.1
+    base.text_set(info.name[:],"gait");base.text_set(info.x.name[:],"speed");base.text_set(info.levels.name[:],"air")
+    clips:=[4]string{"idle","walk","fall","walk"}
+    samples:[4]Blend_Sample
+    for &sample,i in samples {
+        sample={space=1,position={f32(i%2),0},speed=2 if i==2 else 1,level=f32(i/2)}
+        base.text_set(sample.clip[:],clips[i])
+    }
+    testing.expect(t,blend_definition_check(info,samples[:]))
+    samples[3].level=0;testing.expect(t,!blend_definition_check(info,samples[:]),"levels go up")
+    samples[3].level=1
+    ready,made:=space_ready_make(info,samples[:],context.allocator)
+    defer space_ready_free(&ready)
+    if !testing.expect(t,made==.None && ready.level_count==2) {return}
+    ready.first=len(content.set.space_samples)
+    old_spaces,old_samples,old_ready:=content.set.spaces,content.set.space_samples,content.spaces
+    defer {content.set.spaces,content.set.space_samples,content.spaces=old_spaces,old_samples,old_ready}
+    spaces:=[2]Blend_Info{old_spaces[0],info}
+    all:=[6]Blend_Sample{old_samples[0],old_samples[1],samples[0],samples[1],samples[2],samples[3]}
+    both:=[2]Space_Ready{old_ready[0],ready}
+    content.set.spaces,content.set.space_samples,content.spaces=spaces[:],all[:],both[:]
+    row:=CHOOSER_ROW_DEFAULT
+    row.fallback,row.target=true,.Space
+    testing.expect(t,!chooser_check({row}))
+    base.text_set(row.space[:],"gait")
+    testing.expect(t,chooser_check({row}))
+    rows:=[1]Chooser_Row{row}
+    content.set.chooser=rows[:]
+    run:=&f.state.program
+    phase,moved:f32
+    for i in 0..<120 {
+        set(&f.requests,f.rig,"speed",.5+.5*mm.sin_det(f32(i)/8));set(&f.requests,f.rig,"air",f32(i)/120)
+        if !testing.expect(t,match_step(&f,1.0/60,GROUND)) {return}
+        out:=&run.output
+        total,cycle:f32
+        lead:=run.players[out.leaves[0].player].player
+        share:=lead.time/lib.clip_duration(&f.content.lib,lead.clip)
+        for leaf in out.leaves[:out.count] {
+            player:=run.players[leaf.player].player
+            duration:=lib.clip_duration(&f.content.lib,player.clip)
+            away:=abs(player.time/duration-share)
+            testing.expect(t,min(away,1-away)<1e-3,"one phase")
+            total+=leaf.weight;cycle+=leaf.weight*duration/leaf.speed
+        }
+        testing.expect(t,abs(total-1)<1e-4)
+        if i>0 {
+            moved=share-phase;if moved<0 {moved+=1}
+            testing.expect(t,abs(moved-1/(60*cycle))<1e-3,"the cycle lasts the mean of its clips by weight")
+        }
+        phase=share
+    }
+    testing.expect(t,run.epoch==0,"it never restarts");testing.expect_value(t,f.problems.count,0)
+    // An axis that jumps moves its place over its smooth; one without follows at once.
+    set(&f.requests,f.rig,"speed",0);set(&f.requests,f.rig,"air",0)
+    from:=run.match.place.z
+    if !testing.expect(t,match_step(&f,.1,GROUND)) {return}
+    testing.expectf(t,run.match.place.x==0 && abs(run.match.place.z-from*cmath.exp(f32(-1)))<1e-4,"%v from %v",run.match.place,from)
+    // Entered again it starts where its axes are, and Animation_Match names the clip that weighs most.
+    f.state.program.ready=false
+    if !testing.expect(t,match_step(&f,1.0/60,GROUND)) {return}
+    playing,_:=animation_match(core.ref(&f.playback),f.rig)
+    testing.expect(t,run.match.place=={} && playing.clip==base.name_hash("idle") && playing.chooser_row==0)
 }

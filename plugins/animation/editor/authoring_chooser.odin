@@ -21,6 +21,7 @@ Chooser_Row_Params :: struct {
     interrupt:anim.Chooser_Interrupt `mirai:"optional"`,
     library:base.Asset_Id `mirai:"optional,kind=.anim,label=Defaults to the character library"`,
     clip:[64]u8 `mirai:"text,optional,label=Required only for Clip"`,
+    space:[32]u8 `mirai:"text,optional,label=Required only for Space"`,
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional,label=Clip playback rate"`,
     fade:f32 `mirai:"optional,min=-1,unit=s,label=-1 inherits blend and 0 cuts"`,
@@ -38,6 +39,7 @@ Asset_Chooser_Row :: struct {
     interrupt:anim.Chooser_Interrupt,
     library:base.Asset_Id `mirai:"optional,kind=.anim"`,
     clip:[64]u8 `mirai:"text,optional"`,
+    space:[32]u8 `mirai:"text,optional"`,
     loop:bool,
     speed:f32,
     fade:f32 `mirai:"unit=s"`,
@@ -125,6 +127,12 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
         }
         if row.target==.Clip {
             if !chooser_clip(s,call,path,source,base.text_get(row.clip[:])) {return}
+        } else if row.target==.Space {
+            if anim.character_space(set,row.space)<0 {
+                authoring_failure(call,path,"Missing_Reference","a space of the .character",base.text_get(row.space[:]),
+                    "Set up the space with animation.space.set before selecting it")
+                return
+            }
         } else {
             if len(set.match.clips)==0 {
                 authoring_failure(call,path,"Missing_Database","a character with match clips","none",

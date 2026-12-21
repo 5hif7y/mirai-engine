@@ -6,7 +6,7 @@ import "mirai:core"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-Chooser_Target :: enum u8 {Database,Clip}
+Chooser_Target :: enum u8 {Database,Clip,Space}
 Chooser_Interrupt :: enum u8 {On_Change,Keep_Current,Force}
 CHOOSER_CAPACITY :: 128
 CHOOSER_FILTERS :: 4
@@ -28,6 +28,7 @@ Chooser_Row :: struct {
     target:Chooser_Target `mirai:"optional"`,
     library:base.Asset_Id `mirai:"optional,kind=.anim"`,
     clip:[64]u8 `mirai:"text,optional"`,
+    space:[32]u8 `mirai:"text,optional"`, // Space: the space of the set whose clips play in phase, at the place its axes are set to
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional"`,
     interrupt:Chooser_Interrupt `mirai:"optional"`,
@@ -82,6 +83,7 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
         if row.target==.Clip {
             if !blend_text_valid(row.clip[:],false) || row.speed<=0 {return false}
         } else if row.clip!={} {return false}
+        if row.target==.Space {if !blend_text_valid(row.space[:],false) || row.speed<=0 {return false}} else if row.space!={} {return false}
     }
     return true
 }

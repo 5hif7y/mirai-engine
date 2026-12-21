@@ -171,7 +171,7 @@ Binding :: struct {
     parent:i32,
 }
 
-SPACE_LEAVES :: 3 // clips a place of a space blends
+SPACE_LEAVES :: 6 // clips a place of a space blends: 3 in each of two levels
 Space_Leaf :: struct {clip:lib.Clip,weight,speed:f32}
 Layer_Playing :: struct {
     player:lib.Player,
@@ -180,6 +180,7 @@ Layer_Playing :: struct {
     space:u8,                        // 1 + the space of the set it samples instead of a clip
     leaves:[SPACE_LEAVES]Space_Leaf, // the clips of the space at the place its parameters give, by their weight
     leaf_count:u8,
+    place:mm.Vec3, // where the space is sampled
     time:f32,   // of the clock the clips of its space play by
     from:f32,   // where its clip, or the clock of its space, was when the tick began, or where it was put since
     carried:Root_Delta,             // the root motion its current clip moved in this tick before a jump to from
@@ -1057,12 +1058,11 @@ layer_space_advance :: proc(state:^Playing,layer:^Layer_Playing,asked:Layer_Ask,
     index:=int(asked.space)-1
     if set==nil || index<0 || index>=len(set.spaces) {layer^={};return false}
     info:=set.set.spaces[index];ready:=&set.spaces[index]
-    position:mm.Vec2
-    x,_:=stack_parameter(state.stack.parameters[:],ready.axis_names[0]);position.x=clamp(x,info.x.min,info.x.max)
-    if info.dimension==.Two {y,_:=stack_parameter(state.stack.parameters[:],ready.axis_names[1]);position.y=clamp(y,info.y.min,info.y.max)}
-    weights,sampled:=space_sample(info,ready,position)
+    entered:=layer.space!=asked.space
+    if entered {layer^={space=asked.space}}
+    space_follow(&layer.place,state.stack.parameters[:],info,ready,dt,entered)
+    weights,sampled:=space_sample(info,ready,layer.place)
     if !sampled {layer^={};return false}
-    if layer.space!=asked.space {layer^={space=asked.space}}
     layer.leaf_count=0
     for weight,w in weights.weights[:weights.count] {
         if weight<=0 {continue}

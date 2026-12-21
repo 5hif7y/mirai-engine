@@ -24,8 +24,6 @@ particle_effects_keep_their_values_parameters_hidden_fields_and_assets :: proc(t
     info.vortex_strength,info.vortex_pull,info.orbit_speed,info.orbit_radius=-4,3,-1.5,2
     info.noise_octaves,info.radial_speed,info.spin_drag=3,-5,2
     info.ribbon_taper,info.ribbon_fade,info.velocity_align,info.flipbook_mode=0.2,0.7,1,.Clamp
-    info.cutout_count=4
-    info.cutout[0],info.cutout[1],info.cutout[2],info.cutout[3]={0.5,0},{1,0.5},{0.5,1},{0,0.5}
     base.text_set(info.program[:],"Swirl")
     hidden:[2]Particle_Field
     base.text_set(hidden[0].name[:],"noise")
@@ -170,10 +168,6 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
         {proc(p:^Particle_Info) {p.light.intensity=math.nan_f32()},"light"},
         {proc(p:^Particle_Info) {p.light.fraction=1.5},"light"},
         {proc(p:^Particle_Info) {p.light.fraction=-0.1},"light"},
-        {proc(p:^Particle_Info) {p.cutout_count=2},"cutout_count"},
-        {proc(p:^Particle_Info) {p.cutout_count=9},"cutout_count"},
-        {proc(p:^Particle_Info) {p.cutout_count=4;p.cutout[2]={1.2,0.5}},"cutout"},
-        {proc(p:^Particle_Info) {p.cutout_count=4;p.cutout[1]={math.nan_f32(),0.5}},"cutout"},
         {proc(p:^Particle_Info) {p.render=Particle_Render(7)},"render"},
         {proc(p:^Particle_Info) {p.medium=Particle_Medium(3)},"medium"},
     }
@@ -233,7 +227,7 @@ particle_override_paths_distinguish_vectors_elements_and_hidden_text :: proc(t:^
     Case :: struct {path:string,kind:Particle_Value_Kind}
     for c in ([]Case{
         {"rate",.Float},{"colors.1",.Float},{"velocity.1",.Float},{"bursts.2.count",.Integer},
-        {"color_over_life.colors.7",.Float},{"size_over_life.values.5",.Float},{"cutout.0",.Float},
+        {"color_over_life.colors.7",.Float},{"size_over_life.values.5",.Float},
         {"light.color",.Float},{"light.fraction",.Float},{"light.intensity",.Float},
         {"light.max_lights",.Integer},{"material",.Asset},{"meshes.3",.Asset},
         {"lit",.Bool},{"flipbook_mode",.Enum},
@@ -241,7 +235,7 @@ particle_override_paths_distinguish_vectors_elements_and_hidden_text :: proc(t:^
         field,ok:=particle_value_at(c.path)
         testing.expectf(t,ok && field.kind==c.kind,"%s",c.path)
     }
-    for path in ([]string{"program","program.0","bogus","colors","colors[1]","cutout.8",
+    for path in ([]string{"program","program.0","bogus","colors","colors[1]",
         "flipbook.0","bursts.9.count","light.offset","light.shadows"}) {
         _,ok:=particle_value_at(path)
         _,hashed:=particle_value_find(base.name_hash(path))

@@ -275,6 +275,96 @@ coyote_time_allows_a_jump_just_after_walking_off_a_ledge :: proc(t:^testing.T) {
     }
 }
 
+// A jump pressed in the air within jump_buffer of the landing starts on it, once: held it rises as a
+// jump held from the ground, let go before landing as a tap from it (jump_rise and jump_cut), and a
+// snapshot of the fall lands in the same jump. Earlier, or without a jump_buffer, it is lost.
+@(test)
+a_jump_pressed_just_before_landing_starts_on_landing :: proc(t:^testing.T) {
+    // The apex of a walker over the floor from its jump, and how many jumps it made.
+    rise :: proc(f:^Loco_Test,held:bool) -> (apex:f32,jumps:int) {
+        was:=false
+        for _ in 0..<120 {
+            loco_test_tick(f,{},1,JUMP if held else 0)
+            now:=loco_state(f)
+            if now.jumped && !was {jumps+=1;apex=0}
+            was=now.jumped
+            if was {apex=max(apex,loco_position(f).y)}
+        }
+        return
+    }
+    setup :: proc(t:^testing.T,f:^Loco_Test,window:f32) -> bool {
+        if !loco_test_init(t,f,{0,1,0}) {return false}
+        loco_test_tick(f,{})
+        walk:=core.edit(&f.walks,f.e)
+        walk.jump_height,walk.jump_rise,walk.jump_cut,walk.jump_buffer=1.5,0.15,0.5,window
+        return true
+    }
+    // The tick of the fall it lands on, and the apex of a jump held and of a tap from the ground.
+    lands:=0
+    ground:[2]f32
+    for held in 0..<2 {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !setup(t,f,0) {return}
+        defer loco_test_destroy(f)
+        for lands=0;lands<120 && !loco_found(f).standing;lands+=1 {loco_test_tick(f,{})}
+        loco_test_tick(f,{},30)
+        loco_test_tick(f,{},1,JUMP)
+        for _ in 0..<60 {
+            loco_test_tick(f,{},1,JUMP if held==1 else 0)
+            ground[held]=max(ground[held],loco_position(f).y)
+        }
+    }
+    testing.expectf(t,near(ground[1],1.5,0.05) && ground[0]<0.75,"from the ground: held %v, a tap %v",ground[1],ground[0])
+    Case :: struct {before:int,window:f32,held:bool,jumps:int}
+    for c in ([?]Case{
+        {4,WALK_DEFAULT.jump_buffer,true,1},
+        {4,WALK_DEFAULT.jump_buffer,false,1},
+        {12,WALK_DEFAULT.jump_buffer,true,0},
+        {4,0,true,0},
+    }) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !setup(t,f,c.window) {return}
+        defer loco_test_destroy(f)
+        loco_test_tick(f,{},lands-c.before)
+        loco_test_tick(f,{},1,JUMP)
+        testing.expect(t,!loco_found(f).standing && !loco_state(f).jumped,"pressed in the air")
+        snapshot:=new(Loco_World)
+        defer free(snapshot)
+        if !test_world_init(t,snapshot) {return}
+        defer test_world_destroy(snapshot)
+        if !testing.expect(t,test_world_copy(snapshot,&f.w)) {return}
+        apex,jumps:=rise(f,c.held)
+        testing.expectf(t,jumps==c.jumps,"%v: %d jumps",c,jumps)
+        if c.jumps>0 {testing.expectf(t,near(apex,ground[int(c.held)],0.03),"%v: apex %v, from the ground %v",c,apex,ground[int(c.held)])}
+        if !testing.expect(t,test_world_copy(&f.w,snapshot)) {return}
+        again,jumps_again:=rise(f,c.held)
+        testing.expectf(t,again==apex && jumps_again==jumps,"%v: replayed to %v, not %v",c,again,apex)
+    }
+}
+
+// What takes a press in the air (a launch, a custom mode, a mode asked) leaves no jump for the landing.
+@(test)
+a_press_another_move_took_does_not_jump_on_landing :: proc(t:^testing.T) {
+    Taker :: enum {Launch,Mode}
+    for taker in Taker {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,1,0}) {return}
+        defer loco_test_destroy(f)
+        loco_test_tick(f,{},5)
+        loco_test_tick(f,{},1,JUMP)
+        testing.expect(t,loco_state(f).jump_buffer>0)
+        switch taker {
+        case .Launch: launch(&f.loco_requests,f.e,{0,1,0})
+        case .Mode:   set_mode(&f.loco_requests,f.e,MODE_FALLING)
+        }
+        loco_test_tick(f,{})
+        testing.expectf(t,loco_state(f).jump_buffer==0,"%v: %v s left",taker,loco_state(f).jump_buffer)
+    }
+}
+
 @(test)
 a_dash_overrides_the_locomotion_for_its_ticks_and_a_conveyor_adds_to_it :: proc(t:^testing.T) {
     f:=new(Loco_Test)

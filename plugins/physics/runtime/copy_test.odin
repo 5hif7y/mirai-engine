@@ -181,6 +181,36 @@ the_copies_of_a_world_hold_its_geometry_past_the_world_that_made_it :: proc(t:^t
     testing.expect(t,hit,"the mesh it holds collides")
 }
 
+// A kept copy has room for the hulls its world has used, not for all it could, and grows with them; put
+// back, one of before frees the hulls made since and gives their handles again.
+@(test)
+a_kept_copy_holds_the_hulls_in_use_and_grows_with_them :: proc(t:^testing.T) {
+    source,kept,early:Physics_State
+    if !testing.expect(t,sim.world_init(&source.world,sim.world_desc_default())) {return}
+    source.ready=true
+    defer physics_state_free(&source);defer physics_state_free(&kept);defer physics_state_free(&early)
+    hull_make :: proc(state:^Physics_State) -> sim.Hull_Handle {
+        vertices:=[4][3]f32{{0,0,0},{1,0,0},{0,1,0},{0,0,1}}
+        counts:=[4]u8{3,3,3,3};faces:=[12]u8{0,2,1,0,1,3,0,3,2,1,2,3}
+        hull,_:=sim.hull_create(&state.world,{vertices[:],counts[:],faces[:]})
+        body:=sim.body_create(&state.world,sim.BODY_DESC_DEFAULT)
+        shape:=sim.SHAPE_DESC_DEFAULT;shape.geometry=hull;sim.shape_create(&state.world,body,shape)
+        return hull
+    }
+    hull_make(&source)
+    testing.expect(t,physics_state_copy_kept(&early,&source) && physics_state_copy_kept(&kept,&source))
+    testing.expectf(t,len(kept.world.hulls)<len(source.world.hulls)/4,"%d hull slots for one hull",len(kept.world.hulls))
+    second:=hull_make(&source)
+    for _ in 0..<98 {hull_make(&source)}
+    hash:=sim.world_hash(&source.world)
+    if !testing.expect(t,physics_state_copy_kept(&kept,&source),"a kept copy grows with the hulls") {return}
+    if !testing.expect(t,physics_state_copy(&source,&early)) {return}
+    testing.expect(t,sim.hull_get(&source.world,second)==nil && sim.hulls_free(&source.world)==len(source.world.hulls)-1)
+    testing.expect_value(t,hull_make(&source),second)
+    if !testing.expect(t,physics_state_copy(&source,&kept)) {return}
+    testing.expect(t,sim.world_hash(&source.world)==hash && sim.hulls_free(&source.world)==len(source.world.hulls)-100)
+}
+
 @(test)
 a_kept_copy_takes_what_the_simulation_uses_and_copies_back_to_the_same_steps :: proc(t:^testing.T) {
     whole_tracker,kept_tracker:mem.Tracking_Allocator

@@ -53,7 +53,7 @@ without blocking.
 ## Binding and world step
 
 - `Physics_Settings` fixes the capacities when the world is made. What does not fit is a problem
-  that names the setting.
+  that names the setting. `hulls` left at zero are 256 plus one per piece.
 - **A tick never waits for a file or for a tree:** they are made in jobs and the body appears later,
   some per tick, statics first. A replay does wait, to be the same. A mesh generated only to collide
   is built where it is asked, or ahead with `collider_tree_build` and `collider_tree_give`.
@@ -86,7 +86,8 @@ Optional plugin over `physics`: a `Character` with a capsule and `Walk`, `Fly` o
 tiers:
 
 - **Modes of the engine:** walk, sprint, jump, crouch, fly and swim. `Locomotion_State` says where
-  it heads, for the animation: do not work it out again.
+  it heads, for the animation: do not work it out again. A jump pressed just before landing waits
+  for the ground.
 - **Extra, free if unused:** `Slide` and `Mantle`, built on the same extension point a game has.
 - **Rules of the game:** stamina, sprints with energy, ledge jumps. They are
   [abilities](../../mirai-abilities/references/abilities.md#attributes-and-effects) data and steps

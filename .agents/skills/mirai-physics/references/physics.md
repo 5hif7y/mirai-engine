@@ -113,6 +113,8 @@ angular ones a cone. `joint_set_axes` keeps the warm start when only a target ch
 `Tire_Joint` is the suspension and the friction of a wheel against the ground it is given.
 `Wheeled_Vehicle` on a dynamic chassis and a `Wheel` on each child, at its suspension mount (`+Y`
 up, `+X` axle, `-Z` forward), use it ([guide](../../../../docs/game/character/vehicles.md)).
+`wheels_draw` draws each wheel, with what hangs from it, suspended, steered and rolling on every end;
+the `Transform` of a `Wheel` stays its mount.
 
 ## Snapshot and determinism
 

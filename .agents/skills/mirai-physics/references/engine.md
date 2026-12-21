@@ -86,7 +86,8 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
 - Static colliders without a `Rigid_Body` attach as shapes on the world static body (`body_of` is
   none; kinematic moves/manipulations/joints promote them to an owned static body).
 - `Physics_Settings` fixes capacities at world creation (`hulls`, `meshes`, `heightfields`,
-  `events`, `breakables`/`pieces`/`bonds`). `Physics_State` is a shared storage with
+  `events`, `breakables`/`pieces`/`bonds`; `hulls` left at zero are 256 plus one per piece).
+  `Physics_State` is a shared storage with
   `physics_state_{copy,copy_kept,swap,free,diff,reset}`. Links hold only solver handles (sync reads
   row stamps and calls setters only on diff, so restored rows are no-ops); active holds live in an
   entity-indexed map walked directly by the step. `Collider_Meshes` caches XXH3-hashed mesh data

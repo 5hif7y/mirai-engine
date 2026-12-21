@@ -515,6 +515,38 @@ a_cut_the_simulation_has_no_room_for_names_the_capacity_to_raise :: proc(t:^test
     testing.expect(t,strings.contains(core.problem_text(problem),"raise Physics_Settings.hulls"),core.problem_text(problem))
 }
 
+// A world without settings holds every breakable and piece it advertises: as many destructibles as
+// breakables, with their default pieces or with all the pieces there are, and the hulls of the colliders
+// are still free.
+@(test)
+the_default_capacities_hold_every_destructible_they_advertise :: proc(t:^testing.T) {
+    default:=phys.settings_capacities({})
+    each:=int(default.pieces/default.breakables)
+    for config in ([2]Destructible{destructible(),authored()}) {
+        f:=new(Destruct_Test)
+        defer free(f)
+        if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-default-capacity"),pieces=each)) {return}
+        defer destruct_test_destroy(f)
+        phys.physics_state_free(&f.physics)
+        if !testing.expect(t,phys.test_state_make(&f.physics)) {return}
+        for i in 0..<default.breakables {
+            pose:=core.TRANSFORM_IDENTITY;pose.position={0,f32(i)*2,0}
+            destruct_test_entity(f,config,pose)
+        }
+        made:=0
+        for tick:=0;tick<400 && made<int(default.breakables) && f.problems.count==0;tick+=1 {
+            destruct_test_step(f)
+            made=0
+            for row in 0..<core.count(&f.states) {made+=int(core.at(&f.states,row).handle!={})}
+        }
+        testing.expect_value(t,made,int(default.breakables))
+        testing.expectf(t,f.problems.count==0,"%s",core.problem_text(&f.problems.entries[0]))
+        w:=&f.physics.world
+        if config.fracture!={} {testing.expect_value(t,w.piece_count,default.pieces)}
+        testing.expect(t,len(w.hulls)-int(w.piece_count)>=256,"the colliders keep their hulls")
+    }
+}
+
 @(test)
 impacts_lost_for_lack_of_events_name_the_setting_to_raise :: proc(t:^testing.T) {
     f:=new(Destruct_Test)

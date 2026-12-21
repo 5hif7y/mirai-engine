@@ -37,6 +37,7 @@ hull_create :: proc(w:^World,desc:Hull_Desc,convex_radius:f32=0) -> (Hull_Handle
         if !hull_init(&slot.hull,desc,w.allocator,convex_radius) {return {},false}
         slot.generation+=1
         slot.refs=0
+        w.hull_high=max(w.hull_high,i32(index)+1)
         return Hull_Handle(base.handle_make(u32(index),slot.generation)),true
     }
     w.stats.geometry_capacity_exhausted+=1

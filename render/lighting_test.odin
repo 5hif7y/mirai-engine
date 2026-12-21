@@ -162,7 +162,7 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	scene_active_programs_update(&r.scene)
 	r.settings.sun_shadows, r.settings.detail_rays = true, true
 	targets := Targets{direct_points = 1}
-	p := Pass{r = r, t = &targets, maps = true, surface_needs = surface_needs(&r.scene, nil)}
+	p := Pass{r = r, t = &targets, maps = true, direct_points = true, surface_needs = surface_needs(&r.scene, nil)}
 	modes := visibility_modes(&p)
 	testing.expect(t, modes.layers[4] == {.Fuzz})
 	Case :: struct {id: u32, unlayered, simple, directional: bool}

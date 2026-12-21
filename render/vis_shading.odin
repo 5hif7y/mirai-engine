@@ -214,11 +214,11 @@ visibility_flags :: proc(
 		flags += modes.unsampled
 	}
 	if layers == {} {flags += {VIS_SHADE_COMP_UNLAYERED}}
-	if layers - {.Coat} != {} {return}
+	if layers - {.Coat, .Stylized} != {} {return}
 	// Bin zero always takes full inputs. A programmed simple bin restricts
 	// both layers and inputs. Nested culls overwrite the shared overflow count.
 	if id == 0 {
-		if .Coat in layers {flags += {VIS_SHADE_COMP_SIMPLE}}
+		if layers != {} {flags += {VIS_SHADE_COMP_SIMPLE}}
 	} else if VIS_SHADE_COMP_DECALS not_in flags &&
 	          !program_bit_has(&p.r.scene.full_input_programs, id) &&
 	          (p.r.scene.visible_moved == 0 || p.nested_count == 0) {

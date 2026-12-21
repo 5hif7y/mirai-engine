@@ -120,7 +120,7 @@ float4 visibility_light(Fragment f, Raster_Input input, int2 p) {
         g.layers = (Material_Layers)0;
         g.layers.bits = f.values.layers.bits & MATERIAL_LAYER_UNLIT;
     }
-    if (MIRAI_VIS_SIMPLE_LAYERS) g.layers.bits &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT;
+    if (MIRAI_VIS_SIMPLE_LAYERS) g.layers.bits &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_STYLIZED;
     if (params.output != 0u) normal_out[p] = gbuffer_normal_pack(g.normal, g.bits);
     return illuminate(p, pixel, g, opaque_depth_at(g_depth, p), motion);
 }

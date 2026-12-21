@@ -669,12 +669,50 @@ engine_programs :: proc(own:[]int,allocator:=context.temp_allocator) -> []Engine
 // The percent of the GPU in use while what measures draws nothing from which
 // another program loads it: a desktop on a 4K display alone keeps it at 10-15.
 GPU_LOAD_BUSY :: 25
+// nvidia-smi gives the use of the GPU over up to its last second: past this
+// long after the last frame of what measures, none of its own counts in it.
+GPU_LOAD_CLEAR :: 1200*time.Millisecond
+
+// What the first card answers to a query of nvidia-smi; ok is false without the
+// tool, as on macOS, or when it fails.
+@(private)
+gpu_smi :: proc(query:string) -> (line:string,ok:bool) {
+    state,stdout,_,error:=subprocess.exec({command={"nvidia-smi",fmt.tprintf("--query-gpu=%s",query),"--format=csv,noheader,nounits"}},context.temp_allocator)
+    if error!=nil || state.exit_code!=0 {return}
+    line=strings.trim_space(string(stdout))
+    if cut:=strings.index_byte(line,'\n');cut>=0 {line=strings.trim_space(line[:cut])}
+    return line,true
+}
+
+// The clock of the cores of the GPU and its performance state, from 0, the
+// fastest, to 15, or -1 when the driver does not say it.
+Gpu_Clock :: struct {mhz,pstate:int}
+
+// The clock now; known is false where nvidia-smi does not say it. It drops a
+// moment after the last frame: ask right after what is measured.
+gpu_clock :: proc() -> (clock:Gpu_Clock,known:bool) {
+    line:=gpu_smi("clocks.gr,pstate") or_return
+    return gpu_clock_parse(line)
+}
+
+// "2625, P0" as nvidia-smi writes it.
+gpu_clock_parse :: proc(line:string) -> (clock:Gpu_Clock,known:bool) {
+    mhz,_,state:=strings.partition(line,",")
+    clock.mhz=strconv.parse_int(strings.trim_space(mhz),10) or_return
+    if clock.mhz<=0 {return {},false}
+    clock.pstate=-1
+    state=strings.trim_space(state)
+    if strings.has_prefix(state,"P") {
+        if number,ok:=strconv.parse_int(state[1:],10);ok && number>=0 && number<=15 {clock.pstate=number}
+    }
+    return clock,true
+}
 
 // What else loads the GPU while what measures draws nothing, added to
 // warnings after when_: with programs, the other programs of the engine but
 // those of own, sessions other agents keep open among them; with nvidia-smi,
-// how busy the GPU is, whatever program loads it. loaded: it was busy, and a
-// time measured meanwhile does not count.
+// how busy the GPU is, whatever program loads it, once GPU_LOAD_CLEAR passed.
+// loaded: it was busy, and a time measured meanwhile does not count.
 gpu_load :: proc(warnings:^[dynamic]string,own:[]int,when_:string,programs:bool) -> (loaded:bool) {
     if programs {
         for program in engine_programs(own) {
@@ -682,11 +720,11 @@ gpu_load :: proc(warnings:^[dynamic]string,own:[]int,when_:string,programs:bool)
         }
     }
     total,samples:=0,0
+    // Without the tool there is nothing to wait for.
+    if _,there:=gpu_smi("utilization.gpu");there {time.sleep(GPU_LOAD_CLEAR)}
     for _ in 0..<10 {
-        state,stdout,_,error:=subprocess.exec({command={"nvidia-smi","--query-gpu=utilization.gpu","--format=csv,noheader,nounits"}},context.temp_allocator)
-        if error!=nil || state.exit_code!=0 {break}
-        line:=strings.trim_space(string(stdout))
-        if cut:=strings.index_byte(line,'\n');cut>=0 {line=strings.trim_space(line[:cut])}
+        line,ok:=gpu_smi("utilization.gpu")
+        if !ok {break}
         busy,valid:=strconv.parse_int(line,10)
         if !valid {break}
         total+=busy

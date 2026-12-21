@@ -1354,6 +1354,28 @@ visibility_shading_tracks_surface_readers :: proc(t: ^testing.T) {
 	sun_flags := rhi.Shader_Constants{VIS_SHADE_COMP_LIT, VIS_SHADE_COMP_DRY, VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_SIMPLE}
 	entry, found := program_graphics_entry(r, pipeline_slot(r, .Vis_Shade, .Any, sun_flags), grid.id)
 	testing.expect(t, found && entry.pipeline != 0, "the program receives the view's sun shadows")
+	// Only the transmitting half needs sun points. The standard program on
+	// the other half inherits its coat from the row and still uses the atlas.
+	gloss := program_find(r, "Gloss", .Surface)
+	if !testing.expect(t, gloss != nil) {return}
+	settings.detail_rays = true
+	if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+	base.diffuse_transmission = {weight = 0.5, color = {1, 1, 1}}
+	paint.program_id, paint.custom_params = gloss.id, program_defaults(gloss)
+	for weight in ([2]f32{0, 0.75}) {
+		paint.coat.weight = weight
+		if !testing.expect(t, materials_set(r, {paint, base}), r.error) {return}
+		frames(t, &f, camera, 1)
+		renderer_pipelines_wait(r, all = true)
+		frames(t, &f, camera, 1)
+		flags := sun_flags
+		if weight > 0 {flags -= {VIS_SHADE_COMP_UNLAYERED}}
+		slot := pipeline_slot(r, .Vis_Shade, .Any, flags)
+		shade, made := program_graphics_entry(r, slot, gloss.id)
+		testing.expect(t, r.targets.direct_points != 0 && made && shade.pipeline != 0 &&
+		               rhi.pipeline_bound(f.device, shade.pipeline) != {},
+		               "the other half's sun points leave Gloss on its own layer specialization")
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

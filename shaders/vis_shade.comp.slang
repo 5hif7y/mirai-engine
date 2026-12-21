@@ -9,7 +9,7 @@
 //! constant listed MIRAI_VIS_LISTED
 //! constant dry MIRAI_DRY_VIEW
 //! constant unlayered MIRAI_MATERIAL_NO_LAYERS
-// Only compute bins can restrict the row layers or vertex inputs.
+// Coat and unlit only. Program bins also require simple vertex and row inputs.
 //! constant simple MIRAI_VIS_SIMPLE
 // Each lane shades one pixel. The cook omits this stage for programs
 // which need neighboring lanes to take derivatives.

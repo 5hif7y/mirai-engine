@@ -33,6 +33,9 @@ Indirect contact_point(int2 q, bool layered) {
 Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth, int scale, bool gathered) {
     Light_Points light = (Light_Points)0;
     bool sampled = !MIRAI_VIS_UNSAMPLED && params.sampled != 0u;
+    // A mapped bin can skip sun samples while a neighbouring thin sheet still
+    // contributes a moving occluder's temporal mark.
+    bool marks = params.sampled != 0u && params.marks != 0u && frame.moved.x != 0u;
     bool mapped = sun_map_covers(depth_nested(depth));
     bool sample_sun = sampled && (!mapped || direct_thin(g.layers.bits)) &&
         frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED;
@@ -41,7 +44,7 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
     // even at points without a coat. A view with neither lobe binds a dummy.
     bool layered = (g.layers.bits & (MATERIAL_LAYER_COAT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION)) != 0u;
     bool interpolate = gathered && scale > 1;
-    if (!sampled && !interpolate) {
+    if (!sampled && !marks && !interpolate) {
         if (gathered) light.around = contact_point(p, layered);
         return light;
     }
@@ -72,10 +75,10 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
         }
         float2 local = float2(0.0);
         float held = -1.0;
-        if (sampled) {
+        if (sampled || marks) {
             float4 texel = points_in.Load(int3(q, 0));
             light.changed = light.changed || texel.z > 0.0;
-            local = texel.xw;
+            if (sampled) local = texel.xw;
             if (sample_sun) held = texel.y;
         }
         if (sample_sun) {

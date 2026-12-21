@@ -1816,16 +1816,19 @@ view_rays_needed :: proc(r: ^Renderer, plan: ^Render_Plan, projection: Projectio
 
 @(private)
 direct_points_needed :: proc(p: ^Pass) -> bool {
-	r := p.r
-	return direct_rays_needed(r, p.camera.projection)
+	return direct_rays_needed(p.r, p.camera.projection, p)
 }
 
-// Primary perspective views use the atlas for the entire sun unless thin
-// surfaces can request detail rays. Nested views can see outside its coverage.
+// Ray structures are shared and prepared before view culling. Once a view
+// is known, only its transmitting receivers need detail rays through leaves.
 @(private)
-direct_rays_needed :: proc(r: ^Renderer, projection: Projection) -> bool {
-	return direct_local_points_needed(r) || sun_maps_needed(r) &&
-	       (projection == .Orthographic || r.settings.detail_rays || nested_requested(r))
+direct_rays_needed :: proc(r: ^Renderer, projection: Projection, p: ^Pass = nil) -> bool {
+	if direct_local_points_needed(r, p) {return true}
+	if !sun_maps_needed(r) {return false}
+	if projection == .Orthographic || nested_requested(r) {return true}
+	if !r.settings.detail_rays {return false}
+	if p != nil {return .Transmission in p.surface_needs}
+	return .Transmission in r.extension_needs || .Transmission in surface_needs(&r.scene, nil)
 }
 
 @(private)
@@ -1836,10 +1839,15 @@ sun_maps_needed :: proc(r: ^Renderer) -> bool {
 // Shadowless local lights come from the grid. The first tree holds only
 // shadow casters. A light hook can supply its own even in an empty scene.
 @(private)
-direct_local_points_needed :: proc(r: ^Renderer) -> bool {
-	s := &r.scene
-	return r.frame_layout.light_hooks ||
-	       len(s.light_tree) > 0 && light_node_holds(s.light_tree[0])
+direct_local_points_needed :: proc(r: ^Renderer, p: ^Pass = nil) -> bool {
+	if r.frame_layout.light_hooks {return true}
+	nodes := r.scene.light_tree[:]
+	if len(nodes) == 0 || !light_node_holds(nodes[0]) {return false}
+	if p == nil || nested_requested(r) || p.nested_count != 0 {return true}
+	// Target allocation precedes p.frame. The eye-relative projection is
+	// already final and encloses the view even if media tighten the far plane.
+	planes := frustum_from_eye(p.unjittered, p.camera.position)
+	return shadowed_lights_reach(nodes, transmute(mm.Frustum)planes)
 }
 
 @(private)

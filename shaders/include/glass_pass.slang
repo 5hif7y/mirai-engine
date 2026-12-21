@@ -1,7 +1,4 @@
-// What the passes of glass share (glass_light.comp, glass.comp and
-// glass_inside.comp): the layer they light and, but in glass_light.comp
-// (GLASS_LIGHT), the scene behind it and where the view that leaves a solid
-// meets it on screen.
+// Shared peel, point lighting and scene inputs for glass.
 #ifndef MIRAI_GLASS_PASS_SLANG
 #define MIRAI_GLASS_PASS_SLANG
 #include "glass.slang"
@@ -12,26 +9,23 @@
 #include "solid_cuts.slang"
 
 // light_budget: lights of a point of the layer (glass_points.comp);
-// max_distance: the farthest the view goes; snapshot: 1 copies the scene,
+// snapshot: 0 integrates the path from the eye, 1 copies the scene,
 // 2 integrates the background in place, 3 preserves it before wet effects.
 // medium: the instance plus one of the solid the camera
-// may be in, 0 none, and medium_row the row of its material. deeper: a
-// further peeled layer can bound the path behind the current one.
+// may be in, 0 none, and medium_row the row of its material.
 struct Params_Block {
-    uint light_budget; uint layered; float max_distance; uint snapshot;
-    uint medium; uint deeper; uint medium_row; float medium_top;
+    uint light_budget; uint points; float max_distance; uint snapshot;
+    uint medium; uint layers; uint medium_row; float medium_top;
     uint layer; uint copy_word; uint copy_levels; uint wet_blend;
     Solid_Cuts cuts;
     Media_Grid media;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);   // rgb base color, a metallic
-[[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);   // encoded as the normal target of the G-buffer
-[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> layer_emission : register(MIRAI_REGISTER(t, SLOT_PASS2), space0); // rgb emission, a alpha
+[[vk::binding(SLOT_PASS0, 0)]] Texture2DArray<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
+[[vk::binding(SLOT_PASS1, 0)]] Texture2DArray<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<uint2> layer_ids : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);     // material row, instance
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> layer_specular : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // rgb F0, a F90
 [[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] [[vk::image_format("rg8")]] RWTexture2D<float2> composition : register(MIRAI_REGISTER(u, SLOT_DIRECT_BLOCKERS), space0);
 
 // Red follows all coverage back to front. Only the nearest sheet can
@@ -42,13 +36,11 @@ void glass_coverage(int2 p, float covered, bool sheet = false) {
     composition[p] = float2(total, sheet && params.layer == 0u ? weight : 0.0);
 }
 
-// Whether glass_light.comp composes the layer over what is behind it at a
-// pixel of a surface of material m: one that lets nothing through, outside a
-// medium; glass.comp composes the others.
-bool glass_composed_here(Material m) { return !(m.transmission > 0.0) && params.medium == 0u; }
+float4 glass_normal(int2 p) { return layer_normal.Load(int4(p, 0, 0)); }
 
-// The surface of the layer at a pixel.
-Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, float4 emission) {
+Glass glass_of(int2 p, float2 uv, float depth, float4 normal) {
+    float4 albedo = layer_albedo.Load(int4(p, 0, 0));
+    float4 emission = layer_normal.Load(int4(p, 1, 0));
     Glass g;
     g.position = position_from_depth(uv, depth);
     g.normal = gbuffer_normal_unpack(normal);
@@ -59,7 +51,7 @@ Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, flo
     g.roughness = normal.z;
     g.emission = emission.rgb;
     g.occlusion = 1.0;
-    float4 specular = layer_specular.Load(int3(p, 0));
+    float4 specular = layer_albedo.Load(int4(p, 1, 0));
     g.f0 = specular.rgb;
     g.f90 = specular.a;
     // The layers target of the layer is bound in place of the G-buffer's.
@@ -67,7 +59,6 @@ Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, flo
     return g;
 }
 
-#ifdef GLASS_LIGHT
 // The points of the light of a layer around it (glass_points.comp): one for
 // each 2x2 pixels, at the first of them in this order the layer lights.
 int2 glass_points_size() { return (int2(frame.resolution) + 1) / 2; }
@@ -76,7 +67,7 @@ int2 glass_point_pixel(uint i) { return int2(int(i & 1u), int(i >> 1u)); }
 // solid the camera is in are lit by glass_leave.
 bool glass_lit_at(int2 p, out float depth) {
     depth = layer_depth.Load(int3(p, 0)).r;
-    return depth > 0.0 && (gbuffer_bits_unpack(layer_normal.Load(int3(p, 0))) & GBUFFER_GLASS_EXIT) == 0u;
+    return depth > 0.0 && (gbuffer_bits_unpack(glass_normal(p)) & GBUFFER_GLASS_EXIT) == 0u;
 }
 // What a point holds its light over, as the opaque points do theirs
 // (vis_direct in vis_light.slang), and what it lets through diffusely.
@@ -114,9 +105,14 @@ float3 glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular,
     light.coat_radiance = float3(0.0);
     return indirect_compose(s, light);
 }
-#else
+
+#ifndef GLASS_POINTS
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> scene : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);          // everything behind the layer, lit
+#ifdef GLASS_LIGHT
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> wet_effect : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+#else
 [[vk::binding(SLOT_PASS6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> wet_effect : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+#endif
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);        // the opaque scene
 
 [[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);

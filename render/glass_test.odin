@@ -363,7 +363,7 @@ glass_left_for_later_is_made_by_the_threads_with_a_window :: proc(t: ^testing.T)
 			testing.expectf(t, record.state == .Placed && (record.used == {} || time.tick_diff(record.placed, record.used) >= 0), "%s: %s is %v, bound before it was in place", c.name, name, record.state)
 			// The pane has no layers of its own and nothing inside: what draws it was bound, not what such glass takes.
 			if strings.has_prefix(name, "glass_layer__Grid.frag" if c.programmed else "glass layer +") {testing.expectf(t, record.used != {}, "%s: %s drew the pane and its record has no first use", c.name, name)}
-			if strings.has_prefix(name, "glass_inside") || strings.contains(name, "layers") {testing.expectf(t, record.used == {}, "%s: %s has a first use and no pass ran it", c.name, name)}
+			if strings.contains(name, "layers") {testing.expectf(t, record.used == {}, "%s: %s has a first use and no pass ran it", c.name, name)}
 		}
 		testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(game.device))
 	}
@@ -388,7 +388,7 @@ pane_given :: proc(t: ^testing.T, f: ^Fixture, programmed := false) {
 // The records of the glass asked for after `before`, into records: how many,
 // how many of them the thread of the frames made where it asked (its wait
 // began as it asked; one it only waited for later, as a test does, began
-// after), and how many trace rays for the glass light or overflow pass.
+// after), and how many trace rays for the points or per-pixel lighting.
 @(private = "file")
 pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (glass, waited, traced: int) {
 	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
@@ -399,7 +399,9 @@ pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (
 		waited += int(record.waited != {} && record.waited == record.asked)
 		name := pipeline_record_name(&record)
 		traced += int(strings.has_prefix(name, r.shader_codes[.Glass_Light_Hw_Comp].name) ||
-		              strings.has_prefix(name, r.shader_codes[.Glass_Light_Comp].name) || name == "translucent")
+		              strings.has_prefix(name, r.shader_codes[.Glass_Light_Comp].name) ||
+		              strings.has_prefix(name, r.shader_codes[.Glass_Points_Hw_Comp].name) ||
+		              strings.has_prefix(name, r.shader_codes[.Glass_Points_Comp].name))
 	}
 	return
 }
@@ -1165,11 +1167,13 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 		if !testing.expect(t, fixture_frame(f, {camera = camera}), r.error) {return {}, {}}
 		if rhi.device_info(d).features.timestamps {
 			timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
-			peels, overflow := u32(0), u32(0)
+			peels, overflow, shades := u32(0), u32(0), u32(0)
 			for timing in timings {
 				if timing.name == "glass layers" {peels += timing.commands.render_passes}
+				if timing.name == "glass shade" {shades += timing.commands.indirect_dispatches}
 				if timing.name == "translucent" {overflow += timing.commands.render_passes}
 			}
+			testing.expect_value(t, shades, u32(2))
 			testing.expectf(t, measured && (peels > 2 && overflow > 1 if split else peels == 2 && overflow == 1),
 				"split %v: %d peel passes, %d overflow passes", split, peels, overflow)
 		}
@@ -1362,7 +1366,9 @@ glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
 	Case :: struct {stage: Render_Stage, without: Render_Resource, error: string}
 	cases := [?]Case{
 		{.Geometry, .None, ""},
-		{.Direct, .Shadow_Atlas, "stage Direct reads Shadow_Atlas"},
+		{.Direct, .Shadow_Atlas, ""},
+		{.Composite, .Shadow_Atlas, "stage Composite reads Shadow_Atlas"},
+		{.Transparency, .Shadow_Atlas, "stage Transparency reads Shadow_Atlas"},
 		{.Lit, .Glass, "stage Lit writes Glass"},
 		{.Transparency, .Media, "stage Transparency reads Media"},
 		{.Resolve, .Change, "stage Resolve reads Change"},
@@ -1947,8 +1953,18 @@ lit_blend_keeps_sky_while_probes_arrive :: proc(t: ^testing.T) {
 	sheet := Instance_Desc{object_id = 1, mesh = sheet_mesh(r), transform = placed({}, {128, 1, 128}), material = 1, tint = {1, 1, 1}}
 	testing.expect(t, scene_given(r, {sheet}, nil, {}, {sky = {1, 1, 1}}), r.error)
 	camera := Camera{position = {0, 4, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
 	off := shown(t, &f, camera, {})
 	testing.expect(t, off.g > 0.1)
+	if rhi.device_info(f.device).features.timestamps {
+		timings, measured := rhi.frame_timings_take(f.device, rhi.frame_number(f.device) - 1)
+		testing.expect(t, measured)
+		for timing in timings {
+			testing.expect(t, timing.name != "glass points" && timing.name != "glass snapshot",
+			               "a sky-lit blend needs neither local lights nor a scene copy")
+		}
+	}
 	settings.gi_enabled = true
 	testing.expect(t, renderer_apply_settings(r, settings), r.error)
 	for x in ([]f32{0, 4, 8, 4, 0}) {

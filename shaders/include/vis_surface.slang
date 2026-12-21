@@ -4,7 +4,7 @@
 #define MATERIAL_GRADIENTS
 #define MIRAI_BATCHES
 #ifdef MIRAI_VIS_SHADE
-// Two bits cover all four modes. Only the sampled mode reads direct points.
+// Two bits cover all four modes. Unsampled bins can still read temporal marks.
 #define MIRAI_VIS_UNSAMPLED (MIRAI_VIS_DIRECTIONAL || MIRAI_VIS_LISTED)
 #define MIRAI_NO_LOCAL_LIGHTS (MIRAI_VIS_DIRECTIONAL && !MIRAI_VIS_LISTED)
 #define MIRAI_LIGHTS_COMPACT (MIRAI_VIS_DIRECTIONAL && MIRAI_VIS_LISTED)

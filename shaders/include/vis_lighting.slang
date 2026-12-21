@@ -11,7 +11,7 @@
 #define MIRAI_VIS_UNSAMPLED false
 #define MIRAI_NO_LOCAL_LIGHTS false
 #endif
-#if defined(MIRAI_VIS_SIMPLE) && !defined(MIRAI_HAS_SURFACE_PROGRAM)
+#ifdef MIRAI_VIS_SIMPLE
 #define MIRAI_VIS_SIMPLE_LAYERS MIRAI_VIS_SIMPLE
 #else
 #define MIRAI_VIS_SIMPLE_LAYERS false
@@ -54,7 +54,8 @@ RWTexture2D<float2> motion_out : register(MIRAI_REGISTER(u, SLOT_DETAILS), space
 #include "compose.slang"
 
 bool visibility_scatter() {
-    return !MIRAI_VIS_LIT && !MIRAI_VIS_SINGLE_WALK && params.scatter != 0u;
+    // Every bin must invalidate non-scattering pixels in a shared diffusion target.
+    return !MIRAI_VIS_LIT && params.scatter != 0u;
 }
 
 float4 visibility_background(int2 p) {
@@ -99,7 +100,8 @@ float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 moti
     Shading s = gbuffer_shading(g, pixel);
     mhalf4 albedo = mhalf4(float4(g.base_color, g.metallic));
     mhalf occlusion = mhalf(saturate(g.occlusion));
-    bool scatters = visibility_scatter() && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+    bool scatters = !MIRAI_VIS_SINGLE_WALK && visibility_scatter() &&
+        (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
     mhalf3 diffuse = s.diffuse;
     if (scatters) s.diffuse *= mhalf(1.0 - g.layers.subsurface);
     float3 lambert;

@@ -61,6 +61,9 @@ Command_List :: struct {
 	immediate:       bool,
 	timed_work:      bool, // GPU work since the last timestamp
 	in_render_pass:  bool,
+	independent:     bool,
+	batch_writes:    [PASS_RESOURCE_CAPACITY]^Hazard, // one per buffer or texture mip
+	batch_count:     int,
 	pipeline:        Pipeline,
 	slots:           [MAX_BINDING_SLOTS]Slot_Binding,
 	access_log:      ^Access_Log, // cmd_access_log
@@ -86,6 +89,8 @@ Command_List :: struct {
 vk_list_reset :: proc(c: ^Command_List) {
 	c.timed_work = false
 	c.in_render_pass = false
+	c.independent = false
+	c.batch_count = 0
 	c.pipeline = 0
 	c.slots = {}
 	c.dirty = false
@@ -604,6 +609,7 @@ vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) ->
 	}
 	access_note_bound(c)
 	if bind_point == .COMPUTE {
+		if c.independent && !d.validation_layer {vk_independent_writes(c, p)}
 		hazard_dispatch(c)
 		vk_flush_barriers(c)
 	}
@@ -712,10 +718,68 @@ cmd_draw_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64, draw_co
 	vk_pass_record(c, {kind = .Draw_Indirect, draw = {buffer = buffer, offset = offset, values = {draw_count, stride, 0, 0}}})
 }
 
-// The Vulkan hazard tracker orders accesses to whole storage images even
-// when dispatches own disjoint pixels. Keep those barriers for validation.
+// Only disjoint writes can overlap. Synchronization validation sees the
+// whole resource, so it keeps the ordinary per-dispatch dependencies.
 cmd_independent_dispatches :: proc(c: ^Command_List, independent: bool) {
-	assert(!c.in_render_pass)
+	assert(!c.in_render_pass && c.independent != independent)
+	c.independent = independent
+	c.batch_count = 0
+}
+
+// A second slot can read the same output. Keep both sides of such a
+// dispatch ordered, as for any intervening read.
+@(private)
+vk_independent_writes :: proc(c: ^Command_List, p: ^Vk_Pipeline) {
+	used := p.used_slots[:p.used_count]
+	for i in used {
+		s := &c.slots[i]
+		kind := p.slots[i].kind
+		if !s.set || (kind != .Storage_Texture && kind != .Storage_Buffer_RW) {continue}
+		shared := false
+		for j in used {
+			other := &c.slots[j]
+			if i == j || !other.set {continue}
+			if s.buffer != 0 && s.buffer == other.buffer ||
+			   s.texture != 0 && s.texture == other.texture &&
+			   (s.mip < 0 || other.mip < 0 || s.mip == other.mip) {
+				shared = true
+				break
+			}
+		}
+		if kind == .Storage_Buffer_RW {
+			b := pool_get(&c.device.buffers, base.Handle(s.buffer))
+			if b != nil {vk_batch_write(c, &b.hazard, shared || s.atomic)}
+		} else {
+			t := pool_get(&c.device.textures, base.Handle(s.texture))
+			if t == nil {continue}
+			for &level, mip in t.levels[:t.desc.mip_levels] {
+				if s.mip < 0 || s.mip == i32(mip) {
+					vk_batch_write(c, &level.hazard, shared)
+				}
+			}
+		}
+	}
+}
+
+// Only a pure compute write from this scope can be folded into the next
+// one. hazard_dispatch immediately records that same write for later users.
+@(private)
+vk_batch_write :: proc(c: ^Command_List, h: ^Hazard, ordered: bool) {
+	for prior, i in c.batch_writes[:c.batch_count] {
+		if prior != h {continue}
+		if ordered {
+			c.batch_count -= 1
+			c.batch_writes[i] = c.batch_writes[c.batch_count]
+		} else if h^ == (Hazard{write = .Shader_Write, write_stages = {.Compute}}) {
+			h^ = {}
+		}
+		return
+	}
+	// Extra resources keep their normal barriers.
+	if !ordered && c.batch_count < len(c.batch_writes) {
+		c.batch_writes[c.batch_count] = h
+		c.batch_count += 1
+	}
 }
 
 cmd_dispatch :: proc(c: ^Command_List, x: u32, y: u32 = 1, z: u32 = 1) {

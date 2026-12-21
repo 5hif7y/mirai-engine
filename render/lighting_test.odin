@@ -66,7 +66,7 @@ lighting_allocates_only_for_active_consumers :: proc(t: ^testing.T) {
 	p := Pass{r = r, t = &targets, plan = plan, draw = true}
 	defer delete(r.scene.light_tree)
 	defer delete(r.scene.translucent)
-	leaf := Gpu_Light_Node{flags = GPU_LIGHT_NODE_LEAF}
+	leaf := Gpu_Light_Node{flags = GPU_LIGHT_NODE_LEAF | 1 << GPU_LIGHT_NODE_COUNT_SHIFT}
 	append(&r.scene.light_tree, LIGHT_NODE_NONE, leaf)
 	append(&r.scene.translucent, Translucent{additive = true, forward = true})
 	r.scene.sun.enabled = true
@@ -90,9 +90,20 @@ lighting_allocates_only_for_active_consumers :: proc(t: ^testing.T) {
 	check(t, &p, true, true)
 	p.camera.projection = .Perspective
 	r.settings.detail_rays = true
+	check(t, &p, false, false)
+	// The frame builds one ray scene even when this camera misses the leaves.
+	defer delete(r.scene.writers)
+	append(&r.scene.writers, Surface_Writer{needs = {.Layers, .Transmission}})
+	check(t, &p, false, true)
+	p.surface_needs = {.Layers, .Transmission}
 	check(t, &p, true, true)
 	r.hardware_rt = true
 	check(t, &p, true, true)
+	p.surface_needs = {}
+	r.frame_layout.nested = true
+	r.node_uses = {.Nested_Views}
+	check(t, &p, true, true)
+	r.node_uses = {}
 	r.hardware_rt = false
 	r.settings.detail_rays = false
 	r.scene.sun.shadowless = true
@@ -114,6 +125,86 @@ lighting_allocates_only_for_active_consumers :: proc(t: ^testing.T) {
 	check(t, &p, false, true)
 	r.scene.translucent[0].glass = false
 	check(t, &p, false, false)
+}
+
+@(test)
+visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	r.programs = {loaded = true, programs = {
+		{id = 1, domain = .Surface},
+		{id = 2, domain = .Surface, standard = true},
+		{id = 3, domain = .Surface, layers = {.Diffuse_Transmission}},
+		{id = 4, domain = .Surface, standard = true},
+	}}
+	scene_init(r)
+	defer scene_destroy(r)
+	r.points.programs = 5
+	for id in 1 ..< 5 {r.visibility_shading.stages.pipelines[id] = 1}
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {0, 1})
+	if !testing.expect(t, ok) {return}
+	plain, coat, leaf, extra := DEFAULT_MATERIAL, DEFAULT_MATERIAL, DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	plain.program_id, coat.program_id, leaf.program_id, extra.program_id = 1, 2, 3, 4
+	coat.coat.weight = 1
+	unused := plain
+	unused.fuzz.weight = 1
+	if !testing.expect(t, materials_set(r, {plain, coat, leaf, extra, unused}), r.error) {return}
+	fuzzy := extra
+	fuzzy.fuzz.weight = 1
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = mesh, transform = 1},
+		{object_id = 2, mesh = mesh, transform = 1, material = 3},
+		{object_id = 3, mesh = mesh, transform = 1, material = 4},
+	}
+	instance_material_values_hold(r, &instances[2].material_values, 4, extra, fuzzy)
+	if !testing.expect(t, scene_given(r, instances, nil, {enabled = true}, {}), r.error) {return}
+	_, err := batch_set(r, 0, 0, {mesh = mesh, material = 2, tint = 1},
+	                    {batch_instance({}, 1, {1, 1, 1})})
+	if !testing.expect_value(t, err, "") {return}
+	batches_build(r)
+	scene_active_programs_update(&r.scene)
+	r.settings.sun_shadows, r.settings.detail_rays = true, true
+	targets := Targets{direct_points = 1}
+	p := Pass{r = r, t = &targets, maps = true, surface_needs = surface_needs(&r.scene, nil)}
+	modes := visibility_modes(&p)
+	testing.expect(t, modes.layers[4] == {.Fuzz})
+	Case :: struct {id: u32, unlayered, simple, directional: bool}
+	for c in ([]Case{{0, true, false, true}, {1, true, true, true}, {2, false, true, true},
+	                {3, false, false, false}, {4, false, false, true}}) {
+		flags := visibility_flags(&p, &modes, c.id, 0)
+		testing.expectf(t, (VIS_SHADE_COMP_UNLAYERED in flags) == c.unlayered &&
+		                   (VIS_SHADE_COMP_SIMPLE in flags) == c.simple &&
+		                   (VIS_SHADE_COMP_DIRECTIONAL in flags) == c.directional,
+		                "program %d has flags %v", c.id, flags)
+	}
+	testing.expect(t, VIS_SHADE_COMP_SIMPLE not_in visibility_flags(&p, &modes, 2, 0, true))
+	testing.expect(t, VIS_SHADE_COMP_DIRECTIONAL not_in visibility_flags(&p, &modes, 1, 1))
+	p.frame.shadowless_lights = 1
+	modes = visibility_modes(&p)
+	testing.expect(t, VIS_SHADE_COMP_LISTED in visibility_flags(&p, &modes, 1, 0))
+	testing.expect(t, VIS_SHADE_COMP_LISTED not_in visibility_flags(&p, &modes, 3, 0))
+	r.frame_layout.light_hooks = true
+	testing.expect(t, visibility_modes(&p).unsampled == {})
+	r.frame_layout.light_hooks, p.maps = false, false
+	testing.expect(t, visibility_modes(&p).unsampled == {})
+
+	// A fading coat and an uncompiled leaf each reach the row shader.
+	r.programs.programs[1].detail = 1
+	modes = visibility_modes(&p)
+	testing.expect(t, VIS_SHADE_COMP_SIMPLE in visibility_flags(&p, &modes, 0, 0))
+	r.visibility_shading.stages.pipelines[3] = 0
+	modes = visibility_modes(&p)
+	testing.expect(t, VIS_SHADE_COMP_SIMPLE not_in visibility_flags(&p, &modes, 0, 0))
+	testing.expect(t, .Diffuse_Transmission in modes.layers[0])
+	p.motion = true
+	testing.expect_value(t, visibility_moved_capacity(&p), u32(MOVED_POSITION_WORDS / 6))
+	r.scene.visible_moved, p.nested_count = 1, 1
+	testing.expect(t, VIS_SHADE_COMP_SIMPLE not_in visibility_flags(&p, &modes, 1, 0))
+	r.scene.visible_moved = 0
 }
 
 // Both reference stages trace even when the regular stages of the frame

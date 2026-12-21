@@ -516,6 +516,8 @@ renderer_pipelines_wait :: proc(r: ^Renderer, owner: ^rhi.Pipeline = nil, all :=
 		if !waiting && !full {break}
 		sync.cond_wait(&t.made, &t.mutex)
 	}
+	// The last frame's misses are answered: a caller may ask what is pending again before it draws.
+	if owner == nil && feature == nil {t.unqueued, t.missed = 0, 0}
 	sync.mutex_unlock(&t.mutex)
 	pipelines_install(r)
 }

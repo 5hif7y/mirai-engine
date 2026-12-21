@@ -29,7 +29,7 @@ Light_Probes :: enum u8 {Low,Medium,High,Ultra}
 // (gpu.Settings.contact_occlusion and detail_rays).
 Contact_Occlusion :: enum u8 {
     Off,       // each pixel takes the light of the volume as it is, with no pass of its own
-    Screen,    // by the depth of the view (contact.comp), at a cost that does not grow with the scene
+    Screen,    // by the depth of the view (contact_ao.comp), at a cost that does not grow with the scene
     Raytraced, // and by short traced rays, which see what the view does not show; the sun through what lets light through traces rays too, which take the color of what it crosses
 }
 // Screen-space diffusion of subsurface light in cinematic shots

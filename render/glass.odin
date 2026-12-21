@@ -22,7 +22,7 @@ GLASS_DISPATCH_SIZE :: GLASS_DISPATCH_COPY + GLASS_DISPATCH_LAYER * GLASS_LAYERS
 
 Glass_Layer :: struct {
 	surface:  rhi.Texture, // base color, metallic, F0, F90, normal, roughness, alpha and flags
-	meta:     rhi.Texture, // material row, instance and RGB half-float emission
+	meta:     rhi.Texture, // material row and instance, with RGB half-float emission while a blended instance has it (Targets.glass_emission)
 	depth:    rhi.Texture, // linear view depth; 0 where the layer is empty
 	layers:   rhi.Texture, // the layers of the material (gbuffer_layers_pack), while a blended instance has them
 }
@@ -43,11 +43,43 @@ translucent_in_forward :: proc "contextless" (entry: Translucent) -> bool {
 	return entry.forward && entry.additive
 }
 
+// Whether a surface of an entry the layers draw may emit: by its instance,
+// the vertices of a far mesh, its row or its program, which can write
+// emission whatever its row says.
+@(private)
+glass_emits :: proc "contextless" (s: ^Scene_State, entry: Translucent) -> bool {
+	inst, mesh := scene_row(s, entry.instance), &s.meshes[entry.mesh]
+	values := inst.material_values
+	if mesh.flags & MESH_FLAG_SURFACE != 0 || instance_emission(s, values) != {} {return true}
+	palette := instance_slots(s, values)
+	for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+		row := instance_row(packed, inst.meta.y, palette)
+		if int(row) >= len(s.materials) {continue}
+		m := instance_material(s, values, row)
+		layered := m.transmission > 0 || m.alpha_mode == u32(asset.Alpha_Mode.Blend)
+		if layered && (m.program_id != 0 || m.emission != {}) {return true}
+	}
+	return false
+}
+
+// The stage of the peel for the targets a view has. A program is asked for
+// ahead with Glass_Layer (row_stages), the one its draws take (glass_emits).
+@(private)
+glass_layer_pipeline :: proc "contextless" (layered, emission: bool) -> Pipeline_Id {
+	if emission {return .Glass_Layer_Layers if layered else .Glass_Layer}
+	return .Glass_Layer_Layers_Dark if layered else .Glass_Layer_Dark
+}
+
 @(private)
 ensure_glass_targets :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
 	t.glass_count = max(t.glass_count, p.glass_layers)
 	t.glass_materials ||= p.glass_material_layers
+	if !t.glass_emission {
+		for entry in p.translucent {
+			if translucent_in_layers(entry) && glass_emits(&r.scene, entry) {t.glass_emission = true; break}
+		}
+	}
 	if (p.glass_refracts || p.glass_medium != 0) && !scene_copy_target(r, t) {return false}
 	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
 }
@@ -56,7 +88,7 @@ ensure_glass_targets :: proc(p: ^Pass) -> bool {
 destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
 	if t.glass_zbuffer != 0 {rhi.texture_destroy(r.device, t.glass_zbuffer)}
 	t.glass, t.glass_zbuffer = {}, 0
-	t.glass_count, t.glass_materials, t.glass_wet = 0, false, false
+	t.glass_count, t.glass_materials, t.glass_emission, t.glass_wet = 0, false, false, false
 	// The view that distorts keeps it.
 	if t.scene_copy != 0 && t.distortion == 0 {
 		shared_target_release(r, t.scene_copy)
@@ -391,7 +423,7 @@ glass_layers :: proc(p: ^Pass) {
 		pass.depth = glass_depth_attachment(p)
 		Params :: struct {peeled, medium, can_exit, pad: u32, cuts: Solid_Cuts}
 		params := Params{peeled = u32(k), medium = p.glass_medium, can_exit = u32(glass_can_exit(p)), cuts = p.glass_cuts}
-		target := &r.pipelines[.Glass_Layer_Layers if layered else .Glass_Layer]
+		target := &r.pipelines[glass_layer_pipeline(layered, t.glass_emission)]
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.opaque_depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, nearer)

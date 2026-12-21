@@ -342,8 +342,9 @@ gi_coarse_contact_reflects_only_the_visible_sky :: proc(t: ^testing.T) {
 	settings.taa, settings.direct_half_resolution = false, true
 	settings.detail_rays, settings.direct_samples = false, 7
 	settings.probe_grid, settings.probe_cascades = 12, 2
+	SIZE :: 36
 	f: Fixture
-	if !fixture_init(t, &f, 32, 32, settings) {return}
+	if !fixture_init(t, &f, SIZE, SIZE, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
 	cube, added := gi_cube(r)
@@ -381,14 +382,16 @@ gi_coarse_contact_reflects_only_the_visible_sky :: proc(t: ^testing.T) {
 		                                        desc.width * 8)) {return}
 		frame := Frame_Desc{camera = camera, offscreen = true, inspection = {mode = .Lighting}}
 		if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
-		pixels: [32][32][4]f16
+		// What the filter reads is made only while something writes it.
+		testing.expect_value(t, r.main.targets.contact_raw != 0, c.contact)
+		pixels: [SIZE][SIZE][4]f16
 		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display,
 		                                        slice.to_bytes(pixels[:]))) {return}
 		// At half resolution the last two points on either axis are in a partial group.
-		for y in ([4]int{16, 26, 28, 30}) {
+		for y in ([4]int{18, 30, 32, 34}) {
 			// The reflected sky fades toward 35% below the horizon (sky_gradient).
-			minimum := f16(0.35) if c.sky > 0 && y > 16 else f16(0.5)
-			for x in ([4]int{16, 26, 28, 30}) {
+			minimum := f16(0.35) if c.sky > 0 && y > 18 else f16(0.5)
+			for x in ([4]int{18, 30, 32, 34}) {
 				p := pixels[y][x]
 				for i in 0 ..< 3 {
 					testing.expectf(t, p[i] > minimum if i == c.channel else p[i] < 0.01,
@@ -2118,7 +2121,7 @@ gi_benchmark_reports_noise_error_settling_and_cost :: proc(t: ^testing.T) {
 				for p in passes[:e.pass_count] {if p.name == name {return p.ms}}
 				return 0
 			}
-			fmt.printfln("| %s | %.3f | %.3f | %.3f | %.3f | %.3f | %d | %.0f |", c.name, pass(e, "ddgi"), pass(e, "gather + contact") + pass(e, "gather"), e.gpu_ms, e.cpu_ms, e.light_ms, e.probes, e.traced)
+			fmt.printfln("| %s | %.3f | %.3f | %.3f | %.3f | %.3f | %d | %.0f |", c.name, pass(e, "ddgi"), pass(e, "contact") + pass(e, "gather"), e.gpu_ms, e.cpu_ms, e.light_ms, e.probes, e.traced)
 		}
 		fmt.println("\n| Scene | Mean GPU | GPU of the slowest frame |")
 		fmt.println("| --- | --- | --- |")

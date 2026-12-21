@@ -79,7 +79,7 @@ Settings :: struct {
 	contact_occlusion:    bool, // apply horizon occlusion to the probe gather at lighting points
 	subsurface:           bool, // allow screen-space diffusion in cinematic views
 	subsurface_coarse:    bool, // the spread takes half the taps over the same width
-	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact.comp), and the sun through what lets light through traces rays at its points, which take what it crosses; off, the depth of the view alone and the maps of the sun (vis_light.slang), at a cost that does not grow with the scene
+	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact_ao.comp), and the sun through what lets light through traces rays at its points, which take what it crosses; off, the depth of the view alone and the maps of the sun (vis_light.slang), at a cost that does not grow with the scene
 }
 
 wind_distance :: proc "contextless" (settings: ^Settings) -> f32 {
@@ -360,13 +360,14 @@ Pipeline_Id :: enum {
 	Direct_Rays, Direct_Samples, Direct_Points,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
+	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact_Ao, Contact, Subsurface, Temporal_Sheet, Temporal_Sheet_Still, Temporal_Mask, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
 	Decal, Decal_Emissive, // the decals of the scene (decals.odin): their pass without and with the emission target
 	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
-	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels,
+	Glass_Layer, Glass_Layer_Layers, Glass_Layer_Dark, Glass_Layer_Layers_Dark, // the peel, with the layers of its materials and, dark, without emission (glass_layer_pipeline)
+	Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels,
 	Glass_Overflow, // what lies past the glass layers, lit, where the layers draw the lit blends (translucent.frag with lit)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
@@ -431,6 +432,7 @@ Frame_Targets :: struct {
 	aux_depth:               rhi.Texture, // depth attachment of nested cameras or blends sampling the opaque depth
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
+		contact_raw:             rhi.Texture, // RG32 uint: the normal, the bent normal and the share the contact occlusion hides at each point, before the mean around it (contact_ao.comp); only with contact occlusion
 		contact:                 rhi.Texture, // RG32 float: the irradiance of the probe volume by the contact occlusion and the light around the specular lobe at each point, packed (contact.comp)
 		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat, as contact; made when the view first shows what lets light through
 	},
@@ -478,6 +480,7 @@ Targets :: struct {
 	glass:                   [GLASS_LAYERS_MAX]Glass_Layer,
 	glass_count:             int,  // of those, the ones backed (transient_key): the most the view drew
 	glass_materials:         bool, // the layers back the material layers of blended instances (Glass_Layer.layers)
+	glass_emission:          bool, // the metadata of the layers holds emission: a blended instance the view drew may emit (glass_emits)
 	glass_wet:               bool, // the view has composited effects behind a water surface
 	glass_effect:            rhi.Texture, // filtered background during blending, then the effect alone
 	glass_zbuffer:           rhi.Texture,
@@ -1177,7 +1180,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Ddgi_Select, .Ddgi_Select_Comp)
 	compute(list, r, .Ddgi_Touch, .Ddgi_Touch_Comp)
 	compute(list, r, .Ddgi_Mark, .Ddgi_Mark_Comp)
-	traced(list, r, .Contact, .Contact_Comp, .Contact_Hw_Comp)
+	traced(list, r, .Contact_Ao, .Contact_Ao_Comp, .Contact_Ao_Hw_Comp)
+	compute(list, r, .Contact, .Contact_Comp)
 	compute(list, r, .Vis_Bin, .Vis_Bin_Comp)
 	compute(list, r, .Vis_Shade, .Vis_Shade_Comp)
 	compute(list, r, .Vis_Shade, .Vis_Shade_Comp, constants = {VIS_SHADE_COMP_DECALS})
@@ -1227,18 +1231,19 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Glass_Mapped, .Glass_Light_Mapped_Comp)
 	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
 	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
-	peel := rhi.Graphics_Pipeline_Desc{
-		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Layer_Frag],
-		color_count = GLASS_BASE_TARGETS,
-		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
-		name = "glass layer",
+	for layered in ([2]bool{false, true}) {
+		for emission in ([2]bool{true, false}) {
+			peel := rhi.Graphics_Pipeline_Desc{
+				vertex = &r.shader_codes[.Cluster_Draw_Vert],
+				fragment = &r.shader_codes[.Glass_Layer_Layers_Frag if layered else .Glass_Layer_Frag],
+				color_count = GLASS_BASE_TARGETS + int(layered),
+				depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
+				name = "glass layer with layers" if layered else "glass layer",
+			}
+			for target, i in GLASS_TARGETS[0] {peel.color_formats[i] = transient_format({glass_emission = emission}, target)}
+			graphics(list, r, glass_layer_pipeline(layered, emission), peel)
+		}
 	}
-	descs := TRANSIENT_TARGETS
-	for target, i in GLASS_TARGETS[0] {peel.color_formats[i] = descs[target].format}
-	graphics(list, r, .Glass_Layer, peel)
-	peel.fragment, peel.name = &r.shader_codes[.Glass_Layer_Layers_Frag], "glass layer with layers"
-	peel.color_count += 1
-	graphics(list, r, .Glass_Layer_Layers, peel)
 	translucent := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Cluster_Draw_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
 		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm, 2 = .RG8_Unorm}, color_count = 3,
@@ -1785,7 +1790,7 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Overflow:
+	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Layer_Dark, .Glass_Layer_Layers_Dark, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Overflow:
 		return .Glass, true
 	case .Decal, .Decal_Emissive:
 		return .Decals, true

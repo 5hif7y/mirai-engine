@@ -382,13 +382,11 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 	testing.expect(t, pipeline_slot(r, .Cull_Clusters, .Any, {CULL_CLUSTERS_COMP_CANDIDATES})^ != 0, "the renderer starts with the variants a pass cannot go without")
 	// An empty frame needs no back or coat radiance from the probe gather.
 	spare := rhi.Shader_Constants{CONTACT_COMP_UNLAYERED}
-	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
-	code := Shader_Id.Contact_Hw_Comp if r.hardware_rt else .Contact_Comp
-	unlayered := pipeline_slot(r, .Contact, tracer, spare)
+	unlayered := pipeline_slot(r, .Contact, .Any, spare)
 	testing.expect(t, unlayered^ == 0, "and without those that spare work")
 
 	// As a change of the shaders that the driver fails to compile.
-	rhi.device_refuse_pipeline(f.device, r.shader_codes[code].name, spare)
+	rhi.device_refuse_pipeline(f.device, r.shader_codes[.Contact_Comp].name, spare)
 	defer rhi.device_refuse_pipeline(f.device, "", {})
 	camera := Camera{position = {0, 2, 2}, forward = {0, -2, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 100 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}

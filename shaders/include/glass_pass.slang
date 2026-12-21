@@ -37,7 +37,8 @@ struct Params_Block {
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] [[vk::image_format("rgba32ui")]]
 Texture2D<uint4> layer_surface : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
-[[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba32ui")]]
+// RG32 or, with emission, RGBA32 (render.transient_format): missing words read (0, 1).
+[[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("unknown")]]
 Texture2D<uint4> layer_meta : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> layer_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_color : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
@@ -67,7 +68,7 @@ Glass glass_of(int2 p, float2 uv, float depth, uint4 surface, uint4 meta) {
     g.metallic = albedo.a;
     g.roughness = glass_roughness(surface);
     g.emission = float3(half_value(meta.z & 0xffffu), half_value(meta.z >> 16u),
-                        half_value(meta.w));
+                        half_value(meta.w >> 16u));
     g.occlusion = 1.0;
     g.f0 = srgb_to_linear(specular.rgb);
     g.f90 = specular.a;

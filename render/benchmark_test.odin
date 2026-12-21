@@ -212,7 +212,7 @@ render_benchmark_an_instance_scaled_to_zero :: proc(t:^testing.T) {
                 for timing in renderer_stats(&r).timings {
                     if timing.name=="end" {continue}
                     total+=f64(timing.ms)
-                    if timing.name=="gather + contact" || timing.name=="gather" {contact+=f64(timing.ms)}
+                    if timing.name=="contact" || timing.name=="gather" {contact+=f64(timing.ms)}
                 }
             }
             fmt.printfln("| %s | %.3f | %.3f |",variant,contact/200,total/200)

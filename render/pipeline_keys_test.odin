@@ -114,7 +114,7 @@ shader_reload_counts_keyed_variants_before_their_generics :: proc(t: ^testing.T)
 	for build in builds {build.target^ = 1}
 	testing.expect_value(t, r.pipelines[.Subsurface], rhi.Pipeline(0))
 	check(t, r, .Subsurface_Comp, true)
-	check(t, r, .Contact_Hw_Comp, false)
+	check(t, r, .Contact_Ao_Hw_Comp, false)
 	check(t, r, .Direct_Samples_Hw_Comp, true)
 	r.hardware_rt = false
 	check(t, r, .Direct_Samples_Hw_Comp, false)
@@ -152,11 +152,11 @@ pipeline_keys_a_pass_waits_for_a_generic_left_for_later :: proc(t: ^testing.T) {
 
 	// Who only looks at a traced generic left for later does not make the
 	// frames wait for it.
-	traced := pipeline_slot(r, .Contact, .Software)
+	traced := pipeline_slot(r, .Contact_Ao, .Software)
 	variant_of(r, traced).state = .Asked
 	threads.jobs[2] = {owner = traced, state = .Asked}
 	threads.busy = 2
-	testing.expect_value(t, pipeline_of(r, .Contact, waits = false)^, 0)
+	testing.expect_value(t, pipeline_of(r, .Contact_Ao, waits = false)^, 0)
 	testing.expect_value(t, threads.jobs[2].needed, 0)
 }
 
@@ -171,7 +171,7 @@ pipeline_keys_reject_what_is_no_list :: proc(t: ^testing.T) {
 	for _ in 0 ..= PIPELINE_KEYS_MAX {strings.write_string(&many, "1 Cull any -\n")}
 	Case :: struct {name, text: string, keys: int}
 	cases := []Case{
-		{"a list", H + "3 Cull any -\r\n\n4 Contact hardware - screen unlayered\n7 Translucent software Water_Surface\n", 3},
+		{"a list", H + "3 Cull any -\r\n\n4 Contact_Ao hardware - screen unlayered\n7 Translucent software Water_Surface\n", 3},
 		{"an empty list", H, 0},
 		{"nothing", "", -1},
 		{"another version", "mirai pipeline keys 2\n1 Cull any -\n", -1},

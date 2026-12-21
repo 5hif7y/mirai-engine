@@ -78,8 +78,10 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         gbuffer_unorm(f.values.roughness, 10u) | (gbuffer_unorm(f.values.alpha, 10u) << 10u)
             | (bits << 20u));
     float3 emission = clamp(f.values.emission, 0.0, 65504.0);
+    // The target drops the emission while nothing in sight emits. The last
+    // word then reads 1, so blue takes its upper half.
     output.out_meta = uint4(input.in_material, input.in_instance,
-        half_nearest(emission.r) | (half_nearest(emission.g) << 16u), half_nearest(emission.b));
+        half_nearest(emission.r) | (half_nearest(emission.g) << 16u), half_nearest(emission.b) << 16u);
     output.out_depth = depth;
     return output;
 }

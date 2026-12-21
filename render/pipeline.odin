@@ -68,7 +68,7 @@ Render_Resource :: enum u8 {
 	Glass_Dispatch, // indirect work for glass, from culling
 	Meter,          // exposure histogram
 	Change,       // 1 where the light changed without motion (a moving shadow caster), for a temporal resolve: the stages alone
-	Visibility, Decals, Direct_Work, Light_Points, Glass_Points, Post_Hdr, Post_Ldr,
+	Visibility, Decals, Direct_Work, Gi_Work, Light_Points, Glass_Points, Post_Hdr, Post_Ldr,
 	Extension0, Extension1, Extension2, Extension3, Extension4, Extension5, Extension6, Extension7,
 	Extension8, Extension9, Extension10, Extension11, Extension12, Extension13, Extension14, Extension15,
 	Extension16, Extension17, Extension18, Extension19, Extension20, Extension21, Extension22, Extension23,
@@ -244,7 +244,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 	case .Indirect:
 		reads(pass, .Opaque_Depth, .Exposure, .Visibility)
 		optional(pass, .Probes)
-		writes(pass, .Gi)
+		writes(pass, .Gi, .Gi_Work)
 	case .Composite:
 		reads(pass, .Opaque_Depth, .Direct)
 		optional(pass, .Gi, .Probes, .Shadow_Atlas, .Light_Points, .Visibility, .Depth, .Decals)

@@ -215,6 +215,7 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	// as a weaker glass, and grazing whole whatever the factor).
 	scaled := (gleams[4].x - 0.96 * empty.x) / full.x
 	testing.expectf(t, abs(scaled - 0.3 * exact) < 0.1 * 0.3 * exact + 0.01, "a specular factor of 0.3 scales the reflectance: %v of a black coat, %v unscaled (%v)", scaled, exact, gleams[4])
+	testing.expect_value(t, rhi.texture_desc(r.device, r.targets.glass[0].meta).format, rhi.Format.RG32_Uint)
 	// In darkness only the pane's emission reaches the eye. An overbright channel
 	// saturates at the largest finite half without losing the other two channels.
 	glow := Instance_Desc{
@@ -223,6 +224,7 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, scene_given(r, {glow}, nil, {}, {}), r.error)
 	testing.expect_value(t, shown(t, &f, above, {}), Vec3{1.25, 23.5, 65504})
+	testing.expect_value(t, rhi.texture_desc(r.device, r.targets.glass[0].meta).format, rhi.Format.RGBA32_Uint)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -856,7 +858,7 @@ glass_takes_its_local_light_from_points_on_its_surface :: proc(t: ^testing.T) {
 		view := camera
 		view.position.x += f32(shift) * step
 		seen := image(t, &f, view)
-		meta := make([][4]u32, W * H, context.temp_allocator)
+		meta := make([][2]u32, W * H, context.temp_allocator)
 		testing.expect(t, golden_read_texture(f.device, r.targets.glass[0].meta,
 			mem.slice_data_cast([]u8, meta)), rhi.device_error(f.device))
 		edges := 0

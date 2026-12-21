@@ -24,14 +24,14 @@
          "bind_watch": "Hero.coins", "events": {"on_increase": "pop"}}
       ]}
     ]},
-    {"name": "keys", "kind": "Box", "direction": "row", "align_y": "center", "gap": 10,
+    {"name": "keys", "kind": "Box", "style": "chip", "direction": "row", "align_y": "center", "gap": 10, "padding": [14, 8],
      "bind_visible": "Shell.page == Playing",
      "float": {"to": "Safe", "anchor": "Bottom_Left", "pivot": "Bottom_Left", "offset": [36, -32]},
      "children": [
       {"kind": "Prompt", "action": "jump", "height": 26},
-      {"kind": "Text", "style": "hint", "text": "Jump"},
+      {"kind": "Text", "style": "chip_value", "text": "Jump"},
       {"kind": "Prompt", "action": "attack", "height": 26},
-      {"kind": "Text", "style": "hint", "text": "Attack"}
+      {"kind": "Text", "style": "chip_value", "text": "Attack"}
     ]}
   ]
 }

@@ -13,12 +13,13 @@ import locomotion "plugins:locomotion/runtime"
 // the skeleton, the clips and the set.
 
 Bone :: enum {Hips,Chest,Head,Shoulder_L,Elbow_L,Shoulder_R,Elbow_R,Hip_L,Knee_L,Hip_R,Knee_R}
+// The robot names its sides as seen from its front, so import it with --front negative_z.
 BONES :: [Bone]string{
     .Hips="hips",.Chest="hips/chest",.Head="hips/chest/head",
-    .Shoulder_L="hips/chest/left shoulder",.Elbow_L="hips/chest/left shoulder/left elbow",
-    .Shoulder_R="hips/chest/right shoulder",.Elbow_R="hips/chest/right shoulder/right elbow",
-    .Hip_L="hips/left hip",.Knee_L="hips/left hip/left knee",
-    .Hip_R="hips/right hip",.Knee_R="hips/right hip/right knee",
+    .Shoulder_L="hips/chest/right shoulder",.Elbow_L="hips/chest/right shoulder/right elbow",
+    .Shoulder_R="hips/chest/left shoulder",.Elbow_R="hips/chest/left shoulder/left elbow",
+    .Hip_L="hips/right hip",.Knee_L="hips/right hip/right knee",
+    .Hip_R="hips/left hip",.Knee_R="hips/left hip/left knee",
 }
 HIPS :: 0.85 // m over the feet
 
@@ -152,4 +153,6 @@ write_hero :: proc(w:^content.Writer) {
     content.material_write(w,"hero/guard body.mat",paint)
     paint.base_color={0.12,0.10,0.14}
     content.material_write(w,"hero/guard trim.mat",paint)
+    paint.base_color,paint.emission={0.2,0.02,0},{9000,2200,200}
+    content.material_write(w,"hero/guard visor.mat",paint)
 }

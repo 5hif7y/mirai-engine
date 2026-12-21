@@ -54,8 +54,9 @@ bench_options_take_the_defaults_and_say_what_is_wrong :: proc(t:^testing.T) {
     testing.expect_value(t,error,"")
     testing.expect_value(t,o.folder,"demo")
     testing.expect_value(t,o.base,"abc123")
-    testing.expect_value(t,o.scene,"scenes/night.scene")
-    testing.expect(t,slice.equal(o.camera,[]f64{-2,7.5,7,0.5,0.8,-8,60}),fmt.tprint(o.camera))
+    if testing.expect_value(t,len(o.cases),1) {
+        testing.expect(t,bench_case_same(o.cases[0],{"scenes/night.scene",{-2,7.5,7,0.5,0.8,-8,60},""}),fmt.tprint(o.cases))
+    }
     testing.expect_value(t,o.size,[2]int{1920,1080})
     testing.expect_value(t,o.pairs,3)
     testing.expect_value(t,o.frames,120)
@@ -69,11 +70,131 @@ bench_options_take_the_defaults_and_say_what_is_wrong :: proc(t:^testing.T) {
     wrong:=[?][]string{
         {"demo","other"},{"--pairs","1"},{"--frames","10"},{"--pairs","x"},{"--camera","1,2,3"},
         {"--camera","0,0,0,1,1,1,200"},{"--size","10x10"},{"--fast"},{"--base"},
+        {"--preset","Epic"},{"--preset","Low,"},{"--preset","Low,Low"},
+        {"--baseline","main.json","--base","main"},{"--baseline","main.json","--save-baseline","other.json"},
     }
     for args in wrong {
         _,error=bench_options(args)
         testing.expectf(t,error!="","%v is wrong",args)
     }
+}
+
+// One opening measures several cases: --scene and --camera again begin another
+// view, a camera stays with the scene before it, and each view takes every preset.
+@(test)
+bench_options_make_the_cases_of_one_opening :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    one,two:=[]f64{0,0,0,1,1,1},[]f64{2,2,2,3,3,3}
+    CAMERA_ONE,CAMERA_TWO :: "0,0,0,1,1,1","2,2,2,3,3,3"
+    cases:=[?]struct {args:[]string,expected:[]Bench_Case}{
+        {{},{{}}},
+        {{"--scene","a","--scene","b"},{{scene="a"},{scene="b"}}},
+        {{"--camera",CAMERA_ONE,"--scene","a"},{{"a",one,""}}},
+        {{"--scene","a","--camera",CAMERA_ONE,"--camera",CAMERA_TWO,"--scene","b"},{{"a",one,""},{"a",two,""},{scene="b"}}},
+        {{"--preset","Low,High"},{{preset="Low"},{preset="High"}}},
+        // The start scene, which nothing opens, is measured before any other.
+        {{"--camera",CAMERA_ONE,"--camera",CAMERA_TWO,"--scene","a","--preset","Low,High"},{{"",one,"Low"},{"",one,"High"},{"a",two,"Low"},{"a",two,"High"}}},
+    }
+    for c in cases {
+        o,error:=bench_options(c.args)
+        same:=error=="" && len(o.cases)==len(c.expected)
+        for what,i in o.cases {same&&=i<len(c.expected) && bench_case_same(what,c.expected[i])}
+        testing.expectf(t,same,"%v: %v %s",c.args,o.cases,error)
+    }
+    many:=make([dynamic]string)
+    for _ in 0..=BENCH_CASES {append(&many,"--scene","a")}
+    _,error:=bench_options(many[:])
+    testing.expect(t,error!="","more cases than one opening measures")
+}
+
+// A pair another program used the GPU during is measured once more, and only it.
+@(test)
+a_pair_measured_beside_another_program_is_measured_once_more :: proc(t:^testing.T) {
+    cases:=[?]struct {before,after:bool,attempt:int,verdict:Bench_Pair}{
+        {false,false,0,.Kept},{false,false,1,.Kept},
+        {true,false,0,.Again},{false,true,0,.Again},{true,true,0,.Again},
+        {true,false,1,.Loaded},{false,true,1,.Loaded},
+    }
+    for c in cases {testing.expectf(t,bench_pair_verdict(c.before,c.after,c.attempt)==c.verdict,"%v",c)}
+}
+
+// What the base measured comes back from its file with the options it was
+// measured with, and compares only with a head asked the same.
+@(test)
+a_saved_baseline_compares_only_with_what_it_measured :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    scratch:=base.test_folder(t,"bench-baseline")
+    if scratch=="" {return}
+    report:=Bench_Report{project="demo",date="2026-12-21 10:00:00 UTC",size={1280,720},scale=67,pairs=2,frames=120,warmup=90}
+    report.runs={{name="head",commit="new"},{name="base",commit="old"}}
+    report.cases={
+        {what={"a.scene",{0,0,0,1,1,1},"Low"},rendered={{857,482},{858,483}},memory={{1,2,3},{4,5,6}}},
+        {what={preset="High"}},
+    }
+    for &c in report.cases {
+        for name,i in ([]string{"head","base","base","head"}) {append(&c.captures,Bench_Capture{name,i/2+1,serial.Json(fmt.aprintf(`{{"id":%d}}`,i))})}
+    }
+    path:=join(scratch,"main.json")
+    write :: proc(t:^testing.T,path:string,saved:Bench_Baseline) -> bool {
+        text,ok:=serial.text_encode(saved,.Pretty,sparse=true)
+        return testing.expect(t,ok && os.write_entire_file(path,text)==nil)
+    }
+    kept:=bench_baseline_of(report)
+    if !write(t,path,kept) {return}
+    saved,problem:=bench_baseline_load(path)
+    if !testing.expect_value(t,problem,"") {return}
+    testing.expect_value(t,saved.build.commit,"old")
+    if !testing.expect_value(t,len(saved.cases),2) || !testing.expect_value(t,len(saved.cases[0].captures),2) {return}
+    testing.expect(t,api_id(saved.cases[0].captures[0])==1 && api_id(saved.cases[0].captures[1])==2,"the captures of the base, in order")
+    testing.expect(t,saved.cases[0].rendered=={858,483} && saved.cases[0].memory=={4,5,6})
+
+    asked,error:=bench_options({"demo","--baseline",path},&saved)
+    testing.expect_value(t,error,"")
+    testing.expect(t,asked.size=={1280,720} && asked.scale==67 && asked.pairs==2 && asked.frames==120 && asked.warmup==90 && len(asked.cases)==2,fmt.tprint(asked))
+    testing.expect_value(t,bench_baseline_problem(saved,asked,"demo"),"")
+    testing.expect(t,strings.contains(bench_baseline_problem(saved,asked,"other"),"project"))
+    Case :: struct {args:[]string,says:string}
+    for c in ([]Case{
+        {{"--preset","High"},""},{{"--pairs","5"},""},
+        {{"--preset","Medium"},"did not measure"},{{"--scene","b.scene"},"did not measure"},
+        {{"--size","1920x1080"},"rendered"},{{"--scale","100"},"rendered"},
+        {{"--frames","240"},"frames"},{{"--warmup","0"},"warmed up"},{{"--release"},"built"},
+    }) {
+        o,wrong:=bench_options(c.args,&saved)
+        testing.expect_value(t,wrong,"")
+        said:=bench_baseline_problem(saved,o,"demo")
+        testing.expectf(t,said=="" && c.says=="" || c.says!="" && strings.contains(said,c.says),"%v: %q",c.args,said)
+    }
+
+    older:=kept
+    older.version-=1
+    if !write(t,path,older) {return}
+    _,problem=bench_baseline_load(path)
+    testing.expect(t,strings.contains(problem,"version"),problem)
+    one:=kept
+    one.cases=[]Bench_Baseline_Case{{what=kept.cases[0].what,captures=kept.cases[0].captures[:1]}}
+    if !write(t,path,one) {return}
+    for file in ([]string{path,join(scratch,"missing.json")}) {
+        _,problem=bench_baseline_load(file)
+        testing.expect(t,problem!="",file)
+    }
+}
+
+@(private="file")
+api_id :: proc(text:serial.Json) -> int {
+    value:struct {id:int}
+    if serial.text_decode(string(text),&value,context.temp_allocator)!="" {return -1}
+    return value.id
+}
+
+// Against a baseline no capture has a pair: the change is that of the medians,
+// and its range that of any two captures, however many each side has.
+@(test)
+bench_line_against_a_baseline_reads_the_medians :: proc(t:^testing.T) {
+    l:=bench_line({section=.Frame,name="frame p50",values={{10,10.2,9.8},{11,11.4}}},false)
+    testing.expect(t,near(l.delta,-1.2) && near(l.low,-1.6) && near(l.high,-0.8),fmt.tprint(l))
+    testing.expect_value(t,l.pairs,2)
+    testing.expect_value(t,bench_line({values={{1,2},{math.nan_f64(),math.nan_f64()}}},false).pairs,0)
 }
 
 // The median of what is there and the median of the distances to it.
@@ -147,18 +268,20 @@ bench_lines_keep_what_says_something :: proc(t:^testing.T) {
 bench_markdown_is_a_table_for_the_benchmarks :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     nan:=math.nan_f64()
-    report:=Bench_Report{project="demo",date="2026-10-27 12:00:00 UTC",device="NVIDIA GeForce RTX 4070",scene="scenes/night.scene",size={1440,900},pairs=2,frames=240,warmup=600}
+    report:=Bench_Report{project="demo",date="2026-10-27 12:00:00 UTC",device="NVIDIA GeForce RTX 4070",size={1440,900},pairs=2,frames=240,warmup=600}
     report.runs={{name="head",commit="abc+changes"},{name="base",commit="def"}}
     report.comparable=true
-    report.runs[0].memory,report.runs[1].memory={10,200,300},{8,125,250}
+    result:=Bench_Result{what={"scenes/night.scene",{-2,7.5,7,0.5,0.8,-8,60},"High"},comparable=true,memory={{10,200,300},{8,125,250}}}
     rows:=[]Bench_Row{
         {section=.Frame,name="frame p50",values={{10,10.2},{11,11.1}}},
         {section=.Passes,name="new pass",values={{0.5,0.5},{nan,nan}}},
         {section=.Zones,name="job",thread="workers",values={{1,1},{1.5,1.5}}},
     }
-    report.lines=bench_lines(rows)
-    append(&report.warnings,strings.repeat("a long warning ",12))
+    result.lines=bench_lines(rows)
+    append(&result.warnings,strings.repeat("a long warning ",12))
+    report.cases={result}
     text:=bench_markdown(report)
+    testing.expect(t,!strings.contains(text,"Case 1") && strings.contains(text,"preset High"),text)
     testing.expect(t,strings.contains(text,"## demo: `abc+changes` against `def`"),text)
     testing.expect(t,strings.contains(text,"| Frame, ms | base | head | Δ | Δ % | Δ per pair |"),text)
     testing.expect(t,strings.contains(text,"| frame p50 | 11.050 ± 0.050 | 10.100 ± 0.100 | -0.950 | -8.6 % | -1.000 to -0.900 |"),text)
@@ -171,6 +294,15 @@ bench_markdown_is_a_table_for_the_benchmarks :: proc(t:^testing.T) {
         if strings.has_prefix(line,"|") {continue}
         testing.expectf(t,strings.rune_count(line)<=BENCH_LINE,"a line of %d characters: %s",strings.rune_count(line),line)
     }
+    // Each case has its own table, and a rejected one leaves those of the others.
+    report.cases,report.comparable={result,{what={preset="Low"}}},false
+    text=bench_markdown(report)
+    first,second:=strings.index(text,"### Case 1 of 2"),strings.index(text,"### Case 2 of 2")
+    testing.expect(t,first>0 && second>first && strings.contains(text[first:second],"| frame p50 |") && strings.contains(text[second:],"Comparison rejected"),text)
+    // A baseline is never read as pairs.
+    report.cases,report.comparable,report.baseline={result},true,"2026-10-20 09:00:00 UTC"
+    text=bench_markdown(report)
+    testing.expect(t,strings.contains(text,"not paired") && strings.contains(text,"2026-10-20") && strings.contains(text,"| Δ range |") && !strings.contains(text,"alternating pairs"),text)
 }
 
 @(test)
@@ -216,9 +348,9 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
             "longest_block":{"first":-1,"frames":0,"ms":0}}}`
     head,problem:=bench_summary(good)
     if !testing.expect_value(t,problem,"") {return}
-    initial:=Bench_Report{comparable=true}
+    initial:=Bench_Result{comparable=true}
     first:=bench_conditions(&initial,nil,head,"head pair 1",30)
-    testing.expect_value(t,initial.device,"GPU")
+    testing.expect_value(t,first["conditions.device"],`"GPU"`)
     testing.expectf(t,initial.comparable && len(initial.warnings)==0,"%v",initial.warnings)
     Case :: struct {from,to,warning:string,comparable:bool}
     for c in ([]Case{
@@ -260,7 +392,7 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
         text,_:=strings.replace_all(good,c.from,c.to)
         other,error:=bench_summary(text)
         if !testing.expect_value(t,error,"") {continue}
-        report:=Bench_Report{comparable=true}
+        report:=Bench_Result{comparable=true}
         bench_conditions(&report,first,other,"head pair 2",30)
         warnings:=strings.join(report.warnings[:],"\n")
         testing.expectf(t,report.comparable==c.comparable,"%s: %s",c.from,warnings)
@@ -279,9 +411,9 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
         "frames_recorded":30,"frame":{"count":30,"gpu_frames":30,"p50_ms":9}}`)
     testing.expect_value(t,error,"")
     old.conditions=head.conditions
-    report:=Bench_Report{comparable=true}
+    report:=Bench_Result{comparable=true}
     bench_conditions(&report,first,old,"base pair 1",30)
-    markdown:=bench_markdown(report)
+    markdown:=bench_markdown({cases={report}})
     for reason in ([]string{"Comparison rejected","over_budget","missing or unreadable run"}) {
         testing.expect(t,strings.contains(markdown,reason),markdown)
     }
@@ -439,4 +571,34 @@ the_window_is_fitted_so_that_the_view_renders_the_size_asked :: proc(t:^testing.
         testing.expectf(t,c.problem=="" && problem=="" || c.problem!="" && strings.contains(problem,c.problem),"%v: %q",c,problem)
     }
     testing.expect_value(t,BENCH_SIZE,[2]int{1920,1080})
+}
+
+// What the panels took of the window is kept by density for the next editor of
+// the project, a copy under its .mirai/tmp/ too, and a file that is not one of ours says nothing.
+@(test)
+the_border_of_the_view_is_kept_for_the_next_editor :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    scratch:=base.test_folder(t,"view-borders")
+    if scratch=="" {return}
+    folder:=join(scratch,"dream")
+    if !testing.expect(t,os.make_directory_all(join(folder,".mirai"))==nil) {return}
+    testing.expect_value(t,view_border_read(folder,1),[2]int{})
+    view_border_write(folder,1,{348,84})
+    view_border_write(folder,1.5,{500,120})
+    view_border_write(folder,1,{350,90})
+    testing.expect_value(t,view_border_read(folder,1),[2]int{350,90})
+    testing.expect_value(t,view_border_read(folder,1.5),[2]int{500,120})
+    testing.expect_value(t,view_border_read(folder,2),[2]int{})
+    testing.expect_value(t,view_border_read(join(folder,".mirai","tmp","session-copy-1"),1),[2]int{350,90})
+    // The window it gives fits at once; one the panels no longer take that of is fitted again.
+    fitted,problem:=view_window({1920,1080},{1920+350,1080+90},{1920,1080},{1920,1080},true)
+    testing.expect(t,problem=="" && fitted=={2270,1170})
+    fitted,problem=view_window({1920,1080},{1920+350,1080+90},{1970,1090},{1970,1090},true)
+    testing.expect(t,problem=="" && fitted=={2220,1160},fmt.tprint(fitted,problem))
+    for text in ([]string{"not json",`[{"density":1,"border":[-5,90]}]`,`[{"density":1,"border":[9000,90]}]`}) {
+        if !testing.expect(t,os.write_entire_file(join(folder,".mirai",VIEW_BORDERS_FILE),text)==nil) {return}
+        testing.expectf(t,view_border_read(folder,1)=={},"%s",text)
+    }
+    testing.expect_value(t,view_density({"--native-resolution","--density","1.5"}),1.5)
+    testing.expect_value(t,view_density({"--native-resolution"}),1)
 }

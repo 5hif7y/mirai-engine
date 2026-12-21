@@ -355,9 +355,23 @@ visibility_light_shapes_are_independent_of_list_overflow :: proc(t: ^testing.T) 
 		for maps in ([2]bool{false, true}) {
 			r.settings.sun_shadows, p.maps, p.direct_points = maps, maps, maps
 			modes := visibility_modes(&p)
+			crowded := c.count > VISIBILITY_LIGHTS_FEW
+			testing.expect_value(t, modes.classes, u32(len(Visibility_Lights) if crowded else 1))
+			if crowded {
+				testing.expect(t, visibility_binned(&p))
+				each := visibility_flags(&p, &modes, 0, 0, .Each)
+				walked := visibility_flags(&p, &modes, 0, 0, .Walked)
+				none := visibility_flags(&p, &modes, 0, 0, .None)
+				testing.expect(t, VIS_SHADE_COMP_LISTED in each && VIS_SHADE_COMP_DIRECTIONAL not_in each)
+				testing.expect(t, VIS_SHADE_COMP_LISTED not_in walked && VIS_SHADE_COMP_DIRECTIONAL not_in walked)
+				testing.expect(t, VIS_SHADE_COMP_DIRECTIONAL in none && VIS_SHADE_COMP_LISTED not_in none)
+				testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in each, !c.shaped)
+				testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in walked, !c.shaped)
+				testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in none, !maps)
+				continue
+			}
 			flags := visibility_flags(&p, &modes, 0, 0)
-			testing.expect_value(t, modes.classes, 1)
-			testing.expect_value(t, VIS_SHADE_COMP_LISTED in flags, c.count <= VISIBILITY_LIGHTS_FEW)
+			testing.expect_value(t, VIS_SHADE_COMP_LISTED in flags, true)
 			testing.expect_value(t, VIS_SHADE_COMP_DIRECTIONAL in flags, c.compact)
 			fast := !maps if c.compact else !c.shaped
 			testing.expect_value(t, VIS_SHADE_COMP_UNSHADOWED in flags, fast)
@@ -413,7 +427,7 @@ visibility_tiles_split_by_the_local_lights_they_take :: proc(t: ^testing.T) {
 		{1, 0, 0, 1, 1, each}, // A debug view shows the points as they are.
 		{few + 1, 0, 0, 1, 1, {}},
 		{0, 1, 0, 0, 1, each},
-		{0, few + 1, 0, 0, 1, {}},
+		{0, few + 1, 0, 0, 3, {}},
 	}) {
 		lighting_test_trees(&r.scene.light_tree, c.shadowed, c.alone)
 		p.frame.shadowless_lights = light_tree_shadowless(r.scene.light_tree[:])

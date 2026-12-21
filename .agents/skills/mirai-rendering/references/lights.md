@@ -76,7 +76,10 @@ total light (blending smoothly; nearby groups always open), capped at `LIGHT_WAL
 - Each listed lamp has a single index, in tree order. A pixel evaluates its own material,
   normal, cone, range and requested share once per lamp. When a list exceeds its capacity or
   the global word pool, the whole cell uses the bounded tree walk. `Stats.light_lists.walked`
-  counts such cells. A partial list is never shaded.
+  counts such cells. A partial list is never shaded. Opaque forward fragments
+  (`forward_opaque.slang`, `MIRAI_LIGHTS_EACH`) take each light of such a cell that reaches them
+  by itself instead (`lights_each`): exact, one copy of the lobes and no walk of groups to
+  compile, at a cost that grows with the lights that reach the point.
 - Each cell of the [light grid](#direct-light-of-a-view) lists, over its box and every normal,
   the shadowless lights in `light_grid.comp` Count (one walk per cell sizes, allocates and
   writes it; Fill only builds shadowed tables and is skipped without them), only when a light

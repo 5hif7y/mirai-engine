@@ -3,6 +3,7 @@
 #define MIRAI_LIGHT_MAPS
 #define MIRAI_FORWARD_GRID
 #define MIRAI_POINT_LISTS
+#define MIRAI_LIGHTS_EACH
 #define SUN_SHADOW_SLOT SLOT_PASS8
 #include "light_lists.slang"
 #include <extension_hooks.slang>

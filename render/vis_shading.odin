@@ -85,11 +85,11 @@ visibility_plan :: proc(p: ^Pass) {
 }
 
 // Whether visibility_modes may bin the view: past one row shader, or with
-// shadowed local lights, which split its tiles.
+// local lights that split its tiles.
 @(private)
 visibility_binned :: proc(p: ^Pass) -> bool {
 	return p.r.scene.active_opaque_count != 0 || nested_requested(p.r) || .Layers in p.surface_needs ||
-	       direct_local_points_needed(p.r, p)
+	       direct_local_points_needed(p.r, p) || visibility_lights_crowded(p.r.scene.light_tree[:])
 }
 
 @(private)
@@ -119,21 +119,22 @@ visibility_bins :: proc(p: ^Pass, modes: ^Visibility_Modes, view: u32, moved, sc
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, w.args)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, s.cull_state_buffer)
 	split := modes.classes > 1
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, texture_or_dummy(r, t.direct_points) if split else r.dummy_texture)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(r, s.light_grid_buffer) if split else r.dummy_buffer)
+	sampled := p.direct_points && (direct_local_points_needed(r, p) || view != 0)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS5, texture_or_dummy(r, t.direct_points) if split && sampled else r.dummy_texture)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(r, s.light_grid_buffer) if split && sampled else r.dummy_buffer)
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
 	rhi.cmd_bind_texture(cmd, SLOT_TLAS_REFS, t.subsurface[0] if scatter else r.dummy_scatter)
 	Params :: struct {
 		ready: [POINTS_PROGRAM_WORDS]u64,
 		detailed, programs, mode, capacity, view, rows, check_ready, bins: u32,
-		classes, scale, scatter, pad0: u32,
+		classes, scale, scatter, sampled: u32,
 	}
 	params := Params{
 		ready = modes.ready,
 		check_ready = u32(s.active_opaque_count == 0 || modes.ready != s.active_opaque_programs),
 		detailed = u32(detailed), programs = total, bins = modes.count, rows = modes.programs,
 		classes = modes.classes, scale = transient_scale(r), scatter = u32(scatter),
-		capacity = visibility_moved_capacity(p) if moved else 0, view = view,
+		sampled = u32(sampled), capacity = visibility_moved_capacity(p) if moved else 0, view = view,
 	}
 	for mode in u32(0) ..< 3 {
 		params.mode = mode
@@ -306,6 +307,13 @@ visibility_modes :: proc(p: ^Pass, lighting := true) -> (modes: Visibility_Modes
 			modes.unsampled = {VIS_SHADE_COMP_DIRECTIONAL}
 		} else if compact_lights(&p.frame, len(s.lights), &s.light_grid) {
 			modes.unsampled = {VIS_SHADE_COMP_DIRECTIONAL, VIS_SHADE_COMP_LISTED}
+		} else if !crowded {
+			modes.unsampled = {VIS_SHADE_COMP_LISTED}
+		} else if lighting && p.frame.debug_view == 0 {
+			// Over 64 shadowless lamps still list per cell unless one overflows:
+			// split tiles so normal cells stay stackless (Each) and dark tiles skip local lights.
+			modes.classes = len(Visibility_Lights)
+			modes.count = max(modes.count, modes.programs)
 		}
 	} else if local && lighting && p.frame.debug_view == 0 && (crowded || p.frame.dynamic_lights.x == 0) {
 		// The lights of the GPU may reach any tile: with them a split only spares the walk.

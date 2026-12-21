@@ -1043,15 +1043,6 @@ float3 lamp_lighting(Light light, Shading s, uint share) {
     return (diffuse + specular) * shared;
 }
 
-// What dynamic light k sends from the point towards its viewer, by `share`.
-float3 dynamic_light_lighting(uint k, Shading s, uint share) {
-    float4 place = DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k].position_range;
-    float3 to = place.xyz - s.position;
-    if (!(dot(to, to) < place.w * place.w)) return float3(0.0);
-    Light light = dynamic_light(k);
-    return lamp_lighting(light, s, share);
-}
-
 // Word `at` from the start of the grids, as the bits of a float of a light.
 uint dynamic_grid_load(uint at) {
     uint light = frame.dynamic_lights.w + at / 20u, word = at % 20u;
@@ -1069,26 +1060,50 @@ uint dynamic_grid_load(uint at) {
 uint dynamic_grid_half(bool before = false) { return (dynamic_grid_load(0u) & 1u) ^ (before ? 1u : 0u); }
 uint dynamic_grid_word(uint word, uint half) { return dynamic_grid_load(dynamic_grid_at(word, half)); }
 
-// What the dynamic lights send from the point towards its viewer: of each
-// level that holds lights, those of the bucket of its cell that reach it.
+// The dynamic lights that reach a point, one after another: of each level that
+// holds lights, those of the bucket of its cell.
+struct Dynamic_Walk { uint half, count, levels, level, at, end; };
+Dynamic_Walk dynamic_walk_begin() {
+    Dynamic_Walk walk = (Dynamic_Walk)0;
+    walk.count = dynamic_light_count();
+    if (walk.count == 0u) return walk;
+    walk.half = dynamic_grid_half();
+    walk.levels = dynamic_grid_word(DYNAMIC_GRID_LEVELS, walk.half);
+    return walk;
+}
+// The next one, by its place in the buffer of the lights; INVALID past the last.
+uint dynamic_walk_next(inout Dynamic_Walk walk, float3 position) {
+    [loop]
+    while (true) {
+        if (walk.at == walk.end) {
+            if (walk.levels == 0u) return INVALID;
+            walk.level = firstbitlow(walk.levels);
+            walk.levels &= walk.levels - 1u;
+            uint bucket = dynamic_grid_word(dynamic_bucket(dynamic_cell(position, walk.level), walk.level), walk.half);
+            walk.at = DYNAMIC_GRID_ENTRIES + (bucket & 0xFFFFu);
+            walk.end = walk.at + (bucket >> 16u);
+            continue;
+        }
+        uint entry = dynamic_grid_word(walk.at, walk.half);
+        walk.at++;
+        uint k = entry & ((1u << DYNAMIC_ENTRY_LEVEL) - 1u);
+        if (entry >> DYNAMIC_ENTRY_LEVEL != walk.level || k >= walk.count) continue;
+        float4 place = DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k].position_range;
+        float3 to = place.xyz - position;
+        if (dot(to, to) < place.w * place.w) return frame.dynamic_lights.z + k;
+    }
+    return INVALID;
+}
+
+// What the dynamic lights send from the point towards its viewer.
 float3 dynamic_lights_lighting(Shading s, uint share) {
-    uint count = dynamic_light_count();
-    if (count == 0u) return float3(0.0);
-    uint half = dynamic_grid_half();
-    uint levels = dynamic_grid_word(DYNAMIC_GRID_LEVELS, half);
+    Dynamic_Walk walk = dynamic_walk_begin();
     float3 result = float3(0.0);
     [loop]
-    while (levels != 0u) {
-        uint level = firstbitlow(levels);
-        levels &= levels - 1u;
-        uint bucket = dynamic_grid_word(dynamic_bucket(dynamic_cell(s.position, level), level), half);
-        uint first = DYNAMIC_GRID_ENTRIES + (bucket & 0xFFFFu);
-        [loop]
-        for (uint i = 0u; i < bucket >> 16u; i++) {
-            uint entry = dynamic_grid_word(first + i, half);
-            uint k = entry & ((1u << DYNAMIC_ENTRY_LEVEL) - 1u);
-            if (entry >> DYNAMIC_ENTRY_LEVEL == level && k < count) result += dynamic_light_lighting(k, s, share);
-        }
+    while (true) {
+        uint light = dynamic_walk_next(walk, s.position);
+        if (light == INVALID) break;
+        result += lamp_lighting(DYNAMIC_LIGHTS_BUFFER[light], s, share);
     }
     return result;
 }
@@ -1451,9 +1466,7 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 // The lights direct_lighting adds up; LIGHTS_BOUNCED: each by the share of
 // its light the probes gather (frame.sun_shares, Light_Node.indirect, and
 // light_shares of the shape of a light of extensions); LIGHTS_SCATTERED: by
-// the share media scatter; LIGHTS_CHANGES: and whether what the point gets
-// of the sun and the local lights may have changed since the frame before;
-// LIGHTS_THROUGH: the point is the other side of a thin surface that lets
+// the share media scatter; LIGHTS_THROUGH: the point is the other side of a thin surface that lets
 // light through (shading_back, its diffuse what it lets through): where the
 // sun or a light is hidden from it, what of it comes through the thin
 // surfaces that let light through in the way, each taken as one of its kind
@@ -1465,7 +1478,6 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 #define LIGHTS_ALL 7u
 #define LIGHTS_BOUNCED 8u
 #define LIGHTS_SCATTERED 16u
-#define LIGHTS_CHANGES 32u
 #define LIGHTS_THROUGH 64u
 // LIGHTS_SHADOWED: of the local lights, only those with shadows (the cut),
 // without those that cast none.
@@ -1560,10 +1572,9 @@ uint cut_ray(uint at, float3 origin, float3 normal, uint share, out float3 direc
 }
 
 #ifndef MIRAI_NO_SHADOW_RAYS
-// Whether what direct_lighting gives a point with LIGHTS_CHANGES may have
-// changed since the frame before, by the same tests on the same rays, without
-// taking its light: for a pass that keeps the light of a point that did not
-// change. It tests every node of the cut, also those whose light it would
+// Whether what direct_lighting gives a point may have changed since the frame
+// before, by the same tests on the same rays (its CHANGES), without taking its
+// light: for a pass that keeps the light of a point that did not change. It tests every node of the cut, also those whose light it would
 // leave out.
 bool lights_changed(float3 position, float3 normal, float bias, uint budget, uint which) {
     if (all(frame.moved.xyz == 0u) && frame.dynamic_lights.x == 0u) return false;
@@ -1626,19 +1637,19 @@ bool direct_sun(Shading s, float share, bool patterned, out float3 radiance) {
 // it rests (pixel_rest) sends its rays from there. The rays of the lights of extensions go to
 // `extension_point` of them (mirai_extension_light): the center unless the
 // caller averages points over frames. A point of a medium (shading_medium)
-// sends the light of each by its phase function. `changed`, with
-// LIGHTS_CHANGES: also whether a light that reaches the point moved, or what
-// casts shadows changed on the way of a shadow ray (occluder_changed).
+// sends the light of each by its phase function. `changed`, with CHANGES:
+// also whether a light that reaches the point moved, or what casts shadows
+// changed on the way of a shadow ray (occluder_changed). It is a parameter of
+// the type, so that a stage that does not ask holds none of those tests.
 //
 // Every shadow ray goes through one traversal in the source: a call more
 // would be another copy of it in every stage.
-float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed, out float3 unoccluded) {
+float3 direct_lighting<let CHANGES : bool>(Shading s, float bias, uint budget, uint which, float2 extension_point, float3 swayed, inout bool changed, out float3 unoccluded) {
     unoccluded = float3(0.0);
     // Its rays leave from where the point rests: what they meet rests there.
     float3 rest = s.position - swayed;
     float3 origin = offset_origin(rest, s.normal, bias);
     uint share = (which & LIGHTS_BOUNCED) != 0u ? LIGHT_SHARE_BOUNCED : (which & LIGHTS_SCATTERED) != 0u ? LIGHT_SHARE_SCATTERED : LIGHT_SHARE_ALL;
-    bool changes = (which & LIGHTS_CHANGES) != 0u;
     float sun_share = share == LIGHT_SHARE_BOUNCED ? frame.sun_shares.x : share == LIGHT_SHARE_SCATTERED ? frame.sun_shares.y : 1.0;
     uint local_items = !MIRAI_LIGHTS_COMPACT && (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, s.normal, budget, share) : 0u;
     uint items = 1u + local_items;
@@ -1660,7 +1671,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             direction = frame.sun_direction.xyz;
             reach = sun_reach(origin, direction);
 #ifndef MIRAI_NO_SHADOW_RAYS
-            if (changes) changed = changed || (frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
+            if (CHANGES) changed = changed || (frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
 #ifdef MIRAI_LIGHT_MAPS
             mapped = sun_shadow_seen(s.position, s.normal, SHADOW_RAYS);
@@ -1682,7 +1693,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
                 float shared = direct_light ? light_share_of(l, share) : node_share(node, share);
                 radiance = light_radiance(l, s, direction, distance) * shared;
                 if (luminance(radiance) <= light_cutoff()) continue;
-                if (SHADOW_RAYS || changes) {
+                if (SHADOW_RAYS || CHANGES) {
                     float3 toward = light_is_rect(l) || light_is_capsule(l) ? light_aim(l, origin, s.normal) : l.position_range.xyz - origin;
                     float far = length(toward);
                     direction = toward / max(far, 1e-6);
@@ -1695,7 +1706,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
                 cut_ray(entry, origin, s.normal, share, direction, reach);
             }
 #ifndef MIRAI_NO_SHADOW_RAYS
-            if (changes) changed = changed || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
+            if (CHANGES) changed = changed || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
 
         }
@@ -1774,7 +1785,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             float estimate = luminance(known) / luminance(max(reflectance, float3(0.02)));
             local += point_shadowless_lighting(s, estimate, share);
         }
-        if (changes) changed = changed || lights_moved_near(s.position);
+        if (CHANGES) changed = changed || lights_moved_near(s.position);
     }
 #ifdef MIRAI_HOOK_LIGHTS
     return sun + local + extension;
@@ -1784,18 +1795,15 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 }
 // A medium takes the visible light and the luminance before occlusion
 // from exactly the same cut and the same evaluations of its lamps.
-float4 medium_lamps(Shading s, uint budget, uint which, inout bool changed) {
+float4 medium_lamps<let CHANGES : bool>(Shading s, uint budget, uint which, inout bool changed) {
     float3 open;
-    float3 lit = direct_lighting(s, 0.0, budget, LIGHTS_LOCAL | LIGHTS_SHADOWED | which, float2(-1.0, 0.0), changed, float3(0.0), open);
+    float3 lit = direct_lighting<CHANGES>(s, 0.0, budget, LIGHTS_LOCAL | LIGHTS_SHADOWED | which, float2(-1.0, 0.0), float3(0.0), changed, open);
     return float4(lit, luminance(open));
-}
-float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed = float3(0.0)) {
-    float3 unused;
-    return direct_lighting(s, bias, budget, which, extension_point, changed, swayed, unused);
 }
 float3 direct_lighting(Shading s, float bias, uint budget, uint which = LIGHTS_ALL, float2 extension_point = float2(-1.0, 0.0), float3 swayed = float3(0.0)) {
     bool changed = false;
-    return direct_lighting(s, bias, budget, which & ~LIGHTS_CHANGES, extension_point, changed, swayed);
+    float3 open;
+    return direct_lighting<false>(s, bias, budget, which, extension_point, swayed, changed, open);
 }
 
 // The normal of a hit, facing the ray: the side of its triangle the ray

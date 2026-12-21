@@ -1081,7 +1081,9 @@ vfx_variants_are_selected_for_the_programs_that_use_them :: proc(t:^testing.T) {
     }
 }
 
-// Both particle meshes and procedural meshes need specialized surface programs.
+// The meshes of an effect need the stage of their Surface programs. The micro
+// layers of a pcg graph draw as batches of the scene, so a graph that asked for
+// that stage would compile it for nothing.
 @(test)
 mesh_programs_are_compiled_for_opaque_particle_draws :: proc(t:^testing.T) {
     source:=ENGINE_ROOT+"/plugins/vfx/shaders/particle_mesh.frag.slang"
@@ -1091,7 +1093,7 @@ mesh_programs_are_compiled_for_opaque_particle_draws :: proc(t:^testing.T) {
     for variant in ([]string{"motion","normal","motion_normal"}) {
         testing.expect_value(t,surface_variant_uses(string(data),variant),stage)
     }
-    for kind in ([]struct{plugin,extension:string}{{"pcg",".pcg"},{"vfx",".particle"}}) {
+    for kind in ([]struct{plugin,extension:string,draws:bool}{{"pcg",".pcg",false},{"vfx",".particle",true}}) {
         manifest,error:=project.plugin_read(fmt.tprintf("%s/plugins/%s/%s",ENGINE_ROOT,kind.plugin,project.PLUGIN_FILE))
         if !testing.expectf(t,error.code==.None,"%s: %v",kind.plugin,error) {continue}
         declared:abi.Program_Uses
@@ -1101,7 +1103,7 @@ mesh_programs_are_compiled_for_opaque_particle_draws :: proc(t:^testing.T) {
                 if use,known:=abi.program_use_named(base.text_get(name[:]));known {declared+={use}}
             }
         }
-        testing.expectf(t,declared&stage!={},"%s uses mesh programs (%v) and declares %v",kind.extension,stage,declared)
+        testing.expectf(t,(declared&stage!={})==kind.draws,"%s draws mesh programs (%v): %v; it declares %v",kind.extension,stage,kind.draws,declared)
     }
 }
 

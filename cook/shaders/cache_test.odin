@@ -3,6 +3,7 @@ package shaders
 import "core:fmt"
 import "core:log"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -648,6 +649,27 @@ the_index_of_the_peaks_merges_what_other_generations_wrote :: proc(t:^testing.T)
     testing.expect_value(t,again.known["new.comp"],400)
     testing.expect_value(t,again.known["with space.frag"],300)
     testing.expect(t,"old.comp" not_in again.known,"what nothing compiled in CACHE_UNUSED_DAYS goes")
+}
+
+// The largest peak goes first. Without peaks, as in a cold cache, or with the
+// same one, so do the stages that inline a whole program, whatever their names.
+@(test)
+the_longest_stages_compile_first_with_and_without_peaks :: proc(t:^testing.T) {
+    jobs:=[]Job{{name="air.comp"},{name="idle.comp",idle=true,specialize=true},{name="translucent.frag"},{name="vis_shade.comp",specialize=true},{name="first.frag",first=true}}
+    for &job in jobs {job.active,job.backends=!job.idle,{.Vulkan,.Metal}}
+    Case :: struct {name:string,peaks:[]struct{key:string,peak:i64},order:[]int}
+    for c in ([]Case{
+        {"a cold cache",{},{4,3,0,2,1}},
+        {"the same peaks",{{"air.comp",5},{"translucent.frag",5},{"vis_shade.comp",5}},{4,3,0,2,1}},
+        {"a stage never compiled before",{{"air.comp",5},{"vis_shade.comp",9}},{4,2,3,0,1}},
+        {"peaks that tell",{{"air.comp",5},{"translucent.frag",9},{"vis_shade.comp",7}},{4,2,3,0,1}},
+    }) {
+        g:=Generation{jobs=jobs}
+        g.peaks.known=make(map[string]i64,context.temp_allocator)
+        for each in c.peaks {g.peaks.known[each.key]=each.peak}
+        order:=jobs_order(&g,context.temp_allocator)
+        testing.expectf(t,slice.equal(order,c.order),"%s: %v",c.name,order)
+    }
 }
 
 @(test)

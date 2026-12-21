@@ -183,6 +183,7 @@ Profile_Capture :: struct {
 Profile_Sample :: struct {end:time.Tick,ms,gpu_ms:f32} // a frame the API ran
 
 Profiles :: struct {
+    graph:^Profiler_Graph, // allocated on the first call graph, stable through frame_end
     baseline:^Profile_Memory_Snapshot,
     captures:[PROFILE_CAPTURES]Profile_Capture,
     next_id:int,
@@ -194,6 +195,7 @@ Profiles :: struct {
     ignored:[PROFILE_IGNORED][PROFILER_NAME]u8,
     ignored_length:[PROFILE_IGNORED]u8,
     ignored_count:int,
+    ignored_revision:u64,
 }
 
 // A name as the panel keeps it: its first PROFILER_NAME bytes.
@@ -218,6 +220,7 @@ profile_ignore :: proc(p:^Profiles,name:string,ignore:bool) -> bool {
             last:=p.ignored_count-1
             p.ignored[i],p.ignored_length[i]=p.ignored[last],p.ignored_length[last]
             p.ignored_count=last
+            p.ignored_revision+=1
         }
         return true
     }
@@ -225,7 +228,14 @@ profile_ignore :: proc(p:^Profiles,name:string,ignore:bool) -> bool {
     if p.ignored_count==PROFILE_IGNORED {return false}
     p.ignored_length[p.ignored_count]=u8(copy(p.ignored[p.ignored_count][:],key))
     p.ignored_count+=1
+    p.ignored_revision+=1
     return true
+}
+
+profile_include_all :: proc(p:^Profiles) {
+    if p.ignored_count==0 {return}
+    p.ignored_count=0
+    p.ignored_revision+=1
 }
 
 // The names left out of the totals, in the temporary allocator.
@@ -243,6 +253,7 @@ profile_name_in :: proc "contextless" (names:[]string,name:string) -> bool {
 }
 
 profiles_destroy :: proc(s:^Session) {
+    if pg:=s.profiles.graph;pg!=nil {free(pg,pg.owner)}
     profile_snapshot_free(s.profiles.baseline)
     for &c in s.profiles.captures {profile_capture_free(&c)}
     s.profiles={}

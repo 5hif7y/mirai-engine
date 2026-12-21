@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "id": "ca0e68b507828c7fd2c92d4f896acdb7",
+  "use": [
+    "menu/theme.ui",
+    "menu/button.ui"
+  ],
+  "styles": {},
+  "animations": {},
+  "nodes": [
+    {
+      "name": "main",
+      "kind": "Box",
+      "bind_visible": "Shell.page == Menu",
+      "float": {
+        "to": "Surface"
+      },
+      "width": "grow",
+      "height": "grow",
+      "children": [
+        {
+          "name": "Menu",
+          "kind": "Box",
+          "style": "menu_back",
+          "children": [
+            {
+              "name": "menu",
+              "kind": "Box",
+              "flags": [
+                "Wrap_Y"
+              ],
+              "direction": "column",
+              "gap": 10,
+              "align_x": "start",
+              "children": [
+                {
+                  "name": "tagline",
+                  "kind": "Text",
+                  "text": "A MIRAI GAME",
+                  "style": "tagline"
+                },
+                {
+                  "name": "title",
+                  "kind": "Text",
+                  "text": "SKY ISLANDS",
+                  "style": "title"
+                },
+                {
+                  "name": "menu_gap",
+                  "kind": "Box",
+                  "height": 30
+                },
+                {
+                  "name": "menu_play",
+                  "kind": "button",
+                  "text": "NEW GAME",
+                  "set": {
+                    "Shell.action": "New"
+                  }
+                },
+                {
+                  "name": "menu_continue",
+                  "kind": "button",
+                  "text": "CONTINUE",
+                  "set": {
+                    "Shell.action": "Continue"
+                  }
+                },
+                {
+                  "name": "menu_exit",
+                  "kind": "button",
+                  "text": "EXIT",
+                  "set": {
+                    "Shell.action": "Exit"
+                  }
+                },
+                {
+                  "name": "hint_gap",
+                  "kind": "Box",
+                  "height": 24
+                },
+                {
+                  "name": "hint",
+                  "kind": "Text",
+                  "text": "Arrow keys and Enter, or the mouse",
+                  "style": "hint"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

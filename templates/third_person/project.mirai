@@ -1,0 +1,7 @@
+{
+  "name": "Third person",
+  "game_id": "",
+  "start_scene": "level/main.scene",
+  "plugins": ["spawn", "physics", "locomotion", "animation", "abilities", "behavior", "playtest", "ui_inspector", "t3"],
+  "build": {"compression": ""}
+}

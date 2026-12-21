@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "id": "3efa5c105a26d29ac859203c1a7e2eba",
+  "use": [
+    "menu/theme.ui"
+  ],
+  "params": {
+    "heading": "heading.text"
+  },
+  "styles": {},
+  "animations": {},
+  "nodes": [
+    {
+      "name": "panel",
+      "kind": "Box",
+      "style": "panel",
+      "flags": [
+        "Wrap_Y"
+      ],
+      "slot": true,
+      "children": [
+        {
+          "name": "heading",
+          "kind": "Text",
+          "style": "heading"
+        }
+      ]
+    }
+  ]
+}

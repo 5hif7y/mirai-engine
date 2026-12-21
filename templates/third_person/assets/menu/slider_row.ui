@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "34b67ace419c4637b51da2a9c8de6288",
+  "use": ["menu/theme.ui"],
+  "params": {"label": "label.text"},
+  "nodes": [
+    {"name": "row", "kind": "Box", "style": "slider_row", "children": [
+      {"name": "caption", "kind": "Box", "style": "line", "children": [
+        {"name": "label", "kind": "Text", "style": "row_label"},
+        {"name": "readout", "kind": "Text", "style": "percentage", "text": "{@:%0}"}
+      ]},
+      {"name": "control", "kind": "Slider", "style": "slider",
+       "bind_value": "@", "range": [0, 1, 0.01]}
+    ]}
+  ]
+}

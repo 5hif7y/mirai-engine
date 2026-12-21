@@ -9,7 +9,7 @@
 //! parameter along_u {"default":false}
 
 // The fibers of what shows this program run from root to tip down v, the roots
-// at the top of the image: the ribbons of hair_strands and most hair cards.
+// at the top of the image: most hair cards.
 // along_u: along u instead, the roots at the left of the image.
 // The mesh has the MikkTSpace frame of its uvs: u runs along its tangent and v
 // against its bitangent, w * cross(vertex_normal, tangent), which points up the
@@ -62,7 +62,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     s.specular_factor = p.secondary_weight;
     s.specular_color *= float3(1.0, 0.78, 0.60);
 
-    // The light entering the back of the ribbon or card scatters across the fiber.
+    // The light entering the back of the card scatters across the fiber.
     float longitudinal = dot(t, ctx.view_direction);
     float across = sqrt(saturate(1.0 - longitudinal * longitudinal));
     s.diffuse_transmission_weight = p.backscatter * across;

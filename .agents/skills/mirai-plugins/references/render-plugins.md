@@ -11,7 +11,7 @@ shifted to `Pass.origin`. Shared includes live in `engine/render/shaders`. Their
 | `decals` | `Decal` | `Decal` stage |
 | `deform` | `Deform` | Deformable meshes and `Geometry` stage |
 | `cloth` | `Cloth`, `Cloth_Colliders` | Deform stack over the posed mesh |
-| `hair_strands` | `Hair_Strands`, `Hair_Colliders` | Live scalp triangles, posed ribbons |
+| `hair_fiber` | `Hair_Fiber` (Surface program) | None |
 | `monitors` | `Screen` | [Texture views][vtex] |
 | `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray, light and probe hooks |
 | `fog` | `Fog_Volume` | `Lit` stage, traced shadows, 3D history |
@@ -78,22 +78,13 @@ folds. Constraints use physical units, so a sheet hangs the same with 200 vertic
 - What cannot be simulated is a `cloth.*` [problem](../../mirai-core/references/core.md#problems)
   and stays as its mesh.
 
-## Hair Strands
+## Hair cards
 
-`Hair_Strands` roots guides, procedural or authored (`hair_strands_set_guides`), on the triangles of
-a scalp that can be deformed, simulates them with XPBD and draws ribbons that shadows, reflections,
-portals and ray tracing see alike.
-
-- `render_per_guide` (up to 16) draws more strands without simulating more. Procedural roots obey
-  `growth_min_dot` and `scalp_min_height`, from 0 to 1 along `growth_axis`.
-- `Hair_Colliders` are given like those of cloth. A scalp that moves past `teleport_distance` starts
-  again.
-- **`Hair_Fiber`** is the default program and also shades authored hair cards. Fibers run from root
-  to tip down v, with the roots at the top of the image; `along_u` is for cards laid out sideways.
-  It sets no alpha: cut cards with a `mask` material
-  ([alpha](../../mirai-rendering/references/materials.md#alpha)).
-- A world has room for 8,192 guides, 65,536 guide points and 32,768 drawn strands. A groom that does
-  not fit is reported and stays off until it changes or another leaves.
+`hair_fiber` ships `Hair_Fiber`, the Surface program that lights hair cards: enable the plugin and
+name the program in their material. Fibers run from root to tip down v, with the roots at the top of
+the image; `along_u` is for cards laid out sideways. It sets no alpha: cut cards with a `mask`
+material ([alpha](../../mirai-rendering/references/materials.md#alpha)). Their movement is
+[bone dynamics](../../../../docs/game/animation/bone-dynamics.md).
 
 ## Monitors
 
@@ -201,7 +192,7 @@ frame).
 - CPU: `mirai test plugins/cloth/editor --no-gpu`, `mirai test plugins/lens/runtime --no-gpu`,
   `mirai test plugins/portals/runtime --no-gpu`, `mirai test cook/shaders --no-gpu`.
 - GPU (`MIRAI_VALIDATION=1`): `mirai test plugins/cloth/runtime`,
-  `mirai test plugins/hair_strands/runtime hair_gpu_test.odin`.
+  `mirai test plugins/hair_fiber/runtime`.
 - Captures without validation errors in `demo`: `decals/decals.scene`, `deform/deform.scene`,
   `monitors/monitors.scene`, `portals/portals.scene`, `portals/portal_chamber.scene` ([portal
   game][game]), `portals/portal_lab.scene`, `gallery/main.scene` (mirror), `church/church.scene`

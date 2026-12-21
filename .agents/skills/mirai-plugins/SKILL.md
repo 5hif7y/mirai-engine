@@ -1,8 +1,8 @@
 ---
 name: mirai-plugins
 description: Create, split, install or publish a Mirai plugin (`plugin.mirai`, git plugins,
-  catalog), and work on decals, cloth, hair, portals, mirrors, monitors, fog, fsr, metalfx, lens,
-  deform, paint, ragdoll, physics_cache, playtest, previews, ui_inspector, instruments, tracy.
+  catalog), and work on decals, cloth, hair cards, portals, mirrors, monitors, fog, fsr, metalfx,
+  lens, deform, paint, ragdoll, physics_cache, playtest, previews, ui_inspector, instruments, tracy.
   World plugins are in mirai-world.
 ---
 
@@ -49,7 +49,7 @@ project world. Layout, manifests and build:
   [binding and painting](references/instruments.md#binding-and-painting).
 - Renderer plugins: [decals](references/render-plugins.md#decals),
   [deform](references/render-plugins.md#deform), [cloth](references/render-plugins.md#cloth),
-  [hair_strands](references/render-plugins.md#hair-strands),
+  [hair_fiber](references/render-plugins.md#hair-cards),
   [monitors](references/render-plugins.md#monitors),
   [portals and mirrors](references/render-plugins.md#portals),
   [fog](references/render-plugins.md#fog), [fsr](references/render-plugins.md#fsr),

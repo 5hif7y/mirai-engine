@@ -1,5 +1,5 @@
 #include "native.slang"
-// A complete 8x8 tile of one program takes one entry. A mixed tile packs
+// A complete 8x8 tile of one bin takes one entry. A mixed tile packs
 // individual pixels into dense groups. Even at a seam the bound is one
 // coordinate per pixel, and helper lanes never evaluate a material.
 #include "visibility.slang"
@@ -8,7 +8,8 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 struct Params_Block {
-    uint detailed, programs, mode, capacity, view;
+    uint4 ready[VERTEX_PROGRAM_TABLE / 2]; // One bit per Surface program.
+    uint detailed, programs, mode, capacity, view, rows, check_ready, layer_word;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // The visible clusters (cull_bins.comp).
@@ -39,7 +40,7 @@ void main(uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
     uint programs = params.programs;
     if (params.mode == 1u) {
         if (local != 0u) return;
-        // Two histograms, two scatter cursors, then the base for each program.
+        // Two histograms, two scatter cursors, then the base for each bin.
         uint base = 5u * programs;
         bool cached = cull_state[CULL_MOVED_VERTICES] <= params.capacity;
         for (uint p = 0u; p < programs; ++p) {

@@ -25,9 +25,11 @@ glass_points_and_probe_hits_read_light_lists_and_keep_shadow_rays :: proc(t: ^te
 
 @(test)
 lighting_visibility_reads_the_scene_and_writes_requested_attributes :: proc(t: ^testing.T) {
+	testing.expect(t, rhi.pipeline_bindings(&SHADERS[.Vis_Bin_Comp]) <= rhi.MAX_PIPELINE_BINDINGS)
 	{
 		id := Shader_Id.Vis_Shade_Comp
 		code := &SHADERS[id]
+		testing.expect(t, len(code.constants) <= rhi.MAX_SHADER_CONSTANTS)
 		writes, reads: bit_set[0 ..< rhi.MAX_BINDING_SLOTS; u64]
 		for b in code.bindings {
 			#partial switch b.kind {
@@ -45,6 +47,76 @@ lighting_visibility_reads_the_scene_and_writes_requested_attributes :: proc(t: ^
 		testing.expectf(t, SLOT_DIRECT_BLOCKERS in reads && SLOT_GLASS_DEPTH in reads, "%s reads both contact pairs", code.name)
 		testing.expectf(t, SLOT_PASS7 in reads && SLOT_PASS8 in reads, "%s reads light points and the sun atlas", code.name)
 	}
+}
+
+@(test)
+visibility_rows_split_only_mixed_classes_without_programs :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {1, 1})
+	if !testing.expect(t, ok) {return}
+	plain, unlit, coat := DEFAULT_MATERIAL, DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	stylized, leaf := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	unlit.unlit, coat.coat.weight, stylized.stylized.enabled = true, 1, true
+	leaf.diffuse_transmission.weight = 1
+	if !testing.expect(t, materials_set(r, {plain, unlit, coat, stylized, leaf}), r.error) {return}
+	Case :: struct {
+		a, b: Material_Handle,
+		count: u32,
+		base: rhi.Shader_Constants,
+		simple, full: bool,
+	}
+	mask := rhi.Shader_Constants{VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_SIMPLE}
+	for c in ([]Case{
+		{1, 2, 0, {VIS_SHADE_COMP_UNLAYERED}, false, false},
+		{3, 4, 0, {VIS_SHADE_COMP_SIMPLE}, false, false},
+		{5, 5, 0, {}, false, false},
+		{1, 3, 2, {VIS_SHADE_COMP_UNLAYERED}, true, false},
+		{2, 5, 3, {VIS_SHADE_COMP_UNLAYERED}, false, true},
+		{4, 5, 3, {VIS_SHADE_COMP_UNLAYERED}, true, true},
+	}) {
+		instances := []Instance_Desc{
+			{object_id = 1, mesh = mesh, transform = 1, material = c.a},
+			{object_id = 2, mesh = mesh, transform = 1, material = c.b},
+		}
+		if !testing.expect(t, scene_given(r, instances, nil, {}, {}), r.error) {return}
+		scene_active_programs_update(&r.scene)
+		p := Pass{r = r, surface_needs = surface_needs(&r.scene, nil)}
+		modes := visibility_modes(&p)
+		testing.expectf(t, modes.count == c.count, "rows %v, %v used %d bins", c.a, c.b, modes.count)
+		testing.expect_value(t, visibility_flags(&p, &modes, 0, 0) & mask, c.base)
+		if modes.count == 0 {continue}
+		testing.expect_value(t, modes.layers[1] != {}, c.simple)
+		testing.expect_value(t, modes.layers[2] != {}, c.full)
+		if c.simple {
+			flags := visibility_flags(&p, &modes, 1, 0)
+			testing.expect(t, flags & mask == {VIS_SHADE_COMP_SIMPLE})
+		}
+		if c.full {testing.expect(t, visibility_flags(&p, &modes, 2, 0) & mask == {})}
+	}
+
+	// Coat and fuzz on the same override need only the full row dispatch.
+	fuzzy := coat
+	fuzzy.fuzz.weight = 1
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = mesh, transform = 1, material = 1},
+		{object_id = 2, mesh = mesh, transform = 1, material = 1},
+	}
+	instance_material_values_hold(r, &instances[1].material_values, 1, plain, fuzzy)
+	if !testing.expect(t, scene_given(r, instances, nil, {}, {}), r.error) {return}
+	r.points.programs = POINTS_PROGRAM_CAPACITY
+	p := Pass{r = r, nested_count = 1, surface_needs = surface_needs(&r.scene, nil)}
+	modes := visibility_modes(&p)
+	testing.expect_value(t, modes.count, u32(POINTS_PROGRAM_CAPACITY + 2))
+	testing.expect(t, modes.layers[POINTS_PROGRAM_CAPACITY] == {})
+	testing.expect(t, modes.layers[POINTS_PROGRAM_CAPACITY + 1] == {.Coat, .Fuzz})
+	testing.expect(t, visibility_flags(&p, &modes, POINTS_PROGRAM_CAPACITY + 1, 1) & mask == {})
 }
 
 // Shadowless lamps stay in the grid. GI, glass and extension nodes need
@@ -164,6 +236,7 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	targets := Targets{direct_points = 1}
 	p := Pass{r = r, t = &targets, maps = true, direct_points = true, surface_needs = surface_needs(&r.scene, nil)}
 	modes := visibility_modes(&p)
+	testing.expect_value(t, modes.count, r.points.programs)
 	testing.expect(t, modes.layers[4] == {.Fuzz})
 	Case :: struct {id: u32, unlayered, simple: bool}
 	for c in ([]Case{{0, true, false}, {1, true, true}, {2, false, true},
@@ -193,11 +266,23 @@ visibility_bins_keep_only_their_own_layers_and_direct_samples :: proc(t: ^testin
 	// A fading coat and an uncompiled leaf each reach the row shader.
 	r.programs.programs[1].detail = 1
 	modes = visibility_modes(&p)
-	testing.expect(t, VIS_SHADE_COMP_SIMPLE in visibility_flags(&p, &modes, 0, 0))
+	simple, full := r.points.programs, r.points.programs + 1
+	mask := rhi.Shader_Constants{VIS_SHADE_COMP_UNLAYERED, VIS_SHADE_COMP_SIMPLE}
+	testing.expect_value(t, modes.count, simple + 1)
+	testing.expect(t, modes.layers[simple] == {.Coat} && program_bit_has(&modes.ready, 2))
+	testing.expect(t, visibility_flags(&p, &modes, 0, 0) & mask == {VIS_SHADE_COMP_UNLAYERED})
+	testing.expect(t, visibility_flags(&p, &modes, simple, 0) & mask == {VIS_SHADE_COMP_SIMPLE})
 	r.visibility_shading.stages.pipelines[3] = 0
 	modes = visibility_modes(&p)
-	testing.expect(t, VIS_SHADE_COMP_SIMPLE not_in visibility_flags(&p, &modes, 0, 0))
-	testing.expect(t, .Diffuse_Transmission in modes.layers[0])
+	testing.expect_value(t, modes.count, full + 1)
+	testing.expect(t, !program_bit_has(&modes.ready, 3))
+	testing.expect(t, modes.layers[full] == {.Diffuse_Transmission})
+	testing.expect(t, visibility_flags(&p, &modes, full, 0) & mask == {})
+	testing.expect(t, visibility_flags(&p, &modes, 0, 0) & mask == {VIS_SHADE_COMP_UNLAYERED})
+	// An override adds fuzz to a plain row while its program is pending.
+	r.visibility_shading.stages.pipelines[4] = 0
+	modes = visibility_modes(&p)
+	testing.expect(t, modes.layers[full] == {.Diffuse_Transmission, .Fuzz})
 	p.motion = true
 	testing.expect_value(t, visibility_moved_capacity(&p), u32(MOVED_POSITION_WORDS / 6))
 	r.scene.visible_moved, p.nested_count = 1, 1

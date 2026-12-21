@@ -7,6 +7,9 @@ import "mirai:rhi"
 Visibility_Lists :: struct {visible, moved: rhi.Buffer}
 
 @(private)
+VISIBILITY_BIN_CAPACITY :: POINTS_PROGRAM_CAPACITY + 2
+
+@(private)
 Visibility_Shading :: struct {
 	list, args: rhi.Buffer,
 	stages: Program_Computes,
@@ -68,8 +71,10 @@ visibility_plan :: proc(p: ^Pass) {
 @(private)
 visibility_shade_prepare :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
-	if r.scene.active_opaque_count == 0 && !nested_requested(r) {return true}
-	capacity :: POINTS_PROGRAM_CAPACITY
+	if r.scene.active_opaque_count == 0 && !nested_requested(r) && .Layers not_in p.surface_needs {
+		return true
+	}
+	capacity :: VISIBILITY_BIN_CAPACITY
 	work := &r.visibility_shading
 	pixels := u64(t.full_width) * u64(t.full_height)
 	return visibility_buffer(r, &work.args, capacity * 9 * size_of(u32), "visibility dispatches", true) &&
@@ -77,23 +82,30 @@ visibility_shade_prepare :: proc(p: ^Pass) -> bool {
 }
 
 @(private)
-visibility_bins :: proc(p: ^Pass, programs, view: u32, moved: bool) {
+visibility_bins :: proc(p: ^Pass, modes: ^Visibility_Modes, view: u32, moved: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s, w := &r.scene, &r.visibility_shading
 	rhi.cmd_timestamp(cmd, "surface bins")
-	details, detailed := program_details(r, cmd)
-	detailed &&= s.programmed_rows > 0 && view == 0
-	rhi.cmd_fill_buffer(cmd, w.list, 0, u64(programs) * 8, 0)
+	details, detailed := r.dummy_buffer, false
+	if modes.ready != {} && view == 0 {details, detailed = program_details(r, cmd)}
+	rhi.cmd_fill_buffer(cmd, w.list, 0, u64(modes.count) * 8, 0)
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Vis_Bin])
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, details if detailed else r.dummy_buffer)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.opaque_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, w.list)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, w.args)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, s.cull_state_buffer)
-	Params :: struct {detailed, programs, mode, capacity, view: u32}
-	params := Params{detailed = u32(detailed), programs = programs,
-	                 capacity = visibility_moved_capacity(p) if moved else 0,
-	                 view = view}
+	Params :: struct {
+		ready: [POINTS_PROGRAM_WORDS]u64,
+		detailed, programs, mode, capacity, view, rows, check_ready, layer_word: u32,
+	}
+	params := Params{
+		ready = modes.ready,
+		check_ready = u32(s.active_opaque_count == 0 || modes.ready != s.active_opaque_programs),
+		layer_word = u32(offset_of(Gpu_Material, layers) / size_of(u32)),
+		detailed = u32(detailed), programs = modes.count, rows = modes.programs,
+		capacity = visibility_moved_capacity(p) if moved else 0, view = view,
+	}
 	for mode in u32(0) ..< 3 {
 		params.mode = mode
 		set_params(cmd, &params)
@@ -121,8 +133,9 @@ visibility_parameters :: proc(p: ^Pass, id, programs, view: u32, output: Visibil
 		scatter, direct, meter: u32,
 		output, marks, decals, view: u32,
 	}
+	feedback := id if id < r.points.programs else 0
 	values := Params{
-		program = id, quiet = u32(!textures_feedback_turn(r, id)), count = programs,
+		program = id, quiet = u32(!textures_feedback_turn(r, feedback)), count = programs,
 		scale = transient_scale(r), sampled = u32(p.direct_points),
 		gathered = u32(p.gathered), contact = u32(r.settings.contact_shadows),
 		samples = clamp(r.settings.direct_samples, 1, DIRECT_SAMPLES_MAX),
@@ -142,17 +155,58 @@ decal_count :: proc(p: ^Pass, view: u32) -> u32 {
 
 @(private)
 Visibility_Modes :: struct {
-	layers: [POINTS_PROGRAM_CAPACITY]asset.Material_Layers,
+	programs: u32, // First appended row bin, after the sky and Surface program ids.
+	count: u32, // Total bins, or zero for a direct dispatch.
+	ready: [POINTS_PROGRAM_WORDS]u64,
+	layers: [VISIBILITY_BIN_CAPACITY]asset.Material_Layers,
 	common, unsampled: rhi.Shader_Constants,
 }
 
-// Only layered writers can add lobes to a bin. Resolve the same slots and
-// overrides as instance_alpha, including the program bits in each GPU row.
+// Opaque instances outside the writer lists have only unlayered rows.
+@(private)
+visibility_plain_rows :: proc(s: ^Scene_State) -> bool {
+	outside := len(s.instances) - s.hidden_count - len(s.writers)
+	if outside > len(s.translucent) {return true}
+	if outside > 0 {
+		for &inst, i in s.instances {
+			if s.instance_lists[i][.Writers] == 0 &&
+			   inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED) == 0 {return true}
+		}
+	}
+	b := &s.batch
+	if len(b.rows) > len(b.writers) {
+		for index, i in b.drawn {
+			flags := b.rows[i].meta.w
+			if b.records[index].needs == {} && flags & INSTANCE_FLAG_BLENDED == 0 &&
+			   flags >> INSTANCE_LAYERS_SHIFT != 0 {return true}
+		}
+	}
+	return false
+}
+
+// Resolve the same slots and overrides as instance_alpha. Each GPU row
+// already includes the program's declared layers, even while it compiles.
 @(private)
 visibility_layers :: proc(p: ^Pass, modes: ^Visibility_Modes) {
-	if .Layers not_in p.surface_needs {return}
 	r, s := p.r, &p.r.scene
-	collect :: proc(s: ^Scene_State, modes: ^Visibility_Modes, inst: ^Gpu_Instance, count: u32) {
+	modes.programs = max(1, r.points.programs)
+	if s.active_opaque_count != 0 || p.nested_count != 0 {modes.count = modes.programs}
+	fading: [POINTS_PROGRAM_WORDS]u64
+	if s.active_opaque_count != 0 {
+		for &program in renderer_programs(r) {
+			id := program.id
+			if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, id) {continue}
+			if r.visibility_shading.stages.pipelines[id] == 0 {continue}
+			program_bit_set(&modes.ready, id)
+			if program.detail > 0 {program_bit_set(&fading, id)}
+			modes.layers[id] += program.layers
+		}
+	}
+	if .Layers not_in p.surface_needs {return}
+	collect :: proc(
+		s: ^Scene_State, modes: ^Visibility_Modes, inst: ^Gpu_Instance,
+		fading: ^[POINTS_PROGRAM_WORDS]u64,
+	) -> (plain: bool) {
 		mesh := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 		palette := instance_slots(s, inst.material_values)
 		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
@@ -160,25 +214,36 @@ visibility_layers :: proc(p: ^Pass, modes: ^Visibility_Modes) {
 			if int(row) >= len(s.materials) {continue}
 			m := instance_material(s, inst.material_values, row)
 			if alpha_apart(m.alpha_mode) {continue}
-			// Without an active program, the row shader covers the whole view.
-			id := m.program_id if s.active_opaque_count != 0 && m.program_id < count else 0
-			modes.layers[id] += transmute(asset.Material_Layers)m.layers
+			layers := transmute(asset.Material_Layers)m.layers - {.Unlit}
+			id := m.program_id
+			if id < modes.programs && program_bit_has(&modes.ready, id) {
+				modes.layers[id] += layers
+				if !program_bit_has(fading, id) {continue}
+			}
+			if layers == {} {plain = true; continue}
+			full := layers - {.Coat, .Stylized} != {}
+			modes.layers[modes.programs + u32(full)] += layers
 		}
+		return
 	}
+	plain := modes.count != 0 // The sky already needs bin zero when binning.
 	for w in s.writers {
-		if .Layers in w.needs {collect(s, modes, &s.instances[w.instance], r.points.programs)}
+		if !plain || .Layers in w.needs {
+			plain = collect(s, modes, &s.instances[w.instance], &fading) || plain
+		}
 	}
 	for w in s.batch.writers {
-		if .Layers in w.needs {collect(s, modes, &s.batch.rows[w.instance], r.points.programs)}
-	}
-	for &program in renderer_programs(r) {
-		id := program.id
-		if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, id) {continue}
-		modes.layers[id] += program.layers
-		// Distance fades and programs awaiting compilation shade as their rows.
-		if program.detail > 0 || r.visibility_shading.stages.pipelines[id] == 0 {
-			modes.layers[0] += modes.layers[id]
+		if !plain || .Layers in w.needs {
+			plain = collect(s, modes, &s.batch.rows[w.instance], &fading) || plain
 		}
+	}
+	simple, full := modes.layers[modes.programs], modes.layers[modes.programs + 1]
+	if !plain && (simple == {} || full == {}) && !visibility_plain_rows(s) {
+		modes.layers[0] = simple + full
+	} else if full != {} {
+		modes.count = modes.programs + 2
+	} else if simple != {} {
+		modes.count = modes.programs + 1
 	}
 }
 
@@ -218,9 +283,8 @@ visibility_flags :: proc(
 		flags += {VIS_SHADE_COMP_UNSHADOWED}
 	}
 	if layers == {} {flags += {VIS_SHADE_COMP_UNLAYERED}}
-	// Bin zero always takes full inputs and restricts layers to coat/stylized/unlit.
-	// Program bins restrict vertex and row inputs (even on transmitting foliage).
-	if id == 0 {
+	// Row shaders restrict layers. Surface programs restrict vertex and row inputs.
+	if id == 0 || id >= modes.programs {
 		if layers != {} && layers - {.Coat, .Stylized} == {} {flags += {VIS_SHADE_COMP_SIMPLE}}
 	} else if VIS_SHADE_COMP_DECALS not_in flags &&
 	          !program_bit_has(&p.r.scene.full_input_programs, id) &&
@@ -246,14 +310,14 @@ visibility_shade :: proc(p: ^Pass, mode := Visibility_Output.Color) {
 @(private)
 visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^Visibility_Modes, output: Visibility_Output) {
 	r, cmd, t := p.r, p.cmd, p.t
-	s, w := &r.scene, &r.visibility_shading
-	binned := s.active_opaque_count != 0 || p.nested_count != 0
-	programs := max(1, r.points.programs) if binned else 0
+	w := &r.visibility_shading
+	count := modes.count
+	binned := count != 0
 	moved := view == 0 && lists.moved != 0
 	if binned {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, or_dummy(r, lists.visible))
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
-		visibility_bins(p, programs, view, moved)
+		visibility_bins(p, modes, view, moved)
 	}
 	lighting := output == .Color || output == .Color_Normal
 	rhi.cmd_timestamp(cmd, "visibility lighting" if lighting else "visibility normals")
@@ -284,25 +348,32 @@ visibility_camera :: proc(p: ^Pass, view: u32, lists: Visibility_Lists, modes: ^
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, or_dummy(r, lists.moved))
 	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.decals if p.decals && view == 0 else r.dummy_decals)
 	textures_feedback_bind(r, cmd)
-	// The default program handles both unprogrammed geometry and the sky.
-	rows := visibility_flags(p, modes, 0, view)
-	base := pipeline_of(r, .Vis_Shade, rows, rows - {VIS_SHADE_COMP_DECALS})^
-	if !binned {run(p, base, 0, 0, view, output); return}
+	rows :: proc(p: ^Pass, modes: ^Visibility_Modes, id, view: u32, output: Visibility_Output) {
+		flags := visibility_flags(p, modes, id, view)
+		pipe := pipeline_of(p.r, .Vis_Shade, flags, flags - {VIS_SHADE_COMP_DECALS})^
+		run(p, pipe, id, modes.count, view, output)
+	}
+	if !binned {rows(p, modes, 0, view, output); return}
 	// Each dispatch owns disjoint pixels and updates feedback with atomics.
 	rhi.cmd_independent_dispatches(cmd, true)
 	defer rhi.cmd_independent_dispatches(cmd, false)
-	run(p, base, 0, programs, view, output)
+	rows(p, modes, 0, view, output)
+	for id in modes.programs ..< count {
+		if modes.layers[id] != {} {rows(p, modes, id, view, output)}
+	}
+	if modes.ready == {} {return}
 	for program in renderer_programs(r) {
-		if program.domain != .Surface || program.id == 0 || program.id >= r.points.programs || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 		pid := program.id
+		if program.domain != .Surface || pid >= modes.programs ||
+		   !program_bit_has(&modes.ready, pid) {continue}
 		flags := visibility_flags(p, modes, pid, view)
 		pipe := visibility_specialized(r, pid, flags)
-		if moved && VIS_SHADE_COMP_SIMPLE in flags && pipe != 0 && pipe != w.stages.pipelines[pid] {
+		if moved && VIS_SHADE_COMP_SIMPLE in flags && pipe != w.stages.pipelines[pid] {
 			full := visibility_specialized(r, pid, flags - {VIS_SHADE_COMP_SIMPLE})
-			run(p, pipe, pid, programs, view, output, 1)
-			run(p, full if full != 0 else w.stages.pipelines[pid], pid, programs, view, output, 2)
+			run(p, pipe, pid, count, view, output, 1)
+			run(p, full, pid, count, view, output, 2)
 		} else {
-			run(p, pipe if pipe != 0 else base, pid, programs, view, output)
+			run(p, pipe, pid, count, view, output)
 		}
 	}
 }

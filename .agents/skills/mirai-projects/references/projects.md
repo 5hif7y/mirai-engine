@@ -1,67 +1,48 @@
 # Projects, plugins and build
 
-Build targets, jobs, fingerprint, shaders, cooking, and shipping (`cook/build`): [build](build.md).
+Targets, jobs, fingerprint, shaders, cooking and shipping: [build](build.md).
 
 ## Layout
 
 ```text
 <project>/
   project.mirai       project manifest (required)
-  settings.mirai      project/machine settings overrides (optional)
+  settings.mirai      project settings that differ from the defaults (optional)
   cook.mirai          extra cooking roots (optional)
   assets/             authored and imported assets, art sources
   game/               runtime game library
   editor/             engine-time editor package
   plugins/<name>/     plugin.mirai, runtime/, editor/, shaders/, assets/
   shaders/            custom Slang programs and those imports generate
-  panels/             chat-built editor panels (engine-time)
+  panels/             editor panels made from the chat (engine-time)
   tests/scenarios/    mirai play test scenarios (optional)
-  .mirai/             generated (git-ignored): gen/, plugins/, editor<ext>, play<ext>,
-                      *-live-<pid>-*, game/, shaders/, build/, cache/, share/, thumbs/,
-                      tmp/ (scratch)
+  .mirai/             generated and ignored: libraries, shaders, caches, ship/, tmp/
 ```
 
-First-party plugins live in `<engine>/plugins/<name>/`; engine binaries in
-`<engine>/.mirai/engine/<dev|release>/`; the shaders GPU tests load in
-`<engine>/.mirai/test-shaders/<package>`. Constants: `project/project.odin`.
+First-party plugins live in `<engine>/plugins/<name>/` and engine binaries in
+`<engine>/.mirai/engine/<dev|release>/`. Deleting `.mirai/cache` or `.mirai/thumbs` costs only
+rebuilding: a cache never makes a valid asset fail.
 
 ### Scratch
 
-`<folder>/.mirai/tmp` of a project or the engine is scratch (`tools/mirai/scratch.odin`). What a
-command makes there for its own run it removes when it ends: a session copy at `session stop`, the
-scenes `render check` edits (`render-<pid>`) when its editor closes and a join's temporary files.
-`scratch_sweep` removes what outlives its command or a killed one: `mirai test` runs it for the
-engine, `session start --copy`, `session stop --orphans`, `play audit --copy` and `bench flight` for
-their project. A session copy goes once no start holds it and no editor of it runs; any other entry
-once no lock keeps it (a held `.lock` at its top or in its `.mirai/`, or `<name>.lock` beside a
-file) and nothing in it changed for `SCRATCH_AGE` (three days). Results meant to stay go to `bin/`
-or a folder of the project; what must outlive three days unchanged while in use holds a lock in its
-entry.
+`.mirai/tmp` is scratch. A command removes what it made there, and later ones sweep what a killed
+command left: a session copy nobody holds, and anything unchanged for three days without a lock.
+Results to keep go to `bin/` or a folder of the project.
 
 ## Manifests
 
-`project.Manifest` and `project.Plugin_Manifest` (`project/manifest.odin`) serialize via
-`std/serial` JSON schema (enums by name, `bit_set` as string list, missing fields use defaults,
-unknown fields error).
+JSON with enums by name; a missing field takes its default and an unknown one is an error. Fields:
+`project/manifest.odin`.
 
-- **Project fields:** `version`/`identifier` (`SDL_SetAppMetadata`), `icon` (shipped PNG),
-  `thumbnail` (project and game PNG, defaults to the captured view of `start_scene`, then `icon`),
-  `start_scene`, `plugins`, `sources` (git-pinned plugins at full
-  commit; `catalog` tracks catalog commit; managed by `mirai plugin`), `window`, `build`
-  (`optimization`/`debug` for `editor`/`play`; shipped game always `-o:speed`; `compression` empty
-  = MDC3 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).
-- `mirai new` and the editor assign a fresh `game_id` when copying a template. Leave the ID
-  empty in templates. Preserve it in the project for
-  [game releases](../../mirai-kai/SKILL.md#publish-a-game-and-manage-devices).
-- **Plugin fields:** `dependencies`, `test_dependencies` (test-only imports, never auto-active),
-  `parts`, `development` (omitted from `shipped_world`; reaching it fails `Engine_Time_Code`),
-  `automatic` (auto-activates when all dependencies are active; forbidden in `project.mirai`),
-  `icon` (<=128 px PNG), `import_sources` (LFS extensions), `asset_kinds` (writes tracked
-  `kinds_gen.odin` with `<STEM>_KIND`/`_EXTENSION`/`_VERSION`; `program_uses` declares material
-  shader uses).
-- **Errors & merge:** `project.Error` carries `Error_Code`, `plugin`, `subject`, and `.Text`
-  `line`/`column`/`detail`; `error_text` formats for CLI/editor. `manifest_merge` applies partial
-  JSON (`project.set`).
+- `game_id` is given by `mirai new`. Leave it empty in templates and never change it in a project
+  ([game releases](../../mirai-kai/SKILL.md#publish-a-game-and-manage-devices)).
+- `sources` pins git plugins and is written by `mirai plugin`. `thumbnail` falls back to a view of
+  `start_scene`, then the icon.
+- `build` sets optimization and debug of `editor` and `play`. `compression` empty means MDC3.
+- A plugin's `test_dependencies` never enable anything. `development` keeps it out of shipped games.
+  `automatic` enables it when its dependencies are there, and cannot be listed in a project.
+- `asset_kinds` generates a tracked `kinds_gen.odin`, and `program_uses` declares what its materials
+  draw.
 
 ```json
 {
@@ -85,37 +66,22 @@ unknown fields error).
 
 ## Project settings
 
-`@(storage,life="setting")` stores project settings; `@(storage,life="machine")` stores machine
-preferences. Layered bottom to top (`SETTINGS_FROM_TOP`: `.Player`, `.Project`, `.Engine`):
+`@(storage,life="setting")` is a setting of the project and `life="machine"` one of the machine
+(graphics, display, audio output, input). Each layer covers the ones before:
 
-1. Code defaults (`NAME_DEFAULT` or GPU `name_for_device` -> `Setting.base`).
-2. `machine_folder(engine_root)/settings.mirai` (`shared_root` `.mirai`, shared across worktrees;
-   machine settings only — project sections there warn via `settings_misplaced`).
-3. `<project>/settings.mirai` (any setting).
-4. Player `<user data>/Mirai/<project>/settings.mirai` (`.Player`, machine settings + bindings via
-   `host.app_options_save`).
+1. Defaults in code, which can depend on the GPU.
+2. The machine's: `settings.mirai` in the engine's `.mirai`, shared by worktrees. Machine settings
+   only.
+3. The project's `settings.mirai`, any of them.
+4. The player's, in their user folder: machine settings and bindings.
 
-- Files store only diffs against lower layers; `keyed` struct arrays layer by first text field.
-  Unknown fields are ignored on read; inactive-plugin sections are preserved on write.
-  `MIRAI_NO_MACHINE_SETTINGS` skips `.Engine` layer. Writes go through a synced temporary file
-  renamed into place: a crash leaves the old file or the new one, whole.
-- **Only a person writes the machine's files.** An editor with a window (`editor.machine_kept`)
-  writes the `.Engine` layer, `projects.mirai`, `editor.mirai` and the AI agents; a game in its
-  own window that no `--frames`/`--input`/`--capture` drives (`App.options_kept`) writes the
-  `.Player` layer. Every other run (headless editors, so every `mirai session` with or without
-  `--copy`, scripted players, tests) reads them and keeps its changes in memory until it ends:
-  the engine layer as the text its file would have (`settings_text_of`, `settings_load`
-  `machine`). `editor.show` hands a session to a person and drops that text.
-- Shipped games merge `.Engine` machine sections + `.Project` (`settings_merge`); malformed JSON
-  fails with `Settings_Invalid`.
-- **API (`project`):** `Setting`, `Settings_Layer`, `shared_root`, `machine_folder`,
-  `settings_file`, `settings_under`, `settings_held`, `settings_load`, `settings_save`,
-  `settings_merge`, `settings_misplaced`, `settings_parse`/`read`/`default`/`clone`/`text`/
-  `write`, `Rest` (debounced writer). Editor UI: File > Project settings; API: `settings.get` /
-  `settings.set`.
-- **Built-in settings:** `Graphics_Settings` (machine), `Display_Settings` (machine),
-  `Audio_Output` (machine), `Input_Settings` (machine, keyed), `Particle_Settings`,
-  `Physics_Settings`, `Net_Settings`, `Spawn_Settings`.
+- A file holds only what differs from the layers below. Unknown fields are ignored, and sections of
+  inactive plugins are kept. Writes are atomic.
+- **Only a person writes the machine's files:** an editor with a window, or a game in a window
+  nobody scripts. Headless editors, sessions and tests read them and keep their changes in memory.
+- `MIRAI_NO_MACHINE_SETTINGS` skips the machine's layer. A shipped game takes it merged with the
+  project's.
+- Edit them in File > Project settings or with `settings.get` and `settings.set`.
 
 ```odin
 import "mirai:project"
@@ -131,170 +97,94 @@ _ = project.settings_save(settings, .Project, p.root, p.engine_root)
 
 ## The `project` package
 
-`open(root, engine_root)` reads `project.mirai`, validates all plugins in `<root>/plugins/` and
-`<engine_root>/plugins/` (even inactive ones; missing/undeclared part folders error), and
-topologically orders `active` plugins (dependencies first; inactive cycles ignored).
-
-- Deleting `.mirai/cache` (`cache_path`) or `.mirai/thumbs` costs only rebuild time. Caches key on
-  format/version and self-heal on mismatch: **a cache never makes a valid asset fail**.
-- `shader_generation(root)` / `shader_generation_find(root)` locate published or shipped shaders;
-  `user_folder(root)` resolves per-user saves/options/pipeline cache.
+`open(root, engine_root)` reads the manifest, validates every plugin of project and engine, active
+or not, and orders the active ones with dependencies first. Only cycles among active plugins matter.
 
 ## Which packages go in
 
-Generator scans `core`, `engine/**`, active plugin `runtime/`, and `game/` for game+editor;
-`editor/`, active plugin `editor/`, and project `editor/` for editor only. Collections:
-`project:game`, `project:editor`, `project:plugins/<n>/<part>`, `plugins:<n>/<part>`, `generated`
-(`.mirai/gen`), plus `-custom-attribute:`.
+Game and editor take `core`, `engine/**`, the `runtime/` of active plugins and `game/`. The editor
+adds `editor/`, that of plugins and the project's. Collections: `project:` (`game`, `editor`,
+`plugins/<n>/<part>`), `plugins:<n>/<part>` and `generated`.
 
-- Folders need at least one non-`_test.odin` file (skipping `.*` and `testdata`); plugin folders
-  must be declared in `parts`.
-- Shipped `game` maps `mirai`/`plugins` to sources; library builds map them to `decl/` and plugin
-  decls. Runtime packages never import `editor/` ([exclusion](build.md#exclusion-guarantee)).
+A folder is a package if it has a file that is not a test. Plugin folders must be declared in
+`parts`. Runtime never imports `editor/` ([exclusion](build.md#exclusion-guarantee)).
 
 ## Plugin libraries
 
-`cook/build/plugins.odin`. Every active plugin part (`runtime`, `editor`), plus project `game/` and
-`editor/`, compiles into its own shared library per optimization (`minimal` in dev, manifest's
-otherwise); the project library holds only the generated world.
+Each active plugin part, `game/` and `editor/` compile into libraries of their own; the project
+library holds only the generated world.
 
-- **Stable libraries:** `plugin_libraries` uses the same boundaries in every mode. Editing a
-  plugin leaves every other part in its own library. Reordering or disabling plugins leaves the
-  declarations of unchanged parts in place. A successful editor build publishes the active list
-  before removing obsolete plugin and project libraries and their stubs for that optimization.
-  A saved link command can follow a rename within a family.
-- **Naming & staging:** Published to `project.PLUGIN_LIBRARIES` as
-  `plugin|project-<name>-<part>-<opt>-<hash>` (old copies delete once unloaded). The hash is of
-  what is compiled against the library (`plugin_name_hash`: its declarations, those of others it
-  names, the names of the libraries it links and its flags), not of its sources: a body
-  edit of `game/` compiles that library alone, under the same name, and nothing links again. A
-  library that keeps a C library or a variable (`pinned`) is named by its whole fingerprint.
-  Under `plugins/<opt>/`: `decl/`, `decl-project/`, `stage-<id>/` (`staged` collection),
-  `<id>.stamp` (with the published name, which a standing library keeps).
-- **Taken in place:** exports call through per-package tables (`Declare_Desc.slots`) and each
-  library exports its build (`project.LIBRARY_BUILD`, its compile fingerprint). Every editor
-  build writes `.mirai/editor.plugins` beside the project library (`job_plugins_list`: file,
-  build, collection, packages). `host.project_library_load` and the editor's `plugins_take`
-  run `host.plugin_libraries_take`: a running library whose build differs from the list is
-  swapped from a copy (`host.library_swap`), so procedures run the new bodies with the scene,
-  Play and history kept. A swap that fails restarts the editor.
-- **Declarations:** `#force_inline`, generic, and `where` procs copy bodies; others are foreign
-  exports. Private procs export only when referenced (`@(private="file")` exports as
-  `mirai.<pkg>.<file>.<name>`).
-- **Currency & parallel build:** Fingerprints hash sources, imported plugin decls, referenced
-  [engine declarations](#engine-binaries), compiler, and flags. What links against a plugin
-  library links against its stub, made in the plan from the export list declare writes
-  (`cook/build/stubs.odin`, `<file>.lib` via `lld-link` on Windows, a text `.tbd` named
-  `lib<file>.stub.dylib` on macOS, an ELF `lib<file>.stub.so` with soname and symbols on Linux), so
-  every plugin library and the project library compile at once. Engine libraries do so only on
-  Windows (`IMPORT_LIBRARIES_AHEAD`); elsewhere they compile in dependency order.
-  Engine and plugin libraries start by memory (`Compile_Room`): a core each (`MIRAI_COMPILERS`
-  overrides the physical count), the sum of expected peaks (last recorded peak, else
-  `COMPILER_MEMORY_EACH`) within physical memory less `COMPILER_MEMORY_RESERVE`, and what the
-  machine has available now (`base.memory_stats`; on macOS free, inactive, purgeable and
-  speculative pages) holding what running compiles have not taken yet. Parallel plugin
-  compiles with separate modules split the cores between them. A lone compile keeps Odin's
-  default thread pool. An explicit `-thread-count` always wins. The longest recorded
-  compile starts first; ones that fit may pass a waiting one at most `cores` times. A compile that
-  ends out of memory or crashed runs again once, alone, and halves the budget. Lints and test
-  builds use `compilers_at_once()`.
-- **Compile usage:** each compiled library keeps `{wall, cpu, peak}` of its last compile in
-  `<id>.usage` beside its stamp (engine: `.mirai/engine/<mode>/work/<task>.usage`;
-  `Compile_Usage`, `cook/build/compile_usage.odin`). `mirai build` prints one `Compilers of ...`
-  line per phase: compiles, processor time, largest peak, time at each count of compilers at once
-  and the longest compile. The project editor depends on the game library when its packages import
-  game code. A blank import counts. Unreadable sources keep the dependency.
-- **Library caches:** the machine store's `cache-plugins` shares plugin libraries across
-  projects/worktrees when `build.debug` is false, and `cache-targets` the project library across
-  folders with the same sources ([fingerprint](build.md#fingerprint),
-  [machine caches](build.md#machine-caches)). Each library isolates Odin's
-  per-thread cleaner array (`-unexported_symbol` on macOS, `-Bsymbolic` on Linux; Windows uses
-  `SetDllDirectoryW`).
+- **A body edit compiles one library.** A library is named by its declarations, not its sources, so
+  nothing links again. One that holds a C library or a variable is named by its whole content.
+- **In place.** Exports are called through tables, so a running editor or player swaps a rebuilt
+  library and keeps scene, Play and history. A swap that fails restarts the editor.
+- Unedited engine plugins are grouped and the last edited ones kept apart: the first edit of a
+  plugin costs more than the next.
+- Generic, `#force_inline` and `where` procedures are copied into the caller. A private one is
+  exported only if a declaration names it.
+- **Parallelism** goes by memory as well as cores: each compile is expected to take its last
+  recorded peak. `MIRAI_COMPILERS` sets the cores, and `mirai build` prints a `Compilers of ...`
+  line per phase. A compile that ran out of memory is tried once more, alone.
+- They are shared across projects and worktrees by the [machine caches](build.md#machine-caches),
+  unless built with debug info.
 
 ## Engine binaries
 
-`build.engine_build({engine_root, mode, defines, force, store_root})` generates engine shaders
-(`.Shaders` on failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
+`mirai build engine` compiles the engine's shaders and libraries into
+`<engine>/.mirai/engine/<mode>/`.
 
-- **Defines:** Project defines read by engine `#config` (`engine_defines`) isolate binaries in
-  `<mode>-<hash>/`. Installed engines refuse them; mismatching a running editor fails
-  `Engine_Defines`.
-- **Layers & units:** `ENGINE_PACKAGES` (`cook/build/engine.odin`) orders packages bottom-up across
-  `Base`, `Engine`, `Cook`, `Editor`. Release compiles 1 library/layer; dev compiles 1 library/unit
-  (fast body-only rebuilds). Release carries debug info; dev omits it (`MIRAI_ODIN_FLAGS=-debug`).
-- **Boundary:** Each library has its own Odin runtime/type table (no cross-library `typeid` lookup;
-  no shared globals). `build.declare` exports `mirai.<pkg>.<name>`, copying generic/`inline`/
-  `where`/`defer`/`deferred_*`/any-taking procs into `decl/`, and indexes transitive hashes in
-  `engine.declared` (`cook/build/declared.odin`).
-- **Programs:** `mirai-editor`, `mirai-player`, `mirai-import` (`import`/`share`/`join`), and
-  `mirai-author` (`ui`/`scene`) keep `mirai` CLI free of renderer/importers.
-- **Mode & cache:** Dev (`-o:minimal`) by default; `--release` (`-o:speed`) when requested
-  (`package engine` always `--release`). `build.engine_current` checks without locking. Libraries
-  come from and go to the machine store's `cache-engine` ([machine
-  caches](build.md#machine-caches)). SDL3 flags combine into a single `-extra-linker-flags`.
-- **In-place hot-swap (dev only):** Exports dispatch through `Declare_Desc.slots`
-  (`host.engine_library_swap`). `mirai build editor` pushes rebuilt libraries + shaders to the
-  open session (`build.start` `built`); `build.engine_swap` restarts the editor if decls/layouts,
-  compiler/flags, or `pinned` (C lib/globals/`@(thread_local)`) libraries changed.
+- Dev is `-o:minimal`, a library per unit; release, `-o:speed`, a library per layer with debug
+  information.
+- A project whose `defines` a `#config` of the engine reads gets binaries of its own in
+  `<mode>-<hash>/`. An installed engine refuses them.
+- **Boundary.** Each library has its own Odin runtime and type table: no `typeid` lookup nor shared
+  globals across them.
+- `mirai-editor`, `mirai-player`, `mirai-import` and `mirai-author` are programs apart, so the
+  `mirai` CLI carries neither renderer nor importers.
+- **In place (dev).** `mirai build editor` gives an open session its rebuilt libraries and shaders.
+  If declarations, layouts, compiler, flags or a library with C code or globals changed, the editor
+  restarts.
 
 ## Installed engine
 
-Assembled by `mirai package engine --out <folder>` (CI `.github/workflows/release.yml` on tag
-`v<ENGINE_VERSION>`), marked by `engine.mirai` (`project.ENGINE_FILE`). Compiles projects, never
-itself. Packaging requires clean engine sources so the manifest can name their Git commit.
-The same release attaches `mirai-kai-<version>-linux-arm64`, the static
-[Kai server](../../mirai-kai/references/server.md#deployment) that the Linux job cross-builds with
-`mirai build kai --target linux_arm64`.
+Made by `mirai package engine --out <folder>`, or by CI on a `v<version>` tag, and marked by
+`engine.mirai`. It compiles projects, never itself. Packaging needs clean sources, so its manifest
+names their commit. The release also carries the static [Kai
+server](../../mirai-kai/references/server.md#deployment) for Linux ARM64.
 
-- **Root lookup (`project.engine_root_find`):** `--engine`, `MIRAI_ROOT`, or nearest ancestor with
-  `engine.mirai` (or `AGENTS.md` + `tools/mirai`). CLI propagates `MIRAI_ROOT`.
-- **Contents:** `engine.mirai`, `bin/mirai`, `.mirai/engine/release/` (with `decl/`, stamps),
-  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3 and
-  game archive checksums), `builds/` (Final plugin package store), non-test plugin sources and every
-  engine package in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and
-  Kai), `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
-- **Compilers:** the launcher builds an Odin project before its UI opens. Projects and plugins
-  with shader sources also need Slang. Ship `slangc`, its compiler library, GLSL module, SPIR-V
-  optimizer and licenses. The LLVM backend and standalone SDK tools are outside this path.
-- **Release assets:** package the three archives in `<folder>.tools/` separately, alongside
-  the editor archive. For offline setup put them and the pinned Zig archive in the sibling
-  `<folder>.tools/` of the unpacked engine. See [shipped game](build.md#shipped-game).
-- **macOS:** Open `Mirai.app` next to `bin/`. The native launcher runs `bin/mirai edit --launcher`.
-  A separate copy in Applications looks for `MIRAI_ROOT/bin/mirai`, `~/.local/bin/mirai` or
-  `mirai` on PATH. The bundle is ad hoc signed and the package is not notarized.
-- **Behavior:** `engine_build` verifies presence only (`Engine_Incomplete` if missing); dev projects
-  link `-o:minimal` against `--release` engine binaries. `build tools`, `worktree`, `package`,
-  `bench`, `render`, and bare `shaders` require a checkout. Compiler fingerprints by size +
-  `engine.mirai`. Needs system C/C++ linker (`mirai doctor`); remove quarantine on macOS;
-  keep Windows install path short (<260 chars).
+- **Finding the root:** `--engine`, `MIRAI_ROOT`, or the nearest folder above with `engine.mirai` or
+  a checkout.
+- It holds release binaries, `decl/`, plugin sources and built libraries, Odin, Slang and SDL3,
+  templates, fonts and skills. A missing binary fails with `Engine_Incomplete`. Commands that build
+  the engine need a checkout.
+- **Offline game builds:** package the archives of `<folder>.tools/` apart and unpack them beside
+  the engine with the pinned Zig ([shipped game](build.md#shipped-game)).
+- It needs the system's C and C++ linker (`mirai doctor`). On Windows keep the path short (260
+  characters). On macOS it is not notarized: remove the quarantine and open `Mirai.app` beside
+  `bin/`.
 
 ## Commands
 
-Run `mirai <command>` for usage. Area CLIs:
+`mirai <command>` prints its usage. By area:
 [shaders](../../mirai-rendering/references/shaders.md#shader-toolchain),
 [assets](../../mirai-assets/references/cli.md),
 [imports](../../mirai-imports/references/imports.md#what-is-written),
 [images](../../mirai-agent-api/references/image.md),
 [`render check`](../../mirai-rendering/references/verification.md#render-check),
-[`bench compare`](../../mirai-agent-api/references/methods.md#profiling),
-[`texts`](../../mirai-assets/references/kinds.md#texts), and
-[sessions/`rpc`/`mcp`/`capture`](../../mirai-agent-api/references/api.md#sessions). Diagnostics
-print `file(line:column) Error: message`; exit 1 on failure.
+[`bench`](../../mirai-agent-api/references/methods.md#profiling),
+[`texts`](../../mirai-assets/references/kinds.md#texts) and
+[sessions, `rpc`, `mcp` and `capture`](../../mirai-agent-api/references/api.md#sessions).
+Diagnostics print `file(line:column) Error: message` and exit 1.
 
-With `mirai play <project> --frames N`, the player measures the first frame separately, then
-reports the mean, p95, p99, worst frame (one-based), count over 1000/60 ms and final process
-memory. The timed intervals include waits. Device startup before the loop is outside them.
-Use `--input <script>` to replay the same input. Compare runs of the same kind and build mode.
-A `presented` line follows. Only display times (Metal `presentedTime`, with `--show-window`)
-give p95, p99, worst, intervals over 1.5 target refreshes, the longest burst of them, images
-the display dropped, and the same for the final 1800 intervals. A headless run presents nothing.
-Vulkan and paced runs, timed when the CPU gives images, report only their count.
+`mirai play <project> --frames N` reports the first frame apart, then mean, p95, p99, worst, frames
+over 1000/60 ms and memory; the times include waits. `--input <script>` repeats an input. The
+`presented` line gives real display times only on Metal with `--show-window`: a headless run
+presents nothing, and other runs report only a count.
 
 ## Common commands
 
-Use `./mirai` at the engine root or its absolute path from another folder. Pass the project
-explicitly when working across projects. Builds default to
-[dev](../../../../AGENTS.md#common-commands).
+Use `./mirai` at the engine root, or its absolute path from elsewhere, and name the project when
+working across several. Builds are [dev](../../../../AGENTS.md#common-commands) by default.
 
 | Operation | Command |
 | --- | --- |
@@ -310,7 +200,7 @@ explicitly when working across projects. Builds default to
 | Friends and match invitations | `mirai friends list\|add\|accept\|decline\|remove\|block\|invite\|invites ... [--server host:port#key]` |
 | Docs without editor | `mirai ui\|scene read\|write\|patch\|check ... [--project P]`, `mirai records create\|read\|write\|patch\|check ...`, `mirai texts ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
-| Typecheck + lints | `mirai check [<pkg...\|--all> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
+| Typecheck + lints | `mirai check [<pkg...\|--all> [-flag...]]` |
 | Gameplay | `mirai play test [project] [scenario...]` or `mirai play audit [project] --ticks 60` |
 | Run tests | `mirai test [--native] [<pkg\|dir/...\|...> [test\|file.odin...]]... [--list\|--failed\|--no-gpu\|--verbose\|--quiet] [-flag...]` |
 | Editor session | `mirai session start\|restart\|stop\|status [project] [--release] [--sandbox] [--store dir]` |
@@ -326,37 +216,29 @@ explicitly when working across projects. Builds default to
 ./mirai check core && ./mirai test core --no-gpu
 ```
 
-- Do not pass `-thread-count` (shared turns handle concurrency;
-  [turns](build.md#turns-between-processes)).
-- Pre-build before handing commands to the user so it prints "unchanged". Remove worktrees with
-  `git worktree remove`, other folders with `rm -rf`.
+- Do not pass `-thread-count`: shared turns handle concurrency
+  ([turns](build.md#turns-between-processes)).
+- Build before handing a command to the user, so it prints "unchanged". Remove worktrees with
+  `git worktree remove`.
 
 ## Project
 
-- `mirai new [dir]` copies `templates/<T>` (`empty` default) + `templates/common` and initializes a
-  [Kai](../../mirai-kai/SKILL.md) workspace in the store; `--no-kai` makes a project with no
-  version control, which [can take it later](../../mirai-kai/SKILL.md#start-a-project-on-kai)
-  (`--list` lists templates).
-- `mirai docs [topic] [section]` (and MCP `docs`) serves `docs/game` from the engine root;
-  `mirai docs --search <word>...` (MCP `docs` with `search`) gives the sections that say them.
-- `mirai worktree new` creates `<main>/.worktrees/<name>` sharing `.deps` and caches.
-- `mirai doctor [project]` validates machine/project (exit 1 on error; requires `core.symlinks` and
-  `.claude/skills` -> `.agents/skills`).
+- `mirai new [dir]` copies a template and starts [Kai](../../mirai-kai/SKILL.md); `--no-kai` leaves
+  it without version control, which [it can take
+  later](../../mirai-kai/SKILL.md#start-a-project-on-kai).
+- `mirai docs [topic] [section]` serves `docs/game`; `--search <word>...` finds sections.
+- `mirai doctor [project]` validates the machine and the project.
 
 ## Tool and machine
 
-- `mirai setup path` prepends `bin/` to `PATH`; `mirai setup rg` installs pinned ripgrep in `.deps`.
-- **Launcher:** `mirai` (sh / Git Bash) builds `bin/mirai` only if missing `bin/mirai` or
-  `bin/mirai[.exe].sources.json` (Odin from `MIRAI_ODIN`, `.deps`, or `PATH`), replacing
-  atomically. First it runs `tools/mirai/deps.odin` alone to build SQLite for Kai.
-  `mirai.cmd` invokes Git for Windows `bash.exe` (avoiding WSL).
-- **Self-refresh & FreeType:** Tool checks non-test sources on start and rebuilds itself with
-  `-ignore-unknown-attributes`. Builds/tests build or fetch FreeType from shared cache.
+- `mirai setup path` puts `bin/` in `PATH` and `mirai setup rg` installs a pinned ripgrep.
+- `./mirai` builds `bin/mirai` only if it is missing; the tool then rebuilds itself when its sources
+  change. On Windows `mirai.cmd` runs it with the bash of Git, not WSL's.
 
 ## Checks and tests
 
-Batch packages in each `mirai check` or `mirai test` call to share preparation and locks. Both
-set up Mirai collections and attributes. Tests prepare shaders and C libraries by import graph.
+Batch packages in each `mirai check` or `mirai test`: they share preparation, locks and generated
+shaders.
 
 ```sh
 ./mirai check tools/mirai cook/build
@@ -364,63 +246,41 @@ set up Mirai collections and attributes. Tests prepare shaders and C libraries b
 ./mirai test --no-gpu tools/mirai cook/build
 ```
 
-- **Checks.** `mirai check --all` includes tracked and new non-ignored Odin sources outside
-  `third_party/`, `templates/` and `demo/tools/`. Check the demo content tool with its project.
-  Checks prepare shaders once, set `-define:MIRAI_TEST_SHADERS=true` and group packages by Odin
-  workspace for project collections and generated test worlds.
-- **Selection and flags.** `mirai test std/... --list --no-gpu` previews CPU tests in `std`
-  and its subpackages. Use `...` or `./...` for the current directory. Subtrees skip hidden
-  folders, build outputs and assets. Overlapping selections run once in path order.
-  Put test names or files after a specific package. Unknown filters exit with code 2 before
-  compilation. Changing filters uses `-tests:` without rebuilding. `--no-gpu` skips files using
-  `rhi/shared_device` or `rhi.device_create`. Use `--failed` to rerun failures and `--timeout`
-  to override the hang timeout (`TEST_TIMEOUT`, via `ODIN_TEST_LOG_STATE_CHANGES`).
-- **Concurrency.** `MIRAI_COMPILERS` limits lints, test builds and concurrent CPU suites.
-  Mirai uses CPU and memory to choose the default. Set it to 1 for one package at a time.
-  Project tests, benchmarks and `--verbose` runs (full output) execute serially.
-- **Runner.** `cook/build/tests.odin` builds engine tests in `bin/tests/` and project tests in
-  `<project>/.mirai/build/tests/` against editor libraries with only public engine `decl/`.
-  Tests run from the engine root with an 8 MB stack (`TEST_STACK_FLAG`) at `-o:minimal` and
-  low priority during measurements. The [fingerprint](build.md#fingerprint) includes `_test.odin`.
-  Vulkan tests share `<main>/.mirai/cache/tests/gpu-test-pipelines.bin` across worktrees.
-  On macOS, host GPU tests run on the main thread so Cocoa can initialize windows.
-- **CPU suites and CI.** Linux runs the shared suites. Windows and macOS ARM64 use
-  `mirai test --native --no-gpu` to find tests built there but absent from Linux, including
-  unstaged files. Add shared tests with OS-specific behavior in `.github/workflows/checks.yml`.
-  All three targets run `mirai check --all` and must pass for `checks`.
-  To reproduce the Windows runner's test concurrency locally, run
-  `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`.
-  This runs two suites with two test threads each. Changing the define rebuilds the binaries.
-- Linux uses a GHCR image keyed by dependency sources. On a miss a PR builds the same Dockerfile
-  locally. Only pushes to `main` that change these inputs publish the image.
+- **Checks.** `mirai check --all` covers every Odin source not ignored, new ones included, outside
+  `third_party/`, `templates/` and `demo/tools/` (check that one with its project).
+- **Selection.** Put test names or files after their package. `std/...` takes subpackages and
+  `--list` previews. An unknown filter exits 2 before compiling. `--no-gpu` skips the files that
+  create a device, `--failed` repeats failures and `--timeout` changes when a test counts as hung.
+- **Concurrency.** `MIRAI_COMPILERS` limits lints, builds and CPU suites; the default follows CPU
+  and memory. Project tests, benchmarks and `--verbose` run one by one.
+- Tests run from the engine root at `-o:minimal`. On macOS those of `host` with GPU run on the main
+  thread.
+- **CI.** Linux runs the shared suites. Windows and macOS ARM64 run `mirai test --native --no-gpu`,
+  the tests built there and absent on Linux, plus `mirai check --all`. Add a shared test whose
+  behavior depends on the system in `.github/workflows/checks.yml`. To repeat the concurrency of the
+  Windows runner: `MIRAI_COMPILERS=2 ./mirai test --no-gpu -define:ODIN_TEST_THREADS=2 store net`.
 
 ## Paths in Git Bash
 
-Leading `/` converts to Windows paths (prefix `MSYS_NO_PATHCONV=1` for POSIX args). JSON in
-`mirai rpc` is unconverted; `project.path_native` translates `/c/x` and `/cygdrive/c/x` and rejects
-drive-less roots (`/x`, `\x`).
+A leading `/` becomes a Windows path: prefix `MSYS_NO_PATHCONV=1` for POSIX arguments. JSON in
+`mirai rpc` is not converted.
 
 ## External scripts
 
-`scripts/*.py` are standalone PEP 723 scripts run via `uv run scripts/<script>.py` (no `.venv`, no
-engine dependency). Wrap timed scripts with `mirai measure -- uv run scripts/<script>.py`.
+`scripts/*.py` are standalone PEP 723 scripts: `uv run scripts/<script>.py`, without a `.venv` or
+engine dependency. Wrap timed ones in `mirai measure --`.
 
-- `scripts/setup_game_deps.py` prepares the game libraries for a foreign target. The build
-  command supplies Odin, the verified Zig compiler, the cache and the runtime library inputs.
-- `scripts/check_docs.py` (tested by `scripts/tests/test_check_docs.py`): validates doc links,
-  anchors, frontmatter, 100-char width, headings, tracked source names, Verification test names,
-  and `CLAUDE.md` `@AGENTS.md`. `--fix` first rewraps prose past the width in place (never code,
-  tables, headings, front matter or lone tokens).
-- `scripts/bench_compare.py`: custom benchmarks (`mirai bench compare`/`flight` handle standard).
-- `scripts/video_frames.py` (Windows): extracts reference strips/audio into
-  `.mirai/tmp/video_frames` ([scratch](#scratch)).
+- `check_docs.py`: links, anchors, frontmatter, widths and names of these docs; `--fix` rewraps
+  prose first.
+- `bench_compare.py`: custom benchmarks; `mirai bench` covers the standard ones.
+- `video_frames.py` (Windows): reference frames and sound from a YouTube or X video, into
+  [scratch](#scratch).
+- `kai_backup_restore.py`: offline backup and restore of a Kai server.
 
 ## ACP agents
 
-`mirai agent` installs Codex/Claude ACP adapters into `<user data>/Mirai/Editor agents/<agent>/`
-(`project.agents_folder` or `--home`) only on explicit user action (public npm registry; Bun ->
-Node -> pnpm `--silent`; `--claude-code` runs Anthropic installer). Atomic swap via temp dir;
-`--cancel-file` aborts safely; `installation.json` records `codex_binary` (`CODEX_PATH`).
+`mirai agent` installs the Codex and Claude adapters in the user's folder, only when a person asks.
+`--claude-code` runs Anthropic's installer.
 
 ## Templates
 
@@ -428,6 +288,6 @@ See [demo and templates](../../mirai-gameplay/references/demo.md#templates).
 
 ## Known limits
 
-- Plugin assets reload in an open editor only on `assets_scan` (watcher monitors project dir).
-- First plugin-library build is slower than a single library; plugin libs are untested on Linux.
-- Build/cook/shader limits: [build](build.md#known-limits).
+- An open editor watches the project's assets, not those of engine plugins (`assets_scan` reads
+  them).
+- Build, cook and shader limits: [build](build.md#known-limits).

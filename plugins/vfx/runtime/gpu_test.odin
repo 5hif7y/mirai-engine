@@ -744,6 +744,61 @@ mesh_particles_of_a_blending_material_cover_by_their_alpha :: proc(t: ^testing.T
 	testing.expectf(t, abs(clear[0] - wall[0]) < 12 && abs(clear[1] - wall[1]) < 12, "the cube of no alpha %v must leave the wall %v as it is", clear, wall)
 }
 
+// An opaque mesh particle takes the light of the lamps without shadows, and of
+// those of particles, that the same mesh of the scene takes beside it: where
+// its cell lists them, and where they are more than a list holds and each that
+// reaches it comes from their tree (lights_each of light_lists.slang). The mesh
+// of the scene takes groups of a crowd there, which stand for lamps in one
+// place as they are and for lamps apart with an error.
+@(test)
+opaque_mesh_particles_take_the_light_a_mesh_of_the_scene_takes :: proc(t: ^testing.T) {
+	Case :: struct {name: string, lamps, flying: int, walked, apart: bool, error: f32}
+	CROWD :: 160
+	for c in ([]Case{
+		{"a few lamps", 12, 0, false, true, 0.01},
+		{"lights of particles", 0, 2, false, true, 0.01},
+		{"a crowd of lamps in two places", CROWD, 0, true, false, 0.01},
+		{"a crowd of lamps", CROWD, 0, true, true, 0.06},
+		{"a crowd and lights of particles", CROWD, 2, true, true, 0.06},
+	}) {
+		f, initialized := gpu_fixture(t, 128, 64, taa = false, gi = false)
+		if !initialized {return}
+		r := &f.renderer
+		gpu.scene_set_environment(r, {}, {sky = {0.001, 0.001, 0.001}})
+		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({1, 0, 0}, {1, 1, 1}), tint = {0.6, 0.6, 0.6}}}, true)
+		// The same lamps on both sides of the plane between the two.
+		for i in 0 ..< c.lamps {
+			row, side := i / 2, f32(1) if i % 2 == 0 else -1
+			at := [3]f32{side * (0.2 + 0.2 * f32(row % 10)), -0.9 + 0.25 * f32(row / 10), 1.6 + 0.1 * f32(row % 3)} if c.apart else {side * 1.1, 0.2, 1.7}
+			testing.expect(t, gpu.scene_light_update(r, u32(i), {position = at, color = {1, 0.8, 0.6}, intensity = 24 / f32(c.lamps), range = 6, radius = 0.02, indirect = 1, scattering = 1, shadowless = true}))
+		}
+		emitters := make([dynamic]Emitter_Desc, context.temp_allocator)
+		cube := test_emitter(1, {-1, 0, 0})
+		cube.info.render, cube.info.lifetime, cube.info.size, cube.info.facing = .Mesh, {100, 100}, {1, 1}, .Emitter
+		cube.info.colors, cube.info.intensity, cube.info.lit = {{0.6, 0.6, 0.6, 1}, {0.6, 0.6, 0.6, 1}}, 1, true
+		if !testing.expect(t, mesh_choices(&cube, f.app.renderer, {f.cube}, {1})) {return}
+		cube.spawns = test_burst(1)
+		append(&emitters, cube)
+		for k in 0 ..< c.flying {append(&emitters, light_emitter(u64(k + 2), {f32(k * 2 - 1), 0.3, 1.8}, {}, 3, 5))}
+		for i in 0 ..< 10 {
+			testing.expect(t, frame_emitters(f, &f.sync, emitters[:], 1.0 / 60))
+			testing.expect(t, gpu.renderer_frame(r, {camera = FRONT, time = f32(i) / 60}), r.error)
+			for &e in emitters {e.spawns = {}}
+		}
+		lists := r.stats.light_lists
+		testing.expectf(t, (lists.walked > 0) == c.walked, "%s: cells with more lamps than a list holds: %v", c.name, lists)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		for y in ([]f32{-0.3, 0, 0.3}) {
+			for x in ([]f32{0.75, 1, 1.25}) {
+				particle, mesh := pixel(pixels, w, project(r, FRONT, {-x, y, 0.5})), pixel(pixels, w, project(r, FRONT, {x, y, 0.5}))
+				testing.expectf(t, mesh.x > 40, "%s light the mesh of the scene at %v, %v: %v", c.name, x, y, mesh)
+				for k in 0 ..< 3 {testing.expectf(t, abs(particle[k] - mesh[k]) <= c.error * mesh[k] + 1, "%s at %v, %v: the particle %v, the mesh of the scene %v", c.name, x, y, particle, mesh)}
+			}
+		}
+	}
+}
+
 // Two faces 1 across that meet in a ridge toward +z, one turned to -x and one
 // to +x, and nothing behind them.
 @(private = "file")

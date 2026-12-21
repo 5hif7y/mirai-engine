@@ -604,10 +604,10 @@ Shader_Catalog :: struct {
 // Opaque: the rows of opaque and masked materials; Blend: those of additive
 // ones; Glass: those the layers of glass draw, transmissive ones, opaque or
 // blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
-// Mesh: the mesh instances a plugin draws directly (the meshes of an
-// effect, the micro layers of a pcg graph); Preview: the previews and
-// thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the
-// rows of decal materials.
+// Mesh: the mesh instances a plugin draws directly (the meshes of an effect;
+// the micro layers of a pcg graph are batches of the scene, whose rows draw as
+// Opaque); Preview: the previews and thumbnails of the editor; Impostor: the
+// frames of a far impostor; Decal: the rows of decal materials.
 Program_Use :: enum u8 {Opaque,Blend,Glass,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
 Program_Uses :: bit_set[Program_Use;u16]
 PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Glass="glass",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}

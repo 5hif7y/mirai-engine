@@ -1162,10 +1162,11 @@ jobs_tailor :: proc(g:^Generation,extensions:Extensions,staging:string,allocator
 // the idle ones and the tests. In each the largest go first, by the peak of
 // their memory the last time, and one never compiled before them: they are
 // the longest too, and the small ones fill the room beside them instead of
-// the large ones ending the generation alone.
+// the large ones ending the generation alone. Where the peaks do not tell, as
+// in a cold cache, those that inline a whole program (specialize) go first.
 @(private)
 jobs_order :: proc(g:^Generation,allocator:runtime.Allocator) -> []int {
-    Ranked :: struct {job:int,cost:i64}
+    Ranked :: struct {job:int,cost:i64,specialize:bool}
     group :: proc(job:Job) -> int {
         switch {
         case job.first: return 0
@@ -1175,8 +1176,8 @@ jobs_order :: proc(g:^Generation,allocator:runtime.Allocator) -> []int {
         return 3
     }
     ranked:=make([]Ranked,len(g.jobs),context.temp_allocator)
-    for &job,i in g.jobs {ranked[i]={i,g.peaks.known[job_key(&job)] or_else max(i64)}}
-    slice.stable_sort_by(ranked,proc(a,b:Ranked) -> bool {return a.cost>b.cost})
+    for &job,i in g.jobs {ranked[i]={i,g.peaks.known[job_key(&job)] or_else max(i64),job.specialize}}
+    slice.stable_sort_by(ranked,proc(a,b:Ranked) -> bool {return a.cost>b.cost if a.cost!=b.cost else a.specialize && !b.specialize})
     order:=make([]int,len(g.jobs),allocator)
     at:=0
     for each in 0..<4 {

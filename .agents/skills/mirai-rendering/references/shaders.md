@@ -117,7 +117,8 @@ sets Details card); parameters pack into a fixed reflected block.
   variants when no project material/program uses layers. Editing one program recompiles only its
   domain stages.
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
-  `program_uses`, `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain
+  `program_uses` (`mesh` only for an asset that depends on a `.mesh` or has a row that renders as
+  `Mesh`), `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain
   stage and reports `Stats.problem` with the `//! use` directive to add.
 
 ## Inputs and outputs
@@ -162,7 +163,8 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
   alone ([failures](#failures-of-a-project)). The compiler cache ignores `//! parameter` and
   `//! use` comments, keeping their newlines. Editing a use republishes the catalog and compiles
   only newly requested stages missing from the cache.
-- **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
+- **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first
+  (`//! specialize` stages first where no peak tells them apart) against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
 - **One compile per digest:** a miss takes `flights/<digest>.lock` (`stage_flight`) before
   compiling; a thread or process that waited reads the entry the holder committed instead of

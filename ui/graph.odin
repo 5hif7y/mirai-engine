@@ -66,6 +66,7 @@ Graph_View :: struct {
     scale:f32,       // graph units to layout units; 0: it fits the graph when it draws next
     pan:[2]f32,      // where the origin of the graph is, from the middle of the area
     hover:int,       // node+1 under the pointer
+    easing:bool,     // nodes still moving to their layer positions
     arranged:bool,   // the nodes are where layout puts them
     arranged_as:Graph_Layout,
     arranged_focus:int,
@@ -112,6 +113,7 @@ graph :: proc(ctx:^Context,id:Id,width,height:Size,g:^Graph,v:^Graph_View) -> (e
         graph_animate(g,v,ctx.input.dt)
         event=graph_input(ctx,id,g,v,rect,it)
     }
+    if v.easing || v.layout==.Free && v.heat>0 {redraw_at(ctx,ctx.time)}
     element_leaf(ctx,{id=id,layout={width=width,height=height},custom=paint_add(ctx,{kind=.Graph,graph={g,v}})})
     return
 }
@@ -124,6 +126,7 @@ graph_arrange :: proc(ctx:^Context,g:^Graph,v:^Graph_View) {
     for node in g.nodes {if node.at!={} || node.size!={} {first=false;break}}
     size:=graph_text_size(ctx,v)
     for &node in g.nodes {
+        if v.hover==0 {node.lit=false}
         w:=max(text_width(&ctx.font,node.label,size),text_width(&ctx.font,node.detail,size))
         lines:=f32(2 if node.detail!="" else 1)
         node.size={min(w,GRAPH_NODE_WIDE)+2*GRAPH_PAD+(GRAPH_BAND if node.color[3]>0 else 0),lines*size*1.35+2*GRAPH_PAD-2}
@@ -139,6 +142,7 @@ graph_arrange :: proc(ctx:^Context,g:^Graph,v:^Graph_View) {
         }
         v.heat=1
     }
+    v.easing=!first && v.layout!=.Free
     if first {for &node in g.nodes {node.at=node.goal}}
     if first || !v.arranged {v.scale=0}
     v.arranged,v.arranged_as,v.arranged_focus,v.moved=true,v.layout,v.focus,false
@@ -158,10 +162,12 @@ graph_animate :: proc(g:^Graph,v:^Graph_View,dt:f32) {
         graph_step_free(g,&v.heat,v.held)
         return
     }
+    if !v.easing {return}
+    v.easing=false
     k:=min(GRAPH_EASE*max(dt,0),1)
     for &node in g.nodes {
         d:=node.goal-node.at
-        if abs(d.x)+abs(d.y)<0.05 {node.at=node.goal} else {node.at+=d*k}
+        if abs(d.x)+abs(d.y)<0.05 {node.at=node.goal} else {node.at+=d*k;v.easing=true}
     }
 }
 
@@ -264,7 +270,9 @@ graph_input :: proc(ctx:^Context,id:Id,g:^Graph,v:^Graph_View,rect:Rect,it:Inter
         v.pan+=at-graph_to_screen(v,rect,before)
         v.moved=true
     }
-    v.hover=under if !v.dragging || v.held>0 else v.hover
+    hover:=under if !v.dragging || v.held>0 else v.hover
+    if hover==v.hover {return}
+    v.hover=hover
     // What the hovered node lights: itself and its neighbors.
     for &node,i in g.nodes {node.lit=v.hover==i+1}
     if v.hover>0 {
@@ -324,7 +332,6 @@ graph_edge_curve :: proc(g:^Graph,v:^Graph_View,e:Graph_Edge) -> (a,c1,c2,b:[2]f
     switch v.layout {
     case .Free:
         a,b=graph_box_exit(from.at,hf,to.at),graph_box_exit(to.at,ht,from.at)
-        c1,c2=a+(b-a)/3,a+(b-a)*2/3
         return
     case .Horizontal:
         if !e.back {
@@ -373,22 +380,38 @@ graph_box_exit :: proc "contextless" (center,half,toward:[2]f32) -> [2]f32 {
 // level with the layers, or one curve while its nodes still move.
 @(private)
 graph_edge_points :: proc(g:^Graph,v:^Graph_View,r:Rect,e:Graph_Edge,points:^[GRAPH_EDGE_POINTS][2]f32) -> int {
-    from,to:=g.nodes[e.from],g.nodes[e.to]
-    bends:=int(e.bend_count)
-    if v.layout==.Free || e.back || from.at!=from.goal || to.at!=to.goal || int(e.bend_first)+bends>len(g.bends) {bends=0}
     a,c1,c2,b:=graph_edge_curve(g,v,e)
+    if v.layout==.Free {
+        // A straight edge needs only its ends and the midpoint for its label.
+        points[0],points[2]=graph_to_screen(v,r,a),graph_to_screen(v,r,b)
+        points[1]=(points[0]+points[2])*0.5
+        return 3
+    }
+    from,to:=g.nodes[e.from],g.nodes[e.to]
+    first,bends:=int(e.bend_first),int(e.bend_count)
+    if e.back || from.at!=from.goal || to.at!=to.goal ||
+       first<0 || bends<0 || first+bends>len(g.bends) {bends=0}
     if bends==0 {
         graph_bezier(points[:],graph_to_screen(v,r,a),graph_to_screen(v,r,c1),graph_to_screen(v,r,c2),graph_to_screen(v,r,b))
         return len(points)
     }
     // Through a, each bend and b, a piece between each two.
     pieces:=bends+1
-    each:=max(len(points)/pieces,3)
+    each:=len(points)/pieces
+    if each<3 {
+        // Join bends directly when curves would crowd the arrow out of the buffer.
+        n:=min(bends,len(points)-2)
+        points[0]=graph_to_screen(v,r,a)
+        for i in 0..<n {
+            points[i+1]=graph_to_screen(v,r,g.bends[first+i*(bends-1)/(n-1)])
+        }
+        points[n+1]=graph_to_screen(v,r,b)
+        return n+2
+    }
     count:=0
     previous:=a
     for k in 0..=bends {
-        next:=b if k==bends else g.bends[int(e.bend_first)+k]
-        if count+each>len(points) {break}
+        next:=b if k==bends else g.bends[first+k]
         d:=(next-previous)*0.5
         p1,p2:=previous+{d.x,0},next-{d.x,0}
         if v.layout==.Vertical {p1,p2=previous+{0,d.y},next-{0,d.y}}

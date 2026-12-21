@@ -59,7 +59,7 @@ A `inp.Mount` is a place a body rides while its seat drives something else:
 
 - `drives`: what the seat drives from here (the hull, the turret base); none: the mount itself, a
   passenger seat.
-- `input_context`: its seat's context while it rides (`veh.VEHICLE_CONTEXT`; in a car `CAR_CONTEXT`).
+- `input_context`: the context of its seat meanwhile (`veh.VEHICLE_CONTEXT`, in a car `CAR_CONTEXT`).
 - `hide`: the rider is not drawn; `keep_input`: its own abilities still read the seat's actions.
 - `exits`: up to four places in the mount's axes, tried in order; a probe of the world finds the
   first with room. `rider` is written by the input library only.

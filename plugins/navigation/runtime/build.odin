@@ -62,6 +62,8 @@ Navigation_Builds :: struct {
 
 }
 
+Bake_Version :: struct {id:base.Asset_Id,stamp:host.File_Stamp}
+
 Build_Tracking :: struct {
     using state:Build_State,
     areas:core.Entity_Map(Area_Seen), // each Nav_Area as it was at the last look
@@ -73,7 +75,7 @@ Build_Tracking :: struct {
     dry:[dynamic]mm.Aabb,            // of their dry boxes
     sections:Nav_Sections,           // of this tick
     away:[dynamic]mm.Aabb,           // the boxes away at the last look
-    bakes:[dynamic]base.Asset_Id, // sidecars of the root and active sections
+    bakes:[dynamic]Bake_Version, // sidecars of the root and active sections
     query:ai.Nav_Query,                  // that finds the ways of the coarse graph
     volume_query:ai.Nav_Volume_Query,    // through the volumes
     region:ai.Nav_Coarse_Build,          // the region of the coarse graph on its way
@@ -670,6 +672,16 @@ navigation_build :: proc(
     q:=core.ground_query(core.world_read(world),ground)
     gone:=Unloaded{q.unloaded,&b.sections,base.hash_combine(b.unloaded,b.sections.hash)}
     fresh,reset:=false,false
+    // A bake fills missing tiles. Its old tiles and in-flight builds must
+    // retire together when the new version can replace them.
+    if app.assets!=nil && b.bake_registry!=app.assets.registry.revision {
+        for bake in b.bakes {
+            if bake.stamp==host.file_stamp(app.assets,bake.id) {continue}
+            if bake_file(b,bake.id,app)==nil {return}
+            n.ready,n.uid=false,0
+            break
+        }
+    }
     // A class is made again when it changes, or when what blocks its agents does (Collision_Settings).
     collision:=&physics.ptr.collision
     if !n.ready || !settings_same(&n.settings,settings.ptr) || !filters_same(n,collision) {
@@ -1883,7 +1895,7 @@ paging_restore :: proc(n:^Navigation,b:^Navigation_Builds,boxes:[]mm.Aabb,app:^h
 
 @(private)
 bakes_restore :: proc(n:^Navigation,b:^Navigation_Builds,back:Bake_Keys,app:^host.App,problems:^core.Problems) {
-    for id in b.bakes {bake_load(n,b,id,app,problems,b.replaying,back)}
+    for bake in b.bakes {bake_load(n,b,bake.id,app,problems,b.replaying,back)}
     for i in 0..<n.count {
         c:=&n.classes[i]
         volume:=class_in_volume(n,i)
@@ -1936,11 +1948,11 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
         id:=navmesh_id(owner)
         if file,ok:=asset.registry_find(registry,id);!ok || file.kind!=NAVMESH_KIND {continue}
         at:=0
-        for at<len(b.bakes) && b.bakes[at]!=id {at+=1}
+        for at<len(b.bakes) && b.bakes[at].id!=id {at+=1}
         if at<kept {continue}
         if !adopt && bake_file(b,id,app)==nil {b.bakes_seen={};continue}
         if at==len(b.bakes) {
-            if _,err:=append(&b.bakes,id);err!=nil {
+            if _,err:=append(&b.bakes,Bake_Version{id,host.file_stamp(app.assets,id)});err!=nil {
                 b.bakes_seen={}
                 core.report(problems,core.NONE,"navigation.memory","No memory to track scene bakes")
                 return

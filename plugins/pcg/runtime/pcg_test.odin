@@ -1122,3 +1122,19 @@ a_failed_rebind_preserves_every_cell_and_its_owner :: proc(t:^testing.T) {
         testing.expect(t,build_key(u64(k),&b)&1==1,"zero is reserved for cells without a shared result")
     }
 }
+
+@(test)
+a_failed_cell_cache_insert_does_not_take_a_hold :: proc(t:^testing.T) {
+    g:Pcg_Generated
+    defer pcg_generated_free(&g)
+    append(&g.graphs,Generated_Graph{entity=7})
+    append(&g.graphs[0].cells,Generated_Cell{})
+    s:=Pcg_Selection{epoch=1}
+    defer pcg_selection_free(&s)
+    result:=new(Result)
+    result^={holders=1,allocator=context.allocator}
+    append(&s.graphs,Graph_Selection{state={entity=8},count=1})
+    append(&s.cells,Cell_Selection{content=1,result=result})
+    pcg_bind(&g,core.ref(&s),mem.nil_allocator())
+    testing.expect(t,g.epoch==0 && result.holders==1 && len(g.cache)==0)
+}

@@ -144,6 +144,10 @@ failed_coverage_keeps_the_previous_selection :: proc(t:^testing.T) {
     defer delete(resident.sources)
     g:=&w.terrain_ground
     append(&g.cover,Ground_Record{node=9})
-    testing.expect(t,!coverage_keep(g,&resident,&w.terrains))
-    testing.expect(t,len(g.cover)==1 && g.cover[0].node==9)
+    defer coverage_collect(&resident,true)
+    for room in 0..=1 {
+        failure.remaining=room
+        testing.expect(t,!coverage_keep(g,&resident,&w.terrains))
+        testing.expect(t,len(g.cover)==1 && g.cover[0].node==9 && len(resident.geometry)==0)
+    }
 }

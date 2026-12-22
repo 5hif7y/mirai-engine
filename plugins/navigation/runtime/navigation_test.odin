@@ -552,7 +552,7 @@ the_tiles_where_the_terrain_is_not_loaded_go_in_a_run_and_come_back_from_the_bak
     navigation_free(&f.nav)
     f.app.assets=&assets
     nav_test_step(f)
-    testing.expect(t,len(f.builds.bakes)==1 && f.builds.bakes[0]==id)
+    testing.expect(t,len(f.builds.bakes)==1 && f.builds.bakes[0].id==id)
     testing.expect(t,baked>0 && nav_test_tiles(&f.nav)==baked && f.nav.stats.built==0)
     nav_test_settled(t,f)
     testing.expect_value(t,f.problems.count,0)
@@ -1379,7 +1379,7 @@ the_tiles_of_a_section_go_with_it_and_come_back_with_its_bake :: proc(t:^testing
     reference.loaded,reference.state={1,2},.Active
     s.floors[1]=nav_test_box(f,{0,-0.5,0},{10,0.5,6})
     nav_test_step(f)
-    testing.expect(t,len(f.builds.bakes)==1 && f.builds.bakes[0]==navmesh_id(reference.loaded))
+    testing.expect(t,len(f.builds.bakes)==1 && f.builds.bakes[0].id==navmesh_id(reference.loaded))
     testing.expect(t,ai.nav_mesh_tile_at(mesh,middle)!=nil)
     nav_test_settled(t,f)
     testing.expect_value(t,nav_test_tiles(&f.nav),before)

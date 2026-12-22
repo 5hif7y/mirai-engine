@@ -294,6 +294,7 @@ a_rebaked_sidecar_waits_for_its_own_adoption :: proc(t:^testing.T) {
     id:=navmesh_id({4,5})
     bytes,err:=bake_bytes(&f.nav,id,&assets.types,allocator=context.temp_allocator)
     if !testing.expect_value(t,err,asset.Error.None) {return}
+    f.root.scene={4,5}
     first:^Bake_File
     for i in 0..<2 {
         testing.expect_value(t,asset.registry_memory_set(&assets.registry,"source.navmesh",bytes),asset.Error.None)
@@ -306,5 +307,8 @@ a_rebaked_sidecar_waits_for_its_own_adoption :: proc(t:^testing.T) {
         testing.expect(t,held!=nil && held!=first && held.open)
         if held!=nil {testing.expect_value(t,held.asset.allocator.procedure,runtime.heap_allocator().procedure)}
         first=held
+        made:=f.nav.made
+        nav_test_step(f)
+        if i==1 {testing.expect(t,f.nav.made>made,"active tiles from the earlier bake were retired")}
     }
 }

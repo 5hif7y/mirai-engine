@@ -139,6 +139,10 @@ a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were 
     testing.expect(t,!client_rollback(&session,core.world_ref(&world,&info),&app,1))
     testing.expect(t,client_rollback(&session,core.world_ref(&world,&info),&app,2))
     world.frame.fence={500,.Section}
+    world.time.tick=1
+    clock_test_fixed(&world,&shared,nil,&app)
+    testing.expect_value(t,world.frame.fence.oldest,u64(0))
+    world.frame.fence={500,.Section}
     client_world(&session,core.world_ref(&world,&info),{})
     testing.expect_value(t,world.frame.fence.oldest,u64(0))
 }

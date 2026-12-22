@@ -704,12 +704,13 @@ navigation_agents :: proc(
     // Apply reads the previous React step, including during a replay.
     sections:^Nav_Sections
     authored:[]Link_Seen
-    if tracked:=builds_tracking(builds.ptr,time);tracked!=nil {
+    tracked:=builds_tracking(builds.ptr,time)
+    if tracked!=nil {
         sections,authored=&tracked.sections,tracked.links.values[:]
     }
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.search")
-    agents_search(n.ptr,a,authored,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time,events,problems)
+    agents_search(n.ptr,a,tracked,authored,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time,events,problems)
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.avoid")
     agents_avoid(n.ptr,a,paths,sources.ptr,time.dt,problems,job_system)
@@ -1088,7 +1089,7 @@ jump_launch :: proc "contextless" (from,to:mm.Vec3,kind:Nav_Link_Kind,gravity:f3
 
 // Searches the paths of the agents that wait, in order, within the budget.
 @(private)
-agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,time:core.Time,events:^Nav_Events,problems:^core.Problems) {
+agents_search :: proc(n:^Navigation,a:^Navigation_Agents,builds:^Build_Tracking,authored:[]Link_Seen,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,time:core.Time,events:^Nav_Events,problems:^core.Problems) {
     for &tree,i in a.trees {
         if tree.first==core.NONE {continue}
         tree.age+=time.dt
@@ -1128,11 +1129,11 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
                 if found && r.wander>0 {goal=agent_wander(a,&n.classes[p.class],true,p,r,e,from,start,nil,time.tick)}
                 to,end,found_goal:=ai.nav_volume_find_nearest(volume,goal,extents*4)
                 // Its goal in zones still building: toward the edge of what is built meanwhile.
-                if found && !found_goal && n.classes[p.class].pending>0 {
+                if found && !found_goal && still_to_come(n,builds,int(p.class),goal) {
                     to,end,found_goal=edge_toward(&n.classes[p.class],true,start,goal,extents*4,nil)
                     r.edge=found_goal
                 }
-                if (!found || !found_goal) && n.classes[p.class].pending>0 {
+                if (!found || !found_goal) && still_to_come(n,builds,int(p.class),goal if found else center) {
                     agent_enqueue(a,r,e)
                     deferred+=1
                     continue
@@ -1184,13 +1185,13 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
             if found && r.wander>0 {goal=agent_wander(a,&n.classes[p.class],false,p,r,e,from,start,&filter,time.tick)}
             to,end,found_goal:=ai.nav_find_nearest(mesh,goal,extents*4,&filter)
             // Its goal on tiles still building: toward the edge of what is built meanwhile.
-            if found && !found_goal && n.classes[p.class].pending>0 {
+            if found && !found_goal && still_to_come(n,builds,int(p.class),goal) {
                 to,end,found_goal=edge_toward(&n.classes[p.class],false,start,goal,extents*4,&filter)
                 r.edge=found_goal
             }
             ground,_:=core.get(grounds,e)
             // One in the air (falling, or asked elsewhere in the middle of a jump) looks for the mesh again once it stands.
-            if (!found || !found_goal) && (n.classes[p.class].pending>0 || !found && !ground.standing && !r.bodyless) {
+            if (!found || !found_goal) && (still_to_come(n,builds,int(p.class),goal if found else pose.position) || !found && !ground.standing && !r.bodyless) {
                 // The surface there may be building: ask again once it is.
                 agent_enqueue(a,r,e)
                 deferred+=1
@@ -1324,6 +1325,16 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
         p.state=.Moving
         r.time=0
     }
+}
+
+// Whether a mesh or a volume may still come where a search finds none at point: its class has some to
+// build, or that of the point went with its ground (Build_Tracking.paged), until that loads.
+@(private)
+still_to_come :: proc "contextless" (n:^Navigation,builds:^Build_Tracking,class:int,point:mm.Vec3) -> bool {
+    c:=&n.classes[class]
+    if c.pending>0 || builds==nil {return c.pending>0}
+    key:=zone_key(ai.nav_volume_coord(&c.volume,point)) if class_in_volume(n,class) else coord_key(ai.nav_mesh_coord(&c.mesh,point))
+    return base.hash_map_contains(&builds.paged[class],key)
 }
 
 // The goal of an agent that wanders, among what is built around start; start when nothing is free. A

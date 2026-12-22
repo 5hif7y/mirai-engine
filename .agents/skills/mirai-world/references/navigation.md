@@ -10,7 +10,7 @@ Navmesh, volumes of air and water, links and agents, built from the static colli
   it (agents, authored links or areas, a query, a view of the editor) and near the simulation
   sources. Bodies that move are not part of it. `nav.status` says who asks for each class.
 - Changing collision marks only the tiles it touches. What is over unloaded ground stays `unloaded`,
-  which is not the same as blocked.
+  which is not the same as blocked: an agent there waits, and one going there stops at the edge.
 - A bounded `Nav_Bounds` limits it. `resident=0` builds everything, for small worlds only.
 - `Nav_Area` changes the cost or blocks. `Nav_Obstacle` is avoided while it moves and cuts the mesh
   once it stops.

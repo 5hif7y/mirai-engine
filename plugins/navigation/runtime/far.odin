@@ -158,7 +158,7 @@ far_request :: proc(paths:^core.Table(Nav_Path),fars:^core.Table(Nav_Far),asked:
     p:=cast(^Nav_Path)core.raw_edit(core.raw(paths),type_info_of(Nav_Path),asked.entity)
     if p==nil {return false}
     #partial switch asked.kind {
-    case .Move_To:
+    case .Move_To,.Wander:
         p.goal,p.target,p.state=asked.point,core.NONE,.Moving
         far.count,far.arrived=0,false
     case .Follow:

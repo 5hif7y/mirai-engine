@@ -49,6 +49,7 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
             core.edit(&f.agents,jumper).drop=1
             nav_move_to(&f.nav_requests,jumper,{5,0.5,0})
             nav_move_to(&f.nav_requests,walker,{26,0,0})
+            nav_wander(&f.nav_requests,bodyless_walker(f,{18,0,3}),6)
         }
         if tick==42 {
             gate:=core.create(&f.entities)

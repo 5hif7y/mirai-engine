@@ -20,7 +20,7 @@ costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md).
   and the waves, and it refracts and dims the sun and lamps for everything
   ([hooks](../../mirai-rendering/references/views.md#extension-hooks-and-constants)). The scattering
   is of the [fog](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins). Do not
-  add another: `Water.atlas` is off because it would count it twice.
+  add another: it would count twice.
 - **Dry boxes** (`Fluid` of zero density) cut water, fog and surface without a second mesh, also
   through windows.
 

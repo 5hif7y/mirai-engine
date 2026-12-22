@@ -1210,61 +1210,6 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
-// The Atlas term of a spectral ocean (Water.atlas) adds the light its waves scatter of the sun towards the
-// eye, and nothing while its strengths are zero, its default.
-@(test)
-the_atlas_term_lights_the_ocean_only_when_asked :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, indirect = false) {return}
-	defer gpu_fixture_destroy(f)
-	first, first_ok := water_frame(t, f)
-	if !first_ok {return}
-	delete(first)
-	w := &f.world
-	sea := core.create(&w.entities)
-	core.add(&w.waters, sea, WATER_DEFAULT)
-	s := phys.Fluid_Spectrum{wind = {11, 4}, amplitude = 1, fetch = 5e4, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 1, seed = 7}
-	s.sigma = phys.spectrum_measure(&s)
-	if !testing.expect(t, phys.test_fluid_create(&w.physics, {shape = .Plane, density = 1025, user_data = u64(sea), waves = {model = .Fourier, spectrum = s}})) {return}
-	seen :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> (light: f32, ok: bool) {
-		// Looking at the sea a little against the sun, which is low behind it.
-		camera := gpu.Camera{position = {0, 6, 0}, forward = linalg.normalize([3]f32{0, -0.4, -1}), up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 200, exposure = gpu.UNIT_EXPOSURE}
-		view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
-		for _ in 0 ..< 6 {
-			clear(&f.app.extras.instances)
-			core.queue_clear(&f.media.queue)
-			test_world_settle(&f.world)
-			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
-			host.assets_commit(&f.assets)
-			sun := gpu.Sun_Desc{direction = linalg.normalize([3]f32{0.2, 0.3, -1}), color = {1, 1, 1}, illuminance = 3, enabled = true, scattering = 1}
-			gpu.scene_set_environment(&f.renderer, sun, {sky = {0.1, 0.15, 0.2}})
-			testing.expect(t, gpu.scene_update(&f.renderer, 0, f.app.extras.instances[:], true), f.renderer.error)
-			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
-		}
-		rhi.device_wait_idle(f.device)
-		pixels: []u8
-		pixels, _, _, ok = gpu.renderer_capture(&f.renderer)
-		if !testing.expect(t, ok && f.state.ocean_ready, "the ocean is drawn") {return}
-		defer delete(pixels)
-		// The lower half of the image: the sea.
-		for y in HEIGHT / 2 ..< HEIGHT {for x in 0 ..< WIDTH {p := pixel_at(pixels, x, y); light += f32(p.r + p.g + p.b)}}
-		return light / f32(3 * WIDTH * HEIGHT / 2), true
-	}
-	plain, plain_ok := seen(t, f)
-	look := WATER_DEFAULT
-	look.atlas = {1, 1, 0.5, 1}
-	core.add(&w.waters, sea, look)
-	lit, lit_ok := seen(t, f)
-	core.add(&w.waters, sea, WATER_DEFAULT)
-	again, again_ok := seen(t, f)
-	if !plain_ok || !lit_ok || !again_ok {return}
-	testing.expectf(t, lit > plain + 1, "the Atlas term adds light to the sea: %v over %v", lit, plain)
-	testing.expectf(t, abs(again - plain) < 0.3, "and its default adds none: %v, %v", again, plain)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
-}
-
 // At half a metre a pixel covers a fraction of even the shortest cascade's
 // texel. Changing only the second moments cannot change the reflection there.
 // A distant view of the same patch must still use the mip-filtered moments.

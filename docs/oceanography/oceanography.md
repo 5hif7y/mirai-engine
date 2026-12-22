@@ -13,7 +13,7 @@ Formulas are written as `$$...$$` blocks (GitHub renders them as display math).
 | --- | --- |
 | [ocean-waves.md](ocean-waves.md) | Gerstner and Fourier surfaces, the height query, dispersion, the random field, choppy waves and the Jacobian, cascades, foam, spray and unseen slope |
 | [ocean-spectra.md](ocean-spectra.md) | JONSWAP and TMA, the sea fully developed, two seas, directional spreading and swell, the laws left out, and how a frequency spectrum becomes the modes of a grid |
-| [ocean-optics.md](ocean-optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics, sun shafts and the Atlas scatter term |
+| [ocean-optics.md](ocean-optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics and sun shafts |
 | [waves.md](../../.agents/skills/mirai-world/references/waves.md) | The components and settings that choose among them, and the demo |
 | [water.md](../../.agents/skills/mirai-world/references/water.md) | The water plugin: what it draws and how |
 
@@ -166,8 +166,8 @@ names (the engine takes the sign of Gerstner); the sign of $\Gamma$ in (60) give
 - **[Ho]** C. J. Horvath, *Empirical directional wave spectra for computer graphics*, DigiPro 2015.
 - **[A]** Acerola, *I Tried Simulating The Entire Ocean* (video), and its repository
   GarrettGunnell/Water (MIT, © 2023 Garrett Gunnell; its FFT and JONSWAP credit
-  gasgiant/FFT-Ocean, MIT, © 2020 Ivan Pensionerov). Foam accumulation, cascades and the Atlas
-  term come from it (`THIRD_PARTY_NOTICES.md`); its errata that the code corrects are listed
+  gasgiant/FFT-Ocean, MIT, © 2020 Ivan Pensionerov). Foam accumulation and cascades
+  come from it (`THIRD_PARTY_NOTICES.md`); its errata that the code corrects are listed
   where they apply.
 
 ## Conventions

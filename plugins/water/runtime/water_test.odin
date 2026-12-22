@@ -291,8 +291,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     }
 }
 
-// Surface opacity reduces transmission without touching underwater absorption, and scatter_color alone tints it,
-// whatever the scatter term of a spectral sea has.
+// Surface opacity reduces transmission without touching underwater absorption, and scatter_color alone tints it.
 @(test)
 surface_opacity_controls_transmission_and_tint_independently_of_absorption :: proc(t:^testing.T) {
     look:=WATER_DEFAULT

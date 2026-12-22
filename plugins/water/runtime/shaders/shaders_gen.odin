@@ -136,12 +136,8 @@ Water_Ocean_Parameters :: struct {
     foam_grid:[4]f32,
     ripple_map:u32,
     ripple_corner:u32,
-    atlas:[4]f32,
-    atlas_more:[4]f32,
-    atlas_color:[3]f32,
-    atlas_bubble:[3]f32,
 }
-WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={256.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295, atlas={0.0,0.0,0.0,0.0}, atlas_more={1.0,0.075,1.333,0.0}, atlas_color={0.016,0.0736,0.16}, atlas_bubble={0.0,0.02,0.016}}
+WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={256.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295}
 WATER_OCEAN_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
 WATER_OCEAN_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
 WATER_OCEAN_FOAM :: u64(0xdcf00f790c082dfc) // name_hash("foam")
@@ -154,10 +150,6 @@ WATER_OCEAN_FOAM_CORNER :: u64(0xb7bce4039c1d609c) // name_hash("foam_corner")
 WATER_OCEAN_FOAM_GRID :: u64(0xe2acc25ee2f45785) // name_hash("foam_grid")
 WATER_OCEAN_RIPPLE_MAP :: u64(0x9dd8826123581c4e) // name_hash("ripple_map")
 WATER_OCEAN_RIPPLE_CORNER :: u64(0x2b4884f15b7f7385) // name_hash("ripple_corner")
-WATER_OCEAN_ATLAS :: u64(0x890c8c80c57b984c) // name_hash("atlas")
-WATER_OCEAN_ATLAS_MORE :: u64(0x549efce0bb30249c) // name_hash("atlas_more")
-WATER_OCEAN_ATLAS_COLOR :: u64(0xa72366a69a59b7cc) // name_hash("atlas_color")
-WATER_OCEAN_ATLAS_BUBBLE :: u64(0x9e95fc211ce17d7b) // name_hash("atlas_bubble")
 water_ocean_set_tint :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_TINT,{value[0],value[1],value[2],0},slot)}
 water_ocean_set_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ROUGHNESS,{value,0,0,0},slot)}
 water_ocean_set_foam :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM,{value,0,0,0},slot)}
@@ -170,10 +162,6 @@ water_ocean_set_foam_corner :: proc "contextless" (values:^$T,value:u32,slot:=0)
 water_ocean_set_foam_grid :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM_GRID,{value[0],value[1],value[2],value[3]},slot)}
 water_ocean_set_ripple_map :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_RIPPLE_MAP,{f32(value),0,0,0},slot)}
 water_ocean_set_ripple_corner :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_RIPPLE_CORNER,{f32(value),0,0,0},slot)}
-water_ocean_set_atlas :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS,{value[0],value[1],value[2],value[3]},slot)}
-water_ocean_set_atlas_more :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS_MORE,{value[0],value[1],value[2],value[3]},slot)}
-water_ocean_set_atlas_color :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS_COLOR,{value[0],value[1],value[2],0},slot)}
-water_ocean_set_atlas_bubble :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS_BUBBLE,{value[0],value[1],value[2],0},slot)}
 water_ocean_set :: proc "contextless" (values:^$T,parameters:Water_Ocean_Parameters,slot:=0) -> (ok:bool) {
     ok=true
     ok&&=water_ocean_set_tint(values,parameters.tint,slot)
@@ -188,10 +176,6 @@ water_ocean_set :: proc "contextless" (values:^$T,parameters:Water_Ocean_Paramet
     ok&&=water_ocean_set_foam_grid(values,parameters.foam_grid,slot)
     ok&&=water_ocean_set_ripple_map(values,parameters.ripple_map,slot)
     ok&&=water_ocean_set_ripple_corner(values,parameters.ripple_corner,slot)
-    ok&&=water_ocean_set_atlas(values,parameters.atlas,slot)
-    ok&&=water_ocean_set_atlas_more(values,parameters.atlas_more,slot)
-    ok&&=water_ocean_set_atlas_color(values,parameters.atlas_color,slot)
-    ok&&=water_ocean_set_atlas_bubble(values,parameters.atlas_bubble,slot)
     return
 }
 

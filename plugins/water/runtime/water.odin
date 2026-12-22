@@ -48,14 +48,6 @@ Water :: struct {
     foam_bias:f32 `mirai:"min=-1,max=1"`,            // of a spectral ocean: foam gathers where the Jacobian of its surface is under it; 0 where the crests fold over (Tessendorf eq. 45)
     foam_rate:f32 `mirai:"min=0"`,                   // how fast it gathers, a second, for each unit the Jacobian is under foam_bias
     foam_decay:f32 `mirai:"min=0,unit=s"`,           // it fades by 1/e in this long
-    // Of a spectral ocean, the scatter term of Atlas (the video of Acerola, ch. 6), unshadowed, over the light the
-    // volume scatters (which it counts twice): k1 of the wave peaks lit from behind, k2 of the faces toward the
-    // eye, k3 toward the sun, k4 of bubbles. The sample scene of the repository has 1, 1, 0.5, 1.
-    atlas:[4]f32 `mirai:"min=0"`,                    // of a spectral ocean, the strengths k1 to k4 of the scatter term of Atlas; all 0 none
-    atlas_height:f32 `mirai:"min=0"`,                // of the height of a wave over the still surface, the share k1 takes
-    atlas_roughness:f32 `mirai:"min=0,max=1"`,       // of the lobe of Beckmann whose masking dims k1 and k2
-    atlas_color:[3]f32 `mirai:"color"`,              // what k1, k2 and k3 scatter of the sun
-    atlas_bubble:[3]f32 `mirai:"color"`,             // what k4 scatters of it
 }
 
 // The Surface program of the water without a material of its own; "" is
@@ -73,8 +65,7 @@ Water_Settings :: struct {
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
 
-WATER_DEFAULT :: Water{attenuation_color={0.3,0.7,0.75},attenuation_distance=4,scatter_color={0.1,0.6,0.7},caustics=1,foam_bias=0.4,foam_rate=20,foam_decay=2.5,
-    atlas_height=1,atlas_roughness=0.075,atlas_color={0.016,0.0736,0.16},atlas_bubble={0,0.02,0.016}}
+WATER_DEFAULT :: Water{attenuation_color={0.3,0.7,0.75},attenuation_distance=4,scatter_color={0.1,0.6,0.7},caustics=1,foam_bias=0.4,foam_rate=20,foam_decay=2.5}
 
 // water_waves.slang Water_Body: a fluid or a dry box of the frame.
 @(private)
@@ -392,10 +383,6 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
             {"ripple_corner",{f64(render.texture_index(ocean.shared.ripples_corner)),0,0,0}},
             {"foam_grid",{f64(OCEAN_FOAM_SIDE)*f64(OCEAN_FOAM_TEXEL),f64(look.foam_bias),f64(max(look.foam_rate,0)),f64(max(look.foam_decay,0))}},
             {"sides",{f64(sides[0]),f64(sides[1]),f64(sides[2]),f64(sides[3])}},
-            {"atlas",{f64(max(look.atlas[0],0)),f64(max(look.atlas[1],0)),f64(max(look.atlas[2],0)),f64(max(look.atlas[3],0))}},
-            {"atlas_more",{f64(max(look.atlas_height,0)),f64(max(look.atlas_roughness,1e-3)),f64(desc.ior),0}},
-            {"atlas_color",{f64(look.atlas_color.r),f64(look.atlas_color.g),f64(look.atlas_color.b),0}},
-            {"atlas_bubble",{f64(look.atlas_bubble.r),f64(look.atlas_bubble.g),f64(look.atlas_bubble.b),0}},
         }
         for value in values {
             parameter:=render.program_parameter(program,value.name)

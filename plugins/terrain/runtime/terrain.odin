@@ -258,6 +258,8 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 @(storage,life="world_host",replay_driver)
 Terrain_Resident :: struct {
     loads:[dynamic]^Source_Load,
+    geometry:map[base.Asset_Id]^Ground_Geometry,
+    cover_changed:bool,
     called:u64, // the frame of its last call, plus one
     epoch:u32,
     assets:^host.Assets,
@@ -901,6 +903,7 @@ terrain_release :: proc(resident:^Terrain_Resident,allocator:runtime.Allocator) 
 
 terrain_resident_free :: proc(resident:^Terrain_Resident) {
     resident_pieces_free(resident)
+    coverage_collect(resident,true)
     for load in resident.loads {data_load_free(load)}
     delete(resident.loads)
     if resident.link!=nil {

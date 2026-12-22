@@ -1,5 +1,6 @@
 package terrain
 
+import "base:intrinsics"
 import "core:math/linalg"
 import "core:slice"
 import "mirai:core"
@@ -23,6 +24,7 @@ import phys "plugins:physics/runtime"
 // announces only what differs.
 @(storage)
 Terrain_Ground :: struct {
+    cover:[dynamic]Ground_Record,
     views:[dynamic]Ground_View,
     spacing:f32,
     seen:[3]core.Seen,    // of Terrain, World_Transform and Collider
@@ -36,6 +38,10 @@ Terrain_Ground :: struct {
 terrain_ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     if dst==src {return true}
     if reserve(&dst.views,len(src.views))!=nil || reserve(&dst.unloaded,len(src.unloaded))!=nil {return false}
+    if reserve(&dst.cover,len(src.cover))!=nil {return false}
+    coverage_clear(dst)
+    append(&dst.cover,..src.cover[:])
+    for r in dst.cover {if r.geometry!=nil {intrinsics.atomic_add(&r.geometry.holders,1)}}
     clear(&dst.views)
     append(&dst.views,..src.views[:])
     for &view in dst.views {view.source=nil}
@@ -47,6 +53,8 @@ terrain_ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
 }
 
 terrain_ground_free :: proc(g:^Terrain_Ground) {
+    coverage_clear(g)
+    delete(g.cover)
     delete(g.views)
     delete(g.unloaded)
     g^={}

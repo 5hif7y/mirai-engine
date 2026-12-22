@@ -326,8 +326,9 @@ pcg_update :: proc(
         b.key=build_key(g.graphs[b.graph].key,&b)
         b.result=g.cache[b.key]
         if b.result!=nil {b.ok=true;continue}
-        b.result=new(Result,g.allocator)
-        if b.result!=nil {b.result^={holders=1,allocator=g.allocator}}
+        allocation:runtime.Allocator_Error
+        b.result,allocation=new(Result,g.allocator)
+        if allocation==nil {b.result^={holders=1,allocator=g.allocator}}
     }
     Building :: struct {g:^Pcg_Generated,builds:[]Build}
     build :: proc(x:^Building,first,last:int,worker:int) {

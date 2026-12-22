@@ -431,7 +431,7 @@ work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
     // A piece shown in its levels is taken once it ended, and its levels are
     // a job of their own that reads no source: an edit does not wait for them.
     for {
-        if work_pending(slot) {
+        if jobs.pending(&slot.counter) {
             if !slot.urgent {return false}
             work_await(data,data.jobs,&slot.counter)
         }

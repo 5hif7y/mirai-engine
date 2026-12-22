@@ -648,6 +648,7 @@ ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_edits(entry,i),exact})
     // The physics makes its shape again from the heights it names now.
     core.add(c.fields,e,phys.Collider_Field{mesh=mesh})
+    resident.cover_changed=true
     ground.entity,ground.mesh,ground.exact=e,mesh,exact
     ground.revision,ground.join=data_edits(entry,i),ground.wanted
     return true

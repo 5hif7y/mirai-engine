@@ -429,6 +429,7 @@ volume_set_empty :: proc(resident:^Terrain_Resident,ground:^Ground_Piece,edits:u
         resident_mesh_release(resident,ground.mesh)
         ground.mesh={}
     }
+    resident.marks+=1
     ground.empty,ground.revision,ground.join,ground.failed=true,edits,ground.wanted,0
 }
 
@@ -482,6 +483,7 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
     // Without it the physics builds the tree in the tick that names the mesh.
     phys.collider_tree_give(v.meshes,resident.assets,mesh,slot.scale,&slot.tree)
     resident_mesh_release(resident,ground.mesh)
+    resident.cover_changed=true
     ground.mesh,ground.empty,ground.revision,ground.join,ground.failed=mesh,false,slot.version,slot.key.join,0
     if data.phase!=nil {data.phase.exact+=1}
 }

@@ -69,6 +69,7 @@ resident_asset_shared :: proc(resident:^Terrain_Resident,id:base.Asset_Id) -> bo
 
 @(private)
 resident_mesh_release :: proc(resident:^Terrain_Resident,id:base.Asset_Id) {
+    if m:=resident.geometry[id];m!=nil {m.retired=true;return}
     if id=={} || resident.assets==nil || resident_asset_shared(resident,id) {return}
     host.assets_mesh_release(resident.assets,id)
 }
@@ -108,7 +109,7 @@ resident_sync :: proc(resident:^Terrain_Resident,data:^Terrain_Data,assets:^host
     }
     link,shares,stats:=resident.link,resident.shares,resident.stats
     resident_pieces_free(resident)
-    resident^={loads=resident.loads}
+    resident^={loads=resident.loads,geometry=resident.geometry,cover_changed=true}
     resident.link,resident.shares,resident.stats=link,shares,stats
     resident.stats.meshes=0
     link.serial+=1

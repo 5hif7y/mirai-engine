@@ -1175,7 +1175,7 @@ terrain_update :: proc(
     grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),collision_meshes:^phys.Collider_Meshes,
 ) {
     c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
-    if resident==nil || app.assets==nil || time.playing && frame.phase!=.Fixed {return}
+    if resident==nil || app.assets==nil || frame.phase!=.Fixed {return}
     if !data_ready(data,settings,app.allocator) || !work_ready(data,time.playing?nil:&app.jobs,app.allocator) {
         core.report(problems,core.NONE,"terrain.memory","out of memory for the list of %d terrain sources of Terrain_Settings.sources; no terrain shows until it fits: free memory, or lower it",max(settings.sources,1))
         return
@@ -1233,7 +1233,9 @@ terrain_update :: proc(
             } else {entry=data_load(data,app.assets,marker.source,problems,terrains.entities[row])}
             if entry==nil {continue}
         }
-        if entry.source.revision!=marker.revision {core.edit_at(terrains,row).revision=entry.source.revision}
+        if entry.source.revision!=marker.revision && (time.playing || marker.revision==0 || resident_owner_find(resident,terrains.entities[row],marker.source)==nil) {
+            core.edit_at(terrains,row).revision=entry.source.revision
+        }
     }
     base.profile_end(zone)
     if !time.playing || fixed {terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)}
@@ -1259,6 +1261,7 @@ terrain_update :: proc(
         if entry==nil || resident_source(resident,entry,e,problems)==nil {continue}
         if owner:=resident_owner(resident,e,entry,problems);owner!=nil {
             owner.pass=resident.pass
+            owner.solid=marker.solid && (kept==nil || !core.has(kept,e))
             recover||=!owner.started
         }
     }
@@ -1290,7 +1293,14 @@ terrain_update :: proc(
         // the marks of the evaluation when it comes (a page read, a piece shown).
         changed:=false
         for &entry in data.entries {changed||=len(entry.pending)>0}
-        data_pending_spread(data,resident)
+        if time.playing {
+            // Only a visual cut consumes the pending list.
+            for &entry in data.entries {
+                for index in entry.pending {entry.dirty[index]=false}
+                clear(&entry.pending)
+            }
+            for &source in resident.sources {clear(&source.pending)}
+        } else {data_pending_spread(data,resident)}
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
@@ -1313,6 +1323,7 @@ terrain_update :: proc(
             } else if sources.ptr!=nil {
                 around=sources.ptr.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)]
             }
+            if time.playing && resident.grounds_full {coverage_restore(ground,resident)}
             grounds_recover(&c,resident)
             grounds_update(&c,data,resident,collision_meshes,worlds,around,settings,time,frame.phase,physics,problems,terrains)
             base.profile_end(zone)
@@ -1382,6 +1393,13 @@ terrain_update :: proc(
     // What the owners wrote as they showed is not a change for the next call.
     if !time.playing {_=shown_touched(terrains,&c,&resident.shown)}
     zone=host.profile_part(app,"terrain ground")
+    if time.playing {
+        if resident.cover_changed || ground.marks!=resident.marks {
+            resident.cover_changed=!coverage_keep(ground,resident,terrains)
+            if resident.cover_changed {core.report(problems,core.NONE,"terrain.memory","out of memory keeping collision coverage")}
+        }
+        coverage_collect(resident)
+    }
     ground_update(ground,resident,data,terrains,colliders,worlds,focus,queries)
     base.profile_end(zone)
     zone=host.profile_part(app,"terrain commit")
@@ -1416,8 +1434,6 @@ resident_owner :: proc(resident:^Terrain_Resident,e:core.Entity,entry:^Data_Sour
 
 @(private)
 schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,app:^host.App,phase:core.Phase,settings:Terrain_Settings,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
-    zone:=host.profile_part(app,"terrain visual cut")
-    defer base.profile_end(zone)
     stream:=settings.resident_distance>0
     // A piece that is wanted where nothing shows is built in this call.
     for round:=0;;round+=1 {

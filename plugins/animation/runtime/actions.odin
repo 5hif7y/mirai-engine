@@ -26,6 +26,8 @@ STACK_PARAMETERS :: STACK_LAYERS*4 // a weight and up to three axes per authored
 Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK}
 Layer_Suppression :: bit_set[Suppressed_Layer;u8]
 SUPPRESSIBLE_LAYERS :: Layer_Suppression{.Locomotion,.Layers,.Aim,.Look,.Grounding,.IK}
+// What an action over the whole body hides while it plays, unless it keeps it.
+ACTION_HIDES :: Layer_Suppression{.Layers,.Aim,.Look}
 @(private)
 NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1,.Grounding=1,.IK=1}
 
@@ -94,7 +96,9 @@ Action_Definition :: struct {
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
     exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
     wrap:Action_Wrap `mirai:"optional"`,
-    suppress_layers:Layer_Suppression `mirai:"optional"`,
+    // Over the whole body: what still shows over it, of the layers, the aim (a layer of a space) and
+    // the look, which it hides when it names none.
+    keep_layers:Layer_Suppression `mirai:"optional"`,
 }
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
 // A section of an action: the span of its clip of that name; next, the section it goes on to.
@@ -138,9 +142,8 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
     }
     for &value,i in profile.actions {
         if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || value.wrap>max(Action_Wrap) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
-        if value.suppress_layers-SUPPRESSIBLE_LAYERS!={} {return false}
         layer,found:=action_layer_find(profile,value.layer)
-        if !found {return false}
+        if !found || value.keep_layers-(ACTION_HIDES if layer<0 else {})!={} {return false}
         if value.root_motion!=.None && layer>=0 && (layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {return false}
         if value.body_move!=.None && value.root_motion==.None || (value.body_vertical || value.no_collide) && value.body_move==.None {return false}
         for number in ([?]f32{value.fade_in,value.fade_out}) {if !finite(number) || number<0 {return false}}
@@ -1005,7 +1008,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         standing:=stack.asked[i]
         asked:=standing
         asked.clip,asked.space,asked.weight,asked.speed,asked.fade,asked.loop,asked.sync=source_clip_name(content.id,source,plan.names[slot.action].clip),0,definition.weight,0,definition.fade_in,false,false
-        asked.action,asked.suppress_layers=true,definition.suppress_layers
+        asked.action,asked.suppress_layers=true,ACTION_HIDES-definition.keep_layers if i==0 else {}
         handle:=lib.clip_find(&content.lib,asked.clip)
         duration:=lib.clip_duration(&content.lib,handle)
         // A play asked in this tick starts at the span of its section, and tells it started.

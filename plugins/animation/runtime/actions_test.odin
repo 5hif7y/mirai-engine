@@ -93,7 +93,7 @@ count :: proc(events:^Animation_Events,kind:Animation_Event_Kind) -> (n:int) {
 action_sets_roundtrip_and_reject_invalid_layers_section_links_and_root_policies :: proc(t:^testing.T) {
     profile:=action_test_profile();defer action_profile_free(&profile)
     for &action in profile.actions {action.clock=.World}
-    profile.actions[1].suppress_layers={.Locomotion,.Look}
+    profile.actions[0].keep_layers={.Aim,.Look}
     profile.layers=make([]Stack_Layer,2)
     profile.layers[0]=test_stack_layer("wave",over="arm",weight=.5,fade=.2,mesh_space=true,name="Arm")
     profile.layers[1]=STACK_LAYER_DEFAULT;base.text_set(profile.layers[1].name[:],"Aim");profile.layers[1].mode=.Additive
@@ -110,13 +110,19 @@ action_sets_roundtrip_and_reject_invalid_layers_section_links_and_root_policies 
     view,file,read:=roundtrip(t,&types,profile);defer asset.asset_close(&file)
     if !read {return}
     testing.expect_value(t,view.sections[1],profile.sections[1])
-    testing.expect(t,view.actions[0].clock==.World && view.actions[1]==profile.actions[1] && view.layers[0]==profile.layers[0] && view.layers[1]==profile.layers[1])
+    testing.expect(t,view.actions[0]==profile.actions[0] && view.actions[1]==profile.actions[1] && view.layers[0]==profile.layers[0] && view.layers[1]==profile.layers[1])
     // What a table of cases breaks, each put back: the set is refused with it and taken without.
     Break :: proc(profile:^Action_Profile)
     breaks:=[?]struct {what:string,apply,undo:Break}{
-        {"unknown suppression flags",
-         proc(p:^Action_Profile) {p.actions[0].suppress_layers=transmute(Layer_Suppression)u8(128)},
-         proc(p:^Action_Profile) {p.actions[0].suppress_layers={}}},
+        {"unknown layers to keep",
+         proc(p:^Action_Profile) {p.actions[0].keep_layers=transmute(Layer_Suppression)u8(128)},
+         proc(p:^Action_Profile) {p.actions[0].keep_layers={}}},
+        {"what an action does not hide",
+         proc(p:^Action_Profile) {p.actions[0].keep_layers={.IK}},
+         proc(p:^Action_Profile) {p.actions[0].keep_layers={}}},
+        {"layers to keep in an action of a layer",
+         proc(p:^Action_Profile) {p.actions[1].keep_layers={.Look}},
+         proc(p:^Action_Profile) {p.actions[1].keep_layers={}}},
         {"a section that goes on to none",proc(p:^Action_Profile) {p.sections[0].next=99},proc(p:^Action_Profile) {p.sections[0].next=1}},
         {"a section that goes on to one of another action",proc(p:^Action_Profile) {p.sections[1].action=1},proc(p:^Action_Profile) {p.sections[1].action=0}},
         {"an action in a layer the set does not have",proc(p:^Action_Profile) {base.text_set(p.actions[0].layer[:],"Leg")},proc(p:^Action_Profile) {p.actions[0].layer={}}},
@@ -916,7 +922,7 @@ an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.
 }
 
 @(test)
-weighted_action_suppression_fades_under_the_action_and_leaves_other_actions_intact :: proc(t:^testing.T) {
+an_action_of_the_whole_body_hides_what_plays_over_it_but_what_it_keeps_and_other_actions :: proc(t:^testing.T) {
     content:host.Content_Animation
     state:=layer_fixture(t,&content)
     defer lib.library_destroy(&content.lib)
@@ -929,7 +935,7 @@ weighted_action_suppression_fades_under_the_action_and_leaves_other_actions_inta
     profile.layers[1]=test_stack_layer("wave",name="Coat")
     base.text_set(profile.actions[1].layer[:],"Arm")
     first:=&profile.actions[0]
-    first.suppress_layers=SUPPRESSIBLE_LAYERS
+    first.keep_layers={.Aim}
     first.weight,first.fade_in,first.fade_out,first.wrap=.6,.2,.2,.Hold
     actions:Action_Runtime
     defer action_runtime_free(&actions)
@@ -944,7 +950,10 @@ weighted_action_suppression_fades_under_the_action_and_leaves_other_actions_inta
         action_ask(&actions,active,1,-1,false,0,false,&playback,&events,nil)) {return}
     for want in ([2]f32{.7,.4}) {
         stack_step(&actions,&state,ANIMATION_DEFAULT,&content,&playback,&events,.1)
-        for kind in Suppressed_Layer {testing.expect(t,abs(suppression_share(&state,kind)-want)<1e-5)}
+        for kind in Suppressed_Layer {
+            share:=want if kind in (Layer_Suppression{.Layers,.Look}) else 1
+            testing.expect(t,abs(suppression_share(&state,kind)-share)<1e-5)
+        }
         testing.expect(t,abs(layer_share(state.stack,0)-first.weight)<1e-5)
         testing.expect_value(t,layer_share(state.stack,1),f32(1))
         testing.expect(t,abs(layer_share(state.stack,2)-want)<1e-5)
@@ -1228,7 +1237,7 @@ saved_actions_wait_for_the_set_and_reject_stale_names_and_clocks :: proc(t:^test
 an_action_serial_only_stops_its_own_play_and_events_keep_that_serial :: proc(t:^testing.T) {
     profile:=action_test_profile()
     defer action_profile_free(&profile)
-    profile.actions[0].suppress_layers={.Look}
+    profile.actions[0].keep_layers={.Aim}
     profile.span_suppressions=make([]Action_Span_Suppression,2)
     for span,i in ([2]string{"windup","contact"}) {
         rule:=&profile.span_suppressions[i]
@@ -1248,7 +1257,7 @@ an_action_serial_only_stops_its_own_play_and_events_keep_that_serial :: proc(t:^
     if !testing.expect(t,action_test_prepare(&f,&problems)) {return}
     active,playing:=action_serial(core.ref(&f.actions),f.entity,"attack")
     testing.expect(t,playing && active==next && problems.count==0)
-    for want in ([3]Layer_Suppression{{.Look,.Grounding,.IK},{.Look,.Grounding},{.Look}}) {
+    for want in ([3]Layer_Suppression{{.Layers,.Look,.Grounding,.IK},{.Layers,.Look,.Grounding},{.Layers,.Look}}) {
         stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.1)
         testing.expect_value(t,f.state.stack.asked[0].suppress_layers,want)
     }
@@ -1324,7 +1333,7 @@ a_clip_span_fades_grounding_and_all_ik_solvers_out_and_back :: proc(t:^testing.T
     profile:=action_test_profile()
     delete(profile.sections)
     profile.sections=nil
-    profile.actions[0].fade_in=.2
+    profile.actions[0].fade_in,profile.actions[0].keep_layers=.2,ACTION_HIDES
     profile.span_suppressions=make([]Action_Span_Suppression,1)
     rule:=&profile.span_suppressions[0]
     base.text_set(rule.span[:],"lift")

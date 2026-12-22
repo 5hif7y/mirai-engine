@@ -157,7 +157,7 @@ api_scene_write :: proc(s:^Session,call:^api.Call) {
         }
     } else if !api_edit_begin(s,call,"Write entities") {return}
     target,ready:=api_write_target(&a)
-    reading:=ui.Reading{allocator=call.allocator,raw=call.raw,assets={s,asset_text_resolve}}
+    reading:=ui.Reading{allocator=call.allocator,raw=call.raw,assets={s,asset_text_resolve,row_text_resolve}}
     applied:author.Scene_Applied
     if ready {
         if applied,ready=author.scene_apply(&target,&reading,call.raw,also={"world","player","select"});!ready && !call.failed {

@@ -1,0 +1,21 @@
+{
+  "scene": "level/main.scene",
+  "steps": [
+    {"name": "the game opens", "method": "play.step", "params": {"for": 30}},
+    {"name": "New game", "method": "play.step", "params": {"press": "menu_play", "for": 20}},
+    {"name": "playing", "method": "play.check", "params": {"conditions": [{"storage": "Shell", "field": "page", "compare": "Equal", "value": "Playing"}, {"entity": "Hero", "field": "@ability.health", "compare": "Equal", "value": 100}]}},
+    {"name": "in front of the guard", "method": "scene.write", "params": {"world": "Game", "root": "Hero", "entities": [{"position": [0, 1.3, -61.5]}]}},
+    {"name": "the guard sees the hero, comes and hurts it", "method": "play.step", "params": {"for": "8s", "until": [{"entity": "Hero", "field": "@ability.health", "compare": "Equal", "value": 75}]}},
+    {"name": "the hero is free again", "method": "play.step", "params": {"for": 45}},
+    {"name": "up to the guard", "method": "play.step", "params": {"drive": {"entity": "Guard", "within": 1.2}, "for": "6s"}},
+    {"name": "a spin", "method": "play.step", "params": {"look_at": {"entity": "Guard"}, "segments": [{"for": 2, "mouse_buttons": ["Left"]}, {"for": 38}]}},
+    {"name": "takes a third of the guard", "method": "play.check", "params": {"conditions": [{"entity": "Guard", "field": "@ability.health", "compare": "Equal", "value": 50}]}},
+    {"name": "up to it again", "method": "play.step", "params": {"drive": {"entity": "Guard", "within": 1.2}, "for": "6s"}},
+    {"name": "another", "method": "play.step", "params": {"look_at": {"entity": "Guard"}, "segments": [{"for": 2, "mouse_buttons": ["Left"]}, {"for": 38}]}},
+    {"name": "and once more", "method": "play.step", "params": {"drive": {"entity": "Guard", "within": 1.2}, "for": "6s"}},
+    {"name": "and another", "method": "play.step", "params": {"look_at": {"entity": "Guard"}, "segments": [{"for": 2, "mouse_buttons": ["Left"]}, {"for": 38}]}},
+    {"name": "the guard falls and goes", "method": "play.step", "params": {"for": "6s", "until": [{"entity": "Guard", "compare": "Gone"}]}},
+    {"name": "the hero lives", "method": "play.check", "params": {"conditions": [{"entity": "Hero", "field": "@ability.health", "compare": "Above", "value": 0}]}},
+    {"name": "no problems", "method": "play.check", "params": {"conditions": [{"no_problems": true}]}}
+  ]
+}

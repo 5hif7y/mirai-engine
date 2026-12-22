@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "id": "45cb27e55dcb778ed7a45f65ca557821",
+  "use": [
+    "menu/theme.ui", "menu/button.ui", "menu/panel.ui", "menu/select_row.ui",
+    "menu/check_row.ui", "menu/slider_row.ui"
+  ],
+  "state": {"page": "PauseHome"},
+  "nodes": [
+    {"name": "shell", "kind": "Box", "bind_visible": "Shell.page == Pause",
+     "float": {"to": "Surface"}, "width": "grow", "height": "grow", "children": [
+      {"name": "Pause", "kind": "Switcher", "bind_value": "$page",
+       "width": "grow", "height": "grow", "children": [
+        {"name": "PauseHome", "kind": "Box", "style": "dim", "children": [
+          {"name": "pause", "kind": "panel", "heading": "PAUSED", "width": 420, "children": [
+            {"name": "pause_gap", "kind": "Box", "height": 18},
+            {"name": "pause_resume", "kind": "button", "text": "RESUME",
+             "set": {"Shell.page": "Playing"}},
+            {"name": "pause_settings", "kind": "button", "text": "GRAPHICS",
+             "set": {"$page": "Settings"}},
+            {"name": "pause_audio", "kind": "button", "text": "AUDIO", "set": {"$page": "Audio"}},
+            {"name": "pause_quit", "kind": "button", "text": "QUIT TO MENU",
+             "set": {"Shell.action": "Quit"}}
+          ]}
+        ]},
+        {"name": "Settings", "kind": "Box", "style": "dim", "children": [
+          {"name": "settings", "kind": "panel", "heading": "GRAPHICS", "width": 660, "children": [
+            {"kind": "Text", "style": "section", "text": "QUALITY"},
+            {"name": "settings_quality_row", "kind": "select_row", "label": "PRESET",
+             "options": "Low|Medium|High|Ultra", "bind": "Graphics_Preset.quality"},
+            {"name": "settings_light", "kind": "select_row", "label": "LIGHT SAMPLES",
+             "options": "Low=7|Medium=15|High=31", "bind": "Graphics_Settings.light_samples"},
+            {"name": "settings_shadows", "kind": "select_row", "label": "SHADOWS",
+             "bind": "Graphics_Settings.shadows"},
+            {"kind": "Text", "style": "section", "text": "DISPLAY"},
+            {"name": "settings_resolution", "kind": "select_row", "label": "RESOLUTION",
+             "options": "Auto=0|Native=16384|720p=720|900p=900|1080p=1080|1440p=1440|2160p=2160",
+             "bind": "Graphics_Settings.resolution"},
+            {"name": "settings_window", "kind": "select_row", "label": "WINDOW",
+             "bind": "Display_Settings.mode"},
+            {"name": "settings_aa", "kind": "select_row", "label": "ANTI-ALIASING",
+             "options": "Off=off|TAA=taa", "bind": "Graphics_Settings.antialiasing"},
+            {"kind": "Text", "style": "section", "text": "FRAME PACING"},
+            {"name": "settings_limit", "kind": "select_row", "label": "FRAME LIMIT",
+             "options": "30=30|60=60|120=120|None=0", "bind": "Graphics_Settings.frame_limit"},
+            {"name": "settings_vsync", "kind": "check_row", "label": "VSYNC",
+             "bind": "Graphics_Settings.vsync"},
+            {"name": "settings_back", "kind": "button", "text": "BACK", "back": true}
+          ]}
+        ]},
+        {"name": "Audio", "kind": "Box", "style": "dim", "children": [
+          {"name": "audio", "kind": "Box", "style": "card", "children": [
+            {"kind": "Box", "style": "line", "children": [
+              {"kind": "Image", "style": "icon", "vector": {"stroke": 2,
+               "path": "M3 9H7L12 4V20L7 15H3ZM15 8Q19 12 15 16M18 5Q25 12 18 19"}},
+              {"kind": "Text", "style": "heading", "text": "AUDIO"}
+            ]},
+            {"name": "master", "kind": "slider_row", "label": "Master volume",
+             "data": "Audio_Volumes.master"},
+            {"name": "effects", "kind": "slider_row", "label": "Effects",
+             "data": "Audio_Volumes.effects"},
+            {"name": "music", "kind": "slider_row", "label": "Music",
+             "data": "Audio_Volumes.music"},
+            {"name": "voice", "kind": "slider_row", "label": "Voice",
+             "data": "Audio_Volumes.voice"},
+            {"name": "interface", "kind": "slider_row", "label": "Interface",
+             "data": "Audio_Volumes.ui"},
+            {"kind": "Box", "style": "line", "children": [
+              {"name": "audio_back", "kind": "Button", "style": "primary",
+               "text": "BACK", "back": true},
+              {"name": "audio_reset", "kind": "Button", "style": "action",
+               "text": "RESET LEVELS", "set": {
+                 "Audio_Volumes.master": 1, "Audio_Volumes.effects": 1, "Audio_Volumes.music": 1,
+                 "Audio_Volumes.voice": 1, "Audio_Volumes.ui": 1
+               }}
+            ]}
+          ]}
+        ]}
+      ]}
+    ]}
+  ]
+}

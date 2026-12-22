@@ -130,6 +130,7 @@ api_author_apply :: proc(s:^Session,call:^api.Call) {
         }
         if call.failed {break}
     }
+    if !call.failed && request.kind=="scene" {prefabs_follow(s,joined=true)}
     if !api_edit_end(s,call,!call.failed) {return}
     api.call_result(call,author.Apply_Result).applied=len(request.edits)
 }

@@ -50,7 +50,7 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
   proposes the reaction above the rest and the action clears the field on `Enter`.
 - **Boss phases:** health is data that changes what `think` proposes; an attack calls
   `ai.commit(a, score)` on `Enter` so it finishes; stun and death propose above everything.
-- **Cooldowns:** in `think`, `ai.mind_ready(t.mind, .Slam, t.tick, t.dt, 5)`.
+- **Cooldowns:** in `think`, `ai.mind_ready(t.mind, Boss_Act.Slam, t.tick, t.dt, 5)`.
 - **Hordes:** the attack takes `ai.token_take(a, u64(target), N)` and `think` proposes it only if
   `ai.reserve_free(t, target, N)`; the rest circle. Tokens release on `Exit`.
 - **Hearing:** `noise(noises, {position, loudness, maker})` reaches a `Perceiver` within `loudness`

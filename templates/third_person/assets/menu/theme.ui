@@ -1,0 +1,451 @@
+{
+  "version": 1,
+  "id": "cd56821cf96ac556deb8249b0f1a2ae3",
+  "tokens": {
+    "shade": "#081523fa",
+    "shade_far": "#08152338",
+    "plate": "#1a3043fa",
+    "backing": "#0b1926f5",
+    "rim": "#57748c",
+    "track": "#405b70",
+    "highlight": "#29465f",
+    "accent": "#ffbf55",
+    "glow": "#ffae3538",
+    "text": "#f4f9ff",
+    "text_dim": "#c2d5e6",
+    "title": 108,
+    "heading": 48,
+    "body": 18,
+    "warning": "#ffab92",
+    "warning_bg": "#44262a",
+    "focus_light": "#ffebbe",
+    "glass": "#0b1f31e6"
+  },
+  "styles": {
+    "menu_back": {
+      "width": "grow",
+      "height": "grow",
+      "padding": [
+        110,
+        0,
+        0,
+        0
+      ],
+      "align_x": "start",
+      "align_y": "center",
+      "fill": "shade",
+      "fill2": "shade_far",
+      "gradient_angle": 1.5707964
+    },
+    "dim": {
+      "extends": "menu_back",
+      "blur": 6
+    },
+    "title": {
+      "font": "semibold",
+      "size": "title",
+      "color": "text",
+      "color2": "text_dim",
+      "italic": true
+    },
+    "heading": {
+      "family": "Text",
+      "font": "semibold",
+      "size": "heading",
+      "letter_spacing": 0.04,
+      "color": "text",
+      "responsive": [
+        {
+          "max_height": 680,
+          "size": 38
+        }
+      ]
+    },
+    "hint": {
+      "size": 16,
+      "color": "text_dim"
+    },
+    "panel": {
+      "direction": "column",
+      "gap": 6,
+      "align_x": "start",
+      "responsive": [
+        {
+          "max_height": 680,
+          "gap": 4
+        }
+      ]
+    },
+    "control": {
+      "family": "Control",
+      "fill": "plate",
+      "mark": "accent",
+      "font": "semibold",
+      "size": "body",
+      "color": "text",
+      "text_x": "center",
+      "text_y": "center",
+      "transition": 0.1,
+      "hover": {
+        "fill": "highlight"
+      },
+      "focus": {
+        "extends": "hover",
+        "stroke": "accent",
+        "border": 2
+      }
+    },
+    "chip": {
+      "fill": "plate",
+      "fill2": "backing",
+      "stroke": "rim",
+      "border": 1,
+      "chamfer": [
+        14,
+        0,
+        14,
+        0
+      ]
+    },
+    "chip_value": {
+      "font": "semibold",
+      "size": 20,
+      "color": "text"
+    },
+    "chip_label": {
+      "font": "semibold",
+      "size": 14,
+      "letter_spacing": 0.12,
+      "color": "accent"
+    },
+    "counter": {
+      "font": "mono",
+      "size": 20,
+      "color": "text",
+      "text_x": "end"
+    },
+    "tally": {
+      "width": "grow",
+      "height": 10,
+      "fill": "accent",
+      "track": "track",
+      "chamfer": [
+        0,
+        3,
+        0,
+        3
+      ]
+    },
+    "row_label": {
+      "family": "Text",
+      "font": "semibold",
+      "size": "body",
+      "letter_spacing": 0.05,
+      "color": "text",
+      "width": "grow"
+    },
+    "selector": {
+      "extends": "control",
+      "family": "Control",
+      "width": 250,
+      "height": 36
+    },
+    "checkbox": {
+      "extends": "control",
+      "family": "Control",
+      "width": 36,
+      "height": 36
+    },
+    "row": {
+      "fill": "backing",
+      "width": "grow",
+      "height": 48,
+      "padding": [
+        16,
+        0,
+        6,
+        0
+      ],
+      "gap": 22,
+      "align_y": "center",
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 40
+        }
+      ]
+    },
+    "button": {
+      "extends": "chip",
+      "font": "semibold",
+      "size": 20,
+      "letter_spacing": 0.09,
+      "color": "text",
+      "text_y": "center",
+      "transition": 0.12,
+      "width": 360,
+      "height": 56,
+      "padding": [
+        28,
+        0
+      ],
+      "hover": {
+        "fill": "highlight",
+        "stroke": "accent",
+        "color": "accent"
+      },
+      "focus": {
+        "extends": "hover",
+        "border": 2,
+        "move_x": 5,
+        "shadow": {
+          "color": "glow",
+          "blur": 9,
+          "x": 0,
+          "y": 0
+        }
+      },
+      "pressed": {
+        "scale": 0.97
+      },
+      "disabled": {
+        "fill": "backing",
+        "color": "text_dim"
+      },
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 48
+        }
+      ]
+    },
+    "tagline": {
+      "extends": "chip_label",
+      "size": 16,
+      "letter_spacing": 0.18
+    },
+    "line": {
+      "width": "grow",
+      "align_y": "center",
+      "gap": 12
+    },
+    "section": {
+      "extends": "chip_label",
+      "width": "grow",
+      "height": 27,
+      "text_y": "center",
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 22
+        }
+      ]
+    },
+    "card": {
+      "extends": "chip",
+      "direction": "column",
+      "width": 548,
+      "padding": [
+        28,
+        24
+      ],
+      "gap": 14,
+      "responsive": [
+        {
+          "max_height": 680,
+          "gap": 10,
+          "padding": [
+            24,
+            18
+          ]
+        }
+      ]
+    },
+    "icon": {
+      "fill": "accent",
+      "width": 38,
+      "height": 38
+    },
+    "slider_row": {
+      "direction": "column",
+      "width": "grow",
+      "gap": 4
+    },
+    "percentage": {
+      "extends": "counter",
+      "color": "accent",
+      "width": 78
+    },
+    "slider": {
+      "family": "Control",
+      "width": "grow",
+      "height": 24,
+      "track": "track",
+      "mark": "accent",
+      "knob": "text",
+      "hover": {
+        "knob": "focus_light",
+        "mark": "focus_light"
+      },
+      "focus": {
+        "extends": "hover",
+        "stroke": "accent",
+        "border": 2
+      }
+    },
+    "action": {
+      "extends": "control",
+      "width": "grow",
+      "height": 44,
+      "stroke": "rim",
+      "border": 1,
+      "chamfer": [
+        9,
+        0,
+        9,
+        0
+      ]
+    },
+    "primary": {
+      "extends": "action",
+      "fill": "accent",
+      "color": "backing",
+      "stroke": "accent",
+      "hover": {
+        "fill": "focus_light",
+        "color": "backing"
+      },
+      "focus": {
+        "extends": "hover",
+        "stroke": "text",
+        "border": 2
+      }
+    },
+    "danger": {
+      "extends": "action",
+      "color": "warning",
+      "stroke": "warning",
+      "hover": {
+        "fill": "warning_bg",
+        "color": "text"
+      }
+    },
+    "badge": {
+      "extends": "chip_label",
+      "fill": "backing",
+      "padding": [
+        12,
+        7
+      ],
+      "variants": {
+        "Disconnected": {
+          "color": "warning"
+        },
+        "Unavailable": {
+          "color": "text_dim"
+        }
+      }
+    },
+    "message": {
+      "extends": "hint",
+      "width": "grow",
+      "wrap": "words",
+      "variants": {
+        "warning": {
+          "color": "warning"
+        }
+      }
+    },
+    "banner": {
+      "extends": "message",
+      "fill": "warning_bg",
+      "color": "warning",
+      "padding": [
+        12,
+        8
+      ],
+      "variants": {
+        "success": {
+          "fill": "backing",
+          "color": "text"
+        }
+      }
+    },
+    "roster": {
+      "width": "grow",
+      "height": 158,
+      "direction": "column",
+      "gap": 6,
+      "track": "track",
+      "knob": "rim",
+      "mark": "accent",
+      "bar": 5,
+      "responsive": [
+        {
+          "max_height": 680,
+          "height": 104
+        }
+      ]
+    },
+    "peer": {
+      "extends": "line",
+      "height": 46,
+      "padding": [
+        8,
+        0,
+        12,
+        0
+      ],
+      "fill": "backing"
+    },
+    "hud_panel": {
+      "extends": "chip",
+      "direction": "column",
+      "width": 348,
+      "padding": [
+        20,
+        14
+      ],
+      "gap": 9,
+      "fill": "glass",
+      "fill2": "backing",
+      "blur": 6,
+      "program": "Ui_Frosted_Glass",
+      "program_values": [
+        0.15,
+        0.06,
+        0.3,
+        2
+      ]
+    },
+    "hud_label": {
+      "extends": "chip_label",
+      "width": 74
+    },
+    "hud_value": {
+      "extends": "counter",
+      "width": 54,
+      "variants": {
+        "low": {
+          "color": "warning"
+        }
+      }
+    },
+    "energy": {
+      "extends": "tally",
+      "fill": "text_dim",
+      "variants": {
+        "low": {
+          "fill": "warning"
+        }
+      }
+    },
+    "hud_message": {
+      "extends": "chip_value",
+      "wrap": "words",
+      "width": "grow"
+    }
+  },
+  "animations": {},
+  "nodes": []
+}

@@ -457,4 +457,19 @@ author_requests_target_the_open_world_at_one_revision_in_one_undo_step :: proc(t
     request.edits[1].text="{}"
     testing.expect(t,apply(s,&request)!="")
     testing.expect_value(t,len(core.world_table_of(w,core.Id).entities),before)
+    // A prefab the open scene places changes by its file: its instances follow in the same step.
+    box:=api.Author_Apply{kind="scene",verb="patch",expected=author_revision(s),edits={{asset="level.scene",text=`{"entities":[{"name":"Box","prefab":"crate.prefab"}]}`}}}
+    if !testing.expect_value(t,apply(s,&box),"") {return}
+    steps=len(f.edits.steps)
+    lid:=api.Author_Apply{kind="scene",verb="patch",expected=author_revision(s),edits={{asset="crate.prefab",text=`{"root":"Crate/Lid","entities":[{"position":[0,3,0]}]}`}}}
+    if !testing.expect_value(t,apply(s,&lid),"") {return}
+    lid_height :: proc(w:core.World_Ref) -> f32 {
+        e:=core.entity_named(core.read(core.world_table_of(w,core.Name)),"Lid")
+        local,_:=core.get(core.world_table_of(w,core.Transform),e)
+        return local.position.y
+    }
+    testing.expect_value(t,lid_height(w),3)
+    testing.expect_value(t,len(f.edits.steps),steps+1)
+    testing.expect(t,history.undo(&f.edits,w,&f.selection))
+    testing.expect_value(t,lid_height(w),0)
 }

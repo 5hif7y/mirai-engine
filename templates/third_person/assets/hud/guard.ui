@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "9b0c5e71d24f4a86b7e13f58a2c6d904",
+  "use": ["menu/theme.ui"],
+  "nodes": [
+    {"name": "bar", "kind": "Progress", "style": "energy", "width": 110, "height": 12,
+     "bind_visible": "@ability.health > 0 && @ability.health < @ability.max.health",
+     "bind_value": "@ability.health / @ability.max.health"}
+  ]
+}

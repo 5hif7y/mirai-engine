@@ -8,7 +8,9 @@
 - **`empty`**: one component, one step, one action, a plugin and a Surface shader.
 - **`game`**: playable, with a physics character, a wall that breaks, UI, audio, saves and
   networking ([README](../../../../templates/game/README.md)).
-- Both carry `AGENTS.md`, `.mcp.json` and the hook for
+- **`third_person`**: a small level from start to star, with a robot, guards, platforms, checkpoints
+  and saves ([README](../../../../templates/third_person/README.md)).
+- All carry `AGENTS.md`, `.mcp.json` and the hook for
   [external agents](../../mirai-editor/references/ai-tasks.md#agents-outside-the-editor).
 
 ## Demo

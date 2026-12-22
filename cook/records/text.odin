@@ -313,6 +313,23 @@ ref_write :: proc(out:^serial.Writer,ref:Ref) {
     serial.write_u8(out,'}')
 }
 
+// How values name an asset and a row, as a scene does. The rows of the table that changes are those it
+// has now.
+context_assets :: proc(c:^Context) -> serial.Text_Assets {
+    if c.registry==nil {return {}}
+    return {user=c,resolve=proc(user:rawptr,name,kinds:string) -> (id:base.Asset_Id,problem:string) {
+        return asset.registry_resolve((^Context)(user).registry,name,kinds)
+    },row=proc(user:rawptr,name:string) -> (table:base.Asset_Id,row:u64,problem:string) {
+        c:=(^Context)(user)
+        if cut:=strings.last_index_byte(name,'/');cut>0 && c.edit!=nil {
+            if file,found:=asset.registry_find(c.registry,c.edit.id);found && path_bare(file.path)==path_bare(name[:cut]) {
+                if at:=row_find(c.edit,name[cut+1:]);at>=0 {return c.edit.id,c.edit.ids[at],""}
+            }
+        }
+        return asset.registry_row_resolve(c.registry,name)
+    }}
+}
+
 asset_parse :: proc(c:^Context,text:string) -> (id:base.Asset_Id,message:string) {
     text:=strings.trim_space(text)
     if parsed,is_id:=serial.text_parse_asset_id(text);is_id {return parsed,""}
@@ -652,6 +669,7 @@ value_put :: proc(c:^Context,r:^serial.Text_Reader,row:[]u8,key:string) -> (mess
     }
     rewritten:serial.Text_Reader
     serial.text_reader_init(&rewritten,string(serial.writer_bytes(&out)),context.temp_allocator)
+    rewritten.assets=context_assets(c)
     if !serial.text_read(&rewritten,s,target.type,part,target.text) || !serial.text_end(&rewritten) {
         return serial.text_error_message(&rewritten,fmt.tprintf("values.%s",key),context.temp_allocator)
     }

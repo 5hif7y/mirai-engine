@@ -80,6 +80,16 @@ scene_open :: proc(p:^Project,f:^Scene_File,path:string,exists:bool) -> (problem
         if error!=.None {
             return fmt.tprintf("asset %s is not a scene that loads (%v); mirai asset verify says what its file has",path,error)
         }
+        // Its instances follow their prefabs, as when the editor opens it and the game loads it.
+        files:asset.Registry_Prefabs
+        asset.registry_prefabs_init(&files,p.assets.registry,context.temp_allocator)
+        defer asset.registry_prefabs_destroy(&files)
+        resolver:asset.Prefab_Resolver
+        asset.resolver_init(&resolver,p.assets.types,asset.registry_prefab_files(&files),context.temp_allocator)
+        defer asset.resolver_destroy(&resolver)
+        if _,error=asset.scene_resolve(&resolver,&f.scene);error!=.None {
+            return fmt.tprintf("%s: the prefabs it places could not be read (%v)",path,error)
+        }
         for t,i in f.info.tables {
             v:=&f.ws.tables[i]
             if !v.default_unavailable {continue}
@@ -248,8 +258,16 @@ scene_component_apply :: proc(f:^Scene_File,reading:^ui.Reading,id:base.Entity_I
         }
     }
     if has && slice.equal(bytes,current) {return false,true}
+    // Of an instance, what the document changes and no more: the rest goes on following the prefab.
+    changes:=make([dynamic]string,context.temp_allocator)
+    if has && asset.scene_entity_instance(&f.scene,id)!=0 {
+        leaves:=make([dynamic]asset.Value_Leaf,context.temp_allocator)
+        asset.value_leaves(&f.ws.schema,v.type,&leaves)
+        asset.overrides_mark(leaves[:],bytes,current,&changes)
+    }
     if !scene_value_set(f,t,v,id,bytes) {ui.reading_brokef(reading,"%s could not be written",path);return}
-    scene_overrides(f,id,base.name_hash(t.name),.Field if has else .Added)
+    if !has {scene_overrides(f,id,base.name_hash(t.name),.Added)}
+    for change in changes {scene_overrides(f,id,base.name_hash(t.name),.Field,change)}
     return true,true
 }
 

@@ -28,8 +28,8 @@ Add `Swim` to the character prefab beside `Walk`. It starts from `locomotion.SWI
 `^core.Table(phys.Character_State,.Read)` of the character: `submersion` (0 to 1 of the body
 under the surface), `head_depth` (m of the top of the head under the surface, negative above it),
 `depth` (m of fluid over the feet), `fluid` (flags `In_Fluid`, `Underwater`) and
-`fluid_velocity`. Ending a run when it falls in:
-[the rules of a game](../third-person/rules-test.md#the-rules).
+`fluid_velocity`. It floats, so a zone or a height under the surface never catches it: a run that
+ends in the water tests `submersion>0.2`.
 
 ## The surface at a point
 

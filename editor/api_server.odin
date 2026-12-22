@@ -294,7 +294,7 @@ api_registrations :: proc(s:^Session,st:^Api_State) {
     st.count,st.refused,st.refusal,st.commands,st.library_generation=0,0,"",{},s.library_generation
     api_schema_free(st)
     api_schema_build(s,st)
-    st.server.assets={s,asset_text_resolve}
+    st.server.assets={s,asset_text_resolve,row_text_resolve}
     st.server.transaction,st.server.user=api_server_transaction,s
     st.server.plugin_card=api_plugin_card
     st.server.search_project=describe_search

@@ -380,12 +380,20 @@ authoritative_components_replay_at_their_ticks_with_real_physics :: proc(t:^test
     defer session_destroy(&s)
     shared.session=&s
     r:=net_test_replica(&s,core.world_ref(&world,&info),e,.Predicted,.Server)
+    first,third:=new(Net_Test_World),new(Net_Test_World)
+    defer free(first)
+    defer free(third)
+    for w in ([]^Net_Test_World{first,third}) {
+        testing.expect(t,core.world_init(&info,.World,w,context.allocator))
+    }
+    defer core.world_destroy(&info,.World,first)
+    defer core.world_destroy(&info,.World,third)
     for tick in 1..<6 {
         world.time.tick=u64(tick)
+        if tick==2 {testing.expect(t,core.world_copy(&info,first,&world))}
+        if tick==4 {testing.expect(t,core.world_copy(&info,third,&world))}
         net_test_fixed(&world,&shared,nil,&app)
     }
-    first:=cast(^Net_Test_World)s.client.frames[2].world
-    third:=cast(^Net_Test_World)s.client.frames[4].world
     expected:Net_Test_World
     core.world_init(&info,.World,&expected,context.allocator)
     core.world_copy(&info,&expected,first)

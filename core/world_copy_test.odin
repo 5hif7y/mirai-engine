@@ -759,3 +759,36 @@ rollback_hash_walks_nested_columns_and_tracks_the_id_sequence :: proc(t:^testing
     _=id_next(&w.entities)
     testing.expect(t,world_state_hash(&w,test_world_info(&w))!=hash)
 }
+
+@(test)
+prediction_reservations_fail_cleanly_and_a_failed_delta_can_be_retried :: proc(t:^testing.T) {
+    w,stage:Roll_World
+    info:=test_worlds(t,[]^Roll_World{&w,&stage})
+    if info==nil {return}
+    for i in 0..<STAMP_PAGE {add(&w.values,create(&w.entities),Roll_Value{n=u32(i)})}
+    test_world_settle(&w)
+    ref:=test_world_ref(&w)
+    original:=world_state_hash(&w,info)
+    succeeded:=false
+    for budget in 0..<80 {
+        a:=Copy_Allocation{owner=context.allocator,remaining=budget}
+        h:Prediction_History
+        if !prediction_init(&h,info,2,{copy_allocator,&a}) {continue}
+        defer prediction_destroy(&h)
+        if !prediction_save(&h,0,ref) || !prediction_save(&h,1,ref) {continue}
+        edit_at(&w.values,13).n=500
+        test_world_settle(&w)
+        a.remaining=0
+        testing.expect(t,!prediction_save(&h,1,ref))
+        testing.expect(t,!prediction_restore(&h,1,ref,&stage))
+        a.remaining=20
+        testing.expect(t,prediction_save(&h,1,ref))
+        testing.expect(t,prediction_restore(&h,0,ref,&stage))
+        testing.expect_value(t,world_state_hash(&w,info),original)
+        testing.expect(t,prediction_restore(&h,1,ref,&stage))
+        testing.expect_value(t,w.values.values[13].n,u32(500))
+        succeeded=true
+        break
+    }
+    testing.expect(t,succeeded)
+}

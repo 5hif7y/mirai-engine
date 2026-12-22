@@ -11,13 +11,13 @@ import "core:slice"
 @(private="file")
 table_of :: #force_inline proc "contextless" (data:rawptr,t:^Table_Info) -> ^Raw_Table {return cast(^Raw_Table)(uintptr(data)+t.offset)}
 
-@(private="file")
+@(private)
 storage_of :: #force_inline proc "contextless" (data:rawptr,s:^Storage_Info) -> rawptr {return rawptr(uintptr(data)+s.offset)}
 
 @(private="file")
 entities_of :: #force_inline proc "contextless" (info:^World_Info,world:rawptr) -> ^Entities {return cast(^Entities)(uintptr(world)+info.entities)}
 
-@(private="file")
+@(private)
 ids_of :: #force_inline proc "contextless" (info:^World_Info,world:rawptr,id:int) -> ^Table(Id) {
     return cast(^Table(Id))table_of(world,&info.tables[id])
 }
@@ -27,13 +27,13 @@ revisions_of :: #force_inline proc "contextless" (info:^World_Info,world:rawptr)
     return world_revisions(world_ref(world,info))
 }
 
-@(private="file")
+@(private)
 storage_free :: proc(s:^Storage_Info,value:rawptr) {
     if s.procs.free!=nil {s.procs.free(value)} else {value_free(value,s.info)}
 }
 
 // kept: into the copy a history keeps.
-@(private="file")
+@(private)
 storage_copy :: proc(s:^Storage_Info,dst,src:rawptr,kept:bool) -> bool {
     copy:=kept && s.procs.copy_kept!=nil?s.procs.copy_kept:s.procs.copy
     switch {
@@ -152,7 +152,7 @@ copy_marked :: proc(info:^World_Info,dst,src:rawptr,marks:[]Copy_Mark) -> bool {
 
 // Whether a World still has a table, or a storage, as the copy a mark is of
 // took it: nothing of it is to bring back from that copy.
-@(private="file")
+@(private)
 table_kept :: #force_inline proc "contextless" (t:^Raw_Table,mark:Copy_Mark) -> bool {
     return mark.valid && mark.version==t.version && mark.layout==t.layout && len(t.pending)==0
 }
@@ -182,36 +182,99 @@ world_restore :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark) -
         world_swap(info,dst,stage)
         return true,false
     }
-    to,from,held:=entities_of(info,dst),entities_of(info,src),entities_of(info,stage)
+    return restore_marked(info,dst,src,stage,marks,nil)
+}
+
+// A prediction belongs to its original live world. Other histories retain
+// their own marks. A successful restore advances equal marks in this ring.
+prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr) -> bool {
+    if h==nil || uint(index)>=uint(len(h.frames)) || w.info!=h.info ||
+       w.place!=.World || w.data!=h.source || stage==nil || stage==w.data {return false}
+    p:=&h.frames[index]
+    if !p.valid {return false}
+    if ok,_:=restore_marked(w.info,w.data,nil,stage,p.marks,p);!ok {return false}
+    for &other in h.frames {
+        if &other!=p {copy_marks_follow(w,p.marks,other.marks)}
+    }
+    copy_marks_follow(w,p.marks,p.marks)
+    return true
+}
+
+@(private="file")
+restore_table :: #force_inline proc(src:rawptr,t:^Table_Info,at:int,p:^Prediction) -> (
+    table:^Raw_Table,patch:^Prediction_Patch,
+) {
+    if p==nil {return table_of(src,t),nil}
+    if len(p.patches)>0 {
+        delta:=&p.patches[at]
+        if delta.base!=nil {return &delta.base.table,delta}
+    }
+    return &p.tables[at],nil
+}
+
+@(private="file")
+restore_storage :: #force_inline proc(src:rawptr,s:^Storage_Info,k:int,p:^Prediction) -> rawptr {
+    if p!=nil {return p.storages[k]}
+    return storage_of(src,s)
+}
+
+@(private="file")
+restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p:^Prediction) -> (ok,mixed:bool) {
+    to,held:=entities_of(info,dst),entities_of(info,stage)
     context.allocator=held.generation.allocator
     found:=settles(info)
-    synced:=found.id>=0 && ids_synced(from,ids_of(info,src,found.id))
-    if !entities_copy(held,from) {return false,true}
+    synced,keep_ids,rebuild_ids:=false,false,false
+    if p==nil {
+        from:=entities_of(info,src)
+        synced=found.id>=0 && ids_synced(from,ids_of(info,src,found.id))
+        if !entities_copy(held,from) {return false,true}
+    } else {
+        synced=p.synced
+        if !prediction_entities(held,&p.entities,p.indexed) {return false,true}
+        if !p.indexed {
+            ids:=ids_of(info,dst,found.id)
+            keep_ids=table_kept(raw(ids),marks[found.id]) && ids_synced(to,ids)
+            rebuild_ids= !keep_ids
+        }
+    }
     revisions,staged:=revisions_of(info,dst),revisions_of(info,stage)
     first:=len(info.tables)
     for &t,at in info.tables {
+        if t.place!=.World {continue}
         live:=table_of(dst,&t)
-        if t.place!=.World || table_kept(live,marks[at]) || t.flat && restore_since(live,table_of(src,&t),marks[at])>=0 {continue}
-        if !raw_copy(table_of(stage,&t),table_of(src,&t),t.info,t.flat) {return false,true}
+        from,patch:=restore_table(src,&t,at,p)
+        if !rebuild_ids || at!=found.id {
+            if table_kept(live,marks[at]) || t.flat && restore_since(live,from,marks[at])>=0 {continue}
+        }
+        prepared:=table_of(stage,&t)
+        if !raw_copy(prepared,from,t.info,t.flat) {return false,true}
+        if patch!=nil {prediction_apply(prepared,t.info.size,patch)}
     }
+    if rebuild_ids && !ids_rebuild(held,ids_of(info,stage,found.id)) {return false,true}
     for &s,k in info.storages {
         if s.place!=.World || s.local || storage_kept(revisions,k,marks[first+k]) || s.flat && s.procs=={} {continue}
-        if !storage_copy(&s,storage_of(stage,&s),storage_of(src,&s),false) {return false,true}
+        if !storage_copy(&s,storage_of(stage,&s),restore_storage(src,&s,k,p),false) {return false,true}
+    }
+    if keep_ids {
+        next:=held.ids.next
+        to.ids,held.ids=held.ids,to.ids
+        held.ids.next=next
     }
     slice.ptr_swap_non_overlapping(to,held,size_of(Entities))
     for &t,at in info.tables {
         if t.place!=.World {continue}
-        live,from:=table_of(dst,&t),table_of(src,&t)
+        live:=table_of(dst,&t)
+        from,patch:=restore_table(src,&t,at,p)
         if table_kept(live,marks[at]) {
             table_waits(live,false)
         } else if since:=restore_since(live,from,marks[at]);t.flat && since>=0 {
-            raw_restore(live,from,t.info.size,since)
+            raw_restore(live,from,t.info.size,since,patch)
         } else {raw_swap(live,table_of(stage,&t))}
     }
     for &s,k in info.storages {
         if s.place!=.World || s.local || storage_kept(revisions,k,marks[first+k]) {continue}
         x,y:=storage_of(dst,&s),storage_of(stage,&s)
-        if s.flat && s.procs=={} {mem.copy(x,storage_of(src,&s),s.info.size)} else if s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
+        if s.flat && s.procs=={} {mem.copy(x,restore_storage(src,&s,k,p),s.info.size)} else if s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
         revisions[k]=max(revisions[k],staged[k])+1
         staged[k]=revisions[k]
     }

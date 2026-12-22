@@ -423,7 +423,7 @@ client_world :: proc(s:^Net_Session,w:core.World_Ref,root:scene.Scene_Root) {
     clear(&c.sections)
     c.sections_seen={}
     history_reset(s)
-    for &frame in c.frames {frame.whole=true}
+    core.prediction_reset(&c.predictions)
     world_strip(w)
     if c.asked && root.scene==c.scene {
         c.asked,c.accept_current=false,true

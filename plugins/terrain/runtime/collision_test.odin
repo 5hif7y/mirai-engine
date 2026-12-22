@@ -979,3 +979,39 @@ a_corrected_volume_interior_changes_the_piece_fingerprint :: proc(t:^testing.T) 
         content,edit=entry.content,entry.edits[0]
     }
 }
+
+@(test)
+terrain_reloaded_in_play_can_replace_a_synchronous_editor_load :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain-reload")
+    id:=base.Asset_Id{911,912}
+    cover_source(t,root,17,8,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=64})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    edit,play:Terrain_Test_World
+    if !terrain_test_world_init(t,&edit) {return}
+    defer terrain_test_world_free(&edit)
+    if !terrain_test_world_init(t,&play) {return}
+    defer terrain_test_world_free(&play)
+    editor,game:Terrain_Resident
+    defer terrain_resident_free(&editor)
+    defer terrain_resident_free(&game)
+    cover_owner(&edit,id)
+    terrain_test_update(&edit,&editor,&app)
+    test_world_copy(&play.w,&edit.w)
+    terrain_test_tick(&play,&game,&app,{playing=true})
+    generation:=host.content_generation(&app)
+    testing.expect(t,!host.content_reloaded_after(&app,generation))
+    cover_source(t,root,33,8,id,cover_height)
+    if !testing.expect(t,host.assets_refresh(&assets,{"source.terrain"})) {return}
+    terrain_test_tick(&play,&game,&app,{playing=true,tick=1})
+    testing.expect(t,host.content_reloaded_after(&app,generation),"pending replacement")
+    host.app_content_adopt(&app)
+    terrain_test_tick(&play,&game,&app,{playing=true,tick=2})
+    testing.expect_value(t,play.data.entries[0].source.samples.x,u32(33))
+    testing.expect_value(t,edit.data.entries[0].source.samples.x,u32(17))
+    testing.expect(t,host.content_reloaded_after(&app,generation),"adopted replacement")
+    testing.expect(t,!host.content_reloaded_after(&app,host.content_generation(&app)))
+}

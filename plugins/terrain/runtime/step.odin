@@ -1264,6 +1264,8 @@ terrain_update :: proc(
             load:^Source_Load
             if time.playing {
                 load=data_load_begin(resident,app,entry.id)
+                // Play may have inherited its first version from a synchronous editor read.
+                if load!=nil && load.ticket.link!=nil {load.ticket.replaces=true}
                 if load==nil || !host.content_available(app,&load.ticket) {data.registry=~app.assets.registry.revision;continue}
             }
             data_reload(data,&entry,app.assets,problems,terrains,load)

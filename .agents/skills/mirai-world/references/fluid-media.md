@@ -86,7 +86,7 @@ mode (`Mechanical`, 0.75 Hz, settles in 27 s), the other as a sheet of shallow w
 whose crest runs across and climbs the wall where the first mode only tilts. A beaker of water 16 cm
 across beside them moves as a volume of fluid (`Vof`, 16 cells across: 0.8 to 17 ms a step on 4
 cores in release, calm to splashing;
-[costs](../../mirai-physics/references/physics.md#liquids-in-vessels), tiers):
+[costs](../../mirai-physics/references/physics.md#liquids-in-vessels), [tiers](fluid-tiers.md)):
 deep, where shallow water would ring too fast.
 
 Between the two tables, a **cart on ice** (3 kg, `Rigid_Body`, on a track without friction and

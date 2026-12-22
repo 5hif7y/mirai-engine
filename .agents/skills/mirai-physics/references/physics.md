@@ -383,7 +383,7 @@ Stepped as SOLA-VOF (IV.A):
 
 - `Cpu` (default): world state, the same bits on every machine.
 - `Gpu_View`: the water plugin steps a float copy on the GPU in the Geometry stage of each frame
-  (the water plugin's VOF pass) from the drives of the steps since the last frame
+  (`water/runtime/vof.odin`, `water_vof.slang`) from the drives of the steps since the last frame
   (`Vof_View`: push, gravity, dt, the pour planned on the CPU by `vof_pour_plan`), and draws from
   the sheet it writes. Outside the state: no hash, no rollback. Each substep is planned on the GPU
   (an atomic max of the fastest face and highest row, a one-thread Plan, indirect dispatches), at

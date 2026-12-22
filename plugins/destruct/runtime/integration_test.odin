@@ -1324,3 +1324,24 @@ replay_without_hull_room_keeps_the_previous_breakable :: proc(t:^testing.T) {
     replay:=b.events.replayed.items[0]
     testing.expect(t,!replay.done && !replay.failed && destruct_test_handle(b,dst)==handle)
 }
+
+@(test)
+prepared_geometry_follows_only_its_files :: proc(t:^testing.T) {
+    f:=new(Destruct_Test);defer free(f)
+    folder:=base.test_folder(t,"cut-reload")
+    if !destruct_test_init(t,f,folder) {return}
+    defer destruct_test_destroy(f)
+    e:=destruct_test_entity(f,authored(),core.Transform{{0,2,0},1,{1,1,1}})
+    destruct_test_step(f);destruct_test_step(f)
+    old:=entry_find(&f.cache,e).prepared
+    gen:=host.content_generation(&f.app)
+    f.assets.registry.revision+=1
+    f.physics.epoch+=1
+    destruct_test_step(f)
+    testing.expect(t,entry_find(&f.cache,e).prepared==old && len(f.cache.cuts)==1)
+    testing.expect(t,!host.content_reloaded_after(&f.app,gen))
+    testing.expect(t,fracture_test_save(folder,false,4,false))
+    testing.expect(t,host.assets_refresh(&f.assets,{"source.fracture"}))
+    destruct_test_step(f);destruct_test_step(f)
+    testing.expect(t,entry_find(&f.cache,e).prepared!=old && host.content_reloaded_after(&f.app,gen))
+}

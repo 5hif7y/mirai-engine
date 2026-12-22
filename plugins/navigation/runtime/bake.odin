@@ -323,35 +323,16 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
 }
 
 @(private)
-Bake_File :: struct {
-    id:base.Asset_Id,
-    ticket:host.Content_Job,
-    source:host.Assets_Source,
-    asset:asset.Asset,
-    open:bool,
-}
+Bake_File :: struct {using input:host.Content_File,asset:asset.Asset,open:bool}
 
 @(private)
 bake_file :: proc(b:^Navigation_Builds,id:base.Asset_Id,app:^host.App) -> ^Bake_File {
-    for file in b.files {
-        if file.id!=id {continue}
-        if !host.content_available(app,&file.ticket) {return nil}
-        return file
+    open :: proc(f:^Bake_File,worker:int) {
+        defer host.assets_source_free(&f.file)
+        f.open=host.assets_source_open(&f.file,&f.asset)==.None
     }
-    file,error:=new(Bake_File)
-    if error!=nil {return nil}
-    if append(&b.files,file)!=1 {free(file);return nil}
-    file.id=id
-    found:bool
-    file.source,found=host.assets_source(app.assets,id,app.assets.allocator)
-    if found {
-        open :: proc(f:^Bake_File,worker:int) {
-            defer host.assets_source_free(&f.source)
-            f.open=host.assets_source_open(&f.source,&f.asset)==.None
-        }
-        if host.content_submit(app,&file.ticket,open,file) {return nil}
-    }
-    return file
+    f:=host.content_file(app,&b.files,id,NAVMESH_KIND,open)
+    return f!=nil && host.content_available(app,&f.ticket)?f:nil
 }
 
 // With only, restore just the paged tiles and zones of those keys.
@@ -361,7 +342,8 @@ bake_load :: proc(n:^Navigation,b:^Navigation_Builds,id:base.Asset_Id,app:^host.
     if id=={} || app.assets==nil {return}
     started:=time.tick_now()
     file:=bake_file(b,id,app)
-    if file==nil || !file.open {
+    if file==nil {return}
+    if !file.open {
         core.report(problems,core.NONE,"navigation.bake","The .navmesh of the scene cannot be read: the meshes are built from the collision; bake it again with nav.bake")
         return
     }

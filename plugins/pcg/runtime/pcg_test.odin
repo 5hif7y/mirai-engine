@@ -1,5 +1,6 @@
 package pcg
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -602,6 +603,7 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     host.app_content_adopt(&app)
     pcg_load(&f.data,core.read(&f.graphs),&app,&library,&f.problems)
     if !testing.expect(t,len(f.data.entries)==1 && f.data.entries[0].issue.kind==.None,"the source is read from its file") {return}
+    testing.expect_value(t,f.data.entries[0].source.allocator.procedure,runtime.heap_allocator().procedure)
     test_step(&f)
     test_step(&f)
     placed,_,ok:=pcg_cell(&f.generated,graph,{0,0})
@@ -1100,5 +1102,23 @@ a_corrected_dig_moves_the_trees_before_foliage_builds_their_colliders :: proc(t:
             testing.expect_value(t,cell.content,content)
             testing.expect_value(t,f.generated.stats.builds,builds)
         }
+    }
+}
+
+@(test)
+a_failed_rebind_preserves_every_cell_and_its_owner :: proc(t:^testing.T) {
+    g:Pcg_Generated
+    defer pcg_generated_free(&g)
+    append(&g.graphs,Generated_Graph{entity=7})
+    g.graphs[0].cells=make([dynamic]Generated_Cell,mem.nil_allocator())
+    s:=Pcg_Selection{epoch=1}
+    defer pcg_selection_free(&s)
+    append(&s.graphs,Graph_Selection{state={entity=8},count=2})
+    append(&s.cells,Cell_Selection{},Cell_Selection{})
+    pcg_bind(&g,core.ref(&s),mem.nil_allocator())
+    testing.expect(t,len(g.graphs)==1 && g.graphs[0].entity==7 && g.epoch==0)
+    for k in 0..<16 {
+        b:=Build{}
+        testing.expect(t,build_key(u64(k),&b)&1==1,"zero is reserved for cells without a shared result")
     }
 }

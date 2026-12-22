@@ -68,8 +68,23 @@ pcg_bind :: proc(g:^Pcg_Generated,selection:core.Ref(Pcg_Selection),allocator:ru
     s:=selection.ptr
     if g==nil || s==nil || g.epoch==s.epoch {return}
     context.allocator=allocator
-    for &graph in g.graphs[min(len(g.graphs),len(s.graphs)):] {graph_cells_free(&graph)}
-    if resize(&g.graphs,len(s.graphs))!=nil {return}
+    // Grow before replacing any view. A failed reserve leaves the old
+    // selection readable and its epoch retries next time.
+    for c in s.cells {
+        if c.result==nil || g.cache[c.content]!=nil {continue}
+        if _,err:=map_insert(&g.cache,c.content,c.result);err!=nil {return}
+        intrinsics.atomic_add(&c.result.holders,1)
+    }
+    old:=len(g.graphs)
+    if resize(&g.graphs,max(old,len(s.graphs)))!=nil {return}
+    for row,i in s.graphs {
+        if reserve(&g.graphs[i].cells,row.count)==nil {continue}
+        for &graph in g.graphs[old:] {delete(graph.cells)}
+        base.truncate(&g.graphs,old)
+        return
+    }
+    for &graph in g.graphs[len(s.graphs):] {graph_cells_free(&graph)}
+    base.truncate(&g.graphs,len(s.graphs))
     at:=0
     for &graph,i in g.graphs {
         graph.state=s.graphs[i].state
@@ -77,12 +92,7 @@ pcg_bind :: proc(g:^Pcg_Generated,selection:core.Ref(Pcg_Selection),allocator:ru
         for &cell in graph.cells {
             c:=s.cells[at];at+=1
             cell.state=c.state
-            if c.result!=nil && g.cache[c.content]!=c.result {
-                release(g.cache[c.content])
-                intrinsics.atomic_add(&c.result.holders,1)
-                g.cache[c.content]=c.result
-            }
-            cell_bind(&cell,c.content,c.result)
+            cell_bind(&cell,c.content,g.cache[c.content])
         }
     }
     g.epoch=s.epoch
@@ -115,5 +125,5 @@ build_key :: proc(key:u64,b:^Build) -> u64 {
     t:=b.input.ground
     h:=base.hash_mix(base.hash_mix(key,b.suppressed),transmute(u64)b.input.coord)
     h=base.hash_mix(h,u64(t.samples)<<32|u64(transmute(u32)t.cell_size))
-    return mix(mix(mix(mix(mix(base.hash_mix(h,u64(t.absent)),t.heights),t.weights),t.layers),t.kept),t.keys)
+    return mix(mix(mix(mix(mix(base.hash_mix(h,u64(t.absent)),t.heights),t.weights),t.layers),t.kept),t.keys)|1
 }

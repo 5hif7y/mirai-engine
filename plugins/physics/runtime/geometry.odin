@@ -13,7 +13,6 @@ import volume "mirai:engine/volume"
 import sim "plugins:physics/runtime/sim"
 import "mirai:std/base"
 import "mirai:std/geom"
-import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 collision_edge_active :: proc "contextless" (normal,a,b,opposite:[3]f32) -> bool {
@@ -88,14 +87,9 @@ collider_round_fits :: proc "contextless" (collider:Collider,scale:[3]f32) -> bo
 // the collision a mesh file gives each kind of collider (Hull or Mesh, and
 // the convex pieces of an Auto one that moves), read once, and the trees of
 // Mesh colliders at each scale. The libraries whose owned bodies collide as
-// meshes (foliage) ask it too (owned_hulls). A file is read and its
-// trees are built in jobs (a tick reads no file and builds no tree of a
-// mesh): the bodies that wait for them are made in a later tick. A generated
-// mesh is copied in the tick that asks, as it may change or go meanwhile; a
-// primitive is made then. A mesh that is only collision
-// (host.assets_collision_generate) collides in the tick its maker names it,
-// whatever the threads: with the tree its maker built ahead
-// (collider_tree_give), or one built in that tick.
+// meshes (foliage) ask it too (owned_hulls). Files and their trees are
+// prepared in jobs. Generated geometry and primitives are available
+// immediately, with a supplied tree when their maker built one.
 // Plain shared data: no world holds it, so a rollback or a copy reads the
 // same results through the content generation recorded for the tick.
 @(storage,life="host",shared,replay_driver="cache")
@@ -119,8 +113,6 @@ Collider_Mesh :: struct {
     size,time:i64, // of the file of the mesh when it was read
     generated:bool,
     from:^Mesh_File, // of a mesh file: what its job builds from
-    copy:geom.Mesh_Buffer, // of a generated mesh: what its job builds from, and frees
-    disabled:[]u8,         // and its disabled edges
     load:host.Content_Job,
     built:sim.Mesh,
     allocator:mem.Allocator,
@@ -185,8 +177,6 @@ collider_meshes_free :: proc(meshes:^Collider_Meshes) {
 collider_mesh_free :: proc(entry:^Collider_Mesh) {
     host.content_cancel(&entry.load)
     sim.mesh_release(&entry.built,entry.allocator)
-    geom.mesh_buffer_destroy(&entry.copy)
-    delete(entry.disabled,runtime.heap_allocator())
     free(entry,runtime.heap_allocator())
 }
 
@@ -205,9 +195,9 @@ mesh_file_free :: proc(file:^Mesh_File) {
 // primitive or an id the registry does not have.
 @(private)
 mesh_file_version :: proc(app:^host.App,mesh:base.Asset_Id) -> (size,time:i64,ok:bool) {
-    if app==nil || app.assets==nil || mesh=={} || host.assets_mesh_generated(app.assets,mesh) {return}
-    file:=asset.registry_find(&app.assets.registry,mesh) or_return
-    return file.size,file.time,true
+    if app==nil {return}
+    stamp:=host.file_stamp(app.assets,mesh)
+    return stamp.size,stamp.time,stamp.found
 }
 
 // While the local clock is stopped for the opening view, let collision files
@@ -278,18 +268,11 @@ mesh_file_of :: proc(meshes:^Collider_Meshes,app:^host.App,mesh:base.Asset_Id,ki
             return
         }
     }
-    source,found:=host.assets_source(app.assets,mesh,runtime.heap_allocator())
-    if !found {
-        delete(made.cache,runtime.heap_allocator())
-        free(made,runtime.heap_allocator())
-        return
-    }
-    made.source=source
     if _,error=map_insert(&meshes.files,key,made);error!=nil {
         mesh_file_free(made)
         return
     }
-    if !host.content_submit(app,&made.load,mesh_file_read,made) {
+    if !host.content_submit(app,&made.load,mesh_file_read,made,inputs={{mesh,&made.source}}) {
         delete_key(&meshes.files,key)
         mesh_file_free(made)
         return
@@ -427,11 +410,11 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
         }
     }
     key:=Collider_Mesh_Key{mesh,mesh=={}?shape:host.Shape.None,scale}
-    // Its maker chose the tick it collides in: no job decides it.
-    immediate:=generated && (jobs.worker_count(&s.app.jobs)==0 || host.assets_mesh_collision_only(s.app.assets,mesh))
+    replaced:=false
     if known,found:=meshes.entries[key];found {
         if !host.content_available(s.app,&known.load) {return nil,true}
         if known.size==size && known.time==time {return known.built.triangles!=nil?&known.built:nil,false}
+        replaced=true
         collider_mesh_free(known)
         delete_key(&meshes.entries,key)
     }
@@ -445,31 +428,18 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
     building:=host.load_phase_begin(s.app,.Collision,host.LOAD_NO_ZONE)
     defer host.load_phase_end(s.app,building,1)
     meshes.built+=1
-    if file!=nil || generated {
-        heap:=runtime.heap_allocator()
-        entry.allocator=heap
-        if generated {
-            geom.mesh_buffer_init(&entry.copy,heap)
-            _,found:=host.assets_collision(s.app.assets,mesh,shape,.Mesh,&entry.copy)
-            disabled:=host.assets_mesh_disabled_edges(s.app.assets,mesh)
-            cloned:runtime.Allocator_Error
-            if len(disabled)>0 {entry.disabled,cloned=slice.clone(disabled,heap)}
-            // Kept empty when it cannot be built: it is not tried again for every entity that shows it.
-            if !found || cloned!=nil {
-                geom.mesh_buffer_destroy(&entry.copy)
-                return nil,false
-            }
+    if file!=nil {
+        entry.allocator=runtime.heap_allocator()
+        if !host.content_submit(s.app,&entry.load,collider_mesh_build,entry) {
+            delete_key(&meshes.entries,key)
+            collider_mesh_free(entry)
+            return
         }
-        if !immediate {
-            if !host.content_submit(s.app,&entry.load,collider_mesh_build,entry) {
-                delete_key(&meshes.entries,key)
-                collider_mesh_free(entry)
-                return
-            }
-            return nil,true
-        }
-        collider_mesh_build(entry,jobs.OWNER)
+        entry.load.replaces=replaced
+        return nil,true
     } else {
+        // A shape may have been pruned since this tick ran. Rebuild it
+        // from the same in-memory geometry as on the original tick.
         buffer:geom.Mesh_Buffer
         geom.mesh_buffer_init(&buffer,context.temp_allocator)
         _,found:=host.assets_collision(s.app.assets,mesh,shape,.Mesh,&buffer)
@@ -481,17 +451,10 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
     return entry.built.triangles!=nil?&entry.built:nil,false
 }
 
-// A job: builds the tree of a Mesh collider of a mesh file, or of the copy of
-// a generated mesh, which it frees, at the scale of its key.
 @(private="file")
 collider_mesh_build :: proc(entry:^Collider_Mesh,worker:int) {
-    context.allocator=runtime.heap_allocator()
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    from:=entry.from.geometry if entry.from!=nil else entry.copy
-    collider_tree_build(&entry.built,from.positions[:],from.indices[:],entry.disabled,entry.scale)
-    geom.mesh_buffer_destroy(&entry.copy)
-    delete(entry.disabled)
-    entry.disabled=nil
+    from:=&entry.from.geometry
+    collider_tree_build(&entry.built,from.positions[:],from.indices[:],nil,entry.scale)
 }
 
 // The tree of the triangles of a Mesh collider, as the physics builds it and

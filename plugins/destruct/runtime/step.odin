@@ -104,10 +104,11 @@ destruct_step :: proc(
     for row in core.each_changed(colliders,&collider) {reconcile(&c,core.entity_at(colliders,row),false)}
     mesh:=core.changes(meshes,&cache.seen[.Mesh_Renderer])
     for row in core.each_changed(meshes,&mesh) {reconcile(&c,core.entity_at(meshes,row),false)}
-    if cache.role!=c.authority {
+    if cache.role!=c.authority || cache.registry!=assets.registry.revision {
+        cache.registry=assets.registry.revision
         cache.role=c.authority
         for row in 0..<core.count(states) {
-            if states.values[row].passive!=(c.authority==.Client) {reconcile(&c,states.entities[row],true)}
+            reconcile(&c,states.entities[row],states.values[row].passive!=(c.authority==.Client))
         }
     }
     // Those whose pieces are being cut, and those a replayed state ended.
@@ -187,7 +188,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     if !has_rigid {rigid=physics.RIGID_BODY_DYNAMIC}
     filter:=physics.collision_filter(c.collision,collider)
     given,_:=core.get(c.slots,e)
-    key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,registry=c.assets.registry.revision}
+    key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,geometry=host.file_stamp(c.assets,static.mesh),authored=host.file_stamp(c.assets,d.fracture)}
     same:=!remake && (entry.prepared==nil || entry.prepared.key==key)
     if density,friction,restitution,made_filter,valid:=physics.breakable_surface(c.view,st.handle);valid {
         if same && density==collider.density && friction==collider.friction && restitution==collider.restitution {

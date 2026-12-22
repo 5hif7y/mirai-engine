@@ -97,6 +97,7 @@ nav_fixture :: proc(t:^testing.T,threads:=0,loc:=#caller_location) -> ^Nav_Test 
 @(private)
 nav_test_destroy :: proc(f:^Nav_Test) {
     navigation_builds_free(&f.builds)
+    delete(f.content.files)
     delete(f.unloaded);delete(f.ground.unloaded.items)
     navigation_agents_free(&f.run)
     phys.test_host_destroy(&f.physics_host)

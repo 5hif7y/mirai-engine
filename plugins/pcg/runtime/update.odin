@@ -312,7 +312,7 @@ pcg_update :: proc(
     workers:=job_system!=nil?max(jobs.worker_count(job_system),1):1
     for len(g.workers)<workers {
         w:Pcg_Scratch
-        if !scratch_init(&w,g.allocator) {
+        if !scratch_init(&w,runtime.heap_allocator()) {
             core.report(problems,core.NONE,"pcg.memory","out of memory for the work of placing cells; they wait: free memory")
             for b in builds_now {g.graphs[b.graph].pending=true}
             return
@@ -330,7 +330,7 @@ pcg_update :: proc(
     Building :: struct {g:^Pcg_Generated,builds:[]Build}
     build :: proc(x:^Building,first,last:int,worker:int) {
         scratch:=&x.g.workers[worker]
-        context.allocator=x.g.allocator
+        context.allocator=runtime.heap_allocator()
         for &b in x.builds[first:last] {
             if b.ok || b.result==nil {continue}
             cell:=b.result
@@ -343,19 +343,21 @@ pcg_update :: proc(
     if job_system!=nil && workers>1 && len(builds_now)>1 {
         jobs.parallel_for(job_system,jobs.OWNER,len(builds_now),1,build,&building)
     } else {build(&building,0,len(builds_now),jobs.OWNER)}
-    for b in builds_now {
+    for &b in builds_now {
         graph:=&g.graphs[b.graph]
         cell:=&graph.cells[b.cell]
+        if b.ok {
+            if held:=g.cache[b.key];held==nil {
+                _,err:=map_insert(&g.cache,b.key,b.result)
+                if err==nil {g.stats.builds+=1} else {b.ok=false}
+            } else if held!=b.result {release(b.result)}
+        }
         if !b.ok {
             release(b.result)
             graph.pending=true
             core.report(problems,graph.entity,"pcg.memory","out of memory placing cell %v of this Pcg_Graph; it is tried again: free memory, or lower the densities of its layers",cell.coord)
             continue
         }
-        if held:=g.cache[b.key];held==nil {
-            g.cache[b.key]=b.result
-            g.stats.builds+=1
-        } else if held!=b.result {release(b.result)}
         cell_bind(cell,b.key,g.cache[b.key])
         cell.built=true
         cell.key,cell.ground,cell.suppressed=graph.key,b.ground,b.suppressed

@@ -847,7 +847,7 @@ source_read :: proc(s:^Pcg_Source,file:^asset.Asset,types:^asset.Types,allocator
     return file.blob.header.id,{}
 }
 
-Pcg_File_Stamp :: struct {size,time:i64,found:bool}
+Pcg_File_Stamp :: host.File_Stamp
 
 // The sources the Pcg_Graph of the world show, as their files hold them.
 @(storage)
@@ -936,11 +936,7 @@ pcg_data_copy :: proc(dst,src:^Pcg_Data) -> bool {
     return true
 }
 
-data_stamp :: proc(a:^host.Assets,id:base.Asset_Id) -> Pcg_File_Stamp {
-    file,found:=asset.registry_find(&a.registry,id)
-    if !found {return {}}
-    return {file.size,file.time,true}
-}
+data_stamp :: host.file_stamp
 
 // Reads a source as the registry of the assets holds it.
 data_read :: proc(s:^Pcg_Source,a:^host.Assets,id:base.Asset_Id,allocator:=context.allocator) -> Pcg_Issue {
@@ -973,14 +969,13 @@ source_problem :: proc(problems:^core.Problems,e:core.Entity,a:^host.Assets,id:b
 
 @(storage,life="world_host",replay_driver)
 Pcg_Library :: struct {loads:[dynamic]^Pcg_Load}
-Pcg_Load :: struct {ticket:host.Content_Job,file:host.Assets_Source,entry:Pcg_Data_Entry}
+Pcg_Load :: struct {using input:host.Content_File,entry:Pcg_Data_Entry}
 
 pcg_library_free :: proc(l:^Pcg_Library) {
     for load in l.loads {
-        host.content_cancel(&load.ticket)
-        host.assets_source_free(&load.file)
+        host.content_file_free(&load.input)
         entry_source_release(&load.entry)
-        free(load,l.loads.allocator)
+        free(load,runtime.heap_allocator())
     }
     delete(l.loads)
     l^={}
@@ -988,6 +983,7 @@ pcg_library_free :: proc(l:^Pcg_Library) {
 
 @(private)
 source_job :: proc(load:^Pcg_Load,worker:int) {
+    load.entry={id=load.id,stamp=load.stamp,issue=issue_of(.Unread)}
     context.allocator=load.file.allocator
     defer host.assets_source_free(&load.file)
     file:asset.Asset
@@ -1013,28 +1009,6 @@ source_adopt :: proc(app:^host.App,load:^Pcg_Load) {
     }
 }
 
-@(private)
-source_request :: proc(l:^Pcg_Library,app:^host.App,id:base.Asset_Id,stamp:Pcg_File_Stamp) -> ^Pcg_Data_Entry {
-    replaced:=false
-    for load in l.loads {
-        if load.entry.id==id {replaced=true}
-        if load.entry.id==id && load.entry.stamp==stamp {
-            if !host.content_available(app,&load.ticket) {return nil}
-            return &load.entry
-        }
-    }
-    load,err:=new(Pcg_Load)
-    if err!=nil {return nil}
-    if _,e:=append(&l.loads,load);e!=nil {free(load);return nil}
-    load.entry={id=id,stamp=stamp,issue=issue_of(.Unread)}
-    found:bool
-    load.file,found=host.assets_source(app.assets,id,context.allocator)
-    if found && load.file.kind==PCG_KIND {
-        if host.content_submit(app,&load.ticket,source_job,load,source_adopt) {load.ticket.replaces=replaced;return nil}
-    }
-    return &load.entry
-}
-
 // Install a whole, immutable source. A failed reload keeps the last valid one.
 @(step="fixed",loops="game editor",stage="simulate")
 pcg_load :: proc(data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,.Read),app:^host.App,library:^Pcg_Library,problems:^core.Problems) {
@@ -1047,8 +1021,10 @@ pcg_load :: proc(data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,.Read),app:^host.Ap
         current:=data_find(data,id)
         stamp:=data_stamp(a,id)
         if current!=nil && current.stamp==stamp {continue}
-        ready:=source_request(library,app,id,stamp)
-        if ready==nil {continue}
+        load:=host.content_file(app,&library.loads,id,PCG_KIND,source_job,source_adopt)
+        if load==nil || !host.content_available(app,&load.ticket) {continue}
+        ready:=&load.entry
+        if ready.id=={} {ready.issue=issue_of(.Unread)}
         if current==nil {
             if _,error:=append(&data.entries,Pcg_Data_Entry{id=id,epoch=data.made+1});error!=nil {
                 core.report(problems,core.entity_at(graphs,row),"pcg.memory","out of memory for the source of this Pcg_Graph")

@@ -25,7 +25,8 @@ Destruct_Cache :: struct {
     cuts:map[Prepared_Key]^Prepared,
     entries:core.Entity_Map(Entry), // by destructible
     seen:[Watched]core.Seen,  // of what a destructible is made of, and of the groups: what changed is looked at again
-    role:core.Network_Role,   // the destructibles were looked at for
+    role:core.Network_Role,
+    registry:u64,   // the destructibles were looked at for
     infos:[]physics.Piece_Info,   // the pieces of the destructible being looked at
     visual_of:[]i32,          // by piece id: its visual in the entry of its destructible, -1 none
     marks:[]u32,              // by body slot: equal to mark for the bodies already taken in the pass under way
@@ -87,7 +88,7 @@ Prepared_Key :: struct {
     fracture:base.Asset_Id,
     shape:host.Shape,
     scale:[3]f32,
-    registry:u64,
+    geometry,authored:host.File_Stamp,
 }
 
 // The geometry of a piece: a view of the cut it came from, or its own after a cut, and the mesh made
@@ -271,18 +272,13 @@ prepare_start :: proc(c:^Ctx,entry:^Entry,key:Prepared_Key) -> (ok:bool) {
     p.sites=make([dynamic][3]f32,a)
     p.anchors=make([dynamic]bool,a)
     p.connection_strength=make([dynamic]f32,a)
-    if key.mesh!={} && !host.assets_mesh_generated(c.assets,key.mesh) {
-        found:bool
-        p.file,found=host.assets_source(c.assets,key.mesh,a)
-        if !found {return false}
-    } else if key.fracture=={} && !host.assets_geometry(c.assets,key.mesh,key.shape,&p.source,true,&p.slots) {return false}
-    if key.fracture!={} {
-        found:bool
-        p.authored,found=host.assets_source(c.assets,key.fracture,a)
-        if !found {return false}
+    mesh:=key.mesh
+    if mesh=={} || host.assets_mesh_generated(c.assets,mesh) {
+        if key.fracture=={} && !host.assets_geometry(c.assets,mesh,key.shape,&p.source,true,&p.slots) {return false}
+        mesh={}
     }
     if _,err=map_insert(&c.cache.cuts,key,p);err!=nil {return false}
-    if !host.content_submit(c.app,&p.load,prepare_job,p) {
+    if !host.content_submit(c.app,&p.load,prepare_job,p,inputs={{mesh,&p.file},{key.fracture,&p.authored}}) {
         delete_key(&c.cache.cuts,key)
         return false
     }

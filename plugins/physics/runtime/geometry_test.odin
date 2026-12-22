@@ -217,7 +217,7 @@ a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_asset
     }
     before_load:=host.content_generation(&g.app)
     geometry_test_step(g)
-    testing.expect_value(t,g.state.stats.shapes_created,u64(2))
+    testing.expect_value(t,g.state.stats.shapes_created,u64(3))
     geometry_finish(g)
     if !testing.expect(t,g.app.content!=nil) {return}
     // The same cache serves two ticks on opposite sides of adoption.
@@ -275,8 +275,7 @@ opening_prepares_the_floor_before_the_first_local_tick :: proc(t:^testing.T) {
     }
     testing.expect(t,!prepare(g,.Standalone,false) && !prepare(g,.Client,true) && !prepare(g,.Server,true))
     testing.expect_value(t,g.meshes.built,u64(0))
-    testing.expect(t,prepare(g,.Standalone,true))
-    geometry_finish(g)
+    testing.expect(t,!prepare(g,.Standalone,true) && g.meshes.built==1)
     testing.expect(t,!prepare(g,.Standalone,true))
     testing.expect(t,g.state.pass==0 && g.state.stats.shapes_created==0)
     physics_test_step(&g.f)
@@ -1344,10 +1343,12 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
     geometry_test_step(g)
     testing.expect_value(t,g.state.full_syncs,before)
     testing.expect_value(t,link_find(&g.state,e).shape,old)
+    old_generation:=host.content_generation(&g.app)
     if !save(t,&types,root,2) {return}
     testing.expect(t,host.assets_refresh(a,{"floor.mesh"}) && host.assets_reload(a,ID))
     geometry_test_step(g)
     for _ in 0..<2 {geometry_finish(g);geometry_test_step(g)}
+    testing.expect(t,host.content_reloaded_after(&g.app,old_generation))
     testing.expect_value(t,g.state.full_syncs[.Reload],u64(1))
     testing.expect_value(t,g.state.world.stats.static_insertions,u64(2))
     testing.expect(t,!sim.shape_valid(&g.state.world,old))
@@ -1417,5 +1418,32 @@ a_burst_of_file_changes_visits_only_the_affected_colliders_in_order :: proc(t:^t
     testing.expect(t,!sim.shape_valid(&g.state.world,gone))
     if testing.expect_value(t,len(g.state.sealed),len(floors)) {
         for e,i in floors {testing.expect_value(t,g.state.sealed[i].entity,e)}
+    }
+}
+
+@(test)
+a_regenerated_ribbon_recovers_its_collision_tree_after_pruning :: proc(t:^testing.T) {
+    g:=new(Geometry_Test);defer free(g)
+    if !geometry_test_init(t,g) {return}
+    defer geometry_test_destroy(g)
+    testing.expect(t,jobs.system_init(&g.app.jobs,{threads=2}))
+    defer jobs.system_destroy(&g.app.jobs)
+    defer host.app_content_destroy(&g.app)
+    s:=Sync{app=&g.app,meshes=&g.meshes}
+    points:=[3]geom.Vec3{{0,0,0},{1,0,0},{0,0,1}}
+    indices:=[3]u32{0,2,1}
+    original:base.Asset_Id
+    for pass in 0..<2 {
+        id,ok:=host.assets_mesh_generate(&g.assets,{positions=points[:],indices=indices[:]},options={identity=123,collision=true,no_lods=true})
+        if !testing.expect(t,ok) {return}
+        if pass==0 {
+            original=id
+            mesh_cached(&s,id,.None,{1,1,1})
+            geometry_finish(g)
+        } else {testing.expect_value(t,id,original)}
+        mesh,waiting:=mesh_cached(&s,id,.None,{1,1,1})
+        testing.expect(t,!waiting && mesh!=nil,"a kept tick still collides with its regenerated ribbon")
+        host.assets_mesh_release(&g.assets,id)
+        collider_meshes_prune(&g.meshes,&g.app)
     }
 }

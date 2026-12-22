@@ -1,5 +1,6 @@
 package navigation
 
+import "base:runtime"
 import "core:math"
 import "core:mem"
 import "core:math/linalg"
@@ -297,10 +298,9 @@ navigation_builds_free :: proc(b:^Navigation_Builds) {
     }
     delete(b.builds)
     for file in b.files {
-        host.content_cancel(&file.ticket)
-        host.assets_source_free(&file.source)
+        host.content_file_free(&file.input)
         if file.open {asset.asset_close(&file.asset)}
-        free(file,b.files.allocator)
+        free(file,runtime.heap_allocator())
     }
     delete(b.files)
     build_release(&b.carve)
@@ -1938,8 +1938,8 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
         at:=0
         for at<len(b.bakes) && b.bakes[at]!=id {at+=1}
         if at<kept {continue}
+        if !adopt && bake_file(b,id,app)==nil {b.bakes_seen={};continue}
         if at==len(b.bakes) {
-            if !adopt && bake_file(b,id,app)==nil {b.bakes_seen={};continue}
             if _,err:=append(&b.bakes,id);err!=nil {
                 b.bakes_seen={}
                 core.report(problems,core.NONE,"navigation.memory","No memory to track scene bakes")

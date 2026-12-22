@@ -1,8 +1,9 @@
 # Third-person level: robot hero, guards, platforms, checkpoints, saves
 
 A small level from its start to its end, made only with the public API of the engine, to copy
-from: run and jump over the islands, ride the ferry, fight the guard, raise the bridge, climb and
-reach the star. It is played in the scene `assets/level/main.scene`.
+from: run and jump over the islands, ride the ferry, fight the guard, raise the bridge, climb,
+raise the stairs, cross the sliders and reach the star. It is played in the scene
+`assets/level/main.scene`.
 
 | Keys | |
 | --- | --- |
@@ -40,10 +41,14 @@ reach the star. It is played in the scene `assets/level/main.scene`.
 - **Checkpoint:** touching one heals the hero and calls `save.request_checkpoint`, which keeps the
   world: the coins of the `Hero`, those left, the guards and where each platform is. CONTINUE in
   the main menu loads the same one.
-- **Platforms** are a `Mover` on a kinematic body: the ferry and the lift loop, the bridge waits.
+- **Guards** go after whom they see within 8 m of their post (`LEASH`) and walk back to it.
+  `Nav_Bounds` keep the navmesh to the islands where they fight, and `settings.mirai` loads all of
+  it (`Navigation_Settings.resident` 0).
+- **Platforms** are a `Mover` on a kinematic body: the ferry, the lift and the sliders loop, the
+  bridge and the stairs wait for their plate.
   The coins and the star turn with one too.
-- **Triggers:** the `Signals` of the plate, a `Volume`, raise the bridge and light the lamp; those
-  of a checkpoint raise its flag. No code.
+- **Triggers:** the `Signals` of the plate, a `Volume`, raise the bridge or the stairs and
+  light the lamp; those of a checkpoint raise its flag. No code.
 - **Footsteps** are the marker `step` of the clip `Run`, which the `.character` gives a sound.
 
 ## Tests
@@ -52,4 +57,6 @@ reach the star. It is played in the scene `assets/level/main.scene`.
 comes back to the checkpoint with its coins, `guard` takes a blow and kills the guard, `save_load`
 quits to the menu and continues.
 
-The robot is an original asset of Mirai, with no third-party content.
+The robot is an original asset of Mirai, with no third-party content. Import it again with
+`mirai import assets/hero/robot.glb --front negative_z`: its bones name their sides as seen from
+its front, which the automatic front takes for a robot that looks back.

@@ -29,7 +29,7 @@ A player is a seat (`inp.Seat`) that drives a body (`Seat.body`); a body that wa
 No spawn or camera code: `settings.mirai` names the player prefab,
 `{"Spawn_Settings":{"prefab":"<Asset_Id>"}}`, the scene has `spawn.Spawn_Point{players=true}`
 entities (one may name a prefab of its own, which wins over the project's there), and the prefab
-holds the pieces of [a whole player](third-person.md#2-the-player), a file of `assets/` written
+holds the pieces of [a whole player](third-person.md), a file of `assets/` written
 through the API. Its camera is the `Camera` under the body; a body and a camera both face -Z, so
 the eyes child needs no turn. For a first-person view:
 

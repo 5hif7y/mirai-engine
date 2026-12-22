@@ -48,6 +48,15 @@ asset_text_resolve :: proc(user:rawptr,name,kinds:string) -> (id:base.Asset_Id,p
     return asset_resolve((^Session)(user),name,kinds)
 }
 
+// A row of a table of game data a document names, as "<table>/<row>".
+@(private)
+row_text_resolve :: proc(user:rawptr,name:string) -> (table:base.Asset_Id,row:u64,problem:string) {
+    a:=(^Session)(user).app.assets
+    if a==nil {return {},0,"The editor has no assets"}
+    host.assets_scan(a)
+    return asset.registry_row_resolve(&a.registry,name)
+}
+
 // The asset of a kind the params name; false after failing the call.
 asset_named :: proc(s:^Session,call:^api.Call,name:string,kind:asset.Fourcc,extension,what:string) -> (id:base.Asset_Id,ok:bool) {
     resolved,problem:=asset_resolve(s,name,extension)

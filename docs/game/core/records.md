@@ -89,6 +89,10 @@ mirai build editor .
 mirai records check
 ```
 
+In a document, of records or of a scene, an asset is its path (`"sounds/hit.sound"`) and a
+`core.Record` the path of its table and its row (`"hero/abilities/spin"`). `check` also says the rows
+a plugin refuses while the game runs, as an ability with a window that cannot open.
+
 `write` makes the table hold the rows of the document, in its order: a row keeps its id by its
 name. A content tool writes typed rows the same way ([content tool](../assets/content-tool.md)).
 

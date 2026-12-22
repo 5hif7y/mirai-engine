@@ -453,6 +453,15 @@ Text_Reader :: struct {
 Text_Assets :: struct {
     user:rawptr,
     resolve:proc(user:rawptr,name,kinds:string) -> (id:base.Asset_Id,problem:string),
+    row:proc(user:rawptr,name:string) -> (table:base.Asset_Id,row:u64,problem:string), // a row of a table of game data, as "<table>/<row>"
+}
+
+// A type that names a row of a table of game data: core.Record(T), whose T a schema does not tell.
+type_is_row :: proc(s:^Schema,index:Type_Index) -> bool {
+    if !type_valid(s,index) {return false}
+    fields:=schema_fields(s,index)
+    return len(fields)==2 && fields[0].name=="table" && s.types[fields[0].type].kind==.Asset &&
+        fields[1].name=="row" && s.types[fields[1].type].kind==.Uint && s.types[fields[1].type].size==8
 }
 
 text_reader_init :: proc(r:^Text_Reader,text:string,allocator:=context.allocator) {
@@ -985,6 +994,15 @@ text_read_value :: proc(r:^Text_Reader,s:^Schema,index:Type_Index,bytes:[]u8,is_
         intrinsics.unaligned_store((^base.Asset_Id)(raw_data(bytes)),id)
         return true
     case .Struct:
+        if r.assets.row!=nil && text_peek(r)=='"' && type_is_row(s,index) {
+            text:=text_string(r) or_return
+            table,row,problem:=r.assets.row(r.assets.user,text)
+            if problem!="" {return text_fail_problem(r,.Unknown_Asset,start,problem)}
+            fields:=schema_fields(s,index)
+            intrinsics.unaligned_store((^base.Asset_Id)(raw_data(bytes[fields[0].offset:])),table)
+            scalar_store(bytes[fields[1].offset:][:8],row)
+            return true
+        }
         if !text_accept(r,'{') {return text_fail(r,.Expected_Object)}
         if text_accept(r,'}') {return true}
         for {

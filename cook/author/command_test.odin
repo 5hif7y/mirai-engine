@@ -1326,6 +1326,8 @@ author_writes_and_patches_accept_stdin_files_and_inline_json :: proc(t:^testing.
 
     table:="data/fruit.records"
     testing.expect(t,os.write_entire_file(file,`{"columns":[{"name":"cost","kind":"int"}]}`)==nil)
+    inline:=call(base_args,"","records","create","data/inline.records",`{"type":"Inline"}`)
+    testing.expectf(t,inline.code==0,"%s",inline.err)
     created:=call(base_args,"","records","create",table,file)
     if !testing.expect(t,created.code==0,created.err) {return}
     rows:=call(base_args,"","records","write",table,`{"rows":[{"name":"Pear","values":{"cost":4}}]}`)

@@ -64,8 +64,8 @@ Entities nest under `children`. The editor's `scene.write` takes the same docume
 - `prefab` with the path or the id of a `.prefab` is a linked
   instance of it, placed the first time. What the document leaves out of it and of its children
   stays as the prefab gives it; what it says of them, by their names, the instance holds on its own.
-- An asset in a field is its path under `assets/` or its id. An entity in a field is the `id` of
-  another entity of the document, which `mirai scene read` shows once the file exists.
+- An asset in a field is its path under `assets/` or its id, a `core.Record` is `"<table>/<row>"` and
+  an entity the `id` of another one of the document, which `mirai scene read` shows once there is a file.
 - Entities are matched by `id`, else by `name` among their siblings, else by place: keep the names
   and a later write changes those entities instead of making new ones. A file is written whole:
   what the document leaves out goes.

@@ -2,7 +2,6 @@ package author
 
 import "core:fmt"
 import "core:io"
-import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
@@ -81,8 +80,8 @@ records_command :: proc(p:^Project,args:[]string,input:io.Reader,output,errors:i
         if len(args)<2 || len(args)>3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
         document:=""
         if len(args)==3 {
-            bytes,read:=os.read_entire_file(args[2],context.temp_allocator)
-            if read!=nil {problem=fmt.tprintf("%s could not be read",args[2])}
+            bytes,read:=workspace.author_document_read(args[2],input)
+            if !read {problem=fmt.tprintf("%s could not be read",args[2])}
             document=string(bytes)
         }
         if problem=="" {

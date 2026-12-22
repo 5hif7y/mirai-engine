@@ -6,7 +6,6 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 
 Chooser_Target :: enum u8 {Database,Clip,Space}
-Chooser_Interrupt :: enum u8 {On_Change,Keep_Current,Force}
 CHOOSER_CAPACITY :: 128
 CHOOSER_FILTERS :: 6
 // What the engine measures of the body a rig follows: parameters by these names in filters and in the
@@ -46,9 +45,7 @@ Chooser_Row :: struct {
     space:[32]u8 `mirai:"text,optional"`, // Space: the space of the set whose clips play in phase, at the place its axes are set to
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional"`,
-    interrupt:Chooser_Interrupt `mirai:"optional"`,
     fade:f32 `mirai:"optional,min=-1,unit=s"`,
-    priority:i16 `mirai:"optional"`,
     filters:[CHOOSER_FILTERS]Chooser_Filter `mirai:"optional"`,
 }
 CHOOSER_ROW_DEFAULT :: Chooser_Row{loop=true,speed=1,fade=-1}
@@ -79,8 +76,7 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
             if angle && (!f.min_open && abs(f.min)>mm.PI || !f.max_open && abs(f.max)>mm.PI) ||
                 !angle && !f.min_open && !f.max_open && f.min>f.max {return false}
         }
-        if row.target>max(Chooser_Target) || row.interrupt>max(Chooser_Interrupt) ||
-            !finite(row.fade) || row.fade<0 && row.fade!= -1 || !finite(row.speed) {return false}
+        if row.target>max(Chooser_Target) || !finite(row.fade) || row.fade<0 && row.fade!= -1 || !finite(row.speed) {return false}
         if row.target==.Clip {
             if !blend_text_valid(row.clip[:],false) || row.speed<=0 {return false}
         } else if row.clip!={} {return false}
@@ -90,8 +86,7 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
 }
 
 Chooser_Result :: enum u8 {
-    Selected, Mode, Filter,
-    Priority, Earlier_Row, Normal_Match,
+    Selected, Mode, Filter, Earlier_Row, Normal_Match,
 }
 
 Chooser_Trace :: struct {
@@ -108,7 +103,7 @@ filter_passes :: proc "contextless" (f:Chooser_Filter,value:f32) -> bool {
     return above || below if !f.min_open && !f.max_open && f.min>f.max else above && below
 }
 
-// Equal priorities keep the first matching row in authoring order.
+// The first regular row that matches wins, and the fallback when none does.
 // Tracing replays selection without changing the live parameter diagnostics.
 chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query,params:[]Stack_Parameter=nil,
     trace:^Chooser_Trace=nil,filter_names:[]Chooser_Filter_Names=nil) ->
@@ -121,27 +116,25 @@ chooser_select :: proc(rows:[]Chooser_Row,query:Chooser_Query,params:[]Stack_Par
     fallback:=-1
     for &candidate,i in rows {
         if candidate.fallback {fallback=i;continue}
-        // A set value must persist even while mode, priority or another filter rules out its row.
+        // A set value must persist even while its mode, an earlier row or another filter rules out its row.
         matches:=true
         for &f,j in candidate.filters {
             if f.name[0]==0 {continue}
             name:=filter_names[i][j] if len(filter_names)>0 else parameter_name(base.text_get(f.name[:]))
             if !filter_passes(f,parameter_value(params,name,query.measures,mark_used=trace==nil)) {matches=false}
         }
-        if trace==nil && index>=0 && candidate.priority<=rows[index].priority {continue}
+        if trace==nil && index>=0 {continue}
         result:Chooser_Result=.Selected if matches else .Filter
         if candidate.modes!=0 && candidate.modes&(u32(1)<<query.mode)==0 {result=.Mode}
         if trace!=nil {trace.rows[i]=result}
-        if result==.Selected && (index<0 || candidate.priority>rows[index].priority) {index=i}
+        if result==.Selected && index<0 {index=i}
     }
     if index<0 {index=fallback}
     if index>=0 {row,ok=rows[index],true}
     if trace!=nil {
         trace.winner,trace.count=index,len(rows)
         for &result,i in trace.rows[:trace.count] {
-            if i==index || result!=.Selected {continue}
-            if rows[i].fallback {result=.Normal_Match}
-            else {result=.Earlier_Row if rows[i].priority==row.priority else .Priority}
+            if i!=index && result==.Selected {result=.Normal_Match if rows[i].fallback else .Earlier_Row}
         }
     }
     return

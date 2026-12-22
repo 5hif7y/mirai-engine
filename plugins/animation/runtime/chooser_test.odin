@@ -21,10 +21,9 @@ chooser_test_filters :: proc(ranges:..struct {name:string,min,max:f32}) -> (filt
 @(test)
 chooser_filters_by_mode_and_by_what_the_body_does_in_authoring_order :: proc(t:^testing.T) {
     GROUND,AIR :: u16(1),u16(0)
-    rows:=[3]Chooser_Row{
-        {priority=-1},
+    rows:=[2]Chooser_Row{
         {modes=1<<GROUND,filters=chooser_test_filters({"speed",1,2},{"angle",-2,-1},{"climb",math.NEG_INF_F32,8},{"turn",0,math.INF_F32},{"armed",1,1})},
-        {priority=0},
+        {},
     }
     testing.expect(t,chooser_check(rows[:]))
     // What it goes at, where it heads, how it turns and climbs.
@@ -44,17 +43,17 @@ chooser_filters_by_mode_and_by_what_the_body_does_in_authoring_order :: proc(t:^
     }) {
         q:=Chooser_Query{c.at.mode,{.None=0,.Speed=c.at.speed,.Angle=c.at.angle,.Turn=c.at.turn,.Climb=c.at.climb}}
         index,_,ok:=chooser_select(rows[:],q,armed[:],&trace)
-        testing.expect(t,ok && index==(1 if c.result==.Selected else 2))
-        testing.expect(t,trace.winner==index && trace.count==3 && trace.rows[1]==c.result &&
-            trace.rows[0]==.Priority && trace.rows[2]==(.Earlier_Row if index==1 else .Selected))
+        testing.expect(t,ok && index==(0 if c.result==.Selected else 1))
+        testing.expect(t,trace.winner==index && trace.count==2 && trace.rows[0]==c.result &&
+            trace.rows[1]==(.Earlier_Row if index==0 else .Selected))
     }
     // What set gives by the name of a measure is what counts.
     told:=[2]Stack_Parameter{armed[0],{name=base.name_hash("speed"),value=5}}
     index,_,_:=chooser_select(rows[:],query,told[:])
-    testing.expect_value(t,index,2)
-    fallback:=Chooser_Row{fallback=true,priority=10}
-    testing.expect(t,!chooser_check({fallback,fallback}) && !chooser_check({{fallback=true,filters=rows[1].filters}}))
-    for choices in ([][]Chooser_Row{{fallback,rows[1]},{rows[1],fallback}}) {
+    testing.expect_value(t,index,1)
+    fallback:=Chooser_Row{fallback=true}
+    testing.expect(t,!chooser_check({fallback,fallback}) && !chooser_check({{fallback=true,filters=rows[0].filters}}))
+    for choices in ([][]Chooser_Row{{fallback,rows[0]},{rows[0],fallback}}) {
         testing.expect(t,chooser_check(choices))
         for q in ([]Chooser_Query{query,{}}) {
             row:Chooser_Row
@@ -65,9 +64,6 @@ chooser_filters_by_mode_and_by_what_the_body_does_in_authoring_order :: proc(t:^
                 trace.rows[index]==.Selected && trace.rows[1-index]==(.Mode if row.fallback else .Normal_Match))
         }
     }
-    rows[0].priority=1
-    index,_,_=chooser_select(rows[:],query,armed[:])
-    testing.expect_value(t,index,0)
     // Behind is the arc through +-pi, of an angle alone.
     back:=CHOOSER_ROW_DEFAULT
     back.filters=chooser_test_filters({"angle",2.36,-2.36})
@@ -79,7 +75,7 @@ chooser_filters_by_mode_and_by_what_the_body_does_in_authoring_order :: proc(t:^
     nan:=f32(0h7fc00000)
     for row in ([]Chooser_Row{{filters=chooser_test_filters({"speed",2,1})},{filters=chooser_test_filters({"angle",4,5})},
         {filters=chooser_test_filters({"angle",-4,0})},{filters=chooser_test_filters({"angle",nan,0})},
-        {speed=nan},{fade=-.5},{fade=-2},{fade=nan},{interrupt=Chooser_Interrupt(5)},{target=.Clip},{target=Chooser_Target(9)},
+        {speed=nan},{fade=-.5},{fade=-2},{fade=nan},{target=.Clip},{target=Chooser_Target(9)},
         {target=.Clip,clip={0='x'}},{clip={0='x'}},{space={0='x'}},{target=.Space,speed=1}}) {
         testing.expect(t,!chooser_check({row}))
     }

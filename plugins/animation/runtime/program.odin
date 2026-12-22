@@ -98,16 +98,9 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     same_set:=runtime.ready && runtime.asset==animation.asset && runtime.revision==revision
     was_direct:=same_set && previous>=0 && int(previous)<len(content.set.chooser) &&
         content.set.chooser[previous].target!=.Database
-    force:=same_set && previous!=i32(index) && chosen.interrupt==.Force
-    // A continuing clip keeps its database's range, blends and mirror until the next search.
-    keep:=same_set && !direct && !was_direct && chosen.interrupt==.Keep_Current &&
-        source!=runtime.library && m.range>=0 && !state.ended && goal.mode==m.mode &&
-        prepared!=nil && lib.clip_find(&prepared.lib,m.clip)!=0 &&
-        (previous!=i32(index) || state.lod.wait || m.timer>dt || m.since+dt<content.set.match.info.hold)
-    if keep {source=runtime.library}
     swapped:=same_set && runtime.library!=source
     reset:=!same_set || swapped
-    if reset || !direct && (was_direct || force) {
+    if reset || !direct && was_direct {
         m^=match_swapped(m^) if same_set else MATCH_PLAYING_DEFAULT
     }
     m.chooser_row,m.chooser_query,m.yaw=i32(index),query,yaw
@@ -121,7 +114,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         space:=base.name_hash(base.text_get(chosen.space[:])) if chosen.target==.Space else 0
         runtime.transition=0
         start:=f32(0)
-        entered:=reset || !was_direct || force || m.space!=space || space==0 && m.clip!=clip
+        entered:=reset || !was_direct || m.space!=space || space==0 && m.clip!=clip
         if entered {
             runtime.epoch+=1
             runtime.transition=fade if m.clip!=0 && fade>0 else -1
@@ -141,11 +134,11 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     } else {
         // The joined library also contains the old source's clips. A failed search
         // must fall back to a clip from the selected source.
-        if force || was_direct || swapped && len(content.set.chooser)>0 {m.clip=0}
+        if was_direct || swapped && len(content.set.chooser)>0 {m.clip=0}
         m.space=0
         ok=match_output(state,output,content,library,source,dt,facing,app.assets,app.allocator,
-            problems,noted,goal,has_goal,fade,keep)
-        if force || was_direct || swapped {runtime.transition=fade if fade>0 else -1}
+            problems,noted,goal,has_goal,fade)
+        if was_direct || swapped {runtime.transition=fade if fade>0 else -1}
     }
     if reset {
         runtime.players,runtime.player_count={},0

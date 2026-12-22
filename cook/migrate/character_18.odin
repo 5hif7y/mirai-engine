@@ -20,9 +20,7 @@ Chooser_18 :: struct {
     space:[32]u8 `mirai:"text"`,
     loop:bool,
     speed:f32,
-    interrupt:enum u8 {On_Change,Keep_Current,Force},
     fade:f32,
-    priority:i16,
     filters:[6]Filter_18,
 }
 @(private="file")
@@ -57,7 +55,12 @@ Action_18 :: struct {
 
 // What version 17 had and 18 has not.
 @(private="file")
-Chooser_17 :: struct {tags,exclude_tags:u64,min_speed,max_speed,min_angle,max_angle:f32}
+Chooser_17 :: struct {
+    tags,exclude_tags:u64,
+    min_speed,max_speed,min_angle,max_angle:f32,
+    interrupt:enum u8 {On_Change,Keep_Current,Force},
+    priority:i16,
+}
 @(private="file")
 Clip_17 :: struct {blend:[7][64]u8 `mirai:"text"`}
 @(private="file")
@@ -70,7 +73,7 @@ Look_17 :: struct {weight:f32}
 // The tags, speeds and angles of a chooser row become filters of the parameters tag_<bit>, speed and
 // angle; an action of the whole body keeps by name what it did not suppress and the set has. A set
 // with what 18 has no word for is refused as of an older version: the fixed blends of motion
-// matching, a row past its filters, and an action that suppressed locomotion, grounding or IK, or
+// matching, a row past its filters or with a priority or an interrupt, and an action that suppressed locomotion, grounding or IK, or
 // did it from a layer.
 @(private)
 character_18 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
@@ -94,6 +97,8 @@ character_18 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     tests:=character_rows(&file,&types,"chooser",Chooser_17) or_return
     for &row,i in character_convert(&doc,&types,"chooser",Chooser_18) or_return {
         old:=tests[i]
+        if old.priority!=0 {return nil,refused("a chooser row has a priority; put the rows in the order they win and leave every priority at 0")}
+        if old.interrupt!=.On_Change {return nil,refused("a chooser row has an interrupt of its own; leave it at On_Change, and restart a clip as an action")}
         if old.min_speed>0 || old.max_speed>0 {
             filter_add(&row,"speed",{min=old.min_speed,max=old.max_speed,min_open=old.min_speed<=0,max_open=old.max_speed<=0}) or_return
         }

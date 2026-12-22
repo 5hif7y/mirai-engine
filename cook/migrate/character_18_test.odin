@@ -11,7 +11,7 @@ Filter :: struct {name:[32]u8 `mirai:"text"`,min,max:f32,min_open,max_open:bool}
 @(private="file")
 Row :: struct {
     fallback:bool,modes:u32,tags,exclude_tags:u64,min_speed,max_speed,min_angle,max_angle:f32,
-    target:Target,clip:[64]u8 `mirai:"text"`,speed,fade:f32,priority:i16,filters:[4]Filter,
+    target:Target,clip:[64]u8 `mirai:"text"`,speed,fade:f32,interrupt:enum u8 {On_Change,Keep_Current,Force},priority:i16,filters:[4]Filter,
 }
 @(private="file")
 Clip :: struct {clip:[64]u8 `mirai:"text"`,modes:u32,blend:[7][64]u8 `mirai:"text"`,min_rate:f32}
@@ -54,7 +54,7 @@ character_18_names_the_tests_of_a_row_and_what_an_action_keeps_and_refuses_what_
     types:asset.Types
     asset.types_init(&types)
     rows:=[?]Row{
-        {modes=3,tags=1<<40|1,exclude_tags=2,min_speed=1,target=.Clip,clip=text("walk"),speed=1,priority=-2,
+        {modes=3,tags=1<<40|1,exclude_tags=2,min_speed=1,target=.Clip,clip=text("walk"),speed=1,
          filters={0={name=name("armed"),min=1,max_open=true}}},
         {max_speed=2,min_angle=2.5,max_angle=-2.5,fade=.2},
         {fallback=true,fade=-1},
@@ -71,7 +71,7 @@ character_18_names_the_tests_of_a_row_and_what_an_action_keeps_and_refuses_what_
     if !testing.expect_value(t,migrated(t,&file,&types,set),asset.Error.None) {return}
     Row_18 :: struct {
         fallback:bool,modes:u32,target:enum u8 {Database,Clip,Space},clip:[64]u8 `mirai:"text"`,
-        space:[32]u8 `mirai:"text"`,speed,fade:f32,priority:i16,filters:[6]Filter,
+        space:[32]u8 `mirai:"text"`,speed,fade:f32,filters:[6]Filter,
     }
     got,read:=asset.asset_rows(&file,&types,"chooser","",Row_18)
     if !testing.expect(t,read==.None && len(got)==3) {return}
@@ -83,7 +83,7 @@ character_18_names_the_tests_of_a_row_and_what_an_action_keeps_and_refuses_what_
     testing.expect_value(t,got[1].filters,[6]Filter{
         0={name=name("speed"),max=2,min_open=true},1={name=name("angle"),min=2.5,max=-2.5}})
     testing.expect(t,got[0].modes==3 && got[0].target==.Clip && got[0].clip==rows[0].clip &&
-        got[0].space=={} && got[0].priority==-2 && got[2].fallback && got[2].filters=={} && got[2].fade==-1)
+        got[0].space=={} && got[2].fallback && got[2].filters=={} && got[2].fade==-1)
     Action_18 :: struct {name:[64]u8 `mirai:"text"`,weight:f32,wrap:enum u8 {Once,Loop,Hold},keep_layers:Hidden}
     after,known:=asset.asset_rows(&file,&types,"actions","",Action_18)
     if !testing.expect(t,known==.None && len(after)==3) {return}
@@ -99,10 +99,12 @@ character_18_names_the_tests_of_a_row_and_what_an_action_keeps_and_refuses_what_
 
     blended:=clips;blended[0].blend[0]=text("run")
     crowded:=rows;crowded[0].tags=0b11101
+    ranked:=rows;ranked[1].priority=1
+    forced:=rows;forced[1].interrupt=.Force
     legs:=actions;legs[0].suppress_layers={.Grounding}
     layered:=actions;layered[2].suppress_layers={.Look}
-    for refused,i in ([5]Set{
-        {clips=clips[:],samples={{0}}},{clips=blended[:]},{rows=crowded[:]},{actions=legs[:]},
+    for refused,i in ([7]Set{
+        {clips=clips[:],samples={{0}}},{clips=blended[:]},{rows=crowded[:]},{rows=ranked[:]},{rows=forced[:]},{actions=legs[:]},
         {actions=layered[:],layers=layers[:]},
     }) {
         testing.expectf(t,migrated(t,&file,&types,refused)==.Version,"set %d",i)

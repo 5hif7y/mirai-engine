@@ -1761,12 +1761,11 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
         Source_Error.None) {return}
     joined:=&cache.sets[0].content
     content:=&f.graphs.contents[0]
-    rows:=[5]Chooser_Row{
+    rows:=[4]Chooser_Row{
         {filters=chooser_test_filters({"mark",1,1}),library=other.id,fade=.35},
-        {filters=chooser_test_filters({"mark",2,2}),target=.Clip,speed=1.5,fade=.15,priority=1},
-        {filters=chooser_test_filters({"mark",4,4}),library=other.id,interrupt=.Keep_Current,fade=-1},
-        {filters=chooser_test_filters({"mark",8,8}),library=other.id,interrupt=.Force,fade=0},
-        {filters=chooser_test_filters({"mark",16,16}),library=f.content.id,interrupt=.On_Change,fade=0},
+        {filters=chooser_test_filters({"mark",2,2}),target=.Clip,speed=1.5,fade=.15},
+        {filters=chooser_test_filters({"mark",4,4}),library=other.id,fade=0},
+        {filters=chooser_test_filters({"mark",16,16}),library=f.content.id,fade=0},
     }
     base.text_set(rows[1].clip[:],"vault")
     content.set.chooser=rows[:]
@@ -1803,18 +1802,12 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
     testing.expect(t,run.match.chooser_row== -1 && run.match.range>=0)
     testing.expect_value(t,run.transition,content.set.match.info.blend)
     testing.expect(t,raw_data(content.databases)==old && len(content.databases)==2)
-    clip,searches,at:=run.match.clip,run.match.searches,f.state.time
+    // Another database searches at once, whatever is left of the interval, and cuts when its row says 0.
+    searches:=run.match.searches
+    run.match.timer=10
     set(&f.requests,f.rig,"mark",4)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
-    testing.expect(t,run.match.clip==clip && run.match.searches==searches &&
-        run.transition==0 && f.state.time>at)
-    for _ in 0..<4 {testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))}
-    testing.expect(t,run.library==other.id && run.match.searches>searches)
-    searches=run.match.searches
-    run.match.timer=10
-    set(&f.requests,f.rig,"mark",8)
-    testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
-    testing.expect(t,run.match.searches==searches+1 && run.transition== -1)
+    testing.expect(t,run.library==other.id && run.match.searches==searches+1 && run.transition== -1)
     f.animation.library=other.id
     set(&f.requests,f.rig,"mark",16)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
@@ -1823,7 +1816,7 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
 }
 
 @(test)
-chooser_keeps_a_clip_clock_until_a_forced_entry_and_uses_speed_between_goals :: proc(t:^testing.T) {
+chooser_keeps_the_clock_of_a_clip_two_rows_play_and_uses_speed_between_goals :: proc(t:^testing.T) {
     f:Match_Fixture
     defer match_fixture_free(&f)
     if !testing.expect(t,match_fixture(t,&f)) {return}
@@ -1831,11 +1824,11 @@ chooser_keeps_a_clip_clock_until_a_forced_entry_and_uses_speed_between_goals :: 
     for &row,i in rows {
         row=CHOOSER_ROW_DEFAULT
         row.target=.Clip
-        row.filters=chooser_test_filters({"mark",f32(i),2},{"speed",1,cmath.INF_F32})
-        row.priority=i16(i)
+        row.filters=chooser_test_filters({"mark",f32(i),f32(i)},{"speed",1,cmath.INF_F32})
         base.text_set(row.clip[:],"vault")
     }
-    rows[2].interrupt,rows[2].fade=.Force,0
+    base.text_set(rows[2].clip[:],"kick")
+    rows[2].fade=0
     f.graphs.contents[0].set.chooser=rows[:]
     run:=&f.state.program
     dt:=f32(.05)

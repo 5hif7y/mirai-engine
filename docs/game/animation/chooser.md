@@ -2,10 +2,10 @@
 
 The optional `chooser` table lives in the same `.character`. A `Chooser_Row` can select another
 matching library (`Database`), play a named `Clip` or blend a named `Space` of clips. Filter by
-locomotion modes and up to 6 named parameter `filters`. The highest priority wins. Equal
-priorities keep the first matching row. Set `fallback=true` on one unfiltered row to choose it only
-when every regular row fails, regardless of its priority. Without a fallback the usual search
-resumes, or the base clip plays if there are no match clips.
+locomotion modes and up to 6 named parameter `filters`. The first row that
+matches wins, so put the narrow ones first. Set `fallback=true` on one unfiltered row, anywhere, to
+choose it only when every regular row fails. Without a fallback the usual search resumes, or the
+base clip plays if there are no match clips.
 
 A filter matches `[min, max]` inclusively: equal bounds match one value, and `min_open` or
 `max_open` (not both) leaves one side free. Its `name` is a parameter the game sets with
@@ -22,13 +22,8 @@ An explicit row `library` takes precedence over `Animation.library` for either t
 to use the instance library or the character default. The `fade` is in seconds. The default
 `-1` inherits the matching blend, `0` cuts immediately and a positive value sets the blend time.
 
-Set `interrupt` to a `Chooser_Interrupt` value to control what happens on entry to a row.
-
-| Value | Behavior |
-| --- | --- |
-| `On_Change` (default) | Keep the clock when two clip rows resolve to the same source and clip. Search when the database changes. |
-| `Keep_Current` | Let a playing database clip continue until the next search. |
-| `Force` | Restart the clip or search immediately, even for the same source. |
+A row that changes the database searches at once. Two rows that play the same clip of the same
+source keep its clock. To restart a clip, play it as an [action](actions.md).
 
 For example, use `mirai rpc` to check a row that chooses a walking clip while carrying a box.
 The set's animation library must contain the clip. Omit `dry_run` to replace the chooser.
@@ -58,7 +53,7 @@ with a few loops, but slides more between speeds and has no starts, stops or piv
 
 In Play, `animation.inspect` part `Match` shows the zero-based `chooser_row`
 or -1 when no row won. Its `chooser_trace` lists each row in order with the first failed filter,
-the reason it lost the ranking, or `Selected`. A fallback skipped because another row matched
+`Earlier_Row` when one before it won, or `Selected`. A fallback skipped because another row matched
 shows `Normal_Match`.
 
 Use `animation.asset.inspect` with that asset and a `section`. `Locomotion` shows matching and

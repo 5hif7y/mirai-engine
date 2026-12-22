@@ -385,7 +385,7 @@ match_lag_apply :: proc(state:^Playing,placed:mm.Transform) {
 // Chooses the clip and time the rig plays in this tick and writes them as a program of one clip.
 // facing is the -Z of the rig in the world.
 @(private)
-match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,dt:f32,facing:mm.Vec3,assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems,noted:^Match_Searched,goal:Match_Goal,has_goal:bool,fade:f32,keep:bool) -> bool {
+match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,dt:f32,facing:mm.Vec3,assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems,noted:^Match_Searched,goal:Match_Goal,has_goal:bool,fade:f32) -> bool {
     runtime:=&state.program;m:=&runtime.match;info:=content.set.match.info
     m.reference=goal.reference
     mode:=goal.mode if has_goal else m.mode
@@ -523,7 +523,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
         excluded,kept:=.Exclude in flags,.Keep in flags
         forced:=current<0 || entering || ending || incompatible || left || excluded
         // A rig far from the sources searches on the ticks of its cadence (Rig_Lod.wait).
-        if forced || !keep && !kept && (returned || !state.lod.wait && m.timer<=0 && m.since>=info.hold) {
+        if forced || !kept && (returned || !state.lod.wait && m.timer<=0 && m.since>=info.hold) {
             m.timer=info.interval
             request:=lib.Match_Request{modes=bit,min_rate=info.min_rate,max_rate=info.max_rate,rate=m.rate,entry=entering}
             if row>=0 && !returned {

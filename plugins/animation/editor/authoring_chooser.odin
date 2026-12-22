@@ -13,9 +13,7 @@ Chooser_Row_Params :: struct {
     fallback:bool `mirai:"optional,label=One unfiltered row used only when no regular row matches"`,
     modes:[32][32]u8 `mirai:"text,optional,label=Any listed locomotion mode or all when empty"`,
     filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim,label=All named ranges must match: a parameter animation.request sets, or speed (m/s), angle (radians; min over max is the arc behind), turn (radians per second) and climb (m/s) of the body. min_open ignores min and max_open max"`,
-    priority:i16 `mirai:"optional,label=Highest wins with ties in row order"`,
     target:anim.Chooser_Target `mirai:"optional"`,
-    interrupt:anim.Chooser_Interrupt `mirai:"optional"`,
     library:base.Asset_Id `mirai:"optional,kind=.anim,label=Defaults to the character library"`,
     clip:[64]u8 `mirai:"text,optional,label=Required only for Clip"`,
     space:[32]u8 `mirai:"text,optional,label=Required only for Space"`,
@@ -28,9 +26,7 @@ Asset_Chooser_Row :: struct {
     fallback:bool `mirai:"optional"`,
     modes:[][32]u8 `mirai:"text"`,
     filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim"`,
-    priority:i16 `mirai:"optional"`,
     target:anim.Chooser_Target,
-    interrupt:anim.Chooser_Interrupt,
     library:base.Asset_Id `mirai:"optional,kind=.anim"`,
     clip:[64]u8 `mirai:"text,optional"`,
     space:[32]u8 `mirai:"text,optional"`,
@@ -41,7 +37,7 @@ Asset_Chooser_Row :: struct {
 Chooser_Write_Params :: struct {
     path:[1024]u8 `mirai:"text,label=The .character to edit or create"`,
     animation:base.Asset_Id `mirai:"optional,kind=.anim,label=Default library for a new character"`,
-    rows:[anim.CHOOSER_CAPACITY]Chooser_Row_Params `mirai:"label=Ordered chooser rows or an empty list to clear"`,
+    rows:[anim.CHOOSER_CAPACITY]Chooser_Row_Params `mirai:"label=The chooser rows, of which the first that matches wins, or an empty list to clear"`,
     dry_run:bool `mirai:"optional"`,
 }
 

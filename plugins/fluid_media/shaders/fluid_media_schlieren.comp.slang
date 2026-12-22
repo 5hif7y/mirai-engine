@@ -1,3 +1,5 @@
+//! mirai constant GAS_LAYERS int ../runtime/gas.odin
+//! mirai constant SCHLIEREN_STEPS int ../runtime/schlieren.odin
 #include "native.slang"
 // The gas of the Gas_Columns of the frame as a schlieren or a shadowgraph sees it (fluid_media/schlieren.odin):
 // along the ray of each pixel, up to what it shows, the bend of light by the vertical gradient of the index of
@@ -8,8 +10,7 @@
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
-#define GAS_LAYERS 48
-#define SCHLIEREN_STEPS 32
+#include <constants/plugins/fluid_media.slang>
 
 // schlieren.Gpu_Column.
 struct Schlieren_Column {

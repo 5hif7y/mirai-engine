@@ -15,7 +15,7 @@ TEAM_HERO :: behavior.Team(1)
 REACH :: f32(2.0)       // m from which it strikes
 STRIKE_TIME :: 1.25     // s it stands for a strike
 STRIKE_REST :: 1.8      // s between strikes
-LEASH :: f32(10.5)      // m from its post that it goes after someone
+LEASH :: f32(8)         // m from its post that it goes after someone: on its island
 
 @(component)
 Guard :: struct {
@@ -67,8 +67,10 @@ guard_propose :: proc(p:^Guard_World,t:^ai.Think(Guard_Act)) {
 
 guard_wait :: proc(p:^Guard_World,a:^ai.Act(Guard_Act)) -> ai.Status {
     guard,_:=core.get(p.guards,behavior.agent(a))
-    if behavior.move_act(a,guard.post)==.Running {return .Running}
-    return ai.after(a,1)
+    here,_:=core.get(p.world.worlds,behavior.agent(a))
+    // At its post it asks for no path: far from the player its navmesh is not loaded.
+    if linalg.length(here.position-guard.post)<1 {return .Running}
+    return behavior.move_act(a,guard.post)
 }
 
 guard_chase :: proc(p:^Guard_World,a:^ai.Act(Guard_Act)) -> ai.Status {

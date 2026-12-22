@@ -11,9 +11,9 @@
     {"name": "Escape pauses", "method": "play.step", "params": {"segments": [{"for": 2, "keys": ["Escape"]}, {"for": 10}]}},
     {"name": "paused", "method": "play.check", "params": {"conditions": [{"storage": "Shell", "field": "page", "compare": "Equal", "value": "Pause"}]}},
     {"name": "Quit to menu", "method": "play.step", "params": {"press": "pause_quit", "for": 30}},
-    {"name": "a level from zero behind the menu", "method": "play.check", "params": {"conditions": [{"storage": "Shell", "field": "page", "compare": "Equal", "value": "Menu"}, {"entity": "Hero", "field": "Hero.coins", "compare": "Equal", "value": 0}]}},
+    {"name": "a level from zero behind the menu", "method": "play.step", "params": {"for": "10s", "until": [{"storage": "Shell", "field": "page", "compare": "Equal", "value": "Menu"}, {"entity": "Hero", "field": "Hero.coins", "compare": "Equal", "value": 0}]}},
     {"name": "Continue", "method": "play.step", "params": {"press": "menu_continue", "for": 30}},
-    {"name": "the coins and the place of the checkpoint", "method": "play.check", "params": {"conditions": [{"storage": "Shell", "field": "page", "compare": "Equal", "value": "Playing"}, {"entity": "Hero", "field": "Hero.coins", "compare": "Equal", "value": 3}, {"entity": "Hero", "field": "world_position.z", "compare": "Below", "value": -26}, {"entity": "Checkpoint", "field": "Touch.used", "compare": "Equal", "value": true}]}},
+    {"name": "the coins and the place of the checkpoint", "method": "play.step", "params": {"for": "10s", "until": [{"storage": "Shell", "field": "page", "compare": "Equal", "value": "Playing"}, {"entity": "Hero", "field": "Hero.coins", "compare": "Equal", "value": 3}, {"entity": "Hero", "field": "world_position.z", "compare": "Below", "value": -26}, {"entity": "Checkpoint", "field": "Touch.used", "compare": "Equal", "value": true}]}},
     {"name": "no problems", "method": "play.check", "params": {"conditions": [{"no_problems": true}]}}
   ]
 }

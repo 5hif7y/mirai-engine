@@ -13,7 +13,9 @@
     {"name": "the fall kills", "method": "play.step", "params": {"for": "6s", "until": [{"entity": "Hero", "field": "@ability.health", "compare": "Equal", "value": 0}]}},
     {"name": "and the hero is back whole at the checkpoint", "method": "play.step", "params": {"for": "5s", "until": [{"entity": "Hero", "field": "@ability.health", "compare": "Equal", "value": 100}, {"entity": "Hero", "field": "world_position.z", "compare": "Below", "value": -26}, {"entity": "Hero", "field": "world_position.y", "compare": "Above", "value": 1}]}},
     {"name": "with its coins", "method": "play.check", "params": {"conditions": [{"entity": "Hero", "field": "Hero.coins", "compare": "At_Least", "value": 2}, {"storage": "Shell", "field": "page", "compare": "Equal", "value": "Playing"}]}},
-    {"name": "in the reach of the guard, without a fight", "method": "scene.write", "params": {"world": "Game", "root": "Hero", "entities": [{"position": [0, 1.3, -64]}]}},
+    {"name": "in the reach of the guard, without a fight", "method": "scene.write", "params": {"world": "Game", "root": "Hero", "entities": [{"position": [0, 1.3, -70]}]}},
+    {"name": "two blows push it back", "method": "play.step", "params": {"for": "15s", "until": [{"entity": "Hero", "field": "@ability.health", "compare": "At_Most", "value": 50}]}},
+    {"name": "in its reach again", "method": "scene.write", "params": {"world": "Game", "root": "Hero", "entities": [{"position": [0, 1.3, -70]}]}},
     {"name": "its blows kill too", "method": "play.step", "params": {"for": "25s", "until": [{"entity": "Hero", "field": "@ability.health", "compare": "Equal", "value": 0}]}},
     {"name": "back again", "method": "play.step", "params": {"for": "5s", "until": [{"entity": "Hero", "field": "@ability.health", "compare": "Equal", "value": 100}, {"entity": "Hero", "field": "world_position.z", "compare": "Above", "value": -31}]}},
     {"name": "no problems", "method": "play.check", "params": {"conditions": [{"no_problems": true}]}}

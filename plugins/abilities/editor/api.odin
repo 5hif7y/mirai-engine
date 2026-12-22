@@ -103,17 +103,8 @@ register :: proc(s:^editor.Session) {
 }
 
 @(private)
-records :: proc(s:^editor.Session,$T:typeid) -> core.Records(T) {
-    if s.app!=nil {
-        if i:=core.record_of_ref(s.info,core.Record(T));i>=0 {return {host.app_record_set(s.app,i)}}
-    }
-    return {}
-}
-
-@(private)
 sets :: proc(s:^editor.Session) -> ab.Ability_Data {
-    return {records(s,ab.Ability),records(s,ab.Ability_Kit),
-        records(s,ab.Ability_Hitbox)}
+    return {host.app_records(s.app,ab.Ability),host.app_records(s.app,ab.Ability_Kit),host.app_records(s.app,ab.Ability_Hitbox)}
 }
 
 @(private)
@@ -390,25 +381,21 @@ entity_text :: proc(world:core.World_Ref,e:core.Entity,allocator:=context.temp_a
 
 @(private)
 check :: proc(s:^editor.Session,call:^api.Call) {
-    data:=sets(s)
-    sheets:=sheet_cache(s,data)
-    if sheets==nil {
+    found:=make([dynamic]host.Record_Problem,context.temp_allocator)
+    if s.app!=nil && !ab.ability_records_check(s.app,&found) {
         api.call_failf(call,api.SERVER_ERROR,"out of memory for ability validation")
         return
     }
-    problems:=make([dynamic]Check_Problem,call.allocator)
-    for &problem,i in sheets.abilities {add_problem(&problems,data.abilities.set,i,problem[:])}
-    for &problem,i in sheets.kits {add_problem(&problems,data.kits.set,i,problem.problem[:])}
-    for &problem,i in sheets.hitboxes {add_problem(&problems,data.hitboxes.set,i,problem[:])}
-    api.call_result(call,Check_Result)^={problems[:],len(sheets.abilities),len(sheets.kits)}
-}
-
-@(private)
-add_problem :: proc(problems:^[dynamic]Check_Problem,set:^core.Record_Set,i:int,text:[]u8) {
-    message:=base.text_get(text)
-    if message=="" {return}
-    row:=&set.rows[i]
-    append(problems,Check_Problem{table_name(set,row.table),base.text_get(row.name[:]),fmt.tprint(message)})
+    data:=sets(s)
+    problems:=make([]Check_Problem,len(found),call.allocator)
+    for &problem,i in found {
+        table:=""
+        for set in ([]^core.Record_Set{data.abilities.set,data.kits.set,data.hitboxes.set}) {
+            if table=="" {table=table_name(set,problem.table)}
+        }
+        problems[i]={table,fmt.aprint(base.text_get(problem.row[:]),allocator=call.allocator),fmt.aprint(base.text_get(problem.text[:]),allocator=call.allocator)}
+    }
+    api.call_result(call,Check_Result)^={problems,core.records_count(data.abilities),core.records_count(data.kits)}
 }
 
 @(private)
@@ -426,7 +413,7 @@ use :: proc(s:^editor.Session,call:^api.Call) {
         api.call_failf(call,api.INVALID_PARAMS,"%s is not an entity with an Ability_User in the running game: add one, or pick another entity",base.text_get(p.entity[:]))
         return
     }
-    abilities:=records(s,ab.Ability)
+    abilities:=host.app_records(s.app,ab.Ability)
     name,table:=base.text_get(p.ability[:]),base.text_get(p.table[:])
     found:core.Record(ab.Ability)
     matches:=0

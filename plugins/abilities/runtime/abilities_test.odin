@@ -551,6 +551,12 @@ invalid_sheets_and_requests_are_problems_and_never_run :: proc(t:^testing.T) {
         testing.expect(t,sheets_refresh(&f.cache,data_of(f)))
         text:=base.text_get(f.cache.abilities[SLASH_1][:])
         testing.expectf(t,text!="" && strings.contains(text,c.wanted),"%q does not say %q",text,c.wanted)
+        // The check with no game running says the same of the same row.
+        found:=make([dynamic]host.Record_Problem,context.temp_allocator)
+        testing.expect(t,ability_data_check(data_of(f),&found))
+        said:=false
+        for &problem in found {said||=problem.table==ABILITY_TABLE && problem.row==f.sheet_rows[SLASH_1].name && base.text_get(problem.text[:])==text}
+        testing.expectf(t,said,"%q is not among the %d of the check",text,len(found))
         f.down[0]=true
         step(f,2)
         testing.expect_value(t,user(f,f.player).ability,core.Record(Ability){})

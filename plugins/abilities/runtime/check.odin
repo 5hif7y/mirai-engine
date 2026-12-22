@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "mirai:core"
 import inp "mirai:engine/input"
+import "mirai:host"
 import locomotion "plugins:locomotion/runtime"
 
 // What is wrong with a sheet and how to fix it, written into out; empty when it is valid. The
@@ -190,3 +191,32 @@ attribute_report :: proc(problems:^core.Problems,e:core.Entity,problem:Attribute
 seconds_ok :: #force_inline proc "contextless" (s:f32) -> bool {return finite(s) && s>=0}
 
 finite :: #force_inline proc "contextless" (v:f32) -> bool {return v-v==0}
+
+@(storage,life="host")
+Ability_Record_Check :: struct {provider:host.Record_Check_Provider}
+ABILITY_RECORD_CHECK_DEFAULT :: Ability_Record_Check{provider={check=ability_records_check}}
+
+// Every row of Ability, Ability_Kit and Ability_Hitbox that never runs, with what to fix.
+ability_records_check :: proc(app:^host.App,problems:^[dynamic]host.Record_Problem) -> bool {
+    data:=Ability_Data{host.app_records(app,Ability),host.app_records(app,Ability_Kit),host.app_records(app,Ability_Hitbox)}
+    return ability_data_check(data,problems)
+}
+
+@(private)
+ability_data_check :: proc(data:Ability_Data,problems:^[dynamic]host.Record_Problem) -> bool {
+    add :: proc(problems:^[dynamic]host.Record_Problem,set:^core.Record_Set,i:int,text:Sheet_Problem) -> bool {
+        if text[0]==0 {return true}
+        row:=&set.rows[i]
+        _,error:=append(problems,host.Record_Problem{row.table,row.name,text})
+        return error==nil
+    }
+    sheets:Ability_Sheets
+    {
+        context.allocator=context.temp_allocator
+        sheets_refresh(&sheets,data) or_return
+    }
+    for &problem,i in sheets.abilities {add(problems,data.abilities.set,i,problem) or_return}
+    for &problem,i in sheets.kits {add(problems,data.kits.set,i,problem.problem) or_return}
+    for &problem,i in sheets.hitboxes {add(problems,data.hitboxes.set,i,problem) or_return}
+    return true
+}

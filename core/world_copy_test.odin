@@ -834,3 +834,17 @@ parking_preserves_live_copy_marks :: proc(t:^testing.T) {
     prediction_boundary(world_ref(&w,&info),b[:])
     testing.expect_value(t,b,a)
 }
+
+@(test)
+a_parked_copy_can_have_the_same_stamp_and_a_different_value :: proc(t:^testing.T) {
+    a,b:Table(i32)
+    table_init(&a,"test");table_init(&b,"test")
+    defer table_destroy(&a);defer table_destroy(&b)
+    es:Entities;testing.expect(t,entities_init(&es));defer entities_destroy(&es)
+    e:=create(&es)
+    add(&a,e,10);table_settle(&a,&es)
+    add(&b,e,20);table_settle(&b,&es)
+    testing.expect_value(t,a.stamps[0],b.stamps[0])
+    raw_restore(raw(&a),raw(&b),size_of(i32),restore_since(raw(&a),raw(&b),{}),nil)
+    testing.expect_value(t,a.values[0],i32(20))
+}

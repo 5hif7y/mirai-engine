@@ -161,7 +161,8 @@ data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:
     if change.error!=.None || !change.changed {return}
     if !source_coarse_update(&entry.source,change.low,change.high) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
-    data_mark(entry,change)
+    a,b:=change.low,change.high
+    data_mark(entry,change,source_check(&entry.source,{i32(a.x),i32(a.y),i32(a.z)},{i32(b.x),i32(b.y),i32(b.z)}))
     data.stats.edits+=1
     return
 }
@@ -281,7 +282,7 @@ replay_page :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay) -> (cha
     if high.x<low.x {return}
     change={changed=true,low=low,high=high}
     if !source_coarse_update(s,low,high) {return {error=.Out_Of_Memory}}
-    data_mark(entry,change)
+    data_mark(entry,change,base.hash64(replay.values,u64(replay.fill)<<32|u64(replay.span)<<8|u64(replay.grid)))
     return
 }
 

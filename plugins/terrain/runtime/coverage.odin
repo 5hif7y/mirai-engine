@@ -48,9 +48,16 @@ coverage_collect :: proc(resident:^Terrain_Resident,closing:=false) {
 }
 
 @(private)
-coverage_keep :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,terrains:^core.Table(Terrain,$A)) -> bool {
-    coverage_clear(g)
+coverage_keep :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,terrains:^core.Table(Terrain,$A)) -> (ok:bool) {
+    // Keep the old selection until every replacement has a geometry hold.
+    old:=len(g.cover)
     context.allocator=resident.assets.allocator
+    defer {
+        dropped:=ok?g.cover[:old]:g.cover[old:]
+        for r in dropped {geometry_release(r.geometry)}
+        if ok {copy(g.cover[:],g.cover[old:])}
+        base.truncate(&g.cover,ok?len(g.cover)-old:old)
+    }
     for row in 0..<core.count(terrains) {
         owner:=core.entity_at(terrains,row)
         source:=resident_source_find(resident,core.at(terrains,row).source,owner)
@@ -65,7 +72,7 @@ coverage_keep :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,terrains:^cor
                     mesh,allocation=new(Ground_Geometry)
                     if allocation!=nil {return false}
                     mesh^={id=ground.mesh,holders=1,allocator=context.allocator}
-                    resident.geometry[ground.mesh]=mesh
+                    if _,err:=map_insert(&resident.geometry,ground.mesh,mesh);err!=nil {geometry_release(mesh);return false}
                 }
             }
             if append(&g.cover,Ground_Record{owner,source.id,i,ground.entity,ground.revision,ground.join,ground.exact,ground.empty,mesh})!=1 {return false}

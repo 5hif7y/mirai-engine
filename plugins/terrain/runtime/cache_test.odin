@@ -100,6 +100,7 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
             testing.expect_value(t,resident.stats.built,0)
             if tick==0 {
                 testing.expect(t,len(w.data.entries)==0 && core.count(&w.grounds)==0 && len(w.terrain_requests.edits.items)==1)
+                testing.expect_value(t,w.terrain_requests.edits.changes,u64(1))
             } else {
                 if !testing.expect(t,len(w.data.entries)==1 && core.count(&w.grounds)>0) {return}
                 if first==core.NONE {first=w.grounds.entities[0]}
@@ -123,4 +124,26 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
         testing.expect(t,shown>0,"the live cut survived a multi-tick correction")
     }
     for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&problem))}
+}
+
+@(test)
+failed_coverage_keeps_the_previous_selection :: proc(t:^testing.T) {
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    id:=base.Asset_Id{3,4}
+    e:=core.create(&w.entities)
+    core.add(&w.terrains,e,Terrain{source=id})
+    test_world_settle(&w.w)
+    pieces:=[2]Ground_Piece{{empty=true},{entity=e,mesh={5,6}}}
+    sources:=[1]Resident_Source{{owner=e,id=id,grounds=pieces[:]}}
+    failure:=Failing_Allocator{owner=context.allocator,remaining=0}
+    assets:=host.Assets{allocator={failing_allocator,&failure}}
+    resident:=Terrain_Resident{assets=&assets}
+    append(&resident.sources,sources[0])
+    defer delete(resident.sources)
+    g:=&w.terrain_ground
+    append(&g.cover,Ground_Record{node=9})
+    testing.expect(t,!coverage_keep(g,&resident,&w.terrains))
+    testing.expect(t,len(g.cover)==1 && g.cover[0].node==9)
 }

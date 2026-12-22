@@ -872,11 +872,57 @@ a_paged_terrain_keeps_its_draws_across_a_wrapped_prediction_ring :: proc(t:^test
             if replay {testing.expectf(t,hashes[tick]==hash,"paged terrain changed on tick %d",tick)} else if tick<8 {hashes[tick]=hash}
             if !replay && tick>0 && tick<8 {testing.expect(t,test_visual(&visual,&w,&app,settings,view))}
         }
+        if pass==3 {
+            built,epoch:=visual.resident.stats.built,visual.data.epoch
+            for _ in 0..<6 {testing.expect(t,test_visual(&visual,&w,&app,settings,view))}
+            testing.expect_value(t,visual.data.epoch,epoch)
+            testing.expect_value(t,visual.resident.stats.built,built)
+        }
         if pass==2 {
+            for _ in 0..<64 {test_visual(&visual,&w,&app,settings,view)}
             for &source in visual.resident.sources {for chunk in source.chunks {if chunk.visible && chunk.mesh!={} {append(&meshes,chunk.mesh)}}}
             testing.expect(t,len(meshes)>0)
         }
     }
     for mesh in meshes {testing.expect(t,host.assets_mesh_generated(&assets,mesh),"a displayed mesh was released by a correction")}
     testing.expect_value(t,w.problems.count,0)
+}
+
+// Different corrections can leave the same edit count on the same source.
+// The edited corner must change and the untouched corner keeps its mesh.
+@(test)
+a_corrected_brush_only_replaces_the_pieces_it_changed :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{901,903}
+    cover_source(t,root,129,16,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=512})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    owner:=cover_owner(&w,id)
+    if !data_ready(&w.data,{}) || data_load(&w.data,&assets,id,&w.problems,owner)==nil {testing.fail(t);return}
+    saved:Terrain_Data
+    defer terrain_data_free(&saved)
+    testing.expect(t,terrain_data_copy(&saved,&w.data))
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={-50,15,-50},{1280,720}
+    old,far:base.Asset_Id
+    for amount in ([2]f32{2,4}) {
+        testing.expect(t,terrain_data_copy(&w.data,&saved))
+        testing.expect(t,data_edit(&w.data,&w.data.entries[0],{kind=.Raise,center={-56,0,-56},radius=2,amount=amount}).changed)
+        for _ in 0..<96 {testing.expect(t,test_visual(&visual,&w,&app,view=view))}
+        if !testing.expect(t,len(visual.resident.sources)==1) {return}
+        chunks:=visual.resident.sources[0].chunks
+        if old!={} {
+            testing.expect(t,chunks[0].mesh!=old)
+            testing.expect_value(t,chunks[63].mesh,far)
+        }
+        old,far=chunks[0].mesh,chunks[63].mesh
+        testing.expect(t,old!={} && far!={})
+    }
 }

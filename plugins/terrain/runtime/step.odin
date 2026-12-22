@@ -173,10 +173,31 @@ starved_report :: proc(problems:^core.Problems,e:core.Entity,a:^host.Assets,id:b
 }
 
 @(private)
+owners_sync :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Data,terrains:^core.Table(Terrain,$A),kept:^core.Table(scene.Far_Kept,.Read),problems:^core.Problems) -> (recover:bool) {
+    for i:=len(resident.owners)-1;i>=0;i-=1 {
+        owner:=&resident.owners[i]
+        marker,known:=core.get(terrains,owner.entity)
+        entry:=data_find(data,marker.source)
+        if !known || marker.source!=owner.source || entry==nil || owner.quad!=entry.quad {resident_owner_remove(c,resident,i)}
+    }
+    for row in 0..<core.count(terrains) {
+        marker,e:=core.at(terrains,row),core.entity_at(terrains,row)
+        entry:=data_find(data,marker.source)
+        if entry==nil || resident_source(resident,entry,e,problems)==nil {continue}
+        if owner:=resident_owner(resident,e,entry,problems);owner!=nil {
+            owner.far=kept!=nil && core.has(kept,e)
+            owner.solid=marker.solid && !owner.far
+            recover||=!owner.started
+        }
+    }
+    return
+}
+
+@(private)
 resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:int) {
     owner:=&resident.owners[index]
-    children:=owner.chunks
-    for e in children {
+    for e in owner.chunks {
+        if e==core.NONE {continue}
         row:=core.raw_row(core.raw(c.chunks),e)
         if row<0 || core.entity_off(c.commands.entities,e) {continue}
         chunk:=c.chunks.values[row]
@@ -1163,8 +1184,13 @@ terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.Worl
         return false
     }
     // A brush over an edge two terrains share writes both.
-    for asked in core.take(&requests.edits) {
-        if playing && pending(asked.owner,terrains,data) {core.offer(&requests.edits,asked);continue}
+    compact :: proc(q:^core.Queue($T),kept:int) {
+        if kept==0 {_=core.take(q);return}
+        if kept<len(q.items) {base.truncate(&q.items,kept);q.changes+=1}
+    }
+    kept:=0
+    for asked in requests.edits.items {
+        if playing && pending(asked.owner,terrains,data) {requests.edits.items[kept]=asked;kept+=1;continue}
         spread,count:=edit_spread(asked,data,terrains,worlds);for asked_edit in spread[:count] {
         request,scaled:=edit_resolve(asked_edit,data,terrains,worlds) or_continue
         entry:=request_source(data,terrains,request.owner,"an edit",problems,app.assets) or_continue
@@ -1178,8 +1204,10 @@ terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.Worl
         entry.source.revision+=1
         for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
     }}
-    for request in core.take(&requests.layers) {
-        if playing && pending(request.owner,terrains,data) {core.offer(&requests.layers,request);continue}
+    compact(&requests.edits,kept)
+    kept=0
+    for request in requests.layers.items {
+        if playing && pending(request.owner,terrains,data) {requests.layers.items[kept]=request;kept+=1;continue}
         entry:=request_source(data,terrains,request.owner,"a layer change",problems,app.assets) or_continue
         applied,error:=data_layer(data,entry,request.change)
         layer_report(problems,request.owner,app.assets,entry,request.change,error)
@@ -1187,6 +1215,7 @@ terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.Worl
         entry.source.revision+=1
         for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
     }
+    compact(&requests.layers,kept)
 }
 
 @(step="fixed",loops="game editor",stage="simulate",before="physics_prepare",stale="World_Transform")
@@ -1203,7 +1232,7 @@ terrain_update :: proc(
 ) {
     c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
     if resident==nil || app.assets==nil || frame.phase!=.Fixed {return}
-    if !data_ready(data,settings,app.allocator) || !work_ready(data,time.playing?nil:&app.jobs,app.allocator) {
+    if !data_ready(data,settings,app.allocator) || !work_ready(data,&app.jobs,app.allocator) {
         core.report(problems,core.NONE,"terrain.memory","out of memory for the list of %d terrain sources of Terrain_Settings.sources; no terrain shows until it fits: free memory, or lower it",max(settings.sources,1))
         return
     }
@@ -1278,24 +1307,7 @@ terrain_update :: proc(
         }
     }
     full:=terrain_chunks_prune(&c,terrains,resident)
-    for i:=len(resident.owners)-1;i>=0;i-=1 {
-        owner:=&resident.owners[i]
-        marker,known:=core.get(terrains,owner.entity)
-        entry:=data_find(data,marker.source)
-        if known && (marker.source!=owner.source || entry!=nil && (owner.quad!=entry.quad || len(owner.chunks)!=quad_total(&entry.quad))) {resident_owner_remove(&c,resident,i)}
-    }
-    // The terrains that show each source and their pieces, before they choose what they want of it.
-    recover:=false
-    for marker,row in terrains.values[:core.count(terrains)] {
-        entry:=data_find(data,marker.source)
-        e:=terrains.entities[row]
-        if entry==nil || resident_source(resident,entry,e,problems)==nil {continue}
-        if owner:=resident_owner(resident,e,entry,problems);owner!=nil {
-            owner.pass=resident.pass
-            owner.solid=marker.solid && (kept==nil || !core.has(kept,e))
-            recover||=!owner.started
-        }
-    }
+    recover:=owners_sync(&c,resident,data,terrains,kept,problems)
     // Only the editor places children for brush picking.
     if recover && !time.playing {
         for chunk,row in chunks.values {
@@ -1332,8 +1344,6 @@ terrain_update :: proc(
             }
             for &source in resident.sources {clear(&source.pending)}
         } else {data_pending_spread(data,resident)}
-        // What stands for a section that is not loaded collides with nothing.
-        for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
         owners_sides(resident,data,worlds,ids)
         if !time.playing {
@@ -1346,7 +1356,7 @@ terrain_update :: proc(
         base.profile_end(zone)
         // What the simulation stands on, whatever shows there: once a tick, from its sources alone, and
         // out of Play, where nothing simulates, in the call that chooses, from what the editor streams around.
-        if frame.phase==.Fixed || !time.playing {
+        {
             zone=host.profile_part(app,"terrain colliders")
             around:[]scene.Source
             if time.playing {
@@ -1376,11 +1386,6 @@ terrain_update :: proc(
             owner_publish(&c,data,resident,owner,entry,source,marker,physics,problems,seen)
         }
         for &source in resident.sources {clear(&source.changed)}
-        }
-        for i:=len(resident.owners)-1;i>=0;i-=1 {
-            owner:=&resident.owners[i]
-            if owner.pass==resident.pass {continue}
-            resident_owner_remove(&c,resident,i)
         }
     }
     for &request in core.take(&requests.saves) {

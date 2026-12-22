@@ -15,7 +15,6 @@ Terrain_Visual :: struct {
     data:Terrain_Data,
     resident:Terrain_Resident,
     change:u64,
-    epoch:u32,
     draws:[dynamic]Terrain_Draw,
     instances:[dynamic]render.Instance_Desc,
     stamp:[7]u64,
@@ -128,25 +127,21 @@ visual_prepare :: proc(
     for &owner in resident.owners {clear(&owner.changed)}
     for &source in resident.sources {clear(&source.changed)}
     c:=Chunk_Tables{ids=ids}
-    key:=terrain_data_change(input)
-    for &entry in input.entries {key=base.hash_mix(base.hash_mix(base.hash_mix(key,entry.id[0]),entry.id[1]),entry.source.origin)}
+    key:=base.HASH_SEED
+    for &entry in input.entries {key=base.hash_mix(base.hash_mix(base.hash_mix(key,entry.id[0]),entry.id[1]),entry.source.origin);key=base.hash_mix(key,entry.content)}
     changed:=v.change!=key || !resident.ready
     if changed {
         // Retire pending reads before replacing their source. Keep the last
         // complete cut on screen while the new pieces are built.
         version:=u32(1)
         for &entry in data.entries {version=max(version,entry.change+1)}
-        // A correction can change the samples without changing their edit count.
-        // Within the same timeline keep the version of each untouched piece.
         previous:=make([][]u32,len(input.entries),context.temp_allocator)
-        if v.epoch==input.epoch {
-            for &entry,row in input.entries {
-                old:=data_find(data,entry.id)
-                if old==nil || old.quad!=entry.quad || old.source.origin!=entry.source.origin {continue}
-                previous[row]=make([]u32,len(entry.edits),context.temp_allocator)
-                for edit,i in entry.edits {
-                    if edit==old.edits[i] {previous[row][i]=data_version(old,i)}
-                }
+        for &entry,row in input.entries {
+            old:=data_find(data,entry.id)
+            if old==nil || old.quad!=entry.quad || old.source.origin!=entry.source.origin {continue}
+            previous[row]=make([]u32,len(entry.edits),context.temp_allocator)
+            for edit,i in entry.edits {
+                if edit==old.edits[i] {previous[row][i]=data_version(old,i)}
             }
         }
         if !terrain_data_copy(data,input.ptr) {return false}
@@ -165,33 +160,14 @@ visual_prepare :: proc(
                 if prior==0 && !dirty {dirty=true;append(&entry.pending,u32(i))}
             }
         }
-        v.change,v.epoch=key,input.epoch
+        v.change=key
     }
     resident.pass+=1
     data.counts,data.phase=&resident.stats,&resident.stats.visual
     defer data.counts,data.phase=nil,nil
     data.phase.calls+=1
     works_take(&c,data,resident,.Render,physics,problems,terrains)
-    for i:=len(resident.owners)-1;i>=0;i-=1 {
-        owner:=&resident.owners[i]
-        marker,has:=core.get(terrains,owner.entity)
-        entry:=data_find(data,owner.source)
-        if has && marker.source==owner.source && entry!=nil && entry.quad==owner.quad {continue}
-        for j:=len(resident.sources)-1;j>=0;j-=1 {
-            if resident.sources[j].owner!=owner.entity {continue}
-            resident_source_free(resident,&resident.sources[j])
-            unordered_remove(&resident.sources,j)
-        }
-        resident_owner_free(owner)
-        unordered_remove(&resident.owners,i)
-        resident.marks+=1
-    }
-    for row in 0..<core.count(terrains) {
-        e:=core.entity_at(terrains,row)
-        entry:=data_find(data,core.at(terrains,row).source)
-        if entry==nil || resident_source(resident,entry,e,problems)==nil {continue}
-        if owner:=resident_owner(resident,e,entry,problems);owner!=nil {owner.far=kept!=nil && core.has(kept,e)}
-    }
+    owners_sync(&c,resident,data,terrains,kept,problems)
     data_pending_spread(data,resident)
     resident_joins(resident,data,terrains,ids,worlds,locals,problems)
     resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed)

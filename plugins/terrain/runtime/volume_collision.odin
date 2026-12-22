@@ -366,7 +366,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     if ground.failed==pass {return .Blocked}
     if slot:=volume_working(data,at.owner.entity,at.source.id,i,edits,ground.wanted);slot!=nil {
         slot.asked=pass
-        if work_pending(slot) {
+        if v.playing || work_pending(slot) {
             if wait {slot.due=pass}
             return .Working
         }

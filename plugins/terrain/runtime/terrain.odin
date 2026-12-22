@@ -86,14 +86,9 @@ Terrain_Data :: struct {
 
 // An immutable terrain source and its prepared coarse grid and bounds.
 Source_Load :: struct {
-    id:base.Asset_Id,
-    stamp:File_Stamp,
-    file:host.Assets_Source,
+    using input:host.Content_File,
     entry:Data_Source,
-    types:asset.Types, // of the job
-    js:^jobs.Job_System,
     ok:bool,
-    ticket:host.Content_Job,
     timing:Work_Timing,
 }
 Terrain_Data_Stats :: struct {loads,edits,saves,pages_read,pages_left:u64}
@@ -105,7 +100,8 @@ Data_Source :: struct {
     versions:[]u32, // of each chunk: the change it last took
     quad:Quad,
     nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
-    edits:[]u32,     // by chunk and node: how many times its samples changed (an edit, a layer, another reading of its file), whatever pages came: what collides there was read at one
+    edits:[]u64, // fingerprints of the changes affecting each piece, independent of page residency
+    content:u64, // the same changes over the whole source
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
@@ -464,13 +460,9 @@ Split :: struct {near,far:f32,depth:i32,owner,node:u32}
 // What the registry of the assets records of the file of a source: it
 // differs once the file changes, on disk or in the memory of the registry
 // (an edit, undo, its write, a change outside the editor).
-File_Stamp :: struct {size,time:i64,found:bool}
+File_Stamp :: host.File_Stamp
 
-terrain_stamp :: proc(a:^host.Assets,id:base.Asset_Id) -> File_Stamp {
-    file,found:=asset.registry_find(&a.registry,id)
-    if !found {return {}}
-    return {file.size,file.time,true}
-}
+terrain_stamp :: host.file_stamp
 
 terrain_file :: proc(a:^host.Assets,id:base.Asset_Id,allocator:=context.temp_allocator) -> (path:string,found:bool) {
     file:=asset.registry_find(&a.registry,id) or_return
@@ -602,7 +594,7 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     if error!=nil {return false}
     entry.nodes,error=make([]u32,total-chunks,allocator)
     if error!=nil {return false}
-    entry.edits,error=make([]u32,total,allocator)
+    entry.edits,error=make([]u64,total,allocator)
     if error!=nil {return false}
     entry.dirty,error=make([]bool,total,allocator)
     if error!=nil {return false}
@@ -623,7 +615,7 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
     if resize(&dst.scratch,len(src.scratch))!=nil {return false}
     copy(dst.scratch[:],src.scratch[:])
     dst.dug=src.dug
-    target.ground=entry.ground
+    target.ground,target.content=entry.ground,entry.content
     target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
     return true
 }
@@ -632,49 +624,32 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
 // install it. Its compressed blocks are shared by every snapshot and view.
 @(private)
 data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id) -> ^Source_Load {
-    stamp:=terrain_stamp(app.assets,id)
-    replaced:=false
-    for load in resident.loads {
-        if load.id!=id {continue}
-        if load.stamp==stamp {return load}
-        replaced=true
-    }
-    heap:=runtime.heap_allocator()
-    load,allocation_error:=new(Source_Load,heap)
-    if allocation_error!=nil {return nil}
-    load.id,load.stamp,load.js=id,stamp,&app.jobs
-    if resident.loads==nil {resident.loads=make([dynamic]^Source_Load,heap)}
-    if _,append_error:=append(&resident.loads,load);append_error!=nil {free(load,heap);return nil}
-    load.timing.asked=time.tick_now()
-    found:bool
-    load.file,found=host.assets_source(app.assets,id,heap)
-    if found && load.file.kind==TERRAIN_KIND {
-        asset.types_init(&load.types,heap)
-        host.content_submit(app,&load.ticket,source_load_job,load)
-        load.ticket.replaces=replaced
-    }
-    return load
+    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job)
 }
 
 // A job: the source of a load, its coarse grid and its chunks, in memory of its own.
 @(private)
 source_load_job :: proc(load:^Source_Load,worker:int) {
     context.allocator=runtime.heap_allocator()
+    load.timing.asked=time.tick_now()
+    types:asset.Types
+    asset.types_init(&types,context.allocator)
+    defer asset.types_destroy(&types)
     work_timing_begin(&load.timing)
     defer work_timing_end(&load.timing)
-    zone:=work_zone(load.js,worker,"terrain source read")
+    zone:=work_zone(load.ticket.system,worker,"terrain source read")
     front:asset.Asset
     defer host.assets_source_free(&load.file)
     opened:=host.assets_source_open(&load.file,&front)==.None
     defer if opened {asset.asset_close(&front)}
     id:base.Asset_Id
     read:=false
-    if opened {id,read=source_read(&load.entry.source,&front,&load.types,context.allocator,load.file.path,coarse=true)}
+    if opened {id,read=source_read(&load.entry.source,&front,&types,context.allocator,load.file.path,coarse=true)}
     base.profile_end(zone)
     if !read || id!=load.id {return}
     load.entry.id,load.entry.stamp,load.entry.change=load.id,load.stamp,1
-    zone=work_zone(load.js,worker,"terrain source pieces")
-    load.ok=data_chunks_allocate(&load.entry,context.allocator,load.js,worker)
+    zone=work_zone(load.ticket.system,worker,"terrain source pieces")
+    load.ok=data_chunks_allocate(&load.entry,context.allocator,load.ticket.system,worker)
     base.profile_end(zone)
 }
 
@@ -707,12 +682,9 @@ data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,proble
 
 @(private)
 data_load_free :: proc(load:^Source_Load) {
-    host.content_cancel(&load.ticket)
-    host.assets_source_free(&load.file)
-    heap:=runtime.heap_allocator()
+    host.content_file_free(&load.input)
     data_entry_free(&load.entry)
-    asset.types_destroy(&load.types)
-    free(load,heap)
+    free(load,runtime.heap_allocator())
 }
 
 // The version of what node i of entry shows: of its chunk, or of the last
@@ -726,7 +698,7 @@ data_version :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u
 // How many times the samples of node i of entry changed: what collides
 // there is read again when it differs, and not when a page comes.
 @(private)
-data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?entry.edits[i]:0}
+data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?u32(entry.edits[i]):0}
 
 @(private)
 data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=context.allocator) -> bool {
@@ -745,7 +717,11 @@ data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=conte
 // change of the source.
 // The nodes above take it too.
 @(private)
-data_mark :: proc(entry:^Data_Source,change:Change) {
+data_mark :: proc(entry:^Data_Source,change:Change,digest:u64=0) {
+    // A corrected stroke may have the same revision as the one it replaces.
+    bounds:=[2][3]int{change.low,change.high}
+    fingerprint:=base.hash64(([^]byte)(&bounds)[:size_of(bounds)],digest)
+    entry.content=base.hash_mix(entry.content,fingerprint)
     entry.change+=1
     if change.changed {data_ground_mark(entry,change.low,change.high)}
     low,high:=chunk_range(&entry.source,change)
@@ -753,7 +729,7 @@ data_mark :: proc(entry:^Data_Source,change:Change) {
         if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {
             data_mark_chunk(entry,index)
             data_mark_nodes(entry,index)
-            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]+=1}
+            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]=base.hash_mix(entry.edits[at],fingerprint)}
         }
     }}}
 }
@@ -776,7 +752,7 @@ data_mark_nodes :: proc(entry:^Data_Source,index:int) {
 @(private)
 data_mark_all :: proc(entry:^Data_Source) {
     s:=&entry.source
-    data_mark(entry,{changed=true,high={int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1}})
+    data_mark(entry,{changed=true,high={int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1}},layers_check(s))
 }
 // The first terrain of a source: the entity a problem of the source is reported on.
 @(private)

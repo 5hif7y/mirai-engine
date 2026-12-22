@@ -141,7 +141,7 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
   Against the times asked between and past the band middles it rings within 2.9 % on average and
   28 % at worst; `Equalizer`, the EQ alone, within 12 % and 42 % (`reverb_network_test.odin`), one
   first-order filter a line cheaper.
-- **Times of a measured room** (`room_times_set`, from the acoustics plugin) replace
+- **Times of a measured room** (`room_times_set`, from the [acoustics](acoustics.md) plugin) replace
   `room_size` and `damping`. The network rings for them; the plate for the nearest point of its grid
   (`reverb_for_times`), so a room shorter than its range is heard at its edge.
 - **Level of a measured room** (`room_levels_set`: the tail's energy over the direct sound at 1 m,
@@ -158,7 +158,7 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
 
 `reflections.odin`: a spatial voice heard again from the image sources of a room (Allen and Berkley
 1979; Vorländer 2008, *Auralization*, 11.3) that a plugin finds
-(the acoustics plugin) and gives with `voice_set_reflections`, up to
+([acoustics](acoustics.md#image-sources)) and gives with `voice_set_reflections`, up to
 `REFLECTIONS_MAX` (24: two orders of a box room).
 
 - **Each image** (`Reflection`): its place and the pressure each band's walls give back,

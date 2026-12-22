@@ -308,6 +308,48 @@ attributes_are_readable_after_preparation_on_spawn_and_restore :: proc(t:^testin
     }
 }
 
+// A correction of the network goes back over the tick that gave a user its rows, with the table of
+// the users as it was: the tick run again gives them back, and applies the wield it took.
+@(test)
+a_tick_run_again_gives_a_new_user_its_rows_and_its_wielder :: proc(t:^testing.T) {
+    f:=fixture_make(t)
+    if f==nil {return}
+    kept,stage:=new(Abilities_World),new(Abilities_World)
+    defer free(kept)
+    defer free(stage)
+    if !test_world_init(t,kept) {return}
+    defer test_world_destroy(kept)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    info:=test_world_info(&f.w)
+    marks:=make([]core.Copy_Mark,core.copy_marks_count(info),context.temp_allocator)
+    trace:=make([]u64,1+len(marks),context.temp_allocator)
+    run :: proc(f:^Fixture) {
+        ability_rows(tables_of(f),&f.checks,&f.problems,f.time)
+        test_world_settle(&f.w)
+        step(f)
+        // The hand-stepped fixture writes its storages without generated call wrappers.
+        for &revision in f.storage_revisions {revision+=1}
+    }
+    run(f)
+    weapon:=core.create(&f.entities)
+    core.add(&f.users,weapon,Ability_User{})
+    test_world_settle(&f.w)
+    ability_wield(&f.requests,weapon,f.player)
+    if !testing.expect(t,core.world_copy_changed(info,kept,&f.w,marks)) {return}
+    run(f)
+    held,_:=core.get(&f.wielded,weapon)
+    testing.expect_value(t,held.wielder,f.player)
+    straight,_:=core.world_state_hash_trace(&f.w,info,trace)
+    if ok,_:=core.world_restore(info,&f.w,kept,stage,marks);!testing.expect(t,ok) {return}
+    f.time.resimulating=true
+    run(f)
+    f.time.resimulating=false
+    replay,first:=core.world_state_hash_trace(&f.w,info,trace)
+    testing.expectf(t,straight==replay,"the tick run again differs in %s",first)
+    testing.expect(t,core.has(&f.locals,weapon) && core.has(&f.wielded,weapon))
+}
+
 // Pressing starts the opener, whose hitbox hits the dummy once with damage and knockback; letting
 // go inside its cancel window starts the follow-up, which interrupts it and stuns the dummy, whose
 // kit-less hit reaction starts from the effect. Durability pays for each technique.

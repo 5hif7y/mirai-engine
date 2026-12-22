@@ -54,8 +54,9 @@ the world, history or Play.
 
 ### Viewport exposure
 
-From the menu or `camera.set`: **Scene** (the enabled `Sky`), **Camera** (an entity's `Exposure`,
-until the scene changes) or **Manual** (fixed EV100).
+From the menu or `camera.set`: **Scene** (the volumes where the view is), **Camera** (with the
+`View_Volume` and `Lens_Volume` of the camera entity too, until the scene changes) or **Manual**
+(fixed EV100).
 
 ## Outliner
 

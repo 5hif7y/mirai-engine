@@ -106,10 +106,8 @@ camera_carried_uses_live_camera_transform :: proc(t:^testing.T) {
     testing.expect(t,fixed_ok)
     testing.expect(t,linalg.length(fixed_anchor-[3]f32{0.04,1.6,0})<1e-5)
     // view_of_camera also interpolates fixed-tick cameras at frame.alpha when live=false.
-    exposures:core.Table(Exposure)
-    defer core.table_destroy(&exposures)
     view:core.View
-    view_of_camera(&view,core.read(&w.cameras),core.read(&exposures),core.read(&w.worlds),cam_ent,{1280,720},nil,false,core.read(&w.parents),{},{alpha=0.5},core.read(&w.locals),false)
+    view_of_camera(&view,core.read(&w.cameras),core.read(&w.worlds),cam_ent,{1280,720},nil,false,core.read(&w.parents),{},{alpha=0.5},core.read(&w.locals),false)
     testing.expect(t,linalg.length(view.position-[3]f32{0.04,1.6,0})<1e-5)
 }
 

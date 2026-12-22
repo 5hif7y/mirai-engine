@@ -386,6 +386,7 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     testing.expect_value(t,w.data.entries[0].source.layer_count,u32(2))
     testing.expect_value(t,w.data.entries[0].source.layers[0],grass)
     testing.expect_value(t,layered_chunks(&w),16)
+    testing.expect_value(t,stylized_chunks(&w),0)
     for row in 0..<core.count(&w.generated) {
         e:=w.generated.entities[row]
         if e==owner {continue}
@@ -402,6 +403,24 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     changed:=0
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
+    // A stylized layer turns the look on in every chunk, and its row of the
+    // table holds its shade and softness; without it they are as before.
+    painted:=asset.MATERIAL_DEFAULTS
+    painted.stylized={enabled=true,softness=0.2,shade={0.2,0.4,0.6}}
+    material,made:=host.assets_material_generate(&assets,painted)
+    if !testing.expect(t,made) {return}
+    grass.material=material
+    request_layer(&w.terrain_requests,owner,0,grass)
+    terrain_test_update(&w,&resident,&app)
+    testing.expect_value(t,stylized_chunks(&w),16)
+    table:=resident.sources[0].table_pixels
+    testing.expect_value(t,(^f32)(&table[4*4])^,-1/grass.tiling)
+    testing.expect_value(t,(^[4]u8)(&table[4*8])^,[4]u8{51,102,153,51})
+    testing.expect_value(t,(^f32)(&table[4*(LAYERS_TEXELS+4)])^,1/rock.tiling)
+    grass.material={}
+    request_layer(&w.terrain_requests,owner,0,grass)
+    terrain_test_update(&w,&resident,&app)
+    testing.expect_value(t,stylized_chunks(&w),0)
     calls,temps,version:=allocator.requests,temporary.requests,w.generated.version
     for _ in 0..<10 {terrain_test_update(&w,&resident,&app)}
     testing.expect_value(t,allocator.requests,calls);testing.expect_value(t,temporary.requests,temps)

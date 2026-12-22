@@ -20,10 +20,10 @@ only (zero constant floor).
 
 ## Exposure
 
-`Camera.exposure` / `Exposure` component (`render.Exposure`): every view exposes `EXPOSURE_BIAS` EV
+`View_Volume.exposure` (`render.Exposure`): every view exposes `EXPOSURE_BIAS` EV
 above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid-gray 0.18 card to
 `DISPLAY_GRAY`. Never alter `EXPOSURE_BIAS`; adjust scene brightness via `View_Volume`
-`compensation` (not camera `Exposure`, which is for views differing from their scene).
+`compensation` (not the one of a camera, which is for views differing from their scene).
 
 - **Manual:** Fixed `ev100` (from `aperture`/`shutter`/`iso` via `ev100_of`, or
   `engine/render.ev100_for_gain`), exact frame-to-frame even across light-scale changes (no
@@ -37,14 +37,15 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
   takes the geometric mean between the 10th and 90th percentiles. No pixel counts more than
   `EXPOSURE_WHITE` (a white card) over that mean, solved exactly per histogram (`exposure_metered`).
   Highlights, lamps, glints and physical glows pull at most like a white card. A view
-  of one value meters it as mid-gray. The result is clamped to `range` and converges via `Time`
-  (exponential) or `Speed` (`adaptation == 0` is instant).
+  of one value meters it as mid-gray. The result is clamped to `range` and converges exponentially:
+  95 % of any change in `adaptation` seconds, half that to more light (0: at once).
 - **Discontinuities & captures:** Cuts, `scene_world`, view-count changes, and scene shader reloads
   snap exposure immediately (`exposure_generation`). Captures wait while
   `renderer_exposure_settling` exceeds `EXPOSURE_SETTLED` (within `CAPTURE_LIGHT_MAX`).
-- **Precedence:** (1) camera `Exposure.own`, (2) enclosing
-  [`View_Volume`](../../mirai-gameplay/references/libraries.md#render) (editor/captures use main
-  view), (3) `EXPOSURE_DEFAULT`. `View_Exposure.tint` multiplies post-exposure in tonemap.
+- **Precedence:** the [`View_Volume`](../../mirai-gameplay/references/libraries.md#render) rows that
+  hold the view, by priority, then the smaller. One without a `Volume` holds the whole world, or, on
+  a `Camera` entity, only the views whose `core.View.look` is that camera, and is the smallest
+  (`volume.gather_view`). `View_Exposure.tint` multiplies post-exposure in tonemap.
 - **GPU flow:** `exposure` pass runs at start of `Output`; `Gpu_Frame.exposure` lags 1 frame for
   relative emission while adapting (CPU-written on manual/discontinuity). HDR PostProcess sees
   exposed mid-gray (0.18 + bias); debug views are unexposed.
@@ -81,5 +82,5 @@ screen pattern and the inverse triangular CDF. Black and white stay exact. Both 
   off over more stops and bright saturated lights (fire, neon, magic, sunsets) keep their hue
   toward white, with slightly darker/desaturated midtones. The card enters the curve as
   `AGX_CARD`.
-- **Grading & HDR:** Built-in PostProcess `ColorGrade` grades shadows/midtones/highlights over
+- **Grading & HDR:** Built-in PostProcess `ColorGrade` is an ASC CDL around middle gray, over
   either transform. Swapchain is SDR sRGB (HDR PQ/scRGB pending, issue #53).

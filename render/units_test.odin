@@ -169,22 +169,6 @@ the_exposure_meters_the_image_or_follows_the_camera :: proc(t: ^testing.T) {
 	scene_given(r, {f.floor}, nil, weak, {})
 	darkens := exposure_settles(t, &f, adapting, &time, high, low)
 	testing.expectf(t, darkens > 0.95 && darkens <= 1.001, "with 4 EV less light it comes within 5 %% in %v s, not 1", darkens)
-	// At speed, a second for each EV the light falls and three EV a second
-	// when it grows, then exponentially within 1.5 EV at the rate it had: 4 EV
-	// take 1.8 s up and 5.5 s down.
-	steady := adapting
-	steady.exposure.adaptation_mode = .Speed
-	apart := high - low
-	exposure_cut(t, &f, steady, &time)
-	scene_given(r, {f.floor}, nil, strong, {})
-	brightens = exposure_settles(t, &f, steady, &time, low, high)
-	expected := ((apart - 1.5) + 1.5 * math.ln(1.5 / (0.05 * apart))) / 3
-	testing.expectf(t, abs(brightens - expected) < 0.05, "at speed, with 4 EV more light it comes within 5 %% in %v s, not %v", brightens, expected)
-	exposure_cut(t, &f, steady, &time)
-	scene_given(r, {f.floor}, nil, weak, {})
-	darkens = exposure_settles(t, &f, steady, &time, high, low)
-	expected *= 3
-	testing.expectf(t, abs(darkens - expected) < 0.05, "at speed, with 4 EV less light it comes within 5 %% in %v s, not %v", darkens, expected)
 	manual := DOWN
 	manual.exposure = {mode = .Manual, ev100 = ev100_of(16, 1.0 / 125, 100), own = true}
 	testing.expect(t, renderer_frame(r, {camera = manual, time = time + 0.1}), r.error)

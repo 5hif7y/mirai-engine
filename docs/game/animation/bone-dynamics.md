@@ -15,3 +15,7 @@ Wind zones move the tips in air. Where the physics plugin reports fluid, the tip
 buoyancy and drag toward the current. Higher `world_damping_location` and
 `world_damping_rotation` values make the simulation follow more of the character's movement.
 A displacement beyond `teleport_distance` resets the simulated pose.
+
+To light the cards of hair, enable the `hair_fiber` plugin and give their material the `program`
+`Hair_Fiber`: its fibers run down v, or along u with the parameter `along_u`. A `mask` material cuts
+the cards.

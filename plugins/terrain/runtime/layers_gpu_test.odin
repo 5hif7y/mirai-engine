@@ -19,7 +19,9 @@ ROOT :: #directory + "/../../.."
 @(private = "file")
 SIDE :: 96 // points along each axis of the grid
 @(private = "file")
-TEXTURE_TEXELS :: 8 * 8 // TEST_SIDE squared
+TEXTURE_SIDE :: LAYERS_TEXELS // TEST_SIDE
+@(private = "file")
+TEXTURE_TEXELS :: TEXTURE_SIDE * TEXTURE_SIDE
 @(private = "file")
 TEST_COLORS :: 100
 @(private = "file")
@@ -118,9 +120,9 @@ layers_cell :: proc(run: ^Layers_Run) {
 		weights_pack({2, 0, 0}, {WEIGHT_FULL, 0, 0}),
 		weights_pack({1, 2, 0}, {128, 127, 0}),
 	}
-	for c, i in corners {run.texels[TEXTURE_TEXELS + (i >> 1) * 8 + (i & 1)] = texel_of(u32(c))}
+	for c, i in corners {run.texels[TEXTURE_TEXELS + (i >> 1) * TEXTURE_SIDE + (i & 1)] = texel_of(u32(c))}
 	up := normal_bytes({0, 1, 0})
-	for i in 0 ..< 4 {run.texels[2 * TEXTURE_TEXELS + (i >> 1) * 8 + (i & 1)] = texel_of(transmute(u32)up)}
+	for i in 0 ..< 4 {run.texels[2 * TEXTURE_TEXELS + (i >> 1) * TEXTURE_SIDE + (i & 1)] = texel_of(transmute(u32)up)}
 	run.params.side, run.params.kind, run.params.piece = SIDE, 0, {2, 2, 0, 1}
 }
 
@@ -284,6 +286,27 @@ terrain_layers_blend_two_at_a_time_without_a_step :: proc(t: ^testing.T) {
 		differs: f32
 		for v, at in moved {for k in 0 ..< 4 {differs = max(differs, abs(v[k] - results[at][k]))}}
 		testing.expectf(t, differs < 1e-5, "%v: the layers last in the palette show as the first: %v apart", c, differs)
+	}
+
+	// A stylized red with green, the weight of red rising along x: the shade
+	// and the softness go by weight from 1, those of plain diffuse light.
+	painted := new(Layers_Run)
+	defer free(painted)
+	layers_table_texels(painted, -1)
+	painted.texels[4] = texel_of(transmute(u32)f32(-1 / LAYER_DEFAULT.tiling))
+	painted.texels[8] = {0.2, 0.4, 0.6, 0}
+	painted.params.side, painted.params.kind, painted.params.piece = SIDE, 4, {2, 2, 1, 1}
+	painted.name = "terrain layers painted"
+	if results, read := layers_run(t, r, painted); read {
+		for x in 0 ..< SIDE {
+			covered, look := results[2 * x].r, results[2 * x + 1]
+			testing.expectf(t, (results[2 * x].b == 1) == (covered > 0), "stylized %v where it shows %v", results[2 * x].b, covered)
+			if covered == 0 {continue} // the look of the default material
+			for given, c in ([4]f32{0.2, 0.4, 0.6, 0}) {
+				testing.expectf(t, abs(look[c] - math.lerp(f32(1), given, covered)) < 1e-3, "%v of the look %v where it shows %v", c, look, covered)
+			}
+		}
+		testing.expect(t, results[0].b == 0 && results[2 * (SIDE - 1)].b == 1)
 	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

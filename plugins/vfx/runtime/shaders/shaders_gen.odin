@@ -114,12 +114,11 @@ Particle_Emitter :: struct {
     light:[4]f32,
     light_reach:[4]f32,
     light_limit:[4]u32,
-    cutout:[4][4]f32,
     swirl:[4]f32,
     style:[4]f32,
     modes:[4]u32,
 }
-#assert(size_of(Particle_Emitter)==1136)
+#assert(size_of(Particle_Emitter)==1072)
 #assert(offset_of(Particle_Emitter,world)==0)
 #assert(offset_of(Particle_Emitter,previous)==48)
 #assert(offset_of(Particle_Emitter,range)==96)
@@ -161,10 +160,9 @@ Particle_Emitter :: struct {
 #assert(offset_of(Particle_Emitter,light)==976)
 #assert(offset_of(Particle_Emitter,light_reach)==992)
 #assert(offset_of(Particle_Emitter,light_limit)==1008)
-#assert(offset_of(Particle_Emitter,cutout)==1024)
-#assert(offset_of(Particle_Emitter,swirl)==1088)
-#assert(offset_of(Particle_Emitter,style)==1104)
-#assert(offset_of(Particle_Emitter,modes)==1120)
+#assert(offset_of(Particle_Emitter,swirl)==1024)
+#assert(offset_of(Particle_Emitter,style)==1040)
+#assert(offset_of(Particle_Emitter,modes)==1056)
 
 Params_Block :: struct {
     mode:u32,

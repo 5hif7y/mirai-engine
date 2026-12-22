@@ -871,13 +871,14 @@ resident_layers_override :: proc(resident:^Terrain_Resident,source:^Resident_Sou
         source.override_info.layer_count,source.override_assets=s.layer_count,stamp
         // The assets change as pieces come and go: a texture of the same table stays.
         pixels:[4*LAYERS_TEXELS*LAYERS_MAX]u8
-        layers_table(a,s,pixels[:4*LAYERS_TEXELS*int(s.layer_count)])
+        stylized:=layers_table(a,s,pixels[:4*LAYERS_TEXELS*int(s.layer_count)])
         if source.table!={} && pixels==source.table_pixels {return source.override}
         if source.table!={} {resident_texture_release(resident,source.table);source.table={}}
         source.table,_=host.assets_texture_generate(a,pixels[:4*LAYERS_TEXELS*int(s.layer_count)],LAYERS_TEXELS,int(s.layer_count),false,"terrain layers",texels=true)
         source.table_pixels=pixels
         source.override=render.MATERIAL_VALUES_DEFAULT
         render.material_texture(&source.override,base.name_hash("layers"),0,source.table)
+        if stylized {render.material_value(&source.override,"stylized",1)}
         // Releasing the texture it held changed the assets.
         source.override_assets={a.revision,a.structure}
     }

@@ -65,7 +65,6 @@ component_default :: proc(type:typeid,out:[]u8) {
     case core.Transform:          put(out,core.TRANSFORM_IDENTITY)
     case erender.Material_Values:            put(out,erender.MATERIAL_VALUES_DEFAULT)
     case erender.Camera:          put(out,erender.CAMERA_DEFAULT)
-    case erender.Exposure:        put(out,erender.EXPOSURE_DEFAULT)
     case erender.Draw_Offset:     put(out,erender.Draw_Offset{rotation=1})
     }
 }

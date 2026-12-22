@@ -57,7 +57,6 @@ draw_placement_corrects_a_camera_and_the_mesh_it_carries :: proc(t:^testing.T) {
     locals:core.Table(core.Transform);defer core.table_destroy(&locals)
     parents:core.Table(core.Parent);defer core.table_destroy(&parents)
     cameras:core.Table(Camera);defer core.table_destroy(&cameras)
-    exposures:core.Table(Exposure);defer core.table_destroy(&exposures)
     draws:Draw_Transforms;defer draw_transforms_free(&draws)
     base:=mm.TRANSFORM_IDENTITY;base.position.x=16000
     local:=mm.TRANSFORM_IDENTITY;local.position.z=.4
@@ -77,7 +76,7 @@ draw_placement_corrects_a_camera_and_the_mesh_it_carries :: proc(t:^testing.T) {
     core.entity_map_put(&draws.roots,camera,{transform=eye,local=true})
     worlds_r,parents_r,cameras_r:=core.read(&worlds),core.read(&parents),core.read(&cameras)
     view:core.View
-    view_of_camera(&view,cameras_r,core.read(&exposures),worlds_r,camera,{1920,1080},
+    view_of_camera(&view,cameras_r,worlds_r,camera,{1920,1080},
         nil,false,parents_r,core.ref(&draws),{alpha=.5})
     testing.expect_value(t,view.position,mm.Vec3{16000,5,0})
     world,_:=core.get(worlds_r,mesh)

@@ -64,11 +64,12 @@ fail if they touch no vertex ([paint](../../mirai-plugins/references/plugins.md#
 capture. Frames count from 0. Summaries are compact; `details:true` gives everything.
 
 - **Measuring well.** `advance:true` takes `measure.lock`, waits for `pending` and for the probe
-  volume to stop gathering light, warms the clocks and records. `seconds` starts the frames at the
-  same moment of the water, fog and lights. With `nvidia-smi`, `gpu_clock` says if the GPU ran below
-  its clock. With `advance:false` a manual editor is never comparable. Validation, VSync or a frame
-  limit are refused unless `allow_limited:true`, which is not comparable either. Leave
-  `memory:false` for times. An asset error disqualifies the capture.
+  volume to stop gathering light, warms the clocks and records. `seconds` sets the clock the frames
+  start at, so water, fog and moving lights repeat; a playing game goes by its ticks. `gpu_clock`
+  (needs `nvidia-smi`) and `conditions.thermal` say when the clocks were low. With `advance:false`
+  a manual editor is never comparable. Validation, VSync or a frame limit are refused unless
+  `allow_limited:true`, which is not comparable either. Leave `memory:false` for times. An asset
+  error disqualifies the capture.
 - **Whole frames** (`frame_only:true`) time the GPU with one interval. On Metal, timing each pass
   gives up the overlap between them
   ([statistics](../../mirai-rendering/references/frame-graph.md#statistics)), so use this for the
@@ -99,9 +100,9 @@ capture. Frames count from 0. Summaries are compact; `details:true` gives everyt
 - **Benchmarks,** which ignore the machine's settings:
   - `mirai bench compare <project> --base <ref|checkout> [--size WxH]` alternates paired captures of
     both engines and exits 1 on a busy GPU or evidence that does not match. Reports go to `--out`.
-    Repeat `--scene` or `--camera` for more views, and `--preset Medium,High` measures each at each.
-    `--save-baseline <file>` keeps what the base measured and `--baseline <file>` builds only the
-    head against it: it is not paired, so confirm changes of a few percent with `--base`.
+    Repeat `--scene` or `--camera`, or give `--preset Medium,High`, to measure several cases in one
+    opening. `--save-baseline <file>` keeps what the base measured and `--baseline <file>` replaces
+    it: only the head is built, but unpaired, so confirm changes of a few percent with `--base`.
   - `mirai bench flight [project] <flight> [--limit MS]` runs `tests/flights/<flight>.mirai` at
     native resolution. `--timings-only` leaves memory out.
   - `mirai bench pipelines [project]` compares a cold and a warm pipeline cache.

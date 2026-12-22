@@ -2837,32 +2837,6 @@ particle_sprites_thinner_than_a_pixel_show_as_a_line :: proc(t: ^testing.T) {
 	}
 }
 
-// A sprite with a UV cutout polygon draws only inside that polygon, leaving
-// the corners of its quad untouched.
-@(test)
-particle_sprites_with_cutout_polygon_clip_their_corners :: proc(t: ^testing.T) {
-	f, initialized := gpu_fixture(t, 96, 64, taa = false)
-	if !initialized {return}
-	r := &f.renderer
-	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
-	diamond := test_emitter(1, {0, 0, 0})
-	diamond.info.lifetime, diamond.info.size, diamond.info.soft, diamond.info.intensity = {10, 10}, {2, 2}, 0, 200
-	diamond.info.cutout_count = 4
-	diamond.info.cutout[0] = {0.5, 0.0}
-	diamond.info.cutout[1] = {1.0, 0.5}
-	diamond.info.cutout[2] = {0.5, 1.0}
-	diamond.info.cutout[3] = {0.0, 0.5}
-	emitters := [1]Emitter_Desc{diamond}
-	frames_of_one(t, f, emitters[:], 6, FRONT)
-	pixels, w, ok := capture_pixels(t, r)
-	if !ok {return}
-	sky := int(pixel(pixels, w, project(r, FRONT, {0, 1.5, 0}))[0])
-	center := int(pixel(pixels, w, project(r, FRONT, {0, 0, 0}))[0])
-	corner := int(pixel(pixels, w, project(r, FRONT, {0.75, 0.75, 0}))[0])
-	testing.expectf(t, center > sky + 40, "the cutout diamond lights its centre: %v over %v", center, sky)
-	testing.expectf(t, corner <= sky + 10, "the quad corner outside the cutout stays dark: %v over %v", corner, sky)
-}
-
 // A trail that stops and starts again lays two ribbons: nothing between where
 // the first ended and where the second began.
 @(test)

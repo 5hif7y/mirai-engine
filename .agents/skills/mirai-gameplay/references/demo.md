@@ -68,7 +68,7 @@ mirai content demo -- --physics-only
   [cache](../../mirai-imports/references/imports.md#import-cache)).
 - Blockout is made of `shapes` Solids with a `Collider`
   ([shapes](../../mirai-world/references/shapes.md)).
-- Exposure is that of a `View_Volume` per scene; no camera of the demo carries `Exposure`.
+- Exposure is that of a `View_Volume` per scene; no camera of the demo carries one.
 
 ## Verification
 

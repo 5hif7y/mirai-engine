@@ -69,8 +69,9 @@ $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"component
 
 - `density` is per metre, about the share of light stopped by each metre; the starting value is a
   heavy fog, and haze is a fraction of it. `anisotropy` above 0 scatters forward: the sun glows
-  seen through it. `falloff` thins it with height over its base, the bottom of its `Volume`
-  raised by `base` (ground mist); under the base it holds its `density`.
+  seen through it. `falloff` thins it with height from its `density` at the bottom of its `Volume`
+  (ground mist): put the bottom of the box where the mist is thickest. A `Plane` has no bottom, so
+  it does not thin.
 - `variable` makes wisps and banks that drift and change by themselves; `density` is their mean.
 - `glow` (nits) is light the fog gives off on its own: where it is thick it shows that luminance
   over the light it scatters, as a haze lit from nowhere (a magic mist, the glow of a cave).

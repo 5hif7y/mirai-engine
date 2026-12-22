@@ -955,7 +955,7 @@ camera_from_view :: proc "contextless" (view:core.View) -> render.Camera {
 
 // The exposure of the renderer for that of a core.View.
 render_exposure :: proc "contextless" (e:core.View_Exposure) -> render.Exposure {
-    return {mode=e.mode==.Manual?.Manual:.Auto,ev100=e.ev100,compensation=e.compensation,range=e.range,adaptation=e.adaptation,adaptation_mode=e.adaptation_mode==.Speed?.Speed:.Time,own=e.own,tint=e.tint}
+    return {mode=e.mode==.Manual?.Manual:.Auto,ev100=e.ev100,compensation=e.compensation,range=e.range,adaptation=e.adaptation,own=e.own,tint=e.tint}
 }
 
 @(private)

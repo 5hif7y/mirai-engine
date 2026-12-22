@@ -70,11 +70,11 @@ without a `Volume` is the whole scene.
 ## Exposure
 
 Auto by default, and a sunny scene needs nothing else: it meters the light, and in the sun a shadow
-in view does not brighten what is lit. A camera's own `Exposure` replaces everything; otherwise
-the `View_Volume` where it stands; otherwise the default. Details, and an image too dark or too
-bright, step by step: [exposure.md](world/exposure.md).
+in view does not brighten what is lit. A `View_Volume` sets it: for the whole world; with a
+`Volume`, for a place; on the entity of a `Camera`, for what is seen through that camera. An image
+too dark or too bright, step by step: [exposure.md](world/exposure.md).
 
 ## Pitfalls that fail silently
 
 - No enabled `Sky` and `Sun` (or a `Sun` with `illuminance` 0): a black image, not an error.
-- A camera `Exposure` added to fix one scene stays when the scene changes.
+- A `View_Volume` on the entity of a `Camera`: no other camera, nor the editor's view, takes it.

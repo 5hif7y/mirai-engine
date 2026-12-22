@@ -71,8 +71,8 @@ are found again only when ports, modules or parents change.
 - Lights shine along `-Z` in the units of `KHR_lights_punctual`. `Point_Light` ignores the scale of
   its entity; `Rect_Light` takes its size from it. `Sun`, `Bounce_Light` and `Sky` are `single`:
   change the sky of a zone with `render.activate`.
-- `View_Volume` gives each view exposure, tint and post-process layers by zone; an `Exposure` on a
-  camera overrides it. The display transform is one, of the game view
+- `View_Volume` gives each view exposure, tint and post-process layers by zone; on the entity of a
+  camera it is of that camera alone. The display transform is one, of the game view
   ([display](../../mirai-rendering/references/display.md#display-transform)).
 - `Material_Values` is what a scene authors over a material. `Material_Live` is what runs on top
   (`material_live`, `material_screen`), without dirtying the scene or the undo. Overriding a number

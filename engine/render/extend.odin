@@ -518,10 +518,6 @@ pose_dirty :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
     return renderer!=nil && gpu.pose_dirty(renderer,pose)
 }
 
-pose_active_frame :: proc(renderer:^Renderer,pose:Pose_Handle) -> bool {
-    return renderer!=nil && gpu.pose_active_frame(renderer,pose)
-}
-
 pose_mark_external_read :: proc(renderer:^Renderer,pose:Pose_Handle) {
     if renderer!=nil {gpu.pose_mark_external_read(renderer,pose)}
 }

@@ -885,7 +885,7 @@ audit_window_exposure :: proc(a:^Audit,r:^editor.Run,captured_blown:bool) {
     if _,blown:=audit_exposure(stats);!blown {return}
     audit_add(a,{severity=.Error,area=.Render,code="render.exposure_adapting",
         message=fmt.aprintf("The game in the window is mostly clipped white (%.0f%% clipped, exposed at EV100 %.1f) while the same view metered at once is not: its auto exposure starts far below the light of the scene, at the floor of its range, and the first frames of Play are white until it adapts",stats.saturated_percent,app.renderer.stats.ev100,allocator=a.allocator),
-        fix="Raise min_ev100 of the exposure of its View_Volume or Camera near the EV100 of the scene (about 15 in direct sun), or shorten its adaptation"})
+        fix="Raise min_ev100 of the exposure of its View_Volume near the EV100 of the scene (about 15 in direct sun), or shorten its adaptation"})
 }
 
 // The effects in view with particles alive that change no pixel of the frame:

@@ -37,7 +37,9 @@ themselves. `detile`, `variation` and `far_tiling` hide repetition. Near chunks 
 [color](../../mirai-rendering/references/materials.md#ground-color) to what stands on them.
 
 `terrain_blend.slang` reads one layer at a time into vectors chosen by a mask, never into arrays
-indexed in a loop: that stage is bound by registers and arrays would go to memory.
+indexed in a loop: that stage is bound by registers and arrays would go to memory. A stylized
+layer material turns `stylized` on for the pieces of its source (`resident_layers_override`);
+softness and shade blend by weight, 1 for the other layers.
 
 ### Volume interior
 

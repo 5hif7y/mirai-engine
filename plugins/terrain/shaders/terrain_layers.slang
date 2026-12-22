@@ -1,4 +1,6 @@
 //! mirai surface Terrain_Layers
+// The terrain turns `stylized` on for a source with such a layer (terrain.resident_layers_override).
+//! optional layers
 //! parameter control {"kind":"texture"}
 //! parameter normal {"kind":"texture"}
 //! parameter paint {"kind":"texture","srgb":true}
@@ -152,6 +154,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     mhalf3 bent_x = mhalf3(0.0), bent_y = mhalf3(0.0), bent_z = mhalf3(0.0);
     mhalf3 heights = mhalf3(0.0), height_blend = mhalf3(0.0);
     mhalf3 roughness = mhalf3(0.0), metallic = mhalf3(0.0);
+    bool3 stylized = bool3(false);
     bool have_variation = false;
     float variation_noise = 0.0;
     [loop]
@@ -162,6 +165,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         height_blend = select(at, mhalf3(layer.height_blend), height_blend);
         roughness = select(at, mhalf3(layer.roughness), roughness);
         metallic = select(at, mhalf3(layer.metallic), metallic);
+        stylized = select(at, bool3(layer.stylized), stylized);
         float4 c;
         float3 bent;
         layer_read(ctx, layer, n, weights, c, bent);
@@ -198,6 +202,19 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     s.roughness = saturate(dot(blend, float3(roughness)) + (paint.a * 255.0 - neutral) /
                           (255.0 - neutral));
     s.metallic = dot(blend, float3(metallic));
+    if (any(stylized)) {
+        // The others weigh as a softness and a shade of 1, which is their own diffuse
+        // light: the look fades with no step where a layer comes in.
+        float3 painted = blend * float3(stylized);
+        float4 look = float4(1.0 - (painted.x + painted.y + painted.z));
+        [ForceUnroll]
+        for (int i = 0; i < 3; i++) {
+            if (stylized[i]) look += painted[i] * terrain_layer_look(p.layers, layers[i]);
+        }
+        s.stylized = true;
+        s.stylized_shade = look.rgb;
+        s.stylized_softness = look.a;
+    }
     return s;
 }
 }

@@ -85,9 +85,9 @@ of the bodies inside. Ask with `gravity` or `gravity_of_entity`.
 Optional plugin over `physics`: a `Character` with a capsule and `Walk`, `Fly` or `Swim`. Three
 tiers:
 
-- **Modes of the engine:** walk, sprint, jump (with coyote time and a buffer for an early press),
-  crouch, fly and swim. `Locomotion_State` says where it heads, for the animation: do not work it
-  out again.
+- **Modes of the engine:** walk, sprint, jump, crouch, fly and swim. `Locomotion_State` says where
+  it heads, for the animation: do not work it out again. A jump pressed just before landing waits
+  for the ground.
 - **Extra, free if unused:** `Slide` and `Mantle`, built on the same extension point a game has.
 - **Rules of the game:** stamina, sprints with energy, ledge jumps. They are
   [abilities](../../mirai-abilities/references/abilities.md#attributes-and-effects) data and steps

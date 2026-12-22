@@ -30,7 +30,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     Particle_Varyings output;
 
     bool analytical = (particle_emitters[params.emitter].range.w & FLAG_STATELESS) != 0u;
-    if (analytical && particle_emitters[params.emitter].light_limit.y == 0u) {
+    if (analytical) {
         const uint corners[6] = {0u, 1u, 2u, 2u, 1u, 3u};
         vertex_id = corners[vertex_id];
     }
@@ -160,15 +160,6 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         tangent = particle_tangent(normal, side, -path);
         light = (particle_emitters[slot].range.w & PARTICLE_FLAG_LIT) != 0u ? particle_light(p) : emission_render_units(float3(1.0), (particle_emitters[slot].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
     } else {
-        uint cutout_n = particle_emitters[params.emitter].light_limit.y;
-        if (cutout_n >= 3u) {
-            uint tri = vertex_id / 3u;
-            uint corner_in_tri = vertex_id - tri * 3u;
-            uint vi = corner_in_tri == 0u ? 0u : min(tri + corner_in_tri, cutout_n - 1u);
-            float4 pair = particle_emitters[params.emitter].cutout[vi >> 1u];
-            uv = (vi & 1u) == 0u ? pair.xy : pair.zw;
-            c = float2(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
-        }
         life = particle_life(p);
         float3 center = particle_world(params.emitter, p.position);
         float3 to_camera = to_eye(center);

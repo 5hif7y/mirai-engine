@@ -6,6 +6,7 @@ import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:asset"
 import "mirai:project"
 import "mirai:render/abi"
 import "mirai:std/base"
@@ -160,16 +161,16 @@ namespace Fixture {
     testing.expect(t,catalog.fingerprint!=first,"a source a program includes changes the identity of the catalog")
 }
 
-// Hair_Fiber of the hair_strands plugin, as a project that shows it on hair cards gets it: drawn
+// Hair_Fiber of the hair_fiber plugin, as a project that shows it on hair cards gets it: drawn
 // as opaque, which is how a masked material is drawn too, and setting no alpha, so the mask map of
 // such a material cuts its cards and the material is no Coverage error; with along_u among its
-// parameters, a bool that starts off: strands down v, as ribbons and most cards have them.
+// parameters, a bool that starts off: strands down v, as most cards have them.
 @(test)
 hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t:^testing.T) {
     f:Programs_Fixture
     if !programs_fixture(t,&f) {return}
-    source,read_error:=os.read_entire_file(path_join(ENGINE_ROOT,"plugins/hair_strands/shaders/hair_fiber.slang",allocator=context.temp_allocator),context.temp_allocator)
-    if !testing.expect(t,read_error==nil,"plugins/hair_strands/shaders/hair_fiber.slang") {return}
+    source,read_error:=os.read_entire_file(path_join(ENGINE_ROOT,"plugins/hair_fiber/shaders/hair_fiber.slang",allocator=context.temp_allocator),context.temp_allocator)
+    if !testing.expect(t,read_error==nil,"plugins/hair_fiber/shaders/hair_fiber.slang") {return}
     fixture_write(t,f.project,"shaders/hair_fiber.slang",string(source))
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
@@ -413,6 +414,24 @@ surface_programs_report_the_model_and_subsurface_fields_of_their_code :: proc(t:
         testing.expect_value(t,standard,c.standard)
         testing.expect_value(t,.Subsurface in layers,c.subsurface)
     }
+}
+
+// A Surface program gives every material the layers its source names, or with
+// `//! optional layers` only those the material or the entity turns on.
+@(test)
+optional_layers_stay_off_the_materials_that_do_not_ask_for_them :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    BODY :: "namespace %s {{struct Parameters {{float3 tint;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);s.stylized=true;return s;}}}}\n"
+    fixture_write(t,f.project,"shaders/given.slang",fmt.tprintf("//! mirai surface Given\n"+BODY,"Given"))
+    fixture_write(t,f.project,"shaders/asked.slang",fmt.tprintf("//! mirai surface Asked\n//! optional layers\n"+BODY,"Asked"))
+    catalog,problem:=programs_of(&f)
+    testing.expect_value(t,problem,"")
+    given,has_given:=program_named(catalog,"Given")
+    asked,has_asked:=program_named(catalog,"Asked")
+    if !testing.expect(t,has_given && has_asked) {return}
+    testing.expect_value(t,given.layers,asset.Material_Layers{.Stylized})
+    testing.expect_value(t,asked.layers,asset.Material_Layers{})
 }
 
 // A Surface program has coverage when it sets alpha, whatever it reads it

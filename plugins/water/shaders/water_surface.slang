@@ -4,27 +4,22 @@
 //! parameter tint {"default":[1,1,1],"min":0,"max":1,"color":true}
 //! parameter roughness {"default":0.02,"min":0,"max":1}
 //! parameter detail {"default":1,"min":0,"max":4}
-//! parameter wakes {"default":1,"min":0,"max":4}
-//! parameter wake_step {"default":0.15,"min":0.02,"max":2}
 //! parameter foam_roughness {"default":0.6,"min":0,"max":1}
 //! parameter ripple_map {"default":4294967295}
 //! parameter ripple_corner {"default":4294967295}
 #include "water.slang"
-#include "vfx_world_texture.slang"
 #include "water_ripple_surface.slang"
 namespace Water_Surface {
-// ripple_map, ripple_corner: the ripples of a river, whose ribbon is made once (water_ripple_surface.slang);
-// none on a sheet, whose vertices take them.
-struct Parameters {float3 tint;float roughness;float detail;float wakes;float wake_step;float foam_roughness;uint ripple_map;uint ripple_corner;};
+// ripple_map, ripple_corner: the ripples the bodies make (water_ripple_surface.slang). They tilt a river, whose
+// ribbon is made once; the vertices of a sheet take them. Both turn white and as rough as foam_roughness where
+// they churn.
+struct Parameters {float3 tint;float roughness;float detail;float foam_roughness;uint ripple_map;uint ripple_corner;};
 // The surface of the water of the plugin water: a glass the small waves bend
 // (water.slang, in the same bands as the caustics). tint filters what is seen
 // through it. On a river the waves drift with its flow, which the blue of
 // the vertex color being 0 says its red and green carry (river.odin): two
 // copies of them carried by the flow half a turn apart, each faded out as it
-// starts again, so they drift without being stretched. The wakes of what
-// moves across the water (the grid water_wakes, water.WAKE_GRID: x height, z
-// foam) bend it by wakes times their slope, found wake_step metres apart, and
-// their foam turns it white and as rough as foam_roughness.
+// starts again, so they drift without being stretched.
 static const float FLOW_REACH = 8.0; // m/s, water.FLOW_REACH
 static const float FLOW_TURN = 2.0;  // s a copy drifts before it starts again
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
@@ -33,7 +28,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     float2 dx=ctx.position_dx.xz, dy=ctx.position_dy.xz;
     float2 detail;
     float3 covariance;
-    if (ctx.vertex_color.b < 0.5) {
+    bool river=ctx.vertex_color.b<0.5;
+    if (river) {
         float2 place=water_detail_place(ctx.world_position.xz,ctx.origin);
         float2 flow=(ctx.vertex_color.rg*2.0-1.0)*FLOW_REACH;
         float a=frac(ctx.time/FLOW_TURN), b=frac(ctx.time/FLOW_TURN+0.5);
@@ -54,15 +50,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         detail=water_detail(place+bend,ctx.time,dx+shear*dx.yx,dy+shear*dy.yx,covariance,false);
     }
     float2 slope=detail*p.detail;
-    float4 wake=vfx_world_texture("water_wakes",ctx.world_position);
-    float step=max(p.wake_step,1e-3);
-    float2 ahead=float2(vfx_world_texture("water_wakes",ctx.world_position+float3(step,0.0,0.0)).x,
-                        vfx_world_texture("water_wakes",ctx.world_position+float3(0.0,0.0,step)).x);
-    slope+=(ahead-wake.x)*(p.wakes/step);
     // Both faces of the same wave bend together.
     s.normal=normalize(ctx.normal-float3(slope.x,0.0,slope.y)*ctx.normal.y);
-    s.normal=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,ctx.world_position.xz,s.normal);
-    float foam=saturate(wake.z);
+    float3 ripple=water_ripple(p.ripple_map,p.ripple_corner,ctx.origin,ctx.world_position.xz);
+    if (river) s.normal=water_ripple_tilt(ripple.xy,s.normal);
+    float foam=ripple.z;
     s.base_color=lerp(p.tint,float3(1.0),foam);
     water_lobe(s,p.roughness,covariance*(p.detail*p.detail*(1.0-foam)));
     s.roughness=lerp(s.roughness,p.foam_roughness,foam);

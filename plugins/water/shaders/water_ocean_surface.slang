@@ -114,7 +114,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     if (!(dot(n,n)>1e-20)) n=ctx.vertex_normal;
     // The ripples the bodies make tilt it by their slope, of the place the water is (a.x, a.z: lambda D), as
     // the physics feels them.
-    n=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,rest+float2(a.x,a.z),n);
+    float3 ripple=water_ripple(p.ripple_map,p.ripple_corner,ctx.origin,rest+float2(a.x,a.z));
+    n=water_ripple_tilt(ripple.xy,n);
     if (dot(n,ctx.vertex_normal)<0) n=-n;
     s.normal=normalize(n);
     s.base_color=p.tint;
@@ -149,6 +150,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         }
     }
     s.emission+=atlas_scatter(ctx,p,s.normal,a.y);
+    foam=max(foam,ripple.z);
     // Foam lies over the glass as fibres that scatter white light.
     float covered=saturate(foam*p.foam);
     s.fuzz_weight=covered;

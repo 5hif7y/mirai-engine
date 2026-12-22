@@ -44,7 +44,8 @@ and GPU.
 
 `Fluid_Waves.ripple_cell` from 0.05 m turns them on, on any fluid. They are state of physics: they
 roll back, and floaters feel them. The grid is around `ripple_follow`. The game adds its own with
-`physics.push_ripples`. A river takes only these.
+`physics.push_ripples`. A river takes only these. Where a body churns them steep the water draws
+their foam (`ripple_foam`): that is the wake of a boat.
 
 ## Demo
 
@@ -54,6 +55,6 @@ seas driven by the `Wind` ([testbed](../../../../docs/oceanography/oceanography.
 
 ## Not implemented
 
-Wakes and foam simulated on grids (plugin `fluids`).
+Foam that a wake leaves behind after its waves run out.
 The spectra left out and why:
 [laws left out](../../../../docs/oceanography/ocean-spectra.md#laws-left-out).

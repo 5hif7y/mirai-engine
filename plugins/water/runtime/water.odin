@@ -406,7 +406,7 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
             if parameter==nil || !render.program_parameter_set(&desc.custom_params,parameter,value.v) {return}
         }
     } else if ripples!=nil && program!=nil {
-        // A river's: the ripples, where its program takes them (Water_Surface; another program does not).
+        // The ripples, where its program takes them (Water_Surface; another program does not).
         for value in ([?]struct{name:string,v:[4]f64}{{"ripple_map",{f64(render.texture_index(ripples.ripples)),0,0,0}},{"ripple_corner",{f64(render.texture_index(ripples.ripples_corner)),0,0,0}}}) {
             if parameter:=render.program_parameter(program,value.name);parameter!=nil {render.program_parameter_set(&desc.custom_params,parameter,value.v)}
         }
@@ -450,6 +450,20 @@ ripples_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer) -> bool {
     return render.frame_node(renderer,{stage=.Geometry,name="water ripples",record=ripples_record,user=state})
 }
 
+// The slopes of the ripples where their foam starts and is whole.
+RIPPLE_FOAM :: [2]f32{0.12,0.45}
+
+// The foam of a cell of the ripples, 0 to 1: the water a body churns stands steep around it and along its way,
+// and loses its foam as those waves run out.
+@(private)
+ripple_foam :: proc "contextless" (ripples:^[RIPPLE_GRID]f32,at:int,cell:f32) -> f32 {
+    N::phys.RIPPLE_CELLS
+    x,z:=at%N,at/N
+    if x==0 || z==0 || x==N-1 || z==N-1 {return 0}
+    slope:=[2]f32{ripples[at+1]-ripples[at-1],ripples[at+N]-ripples[at-N]}/(2*cell)
+    return mm.smoothstep(RIPPLE_FOAM[0],RIPPLE_FOAM[1],linalg.length(slope))
+}
+
 // The ripples of the frame into their textures, and where their grid is: no cell without them.
 @(private)
 ripples_record :: proc(pass:^render.Pass,user:rawptr) {
@@ -460,7 +474,7 @@ ripples_record :: proc(pass:^render.Pass,user:rawptr) {
     placed:=[3]i32{}
     if state.rippled {
         halves:[RIPPLE_GRID][4]f16
-        for h,i in state.ripples {halves[i].r=f16(clamp(h,-60000,60000))}
+        for h,i in state.ripples {halves[i]={f16(clamp(h,-60000,60000)),f16(ripple_foam(&state.ripples,i,state.ripple_cell)),0,0}}
         if render.pass_buffer_write(pass,ripples,0,&halves,size_of(halves)) {
             render.pass_texture_copy(pass,ripples,0,t.ripples)
             placed={state.ripple_cells.x,state.ripple_cells.y,transmute(i32)state.ripple_cell}
@@ -649,14 +663,15 @@ water_render :: proc(
         look,custom:=core.get(waters,info.entity)
         if !custom {look=WATER_DEFAULT}
         dry:=desc.density<=0
-        // A river's ribbon is made once: its program tilts it by the ripples, of the first water that has them.
-        river_ripples:=desc.shape==.Path && desc.waves.ripple_cell>0 && state.ripple_textures
+        // Its program takes the ripples, of the first water that has them: their foam, and of a river, whose ribbon
+        // is made once, their tilt.
+        rippled:=desc.waves.ripple_cell>0 && state.ripple_textures
         // Dry boxes never draw a surface of their own; glass_layer.frag.slang clips
         // the water surface against their Solid_Cuts and solid_segment integrates the
         // wet intervals around them.
-        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,river_ripples?&state.ocean_textures:nil)
+        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,rippled?&state.ocean_textures:nil)
         if desc.shape==.Path {
-            if river_ripples && !state.rippled {ripples_gather(state,physics,info,time,frame)}
+            if rippled && !state.rippled {ripples_gather(state,physics,info,time,frame)}
             ribbon_place(state,app,physics,found[:count],i,made.row)
             continue
         }

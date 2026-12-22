@@ -413,3 +413,17 @@ a_view_holds_the_band_of_the_waves_only_where_its_rays_reach_it :: proc(t:^testi
         testing.expectf(t,band_seen(c.view,0,2)==c.seen,"%s: seen %v",c.name,!c.seen)
     }
 }
+
+// Still and gently waving ripples have no foam; steep ones have it whole, and the edge of their grid none.
+@(test)
+the_ripples_foam_where_a_body_churns_them :: proc(t:^testing.T) {
+    N::phys.RIPPLE_CELLS
+    ripples:=new([RIPPLE_GRID]f32,context.temp_allocator)
+    middle:=N/2*N+N/2
+    for c in ([]struct{slope,foam:f32}{{0,0},{RIPPLE_FOAM[0],0},{0.5*(RIPPLE_FOAM[0]+RIPPLE_FOAM[1]),0.5},{1,1}}) {
+        for &h,i in ripples {h=f32(i%N)*0.5*c.slope}
+        got:=ripple_foam(ripples,middle,0.5)
+        testing.expectf(t,abs(got-c.foam)<1e-3,"slope %v: foam %v, want %v",c.slope,got,c.foam)
+        testing.expect_value(t,ripple_foam(ripples,N/2,0.5),0)
+    }
+}

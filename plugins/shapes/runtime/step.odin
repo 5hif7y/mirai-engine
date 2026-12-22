@@ -111,7 +111,7 @@ shapes_release :: proc(cache:^Shapes_Cache,assets:^host.Assets) {
 // Rigid_Body, Collider or Material_Values changed, and the splines that
 // changed, moved or whose ground changed, are built again, all of them in
 // parallel, and their meshes are generated here.
-@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare")
+@(step="fixed",loops="game editor",stage="simulate",before="physics_prepare")
 shapes_update :: proc(
     cache:^Shapes_Cache,assets:^host.Assets,job_system:^jobs.Job_System,allocator:runtime.Allocator,commands:core.Commands,
     shapes:^core.Table(Shape,.Read),brushes:^core.Table(Shape_Brush,.Read),parts:^core.Table(Shape_Part,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),

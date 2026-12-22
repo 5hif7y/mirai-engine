@@ -305,7 +305,7 @@ graph_wants :: proc(owner:Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,box
     }
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate",stale="World_Transform")
+@(step="fixed",loops="game editor",stage="simulate",stale="World_Transform")
 pcg_ground :: proc(
     ground:^Pcg_Ground,requests:^Pcg_Ground_Requests,data:core.Ref(Pcg_Data),graphs:^core.Table(Pcg_Graph,.Read),
     sources:core.Ref(scene.Streaming_Sources),queries:core.Ref(core.Ground_Queries),zones:^core.Table(Pcg_Zone,.Read),at:volume.Where,
@@ -325,8 +325,7 @@ pcg_ground :: proc(
     defer {
         if !zones_moved && len(ground.queue)>0 {exclusions_gather(zones,at,&exclusions,problems)}
         ground_read(ground,&q,data.ptr,graphs,at,exclusions[:],sources.ptr,job_system,problems)
-        // The frame call ends the frame: its ticks came before it.
-        if frame.phase!=.Fixed {ground.spent=0}
+        ground.spent=0
     }
     data_now:=[2]u64{data.made,data.stats.loads}
     moved:=core.touched(graphs,&ground.seen[0]) | core.touched(at.worlds,&ground.seen[1]) | core.touched(at.volumes,&ground.seen[2])

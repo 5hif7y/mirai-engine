@@ -8,21 +8,15 @@ import "mirai:std/base"
 import "mirai:std/jobs"
 import mm "mirai:std/math"
 
-// What each graph places in the cells it wants, kept by world and never
-// copied with it: a world that is copied or replaced places them again from
-// the same inputs, and gets the same. pcg_update builds the cells whose
-// inputs changed (their source, seed and frame, their ground tile, what is
-// suppressed in them, the zones and the Volume of the graph), the nearest
-// the sources first, GENERATE_POINTS points a frame (its ticks and itself
-// together), in jobs that end within the call; the others wait for the next
-// frames and keep what they placed. A cell keeps its room from build to
-// build, so a stable frame allocates nothing.
-
-GENERATE_POINTS :: 1 << 18 // candidate points a frame builds, at least one cell
+// Generate the nearest changed cells within one deterministic budget per tick.
+// Results are immutable. Restored selections bind to them before gameplay.
+GENERATE_POINTS :: 1 << 18 // candidate points a tick builds, at least one cell
 CELL_COST_MIN :: 64        // points a cell counts for, however few it scatters
 
-@(storage,life="world_host")
+@(storage,life="world_host",replay_driver)
 Pcg_Generated :: struct {
+    cache:map[u64]^Result,
+    epoch:u64,
     graphs:[dynamic]Generated_Graph,
     workers:[dynamic]Pcg_Scratch, // by job worker
     spent:int,                    // points built in the frame so far
@@ -33,17 +27,17 @@ Pcg_Generated :: struct {
     stats:Pcg_Generated_Stats,
 }
 Pcg_Generated_Stats :: struct {builds,cells,placed:u64}
-Generated_Graph :: struct {
+Generated_Graph :: struct {using state:Graph_State,cells:[dynamic]Generated_Cell}
+Graph_State :: struct {
     entity:core.Entity,
     key:u64,        // of what all its cells are built from: its source, seed, frame, zones and Volume
     ground:u32,     // the revision of its ground owner, and of the cells it wants, when its cells were last compared
     wants:u32,
     suppressed:u64, // the hash of what was taken out of it then
-    cells:[dynamic]Generated_Cell, // in the order of their coordinates
     revision:u32,   // raised when one of its cells places otherwise
     pending:bool,   // some cells wait for the budget of a frame
 }
-Generated_Cell :: struct {
+Cell_State :: struct {
     coord:[2]i32,
     key:u64,        // that of its graph when it was built
     ground:u32,     // the revision of its tile then
@@ -51,6 +45,10 @@ Generated_Cell :: struct {
     built:bool,
     revision:u32,   // raised each time it places otherwise
     near:f32,
+}
+Generated_Cell :: struct {
+    using state:Cell_State,
+    content:u64,
     placed:[dynamic]Placed,
     occupied:Occupancy, // with Micro layers in its source: where its Macro and Meso points stand, suppressed ones too
     occupied_hash:u64,  // of occupied; 0 when nothing is covered
@@ -58,6 +56,8 @@ Generated_Cell :: struct {
 
 pcg_generated_free :: proc(g:^Pcg_Generated) {
     for &graph in g.graphs {graph_cells_free(&graph)}
+    for _,r in g.cache {release(r)}
+    delete(g.cache)
     for &w in g.workers {scratch_destroy(&w)}
     delete(g.graphs);delete(g.workers)
     g^={}
@@ -65,7 +65,7 @@ pcg_generated_free :: proc(g:^Pcg_Generated) {
 
 @(private)
 graph_cells_free :: proc(graph:^Generated_Graph) {
-    for &cell in graph.cells {delete(cell.placed)}
+    for &cell in graph.cells {if cell.content==0 {delete(cell.placed)}}
     delete(graph.cells)
     graph.cells={}
 }
@@ -183,6 +183,8 @@ Build :: struct {
     ground:u32,     // the revision of its tile
     suppressed:u64, // the hash of what is taken out of it
     near:f32,
+    result:^Result,
+    key:u64,
     ok:bool,
 }
 
@@ -193,20 +195,24 @@ build_before :: proc(a,b:Build) -> bool {
     return coord_before(a.input.coord,b.input.coord)
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate",stale="World_Transform")
+@(step="fixed",loops="game editor",stage="simulate",stale="World_Transform")
 pcg_update :: proc(
-    generated:^Pcg_Generated,data:core.Ref(Pcg_Data),grounds:core.Ref(Pcg_Ground),suppressions:core.Ref(Pcg_Suppressions),
+    generated:^Pcg_Generated,selection:^Pcg_Selection,data:core.Ref(Pcg_Data),grounds:core.Ref(Pcg_Ground),suppressions:core.Ref(Pcg_Suppressions),
     graphs:^core.Table(Pcg_Graph,.Read),zones:^core.Table(Pcg_Zone,.Read),ids:^core.Table(core.Id,.Read),at:volume.Where,
     time:core.Time,frame:core.Frame_Time,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems,
 ) {
-    if time.resimulating {return}
     g:=generated
-    defer if frame.phase!=.Fixed {g.spent=0}
+    changed:=false
+    defer {
+        g.spent=0
+        if changed && !selection_keep(selection,g) {core.report(problems,core.NONE,"pcg.memory","out of memory keeping generated cells")}
+    }
     if g.allocator.procedure==nil {g.allocator=allocator}
     context.allocator=g.allocator
     // The graphs that are gone go with their cells.
     for i:=len(g.graphs)-1;i>=0;i-=1 {
         if core.has(graphs,g.graphs[i].entity) {continue}
+        changed=true
         graph_cells_free(&g.graphs[i])
         unordered_remove(&g.graphs,i)
     }
@@ -233,14 +239,14 @@ pcg_update :: proc(
         if !inverted {continue}
         _,_,domain,domain_hash:=graph_domain(at,e,frame_local)
         seed:=graph_seed(s.info.seed,graph_value.seed)
-        key:=base.hash_mix(base.hash_mix(base.hash_mix(base.HASH_SEED,entry.epoch),u64(entry.loads)|u64(seed)<<32),g.zones)
-        key=base.hash_mix(key,domain_hash)
+        key:=base.hash_mix(base.hash_mix(base.hash_mix(base.HASH_SEED,entry.epoch),u64(entry.loads)|u64(seed)<<32),g.zones_hash)
+        key=base.hash64(([^]byte)(&entry.id)[:size_of(entry.id)],base.hash_mix(key,domain_hash))
         key=base.hash64(([^]byte)(&frame_pose)[:size_of(frame_pose)],key)
         gone:=suppressed_owner(suppressions.ptr,e)
         gone_hash:=gone.row!=nil?gone.hash:0
         graph:=generated_graph(g,e)
         if graph==nil {
-            if _,error:=append(&g.graphs,Generated_Graph{entity=e});error!=nil {
+            if _,error:=append(&g.graphs,Generated_Graph{state={entity=e}});error!=nil {
                 core.report(problems,e,"pcg.memory","out of memory for what this Pcg_Graph places; it is tried again: free memory")
                 continue
             }
@@ -248,17 +254,18 @@ pcg_update :: proc(
             graph.pending=true
         }
         if !graph.pending && graph.key==key && graph.ground==owner.revision && graph.wants==owner.cells_revision && graph.suppressed==gone_hash {continue}
+        changed=true
         // The cells it wants, each kept with what it placed.
         if graph.wants!=owner.cells_revision || len(graph.cells)!=len(ground_wanted(owner)) {
             kept:=0
             for cell in graph.cells {
-                if _,wanted:=ground_wants(owner,cell.coord);wanted {graph.cells[kept]=cell;kept+=1} else {delete(cell.placed)}
+                if _,wanted:=ground_wants(owner,cell.coord);wanted {graph.cells[kept]=cell;kept+=1}
             }
             base.truncate(&graph.cells,kept)
             for want in ground_wanted(owner) {
                 at_cell:=coord_lower(graph.cells[:],want.coord)
                 if at_cell<len(graph.cells) && graph.cells[at_cell].coord==want.coord {continue}
-                if _,error:=inject_at(&graph.cells,at_cell,Generated_Cell{coord=want.coord,placed=make([dynamic]Placed)});error!=nil {break}
+                if _,error:=inject_at(&graph.cells,at_cell,Generated_Cell{state={coord=want.coord}});error!=nil {break}
             }
         }
         graph.key,graph.ground,graph.wants,graph.suppressed=key,owner.revision,owner.cells_revision,gone_hash
@@ -278,9 +285,8 @@ pcg_update :: proc(
             has_points:=paint!=nil && len(paint.points)>0
             if tile.absent && !has_points {
                 // No ground known yet and no authored points: it waits for its tile, and places nothing.
-                if cell.built && (len(cell.placed)>0 || cell.occupied_hash!=0) {clear(&cell.placed);cell.revision+=1;graph.revision+=1}
-                cell.occupied={}
-                cell.occupied_hash=0
+                if cell.built && (len(cell.placed)>0 || cell.occupied_hash!=0) {cell.revision+=1;graph.revision+=1}
+                cell_bind(&cell,0,nil)
                 cell.built,cell.key,cell.ground,cell.suppressed=true,key,revision,hash
                 continue
             }
@@ -316,13 +322,20 @@ pcg_update :: proc(
         }
         append(&g.workers,w)
     }
+    for &b in builds_now {
+        b.key=build_key(g.graphs[b.graph].key,&b)
+        b.result=g.cache[b.key]
+        if b.result!=nil {b.ok=true;continue}
+        b.result=new(Result,g.allocator)
+        if b.result!=nil {b.result^={holders=1,allocator=g.allocator}}
+    }
     Building :: struct {g:^Pcg_Generated,builds:[]Build}
     build :: proc(x:^Building,first,last:int,worker:int) {
         scratch:=&x.g.workers[worker]
         context.allocator=x.g.allocator
         for &b in x.builds[first:last] {
-            cell:=&x.g.graphs[b.graph].cells[b.cell]
-            clear(&cell.placed)
+            if b.ok || b.result==nil {continue}
+            cell:=b.result
             b.ok=cell_generate(&b.input,scratch,&cell.placed)
             cell.occupied=scratch.occupied
             cell.occupied_hash=scratch.occupied_hash
@@ -335,12 +348,17 @@ pcg_update :: proc(
     for b in builds_now {
         graph:=&g.graphs[b.graph]
         cell:=&graph.cells[b.cell]
-        g.stats.builds+=1
         if !b.ok {
+            release(b.result)
             graph.pending=true
             core.report(problems,graph.entity,"pcg.memory","out of memory placing cell %v of this Pcg_Graph; it is tried again: free memory, or lower the densities of its layers",cell.coord)
             continue
         }
+        if held:=g.cache[b.key];held==nil {
+            g.cache[b.key]=b.result
+            g.stats.builds+=1
+        } else if held!=b.result {release(b.result)}
+        cell_bind(cell,b.key,g.cache[b.key])
         cell.built=true
         cell.key,cell.ground,cell.suppressed=graph.key,b.ground,b.suppressed
         cell.revision+=1

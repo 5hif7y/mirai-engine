@@ -33,6 +33,7 @@ Pcg_World :: struct {
     instances:core.Table(scene.Prefab_Instance),
     members:core.Table(scene.Prefab_Member),
     data:Pcg_Data,
+    selection:Pcg_Selection,
     ground:Pcg_Ground,
     ground_requests:Pcg_Ground_Requests,
     suppressions:Pcg_Suppressions,
@@ -89,12 +90,13 @@ test_where :: proc(w:^Pcg_World) -> volume.Where {
 test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame,time:core.Time={}) {
     w:=&f.w
     f.probes=0
+    pcg_bind(&f.generated,core.ref(&w.selection),context.allocator)
     at:=test_where(w)
     spawner:=scene.Spawner{core.commands(w,test_world_info(w)),f.assets,&f.problems}
     pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(&f.generated),core.ref(&w.network),spawner,context.allocator)
     test_world_settle(w)
     pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=phase},nil,&f.problems)
-    pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
+    pcg_update(&f.generated,&w.selection,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
     clear(&w.queries.changed.items)
     // The begin of the next tick: the room of its requests.
     pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,PCG_SETTINGS_DEFAULT,&f.problems)
@@ -459,9 +461,9 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     testing.expect(t,slice.equal(back,shown),"what the rollback puts back shows again")
     // Taking the pages away puts everything back.
     for core.count(&f.suppressed)>0 {core.destroy(&f.entities,core.entity_at(&f.suppressed,0));test_world_settle(&f.w)}
-    before_replay:=f.generated.stats
     test_step(&f,.Fixed,{resimulating=true})
-    testing.expect_value(t,f.generated.stats,before_replay)
+    corrected,_,_:=pcg_cell(&f.generated,graph,{0,0})
+    testing.expect_value(t,len(corrected),len(placed))
     testing.expect_value(t,f.generated.spent,0)
     test_step(&f)
     all,_,_:=pcg_cell(&f.generated,graph,{0,0})
@@ -593,7 +595,13 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     core.add(&f.worlds,graph,core.World_Transform{transform=place})
     core.add(&f.volumes,graph,volume.box({15,10,15}))
     test_world_settle(&f.w)
-    pcg_load(&f.data,core.read(&f.graphs),&assets,context.allocator,&f.problems)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    library:Pcg_Library
+    defer pcg_library_free(&library)
+    pcg_load(&f.data,core.read(&f.graphs),&app,&library,&f.problems)
+    host.app_content_adopt(&app)
+    pcg_load(&f.data,core.read(&f.graphs),&app,&library,&f.problems)
     if !testing.expect(t,len(f.data.entries)==1 && f.data.entries[0].issue.kind==.None,"the source is read from its file") {return}
     test_step(&f)
     test_step(&f)

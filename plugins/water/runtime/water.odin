@@ -47,7 +47,7 @@ Water :: struct {
     caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun
     foam_bias:f32 `mirai:"min=-1,max=1"`,            // of a spectral ocean: foam gathers where the Jacobian of its surface is under it; 0 where the crests fold over (Tessendorf eq. 45)
     foam_rate:f32 `mirai:"min=0"`,                   // how fast it gathers, a second, for each unit the Jacobian is under foam_bias
-    foam_decay:f32 `mirai:"min=0,unit=s"`,           // it fades by 1/e in this long
+    foam_decay:f32 `mirai:"min=0,unit=s"`,           // it, and the wake of a body on any water, fades by 1/e in this long
 }
 
 // The Surface program of the water without a material of its own; "" is
@@ -238,6 +238,8 @@ Water_Gpu :: struct {
     focused:bool,     // the frame writes the focus of the ripples of ripple_body
     unbanded:bool,    // MIRAI_WATER_BAND=0, read once (a measurement switch, D5 P2): no band, the mean surface everywhere
     ripples:[RIPPLE_GRID]f32, // the heights of the ripples of the plane ripple_body, row by row from their lowest cell
+    wakes:[RIPPLE_GRID]f32,   // the foam the bodies leave on their way, in the same cells (wakes_step)
+    wakes_time:f64,           // s: the time of the frame they are of
     ripple_body:int,          // the body of the frame whose ripples those are; -1 none
     ripple_low:[2]f64,        // m: x and z of the lowest corner of their grid in the world
     ripple_cells:[2]i32,      // the world cell of that corner
@@ -400,7 +402,7 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
 // The ripples of a fluid (phys.fluid_ripples) into those of the frame, at the time of the frame: between the
 // last two steps, as the bodies are drawn. False without a grid.
 @(private)
-ripples_gather :: proc(state:^Water_Gpu,physics:core.Ref(phys.Physics_State),info:phys.Fluid_Info,time:core.Time,frame:core.Frame_Time) -> bool {
+ripples_gather :: proc(state:^Water_Gpu,physics:core.Ref(phys.Physics_State),info:phys.Fluid_Info,time:core.Time,frame:core.Frame_Time,foam_decay:f32) -> bool {
     grid,cell:=phys.fluid_ripples(physics,info.fluid)
     if grid==nil {return false}
     N::phys.RIPPLE_CELLS
@@ -412,6 +414,13 @@ ripples_gather :: proc(state:^Water_Gpu,physics:core.Ref(phys.Physics_State),inf
             state.ripples[int(j)*N+int(i)]=grid.before[slot]+blend*(grid.now[slot]-grid.before[slot])
         }
     }
+    // The wakes start again with another grid, or when the time jumps.
+    passed:=state.time-state.wakes_time
+    fresh:=cell!=state.ripple_cell || !(passed>=0 && passed<1)
+    bodies:[WAKE_BODIES]phys.Fluid_Body
+    count:=min(phys.fluid_bodies(physics,bodies[:]),WAKE_BODIES)
+    wakes_step(&state.wakes,state.ripple_cells,grid.low,cell,fresh?0:math.exp(-f32(passed)/max(foam_decay,1e-3)),bodies[:count])
+    state.wakes_time=state.time
     state.ripple_low={f64(grid.low.x)*f64(cell),f64(grid.low.y)*f64(cell)}
     state.ripple_cells,state.ripple_cell,state.rippled=grid.low,cell,true
     return true
@@ -433,18 +442,33 @@ ripples_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer) -> bool {
     return render.frame_node(renderer,{stage=.Geometry,name="water ripples",record=ripples_record,user=state})
 }
 
-// The slopes of the ripples where their foam starts and is whole.
-RIPPLE_FOAM :: [2]f32{0.12,0.45}
+// The speeds across the water, in m/s, at which a body starts to leave foam and leaves it whole.
+WAKE_SPEED :: [2]f32{0.3,3}
+WAKE_BODIES :: 64 // most bodies that leave one
 
-// The foam of a cell of the ripples, 0 to 1: the water a body churns stands steep around it and along its way,
-// and loses its foam as those waves run out.
+// The wakes of the bodies, 0 to 1, over the grid of the ripples: each cell fades by keep, the ones that enter
+// the grid (low, was low) start without, and a body that moves at the surface fills the width of its way.
 @(private)
-ripple_foam :: proc "contextless" (ripples:^[RIPPLE_GRID]f32,at:int,cell:f32) -> f32 {
-    N::phys.RIPPLE_CELLS
-    x,z:=at%N,at/N
-    if x==0 || z==0 || x==N-1 || z==N-1 {return 0}
-    slope:=[2]f32{ripples[at+1]-ripples[at-1],ripples[at+N]-ripples[at-N]}/(2*cell)
-    return mm.smoothstep(RIPPLE_FOAM[0],RIPPLE_FOAM[1],linalg.length(slope))
+wakes_step :: proc "contextless" (wakes:^[RIPPLE_GRID]f32,was,low:[2]i32,cell,keep:f32,bodies:[]phys.Fluid_Body) {
+    N::i32(phys.RIPPLE_CELLS)
+    before:=wakes^
+    for &wake,i in wakes {
+        from:=low-was+{i32(i)%N,i32(i)/N}
+        wake=min(from.x,from.y)>=0 && max(from.x,from.y)<N?before[from.y*N+from.x]*keep:0
+    }
+    for b in bodies {
+        strength:=mm.smoothstep(WAKE_SPEED[0],WAKE_SPEED[1],linalg.length(b.velocity.xz))
+        if !(strength>0) || !(b.volume>0 && b.volume<b.whole) {continue}
+        radius:=0.6*math.cbrt(b.whole)/cell // half the side of a cube of its volume, and a little out of its hull
+        middle:=b.center.xz/cell-[2]f32{f32(low.x),f32(low.y)}-0.5
+        reach:=[2]i32{i32(clamp(middle.y-radius,-1,f32(N))),i32(clamp(middle.y+radius+1,-1,f32(N)))}
+        for j in max(reach[0],0)..<min(reach[1]+1,N) {
+            for i in 0..<N {
+                over:=clamp(radius+0.5-linalg.length([2]f32{f32(i),f32(j)}-middle),0,1)
+                wakes[j*N+i]=max(wakes[j*N+i],strength*over)
+            }
+        }
+    }
 }
 
 // The ripples of the frame into their textures, and where their grid is: no cell without them.
@@ -457,7 +481,14 @@ ripples_record :: proc(pass:^render.Pass,user:rawptr) {
     placed:=[3]i32{}
     if state.rippled {
         halves:[RIPPLE_GRID][4]f16
-        for h,i in state.ripples {halves[i]={f16(clamp(h,-60000,60000)),f16(ripple_foam(&state.ripples,i,state.ripple_cell)),0,0}}
+        N::phys.RIPPLE_CELLS
+        for &half,i in halves {
+            x,z:=i%N,i/N
+            half.z=f16(state.wakes[i])
+            if x==0 || z==0 || x==N-1 || z==N-1 {continue}
+            slope:=[2]f32{state.ripples[i+1]-state.ripples[i-1],state.ripples[i+N]-state.ripples[i-N]}/(2*state.ripple_cell)
+            half.xy={f16(clamp(slope.x,-60000,60000)),f16(clamp(slope.y,-60000,60000))}
+        }
         if render.pass_buffer_write(pass,ripples,0,&halves,size_of(halves)) {
             render.pass_texture_copy(pass,ripples,0,t.ripples)
             placed={state.ripple_cells.x,state.ripple_cells.y,transmute(i32)state.ripple_cell}
@@ -654,7 +685,7 @@ water_render :: proc(
         // wet intervals around them.
         made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,rippled?&state.ocean_textures:nil)
         if desc.shape==.Path {
-            if rippled && !state.rippled {ripples_gather(state,physics,info,time,frame)}
+            if rippled && !state.rippled {ripples_gather(state,physics,info,time,frame,look.foam_decay)}
             ribbon_place(state,app,physics,found[:count],i,made.row)
             continue
         }
@@ -707,7 +738,7 @@ water_render :: proc(
             state.ocean.foam={look.foam_bias,max(look.foam_decay,0),max(look.foam_rate,0)}
         }
         // The ripples the bodies in it make, of the first water that has them.
-        if !dry && !state.rippled && ripples_gather(state,physics,info,time,frame) {
+        if !dry && !state.rippled && ripples_gather(state,physics,info,time,frame,look.foam_decay) {
             state.ripple_body=state.count
             body.ripples={1,state.ripple_cell,0,0}
         }

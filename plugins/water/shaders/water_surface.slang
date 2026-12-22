@@ -11,8 +11,8 @@
 #include "water_ripple_surface.slang"
 namespace Water_Surface {
 // ripple_map, ripple_corner: the ripples the bodies make (water_ripple_surface.slang). They tilt a river, whose
-// ribbon is made once; the vertices of a sheet take them. Both turn white and as rough as foam_roughness where
-// they churn.
+// ribbon is made once; the vertices of a sheet take them. Both have foam, as rough as foam_roughness, on the
+// way of the bodies.
 struct Parameters {float3 tint;float roughness;float detail;float foam_roughness;uint ripple_map;uint ripple_corner;};
 // The surface of the water of the plugin water: a glass the small waves bend
 // (water.slang, in the same bands as the caustics). tint filters what is seen
@@ -54,8 +54,18 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     s.normal=normalize(ctx.normal-float3(slope.x,0.0,slope.y)*ctx.normal.y);
     float3 ripple=water_ripple(p.ripple_map,p.ripple_corner,ctx.origin,ctx.world_position.xz);
     if (river) s.normal=water_ripple_tilt(ripple.xy,s.normal);
-    float foam=ripple.z;
-    s.base_color=lerp(p.tint,float3(1.0),foam);
+    // Where a body left its wake, foam where small waves of half the length lie flattest: on three quarters of
+    // it at first and on less as the wake fades. As on the ocean, fibres over the glass that scatter white light.
+    float foam=0.0;
+    if (ripple.z>0.0) {
+        float3 unused;
+        float2 small=water_detail(2.0*water_detail_place(ctx.world_position.xz,ctx.origin),ctx.time,2.0*dx,2.0*dy,unused);
+        foam=saturate(80.0*(0.055*ripple.z-length(small)));
+    }
+    s.base_color=p.tint;
+    s.fuzz_weight=foam;
+    s.fuzz_color=float3(1.0);
+    s.fuzz_roughness=1.0;
     water_lobe(s,p.roughness,covariance*(p.detail*p.detail*(1.0-foam)));
     s.roughness=lerp(s.roughness,p.foam_roughness,foam);
     return s;

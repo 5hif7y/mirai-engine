@@ -1,7 +1,7 @@
 #ifndef WATER_RIPPLE_SURFACE_SLANG
 #define WATER_RIPPLE_SURFACE_SLANG
 // The ripples the bodies make (physics.fluid_ripples) as surface programs read them: `map` the texture of their
-// heights (in r, and in g their foam: RIPPLE_CELLS a side, row by row from the lowest cell of their grid) and `corner` a 3 x 1
+// slopes (in rg, and in b the wakes of the bodies: RIPPLE_CELLS a side, row by row from the lowest cell of their grid) and `corner` a 3 x 1
 // texture of that lowest cell of the world (x and z as i32) and the metres of a cell (f32); 0xffffffff none.
 // water.ripples_record writes both each frame.
 
@@ -29,16 +29,15 @@ int water_ripple_bytes(float4 v) {
     return asint(b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u));
 }
 
-// The height and the foam of a cell of the ripples (0 off their grid, as the physics takes it), read whole.
-float2 water_ripple_texel(uint map, float2 cell) {
-    float side = float(WATER_RIPPLE_SIDE);
-    if (any(cell < 0.0) || any(cell > side - 1.0)) return float2(0.0);
-    return mirai_load_texture(map, int2(cell)).xy;
+// The slope and the wake of a cell of the ripples (0 off their grid, as the physics takes it), read whole.
+float3 water_ripple_texel(uint map, float2 cell) {
+    if (any(cell < 0.0) || any(cell > float(WATER_RIPPLE_SIDE) - 1.0)) return float3(0.0);
+    return mirai_load_texture(map, int2(cell)).xyz;
 }
 
-// The slope of the ripples (xy) and their foam (z, 0 to 1) over `place` (x and z from the origin of the render, whose steps are `origin`),
-// between the middles of their cells, the cells off their grid 0 as the physics takes them; 0 past their grid
-// or without them.
+// The slope of the ripples (xy) and the wake of the bodies (z, 0 to 1) over `place` (x and z from the origin of the render, whose
+// steps are `origin`), between the middles of their cells; 0 past their grid or without them. Each cell has its
+// slope: that of the heights between them jumps from cell to cell and draws the grid on the water.
 float3 water_ripple(uint map, uint corner, int3 origin, float2 place) {
     if (map == 0xffffffffu || corner == 0xffffffffu) return float3(0.0);
     // Their bytes read whole: filtered, the texels of the corner would blend into other numbers.
@@ -48,20 +47,12 @@ float3 water_ripple(uint map, uint corner, int3 origin, float2 place) {
     int3 whole;
     float3 part;
     origin_lattice(origin, float3(1.0 / cell), whole, part);
-    // The slope of the bilinear surface between the middles of the cells, as the physics feels it
-    // (fluid_ripple_at): the derivative of the interpolation, not a difference over neighbours.
     float2 u = float2(whole.xz - low) + part.xz + place / cell - 0.5;
     float2 first = floor(u);
     float2 f = u - first;
-    float side = float(WATER_RIPPLE_SIDE);
-    if (!(all(first >= -1.0) && all(first <= side - 1.0))) return float3(0.0);
-    float2 a = water_ripple_texel(map, first);
-    float2 b = water_ripple_texel(map, first + float2(1, 0));
-    float2 c = water_ripple_texel(map, first + float2(0, 1));
-    float2 d = water_ripple_texel(map, first + float2(1, 1));
-    float2 slope = float2((b.x - a.x) * (1.0 - f.y) + (d.x - c.x) * f.y, (c.x - a.x) * (1.0 - f.x) + (d.x - b.x) * f.x) / cell;
-    float2 g = f * f * (3.0 - 2.0 * f); // no crease of the foam at the middles
-    return float3(slope, lerp(lerp(a.y, b.y, g.x), lerp(c.y, d.y, g.x), g.y));
+    if (!(all(first >= -1.0) && all(first <= float(WATER_RIPPLE_SIDE) - 1.0))) return float3(0.0);
+    return lerp(lerp(water_ripple_texel(map, first), water_ripple_texel(map, first + float2(1, 0)), f.x),
+                lerp(water_ripple_texel(map, first + float2(0, 1)), water_ripple_texel(map, first + float2(1, 1)), f.x), f.y);
 }
 
 // A normal tilted by the slope of the ripples.

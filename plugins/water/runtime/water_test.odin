@@ -416,16 +416,23 @@ a_view_holds_the_band_of_the_waves_only_where_its_rays_reach_it :: proc(t:^testi
     }
 }
 
-// Still and gently waving ripples have no foam; steep ones have it whole, and the edge of their grid none.
+// A body that moves at the surface leaves foam as wide as its hull, which stays in its place of the world as
+// the grid moves, fades, and is none past the grid; one still, or all under the water, leaves none.
 @(test)
-the_ripples_foam_where_a_body_churns_them :: proc(t:^testing.T) {
+a_body_leaves_a_wake_on_its_way :: proc(t:^testing.T) {
     N::phys.RIPPLE_CELLS
-    ripples:=new([RIPPLE_GRID]f32,context.temp_allocator)
-    middle:=N/2*N+N/2
-    for c in ([]struct{slope,foam:f32}{{0,0},{RIPPLE_FOAM[0],0},{0.5*(RIPPLE_FOAM[0]+RIPPLE_FOAM[1]),0.5},{1,1}}) {
-        for &h,i in ripples {h=f32(i%N)*0.5*c.slope}
-        got:=ripple_foam(ripples,middle,0.5)
-        testing.expectf(t,abs(got-c.foam)<1e-3,"slope %v: foam %v, want %v",c.slope,got,c.foam)
-        testing.expect_value(t,ripple_foam(ripples,N/2,0.5),0)
-    }
+    wakes:=new([RIPPLE_GRID]f32,context.temp_allocator)
+    boat:=phys.Fluid_Body{center={16,0,16},velocity={3,0,0},volume=4,whole=8,reach=2}
+    still,sunk:=boat,boat
+    still.velocity,sunk.volume={0,5,0},8
+    wakes_step(wakes,{},{},0.5,0,{still,sunk})
+    for wake in wakes {if !testing.expect_value(t,wake,0) {return}}
+    wakes_step(wakes,{},{},0.5,0,{boat})
+    middle:=32*N+32
+    testing.expect(t,wakes[middle]==1 && wakes[middle+4]==0 && wakes[middle+4*N]==0,"as wide as it: 1.2 m from its middle")
+    wakes_step(wakes,{},{3,-2},0.5,0.5,{})
+    testing.expect(t,wakes[middle-3+2*N]==0.5 && wakes[middle+4]==0,"in its place, half of it")
+    boat.center={-100,0,1e9}
+    wakes_step(wakes,{},{1000,0},0.5,1,{boat})
+    for wake in wakes {if !testing.expect_value(t,wake,0) {return}}
 }

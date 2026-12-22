@@ -25,6 +25,7 @@ namespace Water_Ocean {
 // where their grid is and its cells.
 struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;uint4 moments;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;};
 static const uint NONE = 0xffffffffu;
+static const float WAKE_JACOBIAN = 1.15; // under which a fresh wake is foam: over 1, the still surface
 static const int FOAM_SIDE = 1024; // water.OCEAN_FOAM_SIDE: texels a side of the grid of foam
 // An i32 of four RGBA8 bytes (water.ocean_record writes the corner of the grid so).
 int corner_of(float4 v) {
@@ -83,7 +84,9 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     // as now (the steady foam of water_ocean_foam.comp), from the Jacobian of this pixel, and where the grid
     // reaches, the foam it kept after the folds passed.
     float j=(1.0+b.z)*(1.0+b.w)-a.w*a.w;
-    float foam=saturate(p.foam_grid.z*p.foam_grid.w*max(p.foam_grid.y-j,0.0));
+    // A wake of a body raises the Jacobian under which it is made: its foam has the pattern of the crests, and
+    // breaks up as the wake fades.
+    float foam=saturate(p.foam_grid.z*p.foam_grid.w*max(lerp(p.foam_grid.y,WAKE_JACOBIAN,ripple.z)-j,0.0));
     if (p.foam_map!=NONE && p.foam_grid.x>0) {
         // The grid holds the texels of the world from its corner on: the texel of the rest point, exact far
         // from the centre of the world (origin_lattice), within it, and its foam fades out over the last 64
@@ -109,7 +112,6 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
             foam=max(foam,near*saturate(kept/max(j,0.25)));
         }
     }
-    foam=max(foam,ripple.z);
     // Foam lies over the glass as fibres that scatter white light.
     float covered=saturate(foam*p.foam);
     s.fuzz_weight=covered;

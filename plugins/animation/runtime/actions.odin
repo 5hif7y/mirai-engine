@@ -21,8 +21,6 @@ ACTION_PASSES :: 128
 STACK_LAYERS :: 8
 // Slot 0 is the whole body, where an action without a layer plays; slot n, layer n-1 of the set.
 STACK_SLOTS :: STACK_LAYERS+1
-OVERLAY_SLOTS :: 4
-STACK_CAPACITY :: STACK_SLOTS+OVERLAY_SLOTS
 STACK_PARAMETERS :: STACK_LAYERS*4 // a weight and up to three axes per authored layer
 
 Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK}
@@ -938,9 +936,6 @@ stack_asks :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animation,co
     if count==0 && stack.slots==0 {return true}
     stack.slots=u8(count)
     mem.zero_slice(stack.asked[:])
-    for &clip,i in stack.clips[STACK_SLOTS:] {
-        if clip.active && clip.mask!=0 {stack.asked[STACK_SLOTS+i].over[0].bone=clip.mask}
-    }
     // The root motion of a layer counts from where its clip is now.
     for &layer in stack.layers[:stack.slots] {layer.from,layer.carried=layer.time if layer.space!=0 else layer.player.time,ROOT_DELTA_DEFAULT}
     if plan==nil || content==nil {return true}

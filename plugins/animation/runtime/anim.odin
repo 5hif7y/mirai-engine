@@ -192,7 +192,7 @@ Stack_Parameter :: struct {name:u64,value:f32,used:bool} // used by a layer, axi
 // layer changed what it plays. Those slots show their new pose at once and the pose blends from
 // the one shown by inertia, each bone over the shortest time the slots that move it ask; a slot
 // that asks no time cuts. durations: by slot, that time; 0: none.
-Stack_Blend :: struct {slots,cuts:u16,durations:[STACK_CAPACITY]f32}
+Stack_Blend :: struct {slots,cuts:u16,durations:[STACK_SLOTS]f32}
 // The inertia of the pose of a stack: the pose and curves it showed in its last tick and in the
 // one before, and the offsets from them that decay over a blend.
 Stack_Inertia :: struct {
@@ -1097,13 +1097,7 @@ layers_advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_A
             stack.masks_over[i]=asked.over;stack.masks_made|=bit
             if !layer_mask(state,asked.over,stack.masks[i*n:][:n]) {
                 mem.zero_slice(stack.masks[i*n:][:n])
-                if i>=STACK_SLOTS {
-                    core.report(problems,state.entity,"animation.overlay_mask",
-                        "overlay slot %d names a mask bone or body region this rig does not have",
-                        i-STACK_SLOTS)
-                } else {
-                    core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
-                }
+                core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
             }
         }
         if clip_slot_advance(playback,state,content,animation,events,dt,problems,i) {continue}
@@ -1679,7 +1673,7 @@ playing_free :: proc(state:^Playing) {
 
 // The stack of state, made the first time it plays more than its base clip; nil when memory ran
 // out. A state keeps it once made, so a stable tick does not make it again.
-stack_make :: proc(state:^Playing,slots:=STACK_SLOTS) -> ^Stack_Playing {
+stack_make :: proc(state:^Playing) -> ^Stack_Playing {
     stack:=state.stack
     if stack==nil {
         made,error:=new(Stack_Playing)
@@ -1688,14 +1682,14 @@ stack_make :: proc(state:^Playing,slots:=STACK_SLOTS) -> ^Stack_Playing {
         made.suppression=NO_SUPPRESSION
         stack=made
     }
-    if len(stack.layers)<slots {
+    if len(stack.layers)<STACK_SLOTS {
         context.allocator=stack.allocator
-        ready:=program_array_reserve(&stack.layers,slots) &&
-            program_array_reserve(&stack.asked,slots) &&
-            program_array_reserve(&stack.clips,slots) &&
-            program_array_reserve(&stack.masks_over,slots)
-        if !ready || resize(&stack.layers,slots)!=nil || resize(&stack.asked,slots)!=nil ||
-            resize(&stack.clips,slots)!=nil || resize(&stack.masks_over,slots)!=nil {
+        ready:=program_array_reserve(&stack.layers,STACK_SLOTS) &&
+            program_array_reserve(&stack.asked,STACK_SLOTS) &&
+            program_array_reserve(&stack.clips,STACK_SLOTS) &&
+            program_array_reserve(&stack.masks_over,STACK_SLOTS)
+        if !ready || resize(&stack.layers,STACK_SLOTS)!=nil || resize(&stack.asked,STACK_SLOTS)!=nil ||
+            resize(&stack.clips,STACK_SLOTS)!=nil || resize(&stack.masks_over,STACK_SLOTS)!=nil {
             if state.stack==nil {stack_free(stack)}
             return nil
         }

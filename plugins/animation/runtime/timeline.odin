@@ -10,7 +10,7 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
 
-Timeline_Command :: enum u8 {Seek,Play,Pause,Resume,Stop,Blend}
+Timeline_Command :: enum u8 {Seek,Play,Pause,Resume,Stop}
 
 Clip_Selection :: struct {
     clip,next_clip:u64,
@@ -25,8 +25,7 @@ Animation_Command :: struct {
     command:Timeline_Command,
     serial:u64, // play and stop of a plain .anim
     time,speed:Maybe(f32),
-    clip,layer,next_clip,mask:u64,
-    overlay:u8, // 1 + the overlay slot; 0 for the base or an authored slot
+    clip,layer,next_clip:u64,
     asset:base.Asset_Id,
     fade:f32,
     weight:f32,
@@ -39,23 +38,21 @@ Animation_Command :: struct {
 animation_command :: proc(requests:^Animation_Requests,entity:core.Entity,command:Timeline_Command,
     time:Maybe(f32)=nil,speed:Maybe(f32)=nil,restart:bool=true,clip:string="",fade:f32=-1,
     loop:Maybe(bool)=nil,layer:string="",additive:bool=false,weight:f32=1,asset:base.Asset_Id={},
-    next_clip:string="",overlay:int=-1,mask:Bone_Ref={}) {
+    next_clip:string="") {
     if requests==nil {return}
     if entity==core.NONE || command>max(Timeline_Command) ||
         len(clip)>=CLIP_CAPACITY || len(layer)>=CLIP_CAPACITY || len(next_clip)>=CLIP_CAPACITY ||
         time!=nil && (!finite(time.?) || time.?<0) || speed!=nil && !finite(speed.?) ||
         !finite(fade) || fade< -1 || !profile_weight(weight) ||
         clip=="" && (asset!={} || next_clip!="" || additive) ||
-        clip!="" && command!=.Play || next_clip!="" && (loop.? or_else false) ||
-        overlay< -1 || overlay>=OVERLAY_SLOTS || overlay>=0 && layer!="" ||
-        command==.Blend && overlay<0 || mask!={} && (overlay<0 || clip=="" || !profile_bone(mask)) {
+        clip!="" && command!=.Play || next_clip!="" && (loop.? or_else false) {
         core.refuse(&requests.timeline)
         return
     }
     hash :: proc "contextless" (name:string) -> u64 {return base.name_hash(name) if name!="" else 0}
     core.offer(&requests.timeline,{entity=entity,command=command,time=time,speed=speed,
-        clip=hash(clip),layer=hash(layer),next_clip=hash(next_clip),mask=bone_ref_hash(mask),
-        overlay=u8(overlay+1),asset=asset,fade=fade,
+        clip=hash(clip),layer=hash(layer),next_clip=hash(next_clip),
+        asset=asset,fade=fade,
         weight=weight,loop=loop,restart=restart,additive=additive})
 }
 
@@ -66,30 +63,6 @@ play_clip :: proc(requests:^Animation_Requests,entity:core.Entity,clip:string,
     additive:bool=false,weight:f32=1,asset:base.Asset_Id={},next_clip:string="",at:Maybe(f32)=nil) {
     animation_command(requests,entity,.Play,at,speed,restart,clip,fade,loop,layer,additive,
         weight,asset,next_clip)
-}
-
-// Overlays are independent slots above the character stack, evaluated in slot order.
-play_overlay :: proc(requests:^Animation_Requests,entity:core.Entity,slot:int,clip:string,
-    mask:Bone_Ref={},additive:=false,weight:f32=1,fade:f32=.1,loop:=false,speed:f32=1,
-    animation:base.Asset_Id={}) {
-    if slot<0 || clip=="" {
-        if requests!=nil {core.refuse(&requests.timeline)}
-        return
-    }
-    animation_command(requests,entity,.Play,speed=speed,clip=clip,fade=fade,loop=loop,
-        additive=additive,weight=weight,asset=animation,overlay=slot,mask=mask)
-}
-
-blend_overlay :: proc(requests:^Animation_Requests,entity:core.Entity,slot:int,weight:f32,fade:f32=.1) {
-    animation_command(requests,entity,.Blend,fade=fade,weight=weight,overlay=slot)
-}
-
-stop_overlay :: proc(requests:^Animation_Requests,entity:core.Entity,slot:int,fade:f32=.1) {
-    if slot<0 {
-        if requests!=nil {core.refuse(&requests.timeline)}
-        return
-    }
-    animation_command(requests,entity,.Stop,fade=fade,overlay=slot)
 }
 
 // Whether the clip of an entity plays in this tick. False for an entity that plays nothing.
@@ -139,7 +112,6 @@ animation_bound :: proc(playback:core.Ref(Playback),entity:core.Entity,target:u6
 Slot_Clip :: struct {
     selection:Clip_Selection, // weight: that of its layer
     speed:f32,
-    mask:u64,
     seek:Maybe(f32),
     playing,additive,restart,active,finished:bool,
     waits:bool, // an action of its slot that ended in this tick chained it: it starts in the next
@@ -171,7 +143,6 @@ playing_extras :: proc "contextless" (state:^Playing) -> (extras:Source_Extras) 
 @(private)
 clip_settings :: proc "contextless" (asked:Animation_Command,selection:^Clip_Selection) {
     if fade:=asked.fade;fade>=0 {selection.fade=fade}
-    if asked.command==.Blend {selection.weight=asked.weight}
     if loop,given:=asked.loop.?;given {
         selection.loop=loop
     } else if asked.next_clip!=0 {
@@ -194,7 +165,6 @@ clip_command_apply :: proc "contextless" (asked:Animation_Command,selection:^Cli
     case .Pause: playing^=false
     case .Stop: playing^=false;seek=0;selection.next_clip=0
     case .Seek: seek=asked.time.? or_else 0
-    case .Blend:
     }
     return
 }
@@ -239,12 +209,6 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
     for &asked in commands {
         if asked.entity!=state.entity {continue}
         if pending {asked.pending=true;continue}
-        if asked.overlay>OVERLAY_SLOTS {
-            core.report(problems,state.entity,"animation.overlay_slot",
-                "overlay slots range from 0 through %d",OVERLAY_SLOTS-1)
-            asked.handled=true
-            continue
-        }
         if !running && asked.command!=.Seek {asked.handled=true;continue}
         if asked.command==.Stop && asked.serial!=0 {
             if state.clip_serial!=asked.serial || asked.clip!=0 && asked.clip!=state.selection.clip {
@@ -262,9 +226,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
         }
         // The slot it plays a clip in or controls; -1: the base; -2: a layer the set lacks.
         slot:=-1
-        if asked.overlay!=0 {
-            slot=STACK_SLOTS+int(asked.overlay)-1
-        } else if asked.layer!=0 {
+        if asked.layer!=0 {
             slot=-2
             if plan:=action_plan(actions,state.entity);plan!=nil {
                 for name,i in plan.layer_names {if name==asked.layer {slot=i+1;break}}
@@ -275,7 +237,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
         if slot>=0 {
             targets=u16(1)<<u16(slot)
         } else if slot==-1 && asked.clip==0 && running && asked.serial==0 {
-            targets=playing_clips&((u16(1)<<STACK_SLOTS)-1)
+            targets=playing_clips
         }
         slotted:=slot!=-1 || targets!=0
         current:Slot_Clip
@@ -317,7 +279,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             asked.handled=true
             continue
         }
-        if slot>=0 && slot<STACK_SLOTS && asked.clip!=0 {
+        if slot>=0 && asked.clip!=0 {
             active:=action_state(actions,state.entity)
             if active!=nil && active.slots[slot].active && !active.slots[slot].finishing {
                 state.source_plan=prior
@@ -342,8 +304,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             edit.restart ||= restart
             continue
         }
-        room:=STACK_CAPACITY if slot>=STACK_SLOTS else STACK_SLOTS
-        stack:=stack_make(state,room)
+        stack:=stack_make(state)
         if stack==nil {memory_problem(problems,state.entity,"the clips of its stack");continue}
         for &c,i in stack.clips {
             if targets&(u16(1)<<u16(i))==0 {continue}
@@ -354,7 +315,6 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             if asked.clip!=0 {
                 restart ||= !c.active || c.selection.clip!=chosen.clip || c.selection.asset!=chosen.asset
                 c.additive,c.active,c.finished,c.waits=asked.additive,true,false,false
-                c.mask=asked.mask
             }
             c.selection,c.playing,c.speed=chosen,playing,speed
             c.finished ||= asked.command==.Stop

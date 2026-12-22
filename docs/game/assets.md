@@ -20,7 +20,6 @@ imported from (never shipped). Components and scenes name an asset by its id; co
 ## Import
 
 Put the file in `assets/`, in the folder of what it is for, and import it where it is:
-
 ```sh
 mirai import assets/player/hero.glb     # its materials and prefab go to assets/player/hero/
 mirai import assets/arena/rock_n.png    # its texture is written as assets/arena/rock_n.tex
@@ -34,9 +33,10 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
   `height`, `mask`); force it: `--srgb`, `--data`, `--normal`, `--normal-green-down`, `--vectors`.
 - An import reads the source where it is and writes native files into `assets/` (`--folder`,
   else the source's folder there) and its material programs into `shaders/`. Importing again
-  writes over them, keeping ids and your edits to materials, skeletons and clips; meshes,
-  textures, sounds and fonts are made again whole. A renamed part is a new asset. An import-only
-  plugin (`unreal`) is needed only while importing.
+  writes over them, keeping ids and your edits to materials, skeletons and clips. The rest is made
+  again whole. A renamed part is a new asset. Files are compressed as they are written.
+- Version the art a team made. Leave bulk exports that a tool can extract again out with
+  `.gitignore` and `.kaiignore`: only a reimport needs them, as it does an import-only plugin.
 - A mesh keeps only the colliders its source brings; placed, it collides only with them. An `Auto`
   `Collider` without them is its triangles when still, convex pieces of them when it moves.
 - A model faces -Z: `--front z` turns one that faces +Z, `negative_z` leaves it as read. `--rig`

@@ -95,6 +95,8 @@ What `std/diff`, `kai` and `cook/kai` keep of a project's history. Exceeding a b
   | `a/b`, `/a` | Root-relative path. |
   | `*` | Any character run within one path segment. |
 
+- Name in it the bulk exports that can be extracted again, never art a person made. A pull without
+  them is complete for play and editing; only a reimport needs them.
 - A bad file halts snapshots with the line at fault (`Error.Ignore`), so unintended files never
   enter history. `mirai new` and `kai init` write a default with secret patterns and tool folders.
 - A file that comes to be ignored leaves the tree (`D`) and stays on disk. Checkouts respect the

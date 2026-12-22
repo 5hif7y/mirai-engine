@@ -187,12 +187,12 @@ world_restore :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark) -
 
 // A prediction belongs to its original live world. Other histories retain
 // their own marks. A successful restore advances equal marks in this ring.
-prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr) -> bool {
+prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr,parked:=false) -> bool {
     if h==nil || uint(index)>=uint(len(h.frames)) || w.info!=h.info ||
        w.place!=.World || w.data!=h.source || stage==nil || stage==w.data {return false}
     p:=&h.frames[index]
     if !p.valid {return false}
-    if ok,_:=restore_marked(w.info,w.data,nil,stage,p.marks,p);!ok {return false}
+    if ok,_:=restore_marked(w.info,w.data,nil,stage,p.marks,p,parked);!ok {return false}
     for &other in h.frames {
         if &other!=p {copy_marks_follow(w,p.marks,other.marks)}
     }
@@ -221,7 +221,7 @@ prediction_inputs :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawp
        len(prior)!=copy_marks_count(w.info) || len(entry)!=len(prior) || len(work)!=len(prior) {return false}
     prediction_boundary(w,work)
     for &mark,i in work {mark.valid=prior[i]==entry[i]}
-    ok,_:=restore_marked(h.info,w.data,nil,stage,work,&h.frames[index])
+    ok,_:=restore_marked(h.info,w.data,nil,stage,work,&h.frames[index],true)
     return ok
 }
 
@@ -244,7 +244,7 @@ restore_storage :: #force_inline proc(src:rawptr,s:^Storage_Info,k:int,p:^Predic
 }
 
 @(private="file")
-restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p:^Prediction) -> (ok,mixed:bool) {
+restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p:^Prediction,parked:=false) -> (ok,mixed:bool) {
     to,held:=entities_of(info,dst),entities_of(info,stage)
     context.allocator=held.generation.allocator
     found:=settles(info)
@@ -307,7 +307,8 @@ restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p
         ids_moved(to,ids_of(info,dst,found.id),synced)
         ids_moved(held,ids_of(info,stage,found.id),false)
     }
-    if info.events_rewind!=nil {info.events_rewind(dst)}
+    // Frame consumers keep their cursors when the checker parks the live timeline.
+    if !parked && info.events_rewind!=nil {info.events_rewind(dst)}
     return true,true
 }
 

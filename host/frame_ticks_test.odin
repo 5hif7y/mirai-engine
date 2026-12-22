@@ -239,6 +239,7 @@ rollback_repeats_a_sequence_across_content_adoption_and_returns_to_live :: proc(
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
     info:=test_world_info(&w)
+    info.events_rewind=proc(world:rawptr) {((^Ticks_Test_World)(world)).frame_time.dilation=0.25}
     Seen :: struct {ticks:[8]u64,count:int,job:Content_Job,value:int}
     seen:Seen
     info.loops[.Game][.Fixed]=proc(data,shared,editor,app_ptr:rawptr) {
@@ -266,4 +267,5 @@ rollback_repeats_a_sequence_across_content_adoption_and_returns_to_live :: proc(
     testing.expect(t,!check.failed && check.checked==3 && seen.count==5)
     testing.expect_value(t,seen.ticks,[8]u64{0,1,0,1,2,0,0,0})
     testing.expect_value(t,w.clock.scale,f32(10))
+    testing.expect_value(t,w.frame_time.dilation,f32(0))
 }

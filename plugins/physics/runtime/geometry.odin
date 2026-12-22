@@ -248,7 +248,8 @@ mesh_file_of :: proc(meshes:^Collider_Meshes,app:^host.App,mesh:base.Asset_Id,ki
     size,time,is_file:=mesh_file_version(app,mesh)
     if !is_file {return}
     key:=Mesh_File_Key{mesh,kind,decomposed}
-    if known,found:=meshes.files[key];found {
+    known,replaced:=meshes.files[key]
+    if replaced {
         if !host.content_available(app,&known.load) {return nil,true}
         if known.size==size && known.time==time {return known,false}
         // A tree may still be built from it.
@@ -277,6 +278,7 @@ mesh_file_of :: proc(meshes:^Collider_Meshes,app:^host.App,mesh:base.Asset_Id,ki
         mesh_file_free(made)
         return
     }
+    made.load.replaces||=replaced
     return nil,true
 }
 

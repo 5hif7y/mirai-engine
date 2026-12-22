@@ -1345,13 +1345,30 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
     geometry_test_step(g)
     testing.expect_value(t,g.state.full_syncs,before)
     testing.expect_value(t,link_find(&g.state,e).shape,old)
+    _,first:=mesh_file_of(&g.meshes,&g.app,ID,.Hull,false)
+    testing.expect(t,first)
+    geometry_finish(g)
     old_generation:=host.content_generation(&g.app)
     if !save(t,&types,root,2) {return}
     testing.expect(t,host.assets_refresh(a,{"floor.mesh"}) && host.assets_reload(a,ID))
+    // Closing a world before adoption must leave the last adopted stamp in place.
+    for _ in 0..<2 {
+        load:host.Content_File
+        if !testing.expect(t,host.content_submit(&g.app,&load.ticket,proc(data:^host.Content_File,worker:int){},&load,inputs={{ID,&load.file}})) {return}
+        testing.expect(t,host.content_reloaded_after(&g.app,old_generation),"a cancelled reload hid the next replacement")
+        host.content_file_free(&load)
+        testing.expect(t,!host.content_reloaded_after(&g.app,old_generation))
+    }
     geometry_test_step(g)
     testing.expect(t,host.content_reloaded_after(&g.app,old_generation),"the old file was freed while its replacement is pending")
     for _ in 0..<2 {geometry_finish(g);geometry_test_step(g)}
     testing.expect(t,host.content_reloaded_after(&g.app,old_generation))
+    // The other recipe still owns the old file after the mesh has been adopted.
+    after_mesh:=host.content_generation(&g.app)
+    _,pending:=mesh_file_of(&g.meshes,&g.app,ID,.Hull,false)
+    testing.expect(t,pending && host.content_reloaded_after(&g.app,after_mesh),"pending hull replacement")
+    geometry_finish(g)
+    testing.expect(t,host.content_reloaded_after(&g.app,after_mesh),"adopted hull replacement")
     testing.expect_value(t,g.state.full_syncs[.Reload],u64(1))
     testing.expect_value(t,g.state.world.stats.static_insertions,u64(2))
     testing.expect(t,!sim.shape_valid(&g.state.world,old))

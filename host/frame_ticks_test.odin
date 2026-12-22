@@ -269,3 +269,13 @@ rollback_repeats_a_sequence_across_content_adoption_and_returns_to_live :: proc(
     testing.expect_value(t,w.clock.scale,f32(10))
     testing.expect_value(t,w.frame_time.dilation,f32(0))
 }
+
+@(test)
+content_file_requires_an_asset_registry :: proc(t:^testing.T) {
+    app:App
+    files:[dynamic]^Content_File
+    for owner in ([2]^App{&app,nil}) {
+        testing.expect(t,content_file(owner,&files,{1,2},{},proc(data:^Content_File,worker:int){})==nil)
+    }
+    testing.expect_value(t,len(files),0)
+}

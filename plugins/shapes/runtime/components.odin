@@ -27,8 +27,8 @@ import mm "mirai:std/math"
 //
 // A volume.Spline with a material is drawn the same way, on a derived child: a
 // ribbon along its path that follows the ground across (ribbon.odin). It does
-// not collide. So is the mesh of an entity with a Bend, bent along its curve
-// (bend.odin), while the entity itself is Drawn_Elsewhere.
+// not collide. What an entity with a Bend collides with is a child too, the
+// mesh bent along its curve (bend.odin), which its entity draws itself.
 
 SHAPE_POINTS :: 512
 SHAPE_LOOPS :: 16

@@ -42,11 +42,9 @@ a_bend_lays_the_mesh_along_its_curve :: proc(t:^testing.T) {
     quarter:=straight
     quarter.end,quarter.start_tangent,quarter.end_tangent={2,0,-2},{0,0,-3.3137},{3.3137,0,0}
     rolled:=straight
-    rolled.end_roll,rolled.end_scale=math.PI/2,{2,0.5}
-    moved:=straight
-    moved.start_offset={0.5,0.25}
-    ranged:=straight
-    ranged.end,ranged.start_tangent,ranged.end_tangent,ranged.range={0,0,-4},{0,0,-4},{0,0,-4},{-2,2}
+    rolled.end_roll,rolled.scale=math.PI/2,{2,0.5}
+    hanging:=straight
+    hanging.end,hanging.start_tangent,hanging.end_tangent={0,-2,0},{0,-2,0},{0,-2,0}
     sideways:=straight
     sideways.forward,sideways.mesh_up=.X,.Negative_Z
     Case :: struct {name:string,bend:Bend,bounds:mm.Aabb,from,to:[3]f32}
@@ -58,9 +56,7 @@ a_bend_lays_the_mesh_along_its_curve :: proc(t:^testing.T) {
         {"quarter: the right of the mesh along the right of the curve at its end",quarter,TUBE_BOUNDS,{0.1,0,-1},{2,0,-1.9}},
         {"rolled: the right of the mesh turned to the down of the curve, scaled",rolled,TUBE_BOUNDS,{0.1,0,-1},{0,-0.2,-2}},
         {"rolled: the up of the mesh turned to the right of the curve, scaled",rolled,TUBE_BOUNDS,{0,0.1,-1},{0.05,0,-2}},
-        {"offset: the curve moved along its right and up",moved,TUBE_BOUNDS,{0,0,1},{0.5,0.25,0}},
-        {"range: the back of the mesh a quarter along",ranged,TUBE_BOUNDS,{0,0,1},{0,0,-1}},
-        {"range: the front three quarters along",ranged,TUBE_BOUNDS,{0,0,-1},{0,0,-3}},
+        {"hanging: the right of the mesh along X",hanging,TUBE_BOUNDS,{0.1,0,-1},{0.1,-2,0}},
         {"forward X, up -Z: the right of the mesh is Y",sideways,{{-1,-0.1,-0.1},{1,0.1,0.1}},{-1,0.1,0},{0.1,0,0}},
         {"forward X, up -Z: its -Z goes up",sideways,{{-1,-0.1,-0.1},{1,0.1,0.1}},{1,0,-0.1},{0,0.1,-2}},
     }
@@ -71,16 +67,15 @@ a_bend_lays_the_mesh_along_its_curve :: proc(t:^testing.T) {
 
     // What collides is bent where bend_place puts each point, and the box of
     // the copy the GPU writes holds every bent point, also where the bend
-    // twists, stretches, ranges past the mesh or turns sharply.
+    // twists, stretches, hangs or turns sharply.
     twisted:=quarter
-    twisted.end_roll,twisted.smooth=1.2,true
-    twisted.end_scale,twisted.up={1.5,0.75},{0.2,1,0}
+    twisted.end_roll,twisted.scale=1.2,{1.5,0.75}
     sharp:=straight
     sharp.end,sharp.start_tangent,sharp.end_tangent={0.5,0,0},{0,0,-6},{0,0,6}
     g:Shape_Geometry
     shape_geometry_init(&g)
     defer shape_geometry_destroy(&g)
-    for c in ([]Case{{name="quarter",bend=quarter},{name="twisted",bend=twisted},{name="range",bend=ranged},{name="sharp",bend=sharp},{name="offset",bend=moved}}) {
+    for c in ([]Case{{name="quarter",bend=quarter},{name="twisted",bend=twisted},{name="hanging",bend=hanging},{name="sharp",bend=sharp}}) {
         tube(&g)
         rest:=g.mesh.positions[0]
         bend:=c.bend
@@ -99,11 +94,10 @@ a_bend_lays_the_mesh_along_its_curve :: proc(t:^testing.T) {
     }
 
     // What the GPU bends with is the curve the CPU bends with.
-    params:=bend_gpu_params(ranged,TUBE_BOUNDS.min,TUBE_BOUNDS.max)
-    testing.expect(t,params.low==-2 && params.span==4 && params.first==0.25 && params.last==0.75,"range: the curve from -2 to 2 along forward")
+    params:=bend_gpu_params(twisted,TUBE_BOUNDS.min,TUBE_BOUNDS.max)
+    testing.expect(t,params.low==-1 && params.span==2,"the curve over the whole mesh along forward")
     testing.expect(t,params.forward=={0,0,-1} && params.mesh_up=={0,1,0} && params.right=={1,0,0},"the axes of the mesh")
-    params=bend_gpu_params(twisted,TUBE_BOUNDS.min,TUBE_BOUNDS.max)
-    testing.expect(t,params.smooth==1 && params.scale=={1,1,1.5,0.75} && params.end_roll==1.2 && abs(linalg.length(params.up)-1)<1e-6,"twisted: its eased roll and scale, and a unit up")
+    testing.expect(t,params.scale_right==1.5 && params.scale_up==0.75 && params.end_roll==1.2,"its roll and scale")
 }
 
 @(test)
@@ -114,13 +108,13 @@ a_bend_out_of_range_is_refused_and_a_degenerate_one_stays_finite :: proc(t:^test
     nan:=BEND_DEFAULT
     nan.start.y=math.nan_f32()
     huge:=BEND_DEFAULT
-    huge.end_scale.x=1e30
+    huge.scale.x=1e30
     along:=BEND_DEFAULT
     along.mesh_up=.Negative_Z
     unknown:=BEND_DEFAULT
     unknown.forward=Bend_Axis(9)
     mirrored:=BEND_DEFAULT
-    mirrored.end_scale={-1,1}
+    mirrored.scale={-1,1}
     Case :: struct {name:string,bend:Bend}
     for c in ([]Case{{"NaN",nan},{"huge",huge},{"up along forward",along},{"unknown axis",unknown},{"mirrored",mirrored}}) {
         tube(&g)
@@ -130,12 +124,12 @@ a_bend_out_of_range_is_refused_and_a_degenerate_one_stays_finite :: proc(t:^test
     shape_geometry_clear(&g)
     bend:=BEND_DEFAULT
     testing.expect(t,bend_build(&bend,&g.mesh)==.Empty)
-    // A curve along its up and a mesh of no length collapse, finite.
-    up:=BEND_DEFAULT
-    up.end,up.start_tangent,up.end_tangent={0,1,0},{0,1,0},{0,1,0}
+    // A curve of no length and a mesh scaled to nothing collapse, finite.
+    still:=BEND_DEFAULT
+    still.end,still.start_tangent,still.end_tangent={},{},{}
     flat:=BEND_DEFAULT
-    flat.start_scale,flat.end_scale={},{}
-    for c in ([]Case{{"along up",up},{"scaled to nothing",flat}}) {
+    flat.scale={}
+    for c in ([]Case{{"no length",still},{"scaled to nothing",flat}}) {
         tube(&g)
         bend=c.bend
         testing.expectf(t,bend_build(&bend,&g.mesh)==.None,"%s",c.name)

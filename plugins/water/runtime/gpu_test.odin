@@ -351,7 +351,7 @@ a_lake_and_a_river_draw_where_their_fluids_are :: proc(t: ^testing.T) {
 	// A Spline with a Fluid: a bend 1.5 m wide and 0.4 m deep, flowing at 1 m/s, its surface over the floor.
 	river := core.create(&w.entities)
 	core.add(&w.fluids, river, phys.FLUID_DEFAULT)
-	core.add(&w.splines, river, volume.Spline{count = 3, points = {0 = {{3, 0.3, 3}, 1.5, 0.4, 1}, 1 = {{4, 0.3, 0}, 1.5, 0.4, 1}, 2 = {{3, 0.3, -3}, 1.5, 0.4, 1}}})
+	core.add(&w.splines, river, volume.Spline{count = 3, points = {0 = {{3, 0.3, 3}, 1.5, 0.4, 1, 0}, 1 = {{4, 0.3, 0}, 1.5, 0.4, 1, 0}, 2 = {{3, 0.3, -3}, 1.5, 0.4, 1, 0}}})
 	wet, wet_ok := water_frame(t, f)
 	testing.expect_value(t, w.state.world.fluid_count, 2)
 	if !wet_ok {return}

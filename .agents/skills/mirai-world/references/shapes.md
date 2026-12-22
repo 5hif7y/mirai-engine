@@ -25,8 +25,9 @@ it changes. A `Shape` on the same entity wins (`shapes.both`).
 
 ## Bends
 
-`Bend` deforms the mesh of its entity along a curve given by its ends and tangents (rails, pipes,
-ropes). To collide it needs a `Collider` of kind `External`.
+`Spline_Mesh` repeats the mesh of its entity along its `Spline` (rails, pipes, ropes). Each copy is
+a derived child with a `Bend`, one Hermite segment that the GPU bends; `pcg_shapes` makes them too.
+To collide it needs a `Collider` of kind `External`.
 
 ## Editing
 

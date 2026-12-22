@@ -84,7 +84,7 @@ ribbon_build :: proc(physics:core.Ref(phys.Physics_State),found:[]phys.Fluid_Inf
     // Where between two samples the river stops being its own (from_own), or starts to be: by halves.
     edge :: proc(physics:core.Ref(phys.Physics_State),found:[]phys.Fluid_Info,river:int,a,b:mm.Path_Point,from_own:bool) -> mm.Path_Point {
         mix :: proc(a,b:mm.Path_Point,t:f32) -> mm.Path_Point {
-            return {a.position+(b.position-a.position)*t,a.width+(b.width-a.width)*t,a.height+(b.height-a.height)*t,a.speed+(b.speed-a.speed)*t}
+            return {a.position+(b.position-a.position)*t,a.width+(b.width-a.width)*t,a.height+(b.height-a.height)*t,a.speed+(b.speed-a.speed)*t,0}
         }
         lo,hi:=f32(0),f32(1)
         for _ in 0..<12 {

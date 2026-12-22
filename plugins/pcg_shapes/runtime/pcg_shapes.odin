@@ -181,8 +181,7 @@ child_make :: proc(commands:core.Commands,parent:core.Entity,coord:[2]i32,id,has
         b:=shapes.BEND_DEFAULT
         b.start,b.end={},{0,0,c.length}
         b.start_tangent,b.end_tangent=b.end,b.end
-        across:=[2]f32{c.size.x if c.size.x>0 else 1,c.size.y if c.size.y>0 else 1}
-        b.start_scale,b.end_scale=across,across
+        b.scale={c.size.x if c.size.x>0 else 1,c.size.y if c.size.y>0 else 1}
         core.commands_add(commands,child,b)
         core.commands_add(commands,child,render.Mesh_Renderer{mesh=c.asset,shape=.None,shadows=true})
         if c.collides {

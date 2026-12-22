@@ -926,3 +926,56 @@ a_corrected_brush_only_replaces_the_pieces_it_changed :: proc(t:^testing.T) {
         testing.expect(t,old!={} && far!={})
     }
 }
+
+@(test)
+a_whole_head_can_replace_the_displayed_grid_without_changing_origin :: proc(t:^testing.T) {
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"head"),capacity=128})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    id:=base.Asset_Id{903,904}
+    cover_owner(&w,id)
+    if !testing.expect(t,data_ready(&w.data,{})) {return}
+    entry:^Data_Source
+    previous:base.Asset_Id
+    for n,i in ([3]u32{17,17,33}) {
+        head:=Head{info={samples={n,1,n},chunk_cells=16,cell=f32(i+1),layer_count=1,layers={0=LAYER_DEFAULT}}}
+        values:=([^]u8)(&head)[:HEAD_BYTES]
+        error:Edit_Error
+        entry,error=replay_head(&w.data,entry,{kind=.Head,source=id,whole=true,values=values},context.allocator)
+        if !testing.expect_value(t,error,Edit_Error.None) {return}
+        for _ in 0..<12 {testing.expect(t,test_visual(&visual,&w,&app))}
+        testing.expect_value(t,visual.data.entries[0].source.samples,head.info.samples)
+        testing.expect_value(t,visual.data.entries[0].source.cell,head.info.cell)
+        mesh:=visual.resident.sources[0].chunks[0].mesh
+        testing.expect(t,mesh!={} && mesh!=previous,"the first piece must match the new grid")
+        previous=mesh
+    }
+}
+
+@(test)
+a_corrected_volume_interior_changes_the_piece_fingerprint :: proc(t:^testing.T) {
+    data:Terrain_Data
+    defer terrain_data_free(&data)
+    if !testing.expect(t,data_ready(&data,{})) {return}
+    entry:^Data_Source
+    content,edit:u64
+    for seed in ([2]u32{7,11}) {
+        head:=Head{info={kind=.Volume,samples={9,9,9},chunk_cells=8,cell=1,layer_count=1,layers={0=LAYER_DEFAULT}}}
+        replay:=Replay{kind=.Head,source={5,6},whole=true,values=([^]u8)(&head)[:HEAD_BYTES]}
+        error:Edit_Error
+        entry,error=replay_head(&data,entry,replay,context.allocator)
+        if !testing.expect_value(t,error,Edit_Error.None) {return}
+        replay.whole=false
+        head.info.interior={vein_count=1,veins={0={scale=1,amount=0.5,seed=seed}}}
+        entry,error=replay_head(&data,entry,replay,context.allocator)
+        if !testing.expect_value(t,error,Edit_Error.None) {return}
+        testing.expect(t,content!=entry.content && edit!=entry.edits[0])
+        content,edit=entry.content,entry.edits[0]
+    }
+}

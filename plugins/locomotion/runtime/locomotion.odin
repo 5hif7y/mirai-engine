@@ -66,7 +66,8 @@ Walk :: struct {
     backward_slowdown:f32 `mirai:"min=0,max=1"`,   // share of the speed lost moving straight back from where it looks
     acceleration:f32 `mirai:"min=0,unit=m/s2"`,
     braking:f32 `mirai:"min=0,unit=m/s2"`,
-    air_control:f32 `mirai:"min=0,max=1"`,  // share of the acceleration, the braking and the traction left in the air; 0: it keeps the velocity it left the ground with
+    air_control:f32 `mirai:"min=0,max=1"`,  // share of the acceleration and of the traction left in the air: 0, a move does not steer it there
+    air_braking:f32 `mirai:"min=0,unit=m/s2"`, // in the air without a move, of the velocity its walk made; 0: it keeps it
     jump_height:f32 `mirai:"min=0,unit=m"`,     // the highest a jump goes, held to its apex
     jump_cut:f32 `mirai:"min=0,max=1"`,         // share of its speed up a jump keeps when it is let go while it rises; 1 or 0: all of it
     coyote_time:f32 `mirai:"min=0,unit=s"`, // after walking off a ledge, in which a jump still starts
@@ -77,7 +78,7 @@ Walk :: struct {
     turn_speed:f32 `mirai:"angle,min=0,unit=deg/s"`, // its yaw toward the look its input.Move_Input asks, whoever drives it; 0: at once
 }
 
-WALK_DEFAULT :: Walk{max_speed=5,acceleration=30,braking=40,air_control=0.3,jump_height=1.2,jump_cut=1,coyote_time=0.1,jump_buffer=0.1,crouch_speed=2.5,crouch_height=1.2,turn_speed=500*mm.RAD_PER_DEG}
+WALK_DEFAULT :: Walk{max_speed=5,acceleration=30,braking=40,air_control=0.3,air_braking=12,jump_height=1.2,jump_cut=1,coyote_time=0.1,jump_buffer=0.1,crouch_speed=2.5,crouch_height=1.2,turn_speed=500*mm.RAD_PER_DEG}
 
 @(component,replicated,description="The character can fly (mode flying of its Character): toward the move in the axes of the look, without gravity.")
 Fly :: struct {
@@ -806,13 +807,13 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         loco.desired,loco.acceleration,loco.braking=desired,walk.acceleration,walk.braking
 
         move.air={velocity=across(v,up)}
-        air,stop:=walk.air_control*walk.acceleration,walk.air_control*walk.braking
+        air:=walk.air_control*walk.acceleration
         // A wall or a turn takes from what the walk made as from the rest of the velocity.
         loco.walked=current if ground.standing else additive_delivered(move.air.velocity,loco.walked,{})
-        if !ground.standing {loco.desired,loco.acceleration,loco.braking=move.air.velocity-loco.walked,air,stop}
-        if wish=={} && !ground.standing && loco.walked!={} && walk.air_control>0 {
+        if !ground.standing {loco.desired,loco.acceleration,loco.braking=move.air.velocity-loco.walked,air,walk.air_braking}
+        if wish=={} && !ground.standing && loco.walked!={} && walk.air_braking>0 {
             // A change of velocity and not a drive, which would undo an impulse of this tick.
-            walked:=mm.approach_point(loco.walked,{},stop*dt)
+            walked:=mm.approach_point(loco.walked,{},walk.air_braking*dt)
             move.air.velocity+=walked-loco.walked
             move.launch+=walked-loco.walked
             loco.walked=walked

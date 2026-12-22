@@ -47,6 +47,6 @@ deadly, read [its submersion](character/swimming.md).
 
 - The player gets its body from `Spawn_Settings.prefab` of `settings.mirai` at a `Spawn_Point` with
   `players` on: without either there is nobody to play.
-- Let go in the air, the hero slows by `air_control` times its `braking`: place platforms for the
+- Let go in the air, the hero slows by its `air_braking`: place platforms for the
   jump you gave it, and play the level again when you change `Walk`.
 - A zone that saves must ignore a body that dies in it, or each load dies again.

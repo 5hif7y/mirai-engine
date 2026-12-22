@@ -788,7 +788,7 @@ a_place_without_rest_keeps_velocity_and_replaces_the_old_ground_and_facing :: pr
     state:=loco_state(f)
     testing.expect(t,state.mode==MODE_FALLING && near(state.yaw,1,1e-4))
     // Without a move it starts to brake what it walked, a tick of it.
-    testing.expect(t,!loco_found(f).standing && near(loco_velocity(f).z,before.z,.05+WALK_DEFAULT.air_control*WALK_DEFAULT.braking/60))
+    testing.expect(t,!loco_found(f).standing && near(loco_velocity(f).z,before.z,.05+WALK_DEFAULT.air_braking/60))
 }
 
 // A place that turns the way a walker was going, as a portal's, leaves it
@@ -1056,18 +1056,18 @@ a_launch_throws_a_walker_that_keeps_its_velocity_and_cannot_coyote_jump :: proc(
     }
 }
 
-// In the air without a move a walker brakes at air_control times its braking, down to what its walk did
-// not make: a launch, an impulse and the floor it jumped from keep theirs. With air_control 0 it keeps all.
+// In the air without a move a walker brakes at its air_braking, down to what its walk did not make: a
+// launch, an impulse and the floor it jumped from keep theirs. With 0 it keeps all, whatever its control.
 @(test)
 a_walker_brakes_in_the_air_only_the_velocity_its_walk_made :: proc(t:^testing.T) {
     Gift :: enum {None,Launch,Impulse,Floor}
-    cases:=[?]struct{name:string,control:f32,gift:Gift,after,end:[3]f32}{
+    cases:=[?]struct{name:string,braking:f32,gift:Gift,after,end:[3]f32}{
         // 12 m/s2 for a quarter of a second, then until it stops.
-        {"a jump at a run",WALK_DEFAULT.air_control,.None,{0,0,-2},{}},
-        {"no air control",0,.None,{0,0,-5},{0,0,-5}},
-        {"a launch aside",WALK_DEFAULT.air_control,.Launch,{6,0,-2},{6,0,0}},
-        {"an impulse aside",WALK_DEFAULT.air_control,.Impulse,{6,0,-2},{6,0,0}},
-        {"a floor that moves aside",WALK_DEFAULT.air_control,.Floor,{3,0,-2},{3,0,0}},
+        {"a jump at a run",WALK_DEFAULT.air_braking,.None,{0,0,-2},{}},
+        {"no braking in the air",0,.None,{0,0,-5},{0,0,-5}},
+        {"a launch aside",WALK_DEFAULT.air_braking,.Launch,{6,0,-2},{6,0,0}},
+        {"an impulse aside",WALK_DEFAULT.air_braking,.Impulse,{6,0,-2},{6,0,0}},
+        {"a floor that moves aside",WALK_DEFAULT.air_braking,.Floor,{3,0,-2},{3,0,0}},
     }
     for c in cases {
         f:=new(Loco_Test)
@@ -1077,7 +1077,7 @@ a_walker_brakes_in_the_air_only_the_velocity_its_walk_made :: proc(t:^testing.T)
         floor:=loco_test_box(f,{50,1,50},{0,-1,0})
         loco_test_tick(f,{},10)
         walk:=core.edit(&f.walks,f.e)
-        walk.air_control,walk.jump_height=c.control,4
+        walk.air_braking,walk.jump_height=c.braking,4
         if c.gift==.Floor {core.edit(&f.colliders,floor).surface_speed={3,0,0}}
         loco_test_tick(f,{0,0,-1},60)
         loco_test_tick(f,{0,0,-1},2,JUMP)

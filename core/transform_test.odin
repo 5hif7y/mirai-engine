@@ -358,3 +358,20 @@ a_replayed_tick_adds_world_transforms_in_the_same_order :: proc(t:^testing.T) {
         if replay {testing.expect_value(t,first,"")}
     }
 }
+
+@(test)
+a_jump_that_only_changes_the_previous_pose_lasts_one_tick :: proc(t:^testing.T) {
+    f:Hierarchy_Fixture
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    e:=create(&f.entities)
+    add(&f.locals,e,TRANSFORM_IDENTITY)
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    fixture_propagate(&f,.Fixed)
+    jump(&f.jumps,e,{{1,0,0},1,{1,1,1}})
+    fixture_propagate(&f,.Fixed)
+    testing.expect_value(t,at(&f.worlds,0).previous.position.x,f32(1))
+    fixture_propagate(&f,.Fixed)
+    testing.expect_value(t,at(&f.worlds,0).previous,at(&f.worlds,0).transform)
+}

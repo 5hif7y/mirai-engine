@@ -12,15 +12,11 @@ import anim "plugins:animation/runtime"
 Chooser_Row_Params :: struct {
     fallback:bool `mirai:"optional,label=One unfiltered row used only when no regular row matches"`,
     modes:[32][32]u8 `mirai:"text,optional,label=Any listed locomotion mode or all when empty"`,
-    tags,exclude_tags:u64 `mirai:"optional"`,
-    min_speed,max_speed:f32 `mirai:"optional,min=0,unit=m/s"`,
-    min_angle,max_angle:f32 `mirai:"optional,angle"`,
-    filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim,label=All named ranges must match. Use min_open to ignore min or max_open to ignore max"`,
-    priority:i16 `mirai:"optional,label=Highest wins with ties in row order"`,
+    filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim,label=All named ranges must match: a parameter animation.request sets, or speed (m/s), angle (radians; min over max is the arc behind), turn (radians per second) and climb (m/s) of the body. min_open ignores min and max_open max"`,
     target:anim.Chooser_Target `mirai:"optional"`,
-    interrupt:anim.Chooser_Interrupt `mirai:"optional"`,
     library:base.Asset_Id `mirai:"optional,kind=.anim,label=Defaults to the character library"`,
     clip:[64]u8 `mirai:"text,optional,label=Required only for Clip"`,
+    space:[32]u8 `mirai:"text,optional,label=Required only for Space"`,
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional,label=Clip playback rate"`,
     fade:f32 `mirai:"optional,min=-1,unit=s,label=-1 inherits blend and 0 cuts"`,
@@ -29,15 +25,11 @@ Chooser_Row_Params :: struct {
 Asset_Chooser_Row :: struct {
     fallback:bool `mirai:"optional"`,
     modes:[][32]u8 `mirai:"text"`,
-    tags,exclude_tags:u64 `mirai:"optional"`,
-    min_speed,max_speed:f32 `mirai:"optional,unit=m/s"`,
-    min_angle,max_angle:f32 `mirai:"optional,angle"`,
     filters:[anim.CHOOSER_FILTERS]anim.Chooser_Filter `mirai:"optional,trim"`,
-    priority:i16 `mirai:"optional"`,
     target:anim.Chooser_Target,
-    interrupt:anim.Chooser_Interrupt,
     library:base.Asset_Id `mirai:"optional,kind=.anim"`,
     clip:[64]u8 `mirai:"text,optional"`,
+    space:[32]u8 `mirai:"text,optional"`,
     loop:bool,
     speed:f32,
     fade:f32 `mirai:"unit=s"`,
@@ -45,7 +37,7 @@ Asset_Chooser_Row :: struct {
 Chooser_Write_Params :: struct {
     path:[1024]u8 `mirai:"text,label=The .character to edit or create"`,
     animation:base.Asset_Id `mirai:"optional,kind=.anim,label=Default library for a new character"`,
-    rows:[anim.CHOOSER_CAPACITY]Chooser_Row_Params `mirai:"label=Ordered chooser rows or an empty list to clear"`,
+    rows:[anim.CHOOSER_CAPACITY]Chooser_Row_Params `mirai:"label=The chooser rows, of which the first that matches wins, or an empty list to clear"`,
     dry_run:bool `mirai:"optional"`,
 }
 
@@ -61,7 +53,7 @@ authoring_chooser_register :: proc(s:^editor.Session) {
     if defaults==nil {return}
     editor.api_method_register(s,{name="animation.chooser.set",params=type_info_of(Chooser_Write_Params),
         result=type_info_of(Authoring_Write_Result),defaults=defaults,run=authoring_chooser_set,
-        summary="Replaces only the chooser of a .character. Selects a database or a clip by locomotion mode, tags, speed, signed angle and parameter ranges. In Edit."})
+        summary="Replaces only the chooser of a .character. Selects a database, a clip or a space by locomotion mode and by ranges of named parameters, speed, angle, turn and climb of the body among them. In Edit."})
 }
 
 @(private)
@@ -113,7 +105,7 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
         path:=fmt.tprintf("rows[%d]",i)
         first:=0 if row.fallback else i
         if !anim.chooser_check(set.chooser[first:i+1]) {
-            authoring_failure(call,path,"Invalid_Row","disjoint tags, ordered speeds and parameter ranges with at most one open end, yaw within +/- pi and a valid target",
+            authoring_failure(call,path,"Invalid_Row","named filters with ordered ranges and at most one open end, angles within +/- pi and a valid target",
                 "invalid row","Check the filters, clip name, rate and fade. Use at most one fallback, without filters")
             return
         }
@@ -125,6 +117,12 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
         }
         if row.target==.Clip {
             if !chooser_clip(s,call,path,source,base.text_get(row.clip[:])) {return}
+        } else if row.target==.Space {
+            if anim.character_space(set,row.space)<0 {
+                authoring_failure(call,path,"Missing_Reference","a space of the .character",base.text_get(row.space[:]),
+                    "Set up the space with animation.space.set before selecting it")
+                return
+            }
         } else {
             if len(set.match.clips)==0 {
                 authoring_failure(call,path,"Missing_Database","a character with match clips","none",
@@ -132,9 +130,8 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
                 return
             }
             for &clip in set.match.clips {
-                names,count:=anim.match_source_clips(&clip)
                 library:=anim.source_effective(clip.animation,set.info.animation,source)
-                for name in names[:count] {if !chooser_clip(s,call,path,library,name) {return}}
+                if !chooser_clip(s,call,path,library,base.text_get(clip.clip[:])) {return}
             }
         }
     }

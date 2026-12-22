@@ -49,8 +49,8 @@ program_test_output :: proc(leaves:..Program_Leaf) -> Program_Output {
     return output
 }
 @(private)
-program_test_leaf :: proc(clip:string,key:u32,weight:f32=1,loop:=false,sync:=false) -> Program_Leaf {
-    return {clip=base.name_hash(clip),key=key,weight=weight,speed=1,loop=loop,sync=sync}
+program_test_leaf :: proc(clip:string,key:u32,weight:f32=1,loop:=false) -> Program_Leaf {
+    return {clip=base.name_hash(clip),key=key,weight=weight,speed=1,loop=loop}
 }
 
 @(test)
@@ -80,7 +80,7 @@ a_program_blends_its_clips_with_curves_and_root_motion_under_the_layers_without_
     testing.expect(t,abs(animation_curve(core.ref(&playback),state.entity,"pulse",default_value=5)-5.25)<1e-5)
     delta,present:=animation_root_delta(core.ref(&playback),state.entity)
     testing.expect(t,present && abs(delta.translation.x-.875)<1e-5)
-    testing.expect_value(t,len(events.items),2)
+    testing.expect(t,len(events.items)==1 && events.items[0].clip==base.name_hash("walk") && events.items[0].weight==.75,"the clip with the most weight emits, with its share")
     for event in events.items {testing.expect(t,event.entity==state.entity && event.kind==.Marker && event.name==base.name_hash("step") && event.action==0)}
     transforms:core.Table(core.Transform);defer core.table_destroy(&transforms)
     constraints:Modifier_Runtime;defer modifier_runtime_free(&constraints)
@@ -108,114 +108,59 @@ a_program_blends_its_clips_with_curves_and_root_motion_under_the_layers_without_
 }
 
 @(test)
-synchronized_program_players_share_phase_across_clip_durations_and_emit_only_the_leader_events :: proc(t:^testing.T) {
+the_clips_of_a_space_share_their_phase_and_only_the_leader_emits :: proc(t:^testing.T) {
     content:host.Content_Animation;defer program_test_content_free(&content)
     state:=program_test_content(t,&content);defer playing_free(&state)
     playback:Playback;defer playback_free(&playback)
     events:Animation_Events;defer delete(events.items)
-    built:=program_test_output(program_test_leaf("walk",0,.75,true,true),program_test_leaf("run",256,.25,true,true));output:=&built
+    output:=program_test_output(program_test_leaf("walk",0,.75,true),program_test_leaf("run",256,.25,true));output.space=true
     animation:=ANIMATION_DEFAULT;animation.root_motion=.Extract
-    if !testing.expect(t,program_players(&state,output,&content,animation,&events,&playback,.5,-1,nil)) {return}
-    group:=output^
-    walk:=state.program.players[group.leaves[0].player].player
-    run:=state.program.players[group.leaves[1].player].player
-    testing.expect(t,abs(lib.player_time(&content.lib,walk)/2-lib.player_time(&content.lib,run))<1e-5)
-    testing.expect_value(t,len(events.items),1)
-    testing.expect_value(t,events.items[0].clip,base.name_hash("walk"))
-    testing.expect(t,abs(state.motion.translation.x-.625)<1e-5)
-    for _ in 0..<4 {
+    // The walk lasts 2 s and the run 1: at their weights a cycle lasts 1.75 s.
+    moved:=f32(.75*(1./1.75)+.25*4*(.5/1.75))
+    for step in 0..<5 {
         clear(&events.items)
-        testing.expect(t,program_players(&state,output,&content,animation,&events,&playback,.5,-1,nil))
-        walk=state.program.players[group.leaves[0].player].player
-        run=state.program.players[group.leaves[1].player].player
+        testing.expect(t,program_players(&state,&output,&content,animation,&events,&playback,.5,-1,nil))
+        walk:=state.program.players[output.leaves[0].player].player
+        run:=state.program.players[output.leaves[1].player].player
         testing.expect(t,abs(lib.player_time(&content.lib,walk)/2-lib.player_time(&content.lib,run))<1e-5)
-        testing.expect(t,abs(state.motion.translation.x-.625)<1e-5)
+        testing.expectf(t,abs(state.motion.translation.x-moved)<1e-4,"%v",state.motion.translation.x)
+        if step==0 {testing.expect(t,len(events.items)==1 && events.items[0].clip==base.name_hash("walk"))}
     }
 }
 
 @(test)
-synchronized_program_players_preserve_marker_phase_when_new_samples_take_the_lead_without_allocations :: proc(t:^testing.T) {
+a_space_keeps_its_phase_as_clips_enter_leave_and_lead_without_allocations :: proc(t:^testing.T) {
     problems:core.Problems
     content:host.Content_Animation;defer program_test_content_free(&content)
     state:=program_test_content(t,&content);defer playing_free(&state)
-    program_test_sync_markers(&content)
+    program_test_sync_markers(&content) // apart in the cycle: its share of it places a clip, not its markers
     playback:Playback;defer playback_free(&playback)
     events:Animation_Events;defer delete(events.items)
-    testing.expect(t,tracks_bind(&playback,&state,&content))
-    walk:=Program_Leaf{key=0,weight=1,speed=1,loop=true,sync=true};walk.clip=base.name_hash("walk")
-    run:=Program_Leaf{key=256,weight=.9,speed=1,loop=true,sync=true};run.clip=base.name_hash("run")
-    built:=program_test_output(walk);output:=&built
+    testing.expect(t,tracks_bind(&playback,&state,&content) && curves_prepare(&state,&content))
+    walk,run:=program_test_leaf("walk",0,1,true),program_test_leaf("run",256,1,true)
+    output:=program_test_output(walk);output.space=true
     animation:=ANIMATION_DEFAULT;animation.root_motion=.Extract
-    if !testing.expect(t,curves_prepare(&state,&content) && program_players(&state,output,&content,animation,&events,&playback,.7,-1,&problems) && program_pose(&playback,&state,&content,animation,output)) {return}
-    testing.expect_value(t,len(events.items),1)
-    clear(&events.items)
-    output.leaves[0]=run;output.leaves[0].weight=1
+    testing.expect(t,program_players(&state,&output,&content,animation,&events,&playback,.7,-1,&problems))
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    valid:=program_players(&state,output,&content,animation,&events,&playback,0,-1,&problems) && program_pose(&playback,&state,&content,animation,output)
-    exclusive_handoff:=abs(state.time-.25)<1e-5 && state.motion.translation.x==0 && len(events.items)==0
-    output.count=2;output.leaves[0]=walk;output.leaves[0].weight=.1;output.leaves[1]=run
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,0,-1,&problems) && program_pose(&playback,&state,&content,animation,output)
-    leader:=state.program.players[output.leaves[1].player].player
-    follower:=state.program.players[output.leaves[0].player].player
-    phase,phase_valid:=lib.sync_phase(&content.lib,leader)
-    preserved:=abs(leader.time-.25)<1e-5 && abs(follower.time-.7)<1e-5 && phase_valid && phase.markers && abs(phase.fraction-.5)<1e-5
-    no_repeated_events:=len(events.items)==0
-    root_at_handoff:=state.motion.translation.x
-    output.leaves[0].weight=.9;output.leaves[1].weight=.1
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,.1,-1,&problems) && program_pose(&playback,&state,&content,animation,output)
-    leader=state.program.players[output.leaves[0].player].player
-    follower=state.program.players[output.leaves[1].player].player
-    existing_leader_continuity:=abs(leader.time-.8)<1e-5 && abs(follower.time-.28)<1e-5 && abs(state.motion.translation.x-.102)<1e-5
-    output.count=1;output.leaves[0]=run;output.leaves[0].weight=1
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,.5,-1,&problems) && program_pose(&playback,&state,&content,animation,output)
-    retired_leader:=abs(state.time-.78)<1e-5 && abs(state.motion.translation.x-2)<1e-5 && len(events.items)==1 && events.items[0].name==base.name_hash("lift")
-    clear(&events.items)
-    output.count=2;output.leaves[0]=walk;output.leaves[0].weight=.75;output.leaves[1]=run;output.leaves[1].weight=.25
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,.1,-1,&problems) && program_pose(&playback,&state,&content,animation,output)
-    leader=state.program.players[output.leaves[0].player].player
-    follower=state.program.players[output.leaves[1].player].player
-    reentry:=abs(leader.time-(1.2+(.38/.7)+.1))<1e-5 && abs(follower.time-.85)<1e-5 && abs(state.motion.translation.x-.145)<1e-5 && len(events.items)==0
+    Step :: struct {walk,run,dt,share:f32}
+    good:=true
+    for step in ([?]Step{{0,1,0,.35},{.1,.9,0,.35},{.9,.1,.1,.35+.1/1.9},{0,1,.5,.35+.1/1.9+.5},{.75,.25,0,.35+.1/1.9+.5}}) {
+        clear(&events.items)
+        output.count=0
+        for leaf,i in ([2]Program_Leaf{walk,run}) {
+            weight:=step.walk if i==0 else step.run
+            if weight<=0 {continue}
+            output.leaves[output.count]=leaf;output.leaves[output.count].weight=weight;output.count+=1
+        }
+        good&&=program_players(&state,&output,&content,animation,&events,&playback,step.dt,-1,&problems) && program_pose(&playback,&state,&content,animation,&output)
+        for leaf in output.leaves[:output.count] {
+            player:=state.program.players[leaf.player].player
+            good&&=abs(lib.player_time(&content.lib,player)/lib.clip_duration(&content.lib,player.clip)-step.share)<1e-4
+        }
+        good&&=step.dt>0 || state.motion.translation.x==0 && len(events.items)==0
+    }
     context=saved
-    testing.expect(t,valid && exclusive_handoff && preserved && no_repeated_events && root_at_handoff==0)
-    testing.expect(t,existing_leader_continuity && retired_leader && reentry)
-    testing.expect(t,problems.count==0)
-}
-
-@(test)
-synchronized_program_players_preserve_once_completion_and_leave_independent_samples_unsynchronized :: proc(t:^testing.T) {
-    problems:core.Problems
-    content:host.Content_Animation;defer program_test_content_free(&content)
-    state:=program_test_content(t,&content);defer playing_free(&state)
-    program_test_sync_markers(&content)
-    playback:Playback;defer playback_free(&playback)
-    events:Animation_Events;defer delete(events.items)
-    walk:=Program_Leaf{key=0,weight=1,speed=1,sync=true};walk.clip=base.name_hash("walk")
-    run:=Program_Leaf{key=256,weight=1,speed=1,sync=true};run.clip=base.name_hash("run")
-    built:=program_test_output(walk);output:=&built
-    animation:=ANIMATION_DEFAULT;animation.loop=false;animation.root_motion=.Extract
-    if !testing.expect(t,program_players(&state,output,&content,animation,&events,&playback,2,-1,&problems)) {return}
-    testing.expect(t,state.ended && state.time==2)
-    clear(&events.items)
-    output.leaves[0]=run
-    saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
-    valid:=program_players(&state,output,&content,animation,&events,&playback,.1,-1,&problems)
-    once_completion:=state.ended && state.time==1 && state.motion.translation.x==0 && len(events.items)==0
-    animation.playing=false
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,0,-1,&problems)
-    animation.playing=true
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,.25,-1,&problems)
-    once_replay:=!state.ended && abs(state.time-.25)<1e-5 && abs(state.motion.translation.x-1)<1e-5
-    clear(&events.items)
-    run.key=512;run.sync=false;output.leaves[0]=run
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,.1,-1,&problems)
-    independent:=abs(state.time-.1)<1e-5 && abs(state.motion.translation.x-.4)<1e-5 && !state.ended
-    state.program.players,state.program.player_count={},0
-    walk.loop=true;output.leaves[0]=walk
-    valid &&=program_players(&state,output,&content,animation,&events,&playback,.2,-1,&problems)
-    reset_from_empty:=abs(state.time-.2)<1e-5 && abs(state.motion.translation.x-.2)<1e-5
-    context=saved
-    testing.expect(t,valid && once_completion && once_replay && independent && reset_from_empty)
-    testing.expect_value(t,problems.count,0)
+    testing.expect(t,good && problems.count==0)
 }
 
 @(test)
@@ -281,4 +226,38 @@ a_program_whose_clips_differ_in_root_channels_is_refused_before_clocks_or_events
     testing.expect(t,!program_players(&state,output,&content,animation,&events,&playback,.5,-1,nil))
     testing.expect_value(t,state.program.error,Program_Error.Incompatible_Root)
     testing.expect(t,state.program.frame==0 && len(events.items)==0 && state.motion.translation=={})
+}
+
+@(test)
+clips_of_a_space_share_a_phase_when_the_markers_they_name_are_at_the_same_point :: proc(t:^testing.T) {
+    content:host.Content_Animation;defer program_test_content_free(&content)
+    state:=program_test_content(t,&content);defer playing_free(&state)
+    program_test_sync_markers(&content)
+    walk,run:=lib.clip_find(&content.lib,base.name_hash("walk")),lib.clip_find(&content.lib,base.name_hash("run"))
+    markers:=lib.clip_markers(&content.lib,run)
+    if !testing.expect(t,len(markers)>=2) {return}
+    long_walk,long_run:=lib.clip_duration(&content.lib,walk),lib.clip_duration(&content.lib,run)
+    for &marker,i in markers {marker.time=lib.clip_markers(&content.lib,walk)[i].time/long_walk*long_run}
+    testing.expect(t,space_phase_apart(&content,walk,run)<1e-4)
+    for &marker in markers {marker.time+=long_run*.4;if marker.time>long_run {marker.time-=long_run}}
+    apart:=space_phase_apart(&content,walk,run)
+    testing.expectf(t,abs(apart-.4)<1e-3 && apart>SPACE_PHASE_APART,"%v",apart)
+}
+
+@(test)
+of_two_clips_that_cross_fade_only_the_one_coming_in_emits :: proc(t:^testing.T) {
+    content:host.Content_Animation;defer program_test_content_free(&content)
+    state:=program_test_content(t,&content);defer playing_free(&state)
+    playback:Playback;defer playback_free(&playback)
+    events:Animation_Events;defer delete(events.items)
+    walk,run:=lib.clip_find(&content.lib,base.name_hash("walk")),lib.clip_find(&content.lib,base.name_hash("run"))
+    fader:=lib.Fader{current=lib.player_make(walk)}
+    lib.fader_play(&fader,run,1,.2)
+    // At a tenth of its fade, the clip that comes in already tells what it crosses.
+    lib.fader_advance(&content.lib,&fader,.02,nil)
+    batch:=[2]lib.Event{{clip=walk,time=.25},{clip=run,time=.01}}
+    fader_emit(&playback,&events,state.entity,&content,batch[:],0,fader,1,0,ANIMATION_DEFAULT,nil,7)
+    if !testing.expect_value(t,len(events.items),1) {return}
+    event:=events.items[0]
+    testing.expectf(t,event.clip==base.name_hash("run") && event.serial==7 && event.weight>0 && event.weight<.5,"%v",event)
 }

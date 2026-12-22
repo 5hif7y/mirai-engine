@@ -118,13 +118,6 @@ character_match :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id,profil
     for &row,i in r.match_clips {
         clip:=&profile.clips[start+i]
         row={clip=clip.clip,animation=clip.animation,modes=match_modes(call,modes,clip.modes),loop=clip.loop,entry=clip.entry,speed=clip.speed,bias=clip.bias}
-        names,count:=anim.match_source_clips(clip)
-        if count<=1 {continue}
-        row.blend=make([][64]u8,count-1,call.allocator)
-        for &name,k in row.blend {base.text_set(name[:],names[1+k])}
-        samples:=make([dynamic]Asset_Match_Sample,call.allocator)
-        for &sample in profile.samples {if int(sample.source)==start+i {append(&samples,Asset_Match_Sample{weights=sample.weights,speed=sample.speed})}}
-        row.samples=samples[:]
     }
     databases:=make([dynamic]Asset_Match_Database,call.allocator)
     if s.info!=nil {if cache:=core.world_storage_of(core.world_ref(s.app.shared,s.info,.Shared),anim.Character_Assets);cache!=nil {

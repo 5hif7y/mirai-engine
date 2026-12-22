@@ -56,7 +56,7 @@ Physics decides mode and velocity; animation picks the clip that fits. With `ani
   search. A change blends by inertialization.
 - **Speeds** are relative to the ground, to the fluid when swimming, and to the support left when
   jumping.
-- **Chooser:** optional rows that pick a library or a clip before the search
+- **Chooser:** optional rows that pick a library, a clip or a [space](#spaces) before the search
   ([guide](../../../../docs/game/animation/chooser.md)).
 - **Variants:** changing `Animation.library` keeps the state and plays the old clips while the new
   ones compress. List the libraries in the set to have their databases ready.
@@ -70,14 +70,39 @@ rate to it. Past the marker, a change of mode lets the tail finish; in the air m
 
 ## Spaces
 
-A `space` of the set places clips on one or two axes and samples up to three at a time by the
-parameters named as its axes (`anim.set`). A point outside goes to the edge. Its clips loop and fire
-no markers. A layer plays it (`Stack_Layer.space`), over the whole body or a branch:
+A `space` of the set places clips on one or two axes and blends up to three at a time. `levels`, a
+third axis, stacks such planes and blends the two around its value. A point outside goes to the
+edge, and `smooth` is the seconds an axis takes to follow a parameter that jumps.
 
-- `Additive`, for aim offsets and moods.
-- `Override`, to blend by parameters poses that locomotion does not cover. Whether such a layer
-  serves as the base of the whole body is being tested: try it before choosing clips with `if` in
-  game code, and do not promise more than what a capture shows.
+- **Axes** are parameters by name (`anim.set`). The engine fills `speed`, `angle` (0 ahead, positive
+  to the left, wrapping behind), `turn` and `climb` of the body; a value set by the game wins.
+- **In a layer** (`Stack_Layer.space`): `Additive` for aim offsets and moods, `Override` for poses
+  over a branch. Its clips loop by themselves and fire no markers.
+- **As the base**, by a chooser row of target `Space`: its clips loop in one phase, so each must
+  start at the same point of the step and hold as many steps (`animation.space_phase` says which do
+  not). The clip with the most weight fires its markers.
+- An axis called `speed` is the m/s its clips travel at: the pose then travels at the speed asked,
+  and the stride warp corrects what is left. Give clips of one level the same speed with `speed` of
+  the sample.
+- Start at the slowest walk and give the idle a row of its own, filtered by `speed`: blended into
+  the walk it drags the feet.
+
+### A space or matching
+
+Both follow the speed and the direction of the body. Slide of the planted foot on one path (starts,
+1.7 to 5.2 m/s, diagonals, a reversal, a stop), with the stride warp on:
+
+| Set | cm per step | At a steady jog | At 3.4 m/s |
+| --- | --- | --- | --- |
+| Space, walk and jog in 8 directions | 4.6 | 2.4 | 6.9 |
+| Matching, the same loops | 3.7 | 2.1 | 3.6 |
+| Matching, plus starts, stops and pivots | 3.3 | 2.6 | 3.2 |
+
+- **Matching** is the default: it needs no markers, no axes and no clips in phase, uses starts,
+  stops and pivots, and slides less between speeds and on sharp turns.
+- **A space** when the pose must be a continuous function of a parameter: a swimmer, a flyer or an
+  animal that banks and pitches, a wounded walk by health, or a few loops in phase whose changes
+  must never be seen. It has no starts or pivots: on a reversal the feet skim the ground.
 
 ## What replaces the state machine
 
@@ -85,7 +110,7 @@ no markers. A layer plays it (`Stack_Layer.space`), over the whole body or a bra
 | --- | --- |
 | Transitions of locomotion | Search by mode, with `entry` clips and the chooser |
 | A full or upper body state | An action, without layer or in one |
-| A blend space of locomotion | Matching with its rates and `blend` pairs; by explicit parameters, a layer with a [space](#spaces) |
+| A blend space of locomotion | Matching with its rates, or a chooser row with a [space](#a-space-or-matching) |
 | Aim offset, breathing, mood | An additive layer and `anim.set` |
 | Triggers and waits | `play` and `Animation_Events` (`Ended`) |
 | A door or a lever | `play_clip` and its events |
@@ -106,8 +131,8 @@ Picking locomotion clips by hand with `if` and `play` is never the answer: put t
   every tick.
 - **World poses** are read with `bone_world` and `socket_world`. They are derived each tick and
   never copied or saved.
-- **Events** of blended clips are filtered by `Animation.event_policy` (`Dominant`, `Weighted`,
-  `Always`).
+- **Events** of blended clips: the clip with the most weight fires its markers, and of two that
+  cross-fade the one coming in. `weight` of the event is the share of that clip.
 - **Root motion** is `None`, `Extract` or `In_Place`; blended clips must have the same root bone.
 - What draws is interpolated between the last two poses; gameplay reads that of the tick.
 

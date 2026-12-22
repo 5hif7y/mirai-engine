@@ -28,6 +28,10 @@ Preview_Match_Result :: struct {
     clip:[64]u8 `mirai:"text,optional"`,mode:[32]u8 `mirai:"text,optional"`,forced:bool `mirai:"optional"`,
     time:f32 `mirai:"optional,unit=s"`,rate:f32 `mirai:"optional"`,speed:f32 `mirai:"optional,unit=m/s"`,cost:f32 `mirai:"optional"`,
     chooser_row:i32 `mirai:"label=Zero-based row when available, -1 for default matching"`,
+    space:[32]u8 `mirai:"text,optional,label=The space its chooser row plays; clip is the one with the most weight"`,
+    place:mm.Vec3 `mirai:"optional,label=Where that space is sampled: x, y and level"`,
+    clips:[]Match_Clip_Share `mirai:"optional,label=The clips that space mixes"`,
+    measures:Match_Measures `mirai:"optional,label=What chooser filters and space axes read of the body, unless animation.request sets a parameter of that name"`,
     searches,jumps:u32 `mirai:"optional"`,
     velocity:mm.Vec3 `mirai:"optional,unit=m/s,label=Of the body it follows, with that of the lag of its root; world axes"`,
     lag:mm.Vec3 `mirai:"optional,unit=m,label=Of the root of the pose from the body; world axes"`,
@@ -38,6 +42,8 @@ Preview_Match_Result :: struct {
     fade_remaining:f32 `mirai:"optional,unit=s,label=Of the inertial blend into its clip"`,
     root_delta:Preview_Root_Result `mirai:"optional,label=The root motion of its last tick"`,
 }
+Match_Measures :: struct {speed:f32 `mirai:"unit=m/s"`,angle:f32 `mirai:"angle"`,turn:f32 `mirai:"label=Radians per second, positive to the left"`,climb:f32 `mirai:"unit=m/s"`}
+Match_Clip_Share :: struct {clip:[64]u8 `mirai:"text"`,weight:f32}
 Match_Intent :: struct {
     mode:[32]u8 `mirai:"text"`,
     desired:mm.Vec3 `mirai:"unit=m/s,label=Target velocity in world axes, relative to the support or current"`,
@@ -127,7 +133,7 @@ mode_label :: proc(modes:[]core.Name_Info,mode:u16) -> (label:[32]u8) {
 // Details and the API read the same decision. Only an explicit request for candidates
 // needs to run the search again.
 @(private)
-preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity) -> (m:Match_Open,ok:bool) {
+preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity,allocator:=context.temp_allocator) -> (m:Match_Open,ok:bool) {
     playback:=core.ref(core.world_storage_of(world,anim.Playback))
     value,matching:=anim.animation_match(playback,entity)
     if !matching {return}
@@ -144,6 +150,22 @@ preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity) -> 
     if stack:=state.stack;stack!=nil {result.fade_remaining=max(0,stack.inertia.state.duration-stack.inertia.state.elapsed)}
     m.library,m.db=match_database(app,world,state)
     if m.library!=nil {result.clip=anim.source_clip_label(m.library,lib.clip_find(&m.library.lib,value.clip))}
+    measured:=state.program.match.chooser_query.measures
+    result.measures={measured[.Speed],measured[.Angle],measured[.Turn],measured[.Climb]}
+    if state.program.match.space!=0 {
+        characters:=core.world_storage_of(core.world_ref(app.shared,world.info,.Shared),anim.Character_Assets)
+        if content:=anim.character_cached(core.ref(characters),state.program.asset);content!=nil && value.chooser_row>=0 && int(value.chooser_row)<len(content.set.chooser) {
+            result.space=content.set.chooser[value.chooser_row].space
+        }
+        result.place=state.program.match.place
+        output:=&state.program.output
+        result.clips=make([]Match_Clip_Share,output.count,allocator)
+        for &share,i in result.clips {
+            leaf:=output.leaves[i]
+            share.weight=leaf.weight
+            if m.library!=nil {share.clip=anim.source_clip_label(m.library,lib.clip_find(&m.library.lib,leaf.clip))}
+        }
+    }
     return m,true
 }
 @(private)
@@ -180,7 +202,7 @@ preview_trace_frame :: proc(call:^api.Call,trace:^Preview_Trace,world:core.World
         for leaf in output.leaves[:output.count] {
             total+=1;if len(leaves)>=PREVIEW_TRACE_ROWS {continue};player:lib.Player
             for slot in runtime.players[:runtime.player_count] {if slot.key==leaf.key {player=slot.player;break}}
-            append(&leaves,preview_leaf(sources,state,content,player,.Program,leaf.key,0,0,false,leaf.weight*description.weight,.Weighted if output.normalized else .Markers if leaf.sync else .Independent))
+            append(&leaves,preview_leaf(sources,state,content,player,.Program,leaf.key,0,0,false,leaf.weight*description.weight,.Weighted if output.space else .Independent))
         }
     } else if state.clip>=0 {total+=1;append(&leaves,preview_leaf(sources,state,content,state.fader.current,.Base,0,0,0,false,lib.fader_current_weight(state.fader)*description.weight,.Independent))
         for outgoing in state.fader.outgoing[:state.fader.outgoing_count] {total+=1;if len(leaves)>=PREVIEW_TRACE_ROWS {continue};append(&leaves,preview_leaf(sources,state,content,outgoing.player,.Base,0,0,0,true,lib.fade_out_weight(outgoing)*description.weight,.Independent))}

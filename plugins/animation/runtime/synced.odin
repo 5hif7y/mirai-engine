@@ -23,10 +23,10 @@ synced_playing :: proc(playback:core.Ref(Playback),master:core.Entity,animation:
     selection:Clip_Selection
     if state!=nil && state.started {
         playing,selection,speed=state.playing,state.selection,state.speed
-        if active_clip_mask(state)&((u16(1)<<STACK_SLOTS)-1)!=0 {return playing}
+        if active_clip_mask(state)!=0 {return playing}
     }
     for asked in commands {
-        if asked.entity!=master || asked.clip!=0 || asked.layer!=0 || asked.overlay!=0 ||
+        if asked.entity!=master || asked.clip!=0 || asked.layer!=0 ||
             asked.serial!=0 {continue}
         clip_command_apply(asked,&selection,&playing,&speed)
     }

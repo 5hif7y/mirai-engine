@@ -32,7 +32,7 @@ the pose alone. Solvers: [`std/anim`](../../mirai-std/references/anim.md).
 ## Execution and state
 
 - `animation_physics` turns it on while the `Character` stands and off in the air, swimming or
-  flying. An action can [suppress it](animation-actions.md#suppression-and-overlay-slots).
+  flying. An action can [suppress it](animation-actions.md#suppression).
 - It runs after physics and before manual IK and sockets.
 - A support is a point in the body it stands on, so feet follow moving platforms. It copies with the
   world.

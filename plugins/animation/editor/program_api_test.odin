@@ -84,6 +84,26 @@ two_dimensional_space_authoring_samples_triangles_and_rejects_collinear_replacem
     testing.expect_value(t,authoring_test_revision(f,"hero.character"),revision)
 }
 
+@(test)
+a_space_with_levels_is_sampled_between_them_and_kept_while_a_chooser_row_plays_it :: proc(t:^testing.T) {
+    f:=new(Authoring_Test);defer free(f);if !authoring_test_init(f,t,"program-space-levels") {return};defer authoring_test_destroy(f)
+    source:=authoring_test_id_text(program_test_source(f,t))
+    authoring_test_register(f,t,"set",Blend_Write_Params,program_blend_set,program_blend_defaults())
+    authoring_test_register(f,t,"sample",Blend_Sample_Params,program_blend_sample)
+    info:=`"info":{"name":"gait","dimension":"One","x":{"name":"strafe","min":-1,"max":1},"levels":{"name":"pace","min":0,"max":4,"smooth":0.2}}`
+    level:=`{"position":[-1,0],"clip":"idle","level":0},{"position":[1,0],"clip":"idle","level":0}`
+    request:=fmt.tprintf(`{{"path":"hero.character","animation":"%s",%s,"samples":[%s,{{"position":[-1,0],"clip":"walk","level":4}},{{"position":[1,0],"clip":"walk","level":4}}]}}`,source,info,level)
+    created:=authoring_test_execute(f,"set",request)
+    if !testing.expect(t,created.code==0,created.message) {return}
+    identity:=authoring_test_id_text(authoring_test_id(f,"hero.character"))
+    testing.expect_value(t,authoring_test_execute(f,"sample",fmt.tprintf(`{{"asset":"%s","space":"gait","position":[1,0],"level":1}}`,identity)).code,0)
+    text:=api.json_compact(string(serial.writer_bytes(&f.out)))
+    testing.expect(t,strings.contains(text,`"index":1`) && strings.contains(text,`"weight":0.75`) && strings.contains(text,`"index":3`) && strings.contains(text,`"weight":0.25`),text)
+    // Levels go up.
+    down:=fmt.tprintf(`{{"path":"hero.character",%s,"samples":[{{"position":[-1,0],"clip":"walk","level":4}},{{"position":[1,0],"clip":"walk","level":4}},%s]}}`,info,level)
+    testing.expect_value(t,authoring_test_execute(f,"set",down).code,api.INVALID_PARAMS)
+}
+
 @(test_world)
 Program_Test_World :: struct {
     using world:Test_World,

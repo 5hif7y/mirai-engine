@@ -55,52 +55,28 @@ MATCH_INFO_DEFAULT :: Match_Info{
     reselect=.3,hold=.1,lag_half_life=.2,
     landing_marker={0='l',1='a',2='n',3='d'},landing_rates={.5,2},
 }
-// Clips a blended source mixes, and samples of blends the locomotion of a .character keeps.
-MATCH_BLEND :: lib.MATCH_BLEND
-MATCH_SAMPLES :: 512
-
 // A clip the search can pick. modes: bit m for each locomotion mode m it serves; entry: it starts
 // one of them, searched from its start when the body enters the mode.
 // speed, when positive, is the m/s the clip travels at instead of the one measured from its feet.
-// With blend (the names of up to MATCH_BLEND-1 other clips of its library, the first empty one
-// ends them), the source is a blend: its clip and those loop and are in phase (the same share of
-// each is the same moment of the step), and each Match_Sample of it is searched as a clip of its
-// own, measured from their pose blended at its weights over the mean of their durations by
-// weight, and played as those clips together at its weights. A blend loops, is no entry and takes
-// its speeds per sample.
 // min_rate and max_rate, when positive, replace those of the .character for it and its samples: a set
 // authored slower than the body moves in it (a crouch), or a jog kept from beating a sprint.
 // mirror: Both also searches it with left and right swapped (a left turn makes the right one), Only
 // searches only that; the skeleton names its sides (thigh_l, LeftArm). bias: what its rows cost
 // more in a search, and in the cost of playing on: negative favors it, positive keeps it for when
 // nothing else fits.
-Match_Source :: struct {clip:[64]u8 `mirai:"text"`,animation:base.Asset_Id,modes:u32,loop,entry:bool,speed:f32 `mirai:"unit=m/s"`,blend:[MATCH_BLEND-1][64]u8 `mirai:"text"`,min_rate,max_rate:f32,mirror:Match_Mirror,bias:f32}
+Match_Source :: struct {clip:[64]u8 `mirai:"text"`,animation:base.Asset_Id,modes:u32,loop,entry:bool,speed:f32 `mirai:"unit=m/s"`,min_rate,max_rate:f32,mirror:Match_Mirror,bias:f32}
 Match_Mirror :: enum u8 {Off,Both,Only}
-// A point of a blended source (its index in clips): the weight of its clip, then of each clip of
-// its blend, each in 0..1 with a positive sum, played as shares of that sum; speed, when positive,
-// the m/s it travels at instead of the one measured from its blended feet.
-Match_Sample :: struct {source:u32,weights:[MATCH_BLEND]f32,speed:f32 `mirai:"unit=m/s"`}
 // A rule over the rows of the clips inside the spans of name (markers with a duration on the
 // clips): Exclude keeps them out of every search and a clip that plays into them searches at once;
 // Block keeps them out of every search while a clip that plays on may play into them (the end of a
 // swing); Keep lets a search pick them and holds a clip that plays in them against every search
-// nothing forces until it plays out (a turn played through). A blended sample has no spans.
+// nothing forces until it plays out (a turn played through).
 Match_Span :: struct {name:[32]u8 `mirai:"text"`,kind:lib.Match_Span_Kind}
 // An .anim Animation.library swaps in (a weapon's set): its database is built with the first one
 // of a skeleton, before the swap; no_mirror plays the sources that mirror only as they were made
 // (a sword stays in the hand that holds it).
 Match_Library :: struct {animation:base.Asset_Id `mirai:"kind=.anim"`,no_mirror:bool}
-Match_Profile :: struct {info:Match_Info,clips:[]Match_Source,samples:[]Match_Sample,spans:[]Match_Span,libraries:[]Match_Library}
-
-// The clips a source plays: its clip, then those of its blend.
-match_source_clips :: proc(source:^Match_Source) -> (names:[MATCH_BLEND]string,count:int) {
-    names[0]=base.text_get(source.clip[:]);count=1
-    for &other in source.blend {
-        if other[0]==0 {break}
-        names[count]=base.text_get(other[:]);count+=1
-    }
-    return
-}
+Match_Profile :: struct {info:Match_Info,clips:[]Match_Source,spans:[]Match_Span,libraries:[]Match_Library}
 
 // Whether spans fit a set: each named, of a kind, and one rule per name.
 match_spans_check :: proc(spans:[]Match_Span) -> bool {
@@ -113,7 +89,7 @@ match_spans_check :: proc(spans:[]Match_Span) -> bool {
 }
 match_check :: proc(profile:Match_Profile) -> bool {
     info:=profile.info
-    if len(profile.clips)>MATCH_CLIPS || len(profile.samples)>MATCH_SAMPLES || !match_spans_check(profile.spans) || info.memory==0 || len(profile.libraries)>MATCH_LIBRARIES {return false}
+    if len(profile.clips)>MATCH_CLIPS || !match_spans_check(profile.spans) || info.memory==0 || len(profile.libraries)>MATCH_LIBRARIES {return false}
     for &extra,i in info.extras {
         if extra.bone[0]==0 {
             if extra!={} {return false}
@@ -132,34 +108,13 @@ match_check :: proc(profile:Match_Profile) -> bool {
     for &clip,i in profile.clips {
         if !blend_text_valid(clip.clip[:],false) || clip.modes==0 || clip.entry && clip.loop || !finite(clip.speed) || clip.speed<0 || !lib.match_rates_valid({clip.min_rate,clip.max_rate}) || clip.mirror>.Only || !finite(clip.bias) {return false}
         for other in profile.clips[:i] {if other.clip==clip.clip && other.animation==clip.animation {return false}}
-        ended:=false
-        for &other,k in clip.blend {
-            if !blend_text_valid(other[:],true) || ended && other[0]!=0 {return false}
-            if other[0]==0 {ended=true;continue}
-            if other==clip.clip {return false}
-            for &earlier in clip.blend[:k] {if earlier==other {return false}}
-        }
-        samples:=0
-        for sample in profile.samples {if int(sample.source)==i {samples+=1}}
-        if (clip.blend[0][0]!=0)!=(samples>0) || samples>0 && (!clip.loop || clip.speed!=0) {return false}
-    }
-    for &sample in profile.samples {
-        if int(sample.source)>=len(profile.clips) || !finite(sample.speed) || sample.speed<0 {return false}
-        _,count:=match_source_clips(&profile.clips[sample.source])
-        sum:f32
-        for w,k in sample.weights {
-            if !finite(w) || w<0 || w>1 || k>=count && w!=0 {return false}
-            sum+=w
-        }
-        if sum<=0 {return false}
     }
     return true
 }
-// What makes a source unplayable: a clip of its blend (its member) the library does not have, or a
-// mirror on a skeleton whose bones do not name their sides; or makes the set unplayable: an extra
+// What makes a source unplayable: a mirror on a skeleton whose bones do not name their sides; or makes the set unplayable: an extra
 // point (its index in source) on a bone the skeleton does not have.
 @(private)
-Match_Fault :: struct {kind:enum u8 {None,Missing,Mirror,Extra},source,member:i32}
+Match_Fault :: struct {kind:enum u8 {None,Mirror,Extra},source:i32}
 // What a span of a set leaves undone (its index in spans): no clip of the library has a span of
 // its name; or the Exclude spans leave out every row of a clip (its range in the database).
 @(private)
@@ -172,7 +127,7 @@ Match_Span_Fault :: struct {kind:enum u8 {None,Unknown,Whole},span,clip:i32}
 // none known), which the landing marker of the .character plays toward. World axes, m/s. The rig faces
 // -Z of its transform. reference is the velocity of the frame both velocities are relative to,
 // kept for the next goal even when the source of that frame is out of reach.
-Match_Goal :: struct {rig:core.Entity,mode:u16,tags:u64,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
+Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
 
 // Tells the matching of a rig what its body does in this tick.
 match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
@@ -222,11 +177,13 @@ Match_Phase :: enum u8 {Matching,Landing,Landed}
 
 // The matching of a rig between ticks.
 Match_Playing :: struct {
-    tags:u64,
-    chooser_query:Chooser_Query, // replayed on demand for inspection
+    chooser_query:Chooser_Query, // of the last tick: the axes of the layers read its measures, and inspection replays it
+    yaw:Maybe(f32), // where the rig faced then
     chooser_row:i32, // -1 when no chooser rule matched
     range:i32,     // of the database its clip is; -1: none
-    clip:u64,      // name in the library of the clip it plays; 0: none yet
+    clip:u64,      // name in the library of the clip it plays (of a space, the one with the most weight); 0: none yet
+    space:u64,     // base.name_hash of the space its chooser row plays; 0: none
+    place:mm.Vec3, // where that space is sampled, in its axes
     loop:bool,
     phase:Match_Phase,
     mode:u16,      // the one its clip serves
@@ -280,7 +237,7 @@ MATCH_PLAYING_DEFAULT :: Match_Playing{chooser_row=-1,range=-1,rate=1,since=max(
 @(private)
 match_swapped :: proc "contextless" (kept:Match_Playing) -> Match_Playing {
     m:=MATCH_PLAYING_DEFAULT
-    m.tags,m.chooser_row=kept.tags,kept.chooser_row
+    m.chooser_row,m.chooser_query,m.yaw=kept.chooser_row,kept.chooser_query,kept.yaw
     m.clip,m.mode,m.loop=kept.clip,kept.mode,kept.loop
     m.trail,m.body,m.lag,m.lag_velocity,m.told=kept.trail,kept.body,kept.lag,kept.lag_velocity,kept.told
     m.searches,m.jumps,m.covered,m.prebuilt=kept.searches,kept.jumps,kept.covered,kept.prebuilt
@@ -303,7 +260,7 @@ animation_match_database :: proc(matches:core.Ref(Character_Assets),library:^hos
     for &content in matches.contents {
         if content.id!=state.program.asset || content.revision!=state.program.revision || !content.valid {continue}
         row:=state.program.match.chooser_row
-        if row>=0 && int(row)<len(content.set.chooser) && content.set.chooser[row].target==.Clip {return nil}
+        if row>=0 && int(row)<len(content.set.chooser) && content.set.chooser[row].target!=.Database {return nil}
         for &built in content.databases {if built.key==key && built.error==.None {return &built.database}}
     }
     return nil
@@ -330,13 +287,10 @@ match_database :: proc(content:^Character_Content,library:^host.Content_Animatio
     no_mirror:=false
     for entry in content.set.match.libraries {if entry.animation==source {no_mirror=entry.no_mirror}}
     mirroring :: proc(clip:^Match_Source,no_mirror:bool) -> Match_Mirror {return .Off if no_mirror else clip.mirror}
-    // A source without blend is one clip of the database, a blend one per sample of it, twice when
-    // it mirrors Both.
+    // A source that mirrors Both is two clips of the database.
     count:=0
-    for &clip,i in content.set.match.clips {
-        rows:=1
-        if clip.blend[0][0]!=0 {rows=0;for sample in content.set.match.samples {if int(sample.source)==i {rows+=1}}}
-        count+=rows*(2 if mirroring(&clip,no_mirror)==.Both else 1)
+    for &clip in content.set.match.clips {
+        count+=2 if mirroring(&clip,no_mirror)==.Both else 1
     }
     clips,clips_error:=make([]lib.Match_Clip,count);defer delete(clips)
     found:=bones[0]>0 && bones[1]>0 && bones[2]>0 && clips_error==nil
@@ -344,27 +298,15 @@ match_database :: proc(content:^Character_Content,library:^host.Content_Animatio
     at:=0
     for &clip,i in content.set.match.clips {
         if !found {break}
-        names,members:=match_source_clips(&clip)
-        handles:[MATCH_BLEND]lib.Clip
-        for name,k in names[:members] {
-            handle:=lib.clip_find(&library.lib,source_clip_name(library.id,source_effective(clip.animation,animation,source),base.name_hash(name)))
-            if handle==0 || int(handle)>library.clip_count {
-                found=false
-                if members>1 {built.fault={kind=.Missing,source=i32(i),member=i32(k)}}
-                break
-            }
-            handles[k]=handle+lib.Clip(library.clip_count if clip.loop else 0)
-        }
-        if !found {break}
+        handle:=lib.clip_find(&library.lib,source_clip_name(library.id,source_effective(clip.animation,animation,source),base.name_hash(base.text_get(clip.clip[:]))))
+        if handle==0 || int(handle)>library.clip_count {found=false;break}
+        if clip.loop {handle+=lib.Clip(library.clip_count)}
         mirrored:=mirroring(&clip,no_mirror)
         if mirrored!=.Off && len(playing_topology(state).mirror_pairs)!=len(playing_topology(state).parents) {found=false;built.fault={kind=.Mirror,source=i32(i)};break}
         rates:=[2]f32{clip.min_rate,clip.max_rate}
         for mirror in ([2]bool{false,true}) {
             if mirror && mirrored==.Off || !mirror && mirrored==.Only {continue}
-            if members==1 {clips[at]={clips={0=handles[0]},modes=clip.modes,entry=clip.entry,mirror=mirror,speed=clip.speed,rates=rates,bias=clip.bias};at+=1;continue}
-            for sample in content.set.match.samples {
-                if int(sample.source)==i {clips[at]={clips=handles,weights=sample.weights,modes=clip.modes,mirror=mirror,speed=sample.speed,rates=rates,bias=clip.bias};at+=1}
-            }
+            clips[at]={clip=handle,modes=clip.modes,entry=clip.entry,mirror=mirror,speed=clip.speed,rates=rates,bias=clip.bias};at+=1
         }
     }
     // The extra points of the set, on the bones of this skeleton.
@@ -418,7 +360,7 @@ match_turned_clips :: proc "contextless" (db:^lib.Match_Database,library:^host.C
     if db==nil {return}
     for r in db.ranges {
         if !r.turned {continue}
-        label:=source_clip_label(library,r.clips[0])
+        label:=source_clip_label(library,r.clip)
         named:=false
         for name in out[:count] {named||=name==label}
         if named {continue}
@@ -443,7 +385,7 @@ match_lag_apply :: proc(state:^Playing,placed:mm.Transform) {
 // Chooses the clip and time the rig plays in this tick and writes them as a program of one clip.
 // facing is the -Z of the rig in the world.
 @(private)
-match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,dt:f32,facing:mm.Vec3,assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems,noted:^Match_Searched,goal:Match_Goal,has_goal:bool,fade:f32,keep:bool) -> bool {
+match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,library:^host.Content_Animation,source:base.Asset_Id,dt:f32,facing:mm.Vec3,assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems,noted:^Match_Searched,goal:Match_Goal,has_goal:bool,fade:f32) -> bool {
     runtime:=&state.program;m:=&runtime.match;info:=content.set.match.info
     m.reference=goal.reference
     mode:=goal.mode if has_goal else m.mode
@@ -468,22 +410,19 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             core.report(problems,state.entity,"animation.match_span","%s rules the span %s of its clips, and no clip of its library has a span of that name; mark that span on the clips (animation.marker.set with a duration), or name a span they have",path,span_name)
         case .Whole:
             label:[asset.ANIMATION_NAME_CAPACITY]u8
-            if int(span_fault.clip)<len(db.ranges) {label=source_clip_label(library,db.ranges[span_fault.clip].clips[0])}
+            if int(span_fault.clip)<len(db.ranges) {label=source_clip_label(library,db.ranges[span_fault.clip].clip)}
             core.report(problems,state.entity,"animation.match_span","%s excludes every row of the clip %s with its Exclude spans, so the search never plays it; shorten those spans, or take the clip out of the clips of the set",path,base.text_get(label[:]))
         }
     }
     // Without a skeleton there is no pose to match: play the first clip.
     if db==nil && len(playing_topology(state).parents)>=2 {
         name:[base.ASSET_ID_TEXT]u8;path:=host.assets_name(assets,content.id,&name)
-        names:[MATCH_BLEND]string
-        if fault.kind!=.None && int(fault.source)<len(content.set.match.clips) {names,_=match_source_clips(&content.set.match.clips[fault.source])}
         #partial switch built {
         case .Memory_Limit: core.report(problems,state.entity,"animation.match_memory","the motion matching database of %s for this skeleton keeps more than its memory of %d KiB; lower its rate, give it fewer or shorter clips, or raise its memory",path,info.memory)
         case .Out_Of_Memory: memory_problem(problems,state.entity,"its motion matching database")
         case .Invalid:
             switch fault.kind {
-            case .Missing: core.report(problems,state.entity,"animation.match_blend","%s blends %s with %s, a clip its library does not have; name in blend clips of its library (animation.inspect lists them)",path,names[0],names[fault.member])
-            case .Mirror: core.report(problems,state.entity,"animation.match_mirror","%s mirrors %s, and the bones of this skeleton do not name their sides (Left, Right, _l, _r) to swap; set its mirror Off, or name the bones of the skeleton by side",path,names[0])
+            case .Mirror: core.report(problems,state.entity,"animation.match_mirror","%s mirrors %s, and the bones of this skeleton do not name their sides (Left, Right, _l, _r) to swap; set its mirror Off, or name the bones of the skeleton by side",path,base.text_get(content.set.match.clips[fault.source].clip[:]))
             case .Extra:
                 bone:=base.text_get(info.extras[fault.source].bone[:]) if int(fault.source)<len(info.extras) else ""
                 core.report(problems,state.entity,"animation.match_extra","%s matches a point on the bone %s, which this skeleton does not have; name a bone of the skeleton in its extras (animation.asset.inspect lists them), or clear that extra",path,bone)
@@ -551,10 +490,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
         m.covered=covered
         entering:=has_goal && mode!=m.mode && m.clip!=0 && lib.match_serves(db,bit,true)
         current:=playing if playing>=0 && (db.ranges[playing].modes&bit!=0 || m.phase==.Landed) else -1
-        // A blended sample is at the share of its clips its leaves are at.
-        time:=state.time
-        if current>=0 && db.ranges[current].weights!={0=1} && state.duration>0 {time*=f32(db.ranges[current].count-1)/(db.ranges[current].rate*state.duration)}
-        row:=lib.match_row(db,current,time) if current>=0 else -1
+        row:=lib.match_row(db,current,state.time) if current>=0 else -1
         // A clip that does not loop is left once it ends or nears its end, before the trajectory runs
         // past it: its own pose would win every search from there, frozen. One toward its landing
         // marker, or on from it, is left when it ends.
@@ -587,7 +523,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
         excluded,kept:=.Exclude in flags,.Keep in flags
         forced:=current<0 || entering || ending || incompatible || left || excluded
         // A rig far from the sources searches on the ticks of its cadence (Rig_Lod.wait).
-        if forced || !keep && !kept && (returned || !state.lod.wait && m.timer<=0 && m.since>=info.hold) {
+        if forced || !kept && (returned || !state.lod.wait && m.timer<=0 && m.since>=info.hold) {
             m.timer=info.interval
             request:=lib.Match_Request{modes=bit,min_rate=info.min_rate,max_rate=info.max_rate,rate=m.rate,entry=entering}
             if row>=0 && !returned {
@@ -660,7 +596,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
                 range:=lib.match_range_of(db,best)
                 if row>=0 {lib.match_recent_leave(&m.recent,row)}
                 m.range,m.mode,m.loop=i32(range),mode,db.ranges[range].loop
-                m.clip=lib.clip_data(&library.lib,db.ranges[range].clips[0]).name
+                m.clip=lib.clip_data(&library.lib,db.ranges[range].clip).name
                 m.speed=db.ranges[range].speed
                 // A clip that stands travels nowhere: what its feet drift is no direction to turn from.
                 m.travel_from,m.travel_to,m.travel_age=m.travel,linalg.normalize0(db.ranges[range].travel) if m.speed>lib.MATCH_STILL else {},0
@@ -700,16 +636,6 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     }
     output^={count=1,mirror=db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].mirror}
     output.leaves[0]={clip=m.clip,weight=1,speed=m.rate,loop=m.loop,start=max(start,0)}
-    if db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].weights!={0=1} {
-        r:=db.ranges[m.range]
-        output.count,output.normalized=0,true
-        share:=max(start,0)*r.rate/f32(r.count-1)
-        for clip,k in r.clips {
-            if r.weights[k]<=0 {continue}
-            output.leaves[output.count]={clip=lib.clip_data(&library.lib,clip).name,key=u32(k)+1,weight=r.weights[k],speed=m.rate,loop=true,sync=true,start=share*lib.clip_duration(&library.lib,clip)}
-            output.count+=1
-        }
-    }
     runtime.transition=0
     if start>=0 {
         runtime.epoch+=1

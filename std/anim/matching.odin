@@ -93,13 +93,7 @@ Match_Candidates :: struct {items:[MATCH_CANDIDATES]Match_Candidate,count:i32}
 // A query or its weights: the lanes of a row of the database, MATCH_LANES_BASE or all.
 Match_Query :: [MATCH_LANES_EXTRA]simd.f32x4
 
-// Clips a blended sample of the database mixes.
-MATCH_BLEND :: 8
-
-// A clip in the database, or a sample of a blend: clips[0] alone (no weights, or only weights[0]),
-// or the clips with a weight above zero mixed in phase at their share of the sum of the weights,
-// as the program mixes the leaves of a group. The clips of a blend loop; the sample lasts the mean
-// of their durations by weight, and each frame of it is the blended pose at the same share of each.
+// A clip in the database.
 // modes is the set of locomotion modes it serves, bit m for mode m; an entry clip starts one of
 // them (a jump, a landing): it is searched only from its start, when the body enters the mode.
 // speed, when positive, is the m/s it travels at instead of the one measured: an in-place clip
@@ -109,9 +103,8 @@ MATCH_BLEND :: 8
 // mirror: its rows are of its pose reflected across the plane of the rig (pose_mirror), left and
 // right swapped, as the program plays it. bias: what its rows cost more than their features (a
 // negative one favors it).
-Match_Clip :: struct {clips:[MATCH_BLEND]Clip,weights:[MATCH_BLEND]f32,modes:u32,entry,mirror:bool,speed:f32,rates:[2]f32,bias:f32}
-// The rows of a clip or of a blended sample, with its clips and their weights as shares of 1.
-// speed is how fast the body goes over the ground in it, m/s: that of its root, or for a clip in
+Match_Clip :: struct {clip:Clip,modes:u32,entry,mirror:bool,speed:f32,rates:[2]f32,bias:f32}
+// The rows of a clip. speed is how fast the body goes over the ground in it, m/s: that of its root, or for a clip in
 // place the one its feet push at. rates and mirror: those of its Match_Clip. rate: its rows per
 // second of its clip, the one that lays them over its whole duration (row k is at k/rate). bias:
 // what the search adds to the cost of its rows, the bias of its Match_Clip plus bias_shift of the
@@ -122,7 +115,7 @@ Match_Clip :: struct {clips:[MATCH_BLEND]Clip,weights:[MATCH_BLEND]f32,modes:u32
 // body goes, unless another turned range of the database faces the other way: a body that turns
 // to either side as it goes (the left and right walks of a 2.5D body, a side walk and its mirror)
 // faces where it goes on purpose.
-Match_Range :: struct {clips:[MATCH_BLEND]Clip,weights:[MATCH_BLEND]f32,first,count:i32,modes:u32,loop,entry,mirror,turned:bool,speed:f32,travel:math.Vec3,rates:[2]f32,rate,bias,heading:f32}
+Match_Range :: struct {clip:Clip,first,count:i32,modes:u32,loop,entry,mirror,turned:bool,speed:f32,travel:math.Vec3,rates:[2]f32,rate,bias,heading:f32}
 // A point a rig declares besides its feet: the tip of bone, offset in the frame of the bone (m: a
 // blade's tip along it), so that where it is says how the bone turns too. Its position and velocity
 // are features of each row, which weigh weight.
@@ -205,25 +198,19 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
     for span in spans {if span.kind>max(Match_Span_Kind) {return}}
     MAX_FRAMES :: 1<<20
     total,longest,widest:=0,0,0
-    events,blended_any,ruled:=false,false,false
+    events,ruled:=false,false
     least_bias:f32
     for c in clips {
         if !anim_finite(c.speed) || c.speed<0 || !match_rates_valid(c.rates) || c.mirror && len(rig.pairs)!=n || !anim_finite(c.bias) {return}
         least_bias=min(least_bias,c.bias)
-        duration,blended,valid:=match_clip_duration(lib,c)
-        if !valid {return}
-        count,_:=frames_layout(duration,rate,MAX_FRAMES)
+        if !clip_valid(lib,c.clip) {return}
+        count,_:=frames_layout(clip_duration(lib,c.clip),rate,MAX_FRAMES)
         if count<2 {return}
         total+=count;longest=max(longest,count)
-        if blended {
-            blended_any=true
-        } else {
-            data:=clip_data(lib,c.clips[0])
-            if data.stream_bytes!=0 {widest=max(widest,len(clip_tracks(lib,c.clips[0])))}
-            for marker in clip_markers(lib,c.clips[0]) {
-                if slice.contains(event,marker.id) {events=true}
-                if marker.duration>0 {for span in spans {if span.marker==marker.id {ruled=true}}}
-            }
+        if clip_data(lib,c.clip).stream_bytes!=0 {widest=max(widest,len(clip_tracks(lib,c.clip)))}
+        for marker in clip_markers(lib,c.clip) {
+            if slice.contains(event,marker.id) {events=true}
+            if marker.duration>0 {for span in spans {if span.marker==marker.id {ruled=true}}}
         }
     }
     if limit>0 && match_database_bytes(total,len(clips),events,ruled,lanes==MATCH_LANES_EXTRA)>limit {return .Memory_Limit}
@@ -238,32 +225,15 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
     rest,e4:=make([]math.Transform,n);defer delete(rest)
     ranges,e5:=make([]Match_Range,len(clips))
     defer if !ok {delete(ranges)}
-    // A blend mixes its clips by bone: the bone of each track of the library, and a blend a bone.
-    track_bones:[]i32;blend:[]Bone_Blend
-    defer {delete(track_bones);delete(blend)}
-    if blended_any {
-        e6,e7:mem.Allocator_Error
-        track_bones,e6=make([]i32,max(lib.track_count,0))
-        blend,e7=make([]Bone_Blend,n)
-        if e6!=nil || e7!=nil || !library_track_bones(lib,rig.skeleton.names,track_bones) {return .Out_Of_Memory}
-    }
     if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil {return .Out_Of_Memory}
     copy(rest,rig.skeleton.rest)
     skeleton:=rig.skeleton;skeleton.rest=rest
     body_rig:=Body_Rig{parents=skeleton.parents,rest=rest,body=rig.body,root=-1}
     row:=0
     for c,i in clips {
-        duration,blended,_:=match_clip_duration(lib,c)
-        count,exact:=frames_layout(duration,rate,MAX_FRAMES)
-        first:=0
-        for w,k in c.weights {if w>0 {first=k;break}}
-        frames:=Frames{rate=exact,bones=n,loop=clip_data(lib,c.clips[first]).loop==.Loop,local=local[:count*n]}
-        weights:=[MATCH_BLEND]f32{0=1}
-        if blended {
-            if !match_sample_blend(lib,c,skeleton,track_bones,blend,frames) {return}
-            sum:f32;for w in c.weights {sum+=w}
-            for w,k in c.weights {weights[k]=w/sum}
-        } else if !skeleton_bind(lib,c.clips[0],skeleton,tracks) || !frames_sample_clip(lib,c.clips[0],tracks,rest,nil,frames,samples) {return}
+        count,exact:=frames_layout(clip_duration(lib,c.clip),rate,MAX_FRAMES)
+        frames:=Frames{rate=exact,bones=n,loop=clip_data(lib,c.clip).loop==.Loop,local=local[:count*n]}
+        if !skeleton_bind(lib,c.clip,skeleton,tracks) || !frames_sample_clip(lib,c.clip,tracks,rest,nil,frames,samples) {return}
         if c.mirror {
             for frame in 0..<count {
                 pose:=frames_pose(frames,frame)
@@ -288,7 +258,7 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
         if frames.loop && !c.entry && speed>MATCH_STILL {
             if turn,result:=body_turn(body_rig,world[:(count+1)*n]);result.error==.None {heading=turn.heading}
         }
-        ranges[i]={clips=c.clips if blended else {0=c.clips[0]},weights=weights,first=i32(row),count=i32(count),modes=c.modes,loop=frames.loop,entry=c.entry,mirror=c.mirror,speed=speed,travel=travel,rates=c.rates,rate=exact,bias=c.bias-least_bias,heading=heading}
+        ranges[i]={clip=c.clip,first=i32(row),count=i32(count),modes=c.modes,loop=frames.loop,entry=c.entry,mirror=c.mirror,speed=speed,travel=travel,rates=c.rates,rate=exact,bias=c.bias-least_bias,heading=heading}
         for frame in 0..<count {
             values:=&raw[row+frame]
             at:=f32(frame)
@@ -345,11 +315,9 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
             for frame in 0..<int(r.count) {
                 at:=f32(frame)/r.rate;next:=f32(-1)
                 // A marker within half a row of a frame is at that frame.
-                if r.weights=={0=1} {
-                    for marker in clip_markers(lib,c.clips[0]) {
-                        if !slice.contains(event,marker.id) || marker.time<at-.5/r.rate {continue}
-                        if ahead:=max(marker.time-at,0);next<0 || ahead<next {next=ahead}
-                    }
+                for marker in clip_markers(lib,c.clip) {
+                    if !slice.contains(event,marker.id) || marker.time<at-.5/r.rate {continue}
+                    if ahead:=max(marker.time-at,0);next<0 || ahead<next {next=ahead}
                 }
                 times[int(r.first)+frame]=next
             }
@@ -362,8 +330,7 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
         if e10!=nil {delete(features);delete(small);delete(large);delete(times);return .Out_Of_Memory}
         for c,i in clips {
             r:=ranges[i]
-            if r.weights!={0=1} {continue}
-            markers:=clip_markers(lib,c.clips[0])
+            markers:=clip_markers(lib,c.clip)
             for frame in 0..<int(r.count) {
                 // Both ends of a span are in it, within what a time of f32 strays.
                 at:=f32(frame)/r.rate;near:=f32(1e-4)
@@ -928,55 +895,6 @@ match_trajectory :: proc "contextless" (velocity,desired:math.Vec3,acceleration,
         trajectory.positions[k],trajectory.directions[k]={local.x,local.z},{toward.x,toward.z}
     }
     return
-}
-
-// How long a clip or a blended sample lasts and whether it blends: a blend lasts the mean of the
-// durations of its clips by their weights, as the program plays them in a Weighted group. False
-// for a clip that is not valid, a weight that is not finite in 0..1, or a blend whose clips do not
-// all loop.
-match_clip_duration :: proc "contextless" (lib:^Library,c:Match_Clip) -> (duration:f32,blended,ok:bool) {
-    members,first:=0,-1
-    sum:f32
-    for w,k in c.weights {
-        if !anim_finite(w) || w<0 || w>1 {return}
-        if w>0 {members+=1;sum+=w;if first<0 {first=k}}
-    }
-    if first<=0 && members<=1 {
-        if !clip_valid(lib,c.clips[0]) {return}
-        return clip_duration(lib,c.clips[0]),false,true
-    }
-    for clip,k in c.clips {
-        if c.weights[k]<=0 {continue}
-        if !clip_valid(lib,clip) || clip_data(lib,clip).loop!=.Loop {return}
-        duration+=clip_duration(lib,clip)*c.weights[k]/sum
-    }
-    return duration,true,true
-}
-
-// Samples a blend into out: at each frame each clip with a weight at the same share of its
-// duration, mixed as the program mixes the leaves of a group (bones_blend, then bone_transform
-// over the rest of the skeleton).
-@(private)
-match_sample_blend :: proc "contextless" (lib:^Library,c:Match_Clip,skeleton:Skeleton,track_bones:[]i32,blend:[]Bone_Blend,out:Frames) -> bool {
-    count:=frames_count(out)
-    if count<2 || len(skeleton.names)!=out.bones || len(skeleton.rest)!=out.bones || len(blend)!=out.bones {return false}
-    sum:f32;for w in c.weights {sum+=w}
-    for frame in 0..<count {
-        share:=f32(frame)/f32(count-1)
-        for &bone in blend {bone={}}
-        for clip,k in c.clips {
-            if c.weights[k]<=0 {continue}
-            player:=player_make(clip);player.time=share*clip_duration(lib,clip)
-            bones_blend(blend,track_bones,lib,player,c.weights[k]/sum)
-        }
-        local:=frames_pose(out,frame)
-        for mixed,bone in blend {
-            value,_,_:=bone_transform(mixed,skeleton.rest[bone])
-            if !anim_transform_valid(value) {return false}
-            local[bone]=value
-        }
-    }
-    return true
 }
 
 @(private)

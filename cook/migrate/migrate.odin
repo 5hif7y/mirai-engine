@@ -17,6 +17,7 @@ Step :: struct {
 }
 
 STEPS :: [?]Step{
+    {CHARACTER_KIND,17,18,character_18},
     {asset.KIND_MESH,15,16,mesh_16},
 }
 

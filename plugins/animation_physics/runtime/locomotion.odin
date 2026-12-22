@@ -48,7 +48,7 @@ animation_locomotion :: proc(
             anim.motion_target(requests,entity,MANTLE_WINDOW,mantle_target(climb,placed.rotation),
                 one_tick=true)
         }
-        if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
+        if set==nil || !anim.character_follows(set.set) {continue}
         going,_:=core.get(motions,entity)
         state,stepped:=core.get(found,entity)
         if !stepped && core.has(characters,entity) {continue}
@@ -80,7 +80,7 @@ animation_locomotion :: proc(
         going,moves:=core.get(motions,entity)
         if !moves || core.has(states,entity) || core.has(characters,entity) || core.has(rigids,entity) {continue}
         set:=anim.character_cached(sets,anim.animation_character(app.assets,core.at(animations,row)))
-        if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
+        if set==nil || !anim.character_follows(set.set) {continue}
         placed,_:=core.world_of(transforms,parents,entity)
         walk,_:=core.get(walks,entity)
         anim.match_goal(requests,motion_goal(entity,going,placed.rotation,walk))

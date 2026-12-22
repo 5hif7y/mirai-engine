@@ -42,7 +42,8 @@ character_check :: proc(set:Character_Set) -> bool {
     if len(set.chooser)>0 {
         for &row in set.chooser {
             if row.library=={} && set.info.animation=={} ||
-                row.target==.Database && len(set.match.clips)==0 {return false}
+                row.target==.Database && len(set.match.clips)==0 ||
+                row.target==.Space && character_space(set,row.space)<0 {return false}
         }
         ids:[ANIMATION_SOURCES]base.Asset_Id
         count:=0
@@ -90,7 +91,6 @@ character_tables :: proc(doc:^asset.Document,types:^asset.Types,set:Character_Se
     asset.document_put_row(doc,types,"info",&info) or_return
     asset.document_put_row(doc,types,"match",&locomotion) or_return
     asset.document_put(doc,types,"clips",set.match.clips) or_return
-    asset.document_put(doc,types,"samples",set.match.samples) or_return
     asset.document_put(doc,types,"spans",set.match.spans) or_return
     asset.document_put(doc,types,"libraries",set.match.libraries) or_return
     if len(set.chooser)>0 {asset.document_put(doc,types,"chooser",set.chooser) or_return}
@@ -214,7 +214,6 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
     set.info=(asset.asset_row(file,types,"info",Character_Info) or_return)^
     set.match.info=(asset.asset_row(file,types,"match",Match_Info) or_return)^
     set.match.clips=asset.asset_rows(file,types,"clips","",Match_Source) or_return
-    set.match.samples=asset.asset_rows(file,types,"samples","",Match_Sample) or_return
     set.match.spans=asset.asset_rows(file,types,"spans","",Match_Span) or_return
     set.match.libraries=asset.asset_rows(file,types,"libraries","",Match_Library) or_return
     if _,found:=asset.asset_table(file,"chooser");found {
@@ -254,7 +253,35 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
 
 // A space of a set made ready to sample: its places normalized and triangulated, the names of the
 // clips of its samples and of its axes (base.name_hash).
-Space_Ready :: struct {space:lib.Blend_Space,first:int,names:[]u64,axis_names:[2]u64}
+Space_Level :: struct {at:f32,first:int,space:lib.Blend_Space}
+Space_Ready :: struct {levels:[SPACE_LEVELS]Space_Level,level_count:int,first:int,names:[]u64,axis_names:[3]Parameter_Name,allocator:mem.Allocator}
+// samples: those of the space alone, already checked. What it returns with a failure is freed by the caller too.
+space_ready_make :: proc(info:Blend_Info,samples:[]Blend_Sample,allocator:mem.Allocator) -> (ready:Space_Ready,failure:lib.Blend_Error) {
+    if len(samples)==0 || len(samples)>lib.BLEND_MAX_SAMPLES {return ready,.Invalid}
+    names,named:=make([]u64,len(samples),allocator)
+    if named!=nil {return ready,.Out_Of_Memory}
+    ready.names,ready.allocator=names,allocator
+    points:[lib.BLEND_MAX_SAMPLES]mm.Vec2
+    for &sample,k in samples {points[k]=blend_position(info,sample.position);names[k]=base.name_hash(base.text_get(sample.clip[:]))}
+    for from:=0;from<len(samples); {
+        to:=from+1
+        for to<len(samples) && samples[to].level==samples[from].level {to+=1}
+        if ready.level_count==SPACE_LEVELS {return ready,.Invalid}
+        space:=lib.blend_space_prepare(points[from:to],info.dimension,allocator,&failure) or_else {}
+        if failure!=.None {return}
+        ready.levels[ready.level_count]={samples[from].level,from,space}
+        ready.level_count+=1
+        from=to
+    }
+    axes:=space_axes(info)
+    for &axis,a in axes {ready.axis_names[a]=parameter_name(base.text_get(axis.name[:]))}
+    return
+}
+space_ready_free :: proc(ready:^Space_Ready) {
+    for &level in ready.levels[:ready.level_count] {lib.blend_space_destroy(&level.space)}
+    if ready.allocator.procedure!=nil {delete(ready.names,ready.allocator)}
+    ready^={}
+}
 // A database built for a library and a skeleton, with its turned clips.
 @(private)
 Match_Built :: struct {key:[8]u64,database:lib.Match_Database,error:lib.Match_Build_Error,fault:Match_Fault,span:Match_Span_Fault,turned:Match_Turned}
@@ -283,7 +310,7 @@ character_assets_free :: proc(cache:^Character_Assets) {
 }
 @(private)
 character_content_release :: proc(content:^Character_Content) {
-    for &ready in content.spaces {lib.blend_space_destroy(&ready.space);delete(ready.names)}
+    for &ready in content.spaces {space_ready_free(&ready)}
     delete(content.spaces)
     delete(content.cues)
     delete(content.filter_names)
@@ -333,7 +360,7 @@ character_read :: proc(content:^Character_Content,assets:^host.Assets,allocator:
     content.filter_names=filter_names
     for &row,i in set.chooser {
         for &filter,j in row.filters {
-            if filter.name[0]!=0 {filter_names[i][j]=base.name_hash(base.text_get(filter.name[:]))}
+            filter_names[i][j]=parameter_name(base.text_get(filter.name[:]))
         }
     }
     spaces,error:=make([]Space_Ready,len(set.spaces),allocator)
@@ -346,18 +373,16 @@ character_read :: proc(content:^Character_Content,assets:^host.Assets,allocator:
     for &space,i in set.spaces {
         ready:=&content.spaces[i]
         first,count:=character_space_samples(set,i)
-        points:[lib.BLEND_MAX_SAMPLES]mm.Vec2
-        names,named:=make([]u64,count,allocator);if named!=nil {return .Out_Of_Memory}
-        ready.first,ready.names=first,names
-        for &sample,k in set.space_samples[first:][:count] {points[k]=blend_position(space,sample.position);names[k]=base.name_hash(base.text_get(sample.clip[:]))}
-        failure:lib.Blend_Error
-        prepared,ok:=lib.blend_space_prepare(points[:count],space.dimension,allocator,&failure)
-        if !ok {return .Out_Of_Memory if failure==.Out_Of_Memory else .Corrupt}
-        ready.space=prepared
-        ready.axis_names={base.name_hash(base.text_get(space.x.name[:])),base.name_hash(base.text_get(space.y.name[:]))}
+        made,failure:=space_ready_make(space,set.space_samples[first:][:count],allocator)
+        ready^=made
+        ready.first=first
+        if failure!=.None {return .Out_Of_Memory if failure==.Out_Of_Memory else .Corrupt}
     }
     return .None
 }
+
+// Whether what a set plays follows the body: a rig of one is told what its body does (match_goal).
+character_follows :: proc "contextless" (set:Character_Set) -> bool {return len(set.match.clips)+len(set.chooser)+len(set.spaces)>0}
 
 // The .character an Animation plays: its asset when it is one.
 animation_character :: proc(assets:^host.Assets,animation:Animation) -> base.Asset_Id {

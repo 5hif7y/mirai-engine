@@ -130,6 +130,7 @@ struct Terrain_Layer {
     float detile;
     float variation;
     float scale;           // repeats a metre
+    bool stylized;         // its material is (terrain_layer_look)
     float far_scale;       // far away; 0: scale everywhere
     float normal_strength; // 0 without a normal map
     float far_bias;        // how far its far tiling has taken over, less log2 of the footprint in metres
@@ -144,10 +145,14 @@ Terrain_Layer terrain_layer(uint table, uint layer) {
     l.roughness = values.a;
     float4 more = TERRAIN_TEXEL(table, int2(3, y));
     l.metallic = more.x; l.height_blend = more.y; l.detile = more.z; l.variation = more.w;
-    l.scale = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(4, y))));
+    float scale = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(4, y))));
+    l.scale = abs(scale);
+    l.stylized = scale < 0.0;
     l.far_scale = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(5, y))));
     l.normal_strength = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(6, y))));
     l.far_bias = asfloat(terrain_word(TERRAIN_TEXEL(table, int2(7, y))));
     return l;
 }
+// The shade (rgb) and the softness of a stylized layer.
+float4 terrain_layer_look(uint table, uint layer) { return TERRAIN_TEXEL(table, int2(8, int(layer))); }
 #endif

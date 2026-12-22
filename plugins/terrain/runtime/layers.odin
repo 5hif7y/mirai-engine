@@ -385,10 +385,12 @@ piece_material :: proc "contextless" (s:^Source,holed:=false) -> base.Asset_Id {
 // The table of the layers of a source the Terrain_Layers program reads
 // (terrain_surface.slang): a row of LAYERS_TEXELS texels for each layer,
 // each texel four bytes of a value, those of its tiling as the program reads
-// them, so no point works them out. The textures of a layer are by their
-// place in the texture table of the renderer, INVALID without one.
-LAYERS_TEXELS :: 8
-layers_table :: proc(a:^host.Assets,s:^Source,pixels:[]u8) {
+// them, so no point works them out; the scale of a stylized layer is negative
+// and the last texel its shade and softness. The textures of a layer are by their
+// place in the texture table of the renderer, INVALID without one. True with
+// a stylized layer.
+LAYERS_TEXELS :: 9
+layers_table :: proc(a:^host.Assets,s:^Source,pixels:[]u8) -> (stylized:bool) {
     word :: proc(pixels:[]u8,layer,texel:int,value:u32) {
         at:=4*(texel+LAYERS_TEXELS*layer)
         pixels[at],pixels[at+1],pixels[at+2],pixels[at+3]=u8(value),u8(value>>8),u8(value>>16),u8(value>>24)
@@ -415,11 +417,15 @@ layers_table :: proc(a:^host.Assets,s:^Source,pixels:[]u8) {
         bytes(pixels,i,2,{info.base_color.r,info.base_color.g,info.base_color.b,info.roughness})
         bytes(pixels,i,3,{info.metallic,layer.height_blend,layer.detile,layer.variation})
         scale:=layer_scale(layer.tiling)
-        word(pixels,i,4,transmute(u32)scale)
+        word(pixels,i,4,transmute(u32)(info.stylized.enabled?-scale:scale))
         word(pixels,i,5,transmute(u32)(layer.far_tiling>0?layer_scale(layer.far_tiling):0))
         word(pixels,i,6,transmute(u32)(normal!=max(u32)?info.normal_scale:0))
         word(pixels,i,7,transmute(u32)(math.log2(f32(FAR_PIXELS)*scale)+1))
+        shade:=info.stylized.shade
+        bytes(pixels,i,8,{shade.r,shade.g,shade.b,info.stylized.softness})
+        stylized||=info.stylized.enabled
     }
+    return
 }
 
 // The repeats a metre of a tiling of metres: those of a micrometre at most.

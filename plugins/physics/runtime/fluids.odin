@@ -112,14 +112,12 @@ Fluid_Waves :: struct {
     ripple_cell:f32 `mirai:"section=Ripples,min=0,unit=m"`, // on a Plane or a Box: the cells of a grid of RIPPLE_CELLS a side where the bodies in it make waves (Tessendorf's iWave), felt and drawn; 0 none
     ripple_damping:f32 `mirai:"min=0,max=10"`,   // 1/s: how fast those waves fade (0.3 in Tessendorf's code)
     ripple_follow:core.Entity,                   // the body the grid stays around; none: around the middle of the fluid
-    ripple_operator:Ripple_Operator,             // Exact: g sqrt(-laplacian) of the waves by FFT; Appendix: the 13 x 13 kernel of Tessendorf's code, cheaper with SIMD, true only for waves a few cells long
 }
 
 RIPPLE_CELLS :: sim.RIPPLE_CELLS
 RIPPLE_FINEST :: sim.RIPPLE_FINEST
 RIPPLE_COARSEST :: sim.RIPPLE_COARSEST
 Ripple_Grid :: sim.Ripple_Grid
-Ripple_Operator :: sim.Ripple_Operator
 
 // The grid of the waves the bodies make on a fluid (Fluid_Waves.ripple_cell) and the metres of its cells; nil
 // without one.
@@ -160,7 +158,6 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
         }
     }
     out.ripple_cell,out.ripple_damping,out.ripple_follow=max(waves.ripple_cell,0),max(waves.ripple_damping,0),u64(waves.ripple_follow)
-    out.ripple_operator=waves.ripple_operator
     if waves.model==.Fourier {return}
     rng:=base.rng_make(u64(waves.seed),0x57415645)
     unit :: proc "contextless" (rng:^base.Rng) -> f32 {return f32(base.rng_u32(rng)>>8)/f32(1<<24)}
@@ -388,7 +385,7 @@ fluids_sync :: proc(
         } else if has_waves && shaped {
             // A river takes only the ripples of its Fluid_Waves: its surface follows its points.
             desc.waves.ripple_cell,desc.waves.ripple_damping=max(raised.ripple_cell,0),max(raised.ripple_damping,0)
-            desc.waves.ripple_follow,desc.waves.ripple_operator=u64(raised.ripple_follow),raised.ripple_operator
+            desc.waves.ripple_follow=u64(raised.ripple_follow)
             if !(raised.ripple_cell>0) {
                 core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across and takes only ripples; give it a ripple_cell, or remove the Fluid_Waves")
             }

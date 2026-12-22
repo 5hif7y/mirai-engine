@@ -91,7 +91,7 @@ bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int,pool:^Test_Pool=nil
 }
 
 // Every surface the bodies can float on (still, Gerstner, Fourier, in a depth, with a distant sea) by
-// every way of ripples (none, Exact, Appendix of 0.5 m cells): the step of 16 boxes bobbing.
+// without ripples and with those of 0.5 m cells: the step of 16 boxes bobbing.
 @(test)
 bench_waves :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}
@@ -118,15 +118,11 @@ bench_waves :: proc(t:^testing.T) {
     two.spectrum.distant={wind={0,10},fetch=1e6,share=0.25,swell=1}
     surfaces[4]={"Fourier + distant sea",two}
     for surface in surfaces {
-        for operator in 0..=len(Ripple_Operator) {
+        for cell in ([?]f32{0,0.5}) {
             waves:=surface.waves
-            name:="none"
-            if operator<len(Ripple_Operator) {
-                waves.ripple_cell,waves.ripple_damping,waves.ripple_operator=0.5,0.3,Ripple_Operator(operator)
-                name=fmt.tprint(Ripple_Operator(operator))
-            }
+            waves.ripple_cell,waves.ripple_damping=cell,0.3
             step,alone:=bench_waves_run(waves,120,BENCH_STEPS)
-            fmt.printfln("BENCH waves | %s | ripples %s | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,step.median,step.best,alone.median)
+            fmt.printfln("BENCH waves | %s | ripples of %.1f m | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,cell,step.median,step.best,alone.median)
         }
     }
     // On 4 threads: the cascades of a Fourier sea take their fields in parallel.

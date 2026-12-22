@@ -29,12 +29,8 @@ $$
 v = \sqrt{-\nabla^2}\,\tanh\!\big(\sqrt{-\nabla^2}\,D\big)\,h .
 $$
 
-`ripple_operator` chooses how it is applied.
-
-### `Exact` (default)
-
-By FFT on a grid of $M = 2N = 128$, with the heights in one block and zeros around them, so that
-the circular convolution does not wrap:
+It is applied by FFT on a grid of $M = 2N = 128$, with the heights in one block and
+zeros around them, so that the circular convolution does not wrap:
 
 $$
 \hat v(\mathbf k) = |\mathbf k|\tanh\big(\min(|\mathbf k|D, 20)\big)\,\hat h(\mathbf k),\qquad
@@ -44,35 +40,9 @@ $$
 Each wave of the grid then travels at the speed of [T] 31–32. A test checks it: the quarter
 period is within 3 %.
 
-### `Appendix`
-
-The $13\times13$ kernel of the appendix, in cells:
-
-$$
-G(r) = \frac{\sum_{n=0}^{999}k_n^2e^{-k_n^2}J_0(k_nr)\tanh(k_nD/\Delta)}
-{\sum_{n=0}^{999}k_n^2e^{-k_n^2}},\qquad k_n = 0.01\,n,\qquad v = \frac1\Delta\,G * h .
-$$
-
-- **Normalisation.** $G(0) = 1$ in deep water. With depth it is smaller, because the appendix
-  normalises by the deep-water sum.
-- **$J_0$.** It comes from the midpoint rule on its integral, with 256 steps.
-- **Accuracy.** It follows [T] 31 only for waves a few cells long.
-
-### Which to choose
-
-The two are a tradeoff, a choice of `Fluid_Waves.ripple_operator`:
-
-- **`Exact`** (the default) is the more accurate: every wave of the grid at the speed of [T] 31.
-- **`Appendix`** is cheaper with SIMD, a regular kernel for vector lanes. It holds only for waves a
-  few cells long.
-
-The `bench_waves` grid alone (i5-7400), in ms:
-
-| Grid | Exact | Appendix |
-|---|---|---|
-| deep, scalar | 0.49 | 0.68 |
-| TMA 20 m, scalar (factors cached by depth) | 0.48 | 0.67 |
-| nvol f32 (before the cache) | 0.35 | 0.13 |
+The $13\times13$ kernel of [T]'s appendix was tried and removed: it follows [T] 31 only for waves a
+few cells long, and without vector lanes it cost more than the FFT (0.68 against 0.49 ms a grid on
+an i5-7400).
 
 ### Stability
 

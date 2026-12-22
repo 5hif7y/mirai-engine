@@ -257,7 +257,7 @@ world_kept_fit :: proc(w,src:^World) -> bool {
         grown(&w.joints,slots[.Joints],a) && grown(&w.joint_axes,slots[.Joints],a) && grown(&w.tire_joints,slots[.Tire_Joints],a) &&
         grown(&w.characters,slots[.Characters],a) && grown(&w.fluids,slots[.Fluids],a) && grown(&w.fluid_paths,slots[.Fluids],a) &&
         (int(src.hull_high)<=len(w.hulls) || grown(&w.hulls,kept_room(src.hull_high,d.hull_capacity),a))
-    if ok && w.fluid_ripples!=nil {ok=grown(&w.fluid_ripples,slots[.Fluids],a) && grown(&w.ripple_kernels,slots[.Fluids],a)}
+    if ok && w.fluid_ripples!=nil {ok=grown(&w.fluid_ripples,slots[.Fluids],a)}
     if ok && w.breaking.made {
         ok=grown(&w.breakables,slots[.Breakables],a) && grown(&w.pieces,slots[.Pieces],a) && grown(&w.bonds,slots[.Bonds],a) &&
            grown(&w.piece_hulls,slots[.Pieces],a) && grown(&w.piece_origins,slots[.Pieces],a)

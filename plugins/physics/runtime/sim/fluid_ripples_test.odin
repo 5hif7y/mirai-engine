@@ -22,73 +22,55 @@ floating :: proc(w:^World,half:Vec3,position:Vec3,density:f32) -> Body_Handle {
     return body
 }
 
-// The kernel of the appendix ([T] §8) is 1 at its middle and the same at the same distance; in water far
-// deeper than its reach ([T] 52) it is that of deep water.
-@(test)
-the_kernel_of_the_ripples_is_that_of_the_appendix :: proc(t:^testing.T) {
-    deep,far:Ripple_Kernel
-    ripple_kernel_make(&deep,0)
-    ripple_kernel_make(&far,1000)
-    middle:=RIPPLE_REACH*RIPPLE_KERNEL+RIPPLE_REACH
-    testing.expectf(t,abs(deep.taps[middle]-1)<1e-6,"G(0) %v",deep.taps[middle])
-    testing.expectf(t,deep.taps[middle+1]==deep.taps[middle+RIPPLE_KERNEL] && deep.taps[middle-1]==deep.taps[middle+1],"G is the same at the same distance")
-    for tap,i in deep.taps {testing.expectf(t,abs(tap-far.taps[i])<1e-3,"tap %d: deep %v, 1000 cells deep %v",i,tap,far.taps[i])}
-    // Its values at one and six cells, from the sums of the appendix (scratchpad iw.py): 0.678 and -0.015.
-    testing.expectf(t,abs(deep.taps[middle+1]-0.6783)<1e-3 && abs(deep.taps[middle+RIPPLE_REACH]+0.0150)<1e-3,"G(1) %v, G(6) %v",deep.taps[middle+1],deep.taps[middle+RIPPLE_REACH])
-}
-
-// A drop pushed on still water spreads as a ring and fades, whichever operator steps it, and stays finite.
+// A drop pushed on still water spreads as a ring and fades, and stays finite.
 @(test)
 a_drop_on_the_water_spreads_as_a_ring_and_fades :: proc(t:^testing.T) {
-    for operator in Ripple_Operator {
-        w:World
-        testing.expect(t,test_world(&w))
-        defer world_destroy(&w)
-        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_damping=0.3,ripple_operator=operator}})
-        world_step(&w,1.0/60)
-        _,index:=fluid_read(&w,sea)
-        g:=&w.fluid_ripples[index]
-        if !testing.expect(t,bool(g.placed),"the grid is placed with the first step") {return}
-        N::RIPPLE_CELLS
-        middle:=[2]f32{(f32(g.low.x)+N/2)*0.5,(f32(g.low.y)+N/2)*0.5}
-        testing.expect(t,fluid_ripple_push(&w,sea,middle.x,middle.y,1.5,0.2),"the drop is pushed")
-        ring :: proc(g:^Ripple_Grid) -> (radius:f32,energy:f64) {
-            for j in 0..<i32(N) {
-                for i in 0..<i32(N) {
-                    h:=g.now[ripple_slot(g.low.x+i,g.low.y+j)]
-                    energy+=f64(h)*f64(h)
-                    // The radius of the energy: its mean distance from the drop.
-                    radius+=f32(f64(h)*f64(h))*cmath.sqrt(f32((i-N/2)*(i-N/2)+(j-N/2)*(j-N/2)))
-                }
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_damping=0.3}})
+    world_step(&w,1.0/60)
+    _,index:=fluid_read(&w,sea)
+    g:=&w.fluid_ripples[index]
+    if !testing.expect(t,bool(g.placed),"the grid is placed with the first step") {return}
+    N::RIPPLE_CELLS
+    middle:=[2]f32{(f32(g.low.x)+N/2)*0.5,(f32(g.low.y)+N/2)*0.5}
+    testing.expect(t,fluid_ripple_push(&w,sea,middle.x,middle.y,1.5,0.2),"the drop is pushed")
+    ring :: proc(g:^Ripple_Grid) -> (radius:f32,energy:f64) {
+        for j in 0..<i32(N) {
+            for i in 0..<i32(N) {
+                h:=g.now[ripple_slot(g.low.x+i,g.low.y+j)]
+                energy+=f64(h)*f64(h)
+                // The radius of the energy: its mean distance from the drop.
+                radius+=f32(f64(h)*f64(h))*cmath.sqrt(f32((i-N/2)*(i-N/2)+(j-N/2)*(j-N/2)))
             }
-            radius/=max(f32(energy),1e-30)
-            return
         }
-        start_radius,start:=ring(g)
-        radii:[3]f32
-        energies:[3]f64
-        for k in 0..<3 {
-            for _ in 0..<30 {world_step(&w,1.0/60)}
-            radii[k],energies[k]=ring(g)
-        }
-        // The mound first falls in at its middle, then the ring leaves.
-        testing.expectf(t,radii[0]<radii[1] && radii[1]<radii[2] && radii[2]>1.2*start_radius,"%v: the ring goes out from %v: %v cells (energy %v)",operator,start_radius,radii,energies)
-        testing.expectf(t,energies[2]<start,"%v: the drop fades: %v then %v",operator,start,energies)
-        for _ in 0..<600 {world_step(&w,1.0/60)}
-        _,late:=ring(g)
-        testing.expectf(t,late==late && late<start,"%v: still finite and fading ten seconds on: %v",operator,late)
+        radius/=max(f32(energy),1e-30)
+        return
     }
+    start_radius,start:=ring(g)
+    radii:[3]f32
+    energies:[3]f64
+    for k in 0..<3 {
+        for _ in 0..<30 {world_step(&w,1.0/60)}
+        radii[k],energies[k]=ring(g)
+    }
+    // The mound first falls in at its middle, then the ring leaves.
+    testing.expectf(t,radii[0]<radii[1] && radii[1]<radii[2] && radii[2]>1.2*start_radius,"the ring goes out from %v: %v cells (energy %v)",start_radius,radii,energies)
+    testing.expectf(t,energies[2]<start,"the drop fades: %v then %v",start,energies)
+    for _ in 0..<600 {world_step(&w,1.0/60)}
+    _,late:=ring(g)
+    testing.expectf(t,late==late && late<start,"still finite and fading ten seconds on: %v",late)
 }
 
-// A standing wave of 8 cells, undamped, first crosses zero at a quarter of the period of [T] 31: exactly
-// with the operator Exact; the kernel of the appendix, made for waves a few cells long, misses it.
+// A standing wave of 8 cells, undamped, first crosses zero at a quarter of the period of [T] 31.
 @(test)
-the_exact_ripples_keep_the_speed_of_deep_water :: proc(t:^testing.T) {
-    quarter :: proc(t:^testing.T,operator:Ripple_Operator) -> f32 {
+the_ripples_keep_the_speed_of_deep_water :: proc(t:^testing.T) {
+    quarter :: proc(t:^testing.T) -> f32 {
         w:World
         testing.expect(t,test_world(&w))
         defer world_destroy(&w)
-        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5,ripple_operator=operator}})
+        sea:=fluid_create(&w,{shape=.Plane,density=1000,waves={ripple_cell=0.5}})
         world_step(&w,1.0/240)
         _,index:=fluid_read(&w,sea)
         g:=&w.fluid_ripples[index]
@@ -110,9 +92,8 @@ the_exact_ripples_keep_the_speed_of_deep_water :: proc(t:^testing.T) {
         return -1
     }
     want:=0.25*2*f32(cmath.PI)/cmath.sqrt(SPECTRUM_GRAVITY*2*f32(cmath.PI)/4)
-    exact,appendix:=quarter(t,.Exact),quarter(t,.Appendix)
-    testing.expectf(t,abs(exact/want-1)<0.03,"Exact: a quarter period in %v s, [T] 31 %v s",exact,want)
-    testing.expectf(t,abs(appendix/want-1)>0.03,"Appendix: a quarter period in %v s, [T] 31 %v s",appendix,want)
+    got:=quarter(t)
+    testing.expectf(t,abs(got/want-1)<0.03,"a quarter period in %v s, [T] 31 %v s",got,want)
 }
 
 // A dry box holds no water to ripple: one with ripples is not made, and makes no grids.

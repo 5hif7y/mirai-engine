@@ -85,10 +85,10 @@ character_18 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     defer asset.types_destroy(&types)
     doc.kind_version=18
     if samples,found:=asset.document_table(&doc,"samples");found {
-        if doc.tables[samples].rows>0 {return nil,.Version}
+        if doc.tables[samples].rows>0 {return nil,refused(BLENDS)}
         asset.document_table_remove(&doc,samples)
     }
-    for clip in character_rows(&file,&types,"clips",Clip_17) or_return {if clip.blend!={} {return nil,.Version}}
+    for clip in character_rows(&file,&types,"clips",Clip_17) or_return {if clip.blend!={} {return nil,refused(BLENDS)}}
     _=character_convert(&doc,&types,"clips",Clip_18) or_return
 
     tests:=character_rows(&file,&types,"chooser",Chooser_17) or_return
@@ -114,7 +114,9 @@ character_18 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     if len(character_rows(&file,&types,"look",Look_17) or_return)>0 {has+={.Look}}
     were:=character_rows(&file,&types,"actions",Action_17) or_return
     for &action,i in character_convert(&doc,&types,"actions",Action_18) or_return {
-        if were[i].suppress_layers-({.Layers,.Aim,.Look} if action.layer=={} else {})!={} {return nil,.Version}
+        if were[i].suppress_layers-({.Layers,.Aim,.Look} if action.layer=={} else {})!={} {
+            return nil,refused("an action suppresses locomotion, grounding or IK by itself, or from a layer; name a span of its clip in span_suppressions")
+        }
         if action.layer=={} {action.keep_layers=has-were[i].suppress_layers}
     }
     return asset.document_bytes(&doc)
@@ -146,5 +148,13 @@ filter_add :: proc(row:^Chooser_18,name:string,filter:Filter_18) -> asset.Error 
         base.text_set(place.name[:],name)
         return .None
     }
+    return refused("a chooser row tests more than 6 parameters; split it in two rows")
+}
+@(private="file")
+BLENDS :: "it has fixed blends of motion matching; clear its samples and the blend of its clips, and play those clips with a space of a chooser row"
+// Tells what the engine that wrote the file has to change first, which no later one can.
+@(private="file")
+refused :: proc(why:string) -> asset.Error {
+    fmt.eprintfln("mirai migrate: %s (with the engine of version 17), then migrate",why)
     return .Version
 }

@@ -23,7 +23,7 @@ locomotion automatically.
   machine](references/animation.md#what-replaces-the-state-machine), [timelines &
   morphs](references/animation.md#timelines-and-field-tracks),
   [retarget](references/animation.md#retarget), [problems](references/animation.md#problems).
-- Layer stack, actions (`play`/`stop`/`set`/`look`), span suppression, overlays, root motion &
+- Layer stack, actions (`play`/`stop`/`set`/`look`), span suppression, root motion &
   warping: [layers](references/animation-actions.md#the-layer-stack),
   [actions](references/animation-actions.md#requests-and-lifecycle),
   [warping](references/animation-actions.md#warping).
@@ -69,11 +69,10 @@ locomotion automatically.
    code triggers actions, aim offsets and look-at via `play`, `stop`, `set`, `look` in
    `Animation_Requests` and reads `Animation_Events` (keep the `play` serial to stop that
    occurrence). Name clip spans on `.anim` for sections, windows, warps and `span_suppressions`.
-4. **Porting from another engine:** carry notifies via glTF `extras.markers` (use
-   `Animation.event_policy = .Dominant` for blended clips), import extra clip files against the
-   existing `skeleton`, keep root + named warp spans (e.g. `mantle`) for traversal, and bake
-   clip-only graph logic into `.anim` while mapping gameplay-driven logic to `.character` layers or
-   actions. Note any runtime-derived constants beside chosen game values.
+4. **Porting from another engine:** carry notifies via glTF `extras.markers`, import
+   extra clip files against the existing `skeleton`, keep root + named warp spans (e.g. `mantle`)
+   for traversal, and bake clip-only graph logic into `.anim` while mapping gameplay-driven logic to
+   `.character` layers or actions. Note any runtime-derived constants beside chosen game values.
 5. **Verify visually & numerically:** use `animation.capture` only for quick isolated clip checks;
    verify live locomotion/grounding/skinning in Play with `capture` filmstrips
    (`debug: ["skeleton","match","bounds","collision","trajectory"]`), `animation.inspect`,
@@ -83,10 +82,10 @@ locomotion automatically.
 ## Invariants
 
 - **No locomotion state machine and no animation graph.** Physics owns mode and velocity, and
-  matching picks the clip each tick. To blend by parameters there are
-  [spaces](references/animation.md#spaces): a layer samples up to 3 clips of one, over the whole
-  body or a branch. It works as an additive layer; as the base of the whole body it is being tested.
-  Never pick locomotion clips with `if` in game code.
+  matching picks the clip each tick, or a chooser row plays a
+  [space](references/animation.md#spaces) of them by speed and angle
+  ([when each](references/animation.md#a-space-or-matching)). Never pick locomotion clips with `if`
+  in game code.
 - **Two authored kinds:** `.anim` clips and one `.character` per body. Limbs live in the body of the
   `.skeleton`; everything timed is a marker with a duration on the clip, referenced by name.
 - **One stack, one queue:** layers, actions, `stop`, `set`, `look`, modifiers and warp targets go

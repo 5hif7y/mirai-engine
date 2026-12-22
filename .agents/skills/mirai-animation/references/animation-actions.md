@@ -11,7 +11,8 @@ and their meaning are in `plugins/animation/runtime/actions.odin`.
   whole pose.
 - `mesh_space` keeps rotations in the axes of the rig: an additive aim points where it says over a
   base that leans.
-- Actions without a layer go over the base and under every layer.
+- Actions without a layer go over the base and under every layer, which they
+  [hide](#suppression) unless `keep_layers` names them.
 - **Parameters:** the name of a layer is its weight and the axes of its space are its coordinates.
   They stay until set again and are not saved. The
   [chooser](animation.md#locomotion-by-motion-matching) reads the same ones, before clamping.
@@ -23,11 +24,11 @@ and their meaning are in `plugins/animation/runtime/actions.odin`.
 - `clock=World` keeps an action at its speed while its entity is in slow motion.
 - `animation.action.set` replaces layers, actions, sections and suppressions together.
 
-### Suppression and overlay slots
+### Suppression
 
-`suppress_layers` lowers locomotion, layers, aim, look, grounding or IK with the weight of the
-action; `span_suppressions` only while a span is open. `play_overlay` plays loose clips above every
-authored layer, in 4 slots.
+An action of the whole body hides the layers, the aim (layers of a space) and the look by its
+weight; `keep_layers` names the ones that stay, as the aim over a mantle. An action in a layer hides
+nothing. `span_suppressions` lowers any of them, locomotion, grounding or IK while a span is open.
 
 ## Requests and lifecycle
 

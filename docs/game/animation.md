@@ -28,8 +28,9 @@ requests from a `fixed` step. Invalid requests and full queues appear in `engine
 Set `Animation.asset` to one `.character` built from the `.anim` clips and skeleton body by
 `animation.character.setup`. With a skinned mesh and `Character`, physics supplies motion and
 the set chooses clips. Use `Walk.max_speed` for pace and an optional [chooser](animation/chooser.md)
-for tags or library changes. A scripted walker without a body supplies its own goal in a `fixed`
-step using world axes and m/s. The model faces -Z.
+to play a clip, a space of clips or another library by speed, angle or your own parameters. A
+scripted walker without a body supplies its own goal in a `fixed` step using world axes and m/s. The
+model faces -Z.
 
 ```odin
 anim.match_goal(requests,{rig=e,mode=u16(locomotion.MODE_WALKING), // ^anim.Animation_Requests

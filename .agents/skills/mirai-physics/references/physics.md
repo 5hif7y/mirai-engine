@@ -102,7 +102,7 @@ Volumes of water with a closed formula, part of the snapshot and drawn by
   sleep.
 - **What a fluid is made of:** `Fluid_Properties` (`@(component,derived)`): temperature, density,
   viscosity, surface tension, speed of sound, optics and the flags `Gas`, `Melt`, `Out_Of_Range`.
-  Its one writer is `fluid_media`; without it a
+  Its one writer is [`fluid_media`](../../mirai-world/references/fluid-media.md); without it a
   `Fluid` is the water its `density` says.
 - **Viscosity in the drag** (`fluid_drag_factor`): each shape's high-Reynolds Cd is scaled by the
   sphere's curve, $$C_d = 24/Re + 6/(1+\sqrt{Re}) + 0.4$$ (White 1991, eq. 3-225, within 10 % for

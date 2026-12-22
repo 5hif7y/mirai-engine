@@ -267,7 +267,7 @@ direct, binaural and panning effects translate Steam Audio's.
   the 10 % of Ainslie & McColm 1998 (JASA 103:1671, eqs. 1-3). `WATER_ABSORPTION` is that of
   `WATER_FRESH` (20 °C, no salt): 6.5e-6 Np/m at 16 kHz.
 - **Other media** give theirs in `phys.Fluid_Properties.sound_absorption`
-  (the fluid media plugin): CO₂ takes 6.3 Np/m at 16 kHz. At the
+  ([fluid media](../../mirai-world/references/fluid-media.md)): CO₂ takes 6.3 Np/m at 16 kHz. At the
   bottom of the gallery's CO₂ pit, 2.3 m from its speaker, the high band is 21.0 dB under the low
   with `Steam_Audio` and 62.4 dB with `Deep`, where the gas would take 129 dB.
 - **Across the surface of a fluid** (`crossing.odin`): a listener hears a source in another fluid

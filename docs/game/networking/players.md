@@ -58,6 +58,12 @@ A client predicts the body it drives, and what that body touches or is joined to
 everything else it shows interpolated, a little in the past, pose and components of one same
 instant. `Replicate.predict` keeps an entity predicted always: a ball to intercept.
 
+The engine tracks the rows and storages written during play. There is no snapshot list to
+maintain. A correction repeats the fixed loop, including steps that read local entities,
+queues and contacts. Keep a cursor that decides when to make rows in world storage so it
+rewinds with the rows. Guard effects outside the world with `!time.resimulating` and run
+[scenario rollback checks](../testing/scenario.md) to catch differences.
+
 A spawn that should not wait a round trip (a projectile) is made by the same `fixed` function on
 both ends, in the tick of the input that causes it, and marked with the seat that makes it:
 

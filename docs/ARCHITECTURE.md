@@ -53,10 +53,9 @@ plugins, and writes to `<project>/.mirai/gen`:
 Each `world` has:
 
 - `World`: the entities, one `core.Table(T)` per component and a field per storage.
-  It is copied into a new world for Play and saved in scenes and saves. Opening a document and
-  network rollback replace it with `host.app_world_replace`: the copy is made into another world,
-  which is then swapped in without allocating, so a copy that runs out of memory leaves nothing
-  half done.
+  Play copies it and scenes and saves store it. Opening a document uses
+  `host.app_world_replace`, which stages the copy and swaps it in without allocating.
+  Client corrections and standalone rollback checks use prediction history instead.
 - `Shared`: the `@(storage,life="host")` storages, belonging to the application and never copied
   (GPU state, the renderer's scene). What it keeps of each world (the network session, voices,
   interfaces, derived meshes, its problems) is `life="world_host"`: one value per world, looked up
@@ -298,6 +297,27 @@ Table :: struct($T:typeid) {
 - Asking for a row and leaving it unchanged makes its readers work: what only looks, reads.
 - With `-define:MIRAI_CHECK_WRITES=true` the generated world checks, after each function, that it
   asked for every row that changed in the tables it receives with `^`.
+
+## Prediction history
+
+A correction needs the state the fixed loop can observe at tick entry. A list of replicated
+entities alone misses local effects, requests, parent links, contacts and interpolated neighbours.
+`core.Prediction_History` follows actual table stamps and storage revisions on one live world.
+It keeps no runnable worlds. Its slots carry entity allocation order, the ID sequence, table
+images or patches, and copied world storages. A unique, synchronized ID index can be retained
+in place or rebuilt from the restored rows. Duplicate IDs keep their historical winner.
+
+A client ring shares unchanged tables and storage values. For a stable flat table of at least
+one stamp page, a slot can hold just the rows written since the shared image, including the
+added bit. Structural changes, different owners or flags, and patches over a quarter of the
+rows use an independent table. A single-slot scenario check updates its own image in place.
+Transient and host lifetimes stay live. Storage copy hooks still own specialized state.
+
+`host.app_prediction_restore` stages allocating work before publishing any change. The fixed
+loop then runs with recorded inputs and content availability. A setup step that creates rows
+must rewind its decision with those rows or watch both inputs and outputs for changes. Keep
+external effects behind `Time.resimulating`. The scenario checker compares logical fields
+by column, including row order and enabled state, and reports the first differing type.
 
 ## Owners per entity
 

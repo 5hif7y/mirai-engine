@@ -115,10 +115,10 @@ neither the data world nor physics. A replicated object is an opaque game id plu
 - **Generator-owned protocol:** fragments and `@(net_message)` types register in generator catalog
   order (identical on both ends, checked by handshake hash); object types widen in place
   (`object_retype`) without destroying replicas.
-- **Repeatable rollback and `Time.resimulating`:** corrections restore a tick's `World` snapshot
-  and replay via `host.app_tick_replay` (`Time.resimulating == true`). External/`world_host`
-  state (`Net_Session`, `Journal`) survives rollback and replays deterministically; sinks respect
-  `Time.resimulating` and `Net_Outbox` skips re-sending.
+- **Repeatable rollback and `Time.resimulating`.** Corrections restore a slot of
+  `core.Prediction_History` and replay via `host.app_tick_replay` with `Time.resimulating` set.
+  External state (`Net_Session`, `Journal`) survives rollback and replays deterministically.
+  Sinks respect `Time.resimulating` and `Net_Outbox` skips re-sending.
 - **Monotonic clocks and smooth timelines:** once synchronized, client simulation and display
   ticks never move backward (bounded dilation, forward-only jumps). Corrections and
   predicted/interpolated switches fade through `Smoothing` without visual pops.

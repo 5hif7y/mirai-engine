@@ -123,8 +123,11 @@ late     send and receive
 - **On a client an entity is** simulated there (`Each`, or lent to it); *predicted* (what it drives,
   what touches it or soon will, and its predicted spawns); or *interpolated*, a bit in the past,
   with pose and components of the same tick. Changing between the last two fades.
-- **Correction:** if a predicted state differs beyond the tolerance, the world goes back to that
-  tick and repeats. Past the budget of time it places the entity where the server says.
+- **Correction** restores a prediction slot and repeats the fixed ticks after the server tick.
+  Past the budget of time it places the entity where the server says. The ring shares unchanged
+  tables and storages and saves sparse row changes against a common layout. Stamps capture
+  local writes and structural changes too. `Replicate.predict` selects a simulation timeline
+  and does not filter history. A new scene resets the ring.
 - **What a `fixed` step owes to this:** depend only on the `World` and its input, and guard what
   leaves the world with `Time.resimulating`
   ([Time](../../mirai-core/references/core.md#core-storages)). `sync_test` runs the last ticks again

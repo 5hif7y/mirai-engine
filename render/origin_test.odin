@@ -1,5 +1,6 @@
 package mirai_render
 
+import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import mm "mirai:std/math"
@@ -100,4 +101,54 @@ the_probes_are_read_with_the_place_the_atlases_hold :: proc(t: ^testing.T) {
 	ddgi_origin_moved(g, {1, 0, 0})
 	testing.expect_value(t, g.prev_corners[1], held[1] - {1, 0, 0, 0})
 	testing.expect_value(t, g.prev_centers[0], Vec3{-1, 0, 0})
+}
+
+// The sun pattern of a frame (frame_media) reads the same world from any origin: for a point relative to
+// the origin, the texel media_pattern (sun_through.slang) takes is that of the point in the world, on the
+// grid of the texture; the texel of its second reading, turned by the angle of a 3-4-5 triangle, is that of
+// the point turned, on the grid of the texture, which the turned grid shares every 5 repeats; and the place
+// of the point among the patches that choose between them is its place in the world, in turns of their
+// period. Without patches, no second reading.
+@(test)
+a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	resize(&r.textures.textures, 2)
+	defer delete(r.textures.textures)
+	resize(&r.textures.sizes, 2)
+	defer delete(r.textures.sizes)
+	for i in 0 ..< 2 {r.textures.textures[i], r.textures.sizes[i] = 1, {256, 256}}
+	r.textures.count = 2
+	TEXELS :: f64(256)
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = 2, plane = true, ior = 1.333, loss = 0.1}
+	pattern := Media_Pattern{planes = {1, 2}, depths = {1.5, 3, 6, 12, 24}, side = 7.5, strength = 0.7, patches = 283.5}
+	frame_media(r, {sea}, pattern)
+	// The distance of v from the nearest multiple of period.
+	off :: proc(v, period: f64) -> f64 {return abs(v - period * math.round(v / period))}
+	turn :: proc(v: [2]f64) -> [2]f64 {return {0.6 * v.x - 0.8 * v.y, 0.8 * v.x + 0.6 * v.y}}
+	// 15360 m is exactly 2048 repeats of the 7.5 m texture on each axis.
+	for origin in ([]Vec3{
+		{}, {-15360, 0, 15360}, {-17408, 0, 9216}, {1024, 512, -3072}, {20480, -1024, -15360},
+	}) {
+		r.origin = origin
+		m := media_frame(r)
+		testing.expect_value(t, m.pattern_more.yz, [2]f32{283.5, 256})
+		testing.expectf(t, m.pattern_varied.x >= 0 && m.pattern_varied.x < 5 * 256 && m.pattern_varied.y >= 0 && m.pattern_varied.y < 5 * 256, "%v: the texel of the turned reading within its 5 repeats: %v", origin, m.pattern_varied)
+		for point in ([]Vec3{origin + {3.25, -4, -7.75}, origin + {-60.5, -10, 41}, origin + {117, -3, -0.125}}) {
+			crossed := origin_point(point, origin).xz
+			world := [2]f64{f64(point.x), f64(point.z)}
+			texel := [2]f64{f64(crossed.x * m.pattern_map.x + m.pattern_map.y), f64(crossed.y * m.pattern_map.x + m.pattern_map.z)}
+			varied := [2]f64{f64(crossed.x * m.pattern_map.x + m.pattern_varied.x), f64(crossed.y * m.pattern_map.x + m.pattern_varied.y)}
+			turned, world_turned := turn(varied), turn(world / 7.5 * TEXELS)
+			patches := [2]f64{f64(crossed.x / 283.5 + m.pattern_varied.z), f64(crossed.y / 283.5 + m.pattern_varied.w)}
+			for axis in 0 ..< 2 {
+				testing.expectf(t, off(texel[axis] - world[axis] / 7.5 * TEXELS, TEXELS) < 0.01, "%v from %v: the texel %v is of the world, axis %d", point, origin, texel, axis)
+				testing.expectf(t, off(turned[axis] - world_turned[axis], TEXELS) < 0.01, "%v from %v: the turned texel %v is of the world turned, axis %d", point, origin, turned, axis)
+				testing.expectf(t, off(patches[axis] - world[axis] / 283.5, 1) < 1e-4, "%v from %v: among the patches at %v as in the world, axis %d", point, origin, patches, axis)
+			}
+		}
+	}
+	pattern.patches = 0
+	frame_media(r, {sea}, pattern)
+	testing.expect_value(t, media_frame(r).pattern_varied, Vec4{})
 }

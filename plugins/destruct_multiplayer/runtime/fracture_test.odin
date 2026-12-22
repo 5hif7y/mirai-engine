@@ -99,7 +99,7 @@ end_init :: proc(t:^testing.T,f:^End,name:string,role:core.Network_Role,large:=f
 
 @(private="file")
 end_destroy :: proc(f:^End) {
-    destruct.cache_destroy(f.app.assets,&f.app.jobs,&f.cache);jobs.system_destroy(&f.app.jobs)
+    destruct.cache_destroy(f.app.assets,&f.app.jobs,&f.cache);host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)
     parts_forget(&f.session);delete(f.session.parts);f.session.parts=nil
     outbox_forget(f);delete(f.outbox.parts);f.outbox.parts=nil
     test_world_destroy(&f.w)

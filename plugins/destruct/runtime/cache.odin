@@ -1,6 +1,6 @@
 package destruct
 
-import "base:intrinsics"
+import "base:runtime"
 import "core:math/linalg"
 import "mirai:asset"
 import "mirai:core"
@@ -22,6 +22,7 @@ Destruct_Cache :: struct {
     epoch:u32,                // of the simulation the entries were made for
     ready:bool,
     pass:u32,
+    cuts:map[Prepared_Key]^Prepared,
     entries:core.Entity_Map(Entry), // by destructible
     seen:[Watched]core.Seen,  // of what a destructible is made of, and of the groups: what changed is looked at again
     role:core.Network_Role,   // the destructibles were looked at for
@@ -70,7 +71,10 @@ Prepared :: struct {
     interior:u32,
     anchors:[dynamic]bool,
     connection_strength:[dynamic]f32,
-    counter:jobs.Counter,
+    load:host.Content_Job,
+    file,authored:host.Assets_Source,
+    slots:host.Assets_Slots,
+    allocator:runtime.Allocator,
 }
 
 // What a cut depends on.
@@ -83,7 +87,7 @@ Prepared_Key :: struct {
     fracture:base.Asset_Id,
     shape:host.Shape,
     scale:[3]f32,
-    interior:u32,
+    registry:u64,
 }
 
 // The geometry of a piece: a view of the cut it came from, or its own after a cut, and the mesh made
@@ -129,6 +133,8 @@ scratch_free :: proc(cache:^Destruct_Cache) {
 
 // Frees the memory of the cache when the application ends: its meshes go with the assets.
 destruct_cache_free :: proc(cache:^Destruct_Cache) {
+    for _,p in cache.cuts {prepared_release(p)}
+    delete(cache.cuts)
     for &entry in cache.entries.values {entry_free(&entry)}
     core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.impacts)
     scratch_free(cache)
@@ -145,7 +151,9 @@ destruct_release :: proc(cache:^Destruct_Cache,assets:^host.Assets,job_system:^j
 // Releases what the cache derived, for a world that is freed.
 @(private)
 cache_reset :: proc(assets:^host.Assets,job_system:^jobs.Job_System,cache:^Destruct_Cache) {
-    for &entry in cache.entries.values {entry_release(assets,job_system,&entry)}
+    for &entry in cache.entries.values {entry_release(assets,&entry)}
+    for _,p in cache.cuts {prepared_release(p)}
+    clear(&cache.cuts)
     core.entity_map_clear(&cache.entries)
     cache.seen={}
 }
@@ -211,23 +219,20 @@ visuals_release :: proc(assets:^host.Assets,entry:^Entry) {
 }
 
 @(private)
-prepared_release :: proc(job_system:^jobs.Job_System,entry:^Entry) {
-    p:=entry.prepared
-    if p==nil {return}
-    jobs.wait(job_system,jobs.OWNER,&p.counter)
+prepared_release :: proc(p:^Prepared) {
+    host.content_cancel(&p.load)
+    host.assets_source_free(&p.file)
+    host.assets_source_free(&p.authored)
     geom.mesh_buffer_destroy(&p.source)
     delete(p.sites)
     geom.fracture_destroy(&p.fracture)
     delete(p.anchors);delete(p.connection_strength)
-    free(p)
-    entry.prepared=nil
+    free(p,p.allocator)
 }
 
-// Ends an entry: its geometry, its meshes and its cut. Taking it out of the cache is the caller's.
 @(private)
-entry_release :: proc(assets:^host.Assets,job_system:^jobs.Job_System,entry:^Entry) {
+entry_release :: proc(assets:^host.Assets,entry:^Entry) {
     visuals_release(assets,entry)
-    prepared_release(job_system,entry)
     entry_free(entry)
 }
 
@@ -243,68 +248,87 @@ entry_free :: proc(entry:^Entry) {
 // entity, each with the material the entity shows in it (render.slot_material),
 // and one more, the last, for the faces the fracture opens.
 @(private)
-slots_of :: proc(assets:^host.Assets,d:Destructible,static:render.Mesh_Renderer,given:render.Material_Slots) -> (slots,interior:u32,generated:[asset.MESH_MAX_SLOTS]base.Asset_Id) {
-    slots=1
-    found:^host.Assets_Mesh
-    if static.mesh!={} && assets!=nil {
-        if found=host.assets_mesh(assets,static.mesh);found!=nil && found.slot_count>0 {slots=found.slot_count}
-    }
-    for slot in 0..<int(slots) {generated[slot]=render.slot_material(static,given,found,slot)}
-    interior=min(slots,asset.MESH_MAX_SLOTS-1)
-    generated[interior]=d.interior!={}?d.interior:generated[0]
-    return
+slots_set :: proc(entry:^Entry,d:Destructible,static:render.Mesh_Renderer,given:render.Material_Slots) {
+    p:=entry.prepared
+    mesh:=host.Assets_Mesh{slot_count=p.slots.count,slot_materials=p.slots.materials}
+    for i in 0..<int(p.interior) {entry.generated[i]=render.slot_material(static,given,&mesh,i)}
+    entry.generated[p.interior]=d.interior!={}?d.interior:entry.generated[0]
+    entry.slots=p.interior+1
 }
 
-// Starts cutting the mesh of a destructible into pieces. The geometry is
-// read here; the cut runs as a job, which a thread of the application takes or
-// whoever waits for its counter runs. False when there is no geometry to cut.
+// A prepared cut can outlive its entity. Rewinding past removal can
+// request it again at the generation that first saw the result.
 @(private)
-prepare_start :: proc(assets:^host.Assets,job_system:^jobs.Job_System,entry:^Entry,d:Destructible,static:render.Mesh_Renderer,scale:[3]f32,interior:u32) -> bool {
-    p:=entry.prepared
-    if p==nil {
-        allocated,error:=new(Prepared)
-        if error!=nil {return false}
-        p=allocated
-        geom.mesh_buffer_init(&p.source)
-        p.sites=make([dynamic][3]f32)
-        geom.fracture_init(&p.fracture)
-        p.anchors=make([dynamic]bool)
-        p.connection_strength=make([dynamic]f32)
-        entry.prepared=p
-    } else {
-        // The job of what it was cut from before may still be writing.
-        jobs.wait(job_system,jobs.OWNER,&p.counter)
+prepare_start :: proc(c:^Ctx,entry:^Entry,key:Prepared_Key) -> (ok:bool) {
+    if p,known:=c.cache.cuts[key];known {entry.prepared=p;return true}
+    a:=runtime.heap_allocator()
+    p,err:=new(Prepared,a)
+    if err!=nil {return false}
+    p.key,p.allocator=key,a
+    defer if !ok {prepared_release(p)}
+    geom.mesh_buffer_init(&p.source,a)
+    geom.fracture_init(&p.fracture,a)
+    p.sites=make([dynamic][3]f32,a)
+    p.anchors=make([dynamic]bool,a)
+    p.connection_strength=make([dynamic]f32,a)
+    if key.mesh!={} && !host.assets_mesh_generated(c.assets,key.mesh) {
+        found:bool
+        p.file,found=host.assets_source(c.assets,key.mesh,a)
+        if !found {return false}
+    } else if key.fracture=={} && !host.assets_geometry(c.assets,key.mesh,key.shape,&p.source,true,&p.slots) {return false}
+    if key.fracture!={} {
+        found:bool
+        p.authored,found=host.assets_source(c.assets,key.fracture,a)
+        if !found {return false}
     }
-    p.key,p.error={},.None
-    clear(&p.anchors);clear(&p.connection_strength)
-    geom.mesh_buffer_clear(&p.source)
-    if d.fracture!={} {
-        if !prepare_authored(assets,p,d,static,scale,interior) {p.error=.Invalid_Mesh;return false}
-        return true
+    if _,err=map_insert(&c.cache.cuts,key,p);err!=nil {return false}
+    if !host.content_submit(c.app,&p.load,prepare_job,p) {
+        delete_key(&c.cache.cuts,key)
+        return false
     }
-    if !host.assets_geometry(assets,static.mesh,static.shape,&p.source,true) {p.error=.Invalid_Mesh;return false}
-    for &position in p.source.positions {position*=scale}
-    for &normal in p.source.normals {normal=linalg.normalize0(normal/scale)}
-    lo,hi:=geom.mesh_bounds(p.source.positions[:])
-    if resize(&p.sites,int(d.pieces))!=nil {p.error=.Invalid_Mesh;return false}
-    p.desc={pattern=geom.Site_Pattern(d.pattern),seed=d.seed,lo=lo,hi=hi,center=0.5*(lo+hi)}
-    p.interior=interior
-    p.key={pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,shape=static.shape,scale=scale,interior=interior}
-    jobs.run(job_system,jobs.OWNER,.Background,prepare_job,p,&p.counter)
-    // Without other threads nobody would cut them while the ticks go on.
-    if jobs.worker_count(job_system)==1 {jobs.wait(job_system,jobs.OWNER,&p.counter)}
+    entry.prepared=p
     return true
 }
 
 @(private)
 prepare_job :: proc(p:^Prepared,worker:int) {
+    context.allocator=p.allocator
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    defer host.assets_source_free(&p.file)
+    defer host.assets_source_free(&p.authored)
+    p.error=.Invalid_Mesh
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    if p.file.id!={} {
+        file:asset.Asset
+        if host.assets_source_open(&p.file,&file)!=.None {return}
+        defer asset.asset_close(&file)
+        view,error:=asset.mesh_view(&file,&types)
+        if error!=.None || !asset.mesh_check_indices(view) {return}
+        if p.key.fracture=={} {
+            if !host.geometry_of_view(view,&p.source,true,&p.slots) {return}
+        } else {
+            for slot,i in view.slots[:min(len(view.slots),len(p.slots.materials))] {
+                p.slots.materials[i]=slot.material
+                p.slots.count+=1
+            }
+        }
+    }
+    p.interior=clamp(p.slots.count,1,asset.MESH_MAX_SLOTS-1)
+    if p.key.fracture!={} {
+        if prepare_authored(p,&types) {p.error=.None}
+        return
+    }
+    for &position in p.source.positions {position*=p.key.scale}
+    for &normal in p.source.normals {normal=linalg.normalize0(normal/p.key.scale)}
+    lo,hi:=geom.mesh_bounds(p.source.positions[:])
+    if resize(&p.sites,int(p.key.pieces))!=nil {p.error=.Out_Of_Memory;return}
+    p.desc={pattern=geom.Site_Pattern(p.key.pattern),seed=p.key.seed,lo=lo,hi=hi,center=0.5*(lo+hi)}
     geom.sites_generate(p.sites[:],p.desc)
     p.error=geom.mesh_fracture(&p.fracture,geom.mesh_buffer_view(&p.source),p.sites[:],{interior_material=p.interior})
     geom.mesh_buffer_clear(&p.source)
 }
-
-@(private)
-prepared_pending :: proc(p:^Prepared) -> bool {return jobs.pending(&p.counter)}
 
 // The visual of a piece of a destructible, by its id, and its index; nil when it has none.
 @(private)

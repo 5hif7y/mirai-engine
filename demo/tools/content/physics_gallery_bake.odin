@@ -58,6 +58,7 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
     app:=host.App{allocator=context.allocator,assets=&assets}
     if !jobs.system_init(&app.jobs,{threads=0}) {o.w.failed=true;return}
     defer jobs.system_destroy(&app.jobs)
+    defer host.app_content_destroy(&app)
     world:Physics_Bake;core.entities_init(&world.entities);defer physics_bake_free(&world)
     tables:=[3]core.Table_Info{
         {name="Mesh_Renderer",type=render.Mesh_Renderer,info=type_info_of(render.Mesh_Renderer),offset=offset_of(Physics_Bake,meshes)},
@@ -115,7 +116,8 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
                 if destruct.remove(&requests,&world.groups,e) {break}
             }
         }
-        destruct.destruct_step(&physics,&geometry,&requests,&events,core.ref(&alone),app.assets,&app.jobs,{playing=true,dt=1.0/30,tick=u64(frame)},core.commands(&world,&info),
+        host.app_content_adopt(&app)
+        destruct.destruct_step(&physics,&geometry,&requests,&events,core.ref(&alone),&app,{playing=true,dt=1.0/30,tick=u64(frame)},core.commands(&world,&info),
             core.read(&world.configs),core.read(&world.meshes),core.read(&world.slots),core.read(&world.parents),&world.states,&world.groups,&world.elsewhere,&world.transforms,&world.ids,core.read(&world.colliders),core.read(&world.rigids),{},{},nil)
         physics_bake_settle(&world,nil,nil)
         if frame==15 || frame==30 {phys.apply_area(&bodies,volume.sphere(4),{position={0,2.5,0}},.6,impulse=true,per_mass=true)}

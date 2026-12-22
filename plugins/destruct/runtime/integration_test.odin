@@ -59,7 +59,7 @@ destruct_test_init :: proc(t:^testing.T,f:^Destruct_Test,folder:string,hulls:int
 
 @(private)
 destruct_test_destroy :: proc(f:^Destruct_Test) {
-    cache_destroy(f.app.assets,&f.app.jobs,&f.cache);jobs.system_destroy(&f.app.jobs)
+    cache_destroy(f.app.assets,&f.app.jobs,&f.cache);host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
 }
@@ -389,6 +389,8 @@ a_destructible_moves_as_its_rigid_body_says_and_a_new_one_makes_it_again :: proc
 rejected_authored_destruction_does_not_leave_root_or_fragment_proxies :: proc(t:^testing.T) {
     f:=new(Destruct_Test);defer free(f);if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-budget"),1)) {return};defer destruct_test_destroy(f)
     e:=destruct_test_entity(f,authored())
+    destruct_test_step(f)
+    testing.expect(t,core.at(&f.states,core.row_of(&f.states,e)).waiting)
     destruct_test_step(f)
     testing.expect(t,core.at(&f.states,core.row_of(&f.states,e)).failed)
     testing.expect_value(t,phys.body_of(core.ref(&f.physics),e),phys.Body_Handle(0))
@@ -1114,7 +1116,7 @@ destruct_physics_init :: proc(t:^testing.T,f:^Destruct_Physics_Test,folder:strin
 
 @(private="file")
 destruct_physics_destroy :: proc(f:^Destruct_Physics_Test) {
-    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);jobs.system_destroy(&f.physics_host.app.jobs)
+    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);host.app_content_destroy(&f.physics_host.app);jobs.system_destroy(&f.physics_host.app.jobs)
     phys.test_host_destroy(&f.physics_host)
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
@@ -1127,7 +1129,8 @@ destruct_physics_tick :: proc(f:^Destruct_Physics_Test) {
     phys.test_step(&f.physics,&f.physics_host,1.0/60)
     test_world_settle(&f.w)
     f.tick+=1
-    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.assets,&f.physics_host.app.jobs,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
+    host.app_content_adopt(&f.physics_host.app)
+    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.physics_host.app,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
         core.read(&f.configs),core.read(&f.statics),core.read(&f.slots),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
     test_world_settle(&f.w)
 }

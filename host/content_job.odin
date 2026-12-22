@@ -6,6 +6,7 @@ import "mirai:std/jobs"
 // The owning thread publishes it between frames and keeps its generation.
 Content_Job :: struct {
     adopted:u32,
+    replaces:bool, // invalidates snapshots of the file version it replaces
     counter:jobs.Counter,
     system:^jobs.Job_System,
     next:^Content_Job,
@@ -63,6 +64,7 @@ content_jobs_adopt :: proc(app:^App,c:^Content) {
             if job.ready!=nil {job.ready(app,job.data)}
             c.generations+=1
             job.adopted=c.generations
+            if job.replaces {c.reloaded=c.generations}
         }
         job=next
     }

@@ -109,7 +109,7 @@ resident_sync :: proc(resident:^Terrain_Resident,data:^Terrain_Data,assets:^host
     }
     link,shares,stats:=resident.link,resident.shares,resident.stats
     resident_pieces_free(resident)
-    resident^={loads=resident.loads,geometry=resident.geometry,cover_changed=true}
+    resident^={loads=resident.loads,writes=resident.writes,geometry=resident.geometry,cover_changed=true}
     resident.link,resident.shares,resident.stats=link,shares,stats
     resident.stats.meshes=0
     link.serial+=1

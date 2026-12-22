@@ -84,9 +84,7 @@ Terrain_Data :: struct {
     phase:^Terrain_Phase_Stats,
 }
 
-// A source read in a job (data_load_begin): its file, its coarse grid and
-// what its chunks and nodes reach, apart from the main thread, in memory of
-// its own. data_load_end puts it among the sources.
+// An immutable terrain source and its prepared coarse grid and bounds.
 Source_Load :: struct {
     id:base.Asset_Id,
     stamp:File_Stamp,
@@ -258,6 +256,7 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 @(storage,life="world_host",replay_driver)
 Terrain_Resident :: struct {
     loads:[dynamic]^Source_Load,
+    writes:[dynamic]Terrain_Write,
     geometry:map[base.Asset_Id]^Ground_Geometry,
     cover_changed:bool,
     called:u64, // the frame of its last call, plus one
@@ -477,10 +476,8 @@ terrain_file :: proc(a:^host.Assets,id:base.Asset_Id,allocator:=context.temp_all
 }
 
 // Reads the source of a terrain as the registry of the assets holds it: what
-// its memory holds until the file is written, or the file. paged leaves the pages of a
-// Heightfield or Volume on disk in the file, read when needed, and reads the
-// coarse data a world keeps; one only the memory of the registry holds is
-// read whole.
+// its memory holds until the file is written, or the file. A paged source keeps
+// its compressed blocks when Play copies it from the editor.
 terrain_read :: proc(s:^Source,a:^host.Assets,id:base.Asset_Id,allocator:=context.allocator,paged:=false) -> bool {
     if paged {
         record,found:=asset.registry_find(&a.registry,id)
@@ -488,7 +485,7 @@ terrain_read :: proc(s:^Source,a:^host.Assets,id:base.Asset_Id,allocator:=contex
         if _,held:=asset.registry_memory_find(&a.registry,record.path);!held {
             path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
             front:asset.Asset
-            if asset.asset_load_front(&front,path,a.allocator)!=.None {return false}
+            if asset.asset_load(&front,path,a.allocator)!=.None {return false}
             defer asset.asset_close(&front)
             loaded,ok:=source_read(s,&front,&a.types,allocator,path,coarse=true)
             return ok && loaded==id
@@ -634,7 +631,12 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
 @(private)
 data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id) -> ^Source_Load {
     stamp:=terrain_stamp(app.assets,id)
-    for load in resident.loads {if load.id==id && load.stamp==stamp {return load}}
+    replaced:=false
+    for load in resident.loads {
+        if load.id!=id {continue}
+        if load.stamp==stamp {return load}
+        replaced=true
+    }
     heap:=runtime.heap_allocator()
     load,allocation_error:=new(Source_Load,heap)
     if allocation_error!=nil {return nil}
@@ -647,6 +649,7 @@ data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_I
     if found && load.file.kind==TERRAIN_KIND {
         asset.types_init(&load.types,heap)
         host.content_submit(app,&load.ticket,source_load_job,load)
+        load.ticket.replaces=replaced
     }
     return load
 }
@@ -824,12 +827,15 @@ data_load :: proc(data:^Terrain_Data,a:^host.Assets,id:base.Asset_Id,problems:^c
 // Reads a source again; what fails keeps the one read before and is a
 // problem of the first of terrains that shows it. The jobs that read it ended.
 @(private)
-data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
+data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain,$A),load:^Source_Load=nil) -> bool {
     entry.stamp=terrain_stamp(a,entry.id)
     if !entry.stamp.found {return false}
     owner:=source_owner(terrains,entry.id)
     next:Source
-    if !terrain_read(&next,a,entry.id,a.allocator,paged=true) {source_destroy(&next);source_unread(problems,owner,a,entry.id);return false}
+    if load!=nil {
+        if !load.ok {source_unread(problems,owner,a,entry.id);return false}
+        if !data_source_copy(&next,&load.entry.source) {source_destroy(&next);source_memory(problems,owner,a,entry.id);return false}
+    } else if !terrain_read(&next,a,entry.id,a.allocator,paged=true) {source_destroy(&next);source_unread(problems,owner,a,entry.id);return false}
     shape_changed:=next.kind!=entry.source.kind || next.samples!=entry.source.samples || next.cell!=entry.source.cell || next.chunk_cells!=entry.source.chunk_cells
     // Comparing gives next only pages of the source it replaces: it fits as they did.
     if !data_fits(data,entry,source_cost(&next),problems,owner,a,entry.id) {source_destroy(&next);return false}
@@ -906,6 +912,8 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
     coverage_collect(resident,true)
     for load in resident.loads {data_load_free(load)}
     delete(resident.loads)
+    for write in resident.writes {delete(write.bytes,resident.writes.allocator)}
+    delete(resident.writes)
     if resident.link!=nil {
         resident.link.resident=nil
         link_let_go(resident.link)

@@ -1015,7 +1015,9 @@ source_adopt :: proc(app:^host.App,load:^Pcg_Load) {
 
 @(private)
 source_request :: proc(l:^Pcg_Library,app:^host.App,id:base.Asset_Id,stamp:Pcg_File_Stamp) -> ^Pcg_Data_Entry {
+    replaced:=false
     for load in l.loads {
+        if load.entry.id==id {replaced=true}
         if load.entry.id==id && load.entry.stamp==stamp {
             if !host.content_available(app,&load.ticket) {return nil}
             return &load.entry
@@ -1028,7 +1030,7 @@ source_request :: proc(l:^Pcg_Library,app:^host.App,id:base.Asset_Id,stamp:Pcg_F
     found:bool
     load.file,found=host.assets_source(app.assets,id,context.allocator)
     if found && load.file.kind==PCG_KIND {
-        if host.content_submit(app,&load.ticket,source_job,load,source_adopt) {return nil}
+        if host.content_submit(app,&load.ticket,source_job,load,source_adopt) {load.ticket.replaces=replaced;return nil}
     }
     return &load.entry
 }

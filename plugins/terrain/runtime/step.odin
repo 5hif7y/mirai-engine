@@ -3,6 +3,7 @@ package terrain
 import "base:runtime"
 import "core:math/linalg"
 import "core:slice"
+import "mirai:std/serial"
 import "core:time"
 import "mirai:asset"
 import "mirai:core"
@@ -298,6 +299,16 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         if entry==nil || len(source.chunks)!=len(entry.dirty) {continue}
         owner:=resident_owner_find(resident,source.owner,source.id)
         grouped:=entry.source.kind==.Heightfield && owner!=nil && len(owner.nodes)==len(source.chunks)
+        // A carve spanning Volume chunks changes both sides of their shared
+        // surface. Keep the previous cut until the edited pieces can swap together.
+        waiting:=false
+        if entry.source.kind==.Volume && owner!=nil && len(source.staged)>0 {
+            for i in owner.visit {
+                piece:=&source.chunks[i]
+                if !piece.visible || !piece.resident || !piece.shown || piece.edits==data_edits(entry,int(i)) {continue}
+                if !staged_fresh(entry,piece,int(i)) {waiting=true;break}
+            }
+        }
         for index in source.staged {
             i:=int(index)
             chunk:=&source.chunks[i]
@@ -307,6 +318,7 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
             }
             if !chunk.next.ready || chunk.group>start {continue}
             if !grouped {
+                if waiting && chunk.visible && chunk.edits!=data_edits(entry,i) {continue}
                 piece_show(resident,entry,&source,i)
                 continue
             }
@@ -401,6 +413,7 @@ piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^R
     if !chunk.shown || chunk.mesh!={} {resident.marks+=1}
     piece_release(resident,chunk)
     staged_release(resident,chunk)
+    chunk.edits=data_edits(entry,index)
     chunk.mesh,chunk.revision,chunk.built,chunk.shown,chunk.bare={},data_version(entry,index),chunk.wanted,true,false
     if source.node_paging==index+1 {source.node_paging=0;source.leave=true}
     append(&source.changed,u32(index))
@@ -463,6 +476,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         }
         if !chunk_take(c,data,resident,entry,source,slot,physics,problems,terrains) {return}
         vertices=len(slot.mesh.geometry.positions)
+        if source.node_paging==slot.index+1 {source.node_paging=0;source.leave=true}
         if show {piece_show(resident,entry,source,slot.index)}
     case .Page:
         // Read or not, what waits for its page looks again (pages_stamp).
@@ -750,7 +764,10 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 low,high:=node_pages_region(s,q,i)
                 if i<chunks {low,high,_=chunk_pages_region(s,i)}
                 if !volume_region_surface(s,low,high) && chunk.wanted.join==0 {
-                    piece_take_empty(resident,entry,source,i)
+                    if chunk.mesh!={} && chunk.visible && chunk.edits!=data_edits(entry,i) {
+                        chunk.next={revision=data_version(entry,i),built=chunk.wanted,ready=true}
+                        if !chunk.listed {chunk.listed=true;append(&source.staged,u32(i))}
+                    } else {piece_take_empty(resident,entry,source,i)}
                     break build
                 }
                 if !room {keep=true;waiting.slots+=1;break build}
@@ -1217,7 +1234,12 @@ terrain_update :: proc(
         for &entry in data.entries {
             if terrain_stamp(app.assets,entry.id)==entry.stamp {continue}
             work_wait(data,&entry.source)
-            if !time.playing {data_reload(data,&entry,app.assets,problems,terrains)}
+            load:^Source_Load
+            if time.playing {
+                load=data_load_begin(resident,app,entry.id)
+                if load==nil || !host.content_available(app,&load.ticket) {data.registry=~app.assets.registry.revision;continue}
+            }
+            data_reload(data,&entry,app.assets,problems,terrains,load)
         }
     }
     named:=make([dynamic]base.Asset_Id,context.temp_allocator)
@@ -1362,7 +1384,6 @@ terrain_update :: proc(
         }
     }
     for &request in core.take(&requests.saves) {
-        if time.resimulating {continue}
         entry:=request_source(data,terrains,request.owner,"a save",problems,app.assets) or_continue
         work_wait(data,&entry.source)
         path:=base.text_get(request.path[:])
@@ -1371,6 +1392,16 @@ terrain_update :: proc(
         name:[base.ASSET_ID_TEXT]u8
         if path=="" {
             core.report(problems,request.owner,"terrain.save_path","terrain source %s was not saved: it has no file in the assets and the request named none; pass the path to write",host.assets_name(app.assets,entry.id,&name))
+        } else if time.playing {
+            bytes,error:=source_bytes(&entry.source,entry.id,&app.assets.types,app.allocator)
+            if error!=.None {source_memory(problems,request.owner,app.assets,entry.id);continue}
+            if path==own {entry.source.origin=asset.blob_hash(bytes)}
+            if time.resimulating {delete(bytes,app.allocator);continue}
+            if resident.writes==nil {resident.writes=make([dynamic]Terrain_Write,app.allocator)}
+            if append(&resident.writes,Terrain_Write{request,entry.id,bytes})!=1 {
+                delete(bytes,app.allocator)
+                source_memory(problems,request.owner,app.assets,entry.id)
+            }
         } else if error:=source_save(&entry.source,path,entry.id,&app.assets.types,path==own);error!=.None {
             core.report(problems,request.owner,"terrain.save","terrain source %s was not saved to %s: %v; %s",host.assets_name(app.assets,entry.id,&name),path,error,error==.Invalid?"a value of the source is not finite or is out of range: edit it again before saving":"check that the folder exists and the file can be written")
         } else {
@@ -1473,4 +1504,21 @@ schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Res
         if took {data.phase.rounds+=1}
         if !took || round>QUAD_DEPTH_MAX {break}
     }
+}
+
+// Serialize at the requesting tick. Only the original run writes those bytes.
+Terrain_Write :: struct {request:Save_Request,id:base.Asset_Id,bytes:[]u8}
+
+@(step="frame",loops="game")
+terrain_flush :: proc(resident:^Terrain_Resident,assets:^host.Assets,problems:^core.Problems) {
+    if resident==nil || assets==nil {return}
+    for &write in resident.writes {
+        path:=base.text_get(write.request.path[:])
+        if path=="" {path,_=terrain_file(assets,write.id)}
+        if _,error:=serial.file_write_changed(path,write.bytes);error!=.None {
+            core.report(problems,write.request.owner,"terrain.save","could not write terrain to %s: %v",path,error)
+        }
+        delete(write.bytes,resident.writes.allocator)
+    }
+    clear(&resident.writes)
 }

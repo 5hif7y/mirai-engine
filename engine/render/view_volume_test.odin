@@ -12,8 +12,7 @@ import "mirai:render/abi"
 import "mirai:std/base"
 
 // The level exposes a stop under the meter; a tunnel replaces it inside its
-// box and fades over its border, its effects with their fade; a camera with its
-// own Exposure keeps it.
+// box and fades over its border, its effects with their fade.
 @(test)
 a_view_takes_the_look_of_the_volume_it_is_in :: proc(t:^testing.T) {
     w:Render_World
@@ -33,7 +32,7 @@ a_view_takes_the_look_of_the_volume_it_is_in :: proc(t:^testing.T) {
     core.add(&w.worlds,b,core.World_Transform{transform={rotation=1,scale=1}})
     test_world_settle(&w)
     at :: proc(w:^Render_World,x:f32) -> View_Volume {
-        return view_volume_at(core.read(&w.view_volumes),{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)},{x,0,0})
+        return view_volume_at(core.read(&w.view_volumes),{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)},core.read(&w.cameras),core.NONE,{x,0,0})
     }
     outside:=at(&w,10)
     testing.expect_value(t,outside.exposure.compensation,f32(-1))
@@ -46,12 +45,49 @@ a_view_takes_the_look_of_the_volume_it_is_in :: proc(t:^testing.T) {
     testing.expect_value(t,border.exposure.compensation,f32(0.5))
     testing.expect(t,border.layers[0].enabled)
     view:=core.View{position={0,0,0}}
-    view.exposure={mode=.Manual,ev100=12,own=true}
-    view_volume_expose(&view,core.read(&w.view_volumes),{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)})
-    testing.expect_value(t,view.exposure.ev100,f32(12))
-    view.exposure={}
-    view_volume_expose(&view,core.read(&w.view_volumes),{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)})
-    testing.expect(t,view.exposure.own && view.exposure.compensation==2 && view.exposure.tint==[3]f32{1,0,0},"without its own, that of where it is")
+    view_volume_expose(&view,core.read(&w.view_volumes),{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)},core.read(&w.cameras))
+    testing.expect(t,view.exposure.own && view.exposure.compensation==2 && view.exposure.tint==[3]f32{1,0,0})
+}
+
+// The View_Volume of the entity of a camera without a Volume rules in the
+// views through that camera alone, over every volume of its priority, and
+// under one of more; with Add, on top of where the view is. A camera turned
+// off does not give it to the world. With a Volume it is one of the world.
+@(test)
+the_look_of_a_camera_rules_only_what_is_seen_through_it :: proc(t:^testing.T) {
+    Case :: struct {name:string,mode:volume.Zone_Mode,priority:i32,shape:Maybe(volume.Volume),off:bool,through,other:f32}
+    for c in ([]Case{
+        {name="its own",through=3,other=1},
+        {name="added to the room",mode=.Add,through=4,other=1},
+        {name="under a room of more priority",priority=-1,through=1,other=1},
+        {name="of a camera turned off",off=true,through=3,other=1},
+        {name="with an unbounded Volume",shape=volume.world(),through=1,other=1},
+        {name="with a small Volume",shape=volume.sphere(1),through=3,other=3},
+    }) {
+        w:Render_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        place:=core.World_Transform{transform={rotation=1,scale=1}}
+        room,camera,other:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+        for e in ([]core.Entity{room,camera,other}) {core.add(&w.worlds,e,place)}
+        for e in ([]core.Entity{camera,other}) {core.add(&w.cameras,e,CAMERA_DEFAULT)}
+        look:=VIEW_VOLUME_DEFAULT
+        look.zone.blend=0
+        look.exposure.compensation=1
+        core.add(&w.view_volumes,room,look)
+        core.add(&w.volumes,room,volume.box({4,4,4}))
+        look.exposure.compensation=3
+        look.zone.mode,look.zone.priority=c.mode,c.priority
+        core.add(&w.view_volumes,camera,look)
+        if shape,has:=c.shape.?;has {core.add(&w.volumes,camera,shape)}
+        test_world_settle(&w)
+        if c.off {core.disable(&w.cameras,camera)}
+        at:=volume.Where{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)}
+        for eye,i in ([]core.Entity{camera,other,core.NONE}) {
+            seen:=view_volume_at(core.read(&w.view_volumes),at,core.read(&w.cameras),eye,{})
+            testing.expectf(t,seen.exposure.compensation==(i==0?c.through:c.other),"%s, eye %d: %v",c.name,i,seen.exposure.compensation)
+        }
+    }
 }
 
 // A local view gives the renderer the effects of where it is once, and again

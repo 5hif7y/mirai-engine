@@ -986,7 +986,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     cache:=project.path(root,".mirai/gen/world_schema.bin")
     testing.expect(t,!os.exists(cache))
     one,two:=project.path(root,"one.json"),project.path(root,"two.json")
-    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"Exposure":{}}}]}`)==nil)
+    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"View_Volume":{}}}]}`)==nil)
     testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[2,4,8]}]}`)==nil)
     scene:="arena/main.scene"
     {
@@ -1022,9 +1022,9 @@ unresolved_default :: proc() -> Unresolved {return {42}}
         v,has:=asset.scene_get(&saved,id,"Interactable",escene.Interactable)
         found=has && v==escene.INTERACTABLE_DEFAULT && v.enabled
         camera,view:=asset.scene_get(&saved,id,"Camera",erender.Camera)
-        exposure,light:=asset.scene_get(&saved,id,"Exposure",erender.Exposure)
+        look,seen:=asset.scene_get(&saved,id,"View_Volume",erender.View_Volume)
         testing.expect(t,view && camera==erender.CAMERA_DEFAULT)
-        testing.expect(t,light && exposure==erender.EXPOSURE_DEFAULT)
+        testing.expect(t,seen && look==erender.VIEW_VOLUME_DEFAULT)
     }
     testing.expect(t,found,"the saved Interactable has the runtime default")
     testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","components":{"Unresolved":{}}}]}`)==nil)
@@ -1095,7 +1095,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     if !testing.expect_value(t,problem,serial.Schema_Error.None) {return}
     defaults:=0
     for e in entries {
-        if e.library=="render" && (e.name=="Camera" || e.name=="Exposure") ||
+        if e.library=="render" && (e.name=="Camera" || e.name=="View_Volume") ||
            e.library=="scene" && e.name=="Interactable" {
             testing.expectf(t,!e.default_unavailable && len(decoded.types[e.type].default)>0,"%s",e.name)
             defaults+=1
@@ -1118,8 +1118,8 @@ portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) 
     schema:serial.Schema
     serial.schema_init(&schema)
     entries:=make([dynamic]core.World_Schema_Entry)
-    names:=[]string{"Camera","Exposure","Hidden"}
-    ids:=[]typeid{erender.Camera,erender.Exposure,erender.Hidden}
+    names:=[]string{"Camera","Material_Values","Hidden"}
+    ids:=[]typeid{erender.Camera,erender.Material_Values,erender.Hidden}
     for id,i in ids {
         index,ok:=serial.schema_add_type_info(&schema,type_info_of(id))
         if !testing.expect(t,ok) {return}

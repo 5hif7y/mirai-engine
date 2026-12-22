@@ -305,7 +305,7 @@ bench_snapshot :: proc(t:^testing.T) {
 @(test)
 bench_spectrum :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}
-    s:=Fluid_Spectrum{kind=.Phillips,wind={11,4},amplitude=1.6e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,seed=7}
+    s:=Fluid_Spectrum{wind={11,4},amplitude=1,fetch=5e4,peak_enhancement=3.3,cutoff=0.02,repeat=200,choppiness=0.8,seed=7}
     best :: proc(start:time.Tick,best:^f64,count:int) {
         ms:=time.duration_milliseconds(time.tick_since(start))/f64(count)
         if best^==0 || ms<best^ {best^=ms}
@@ -351,7 +351,7 @@ bench_spectrum :: proc(t:^testing.T) {
 @(test)
 bench_spectrum_fidelity :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}
-    s:=Fluid_Spectrum{kind=.Phillips,wind={11,4},amplitude=1.6e-8,align=2,cutoff=0.02,repeat=200,choppiness=0,seed=7}
+    s:=Fluid_Spectrum{wind={11,4},amplitude=1,fetch=5e4,peak_enhancement=3.3,cutoff=0.02,repeat=200,choppiness=0,seed=7}
     s.sigma=spectrum_measure(&s)
     Mode :: struct {k:[2]f64,h0,hm:complex128,q:f32,cpu:int} // cpu: largest |n|,|m| on its cascade
     modes:[dynamic]Mode

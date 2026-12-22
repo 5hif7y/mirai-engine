@@ -53,7 +53,7 @@ scene_tables :: proc(p:^Project,data:[]u8) -> (sources:u64,problem:serial.Schema
         for id in ([]typeid{core.Transform,core.Name,core.Id,core.Parent,core.Disabled,
                             erender.Hidden,escene.Prefab_Instance,escene.Prefab_Member,
                             escene.Section_Member,erender.Material_Values,erender.Camera,
-                            erender.Exposure,erender.Draw_Offset}) {
+                            erender.Draw_Offset}) {
             named:=type_info_of(id).variant.(^runtime.Type_Info_Named)
             if named.pkg==e.library && named.name==e.name {tables[n].type=id;break}
         }

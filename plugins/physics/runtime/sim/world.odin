@@ -70,7 +70,6 @@ World :: struct {
     spreads:[SPECTRUM_SPREADS]Spectrum_Spread, // the spreads measured last (fluid_put), by the key of their modes: derived
     spread_next:u32,
     fluid_ripples:[]Ripple_Grid, // of each fluid slot, the grid of the waves its bodies make (fluid_ripples.odin); nil until ripples_room
-    ripple_kernels:[]Ripple_Kernel, // of each fluid slot, derived from the depth of its grid, outside snapshots
     ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with the grids in a world that steps
     ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact), made with them
     ripple_scratch:^Ripple_Scratch, // what a step of a grid works in, made with them

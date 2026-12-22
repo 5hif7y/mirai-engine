@@ -420,7 +420,7 @@ Text_Error :: struct {
     offset:int,   // into the text
     names:string, // Unknown_Field, Unknown_Member: the names the struct, enum or bit set has, as `a, b, c`; a view of Text_Reader.names
     whole:bool,   // names is the whole of what is wrong
-    path:[TEXT_PATH_BYTES]u8, // where in the value, from the outermost (text_error_within): `exposure.adaptation_mode`, `parts[1].shape`
+    path:[TEXT_PATH_BYTES]u8, // where in the value, from the outermost (text_error_within): `exposure.compensation`, `parts[1].shape`
     path_length:int,
 }
 

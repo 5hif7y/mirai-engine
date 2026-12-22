@@ -6,10 +6,7 @@
 // light it meters (exposure_metered), is made middle gray (a light meter of
 // K = 12.5 gives EV100 = log2(L * 100 / K)) and kept to the range of the camera. The view comes to it exponentially, as in
 // Unity and Godot: whatever the change, 95 % of the way in params.adaptation
-// seconds when the light falls and in EXPOSURE_UP of that when it grows. At
-// params.speed, as in Bevy: params.adaptation seconds for each EV
-// it darkens, EXPOSURE_SPEED_UP times as fast when the light grows, and within
-// EXPOSURE_TRANSITION EV of it exponentially, at the rate it had there. The
+// seconds when the light falls and in EXPOSURE_UP of that when it grows. The
 // first frame of a view that meters something, and the first after a
 // discontinuity (a camera cut, another world: params.generation), take it at
 // once: a view adapts only from what it metered. Until then it is exposed for
@@ -30,22 +27,17 @@
 #define EXPOSURE_UP 0.5
 // Time constants in params.adaptation: exp(-3) leaves 5 % of a change.
 #define EXPOSURE_SETTLE 3.0
-// At params.speed: how many times faster the view adapts to more light than
-// to less, and the EV from the target where its approach turns exponential.
-#define EXPOSURE_SPEED_UP 3.0
-#define EXPOSURE_TRANSITION 1.5
 
 struct Params_Block {
     uint manual;
     float ev100;        // manual
     float compensation; // EV added
-    float adaptation;   // seconds to come 95 % of the way to less light, or at speed for each EV of it; 0: at once
+    float adaptation;   // seconds to come 95 % of the way to less light; 0: at once
     float2 range;       // EV100 the meter keeps to
     float dt;
     float light_scale;  // render units per nit
     uint generation;    // of the discontinuities of the view
-    uint speed;         // render.Exposure_Adaptation.Speed
-    uint pad0, pad1;
+    uint pad0, pad1, pad2;
     float4 sky_through; // rgb: what of the light of the open sky and sun reaches the eye through the medium it is in (render.frame_eye_medium)
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -116,11 +108,6 @@ bool exposure_metered(out float metered) {
 // From `current` toward `target`, EV100, over dt seconds.
 float exposure_adapt(float current, float target, float dt) {
     float apart = target - current;
-    if (params.speed != 0u) {
-        float speed = (apart > 0.0 ? EXPOSURE_SPEED_UP : 1.0) / params.adaptation;
-        if (abs(apart) > EXPOSURE_TRANSITION) return current + sign(apart) * min(speed * dt, abs(apart));
-        return target - apart * exp(-dt * speed / EXPOSURE_TRANSITION);
-    }
     float time = params.adaptation * (apart > 0.0 ? EXPOSURE_UP : 1.0);
     return target - apart * exp(-EXPOSURE_SETTLE * dt / time);
 }

@@ -569,17 +569,16 @@ a_bend_collides_with_the_mesh_of_its_entity_bent_through_one_child_that_draws_no
     world_step(&w)
     testing.expect(t,mesh_of(&w,child)!=first && !host.assets_mesh_generated(&a.assets,first))
 
-    // A Collider that reads the mesh unbent says so, and the child goes with what it collided with.
+    // Another kind of Collider collides on its own, and the child goes with what it collided with.
     latest:=mesh_of(&w,child)
     core.edit(&w.colliders,e).kind=.Mesh
     world_step(&w)
     _,count=parts_of(&w,e)
-    testing.expect(t,w.problems.count==1 && count==0 && !host.assets_mesh_generated(&a.assets,latest))
+    testing.expect(t,w.problems.count==0 && count==0 && !host.assets_mesh_generated(&a.assets,latest))
 
     // A mirror is refused: the shared mesh would be drawn inside out.
     core.edit(&w.colliders,e).kind=.External
-    core.edit(&w.bends,e).end_scale={-1,1}
-    w.problems.count=0
+    core.edit(&w.bends,e).scale={-1,1}
     world_step(&w)
     _,count=parts_of(&w,e)
     testing.expect(t,w.problems.count==1 && count==0)

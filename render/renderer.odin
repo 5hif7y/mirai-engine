@@ -180,12 +180,6 @@ Exposure_Mode :: enum u8 {
 	Manual, // ev100
 }
 
-// How Auto comes to the exposure it meters (exposure_adapt.comp).
-Exposure_Adaptation :: enum u8 {
-	Time,  // exponentially: 95 % of any change in adaptation seconds when the light falls, half of that when it grows
-	Speed, // adaptation seconds for each EV the light falls, a third of that for each it grows, and exponentially within 1.5 EV (Bevy)
-}
-
 // How a camera turns the luminance it sees into the scene-linear values of the
 // display transform. At an exposure value EV100, a luminance of
 // 2^EV100 * K / 100 nits (what a light meter of K = 12.5 calls average) gives
@@ -195,8 +189,7 @@ Exposure :: struct {
 	ev100:           f32,    // Manual: the exposure value at ISO 100 (ev100_of)
 	compensation:    f32,    // EV added to what the camera gives: +1 doubles the light of the image
 	range:           [2]f32, // Auto: the lowest and highest EV100 it takes; {0, 0}: AUTO_EXPOSURE_RANGE
-	adaptation:      f32,    // Auto: seconds, as adaptation_mode takes them; 0: at once
-	adaptation_mode: Exposure_Adaptation,
+	adaptation:      f32,    // Auto: seconds to come 95 % of the way to less light, half of that to more; 0: at once
 	own:             bool,   // the camera has an exposure of its own, which replaces that of the scene (scene_set_exposure)
 	tint:            [3]f32, // multiplies the image before the display; zero: none
 }

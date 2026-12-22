@@ -1,65 +1,41 @@
 # Write a game
 
-How a game is written is in [the docs games read](../../../../docs/game/core.md), with a whole
-third-person game in [third-person](../../../../docs/game/third-person.md); this page keeps what
-an engine developer needs besides. A game is an Odin package with components, storages and
-functions; the [generator](../../mirai-core/references/generator.md) reads the attributes and
-writes the world.
-Live examples: [`templates/empty/game`](../../../../templates/empty/game/game.odin) (one component
-and one function), [`templates/game/game`](../../../../templates/game/game/game.odin) (playable) and
+How to write one is in [the docs games read](../../../../docs/game/core.md), with a whole
+third-person game in [third-person](../../../../docs/game/third-person.md). Live examples:
+[`templates/empty/game`](../../../../templates/empty/game/game.odin),
+[`templates/game/game`](../../../../templates/game/game/game.odin) and
 [`demo/game`](../../../../demo/game).
 
 ## Requests and events
 
-Libraries talk to each other through queues in storages
-([core](../../mirai-core/references/core.md#queues-and-references)). Each request goes to the queue
-of its owner and is taken by the function in parentheses:
+A library owns its data and takes requests in a queue
+([queues](../../mirai-core/references/core.md#queues-and-references)):
 
-- **Move a body**: `phys.set_velocity(&requests, e, v)`, `apply_impulse`, `move_kinematic` in
-  `^phys.Body_Requests` (`physics_step`); teleport it with `core.place(placer, ...)` in
-  `^core.Places` (`physics_places`).
-- **Layered moves and mode of a character** (dash, wind; swimming): `locomotion.add_move`,
-  `remove_moves`, `set_mode`, `claim_mode` (a custom mode, every tick it drives) in
-  `^locomotion.Locomotion_Requests` (`locomotion_step`). Throw, knock back or bounce a character
-  with a locomotion with one `locomotion.launch(&r, e, v, mix)`, never `set_mode` + `add_move` +
-  `phys.set_velocity`.
-- **Damage or cut**: `destruct.damage(&r, e, point, radius, impulse)`, `slice` in
-  `^destruct.Destruct_Requests` (`destruct_step`).
-- **Drive a body, block actions**: `inp.drive`, `release`, `focus`,
-  `input_block` in `^inp.Seat_Requests` (`input_drive`).
-- **Change camera**: `camera.camera_override` in `^camera.Camera_Requests` (`camera_select`).
-- **Change the mode of a camera**: `camera.camera_mode` in `^camera.Camera_Changes`
-  (`camera_follow`), with a preset or a `Camera_Setup` and a transition.
-- **Make a body appear**: `spawn.spawn`, `respawn` in `^spawn.Spawn_Requests`
-  (`spawn_step`, plugin `spawn`).
-- **Play a clip or a cinematic**: `anim.animation_command` in `^anim.Animation_Requests`
-  (`animation_sample`, plugin `animation`).
-- **Change scene**: `scene.request(&r, id)`, `request_path` or `request_restart` in
-  `^scene.Scene_Requests` (`scene_requests`); the result arrives in `scene.Scene_Results`.
-- **Instantiate a prefab**: `scene.spawn(spawner, path_or_id, at)`, which gives the root.
-- **Save or load**: `save.request_save(&r, "slot")`, `request_load`, `request_delete` in
-  `^save.Save_Requests` (`saves_serve`).
-- **Send a network message**: `multiplayer.send(&outbox, value)` with a struct
-  `@(net_message)` in `^multiplayer.Net_Outbox` (`net_tick_tail`); it does not queue while a
-  rollback replays the tick.
+| To | Ask | In |
+| --- | --- | --- |
+| Push or move a body | `phys.set_velocity`, `apply_impulse`, `move_kinematic` | `^phys.Body_Requests` |
+| Teleport anything | `core.place` | `core.Placer` |
+| Dash, wind, change of mode | `locomotion.add_move`, `set_mode`, `claim_mode` (every tick it drives) | `^locomotion.Locomotion_Requests` |
+| Throw or knock back a character | one `locomotion.launch`, never a mode plus a move plus a velocity | `^locomotion.Locomotion_Requests` |
+| Break or cut | `destruct.damage`, `slice` | `^destruct.Destruct_Requests` |
+| Drive, release, block actions | `inp.drive`, `release`, `focus`, `input_block` | `^inp.Seat_Requests` |
+| Change the camera, or its mode | `cam.camera_override`; `cam.camera_mode` | `^cam.Camera_Requests`; `^cam.Camera_Changes` |
+| Make a body appear | `spawn.spawn`, `respawn` | `^spawn.Spawn_Requests` |
+| Make a prefab | `scene.spawn`, which gives the root | `scene.Spawner` |
+| Play a clip or cinematic | `anim.animation_command` | `^anim.Animation_Requests` |
+| Change scene | `scene.request`, `request_path`, `request_restart` | `^scene.Scene_Requests` |
+| Save or load | `save.request_save`, `request_load` | `^save.Save_Requests` |
+| Send a message | `multiplayer.send` with a `@(net_message)` | `^multiplayer.Net_Outbox` |
 
-Events the libraries emit: `phys.Physics_Events` (`contact_begin`, `overlap_begin`, `sleep`,
-`joint_break`...), `destruct.Destruct_Events`, `gui.UI_Events`, `anim.Animation_Events`,
-`save.Save_Results`, `scene.Scene_Results`, `multiplayer.Net_Connections`: `core.Events` that a
-function receiving them with `core.Ref(...)` reads once each, in `fixed` or `frame` alike
-([queues](../../mirai-core/references/core.md#queues-and-references)); in the stage of the emitting
-function or a later one the reader runs after it and gets them in the same tick
-([order](../../mirai-core/references/generator.md#order)): those of physics, destruction and
-animation in the `react` stage. A `@(net_message)` arrives in its `core.Inbox(T)`, filled at the
-start of each tick.
-
-Scenes, prefabs and input: [scene](libraries.md#scene) and [input](libraries.md#input); a player's
-actions are read from the seat that drives the body, with its blocks ([control](control.md)).
+Events (`phys.Physics_Events`, `destruct.Destruct_Events`, `gui.UI_Events`, `anim.Animation_Events`,
+`save.Save_Results`, `scene.Scene_Results`, `multiplayer.Net_Connections`) arrive through
+`core.Ref(...)`, once to each step. To get them in the tick they happen, the step runs in their
+stage or later: `react` for physics, destruction and animation
+([order](../../mirai-core/references/generator.md#order)). A message arrives in its `core.Inbox(T)`.
 
 ## Game code style rules
 
-- One file per topic.
-- Gameplay constants with a name (`WALK_SPEED`); units in the name or in the tag (`unit=m`).
-- Only `core`, `host`, `engine/*`, the `runtime` parts of the active plugins
-  (`plugins:physics/runtime`, `plugins:multiplayer/runtime`...), `ui`, `audio`, `asset`,
-  `platform` (for the mouse) and `std/*` are imported.
+- One file per topic. Constants of gameplay have a name, with the unit in it or in the tag
+  (`unit=m`).
+- Import only `core`, `host`, `engine/*`, the `runtime` parts of active plugins, `ui`, `audio`,
+  `asset`, `platform` (for the mouse) and `std/*`.

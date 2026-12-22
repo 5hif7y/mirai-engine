@@ -263,8 +263,7 @@ a_ledge_jump_is_a_game_query_that_uses_an_ability_with_a_layered_boost :: proc(t
         defer movement_destroy(f)
         movement_box(f,{5,0.5,15},{0,-0.5,0})            // its top at 0, its edge at z -15
         movement_box(f,{20,0.5,40},{0,-c.drop-0.5,-30}) // the ground under it
-        core.edit(&f.walks,f.e).sprint_speed=7
-        core.edit(&f.walks,f.e).sprint_default=true
+        core.edit(&f.walks,f.e).max_speed=7
         movement_tick(f,{},20)
         ledge:=&f.sheets[LEDGE_JUMP]
         ready_at:=f32(0)

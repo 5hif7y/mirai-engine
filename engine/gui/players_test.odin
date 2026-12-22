@@ -33,7 +33,6 @@ Players_Test_World :: struct {
     seats:core.Table(inp.Seat),
     moves:core.Table(inp.Move_Input),
     cameras:core.Table(render.Camera),
-    exposures:core.Table(render.Exposure),
     view_volumes:core.Table(render.View_Volume),
     volumes:core.Table(volume.Volume),
     huds:core.Table(Player_Test_Hud),
@@ -72,7 +71,7 @@ players_frame :: proc(f:^Players_Fixture) {
         settings=UI_SETTINGS_DEFAULT,preferences=UI_PREFERENCES_DEFAULT,
         seat_state=core.ref(&f.state),seats=core.read(&w.seats),moves=core.read(&w.moves),
         bindings=core.ref(&f.bindings),actions=core.ref(&f.actions),cameras=core.read(&w.cameras),
-        exposures=core.read(&w.exposures),view_volumes=core.read(&w.view_volumes),
+        view_volumes=core.read(&w.view_volumes),
         requests=&f.requests,effects=&f.effects,sounds=&f.sounds,gui=&f.gui,app=&f.app,
         problems=&f.problems,
     },false)

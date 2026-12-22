@@ -84,9 +84,9 @@ boat_seats :: proc(
     seat_state:core.Ref(inp.Seats),seats:^core.Table(inp.Seat,.Read),
     actions:inp.Input_Of(Action),requests:^inp.Seat_Requests,
 ) {
-    for row in 0..<core.count(seats) {
-        seat:=core.entity_at(seats,row)
-        riding,_:=inp.mount_of_driven(mounts,core.at(seats,row).body)
+    it:=core.rows(seats)
+    for seat,row in core.each(&it) {
+        riding,_:=inp.mount_of_driven(mounts,row.body)
         if riding!=core.NONE && inp.seat_pressed(actions,seat,.Use) {inp.dismount(requests,seat)}
     }
     for event in used.items {

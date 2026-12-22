@@ -8,6 +8,7 @@ what happens in it is another component:
 | --- | --- |
 | A road, a path, a trail | `Spline` with the `material` of its surface (plugin `shapes` draws it) |
 | A river, a stream | `Spline` and a `Fluid` (plugin `physics`); `water` draws it |
+| A rail, a fence, a pipe, a chain | `Spline` and a [`Spline_Mesh`](#a-mesh-along-a-curve) (plugin `shapes`) |
 | A route that nothing draws (a patrol) | `Spline` alone, named by the `Patrol` of who walks it ([ai](../ai.md)) |
 
 ```sh
@@ -48,29 +49,31 @@ $P scene.write '{"entities":[
 
 ## A mesh along a curve
 
-A rail, a chain, a pipe or a rope is a mesh bent along a curve: a `Bend` (plugin `shapes`) on an
-entity with the `Mesh_Renderer` of the straight mesh. Its curve goes from `start` to `end`, in
-the frame of the entity, leaving and reaching them along their tangents (the longer, the further
-it keeps their direction); `forward` is the axis of the mesh that runs along it and `mesh_up` the
-one that goes along `up`. Roll, scale and offset change from their start to their end values. A
-long rail is several entities, the end and end tangent of each the start of the next.
+A rail, a fence, a chain, a pipe or a rope is a `Spline_Mesh` (plugin `shapes`) on an entity with
+a `Spline` and the `Mesh_Renderer` of the straight mesh. The mesh repeats from the first point to
+the last as often as fits, stretched a little to end where the curve does, and each copy bends to
+follow it. `forward` is the axis of the mesh that runs along the curve, `mesh_up` the one that goes
+up and `scale` its size. The `roll` of each point (radians) turns the mesh around the curve there.
 
 ```sh
 $P scene.write '{"entities":[{"name":"Rail","components":{
-  "Mesh_Renderer":{"mesh":"props/rail/Rail.mesh"},
-  "Bend":{"end":[4,0,-4],"start_tangent":[0,0,-6.6],"end_tangent":[6.6,0,0]},
+  "Mesh_Renderer":{"mesh":"props/rail/Rail.mesh"},"Spline_Mesh":{},
+  "Spline":{"count":3,"points":[{"position":[0,1,0],"width":1},
+    {"position":[0,2,-8],"width":1,"roll":0.3},{"position":[6,2,-14],"width":1}]},
   "Collider":{"kind":"External"}}}]}'
 ```
 
-- What collides is bent too when its `Collider` is `External`; another kind that reads the mesh
-  would collide with it straight, and says so in the problem `shapes.bend_collider`.
+- It follows the curve in the air: it does not lie on the ground as a road does.
+- The bent mesh collides when the `Collider` is `External`; another kind that reads the mesh would
+  collide with it straight, and says so in the problem `shapes.bend_collider`.
+- A mesh needs edges along its length to bend: one long box stays straight.
 
 ## Pitfalls that fail silently
 
 - A spline of one point, or a point without width: no road is drawn, the problem
   `shapes.invalid`; no river is made, the problem `physics.fluid_path`.
-- A spline without a material and without a `Fluid` draws nothing: it is a route for code.
-- A spline or a `Bend` on an entity that also has a `Shape` is not drawn: the problem
+- A spline without a material, a `Fluid` or a `Spline_Mesh` draws nothing: it is a route for code.
+- A spline with a material on an entity that also has a `Shape` is not drawn: the problem
   `shapes.both`.
 - A spline with its entity far under or over the terrain still lies on it: the entity places
   only where it is seen from above.

@@ -1,5 +1,5 @@
 {
-  "name": "hair_strands",
+  "name": "hair_fiber",
   "version": "0.1.0",
   "dependencies": [],
   "parts": ["Runtime", "Shaders"]

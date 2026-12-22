@@ -311,7 +311,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     if !testing.expect(t,os.write_entire_file(project.path(folder,"project.mirai"),`{
   "name": "Audit",
   "version": "0.1.0",
-  "plugins": ["abilities","animation","behavior","cinematics","cloth","decals","deform","destruct","echo","fog","foliage","fsr","hair_strands","imprint","inventory","lens","locomotion","modular","monitors","multiplayer","navigation","paint","pcg","physics","physics_cache","playtest","portals","previews","prompts_kenney","ragdoll","shapes","spawn","streaming","t3","terrain","tracy","ui_controls","ui_inspector","vehicles","vfx","water"]
+  "plugins": ["abilities","animation","behavior","cinematics","cloth","decals","deform","destruct","echo","fog","foliage","fsr","hair_fiber","imprint","inventory","lens","locomotion","modular","monitors","multiplayer","navigation","paint","pcg","physics","physics_cache","playtest","portals","previews","prompts_kenney","ragdoll","shapes","spawn","streaming","t3","terrain","tracy","ui_controls","ui_inspector","vehicles","vfx","water"]
 }`)==nil) {return}
     p,problem:=project.open(folder,root)
     if !testing.expectf(t,problem.code==.None,"%v",problem) {return}
@@ -333,7 +333,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         {"terrain","Terrain_Dust",`"channel": "dust"`},
         {"terrain","Terrain_Debris",`"pieces_per_tick": 8`},
         {"pcg_shapes","Pcg_Shapes_Output",`"form": "Shape"`},
-        {"pcg_terrain","Pcg_Terrain_Stamp",`"smooth": 8`},
+        {"pcg_terrain","Pcg_Terrain_Stamp",`"radius": 4`},
     }
     found:=make([]bool,len(unlocked))
     unavailable:=0

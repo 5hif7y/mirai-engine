@@ -66,7 +66,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
 
     quarter:=BEND_DEFAULT
     quarter.end,quarter.start_tangent,quarter.end_tangent={2,0,-2},{0,0,-3.3137},{3.3137,0,0}
-    quarter.end_roll,quarter.end_scale,quarter.smooth=0.8,{1.5,0.5},true
+    quarter.end_roll,quarter.scale=0.8,{1.5,0.5}
     e:=core.create(&w.entities)
     core.add(&w.meshes,e,render.Mesh_Renderer{shape=.Cube,shadows=true})
     core.add(&w.worlds,e,core.World_Transform{transform=mm.TRANSFORM_IDENTITY,previous=mm.TRANSFORM_IDENTITY})
@@ -125,12 +125,12 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     frame(t,&w,&state,&app,&poses,id)
     frame(t,&w,&state,&app,&poses,id)
     testing.expect_value(t,state.job_count,0)
-    ranged:=quarter
-    ranged.range,ranged.start_offset={-1,0.25},{0.2,-0.1}
-    core.edit(&w.bends,e)^=ranged
+    hanging:=quarter
+    hanging.end,hanging.start_tangent,hanging.end_tangent={0,-2,0},{0,-2,0},{0,-2,0}
+    core.edit(&w.bends,e)^=hanging
     frame(t,&w,&state,&app,&poses,id)
     testing.expect_value(t,state.job_count,1)
-    check(t,renderer,device,&state.bent[0],ranged,"ranged")
+    check(t,renderer,device,&state.bent[0],hanging,"hanging")
     // Without the Bend, the entity draws its own mesh and the copy goes.
     core.remove(&w.bends,e)
     frame(t,&w,&state,&app,&poses,id)

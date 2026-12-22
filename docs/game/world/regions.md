@@ -31,10 +31,10 @@ $P scene.write '{"entities":[
 ## What can happen in it
 
 - `Gravity`, `Wind`, `Audio_Reverb`, `View_Volume`, `Fog_Volume`, `Lens_Volume`: the value rules
-  there, in any shape but a fog, which needs an end. Its `zone` says how it meets the others:
-  `blend`, metres inside the border over which its weight rises from 0 to 1; `priority`, the
-  higher goes on top and among equals the smaller volume wins; `mode`, `Replace` what is below or
-  `Add` to it. Without a `Volume` it rules the whole world.
+  there, in any shape but a fog, which needs an end. In its `zone`: `blend`, metres inside the
+  border over which its weight rises from 0 to 1; `priority`, the higher goes on top and among
+  equals the smaller volume wins; `mode`, `Replace` or `Add`. Without a `Volume` it rules the whole
+  world; a `View_Volume` or `Lens_Volume` on the entity of a `Camera`, only what that camera sees.
 - `phys.Fluid`: water, where bodies float and characters swim ([water](water-fog.md)); density 0
   is a dry box, and its `priority` decides where fluids meet. A `Plane`, a `Box` or an `Outline`;
   without one, the problem `physics.fluid`.

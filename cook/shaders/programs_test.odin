@@ -161,16 +161,16 @@ namespace Fixture {
     testing.expect(t,catalog.fingerprint!=first,"a source a program includes changes the identity of the catalog")
 }
 
-// Hair_Fiber of the hair_strands plugin, as a project that shows it on hair cards gets it: drawn
+// Hair_Fiber of the hair_fiber plugin, as a project that shows it on hair cards gets it: drawn
 // as opaque, which is how a masked material is drawn too, and setting no alpha, so the mask map of
 // such a material cuts its cards and the material is no Coverage error; with along_u among its
-// parameters, a bool that starts off: strands down v, as ribbons and most cards have them.
+// parameters, a bool that starts off: strands down v, as most cards have them.
 @(test)
 hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t:^testing.T) {
     f:Programs_Fixture
     if !programs_fixture(t,&f) {return}
-    source,read_error:=os.read_entire_file(path_join(ENGINE_ROOT,"plugins/hair_strands/shaders/hair_fiber.slang",allocator=context.temp_allocator),context.temp_allocator)
-    if !testing.expect(t,read_error==nil,"plugins/hair_strands/shaders/hair_fiber.slang") {return}
+    source,read_error:=os.read_entire_file(path_join(ENGINE_ROOT,"plugins/hair_fiber/shaders/hair_fiber.slang",allocator=context.temp_allocator),context.temp_allocator)
+    if !testing.expect(t,read_error==nil,"plugins/hair_fiber/shaders/hair_fiber.slang") {return}
     fixture_write(t,f.project,"shaders/hair_fiber.slang",string(source))
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")

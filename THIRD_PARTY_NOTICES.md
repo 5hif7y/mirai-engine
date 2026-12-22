@@ -81,9 +81,7 @@ are kept here and, where the license asks for it, in the header of the file.
 - **Water** (MIT; © 2023 Garrett Gunnell), <https://github.com/GarrettGunnell/Water>, and
   **FFT-Ocean** (MIT; © 2020 Ivan Pensionerov), <https://github.com/gasgiant/FFT-Ocean>, which the
   first credits for its JONSWAP. The second sea of another wind of
-  `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`), and the scatter term of Atlas
-  with its Beckmann masking in
-  `plugins/water/shaders/water_ocean_surface.slang` (`atlas_scatter`). Game.
+  `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`). Game.
 - **dj_brdf.h** (public domain, Jonathan Dupuy), <https://github.com/jdupuy/dj_brdf>.
   The five slope moments of `beckmann::lrep` and their covariance, adapted to the mipmaps of
   `plugins/water/shaders/water_ocean_resolve.comp.slang` and `water_ocean_surface.slang`.

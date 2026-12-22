@@ -22,7 +22,7 @@ SPLINE_POINTS :: 64
 @(component,description="A path through its points on the ground under them, each with a width, a height over the ground and the speed of what goes along it. A Fluid on its entity makes it water along the path (a river); its material draws it as a ribbon on the ground (a road, a path).")
 Spline :: struct {
     count:u16 `mirai:"max=64"`,
-    points:[SPLINE_POINTS]mm.Path_Point `mirai:"section=Points"`, // in the frame of the entity; width and height in m, speed in m/s toward the last point
+    points:[SPLINE_POINTS]mm.Path_Point `mirai:"section=Points"`, // in the frame of the entity; width and height in m, speed in m/s toward the last point, roll in rad
     material:base.Asset_Id `mirai:"kind=.mat"`, // of the ribbon drawn along it, its UVs in meters; none: not drawn
 }
 
@@ -46,7 +46,7 @@ spline_points :: proc(s:^Spline) -> []mm.Path_Point {
     if count<2 || count>SPLINE_POINTS {return nil}
     for p in s.points[:count] {
         q:=p.position
-        if !(q.x-q.x==0 && q.y-q.y==0 && q.z-q.z==0) || !(p.width>0 && p.width<max(f32)) || !(abs(p.height)<max(f32)) {return nil}
+        if !(q.x-q.x==0 && q.y-q.y==0 && q.z-q.z==0) || !(p.width>0 && p.width<max(f32)) || !(abs(p.height)<max(f32)) || !(abs(p.roll)<max(f32)) {return nil}
     }
     return s.points[:count]
 }

@@ -63,13 +63,11 @@ Layered_Move :: struct {
 Walk :: struct {
     max_speed:f32 `mirai:"min=0,unit=m/s"`,
     sprint_speed:f32 `mirai:"min=0,unit=m/s"`,     // while the sprint action is held; at most max_speed: it does not sprint
-    sprint_default:bool,                           // it sprints without the sprint action
     backward_slowdown:f32 `mirai:"min=0,max=1"`,   // share of the speed lost moving straight back from where it looks
     acceleration:f32 `mirai:"min=0,unit=m/s2"`,
     braking:f32 `mirai:"min=0,unit=m/s2"`,
     air_control:f32 `mirai:"min=0,max=1"`,  // share of the acceleration and of the traction left in the air
     jump_height:f32 `mirai:"min=0,unit=m"`,     // the highest a jump goes, held to its apex
-    jump_rise:f32 `mirai:"min=0,unit=s"`,       // a jump held keeps the speed it starts with for up to this long, then falls as it would: let go earlier, it goes less high
     jump_cut:f32 `mirai:"min=0,max=1"`,         // share of its speed up a jump keeps when it is let go while it rises; 1 or 0: all of it
     coyote_time:f32 `mirai:"min=0,unit=s"`, // after walking off a ledge, in which a jump still starts
     jump_buffer:f32 `mirai:"min=0,unit=s"`, // a jump pressed in the air this long before landing starts on landing
@@ -139,8 +137,6 @@ Locomotion_State :: struct {
     crouch_held:bool `mirai:"readonly,hidden"`, // the crouch button was down in the last tick
     crouch_on:bool `mirai:"readonly,hidden"`,   // it asks to crouch: crouch held, or toggled on with crouch_toggle
     crouch_lock:bool `mirai:"readonly,hidden"`, // asked to walk with crouch held: crouch does nothing until it is let go
-    jump_speed:f32 `mirai:"readonly,hidden,unit=m/s"`,   // up, of its last jump: a jump held keeps it (Walk.jump_rise)
-    jump_rise:f32 `mirai:"readonly,hidden,unit=s"`,      // left in which its jump held keeps jump_speed
     desired:[3]f32 `mirai:"readonly,hidden,unit=m/s"`,    // the velocity its mode heads to without layered moves, relative to the ground
     acceleration:f32 `mirai:"readonly,hidden,unit=m/s2"`, // at which it heads there
     braking:f32 `mirai:"readonly,hidden,unit=m/s2"`,      // at which it stops without a move
@@ -340,7 +336,7 @@ locomotion_prepare :: proc(
             c.acceleration_scale=asked.acceleration_scale
         case .Suspend_Tick:
             c.suspended,c.ghost_layer=true,false
-            c.jumped,c.coyote,c.jump_buffer,c.jump_rise,c.added,c.driven=false,0,0,0,{},{}
+            c.jumped,c.coyote,c.jump_buffer,c.added,c.driven=false,0,0,{},{}
         case .Set_Gravity_Scale:
             if !(abs(asked.gravity_scale)<=GRAVITY_SCALE_MAX) {
                 core.report(problems,asked.entity,"locomotion.request","a gravity scale of %v was asked; ask for a finite one of at most %v either way",asked.gravity_scale,GRAVITY_SCALE_MAX)
@@ -547,7 +543,7 @@ locomotion_settle :: proc(
                 within:=ground.walkable && ground.ground_distance<=body.step_height
                 if wet && deep {
                     c.mode=MODE_SWIMMING
-                    c.jumped,c.coyote,c.jump_rise,c.crouched=false,0,0,false
+                    c.jumped,c.coyote,c.crouched=false,0,false
                 } else if c.mode==MODE_SWIMMING && walks_here && (!wet || within) {
                     c.mode=MODE_FALLING
                 }
@@ -555,7 +551,7 @@ locomotion_settle :: proc(
             if walks_here && c.mode!=MODE_SWIMMING {
                 if ground.standing {
                     c.mode=MODE_CROUCHING if c.crouch_on || ground.cramped else MODE_WALKING
-                    c.jumped,c.coyote,c.jump_rise=false,0,0
+                    c.jumped,c.coyote=false,0
                 } else {
                     if (c.mode==MODE_WALKING || c.mode==MODE_CROUCHING) && !c.jumped {
                         c.coyote=walk.coyote_time
@@ -588,7 +584,7 @@ launch_apply :: proc "contextless" (c:^Locomotion_State,move:^phys.Character_Dri
     switch c.mode {
     case MODE_WALKING,MODE_CROUCHING,MODE_FALLING:
         move.flags-={.No_Gravity}
-        c.mode,c.jumped,c.coyote,c.jump_buffer,c.jump_rise,c.crouched=MODE_FALLING,true,0,0,0,false
+        c.mode,c.jumped,c.coyote,c.jump_buffer,c.crouched=MODE_FALLING,true,0,0,false
     }
 }
 
@@ -674,13 +670,13 @@ move_share :: proc "contextless" (move_input:input.Move_Input,top:f32) -> [3]f32
 SPRINT_FORWARD :: f32(0.5)
 
 // The top speed of walking for this input: sprint_speed while sprinting
-// forward (within 60° of the look, with the sprint action or sprint_default)
+// forward (within 60° of the look, with the sprint action)
 // when it is faster, less backward_slowdown by how straight back from the look
 // the move points (-Z of the move is forward); crouched, crouch_speed, which
 // sprint does not change.
 walk_speed :: proc "contextless" (walk:Walk,move_input:input.Move_Input,sprinting:bool,crouched:=false) -> f32 {
     speed:=max(walk.crouch_speed,0) if crouched else walk.max_speed
-    if !crouched && sprint_forward(move_input,sprinting || walk.sprint_default) && walk.sprint_speed>speed {speed=walk.sprint_speed}
+    if !crouched && sprint_forward(move_input,sprinting) && walk.sprint_speed>speed {speed=walk.sprint_speed}
     l:=linalg.length(move_input.move.xz)
     if l>0 && walk.backward_slowdown>0 {
         speed*=1-clamp(walk.backward_slowdown,0,1)*max(move_input.move.z/l,0)
@@ -787,14 +783,6 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
             loco.crouch_on=crouch_down && !loco.crouch_lock
         }
         if !ground.standing {
-            // A jump held keeps its speed up for up to jump_rise, until it is let go or something stops the rise.
-            if loco.jump_rise>0 {
-                rising:=linalg.dot(v,up)
-                if held && rising>=loco.jump_speed-2*linalg.length(gravity)*dt {
-                    move.launch+=up*(loco.jump_speed-rising)
-                    jump_hold(loco,&move,up,linalg.length(gravity),dt)
-                } else {loco.jump_rise=0}
-            }
             if released && loco.jumped && walk.jump_cut>0 && walk.jump_cut<1 {
                 if rising:=linalg.dot(v,up);rising>0 {move.launch-=up*rising*(1-walk.jump_cut)}
             }
@@ -839,8 +827,6 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
             if ground.standing {move.air={velocity=across(v,up)+across(move.launch,up)}}
             loco.mode,loco.jumped,loco.coyote,loco.jump_buffer,loco.crouched,loco.crouch_on=MODE_FALLING,true,0,0,false,false
             loco.jump_held=true // a buffered press let go before landing is let go on the next tick, as a tap is
-            loco.jump_speed,loco.jump_rise=rise,walk.jump_rise
-            jump_hold(loco,&move,up,linalg.length(gravity),dt)
         }
     }
     loco.driven=move.ground.velocity+ground.ground_velocity if ground.standing && .Airborne not_in move.flags else move.air.velocity
@@ -853,27 +839,9 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
     return
 }
 
-// The speed up a jump of a walk starts with under a gravity (m/s2): held for jump_rise and then
-// falling, it reaches jump_height, h=v*r+v*v/(2*g); without jump_rise, sqrt(2*g*h). In the form
-// 2*h/(r+sqrt(r*r+2*h/g)), which loses no digits to a long rise.
+// The speed up a jump of a walk starts with, to reach jump_height under a gravity (m/s2).
 walk_jump_speed :: proc "contextless" (walk:Walk,gravity:f32) -> f32 {
-    h,r:=walk.jump_height,max(walk.jump_rise,0)
-    if !(h>0) || !(gravity>0) {return 0}
-    return 2*h/(r+cmath.sqrt(r*r+2*h/gravity))
-}
-
-// A tick of a jump held, from the tick it starts: it keeps jump_speed while jump_rise lasts, whole
-// ticks of it without gravity and the part of a tick left with as much more speed as the gravity
-// takes from it then, so that it rises what walk_jump_speed counts on whatever the tick.
-@(private)
-jump_hold :: proc "contextless" (loco:^Locomotion_State,move:^phys.Character_Drive,up:[3]f32,gravity,dt:f32) {
-    if loco.jump_rise>=dt {
-        move.flags+={.No_Gravity}
-        loco.jump_rise-=dt
-    } else {
-        move.launch+=up*(loco.jump_rise*gravity)
-        loco.jump_rise=0
-    }
+    return cmath.sqrt(2*max(gravity,0)*max(walk.jump_height,0))
 }
 
 // The part of the velocity of a body that the additive layered moves of the last tick put in it: of

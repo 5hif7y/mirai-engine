@@ -1,103 +1,58 @@
 # std/math
 
-Package declared `mirai_math`, imported with `import "mirai:std/math"`. Each file documents its
-types and procedures; this holds the conventions and the contracts that cross files.
-
-- The types (`Vec2`…`Vec4`, `Quat`, `Mat3`, `Mat4`) are aliases of the native Odin ones, so
-  `core:math/linalg` operates on them without conversion.
-- Right-handed, Y up, +X right, -Z forward, meters, seconds, radians, column vectors. Code names
-  the forward `FORWARD`, `quat_forward` and `yaw_of_direction`, never `{0,0,-1}` or `atan2(-x,-z)`.
+Package `mirai_math`. The types are those of Odin, so `core:math/linalg` works on them.
+Right-handed, `+Y` up, `-Z` forward, meters, seconds, radians, column vectors. Write forward as
+`FORWARD`, `quat_forward` and `yaw_of_direction`.
 
 ## Transform and TRS composition (`transform.odin`, `types.odin`)
 
-A zeroed `Transform` is not usable: start from `TRANSFORM_IDENTITY`. Rotations are unit
-quaternions; `q1*q2` applies `q2` first.
-
-- `transform_compose(parent, local)` is the hierarchy composition of Mirai: the child's position
-  goes through the parent's rotation and scale, and the scales are multiplied axis by axis
-  regardless of the rotation. A rotated child under a parent of uneven scale keeps its dimensions
-  and its right angles. It is not associative: the world transform is composed from the root.
-- `transform_relative(world, parent)` is the inverse that the change of parent uses to keep the
-  world pose; it fails, returning the identity, if an axis of the parent's scale is almost zero.
-- `transform_from_matrix` fails with axes of no length or not perpendicular (shear); a mirrored
-  matrix gives a negative X scale.
-- `transform_interpolate` interpolates the rotation with `quat_nlerp` along the short arc: what the
-  render does between two ticks.
+- A zeroed `Transform` does not work: start from `TRANSFORM_IDENTITY`.
+- `transform_compose` multiplies scales axis by axis, so a turned child under an uneven scale keeps
+  its right angles. It is not associative: compose from the root, and never with matrices.
+- `transform_relative` is its inverse, and fails with a scale of almost zero.
+  `transform_from_matrix` fails with shear.
 
 ### Euler
 
-Euler angles are for displaying and writing rotations; the engine stores quaternions. Radians,
-applied X, then Y, then Z (R = Rz·Ry·Rx).
-
-- `quat_to_euler` leaves Y within a quarter turn. A rotation has two triples, {x, y, z} and
-  {x+π, π−y, z+π}: a Y of 100° comes back as 180°, 80°, 180°.
-- `euler_closest` chooses the triple closest to the displayed one; the editor stores the displayed
-  triple and passes it as a reference.
+Only to show and to write: X, then Y, then Z. A rotation has two triples; `euler_closest` gives the
+one nearest to what is shown.
 
 ## Cameras (`camera.odin`)
 
-- Everything looks toward −Z with +Y up. Clip space has Y up and an inverted depth from 0 to 1 (near
-  at 1, far at 0).
-- Screen points are pixels from the top-left corner of the viewport, Y downward.
-- `frustum_from_matrix` gives six inward-normalized planes, in the order `Left, Right, Bottom, Top,
-  Far, Near` (the depth 0 plane is the far one), with the layout of `[6]Vec4`.
+Depth goes from 1 (near) to 0 (far). Screen points are pixels from the top left. In a frustum the
+plane of depth 0 is `Far`.
 
 ## Shapes and queries (`shapes.odin`, `ray.odin`, `overlap.odin`, `closest.odin`, `cull.odin`)
 
-- `Plane{normal, d}` satisfies dot(normal, p)+d = 0 (in `std/geom` the sign of `d` is the opposite).
-- `float_min`, `float_max`, `vec3_min` and `vec3_max` are one instruction each; with a NaN they give
-  the second value.
-- The direction of a ray need not be unit: `t` is in units of its length and is preserved when
-  taking the ray to another space with a matrix. Only hits with `t >= 0` count; a ray that starts
-  inside a solid hits where it exits.
-- In overlaps touching counts; `frustum_overlaps_aabb` is conservative.
+- `Plane` is `dot(normal,p)+d=0`, the opposite sign of `std/geom`.
+- `t` is in lengths of the direction, which need not be 1. A ray that starts inside a solid hits
+  where it leaves. Touching is overlapping.
+- `float_min` and its family give the second value with a NaN.
 
 ## Scalars (`scalar.odin`)
 
-- `damp` is the frame-rate-independent smoothing and `spring_critical` the exact solution of the
-  critical spring: stable with any `dt` and with the same result even if the time is split into
-  steps. `smooth_damp` arrives in about `smooth_time` seconds without overshooting; the caller
-  stores the velocity.
+`damp`, `spring_critical` and `smooth_damp` give the same however the time is divided.
 
 ## Deterministic functions (`deterministic.odin`)
 
-- `exp_det`, `ln_det`, `sincos_det`, `sin_det` and `cos_det` give the same bits on every platform:
-  they compute in `f64` using only sums, products, divisions and bit operations and round once to
-  `f32`. `core:math` calls those of the compiler and the C library, which may round differently on
-  another system.
-- `damp`, `damp_angle`, `spring_critical`, `smooth_damp` and `random_gaussian` use them, which the
-  fixed-tick simulation calls. Assumption: the compiler does not fuse products and sums (FMA).
-- The rest stay with `core:math` because they only affect the image: color conversions, elastic
-  easings, noise, `quat_axis_angle` and camera projections.
+`exp_det`, `ln_det`, `sincos_det`, `sin_det` and `cos_det` give the same bits on every platform, and
+the functions of the fixed tick use them. The rest (color, noise, elastic easings, cameras) may
+differ, since they only affect the image.
 
 ## Easing and curves (`ease.odin`, `curve.odin`)
 
-- Penner's set. Back, elastic and bounce are own: those of `core:math/ease` do not use Penner's
-  constants.
-- `Ease` is the `u8` enum for data, with fixed values (0 is `Linear`): the only one, which the
-  keys of a clip, of an interface and every blend store.
-- `curve.odin` has the parametric curves of one segment. A value keyed over time is a track of
-  [std/anim](anim.md#tracks-keys-and-clips-trackodin-clipodin).
+`Ease` is the only enum of easings and its values are stored. A value keyed over time is a track of
+[std/anim](anim.md#tracks-keys-and-clips-trackodin-clipodin).
 
 ## Random and noise (`random.odin`, `noise.odin`)
 
-- The distributions go over `base.Rng`, with the same values per seed on all platforms.
-- Noise goes roughly in −1..1, with variation at distances of order 1; the ranges of each fractal
-  are in `noise.odin`.
+Distributions over `base.Rng`, the same on every platform. Noise goes from about -1 to 1.
 
 ## Color and quantization (`color.odin`, `quantize.odin`)
 
-- Colors are linear RGB in `Vec3`, or `Vec4` with alpha; `rgba8_from_linear` and `color_parse_hex`
-  convert between sRGB bytes or hex text and linear.
-- `normal_pack` encodes the 16+16-bit octahedral normal of the mesh vertex; an almost-null normal is
-  encoded as 0, which decodes as +Z. `quat_pack` stores the three smallest components; the identity
-  is exact.
+Colors are linear; hexadecimal and bytes are sRGB. An almost null normal is packed as `+Z`.
 
 ## Fourier transforms (`fft.odin`)
 
-- Power-of-two sizes; complex values are interleaved real and imaginary `f32`.
-- `Fft_Complex` transforms m complex values in place (`fft_complex`, sign -1 forward, 1 inverse),
-  unscaled: a forward and an inverse give the data back times m.
-- `Fft` is the real transform of n samples (at least 8) as a complex one of n/2: a spectrum holds
-  n/2+1 bins and `fft_inverse` scales by 1/n, so a forward and an inverse give the signal back.
-  The binaural convolution of `audio` and the spectral waves of physics use them.
+Sizes in powers of two. `Fft_Complex` does not scale (there and back multiplies by the size); the
+real `Fft` does.

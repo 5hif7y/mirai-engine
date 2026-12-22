@@ -533,7 +533,6 @@ Frame_Begin :: struct {
     actions:core.Ref(inp.Frame_Actions),
     device:core.Frame_Input,
     cameras:^core.Table(render.Camera,.Read),
-    exposures:^core.Table(render.Exposure,.Read),
     view_volumes:^core.Table(render.View_Volume,.Read),
     requests:^UI_Requests,
     effects:^UI_Effects,
@@ -626,7 +625,7 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
         s.key=key
         s.input=input
         s.viewed,s.animating=false,false
-        source_bind(&s,args.gui,args.app,p,args.seat_state,args.seat_runtime,args.seats,args.bindings,args.actions,args.cameras,args.exposures,args.view_volumes,args.regions,args.settings,gamepad,args.effects,args.sounds)
+        source_bind(&s,args.gui,args.app,p,args.seat_state,args.seat_runtime,args.seats,args.bindings,args.actions,args.cameras,args.view_volumes,args.regions,args.settings,gamepad,args.effects,args.sounds)
         if world_panels && !preview {meshes_aim(args.gui,args.app.renderer,args.drawn.ptr,&s,p,input.ray)}
         surface_grow(&s,args.problems)
         ui.frame_begin(s.ctx,input)

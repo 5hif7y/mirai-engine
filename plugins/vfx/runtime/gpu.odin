@@ -180,13 +180,12 @@ Gpu_Emitter :: struct {
     ribbons:[2][4]u32,  // the ribbon each group of births joins
     light:[4]f32,       // of effect.Particle_Light: its color (0: that of each particle), intensity (cd)
     light_reach:[4]f32, // its range and radius (m), fraction (0: every particle), shares (erender.light_shares)
-    light_limit:[4]u32, // lights of the emitter at once (0: as many as the world shows), cutout_count (0 or 3..8), the texture of flipbook_motion (max(u32): none), its scale (f32 bits)
-    cutout:[effect.PARTICLE_CUTOUT_VERTICES/2][4]f32, // pairs of UV-space cutout polygon vertices (xy, zw)
+    light_limit:[4]u32, // lights of the emitter at once (0: as many as the world shows), 0, the texture of flipbook_motion (max(u32): none), its scale (f32 bits)
     swirl:[4]f32,       // vortex tangent, pull, orbit speed and added radius
     style:[4]f32,       // ribbon taper and fade, velocity alignment, spin drag
     modes:[4]u32,       // noise octaves, flipbook mode, radial speed (f32 bits), curl table byte offset
 }
-#assert(size_of(Gpu_Emitter)==1136)
+#assert(size_of(Gpu_Emitter)==1072)
 
 // What the emitters of a frame share, first in its rows (particle_frame of particles.slang).
 Gpu_Frame :: struct {
@@ -1039,19 +1038,8 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     light:=m.light
     g.light={max(light.color.r,0),max(light.color.g,0),max(light.color.b,0),max(light.intensity,0)}
     g.light_reach={max(light.range,0),max(light.radius,0),clamp(light.fraction,0,1),erender.light_shares(light.indirect,light.scattering)}
-    cutout_count:=particle_cutout_count(m)
     motion:=erender.texture_index(d.motion) if m.render!=.Mesh else max(u32)
-    g.light_limit={u32(light.max_lights),cutout_count,motion,transmute(u32)max(m.flipbook_motion_scale,0)}
-    g.cutout={}
-    for i in 0..<int(cutout_count) {
-        if i&1==0 {g.cutout[i/2].x,g.cutout[i/2].y=m.cutout[i].x,m.cutout[i].y} else {g.cutout[i/2].z,g.cutout[i/2].w=m.cutout[i].x,m.cutout[i].y}
-    }
-}
-
-@(private)
-particle_cutout_count :: proc(m:^effect.Particle_Info) -> u32 {
-    if m.cutout_count<3 || m.cutout_count>effect.PARTICLE_CUTOUT_VERTICES {return 0}
-    return m.cutout_count if m.render==.Billboard || m.render==.Velocity || m.render==.Horizontal else 0
+    g.light_limit={u32(light.max_lights),0,motion,transmute(u32)max(m.flipbook_motion_scale,0)}
 }
 
 // Whether the particles of an emitter shift what is behind them instead of
@@ -1807,20 +1795,13 @@ DISTORT_MESH_PIPELINE :: erender.Stage_Pipeline_Desc{stage=.Blend,shader="partic
 @(private)
 sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,s:^Pool_Slot) {
     desc:=&s.desc
-    cutout:=particle_cutout_count(&desc.info)
     if s.stateless {
         instances:=s.stateless_count
         if desc.info.render==.Beam {instances*=BEAM_PIECES}
-        vertices:=(cutout-2)*3 if cutout>=3 else u32(6)
-        if instances>0 {erender.pass_draw(pass,vertices,instances)}
+        if instances>0 {erender.pass_draw(pass,6,instances)}
         return
     }
-    offset:=u64(slot)*size_of(Gpu_State)+u64(offset_of(Gpu_State,draw))
-    if cutout>=3 {
-        erender.pass_draw_indirect(pass,state,offset)
-    } else {
-        erender.pass_draw_indexed_indirect(pass,state,offset)
-    }
+    erender.pass_draw_indexed_indirect(pass,state,u64(slot)*size_of(Gpu_State)+u64(offset_of(Gpu_State,draw)))
 }
 
 // Offer simulated fields once per view before fog chooses how to integrate them.

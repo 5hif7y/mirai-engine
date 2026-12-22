@@ -1,16 +1,9 @@
 ---
 name: mirai-world
-description: Mirai world content plugins - `terrain` (heightfield and volume terrain, chunks,
-  material layers, digging, its dust, pieces and drops, the ground contract), `foliage`
-  (the drawing and collision sink of `pcg` graphs, with cells, impostors, wind, collision),
-  `water` (waves, caustics, foam, wakes), `imprint`
-  (footprints in snow, mud and sand), `vfx` (GPU particles, `.particle` effects, births by channel,
-  grids and volumes, debugging particles), `navigation` (automatic navmesh, links, agents, crowds),
-  `behavior` (AI minds, smart objects, perception, influence maps) and `shapes` (editable solids of
-  a polygon and brush entities, splines of roads, paths and rivers, and meshes bent along a curve
-  for rails, chains, pipes and ropes). Use when sculpting or painting terrain, scattering
-  vegetation, making water, snow or particles, making enemies and NPCs walk and decide, bending a
-  mesh along a spline, or changing any of those plugins.
+description: World content of Mirai - terrain and digging, foliage and `.pcg` scatter, water and
+  waves, particles (`vfx`), footprints (`imprint`), navmesh and agents (`navigation`), enemy and
+  NPC AI (`behavior`), solids, splines and bent meshes (`shapes`). Use to build or change any of
+  them.
 ---
 
 # Mirai world
@@ -52,7 +45,8 @@ AI minds, and parametric shapes). Plugin architecture and rules:
   [digs/dust/debris](references/terrain.md#what-digging-leaves),
   [ground contract](references/terrain.md#ground), [network](references/terrain.md#network), and
   [residency/trees](references/terrain.md#jobs-publishing-and-residency).
-- **`foliage`**: [looks/drawing](references/foliage.md#entity-and-looks),
+- **`pcg` and `foliage`**: [procedural placement](references/foliage.md#procedural-placement),
+  [looks/drawing](references/foliage.md#entity-and-looks),
   [impostors/crowns](references/foliage.md#far-impostor-and-crown),
   [GPU micro scatter](references/foliage.md#micro-scatter-on-the-gpu),
   [wind](references/foliage.md#wind), [collision](references/foliage.md#collision), and

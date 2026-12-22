@@ -1,12 +1,9 @@
 ---
 name: mirai-assets
-description: Mirai binary assets (.scene, .prefab, .mat, .mesh, .tex, .anim, .sound, .sound_set,
-  .ui, .font, .strings, .prompts, .records and those of plugins, such as .terrain and .pcg),
-  their container, the `asset` package, the registry, prefab resolution (`cook/prefab`), the
-  compression of assets (MDC3 in `std/compressor/data`),
-  `std/serial`, `mirai asset` and `mirai migrate`. Use when reading, creating or editing an asset,
-  adding an asset type or serialized component, compressing or decoding asset data, or when an asset
-  does not load.
+description: Binary assets of Mirai - `.scene`, `.prefab`, `.mat`, `.mesh`, `.tex`, `.anim`,
+  `.ui`, `.records`, `.strings` and others; `mirai asset`, `mirai migrate`, registry,
+  `std/serial`, versions, compression. Use to read or edit an asset, add a kind or field, or when
+  one does not load.
 ---
 
 # Mirai assets

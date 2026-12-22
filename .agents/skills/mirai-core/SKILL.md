@@ -1,11 +1,9 @@
 ---
 name: mirai-core
-description: Mirai data core - `core` (entities, tables, queues, `Time`, `Frame_Time`, `Input`,
-  `View`, transforms and hierarchy, world reflection, runtime problems with `core.report`, typed
-  game data in `.records` and `core.Record`), the world generator (`cook/build/world.odin`, with
-  `@(component)`, `@(storage)`, `@(step)`) and `host` (application, loops, player, assets, content
-  and shaders at run time). Use when declaring components, storages or loop functions, when
-  touching tables, entities or `settle`, when copying or replacing worlds, or on a generator error.
+description: Tables, components, storages, loop steps and entities of Mirai (`core`), the world
+  generator (`@(component)`, `@(storage)`, `@(step)`) and the application (`host`). Use when
+  declaring data or loop functions, on a generator error, or when changing worlds, waits, game
+  records, assets at run time or the player.
 ---
 
 # Mirai data core

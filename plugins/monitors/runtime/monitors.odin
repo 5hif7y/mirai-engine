@@ -128,7 +128,7 @@ asked_of :: proc "contextless" (asked:[]Asked,screen:Screen) -> int {
 // its entity shows at run time (erender.Material_Live).
 @(step="render",loops="game editor",before="render_sync")
 monitors_render :: proc(
-    state:^Monitors,screens:^core.Table(Screen,.Read),cameras:^core.Table(erender.Camera,.Read),exposures:^core.Table(erender.Exposure,.Read),
+    state:^Monitors,screens:^core.Table(Screen,.Read),cameras:^core.Table(erender.Camera,.Read),
     meshes:^core.Table(erender.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),
     lives:^core.Table(erender.Material_Live),hidden:^core.Table(erender.Hidden,.Read),
     view:core.View,app:^host.App,view_volumes:^core.Table(erender.View_Volume,.Read),volumes:^core.Table(volume.Volume,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
@@ -219,8 +219,8 @@ monitors_render :: proc(
                 fed.textures[level]=texture
             }
             seen:core.View
-            erender.view_of_camera(&seen,cameras,exposures,worlds,a.camera,{f32(width),f32(height)})
-            erender.view_volume_expose(&seen,view_volumes,{volumes,worlds,parents,sections,splines})
+            erender.view_of_camera(&seen,cameras,worlds,a.camera,{f32(width),f32(height)})
+            erender.view_volume_expose(&seen,view_volumes,{volumes,worlds,parents,sections,splines},cameras)
             // A level left alone for long has histories of another moment.
             stale:=fed.drawn[level]==0 || state.frame-fed.drawn[level]>interval*UNSEEN_INTERVAL+1
             if !erender.view_texture_draw(&app.extras,fed.textures[level],seen,width,height,stale,erender.pipeline_standard(app.renderer,a.light?.Light:.Full)) {continue}

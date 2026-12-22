@@ -38,8 +38,8 @@ library writes the player's options.
 ```odin
 @(step="fixed",server)
 game_fire :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Action)) {
-    for row in 0..<core.count(players) {
-        body:=core.entity_at(players,row)
+    it:=core.rows(players)
+    for body in core.each(&it) {
         if !inp.pressed(actions,body,.Fire) {continue}   // the seat that drives body
         // inp.pressed(actions,.Use) would be the focused player's, for a menu or a debug key
     }

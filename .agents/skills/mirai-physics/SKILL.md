@@ -1,14 +1,9 @@
 ---
 name: mirai-physics
-description: Modify, use and verify Mirai physics - the `physics` plugin (the
-  `plugins/physics/runtime/sim` solver with bodies, joints, queries, character, breakable bodies and
-  snapshots, the `plugins/physics/runtime` integration, and its editor part), the `locomotion`
-  plugin that walks, flies and swims characters on top of it, and the `destruct` plugin, which
-  makes a `Destructible` a breakable body. Use when changing
-  the solver, breaking things, writing gameplay with bodies and characters (walk, jump, fly, swim,
-  `Character`, `Walk`, `Swim`), working with buoyancy and drag of `Fluid`s, with `Force_Field`s,
-  `Strain_Field`s and area forces (the drawn water
-  is in `mirai-world`) or changing how the simulation is reflected in entities.
+description: Mirai physics - bodies, colliders, collision presets, joints, queries, buoyancy,
+  force fields, characters that walk, jump, fly, swim, slide and mantle (`locomotion`), wheels,
+  and things that break (`destruct`). Use to write gameplay with bodies or characters, or to
+  change the solver.
 ---
 
 # Mirai physics
@@ -77,26 +72,13 @@ tables and is the only package that imports it. The game and the other plugins, 
 
 ## Workflow
 
-1. Locate the step stage (`world_step` in `plugins/physics/runtime/sim/solver.odin` runs them in
-   order) and its file:
-   - `contact.odin`: pairs and narrow phase. `collide.odin`, `gjk.odin`, `mesh.odin`: contact
-     geometry.
-   - `solver.odin`: colors, stage order. `island.odin`: persistent islands, splitting and sleep.
-   - `contact_solver.odin` and `joint_lanes.odin`: contacts and joints in lanes.
-   - `joint.odin`, `ccd.odin`, `radial.odin` (volume forces and falloff), `query.odin`,
-     `snapshot.odin`.
-   - `fluid.odin` (volumes and surface query) and `fluid_load.odin` (buoyancy, damping and drag
-     per substep).
-   - `character.odin`: support, ground probe at the end of the step, constraint and push.
-   - `breakable.odin` (pools, pieces, bonds, regrouping, cut and the end of the step),
-     `breakable_damage.odin` (regions, crack, removal) and `breakable_state.odin` (the state
-     without geometry).
-   - `debug_draw.odin`: lines and points for a debug view.
-2. Decide whether the new data is **state** or **scratch**.
-   - State: lives in `Body`, `Shape`, `Contact`, `Joint`, `Joint_Axes`, `Island`, `Manifold_Block`,
-     `Character`, `Breakable`, `Piece`, `Bond`, `World_State` or the trees, and enters the state
-     copy through `state_arrays`; whoever writes a slot of a pool stamps its chunk.
-   - Scratch: lives in `Step`, `World.manifolds` or the events and is rebuilt every step.
+1. Find the stage: `world_step` in `sim/solver.odin` runs them in order and each has its file
+   (`contact.odin` pairs, `collide.odin`, `gjk.odin` and `mesh.odin` geometry, `contact_solver.odin`
+   and `joint_lanes.odin` constraints, `island.odin` sleep, `ccd.odin` bullets, `fluid*.odin`,
+   `character.odin`, `breakable*.odin`, `snapshot.odin`).
+2. Decide whether new data is **state** (it affects a later step: it goes in the snapshot, see
+   [snapshot](references/physics.md#snapshot-and-determinism)) or **scratch**, made again every
+   step.
 3. Write the test next to the code (`*_test.odin`, name as a sentence) and run only the affected
    ones.
 4. If the behavior changed, update the reference of the topic.

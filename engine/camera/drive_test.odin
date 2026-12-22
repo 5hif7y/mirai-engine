@@ -264,7 +264,6 @@ only_the_seat_showing_the_selected_shot_has_a_cinematic_view :: proc(t:^testing.
     app:=host.App{drawable={1280,720},density=1}
     view:core.View
     local:Local_Views
-    exposures:core.Table(render.Exposure)
     problems:core.Problems
     for c in ([]struct{owner:core.Entity,add,cinematic,shown:bool}{
         {timeline,true,true,true},
@@ -280,12 +279,12 @@ only_the_seat_showing_the_selected_shot_has_a_cinematic_view :: proc(t:^testing.
             core.read(&w.parents),core.ref(&w.hierarchy),core.read(&w.carried),
             core.read(&w.cameras),core.read(&w.follows),core.read(&w.states),core.read(&w.worlds),
             &w.chosen,&w.view_bodies,&w.slot_views,core.read(&w.verticals),core.FRAME_TIME_DEFAULT,{},nil)
-        render.camera_view(core.read(&w.cameras),core.read(&exposures),core.read(&w.worlds),
+        render.camera_view(core.read(&w.cameras),core.read(&w.worlds),
             core.ref(&w.chosen),&view,&app,&problems,core.read(&w.parents),{},core.FRAME_TIME_DEFAULT,nil)
         testing.expect_value(t,view.camera,camera)
         testing.expect_value(t,host.camera_from_view(view).cinematic,c.shown)
         camera_local_views(&local,core.ref(&w.seat_state),core.ref(&w.views),
-            core.read(&w.cameras),core.read(&exposures),core.read(&w.worlds),&app,
+            core.read(&w.cameras),core.read(&w.worlds),&app,
             nil,nil,core.read(&w.parents),nil,nil,&problems,{},core.FRAME_TIME_DEFAULT,nil)
         testing.expect_value(t,app.views[0].camera.cinematic,c.shown)
         testing.expect(t,!app.views[1].disabled && !app.views[1].camera.cinematic)

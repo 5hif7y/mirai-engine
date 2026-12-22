@@ -43,9 +43,9 @@ Pickup :: struct {item:core.Record(Item)}   // names a row: its table and its ro
 @(step="fixed")
 game_pickups :: proc(pickups:^core.Table(Pickup,.Read),items:core.Records(Item),
                      problems:^core.Problems) {
-    for row in 0..<core.count(pickups) {
-        ref:=core.at(pickups,row).item
-        item,found:=core.record(items,ref,problems,core.entity_at(pickups,row))
+    it:=core.rows(pickups)
+    for e,pickup in core.each(&it) {
+        item,found:=core.record(items,pickup.item,problems,e)
         if !found {continue}
         // item.stack, item.value
     }

@@ -208,26 +208,3 @@ Known approximations:
 
 Quality setting: `shafts_unpatterned` sets $P = 1$, sparing about 0.5 ms of the fog's light (3.2
 against 2.65 ms on an RX 580).
-
-## The Atlas scatter term ([A], chapter 6 of the video)
-
-This term is **off by default**. With $\mathbf h$ the half vector, $\Lambda$ the Smith-Beckmann
-masking (the rational fit of Walter 2007) and $E = \pi c_\odot$:
-
-$$
-k_1 = \kappa_1 H\,\mathrm{sat}(\mathbf l\cdot{-\mathbf v})^4\big(\tfrac12 -
-\tfrac12\mathbf l\cdot\mathbf n\big)^3,\quad
-k_2 = \kappa_2\,\mathrm{sat}(\mathbf v\cdot\mathbf n)^2,
-\quad k_3 = \kappa_3\,\mathrm{sat}(\mathbf n\cdot\mathbf l),\quad k_4 = \kappa_4
-$$
-
-$$
-L = \big(1 - R(\mathbf v\cdot\mathbf n, n)\big)\Big[\frac{(k_1 + k_2)\,\mathbf C E}{1 + \Lambda}
-+ k_3\,\mathbf C E + k_4\,\mathbf C_b E\Big]
-$$
-
-- **$H$.** $H = \max(h, 0)$ is the height of the wave.
-- **Fresnel.** [A] uses its own Schlick where this uses the exact $R$.
-- **Why off.** The term counts twice the light the volume already scatters. So $\kappa = 0$ by
-  default (`Water.atlas`), and the laboratory's checkbox turns it on with the scene's own
-  strengths.

@@ -66,7 +66,7 @@ Walk :: struct {
     backward_slowdown:f32 `mirai:"min=0,max=1"`,   // share of the speed lost moving straight back from where it looks
     acceleration:f32 `mirai:"min=0,unit=m/s2"`,
     braking:f32 `mirai:"min=0,unit=m/s2"`,
-    air_control:f32 `mirai:"min=0,max=1"`,  // share of the acceleration and of the traction left in the air
+    air_control:f32 `mirai:"min=0,max=1"`,  // share of the acceleration, the braking and the traction left in the air; 0: it keeps the velocity it left the ground with
     jump_height:f32 `mirai:"min=0,unit=m"`,     // the highest a jump goes, held to its apex
     jump_cut:f32 `mirai:"min=0,max=1"`,         // share of its speed up a jump keeps when it is let go while it rises; 1 or 0: all of it
     coyote_time:f32 `mirai:"min=0,unit=s"`, // after walking off a ledge, in which a jump still starts
@@ -116,6 +116,7 @@ Locomotion_State :: struct {
     jump_buffer:f32 `mirai:"readonly,hidden,unit=s"`, // left of a jump pressed in the air, which starts on landing
     added:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // what additive layered moves put in the last drive
     driven:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // what the locomotion drove toward in the last tick without them, in the world
+    walked:[3]f32 `mirai:"readonly,hidden,unit=m/s"`, // of its velocity, what its walk made: what it brakes in the air without a move, and not what a launch, an impulse or a moving floor gave it
     pace:f32 `mirai:"readonly,hidden"`,       // of its last move (core.Own_Pace): its velocity is that of its own time by it; 0: 1
     layer_time:f32 `mirai:"readonly,hidden"`, // part of a tick of its own time its layered moves have not spent
     move_count:u32 `mirai:"readonly,hidden"`,
@@ -398,6 +399,7 @@ locomotion_step :: proc(
             if turn:=placed.turn;turn!=0 && !placed.at_rest {
                 c.placed_turn=turn*(c.placed_turn if c.placed_turn!=0 else mm.QUAT_IDENTITY)
                 c.added,c.driven,c.desired=mm.quat_rotate(turn,c.added),mm.quat_rotate(turn,c.driven),mm.quat_rotate(turn,c.desired)
+                c.walked=mm.quat_rotate(turn,c.walked)
                 c.launch.velocity=mm.quat_rotate(turn,c.launch.velocity)
                 for &layered in c.moves[:min(c.move_count,LAYERED_MOVE_CAPACITY)] {layered.velocity=mm.quat_rotate(turn,layered.velocity)}
             }
@@ -804,8 +806,17 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         loco.desired,loco.acceleration,loco.braking=desired,walk.acceleration,walk.braking
 
         move.air={velocity=across(v,up)}
-        air:=walk.air_control*walk.acceleration
-        if !ground.standing {loco.desired,loco.acceleration,loco.braking=move.air.velocity,air,air}
+        air,stop:=walk.air_control*walk.acceleration,walk.air_control*walk.braking
+        // A wall or a turn takes from what the walk made as from the rest of the velocity.
+        loco.walked=current if ground.standing else additive_delivered(move.air.velocity,loco.walked,{})
+        if !ground.standing {loco.desired,loco.acceleration,loco.braking=move.air.velocity-loco.walked,air,stop}
+        if wish=={} && !ground.standing && loco.walked!={} && walk.air_control>0 {
+            // A change of velocity and not a drive, which would undo an impulse of this tick.
+            walked:=mm.approach_point(loco.walked,{},stop*dt)
+            move.air.velocity+=walked-loco.walked
+            move.launch+=walked-loco.walked
+            loco.walked=walked
+        }
         if wish!={} && walk.air_control>0 {
             speed:=walk_speed(walk,move_input,sprint_held,false)
             share:=move_wish(move_input,frame,speed)
@@ -816,6 +827,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
                 flat:=across(ground.ground_normal,up)
                 if into:=linalg.dot(move.air.velocity,flat);into<0 && flat!={} {move.air.velocity-=flat*(into/linalg.dot(flat,flat))}
             }
+            if !ground.standing {loco.walked+=move.air.velocity-across(v,up)}
         }
 
         if pressed {loco.jump_buffer=walk.jump_buffer} else {loco.jump_buffer=max(loco.jump_buffer-dt,0) if jumps else 0}

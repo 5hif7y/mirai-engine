@@ -236,6 +236,21 @@ float3 sky_image(float4 map, float3 color, float3 dir, float level) {
     return color * material_textures[mirai_nonuniform(uint(map.x))].SampleLevel(material_sampler, uv, level).rgb;
 }
 
+// What the image gives a surface of that normal: level is 4 texels around by 2 high. From the middle
+// of a row to its pole, where every way around meets, it goes to the mean of the row: the least
+// bump of a floor turns the way around, and would light it in patches.
+float3 sky_image_irradiance(float4 map, float3 color, float3 normal, float level) {
+    float3 side = sky_image(map, color, normal, level);
+    float down = acos(clamp(normal.y, -1.0, 1.0)) / PI;
+    float around = saturate(4.0 * min(down, 1.0 - down));
+    if (around >= 1.0) return side;
+    float row = down < 0.5 ? 0.25 : 0.75;
+    Texture2D<float4> image = material_textures[mirai_nonuniform(uint(map.x))];
+    float3 mean = 0.5 * (image.SampleLevel(material_sampler, float2(0.25, row), level).rgb +
+                         image.SampleLevel(material_sampler, float2(0.75, row), level).rgb);
+    return lerp(color * mean, side, around);
+}
+
 // Without an image, a gradient: the horizon slightly brighter, the ground darker.
 float3 sky_gradient(float3 color, float3 dir) {
     float up = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
@@ -316,8 +331,8 @@ float3 sky_atmosphere_irradiance(float3 normal) {
 float3 sky_look(float4 map, float3 color, float3 world_dir, float3 dir, float spread, float below_last) {
     if (map.y > 0.5) return below_last >= 0.0 ? sky_atmosphere_irradiance(world_dir) : sky_atmosphere(world_dir);
     if (map.w < 0.5) return sky_gradient(color, dir);
-    float level = below_last >= 0.0 ? max(map.z - below_last, 0.0) : saturate(spread) * max(map.z - SKY_GATHER_LEVELS, 0.0);
-    return sky_image(map, color, dir, level);
+    if (below_last >= 0.0) return sky_image_irradiance(map, color, dir, max(map.z - below_last, 0.0));
+    return sky_image(map, color, dir, saturate(spread) * max(map.z - SKY_GATHER_LEVELS, 0.0));
 }
 
 // The sky now in a direction of the world, mixed with the one it changes

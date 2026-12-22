@@ -71,6 +71,8 @@ Shape_Build :: struct {
     limits:host.Assets_Limits,
     error:Shape_Error,
     geometry:Shape_Geometry,
+    tree:physics.Collider_Tree,
+    scale:[3]f32,
     render:host.Mesh_Render_Geometry,
     render_ready:bool,
 }
@@ -113,7 +115,7 @@ shapes_release :: proc(cache:^Shapes_Cache,assets:^host.Assets) {
 // parallel, and their meshes are generated here.
 @(step="fixed",loops="game editor",stage="simulate",before="physics_prepare")
 shapes_update :: proc(
-    cache:^Shapes_Cache,assets:^host.Assets,job_system:^jobs.Job_System,allocator:runtime.Allocator,commands:core.Commands,
+    cache:^Shapes_Cache,trees:^physics.Collider_Meshes,assets:^host.Assets,job_system:^jobs.Job_System,allocator:runtime.Allocator,commands:core.Commands,
     shapes:^core.Table(Shape,.Read),brushes:^core.Table(Shape_Brush,.Read),parts:^core.Table(Shape_Part,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),
     colliders:^core.Table(physics.Collider),meshes:^core.Table(render.Mesh_Renderer),tints:^core.Table(render.Material_Values),
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),problems:^core.Problems,
@@ -295,6 +297,7 @@ shapes_update :: proc(
         b.entity,b.body,b.spline,b.bent,b.material,b.cut_first,b.key,b.limits=e,body,entry.spline,entry.bend,material,cut_first,key,limits
         b.collider=collider
         b.collides=collides
+        if collides && !body {place,_:=core.world_of(transforms,parents,e);b.scale=place.scale}
         b.stamp=stamp
         if entry.bend {
             b.bend=bend
@@ -326,7 +329,7 @@ shapes_update :: proc(
         build_range(&builds,0,used,jobs.OWNER)
     }
     id:=core.world_storage_of(world,core.World_Id)
-    for &b in builds {install(&u,&b,id)}
+    for &b in builds {install(&u,&b,id,trees)}
 }
 
 @(private)
@@ -508,6 +511,10 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
         case b.bent:   b.error=bend_build(&b.bend,&b.geometry.mesh)
         case:          b.error=shape_geometry_build(&b.shape,b.brushes[:],b.body,&b.geometry)
         }
+        if b.error==.None && b.collides && !b.body {
+            mesh:=b.bent?&b.geometry.mesh:&b.geometry.collision
+            physics.collider_tree_build(&b.tree,mesh.positions[:],mesh.indices[:],b.geometry.disabled_edges[:],b.scale)
+        }
         if b.error==.None && b.limits.renderer {
             b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,1,&b.render,b.limits)
         }
@@ -517,7 +524,8 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
 // Generates the mesh of a build and gives it to the child of its shape; a
 // shape that could not be built keeps the mesh it had.
 @(private)
-install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id) {
+install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id,trees:^physics.Collider_Meshes) {
+    defer if b.tree.triangles!=nil {physics.collider_tree_free(&b.tree)}
     entry:=core.entity_map_get(&u.cache.entries,b.entity)
     if entry==nil {return}
     if b.error!=.None {
@@ -544,6 +552,7 @@ install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id) {
         core.report(u.problems,b.entity,"shapes.mesh","the mesh of the shape was not generated (out of memory or assets full); it keeps its previous mesh: free memory or remove shapes")
         return
     }
+    if b.tree.triangles!=nil {physics.collider_tree_give(trees,u.assets,id,b.scale,&b.tree)}
     if entry.mesh!={} {host.assets_mesh_release(u.assets,entry.mesh)}
     entry.mesh,entry.key,entry.stamp=id,b.key,b.stamp
     child_write(u,b.entity,entry,b.collides,b.collider)

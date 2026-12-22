@@ -40,6 +40,7 @@ Step_World :: struct {
 Step_Test :: struct {
     using rows:Step_World,
     cache:Shapes_Cache,
+    trees:physics.Collider_Meshes,
     problems:core.Problems,
     app:^host.App,
     ground_seen:u64, // the cursor the generated call keeps in ground.changed
@@ -82,6 +83,7 @@ world_init :: proc(t:^testing.T,w:^Step_Test,app:^host.App) -> bool {
 world_destroy :: proc(w:^Step_Test) {
     shapes_release(&w.cache,w.app.assets)
     shapes_cache_free(&w.cache)
+    physics.collider_meshes_free(&w.trees)
     test_world_destroy(&w.rows)
 }
 
@@ -96,7 +98,7 @@ world_step :: proc(w:^Step_Test,replay:=false) {
     world_settle(w)
     ground:=w.ground
     core.events_read(&ground.changed,&w.ground_seen)
-    shapes_update(&w.cache,w.app.assets,&w.app.jobs,w.app.allocator,core.commands(&w.rows,test_world_info(&w.rows)),core.read(&w.shapes),core.read(&w.brushes),core.read(&w.parts),core.read(&w.rigids),
+    shapes_update(&w.cache,&w.trees,w.app.assets,&w.app.jobs,w.app.allocator,core.commands(&w.rows,test_world_info(&w.rows)),core.read(&w.shapes),core.read(&w.brushes),core.read(&w.parts),core.read(&w.rigids),
         &w.colliders,&w.meshes,&w.tints,core.read(&w.transforms),core.read(&w.parents),core.ref(&w.hierarchy),&w.problems,
         core.read(&w.splines),core.ref(&ground),test_world_ref(&w.rows),core.read(&w.bends),core.read(&w.elsewhere),{playing=true,resimulating=replay})
     world_settle(w)
@@ -151,6 +153,7 @@ a_shape_shows_and_collides_through_one_unsaved_child :: proc(t:^testing.T) {
     if !testing.expect(t,core.prediction_save(&history,0,ref)) {return}
     core.revisions_moved(w.storage_revisions[:])
     world_step(&w)
+    testing.expect(t,len(w.trees.entries)==1,"only the static shape needs a triangle tree")
     live:=core.world_state_hash(&w.rows,ref.info)
     if !testing.expect(t,core.prediction_restore(&history,0,ref,&stage)) {return}
     world_step(&w,replay=true)
@@ -557,6 +560,8 @@ a_bend_collides_with_the_mesh_of_its_entity_bent_through_one_child_that_draws_no
     surface:=physics.COLLIDER_DEFAULT
     surface.kind,surface.friction=.External,0.1
     core.add(&w.colliders,e,surface)
+    scale:=[3]f32{2,1,3}
+    core.add(&w.transforms,e,core.Transform{scale=scale,rotation=1})
     world_step(&w)
     testing.expect_value(t,w.problems.count,0)
     child:core.Entity
@@ -567,6 +572,8 @@ a_bend_collides_with_the_mesh_of_its_entity_bent_through_one_child_that_draws_no
     testing.expect(t,!shown.shadows,"the child casts no shadow")
     generated:=host.assets_mesh(&a.assets,shown.mesh)
     if !testing.expect(t,generated!=nil && generated.generated) {return}
+    testing.expect_value(t,len(w.trees.entries),1)
+    for key in w.trees.entries {testing.expect(t,key.mesh==shown.mesh && key.scale==scale)}
     // What collides is bent: its back across start, its front across end.
     testing.expectf(t,abs(generated.bounds_max.x-2)<1e-3 && abs(generated.bounds_min.z+2.5)<1e-3 && abs(generated.bounds_max.z)<1e-3,"bounds %v %v",generated.bounds_min,generated.bounds_max)
     collider,collides:=core.get(&w.colliders,child)

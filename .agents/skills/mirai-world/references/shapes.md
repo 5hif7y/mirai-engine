@@ -17,7 +17,8 @@ Plugin `shapes`: solids from a polygon with brushes, ribbons along a `volume.Spl
 
 Without a body it collides as a mesh; with one, as convex pieces, exact if it only adds. A
 `Collider` of kind `External` on the source gives filter and surface; any other kind replaces the
-shape.
+shape. Build the static collision tree in the same job as the geometry and give it to physics
+at the world scale of the child when installing the generated mesh.
 
 ## Splines
 

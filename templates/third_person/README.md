@@ -26,6 +26,7 @@ raise the stairs, cross the sliders and reach the star. It is played in the scen
 | What a coin, a checkpoint, a fall and the star do; what a death does | `game/game.odin` |
 | Menus: new game, continue, pause, the end | `game/shell.odin`, `assets/menu/*.ui` |
 | The bars, the coins and the prompts | `assets/hud/hud.ui`, `assets/hud/guard.ui` |
+| Which clip plays when, the actions, the footsteps | `assets/hero/robot.character`, in the editor |
 | The clips of the robot, the props and the sounds | `tools/content`, run by `mirai content .` |
 
 ## How it works

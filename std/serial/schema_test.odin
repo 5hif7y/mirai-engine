@@ -84,10 +84,11 @@ a_tag_is_read_option_by_option :: proc(t:^testing.T) {
         {`mirai:"angle,text"`,{.Angle,.Text},{},nil},
         {`mirai:"trim,entity,inline"`,{},{.Trim,.Entity,.Inline},nil},
         {`mirai:"optional,clamp"`,{},{.Optional,.Clamp},nil},
-        {`mirai:"advanced,owned,game,hex,data"`,{},{.Advanced,.Owned,.Game,.Hex,.Data},nil},
+        {`mirai:"advanced,owned,game,hex"`,{},{.Advanced,.Owned,.Game,.Hex},nil},
         {`mirai:"min=-1.5,max=20,step=0.5"`,{},{},proc(f:Field) -> bool {return f.has_min && f.min==-1.5 && f.has_max && f.max==20 && f.step==0.5}},
         {`mirai:"precision=0.01,bits=12"`,{},{},proc(f:Field) -> bool {return f.precision==0.01 && f.bits==12}},
         {`mirai:"unit=m/s,name=where,kind=.anim .match"`,{},{},proc(f:Field) -> bool {return f.unit=="m/s" && f.name=="where" && f.asset_kinds==".anim .match"}},
+        {`mirai:"text,names=clip"`,{.Text},{},proc(f:Field) -> bool {return f.names=="clip"}},
         {`mirai:"requires=Camera"`,{},{},proc(f:Field) -> bool {return f.required_component==base.name_hash("Camera")}},
         {`mirai:"section=Exposure,mode=Follow|Orbit,icons=Play Stop,axes=LTRB,graphics=Fog"`,{},{},proc(f:Field) -> bool {return f.section=="Exposure" && f.mode=="Follow|Orbit" && f.icons=="Play Stop" && f.axes=="LTRB" && f.graphics=="Fog"}},
         // label is the last option and takes the rest of the tag, commas and equals included.

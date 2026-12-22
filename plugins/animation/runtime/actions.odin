@@ -67,20 +67,21 @@ Stack_Layer :: struct {
     mesh_space:bool `mirai:"optional"`,     // its rotations go in the space of the rig: Override keeps the turn its clip gives them whatever the base turns above, Additive turns them about the axes of the rig
     weight:f32 `mirai:"optional,min=0,max=1"`, // until set gives it another
     fade:f32 `mirai:"optional,min=0,unit=s"`,  // seconds its weight takes to follow, and of a change of what it plays
-    clip:[64]u8 `mirai:"text,optional"`,    // what it plays while no action does; empty: nothing
+    clip:[64]u8 `mirai:"text,optional,names=clip"`,    // what it plays while no action does; empty: nothing
     animation:base.Asset_Id `mirai:"optional"`, // of the clip; empty is the set's
-    space:[32]u8 `mirai:"text,optional"`,   // instead of clip: the space of the set (aim offsets, additive poses) its axes sample
+    space:[32]u8 `mirai:"text,optional,names=space"`,   // instead of clip: the space of the set (aim offsets, additive poses) its axes sample
     speed:f32 `mirai:"optional"`,
     loop:bool `mirai:"optional"`,
     sync:bool `mirai:"optional"`,           // its clip keeps the phase of the base, by markers when both have them
     reference:f32 `mirai:"optional,min=0,unit=s"`,   // Additive: seconds into the reference clip whose pose it adds over
-    reference_clip:[64]u8 `mirai:"text,optional"`,   // Additive: that clip; empty: the one that plays
+    reference_clip:[64]u8 `mirai:"text,optional,names=clip"`,   // Additive: that clip; empty: the one that plays
 }
 STACK_LAYER_DEFAULT :: Stack_Layer{weight=1,fade=.2,speed=1,loop=true}
 
 Action_Definition :: struct {
-    name,clip:[64]u8 `mirai:"text"`,
-    layer:[64]u8 `mirai:"text,optional"`, // the layer of the set it plays in; empty: the whole body
+    name:[64]u8 `mirai:"text"`,
+    clip:[64]u8 `mirai:"text,names=clip"`,
+    layer:[64]u8 `mirai:"text,optional,names=layer"`, // the layer of the set it plays in; empty: the whole body
     root_motion:Root_Motion_Policy `mirai:"optional"`,
     fade_in,fade_out:f32 `mirai:"optional,min=0,unit=s"`, // seconds the pose blends from the one shown when it starts and when it ends; 0 cuts
     weight:f32 `mirai:"optional,min=0,max=1"`,
@@ -94,9 +95,9 @@ Action_Definition :: struct {
     no_collide:bool `mirai:"optional"`, // ghost the capsule during this body move
     entry:Action_Entry `mirai:"optional"`,
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
-    exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
+    exit_marker:[64]u8 `mirai:"text,optional,names=marker"`,    // or the marker of its clip at which it ends
     wrap:Action_Wrap `mirai:"optional"`,
-    mask:[32]u8 `mirai:"text,optional"`, // in a layer: the mask of the set whose branches it moves in place of those of the layer
+    mask:[32]u8 `mirai:"text,optional,names=mask"`, // in a layer: the mask of the set whose branches it moves in place of those of the layer
     yields:bool `mirai:"optional"`, // in a layer: an action of the whole body hides it, as it hides what the layer plays by itself (the pose of what a hand holds)
     // Over the whole body: what still shows over it, of the layers, the aim (a layer of a space) and
     // the look, which it hides when it names none.
@@ -104,10 +105,10 @@ Action_Definition :: struct {
 }
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
 // A section of an action: the span of its clip of that name; next, the section it goes on to.
-Action_Section :: struct {action:u16,name:[64]u8 `mirai:"text"`,next:i16}
+Action_Section :: struct {action:u16,name:[64]u8 `mirai:"text,names=span"`,next:i16}
 Action_Span_Suppression :: struct {
     action:u16,
-    span:[64]u8 `mirai:"text"`,
+    span:[64]u8 `mirai:"text,names=span"`,
     suppress_layers:Layer_Suppression,
 }
 Action_Profile :: struct {

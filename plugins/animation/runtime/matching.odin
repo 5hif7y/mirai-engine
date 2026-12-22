@@ -41,14 +41,14 @@ Match_Info :: struct {
     hold:f32 `mirai:"unit=s"`,         // least time between two jumps nothing forces
     lag:f32 `mirai:"unit=m"`,          // most the root of the pose strays from the body, which it follows by a spring: for a body that stops or starts faster than its clips; 0: it stays on it
     lag_half_life:f32 `mirai:"unit=s"`,
-    landing_marker:[64]u8 `mirai:"text"`, // marks first contact on the clips that land (a jump): played to reach it when the body lands; empty: none
+    landing_marker:[64]u8 `mirai:"text,names=marker"`, // marks first contact on the clips that land (a jump): played to reach it when the body lands; empty: none
     landing_rates:[2]f32,              // least and most rate a clip plays at to reach its landing marker when the body lands
     extras:[lib.MATCH_EXTRAS]Match_Extra, // points matched besides the feet (a blade's tip); the first with no bone ends them
 }
 // A point the search matches besides the feet: the tip of bone, offset in the frame of the bone (a
 // blade along the hand), where it is and how it moves, by weight. Where the tip is says how the bone
 // turns too.
-Match_Extra :: struct {bone:[64]u8 `mirai:"text"`,offset:mm.Vec3 `mirai:"unit=m"`,weight:f32}
+Match_Extra :: struct {bone:[64]u8 `mirai:"text,names=bone_name"`,offset:mm.Vec3 `mirai:"unit=m"`,weight:f32}
 MATCH_INFO_DEFAULT :: Match_Info{
     rate=30,interval=0,blend=.2,bias=.5,min_rate=.5,max_rate=1,memory=16384,
     foot_position=.75,foot_velocity=1,hip_velocity=1,body_velocity=1,trajectory_position=2,trajectory_direction=1.5,
@@ -64,14 +64,14 @@ MATCH_INFO_DEFAULT :: Match_Info{
 // searches only that; the skeleton names its sides (thigh_l, LeftArm). bias: what its rows cost
 // more in a search, and in the cost of playing on: negative favors it, positive keeps it for when
 // nothing else fits.
-Match_Source :: struct {clip:[64]u8 `mirai:"text"`,animation:base.Asset_Id,modes:u32,loop,entry:bool,speed:f32 `mirai:"unit=m/s"`,min_rate,max_rate:f32,mirror:Match_Mirror,bias:f32}
+Match_Source :: struct {clip:[64]u8 `mirai:"text,names=clip"`,animation:base.Asset_Id,modes:u32 `mirai:"names=locomotion_mode"`,loop,entry:bool,speed:f32 `mirai:"unit=m/s"`,min_rate,max_rate:f32,mirror:Match_Mirror,bias:f32}
 Match_Mirror :: enum u8 {Off,Both,Only}
 // A rule over the rows of the clips inside the spans of name (markers with a duration on the
 // clips): Exclude keeps them out of every search and a clip that plays into them searches at once;
 // Block keeps them out of every search while a clip that plays on may play into them (the end of a
 // swing); Keep lets a search pick them and holds a clip that plays in them against every search
 // nothing forces until it plays out (a turn played through).
-Match_Span :: struct {name:[32]u8 `mirai:"text"`,kind:lib.Match_Span_Kind}
+Match_Span :: struct {name:[32]u8 `mirai:"text,names=span"`,kind:lib.Match_Span_Kind}
 // An .anim Animation.library swaps in (a weapon's set): its database is built with the first one
 // of a skeleton, before the swap; no_mirror plays the sources that mirror only as they were made
 // (a sword stays in the hand that holds it).

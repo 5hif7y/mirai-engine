@@ -328,6 +328,7 @@ schema_make :: proc(e:^Edit,info:^core.World_Info,stored:^serial.Schema,stored_t
             field.asset_kinds=serial.text_field(c.asset_kind[:])
         case .String:
             field.flags+={.Text}
+            field.names=serial.text_field(c.type[:])
         }
         field.description=serial.text_field(c.description[:])
         field.was=serial.text_field(c.was[:])

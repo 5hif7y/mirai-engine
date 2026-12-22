@@ -70,7 +70,8 @@ Tags `mirai:"..."`:
 | --- | --- |
 | `hidden`, `transient`, `readonly` | Not shown; neither shown nor saved; disabled. |
 | `color` | 3 or 4 floats as a color. |
-| `text`, `data` | A `[N]u8` as text, or as a list of the world's components and storages. |
+| `text` | A `[N]u8` as text. |
+| `names=clip` | With `text`, a list of the names of that kind, with those gone shown as missing. On an integer, a box per named bit. Plugins list them ([names](extensions.md#names-a-field-takes)). |
 | `kind=.scene` | An asset of that extension: an id, or its path in a text field. |
 | `axes=` | Names of a vector's axes: letters (`LTRB`) or words separated by spaces. |
 | `angle`, `hex` | Radians shown in degrees; a `u64` edited in exact hexadecimal. |

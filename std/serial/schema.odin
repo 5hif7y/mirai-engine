@@ -83,7 +83,6 @@ Field_Hint :: enum u8 {
     Owned,    // an asset the component makes and owns: a copy of the entity takes a copy of it
     Game,     // a table or a storage of a test world that the game of a project declares
     Hex,      // a u64 the inspector edits as exact hexadecimal
-    Data,     // a text that names a component or a storage of the world
     Inline,   // a struct whose fields stand in place of it (field_inlined): no field of a schema has it
 }
 Field_Hints :: bit_set[Field_Hint;u16]
@@ -104,6 +103,7 @@ Field :: struct {
     // Not in the binary schema:
     description:string, // what the comment on the line of the field says
     asset_kinds:string, // the extensions an Asset_Id field holds, separated by spaces (kind=)
+    names:string,       // what a text names (clip, bone, action), or the bits of an integer: the inspector lists them (names=)
     section:string,     // the title the inspector opens over the field and those after it
     icons:string,       // the icons of the members of an enum, in their order, separated by spaces
     axes:string,        // the letters of the cells of a vector, one each
@@ -115,8 +115,8 @@ Field :: struct {
 
 // The texts a field owns in its schema.
 @(private)
-field_texts :: #force_inline proc "contextless" (field:^Field) -> [11]^string {
-    return {&field.name,&field.label,&field.unit,&field.description,&field.asset_kinds,&field.section,&field.icons,&field.axes,&field.graphics,&field.was,&field.mode}
+field_texts :: #force_inline proc "contextless" (field:^Field) -> [12]^string {
+    return {&field.name,&field.label,&field.unit,&field.description,&field.asset_kinds,&field.names,&field.section,&field.icons,&field.axes,&field.graphics,&field.was,&field.mode}
 }
 
 Choice :: struct {name:string,value:i64}
@@ -652,7 +652,7 @@ schema_add_floats :: proc(s:^Schema,info:^runtime.Type_Info,type:Type,count:int,
 }
 
 // The options a tag takes, as an error names them.
-FIELD_TAGS :: "transient, local, readonly, hidden, color, angle, text, trim, keyed, entity, inline, optional, clamp, advanced, owned, game, hex, data, min=, max=, step=, precision=, bits=, unit=, name=, kind=, requires=, was=, section=, icons=, axes=, graphics=, choices=, mode= and, last, label="
+FIELD_TAGS :: "transient, local, readonly, hidden, color, angle, text, trim, keyed, entity, inline, optional, clamp, advanced, owned, game, hex, min=, max=, step=, precision=, bits=, unit=, name=, kind=, names=, requires=, was=, section=, icons=, axes=, graphics=, choices=, mode= and, last, label="
 
 // What the tag of a field says: the only reader of `mirai:"..."`, for the
 // schema and for whoever walks the type information of a struct itself. The
@@ -698,7 +698,6 @@ field_tag :: proc(tag:string) -> (field:Field,problem:string) {
         case "owned":     field.hints+={.Owned}
         case "game":      field.hints+={.Game}
         case "hex":       field.hints+={.Hex}
-        case "data":      field.hints+={.Data}
         case: flag=false
         }
         if flag {
@@ -726,6 +725,7 @@ field_tag :: proc(tag:string) -> (field:Field,problem:string) {
         case "unit":     field.unit=value
         case "name":     field.name=value
         case "kind":     field.asset_kinds=value
+        case "names":    field.names=value
         case "section":  field.section=value
         case "icons":    field.icons=value
         case "axes":     field.axes=value

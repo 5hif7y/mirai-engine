@@ -21,7 +21,7 @@ Ability :: struct {
     cooldown:f32 `mirai:"min=0,unit=s"`,
     duration:f32 `mirai:"min=0,unit=s"`,
     hold:bool, // it ends when its input is let go
-    action:[64]u8 `mirai:"text"`, // an action of the .character of the user, or of its wielder: in its layer over locomotion, or the whole body when it names none; of a user whose Animation plays a plain .anim (a weapon), its clip of that name
+    action:[64]u8 `mirai:"text,names=action"`, // an action of the .character of the user, or of its wielder: in its layer over locomotion, or the whole body when it names none; of a user whose Animation plays a plain .anim (a weapon), its clip of that name
     windows:[16]Ability_Window,
     next:core.Record(Ability), // asked for when it completes, in the statuses its windows gave on its last tick
 }
@@ -35,7 +35,7 @@ Ability_Hitbox :: struct {
     effect:Ability_Effect,
     target_effects:[4]Ability_Effect, // Per-target-class effects matched by target_tags before falling back to effect
     ray:Ability_Ray, // Of a Ray hitbox: its range, thickness, spread, pellets and where it starts
-    socket:[32]u8 `mirai:"text"`, // A socket (or bone) of the user's skeleton, of the rig it hangs from or of its wielder: where the on_begin of its window plays (a muzzle flash) and where a ray from body starts
+    socket:[32]u8 `mirai:"text,names=point"`, // A socket (or bone) of the user's skeleton, of the rig it hangs from or of its wielder: where the on_begin of its window plays (a muzzle flash) and where a ray from body starts
     kick:[2]f32 `mirai:"min=-3.1416,max=3.1416,unit=rad"`, // Yaw (left) and pitch (up) the look of the body that aims turns by over its window: a recoil
 }
 ABILITY_HITBOX_DEFAULT :: Ability_Hitbox{shape=.Box,size={0=1,1=1,2=1}}

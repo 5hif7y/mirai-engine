@@ -8,6 +8,7 @@ import "mirai:std/base"
 Api_Document_Params :: struct {
     action:enum u8 {Open,Activate,Close,Preview_Sun} `mirai:"label=Open takes a scene or a prefab or an asset that opens as a document (a material or a kind a plugin declares); Preview_Sun turns the preview sun of a prefab on or off"`,
     path:[DOCUMENT_PATH_BYTES]u8 `mirai:"text,optional,label=Open: the file to open. The others: the document by its path as editor.documents lists it, a tab or an asset document; empty: the active tab, and for Close the asset document in front when one is"`,
+    part:[64]u8 `mirai:"text,optional,label=Open: what of the asset to show by name: a clip of an .anim; an action or another row of a .character; a row of a .records"`,
     enabled:bool `mirai:"optional,label=Preview_Sun: whether the sun shows"`,
 }
 
@@ -63,7 +64,7 @@ api_documents :: proc(s:^Session,call:^api.Call) {
     for &d,index in s.asset_documents {
         kind:="program"
         if d.id!={} {
-            if info,known:=asset.kind_info(d.kind);known {kind=info.name}
+            if info,known:=asset.kind_info(d.kind);known {kind=info.name} else {kind=asset_kind_label(s,d.kind)}
         }
         r.assets[index]={file_name(s,asset_document_path(s,&d)),kind,d.history.cursor,len(d.history.steps)-d.history.cursor}
     }
@@ -95,7 +96,7 @@ api_document :: proc(s:^Session,call:^api.Call) {
         if asset.scene_path_kind(path)==0 {
             if file,found:=asset_document_file(s,path);found {
                 if !asset_document_opens(s,file.kind) {api.call_failf(call,api.INVALID_PARAMS,"%s opens no document: scenes, materials and the kinds of the plugins do",path);return}
-                asset_document_show(s,file.id)
+                asset_document_show(s,file.id,base.text_get(p.part[:]))
                 api_documents(s,call)
                 return
             }

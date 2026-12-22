@@ -26,7 +26,7 @@ Pose_Source :: struct {rig:core.Entity}
 // (lib.BODY_PART_NAMES: "@hand_l"), and in a mask or an over also a region
 // (lib.BODY_REGION_NAMES: "@upper_body"), which wins over the part of the
 // same name ("@head"). A label follows the body the .skeleton keeps.
-Bone_Ref :: struct {path:[asset.NODE_PATH_CAPACITY]u8 `mirai:"text"`}
+Bone_Ref :: struct {path:[asset.NODE_PATH_CAPACITY]u8 `mirai:"text,names=bone"`}
 
 BODY_LABEL :: "@"
 

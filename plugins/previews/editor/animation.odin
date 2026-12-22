@@ -102,7 +102,8 @@ Marker_Edit :: struct {
 Animation :: struct {
     image:editor.Asset_Image,
     marker:Marker_Edit,
-    chosen:base.Asset_Id, // the .anim of the document in front
+    chosen:base.Asset_Id, // the .anim of the document in front, or of what its .character shows
+    subject_asset:base.Asset_Id, // what the entity of the scene it plays on plays: chosen, or that .character
     clip_name:[asset.ANIMATION_NAME_CAPACITY]u8 `mirai:"text"`, // empty: the first of the asset
     using playback:editor.Asset_Playback, // inside the clip
     strip_clip:anim.Clip, // the clip the strip was last set for
@@ -458,15 +459,8 @@ animation_document :: proc(s:^editor.Session,previews:^Previews,w:core.World_Ref
     ctx:=g.ctx
     a:=app.assets
     scene:=scene_of(w)
-    if p.chosen!=chosen {
-        // Another document: its first clip from the start, on what it plays on.
-        p.chosen=chosen
-        base.text_clear(p.clip_name[:])
-        p.time,p.playing=0,false
-        animation_load(a,previews.allocator,p)
-        p.mesh={}
-        if !animation_plays(scene,chosen) {p.mesh=thumbnail_animation_model(&previews.models,a,chosen).mesh}
-    }
+    // Another document: its first clip from the start, on what it plays on.
+    if p.chosen!=chosen || p.subject_asset!=chosen {animation_choose(previews,a,scene,chosen,chosen)}
     // A clip the document was opened on, from the content browser.
     if part:=base.text_get(d.part[:]);part!="" {
         base.text_set(p.clip_name[:],part)
@@ -474,11 +468,7 @@ animation_document :: proc(s:^editor.Session,previews:^Previews,w:core.World_Ref
         base.text_clear(d.part[:])
     }
     animation_load(a,previews.allocator,p)
-    clip:=animation_clip(p)
-    // Another clip starts at its beginning, in view whole and without a range.
-    if clip!=p.strip_clip {p.strip,p.strip_clip={},clip}
-    duration:=clip!=0?anim.clip_duration(&p.lib,clip):0
-    editor.asset_playback_advance(&p.playback,duration,frame.dt)
+    clip,duration:=animation_advance(p,frame.dt)
     root:=animation_scene_subject(s,scene,chosen)
 
     editor.asset_preview_sun(s,&p.sun)
@@ -488,6 +478,43 @@ animation_document :: proc(s:^editor.Session,previews:^Previews,w:core.World_Ref
     if p.mesh!={} {subject_name=editor.asset_name_of(a,p.mesh)} else if scene.names!=nil {subject_name=core.name_get(scene.names,root)}
     animation_say(d,p,clip,duration,subject_name)
     document,details,room:=editor.asset_workspace_details(s)
+    animation_stage(s,p,a,clip,duration,document)
+    details_id:=ui.id_derive(ctx,DOCUMENT_SCOPE,"animation_details")
+    if ui.panel(ctx,details_id,details) {
+        ui.id_push(ctx,details_id)
+        defer ui.id_pop(ctx)
+        animation_details(s,p,&previews.models,a,clip,details.width.value,room)
+    }
+    animation_refresh(s,app,w,scene,p,root)
+}
+
+// Shows an .anim from the start of its first clip, on the entity of the scene that plays
+// subject_asset (it, or the .character of its clips), else on the mesh its thumbnail shows.
+@(private)
+animation_choose :: proc(previews:^Previews,a:^host.Assets,scene:Scene,chosen,subject_asset:base.Asset_Id) {
+    p:=&previews.animation
+    p.chosen,p.subject_asset=chosen,subject_asset
+    base.text_clear(p.clip_name[:])
+    p.time,p.playing=0,false
+    animation_load(a,previews.allocator,p)
+    p.mesh={}
+    if !animation_plays(scene,subject_asset) {p.mesh=thumbnail_animation_model(&previews.models,a,chosen).mesh}
+}
+
+// The clip shown, moved by a frame: another one starts in view whole and without a range.
+@(private)
+animation_advance :: proc(p:^Animation,dt:f32) -> (clip:anim.Clip,duration:f32) {
+    clip=animation_clip(p)
+    if clip!=p.strip_clip {p.strip,p.strip_clip={},clip}
+    if clip!=0 {duration=anim.clip_duration(&p.lib,clip)}
+    editor.asset_playback_advance(&p.playback,duration,dt)
+    return
+}
+
+// The clip on its subject, over its time strip.
+@(private)
+animation_stage :: proc(s:^editor.Session,p:^Animation,a:^host.Assets,clip:anim.Clip,duration:f32,document:ui.Panel_Float) {
+    ctx:=s.gui.ctx
     id:=ui.id_derive(ctx,DOCUMENT_SCOPE,"animation")
     if ui.panel(ctx,id,document) {
         ui.id_push(ctx,id)
@@ -497,18 +524,11 @@ animation_document :: proc(s:^editor.Session,previews:^Previews,w:core.World_Ref
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column}) {
             it,area:=editor.asset_image_show(s,&p.image)
             editor.asset_view_input(ctx,&p.camera,it,area)
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={editor.asset_workspace_under(g),0,0,0}}) {
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={editor.asset_workspace_under(s.gui),0,0,0}}) {
                 animation_timeline(s,p,a,clip,duration)
             }
         }
     }
-    details_id:=ui.id_derive(ctx,DOCUMENT_SCOPE,"animation_details")
-    if ui.panel(ctx,details_id,details) {
-        ui.id_push(ctx,details_id)
-        defer ui.id_pop(ctx)
-        animation_details(s,p,&previews.models,a,clip,details.width.value,room)
-    }
-    animation_refresh(s,app,w,scene,p,root)
 }
 
 // What the document shows, for the context of the AI: the clip, its frame and

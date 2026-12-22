@@ -433,8 +433,8 @@ asset_document_open_file :: proc(s:^Session,path:string) -> bool {
 
 // Opens an asset in its document and brings it to the front now, between
 // frames: for the API and for tests.
-asset_document_show :: proc(s:^Session,id:base.Asset_Id) -> bool {
-    if !asset_document_open(s,id) {return false}
+asset_document_show :: proc(s:^Session,id:base.Asset_Id,part:="") -> bool {
+    if !asset_document_open(s,id,part) {return false}
     s.requests-={.Asset_Switch}
     asset_document_activate(s,s.asset_request)
     return true

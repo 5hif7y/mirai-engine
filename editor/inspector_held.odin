@@ -24,7 +24,8 @@ Held_Values :: struct {
     defaults:rawptr,
     width:f32, // of the rows: an enum of a few short names fits as segments; 0: a list
     write:Held_Writer,
-    user:rawptr, // of write, while the rows are built
+    names:proc(q:Names_Query) -> ([]string,bool), // the names its fields take (names=) when the panel knows them better than the plugins: value is user
+    user:rawptr, // of write and names, while the rows are built
     name:string, // of the steps of write
 }
 
@@ -64,6 +65,7 @@ held_field_row :: proc(s:^Session,h:Held_Values,name:string,label:string="",desc
     c:=Inspect{s=s,w=shown_world(s),index=HELD_INDEX,held=h.key,name=h.name,type=info.id,value=cast([^]u8)h.value,defaults=cast([^]u8)h.defaults,size=info.size,width=h.width}
     if !inspect_schema(&c,info) {return false}
     if h.write!=nil {c.panel=&h}
+    c.source=&h
     held_take(&c)
     for field in serial.schema_fields(c.schema,c.of) {
         if field.name!=name {continue}
@@ -81,6 +83,7 @@ held_schema_row :: proc(s:^Session,h:Held_Values,schema:^serial.Schema,of:serial
     h:=h
     c:=Inspect{s=s,w=shown_world(s),index=HELD_INDEX,held=h.key,name=h.name,schema=schema,of=of,value=cast([^]u8)h.value,defaults=cast([^]u8)h.defaults,size=int(schema.types[of].size),width=h.width}
     if h.write!=nil {c.panel=&h}
+    c.source=&h
     held_take(&c)
     field_row(&c,field,label,uintptr(field.offset),0,description)
     return c.changed

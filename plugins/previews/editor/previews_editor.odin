@@ -29,17 +29,19 @@ KEY_SOUND :: u64(0x736f756e64776176)
 Previews :: struct {
     ready:bool,
     allocator:runtime.Allocator,
-    animation:Animation,
+    animation:Animation, // of the .anim in front, or of what the .character in front plays
+    character:Character,
     sound:Sound,
     models:Thumbnail_Models, // what the thumbnails of animations and skeletons show
 }
 
 @(storage)
 Previews_Documents :: struct {provider:editor.Asset_Document_Provider}
-PREVIEWS_DOCUMENTS_DEFAULT :: Previews_Documents{provider={kinds={0=asset.KIND_ANIMATION,1=asset.KIND_SOUND,2=asset.KIND_SOUND_SET},count=3,hierarchy={0}}}
+PREVIEWS_DOCUMENTS_DEFAULT :: Previews_Documents{provider={kinds={0=asset.KIND_ANIMATION,1=asset.KIND_SOUND,2=asset.KIND_SOUND_SET,3=eanim.CHARACTER_KIND},count=4,hierarchy={0,3},creates={3},create=character_create}}
 
 previews_free :: proc(p:^Previews) {
     animation_destroy(&p.animation,p.allocator)
+    character_close(&p.character)
     sound_destroy(&p.sound)
     editor.asset_image_free(&p.animation.image)
     thumbnail_models_destroy(&p.models)
@@ -66,6 +68,7 @@ previews_document :: proc(s:^editor.Session,p:^Previews,world:core.World_Ref,app
     if d==nil {return}
     switch d.kind {
     case asset.KIND_ANIMATION: animation_document(s,p,world,app,frame,d)
+    case eanim.CHARACTER_KIND: character_document(s,p,world,app,frame,d)
     case asset.KIND_SOUND,asset.KIND_SOUND_SET: sound_document(s,p,app.assets,app.mixer,d)
     }
 }

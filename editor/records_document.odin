@@ -386,6 +386,7 @@ records_cell :: proc(s:^Session,r:^Records_Document,app:^host.App,row:int,c:^ass
             if result.changed {number_write(p,type,number/scale)}
             return result.changed
         case .String,.Text:
+            if names,named:=names_listed({session=s,world=shown_world(s),kind=field.names,current=base.text_get(value)});named {return name_choice(ctx,id,names,value)}
             text:=value[:len(value)-1]
             length:=base.text_len(text)
             result:=ui.text_field(ctx,id,text,&length,{height=height,text={size=ui.metric(ctx,"font_small")}})
@@ -646,6 +647,11 @@ records_column_panel :: proc(s:^Session,r:^Records_Document,at:int) {
         length:=f64(c.length)
         if records_number_row(ctx,ui.id(ctx,"column_length"),"Bytes",&length,{integer=true,has_min=true,min=2,has_max=true,max=asset.RECORDS_LENGTH,speed=0.2}) {
             c.length=u16(clamp(length,2,asset.RECORDS_LENGTH))
+            changed=true
+        }
+        if text,typed:=records_text_row(ctx,ui.id(ctx,"column_names"),"Names",serial.text_field(c.type[:]),asset.RECORDS_TYPE);typed {
+            c.type={}
+            base.text_set(c.type[:],text)
             changed=true
         }
     case .Record:

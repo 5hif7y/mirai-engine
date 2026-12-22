@@ -16,7 +16,7 @@ Spatial_Definition :: struct {
     kind:Spatial_Target_Kind `mirai:"optional"`,
     entity:core.Entity `mirai:"transient"`, // Entity: itself; Bone and Socket: the rig
     bone:Bone_Ref `mirai:"optional"`,
-    socket:[64]u8 `mirai:"optional,text"`,
+    socket:[64]u8 `mirai:"optional,text,names=socket"`,
     position:mm.Vec3 `mirai:"optional,unit=m"`,
     rotation:mm.Quat `mirai:"optional"`,
     scale:mm.Vec3 `mirai:"optional"`,

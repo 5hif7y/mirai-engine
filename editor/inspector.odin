@@ -118,6 +118,7 @@ Inspect :: struct {
     held:u64,              // values a panel holds, written in place: the key of them
     project_panel:^Project_Panel, // routes Details writes through Restore or Play preview
     panel:^Held_Values,    // panel supplying a document writer for these held values
+    source:^Held_Values,   // the values a panel holds, when their fields ask it for names
     changed:bool,          // a row wrote the values a panel holds
     name:string,           // of the type
     type:typeid,
@@ -1249,7 +1250,7 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
             }
         }
     case .Int,.Uint,.Float,.Entity_Id:
-        if inspector_number_extension(c,type.id,shown,offset,key) {return}
+        if inspector_number_extension(c,type.id,shown,offset,key) || name_bits_row(c,type,shown,field.names,offset) {return}
         if type.kind!=.Int && type.kind!=.Float && size==8 && .Hex in field.hints {
             hex_row(c,shown,offset)
             return
@@ -1331,7 +1332,7 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
         text:=.Text in field.flags
         if text && elem.size==1 {
             switch {
-            case .Data in field.hints:  data_row(c,shown,offset,int(type.count))
+            case name_row(c,shown,field.names,offset,int(type.count)):
             case field.asset_kinds!="": asset_path_row(c,shown,field_asset_kinds(c.s,field),int(offset),int(type.count),key)
             case:                       text_row(c,shown,offset,int(type.count),key)
             }
@@ -1374,6 +1375,11 @@ field_row :: proc(c:^Inspect,field:serial.Field,label:string,offset:uintptr,dept
         }
         if depth>=INSPECTOR_FIELD_DEPTH {
             readonly_row(ctx,shown,"...")
+            return
+        }
+        // A struct of one text (the name of a bone) is a row under its own label.
+        if inner:=serial.schema_fields(c.schema,field.type);len(inner)==1 && inner[0].names!="" {
+            field_row(c,inner[0],label,offset+uintptr(inner[0].offset),depth,description)
             return
         }
         // Under a section of its own name its fields need not repeat it.
@@ -1887,40 +1893,6 @@ numbers_only :: proc(s:^serial.Schema,type:serial.Type_Index) -> bool {
         }
     }
     return true
-}
-
-// A component or a storage of the game, by its name (`data` in the tag of a
-// text): one of a list of those the world declares, or none. A name the
-// world no longer has stays, marked, until another is chosen.
-@(private)
-data_row :: proc(c:^Inspect,label:string,offset:uintptr,count:int) {
-    ctx:=c.s.gui.ctx
-    current:=base.text_get(c.value[offset:][:count])
-    names:=make([dynamic]string,context.temp_allocator)
-    append(&names,"None")
-    selected:=0
-    if c.w.info!=nil {
-        for &t in c.w.info.tables {
-            if t.name==current {selected=len(names)}
-            append(&names,t.name)
-        }
-        for &storage in c.w.info.storages {
-            if storage.name==current {selected=len(names)}
-            append(&names,storage.name)
-        }
-    }
-    missing:=current!="" && selected==0
-    if missing {
-        selected=len(names)
-        append(&names,fmt.tprintf("%s (missing)",current))
-    }
-    if kit.property(ctx,label) {
-        if ui.dropdown(ctx,ui.id(ctx,"data",int(offset)+1),{list=names[:]},&selected,{width=-1,height=ui.metric(ctx,"row"),searchable=true}) && !(missing && selected==len(names)-1) {
-            buffer:=make([]u8,count,context.temp_allocator)
-            if selected>0 {copy(buffer[:max(count-1,0)],names[selected])}
-            inspect_write(c,int(offset),buffer)
-        }
-    }
 }
 
 @(private)

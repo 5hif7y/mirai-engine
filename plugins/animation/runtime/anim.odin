@@ -23,7 +23,7 @@ CLIP_CAPACITY :: 64
 Animation :: struct {
     asset:base.Asset_Id `mirai:"section=Source,kind=.anim .character"`,
     library:base.Asset_Id `mirai:"kind=.anim"`, // .anim whose clips replace those of a .character, by name
-    clip:[CLIP_CAPACITY]u8 `mirai:"section=Initial Clip,text"`, // empty: the first of the asset or of the animation of the set
+    clip:[CLIP_CAPACITY]u8 `mirai:"section=Initial Clip,text,names=clip"`, // empty: the first of the asset or of the animation of the set
     speed:f32 `mirai:"section=Initial Playback"`, // what it starts at; negative plays backwards: once, from the end
     loop:bool,
     mirror:bool,                           // left and right bones of a skeleton swap, reflected across the plane between them

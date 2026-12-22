@@ -219,7 +219,7 @@ Ability_Window :: struct {
     cue:Ability_Cue,
     clock:Ability_Clock,
     attach:bool, // while it is open the Ability_Held of the user is at its socket
-    span:[ABILITY_SPAN_NAME]u8 `mirai:"text"`, // animation clip span name; when non-empty, opens/closes on .Span_Begin/.Span_End instead of from/to
+    span:[ABILITY_SPAN_NAME]u8 `mirai:"text,names=span"`, // animation clip span name; when non-empty, opens/closes on .Span_Begin/.Span_End instead of from/to
 }
 
 Ability_Attribute_Entry :: struct {
@@ -272,7 +272,7 @@ Ability_Wielded :: struct {
 @(component,description="An entity with a Bone_Attachment on this Ability_User (a weapon) that ability windows with attach hold at socket, and that rests at the socket of its Bone_Attachment otherwise.")
 Ability_Held :: struct {
     entity:core.Entity,
-    socket:[32]u8 `mirai:"text"`, // of the skeleton of the user, where the windows with attach hold it (a hand)
+    socket:[32]u8 `mirai:"text,names=point"`, // of the skeleton of the user, where the windows with attach hold it (a hand)
     blend:f32 `mirai:"min=0,max=0.2,unit=s"`, // seconds it takes from one socket to the other; 0: at once
 }
 

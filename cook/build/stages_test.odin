@@ -1,6 +1,7 @@
 package build
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -292,6 +293,9 @@ every_first_party_plugin_generates_with_only_its_dependencies :: proc(t:^testing
     root:=slashes(project.path_absolute(#directory+"../.."),context.temp_allocator)
     entries,read_err:=os.read_all_directory_by_path(project.path(root,"plugins"),context.temp_allocator)
     if !testing.expectf(t,read_err==nil,"plugins folder opens: %v",read_err) {return}
+    arena:virtual.Arena
+    if !testing.expect(t,virtual.arena_init_growing(&arena)==nil) {return}
+    defer virtual.arena_destroy(&arena)
     for entry in entries {
         if entry.type!=.Directory {continue}
         manifest_path:=project.path(entry.fullpath,"plugin.mirai")
@@ -300,6 +304,10 @@ every_first_party_plugin_generates_with_only_its_dependencies :: proc(t:^testing
         if strings.contains(string(raw),"\"automatic\": true") || strings.contains(string(raw),"\"automatic\":true") {continue}
         folder:=base.test_folder(t,fmt.tprintf("plugin_%s",entry.name))
         if folder=="" {return}
+        // One generation holds some 250 MiB: each plugin frees its own.
+        defer virtual.arena_free_all(&arena)
+        context.allocator=virtual.arena_allocator(&arena)
+        context.temp_allocator=context.allocator
         manifest:=fmt.tprintf("{{\"name\":\"probe\",\"plugins\":[%q]}}\n",entry.name)
         if !testing.expect(t,os.write_entire_file(project.path(folder,"project.mirai"),manifest)==nil) {return}
         if !testing.expect(t,os.make_directory_all(project.path(folder,"game"))==nil) {return}

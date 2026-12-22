@@ -13,7 +13,7 @@ import mm "mirai:std/math"
 test_layer :: proc(state:^Playing,slot:int,clip:string,fade:f32=0,over:="",depth:u8=0,sync:=false,weight:f32=1,speed:f32=1,loop:=true,mode:Layer_Mode=.Override,reference:f32=0,curves:Curve_Blend=.Override,mesh_space:=false,reference_clip:="") -> bool {
     if state==nil || slot<1 || slot>=STACK_SLOTS || stack_make(state)==nil {return false}
     state.stack.asked[slot]={
-        clip=base.name_hash(clip),over={0={base.name_hash(over),depth}} if over!="" else {},weight=mm.saturate(weight),speed=speed,fade=fade,loop=loop,sync=sync,
+        clip=base.name_hash(clip),over={0={base.name_hash(over),depth,0}} if over!="" else {},weight=mm.saturate(weight),speed=speed,fade=fade,loop=loop,sync=sync,
         mode=mode,reference=reference,reference_clip=base.name_hash(reference_clip) if reference_clip!="" else 0,curves=curves,mesh_space=mesh_space,
     }
     state.stack.slots=max(state.stack.slots,u8(slot+1))

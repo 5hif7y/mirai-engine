@@ -255,8 +255,14 @@ a_range_whose_body_faces_away_from_its_rest_in_every_frame_is_turned :: proc(t:^
     hip_tracks:=[3]Track_Desc{{target=names[2],property=.Position,keys=left[:]},{target=names[3],property=.Position,keys=right[:]},{target=names[1],property=.Rotation,keys=quarter[:]}}
     hip_side,hip_error:=clip_add(&library,{name=base.name_hash("hip_side"),loop=.Loop,tracks=hip_tracks[:]})
     if !testing.expect_value(t,hip_error,Clip_Error.None) {return}
+    // The hips turned part of the way into a strafe.
+    part:=[1]Keyframe{yaw(0,-.9)}
+    part_tracks:=[3]Track_Desc{{target=names[2],property=.Position,keys=across_l[:]},{target=names[3],property=.Position,keys=across_r[:]},{target=names[1],property=.Rotation,keys=part[:]}}
+    part_side,part_error:=clip_add(&library,{name=base.name_hash("part_side"),loop=.Loop,tracks=part_tracks[:]})
+    if !testing.expect_value(t,part_error,Clip_Error.None) {return}
     Case :: struct {name:string,set:[]Match_Clip,turned:[]bool}
     cases:=[]Case{
+        {"a strafe with the hips turned into it",{clips[0],{clip=part_side,modes=1<<1}},{false,false}},
         {"a strafe and its mirror along X",{clips[1],{clip=strafe,modes=1<<1},{clip=strafe,modes=1<<1,mirror=true}},{false,false,false}},
         {"a walk turned a quarter and a run turned back",{clips[0],{clip=side,modes=1<<1},{clip=back,modes=1<<1,speed=4}},{false,true,true}},
         {"a single turned clip",{{clip=side,modes=1<<1}},{true}},

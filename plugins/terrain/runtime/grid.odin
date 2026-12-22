@@ -111,17 +111,21 @@ Grid :: struct($T:typeid) {
     size:[3]int,
     counts:[3]int, // pages along each axis
     side:[3]int,   // samples of a page along each axis
-    pages:[dynamic]Page(T),        // those it holds, by slot
-    blocks:[dynamic]Page_Block,    // of a grid read by pages (paged), one per page held
-    encoded:[dynamic]Page_Encoded, // the blocks grid_put_document made, kept by a writer that asks for them
+    pages:[dynamic]Page(T) `mirai:"transient"`,        // those it holds, by slot
+    blocks:[dynamic]Page_Block `mirai:"transient"`,    // of a grid read by pages (paged), one per page held
+    encoded:[dynamic]Page_Encoded `mirai:"transient"`, // the blocks grid_put_document made, kept by a writer that asks for them
     paged:bool,
     filled:bool,                   // a part of the directory took another value since the grid was read (Page.altered for what holds no page)
     sparse:bool,                   // in blocks: the directory below names the slabs
     top_counts:[3]int,             // tables along each axis
-    top:[]Tile,
-    tables:[dynamic]^[TABLE_SLABS]Tile,
-    slabs:[dynamic][3]i32,         // the place of each slab, in slabs
+    top:[]Tile `mirai:"transient"`,
+    tables:[dynamic]^[TABLE_SLABS]Tile `mirai:"transient"`,
+    slabs:[dynamic][3]i32 `mirai:"transient"`,         // the place of each slab, in slabs
 }
+
+// The pages in memory, where they are and the blocks of the rest come and go as jobs read them: they are
+// a cache of the file and of the edits, which Data_Source.versions and edits count. A check of a tick
+// (core.world_state_hash) does not read them.
 
 // The block of a page as it was last written, and the hash of the values
 // it holds: a page that still holds them is not compressed again.

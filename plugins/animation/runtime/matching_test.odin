@@ -1737,6 +1737,33 @@ match_forward_names_each_turned_clip_once :: proc(t:^testing.T) {
     testing.expect(t,count==0 && !more)
 }
 
+// A row can search a group of clips: a mode no body is in, whose clips only that row reaches.
+@(test)
+a_chooser_row_searches_the_clips_of_its_group :: proc(t:^testing.T) {
+    f:Match_Fixture
+    defer match_fixture_free(&f)
+    if !testing.expect(t,match_fixture(t,&f)) {return}
+    GROUP :: 30
+    content:=&f.graphs.contents[0]
+    for &clip in content.set.match.clips {
+        if base.text_get(clip.clip[:])=="idle" {clip.modes|=1<<GROUP}
+    }
+    rows:=[1]Chooser_Row{{filters=chooser_test_filters({"mark",1,1}),search=GROUP,fade=.35}}
+    content.set.chooser=rows[:]
+    testing.expect(t,chooser_check(rows[:]))
+    velocity:=mm.Vec3{0,0,-1.5}
+    for mark in ([3]f32{0,1,0}) {
+        set(&f.requests,f.rig,"mark",mark)
+        for _ in 0..<4 {testing.expect(t,match_step(&f,.05,GROUND,velocity,velocity))}
+        match,playing:=animation_match(core.ref(&f.playback),f.rig)
+        testing.expectf(t,playing && match.clip==base.name_hash("idle" if mark==1 else "walk"),"marked %v",mark)
+    }
+    rows[0].search=32
+    testing.expect(t,!chooser_check(rows[:]),"no such mode")
+    rows[0].search,rows[0].target=GROUP,.Clip;base.text_set(rows[0].clip[:],"walk");rows[0].speed=1
+    testing.expect(t,!chooser_check(rows[:]),"a clip searches nothing")
+}
+
 @(test)
 chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^testing.T) {
     f:Match_Fixture

@@ -41,9 +41,10 @@ that `interrupt` anything (reactions, death). A weapon swap is `ability_kit_set`
 ## Rays and weapons
 
 - **Ray hitboxes** cast once, on the tick their window opens, from the aim of the seat (`input.aim`,
-  never a camera) or from the user. The spread is seeded by tick, user and pellet, so every end and
-  every replay casts the same. They stop at the world. A `Shot` event tells of each pellet and a
-  `Hit` of what it reached.
+  never a camera), from the user, or along the aim from where it passes the user (`reach`: a swing
+  in third person, whose range the distance of the camera does not change). The spread is seeded by
+  tick, user and pellet, so every end and every replay casts the same. They stop at the world. A
+  `Shot` event tells of each pellet and a `Hit` of what it reached.
 - **Hit zones** (`anim.Hit_Zone_Set`) pick the effect by their tags through `target_effects`: a
   headshot is a row.
 - **Self hitboxes** touch their user once (a reload that fills a magazine).

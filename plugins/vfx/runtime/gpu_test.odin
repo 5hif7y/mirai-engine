@@ -1211,6 +1211,9 @@ particle_programs_move_and_keep_their_particles :: proc(t: ^testing.T) {
 	}
 	rhi.device_wait_idle(f.device)
 	testing.expect_value(t, particles_alive(f), u32(200))
+	// Orbit has no rebase, whose stage is not generated: it asks for no stage the shaders lack.
+	_, missing := gpu.renderer_shaders_missing(r)
+	testing.expect_value(t, missing, "")
 	if pixels, w, ok := capture_pixels(t, r); ok {
 		on := pixel(pixels, w, project(r, camera, {1, 0, 0}))
 		below := pixel(pixels, w, project(r, camera, {1, -1.2, 0}))

@@ -15,10 +15,10 @@ import "base:runtime"
 // it, replacing or adding; an action plays its clip once in a layer, or over the whole body when
 // it names none. Its sections are spans of its clip it names; the other spans of its clip are its
 // windows.
-ACTION_CAPACITY :: 128
+ACTION_CAPACITY :: 512
 ACTION_ROWS :: 512
 ACTION_PASSES :: 128
-STACK_LAYERS :: 8
+STACK_LAYERS :: 12
 // Slot 0 is the whole body, where an action without a layer plays; slot n, layer n-1 of the set.
 STACK_SLOTS :: STACK_LAYERS+1
 STACK_PARAMETERS :: STACK_LAYERS*4 // a weight and up to three axes per authored layer
@@ -96,6 +96,8 @@ Action_Definition :: struct {
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
     exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
     wrap:Action_Wrap `mirai:"optional"`,
+    mask:[32]u8 `mirai:"text,optional"`, // in a layer: the mask of the set whose branches it moves in place of those of the layer
+    yields:bool `mirai:"optional"`, // in a layer: an action of the whole body hides it, as it hides what the layer plays by itself (the pose of what a hand holds)
     // Over the whole body: what still shows over it, of the layers, the aim (a layer of a space) and
     // the look, which it hides when it names none.
     keep_layers:Layer_Suppression `mirai:"optional"`,
@@ -113,6 +115,7 @@ Action_Profile :: struct {
     actions:[]Action_Definition,
     sections:[]Action_Section,
     span_suppressions:[]Action_Span_Suppression,
+    masks:[]Mask_Branch,
 }
 
 // The layer of the set an action plays in: its index, -1 for the whole body, and false for a
@@ -125,7 +128,13 @@ action_layer_find :: proc(profile:Action_Profile,name:[64]u8) -> (index:int,ok:b
 
 action_profile_check :: proc(profile:Action_Profile) -> bool {
     if len(profile.actions)>ACTION_CAPACITY || len(profile.layers)>STACK_LAYERS || len(profile.sections)>ACTION_ROWS {return false}
-    if len(profile.span_suppressions)>ACTION_ROWS {return false}
+    if len(profile.span_suppressions)>ACTION_ROWS || len(profile.masks)>MASK_ROWS {return false}
+    for &row,i in profile.masks {
+        if !blend_text_valid(row.mask[:],false) || row.bone=={} || !profile_bone(row.bone) || !profile_weight(row.base) {return false}
+        branches:=1
+        for &other in profile.masks[:i] {if other.mask==row.mask {branches+=1}}
+        if branches>MASK_BRANCHES {return false}
+    }
     for &rule,i in profile.span_suppressions {
         if int(rule.action)>=len(profile.actions) || !blend_text_valid(rule.span[:],false) ||
             rule.suppress_layers=={} || rule.suppress_layers-SUPPRESSIBLE_LAYERS!={} {return false}
@@ -143,6 +152,8 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
     for &value,i in profile.actions {
         if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || value.wrap>max(Action_Wrap) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
         layer,found:=action_layer_find(profile,value.layer)
+        if value.mask[0]!=0 && (layer<0 || mask_over(profile.masks,value.mask)=={}) {return false}
+        if value.yields && layer<0 {return false}
         if !found || value.keep_layers-(ACTION_HIDES if layer<0 else {})!={} {return false}
         if value.root_motion!=.None && layer>=0 && (layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {return false}
         if value.body_move!=.None && value.root_motion==.None || (value.body_vertical || value.no_collide) && value.body_move==.None {return false}
@@ -156,12 +167,21 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
     }
     return true
 }
-// The branches of a layer as its asks carry them.
-layer_over :: proc(over:[LAYER_BRANCHES]Layer_Branch) -> (hashed:Layer_Over) {
-    for branch,i in over {if hash:=bone_ref_hash(branch.bone);hash!=0 {hashed[i]={hash,branch.depth}}}
+// The branches of the mask of that name; none for one the set does not have.
+mask_over :: proc(masks:[]Mask_Branch,name:[32]u8) -> (hashed:Layer_Over) {
+    count:=0
+    for row in masks {
+        if row.mask!=name || count==len(hashed) {continue}
+        hashed[count]={bone_ref_hash(row.bone),row.depth,row.base};count+=1
+    }
     return
 }
-action_profile_free :: proc(profile:^Action_Profile,allocator:=context.allocator) {delete(profile.layers,allocator);delete(profile.actions,allocator);delete(profile.sections,allocator);delete(profile.span_suppressions,allocator);profile^={}}
+// The branches of a layer as its asks carry them.
+layer_over :: proc(over:[LAYER_BRANCHES]Layer_Branch) -> (hashed:Layer_Over) {
+    for branch,i in over {if hash:=bone_ref_hash(branch.bone);hash!=0 {hashed[i]={hash,branch.depth,0}}}
+    return
+}
+action_profile_free :: proc(profile:^Action_Profile,allocator:=context.allocator) {delete(profile.layers,allocator);delete(profile.actions,allocator);delete(profile.sections,allocator);delete(profile.span_suppressions,allocator);delete(profile.masks,allocator);profile^={}}
 @(private)
 action_profile_clone :: proc(source:Action_Profile,allocator:mem.Allocator) -> (profile:Action_Profile,ok:bool) {
     profile.layers,ok=rows_clone(source.layers,allocator);if !ok {action_profile_free(&profile,allocator);return {},false}
@@ -169,6 +189,7 @@ action_profile_clone :: proc(source:Action_Profile,allocator:mem.Allocator) -> (
     profile.sections,ok=rows_clone(source.sections,allocator);if !ok {action_profile_free(&profile,allocator);return {},false}
     profile.span_suppressions,ok=rows_clone(source.span_suppressions,allocator)
     if !ok {action_profile_free(&profile,allocator);return {},false}
+    profile.masks,ok=rows_clone(source.masks,allocator);if !ok {action_profile_free(&profile,allocator);return {},false}
     return profile,true
 }
 // What play, play_at, stop and set ask of the animation of an entity; animation_sample serves them.
@@ -287,7 +308,7 @@ Action_Plan :: struct {
 }
 // The base.name_hash of the name, the clip and the exit marker (0: none) of an action, made once
 // when its plan binds so that a tick compares names without hashing them.
-Action_Names :: struct {name,clip,exit_marker:u64}
+Action_Names :: struct {name,clip,exit_marker:u64,over:Layer_Over}
 Action_Playing :: struct {
     serial:u64,
     window_start,window_count:int,
@@ -459,7 +480,7 @@ action_plan_bind :: proc(plan:^Action_Plan,set:Character_Set) -> bool {
     }
     for &value,i in plan.profile.actions {
         if layer,found:=action_layer_find(plan.profile,value.layer);found {plan.slots[i]=u8(layer+1)}
-        plan.names[i]={name=base.name_hash(base.text_get(value.name[:])),clip=base.name_hash(base.text_get(value.clip[:]))}
+        plan.names[i]={name=base.name_hash(base.text_get(value.name[:])),clip=base.name_hash(base.text_get(value.clip[:])),over=mask_over(plan.profile.masks,value.mask) if value.mask[0]!=0 else {}}
         if value.exit_marker[0]!=0 {plan.names[i].exit_marker=base.name_hash(base.text_get(value.exit_marker[:]))}
     }
     for &rule,i in plan.profile.span_suppressions {
@@ -1004,11 +1025,12 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         slot.continuous=true
         source:=source_effective(definition.animation,runtime.plans[active.plan].animation,animation.library)
         slot.source=source
-        // The layer keeps its branch, its mode and its reference; the action gives the clip.
+        // The layer keeps its mode and its reference, and its branches unless the action has its own; the action gives the clip.
         standing:=stack.asked[i]
         asked:=standing
+        if over:=plan.names[slot.action].over;over!={} {asked.over=over}
         asked.clip,asked.space,asked.weight,asked.speed,asked.fade,asked.loop,asked.sync=source_clip_name(content.id,source,plan.names[slot.action].clip),0,definition.weight,0,definition.fade_in,false,false
-        asked.action,asked.suppress_layers=true,ACTION_HIDES-definition.keep_layers if i==0 else {}
+        asked.action,asked.yields,asked.suppress_layers=true,definition.yields,ACTION_HIDES-definition.keep_layers if i==0 else {}
         handle:=lib.clip_find(&content.lib,asked.clip)
         duration:=lib.clip_duration(&content.lib,handle)
         // A play asked in this tick starts at the span of its section, and tells it started.
@@ -1253,7 +1275,7 @@ suppression_share :: #force_inline proc "contextless" (state:^Playing,kind:Suppr
 @(private)
 layer_share :: #force_inline proc "contextless" (stack:^Stack_Playing,slot:int) -> f32 {
     asked:=&stack.asked[slot]
-    if asked.action || stack.clips[slot].active {return stack.layers[slot].weight}
+    if asked.action && !asked.yields || stack.clips[slot].active {return stack.layers[slot].weight}
     return stack.layers[slot].weight*stack.suppression[.Aim if asked.space!=0 else .Layers]
 }
 

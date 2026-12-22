@@ -8,7 +8,8 @@ and their meaning are in `plugins/animation/runtime/actions.odin`.
 
 - Layers apply in order. Each plays a clip, a [space](animation.md#spaces), or nothing until an
   action uses it, over up to four branches of the body (`over`, with `depth` to fade in) or the
-  whole pose.
+  whole pose. The `mask` of an action moves other branches, each with the `base` that stays there of
+  the pose below.
 - `mesh_space` keeps rotations in the axes of the rig: an additive aim points where it says over a
   base that leans.
 - Actions without a layer go over the base and under every layer, which they
@@ -28,7 +29,8 @@ and their meaning are in `plugins/animation/runtime/actions.odin`.
 
 An action of the whole body hides the layers, the aim (layers of a space) and the look by its
 weight; `keep_layers` names the ones that stay, as the aim over a mantle. An action in a layer hides
-nothing. `span_suppressions` lowers any of them, locomotion, grounding or IK while a span is open.
+nothing, and shows over it unless it `yields`. `span_suppressions` lowers any of them, locomotion,
+grounding or IK while a span is open.
 
 ## Requests and lifecycle
 

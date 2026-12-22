@@ -97,6 +97,7 @@ character_tables :: proc(doc:^asset.Document,types:^asset.Types,set:Character_Se
     if len(set.actions.span_suppressions)>0 {
         asset.document_put(doc,types,"span_suppressions",set.actions.span_suppressions) or_return
     }
+    if len(set.actions.masks)>0 {asset.document_put(doc,types,"masks",set.actions.masks) or_return}
     asset.document_put(doc,types,"layers",set.actions.layers) or_return
     asset.document_put(doc,types,"actions",set.actions.actions) or_return
     asset.document_put(doc,types,"sections",set.actions.sections) or_return
@@ -223,6 +224,7 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
         set.actions.span_suppressions=asset.asset_rows(file,types,"span_suppressions","",
             Action_Span_Suppression) or_return
     }
+    if _,found:=asset.asset_table(file,"masks");found {set.actions.masks=asset.asset_rows(file,types,"masks","",Mask_Branch) or_return}
     set.actions.layers=asset.asset_rows(file,types,"layers","",Stack_Layer) or_return
     set.actions.actions=asset.asset_rows(file,types,"actions","",Action_Definition) or_return
     set.actions.sections=asset.asset_rows(file,types,"sections","",Action_Section) or_return

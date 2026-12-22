@@ -18,7 +18,8 @@ Attachment_Sample :: struct {
 Attachment_Binding :: struct {
     entity:core.Entity,
     skeleton:base.Asset_Id,
-    stamp,revision,bone,bound:u64,
+    stamp:u64 `mirai:"transient"`, // of the row it was bound from, which a replay writes again
+    revision,bone,bound:u64,
     asked:u64, // the serial of the attach it is bound by; 0: none
     generation:u32,
     index:int,
@@ -186,8 +187,6 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
             }
             if was.asked!=serial && asked!=nil && asked.blend>0 && was.placed_ok {
                 binding.from,binding.from_world,binding.blend=was.placed,true,asked.blend
-            } else if was.asked==serial && was.stamp!=stamp && binding.rest_blend>0 && was.placed_ok {
-                binding.from,binding.from_world,binding.blend=was.placed,true,binding.rest_blend
             } else if was.asked==serial {
                 binding.from,binding.from_world,binding.blend,binding.blended=was.from,was.from_world,was.blend,was.blended
             }
@@ -219,6 +218,13 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
             core.report(problems,entity,"animation.attachment_target",
                 "this Bone_Attachment needs one valid bone or socket of its rig; set one and clear the other")
             continue
+        }
+        if current>=0 && binding.rest_blend>0 {
+            // Moved to another socket by its component, it switches as attach does.
+            was:=rig.attachments[current]
+            if was.asked==serial && was.placed_ok && (binding.bone!=was.bone || binding.offset!=was.offset) {
+                binding.from,binding.from_world,binding.blend,binding.blended=was.placed,true,binding.rest_blend,0
+            }
         }
         if rig.row==nil {rig=modifier_view(runtime,modifier_rig_add(runtime,config.rig))}
         if rig.row==nil {return false}

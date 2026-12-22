@@ -1829,8 +1829,8 @@ programs_generate :: proc(
             }
             dispatchers_add(&dispatchers,of,id,name,relative,layout)
         }
-        moves,births,prepare:=of==.Vfx && e.said.moves,of==.Vfx && e.said.births,of==.Vfx && e.said.prepare
-        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,coverage=e.coverage,standard=standard,gi=gi,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
+        moves,births,prepare,rebase:=of==.Vfx && e.said.moves,of==.Vfx && e.said.births,of==.Vfx && e.said.prepare,of==.Vfx && e.said.rebase
+        append(&programs,abi.Program{id=u32(id),name=strings.clone(name,allocator),domain=of,source=relative,size=layout.size,parameters=parameters,layers=layers,attributes=attributes,attribute_fields=attribute_fields,resources=resources,stages=stages,moves=moves,births=births,prepare=prepare,rebase=rebase,coverage=e.coverage,standard=standard,gi=gi,reads=e.reads,sun=of==.Sky && e.sun,vertex=vertex,uses=drawn,detail=detail})
     }
     // A project does without a program of its own that fails; nothing does without one of the engine.
     if len(broken)>0 {

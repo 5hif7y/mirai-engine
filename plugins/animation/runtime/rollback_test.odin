@@ -178,3 +178,69 @@ begin_restores_the_last_finished_bone_and_socket_before_intent :: proc(t:^testin
         w.time.resimulating=false
     }
 }
+
+// What restores a world gives its rows fresh stamps: an attachment binds again from them, and
+// neither switches from where it was nor makes the tick another.
+@(test)
+a_restored_attachment_replays_the_same_tick :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"played_attachment") {return}
+    w:=&f.w
+    held:=core.create(&w.entities)
+    attachment:=BONE_ATTACHMENT_DEFAULT
+    attachment.rig,attachment.bone,attachment.blend=f.rig,bone_ref("foot"),.1
+    core.add(&w.transforms,held,core.TRANSFORM_IDENTITY)
+    core.add(&w.attachments,held,attachment)
+    test_world_settle(w)
+    for _ in 0..<3 {played_tick(w,&f.app)}
+    if !testing.expect(t,len(w.modifiers.attachments.values)==1 && w.modifiers.attachments.values[0].placed_ok) {return}
+    info:=test_world_info(w)
+    snapshot:Played_World
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    if !testing.expect(t,test_world_copy(&snapshot,w)) {return}
+    played_tick(w,&f.app)
+    hash:=core.world_state_hash(w,info)
+    if !testing.expect(t,test_world_copy(w,&snapshot)) {return}
+    w.attachments.stamps[core.row_of(&w.attachments,held)]+=2
+    w.time.resimulating=true
+    played_tick(w,&f.app)
+    w.time.resimulating=false
+    testing.expect_value(t,w.modifiers.attachments.values[0].blend,f32(0))
+    testing.expect_value(t,core.world_state_hash(w,info),hash)
+}
+
+// A rig far from every source is posed now and then: a restored World replays the ticks between two
+// poses too. Where its bones are in Rig_Poses is of who poses the World, not of its state.
+@(test)
+a_restored_world_replays_the_ticks_a_far_rig_skips :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"played_far") {return}
+    w:=&f.w
+    w.budget={parallel=true,job_grain=4,cadence_near=20,cadence_slowest=.25}
+    w.simulation.items[0],w.simulation.count={position={500,0,0}},1
+    info:=test_world_info(w)
+    snapshot:Played_World
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    skipped:=0
+    for tick in 0..<40 {
+        if !testing.expect(t,test_world_copy(&snapshot,w)) {return}
+        played_tick(w,&f.app)
+        if w.playback.states[0].lod.skip {skipped+=1}
+        hash:=core.world_state_hash(w,info)
+        if !testing.expect(t,test_world_copy(w,&snapshot)) {return}
+        w.time.resimulating=true
+        played_tick(w,&f.app)
+        w.time.resimulating=false
+        if !testing.expectf(t,core.world_state_hash(w,info)==hash,"world diverged at tick %d",tick) {return}
+    }
+    testing.expectf(t,skipped>20,"%d ticks skipped",skipped)
+    hash:=core.world_state_hash(w,info)
+    w.playback.states[0].world[0].position.x+=1
+    testing.expect_value(t,core.world_state_hash(w,info),hash)
+}

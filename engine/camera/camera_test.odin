@@ -595,7 +595,7 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
     test_world_settle(&f.w)
     problems:core.Problems
     // One frame as camera_follow runs it: the lens back to its own, then what was asked, then the view.
-    Seen :: struct {fov,arm,roll,pivot_y:f32}
+    Seen :: struct {fov,arm,roll,pivot_y:f32,ahead:[3]f32}
     frame :: proc(f:^Camera_Test,camera,body:core.Entity,dt:f32,problems:^core.Problems,query:core.World_Query={}) -> Seen {
         lens:=core.edit(&f.cameras,camera)
         state:=follow_state(&f.states,camera,problems)
@@ -610,7 +610,7 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
         pivot:=[3]f32{0,following.offset.y,0}
         for p in state.modifiers {if p.weight>0 {pivot.y+=p.modifier.offset.y*p.weight}}
         up:=mm.quat_rotate(placed.rotation,{0,1,0})
-        return {lens.fov,linalg.length(placed.position-pivot),math.atan2(-up.x,up.y),pivot.y}
+        return {lens.fov,linalg.length(placed.position-pivot),math.atan2(-up.x,up.y),pivot.y,mm.quat_forward(placed.rotation)}
     }
     sprint:=Camera_Modifier{id=1,fov=0.2,distance=2,blend_in=0.4,blend_out=0.4}
     crouch:=Camera_Modifier{id=2,fov=0.1,offset={0,-0.5,0},roll=0.1,blend_in=0.1,blend_out=0.2}
@@ -637,6 +637,15 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
     playing:=0
     for p in state.modifiers {if modifier_playing(p) {playing+=1}}
     testing.expect_value(t,playing,1)
+    // A turn moves the view and not the arm.
+    before,_:=core.get(&f.transforms,camera)
+    camera_modifier(&f.modifiers,camera,{id=3,pitch=0.1,yaw=0.2})
+    frame(f,camera,body,0,&problems)
+    after,_:=core.get(&f.transforms,camera)
+    testing.expect(t,linalg.length(after.position-before.position)<1e-4)
+    ahead:=mm.quat_rotate(linalg.quaternion_inverse(before.rotation)*after.rotation,[3]f32{0,0,-1})
+    testing.expect(t,close(math.asin(ahead.y),0.1,1e-3) && close(math.atan2(-ahead.x,-ahead.z),0.2,1e-3))
+    camera_modifier_release(&f.modifiers,camera,3)
 
     // The lens stays within its limits and the arm is 0 or more.
     camera_modifier(&f.modifiers,camera,{id=3,fov=10,distance=-100})
@@ -645,6 +654,11 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
     camera_modifier(&f.modifiers,camera,{id=3,fov=-10})
     seen=frame(f,camera,body,0.1,&problems)
     testing.expectf(t,seen.fov==CAMERA_FOV_MIN && close(seen.arm,6),"the narrowest lens: %v",seen)
+    // The yaw and pitch of a modifier turn the view left and up, and the arm stays where it was.
+    camera_modifier(&f.modifiers,camera,{id=3,yaw=0.3,pitch=0.2})
+    seen=frame(f,camera,body,0.1,&problems)
+    turned:=mm.quat_forward(mm.quat_from_euler({0.2,0.3,0}))
+    testing.expectf(t,linalg.length(seen.ahead-turned)<1e-4 && close(seen.arm,6),"it looks to %v: %v",turned,seen)
     camera_modifier_release(&f.modifiers,camera,3)
     frame(f,camera,body,0.1,&problems)
 

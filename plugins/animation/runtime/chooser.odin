@@ -46,6 +46,7 @@ Chooser_Row :: struct {
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional"`,
     fade:f32 `mirai:"optional,min=-1,unit=s"`,
+    search:u8 `mirai:"optional,max=31"`, // Database: the mode whose clips it searches, one of a group of clips no body is in; 0: that of the body
     filters:[CHOOSER_FILTERS]Chooser_Filter `mirai:"optional"`,
 }
 CHOOSER_ROW_DEFAULT :: Chooser_Row{loop=true,speed=1,fade=-1}
@@ -80,6 +81,7 @@ chooser_check :: proc(rows:[]Chooser_Row) -> bool {
         if row.target==.Clip {
             if !blend_text_valid(row.clip[:],false) || row.speed<=0 {return false}
         } else if row.clip!={} {return false}
+        if row.search>31 || row.search!=0 && row.target!=.Database {return false}
         if row.target==.Space {if !blend_text_valid(row.space[:],false) || row.speed<=0 {return false}} else if row.space!={} {return false}
     }
     return true

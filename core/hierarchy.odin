@@ -96,7 +96,8 @@ doom :: proc(es:^Entities,e:Entity) -> bool {
 // Makes the tree follow what Parent settled since it last looked: the
 // generated settle calls it after table_settle of Parent, while the entities
 // destroyed are still doomed. It goes through every row only when the table
-// was copied, swapped or cleared. False without memory: the tree is built
+// was copied, swapped or cleared, and then too leaves in place what already is: siblings of one
+// order keep the order they were linked in, which a World rolled back restored with the tree. False without memory: the tree is built
 // whole on the next settle.
 hierarchy_settle :: proc(h:^Hierarchy,parents:^Table(Parent,$A),es:^Entities) -> bool {
     n:=entities_capacity(es)
@@ -110,10 +111,12 @@ hierarchy_settle :: proc(h:^Hierarchy,parents:^Table(Parent,$A),es:^Entities) ->
     c:=changes(parents,&h.seen)
     moved:=false
     if c.all {
-        slice.zero(h.parent[:]);slice.zero(h.first_child[:]);slice.zero(h.last_child[:])
-        slice.zero(h.next_sibling[:]);slice.zero(h.previous_sibling[:])
-        clear(&h.cut)
-        for row in 0..<count(parents) {hierarchy_place(h,parents,es,entity_at(parents,row))}
+        if !hierarchy_whole(h,parents,es) {
+            slice.zero(h.parent[:]);slice.zero(h.first_child[:]);slice.zero(h.last_child[:])
+            slice.zero(h.next_sibling[:]);slice.zero(h.previous_sibling[:])
+            clear(&h.cut)
+            for row in 0..<count(parents) {hierarchy_place(h,parents,es,entity_at(parents,row))}
+        }
         log_reset(&h.moved)
         moved=true
     } else {
@@ -156,6 +159,31 @@ hierarchy_settle :: proc(h:^Hierarchy,parents:^Table(Parent,$A),es:^Entities) ->
     }
     if moved {h.version+=1}
     return true
+}
+
+// Whether the tree is already the one the rows make: every link of an entity is the one its Parent
+// names, held by its neighbours, and there are no others.
+@(private)
+hierarchy_whole :: proc(h:^Hierarchy,parents:^Table(Parent,$A),es:^Entities) -> bool {
+    if len(h.cut)>0 {return false}
+    linked:=0
+    for parent in h.parent {if parent!=NONE {linked+=1}}
+    for row in 0..<count(parents) {
+        e:=entity_at(parents,row)
+        value:=at(parents,row)
+        i:=entity_index(e)
+        if value.entity==NONE || !alive(es,value.entity) {
+            if h.parent[i]!=NONE {return false}
+            continue
+        }
+        if !hierarchy_placed(h,parents,e) {return false}
+        pi:=entity_index(value.entity)
+        before,after:=h.previous_sibling[i],h.next_sibling[i]
+        if (h.first_child[pi] if before==NONE else h.next_sibling[entity_index(before)])!=e ||
+           (h.last_child[pi] if after==NONE else h.previous_sibling[entity_index(after)])!=e {return false}
+        linked-=1
+    }
+    return linked==0
 }
 
 // Links e under the entity its Parent names, or leaves it out for a cycle and says so.

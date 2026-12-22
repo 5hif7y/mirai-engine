@@ -1028,3 +1028,26 @@ cards_without_memory_keep_their_mask :: proc(t:^testing.T) {
         }
     }
 }
+
+// The plates and rivets of a body are not leaves: skinned, they are simplified with it, and none grows
+// for those that go.
+@(test)
+the_loose_pieces_of_a_skinned_mesh_are_not_pruned_as_foliage :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    PIECES :: 32
+    vertices:[PIECES*4]asset.Vertex
+    indices:[PIECES*6]u32
+    skin:[PIECES*4]asset.Skin_Vertex
+    for piece in 0..<PIECES {
+        for corner,c in ([4][2]f32{{0,0},{1,0},{1,1},{0,1}}) {
+            vertices[piece*4+c].position={f32(piece)*3+corner.x,corner.y,0}
+        }
+        for corner,c in ([6]u32{0,1,2,0,2,3}) {indices[piece*6+c]=u32(piece*4)+corner}
+    }
+    whole:=[]Submesh{{index_count=len(indices),bounds_max={PIECES*3,1,0}}}
+    leaves:=mesh_levels(vertices[:],indices[:],nil,whole)
+    testing.expect(t,leaves.pruned && len(leaves.islands.islands)==PIECES)
+    plates:=mesh_levels(vertices[:],indices[:],skin[:],whole)
+    testing.expect(t,!plates.failed && !plates.pruned && len(plates.islands.islands)==0)
+    testing.expect_value(t,len(plates.rest),len(indices))
+}

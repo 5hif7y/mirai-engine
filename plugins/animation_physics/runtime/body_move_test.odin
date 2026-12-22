@@ -13,6 +13,7 @@ import phys "plugins:physics/runtime"
 @(private) @(test_world) Body_Move_World :: struct {
     using world:Test_World,
     states:core.Table(locomotion.Locomotion_State),
+    characters:core.Table(phys.Character),
     worlds:core.Table(core.World_Transform),
     paces:core.Table(core.Own_Pace),
     bodies:core.Table(Root_Motion_Body),
@@ -26,7 +27,7 @@ import phys "plugins:physics/runtime"
 @(private)
 body_move_tick :: proc(w:^Body_Move_World) {
     clear(&w.moves.queue.items)
-    animation_root_motion(core.read(&w.bodies),core.read(&w.states),core.read(&w.worlds),
+    animation_root_motion(core.read(&w.bodies),core.read(&w.states),core.read(&w.characters),core.read(&w.worlds),
         core.read(&w.verticals),core.read(&w.paces),core.ref(&w.playback),&w.moves,
         {playing=true,dt=.1},core.CLOCK_DEFAULT)
 }
@@ -45,6 +46,7 @@ the_root_motion_of_an_action_that_moves_its_body_moves_its_character_for_one_tic
     resize(&w.playback.rows,core.entity_index(still)+1)
     for e,i in ([3]core.Entity{walker,climber,still}) {
         core.add(&w.states,e,locomotion.Locomotion_State{mode=locomotion.MODE_MANTLING if e==climber else locomotion.MODE_WALKING})
+        core.add(&w.characters,e,phys.character_default())
         core.add(&w.worlds,e,core.World_Transform{transform={rotation=yaw,scale={2,2,2}}})
         state:=anim.Playing{entity=e}
         if e!=still {state.body_motion={translation={0,.1,-.05},move=.Additive}}
@@ -87,6 +89,11 @@ the_root_motion_of_an_action_that_moves_its_body_moves_its_character_for_one_tic
     body_move_tick(&w)
     testing.expect(t,len(w.moves.queue.items)==2 && w.moves.queue.items[1].move.id==MANTLE_ROOT_MOVE &&
         !w.moves.queue.items[1].move.no_collide)
+    // One whose Character goes in the tick keeps its state until the next: nothing moves it.
+    core.remove(&w.characters,climber)
+    test_world_settle(&w)
+    body_move_tick(&w)
+    testing.expect(t,len(w.moves.queue.items)==1 && w.moves.queue.items[0].entity==walker)
     w.playback.frame+=1
     body_move_tick(&w)
     testing.expect_value(t,len(w.moves.queue.items),0)
@@ -116,6 +123,7 @@ the_root_motion_of_an_animation_walks_and_turns_a_character_with_a_root_motion_b
     resize(&w.playback.rows,core.entity_index(climber)+1)
     for e,i in ([4]core.Entity{walker,acting,plain,climber}) {
         core.add(&w.states,e,locomotion.Locomotion_State{mode=locomotion.MODE_MANTLING if e==climber else locomotion.MODE_WALKING})
+        core.add(&w.characters,e,phys.character_default())
         core.add(&w.worlds,e,core.World_Transform{transform={rotation=yaw,scale={1,1,1}}})
         if e!=plain && e!=climber {core.add(&w.bodies,e,ROOT_MOTION_BODY_DEFAULT)}
         // .1 forward and .05 up in .1 s, turning .05 rad left.
@@ -187,6 +195,7 @@ feet_fade_out_and_back_without_replacing_contact :: proc(t:^testing.T) {
     id:=base.Asset_Id{3,4}
     core.add(&w.found,e,{standing=true})
     core.add(&w.states,e,{mode=locomotion.MODE_WALKING})
+    core.add(&w.characters,e,phys.character_default())
     core.add(&w.animations,e,{asset=id})
     test_world_settle(&w)
     assets:anim.Character_Assets

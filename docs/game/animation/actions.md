@@ -15,6 +15,9 @@ of any set (its `layers` and `actions` rows say every field), and `animation.ins
 - `anim.set(requests,e,"<layer name>",w)` is its weight; `anim.set(requests,e,"<axis name>",v)`
   moves the place its space is sampled at. Two clips mixed by a value are a layer whose weight
   is that value.
+- A `mask` lets an action in a layer move other branches than the layer: the rows of `masks` with
+  that name, each a `bone`, a `depth` and the `base` that stays there of the pose below (0.8 at the
+  shoulder and 0 at the hand: the hand holds its tool and the arm keeps some of the run).
 - An action plays its clip once in its `layer`, or over the whole body when it names none. It
   shows its pose at once: the difference from the pose shown decays over its `fade_in`, and
   when it ends, from its pose to what the layer plays over its `fade_out` (0 cuts). It ends at
@@ -41,17 +44,15 @@ share by name. Each uses its own clip speed and the master's elapsed seconds, sc
 
 ### Suppress layers during a span
 
-An action without a layer hides the layers, the aim and the look while it plays. Name in its
-`keep_layers` the ones to keep (`Layers`, `Aim`, `Look`), such as the aim while it slides. To
-release the feet and IK just during the pull of a climb, include this `span_suppressions` row
-with the layers, actions and sections of `animation.action.set`, which replaces them together.
+An action without a layer hides the layers, the aim and the look but those its `keep_layers` names
+(`Layers`, `Aim`, `Look`). One in a layer plays on over it unless it `yields`, as the pose of what a
+hand holds should. To release the feet and IK just during the pull of a climb, give this row with
+the layers, actions and sections of `animation.action.set`, which replaces them together.
 
 ```json
-{
-  "span_suppressions": [
-    {"action":"Climb","span":"pull","suppress_layers":["Grounding","IK"]}
-  ]
-}
+{"span_suppressions":[
+  {"action":"Climb","span":"pull","suppress_layers":["Grounding","IK"]}
+]}
 ```
 
 The clip must contain a span named `pull` with a duration. The suppression fades with the span, or
@@ -98,8 +99,7 @@ anim.play_clip(requests,e,"lean",layer="Torso",additive=true,weight=.5,fade=.15,
 - An action with `root_motion` takes the whole body, or an `Override` layer without `over`, and
   moves the root bone of the clip under it: one whose clip moves another is stopped
   (`animation.action_clip`).
-- Many actions with many windows in one tick overflow the event queue
-  (`animation.events_lost`): play fewer or use fewer windows.
+- Too many windows in one tick overflow the event queue (`animation.events_lost`): use fewer.
 
 ## Inspect locomotion
 

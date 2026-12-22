@@ -4,6 +4,7 @@ import "mirai:core"
 import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 import locomotion "plugins:locomotion/runtime"
+import phys "plugins:physics/runtime"
 
 // One root sample per character. Explicit action movement owns its warped share. Otherwise
 // a mantle uses the full root to reach the ledge, then ordinary clips use Root_Motion_Body.
@@ -26,6 +27,7 @@ ROOT_MOTION_BODY_DEFAULT :: Root_Motion_Body{move=.Additive}
 @(step="fixed",stage="apply",stale="Locomotion_State Vertical World_Transform")
 animation_root_motion :: proc(
     bodies:^core.Table(Root_Motion_Body,.Read),states:^core.Table(locomotion.Locomotion_State,.Read),
+    characters:^core.Table(phys.Character,.Read),
     worlds:^core.Table(core.World_Transform,.Read),verticals:^core.Table(core.Vertical,.Read),
     paces:^core.Table(core.Own_Pace,.Read),playback:core.Ref(anim.Playback),
     moves:^locomotion.Locomotion_Requests,time:core.Time,clock:core.Clock,
@@ -33,6 +35,8 @@ animation_root_motion :: proc(
     if !time.playing || !(time.dt>0) {return}
     for row in 0..<core.count(states) {
         entity:=core.entity_at(states,row)
+        // Its state outlives a Character removed in this tick, as of one killed in the middle of a swing.
+        if !core.has(characters,entity) {continue}
         sample,acting:=anim.animation_body_motion(playback,entity)
         id:=BODY_ROOT_MOVE
         yaw:f32

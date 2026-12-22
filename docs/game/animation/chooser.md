@@ -18,6 +18,10 @@ A filter matches `[min, max]` inclusively: equal bounds match one value, and `mi
 | `turn` | Radians per second it turns, positive to the left |
 | `climb` | m/s up |
 
+A `Database` row can narrow what it searches. With `search` it takes the clips of that mode bit
+instead of the ones of the body: give a group of clips, such as the starts of a walk, a bit no mode
+uses (8 to 31) in their `modes`, and only the rows that name it reach them.
+
 An explicit row `library` takes precedence over `Animation.library` for either target. Omit it
 to use the instance library or the character default. The `fade` is in seconds. The default
 `-1` inherits the matching blend, `0` cuts immediately and a positive value sets the blend time.

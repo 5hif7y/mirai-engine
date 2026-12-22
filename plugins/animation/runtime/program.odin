@@ -136,6 +136,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         // must fall back to a clip from the selected source.
         if was_direct || swapped && len(content.set.chooser)>0 {m.clip=0}
         m.space=0
+        if chosen.search!=0 {goal.mode,has_goal=u16(chosen.search),true}
         ok=match_output(state,output,content,library,source,dt,facing,app.assets,app.allocator,
             problems,noted,goal,has_goal,fade)
         if was_direct || swapped {runtime.transition=fade if fade>0 else -1}

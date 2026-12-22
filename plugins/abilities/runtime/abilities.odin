@@ -178,6 +178,7 @@ Hitbox_Shape :: enum u8 {
 Ability_Ray_From :: enum u8 {
     Aim,  // the view of the seat that drives the user or its wielder (input.aim); without a seat (an AI), as Body
     Body, // the user at the center of the hitbox, along its -Z
+    Reach, // the line of Aim from where it passes the center of the hitbox on the user: a swing or a grab in third person, whose range the distance of the camera does not change
 }
 
 // What a Ray hitbox casts: through the physics query, then the hit zones of what it reaches.

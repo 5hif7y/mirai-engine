@@ -112,9 +112,11 @@ Match_Clip :: struct {clip:Clip,modes:u32,entry,mirror:bool,speed:f32,rates:[2]f
 // signed radians about up its body faces from the rest of its rig in the frame it faces it most
 // (body_turn); 0 for the others. turned: one whose body faces away from that rest in every frame
 // (FACE_REST_TURN), so that made facing another axis it plays sideways or backward to where the
-// body goes, unless another turned range of the database faces the other way: a body that turns
+// body goes: an axis is a quarter turn or more away, within MATCH_AXIS_TURN, and a run that turns its
+// hips some way into its strafe is not. Nor when another turned range of the database faces the other way: a body that turns
 // to either side as it goes (the left and right walks of a 2.5D body, a side walk and its mirror)
 // faces where it goes on purpose.
+MATCH_AXIS_TURN :: math.PI/6
 Match_Range :: struct {clip:Clip,first,count:i32,modes:u32,loop,entry,mirror,turned:bool,speed:f32,travel:math.Vec3,rates:[2]f32,rate,bias,heading:f32}
 // A point a rig declares besides its feet: the tip of bone, offset in the frame of the bone (m: a
 // blade's tip along it), so that where it is says how the bone turns too. Its position and velocity
@@ -291,7 +293,8 @@ match_database_build :: proc(db:^Match_Database,lib:^Library,rig:Match_Rig,clips
         row+=count
     }
     for &r in ranges {
-        r.turned=abs(r.heading)>FACE_REST_TURN
+        quarter:=math.PI/2*cmath.round(r.heading/(math.PI/2))
+        r.turned=abs(r.heading)>FACE_REST_TURN && abs(r.heading-quarter)<MATCH_AXIS_TURN
         for other in ranges {
             if abs(other.heading)>FACE_REST_TURN && abs(math.angle_delta(r.heading,other.heading))>math.PI-FACE_REST_TURN {r.turned=false;break}
         }

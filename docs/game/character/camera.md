@@ -105,8 +105,8 @@ cam.camera_modifier(modifiers,camera,sprint)  // while sprinting; asking every t
 cam.camera_modifier_release(modifiers,camera,SPRINT) // modifiers:^cam.Camera_Modifiers
 ```
 
-- What the modifiers add (`fov`, `distance`, `offset`, `shoulder`, `roll`) is summed by their
-  weights over the `Camera_Follow` and the lens of the mode and the shakes: no priority.
+- What the modifiers add (`fov`, `distance`, `offset`, `shoulder`, `pitch`, `yaw`, `roll`) is summed
+  by their weights over the `Camera_Follow` and the lens of the mode and the shakes: no priority.
 - Asked, a modifier blends in over `blend_in` from the weight it has (also halfway out); released,
   it blends out over `blend_out` and frees its slot. A camera plays `cam.CAMERA_MODIFIERS` (8).
 - `distance`, `offset` and `shoulder` move the arm before its probe, so a longer arm stops at a

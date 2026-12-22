@@ -1,6 +1,7 @@
 package content
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "mirai:asset"
 import "mirai:cook/author"
@@ -44,6 +45,15 @@ scene_patch :: proc(w:^Writer,path:string,patch:Scene_Patch,data:rawptr=nil,loc:
 scene_patch_set :: proc(w:^Writer,scene:^asset.Scene,entity:base.Entity_Id,value:$T) -> asset.Error {
     name:=patch_component(w,T)
     if name=="" {return .Invalid}
+    // A field the file does not store yet would be lost: the table takes the layout of the game first.
+    if table,found:=asset.document_table(&scene.doc,name);found && len(scene.doc.tables[table].columns)==2 {
+        type,known:=asset.types_index(&w.types,T)
+        if !known {return w.types.error}
+        // The other entities get in it what a new row starts with.
+        fresh:T
+        for &info in w.world.tables {if info.type==T && info.default!=nil {info.default(&fresh)}}
+        asset.document_column_retype(&scene.doc,table,1,&w.types.schema,type,mem.ptr_to_bytes(&fresh)) or_return
+    }
     root:=asset.scene_entity_instance(scene,entity)
     overridden:=root!=0 && (root!=entity || name!=asset.INSTANCE_PLACEMENT)
     existed:=false

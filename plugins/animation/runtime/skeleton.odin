@@ -387,14 +387,22 @@ topology_bone_named :: proc(topology:^Pose_Topology,hash:u64) -> int {
 // the chain instead of cutting at it; 0 and 1 cut.
 LAYER_BRANCHES :: 4
 Layer_Branch :: struct {bone:Bone_Ref,depth:u8 `mirai:"optional"`}
-Layer_Over :: [LAYER_BRANCHES]struct {bone:u64,depth:u8} // the branches of a layer by base.name_hash of their reference; none: the whole pose
+// A branch of the mask of that name, which an action may use in place of the branches of its layer.
+// base is what stays there of the pose below: a hand may follow the action whole while its arm keeps
+// some of the run. A branch inside another says it for its bones.
+Mask_Branch :: struct {mask:[32]u8 `mirai:"text"`,bone:Bone_Ref,depth:u8 `mirai:"optional"`,base:f32 `mirai:"optional,min=0,max=1"`}
+MASK_BRANCHES :: 16 // of one mask
+MASK_ROWS :: 128
+Layer_Over :: [MASK_BRANCHES]struct {bone:u64,depth:u8,base:f32} // the branches of a layer by base.name_hash of their reference; none: the whole pose
 
 // The share of its layer each bone of state takes, into weights by binding: the most any branch of
-// over gives it, or all of it without branches. False for a branch this rig does not have.
+// over gives it less what the innermost of them leaves to the base, or all of it without branches. False for a branch this rig does not have.
 layer_mask :: proc(state:^Playing,over:Layer_Over,weights:[]f32) -> bool {
     n:=len(weights)
     if over=={} {slice.fill(weights,1);return true}
     slice.zero(weights)
+    inner:=make([]struct {steps:int,base:f32},n,context.temp_allocator)
+    if len(inner)!=n {return false}
     for branch in over {
         if branch.bone==0 {continue}
         root:=topology_bone_named(playing_topology(state),branch.bone)
@@ -416,8 +424,10 @@ layer_mask :: proc(state:^Playing,over:Layer_Over,weights:[]f32) -> bool {
                 steps=steps+1 if at==root else 0
             }
             weights[b]=max(weights[b],min(f32(steps)*step,1))
+            if steps>0 && (inner[b].steps==0 || steps<inner[b].steps) {inner[b]={steps,branch.base}}
         }
     }
+    for &weight,b in weights {weight*=1-inner[b].base}
     return true
 }
 

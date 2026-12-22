@@ -126,6 +126,11 @@ the_clips_of_a_space_share_their_phase_and_only_the_leader_emits :: proc(t:^test
         testing.expectf(t,abs(state.motion.translation.x-moved)<1e-4,"%v",state.motion.translation.x)
         if step==0 {testing.expect(t,len(events.items)==1 && events.items[0].clip==base.name_hash("walk"))}
     }
+    // Even halves in the order the space gives them: one of them still tells its steps.
+    output=program_test_output(program_test_leaf("run",256,.5,true),program_test_leaf("walk",0,.5,true));output.space=true
+    clear(&events.items)
+    for _ in 0..<8 {testing.expect(t,program_players(&state,&output,&content,animation,&events,&playback,.25,-1,nil))}
+    testing.expectf(t,len(events.items)>0,"halves tell no step")
 }
 
 @(test)

@@ -125,7 +125,7 @@ animation_requests_copy :: proc(dst,src:^Animation_Requests) -> bool {
 }
 
 // What the animation of an entity tells in a tick. Marker: a playing Animation crossed a marker of
-// a clip, also of one that is fading out. For clips and actions:
+// a clip; one that fades out for another tells none. For clips and actions:
 // Started; Ended, it reached its end; Interrupted, it was stopped, or another took its slot;
 // Section, it entered a section; Span_Begin and Span_End, it entered and left a window.
 Animation_Event_Kind :: enum u8 {Marker,Started,Ended,Interrupted,Section,Span_Begin,Span_End}

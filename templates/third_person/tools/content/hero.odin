@@ -123,10 +123,15 @@ write_hero :: proc(w:^content.Writer) {
 
     // The set: which clip the locomotion plays, the actions abilities name and the footsteps.
     set:=anim.character_set_make(library)
+    // from and to: m/s of the body; to 0 has no end.
     row :: proc(clip:string,mode:locomotion.Locomotion_Mode,from,to,speed:f32,fade:f32=0.15) -> (r:anim.Chooser_Row) {
         r=anim.CHOOSER_ROW_DEFAULT
-        r.target,r.modes,r.min_speed,r.max_speed,r.speed,r.fade=.Clip,1<<u32(mode),from,to,speed,fade
+        r.target,r.modes,r.speed,r.fade=.Clip,1<<u32(mode),speed,fade
         base.text_set(r.clip[:],clip)
+        if from>0 || to>0 {
+            r.filters[0]={min=from,max=to,max_open=to==0}
+            base.text_set(r.filters[0].name[:],"speed")
+        }
         return
     }
     chooser:=[]anim.Chooser_Row{

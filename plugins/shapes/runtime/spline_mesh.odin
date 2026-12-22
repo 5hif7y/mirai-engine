@@ -76,11 +76,16 @@ spline_meshes_update :: proc(
     tints:^core.Table(render.Material_Values,.Read),colliders:^core.Table(physics.Collider,.Read),parents:^core.Table(core.Parent,.Read),
     elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),problems:^core.Problems,time:core.Time,
 ) {
-    if time.resimulating || state==nil || assets==nil {return}
+    if state==nil || assets==nil {return}
+    // A tick that runs again makes the pieces its first run made: what was seen since says nothing of it.
+    waiting:=false
+    defer if !time.resimulating {state.waiting=waiting}
     s:=&state.seen
-    changed:=core.touched(lays,&s[0]) | core.touched(splines,&s[1]) | core.touched(pieces,&s[2]) | core.touched(meshes,&s[3]) | core.touched(slots,&s[4]) | core.touched(tints,&s[5]) | core.touched(colliders,&s[6])
-    if !changed && !state.waiting && state.revision==assets.revision {return}
-    state.revision,state.waiting=assets.revision,false
+    if !time.resimulating {
+        changed:=core.touched(lays,&s[0]) | core.touched(splines,&s[1]) | core.touched(pieces,&s[2]) | core.touched(meshes,&s[3]) | core.touched(slots,&s[4]) | core.touched(tints,&s[5]) | core.touched(colliders,&s[6])
+        if !changed && !state.waiting && state.revision==assets.revision {return}
+        state.revision=assets.revision
+    }
     for row in 0..<core.count(pieces) {
         child:=core.entity_at(pieces,row)
         if parent,has:=core.get(parents,child);!has || !core.has(lays,parent.entity) {
@@ -95,7 +100,7 @@ spline_meshes_update :: proc(
         low,high:=[3]f32{-0.5,-0.5,-0.5},[3]f32{0.5,0.5,0.5}
         if shown.mesh!={} {
             mesh:=host.assets_mesh_shown(assets,shown.mesh)
-            if mesh==nil {state.waiting=true;continue}
+            if mesh==nil {waiting=true;continue}
             low,high=mesh.bounds_min,mesh.bounds_max
         }
         slot,has_slot:=core.get(slots,e)

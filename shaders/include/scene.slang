@@ -240,15 +240,16 @@ float3 sky_image(float4 map, float3 color, float3 dir, float level) {
 // of a row to its pole, where every way around meets, it goes to the mean of the row: the least
 // bump of a floor turns the way around, and would light it in patches.
 float3 sky_image_irradiance(float4 map, float3 color, float3 normal, float level) {
-    float3 side = sky_image(map, color, normal, level);
     float down = acos(clamp(normal.y, -1.0, 1.0)) / PI;
     float around = saturate(4.0 * min(down, 1.0 - down));
-    if (around >= 1.0) return side;
+    if (around >= 1.0) return sky_image(map, color, normal, level);
     float row = down < 0.5 ? 0.25 : 0.75;
     Texture2D<float4> image = material_textures[mirai_nonuniform(uint(map.x))];
     float3 mean = 0.5 * (image.SampleLevel(material_sampler, float2(0.25, row), level).rgb +
                          image.SampleLevel(material_sampler, float2(0.75, row), level).rgb);
-    return lerp(color * mean, side, around);
+    // Straight up or down there is no way around to read.
+    if (around <= 0.0) return color * mean;
+    return lerp(color * mean, sky_image(map, color, normal, level), around);
 }
 
 // Without an image, a gradient: the horizon slightly brighter, the ground darker.

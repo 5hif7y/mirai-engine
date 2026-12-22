@@ -1177,6 +1177,7 @@ play_stop :: proc(s:^Session,force:=false) {
         run_free(s,r)
     }
     if s.mode!=.Watch {play_view_restore(s)}
+    s.viewport.look=core.NONE // it may be of the World that goes
     log.info("Stop")
 }
 

@@ -418,7 +418,8 @@ ripples_gather :: proc(state:^Water_Gpu,physics:core.Ref(phys.Physics_State),inf
     passed:=state.time-state.wakes_time
     fresh:=cell!=state.ripple_cell || !(passed>=0 && passed<1)
     bodies:[WAKE_BODIES]phys.Fluid_Body
-    count:=min(phys.fluid_bodies(physics,bodies[:]),WAKE_BODIES)
+    count:=0
+    for b in bodies[:min(phys.fluid_bodies(physics,bodies[:]),WAKE_BODIES)] {if b.fluid==info.fluid {bodies[count]=b;count+=1}}
     wakes_step(&state.wakes,state.ripple_cells,grid.low,cell,fresh?0:math.exp(-f32(passed)/max(foam_decay,1e-3)),bodies[:count])
     state.wakes_time=state.time
     state.ripple_low={f64(grid.low.x)*f64(cell),f64(grid.low.y)*f64(cell)}

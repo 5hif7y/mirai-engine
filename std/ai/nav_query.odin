@@ -993,7 +993,7 @@ nav_random_point_around :: proc(q:^Nav_Query,mesh:^Nav_Mesh,start_ref:Nav_Ref,ce
     from,way:=near.xz-center.xz,point.xz-near.xz
     if linalg.length2(from+way)>radius*radius {
         a,b:=linalg.length2(way),linalg.dot(from,way)
-        t:=(linalg.sqrt(max(b*b-a*(linalg.length2(from)-radius*radius),0))-b)/a
+        t:=(linalg.sqrt(max(b*b-a*(linalg.length2(from)-radius*radius),0))-b)/a if a>0 else 0
         point=near+(point-near)*max(t,0)*linalg.sqrt(math.random_f32(rng))
         if y,on:=nav_poly_height(mesh,ref,point);on {point.y=y}
     }

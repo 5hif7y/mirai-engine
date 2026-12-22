@@ -38,14 +38,14 @@ view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
         value.exposure.compensation+=by.exposure.compensation*weight
         value.tint*=1+(by.tint-1)*weight
         if weight<0.5 {return}
+        layers:[POST_PROCESS_CAPACITY]Post_Process_Layer
         at:=0
-        for layer in value.layers {if layer.enabled || layer.material!={} {at+=1}}
+        for layer in value.layers {if layer.enabled || layer.material!={} {layers[at]=layer;at+=1}}
         for layer in by.layers {
             if at==POST_PROCESS_CAPACITY {break}
-            if !layer.enabled || layer.material=={} {continue}
-            value.layers[at]=layer
-            at+=1
+            if layer.enabled && layer.material!={} {layers[at]=layer;at+=1}
         }
+        value.layers=layers
         return
     }
     e,b:=&value.exposure,by.exposure

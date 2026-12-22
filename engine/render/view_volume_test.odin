@@ -44,6 +44,12 @@ a_view_takes_the_look_of_the_volume_it_is_in :: proc(t:^testing.T) {
     border:=at(&w,3)
     testing.expect_value(t,border.exposure.compensation,f32(0.5))
     testing.expect(t,border.layers[0].enabled)
+    // One that adds puts its effects after those there, wherever they left room.
+    held,more:=VIEW_VOLUME_DEFAULT,VIEW_VOLUME_DEFAULT
+    held.layers[1]={material=base.Asset_Id{3,4},enabled=true}
+    more.layers[0]={material=base.Asset_Id{5,6},enabled=true}
+    view_volume_mix(&held,more,1,true)
+    testing.expectf(t,held.layers[0].material==base.Asset_Id{3,4} && held.layers[1].material==base.Asset_Id{5,6} && held.layers[2]=={},"%v",held.layers)
     view:=core.View{position={0,0,0}}
     view_volume_expose(&view,core.read(&w.view_volumes),{volumes=core.read(&w.volumes),worlds=core.read(&w.worlds)},core.read(&w.cameras))
     testing.expect(t,view.exposure.own && view.exposure.compensation==2 && view.exposure.tint==[3]f32{1,0,0})

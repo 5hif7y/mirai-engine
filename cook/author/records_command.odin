@@ -262,6 +262,7 @@ table_check :: proc(p:^Project,named:[]string) -> []string {
     app.allocator,app.assets,app.info=context.allocator,assets,p.info
     refused,checked:=host.records_check(app)
     host.app_records_destroy(app)
+    p.assets.types^=assets.types // it may have grown with the types of the game
     if !checked {append(&out,"out of memory for the rows of the project")}
     for &refusal in refused {
         file,found:=asset.registry_find(p.assets.registry,refusal.table)

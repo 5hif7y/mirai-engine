@@ -280,6 +280,7 @@ Fluid_Body :: struct {
     whole:f32,       // m3 of the body
     surface:f32,     // height of the surface of its fluid over its center
     reach:f32,       // m from its center to the farthest point of its shapes
+    fluid:sim.Fluid_Handle, // the first it is in (Fluid_Info.fluid)
 }
 
 // The awake bodies the last step found in a fluid, in the order of the simulation; writes up to len(out)
@@ -293,7 +294,7 @@ fluid_bodies :: proc(physics:core.Ref(Physics_State),out:[]Fluid_Body) -> int {
         batch:=min(count-written,len(out)-written,len(found))
         if batch<=0 {break}
         for b,i in found[:batch] {
-            out[written+i]={entity=core.Entity(b.user_data),center=b.center,velocity=b.velocity,volume=b.volume,whole=b.whole,surface=b.surface,reach=b.reach}
+            out[written+i]={entity=core.Entity(b.user_data),center=b.center,velocity=b.velocity,volume=b.volume,whole=b.whole,surface=b.surface,reach=b.reach,fluid=b.fluid}
         }
         written+=batch
     }

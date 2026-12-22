@@ -259,15 +259,14 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
     leaves:=output.leaves[:output.count]
     root:Root_Motion
     has_root:=false
-    leader,representative,dominant:=0,-1,0
+    leader,representative:=0,-1
     handles:[PROGRAM_LEAVES]lib.Clip
     for leaf,i in leaves {
         index:=int(lib.clip_find(&content.lib,leaf.clip))-1
         if index<0 || index>=content.clip_count {runtime.error=.Missing_Clip;return false}
         if !finite(leaf.speed*animation.speed) {runtime.error=.Invalid_Parameter;return false}
         handles[i]=lib.Clip(index+1+(content.clip_count if leaf.loop else 0))
-        if leaf.weight>leaves[leader].weight {leader=i}
-        if leaf.weight>leaves[dominant].weight || leaf.weight==leaves[dominant].weight && leaf.key<leaves[dominant].key {dominant=i}
+        if leaf.weight>leaves[leader].weight || leaf.weight==leaves[leader].weight && leaf.key<leaves[leader].key {leader=i}
         if leaf.weight<=0 || animation.root_motion==.None || index>=len(content.roots) {continue}
         meta:=content.roots[index]
         if !meta.translation && !meta.rotation {continue}
@@ -362,7 +361,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
             written,dropped=lib.player_advance(&content.lib,player,advance,batch[:])
         }
         share:=leaf.weight*mm.saturate(animation.weight)
-        if i==dominant {emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,share,leaf.key,0,animation)}
+        if i==leader {emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,share,leaf.key,0,animation)}
         slot.from,slot.to=from,to
         if has_root && animation.playing && sought<0 && !was_done {
             moved,turned:=lib.clip_root_motion(&content.lib,player.clip,root_bone,from,to)

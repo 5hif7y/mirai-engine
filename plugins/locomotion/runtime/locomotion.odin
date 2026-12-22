@@ -728,6 +728,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
     v:=velocity-additive_delivered(velocity,loco.added,loco.driven)
     // Its direction; how far it asks is a share of the top speed of each mode.
     wish:=move_wish(move_input,frame,walk.max_speed)
+    if loco.mode!=MODE_WALKING && loco.mode!=MODE_FALLING {loco.walked={}}
     if swim,swims:=swim.?;swims && loco.mode==MODE_SWIMMING {
         loco.jumped,loco.coyote,loco.jump_buffer,loco.crouched=false,0,0,false
         swim:=swim
@@ -809,7 +810,7 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
         move.air={velocity=across(v,up)}
         air:=walk.air_control*walk.acceleration
         // A wall or a turn takes from what the walk made as from the rest of the velocity.
-        loco.walked=current if ground.standing else additive_delivered(move.air.velocity,loco.walked,{})
+        loco.walked=across(current,up) if ground.standing else additive_delivered(move.air.velocity,loco.walked,{})
         if !ground.standing {loco.desired,loco.acceleration,loco.braking=move.air.velocity-loco.walked,air,walk.air_braking}
         if wish=={} && !ground.standing && loco.walked!={} && walk.air_braking>0 {
             // A change of velocity and not a drive, which would undo an impulse of this tick.

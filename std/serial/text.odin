@@ -996,7 +996,10 @@ text_read_value :: proc(r:^Text_Reader,s:^Schema,index:Type_Index,bytes:[]u8,is_
     case .Struct:
         if r.assets.row!=nil && text_peek(r)=='"' && type_is_row(s,index) {
             text:=text_string(r) or_return
-            table,row,problem:=r.assets.row(r.assets.user,text)
+            table:base.Asset_Id
+            row:u64
+            problem:string
+            if text!="" {table,row,problem=r.assets.row(r.assets.user,text)} // empty: no row
             if problem!="" {return text_fail_problem(r,.Unknown_Asset,start,problem)}
             fields:=schema_fields(s,index)
             intrinsics.unaligned_store((^base.Asset_Id)(raw_data(bytes[fields[0].offset:])),table)

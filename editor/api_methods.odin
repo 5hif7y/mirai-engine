@@ -1114,7 +1114,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
         return
     } else {
         look=v.look
-        if !has_source && source==.Camera && (has_position || has_target || has_angles) {source=.Scene}
+        if !has_source && source==.Camera && (has_position || has_target || has_angles || framed>0) {source=.Scene}
     }
     if framed>0 {
         if has_position || has_target || has_entity {

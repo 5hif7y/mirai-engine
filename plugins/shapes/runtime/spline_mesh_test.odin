@@ -76,10 +76,10 @@ a_spline_mesh_keeps_one_child_per_piece_and_draws_itself_no_more :: proc(t:^test
     defer test_world_destroy(&w)
     state:Spline_Meshes
     problems:core.Problems
-    step :: proc(w:^Spline_Mesh_World,state:^Spline_Meshes,assets:^host.Assets,problems:^core.Problems) {
+    step :: proc(w:^Spline_Mesh_World,state:^Spline_Meshes,assets:^host.Assets,problems:^core.Problems,again:=false) {
         test_world_settle(w)
         spline_meshes_update(state,assets,core.commands(w,test_world_info(w)),core.read(&w.lays),core.read(&w.splines),&w.pieces,&w.bends,core.read(&w.meshes),core.read(&w.slots),
-            core.read(&w.tints),core.read(&w.colliders),core.read(&w.parents),core.read(&w.elsewhere),problems,{})
+            core.read(&w.tints),core.read(&w.colliders),core.read(&w.parents),core.read(&w.elsewhere),problems,{resimulating=again})
         test_world_settle(w)
     }
     e:=core.create(&w.entities)
@@ -118,6 +118,13 @@ a_spline_mesh_keeps_one_child_per_piece_and_draws_itself_no_more :: proc(t:^test
     core.edit(&w.splines,e).count=2
     step(&w,&state,assets,&problems)
     testing.expect(t,core.count(&w.pieces)==15 && core.has(&w.elsewhere,e))
+    // A tick that runs again makes the pieces a rollback took away, though it saw them made.
+    for row in 0..<core.count(&w.pieces) {core.destroy(&w.entities,core.entity_at(&w.pieces,row))}
+    test_world_settle(&w)
+    testing.expect_value(t,core.count(&w.pieces),0)
+    core.remove(&w.elsewhere,e)
+    step(&w,&state,assets,&problems,again=true)
+    testing.expect_value(t,core.count(&w.pieces),15)
     core.remove(&w.lays,e)
     step(&w,&state,assets,&problems)
     testing.expect(t,core.count(&w.pieces)==0 && !core.has(&w.elsewhere,e),"without it the entity draws its own mesh")

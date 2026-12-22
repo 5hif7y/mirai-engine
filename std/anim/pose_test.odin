@@ -118,7 +118,7 @@ fader_cuts_without_a_fade_and_nested_fades_keep_the_pose_where_it_was :: proc(t:
 }
 
 @(test)
-fader_reports_the_markers_of_both_clips :: proc(t:^testing.T) {
+fader_reports_the_markers_of_the_clip_that_comes_in :: proc(t:^testing.T) {
     lib:=make_library(t)
     defer library_destroy(&lib)
     a,_:=clip_add(&lib,{loop=.Loop,tracks={{target=HIP,property=.Float,keys={key(0,0),key(1,1)}}},markers={{0.5,1,0}}})
@@ -129,10 +129,9 @@ fader_reports_the_markers_of_both_clips :: proc(t:^testing.T) {
     fader_play(&f,b,1,1)
     events:[4]Event
     written,dropped:=fader_advance(&lib,&f,0.5,events[:])
-    testing.expect(t,written==2 && dropped==0 && events[0].id==2 && events[1].id==1)
-    testing.expect(t,near(events[0].weight,1) && near(events[1].weight,1))
+    testing.expect(t,written==1 && dropped==0 && events[0].id==2 && near(events[0].weight,1))
     written,dropped=fader_advance(&lib,&f,1,events[:0])
-    testing.expect(t,written==0 && dropped==2)
+    testing.expect(t,written==0 && dropped==1)
 }
 
 @(test)

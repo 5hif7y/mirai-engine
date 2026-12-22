@@ -1094,6 +1094,28 @@ a_walker_brakes_in_the_air_only_the_velocity_its_walk_made :: proc(t:^testing.T)
     }
 }
 
+// Off a ramp, what it brakes in the air is its way over the ground: it rises and falls as one that brakes nothing.
+@(test)
+a_walker_off_a_ramp_brakes_across_and_not_up :: proc(t:^testing.T) {
+    rise:[2]f32
+    for braking,i in ([2]f32{0,WALK_DEFAULT.air_braking}) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,0.5,0},false) {return}
+        defer loco_test_destroy(f)
+        loco_test_box(f,{20,1,60},{0,-1,0},mm.quat_axis_angle({1,0,0},0.4))
+        loco_test_tick(f,{},10)
+        core.edit(&f.walks,f.e).air_braking=braking
+        loco_test_tick(f,{0,0,-1},60)
+        testing.expect(t,loco_found(f).standing && loco_velocity(f).y>0.5)
+        loco_test_tick(f,{0,0,-1},2,JUMP)
+        loco_test_tick(f,{},12,JUMP)
+        testing.expect(t,!loco_found(f).standing)
+        rise[i]=loco_velocity(f).y
+    }
+    testing.expectf(t,abs(rise[0]-rise[1])<0.02,"%v",rise)
+}
+
 @(test)
 a_walker_settles_on_the_first_probe_and_reports_only_real_landings :: proc(t:^testing.T) {
     Case :: struct {height:f32,first:Locomotion_Mode}

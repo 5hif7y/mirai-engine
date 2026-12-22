@@ -34,9 +34,10 @@ Fills the trains that are left from the local `Wind`, by `Fluid_Waves.wind`.
 and GPU.
 
 - `choppiness` sharpens crests; its sign is the opposite of the one printed in the paper.
-- Changing amplitude or choppiness is cheap; changing the wind makes the modes again, smoothly.
-- `Phillips` takes a small `amplitude` (1e-7 with 15 to 20 m/s for a storm). `JONSWAP`, `TMA` and
-  `Donelan` are physical: `amplitude=1`, and `fetch` in meters.
+- One law: the sea the `Wind` raises over `fetch` meters, lower and slower in a `depth`. A storm is
+  a strong wind (20 m/s and more) and more `choppiness`; `wind` scales its height.
+- Changing `wind` or `choppiness` is cheap; changing the speed of the `Wind` makes the modes again,
+  smoothly.
 - `swell` and the `distant_*` fields add a sea that comes from far.
 
 ## Ripples of bodies (iWave)
@@ -53,5 +54,6 @@ seas driven by the `Wind` ([testbed](../../../../docs/oceanography/oceanography.
 
 ## Not implemented
 
-Wakes and foam simulated on grids (plugin `fluids`), and the Wallops spectrum, which needs
-measurements that the wind does not give.
+Wakes and foam simulated on grids (plugin `fluids`).
+The spectra left out and why:
+[laws left out](../../../../docs/oceanography/ocean-spectra.md#laws-left-out).

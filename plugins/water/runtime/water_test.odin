@@ -359,7 +359,7 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
 the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
     shared:=Ocean_Textures{}
     o:=Water_Ocean{shared=&shared,slopes={1,2,3,4}}
-    o.spectrum={kind=.Phillips,wind={11,4},amplitude=1.6e-8}
+    o.spectrum={wind={11,4},amplitude=1}
     key:=phys.spectrum_key(o.spectrum)
     for a in ([]f32{2e-8,1.6e-8,1.6e-8*1.001,3.5e-7,1}) {
         o.spectrum.amplitude=a

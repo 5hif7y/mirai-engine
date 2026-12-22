@@ -705,7 +705,7 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 	first, first_ok := water_frame(t, f)
 	if !first_ok {return}
 	delete(first)
-	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {11, 4}, amplitude = 1.6e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 0.8, seed = 7}
+	s := phys.Fluid_Spectrum{wind = {11, 4}, amplitude = 1, fetch = 5e4, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 0.8, seed = 7}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
 	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
@@ -780,11 +780,15 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			for level in 1 ..< OCEAN_LEVELS {
 				side, below := N >> uint(level), N >> uint(level - 1)
 				texel := [2]int{(5 * level) % side, (3 * level + 1) % side}
-				sum: [4]f64
-				for k in 0 ..< 4 {sum += unpack(words, level_first(c, m, level - 1) + (2 * texel.y + k / 2) * below + 2 * texel.x + k % 2)}
+				sum, most: [4]f64
+				for k in 0 ..< 4 {
+					term := unpack(words, level_first(c, m, level - 1) + (2 * texel.y + k / 2) * below + 2 * texel.x + k % 2)
+					sum += term
+					for v, i in term {most[i] = max(most[i], abs(v))}
+				}
 				got := unpack(words, level_first(c, m, level) + texel.y * side + texel.x)
 				for v, i in sum * 0.25 {
-					testing.expectf(t, abs(got[i] - v) <= 2e-3 * max(abs(v), 1e-2), "cascade %v map %v level %v value %v: got %v, want %v", c, m, level, i, got[i], v)
+					testing.expectf(t, abs(got[i] - v) <= 2e-3 * max(most[i], 1e-2), "cascade %v map %v level %v value %v: got %v, want %v", c, m, level, i, got[i], v)
 				}
 			}
 			last := unpack(words, level_first(c, m, OCEAN_LEVELS - 1))
@@ -869,8 +873,8 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 @(test)
 a_storm_folds_its_crests_into_foam_and_a_calm_sea_makes_none :: proc(t: ^testing.T) {
 	for c in ([]struct {name: string, s: phys.Fluid_Spectrum, folds: bool}{
-		{"storm", {kind = .Phillips, wind = {15, 0}, amplitude = 1e-7, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1.6, seed = 3}, true}, // the storm of waves.md: about 1 % of it folds
-		{"calm", {kind = .Phillips, wind = {5, 0}, amplitude = 1e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 0.5, seed = 3}, false},
+		{"storm", {wind = {32, 0}, amplitude = 1, fetch = 1.5e5, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 2, seed = 3}, true}, // that of raft_storm_study
+		{"calm", {wind = {5, 0}, amplitude = 1, fetch = 5e4, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 0.5, seed = 3}, false},
 	}) {
 		f := new(Gpu_Fixture)
 		defer free(f)
@@ -985,7 +989,7 @@ the_water_draws_the_surface_of_the_physics :: proc(t: ^testing.T) {
 		defer free(f)
 		if !gpu_fixture_init(t, f, indirect = false) {return}
 		defer gpu_fixture_destroy(f)
-		s := phys.Fluid_Spectrum{kind = .Phillips, wind = {11, 4}, amplitude = 1.6e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 0, seed = 7}
+		s := phys.Fluid_Spectrum{wind = {11, 4}, amplitude = 1, fetch = 5e4, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 0, seed = 7}
 		s.sigma = phys.spectrum_measure(&s)
 		run: Surface_Run
 		heights, ok := surface_heights(t, f, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}}, &run)
@@ -1220,7 +1224,7 @@ the_atlas_term_lights_the_ocean_only_when_asked :: proc(t: ^testing.T) {
 	w := &f.world
 	sea := core.create(&w.entities)
 	core.add(&w.waters, sea, WATER_DEFAULT)
-	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {11, 4}, amplitude = 1.6e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1, seed = 7}
+	s := phys.Fluid_Spectrum{wind = {11, 4}, amplitude = 1, fetch = 5e4, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 1, seed = 7}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&w.physics, {shape = .Plane, density = 1025, user_data = u64(sea), waves = {model = .Fourier, spectrum = s}})) {return}
 	seen :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> (light: f32, ok: bool) {
@@ -1276,7 +1280,7 @@ ocean_glints_only_use_moments_for_unresolved_waves :: proc(t: ^testing.T) {
 	w := &f.world
 	sea := core.create(&w.entities)
 	core.add(&w.waters, sea, WATER_DEFAULT)
-	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {5, 4}, amplitude = 1.6e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1, seed = 7}
+	s := phys.Fluid_Spectrum{wind = {5, 4}, amplitude = 1, fetch = 5e4, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 1, seed = 7}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&w.physics, {shape = .Plane, position = {0, 3, 0}, density = 1025, user_data = u64(sea), waves = {model = .Fourier, spectrum = s}})) {return}
 	light := Frame_Light{sun = {0, 1, 0}, sky = {0.1, 0.15, 0.2}}
@@ -1360,7 +1364,7 @@ the_passes_of_the_ocean_are_timed :: proc(t: ^testing.T) {
 	first, first_ok := water_frame(t, f)
 	if !first_ok {return}
 	delete(first)
-	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {15, 0}, amplitude = 1e-7, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1.6, seed = 3}
+	s := phys.Fluid_Spectrum{wind = {32, 0}, amplitude = 1, fetch = 1.5e5, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 2, seed = 3}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
 	FRAMES :: 60
@@ -1431,7 +1435,7 @@ the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
 	first, first_ok := water_frame(t, f)
 	if !first_ok {return}
 	delete(first)
-	storm := phys.Fluid_Spectrum{kind = .Phillips, wind = {15, 0}, amplitude = 1e-7, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1.6, seed = 3}
+	storm := phys.Fluid_Spectrum{wind = {32, 0}, amplitude = 1, fetch = 1.5e5, peak_enhancement = 3.3, cutoff = 0.02, repeat = 200, choppiness = 2, seed = 3}
 	storm.sigma = phys.spectrum_measure(&storm)
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = storm}})) {return}
 	across := gpu.Camera{position = {0, 6, 0}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}

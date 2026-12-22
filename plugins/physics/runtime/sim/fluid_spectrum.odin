@@ -37,7 +37,7 @@ SPECTRUM_REACH :: f32(6)       // standard deviations of the field the waves are
 @(private) SPECTRUM_CHOPPIEST :: f32(64) // most lambda: the Jacobian of the displaced map stays finite in f32
 @(private) SPECTRUM_FETCH :: f32(1e7)    // m: the longest fetch, past any sea of the Earth
 @(private) SPECTRUM_PEAKIEST :: f32(10)  // most gamma: past the scatter of [H] fig. 2.8
-// The sea of Pierson-Moskowitz (Horvath 2015 eq. 18; [H] 2.4.2): S = alpha g^2 w^-5 exp(-beta (w_0 / w)^4), w_0 =
+// The sea fully developed of Pierson-Moskowitz (Horvath 2015 eq. 18; [H] 2.4.2), which limits a fetch: S = alpha g^2 w^-5 exp(-beta (w_0 / w)^4), w_0 =
 // g / U_19.5, the wind at 19.5 m that of 10 m (the wind of the world, of [H]) times SPECTRUM_PM_HEIGHT.
 SPECTRUM_PM_ALPHA :: 8.1e-3
 SPECTRUM_PM_BETA :: 0.74
@@ -51,56 +51,33 @@ Wave_Model :: enum u32 {
     Fourier,  // a gaussian random field by inverse FFT, [T] 36-45
 }
 
-// P_h(k) of [T] 39: the mean square amplitude of a mode. [H] n is equation n of Hasselmann et al. 1973
-// (JONSWAP), [B] n of Bouws et al. 1985 (TMA): the sheet jonswap_tma_equations.md beside the papers.
-Wave_Spectrum :: enum u32 {
-    Phillips, // [T] 40, with the small-wave cutoff of [T] 41
-    JONSWAP,  // [H] 2.4.1 of a wind that blew over a fetch ([H] 2.4.3-2.4.5), spread by Fluid_Spectrum.spreading
-    TMA,      // JONSWAP in water of a depth: times phi_K of [B] 7, the depth of Fluid_Spectrum
-    TMA_1987, // TMA whose alpha is of the peak wavenumber in the depth, kappa = k_m U^2 / g (Bouws et al. 1987)
-    Pierson_Moskowitz, // the sea fully developed under its wind, of no fetch (SPECTRUM_PM_ALPHA), spread so too
-    Donelan,  // Donelan et al. 1985 eq. 5.1-5.5: an w^-4 rear face, alpha, gamma and sigma of U / c_p, of a fetch
-}
-
-// D(theta) of a frequency spectrum of the wind (JONSWAP, TMA): how its energy spreads about the wind, of
-// integral 1 over the circle.
-Wave_Spreading :: enum u32 {
-    Cos2,           // (2 / pi) cos^2 theta on the half-plane the wind blows to ([H] 2.5; Horvath 2015 eq. 32)
-    Mitsuyasu,      // Q(s) cos^2s(theta / 2), s of the frequency and the wind at the peak (Mitsuyasu et al. 1975)
-    Hasselmann,     // Q(s) cos^2s(theta / 2), s of the frequency and U / c at the peak (Hasselmann et al. 1980)
-    Donelan_Banner, // beta / (2 tanh(beta pi)) sech^2(beta theta) (Donelan et al. 1985, past 1.6 of the peak Banner 1990)
-    Power,          // |cos theta|^align of [T] 40, made of integral 1
-    Flat,           // 1 / (2 pi): every direction alike (Horvath 2015 eq. 39)
-}
+// The sea of a wind that blew over a fetch: JONSWAP ([H] n is equation n of Hasselmann et al. 1973), times phi_K
+// of a depth (TMA; [B] n is equation n of Bouws et al. 1985), 1 in deep water, spread about the wind as
+// Hasselmann et al. 1980. The sheet jonswap_tma_equations.md beside the papers has them.
 
 // A field of waves of the model Fourier, in the world.
 Fluid_Spectrum :: struct {
-    kind:Wave_Spectrum,
-    wind:[2]f32,     // m/s along x and z: the speed V and the direction w^ of [T] 40
-    amplitude:f32,   // A of [T] 40, for the patch of the first cascade. The modes are of A = 1 and every
+    wind:[2]f32,     // m/s along x and z, toward where it blows
+    amplitude:f32,   // A, of the energy of the sea that wind raises. The modes are of A = 1 and every
                      // field scales by sqrt(A) (spectrum_gain): A changes, as a storm rises, at no cost
-    align:f32,       // the power of |k^ . w^|: 2 in [T] 40, 6 in its figure 11
     cutoff:f32,      // m: l of [T] 41, waves shorter fade
-    depth:f32,       // m: D of [T] 32, the bottom under the still surface; 0 deep water
+    depth:f32,       // m: D of [T] 32, the bottom under the still surface, which slows the waves and holds less of them; 0 deep water
     tension:f32,     // m: L of [T] 33, the scale of surface tension; 0 none
     repeat:f32,      // s: T of [T] 34, the field repeats after it
     choppiness:f32,  // lambda of the displacement of [T] 44, with the sign of Gerstner [T] 26 (spectrum_packed):
                      // over 0 the crests sharpen; under 0 the displacement of [T] 44 as printed, which sharpens
                      // the troughs (the equation as printed)
     seed:u32,
-    fetch:f32,       // m of JONSWAP and TMA: how far the wind has blown over the water ([H] 2.4.3-2.4.4)
+    fetch:f32,       // m: how far the wind has blown over the water ([H] 2.4.3-2.4.4)
     peak_enhancement:f32, // gamma of [H] 2.4.1: 3.3 the mean of JONSWAP ([H] 2.4.5)
-    spreading:Wave_Spreading, // of JONSWAP and TMA
     swell:f32,       // 0 to 1 (Horvath 2015 6.1): the long waves elongate, as a swell from far away
-    spread_blend:f32, // 0 to 1, of JONSWAP and TMA: the share of the spreading that is Cos2, the rest of
-                      // `spreading` (Horvath 2015 eq. 40)
-    distant:Distant_Sea, // of JONSWAP and TMA: a second sea of another wind, as the repository of the video adds
+    distant:Distant_Sea, // a second sea of another wind, as the repository of the video adds
     sigma:f32,      // m: the standard deviation of the height over all the modes of the GPU (spectrum_measure);
                      // the world measures it (fluid_put): what a description gives is not read
     spread:f32,      // m: sigma at A = 1, of which sigma is sqrt(A) times; measured with it
 }
 
-// A sea of JONSWAP (or TMA) raised by a wind other than that of the world, far away or long ago: a swell
+// A sea raised by a wind other than that of the world, far away or long ago: a swell
 // that adds to the sea of the wind where the plane is. The repository of the video draws two spectra a
 // cascade so; each is [H] 2.4.1 of its own wind and fetch, and their energies add.
 Distant_Sea :: struct {
@@ -135,62 +112,35 @@ Spectrum_Mode :: struct {
 @(private)
 spectrum_valid :: proc "contextless" (s:Fluid_Spectrum) -> bool {
     finite1 :: proc "contextless" (v:f32) -> bool {return v-v==0}
-    if s.kind>max(Wave_Spectrum) || !finite1(s.wind.x) || !finite1(s.wind.y) {return false}
-    for v in ([?]f32{s.amplitude,s.align,s.cutoff,s.depth,s.tension}) {
+    if !finite1(s.wind.x) || !finite1(s.wind.y) {return false}
+    for v in ([?]f32{s.amplitude,s.cutoff,s.depth,s.tension}) {
         if !(v>=0 && v<=max(f32)) {return false}
     }
     if !(s.repeat>0 && s.repeat<=max(f32)) || !(abs(s.choppiness)<=SPECTRUM_CHOPPIEST) {return false}
-    if s.kind!=.Phillips {
-        // Of the wind: a fetch and a peak in the range of [H], and an energy under SPECTRUM_LOUDEST at four
-        // times [H] 2.4.7 (a single mode holds at most all of it).
-        if s.spreading>max(Wave_Spreading) || !(s.fetch>=1 && s.fetch<=SPECTRUM_FETCH) ||
-           !(s.peak_enhancement>=1 && s.peak_enhancement<=SPECTRUM_PEAKIEST) || !(s.swell>=0 && s.swell<=1) ||
-           !(s.spread_blend>=0 && s.spread_blend<=1) {return false}
-        d:=s.distant
-        if !finite1(d.wind.x) || !finite1(d.wind.y) || !(d.share>=0 && d.share<=max(f32)) || !(d.swell>=0 && d.swell<=1) {return false}
-        if d.share>0 && !(d.fetch>=1 && d.fetch<=SPECTRUM_FETCH) {return false}
-        // [H] 2.4.7: the energy of a sea of a wind U over a fetch F, 1.6e-7 x~ U^4 / g^2; of Pierson-Moskowitz
-        // alpha g^2 / (4 beta w_0^4).
-        energy :: proc "contextless" (s:Fluid_Spectrum,wind:[2]f32,fetch:f32) -> f64 {
-            s:=s
-            speed:=cmath.sqrt(f64(wind.x)*f64(wind.x)+f64(wind.y)*f64(wind.y))
-            g:=f64(SPECTRUM_GRAVITY)
-            if !(speed>0) {return 0}
-            if s.kind==.Pierson_Moskowitz {
-                w0:=g/(SPECTRUM_PM_HEIGHT*speed)
-                return SPECTRUM_PM_ALPHA*g*g/(4*SPECTRUM_PM_BETA*w0*w0*w0*w0)
-            }
-            if s.kind==.Donelan {
-                // Donelan et al. 1985 eq. 5.7: e g^2 / U^4 = 0.00274 (U / c_p)^-3.3.
-                driven:=spectrum_donelan_driven(&s,speed,f64(fetch))
-                return 0.00274*cmath.pow(driven,-3.3)*speed*speed*speed*speed/(g*g)
-            }
-            x:=g*f64(fetch)/(speed*speed)
-            x=min(x,spectrum_developed())
-            return 1.6e-7*x*speed*speed*speed*speed/(g*g)
-        }
-        loud:=4*energy(s,s.wind,s.fetch)
-        if d.share>0 {loud+=4*f64(d.share)*energy(s,d.wind,d.fetch)}
-        if !(f64(s.amplitude)*loud<=SPECTRUM_LOUDEST) {return false}
-        s:=s
-        corner:=spectrum_k(SPECTRUM_CASCADES-1,SPECTRUM_SIZE/2-1,SPECTRUM_SIZE/2-1)
-        turns:=spectrum_frequency(&s,cmath.sqrt(corner.x*corner.x+corner.y*corner.y))*s.repeat/(2*cmath.PI)
-        return turns<SPECTRUM_TURNS
+    // A fetch and a peak in the range of [H], and an energy under SPECTRUM_LOUDEST at four times [H] 2.4.7 (a
+    // single mode holds at most all of it).
+    if !(s.fetch>=1 && s.fetch<=SPECTRUM_FETCH) || !(s.peak_enhancement>=1 && s.peak_enhancement<=SPECTRUM_PEAKIEST) ||
+       !(s.swell>=0 && s.swell<=1) {return false}
+    d:=s.distant
+    if !finite1(d.wind.x) || !finite1(d.wind.y) || !(d.share>=0 && d.share<=max(f32)) || !(d.swell>=0 && d.swell<=1) {return false}
+    if d.share>0 && !(d.fetch>=1 && d.fetch<=SPECTRUM_FETCH) {return false}
+    // [H] 2.4.7: the energy of a sea of a wind U over a fetch F, 1.6e-7 x~ U^4 / g^2.
+    energy :: proc "contextless" (wind:[2]f32,fetch:f32) -> f64 {
+        speed:=cmath.sqrt(f64(wind.x)*f64(wind.x)+f64(wind.y)*f64(wind.y))
+        if !(speed>0) {return 0}
+        g:=f64(SPECTRUM_GRAVITY)
+        x:=min(g*f64(fetch)/(speed*speed),spectrum_developed())
+        return 1.6e-7*x*speed*speed*speed*speed/(g*g)
     }
-    // What the modes come to: none over SPECTRUM_LOUDEST ([T] 40 is at most A / k^4 at the least k of a
-    // cascade, times the area of its modes), and the quickest (the corner of the grid of the last cascade
-    // on the GPU) under SPECTRUM_TURNS turns a repeat ([T] 35).
+    loud:=4*energy(s.wind,s.fetch)
+    if d.share>0 {loud+=4*f64(d.share)*energy(d.wind,d.fetch)}
+    if !(f64(s.amplitude)*loud<=SPECTRUM_LOUDEST) {return false}
+    // The quickest mode (the corner of the grid of the last cascade on the GPU) under SPECTRUM_TURNS turns a
+    // repeat ([T] 35).
     s:=s
-    sides:=SPECTRUM_SIDES
-    loudest:f64
-    for c in 0..<SPECTRUM_CASCADES {
-        low:=f64(c==0?2*cmath.PI/sides[0]:SPECTRUM_BAND*2*cmath.PI/sides[c])
-        area:=f64(sides[0]/sides[c])
-        loudest=max(loudest,area*area/(low*low*low*low))
-    }
     corner:=spectrum_k(SPECTRUM_CASCADES-1,SPECTRUM_SIZE/2-1,SPECTRUM_SIZE/2-1)
     turns:=spectrum_frequency(&s,cmath.sqrt(corner.x*corner.x+corner.y*corner.y))*s.repeat/(2*cmath.PI)
-    return f64(s.amplitude)*loudest<=SPECTRUM_LOUDEST && turns<SPECTRUM_TURNS
+    return turns<SPECTRUM_TURNS
 }
 
 // sqrt(A): what the fields of the modes, which are of A = 1, are scaled by.
@@ -238,130 +188,35 @@ spectrum_group :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f64 {
     return f64(SPECTRUM_GRAVITY)/(2*omega)*(t*(1+3*kk*kk*l*l)+kk*d*sech2*(1+kk*kk*l*l))
 }
 
-// D(theta) of the spreading of a spectrum of the wind at theta from the wind, for waves of `ratio` times the
-// angular frequency of its peak `peak` (rad/s), of a wind of `speed` m/s, with a swell of 0 to 1: of integral
-// 1 over the circle (jonswap_tma_equations.md 1.1; [Ho] is Horvath 2015).
-//   - The base: `spreading`, blended with spread_blend of Cos2 ([Ho] 40).
-//   - The swell ([Ho] 42-45): times cos^2s(theta / 2) of s = 16 tanh(1 / ratio) swell^2, which elongates
-//     the long waves the most, made of integral 1 again. Of a cos-2s base alone (Mitsuyasu, Hasselmann) the
-//     two powers add ([Ho] 44); of any other, by the integral at SPREADING_STEPS midpoints of the circle.
-// `waves` is k / k_p, of the wavenumbers in the depth: (w / w_p)^2 in deep water without tension.
-spectrum_spreading :: proc "contextless" (s:^Fluid_Spectrum,theta,ratio,waves,peak,speed:f64,swell:f32) -> f64 {
-    ring:=spreading_ring(s,ratio,waves,peak,speed,swell)
-    return spreading_ring_at(&ring,theta)
-}
+// How the energy of a sea spreads about its wind at one frequency: Q(s) |cos(theta / 2)|^2s, of integral 1 over
+// the circle.
+Spectrum_Fan :: struct {power,scale:f64} // s and Q(s)
 
-// A spreading at one frequency, whatever the angle: its base, the cos-2s of the swell that elongates it, and
-// the integral of their product over the circle that makes it of integral 1 (sum 0: no elongation to make so).
-@(private)
-Spreading_Ring :: struct {
-    shape,elongate:Spreading_Shape,
-    sum:f64,
-    none:bool, // the elongated spreading integrates to nothing: every direction 0
-}
-
-@(private)
-spreading_ring :: proc "contextless" (s:^Fluid_Spectrum,ratio,waves,peak,speed:f64,swell:f32) -> (ring:Spreading_Ring) {
-    swelling:=16*cmath.tanh(1/max(ratio,1e-6))*f64(swell)*f64(swell)
-    closed:=s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)
-    if closed || !(swelling>0) {
-        ring.shape=spreading_shape(s,ratio,waves,peak,speed,closed?swelling:0)
-        return
+// The spread of waves of `ratio` times the angular frequency of the peak `peak` (rad/s) of the sea of a wind of
+// `speed` m/s: s of Hasselmann et al. 1980 eq. 4.6-4.7, 6.97 (f / f_m)^4.06 up to 1.05 f_m and past it
+// 9.77 (f / f_m)^mu, mu = -2.33 - 1.45 (U / c_m - 1.17), c_m = g / w_p; fitted for U >= c_m: under it, mu of
+// U = c_m. A swell of 0 to 1 adds 16 tanh(1 / ratio) swell^2 to it, which elongates the long waves the most
+// (Horvath 2015 eq. 42-45).
+spectrum_fan :: proc "contextless" (ratio,peak,speed:f64,swell:f32) -> (fan:Spectrum_Fan) {
+    if ratio<=1.05 {fan.power=6.97*cmath.pow(ratio,4.06)} else {
+        driven:=max(speed*peak/f64(SPECTRUM_GRAVITY),1)
+        fan.power=9.77*cmath.pow(ratio,-2.33-1.45*(driven-1.17))
     }
-    ring.shape=spreading_shape(s,ratio,waves,peak,speed,0)
-    ring.elongate=Spreading_Shape{kind=.Mitsuyasu,power=swelling,scale=cos_2s_scale(swelling)}
-    for i in 0..<SPREADING_STEPS {
-        t:=-cmath.PI+(f64(i)+0.5)*2*cmath.PI/SPREADING_STEPS
-        ring.sum+=spreading_at(&ring.shape,t)*spreading_at(&ring.elongate,t)
-    }
-    ring.sum*=2*cmath.PI/SPREADING_STEPS
-    ring.none=!(ring.sum>0)
+    fan.power+=16*cmath.tanh(1/max(ratio,1e-6))*f64(swell)*f64(swell)
+    // 2^(2s - 1) Gamma(s + 1)^2 / (pi Gamma(2s + 1)) (Horvath 2015 eq. 34), written Gamma(s + 1) / (2 sqrt(pi)
+    // Gamma(s + 1/2)) (the duplication formula).
+    top,_:=cmath.lgamma(fan.power+1)
+    bottom,_:=cmath.lgamma(fan.power+0.5)
+    fan.scale=cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
     return
 }
 
-@(private)
-spreading_ring_at :: proc "contextless" (ring:^Spreading_Ring,theta:f64) -> f64 {
-    if ring.none {return 0}
-    if ring.sum>0 {return spreading_at(&ring.shape,theta)*spreading_at(&ring.elongate,theta)/ring.sum}
-    return spreading_at(&ring.shape,theta)
+// The share of the energy that goes at theta from the wind.
+spectrum_fan_at :: proc "contextless" (fan:Spectrum_Fan,theta:f64) -> f64 {
+    return fan.scale*cmath.pow(abs(cmath.cos(0.5*theta)),2*fan.power)
 }
 
-@(private) SPREADING_STEPS :: 128 // midpoints of the circle the spreading with a swell is made of integral 1 at
-
-// A spreading at one frequency, whatever the angle: its kind, the power of a cos-2s or the beta of a sech^2,
-// what makes it of integral 1, and the share of Cos2 blended in.
-@(private)
-Spreading_Shape :: struct {
-    kind:Wave_Spreading,
-    power,scale,blend:f64,
-}
-
-// Q(s) of Q(s) |cos(theta / 2)|^2s, of integral 1: 2^(2s - 1) Gamma(s + 1)^2 / (pi Gamma(2s + 1)) ([Ho] 34,
-// Mitsuyasu et al. 1975 eq. 28), written Gamma(s + 1) / (2 sqrt(pi) Gamma(s + 1/2)) (the duplication formula).
-@(private)
-cos_2s_scale :: proc "contextless" (power:f64) -> f64 {
-    top,_:=cmath.lgamma(power+1)
-    bottom,_:=cmath.lgamma(power+0.5)
-    return cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
-}
-
-// The spreading chosen at a frequency, with `extra` added to the power of a cos-2s one.
-@(private)
-spreading_shape :: proc "contextless" (s:^Fluid_Spectrum,ratio,waves,peak,speed,extra:f64) -> (shape:Spreading_Shape) {
-    shape.kind,shape.blend=s.spreading,f64(s.spread_blend)
-    switch s.spreading {
-    case .Cos2,.Flat:
-    case .Mitsuyasu:
-        // Mitsuyasu et al. 1975 eq. 22, 29-30: s_m = 11.5 (w_p U / g)^-2.5, by (w / w_p)^5 under the peak and
-        // ^-2.5 over it.
-        peaked:=11.5*cmath.pow(peak*speed/f64(SPECTRUM_GRAVITY),-2.5)
-        shape.power=peaked*cmath.pow(ratio,ratio<=1?5:-2.5)+extra
-    case .Hasselmann:
-        // Hasselmann et al. 1980 eq. 4.6-4.7: 6.97 (f / f_m)^4.06 up to 1.05 f_m, past it 9.77 (f / f_m)^mu,
-        // mu = -2.33 - 1.45 (U / c_m - 1.17), c_m = g / w_p. Fitted for U >= c_m: under it, mu of U = c_m.
-        if ratio<=1.05 {shape.power=6.97*cmath.pow(ratio,4.06)} else {
-            driven:=max(speed*peak/f64(SPECTRUM_GRAVITY),1)
-            shape.power=9.77*cmath.pow(ratio,-2.33-1.45*(driven-1.17))
-        }
-        shape.power+=extra
-    case .Donelan_Banner:
-        // Donelan et al. 1985 eq. 9.2 (1.24 outside 0.56 to 1.6 of the peak), past 1.6 Banner 1990 eq. 2.9b,
-        // which is of k / k_p; made of integral 1 over the circle (Banner 1990 eq. 3.1).
-        switch {
-        case ratio<0.56: shape.power=1.24
-        case ratio<0.95: shape.power=2.61*cmath.pow(ratio,1.3)
-        case ratio<1.6:  shape.power=2.28*cmath.pow(ratio,-1.3)
-        case:            shape.power=cmath.pow(10,-0.4+0.8393*cmath.exp(-0.567*cmath.ln(max(waves,1e-6))))
-        }
-        shape.scale=shape.power/(2*cmath.tanh(shape.power*cmath.PI))
-    case .Power:
-        // |cos theta|^align, of integral 1 as cos^2a(theta / 2) of a = align / 2.
-        shape.power=f64(s.align)
-        shape.scale=cos_2s_scale(0.5*shape.power)
-    }
-    if shape.kind==.Mitsuyasu || shape.kind==.Hasselmann {shape.scale=cos_2s_scale(shape.power)}
-    return
-}
-
-// A spreading at an angle from the wind.
-@(private)
-spreading_at :: proc "contextless" (shape:^Spreading_Shape,theta:f64) -> f64 {
-    c:=cmath.cos(theta)
-    cos2:=abs(theta)<=0.5*cmath.PI?2/cmath.PI*c*c:0
-    chosen:f64
-    switch shape.kind {
-    case .Cos2:                  chosen=cos2
-    case .Mitsuyasu,.Hasselmann: chosen=shape.scale*cmath.pow(abs(cmath.cos(0.5*theta)),2*shape.power)
-    case .Donelan_Banner:
-        sech:=1/cmath.cosh(shape.power*theta)
-        chosen=shape.scale*sech*sech
-    case .Power:                 chosen=shape.scale*cmath.pow(abs(c),shape.power)
-    case .Flat:                  chosen=1/(2*cmath.PI)
-    }
-    return shape.blend*cos2+(1-shape.blend)*chosen
-}
-
-// The mean square amplitude of a mode of JONSWAP, TMA or Pierson-Moskowitz: P = F(k) dk^2 / 2, F(k) = E(w)
+// The mean square amplitude of a mode: P = F(k) dk^2 / 2, F(k) = E(w)
 // D(theta) (dw/dk) / k of the frequency spectrum E (jonswap_tma_equations.md 4), so that the height has the
 // variance of E; dk the step of the cascade. Times the small-wave cutoff of [T] 41. Of the wind (m/s, toward
 // where it blows) that blew over a fetch (m), with a swell: the sea of the plane's or its distant sea.
@@ -375,7 +230,7 @@ spectrum_wind_sea :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,
     }
     if !(r.radial>0) {return 0}
     theta:=cmath.atan2(f64(k.y)*f64(wind.x)-f64(k.x)*f64(wind.y),f64(k.x)*f64(wind.x)+f64(k.y)*f64(wind.y))
-    return f32(r.radial*spreading_ring_at(&r.spreading,theta))
+    return f32(r.radial*spectrum_fan_at(r.fan,theta))
 }
 
 // What a mode of the sea of a wind is at |k| = number, whatever its direction: P = radial D(theta).
@@ -387,59 +242,27 @@ spectrum_ring :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,number:f32,wi
     g,u,kk:=f64(SPECTRUM_GRAVITY),f64(speed),f64(number)
     omega:=f64(spectrum_frequency(s,number))
     if !(omega>0) {return}
-    e,peak:f64
-    if s.kind==.Pierson_Moskowitz {
-        // Horvath 2015 eq. 18; its peak is at (4 beta / 5)^(1/4) w_0.
-        w0:=g/(SPECTRUM_PM_HEIGHT*u)
-        peak=cmath.pow(0.8*SPECTRUM_PM_BETA,0.25)*w0
-        e=SPECTRUM_PM_ALPHA*g*g*cmath.pow(omega,-5)*cmath.exp(-SPECTRUM_PM_BETA*cmath.pow(w0/omega,4))
-    } else if s.kind==.Donelan {
-        // Donelan et al. 1985 eq. 5.1 with 5.2-5.4 of U / c_p of the fetch (5.5); c_p = g / w_p (deep water, as
-        // their lake). The wind is taken along the waves at the peak (U cos theta = U).
-        driven:=spectrum_donelan_driven(s,u,f64(fetch_m))
-        peak=driven*g/u
-        alpha:=0.006*cmath.pow(driven,0.55)                     // 5.2
-        gamma:=driven<1?1.7:1.7+6.0*cmath.log10(driven)          // 5.3
-        width:=0.08*(1+4/(driven*driven*driven))                // 5.4
-        shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
-        e=alpha*g*g*cmath.pow(omega,-4)/peak*cmath.exp(-cmath.pow(peak/omega,4))*cmath.pow(gamma,shape)
-    } else {
-        fetch:=f64(fetch_m)/(u*u)*g                      // x~ of [H] 2.4
-        fetch=min(fetch,spectrum_developed())
-        alpha:=0.076*cmath.pow(fetch,-0.22)               // [H] 2.4.4
-        peak=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33)  // [H] 2.4.3, of f~ = f U / g
-        if s.kind==.TMA_1987 && s.depth>0 {
-            // Bouws et al. 1987 eq. 7 and 10, table 3 (all the TMA data): alpha = 0.86e-2 (kappa / 10^0.090)^0.49,
-            // kappa = k_m U^2 / g of the wavenumber of the peak in the depth. The paper gives no fetch law of the
-            // peak, which stays [H]'s.
-            alpha=0.86e-2*cmath.pow(spectrum_peak_number(s,peak)*u*u/g/cmath.pow(10,0.090),0.49)
-        }
-        width:=omega<=peak?0.07:0.09                      // [H] 2.4.5
-        shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
-        e=alpha*g*g*cmath.pow(omega,-5)*cmath.exp(-1.25*cmath.pow(peak/omega,4))*cmath.pow(f64(s.peak_enhancement),shape)
-        if (s.kind==.TMA || s.kind==.TMA_1987) && s.depth>0 {
-            // phi_K of [B] 7: k^-3 dk/dw in the depth over the same in deep water, 2 g^2 w^-5, at the frequency of
-            // gravity waves of this k (KKZ's argument is of gravity waves: no tension).
-            d:=f64(s.depth)
-            t:=cmath.tanh(kk*d)
-            gravity:=cmath.sqrt(g*kk*t)
-            group:=g/(2*gravity)*(t+kk*d*(1-t*t))
-            if !(group>0) {return}
-            e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
-        }
+    fetch:=min(f64(fetch_m)/(u*u)*g,spectrum_developed()) // x~ of [H] 2.4
+    alpha:=0.076*cmath.pow(fetch,-0.22)                   // [H] 2.4.4
+    peak:=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33)     // [H] 2.4.3, of f~ = f U / g
+    width:=omega<=peak?0.07:0.09                          // [H] 2.4.5
+    shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
+    e:=alpha*g*g*cmath.pow(omega,-5)*cmath.exp(-1.25*cmath.pow(peak/omega,4))*cmath.pow(f64(s.peak_enhancement),shape)
+    if s.depth>0 {
+        // phi_K of [B] 7: k^-3 dk/dw in the depth over the same in deep water, 2 g^2 w^-5, at the frequency of
+        // gravity waves of this k (KKZ's argument is of gravity waves: no tension).
+        d:=f64(s.depth)
+        t:=cmath.tanh(kk*d)
+        gravity:=cmath.sqrt(g*kk*t)
+        group:=g/(2*gravity)*(t+kk*d*(1-t*t))
+        if !(group>0) {return}
+        e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
     }
-    if !(peak>0) {return}
-    r.spreading=spreading_ring(s,omega/peak,kk/spectrum_peak_number(s,peak),peak,u,swell)
+    r.fan=spectrum_fan(omega/peak,peak,u,swell)
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/f64(sides[cascade])
     r.radial=0.5*e*spectrum_group(s,number)/kk*cmath.exp(-kk*kk*f64(s.cutoff)*f64(s.cutoff))*step*step
     return
-}
-
-// U / c_p of a sea of Donelan et al. 1985 of a wind of `speed` m/s over `fetch` m: 11.6 x~^-0.23 (eq. 5.5), held to
-// 0.83 to 5, the range of their fits (5.2-5.4). 0.83 is their sea fully developed.
-spectrum_donelan_driven :: proc "contextless" (s:^Fluid_Spectrum,speed,fetch:f64) -> f64 {
-    return clamp(11.6*cmath.pow(f64(SPECTRUM_GRAVITY)*fetch/(speed*speed),-0.23),0.83,5)
 }
 
 // x~ = g F / U^2 of [H] where the peak of its fetch law ([H] 2.4.3) comes to that of the sea fully developed of
@@ -450,33 +273,13 @@ spectrum_developed :: proc "contextless" () -> f64 {
     return cmath.pow(2*cmath.PI*3.5/developed,1/0.33)
 }
 
-// k of gravity waves of the angular frequency w (rad/s) in the depth of a spectrum: w^2 = g k tanh(k D) (Newton
-// from deep water), w^2 / g in deep water.
-@(private)
-spectrum_peak_number :: proc "contextless" (s:^Fluid_Spectrum,omega:f64) -> f64 {
-    g:=f64(SPECTRUM_GRAVITY)
-    k:=omega*omega/g
-    if !(s.depth>0) {return k}
-    d:=f64(s.depth)
-    for _ in 0..<32 {
-        t:=cmath.tanh(k*d)
-        df:=g*(t+k*d*(1-t*t))
-        if !(df>0) {break}
-        change:=(g*k*t-omega*omega)/df
-        k-=change
-        if abs(change)<=1e-15*k {break}
-    }
-    return k
-}
-
-// What the modes of one |k| (one n^2 + m^2 of a cascade) of a sea of the wind share: all of P but D(theta), and
-// the spreading at that frequency (its shapes and, with a swell, its integral; Horvath 2015 §6 suggests a
-// table). Each is made the first time a mode asks, with the |k| of that mode: the modes of one n^2 + m^2 whose
+// What the modes of one |k| (one n^2 + m^2 of a cascade) of a sea share: all of P but D(theta), and
+// the spread at that frequency. Each is made the first time a mode asks, with the |k| of that mode: the modes of one n^2 + m^2 whose
 // |k| rounds otherwise ((5, 0) and (3, 4)) take its, so the sums are part of the numbers, never left out.
 Spectrum_Ring :: struct {
     made:bool,
     radial:f64, // E(w) (dw/dk) / k exp(-k^2 l^2) dk_c^2 / 2 (spectrum_wind_sea)
-    spreading:Spreading_Ring,
+    fan:Spectrum_Fan,
 }
 
 Spectrum_Sums :: struct {
@@ -488,10 +291,9 @@ Spectrum_Sums :: struct {
 @(private) SPECTRUM_RINGS :: 2*(SPECTRUM_SIZE/2)*(SPECTRUM_SIZE/2)+1 // n^2 + m^2 of a mode of a grid
 @(private) SPECTRUM_SEAS :: 2 // the sea of the wind of the plane, and its distant sea
 
-// The rings of a spectrum of the wind; empty for Phillips. ok false without memory for them: the caller fails,
+// The rings of a spectrum. ok false without memory for them: the caller fails,
 // as a machine without them would make other bits than its peers.
 spectrum_sums_make :: proc(s:^Fluid_Spectrum,allocator:mem.Allocator) -> (sums:Spectrum_Sums,ok:bool) {
-    if s.kind==.Phillips {return {},true}
     slot,failed:=make([]i32,SPECTRUM_RINGS,allocator)
     if failed!=nil {return}
     for &x in slot {x=-1}
@@ -532,27 +334,14 @@ spectrum_ring_at :: proc "contextless" (sums:^Spectrum_Sums,sea,cascade:int,k:[2
     return &sums.rings[at]
 }
 
-// The mean square amplitude of a mode of a cascade. Of Phillips, [T] 40 times [T] 41, of the patch of the first
-// cascade, and for a finer one as much more as the area of k each of its modes stands for; of JONSWAP and TMA,
-// spectrum_wind_sea of the wind of the plane and of its distant sea, whose energies add.
+// The mean square amplitude of a mode of a cascade: spectrum_wind_sea of the wind of the plane and of its
+// distant sea, whose energies add.
 spectrum_power :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,k:[2]f32,sums:^Spectrum_Sums=nil) -> f32 {
     number:=cmath.sqrt(k.x*k.x+k.y*k.y)
     if !(number>0) || !spectrum_keeps(cascade,number) {return 0}
-    if s.kind!=.Phillips {
-        p:=spectrum_wind_sea(s,cascade,k,number,s.wind,s.fetch,s.swell,spectrum_ring_at(sums,0,cascade,k))
-        if d:=s.distant;d.share>0 {p+=d.share*spectrum_wind_sea(s,cascade,k,number,d.wind,d.fetch,d.swell,spectrum_ring_at(sums,1,cascade,k))}
-        return s.amplitude*p
-    }
-    speed:=cmath.sqrt(s.wind.x*s.wind.x+s.wind.y*s.wind.y)
-    if !(speed>0) {return 0}
-    longest:=speed*speed/SPECTRUM_GRAVITY
-    along:=abs((k.x*s.wind.x+k.y*s.wind.y)/(number*speed))
-    kl:=number*longest
-    p:=s.amplitude*cmath.exp(-1/(kl*kl))/(number*number*number*number)*cmath.pow(along,s.align)
-    p*=cmath.exp(-number*number*s.cutoff*s.cutoff)
-    sides:=SPECTRUM_SIDES
-    area:=sides[0]/sides[cascade]
-    return p*area*area
+    p:=spectrum_wind_sea(s,cascade,k,number,s.wind,s.fetch,s.swell,spectrum_ring_at(sums,0,cascade,k))
+    if d:=s.distant;d.share>0 {p+=d.share*spectrum_wind_sea(s,cascade,k,number,d.wind,d.fetch,d.swell,spectrum_ring_at(sums,1,cascade,k))}
+    return s.amplitude*p
 }
 
 // Mode (n, m) of a cascade, of A = 1 (spectrum_gain scales what it gives): the same on every grid and every

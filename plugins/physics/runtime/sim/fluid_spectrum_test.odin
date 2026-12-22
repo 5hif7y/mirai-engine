@@ -5,8 +5,8 @@ import "core:testing"
 import cmath "core:math"
 
 @(private="file")
-sea_spectrum :: proc(choppiness:f32=0.8,amplitude:f32=1.6e-8) -> Fluid_Spectrum {
-    s:=Fluid_Spectrum{kind=.Phillips,wind={11,4},amplitude=amplitude,align=2,cutoff=0.02,repeat=200,choppiness=choppiness,seed=7}
+sea_spectrum :: proc(choppiness:f32=0.8,amplitude:f32=1) -> Fluid_Spectrum {
+    s:=Fluid_Spectrum{wind={11,4},amplitude=amplitude,cutoff=0.02,repeat=200,choppiness=choppiness,seed=7,fetch=5e4,peak_enhancement=3.3}
     s.sigma=spectrum_measure(&s)
     return s
 }
@@ -127,27 +127,20 @@ the_field_repeats_after_its_repeat_time_and_comes_from_its_seed :: proc(t:^testi
 }
 
 @(test)
-the_spectrum_follows_phillips_with_its_cutoff :: proc(t:^testing.T) {
+a_finer_cascade_stands_for_more_waves_a_mode_and_the_cutoff_fades_the_short_ones :: proc(t:^testing.T) {
     s:=sea_spectrum()
-    // Across the wind |k^.w^| is 0 ([T] 40).
-    across:=[2]f32{-s.wind.y,s.wind.x}
-    across/=cmath.sqrt(across.x*across.x+across.y*across.y)
-    testing.expect_value(t,spectrum_power(&s,1,across*0.5),f32(0))
-    // Along it, the formula, of the patch of the first cascade.
-    k:=[2]f32{0.05,0}
-    v:=cmath.sqrt(s.wind.x*s.wind.x+s.wind.y*s.wind.y)
-    big:=v*v/SPECTRUM_GRAVITY
-    along:=s.wind.x/v
-    want:=s.amplitude*cmath.exp(-1/(0.05*0.05*big*big))/cmath.pow(f32(0.05),4)*along*along*cmath.exp(-0.05*0.05*s.cutoff*s.cutoff)
-    got:=spectrum_power(&s,0,k)
-    testing.expectf(t,abs(got-want)<=1e-5*want,"got %v, want %v",got,want)
-    // A finer cascade stands for more area of k per mode: (L0 / Lc)^2.
+    // Against the wind s of the spread is far from 0 at the peak: next to nothing.
+    along,against:=[2]f32{0.11,0.04},[2]f32{-0.11,-0.04}
+    testing.expect(t,spectrum_power(&s,0,against)<1e-3*spectrum_power(&s,0,along))
+    // The same waves in the bands of two cascades stand for (L0 / Lc)^2 as much area of k a mode.
     sides:=SPECTRUM_SIDES
-    k3:=[2]f32{40,0}
-    testing.expect(t,spectrum_keeps(3,40))
-    ratio:=spectrum_power(&s,3,k3)/(s.amplitude*cmath.exp(-1/(40*40*big*big))/cmath.pow(f32(40),4)*along*along*cmath.exp(-40*40*s.cutoff*s.cutoff))
-    area:=sides[0]/sides[3]
-    testing.expectf(t,abs(ratio-area*area)<=1e-3*area*area,"ratio %v",ratio)
+    k:=[2]f32{40,0}
+    a,b:=spectrum_ring(&s,0,40,s.wind,s.fetch,0),spectrum_ring(&s,3,40,s.wind,s.fetch,0)
+    area:=f64(sides[0]/sides[3])
+    testing.expectf(t,abs(a.radial*area*area/b.radial-1)<1e-5,"ratio %v",b.radial/a.radial)
+    sharp:=s;sharp.cutoff=0
+    ratio:=spectrum_power(&s,3,k)/spectrum_power(&sharp,3,k)
+    testing.expectf(t,abs(ratio/cmath.exp(-40*40*s.cutoff*s.cutoff)-1)<1e-4,"the cutoff leaves %v",ratio)
     // [T] 32 and 33 reduce to [T] 31.
     testing.expect_value(t,spectrum_frequency(&s,2),cmath.sqrt(SPECTRUM_GRAVITY*2))
 }
@@ -176,7 +169,7 @@ without_choppiness_the_jacobian_is_one_and_with_much_the_surface_folds :: proc(t
     defer spectrum_grid_free(&g,context.allocator)
     _,_,j:=spectrum_point(&g,&flat,13,-7)
     testing.expect_value(t,j,matrix[2,2]f32{1,0,0,1})
-    steep:=sea_spectrum(6,4e-7)
+    steep:=sea_spectrum(6,4)
     h,made:=grid_of(t,&steep,9)
     if !made {return}
     defer spectrum_grid_free(&h,context.allocator)
@@ -349,7 +342,7 @@ the_fold_of_a_spectral_sea_is_found_where_it_folds :: proc(t:^testing.T) {
     defer world_destroy(&w)
     _,none:=fluid_fold(&w,0,0)
     testing.expect(t,!none)
-    s:=sea_spectrum(2,4e-7)
+    s:=sea_spectrum(2,4)
     sea:=fluid_create(&w,{shape=.Plane,position={0,-1,0},density=1025,user_data=77,waves={model=.Fourier,spectrum=s}})
     if !testing.expect(t,sea!={}) {return}
     test_steps(&w,2)
@@ -384,7 +377,7 @@ the_fold_of_a_spectral_sea_is_found_where_it_folds :: proc(t:^testing.T) {
 @(test)
 the_water_folds_on_its_crests :: proc(t:^testing.T) {
     for choppiness in ([?]f32{2,-2}) {
-        s:=sea_spectrum(choppiness,4e-7)
+        s:=sea_spectrum(choppiness,4)
         g,ok:=grid_of(t,&s,9)
         if !ok {return}
         defer spectrum_grid_free(&g,context.allocator)
@@ -466,12 +459,11 @@ jonswap_of :: proc(speed,fetch,omega:f64) -> f64 {
 }
 
 @(private="file")
-wind_sea :: proc(kind:Wave_Spectrum,spreading:Wave_Spreading,depth:f32=0) -> Fluid_Spectrum {
-    return {kind=kind,wind={15,0},amplitude=1,align=2,depth=depth,repeat=1000,seed=3,fetch=1e5,peak_enhancement=3.3,spreading=spreading}
+wind_sea :: proc(depth:f32=0) -> Fluid_Spectrum {
+    return {wind={15,0},amplitude=1,depth=depth,repeat=1000,seed=3,fetch=1e5,peak_enhancement=3.3}
 }
 
-// The modes of a sea of JONSWAP hold the energy of its frequency spectrum, m0 = int E(w) dw, whatever way it
-// spreads: the variance of the height (spectrum_measure) is m0 within 5 % (the grid of the first cascade
+// The modes of a sea hold the energy of its frequency spectrum, m0 = int E(w) dw: the variance of the height (spectrum_measure) is m0 within 5 % (the grid of the first cascade
 // steps 0.0061 rad/m under a peak at 0.083).
 @(test)
 a_jonswap_sea_holds_the_energy_of_its_spectrum :: proc(t:^testing.T) {
@@ -480,12 +472,10 @@ a_jonswap_sea_holds_the_energy_of_its_spectrum :: proc(t:^testing.T) {
         omega:=0.05+(f64(i)+0.5)*0.0005
         m0+=jonswap_of(15,1e5,omega)*0.0005
     }
-    for spreading in Wave_Spreading {
-        s:=wind_sea(.JONSWAP,spreading)
-        testing.expectf(t,spectrum_valid(s),"%v: a valid spectrum",spreading)
-        sigma:=f64(spectrum_measure(&s))
-        testing.expectf(t,abs(sigma*sigma/m0-1)<0.05,"%v: the modes hold %v m^2, the spectrum %v (Hs %v m)",spreading,sigma*sigma,m0,4*cmath.sqrt(m0))
-    }
+    s:=wind_sea()
+    testing.expect(t,spectrum_valid(s),"a valid spectrum")
+    sigma:=f64(spectrum_measure(&s))
+    testing.expectf(t,abs(sigma*sigma/m0-1)<0.05,"the modes hold %v m^2, the spectrum %v (Hs %v m)",sigma*sigma,m0,4*cmath.sqrt(m0))
 }
 
 // A distant sea adds its energy to that of the sea of the wind of the plane: the variance holds m0 of each,
@@ -498,7 +488,7 @@ a_distant_sea_adds_its_energy :: proc(t:^testing.T) {
         m0+=jonswap_of(15,1e5,omega)*0.0005
         distant+=jonswap_of(12,2e5,omega)*0.0005
     }
-    s:=wind_sea(.JONSWAP,.Mitsuyasu)
+    s:=wind_sea()
     s.distant={wind={0,12},fetch=2e5,share=0.5,swell=0.8}
     testing.expect(t,spectrum_valid(s),"a valid spectrum")
     sigma:=f64(spectrum_measure(&s))
@@ -508,64 +498,37 @@ a_distant_sea_adds_its_energy :: proc(t:^testing.T) {
     testing.expect(t,!spectrum_valid(no_fetch),"a distant sea without fetch is refused")
 }
 
-// Each spreading of a sea of the wind is of integral 1 over the circle, at frequencies around the peak, alone,
-// blended with Cos2 and with a swell.
+// The spread of a sea is of integral 1 over the circle, at frequencies around the peak, with and without a
+// swell, which elongates the long waves more than the short; its power is that of Hasselmann et al. 1980 at the
+// points they print: 6.97 at f_m and 9.77 (f / f_m)^mu past 1.05 f_m.
 @(test)
-the_spreadings_of_a_wind_sea_keep_its_energy :: proc(t:^testing.T) {
-    for spreading in Wave_Spreading do for blend in ([?]f32{0,0.4}) do for swell in ([?]f32{0,0.5,1}) {
-        s:=wind_sea(.JONSWAP,spreading)
-        s.spread_blend=blend
-        for ratio in ([?]f64{0.3,0.6,1,1.5,3}) {
-            sum:f64
-            N::4000
-            for i in 0..<N {sum+=spectrum_spreading(&s,-cmath.PI+(f64(i)+0.5)*2*cmath.PI/N,ratio,ratio*ratio,0.8,15,swell)*2*cmath.PI/N}
-            testing.expectf(t,abs(sum-1)<2e-3,"%v blend %v swell %v at %v of the peak: the spreading adds up to %v",spreading,blend,swell,ratio,sum)
-        }
+the_spread_of_a_sea_keeps_its_energy_and_is_that_of_its_paper :: proc(t:^testing.T) {
+    peak,speed:=f64(SPECTRUM_GRAVITY)/15*1.5,15.0 // U / c_m = 1.5
+    for swell in ([?]f32{0,0.5,1}) do for ratio in ([?]f64{0.3,0.6,1,1.5,3}) {
+        fan:=spectrum_fan(ratio,peak,speed,swell)
+        sum:f64
+        N::4000
+        for i in 0..<N {sum+=spectrum_fan_at(fan,-cmath.PI+(f64(i)+0.5)*2*cmath.PI/N)*2*cmath.PI/N}
+        testing.expectf(t,abs(sum-1)<2e-3,"swell %v at %v of the peak: the spread adds up to %v",swell,ratio,sum)
     }
+    testing.expect_value(t,spectrum_fan(1,peak,speed,0).power,6.97)
+    twice:=spectrum_fan(2,peak,speed,0).power
+    testing.expectf(t,abs(twice/(9.77*cmath.pow(f64(2),-2.33-1.45*(1.5-1.17)))-1)<1e-9,"at twice the peak: %v",twice)
+    long:=spectrum_fan_at(spectrum_fan(0.7,peak,speed,1),0)/spectrum_fan_at(spectrum_fan(0.7,peak,speed,0),0)
+    short:=spectrum_fan_at(spectrum_fan(2,peak,speed,1),0)/spectrum_fan_at(spectrum_fan(2,peak,speed,0),0)
+    testing.expectf(t,long>1 && short>1 && spectrum_fan(0.7,peak,speed,1).power>spectrum_fan(2,peak,speed,1).power,"the swell narrows the waves: long %v, short %v",long,short)
 }
 
-// The spreadings of the papers at points they print: Mitsuyasu's s_m = 11.5 (w_p U / g)^-2.5 at the peak;
-// Hasselmann's 6.97 at f_m and 9.77 (f / f_m)^mu past 1.05 f_m; Donelan's beta 2.61 at 0.95 of the peak (2.44 /
-// 0.95^1.3 there; eq. 8.4) and 1.24 under 0.56. And the swell of Horvath elongates the long waves more than
-// the short.
+// The depth decides the sea: of 2000 m it is that of deep water, and in shallow water it holds less, phi_K of [B] 7
+// of it, which goes to w_H^2 / 2 ([B] 9).
 @(test)
-the_spreadings_are_those_of_their_papers :: proc(t:^testing.T) {
-    g:=f64(SPECTRUM_GRAVITY)
-    cos2s :: proc(power:f64) -> f64 {
-        top,_:=cmath.lgamma(power+1)
-        bottom,_:=cmath.lgamma(power+0.5)
-        return cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
-    }
-    s:=wind_sea(.JONSWAP,.Mitsuyasu)
-    peak,speed:=g/15*1.5,15.0 // w_p U / g = 1.5
-    want:=cos2s(11.5*cmath.pow(1.5,-2.5))
-    testing.expectf(t,abs(spectrum_spreading(&s,0,1,1,peak,speed,0)/want-1)<1e-9,"Mitsuyasu at the peak: %v, %v",spectrum_spreading(&s,0,1,1,peak,speed,0),want)
-    s.spreading=.Hasselmann
-    testing.expectf(t,abs(spectrum_spreading(&s,0,1,1,peak,speed,0)/cos2s(6.97)-1)<1e-9,"Hasselmann at the peak")
-    mu:=-2.33-1.45*(1.5-1.17)
-    testing.expectf(t,abs(spectrum_spreading(&s,0,2,4,peak,speed,0)/cos2s(9.77*cmath.pow(2,mu))-1)<1e-9,"Hasselmann at twice the peak")
-    s.spreading=.Donelan_Banner
-    at :: proc(beta:f64) -> f64 {return beta/(2*cmath.tanh(beta*cmath.PI))}
-    testing.expectf(t,abs(spectrum_spreading(&s,0,0.9499,0.9499*0.9499,peak,speed,0)/at(2.44*cmath.pow(0.9499/0.95,1.3))-1)<2e-3,"Donelan at 0.95 (2.44 / 0.95^1.3 is 2.608)")
-    testing.expectf(t,abs(spectrum_spreading(&s,0,0.4,0.16,peak,speed,0)/at(1.24)-1)<1e-9,"Donelan under 0.56")
-    s.spreading=.Mitsuyasu
-    long:=spectrum_spreading(&s,0,0.7,0.49,peak,speed,1)/spectrum_spreading(&s,0,0.7,0.49,peak,speed,0)
-    short:=spectrum_spreading(&s,0,2,4,peak,speed,1)/spectrum_spreading(&s,0,2,4,peak,speed,0)
-    testing.expectf(t,long>short && short>1,"the swell narrows the long waves (%v) more than the short (%v)",long,short)
-}
-
-// TMA ([B] 10) is JONSWAP in deep water, and holds less in shallow water, where phi_K ([B] 7) goes to
-// w_H^2 / 2 ([B] 9).
-@(test)
-a_tma_sea_is_jonswap_in_deep_water_and_less_in_shallow :: proc(t:^testing.T) {
-    deep:=wind_sea(.JONSWAP,.Cos2,2000)
-    tma:=wind_sea(.TMA,.Cos2,2000)
-    shallow:=wind_sea(.TMA,.Cos2,5)
-    a,b,c:=spectrum_measure(&deep),spectrum_measure(&tma),spectrum_measure(&shallow)
-    testing.expectf(t,abs(b/a-1)<1e-3,"2000 m: TMA %v m, JONSWAP %v m",b,a)
-    testing.expectf(t,c<0.8*b,"5 m: TMA %v m, not under what it holds in deep water (%v m)",c,b)
+a_sea_holds_less_in_shallow_water :: proc(t:^testing.T) {
+    open,deep,shallow:=wind_sea(),wind_sea(2000),wind_sea(5)
+    a,b,c:=spectrum_measure(&open),spectrum_measure(&deep),spectrum_measure(&shallow)
+    testing.expectf(t,abs(b/a-1)<1e-3,"2000 m: %v m, deep water %v m",b,a)
+    testing.expectf(t,c<0.8*b,"5 m: %v m, not under what it holds in deep water (%v m)",c,b)
     // phi_K by itself, against [B] 7 found another way: k of w by bisection on the dispersion of 5 m and dk/dw
-    // by central differences. Modes of the second cascade around w_H = 1.
+    // by central differences. Modes of the second cascade around w_H = 1, over the energy of [H] at their w.
     g:=f64(SPECTRUM_GRAVITY)
     k_of :: proc(omega,depth,g:f64) -> f64 {
         low,high:f64=1e-9,1e4
@@ -575,40 +538,17 @@ a_tma_sea_is_jonswap_in_deep_water_and_less_in_shallow :: proc(t:^testing.T) {
         }
         return 0.5*(low+high)
     }
-    jonswap5:=wind_sea(.JONSWAP,.Cos2,5)
+    sides:=SPECTRUM_SIDES
+    step:=2*cmath.PI/f64(sides[1])
     for k in ([?]f32{0.24,0.4,0.8}) {
-        mode:=[2]f32{k,0}
-        ratio:=f64(spectrum_power(&shallow,1,mode))/f64(spectrum_power(&jonswap5,1,mode))
         omega:=cmath.sqrt(g*f64(k)*cmath.tanh(f64(k)*5))
         e:=omega*1e-5
         kh:=k_of(omega,5,g)
         slope:=(k_of(omega+e,5,g)-k_of(omega-e,5,g))/(2*e)
         want:=(slope/(kh*kh*kh))/(2*g*g*cmath.pow(omega,-5))
+        ratio:=spectrum_ring(&shallow,1,k,shallow.wind,shallow.fetch,0).radial/(0.5*jonswap_of(15,1e5,omega)/(slope*f64(k))*step*step)
         testing.expectf(t,abs(ratio/want-1)<1e-3,"w_H %v: phi_K %v, [B] 7 %v",omega*cmath.sqrt(5/g),ratio,want)
     }
-}
-
-// TMA of 1987 takes alpha of kappa = k_m U^2 / g (Bouws et al. 1987 table 3): 0.86e-2 at kappa = 10^0.090,
-// with k_m of the peak in the depth.
-@(test)
-a_tma_of_1987_takes_alpha_of_the_peak_in_the_depth :: proc(t:^testing.T) {
-    g:=f64(SPECTRUM_GRAVITY)
-    old,new:=wind_sea(.TMA,.Cos2,10),wind_sea(.TMA_1987,.Cos2,10)
-    x:=g*1e5/(15*15)
-    peak:=2*cmath.PI*3.5*(g/15)*cmath.pow(x,-0.33)
-    k_of :: proc(omega,depth,g:f64) -> f64 {
-        low,high:f64=1e-9,1e4
-        for _ in 0..<200 {
-            middle:=0.5*(low+high)
-            if g*middle*cmath.tanh(middle*depth)<omega*omega {low=middle} else {high=middle}
-        }
-        return 0.5*(low+high)
-    }
-    kappa:=k_of(peak,10,g)*15*15/g
-    want:=0.86e-2*cmath.pow(kappa/cmath.pow(10,0.090),0.49)/(0.076*cmath.pow(x,-0.22))
-    mode:=[2]f32{0.3,0}
-    ratio:=f64(spectrum_power(&new,1,mode))/f64(spectrum_power(&old,1,mode))
-    testing.expectf(t,abs(ratio/want-1)<1e-4,"alpha of 1987 over that of [H]: %v, want %v (kappa %v)",ratio,want,kappa)
 }
 
 // [H]'s laws hold to the fetches of its data: past x~ = 1.9e4 its peak would fall under that of the sea fully
@@ -621,57 +561,21 @@ a_sea_of_the_wind_holds_to_the_fetches_of_its_data :: proc(t:^testing.T) {
     testing.expectf(t,abs(developed-1.878e4)<20,"the fetch of the sea fully developed: %v",developed)
     peak:=2*cmath.PI*3.5*cmath.pow(developed,-0.33)
     testing.expectf(t,abs(peak-cmath.pow(0.8*0.74,0.25)/1.026)<1e-9,"there [H]'s peak is that of Pierson-Moskowitz: %v",peak)
-    held,far:=wind_sea(.JONSWAP,.Cos2),wind_sea(.JONSWAP,.Cos2)
+    held,far:=wind_sea(),wind_sea()
     held.fetch=f32(developed*15*15/g)
     far.fetch=1e7
     for mode in ([?][2]f32{{0.01,0},{0.03,0},{0.1,0}}) {
         a,b:=spectrum_power(&held,0,mode),spectrum_power(&far,0,mode)
         testing.expectf(t,abs(b/a-1)<1e-4,"at %v a fetch of 10^4 km holds %v, the sea fully developed %v",mode,b,a)
     }
-    s:=wind_sea(.JONSWAP,.Hasselmann)
-    slow:=g/15*0.8 // U / c_m = 0.8
-    at_one:=spectrum_spreading(&s,0,2,4,g/15,15,0)
-    testing.expectf(t,abs(spectrum_spreading(&s,0,2,4,slow,15,0)/at_one-1)<1e-12,"Hasselmann under U = c_m takes mu of U = c_m")
-}
-
-// The sea of Pierson-Moskowitz (Horvath 2015 eq. 18) holds m0 = alpha g^2 / (4 beta w_0^4) within 5 %, whatever
-// way it spreads, and is the same for every fetch.
-@(test)
-a_pierson_moskowitz_sea_holds_its_energy :: proc(t:^testing.T) {
-    g:=f64(SPECTRUM_GRAVITY)
-    w0:=g/(1.026*8)
-    m0:=8.1e-3*g*g/(4*0.74*w0*w0*w0*w0)
-    for spreading in ([?]Wave_Spreading{.Cos2,.Donelan_Banner}) {
-        s:=wind_sea(.Pierson_Moskowitz,spreading)
-        s.wind={8,0}
-        testing.expect(t,spectrum_valid(s))
-        sigma:=f64(spectrum_measure(&s))
-        testing.expectf(t,abs(sigma*sigma/m0-1)<0.05,"%v: the modes hold %v m^2, the spectrum %v",spreading,sigma*sigma,m0)
-        other:=s;other.fetch=10
-        testing.expect(t,spectrum_power(&s,0,{0.1,0.02})==spectrum_power(&other,0,{0.1,0.02}),"no fetch")
-    }
-}
-
-// Banner 1990 eq. 2.9b is of k / k_p: in shallow water, where k / k_p is not (w / w_p)^2, the spreading past 1.6
-// of the peak takes the wavenumbers in the depth.
-@(test)
-banner_spreads_by_the_wavenumbers_in_the_depth :: proc(t:^testing.T) {
-    s:=wind_sea(.TMA,.Donelan_Banner,3)
-    b :: proc(x:f64) -> f64 {
-        beta:=cmath.pow(10,-0.4+0.8393*cmath.exp(-0.567*cmath.ln(x)))
-        return beta/(2*cmath.tanh(beta*cmath.PI))
-    }
-    testing.expectf(t,abs(spectrum_spreading(&s,0,2,5,0.5,15,0)/b(5)-1)<1e-9,"of k / k_p")
-    testing.expect(t,abs(spectrum_spreading(&s,0,2,5,0.5,15,0)/b(4)-1)>1e-3,"not of (w / w_p)^2")
-    peak:=0.9
-    k_p:=spectrum_peak_number(&s,peak)
-    testing.expectf(t,abs(f64(SPECTRUM_GRAVITY)*k_p*cmath.tanh(3*k_p)-peak*peak)<1e-9,"k_p of the dispersion in 3 m: %v",k_p)
+    slow,at_one:=spectrum_fan(2,g/15*0.8,15,0),spectrum_fan(2,g/15,15,0) // U / c_m = 0.8 and 1
+    testing.expectf(t,abs(slow.power/at_one.power-1)<1e-12,"under U = c_m it takes mu of U = c_m")
 }
 
 // A sea of the wind that would overflow, or that has no fetch, is refused.
 @(test)
 a_wind_sea_out_of_range_is_refused :: proc(t:^testing.T) {
-    s:=wind_sea(.JONSWAP,.Cos2)
+    s:=wind_sea()
     testing.expect(t,spectrum_valid(s))
     no_fetch:=s;no_fetch.fetch=0
     flat:=s;flat.peak_enhancement=0.5
@@ -679,85 +583,14 @@ a_wind_sea_out_of_range_is_refused :: proc(t:^testing.T) {
     for bad in ([?]Fluid_Spectrum{no_fetch,flat,loud}) {testing.expect(t,!spectrum_valid(bad))}
 }
 
-// Whether the spreading of a spectrum, with its swell, is made of integral 1 by an integral: of a swell over a
-// base that is not a cos-2s alone (spectrum_spreading).
-@(private="file")
-spectrum_swell_integrated :: proc "contextless" (s:^Fluid_Spectrum) -> bool {
-    if s.kind==.Phillips || (s.spread_blend<=0 && (s.spreading==.Mitsuyasu || s.spreading==.Hasselmann)) {return false}
-    return s.swell>0 || (s.distant.share>0 && s.distant.swell>0)
-}
-
-// The integrals of a spreading with a swell, shared by the modes of one |k| (Spectrum_Sums), give the modes each
-// mode's own integral gives, for both seas and every cascade; and TMA's peak wavenumber, found until Newton
-// stops moving, is that of the dispersion.
-@(test)
-the_shared_sums_of_a_swell_give_the_same_modes :: proc(t:^testing.T) {
-    s:=wind_sea(.TMA,.Donelan_Banner,15)
-    s.swell,s.spread_blend=0.6,0.3
-    s.distant={wind={0,10},fetch=2e5,share=0.5,swell=1}
-    testing.expect(t,spectrum_swell_integrated(&s))
-    sums,_:=spectrum_sums_make(&s,context.allocator)
-    defer spectrum_sums_free(&sums,context.allocator)
-    testing.expect(t,len(sums.rings)>0)
-    worst:f64
-    for c in 0..<SPECTRUM_CASCADES {
-        for m in -40..<40 {
-            for n in -40..<40 {
-                shared:=spectrum_mode(&s,c,n,m,&sums)
-                own:=spectrum_mode(&s,c,n,m)
-                for v in ([?][2][2]f32{{shared.h0,own.h0},{shared.h0_minus,own.h0_minus}}) {
-                    size:=max(abs(f64(v[1].x))+abs(f64(v[1].y)),1e-30)
-                    worst=max(worst,(abs(f64(v[0].x-v[1].x))+abs(f64(v[0].y-v[1].y)))/size)
-                }
-            }
-        }
-    }
-    testing.expectf(t,worst<1e-5,"the modes differ by %v of their size",worst)
-    closed:=wind_sea(.JONSWAP,.Mitsuyasu)
-    closed.swell=1
-    testing.expect(t,!spectrum_swell_integrated(&closed),"a cos-2s alone adds its powers: no integral")
-}
-
-// The sea of Donelan et al. 1985: its modes hold m0 of their eq. 5.1 within 5 % (the step of the grid), and that m0
-// is their eq. 5.7, 0.00274 (U / c_p)^-3.3 U^4 / g^2, within the 4 % they fitted sigma (5.4) to (5.1 % at U / c_p
-// = 1.4, as written); U / c_p is 11.6 x~^-0.23 (5.5), held to 0.83 (fully developed) past their fetches.
-@(test)
-a_donelan_sea_holds_the_variance_of_its_paper :: proc(t:^testing.T) {
-    g:=f64(SPECTRUM_GRAVITY)
-    for fetch in ([?]f32{2e4,1e5,3e5}) {
-        s:=wind_sea(.Donelan,.Cos2)
-        s.wind,s.fetch={10,0},fetch
-        testing.expect(t,spectrum_valid(s))
-        driven:=11.6*cmath.pow(g*f64(fetch)/100,-0.23)
-        peak:=driven*g/10
-        alpha,gamma,width:=0.006*cmath.pow(driven,0.55),driven<1?1.7:1.7+6.0*cmath.log10(driven),0.08*(1+4/(driven*driven*driven))
-        m0:f64
-        step:=peak/4000
-        for i in 1..<200000 {
-            w:=f64(i)*step
-            r:=cmath.exp(-(w-peak)*(w-peak)/(2*width*width*peak*peak))
-            m0+=alpha*g*g*cmath.pow(w,-4)/peak*cmath.exp(-cmath.pow(peak/w,4))*cmath.pow(gamma,r)*step
-        }
-        paper:=0.00274*cmath.pow(driven,-3.3)*10000/(g*g)
-        sigma:=f64(spectrum_measure(&s))
-        testing.expectf(t,abs(sigma*sigma/m0-1)<0.05,"fetch %v m (U / c_p %v): the modes hold %v m^2, eq. 5.1 %v",fetch,driven,sigma*sigma,m0)
-        testing.expectf(t,abs(m0/paper-1)<0.055,"fetch %v m: eq. 5.1 holds %v m^2, eq. 5.7 %v",fetch,m0,paper)
-    }
-    far:=wind_sea(.Donelan,.Cos2)
-    far.wind,far.fetch={10,0},1e7
-    testing.expectf(t,abs(spectrum_donelan_driven(&far,10,1e7)-0.83)<1e-12,"held fully developed")
-    testing.expectf(t,abs(spectrum_donelan_driven(&far,10,1)-5)<1e-12,"and to the young sea of its data")
-}
-
-// The rings of a spectrum (Spectrum_Ring) give every mode its own numbers give it, for every sea of the wind
-// and every spreading, with and without a swell and a distant sea, across the whole grid of the GPU; a
-// distant sea the rings were not made for is not kept in them.
+// The rings of a spectrum (Spectrum_Ring) give every mode its own numbers give it, in deep and shallow water,
+// with and without a swell and a distant sea, across the whole grid of the GPU; a distant sea the rings were
+// not made for is not kept in them.
 @(test)
 the_rings_of_a_spectrum_give_the_modes_of_each_mode :: proc(t:^testing.T) {
-    for kind in Wave_Spectrum do for spreading in Wave_Spreading do for swell in ([?]f32{0,0.6}) do for distant in ([?]f32{0,0.5}) {
-        if kind==.Phillips {continue}
-        s:=wind_sea(kind,spreading,kind==.TMA || kind==.TMA_1987?12:0)
-        s.swell,s.spread_blend=swell,0.25
+    for depth in ([?]f32{0,12}) do for swell in ([?]f32{0,0.6}) do for distant in ([?]f32{0,0.5}) {
+        s:=wind_sea(depth)
+        s.swell=swell
         if distant>0 {s.distant={wind={0,9},fetch=3e5,share=distant,swell=swell}}
         sums,_:=spectrum_sums_make(&s,context.allocator)
         defer spectrum_sums_free(&sums,context.allocator)
@@ -774,7 +607,7 @@ the_rings_of_a_spectrum_give_the_modes_of_each_mode :: proc(t:^testing.T) {
                 }
             }
         }
-        testing.expectf(t,worst<1e-5,"%v %v swell %v distant %v: the modes differ by %v of their size",kind,spreading,swell,distant,worst)
+        testing.expectf(t,worst<1e-5,"depth %v swell %v distant %v: the modes differ by %v of their size",depth,swell,distant,worst)
         if distant==0 {testing.expect(t,spectrum_ring_at(&sums,1,0,spectrum_k(0,3,4))==nil,"no ring of a distant sea it was not made for")}
     }
 }
@@ -784,7 +617,7 @@ the_rings_of_a_spectrum_give_the_modes_of_each_mode :: proc(t:^testing.T) {
 // their own sines gives.
 @(test)
 the_lens_sums_the_modes_by_the_tables_of_their_lattice :: proc(t:^testing.T) {
-    s:=wind_sea(.JONSWAP,.Hasselmann)
+    s:=wind_sea()
     s.choppiness=0
     kept:[dynamic]Spectrum_Mode
     defer delete(kept)
@@ -931,7 +764,7 @@ a_sea_of_the_wind_without_memory_for_its_rings_is_not_made_of_other_bits :: proc
         desc.allocator=allocator
         return world_init(w,desc)
     }
-    s:=wind_sea(.JONSWAP,.Mitsuyasu)
+    s:=wind_sea()
     reference:World
     if !testing.expect(t,world(&reference,context.allocator)) {return}
     defer world_destroy(&reference)
@@ -1021,7 +854,7 @@ a_sea_with_ripples_refused_for_memory_leaves_the_world_as_it_was :: proc(t:^test
     desc:=world_desc_default()
     desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
     desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
-    sea:=Fluid_Desc{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=wind_sea(.JONSWAP,.Mitsuyasu),ripple_cell=0.5,ripple_damping=0.3}}
+    sea:=Fluid_Desc{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=wind_sea(),ripple_cell=0.5,ripple_damping=0.3}}
     src:World
     if !testing.expect(t,world_init(&src,desc)) {return}
     defer world_destroy(&src)

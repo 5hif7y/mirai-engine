@@ -22,6 +22,7 @@ STEPS :: [?]Step{
     {asset.KIND_UI,24,25,interface_25},
     {asset.KIND_UI,25,26,interface_26},
     {asset.Fourcc(u32('C')|u32('H')<<8|u32('A')<<16|u32('R')<<24),16,17,character_17},
+    {CHARACTER_KIND,17,18,character_18},
     {asset.KIND_MESH,15,16,mesh_16},
 }
 

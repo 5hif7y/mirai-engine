@@ -792,3 +792,29 @@ prediction_reservations_fail_cleanly_and_a_failed_delta_can_be_retried :: proc(t
     }
     testing.expect(t,succeeded)
 }
+
+@(test)
+prediction_keeps_unwritten_pools_once_and_separates_writes_across_ring_wrap :: proc(t:^testing.T) {
+    w,stage:Roll_World
+    info:=test_worlds(t,[]^Roll_World{&w,&stage})
+    if info==nil {return}
+    ref:=test_world_ref(&w)
+    h:Prediction_History
+    if !testing.expect(t,prediction_init(&h,info,3)) {return}
+    defer prediction_destroy(&h)
+    k:=info.storages_by_type[Roll_Log]
+    push(&world_storage_of(ref,Roll_Log).queue,u32(17))
+    for i in 0..<3 {testing.expect(t,prediction_save(&h,i,ref))}
+    testing.expect_value(t,h.shared[k].users,3)
+    push(&world_storage_of(ref,Roll_Log).queue,u32(23))
+    testing.expect(t,prediction_save(&h,0,ref))
+    testing.expect_value(t,h.shared[k].users,2)
+    testing.expect(t,prediction_restore(&h,1,ref,&stage))
+    testing.expect(t,slice.equal(w.log.items[:],{17}))
+    testing.expect(t,prediction_restore(&h,0,ref,&stage))
+    testing.expect(t,slice.equal(w.log.items[:],{17,23}))
+    prediction_reset(&h)
+    testing.expect(t,prediction_save(&h,1,ref))
+    testing.expect_value(t,h.shared[k].users,1)
+    testing.expect(t,!prediction_restore(&h,0,ref,&stage))
+}

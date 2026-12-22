@@ -209,7 +209,7 @@ restore_table :: #force_inline proc(src:rawptr,t:^Table_Info,at:int,p:^Predictio
         delta:=&p.patches[at]
         if delta.base!=nil {return &delta.base.table,delta}
     }
-    return &p.tables[at],nil
+    return p.tables[at],nil
 }
 
 @(private="file")

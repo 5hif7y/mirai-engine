@@ -11,18 +11,26 @@ Prediction_History :: struct {
     allocator:runtime.Allocator,
     frames:[]Prediction,
     bases:[]Prediction_Base,
+    shared:[]Prediction_Value,
     source:rawptr,
 }
 
 Prediction :: struct {
     marks:[]Copy_Mark,
     entities:Entities,
-    tables:[]Raw_Table,
+    tables:[]^Raw_Table,
     storages:[]rawptr,
     patches:[]Prediction_Patch,
     synced:bool,
     indexed:bool, // an ambiguous or unfinished Id index must travel with its table
     valid:bool,
+}
+
+@(private)
+Prediction_Value :: struct {
+    data:rawptr,
+    mark:Copy_Mark,
+    users:int,
 }
 
 @(private)
@@ -55,21 +63,14 @@ prediction_init :: proc(h:^Prediction_History,info:^World_Info,count:int,
     if count>1 {
         if h.bases,err=make([]Prediction_Base,len(info.tables));err!=nil {return false}
         for &b,i in h.bases {raw_init(&b.table,info.tables[i].name)}
+        if h.shared,err=make([]Prediction_Value,len(info.storages));err!=nil {return false}
     }
     for &p in h.frames {
         if !entities_init(&p.entities) {return false}
         if p.marks,err=make([]Copy_Mark,copy_marks_count(info));err!=nil {return false}
-        if p.tables,err=make([]Raw_Table,len(info.tables));err!=nil {return false}
-        for &table,i in p.tables {raw_init(&table,info.tables[i].name)}
+        if p.tables,err=make([]^Raw_Table,len(info.tables));err!=nil {return false}
         if p.patches,err=make([]Prediction_Patch,len(h.bases));err!=nil {return false}
         if p.storages,err=make([]rawptr,len(info.storages));err!=nil {return false}
-        for &s,k in info.storages {
-            if s.place!=.World || s.local {continue}
-            data,error:=mem.alloc(max(s.info.size,1),max(s.info.align,1))
-            if error!=nil || data==nil {return false}
-            p.storages[k]=data
-            if s.default!=nil {s.default(data)}
-        }
     }
     return true
 }
@@ -80,16 +81,24 @@ prediction_destroy :: proc(h:^Prediction_History) {
     for &b,i in h.bases {raw_destroy(&b.table,h.info.tables[i].info.size)}
     delete(h.bases)
     for &p in h.frames {
-        for &table,i in p.tables {raw_destroy(&table,h.info.tables[i].info.size)}
+        for table,i in p.tables {
+            if table!=nil {raw_destroy(table,h.info.tables[i].info.size);mem.free(table)}
+        }
         for &patch in p.patches {delete(patch.rows);delete(patch.values)}
         for data,k in p.storages {
-            if data==nil {continue}
+            if data==nil || len(h.shared)>0 && data==h.shared[k].data {continue}
             storage_free(&h.info.storages[k],data)
             mem.free(data)
         }
         entities_destroy(&p.entities)
         delete(p.marks);delete(p.tables);delete(p.patches);delete(p.storages)
     }
+    for v,k in h.shared {
+        if v.data==nil {continue}
+        storage_free(&h.info.storages[k],v.data)
+        mem.free(v.data)
+    }
+    delete(h.shared)
     delete(h.frames)
     h^={}
 }
@@ -101,8 +110,10 @@ prediction_reset :: proc(h:^Prediction_History) {
         p.valid=false
         mem.zero_slice(p.marks)
         for &patch in p.patches {patch.base=nil}
+        for v,k in h.shared {if p.storages[k]==v.data {p.storages[k]=nil}}
     }
     for &b in h.bases {b.mark,b.users={},0}
+    for &v in h.shared {v.mark,v.users={},0}
 }
 
 // An index of unique Ids is implied by the table. The generator's next Id
@@ -140,19 +151,28 @@ prediction_save :: proc(h:^Prediction_History,index:int,w:World_Ref) -> bool {
                 mark.valid=false
             }
             b:=&h.bases[i]
-            if t.flat && len(live.stamps)>=STAMP_PAGE {
+            if t.flat && (b.users==0 || !mark.valid || b.mark.version==live.version) {
                 if b.users==0 {
                     if !raw_copy_changed(&b.table,live,t.info,true,&b.mark) {return false}
                 }
-                if b.mark.layout==live.layout && flags_equal(&b.table,live) {
+                if b.mark.layout==live.layout && (b.mark.version==live.version ||
+                   len(live.stamps)>=STAMP_PAGE && flags_equal(&b.table,live)) {
                     mark.valid=false
                     if !prediction_patch(patch,b,live,t.info.size) {return false}
-                    mark^={live.version,live.layout,true}
-                    continue
+                    if patch.base!=nil {
+                        mark^={live.version,live.layout,true}
+                        continue
+                    }
                 }
             }
         }
-        if !raw_copy_changed(&p.tables[i],live,t.info,t.flat,mark) {return false}
+        if p.tables[i]==nil {
+            table,err:=new(Raw_Table)
+            if err!=nil || table==nil {return false}
+            raw_init(table,t.name)
+            p.tables[i]=table
+        }
+        if !raw_copy_changed(p.tables[i],live,t.info,t.flat,mark) {return false}
     }
     rev:=world_revisions(w)
     for &s,k in w.info.storages {
@@ -165,11 +185,44 @@ prediction_save :: proc(h:^Prediction_History,index:int,w:World_Ref) -> bool {
             }
             continue
         }
-        if !storage_copy(&s,a,b,true) {return false}
+        // An untouched setting, catalog or pool occupies one slot across
+        // the ring. Once written it gets private space on demand.
+        if len(h.shared)>0 {
+            shared:=&h.shared[k]
+            if a!=nil && a==shared.data {
+                shared.users-=1
+                p.storages[k]=nil
+                a=nil
+            }
+            if a==nil {
+                if shared.users==0 {
+                    if !prediction_value(&shared.data,b,&s) {return false}
+                    shared.mark={rev[k],0,true}
+                }
+                if shared.mark.version==rev[k] {
+                    shared.users+=1
+                    p.storages[k]=shared.data
+                    mark^=shared.mark
+                    continue
+                }
+            }
+        }
+        if !prediction_value(&p.storages[k],b,&s) {return false}
         mark^={rev[k],0,true}
     }
     p.valid=true
     return true
+}
+
+@(private)
+prediction_value :: proc(dst:^rawptr,src:rawptr,s:^Storage_Info) -> bool {
+    if dst^==nil {
+        data,err:=mem.alloc(max(s.info.size,1),max(s.info.align,1))
+        if err!=nil || data==nil {return false}
+        dst^=data
+        if s.default!=nil {s.default(data)}
+    }
+    return storage_copy(s,dst^,src,true)
 }
 
 // Stamps include local rows, interpolated neighbours and writes made through
@@ -178,16 +231,20 @@ prediction_save :: proc(h:^Prediction_History,index:int,w:World_Ref) -> bool {
 prediction_patch :: proc(p:^Prediction_Patch,b:^Prediction_Base,live:^Raw_Table,size:int) -> bool {
     clear(&p.rows)
     clear(&p.values)
-    for latest,page in live.page_stamps {
-        if latest<=b.mark.version {continue}
-        start:=page*STAMP_PAGE
-        for row in start..<min(start+STAMP_PAGE,len(live.stamps)) {
-            stamp:=live.stamps[row]
-            if stamp<=b.mark.version {continue}
-            if _,err:=append(&p.rows,Prediction_Row{row,stamp});err!=nil {return false}
-            if size>0 {
-                bytes:=mem.byte_slice(raw_at(live,size,row),size)
-                if _,err:=append(&p.values,..bytes);err!=nil {return false}
+    if b.mark.version!=live.version {
+        for latest,page in live.page_stamps {
+            if latest<=b.mark.version {continue}
+            start:=page*STAMP_PAGE
+            for row in start..<min(start+STAMP_PAGE,len(live.stamps)) {
+                stamp:=live.stamps[row]
+                if stamp<=b.mark.version {continue}
+                // Bound the patch for a simulation that eventually writes every row.
+                if len(p.rows)>=len(live.stamps)/4 {return true}
+                if _,err:=append(&p.rows,Prediction_Row{row,stamp});err!=nil {return false}
+                if size>0 {
+                    bytes:=mem.byte_slice(raw_at(live,size,row),size)
+                    if _,err:=append(&p.values,..bytes);err!=nil {return false}
+                }
             }
         }
     }

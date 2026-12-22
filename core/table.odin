@@ -1140,7 +1140,7 @@ raw_copy_changed :: proc(dst,src:^Raw_Table,info:^runtime.Type_Info,flat:bool,ma
     if dst==src {return true}
     if mark.valid && mark.version==src.version && mark.layout==src.layout {return true}
     edits_drop(dst)
-    since:=rows_since(src,dst,mark^)
+    since:=mark.valid?rows_since(src,dst,mark^):i64(-1)
     mark.valid=false
     if since<0 {
         if !raw_copy(dst,src,info,flat) {return false}

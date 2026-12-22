@@ -260,7 +260,7 @@ prediction_shares_static_rows_rebuilds_unique_ids_and_keeps_ambiguous_owners :: 
     for patch,i in h.frames[1].patches {
         testing.expect(t,patch.base==&h.bases[i] && h.bases[i].users==2)
         testing.expect_value(t,len(patch.rows),1)
-        testing.expect_value(t,len(h.frames[1].tables[i].entities),0)
+        testing.expect(t,h.frames[1].tables[i]==nil)
     }
     testing.expect_value(t,len(h.frames[1].entities.ids.slots),0)
     edit(&w.names,last)^=name_make("later")

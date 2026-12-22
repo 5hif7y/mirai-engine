@@ -262,3 +262,20 @@ prediction_apply :: proc(t:^Raw_Table,size:int,p:^Prediction_Patch) {
         if size>0 {mem.copy_non_overlapping(raw_at(t,size,change.row),&p.values[i*size],size)}
     }
 }
+
+// A structural change made between ticks that cannot be repeated from a
+// prediction snapshot. The next tick starts on the new side of the change.
+Prediction_Fence :: struct {
+    oldest:u64,
+    reason:enum {None,Section,Reload},
+}
+
+prediction_fence :: proc(world:World_Ref) -> Prediction_Fence {
+    if frame:=world_storage_of(world,Frame_Time);frame!=nil {return frame.fence}
+    return {}
+}
+
+prediction_fence_section :: proc(world:World_Ref) {
+    frame,clock:=world_storage_of(world,Frame_Time),world_storage_of(world,Time)
+    if frame!=nil && clock!=nil {frame.fence={clock.tick,.Section}}
+}

@@ -84,6 +84,8 @@ rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
     }
     first:=last
     if last==len(check.block)-1 && check.block[0].tick+u64(last)==tick {first=0}
+    fence:=core.prediction_fence(ref)
+    for first<last && (check.block[first].tick<=fence.oldest || content_reloaded_after(app,check.block[first].content)) {first+=1}
     if !app_prediction_restore(app,world,&check.history,first) {check.failed=true;return}
     for i in first..=last {
         slot:=&check.block[i]

@@ -1542,6 +1542,8 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
     clock:=core.world_storage_of(w,core.Time)
     input:=core.world_storage_of(w,core.Input)
     if w.info.loops[.Game][.Fixed]==nil || clock==nil || i32(c.newest-start)<0 {return false}
+    if fence:=core.prediction_fence(w);fence.reason!=.None && i32(start-u32(fence.oldest))<0 {return false}
+    if host.content_reloaded_after(app,c.frames[int(start)%len(c.frames)].content) {return false}
     for tick:=start;i32(c.newest-tick)>=0;tick+=1 {
         if at:=&c.frames[int(tick)%len(c.frames)];!at.valid || at.tick!=tick {return false}
     }

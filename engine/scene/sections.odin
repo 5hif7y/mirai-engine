@@ -181,11 +181,11 @@ scene_sections :: proc(
                 }
                 if !load_step(job) {continue}
                 l={}
-                if job.far {far_load_end(job,world,e);continue}
+                if job.far {far_load_end(job,world,e);core.prediction_fence_section(world);continue}
                 scene:=job.root
                 report,error:=section_load_end(job,world,e)
                 if error!=.None {section_failed(world,app.assets,references,e,scene,error,problems)}
-                else {joined[i]=e}
+                else {joined[i]=e;core.prediction_fence_section(world)}
                 if error==.None && report.missing>0 {
                     core.report(problems,e,"scene.section","%d scenes this section loads with are not there, and stay empty; put their files back, or take out the references that name them",report.missing)
                 }
@@ -210,6 +210,7 @@ scene_sections :: proc(
         case state==.Unloaded || reference.rule!=.With_Document && reference.loaded!={} && reference.loaded!=reference.scene:
             if reference.loaded=={} || stay {break}
             section_drop(world,documents,e)
+            core.prediction_fence_section(world)
         case reference.loaded=={} && loads!=nil && reference.failed!=reference.scene && reference.scene!={}:
             pending:=false
             for l in loads.items {if l.job!=nil && l.entity==e {pending=true;break}}
@@ -226,6 +227,7 @@ scene_sections :: proc(
                 core.report(problems,e,"scene.memory","out of memory to tell what this section turned on from what changed in it: a save holds it all as changed; free memory")
             }
             core.edit_at(references,row).held=held
+            core.prediction_fence_section(world)
         }
     }
     slice.sort_by(candidates[:],candidate_before)
@@ -264,7 +266,7 @@ scene_sections :: proc(
         job,_:=far_load_begin(app,world,e)
         if job!=nil {job.gated=waits!=nil}
         // A load without jobs to wait for shows in this frame.
-        if job!=nil && load_step(job) {far_load_end(job,world,e)} else if job!=nil {loads.far[free]={job,e}}
+        if job!=nil && load_step(job) {far_load_end(job,world,e);core.prediction_fence_section(world)} else if job!=nil {loads.far[free]={job,e}}
     }
     if records_look(world)!=.None {
         core.report(problems,core.NONE,"scene.memory","out of memory to follow what changes in the sections: they are looked at again next frame; free memory")

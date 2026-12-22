@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:mem"
 
 // A history belongs to one live world. The frames hold fixed state and cannot
-// run steps. A single frame (the rollback check) already reuses its own rows.
+// run steps. A single frame already reuses its own rows.
 // A ring also shares the rows common to many ticks of a stable layout.
 Prediction_History :: struct {
     info:^World_Info,

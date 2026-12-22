@@ -310,7 +310,7 @@ in place or rebuilt from the restored rows. Duplicate IDs keep their historical 
 A client ring shares unchanged tables and storage values. For a stable flat table of at least
 one stamp page, a slot can hold just the rows written since the shared image, including the
 added bit. Structural changes, different owners or flags, and patches over a quarter of the
-rows use an independent table. A single-slot scenario check updates its own image in place.
+rows use an independent table. A one-slot history updates its own image in place.
 Transient and host lifetimes stay live. Storage copy hooks still own specialized state.
 
 `host.app_prediction_restore` stages allocating work before publishing any change. The fixed
@@ -318,6 +318,34 @@ loop then runs with recorded inputs and content availability. A setup step that 
 must rewind its decision with those rows or watch both inputs and outputs for changes. Keep
 external effects behind `Time.resimulating`. The scenario checker compares logical fields
 by column, including row order and enabled state, and reports the first differing type.
+It checks each tick and repeats a block of three from its first snapshot. Between those
+ticks it supplies the columns changed by frame and input steps. It parks the live world
+during the comparison and continues that world with its frame readers intact.
+
+### Loading during prediction
+
+A fixed step can request asset work. Only `host.app_content_adopt` publishes completed work.
+Keep an address-stable `host.Content_Job` beside the immutable result, queue it with
+`host.content_submit` and test `host.content_available` before reading it. A replay sees the
+recorded generation. Cancel pending work before freeing its owner. Pure computation over
+simulation inputs can finish within a tick, including parallel work joined in the same call.
+
+Terrain adopts the compressed source blocks together. Decoding and evicting pages changes
+cache residency. Edits change the source. The simulation selects collision coverage from its
+sources and moving bodies and keeps known empty regions and collider geometry with prediction.
+Only rendering builds the game's visual cut on a separate copy-on-write view. The editor
+uses chunk children for picking. The procedural placement budget renews every tick. Snapshots
+retain that tick's selection and share results keyed by the actual sampled ground and masks.
+
+An end predicts against its own adopted ground. Missing coverage provides no collider, so
+a body may fall until local ground arrives or a server correction places it. The server stays
+authoritative. Agreeing on a level's readiness before entering it is a separate protocol.
+
+Section joins, drops and activation changes replace entity trees between ticks. They set
+`Frame_Time.fence` to the first tick with that topology. A destructive content reload also
+invalidates snapshots that used the replaced generation. For these cases the client applies
+the authoritative state in the present, as it does for a tick outside history. Initial loads
+of terrain, procedural placement and hulls keep the correction window open.
 
 ## Owners per entity
 

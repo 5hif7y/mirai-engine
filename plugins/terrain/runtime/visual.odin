@@ -17,6 +17,9 @@ Terrain_Visual :: struct {
     change:u64,
     epoch:u32,
     draws:[dynamic]Terrain_Draw,
+    instances:[dynamic]render.Instance_Desc,
+    stamp:[7]u64,
+    first:int,
     revision:u64,
 }
 Terrain_Draw :: struct {
@@ -28,7 +31,7 @@ Terrain_Draw :: struct {
 terrain_visual_free :: proc(v:^Terrain_Visual) {
     terrain_data_free(&v.data)
     terrain_resident_free(&v.resident)
-    delete(v.draws)
+    delete(v.draws);delete(v.instances)
     v^={}
 }
 
@@ -44,43 +47,72 @@ terrain_visual :: proc(
 ) {
     if app.renderer==nil || v==nil || input.ptr==nil {return}
     context.allocator=app.allocator
-    clear(&v.draws)
-    if !time.playing {return}
+    if !time.playing {clear(&v.draws);v.stamp={};return}
     data,resident:=&v.data,&v.resident
     if len(input.entries)==0 && len(data.entries)==0 {return}
     zone:=host.profile_part(app,"terrain visual")
     defer base.profile_end(zone)
-    if !visual_prepare(v,input,app,settings,terrains,ids,locals,worlds,kept,sources,simulation,view,camera_views,physics,problems) {return}
+    if !visual_prepare(v,input,app,settings,terrains,ids,locals,worlds,kept,sources,simulation,view,camera_views,physics,problems) {
+        clear(&v.draws);v.stamp={}
+        return
+    }
+    a:=app.assets
+    stamp:=[7]u64{v.change,resident.marks,u64(resident.lod_pass),resident.stats.built,a.revision,a.structure,a.appearance}
+    dirty:=stamp!=v.stamp
     for &owner in resident.owners {
         e:=owner.entity
         world,placed:=core.get(worlds,e)
-        if !placed || render.is_hidden(hidden,parents,e) {continue}
-        entry:=data_find(data,owner.source)
-        source:=resident_source_find(resident,owner.source,e)
-        if source==nil || entry==nil {continue}
-        s:=&entry.source
+        visible:=placed && !render.is_hidden(hidden,parents,e)
+        dirty||=owner.drawing!=visible || len(owner.changed)>0
+        owner.drawing=visible
+        if !visible {continue}
+        eye,shown:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws)
         tint:=render.MATERIAL_VALUES_DEFAULT
         if value,ok:=core.get(looks,e);ok {tint.color,tint.emission=value.color,value.emission}
-        if s.layers_material=={} {over:=resident_layers_override(resident,source,s);render.material_values_over(&tint,&over)}
-        for index in owner.visit {
-            if !owner.nodes[index].visible {continue}
-            chunk:=&source.chunks[index]
-            if !chunk.shown || chunk.mesh=={} {continue}
-            coord:=quad_place(s,&owner.quad,int(index))
-            depth:=u8(quad_depth(&owner.quad,int(index)))
-            row:=Terrain_Chunk{e,coord,chunk.revision,chunk.built.lod,depth,depth==0 && chunk.built.join!=0}
-            mesh:=render.Generated_Mesh{renderer={mesh=chunk.mesh,shape=.None,material=piece_material(s,chunk.shape.holed),shadows=true},values=tint,origin=chunk_origin(s,coord)}
-            piece_values(&mesh.values,chunk.maps,chunk.shape)
-            anchor,place:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws,mesh.origin)
-            instance,ok:=render.mesh_instance(app.assets,mesh.renderer,place,mesh.values)
-            if !ok {continue}
-            instance.anchor,instance.object_id=anchor,u64(e)
-            instance.copy_owner,instance.copy_variant=u64(e),u64(index)+1
-            if host.extras_instance_add(&app.extras,instance) {append(&v.draws,Terrain_Draw{row,mesh,len(app.extras.instances)-1})}
+        dirty||=eye!=owner.anchor || shown!=owner.draw_at || tint!=owner.tint
+        owner.anchor,owner.draw_at,owner.tint=eye,shown,tint
+    }
+    // Keep the material rows and placements of a stable cut. Displacement
+    // writes the frame copy, so the next submission starts unposed.
+    if dirty {
+        v.stamp=stamp
+        clear(&v.draws);clear(&v.instances)
+        for &owner in resident.owners {
+            if !owner.drawing {continue}
+            e:=owner.entity
+            world,_:=core.get(worlds,e)
+            entry:=data_find(data,owner.source)
+            source:=resident_source_find(resident,owner.source,e)
+            if source==nil || entry==nil {continue}
+            s:=&entry.source
+            tint:=owner.tint
+            if s.layers_material=={} {over:=resident_layers_override(resident,source,s);render.material_values_over(&tint,&over)}
+            for index in owner.visit {
+                if !owner.nodes[index].visible {continue}
+                chunk:=&source.chunks[index]
+                if !chunk.shown || chunk.mesh=={} {continue}
+                coord:=quad_place(s,&owner.quad,int(index))
+                depth:=u8(quad_depth(&owner.quad,int(index)))
+                row:=Terrain_Chunk{e,coord,chunk.revision,chunk.built.lod,depth,depth==0 && chunk.built.join!=0}
+                mesh:=render.Generated_Mesh{renderer={mesh=chunk.mesh,shape=.None,material=piece_material(s,chunk.shape.holed),shadows=true},values=tint,origin=chunk_origin(s,coord)}
+                piece_values(&mesh.values,chunk.maps,chunk.shape)
+                anchor,place:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws,mesh.origin)
+                instance,ok:=render.mesh_instance(app.assets,mesh.renderer,place,mesh.values)
+                if !ok {v.stamp={};continue}
+                instance.anchor,instance.object_id=anchor,u64(e)
+                instance.copy_owner,instance.copy_variant=u64(e),u64(index)+1
+                if append(&v.instances,instance)!=1 {v.stamp={};clear(&v.draws);return}
+                if append(&v.draws,Terrain_Draw{row,mesh,0})!=1 {pop(&v.instances);v.stamp={};clear(&v.draws);return}
+            }
         }
     }
-    v.revision=base.hash_mix(resident.stats.built,core.version(looks))
-    for draw in v.draws {v.revision=base.hash_mix(v.revision,u64(draw.index)+draw.mesh.renderer.mesh[1])}
+    first:=len(app.extras.instances)
+    if !host.extras_instance_add(&app.extras,..v.instances[:]) {clear(&v.draws);v.stamp={};return}
+    if dirty || v.first!=first {
+        v.first=first
+        for &draw,i in v.draws {draw.index=first+i}
+        v.revision+=1
+    }
 }
 
 @(private)

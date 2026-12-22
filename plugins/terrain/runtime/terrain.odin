@@ -259,7 +259,6 @@ Terrain_Resident :: struct {
     writes:[dynamic]Terrain_Write,
     geometry:map[base.Asset_Id]^Ground_Geometry,
     cover_changed:bool,
-    called:u64, // the frame of its last call, plus one
     epoch:u32,
     assets:^host.Assets,
     sources:[dynamic]Resident_Source,
@@ -416,6 +415,9 @@ Resident_Source :: struct {
     join:Terrain_Join,
 }
 Resident_Owner :: struct {
+    drawing:bool,
+    anchor:mm.Vec3,
+    draw_at:mm.Mat4,
     entity:core.Entity,
     source:base.Asset_Id,
     quad:Quad,

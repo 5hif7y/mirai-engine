@@ -81,13 +81,13 @@ rollback_copy_failure_keeps_live_world_and_warm_publication_does_not_allocate ::
     testing.expect(t,!world.time.resimulating && world.time.tick==3 && shared.session==&session)
 }
 
-@(private) Clock_Seen :: struct {time:core.Time,phase:core.Phase,content:u32}
+@(private) Clock_Seen :: struct {time:core.Time,phase:core.Phase,content:u32,streamed:u64,pressure:f32}
 @(private) Clock_Test_Shared :: struct {using net:Net_Test_Shared,seen:[dynamic]Clock_Seen}
 
 @(private)
 clock_test_fixed :: proc(world,shared,editor,application:rawptr) {
     w:=cast(^Net_Test_World)world
-    seen:=Clock_Seen{w.time,w.frame.phase,host.content_generation(cast(^host.App)application)}
+    seen:=Clock_Seen{w.time,w.frame.phase,host.content_generation(cast(^host.App)application),w.streaming.revision,w.input.pressure}
     append(&(cast(^Clock_Test_Shared)shared).seen,seen)
     net_test_fixed(world,shared,editor,application)
 }
@@ -118,10 +118,12 @@ a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were 
     for _ in 0..<4 {
         world.frame.phase=.Fixed
         content.generations=u32(world.time.tick)
+        world.streaming.revision,world.input.pressure=world.time.tick,f32(world.time.tick)/10
         clock_test_fixed(&world,&shared,nil,&app)
         core.time_advance(&world.time)
     }
     content.generations=9
+    world.streaming.revision,world.input.pressure=9,0.9
     world.frame={accumulator=0.01,dt=0.02,alpha=0.6,phase=.Input}
     time,frame:=world.time,world.frame
     clear(&shared.seen)
@@ -132,12 +134,21 @@ a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were 
     for seen,i in shared.seen {
         testing.expect(t,seen.time.resimulating && seen.time.tick==u64(2+i) && seen.phase==.Fixed)
         testing.expect_value(t,seen.content,u32(2+i))
+        testing.expect_value(t,seen.streamed,u64(2+i))
+        testing.expect_value(t,seen.pressure,f32(2+i)/10)
     }
+    testing.expect_value(t,world.streaming.revision,u64(9))
+    testing.expect_value(t,world.input.pressure,f32(0.9))
     testing.expect_value(t,host.content_generation(&app),u32(9))
     testing.expect_value(t,session.stats.resimulated,u64(3))
     world.frame.fence={3,.Section}
     testing.expect(t,!client_rollback(&session,core.world_ref(&world,&info),&app,1))
+    clear(&shared.seen)
     testing.expect(t,client_rollback(&session,core.world_ref(&world,&info),&app,2))
+    for seen,i in shared.seen {
+        testing.expect_value(t,seen.streamed,u64(3+i))
+        testing.expect_value(t,seen.pressure,f32(3+i)/10)
+    }
     world.frame.fence={500,.Section}
     world.time.tick=1
     clock_test_fixed(&world,&shared,nil,&app)

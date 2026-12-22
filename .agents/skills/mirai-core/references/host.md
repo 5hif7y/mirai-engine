@@ -26,7 +26,8 @@ On failure it returns the error and its cause in the temporary allocator.
 - **Prediction** uses `core.prediction_init`, `core.prediction_save` at a settled tick boundary,
   `host.app_prediction_restore` on that same world and `core.prediction_destroy` at shutdown.
   A failed save invalidates the slot. A failed restore leaves the live world intact. The client
-  and the single-slot scenario checker share this path. A history slot cannot run a loop.
+  and scenario checker share this path. Use `core.prediction_restore_input` to replay one
+  plain input storage from a saved tick. A history slot cannot run a loop.
 
 ```odin
 app, err, cause := host.app_create({

@@ -314,8 +314,10 @@ rows use an independent table. A one-slot history updates its own image in place
 Transient and host lifetimes stay live. Storage copy hooks still own specialized state.
 
 `host.app_prediction_restore` stages allocating work before publishing any change. The fixed
-loop then runs with recorded inputs and content availability. A setup step that creates rows
-must rewind its decision with those rows or watch both inputs and outputs for changes. Keep
+loop then runs with recorded inputs and content availability. Before repeating each tick,
+the client reads device input and streaming sources for placement from that tick's slot.
+It restores the current frame's samples afterward. A setup step that creates rows must
+rewind its decision with those rows or watch both inputs and outputs for changes. Keep
 external effects behind `Time.resimulating`. The scenario checker compares logical fields
 by column, including row order and enabled state, and reports the first differing type.
 It checks each tick and repeats a block of three from its first snapshot. Between those
@@ -346,8 +348,11 @@ An end predicts against its own adopted ground. Missing coverage provides no col
 a body may fall until local ground arrives or a server correction places it. The server stays
 authoritative. Agreeing on a level's readiness before entering it is a separate protocol.
 
-Section joins, drops and activation changes replace entity trees between ticks. They set
-`Frame_Time.fence` to the first tick with that topology. Restoring a save or resetting the
+Section joins, drops, activation and far proxy changes can replace entities between ticks.
+A change in whether a section is waiting or a newly resolved reference also affects the next
+tick. These frame changes set `Frame_Time.fence` to that tick. A body crossing a section
+boundary sets no fence. The fixed loop decides the hold from its corrected position before
+physics, including when it creates the body. Restoring a save or resetting the
 client clock clears this tick boundary. A destructive content reload independently
 invalidates snapshots that used the replaced generation. For these cases the client applies
 the authoritative state in the present, as it does for a tick outside history. Initial loads

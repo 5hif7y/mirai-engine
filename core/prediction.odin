@@ -253,6 +253,16 @@ prediction_patch :: proc(p:^Prediction_Patch,b:^Prediction_Base,live:^Raw_Table,
     return true
 }
 
+// A frame can supply a different plain input on each tick of a correction.
+// Restore just that storage before the fixed loop overwrites its slot.
+prediction_restore_input :: proc(h:^Prediction_History,index:int,w:World_Ref,$T:typeid) {
+    if h==nil || uint(index)>=uint(len(h.frames)) || !h.frames[index].valid ||
+       w.info!=h.info || w.data!=h.source || w.place!=.World {return}
+    at:=world_storage_index(world_read(w),T)
+    if at<0 || !w.info.storages[at].flat || w.info.storages[at].procs!={} {return}
+    if src:=cast(^T)h.frames[index].storages[at];src!=nil {(cast(^T)world_storage_at(w,at))^=src^}
+}
+
 // A structural restore materializes into the staging table before publication.
 @(private)
 prediction_apply :: proc(t:^Raw_Table,size:int,p:^Prediction_Patch) {

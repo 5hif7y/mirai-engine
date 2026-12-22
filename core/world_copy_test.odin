@@ -809,6 +809,8 @@ prediction_keeps_unwritten_pools_once_and_separates_writes_across_ring_wrap :: p
     push(&world_storage_of(ref,Roll_Log).queue,u32(23))
     testing.expect(t,prediction_save(&h,0,ref))
     testing.expect_value(t,h.shared[k].users,2)
+    prediction_restore_input(&h,1,ref,Roll_Log)
+    testing.expect(t,slice.equal(w.log.items[:],{17,23}),"a queue cannot borrow the snapshot's storage")
     testing.expect(t,prediction_restore(&h,1,ref,&stage))
     testing.expect(t,slice.equal(w.log.items[:],{17}))
     testing.expect(t,prediction_restore(&h,0,ref,&stage))

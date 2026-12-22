@@ -66,8 +66,10 @@ Nav_World :: struct {
 @(private)
 Nav_Test :: struct {
     using w:Nav_World,
-    using host:phys.Test_Physics_Host,
+    using physics_host:phys.Test_Physics_Host,
     builds:Navigation_Builds,
+    content:host.Content,
+    lockstep:bool,
     unloaded:[dynamic]mm.Aabb, // what the ground names unloaded
     ground:core.Ground_Queries,
     run:Navigation_Agents,
@@ -83,6 +85,7 @@ nav_fixture :: proc(t:^testing.T,threads:=0,loc:=#caller_location) -> ^Nav_Test 
     if !test_world_init(t,&f.w,loc=loc) {free(f);testing.fail_now(t,"No test world",loc)}
     f.settings={bodies=64,shapes=64,contacts=256,joints=4,characters=8}
     f.nav_settings.tile_cells=48
+    f.app.content=&f.content
     jobs.system_init(&f.app.jobs,{threads=threads})
     test_world_info(&f.w).ground_query_open=proc(w:core.World_Read) -> (core.Ground_Query,bool) {
         f:=cast(^Nav_Test)w.data
@@ -96,7 +99,7 @@ nav_test_destroy :: proc(f:^Nav_Test) {
     navigation_builds_free(&f.builds)
     delete(f.unloaded);delete(f.ground.unloaded.items)
     navigation_agents_free(&f.run)
-    phys.test_host_destroy(&f.host)
+    phys.test_host_destroy(&f.physics_host)
     test_world_destroy(&f.w)
     jobs.system_destroy(&f.app.jobs)
     free(f)
@@ -118,6 +121,7 @@ nav_test_step :: proc(f:^Nav_Test,ticks:=1) {
         )
         nav_test_settle(f)
         if !f.unasked {builds_want(&f.builds)}
+        nav_adopt(f)
         navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
         clear(&f.ground.unloaded.items)
     }
@@ -264,7 +268,7 @@ a_tile_is_published_a_fixed_number_of_ticks_after_its_build_whatever_the_threads
     Run :: struct {built:[TICKS]u64,started:int}
     run :: proc(t:^testing.T,threads:int,blocked:bool) -> (r:Run) {
         f:=nav_fixture(t,threads)
-        f.builds.lockstep=true
+        f.lockstep=true
         // A worker busy with a long job: the builds are not done by their tick, which waits for them.
         busy:jobs.Counter
         running:bool
@@ -334,7 +338,7 @@ the_editor_does_not_wait_for_a_build_its_worker_has_not_done :: proc(t:^testing.
     if !testing.expect(t,started>=0 && started+NAV_BUILD_TICKS<TICKS,"no build started early enough") {return}
     // Long past their due tick: still on their way, and none published.
     busy_builds:=0
-    for build in f.builds.builds {if build.busy {busy_builds+=1;testing.expect(t,jobs.pending(&build.counter))}}
+    for build in f.builds.builds {if build.busy {busy_builds+=1;testing.expect(t,jobs.pending(&build.ticket.counter))}}
     testing.expect(t,busy_builds>0,"the builds were done on the thread of the tick")
     testing.expect_value(t,f.nav.stats.built,0)
     // The worker free, they are published in later ticks, and the meshes settle.
@@ -1148,6 +1152,7 @@ agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil,replay:=
         core.read(&f.swims),core.read(&f.character_states),core.read(&f.remotes),
         &f.loco_events,time,&f.app,&f.problems)
     if !f.unasked {builds_want(&f.builds)}
+    if !time.resimulating || !f.sync_check.on {nav_adopt(f)}
     navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),test_world_ref(&f.w),core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
 }
 
@@ -2301,7 +2306,7 @@ crowds_share_goals_deterministically_without_steady_allocations :: proc(t:^testi
         }
         defer if threads==0 {mem.tracking_allocator_destroy(&tracker)}
         f:=nav_fixture(t,threads)
-        f.builds.lockstep=true
+        f.lockstep=true
         nav_test_box(f,{0,-0.5,0},{20,0.5,12})
         nav_test_box(f,{0,1,-3},{0.3,1,9})
         nav_test_settled(t,f)
@@ -2779,4 +2784,18 @@ baked_classes_report_why_their_content_was_rejected :: proc(t:^testing.T) {
             testing.expectf(t,strings.contains(description,part),"%s missing from %s",part,description)
         }
     }
+}
+
+
+@(private)
+nav_adopt :: proc(f:^Nav_Test) {
+    if f.app.assets!=nil {
+        for file in f.app.assets.registry.files {
+            if file.kind==NAVMESH_KIND {bake_file(&f.builds,file.id,&f.app)}
+        }
+    }
+    host.app_content_adopt(&f.app)
+    if !f.lockstep {return}
+    for build in f.builds.builds {if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.ticket.counter)}}
+    host.app_content_adopt(&f.app)
 }

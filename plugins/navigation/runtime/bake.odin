@@ -322,19 +322,50 @@ bake_read :: proc(n:^Navigation,file:^asset.Asset,types:^asset.Types,only:Bake_K
     return count,status
 }
 
+@(private)
+Bake_File :: struct {
+    id:base.Asset_Id,
+    ticket:host.Content_Job,
+    source:host.Assets_Source,
+    asset:asset.Asset,
+    open:bool,
+}
+
+@(private)
+bake_file :: proc(b:^Navigation_Builds,id:base.Asset_Id,app:^host.App) -> ^Bake_File {
+    for file in b.files {
+        if file.id!=id {continue}
+        if !host.content_available(app,&file.ticket) {return nil}
+        return file
+    }
+    file,error:=new(Bake_File)
+    if error!=nil {return nil}
+    if append(&b.files,file)!=1 {free(file);return nil}
+    file.id=id
+    found:bool
+    file.source,found=host.assets_source(app.assets,id,app.assets.allocator)
+    if found {
+        open :: proc(f:^Bake_File,worker:int) {
+            defer host.assets_source_free(&f.source)
+            f.open=host.assets_source_open(&f.source,&f.asset)==.None
+        }
+        if host.content_submit(app,&file.ticket,open,file) {return nil}
+    }
+    return file
+}
+
 // With only, restore just the paged tiles and zones of those keys.
 @(private)
-bake_load :: proc(n:^Navigation,id:base.Asset_Id,app:^host.App,problems:^core.Problems,
+bake_load :: proc(n:^Navigation,b:^Navigation_Builds,id:base.Asset_Id,app:^host.App,problems:^core.Problems,
                   replaying:bool,only:Bake_Keys=nil) {
     if id=={} || app.assets==nil {return}
     started:=time.tick_now()
-    file:asset.Asset
-    if host.assets_file(app.assets,id,NAVMESH_KIND,&file)!=.None {
+    file:=bake_file(b,id,app)
+    if file==nil || !file.open {
         core.report(problems,core.NONE,"navigation.bake","The .navmesh of the scene cannot be read: the meshes are built from the collision; bake it again with nav.bake")
         return
     }
-    defer asset.asset_close(&file)
-    count,status:=bake_read(n,&file,&app.assets.types,only,problems)
+    count,status:=bake_read(n,&file.asset,&app.assets.types,only,problems)
     // Read once a section or the scene that has it comes: a load counts it.
     if !replaying {
         host.load_asset_done(&app.load_profile,id,.Plugin,host.assets_file_bytes(app.assets,id),time.duration_nanoseconds(time.tick_since(started)),0,status!=.Ok,phase=.Nav_Bake)

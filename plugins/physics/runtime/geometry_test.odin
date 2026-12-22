@@ -23,13 +23,13 @@ Geometry_Test :: struct {
 }
 
 @(private)
-geometry_test_init :: proc(t:^testing.T,g:^Geometry_Test) -> bool {
+geometry_test_init :: proc(t:^testing.T,g:^Geometry_Test,root:="assets") -> bool {
     if !physics_test_init(t,&g.f) {return false}
     g.settings={bodies=8,shapes=8,contacts=32,joints=1,characters=1,hulls=2,meshes=2,heightfields=2}
     g.gravity=sim.world_desc_default().gravity
     g.whole=true
     g.app.assets=&g.assets
-    if !testing.expect(t,host.assets_init(&g.assets,{root="assets",capacity=8})) {
+    if !testing.expect(t,host.assets_init(&g.assets,{root=root,capacity=8})) {
         physics_test_destroy(&g.f)
         return false
     }
@@ -159,24 +159,26 @@ a_compound_heightfield_rotates_its_grid_origin_and_ignores_unrelated_asset_chang
     testing.expect_value(t,g.state.stats.shapes_created,u64(1))
 }
 
-// A tick reads no mesh file and builds no tree: a body whose Mesh or Hull
-// collider shows a mesh file that a job still reads or builds, or a Mesh
-// collider of a generated mesh whose tree a job builds, waits for a later
-// tick, and is made from what the job prepared. A change of another asset
-// leaves its shapes as they are. A mesh that is only collision, which a
-// Collider_Field names, has its shape in the tick that names it, whatever the
-// threads: from the tree its maker gave, or one built in that tick.
-@(test)
-a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_assets_change :: proc(t:^testing.T) {
-    root:=base.test_folder(t,"physics-file-mesh")
+@(private)
+geometry_floor :: proc(t:^testing.T,id:base.Asset_Id) -> (root:string) {
+    root=base.test_folder(t,"physics-file-mesh")
     if root=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     vertices:=[4]asset.Vertex{{position={-1,0,-1}},{position={1,0,-1}},{position={-1,0,1}},{position={1,0,1}}}
     order:=[6]u32{0,2,1,1,2,3}
     floor:asset.Mesh_Geometry
     if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&floor,context.temp_allocator)) {return}
+    testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/floor.mesh",root),&types,{id=id,geometry=floor}),asset.Error.None)
+    return
+}
+
+// File colliders wait for their jobs. Generated colliders and supplied
+// collision trees are available immediately, whatever the worker count.
+@(test)
+a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_assets_change :: proc(t:^testing.T) {
     ID :: base.Asset_Id{0x666c6f6f72,1}
-    testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/floor.mesh",root),&types,{id=ID,geometry=floor}),asset.Error.None)
+    root:=geometry_floor(t,ID)
+    order:=[6]u32{0,2,1,1,2,3}
     g:=new(Geometry_Test)
     defer free(g)
     if !physics_test_init(t,&g.f) {return}
@@ -253,12 +255,11 @@ a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_asset
 opening_prepares_the_floor_before_the_first_local_tick :: proc(t:^testing.T) {
     g:=new(Geometry_Test)
     defer free(g)
-    if !geometry_test_init(t,g) {return}
+    mesh:=base.Asset_Id{62,82}
+    if !geometry_test_init(t,g,geometry_floor(t,mesh)) {return}
     defer jobs.system_destroy(&g.app.jobs)
     defer geometry_test_destroy(g)
     if !testing.expect(t,jobs.system_init(&g.app.jobs,{threads=2})) {return}
-    mesh,ok:=geometry_test_mesh(g)
-    if !testing.expect(t,ok) {return}
     e:=core.create(&g.entities)
     core.add(&g.statics,e,render.Mesh_Renderer{mesh=mesh})
     core.add(&g.colliders,e,collider_auto())
@@ -275,7 +276,8 @@ opening_prepares_the_floor_before_the_first_local_tick :: proc(t:^testing.T) {
     }
     testing.expect(t,!prepare(g,.Standalone,false) && !prepare(g,.Client,true) && !prepare(g,.Server,true))
     testing.expect_value(t,g.meshes.built,u64(0))
-    testing.expect(t,!prepare(g,.Standalone,true) && g.meshes.built==1)
+    // Auto inspects hulls before reading the triangles and then building their tree.
+    for _ in 0..<3 {testing.expect(t,prepare(g,.Standalone,true));geometry_finish(g)}
     testing.expect(t,!prepare(g,.Standalone,true))
     testing.expect(t,g.state.pass==0 && g.state.stats.shapes_created==0)
     physics_test_step(&g.f)
@@ -1347,6 +1349,7 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
     if !save(t,&types,root,2) {return}
     testing.expect(t,host.assets_refresh(a,{"floor.mesh"}) && host.assets_reload(a,ID))
     geometry_test_step(g)
+    testing.expect(t,host.content_reloaded_after(&g.app,old_generation),"the old file was freed while its replacement is pending")
     for _ in 0..<2 {geometry_finish(g);geometry_test_step(g)}
     testing.expect(t,host.content_reloaded_after(&g.app,old_generation))
     testing.expect_value(t,g.state.full_syncs[.Reload],u64(1))

@@ -482,7 +482,12 @@ content_generation :: proc "contextless" (app:^App) -> u32 {
 // Whether content loaded again after a frame that saw generation (Frame_Record.content): what
 // that frame read is no longer what plays.
 content_reloaded_after :: proc "contextless" (app:^App,generation:u32) -> bool {
-    return app.content!=nil && app.content.reloaded>generation
+    c:=app.content
+    if c==nil {return false}
+    if c.reloaded>generation {return true}
+    // The old file may already be gone before its replacement is adopted.
+    for job:=c.pending;job!=nil;job=job.next {if job.replaces {return true}}
+    return false
 }
 
 // The interface of a .ui, loaded the first time, with its images already

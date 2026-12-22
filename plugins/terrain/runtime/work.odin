@@ -132,7 +132,7 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
     slots,no_slots:=make([]^Work_Slot,count,allocator)
     if no_slots!=nil {delete(block,allocator);return false}
     for &slot,at in block {
-        chunk_mesh_init(&slot.mesh,allocator);slot.allocator=allocator
+        chunk_mesh_init(&slot.mesh,workers>1?runtime.heap_allocator():allocator);slot.allocator=allocator
         for i in 0..<4 {slot.border.sides[i]=make([dynamic]u8,allocator);slot.border.corners[i]=make([dynamic]u8,allocator)}
         slot.ground=at>=count-GROUND_SLOTS
         slots[at]=&slot

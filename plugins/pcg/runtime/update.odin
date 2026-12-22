@@ -83,7 +83,7 @@ generated_cell :: proc "contextless" (graph:^Generated_Graph,coord:[2]i32) -> ^G
 }
 
 // What a cell of a graph places, in the frame of the graph (graph_frame), and
-// the revision it was built at: what is built from it compares it.
+// its revision. Borrow the placement only until the next update or restore.
 pcg_cell :: proc "contextless" (g:^Pcg_Generated,e:core.Entity,coord:[2]i32) -> (placed:[]Placed,revision:u32,ok:bool) {
     cell:=generated_cell(generated_graph(g,e),coord)
     if cell==nil {return}

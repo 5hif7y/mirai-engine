@@ -1001,6 +1001,7 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
         if !testing.expect_value(t,len(resident.sources),1) {return}
         fixed,visual:=resident.stats.fixed,resident.stats.visual
         testing.expect_value(t,fixed.calls,1)
+        if threads>0 {testing.expect_value(t,w.data.work[0].mesh.heights.allocator.procedure,runtime.heap_allocator().procedure)}
         testing.expect_value(t,visual,Terrain_Phase_Stats{})
         testing.expectf(t,fixed.urgent>0 && fixed.rounds>0 && fixed.rounds<=fixed.urgent,"%d threads: %d urgent builds in %d rounds",threads,fixed.urgent,fixed.rounds)
         testing.expect_value(t,fixed.meshes,resident.stats.built)

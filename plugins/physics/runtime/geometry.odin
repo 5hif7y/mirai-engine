@@ -377,7 +377,7 @@ auto_kind :: proc(s:^Sync,e:core.Entity,moving:bool) -> (kind:Collider_Kind,wait
 }
 
 // Whether a Hull, Mesh or Auto collider of an entity waits for what a job reads or builds of its mesh
-// file, or for the tree a job builds of its generated mesh: its body is made, or made again, in a later
+// file or scaled tree. The body is made, or made again, in a later
 // tick. It asks for what is missing. An Auto one is as auto_kind resolved it: still Auto, the convex
 // pieces of its mesh.
 @(private)

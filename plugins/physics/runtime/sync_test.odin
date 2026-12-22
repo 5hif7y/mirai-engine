@@ -527,12 +527,14 @@ spawn_tick_platform_targets_survive_a_full_removal_budget_unless_placed_at_rest 
 a_platform_moves_from_its_spawn_place_when_its_mesh_job_finishes :: proc(t:^testing.T) {
     g:=new(Geometry_Test)
     defer free(g)
-    if !geometry_test_init(t,g) {return}
+    mesh:=base.Asset_Id{61,81}
+    if !geometry_test_init(t,g,geometry_floor(t,mesh)) {return}
     defer jobs.system_destroy(&g.app.jobs)
     defer geometry_test_destroy(g)
     if !testing.expect(t,jobs.system_init(&g.app.jobs,{threads=2})) {return}
-    mesh,ok:=geometry_test_mesh(g)
-    if !testing.expect(t,ok) {return}
+    // The file has arrived. Its collision tree still needs a job.
+    mesh_file_of(&g.meshes,&g.app,mesh,.Mesh,false)
+    geometry_finish(g)
     e:=core.create(&g.entities)
     core.add(&g.transforms,e,core.Transform{rotation=1,scale={1,1,1}})
     core.add(&g.statics,e,render.Mesh_Renderer{mesh=mesh})

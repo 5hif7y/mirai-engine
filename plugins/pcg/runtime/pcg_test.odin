@@ -632,7 +632,7 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     testing.expect(t,linalg.length(at.position-want.position)<1e-3,"where it stood in the world")
     testing.expect(t,abs(linalg.dot(at.rotation,want.rotation))>0.9999)
     // A point of a layer without a prefab is taken out, and says why it was not promoted.
-    bushes:=of_layer(placed,bush)
+    bushes:=of_layer(after,bush)
     if !testing.expect(t,len(bushes)>0) {return}
     before:=f.problems.count
     pcg_promote(&f.promote,{graph,{0,0},bushes[0].id})

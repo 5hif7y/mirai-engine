@@ -805,3 +805,78 @@ a_heightfield_page_that_returns_preserves_simulation_versions_and_samples :: pro
         w.data.samples-=u32(before_leave-source_cost(&entry.source))
     }
 }
+
+// Camera and body page opposite corners. Correct across a wrapped ring,
+// then run another live tick with the same cover and the pre-correction draws.
+@(test)
+a_paged_terrain_keeps_its_draws_across_a_wrapped_prediction_ring :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{901,902}
+    cover_source(t,root,129,16,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=256})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    w,stage:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    if !terrain_test_world_init(t,&stage) {return}
+    defer terrain_test_world_free(&stage)
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    cover_owner(&w,id)
+    at:=[3]f32{56,2,56}
+    cover_body(&w,at)
+    test_world_settle(&w.w)
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={-56,2,-56},{1280,720}
+    w.streaming.items[0],w.streaming.count={view.position,view.position,0},1
+    w.simulation.items[0],w.simulation.count={at,at,0},1
+    w.settings={bodies=256,shapes=256,heightfields=256,meshes=256}
+    settings:=Terrain_Settings{resident_distance=16}
+    ref:=test_world_ref(&w.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,ref.info,4)) {return}
+    defer core.prediction_destroy(&history)
+    hashes:[8]u64
+    generations:[8]u32
+    meshes:=make([dynamic]base.Asset_Id,context.temp_allocator)
+    spans:=[5][2]int{{0,3},{0,3},{3,8},{6,8},{8,9}}
+    for pass in 0..<5 {
+        replay:=pass==1 || pass==3
+        span:=spans[pass]
+        start,end:=span.x,span.y
+        if replay && !testing.expect(t,core.prediction_restore(&history,start%4,ref,&stage.w)) {return}
+        for tick in start..<end {
+            if !replay {
+                host.app_content_adopt(&app)
+                core.revisions_moved(w.storage_revisions[:])
+                if !testing.expect(t,core.prediction_save(&history,tick%4,ref)) {return}
+                if tick<8 {generations[tick]=host.content_generation(&app)}
+            } else if app.content!=nil {app.content.replay=generations[tick]}
+            if tick==2 {
+                e:=cover_owner(&w,id,{200,0,0})
+                core.edit(&w.terrains,e).solid=false
+            }
+            core.revisions_moved(w.storage_revisions[:])
+            test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,settings,
+                time={playing=true,tick=u64(tick),resimulating=replay},view=view,cold=true)
+            test_world_settle(&w.w)
+            if app.content!=nil {app.content.replay=nil}
+            if tick>0 && !testing.expect(t,len(w.data.entries)==1 && source_paged(&w.data.entries[0].source)) {return}
+            if tick==2 {testing.expect_value(t,core.at(&w.terrains,1).revision,u32(1))}
+            hash:=core.world_state_hash(&w.w,ref.info)
+            if replay {testing.expectf(t,hashes[tick]==hash,"paged terrain changed on tick %d",tick)} else if tick<8 {hashes[tick]=hash}
+            if !replay && tick>0 && tick<8 {testing.expect(t,test_visual(&visual,&w,&app,settings,view))}
+        }
+        if pass==2 {
+            for &source in visual.resident.sources {for chunk in source.chunks {if chunk.visible && chunk.mesh!={} {append(&meshes,chunk.mesh)}}}
+            testing.expect(t,len(meshes)>0)
+        }
+    }
+    for mesh in meshes {testing.expect(t,host.assets_mesh_generated(&assets,mesh),"a displayed mesh was released by a correction")}
+    testing.expect_value(t,w.problems.count,0)
+}

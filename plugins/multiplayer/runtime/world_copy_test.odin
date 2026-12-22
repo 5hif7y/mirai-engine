@@ -135,6 +135,9 @@ a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were 
     }
     testing.expect_value(t,host.content_generation(&app),u32(9))
     testing.expect_value(t,session.stats.resimulated,u64(3))
+    world.frame.fence={3,.Section}
+    testing.expect(t,!client_rollback(&session,core.world_ref(&world,&info),&app,1))
+    testing.expect(t,client_rollback(&session,core.world_ref(&world,&info),&app,2))
 }
 
 @(test)

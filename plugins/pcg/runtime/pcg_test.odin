@@ -1060,3 +1060,46 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
         testing.expectf(t,reported==tc.expect_problem,"%s: pcg.layers reported=%v expected=%v",tc.name,reported,tc.expect_problem)
     }
 }
+
+// The corrected terrain announces the same region at the same revision,
+// with different samples. The original placement is in the cache throughout.
+@(test)
+a_corrected_dig_moves_the_trees_before_foliage_builds_their_colliders :: proc(t:^testing.T) {
+    f:Pcg_Test
+    if !test_init(t,&f) {return}
+    defer test_destroy(&f)
+    test_world_info(&f.w).ground_query_open=test_open
+    s:Pcg_Source
+    tree,_,_:=forest(&s)
+    if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
+    graph:=test_graph(&f,&s,{8,8})
+    core.add(&f.volumes,graph,volume.box({35,10,35}))
+    test_world_settle(&f.w)
+    test_step(&f,.Fixed)
+    saved,first:Pcg_World
+    if !test_world_init(t,&saved) {return}
+    defer test_world_destroy(&saved)
+    if !test_world_init(t,&first) {return}
+    defer test_world_destroy(&first)
+    if !testing.expect(t,test_world_copy(&saved,&f.w)) {return}
+    content:u64
+    for height,k in ([3]f32{-1,-4,-1}) {
+        if k>0 && !testing.expect(t,test_world_copy(&f.w,&saved)) {return}
+        f.height=height
+        append(&f.queries.changed.items,mm.Aabb{{-35,-10,-35},{35,10,35}})
+        builds:=f.generated.stats.builds
+        test_step(&f,.Fixed,{playing=true,resimulating=k>0})
+        cell:=generated_cell(generated_graph(&f.generated,graph),{0,0})
+        if !testing.expect(t,cell!=nil) {return}
+        plants:=of_layer(cell.placed[:],tree)
+        if !testing.expect(t,len(plants)>0) {return}
+        for p in plants {testing.expect(t,p.collides && abs(p.position.y-height)<1e-4)}
+        if k==0 {
+            testing.expect(t,test_world_copy(&first,&f.w))
+            content=cell.content
+        } else if k==1 {testing.expect(t,cell.content!=content)} else {
+            testing.expect_value(t,cell.content,content)
+            testing.expect_value(t,f.generated.stats.builds,builds)
+        }
+    }
+}

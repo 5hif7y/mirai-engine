@@ -212,7 +212,8 @@ bodies_that_cross_a_heightfield_stand_on_every_sample_whatever_the_threads_and_w
                     again:=step(t,w,&resident,&app,c,path,bodies,view,side,tick,threads)
                     if !testing.expectf(t,again==runs[r][tick],"%s, %s, %d threads: tick %d played again leaves other ground",c.name,path.name,threads,tick) {break}
                 }
-                // All it took for what collides goes with the terrain.
+                // Release the last snapshot too. Its geometry survives until then.
+                terrain_ground_free(&kept.terrain_ground)
                 core.remove(&w.terrains,owner);test_world_settle(&w.w)
                 terrain_test_tick(w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(path.ticks)},view,c.settings)
                 testing.expect_value(t,core.count(&w.grounds),0)
@@ -723,7 +724,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
 // Pressure does not edit a source. Both ways of taking a page announce the new ground.
 // A mesh may have read a provisional sample on the shared edge while its page was out.
 @(test)
-a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc(t:^testing.T) {
+a_heightfield_page_that_returns_preserves_simulation_versions_and_samples :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain-return")
     id:=base.Asset_Id{391,392}
     cover_source(t,root,257,32,id,cover_height)
@@ -745,7 +746,7 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
     before:=data_version(entry,index)
     if !testing.expect(t,ground_pages(&c,&w.data,&resident,entry,at,at,true,false,.Fixed,w.settings,&w.problems,&w.terrains)) {return}
     first:=data_version(entry,index)
-    testing.expect(t,first>before)
+    testing.expect_value(t,first,before)
     keep:=[1]Ground_Region{{entry,{},{}}}
     if !testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:])) {return}
     copy:Terrain_Data
@@ -755,12 +756,12 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
         entry.ground={}
         change,version:=entry.change,data_version(entry,index)
         if turn==1 {
-            ready,_:=pages_ready(&w.data,&resident,entry,at,at,true,.Fixed,&w.problems,&w.terrains)
+            ready:=ground_pages(&c,&w.data,&resident,entry,at,at,true,true,.Fixed,w.settings,&w.problems,&w.terrains)
             testing.expect(t,ready)
         } else {
             testing.expect(t,ground_pages(&c,&w.data,&resident,entry,at,at,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
         }
-        testing.expect(t,entry.change>change && entry.ground.count==1 && entry.ground.regions[0].change==entry.change)
+        testing.expect(t,entry.change==change && entry.ground.count==0)
         testing.expect_value(t,data_version(entry,index),version)
         height,found:=source_value(&entry.source,at)
         testing.expect(t,found && abs(height-cover_height(at.x,at.z)-(turn==1?2:0))<0.02)
@@ -790,7 +791,7 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
     testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
     testing.expect_value(t,edge_height(&other,&edges,0,96),f32(0))
     testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
-    testing.expect(t,data_version(entry,edge)>old && edge_height(&other,&edges,0,96)==expected)
+    testing.expect(t,data_version(entry,edge)==old && edge_height(&other,&edges,0,96)==expected)
     testing.expect_value(t,w.problems.count,0)
     // Four full pages cannot fit even when the border and its neighbor leave.
     // The same call fails with that border cached and with an empty cache.

@@ -48,6 +48,51 @@ terrain_visual :: proc(
     if len(input.entries)==0 && len(data.entries)==0 {return}
     zone:=host.profile_part(app,"terrain visual")
     defer base.profile_end(zone)
+    if !visual_prepare(v,input,app,settings,terrains,ids,locals,worlds,kept,sources,simulation,view,camera_views,physics,problems) {return}
+    for &owner in resident.owners {
+        e:=owner.entity
+        world,placed:=core.get(worlds,e)
+        if !placed || render.is_hidden(hidden,parents,e) {continue}
+        entry:=data_find(data,owner.source)
+        source:=resident_source_find(resident,owner.source,e)
+        if source==nil || entry==nil {continue}
+        s:=&entry.source
+        tint:=render.MATERIAL_VALUES_DEFAULT
+        if value,ok:=core.get(looks,e);ok {tint.color,tint.emission=value.color,value.emission}
+        if s.layers_material=={} {over:=resident_layers_override(resident,source,s);render.material_values_over(&tint,&over)}
+        for index in owner.visit {
+            if !owner.nodes[index].visible {continue}
+            chunk:=&source.chunks[index]
+            if !chunk.shown || chunk.mesh=={} {continue}
+            coord:=quad_place(s,&owner.quad,int(index))
+            depth:=u8(quad_depth(&owner.quad,int(index)))
+            row:=Terrain_Chunk{e,coord,chunk.revision,chunk.built.lod,depth,depth==0 && chunk.built.join!=0}
+            mesh:=render.Generated_Mesh{renderer={mesh=chunk.mesh,shape=.None,material=piece_material(s,chunk.shape.holed),shadows=true},values=tint,origin=chunk_origin(s,coord)}
+            piece_values(&mesh.values,chunk.maps,chunk.shape)
+            anchor,place:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws,mesh.origin)
+            instance,ok:=render.mesh_instance(app.assets,mesh.renderer,place,mesh.values)
+            if !ok {continue}
+            instance.anchor,instance.object_id=anchor,u64(e)
+            instance.copy_owner,instance.copy_variant=u64(e),u64(index)+1
+            if host.extras_instance_add(&app.extras,instance) {append(&v.draws,Terrain_Draw{row,mesh,len(app.extras.instances)-1})}
+        }
+    }
+    v.revision=base.hash_mix(resident.stats.built,core.version(looks))
+    for draw in v.draws {v.revision=base.hash_mix(v.revision,u64(draw.index)+draw.mesh.renderer.mesh[1])}
+}
+
+@(private)
+visual_prepare :: proc(
+    v:^Terrain_Visual,input:core.Ref(Terrain_Data),app:^host.App,settings:Terrain_Settings,
+    terrains:^core.Table(Terrain,.Read),ids:^core.Table(core.Id,.Read),locals:^core.Table(core.Transform,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),
+    sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),view:core.View,
+    camera_views:core.Ref(camera.Camera_Views),physics:phys.Physics_Settings,problems:^core.Problems,
+) -> bool {
+    data,resident:=&v.data,&v.resident
+    if !input.ready {return false}
+    for &owner in resident.owners {clear(&owner.changed)}
+    for &source in resident.sources {clear(&source.changed)}
     c:=Chunk_Tables{ids=ids}
     key:=terrain_data_change(input)
     for &entry in input.entries {key=base.hash_mix(key,entry.source.origin)}
@@ -57,10 +102,10 @@ terrain_visual :: proc(
         // complete cut on screen while the new pieces are built.
         version:=u32(1)
         for &entry in data.entries {version=max(version,entry.change+1)}
-        if !terrain_data_copy(data,input.ptr) {return}
+        if !terrain_data_copy(data,input.ptr) {return false}
         data_link_set(data,nil)
-        if !work_ready(data,&app.jobs,app.allocator) {return}
-        if !resident.ready && !resident_sync(resident,data,app.assets,app.allocator,problems) {return}
+        if !work_ready(data,&app.jobs,app.allocator) {return false}
+        if !resident.ready && !resident_sync(resident,data,app.assets,app.allocator,problems) {return false}
         for &source in resident.sources {
             for &chunk in source.chunks {chunk.working=false}
         }
@@ -93,7 +138,7 @@ terrain_visual :: proc(
         e:=core.entity_at(terrains,row)
         entry:=data_find(data,core.at(terrains,row).source)
         if entry==nil || resident_source(resident,entry,e,problems)==nil {continue}
-        if owner:=resident_owner(resident,e,entry,problems);owner!=nil {owner.far=core.has(kept,e)}
+        if owner:=resident_owner(resident,e,entry,problems);owner!=nil {owner.far=kept!=nil && core.has(kept,e)}
     }
     data_pending_spread(data,resident)
     resident_joins(resident,data,terrains,ids,worlds,locals,problems)
@@ -102,36 +147,5 @@ terrain_visual :: proc(
     for &entry in data.entries {pages_leave(data,resident,&entry)}
     schedule_pieces(&c,data,resident,app,.Render,settings,physics,problems,terrains)
     host.assets_commit(app.assets)
-    for &owner in resident.owners {
-        clear(&owner.changed)
-        e:=owner.entity
-        world,placed:=core.get(worlds,e)
-        if !placed || render.is_hidden(hidden,parents,e) {continue}
-        entry:=data_find(data,owner.source)
-        source:=resident_source_find(resident,owner.source,e)
-        if source==nil || entry==nil {continue}
-        clear(&source.changed)
-        s:=&entry.source
-        tint:=render.MATERIAL_VALUES_DEFAULT
-        if value,ok:=core.get(looks,e);ok {tint.color,tint.emission=value.color,value.emission}
-        if s.layers_material=={} {over:=resident_layers_override(resident,source,s);render.material_values_over(&tint,&over)}
-        for index in owner.visit {
-            if !owner.nodes[index].visible {continue}
-            chunk:=&source.chunks[index]
-            if !chunk.shown || chunk.mesh=={} {continue}
-            coord:=quad_place(s,&owner.quad,int(index))
-            depth:=u8(quad_depth(&owner.quad,int(index)))
-            row:=Terrain_Chunk{e,coord,chunk.revision,chunk.built.lod,depth,depth==0 && chunk.built.join!=0}
-            mesh:=render.Generated_Mesh{renderer={mesh=chunk.mesh,shape=.None,material=piece_material(s,chunk.shape.holed),shadows=true},values=tint,origin=chunk_origin(s,coord)}
-            piece_values(&mesh.values,chunk.maps,chunk.shape)
-            anchor,place:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,draws,mesh.origin)
-            instance,ok:=render.mesh_instance(app.assets,mesh.renderer,place,mesh.values)
-            if !ok {continue}
-            instance.anchor,instance.object_id=anchor,u64(e)
-            instance.copy_owner,instance.copy_variant=u64(e),u64(index)+1
-            if host.extras_instance_add(&app.extras,instance) {append(&v.draws,Terrain_Draw{row,mesh,len(app.extras.instances)-1})}
-        }
-    }
-    v.revision=base.hash_mix(resident.stats.built,core.version(looks))
-    for draw in v.draws {v.revision=base.hash_mix(v.revision,u64(draw.index)+draw.mesh.renderer.mesh[1])}
+    return true
 }

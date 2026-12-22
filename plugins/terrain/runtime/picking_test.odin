@@ -38,6 +38,25 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
             if work_busy(&w.data,nil) {work_wait(&w.data,nil)}
         }
         held,bare:=0,0
+        if playing {
+            visual:Terrain_Visual
+            defer terrain_visual_free(&visual)
+            for _ in 0..<3 {testing.expect(t,test_visual(&visual,&w,&app,view=core.VIEW_DEFAULT))}
+            testing.expect(t,core.count(&w.chunks)==0 && core.count(&w.generated)==0)
+            for &source in visual.resident.sources {for chunk in source.chunks {
+                if chunk.mesh=={} {continue}
+                geometry:geom.Mesh_Buffer
+                geom.mesh_buffer_init(&geometry,context.temp_allocator)
+                host.assets_geometry(&assets,chunk.mesh,.None,&geometry)
+                if len(geometry.indices)>0 {held+=1} else {bare+=1}
+            }}
+            testing.expect(t,bare>0 && held==0)
+            core.disable(&w.terrains,owner)
+            test_world_settle(&w.w)
+            testing.expect(t,test_visual(&visual,&w,&app))
+            testing.expect_value(t,len(visual.resident.owners),0)
+            continue
+        }
         for row in 0..<core.count(&w.chunks) {
             e:=core.entity_at(&w.chunks,row)
             renderer,shown:=render.mesh_of(&w.statics,&w.generated,e)

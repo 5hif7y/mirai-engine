@@ -224,7 +224,7 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
         core.add(&w.colliders,grounds[x].entity,phys.Collider{kind=.Heightfield})
         shown[x].shown=true
     }
-    shown[5].shown=true
+    grounds[5].empty=true
     test_world_settle(&w)
     q:=ground_step(&w,&resident)
     // Row 0: chunk 2. Row 1: chunk 4, and 6 to 7. Rows 2 and 3: one run each.
@@ -253,6 +253,10 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     test_world_settle(&w)
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==0)
+    resident.marks+=1
+    q=ground_step(&w,&resident)
+    testing.expect(t,len(q.unloaded)==5 && len(unloaded)==0,"an empty drawing cannot certify collision")
+    grounds[9].empty=true
     resident.marks+=1
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==6 && len(unloaded)==1 && mm.aabb_contains(unloaded[0],{{-16,0,0},{0,0,16}}))

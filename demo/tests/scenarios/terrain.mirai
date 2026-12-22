@@ -1,0 +1,1 @@
+{"scene":"dig/dig.scene","steps":[{"name":"load and simulate terrain","method":"play.step","params":{"for":8}}]}

@@ -140,7 +140,8 @@ Slots in `<user_folder>/saves/<slot>.save`, served in `input` of the game loop.
   leaves the world as it was.
 - `<snake>_save_prepare` turns runtime handles into saved components. It sees only the tables of its
   own library.
-- Loading replaces the scene whole: entity handles change and the clock is restored.
+- Loading replaces the whole scene, changes entity handles, restores the clock and clears the
+  prediction fence from the previous timeline.
 - `Save_Settings` rotates the autosaves on an interval, on a scene change or when a `Manual` section
   activates.
 - **`@(component,life="save")`** is progress that saves carry but documents, the Inspector and undo

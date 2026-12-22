@@ -328,9 +328,11 @@ A fixed step can request asset work. Only `host.app_content_adopt` publishes com
 Keep an address-stable `host.Content_Job` beside the immutable result, queue it with
 `host.content_submit` and test `host.content_available` before reading it. A replay sees the
 recorded generation. Use `host.content_file` for a single file or give `content_submit`
-its file inputs. The host owns the file stamps and copies worker inputs on a thread-safe
-heap. Cancel pending work before freeing its owner. Pure computation over
-simulation inputs can finish within a tick, including parallel work joined in the same call.
+its file inputs. The host publishes file stamps on adoption and copies worker inputs on a
+thread-safe heap. Each cache that discards an old version marks its own replacement even
+if another recipe already adopted the file. Cancel pending work before freeing its owner.
+Pure computation over simulation inputs can finish within a tick, including parallel work
+joined in the same call.
 
 Terrain adopts the compressed source blocks together. Decoding and evicting pages changes
 cache residency. Edits change the source. The simulation selects collision coverage from its
@@ -345,8 +347,8 @@ a body may fall until local ground arrives or a server correction places it. The
 authoritative. Agreeing on a level's readiness before entering it is a separate protocol.
 
 Section joins, drops and activation changes replace entity trees between ticks. They set
-`Frame_Time.fence` to the first tick with that topology. A scene or client clock reset
-clears this tick boundary with history. A destructive content reload independently
+`Frame_Time.fence` to the first tick with that topology. Restoring a save or resetting the
+client clock clears this tick boundary. A destructive content reload independently
 invalidates snapshots that used the replaced generation. For these cases the client applies
 the authoritative state in the present, as it does for a tick outside history. Initial loads
 of terrain, procedural placement and hulls keep the correction window open.

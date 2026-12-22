@@ -200,6 +200,31 @@ prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:raw
     return true
 }
 
+// Mark the end of a fixed step. At entry to the next step only columns
+// changed by frame logic or the input driver are new replay inputs.
+prediction_boundary :: proc(w:World_Ref,marks:[]Copy_Mark) {
+    assert(len(marks)==copy_marks_count(w.info))
+    for &t,i in w.info.tables {
+        if t.place!=.World {continue}
+        live:=world_table_at(w,&t)
+        marks[i]={live.version,live.layout,true}
+    }
+    for revision,i in world_revisions(w) {marks[len(w.info.tables)+i]={revision,0,true}}
+}
+
+// After comparing the preceding tick in full, carry its results forward.
+// Only the columns the host wrote between ticks come from the next slot.
+prediction_inputs :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr,
+                          prior,entry,work:[]Copy_Mark) -> bool {
+    if h==nil || uint(index)>=uint(len(h.frames)) || w.info!=h.info ||
+       w.data!=h.source || stage==nil || stage==w.data || !h.frames[index].valid ||
+       len(prior)!=copy_marks_count(w.info) || len(entry)!=len(prior) || len(work)!=len(prior) {return false}
+    prediction_boundary(w,work)
+    for &mark,i in work {mark.valid=prior[i]==entry[i]}
+    ok,_:=restore_marked(h.info,w.data,nil,stage,work,&h.frames[index])
+    return ok
+}
+
 @(private="file")
 restore_table :: #force_inline proc(src:rawptr,t:^Table_Info,at:int,p:^Prediction) -> (
     table:^Raw_Table,patch:^Prediction_Patch,
@@ -288,7 +313,14 @@ restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p
 
 // Trades what two Worlds hold without allocating: what publishes a World
 // prepared apart. What says transient stays in each.
-world_swap :: proc(info:^World_Info,a,b:rawptr) {
+world_swap :: proc(info:^World_Info,a,b:rawptr) {world_exchange(info,a,b,false)}
+
+// Keep both simulation timelines intact during a check. No world is being
+// replaced, so its jobs, collision log and other private caches travel with it.
+prediction_park :: proc(info:^World_Info,a,b:rawptr) {world_exchange(info,a,b,true)}
+
+@(private)
+world_exchange :: proc(info:^World_Info,a,b:rawptr,parking:bool) {
     if a==b {return}
     ea,eb:=entities_of(info,a),entities_of(info,b)
     found:=settles(info)
@@ -301,14 +333,14 @@ world_swap :: proc(info:^World_Info,a,b:rawptr) {
     for &s in info.storages {
         if s.place!=.World || s.local {continue}
         x,y:=storage_of(a,&s),storage_of(b,&s)
-        if s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
+        if !parking && s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
     }
     revisions_swapped(revisions_of(info,a),revisions_of(info,b))
     if found.id>=0 {
         ids_moved(ea,ids_of(info,a,found.id),b_synced)
         ids_moved(eb,ids_of(info,b,found.id),a_synced)
     }
-    if info.events_rewind!=nil {info.events_rewind(a);info.events_rewind(b)}
+    if !parking && info.events_rewind!=nil {info.events_rewind(a);info.events_rewind(b)}
 }
 
 // Where two Worlds of one info differ, as the first storage with a diff hook

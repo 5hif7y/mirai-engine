@@ -48,6 +48,7 @@ NAV_BUILD_TICKS :: 4
 Navigation_Builds :: struct {
     using tracking:Build_Tracking,
     replay:^Build_Replay,
+    checks:[core.CHECK_TICKS]^Build_Replay,
     replaying,recording:bool,
     builds:[dynamic]^Build,
     carve:Build,
@@ -301,12 +302,13 @@ navigation_builds_free :: proc(b:^Navigation_Builds) {
     delete(b.builds)
     build_release(&b.carve)
     tracking_free(&b.tracking)
-    if b.replay!=nil {
-        replay_clear(b.replay)
-        delete(b.replay.published)
-        tracking_free(&b.replay.before)
-        build_release(&b.replay.gather)
-        free(b.replay)
+    for r in b.checks {
+        if r==nil {continue}
+        replay_clear(r)
+        delete(r.published)
+        tracking_free(&r.before)
+        build_release(&r.gather)
+        free(r)
     }
     delete(b.seen)
     fields_clear(b)
@@ -718,6 +720,9 @@ navigation_build :: proc(
     }
     if fresh {b.bakes_seen={}}
     bakes_update(n,b,root,references,app,problems,fresh,adopt)
+    // A check leaves the live collision log intact. Resume its cursor,
+    // not the cursor into the copy that was just replayed.
+    if !time.resimulating && n.cursor.epoch==physics.epoch {b.cursor=n.cursor}
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
     limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
     // A world the builds did not see is built everywhere, but for a copy whose meshes are of its collision.

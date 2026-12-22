@@ -55,7 +55,7 @@ rollback_compares_each_fixed_tick_and_keeps_the_first_divergence :: proc(t:^test
     testing.expect_value(t,check.checked,u64(3))
     testing.expect_value(t,check.tick,u64(3))
     testing.expect_value(t,w.time.tick,u64(4))
-    testing.expect_value(t,w.clock.scale,f32(7))
+    testing.expect_value(t,w.clock.scale,f32(6)) // the replay-only error never entered the live World
     testing.expect(t,!w.time.resimulating)
 }
 
@@ -228,4 +228,42 @@ the_editor_loop_does_not_call_again_what_the_game_loop_ran_on_a_world_in_the_fra
     app_frame_begin(&app)
     app_editor_frame(&app,&w,nil,played=true)
     testing.expectf(t,w.shared==2 && w.own==2,"a frame without the game calls both: %d and %d",w.shared,w.own)
+}
+
+@(test)
+rollback_repeats_a_sequence_across_content_adoption_and_returns_to_live :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect(t,error==.None && p!=nil) {return}
+    defer platform.destroy(p)
+    w:Ticks_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    Seen :: struct {ticks:[8]u64,count:int,job:Content_Job,value:int}
+    seen:Seen
+    info.loops[.Game][.Fixed]=proc(data,shared,editor,app_ptr:rawptr) {
+        app:=cast(^App)app_ptr
+        s:=cast(^Seen)shared
+        time:=(^Ticks_Test_World)(data).time
+        state:=core.world_storage_of(app_world_ref(app,data),core.Clock)
+        if time.resimulating {s.ticks[s.count]=time.tick;s.count+=1}
+        state.scale+=content_available(app,&s.job)?f32(s.value):1
+    }
+    app:=App{info=info,shared=&seen,allocator=context.allocator,platform=p,tick_dt=1.0/60,max_ticks=4}
+    content:Content
+    app.content=&content
+    defer delete(app.worlds)
+    defer app_world_scratch_free(&app)
+    check:Rollback_Check
+    if !testing.expect(t,rollback_check_init(&app,&check)) {return}
+    defer rollback_check_destroy(&app,&check)
+    if !testing.expect(t,content_submit(&app,&seen.job,proc(p:^int,worker:int){p^=4},&seen.value)) {return}
+    for i in 0..<3 {
+        if i==1 {app_content_adopt(&app)}
+        platform.frame_begin(p)
+        app_game_frame(&app,&w,step=true,rollback=&check)
+    }
+    testing.expect(t,!check.failed && check.checked==3 && seen.count==5)
+    testing.expect_value(t,seen.ticks,[8]u64{0,1,0,1,2,0,0,0})
+    testing.expect_value(t,w.clock.scale,f32(10))
 }

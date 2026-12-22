@@ -106,6 +106,7 @@ Assets_Heightfield :: struct {
 }
 
 Mesh_Generate_Options :: struct {
+    identity:u64, // nonzero for a reproducible mesh of one world, owner and input
     no_lods:bool, // level 0 alone, without the DAG of its clusters
     collision:bool,
     heightfield:^Assets_Heightfield,
@@ -878,6 +879,7 @@ assets_file_bytes :: proc(a:^Assets,id:base.Asset_Id) -> i64 {
 // Normals are computed when the mesh brings none. It lives until
 // assets_mesh_release. A transaction: between frames.
 assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asset_Id=nil,uv1s:[]geom.Vec2=nil,options:Mesh_Generate_Options={},caller:=#caller_location) -> (id:base.Asset_Id,ok:bool) {
+    if options.identity!=0 && (base.Asset_Id{ASSETS_GENERATED_TAG,options.identity|1<<63} in a.index) {return}
     count,slots:=len(mesh.positions),len(slot_materials)
     if count==0 || len(mesh.indices)<3 || len(mesh.indices)%3!=0 || slots>asset.MESH_MAX_SLOTS {return}
     if len(mesh.normals)!=0 && len(mesh.normals)!=count || len(mesh.uvs)!=0 && len(mesh.uvs)!=count || len(mesh.colors)!=0 && len(mesh.colors)!=count {return}
@@ -955,7 +957,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
         }
     }
     success=true
-    return assets_generated_register(a,entry),true
+    return assets_generated_register(a,entry,options.identity),true
 }
 
 // Copies what collides of a generated mesh into its entry, with normals of
@@ -990,7 +992,7 @@ assets_generated_room :: proc(a:^Assets) -> bool {
 }
 
 @(private="file")
-assets_generated_register :: proc(a:^Assets,entry:Assets_Mesh) -> (id:base.Asset_Id) {
+assets_generated_register :: proc(a:^Assets,entry:Assets_Mesh,identity:u64=0) -> (id:base.Asset_Id) {
     at:u32
     if len(a.free_meshes)>0 {
         at=pop(&a.free_meshes)
@@ -999,8 +1001,10 @@ assets_generated_register :: proc(a:^Assets,entry:Assets_Mesh) -> (id:base.Asset
         append(&a.meshes,entry)
         at=u32(len(a.meshes)-1)
     }
-    a.generated_next+=1
-    id={ASSETS_GENERATED_TAG,a.generated_next}
+    if identity!=0 {id={ASSETS_GENERATED_TAG,identity|1<<63}} else {
+        a.generated_next+=1
+        id={ASSETS_GENERATED_TAG,a.generated_next}
+    }
     a.index[id]={.Mesh,at}
     a.stats.meshes+=1
     a.stats.generated+=1

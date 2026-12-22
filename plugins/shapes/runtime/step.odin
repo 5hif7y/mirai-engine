@@ -325,7 +325,8 @@ shapes_update :: proc(
     } else {
         build_range(&builds,0,used,jobs.OWNER)
     }
-    for &b in builds {install(&u,&b)}
+    id:=core.world_storage_of(world,core.World_Id)
+    for &b in builds {install(&u,&b,id)}
 }
 
 @(private)
@@ -516,7 +517,7 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
 // Generates the mesh of a build and gives it to the child of its shape; a
 // shape that could not be built keeps the mesh it had.
 @(private)
-install :: proc(u:^Update,b:^Shape_Build) {
+install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id) {
     entry:=core.entity_map_get(&u.cache.entries,b.entity)
     if entry==nil {return}
     if b.error!=.None {
@@ -535,6 +536,8 @@ install :: proc(u:^Update,b:^Shape_Build) {
         options.collision_mesh,options.disabled_edges=geom.mesh_buffer_view(&b.geometry.collision),b.geometry.disabled_edges[:]
     }
     if b.render_ready {options.render_geometry=&b.render}
+    // Rebuilding a ribbon on the earlier side of a dig must name its original mesh.
+    if world!=nil {options.identity=base.hash_mix(base.hash_mix(transmute(u64)world^,u64(b.entity)),b.key)|1}
     slots:=[1]base.Asset_Id{b.material}
     id,ok:=host.assets_mesh_generate(u.assets,geom.mesh_buffer_view(&b.geometry.mesh),slots[:],nil,options)
     if !ok {

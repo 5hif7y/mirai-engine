@@ -192,6 +192,7 @@ Content :: struct {
     fonts:[dynamic]Content_Font,
     prompts:[dynamic]Content_Prompts,
     free:[Content_Kind][dynamic]u32, // entries that unloaded content left
+    pending:^Content_Job,
     generations:u32,                 // of the last load
     reloaded:u32,                    // generation of the last reload
     // While a recorded frame plays again, the generations it saw (Frame_Record.content): a first
@@ -236,6 +237,7 @@ app_content :: proc(app:^App) -> ^Content {
 app_content_destroy :: proc(app:^App) {
     c:=app.content
     if c==nil {return}
+    for c.pending!=nil {content_cancel(c.pending)}
     for &entry in c.uis {
         if entry.id!={} {content_ui_free(c,&entry)}
     }

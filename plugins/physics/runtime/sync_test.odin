@@ -544,7 +544,7 @@ a_platform_moves_from_its_spawn_place_when_its_mesh_job_finishes :: proc(t:^test
     physics_test_step(&g.f)
     testing.expect_value(t,len(g.state.deferred),1)
     testing.expect_value(t,physics_test_pose(&g.f,e).position,[3]f32{4,0,0})
-    for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
+    geometry_finish(g)
     physics_test_step(&g.f)
     testing.expect_value(t,len(g.state.deferred),0)
     testing.expect(t,abs(physics_test_pose(&g.f,e).position.y-0.25)<1e-5)

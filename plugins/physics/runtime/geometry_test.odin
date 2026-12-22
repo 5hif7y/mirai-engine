@@ -43,6 +43,14 @@ geometry_test_destroy :: proc(g:^Geometry_Test) {
 }
 
 @(private)
+geometry_finish :: proc(g:^Geometry_Test) {
+    host.app_content_adopt(&g.app)
+    for _,file in g.meshes.files {jobs.wait(&g.app.jobs,jobs.OWNER,&file.load.counter)}
+    for _,mesh in g.meshes.entries {jobs.wait(&g.app.jobs,jobs.OWNER,&mesh.load.counter)}
+    host.app_content_adopt(&g.app)
+}
+
+@(private)
 geometry_test_step :: proc(g:^Geometry_Test) {
     physics_test_settle(&g.f)
     physics_test_run(&g.f,0)
@@ -207,13 +215,22 @@ a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_asset
         testing.expect(t,collider_tree_build(&tree,corners[:],order[:],nil,{2,1,2}) && collider_tree_give(&g.meshes,&g.assets,only,{2,1,2},&tree),"the tree its maker built is taken")
         testing.expect(t,tree.triangles==nil && !collider_tree_give(&g.meshes,&g.assets,only,{2,1,2},&tree),"once")
     }
+    before_load:=host.content_generation(&g.app)
     geometry_test_step(g)
     testing.expect_value(t,g.state.stats.shapes_created,u64(2))
-    for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
+    geometry_finish(g)
+    if !testing.expect(t,g.app.content!=nil) {return}
+    // The same cache serves two ticks on opposite sides of adoption.
+    g.app.content.replay=before_load
+    _,pending:=mesh_file_of(&g.meshes,&g.app,ID,.Hull,false)
+    testing.expect(t,pending)
+    g.app.content.replay=nil
+    file,waiting:=mesh_file_of(&g.meshes,&g.app,ID,.Hull,false)
+    testing.expect(t,!waiting && file!=nil && file.found)
     // The tree of the Mesh collider at its scale is a job of its own, after the file.
     for tick:=0;tick<4 && g.state.stats.shapes_created<5;tick+=1 {
         geometry_test_step(g)
-        for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
+        geometry_finish(g)
     }
     testing.expect_value(t,g.state.stats.shapes_created,u64(5))
     testing.expect_value(t,g.state.stats.bodies_created,u64(0))
@@ -259,7 +276,7 @@ opening_prepares_the_floor_before_the_first_local_tick :: proc(t:^testing.T) {
     testing.expect(t,!prepare(g,.Standalone,false) && !prepare(g,.Client,true) && !prepare(g,.Server,true))
     testing.expect_value(t,g.meshes.built,u64(0))
     testing.expect(t,prepare(g,.Standalone,true))
-    jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)
+    geometry_finish(g)
     testing.expect(t,!prepare(g,.Standalone,true))
     testing.expect(t,g.state.pass==0 && g.state.stats.shapes_created==0)
     physics_test_step(&g.f)
@@ -326,7 +343,7 @@ an_auto_collider_is_the_triangles_of_a_still_mesh_and_the_pieces_of_a_moving_one
         geometry_test_step(g)
         testing.expect_value(t,len(g.requests.queue.items),0)
         if tick==0 {testing.expect_value(t,len(g.state.deferred),2)}
-        for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
+        geometry_finish(g)
     }
     testing.expect_value(t,g.state.stats.bodies_created,u64(2))
     testing.expect_value(t,g.problems.count,0)
@@ -1313,6 +1330,7 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
     core.add(&g.statics,e,render.Mesh_Renderer{mesh=ID})
     core.add(&g.colliders,e,collider_mesh())
     geometry_test_step(g)
+    for _ in 0..<2 {geometry_finish(g);geometry_test_step(g)}
     testing.expect_value(t,g.state.full_syncs[.Initial],u64(1))
     testing.expect_value(t,g.state.world.stats.body_insertions,u64(1))
     testing.expect_value(t,g.state.world.stats.static_insertions,u64(1))
@@ -1329,6 +1347,7 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
     if !save(t,&types,root,2) {return}
     testing.expect(t,host.assets_refresh(a,{"floor.mesh"}) && host.assets_reload(a,ID))
     geometry_test_step(g)
+    for _ in 0..<2 {geometry_finish(g);geometry_test_step(g)}
     testing.expect_value(t,g.state.full_syncs[.Reload],u64(1))
     testing.expect_value(t,g.state.world.stats.static_insertions,u64(2))
     testing.expect(t,!sim.shape_valid(&g.state.world,old))
@@ -1385,6 +1404,7 @@ a_burst_of_file_changes_visits_only_the_affected_colliders_in_order :: proc(t:^t
     box:=physics_test_box(&g.f,{10,0,0},{1,1,1})
     core.add(&g.statics,box,render.Mesh_Renderer{mesh=ids[5]})
     geometry_test_step(g)
+    for _ in 0..<2 {geometry_finish(g);geometry_test_step(g)}
     testing.expect_value(t,g.problems.count,0)
     before:=g.state.full_syncs
     kept:=link_find(&g.state,floors[0]).shape

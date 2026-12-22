@@ -32,11 +32,11 @@ Spline_Mesh_Piece :: struct {
     curve,look:u64 `mirai:"readonly"`, // of what it was bent and drawn from
 }
 
-@(storage,life="world_host")
+@(storage)
 Spline_Meshes :: struct {
-    seen:[8]core.Seen,
-    revision:u64, // of the assets
-    waiting:bool, // for a mesh that is still loading
+    seen:[7]core.Seen,
+    revision:u64 `mirai:"transient"`, // of the assets
+    waiting:bool `mirai:"transient"`, // for a mesh that is still loading
 }
 
 // The pieces of a mesh length long, scaled, along the curve of a spline: 0 for one that has no curve.
@@ -74,18 +74,17 @@ spline_meshes_update :: proc(
     state:^Spline_Meshes,assets:^host.Assets,commands:core.Commands,lays:^core.Table(Spline_Mesh,.Read),splines:^core.Table(volume.Spline,.Read),
     pieces:^core.Table(Spline_Mesh_Piece),bends:^core.Table(Bend),meshes:^core.Table(render.Mesh_Renderer,.Read),slots:^core.Table(render.Material_Slots,.Read),
     tints:^core.Table(render.Material_Values,.Read),colliders:^core.Table(physics.Collider,.Read),parents:^core.Table(core.Parent,.Read),
-    elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),problems:^core.Problems,time:core.Time,
+    elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),problems:^core.Problems,
 ) {
     if state==nil || assets==nil {return}
-    // A tick that runs again makes the pieces its first run made: what was seen since says nothing of it.
-    waiting:=false
-    defer if !time.resimulating {state.waiting=waiting}
     s:=&state.seen
-    if !time.resimulating {
-        changed:=core.touched(lays,&s[0]) | core.touched(splines,&s[1]) | core.touched(pieces,&s[2]) | core.touched(meshes,&s[3]) | core.touched(slots,&s[4]) | core.touched(tints,&s[5]) | core.touched(colliders,&s[6])
-        if !changed && !state.waiting && state.revision==assets.revision {return}
-        state.revision=assets.revision
-    }
+    changed:=core.touched(lays,&s[0]) | core.touched(splines,&s[1]) | core.touched(pieces,&s[2]) |
+             core.touched(meshes,&s[3]) | core.touched(slots,&s[4]) | core.touched(tints,&s[5]) |
+             core.touched(colliders,&s[6])
+    if !changed && !state.waiting && state.revision==assets.revision {return}
+    state.revision=assets.revision
+    waiting:=false
+    defer state.waiting=waiting
     for row in 0..<core.count(pieces) {
         child:=core.entity_at(pieces,row)
         if parent,has:=core.get(parents,child);!has || !core.has(lays,parent.entity) {

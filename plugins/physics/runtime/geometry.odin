@@ -246,9 +246,9 @@ physics_opening :: proc(
     host.load_report(app,.Physics,s.waiting)
 }
 
-// Whether a job runs where it is asked for: without job threads, and while the tick resimulates.
+// Whether a job runs where it is asked for: without job threads, and in a tick that waits for it.
 @(private="file")
-jobs_inline :: proc(s:^Sync) -> bool {return s.resimulating || jobs.worker_count(&s.app.jobs)<=1}
+jobs_inline :: proc(s:^Sync) -> bool {return s.inline || jobs.worker_count(&s.app.jobs)<=1}
 
 // The collision a mesh file gives a kind of collider, read in a job the first
 // time and again when its file changes. waiting: the job has not ended; nil

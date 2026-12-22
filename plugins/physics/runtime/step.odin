@@ -79,7 +79,7 @@ Sync :: struct {
     waiting:bool, // something waits for the next tick
     reason:Full_Sync_Reason, // when changed_sync returned false
     retry_all:bool, // a pending change cannot be recovered from the empty links
-    resimulating:bool, // the tick ran before: what a job prepares is waited for here (Collider_Meshes)
+    inline:bool, // what a job prepares is waited for here (Collider_Meshes): the tick ran before, or will for a check (Sync_Check)
     unmade:bool,  // a body, a character or a shape found no room
 }
 
@@ -125,7 +125,7 @@ physics_step :: proc(
     }
     state.pass+=1
     s:=Sync{
-        state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,resimulating=time.resimulating,
+        state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,inline=time.resimulating || sync_check.ptr!=nil && sync_check.on,
         rigids=rigids,colliders=colliders,characters=characters,volumes=volumes,splines=splines,statics=statics,fields=fields,parents=parents,hierarchy=hierarchy,names=names,carried=carried,
         transforms=transforms,motions=motions,targets=targets,character_states=character_states,jumps=jumps,problems=problems,
         budget=BODIES_PER_TICK,
@@ -311,7 +311,7 @@ physics_step :: proc(
     sim.world_step(w,time.dt)
     base.profile_end(solver)
     w.desc.parallel_user=nil
-    if app!=nil && app.load_profile.control_pending && app.played_count==1 && !s.resimulating && synced && state.unmade=={} {
+    if app!=nil && app.load_profile.control_pending && app.played_count==1 && !time.resimulating && synced && state.unmade=={} {
         body:=app.load_profile.driven
         if body!=core.NONE {
             at,active:=collision_position(state,body)

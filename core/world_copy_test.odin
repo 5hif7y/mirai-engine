@@ -724,3 +724,38 @@ packed_groups_survive_resize_reuse_and_copy_between_worlds :: proc(t:^testing.T)
     testing.expect(t,!pool_resize(&src,&bad,1) && !pool_resize(&src,&a,max(int)))
     testing.expect(t,pool_items(&src,a)[0]==11 && pool_items(&src,c)[0]==33)
 }
+
+@(test)
+rollback_hash_walks_nested_columns_and_tracks_the_id_sequence :: proc(t:^testing.T) {
+    Item :: struct {
+        skipped:u8 `mirai:"transient"`,
+        pair:[2]u32,
+        queues:[2][]u32,
+        seen:Seen,
+        address:^u8,
+    }
+    items:[3]Item
+    held:=[2]u32{4,5}
+    items[2].queues[1]=held[:]
+    info:=type_info_of(type_of(items))
+    before:=hash_values(&items,info,0,true,1,info.size)
+    items[1].skipped=1
+    items[1].seen.version=6
+    items[0].address=&items[1].skipped
+    testing.expect_value(t,hash_values(&items,info,0,true,1,info.size),before)
+    items[2].pair[1]=7
+    testing.expect(t,hash_values(&items,info,0,true,1,info.size)!=before)
+    items[2].pair[1]=0
+    held[1]=9
+    testing.expect(t,hash_values(&items,info,0,true,1,info.size)!=before)
+    held[1]=5
+    items[1].queues,items[2].queues=items[2].queues,items[1].queues
+    testing.expect(t,hash_values(&items,info,0,true,1,info.size)!=before)
+
+    w:Roll_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    hash:=world_state_hash(&w,test_world_info(&w))
+    _=id_next(&w.entities)
+    testing.expect(t,world_state_hash(&w,test_world_info(&w))!=hash)
+}

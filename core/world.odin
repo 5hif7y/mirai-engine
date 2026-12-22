@@ -1,6 +1,7 @@
 package core
 
 import "base:runtime"
+import "base:intrinsics"
 import "core:hash/xxhash"
 import "core:mem"
 import "core:strings"
@@ -674,6 +675,7 @@ world_state_hash_trace :: proc(w:rawptr,info:^World_Info,trace:[]u64) -> (hash:u
     hash=base.hash_mix(base.HASH_SEED,u64(len(es.generation)))
     hash=bytes_hash(mem.slice_to_bytes(es.generation[:]),hash)
     hash=bytes_hash(mem.slice_to_bytes(es.free[:]),hash)
+    hash=base.hash_mix(hash,es.ids.next)
     record(trace,0,hash,"Entities",&first)
     for &t,i in info.tables {
         if t.place!=.World {continue}
@@ -683,10 +685,8 @@ world_state_hash_trace :: proc(w:rawptr,info:^World_Info,trace:[]u64) -> (hash:u
         hash=bytes_hash(mem.slice_to_bytes(rows.entities[:]),hash)
         hash=bytes_hash(mem.slice_to_bytes(rows.off[:]),hash)
         hash=bytes_hash(mem.slice_to_bytes(rows.turns[:]),hash)
-        for stamp,row in rows.stamps {
-            hash=base.hash_mix(hash,stamp&1)
-            hash=hash_value(raw_value(rows,t.info,row),t.info,hash,true)
-        }
+        for stamp in rows.stamps {hash=base.hash_mix(hash,stamp&1)}
+        hash=hash_values(rows.values.data,t.info,hash,true,len(rows.stamps),t.info.size)
         record(trace,i+1,hash,t.name,&first)
     }
     for &s,i in info.storages {
@@ -694,7 +694,7 @@ world_state_hash_trace :: proc(w:rawptr,info:^World_Info,trace:[]u64) -> (hash:u
         // A simulation with its own diff publishes its logical state through
         // Simulation_Hash. Its internal pools also hold jobs and scratch.
         if s.procs.diff!=nil {continue}
-        hash=hash_value(rawptr(uintptr(w)+s.offset),s.info,hash,true)
+        hash=hash_values(rawptr(uintptr(w)+s.offset),s.info,hash,true,1,s.info.size)
         record(trace,1+len(info.tables)+i,hash,s.name,&first)
     }
     return
@@ -703,12 +703,25 @@ world_state_hash_trace :: proc(w:rawptr,info:^World_Info,trace:[]u64) -> (hash:u
 // A hash of a value, from seed, with what its dynamic arrays and slices hold.
 // Pointers, maps and procedures count by their bits.
 value_hash :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64) -> u64 {
-    return hash_value(data,info,seed,false)
+    return hash_values(data,info,seed,false,1,info.size)
 }
 
+// Walk repeated values by field. A table, fixed array or pool interprets its
+// field tags once, regardless of row count. Stride skips padding and fields
+// outside simulation state without making a packed copy.
 @(private)
-hash_value :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64,state:bool) -> u64 {
-    if !state && value_flat(info) {return bytes_hash(mem.byte_slice(data,info.size),seed)}
+hash_values :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64,state:bool,n,stride:int) -> u64 {
+    if n==0 || info.size==0 {return seed}
+    if !state {
+        if n>1 {
+            hash:=seed
+            for i in 0..<n {
+                hash=value_hash(rawptr(uintptr(data)+uintptr(i*stride)),info,hash)
+            }
+            return hash
+        }
+        if value_flat(info) {return bytes_hash(mem.byte_slice(data,info.size),seed)}
+    }
     if state && (info.id==Seen || info.id==Shape) {return seed}
     hash:=seed
     #partial switch v in runtime.type_info_base(info).variant {
@@ -717,51 +730,68 @@ hash_value :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64,state:bool) -> u
             if state && strings.contains(v.tags[i],"transient") {
                 if tag,_:=serial.field_tag(v.tags[i]);.Transient in tag.flags {continue}
             }
-            hash=hash_value(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash,state)
+            hash=hash_values(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash,state,n,stride)
         }
     case ^runtime.Type_Info_Array:
-        hash=hash_elements(data,v.count,v.elem,hash,state)
+        hash=hash_array(data,v.count,v.elem,hash,state,n,stride)
     case ^runtime.Type_Info_Enumerated_Array:
-        hash=hash_elements(data,v.count,v.elem,hash,state)
+        hash=hash_array(data,v.count,v.elem,hash,state,n,stride)
     case ^runtime.Type_Info_Dynamic_Array:
-        a:=cast(^runtime.Raw_Dynamic_Array)data
-        hash=hash_elements(a.data,a.len,v.elem,hash,state)
-        hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
+        hash=hash_sequences(data,v.elem,hash,state,n,stride)
     case ^runtime.Type_Info_Slice:
-        a:=cast(^runtime.Raw_Slice)data
-        hash=hash_elements(a.data,a.len,v.elem,hash,state)
-        hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
+        hash=hash_sequences(data,v.elem,hash,state,n,stride)
     case ^runtime.Type_Info_String:
-        if !state {return bytes_hash(mem.byte_slice(data,info.size),hash)}
-        if !v.is_cstring {
-            text:=(cast(^string)data)^
-            hash=bytes_hash(transmute([]u8)text,base.hash_mix(hash,u64(len(text))))
+        for i in 0..<n {
+            ptr:=rawptr(uintptr(data)+uintptr(i*stride))
+            if !state {hash=bytes_hash(mem.byte_slice(ptr,info.size),hash)}
+            else if !v.is_cstring {
+                text:=(cast(^string)ptr)^
+                hash=bytes_hash(transmute([]u8)text,base.hash_mix(hash,u64(len(text))))
+            }
         }
     case ^runtime.Type_Info_Map,^runtime.Type_Info_Pointer,^runtime.Type_Info_Multi_Pointer,
          ^runtime.Type_Info_Procedure,^runtime.Type_Info_Any:
         if !state {hash=bytes_hash(mem.byte_slice(data,info.size),hash)}
     case:
-        hash=bytes_hash(mem.byte_slice(data,info.size),hash)
-    }
-    return hash
-}
-
-@(private)
-hash_elements :: proc(data:rawptr,n:int,elem:^runtime.Type_Info,seed:u64,state:bool) -> u64 {
-    if n==0 || elem.size==0 {return seed}
-    if state && elem.id!=Shape {
-        #partial switch _ in runtime.type_info_base(elem).variant {
-        case ^runtime.Type_Info_Integer,^runtime.Type_Info_Float,^runtime.Type_Info_Boolean,
-             ^runtime.Type_Info_Enum,^runtime.Type_Info_Bit_Set:
-            return bytes_hash(mem.byte_slice(data,n*elem.size),seed)
+        if n==1 || stride==info.size {return bytes_hash(mem.byte_slice(data,n*info.size),hash)}
+        for i in 0..<n {
+            ptr:=rawptr(uintptr(data)+uintptr(i*stride))
+            switch info.size {
+            case 1: hash=base.hash_mix(hash,u64((cast(^u8)ptr)^))
+            case 2: hash=base.hash_mix(hash,u64(intrinsics.unaligned_load(cast(^u16)ptr)))
+            case 4: hash=base.hash_mix(hash,u64(intrinsics.unaligned_load(cast(^u32)ptr)))
+            case 8: hash=base.hash_mix(hash,intrinsics.unaligned_load(cast(^u64)ptr))
+            case: hash=bytes_hash(mem.byte_slice(ptr,info.size),hash)
+            }
         }
     }
+    return hash
+}
+
+// A slice and a dynamic array begin with the same data pointer and length.
+@(private)
+hash_sequences :: proc(data:rawptr,elem:^runtime.Type_Info,seed:u64,state:bool,n,stride:int) -> u64 {
     hash:=seed
-    for i in 0..<n {hash=hash_value(rawptr(uintptr(data)+uintptr(i*elem.size)),elem,hash,state)}
+    for i in 0..<n {
+        a:=cast(^runtime.Raw_Slice)(uintptr(data)+uintptr(i*stride))
+        if a.len>0 {hash=hash_values(a.data,elem,hash,state,a.len,elem.size)}
+        hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
+    }
     return hash
 }
 
 @(private)
+hash_array :: proc(data:rawptr,count:int,elem:^runtime.Type_Info,seed:u64,state:bool,n,stride:int) -> u64 {
+    if n==1 || stride==count*elem.size {
+        return hash_values(data,elem,seed,state,n*count,elem.size)
+    }
+    hash:=seed
+    for i in 0..<count {
+        hash=hash_values(rawptr(uintptr(data)+uintptr(i*elem.size)),elem,hash,state,n,stride)
+    }
+    return hash
+}
+
 bytes_hash :: proc(bytes:[]u8,seed:u64) -> u64 {return len(bytes)==0?seed:xxhash.XXH3_64_with_seed(bytes,seed)}
 
 // Frees what the dynamic arrays and slices of a value hold.

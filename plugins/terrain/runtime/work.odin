@@ -98,7 +98,7 @@ work_zone :: #force_inline proc "contextless" (js:^jobs.Job_System,worker:int,na
 // terrain_update that runs: how long the main thread stood there.
 @(private)
 work_await :: proc(data:^Terrain_Data,js:^jobs.Job_System,counter:^jobs.Counter) {
-    if !jobs.pending(counter) {return}
+    if js==nil || !jobs.pending(counter) {return}
     if data.phase==nil {jobs.wait(js,jobs.OWNER,counter);return}
     start:=time.tick_now()
     jobs.wait(js,jobs.OWNER,counter)
@@ -119,8 +119,11 @@ WORK_BACKGROUND_SHARE :: 4
 // the job system its jobs run on: none for a single thread, where each runs
 // when it is made.
 @(private)
+work_pending :: proc(slot:^Work_Slot) -> bool {return slot.system!=nil && jobs.pending(&slot.counter)}
+
+@(private)
 work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runtime.Allocator) -> bool {
-    workers:=jobs.worker_count(job_system)
+    workers:=job_system!=nil?jobs.worker_count(job_system):1
     data.jobs=workers>1?job_system:nil
     if len(data.work)>0 {return true}
     count:=clamp(2*workers,WORK_SLOTS_MIN,WORK_SLOTS_MAX)+GROUND_SLOTS
@@ -172,7 +175,7 @@ work_busy :: proc(data:^Terrain_Data,source:^Source,reading:=false) -> bool {
     for slot in data.work {
         if slot.kind==.None || !(source==nil || slot.source==source || slot.join.ground==source || edges_read(&slot.join,source)) {continue}
         // The ground a job read waits in its slot for the call that takes it, and reads nothing by then.
-        if reading && (slot.kind==.Ground || slot.kind==.Solid) && !jobs.pending(&slot.counter) {continue}
+        if reading && (slot.kind==.Ground || slot.kind==.Solid) && !work_pending(slot) {continue}
         return true
     }
     return false
@@ -203,7 +206,7 @@ work_slot :: proc(data:^Terrain_Data,urgent,background:bool) -> ^Work_Slot {
         if slot.kind!=.None && !slot.urgent {used+=1}
         // A read that finished since work_due still needs its job for the levels.
         if slot.kind==.Build && slot.background {
-            if jobs.pending(&slot.counter) || slot.patient && slot.reads && slot.ok {running+=1}
+            if work_pending(slot) || slot.patient && slot.reads && slot.ok {running+=1}
         }
     }
     if !urgent && 2*used>=all {return nil}
@@ -428,7 +431,7 @@ work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
     // A piece shown in its levels is taken once it ended, and its levels are
     // a job of their own that reads no source: an edit does not wait for them.
     for {
-        if jobs.pending(&slot.counter) {
+        if work_pending(slot) {
             if !slot.urgent {return false}
             work_await(data,data.jobs,&slot.counter)
         }

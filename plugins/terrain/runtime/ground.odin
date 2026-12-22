@@ -316,8 +316,7 @@ unloaded_runs :: proc(out:^[dynamic]mm.Aabb,s:^Source,shown:^Resident_Source,own
     m:=mm.transform_matrix(placed)
     loaded :: proc(shown:^Resident_Source,owner:^Resident_Owner,i:int) -> bool {
         // It collides by itself or within a node above it, whatever shows there.
-        if len(shown.grounds)==len(shown.chunks) && ground_covers(shown,&owner.quad,i) {return true}
-        return shown.chunks[i].shown && shown.chunks[i].mesh=={}
+        return i<len(shown.grounds) && ground_covers(shown,&owner.quad,i)
     }
     for z in 0..<n.z {
         for y in 0..<n.y {

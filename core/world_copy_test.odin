@@ -724,3 +724,97 @@ packed_groups_survive_resize_reuse_and_copy_between_worlds :: proc(t:^testing.T)
     testing.expect(t,!pool_resize(&src,&bad,1) && !pool_resize(&src,&a,max(int)))
     testing.expect(t,pool_items(&src,a)[0]==11 && pool_items(&src,c)[0]==33)
 }
+
+@(test)
+rollback_hash_walks_nested_columns_and_tracks_the_id_sequence :: proc(t:^testing.T) {
+    Item :: struct {
+        skipped:u8 `mirai:"transient"`,
+        pair:[2]u32,
+        queues:[2][]u32,
+        seen:Seen,
+        address:^u8,
+    }
+    items:[3]Item
+    held:=[2]u32{4,5}
+    items[2].queues[1]=held[:]
+    info:=type_info_of(type_of(items))
+    before:=hash_values(&items,info,0,true,1,info.size)
+    items[1].skipped=1
+    items[1].seen.version=6
+    items[0].address=&items[1].skipped
+    testing.expect_value(t,hash_values(&items,info,0,true,1,info.size),before)
+    items[2].pair[1]=7
+    testing.expect(t,hash_values(&items,info,0,true,1,info.size)!=before)
+    items[2].pair[1]=0
+    held[1]=9
+    testing.expect(t,hash_values(&items,info,0,true,1,info.size)!=before)
+    held[1]=5
+    items[1].queues,items[2].queues=items[2].queues,items[1].queues
+    testing.expect(t,hash_values(&items,info,0,true,1,info.size)!=before)
+
+    w:Roll_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    hash:=world_state_hash(&w,test_world_info(&w))
+    _=id_next(&w.entities)
+    testing.expect(t,world_state_hash(&w,test_world_info(&w))!=hash)
+}
+
+@(test)
+prediction_reservations_fail_cleanly_and_a_failed_delta_can_be_retried :: proc(t:^testing.T) {
+    w,stage:Roll_World
+    info:=test_worlds(t,[]^Roll_World{&w,&stage})
+    if info==nil {return}
+    for i in 0..<STAMP_PAGE {add(&w.values,create(&w.entities),Roll_Value{n=u32(i)})}
+    test_world_settle(&w)
+    ref:=test_world_ref(&w)
+    original:=world_state_hash(&w,info)
+    succeeded:=false
+    for budget in 0..<80 {
+        a:=Copy_Allocation{owner=context.allocator,remaining=budget}
+        h:Prediction_History
+        if !prediction_init(&h,info,2,{copy_allocator,&a}) {continue}
+        defer prediction_destroy(&h)
+        if !prediction_save(&h,0,ref) || !prediction_save(&h,1,ref) {continue}
+        edit_at(&w.values,13).n=500
+        test_world_settle(&w)
+        a.remaining=0
+        testing.expect(t,!prediction_save(&h,1,ref))
+        testing.expect(t,!prediction_restore(&h,1,ref,&stage))
+        a.remaining=20
+        testing.expect(t,prediction_save(&h,1,ref))
+        testing.expect(t,prediction_restore(&h,0,ref,&stage))
+        testing.expect_value(t,world_state_hash(&w,info),original)
+        testing.expect(t,prediction_restore(&h,1,ref,&stage))
+        testing.expect_value(t,w.values.values[13].n,u32(500))
+        succeeded=true
+        break
+    }
+    testing.expect(t,succeeded)
+}
+
+@(test)
+prediction_keeps_unwritten_pools_once_and_separates_writes_across_ring_wrap :: proc(t:^testing.T) {
+    w,stage:Roll_World
+    info:=test_worlds(t,[]^Roll_World{&w,&stage})
+    if info==nil {return}
+    ref:=test_world_ref(&w)
+    h:Prediction_History
+    if !testing.expect(t,prediction_init(&h,info,3)) {return}
+    defer prediction_destroy(&h)
+    k:=info.storages_by_type[Roll_Log]
+    push(&world_storage_of(ref,Roll_Log).queue,u32(17))
+    for i in 0..<3 {testing.expect(t,prediction_save(&h,i,ref))}
+    testing.expect_value(t,h.shared[k].users,3)
+    push(&world_storage_of(ref,Roll_Log).queue,u32(23))
+    testing.expect(t,prediction_save(&h,0,ref))
+    testing.expect_value(t,h.shared[k].users,2)
+    testing.expect(t,prediction_restore(&h,1,ref,&stage))
+    testing.expect(t,slice.equal(w.log.items[:],{17}))
+    testing.expect(t,prediction_restore(&h,0,ref,&stage))
+    testing.expect(t,slice.equal(w.log.items[:],{17,23}))
+    prediction_reset(&h)
+    testing.expect(t,prediction_save(&h,1,ref))
+    testing.expect_value(t,h.shared[k].users,1)
+    testing.expect(t,!prediction_restore(&h,0,ref,&stage))
+}

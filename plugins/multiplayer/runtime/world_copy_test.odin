@@ -47,14 +47,15 @@ rollback_copy_failure_keeps_live_world_and_warm_publication_does_not_allocate ::
     c.any,c.newest=true,2
     frame:=&c.frames[2]
     world.time.tick=2
-    testing.expect(t,core.world_copy(&info,frame.world,&world))
+    testing.expect(t,core.prediction_save(&c.predictions,2,core.world_ref(&world,&info)))
     frame.valid,frame.tick=true,2
     world.time.tick=3
     before,_:=core.get(&world.transforms,entity)
     values,transforms:=raw_data(world.values.values),raw_data(world.transforms.values)
     total:=world.force.total
-    snapshot:=cast(^Net_Test_World)frame.world
-    source_total:=snapshot.force.total
+    index:=info.storages_by_type[Net_Test_Force]
+    saved_force:=cast(^Net_Test_Force)c.predictions.frames[2].storages[index]
+    source_total:=saved_force.total
     allocation.remaining=0
     testing.expect(t,!client_rollback(&session,core.world_ref(&world,&info),&app,1))
     after,_:=core.get(&world.transforms,entity)
@@ -62,8 +63,8 @@ rollback_copy_failure_keeps_live_world_and_warm_publication_does_not_allocate ::
     testing.expect_value(t,world.force.total,total)
     testing.expect_value(t,raw_data(world.values.values),values)
     testing.expect_value(t,raw_data(world.transforms.values),transforms)
-    testing.expect_value(t,snapshot.force.total,source_total)
-    testing.expect(t,!world.time.resimulating && shared.session==&session && c.frames[2].world==snapshot)
+    testing.expect_value(t,saved_force.total,source_total)
+    testing.expect(t,!world.time.resimulating && shared.session==&session && c.predictions.frames[2].valid)
     testing.expect_value(t,session.stats.corrected,u64(0))
     allocation.remaining=100000
     testing.expect(t,client_rollback(&session,core.world_ref(&world,&info),&app,1))
@@ -218,6 +219,9 @@ history_copies_of_what_changed_equal_whole_copies_through_writes_layout_changes_
     expected:Net_Test_World
     core.world_init(&info,.World,&expected,context.allocator)
     defer core.world_destroy(&info,.World,&expected)
+    after:Net_Test_World
+    testing.expect(t,core.world_init(&info,.World,&after,context.allocator))
+    defer core.world_destroy(&info,.World,&after)
     c:=&session.client
     for tick in 1..=48 {
         switch tick {
@@ -235,7 +239,11 @@ history_copies_of_what_changed_equal_whole_copies_through_writes_layout_changes_
         testing.expect(t,core.world_copy(&info,&expected,&world))
         net_test_fixed(&world,&shared,nil,&app)
         frame:=&c.frames[tick%len(c.frames)]
-        testing.expectf(t,frame.valid && frame.tick==u32(tick) && net_test_same(&info,cast(^Net_Test_World)frame.world,&expected),"the copy of tick %d is not the world as the tick found it",tick)
+        testing.expect(t,core.world_copy(&info,&after,&world))
+        testing.expect(t,host.app_prediction_restore(&app,&world,&c.predictions,tick%c.history))
+        testing.expectf(t,frame.valid && frame.tick==u32(tick) && net_test_same(&info,&world,&expected),
+                        "the prediction for tick %d differs from the original state",tick)
+        core.world_swap(&info,&world,&after)
     }
     testing.expect_value(t,session.stats.corrected,u64(2))
 }

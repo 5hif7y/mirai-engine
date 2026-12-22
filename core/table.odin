@@ -1140,7 +1140,7 @@ raw_copy_changed :: proc(dst,src:^Raw_Table,info:^runtime.Type_Info,flat:bool,ma
     if dst==src {return true}
     if mark.valid && mark.version==src.version && mark.layout==src.layout {return true}
     edits_drop(dst)
-    since:=rows_since(src,dst,mark^)
+    since:=mark.valid?rows_since(src,dst,mark^):i64(-1)
     mark.valid=false
     if since<0 {
         if !raw_copy(dst,src,info,flat) {return false}
@@ -1224,7 +1224,8 @@ restore_since :: proc "contextless" (dst,src:^Raw_Table,mark:Copy_Mark) -> i64 {
 // back, and none goes to gone; what waits for the settle is dropped. It
 // allocates nothing.
 @(private)
-raw_restore :: proc "contextless" (dst,src:^Raw_Table,size:int,since:i64) {
+raw_restore :: proc "contextless" (dst,src:^Raw_Table,size:int,since:i64,patch:^Prediction_Patch) {
+    at:=0
     edits_drop(dst)
     next:=(version_top(dst)+2)&~u64(1)
     written:=false
@@ -1234,8 +1235,17 @@ raw_restore :: proc "contextless" (dst,src:^Raw_Table,size:int,since:i64) {
             continue
         }
         stamp,from:=dst.stamps[row],src.stamps[row]
-        if stamp>u64(since) && stamp!=from && ((stamp~from)&1==1 || mem.compare_ptrs(raw_at(dst,size,row),raw_at(src,size,row),size)!=0) {
-            if size>0 {mem.copy_non_overlapping(raw_at(dst,size,row),raw_at(src,size,row),size)}
+        if stamp<=u64(since) {row+=1;continue}
+        value:=raw_at(src,size,row)
+        if patch!=nil {
+            for at<len(patch.rows) && patch.rows[at].row<row {at+=1}
+            if at<len(patch.rows) && patch.rows[at].row==row {
+                from=patch.rows[at].stamp
+                if size>0 {value=&patch.values[at*size]}
+            }
+        }
+        if stamp!=from && ((stamp~from)&1==1 || mem.compare_ptrs(raw_at(dst,size,row),value,size)!=0) {
+            if size>0 {mem.copy_non_overlapping(raw_at(dst,size,row),value,size)}
             stamp_set(dst,row,next+(from&1))
             written=true
         }

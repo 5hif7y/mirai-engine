@@ -128,10 +128,11 @@ A game is a struct in memory and a list of functions that transform it
   replay with `Time.resimulating == true` (guard host/external writes; see
   [storage hooks](references/generator.md#storage-hooks)). `Input`/`Input_Of` outside `fixed` are
   generator errors. Frame presentation reads `life="transient"` `Frame_Time`/`Frame_Input`.
-- **World data is block-copied POD:** replace live worlds with `host.app_world_replace`
-  (`world_copy` returns `bool`). Per-world non-copyable state (sockets, mirrors, `Problems`) uses
-  `life="world_host"`; app-wide singletons (`life="host"`) key worlds by `core.World_Id`, never
-  addresses. Walk reflected world types via `^runtime.Type_Info`, never `typeid`.
+- **World data is block-copied POD.** Use `host.app_world_replace` for whole worlds and
+  [prediction history](references/host.md#the-application) for corrections. Per-world sockets,
+  mirrors and `Problems` use `life="world_host"`. App-wide singletons (`life="host"`) key worlds
+  by `core.World_Id`, never addresses.
+  Walk reflected world types via `^runtime.Type_Info`, never `typeid`.
 - **Runtime failures are `core.Problems`:** report via `core.report(problems, e, "lib.cause", ...)`
   with actionable fixes; reserve storage counters for statistics.
 - **Layering and safety:** never import higher layers or editor packages from runtime; never crash

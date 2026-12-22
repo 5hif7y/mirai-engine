@@ -583,6 +583,17 @@ app_world_replace :: proc(app:^App,dst,src:rawptr,marks:[]core.Copy_Mark=nil) ->
     return ok
 }
 
+// Only a structural or allocating change needs staging. The same scratch
+// world serves document replacements and corrections.
+app_prediction_restore :: proc(app:^App,world:rawptr,h:^core.Prediction_History,index:int) -> bool {
+    if app==nil || world==nil || h==nil || h.info!=app.info {return false}
+    if app.scratch==nil {
+        if app.scratch=app_world_create(app);app.scratch==nil {return false}
+    }
+    app.scratch_mixed=true
+    return core.prediction_restore(h,index,app_world_ref(app,world),app.scratch)
+}
+
 // Frees the World app_world_replace keeps: what a replacement that happens
 // seldom, as opening a scene, need not hold until the next one.
 app_world_scratch_free :: proc(app:^App) {

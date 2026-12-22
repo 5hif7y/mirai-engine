@@ -23,6 +23,10 @@ On failure it returns the error and its cause in the temporary allocator.
   Transient storages stay in the destination, and false leaves it intact. With the `marks` of
   `core.world_copy_changed`, `core.world_restore` brings back only what differs, in place where the
   layout allows it.
+- **Prediction** uses `core.prediction_init`, `core.prediction_save` at a settled tick boundary,
+  `host.app_prediction_restore` on that same world and `core.prediction_destroy` at shutdown.
+  A failed save invalidates the slot. A failed restore leaves the live world intact. The client
+  and the single-slot scenario checker share this path. A history slot cannot run a loop.
 
 ```odin
 app, err, cause := host.app_create({

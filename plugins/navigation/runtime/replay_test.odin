@@ -22,16 +22,15 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
     f.sync_check.on=true
     f.tick=31
     builds_want(&f.builds)
-    snapshot,stage:=new(Nav_World),new(Nav_World)
-    defer free(snapshot)
+    stage:=new(Nav_World)
     defer free(stage)
-    if !test_world_init(t,snapshot) {return}
-    defer test_world_destroy(snapshot)
     if !test_world_init(t,stage) {return}
     defer test_world_destroy(stage)
     info:=test_world_info(&f.w)
-    marks:=make([]core.Copy_Mark,core.copy_marks_count(info),context.temp_allocator)
-    trace:=make([]u64,1+len(marks),context.temp_allocator)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+    defer core.prediction_destroy(&history)
+    trace:=make([]u64,1+core.copy_marks_count(info),context.temp_allocator)
     launched,published,moving,crossing:=false,false,false,false
     walker,jumper:=core.NONE,core.NONE
     carved,zone:=false,false
@@ -68,7 +67,7 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
         nav_test_settle(f)
         // The hand-stepped fixture writes its storages without generated call wrappers.
         for &revision in f.storage_revisions {revision+=1}
-        if !testing.expect(t,core.world_copy_changed(info,snapshot,&f.w,marks)) {return}
+        if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(&f.w))) {return}
         for &revision in f.storage_revisions {revision+=1}
         before:=f.nav.stats.built
         agents_test_step(f)
@@ -88,7 +87,7 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
         for build in f.builds.builds {
             if build.busy {jobs.wait(&f.app.jobs,jobs.OWNER,&build.counter)}
         }
-        if ok,_:=core.world_restore(info,&f.w,snapshot,stage,marks);!testing.expect(t,ok) {return}
+        if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&f.w),stage)) {return}
         f.tick=tick
         agents_test_step(f,replay=true)
         nav_test_settle(f)

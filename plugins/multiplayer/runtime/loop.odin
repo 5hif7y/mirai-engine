@@ -17,7 +17,7 @@ import wire "mirai:net"
 //   fixed (begin)    who arrived and who left, and the messages that arrived, since the last
 //                    tick (Net_Connections, core.Net_Messages).
 //                    server: the input each connection sent for the tick.
-//                    client: the copy of the world as the tick found it, and the interpolated
+//                    client: the prediction snapshot at tick entry and the interpolated
 //                    replicas where they are shown at that tick
 //   fixed (end)      the spawns of the tick get their Ids (Net_Spawns); client: what it made
 //                    takes the place of its replica. Both: publishes what the tick left, and the

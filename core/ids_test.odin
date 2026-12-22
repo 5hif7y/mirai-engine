@@ -233,3 +233,59 @@ an_index_without_memory_reads_its_table_whole_once_there_is :: proc(t:^testing.T
     testing.expect_value(t,entity_of(&w.entities,17),e)
     testing.expect(t,ids_synced(&w.entities,&w.ids))
 }
+
+@(test)
+prediction_shares_static_rows_rebuilds_unique_ids_and_keeps_ambiguous_owners :: proc(t:^testing.T) {
+    w,stage:Id_World
+    info:=test_worlds(t,[]^Id_World{&w,&stage})
+    if info==nil {return}
+    h:Prediction_History
+    if !testing.expect(t,prediction_init(&h,info,3)) {return}
+    defer prediction_destroy(&h)
+    ref:=test_world_ref(&w)
+    for i in 1..=STAMP_PAGE*3 {
+        e:=id_world_add(&w,base.Entity_Id(i))
+        add(&w.names,e,name_make("before"))
+    }
+    test_world_settle(&w)
+    first,last:=entity_of(&w.entities,1),entity_of(&w.entities,STAMP_PAGE*3)
+    original:=world_state_hash(&w,info)
+    testing.expect(t,prediction_save(&h,0,ref))
+    next:=id_next(&w.entities)
+    edit(&w.names,last)^=name_make("after")
+    edit(&w.ids,first).value=7000
+    test_world_settle(&w)
+    changed:=world_state_hash(&w,info)
+    testing.expect(t,prediction_save(&h,1,ref))
+    for patch,i in h.frames[1].patches {
+        testing.expect(t,patch.base==&h.bases[i] && h.bases[i].users==2)
+        testing.expect_value(t,len(patch.rows),1)
+        testing.expect(t,h.frames[1].tables[i]==nil)
+    }
+    testing.expect_value(t,len(h.frames[1].entities.ids.slots),0)
+    edit(&w.names,last)^=name_make("later")
+    test_world_settle(&w)
+    testing.expect(t,prediction_restore(&h,1,ref,&stage))
+    testing.expect_value(t,world_state_hash(&w,info),changed)
+    testing.expect(t,prediction_restore(&h,0,ref,&stage))
+    testing.expect_value(t,world_state_hash(&w,info),original)
+    testing.expect_value(t,id_next(&w.entities),next)
+    testing.expect_value(t,entity_of(&w.entities,1),first)
+    duplicate:=id_world_add(&w,1)
+    destroy(&w.entities,last)
+    test_world_settle(&w)
+    testing.expect(t,prediction_save(&h,2,ref) && h.frames[2].indexed)
+    owner:=entity_of(&w.entities,1)
+    testing.expect(t,prediction_restore(&h,1,ref,&stage))
+    testing.expect_value(t,entity_of(&w.entities,7000),first)
+    testing.expect_value(t,world_state_hash(&w,info),changed)
+    testing.expect(t,alive(&w.entities,last) && !alive(&w.entities,duplicate))
+    testing.expect(t,prediction_restore(&h,2,ref,&stage))
+    testing.expect_value(t,entity_of(&w.entities,1),owner)
+    testing.expect(t,alive(&w.entities,duplicate) && !alive(&w.entities,last))
+    testing.expect(t,!prediction_save(&h,-1,ref) && !prediction_restore(&h,3,ref,&stage))
+    testing.expect(t,!prediction_save(&h,0,world_ref(&stage,info)))
+    prediction_reset(&h)
+    testing.expect(t,!prediction_restore(&h,0,ref,&stage))
+    testing.expect(t,prediction_save(&h,0,ref))
+}

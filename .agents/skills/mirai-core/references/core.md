@@ -61,8 +61,9 @@ scenes and prefabs still keep it ([save](../../mirai-gameplay/references/librari
 - **Owners:** `@(component,locks="core.Transform")` locks that row while the component is enabled.
   Others use `free`, which returns nil when locked. Two owners, or a write by one that is not the
   owner, is a `core.fail`.
-- **Mirrors of one origin** (the history of a network client) copy with `table_copy_changed` and
-  must call `copy_marks_follow` after `host.app_world_replace`, or copy whole after foreign data.
+- **Mirrors of one origin** use `table_copy_changed` and invalidate marks after foreign data.
+  `core.Prediction_History` manages marks across a ring automatically. Reset the history on scene
+  replacement. A ring can share stable layouts and keep only written rows in later slots.
 
 ### What changed since the last read
 

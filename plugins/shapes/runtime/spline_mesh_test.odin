@@ -14,6 +14,7 @@ import physics "plugins:physics/runtime"
 @(test_world)
 Spline_Mesh_World :: struct {
     using world:Test_World,
+    state:Spline_Meshes,
     lays:core.Table(Spline_Mesh),
     splines:core.Table(volume.Spline),
     pieces:core.Table(Spline_Mesh_Piece),
@@ -74,12 +75,12 @@ a_spline_mesh_keeps_one_child_per_piece_and_draws_itself_no_more :: proc(t:^test
     w:Spline_Mesh_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    state:Spline_Meshes
     problems:core.Problems
-    step :: proc(w:^Spline_Mesh_World,state:^Spline_Meshes,assets:^host.Assets,problems:^core.Problems,again:=false) {
+    step :: proc(w:^Spline_Mesh_World,assets:^host.Assets,problems:^core.Problems) {
         test_world_settle(w)
+        state:=core.world_storage_of(test_world_ref(w),Spline_Meshes)
         spline_meshes_update(state,assets,core.commands(w,test_world_info(w)),core.read(&w.lays),core.read(&w.splines),&w.pieces,&w.bends,core.read(&w.meshes),core.read(&w.slots),
-            core.read(&w.tints),core.read(&w.colliders),core.read(&w.parents),core.read(&w.elsewhere),problems,{resimulating=again})
+            core.read(&w.tints),core.read(&w.colliders),core.read(&w.parents),core.read(&w.elsewhere),problems)
         test_world_settle(w)
     }
     e:=core.create(&w.entities)
@@ -89,7 +90,7 @@ a_spline_mesh_keeps_one_child_per_piece_and_draws_itself_no_more :: proc(t:^test
     surface:=physics.COLLIDER_DEFAULT
     surface.kind=.External
     core.add(&w.colliders,e,surface)
-    step(&w,&state,assets,&problems)
+    step(&w,assets,&problems)
     testing.expect(t,problems.count==0 && core.count(&w.pieces)==12 && core.has(&w.elsewhere,e),"a cube of a metre 12 times along 12 m, and not where the entity is")
     first:=core.entity_at(&w.pieces,0)
     collider,collides:=core.get(&w.colliders,first)
@@ -97,35 +98,42 @@ a_spline_mesh_keeps_one_child_per_piece_and_draws_itself_no_more :: proc(t:^test
 
     // The curve grows: the pieces there bend again and more come. Nothing changed: nothing is written.
     core.edit(&w.splines,e).points[1].position.z=-15
-    step(&w,&state,assets,&problems)
+    step(&w,assets,&problems)
     b,kept:=core.get(&w.bends,first)
     testing.expect(t,kept && core.count(&w.pieces)==15 && abs(b.end.z-b.start.z+1)<1e-3)
-    step(&w,&state,assets,&problems)
-    step(&w,&state,assets,&problems)
+    step(&w,assets,&problems)
+    step(&w,assets,&problems)
     testing.expect(t,core.count(&w.pieces)==15 && core.alive(&w.entities,first))
 
     // Another material: every piece shows it. A curve with one point: no piece, and it says so.
     core.edit(&w.meshes,e).material=base.Asset_Id{1,2}
-    step(&w,&state,assets,&problems)
+    step(&w,assets,&problems)
     testing.expect_value(t,core.count(&w.pieces),15)
     for row in 0..<core.count(&w.pieces) {
         shown,_:=core.get(&w.meshes,core.entity_at(&w.pieces,row))
         testing.expect_value(t,shown.material,base.Asset_Id{1,2})
     }
     core.edit(&w.splines,e).count=1
-    step(&w,&state,assets,&problems)
+    step(&w,assets,&problems)
     testing.expect(t,problems.count==1 && core.count(&w.pieces)==0 && !core.has(&w.elsewhere,e))
     core.edit(&w.splines,e).count=2
-    step(&w,&state,assets,&problems)
-    testing.expect(t,core.count(&w.pieces)==15 && core.has(&w.elsewhere,e))
-    // A tick that runs again makes the pieces a rollback took away, though it saw them made.
-    for row in 0..<core.count(&w.pieces) {core.destroy(&w.entities,core.entity_at(&w.pieces,row))}
     test_world_settle(&w)
+    stage:Spline_Mesh_World
+    if !test_world_init(t,&stage) {return}
+    defer test_world_destroy(&stage)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,test_world_info(&w),1)) {return}
+    defer core.prediction_destroy(&history)
+    if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(&w))) {return}
+    step(&w,assets,&problems)
+    testing.expect(t,core.count(&w.pieces)==15 && core.has(&w.elsewhere,e))
+    hash:=core.world_state_hash(&w,test_world_info(&w))
+    if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&w),&stage)) {return}
     testing.expect_value(t,core.count(&w.pieces),0)
-    core.remove(&w.elsewhere,e)
-    step(&w,&state,assets,&problems,again=true)
+    step(&w,assets,&problems)
     testing.expect_value(t,core.count(&w.pieces),15)
+    testing.expect_value(t,core.world_state_hash(&w,test_world_info(&w)),hash)
     core.remove(&w.lays,e)
-    step(&w,&state,assets,&problems)
+    step(&w,assets,&problems)
     testing.expect(t,core.count(&w.pieces)==0 && !core.has(&w.elsewhere,e),"without it the entity draws its own mesh")
 }

@@ -21,7 +21,7 @@ played_attach :: proc(t:^testing.T,w:^Played_World,shared:^Played_Host,app:^host
 played_tick :: proc(w:^Played_World,app:^host.App) {
     info:=test_world_info(w)
     info.loops[.Game][.Fixed](w,app.shared,nil,app)
-    core.time_advance(&w.time)
+    core.time_advance(core.world_storage_of(test_world_ref(w),core.Time))
 }
 
 @(private)
@@ -197,13 +197,16 @@ a_restored_attachment_replays_the_same_tick :: proc(t:^testing.T) {
     for _ in 0..<3 {played_tick(w,&f.app)}
     if !testing.expect(t,len(w.modifiers.attachments.values)==1 && w.modifiers.attachments.values[0].placed_ok) {return}
     info:=test_world_info(w)
-    snapshot:Played_World
-    if !test_world_init(t,&snapshot) {return}
-    defer test_world_destroy(&snapshot)
-    if !testing.expect(t,test_world_copy(&snapshot,w)) {return}
+    stage:Played_World
+    if !test_world_init(t,&stage) {return}
+    defer test_world_destroy(&stage)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+    defer core.prediction_destroy(&history)
+    if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(w))) {return}
     played_tick(w,&f.app)
     hash:=core.world_state_hash(w,info)
-    if !testing.expect(t,test_world_copy(w,&snapshot)) {return}
+    if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(w),&stage)) {return}
     w.attachments.stamps[core.row_of(&w.attachments,held)]+=2
     w.time.resimulating=true
     played_tick(w,&f.app)
@@ -224,16 +227,19 @@ a_restored_world_replays_the_ticks_a_far_rig_skips :: proc(t:^testing.T) {
     w.budget={parallel=true,job_grain=4,cadence_near=20,cadence_slowest=.25}
     w.simulation.items[0],w.simulation.count={position={500,0,0}},1
     info:=test_world_info(w)
-    snapshot:Played_World
-    if !test_world_init(t,&snapshot) {return}
-    defer test_world_destroy(&snapshot)
+    stage:Played_World
+    if !test_world_init(t,&stage) {return}
+    defer test_world_destroy(&stage)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+    defer core.prediction_destroy(&history)
     skipped:=0
     for tick in 0..<40 {
-        if !testing.expect(t,test_world_copy(&snapshot,w)) {return}
+        if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(w))) {return}
         played_tick(w,&f.app)
         if w.playback.states[0].lod.skip {skipped+=1}
         hash:=core.world_state_hash(w,info)
-        if !testing.expect(t,test_world_copy(w,&snapshot)) {return}
+        if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(w),&stage)) {return}
         w.time.resimulating=true
         played_tick(w,&f.app)
         w.time.resimulating=false

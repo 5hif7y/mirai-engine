@@ -263,7 +263,7 @@ api_scenario_play :: proc(s:^Session,call:^api.Call,file:string,
         report.ran,report.failure,report.tick=api_scenario_steps(
             s,call,&sc,params.rollback?&check:nil,params,&report)
         report.rollback_ticks=check.checked
-        if check.snapshot!=nil {host.rollback_check_destroy(s.app,&check)}
+        host.rollback_check_destroy(s.app,&check)
     }
     report.passed=report.failure==""
     return

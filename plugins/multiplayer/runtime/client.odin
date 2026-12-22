@@ -35,12 +35,10 @@ import wire "mirai:net"
 // stays as an error of its drawing that fades (wire.Smoothing), like the one a
 // correction leaves.
 //
-// Prediction keeps, per tick, a copy of the whole world as the tick found it,
-// the input of the tick and the pose each predicted replica had after it. A
-// state of the server is compared with what was predicted for its tick: when
-// it differs, the world goes back to the copy of the next tick, takes the
-// states of the server at their ticks and the fixed loop runs again up to the
-// present; when it cannot go back, the replica takes the state in the present.
+// The prediction ring keeps tick entry state, input and the resulting pose
+// of each predicted replica. A mismatch with the server restores the next
+// tick's entry state and replays the fixed loop with each correction applied
+// at its tick. Outside history, the replica takes the state in the present.
 
 @(private) INTERPOLATION_DEPTH :: 32
 @(private) REPLICA_EXTRAPOLATION :: 0.1 // seconds an interpolated replica goes on with its last velocity when its states run out
@@ -121,20 +119,17 @@ Replica :: struct {
     shown_set:bool,
     retyped_set:bool,  // the server gave it another type (the fragments it replicates) after the tick retyped
     retyped:u32,
-    type_before:wire.Type_Id, // the one it had until then: what a copy of the world older than that has of it
+    type_before:wire.Type_Id, // the one it had until then: the type in older prediction slots
     spawned_set:bool,  // its entity is one this client made in tick spawned, ahead of the server (Predicted_Spawn)
     spawned:u32,
     complete:u32,      // server tick of the newest state that was the whole of the server's: a creation, or the update after a message about it
 }
 
-// The world as a tick found it, with what else the tick started from.
+// Inputs outside the prediction snapshot, by the same ring index.
 @(private)
 Frame :: struct {
-    world:rawptr,
-    marks:[]core.Copy_Mark, // what each table and storage of the World was when it was last copied here
     tick:u32,
     valid:bool,
-    whole:bool,        // the world was replaced since: the next copy is whole
     interpolation:f64, // server tick the interpolated replicas were placed at
     shown:[]Shown,     // by object index: how each interpolated replica started the tick
     input:core.Input,
@@ -170,6 +165,7 @@ Client :: struct {
     words_per:int,
     interpolation:wire.Interpolation,
     history:int,        // slots of the rings that follow: the server's ticks of history plus one (history_make)
+    predictions:core.Prediction_History,
     frames:[]Frame,     // by tick modulo history
     records:[]Record,   // one row of predicted_capacity per tick of the history
     record_words:[]u32,
@@ -263,12 +259,8 @@ history_make :: proc(s:^Net_Session,w:core.World_Ref,c:^Client,ticks:int) -> (ok
     error:runtime.Allocator_Error
     defer if !ok {history_free(s,c)}
     if c.frames,error=make([]Frame,slots,allocator);error!=nil {return false}
+    if !core.prediction_init(&c.predictions,w.info,slots,allocator) {return false}
     for &frame in c.frames {
-        data,alloc_error:=mem.alloc(max(w.info.sizes[.World],1),max(w.info.aligns[.World],1),allocator)
-        if alloc_error!=nil || data==nil {return false}
-        frame.world=data
-        if !core.world_init(w.info,.World,data,allocator) {return false}
-        if frame.marks,error=make([]core.Copy_Mark,core.copy_marks_count(w.info),allocator);error!=nil {return false}
         if frame.shown,error=make([]Shown,d.max_objects,allocator);error!=nil {return false}
     }
     if c.records,error=make([]Record,slots*d.predicted_capacity,allocator);error!=nil {return false}
@@ -287,18 +279,18 @@ history_make :: proc(s:^Net_Session,w:core.World_Ref,c:^Client,ticks:int) -> (ok
 @(private)
 history_free :: proc(s:^Net_Session,c:^Client) {
     allocator:=s.allocator
-    for &frame in c.frames {
-        if frame.world!=nil {
-            core.world_destroy(s.info,.World,frame.world)
-            mem.free(frame.world,allocator)
-        }
-        delete(frame.marks,allocator)
-        delete(frame.shown,allocator)
-    }
+    core.prediction_destroy(&c.predictions)
+    for &frame in c.frames {delete(frame.shown,allocator)}
     delete(c.frames,allocator)
     delete(c.records,allocator);delete(c.record_ticks,allocator);delete(c.taken,allocator)
     delete(c.record_words,allocator);delete(c.authoritative,allocator);delete(c.authoritative_words,allocator)
     delete(c.sync_hashes,allocator);delete(c.sync_fed,allocator)
+    history_detach(c)
+}
+
+@(private)
+history_detach :: proc(c:^Client) {
+    c.predictions={}
     c.frames,c.records,c.record_ticks,c.record_words,c.authoritative,c.authoritative_words,c.sync_hashes,c.sync_fed,c.taken=nil,nil,nil,nil,nil,nil,nil,nil,nil
     c.history=0
 }
@@ -311,6 +303,7 @@ history_follow :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     ticks:=wire.host_history(&s.host)
     if ticks+1==c.history {return true}
     old:=c^
+    history_detach(c)
     if !history_make(s,w,c,ticks) {
         c^=old
         return false
@@ -897,7 +890,7 @@ replica_unlink :: proc(w:core.World_Ref,e:core.Entity) {
     core.remove(core.world_table_of(w,render.Draw_Offset),e)
 }
 
-// Forgets every copy of the world: there is nothing to go back to until new ticks run.
+// Corrections must wait for fresh ticks.
 @(private)
 history_reset :: proc(s:^Net_Session) {
     c:=&s.client
@@ -943,7 +936,7 @@ client_clock :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
     }
 }
 
-// What tick head does: the copy of the world as the tick found it, then the
+// Save prediction state before placing interpolated replicas. The
 // interpolated replicas go where the buffer has them at a server tick, so
 // what the client simulates meets them there.
 @(private)
@@ -951,7 +944,8 @@ client_head :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,tick:u32,resim
     c:=&s.client
     c.fed=0
     input:=core.world_storage_of(w,core.Input)
-    frame:=&c.frames[int(tick)%len(c.frames)]
+    slot:=int(tick)%len(c.frames)
+    frame:=&c.frames[slot]
     if !resimulating {
         scene.spawns_history(w,c.history)
         if c.any && tick!=c.newest+1 {history_reset(s)}
@@ -959,14 +953,14 @@ client_head :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,tick:u32,resim
         frame.interpolation=wire.clock_interpolation_tick(&s.host,tick)
         for &r,index in c.replicas[:c.replica_high] {frame.shown[index]={r.object,r.mode==.Interpolated?r.delay:-1,r.shown,r.shown_set}}
         frame.valid=false
-        if frame_copy(w,frame) {
+        if core.prediction_save(&c.predictions,slot,w) {
             frame.tick,frame.valid=tick,true
             if input!=nil {frame.input=input^}
             frame.content=host.content_generation(app)
         } else {snapshot_problem(s,tick)}
         s.stats.snapshot_seconds+=time.duration_seconds(time.tick_since(started))
     } else if frame.tick==tick && !c.sync_testing {
-        if !frame_copy(w,frame) {frame.valid=false;snapshot_problem(s,tick)}
+        if !core.prediction_save(&c.predictions,slot,w) {frame.valid=false;snapshot_problem(s,tick)}
     }
     client_place(s,w,frame.interpolation,frame.shown,resimulating)
     client_inputs(s,w,tick)
@@ -994,20 +988,9 @@ feed_state :: proc(c:^Client,object:Object,pose:Pose,motion:Motion_State) {
     feed(c,motion.linear);feed(c,motion.angular)
 }
 
-// The world into a slot of the history, copying again only what changed
-// since the slot was last written.
-@(private)
-frame_copy :: proc(w:core.World_Ref,frame:^Frame) -> bool {
-    // Marks of no copy: every table again.
-    if frame.whole {mem.zero_slice(frame.marks)}
-    if !core.world_copy_changed(w.info,frame.world,w.data,frame.marks) {return false}
-    frame.whole=false
-    return true
-}
-
 @(private)
 snapshot_problem :: proc(s:^Net_Session,tick:u32) {
-    core.report(s.problems,core.NONE,"net.snapshot","the copy of the world at tick %d was not made (out of memory), so a correction of the server cannot go back to it; free memory, or lower Net_Settings.replication.history_seconds",tick)
+    core.report(s.problems,core.NONE,"net.snapshot","the prediction snapshot at tick %d was not made (out of memory), so a correction of the server cannot go back to it; free memory, or lower Net_Settings.replication.history_seconds",tick)
 }
 
 // The interpolated replicas go where the buffer has them at a server tick,
@@ -1516,7 +1499,7 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
 }
 
 // The ticks libraries asked to go back to: the earliest the client simulated
-// runs again from the copy of the world as it found it, when the history,
+// runs again from its prediction slot when history,
 // this frame and the budget allow it.
 @(private)
 client_rewinds :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,ticks:[]u32) {
@@ -1548,8 +1531,7 @@ client_rewind :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32) 
 
 // The world goes back to the start of the tick after target, takes what the
 // server said of it and of the ticks after it, and the fixed loop runs again
-// up to the present: its clock comes with the copy and the ticks advance it
-// to where it was, and the frame (core.Frame_Time) is not part of the copy.
+// up to the present. Its clock rewinds with prediction. Frame_Time stays live.
 // False when a tick from there on is out of the history.
 @(private)
 client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32) -> bool {
@@ -1574,16 +1556,11 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
     }
     present_input:core.Input
     if input!=nil {present_input=input^}
-    restored:=&c.frames[int(start)%len(c.frames)]
-    if !host.app_world_replace(app,w.data,restored.world,restored.whole?nil:restored.marks) {
+    if !host.app_prediction_restore(app,w.data,&c.predictions,int(start)%c.history) {
         for &x in c.replicas[:c.replica_high] {x.corrected=false}
-        core.report(s.problems,core.NONE,"net.rollback","a correction of the server could not go back to tick %d: out of memory for the copy of the world, so the prediction keeps its error; free memory",start)
+        core.report(s.problems,core.NONE,"net.rollback","a correction of the server could not go back to tick %d: out of memory restoring predicted state, so the prediction keeps its error; free memory",start)
         return false
     }
-    for &frame in c.frames {
-        if &frame!=restored {core.copy_marks_follow(w,restored.marks,frame.marks)}
-    }
-    core.copy_marks_follow(w,restored.marks,restored.marks)
     clock.resimulating=true
     replicas_relink(s,w,app.assets,start)
     driven_list(c)
@@ -1632,7 +1609,7 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
 
 // With Net_Settings.sync_test, at the start of a frame, before anything of
 // the network comes in: each of the last sync_test ticks runs again from the
-// copy of the world it started from, with its input and without the states of
+// prediction slot it started from, with its input and without the states of
 // the server, and what it leaves is compared with what it left the last time
 // it ran (the first time, or a correction): by a hash of each table and of the
 // simulation, and row by row after the last tick, which names the entity. A
@@ -1660,7 +1637,7 @@ client_sync_test :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
     c.sync_testing=true
     for tick:=first;i32(last-tick)>=0;tick+=1 {
         frame:=&c.frames[int(tick)%len(c.frames)]
-        if !host.app_world_replace(app,w.data,frame.world) {break}
+        if !host.app_prediction_restore(app,w.data,&c.predictions,int(tick)%c.history) {break}
         clock.resimulating=true
         if input!=nil {input^=frame.input}
         host.app_tick_replay(app,w.data,frame.content)

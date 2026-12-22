@@ -10,10 +10,10 @@ import "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
 
-// What the history of a client costs on a world the size of the demo: 117
+// What the history of a client costs on a world the size of the demo: 139
 // tables, 2.000 entities with some twenty thousand rows, 300 bodies of which
 // 50 move, a level mesh of 20.000 triangles and 32 hulls. Every tick the
-// world is copied to its slot of a ring of 32; every half second a
+// history saves one of 32 slots. Every half second a
 // correction goes back 15 ticks and runs them again, copying each.
 
 @(private) NET_HISTORY_BENCH :: #config(NET_HISTORY_BENCH,false)
@@ -30,55 +30,104 @@ History_Bench_Table :: core.Table(History_Bench_Row)
 // HISTORY_BENCH_EXTRA tables of one row: a world holds each table as a field with its own name.
 @(private)
 History_Bench_Extra :: struct {
-    r00:History_Bench_Table `mirai:"name=History_Bench_Row_00"`,r01:History_Bench_Table `mirai:"name=History_Bench_Row_01"`,
-    r02:History_Bench_Table `mirai:"name=History_Bench_Row_02"`,r03:History_Bench_Table `mirai:"name=History_Bench_Row_03"`,
-    r04:History_Bench_Table `mirai:"name=History_Bench_Row_04"`,r05:History_Bench_Table `mirai:"name=History_Bench_Row_05"`,
-    r06:History_Bench_Table `mirai:"name=History_Bench_Row_06"`,r07:History_Bench_Table `mirai:"name=History_Bench_Row_07"`,
-    r08:History_Bench_Table `mirai:"name=History_Bench_Row_08"`,r09:History_Bench_Table `mirai:"name=History_Bench_Row_09"`,
-    r10:History_Bench_Table `mirai:"name=History_Bench_Row_10"`,r11:History_Bench_Table `mirai:"name=History_Bench_Row_11"`,
-    r12:History_Bench_Table `mirai:"name=History_Bench_Row_12"`,r13:History_Bench_Table `mirai:"name=History_Bench_Row_13"`,
-    r14:History_Bench_Table `mirai:"name=History_Bench_Row_14"`,r15:History_Bench_Table `mirai:"name=History_Bench_Row_15"`,
-    r16:History_Bench_Table `mirai:"name=History_Bench_Row_16"`,r17:History_Bench_Table `mirai:"name=History_Bench_Row_17"`,
-    r18:History_Bench_Table `mirai:"name=History_Bench_Row_18"`,r19:History_Bench_Table `mirai:"name=History_Bench_Row_19"`,
-    r20:History_Bench_Table `mirai:"name=History_Bench_Row_20"`,r21:History_Bench_Table `mirai:"name=History_Bench_Row_21"`,
-    r22:History_Bench_Table `mirai:"name=History_Bench_Row_22"`,r23:History_Bench_Table `mirai:"name=History_Bench_Row_23"`,
-    r24:History_Bench_Table `mirai:"name=History_Bench_Row_24"`,r25:History_Bench_Table `mirai:"name=History_Bench_Row_25"`,
-    r26:History_Bench_Table `mirai:"name=History_Bench_Row_26"`,r27:History_Bench_Table `mirai:"name=History_Bench_Row_27"`,
-    r28:History_Bench_Table `mirai:"name=History_Bench_Row_28"`,r29:History_Bench_Table `mirai:"name=History_Bench_Row_29"`,
-    r30:History_Bench_Table `mirai:"name=History_Bench_Row_30"`,r31:History_Bench_Table `mirai:"name=History_Bench_Row_31"`,
-    r32:History_Bench_Table `mirai:"name=History_Bench_Row_32"`,r33:History_Bench_Table `mirai:"name=History_Bench_Row_33"`,
-    r34:History_Bench_Table `mirai:"name=History_Bench_Row_34"`,r35:History_Bench_Table `mirai:"name=History_Bench_Row_35"`,
-    r36:History_Bench_Table `mirai:"name=History_Bench_Row_36"`,r37:History_Bench_Table `mirai:"name=History_Bench_Row_37"`,
-    r38:History_Bench_Table `mirai:"name=History_Bench_Row_38"`,r39:History_Bench_Table `mirai:"name=History_Bench_Row_39"`,
-    r40:History_Bench_Table `mirai:"name=History_Bench_Row_40"`,r41:History_Bench_Table `mirai:"name=History_Bench_Row_41"`,
-    r42:History_Bench_Table `mirai:"name=History_Bench_Row_42"`,r43:History_Bench_Table `mirai:"name=History_Bench_Row_43"`,
-    r44:History_Bench_Table `mirai:"name=History_Bench_Row_44"`,r45:History_Bench_Table `mirai:"name=History_Bench_Row_45"`,
-    r46:History_Bench_Table `mirai:"name=History_Bench_Row_46"`,r47:History_Bench_Table `mirai:"name=History_Bench_Row_47"`,
-    r48:History_Bench_Table `mirai:"name=History_Bench_Row_48"`,r49:History_Bench_Table `mirai:"name=History_Bench_Row_49"`,
-    r50:History_Bench_Table `mirai:"name=History_Bench_Row_50"`,r51:History_Bench_Table `mirai:"name=History_Bench_Row_51"`,
-    r52:History_Bench_Table `mirai:"name=History_Bench_Row_52"`,r53:History_Bench_Table `mirai:"name=History_Bench_Row_53"`,
-    r54:History_Bench_Table `mirai:"name=History_Bench_Row_54"`,r55:History_Bench_Table `mirai:"name=History_Bench_Row_55"`,
-    r56:History_Bench_Table `mirai:"name=History_Bench_Row_56"`,r57:History_Bench_Table `mirai:"name=History_Bench_Row_57"`,
-    r58:History_Bench_Table `mirai:"name=History_Bench_Row_58"`,r59:History_Bench_Table `mirai:"name=History_Bench_Row_59"`,
-    r60:History_Bench_Table `mirai:"name=History_Bench_Row_60"`,r61:History_Bench_Table `mirai:"name=History_Bench_Row_61"`,
-    r62:History_Bench_Table `mirai:"name=History_Bench_Row_62"`,r63:History_Bench_Table `mirai:"name=History_Bench_Row_63"`,
-    r64:History_Bench_Table `mirai:"name=History_Bench_Row_64"`,r65:History_Bench_Table `mirai:"name=History_Bench_Row_65"`,
-    r66:History_Bench_Table `mirai:"name=History_Bench_Row_66"`,r67:History_Bench_Table `mirai:"name=History_Bench_Row_67"`,
-    r68:History_Bench_Table `mirai:"name=History_Bench_Row_68"`,r69:History_Bench_Table `mirai:"name=History_Bench_Row_69"`,
-    r70:History_Bench_Table `mirai:"name=History_Bench_Row_70"`,r71:History_Bench_Table `mirai:"name=History_Bench_Row_71"`,
-    r72:History_Bench_Table `mirai:"name=History_Bench_Row_72"`,r73:History_Bench_Table `mirai:"name=History_Bench_Row_73"`,
-    r74:History_Bench_Table `mirai:"name=History_Bench_Row_74"`,r75:History_Bench_Table `mirai:"name=History_Bench_Row_75"`,
-    r76:History_Bench_Table `mirai:"name=History_Bench_Row_76"`,r77:History_Bench_Table `mirai:"name=History_Bench_Row_77"`,
-    r78:History_Bench_Table `mirai:"name=History_Bench_Row_78"`,r79:History_Bench_Table `mirai:"name=History_Bench_Row_79"`,
-    r80:History_Bench_Table `mirai:"name=History_Bench_Row_80"`,r81:History_Bench_Table `mirai:"name=History_Bench_Row_81"`,
-    r82:History_Bench_Table `mirai:"name=History_Bench_Row_82"`,r83:History_Bench_Table `mirai:"name=History_Bench_Row_83"`,
-    r84:History_Bench_Table `mirai:"name=History_Bench_Row_84"`,r85:History_Bench_Table `mirai:"name=History_Bench_Row_85"`,
-    r86:History_Bench_Table `mirai:"name=History_Bench_Row_86"`,r87:History_Bench_Table `mirai:"name=History_Bench_Row_87"`,
-    r88:History_Bench_Table `mirai:"name=History_Bench_Row_88"`,r89:History_Bench_Table `mirai:"name=History_Bench_Row_89"`,
-    r90:History_Bench_Table `mirai:"name=History_Bench_Row_90"`,r91:History_Bench_Table `mirai:"name=History_Bench_Row_91"`,
-    r92:History_Bench_Table `mirai:"name=History_Bench_Row_92"`,r93:History_Bench_Table `mirai:"name=History_Bench_Row_93"`,
-    r94:History_Bench_Table `mirai:"name=History_Bench_Row_94"`,r95:History_Bench_Table `mirai:"name=History_Bench_Row_95"`,
-    r96:History_Bench_Table `mirai:"name=History_Bench_Row_96"`,r97:History_Bench_Table `mirai:"name=History_Bench_Row_97"`,
+    r00:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_00"`,
+    r01:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_01"`,
+    r02:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_02"`,
+    r03:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_03"`,
+    r04:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_04"`,
+    r05:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_05"`,
+    r06:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_06"`,
+    r07:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_07"`,
+    r08:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_08"`,
+    r09:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_09"`,
+    r10:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_10"`,
+    r11:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_11"`,
+    r12:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_12"`,
+    r13:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_13"`,
+    r14:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_14"`,
+    r15:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_15"`,
+    r16:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_16"`,
+    r17:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_17"`,
+    r18:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_18"`,
+    r19:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_19"`,
+    r20:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_20"`,
+    r21:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_21"`,
+    r22:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_22"`,
+    r23:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_23"`,
+    r24:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_24"`,
+    r25:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_25"`,
+    r26:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_26"`,
+    r27:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_27"`,
+    r28:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_28"`,
+    r29:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_29"`,
+    r30:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_30"`,
+    r31:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_31"`,
+    r32:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_32"`,
+    r33:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_33"`,
+    r34:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_34"`,
+    r35:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_35"`,
+    r36:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_36"`,
+    r37:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_37"`,
+    r38:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_38"`,
+    r39:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_39"`,
+    r40:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_40"`,
+    r41:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_41"`,
+    r42:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_42"`,
+    r43:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_43"`,
+    r44:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_44"`,
+    r45:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_45"`,
+    r46:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_46"`,
+    r47:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_47"`,
+    r48:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_48"`,
+    r49:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_49"`,
+    r50:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_50"`,
+    r51:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_51"`,
+    r52:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_52"`,
+    r53:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_53"`,
+    r54:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_54"`,
+    r55:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_55"`,
+    r56:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_56"`,
+    r57:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_57"`,
+    r58:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_58"`,
+    r59:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_59"`,
+    r60:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_60"`,
+    r61:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_61"`,
+    r62:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_62"`,
+    r63:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_63"`,
+    r64:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_64"`,
+    r65:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_65"`,
+    r66:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_66"`,
+    r67:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_67"`,
+    r68:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_68"`,
+    r69:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_69"`,
+    r70:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_70"`,
+    r71:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_71"`,
+    r72:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_72"`,
+    r73:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_73"`,
+    r74:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_74"`,
+    r75:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_75"`,
+    r76:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_76"`,
+    r77:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_77"`,
+    r78:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_78"`,
+    r79:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_79"`,
+    r80:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_80"`,
+    r81:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_81"`,
+    r82:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_82"`,
+    r83:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_83"`,
+    r84:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_84"`,
+    r85:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_85"`,
+    r86:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_86"`,
+    r87:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_87"`,
+    r88:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_88"`,
+    r89:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_89"`,
+    r90:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_90"`,
+    r91:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_91"`,
+    r92:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_92"`,
+    r93:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_93"`,
+    r94:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_94"`,
+    r95:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_95"`,
+    r96:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_96"`,
+    r97:core.Table(History_Bench_Row) `mirai:"name=History_Bench_Row_97"`,
 }
 
 #assert(size_of(History_Bench_Extra)==HISTORY_BENCH_EXTRA*size_of(History_Bench_Table))
@@ -205,28 +254,25 @@ cost_of_the_history_of_a_client :: proc(t:^testing.T) {
     defer core.world_destroy(&info,.World,world)
     whole:=make([]History_Bench_World,HISTORY_BENCH_SLOTS)
     defer delete(whole)
-    changed:=make([]History_Bench_World,HISTORY_BENCH_SLOTS)
-    defer delete(changed)
-    marks:=make([][]core.Copy_Mark,HISTORY_BENCH_SLOTS)
-    defer delete(marks)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,&info,HISTORY_BENCH_SLOTS)) {return}
+    defer core.prediction_destroy(&history)
     physics:=make([]phys.Physics_State,HISTORY_BENCH_SLOTS)
     defer delete(physics)
     for i in 0..<HISTORY_BENCH_SLOTS {
         history_bench_init(&whole[i],&info)
-        history_bench_init(&changed[i],&info)
-        marks[i]=make([]core.Copy_Mark,core.copy_marks_count(&info))
     }
-    defer for i in 0..<HISTORY_BENCH_SLOTS {core.world_destroy(&info,.World,&whole[i]);core.world_destroy(&info,.World,&changed[i]);delete(marks[i])}
+    defer for i in 0..<HISTORY_BENCH_SLOTS {core.world_destroy(&info,.World,&whole[i])}
     defer for &state in physics {phys.physics_state_free(&state)}
     // Each tick copies its world whole to one ring and what changed to another, in turns.
-    copies :: proc(t:^testing.T,info:^core.World_Info,world:^History_Bench_World,whole,changed:^History_Bench_World,marks:[]core.Copy_Mark,tick:int,measured:bool,full,part:^History_Bench_Cost) {
+    copies :: proc(t:^testing.T,info:^core.World_Info,world:^History_Bench_World,whole:^History_Bench_World,history:^core.Prediction_History,tick:int,measured:bool,full,part:^History_Bench_Cost) {
         for turn in 0..<2 {
             started:=time.tick_now()
             if (turn+tick)%2==0 {
                 testing.expect(t,core.world_copy(info,whole,world))
                 if measured {history_bench_add(full,started)}
             } else {
-                testing.expect(t,core.world_copy_changed(info,changed,world,marks))
+                testing.expect(t,core.prediction_save(history,tick%HISTORY_BENCH_SLOTS,core.world_ref(world,info)))
                 if measured {history_bench_add(part,started)}
             }
         }
@@ -237,19 +283,17 @@ cost_of_the_history_of_a_client :: proc(t:^testing.T) {
         if tick%30==0 && tick>HISTORY_BENCH_SLOTS {
             start:=tick-15
             from:=start%HISTORY_BENCH_SLOTS
-            if !testing.expect(t,host.app_world_replace(&app,world,&changed[from])) {return}
-            for other,k in marks {if k!=from {core.copy_marks_follow(core.world_ref(world,&info),marks[from],other)}}
-            core.copy_marks_follow(core.world_ref(world,&info),marks[from],marks[from])
+            if !testing.expect(t,host.app_prediction_restore(&app,world,&history,from)) {return}
             for again in start..<tick {
-                world.time.tick=u64(again)
+                core.world_storage_of(core.world_ref(world,&info),core.Time).tick=u64(again)
                 slot:=again%HISTORY_BENCH_SLOTS
-                copies(t,&info,world,&whole[slot],&changed[slot],marks[slot],again,again>=2*HISTORY_BENCH_SLOTS,&replay_whole,&replay_changed)
+                copies(t,&info,world,&whole[slot],&history,again,again>=2*HISTORY_BENCH_SLOTS,&replay_whole,&replay_changed)
                 net_test_physics(world,&shared,&app)
             }
         }
-        world.time.tick=u64(tick)
+        core.world_storage_of(core.world_ref(world,&info),core.Time).tick=u64(tick)
         slot:=tick%HISTORY_BENCH_SLOTS
-        copies(t,&info,world,&whole[slot],&changed[slot],marks[slot],tick,tick>=2*HISTORY_BENCH_SLOTS,&steady_whole,&steady_changed)
+        copies(t,&info,world,&whole[slot],&history,tick,tick>=2*HISTORY_BENCH_SLOTS,&steady_whole,&steady_changed)
         started:=time.tick_now()
         testing.expect(t,phys.physics_state_copy(&physics[slot],&world.state))
         if tick>=2*HISTORY_BENCH_SLOTS {history_bench_add(&physics_cost,started)}
@@ -293,15 +337,9 @@ rows_and_bytes_of_a_rollback :: proc(t:^testing.T) {
     history_bench_world(world,&shared,&app)
     defer core.world_destroy(&info,.World,world)
     ref:=core.world_ref(world,&info)
-    slots:=make([]History_Bench_World,HISTORY_BENCH_SLOTS)
-    defer delete(slots)
-    marks:=make([][]core.Copy_Mark,HISTORY_BENCH_SLOTS)
-    defer delete(marks)
-    for i in 0..<HISTORY_BENCH_SLOTS {
-        history_bench_init(&slots[i],&info)
-        marks[i]=make([]core.Copy_Mark,core.copy_marks_count(&info))
-    }
-    defer for i in 0..<HISTORY_BENCH_SLOTS {core.world_destroy(&info,.World,&slots[i]);delete(marks[i])}
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,&info,HISTORY_BENCH_SLOTS)) {return}
+    defer core.prediction_destroy(&history)
     seen:=make([]core.Seen,len(info.tables))
     defer delete(seen)
     before:=make([]u8,size_of(History_Bench_World))
@@ -314,9 +352,7 @@ rows_and_bytes_of_a_rollback :: proc(t:^testing.T) {
             for &table,k in info.tables {_=core.raw_changes(core.world_table_at(ref,&table),&seen[k])}
             revisions:=world.storage_revisions
             copy(before,mem.ptr_to_bytes(world))
-            if !testing.expect(t,host.app_world_replace(&app,world,&slots[from],marks[from])) {return}
-            for other,k in marks {if k!=from {core.copy_marks_follow(ref,marks[from],other)}}
-            core.copy_marks_follow(ref,marks[from],marks[from])
+            if !testing.expect(t,host.app_prediction_restore(&app,world,&history,from)) {return}
             corrections+=1
             for &table,k in info.tables {
                 raw:=core.world_table_at(ref,&table)
@@ -342,15 +378,15 @@ rows_and_bytes_of_a_rollback :: proc(t:^testing.T) {
                 }
             }
             for again in start..<tick {
-                world.time.tick=u64(again)
+                core.world_storage_of(core.world_ref(world,&info),core.Time).tick=u64(again)
                 slot:=again%HISTORY_BENCH_SLOTS
-                testing.expect(t,core.world_copy_changed(&info,&slots[slot],world,marks[slot]))
+                testing.expect(t,core.prediction_save(&history,slot,ref))
                 net_test_physics(world,&shared,&app)
             }
         }
-        world.time.tick=u64(tick)
+        core.world_storage_of(core.world_ref(world,&info),core.Time).tick=u64(tick)
         slot:=tick%HISTORY_BENCH_SLOTS
-        testing.expect(t,core.world_copy_changed(&info,&slots[slot],world,marks[slot]))
+        testing.expect(t,core.prediction_save(&history,slot,ref))
         net_test_physics(world,&shared,&app)
     }
     total:=0

@@ -314,16 +314,15 @@ attributes_are_readable_after_preparation_on_spawn_and_restore :: proc(t:^testin
 a_tick_run_again_gives_a_new_user_its_rows_and_its_wielder :: proc(t:^testing.T) {
     f:=fixture_make(t)
     if f==nil {return}
-    kept,stage:=new(Abilities_World),new(Abilities_World)
-    defer free(kept)
+    stage:=new(Abilities_World)
     defer free(stage)
-    if !test_world_init(t,kept) {return}
-    defer test_world_destroy(kept)
     if !test_world_init(t,stage) {return}
     defer test_world_destroy(stage)
     info:=test_world_info(&f.w)
-    marks:=make([]core.Copy_Mark,core.copy_marks_count(info),context.temp_allocator)
-    trace:=make([]u64,1+len(marks),context.temp_allocator)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+    defer core.prediction_destroy(&history)
+    trace:=make([]u64,1+core.copy_marks_count(info),context.temp_allocator)
     run :: proc(f:^Fixture) {
         ability_rows(tables_of(f),&f.checks,&f.problems,f.time)
         test_world_settle(&f.w)
@@ -336,12 +335,12 @@ a_tick_run_again_gives_a_new_user_its_rows_and_its_wielder :: proc(t:^testing.T)
     core.add(&f.users,weapon,Ability_User{})
     test_world_settle(&f.w)
     ability_wield(&f.requests,weapon,f.player)
-    if !testing.expect(t,core.world_copy_changed(info,kept,&f.w,marks)) {return}
+    if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(&f.w))) {return}
     run(f)
     held,_:=core.get(&f.wielded,weapon)
     testing.expect_value(t,held.wielder,f.player)
     straight,_:=core.world_state_hash_trace(&f.w,info,trace)
-    if ok,_:=core.world_restore(info,&f.w,kept,stage,marks);!testing.expect(t,ok) {return}
+    if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&f.w),stage)) {return}
     f.time.resimulating=true
     run(f)
     f.time.resimulating=false

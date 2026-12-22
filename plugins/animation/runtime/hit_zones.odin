@@ -18,7 +18,7 @@ Hit_Zone_Shape :: enum u8 {None,Capsule,Sphere,Box}
 
 // A zone in the axes of its bone: a capsule lies along the Y axis of the bone.
 Hit_Zone :: struct {
-    bone:[32]u8 `mirai:"text"`, // a bone of the skeleton, or a part of its body (@head)
+    bone:[32]u8 `mirai:"text,names=bone_name"`, // a bone of the skeleton, or a part of its body (@head)
     shape:Hit_Zone_Shape,
     offset:[3]f32 `mirai:"unit=m"`, // center from the bone, in its axes
     size:[3]f32 `mirai:"min=0,unit=m"`, // sphere: radius; capsule: radius and half length; box: half extents

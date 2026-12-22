@@ -21,9 +21,9 @@ SPAN_ANCESTOR_LIMIT :: 64
 @(component,description="Starts and stops this entity's Particle_Emitter on named animation spans (.Span_Begin/.Span_End) or paired point markers (start in span, stop in end_marker).")
 Particle_Animation_Span :: struct {
     source:core.Entity `mirai:"local"`,          // animated entity whose events drive this emitter; NONE uses self or nearest ancestor with anim.Animation
-    span:[SPAN_NAME_BYTES]u8 `mirai:"text"`,       // span name (.Span_Begin/.Span_End), or start marker name when end_marker is set
-    end_marker:[SPAN_NAME_BYTES]u8 `mirai:"text"`, // optional: when non-empty, .Marker matching span starts and .Marker matching end_marker stops
-    action:[SPAN_NAME_BYTES]u8 `mirai:"text"`,     // optional: restrict to one action name; empty matches any action or clip
+    span:[SPAN_NAME_BYTES]u8 `mirai:"text,names=marker"`,       // span name (.Span_Begin/.Span_End), or start marker name when end_marker is set
+    end_marker:[SPAN_NAME_BYTES]u8 `mirai:"text,names=marker"`, // optional: when non-empty, .Marker matching span starts and .Marker matching end_marker stops
+    action:[SPAN_NAME_BYTES]u8 `mirai:"text,names=action"`,     // optional: restrict to one action name; empty matches any action or clip
     restart_on_begin:bool,                         // restart emitter generation on begin instead of resuming
 }
 

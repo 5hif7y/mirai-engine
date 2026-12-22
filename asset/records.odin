@@ -67,7 +67,7 @@ Records_Column :: struct {
     has_min,has_max:bool,
     min,max:f64, // Int and Float
     unit:[RECORDS_UNIT]u8 `mirai:"text"`, // Int and Float
-    type:[RECORDS_TYPE]u8 `mirai:"text"`, // Enum: the name of its enum; Record: the record type it names; Type: the type of the code
+    type:[RECORDS_TYPE]u8 `mirai:"text"`, // Enum: the name of its enum; Record: the record type it names; Type: the type of the code; String: what it names, which the editor lists (action)
     values:[RECORDS_VALUES]u8 `mirai:"text"`, // Enum: the names of its members, separated by spaces
     asset_kind:[RECORDS_UNIT]u8 `mirai:"text"`, // Asset: the extensions it takes, separated by spaces (.tex)
     description:[RECORDS_DESCRIPTION]u8 `mirai:"text"`,

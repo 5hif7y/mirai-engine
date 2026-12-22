@@ -18,9 +18,9 @@ Cue_Anchor :: enum u8 {Entity,Bone,Socket}
 
 @(component,description="Plays a sound and a particle birth each time a clip of the nearest Animation at or above this entity crosses the marker, unless that Animation plays a .character, whose cues are the ones of its rig.")
 Marker_Cue :: struct {
-    marker:[32]u8 `mirai:"text"`,
+    marker:[32]u8 `mirai:"text,names=marker"`,
     anchor:Cue_Anchor `mirai:"optional"`,
-    at:[64]u8 `mirai:"text,optional"`, // the bone or the socket of anchor
+    at:[64]u8 `mirai:"text,optional,names=point"`, // the bone or the socket of anchor
     cue:audio.Cue,
 }
 

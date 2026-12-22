@@ -31,18 +31,18 @@ parameter_name :: proc(text:string) -> (name:Parameter_Name) {
 
 // Both bounds are inclusive. An open end ignores its bound. For angle, min over max is the arc behind.
 Chooser_Filter :: struct {
-    name:[32]u8 `mirai:"text,optional"`,
+    name:[32]u8 `mirai:"text,optional,names=parameter"`,
     min,max:f32 `mirai:"optional"`,
     min_open,max_open:bool `mirai:"optional"`,
 }
 
 Chooser_Row :: struct {
     fallback:bool `mirai:"optional"`, // only when no regular row matched
-    modes:u32 `mirai:"optional"`, // zero accepts every locomotion mode
+    modes:u32 `mirai:"optional,names=locomotion_mode"`, // zero accepts every locomotion mode
     target:Chooser_Target `mirai:"optional"`,
     library:base.Asset_Id `mirai:"optional,kind=.anim"`,
-    clip:[64]u8 `mirai:"text,optional"`,
-    space:[32]u8 `mirai:"text,optional"`, // Space: the space of the set whose clips play in phase, at the place its axes are set to
+    clip:[64]u8 `mirai:"text,optional,names=clip"`,
+    space:[32]u8 `mirai:"text,optional,names=space"`, // Space: the space of the set whose clips play in phase, at the place its axes are set to
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional"`,
     fade:f32 `mirai:"optional,min=-1,unit=s"`,

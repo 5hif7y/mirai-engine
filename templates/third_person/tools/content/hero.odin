@@ -6,11 +6,9 @@ import "mirai:cook/content"
 import lib "mirai:std/anim"
 import "mirai:std/base"
 import mm "mirai:std/math"
-import anim "plugins:animation/runtime"
-import locomotion "plugins:locomotion/runtime"
 
 // The robot ships without clips: each is a few poses written here. The hero and the guards share
-// the skeleton, the clips and the set.
+// the skeleton, the clips and robot.character, which the editor edits.
 
 Bone :: enum {Hips,Chest,Head,Shoulder_L,Elbow_L,Shoulder_R,Elbow_R,Hip_L,Knee_L,Hip_R,Knee_R}
 // The robot names its sides as seen from its front, so import it with --front negative_z.
@@ -120,38 +118,6 @@ write_hero :: proc(w:^content.Writer) {
     }
     library:=content.id(w,"anim","hero/robot.anim")
     content.check(w,"assets/hero/robot.anim",asset.animation_save("assets/hero/robot.anim",&w.types,{id=library,clips=clips}))
-
-    // The set: which clip the locomotion plays, the actions abilities name and the footsteps.
-    set:=anim.character_set_make(library)
-    // from and to: m/s of the body; to 0 has no end.
-    row :: proc(clip:string,mode:locomotion.Locomotion_Mode,from,to,speed:f32,fade:f32=0.15) -> (r:anim.Chooser_Row) {
-        r=anim.CHOOSER_ROW_DEFAULT
-        r.target,r.modes,r.speed,r.fade=.Clip,1<<u32(mode),speed,fade
-        base.text_set(r.clip[:],clip)
-        if from>0 || to>0 {
-            r.filters[0]={min=from,max=to,max_open=to==0}
-            base.text_set(r.filters[0].name[:],"speed")
-        }
-        return
-    }
-    chooser:=[]anim.Chooser_Row{
-        row("Fall",locomotion.MODE_FALLING,0,0,1),
-        row("Run",locomotion.MODE_WALKING,3.5,0,1),row("Run",locomotion.MODE_WALKING,0.4,3.5,0.6),
-        row("Idle",locomotion.MODE_WALKING,0,0.4,1,0.2),
-    }
-    names:=[]string{"Spin","Strike","Hit","Death"}
-    actions:=make([]anim.Action_Definition,len(names),context.temp_allocator)
-    for name,i in names {
-        actions[i]=anim.ACTION_DEFINITION_DEFAULT
-        actions[i].priority,actions[i].cancel=i16(i),.Allow
-        base.text_set(actions[i].name[:],name);base.text_set(actions[i].clip[:],name)
-    }
-    actions[3].wrap=.Hold
-    cue:anim.Marker_Cue
-    base.text_set(cue.marker[:],"step")
-    cue.cue.sound=asset_at(w,"sounds/step.sound")
-    set.chooser,set.actions.actions,set.cues=chooser,actions,[]anim.Marker_Cue{cue}
-    content.document_write(w,"hero/robot.character",set,anim.character_document)
 
     // A guard wears the same mesh with materials of its own.
     paint:=asset.MATERIAL_DEFAULTS

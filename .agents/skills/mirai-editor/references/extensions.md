@@ -206,6 +206,17 @@ A runtime `@(component)` appears by itself in Details, `component.list` and the 
 - `editor.Component_Provider` adds companions when a component is added and gives its first value
   from the entity, also through the API.
 
+## Names a field takes
+
+A text field tagged `names=clip` shows the names that exist instead of a box to type in.
+`editor.Names_Provider.list` returns those of a `Names_Query` in the temporary allocator, and `ok`
+false for a kind it does not know. The query has the entity and the component of the field, or no
+entity for a table of game data, whose rows take the names of the whole project. A panel that knows
+better sets `Held_Values.names`. A kind nobody lists stays a text.
+
+`animation` lists `action`, `clip`, `marker`, `span`, `bone`, `bone_name`, `socket`, `point` (a
+socket or a bone) and `locomotion_mode`. A string column of a `.records` takes one in its `type`.
+
 ## Simulation and pose confirmation
 
 - `editor.Simulation_Provider` (`physics`) moves bodies for the gizmo and settles them. Without it

@@ -247,6 +247,8 @@ Providers :: struct {
     run_count:int,
     follows:[PROVIDER_CAPACITY]Edit_Follow_Provider,
     follow_count:int,
+    names:[PROVIDER_CAPACITY]Names_Provider,
+    name_count:int,
 }
 
 // The providers of the plugins of the library in use, looked for again when it changes.
@@ -269,6 +271,7 @@ providers :: proc(s:^Session) -> ^Providers {
     p.run_count=provided_all(s,p.runs[:])
     p.click_count=provided_all(s,p.clicks[:])
     p.follow_count=provided_all(s,p.follows[:])
+    p.name_count=provided_all(s,p.names[:])
     if !s.has_project {return p}
     opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return p}

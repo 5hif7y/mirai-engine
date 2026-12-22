@@ -24,7 +24,7 @@ Column_Params :: struct {
     min:serial.Json `mirai:"optional,label=Of an int or a float: the least value; null: none"`,
     max:serial.Json `mirai:"optional,label=Of an int or a float: the most value; null: none"`,
     unit:string `mirai:"optional,label=Of an int or a float: what it counts, as s or m/s"`,
-    type:string `mirai:"optional,label=Of an enum: the name of its enum (Item_Rarity); of a record: the record type of the rows it names; of a type: a struct, enum or bit set the code of the package declares"`,
+    type:string `mirai:"optional,label=Of an enum: the name of its enum (Item_Rarity); of a record: the record type of the rows it names; of a type: a struct, enum or bit set the code of the package declares; of a string: what it names, which the editor lists (action, clip, bone, socket, marker, span)"`,
     values:[]string `mirai:"optional,label=Of an enum: the names of its values, in order; a row keeps its value by its name"`,
     asset_kind:string `mirai:"optional,label=Of an asset: the extensions it takes, separated by spaces (.tex)"`,
     description:string `mirai:"optional"`,

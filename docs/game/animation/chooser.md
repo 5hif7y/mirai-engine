@@ -29,6 +29,10 @@ to use the instance library or the character default. The `fade` is in seconds. 
 A row that changes the database searches at once. Two rows that play the same clip of the same
 source keep its clock. To restart a clip, play it as an [action](actions.md).
 
+In the editor, open the `.character` from the Content Browser: `Clip rules` lists these rows in
+their order, each plays its clip when you choose it, and its fields offer the clips, spaces and
+parameters that exist. The `previews` plugin opens it.
+
 For example, use `mirai rpc` to check a row that chooses a walking clip while carrying a box.
 The set's animation library must contain the clip. Omit `dry_run` to replace the chooser.
 

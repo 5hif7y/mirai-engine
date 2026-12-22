@@ -1,6 +1,6 @@
 # Animation and sound documents
 
-`plugins/previews/editor` opens `.anim`, `.sound` and `.sound_set` as
+`plugins/previews/editor` opens `.anim`, `.character`, `.sound` and `.sound_set` as
 [asset documents](../../mirai-editor/references/panels.md#asset-documents), gives the animation
 [thumbnails](#animation-thumbnails) and the audio mixer.
 
@@ -17,6 +17,24 @@ right.
   `Name`.
 - It shows the clip alone, without layers or gameplay constraints. Bones do not become entities.
 - Dropping a clip on an entity gives it `Animation` with that clip.
+
+## Character document
+
+A `.character` opens with its parts in the Hierarchy: clip rules, searched clips, actions with their
+sections and releases, layers, masks, spaces with their samples, cues, warp windows, search spans
+and other libraries. The chosen row plays its clip on the body and shows its fields in Details, with
+the names of the set and of its assets to choose from. `Character` holds the animation of the clips,
+the search and the stride warp, and sets up an empty one from the names of its clips.
+
+- `character_rows.odin` is the data: `PART_INFO` declares each part, and adding, removing, moving or
+  renaming a row keeps what names it. A new table of the set is an entry there.
+- The rows are a copy, written as one undo step once nothing holds them. One that lacks something is
+  kept and Details says what it needs.
+- It shows one clip at a time, without the mix of layers and masks: check that in Play or with
+  `animation.preview`.
+- The modifiers of the pose (IK, look, grounding, rigs) change only through
+  `animation.modifier.set`.
+- `editor.document` opens a row by name with `part`.
 
 ### Preview skinning
 

@@ -26,7 +26,7 @@ MOTION_WARP_HALF_LIFE :: .1 // seconds the turn and stride of the legs take to c
 // A warp window: while a clip crosses its span of this name, the root motion of the clip is
 // warped to end at the target of that name (motion_target).
 Motion_Window :: struct {
-    name:[32]u8 `mirai:"text"`,
+    name:[32]u8 `mirai:"text,names=span"`,
     translation,rotation:bool `mirai:"optional"`,
     freeze_target:bool `mirai:"optional,label=Keep the target transform from window entry"`,
     axes:[3]bool `mirai:"optional"`,

@@ -15,12 +15,12 @@ POSE_CONSTRAINTS :: 256
 @(component,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset; it can blend between them and hold on another bone through a span.")
 Bone_Attachment :: struct {
     rig:core.Entity,
-    socket:[64]u8 `mirai:"text"`,
+    socket:[64]u8 `mirai:"text,names=socket"`,
     offset:mm.Transform,
     enabled:bool,
     bone:Bone_Ref `mirai:"optional"`,
     blend:f32 `mirai:"optional,min=0,max=0.2,unit=s"`, // a change of its socket, bone or offset, and the end of follow_span, blend over it from where it was; 0 cuts
-    follow_span:[64]u8 `mirai:"text,optional"`, // while an action of the rig is inside a span of this name, it holds on follow_bone where it was when the span began (a scabbard on the hip)
+    follow_span:[64]u8 `mirai:"text,optional,names=span"`, // while an action of the rig is inside a span of this name, it holds on follow_bone where it was when the span began (a scabbard on the hip)
     follow_bone:Bone_Ref `mirai:"optional"`,
 }
 BONE_ATTACHMENT_DEFAULT :: Bone_Attachment{offset=mm.TRANSFORM_IDENTITY,enabled=true}

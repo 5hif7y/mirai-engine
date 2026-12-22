@@ -55,7 +55,7 @@ Api_Records_Column :: struct {
     min:serial.Json `mirai:"optional"`,
     max:serial.Json `mirai:"optional"`,
     unit:string `mirai:"optional"`,
-    type:string `mirai:"optional,label=Of an enum: the name of its enum; of a record: the record type of the rows it names; of a type: the type of the code"`,
+    type:string `mirai:"optional,label=Of an enum: the name of its enum; of a record: the record type of the rows it names; of a type: the type of the code; of a string: what it names"`,
     values:[]string `mirai:"optional,label=Of an enum: its values, in order"`,
     asset_kind:string `mirai:"optional,label=Of an asset: the extensions it takes"`,
     description:string `mirai:"optional"`,

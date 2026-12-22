@@ -241,6 +241,7 @@ records_text :: proc(p:^project.Project,owners:[]Records_Owner,sources:[]Records
                 if kinds:=serial.text_field(c.asset_kind[:]);kinds!="" {append(&tags,fmt.tprintf("kind=%s",kinds))}
             case .String:
                 append(&tags,"text")
+                if names:=serial.text_field(c.type[:]);names!="" {append(&tags,fmt.tprintf("names=%s",names))}
             }
             if was:=serial.text_field(c.was[:]);was!="" {append(&tags,fmt.tprintf("was=%s",was))}
             fmt.sbprintf(&body,"    %s:%s",name,type)

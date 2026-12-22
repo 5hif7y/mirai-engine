@@ -8,14 +8,14 @@ import mm "mirai:std/math"
 // A chooser row plays one as the base, its clips in one phase; a layer samples one over the base
 // (an aim offset, an additive pose).
 // smooth: seconds its place takes to follow the parameter, so that one that jumps does not jump the pose.
-Blend_Axis :: struct {name:[32]u8 `mirai:"text"`,min,max:f32,smooth:f32 `mirai:"optional,min=0,unit=s"`}
+Blend_Axis :: struct {name:[32]u8 `mirai:"text,names=parameter"`,min,max:f32,smooth:f32 `mirai:"optional,min=0,unit=s"`}
 // levels, when it has a name, is the third axis: the samples of one level make a space of x and y,
 // and a place between two levels blends both (the speeds of a set of directions). In the base, an axis called speed is the m/s each clip travels at.
 Blend_Info :: struct {name:[32]u8 `mirai:"text"`,dimension:lib.Blend_Dimension,x,y:Blend_Axis,levels:Blend_Axis `mirai:"optional"`}
 SPACE_LEVELS :: 8
 // A sample of the space of index space, in the order of their levels; animation: of its clip, empty
 // for the set's.
-Blend_Sample :: struct {space:u16,position:mm.Vec2,clip:[64]u8 `mirai:"text"`,speed:f32,animation:base.Asset_Id,level:f32 `mirai:"optional"`}
+Blend_Sample :: struct {space:u16,position:mm.Vec2,clip:[64]u8 `mirai:"text,names=clip"`,speed:f32,animation:base.Asset_Id,level:f32 `mirai:"optional"`}
 
 blend_position :: proc "contextless" (info:Blend_Info,position:mm.Vec2) -> mm.Vec2 {
     x:=(f64(position.x)-f64(info.x.min))/(f64(info.x.max)-f64(info.x.min))

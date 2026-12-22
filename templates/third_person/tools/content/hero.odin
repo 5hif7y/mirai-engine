@@ -103,6 +103,8 @@ write_hero :: proc(w:^content.Writer) {
         pose(1.2,{}),
     }
     glow:=[]lib.Keyframe{{time=0},{time=0.22,value={9000,1800,200,0}},{time=0.6,value={16000,3500,400,0}},{time=0.72},{time=1.2}}
+    // A clip that is interrupted leaves its fields as they were: what interrupts the strike puts it out.
+    dark:=[]lib.Keyframe{{time=0},{time=0.4}}
     hit:=[]Pose{
         pose(0,{}),pose(0.08,#partial{.Hips={0.25,0,0},.Chest={0.4,0,0},.Head={-0.35,0,0},.Shoulder_L={0.5,0,-0.7},.Shoulder_R={0.5,0,0.7},.Hip_L={0.4,0,0},.Knee_L={-0.5,0,0}},{0,-0.06,0.05}),pose(0.4,{}),
     }
@@ -114,7 +116,7 @@ write_hero :: proc(w:^content.Writer) {
     steps:=[]asset.Animation_Marker_Desc{{time=RUN*0.32,name="step"},{time=RUN*0.82,name="step"}}
     clips:=[]asset.Animation_Clip_Desc{
         clip_make("Idle",skeleton,idle),clip_make("Run",skeleton,run_poses(),.Linear,steps),clip_make("Fall",skeleton,fall),
-        clip_make("Spin",skeleton,spin),clip_make("Strike",skeleton,strike,glow=glow),clip_make("Hit",skeleton,hit),clip_make("Death",skeleton,death),
+        clip_make("Spin",skeleton,spin),clip_make("Strike",skeleton,strike,glow=glow),clip_make("Hit",skeleton,hit,glow=dark),clip_make("Death",skeleton,death,glow=dark),
     }
     library:=content.id(w,"anim","hero/robot.anim")
     content.check(w,"assets/hero/robot.anim",asset.animation_save("assets/hero/robot.anim",&w.types,{id=library,clips=clips}))

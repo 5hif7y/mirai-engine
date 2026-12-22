@@ -1,53 +1,27 @@
 # Automatic port opening
 
-`net/portmap*.odin` obtains a candidate external endpoint for a UDP or TCP port the application
-already has open (`Port_Protocol`: a game's or a session's UDP port, or a TCP port).
-Order: PCP, then NAT-PMP; a public local IPv4 address is returned as `Direct`. There
-is no external service, relay or document transport in this package.
+`net/portmap*.odin` asks the router (PCP, then NAT-PMP) for an external address for a UDP or TCP
+port the application already has open. A public local IPv4 address is `Direct`. It uses no external
+service.
 
 ## API and lifecycle
 
-`Port_Mapping` stays at the address where it started until `mapping_close`.
+`mapping_start` runs a thread, `mapping_poll` copies the status without waiting, `mapping_stop` asks
+to close, and `mapping_close` waits for it. `Port_Mapping` cannot move meanwhile, and the
+application keeps its socket.
 
-1. `mapping_start` starts a thread; the application keeps its socket for as long as the mapping
-   lasts. Optional `gateway` sets the router (tests use a local server). Otherwise the IPv4
-   gateway is discovered with one implementation per system,
-   and a UDP socket connected to it gives the local address of the route, without sending traffic
-   to an Internet service.
-2. `mapping_poll` copies `Port_Mapping_Status` under a mutex, without waiting for the network or
-   allocating.
-3. `mapping_stop` requests closing without waiting; the thread releases the mapping and publishes
-   `Closed`.
-4. `mapping_close` requests closing, waits for the thread and destroys its resources. Network work
-   checks for cancellation often.
-
-`Mapped` means **candidate endpoint**: the router granted a mapping, or the interface had a public
-address. It does not prove that a guest can reach it: the application confirms the connection only
-with its handshake and treats denials and timeouts as such. `lease_seconds` is the granted
-duration, not a countdown. If the router returns another port or changes the endpoint when
-renewing, it shows up in the next read.
+**`Mapped` is a candidate, not a proof** that a guest can arrive: only the handshake confirms it.
+The address can change on a renewal, so read it again.
 
 ## Protocols
 
-- **PCP**: MAP v2 of UDP (protocol 17) or TCP (6) with a system nonce and IPv4 addresses mapped
-  to IPv6. Only gateway responses that match version, opcode, nonce, protocol and internal port
-  are accepted, with a positive lifetime and a non-null external port.
-- **NAT-PMP**: public address and a UDP (opcode 1) or TCP (opcode 2) mapping; both responses
-  must come from the gateway and declare success, and the external port may differ from the
-  requested one. If the address is lost, the worker sends a deletion and reports `Unavailable`.
-- Both protocols use bounded datagram buffers, renew halfway through a positive lease and retry
-  before expiry. Expiry makes the candidate `Unavailable`. A zero lifetime requests release.
+Only answers of the gateway that match the request are accepted. The router may grant another port.
+Half of the lease later it is renewed; expired, the candidate is `Unavailable`.
 
 ## Scope and limits
 
-- Discovery and mapping are IPv4: the PCP codec reads an IPv6 external address, but does not
-  discover an IPv6 gateway or its scopes.
-- Private, loopback, link-local, multicast, CGNAT-shared and the usual reserved blocks are not
-  announced as public.
-- It does not traverse a second NAT or a CGNAT without router support, does not change the local
-  firewall and neither identifies nor authenticates users: that belongs to the application and to
-  `net.Host`.
-- Loss of the datagram that releases a PCP or NAT-PMP mapping is covered by retries and by lease
-  expiry. Immediate removal is not guaranteed.
-- Local UDP gateway tests (`mirai test net portmap_test.odin`) do not prove a specific home router
-  or firewall allows inbound traffic: that requires a real handshake across those networks.
+- Only IPv4. It does not cross a second NAT or a CGNAT without support of the router, nor touch the
+  local firewall, nor authenticate anyone.
+- Private, loopback, CGNAT and reserved addresses are never announced as public.
+- Removing the mapping at close is not guaranteed; its lease ends it.
+- The tests use a local gateway: they do not prove that a real router lets traffic in.

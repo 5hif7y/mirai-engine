@@ -9,21 +9,12 @@ import "mirai:render/abi"
 // The values of ColorGrade by its parameters, in the order of its source.
 @(private="file")
 Grade :: struct {
-    tint:[3]f32,
-    saturation,contrast,gamma:[3]f32,
-    shadows_saturation,shadows_contrast,shadows_gamma:[3]f32,
-    shadows_end:f32,
-    midtones_saturation,midtones_contrast,midtones_gamma:[3]f32,
-    highlights_saturation,highlights_contrast,highlights_gamma:[3]f32,
-    highlights_start,highlights_end:f32,
+    tint,offset,contrast:[3]f32,
+    saturation:f32,
 }
 
 @(private="file")
-GRADE_DEFAULT :: Grade{
-    tint=1,saturation=1,contrast=1,gamma=1,shadows_saturation=1,shadows_contrast=1,shadows_gamma=1,shadows_end=0.09,
-    midtones_saturation=1,midtones_contrast=1,midtones_gamma=1,highlights_saturation=1,highlights_contrast=1,highlights_gamma=1,
-    highlights_start=0.5,highlights_end=1,
-}
+GRADE_DEFAULT :: Grade{tint=1,contrast=1,saturation=1}
 
 // The effect of the built-in ColorGrade with the values of g, each at the
 // offset of its parameter.
@@ -33,17 +24,10 @@ grade_desc :: proc(r:^Renderer,g:Grade) -> (desc:Postprocess_Desc) {
     if program==nil {return}
     desc.program,desc.enabled=program.id,true
     words:=(^[64]f32)(&desc.params)
-    words[int(program_parameter(program,"strength").offset)/4]=1
     g:=g
-    values:=[?]struct{name:string,value:[]f32}{
-        {"tint",g.tint[:]},{"saturation",g.saturation[:]},{"contrast",g.contrast[:]},{"gamma",g.gamma[:]},
-        {"shadows_saturation",g.shadows_saturation[:]},{"shadows_contrast",g.shadows_contrast[:]},{"shadows_gamma",g.shadows_gamma[:]},
-        {"shadows_end",([^]f32)(&g.shadows_end)[:1]},
-        {"midtones_saturation",g.midtones_saturation[:]},{"midtones_contrast",g.midtones_contrast[:]},{"midtones_gamma",g.midtones_gamma[:]},
-        {"highlights_saturation",g.highlights_saturation[:]},{"highlights_contrast",g.highlights_contrast[:]},{"highlights_gamma",g.highlights_gamma[:]},
-        {"highlights_start",([^]f32)(&g.highlights_start)[:1]},{"highlights_end",([^]f32)(&g.highlights_end)[:1]},
-    }
-    for v in values {
+    for v in ([]struct{name:string,value:[]f32}{
+        {"tint",g.tint[:]},{"offset",g.offset[:]},{"contrast",g.contrast[:]},{"saturation",([^]f32)(&g.saturation)[:1]},
+    }) {
         parameter:=program_parameter(program,v.name)
         if parameter==nil || int(parameter.components)!=len(v.value) {return {}}
         for x,i in v.value {words[int(parameter.offset)/4+i]=x}
@@ -54,22 +38,11 @@ grade_desc :: proc(r:^Renderer,g:Grade) -> (desc:Postprocess_Desc) {
 // What ColorGrade gives c: the grade of the exposed image, with
 // the luminance of the working space.
 @(private="file")
-grade_reference :: proc(c:[3]f32,g:Grade) -> [3]f32 {
-    color:=c*g.tint
-    luma:=0.2126*color.r+0.7152*color.g+0.0722*color.b
-    corrected :: proc(color:[3]f32,luma:f32,saturation,contrast,gamma:[3]f32) -> (out:[3]f32) {
-        for i in 0..<3 {
-            v:=max(luma+(color[i]-luma)*saturation[i],1e-8)
-            out[i]=math.pow(math.pow(v/0.18,contrast[i])*0.18,1/gamma[i])
-        }
-        return
-    }
-    smooth :: proc(a,b,x:f32) -> f32 {t:=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)}
-    shadows:=1-smooth(0,g.shadows_end,luma)
-    highlights:=smooth(g.highlights_start,g.highlights_end,luma)
-    return corrected(color,luma,g.saturation*g.shadows_saturation,g.contrast*g.shadows_contrast,g.gamma*g.shadows_gamma)*shadows+
-        corrected(color,luma,g.saturation*g.midtones_saturation,g.contrast*g.midtones_contrast,g.gamma*g.midtones_gamma)*(1-shadows-highlights)+
-        corrected(color,luma,g.saturation*g.highlights_saturation,g.contrast*g.highlights_contrast,g.gamma*g.highlights_gamma)*highlights
+grade_reference :: proc(c:[3]f32,g:Grade) -> (out:[3]f32) {
+    for i in 0..<3 {out[i]=math.pow(max(c[i]*g.tint[i]+g.offset[i],1e-8)/0.18,g.contrast[i])*0.18}
+    luma:=0.2126*out.r+0.7152*out.g+0.0722*out.b
+    for &v in out {v=max(luma+(v-luma)*g.saturation,0)}
+    return
 }
 
 @(test)
@@ -128,13 +101,6 @@ postprocess_gpu_order_stage_filter_and_hdr_ldr_precision :: proc(t:^testing.T) {
     testing.expect(t,golden_read_texture(d,target,mem.slice_data_cast([]u8,pixels[:])))
     expected={.3,.6,.9}
     for axis in 0..<3 {testing.expectf(t,abs(f32(pixels[0][axis])-expected[axis])<.003,"Faded axis%d got%v expected%v",axis,f32(pixels[0][axis]),expected[axis])}
-    // Gamma raises each channel to 1/gamma after the contrast: 0.5 squares it.
-    squared:=GRADE_DEFAULT;squared.gamma=.5
-    renderer_set_postprocesses(r,{count=1,entries={0=grade_desc(r,squared)}})
-    target=execute(t,r,r.targets.display,false)
-    testing.expect(t,golden_read_texture(d,target,mem.slice_data_cast([]u8,pixels[:])))
-    expected={.04,.16,.36}
-    for axis in 0..<3 {testing.expectf(t,abs(f32(pixels[0][axis])-expected[axis])<.003,"Gamma axis%d got%v expected%v",axis,f32(pixels[0][axis]),expected[axis])}
     gone:=a;gone.fade=1
     renderer_set_postprocesses(r,{count=1,entries={0=gone}})
     faded:=Pass{r=r}
@@ -154,12 +120,11 @@ postprocess_gpu_order_stage_filter_and_hdr_ldr_precision :: proc(t:^testing.T) {
     testing.expect_value(t,rhi.device_validation_errors(d),0)
 }
 
-// ColorGrade grades the exposed image: each channel
-// pulled from the luminance by its saturation and raised to its contrast
-// around middle gray, for the whole image times its shadows, midtones and
-// highlights by luminance; its defaults leave the image as it is.
+// ColorGrade grades the exposed image: each channel times its tint, moved by
+// its offset and raised to its contrast around middle gray, and then pulled
+// from the luminance by the saturation; its defaults leave the image as it is.
 @(test)
-the_color_grade_saturates_around_luminance_and_contrasts_around_middle_gray :: proc(t:^testing.T) {
+the_color_grade_tints_offsets_contrasts_and_saturates_in_that_order :: proc(t:^testing.T) {
     settings:=DEFAULT_SETTINGS;settings.gi_enabled=false;settings.taa=false;settings.trace_mode=.Software
     f:Fixture
     if !fixture_init(t,&f,8,8,settings,hardware_rt=false) {return}
@@ -173,13 +138,11 @@ the_color_grade_saturates_around_luminance_and_contrasts_around_middle_gray :: p
     for i in 0..<len(hdr) {c:=colors[i%8];hdr[i]={f16(c.r),f16(c.g),f16(c.b),1}}
     made:=rhi.immediate_begin(d);testing.expect(t,view_exposure_buffers(r,made,&r.main));testing.expect(t,rhi.immediate_end(d,made))
     one:=[1]Gpu_Exposure{{exposure=1,source=abi.EXPOSURE_METERED}};testing.expect(t,rhi.buffer_upload_slice(d,r.main.exposure,0,one[:]))
-    gray,vivid,zones:=GRADE_DEFAULT,GRADE_DEFAULT,GRADE_DEFAULT
+    gray,vivid,split:=GRADE_DEFAULT,GRADE_DEFAULT,GRADE_DEFAULT
     gray.saturation=0
-    vivid.saturation,vivid.contrast={2,1.5,1},{1.5,1,.5}
-    zones.contrast=1.25
-    zones.shadows_saturation,zones.midtones_contrast,zones.highlights_saturation,zones.highlights_contrast={0,0,0},{.8,.8,.8},{.5,.5,.5},{2,2,2}
-    zones.shadows_end,zones.highlights_start,zones.highlights_end=.06,.3,1.2
-    cases:=[?]struct{name:string,grade:Grade}{{"defaults",GRADE_DEFAULT},{"gray",gray},{"vivid",vivid},{"zones",zones}}
+    vivid.saturation,vivid.contrast=1.5,{1.5,1,.5}
+    split.tint,split.offset,split.contrast,split.saturation={1.1,1,.9},{-.03,0,.02},1.2,1.25
+    cases:=[?]struct{name:string,grade:Grade}{{"defaults",GRADE_DEFAULT},{"gray",gray},{"vivid",vivid},{"split",split}}
     for c in cases {
         testing.expect(t,rhi.texture_upload(d,r.targets.display,mem.slice_data_cast([]u8,hdr[:]),8*8))
         renderer_set_postprocesses(r,{count=1,entries={0=grade_desc(r,c.grade)}})

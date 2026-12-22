@@ -35,12 +35,12 @@ mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many
 - An import reads the source where it is and writes native files into `assets/` (`--folder`,
   else the source's folder there) and its material programs into `shaders/`. Importing again
   writes over them, keeping ids and your edits to materials, skeletons and clips; meshes,
-  textures, sounds and fonts are made again whole (edit their source). A renamed part is a new
-  asset. An import-only plugin (`unreal`) is needed only while importing.
+  textures, sounds and fonts are made again whole. A renamed part is a new asset. An import-only
+  plugin (`unreal`) is needed only while importing.
 - A mesh keeps only the colliders its source brings; placed, it collides only with them. An `Auto`
   `Collider` without them is its triangles when still, convex pieces of them when it moves.
-- A model without a skeleton that must animate: `--rig` with the template that fits it. Clips of
-  another file onto a skeleton the project has: `--skeleton <id>` ([animation](animation.md)).
+- A model faces -Z: `--front z` turns one that faces +Z, `negative_z` leaves it as read. `--rig`
+  gives a skeleton; `--skeleton <id>` puts clips on one there is ([animation](animation.md)).
 - With an editor session: `asset.import` (MCP `asset_import`) answers when it ends, with what it
   wrote; a CLI import is picked up by the editor at its next call. `asset.list` shows what exists.
 

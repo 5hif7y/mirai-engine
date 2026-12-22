@@ -234,7 +234,7 @@ curves_pass_through_their_points :: proc(t:^testing.T) {
 // and fits what holds them, whatever the points are.
 @(test)
 a_sampled_path_goes_through_its_points_and_fits :: proc(t:^testing.T) {
-    points:=[]Path_Point{{{0,0,0},2,1,1},{{0,0,-10},4,1,3},{{10,-1,-10},4,3,1}}
+    points:=[]Path_Point{{{0,0,0},2,1,1,0},{{0,0,-10},4,1,3,0},{{10,-1,-10},4,3,1,0}}
     out:[64]Path_Point
     count:=path_sample(points,1,out[:])
     testing.expect(t,count>=21 && count<=23,"about a piece apart")
@@ -257,7 +257,7 @@ a_sampled_path_goes_through_its_points_and_fits :: proc(t:^testing.T) {
     nan:=math.nan_f32()
     for c in ([]struct{points:[]Path_Point,piece:f32,room:int}{
         {points[:1],1,64},{points,0,64},{points,nan,64},{points,1,3},
-        {{{{nan,0,0},1,1,0},{{0,0,1},1,1,0}},1,64},{{{{0,0,0},1,1,0},{{1e38,0,0},1,1,0}},1,64},{{{{0,0,0},1,1,0},{{0,0,0},1,1,0}},1,64},
+        {{{{nan,0,0},1,1,0,0},{{0,0,1},1,1,0,0}},1,64},{{{{0,0,0},1,1,0,0},{{1e38,0,0},1,1,0,0}},1,64},{{{{0,0,0},1,1,0,0},{{0,0,0},1,1,0,0}},1,64},
     }) {
         written:=path_sample(c.points,c.piece,out[:c.room])
         testing.expect(t,written==0 || written>=len(c.points) && written<=c.room)

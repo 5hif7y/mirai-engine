@@ -2,8 +2,8 @@
 
 ## HUD
 
-The template counts hits in digits and lights a cell for each of the first ten. For health,
-add `health, most:f32` to `Status`. Save this [document](writing-ui.md) as `hud/hud.ui`.
+[Health](../character/abilities.md) is an attribute of the screen's entity, and the template already
+counts hits in digits and cells. Save this [document](writing-ui.md) as `hud/hud.ui`.
 
 ```json
 {"use":["menu/theme.ui"],"nodes":[
@@ -13,21 +13,21 @@ add `health, most:f32` to `Status`. Save this [document](writing-ui.md) as `hud/
      "bind_visible":"Status.message != \"\""},
     {"kind":"Box","width":"grow","align_y":"baseline","justify":"space_between","children":[
       {"kind":"Text","style":"chip_label","text":"HEALTH"},
-      {"kind":"Text","style":"counter","text":"{Status.health:0} / {Status.most:0}"}]},
-    {"kind":"Progress","style":"tally","segments":10,"bind_value":"Status.health / Status.most"}
-  ]}]}
+      {"kind":"Text","style":"counter","text":"{@ability.health:0} / {@ability.max.health:0}"}]},
+    {"kind":"Progress","style":"tally","bind_value":"@ability.health / @ability.max.health"}]}]}
 ```
 
 Put `UI_Screen` and its data on one entity. A zero maximum shows an empty bar.
 
 ```json
-{"method":"scene.write","params":{"entities":[{"name":"Hud","components":{
- "UI_Screen":{"asset":"hud/hud.ui"},"Status":{"health":70,"most":100}}}]}}
+{"method":"scene.write","params":{"entities":[{"name":"Hud","components":{"Status":{},
+ "UI_Screen":{"asset":"hud/hud.ui"},
+ "Ability_User":{"attributes":[{"attribute":"health","base":100,"max":100}]}}}]}}
 ```
 
 - Bind a world storage or a component on the screen entity. Set `UI_Screen.entity` to follow
   another entity. Paths can index arrays (`Hotbar.slots.2.count`) or follow entity references
-  (`Hero.target.Health.value`). For records see [localized titles](expressions.md#records-and-text).
+  (`Hero.target.Wallet.coins`). For records see [localized titles](expressions.md#records-and-text).
 - `{Player.depth:0} m` rounds to whole meters, `{Audio.master:%0}` shows 0.75 as 75%, and
   `{Status.hits:one=Hit|other=Hits}` chooses the label.
 - Float against `Safe` to avoid notches or `Surface` for the full window. Percentage and `grow`

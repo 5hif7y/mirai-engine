@@ -32,15 +32,12 @@ Animation :: struct {
     weight:f32 `mirai:"min=0,max=1"`,
     fade:f32 `mirai:"min=0,unit=s"`,
     root_motion:Root_Motion_Policy `mirai:"section=Motion"`,
-    event_policy:Event_Policy `mirai:"section=Events"`,
-    event_threshold:f32 `mirai:"min=0,max=1"`,
 }
 
 Root_Motion_Policy :: enum u8 {None,Extract,In_Place}
-Event_Policy :: enum u8 {Dominant,Weighted,Always}
 Curve_Blend :: enum u8 {Override,Additive,Ignore}
 
-ANIMATION_DEFAULT :: Animation{speed=1,weight=1,loop=true,playing=true,fade=0.2,event_policy=.Weighted,event_threshold=.01}
+ANIMATION_DEFAULT :: Animation{speed=1,weight=1,loop=true,playing=true,fade=0.2}
 
 // What a slot of the stack of an entity is asked to play in a tick: what its layer plays by
 // itself, or the clip of the action that plays in it.
@@ -110,7 +107,6 @@ Animation_Requests :: struct {
     preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
     match_goals:core.Queue(Match_Goal),
-    chooser_tags:core.Queue(Chooser_Tags_Request),
     plays:core.Queue(Play_Request),
     play_serial:u64,
     playing:[dynamic]Action_Identity, // active handles for play_at between samples
@@ -129,7 +125,7 @@ animation_requests_copy :: proc(dst,src:^Animation_Requests) -> bool {
 }
 
 // What the animation of an entity tells in a tick. Marker: a playing Animation crossed a marker of
-// a clip, also of one that is fading out. For clips and actions:
+// a clip; one that fades out for another tells none. For clips and actions:
 // Started; Ended, it reached its end; Interrupted, it was stopped, or another took its slot;
 // Section, it entered a section; Span_Begin and Span_End, it entered and left a window.
 Animation_Event_Kind :: enum u8 {Marker,Started,Ended,Interrupted,Section,Span_Begin,Span_End}
@@ -142,7 +138,7 @@ Animation_Event :: struct {
     clip:u64,   // name hash in the original clip library
     time:f32,   // where it sits in the clip
     fraction:f32, // Marker: of the tick's advance where it was crossed
-    weight:f32,
+    weight:f32, // share of the pose its clip has: of the clips of a space only the one with the most emits, and of a cross-fade the one coming in
     source:u32,
     group:u16,
     animation:base.Asset_Id, // the .anim of the clip
@@ -171,7 +167,7 @@ Binding :: struct {
     parent:i32,
 }
 
-SPACE_LEAVES :: 3 // clips a place of a space blends
+SPACE_LEAVES :: 6 // clips a place of a space blends: 3 in each of two levels
 Space_Leaf :: struct {clip:lib.Clip,weight,speed:f32}
 Layer_Playing :: struct {
     player:lib.Player,
@@ -180,6 +176,7 @@ Layer_Playing :: struct {
     space:u8,                        // 1 + the space of the set it samples instead of a clip
     leaves:[SPACE_LEAVES]Space_Leaf, // the clips of the space at the place its parameters give, by their weight
     leaf_count:u8,
+    place:mm.Vec3, // where the space is sampled
     time:f32,   // of the clock the clips of its space play by
     from:f32,   // where its clip, or the clock of its space, was when the tick began, or where it was put since
     carried:Root_Delta,             // the root motion its current clip moved in this tick before a jump to from
@@ -192,7 +189,7 @@ Stack_Parameter :: struct {name:u64,value:f32,used:bool} // used by a layer, axi
 // layer changed what it plays. Those slots show their new pose at once and the pose blends from
 // the one shown by inertia, each bone over the shortest time the slots that move it ask; a slot
 // that asks no time cuts. durations: by slot, that time; 0: none.
-Stack_Blend :: struct {slots,cuts:u16,durations:[STACK_CAPACITY]f32}
+Stack_Blend :: struct {slots,cuts:u16,durations:[STACK_SLOTS]f32}
 // The inertia of the pose of a stack: the pose and curves it showed in its last tick and in the
 // one before, and the offsets from them that decay over a blend.
 Stack_Inertia :: struct {
@@ -419,7 +416,6 @@ animation_tick :: proc(
     defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,
         time,problems,sources,saved_actions,synced,paces,clock) {return}
-    chooser_tags_take(requests,animations,playback,problems)
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}
@@ -452,7 +448,7 @@ animation_tick :: proc(
         if !animated {animation=ANIMATION_DEFAULT;animation.playing=false}
         if !time.playing {animation.playing=animation.playing && animation.preview}
         if !animation_valid(animation) {
-            core.report(problems,e,"animation.invalid","Animation of this entity has a value that is not finite, or an event_threshold outside 0 to 1, so it does not play; fix it")
+            core.report(problems,e,"animation.invalid","Animation of this entity has a value that is not finite, so it does not play; fix it")
             continue
         }
         state:=state_get(playback,e)
@@ -747,9 +743,7 @@ markers_lost :: proc(problems:^core.Problems,e:core.Entity,count:int,cause:strin
 
 @(private)
 animation_valid :: proc "contextless" (animation:Animation) -> bool {
-    if !finite(animation.speed) || !finite(animation.weight) || !finite(animation.fade) {return false}
-    if u8(animation.event_policy)>u8(Event_Policy.Always) || !finite(animation.event_threshold) || animation.event_threshold<0 || animation.event_threshold>1 {return false}
-    return true
+    return finite(animation.speed) && finite(animation.weight) && finite(animation.fade)
 }
 
 // The rigs of the world, found again when its meshes or skins change. A mesh
@@ -1057,12 +1051,11 @@ layer_space_advance :: proc(state:^Playing,layer:^Layer_Playing,asked:Layer_Ask,
     index:=int(asked.space)-1
     if set==nil || index<0 || index>=len(set.spaces) {layer^={};return false}
     info:=set.set.spaces[index];ready:=&set.spaces[index]
-    position:mm.Vec2
-    x,_:=stack_parameter(state.stack.parameters[:],ready.axis_names[0]);position.x=clamp(x,info.x.min,info.x.max)
-    if info.dimension==.Two {y,_:=stack_parameter(state.stack.parameters[:],ready.axis_names[1]);position.y=clamp(y,info.y.min,info.y.max)}
-    weights,sampled:=space_sample(info,ready,position)
+    entered:=layer.space!=asked.space
+    if entered {layer^={space=asked.space}}
+    space_follow(&layer.place,state.stack.parameters[:],state.program.match.chooser_query.measures,info,ready,dt,entered)
+    weights,sampled:=space_sample(info,ready,layer.place)
     if !sampled {layer^={};return false}
-    if layer.space!=asked.space {layer^={space=asked.space}}
     layer.leaf_count=0
     for weight,w in weights.weights[:weights.count] {
         if weight<=0 {continue}
@@ -1099,13 +1092,7 @@ layers_advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_A
             stack.masks_over[i]=asked.over;stack.masks_made|=bit
             if !layer_mask(state,asked.over,stack.masks[i*n:][:n]) {
                 mem.zero_slice(stack.masks[i*n:][:n])
-                if i>=STACK_SLOTS {
-                    core.report(problems,state.entity,"animation.overlay_mask",
-                        "overlay slot %d names a mask bone or body region this rig does not have",
-                        i-STACK_SLOTS)
-                } else {
-                    core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
-                }
+                core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
             }
         }
         if clip_slot_advance(playback,state,content,animation,events,dt,problems,i) {continue}
@@ -1409,7 +1396,7 @@ pose_write :: proc(playback:^Playback,state:^Playing,transforms:^core.Table(core
 
 // action: base.name_hash of the name of the action that plays the clip; 0: none.
 emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0,serial:u64=0) {
-    if weight<=0 || animation.event_policy==.Weighted && weight<animation.event_threshold {return}
+    if weight<=0 {return}
     for event in batch {
         if int(event.id)>=len(content.markers) {
             name:[base.ASSET_ID_TEXT]u8
@@ -1588,8 +1575,6 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
     }
     core.queue_serve(&requests.timeline,capacity,problems,code,"timeline commands",setting,"it names an entity, a command, a finite time and a finite speed")
     core.queue_serve(&requests.match_goals,int(settings.match_goals),problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
-    core.queue_serve(&requests.chooser_tags,capacity,problems,code,"chooser tags",setting,
-        "the request names a rig")
     core.queue_serve(&requests.plays,capacity,problems,code,"plays and stops of actions",setting,"it names an entity, an action of under 64 bytes and a section of under 64 bytes or none")
     core.queue_serve(&requests.values,capacity,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
     core.queue_serve(&requests.modifiers,capacity,problems,code,"pose modifiers",setting,"it names a rig and an operation, with a valid spatial target, weight and fade")
@@ -1683,7 +1668,7 @@ playing_free :: proc(state:^Playing) {
 
 // The stack of state, made the first time it plays more than its base clip; nil when memory ran
 // out. A state keeps it once made, so a stable tick does not make it again.
-stack_make :: proc(state:^Playing,slots:=STACK_SLOTS) -> ^Stack_Playing {
+stack_make :: proc(state:^Playing) -> ^Stack_Playing {
     stack:=state.stack
     if stack==nil {
         made,error:=new(Stack_Playing)
@@ -1692,14 +1677,14 @@ stack_make :: proc(state:^Playing,slots:=STACK_SLOTS) -> ^Stack_Playing {
         made.suppression=NO_SUPPRESSION
         stack=made
     }
-    if len(stack.layers)<slots {
+    if len(stack.layers)<STACK_SLOTS {
         context.allocator=stack.allocator
-        ready:=program_array_reserve(&stack.layers,slots) &&
-            program_array_reserve(&stack.asked,slots) &&
-            program_array_reserve(&stack.clips,slots) &&
-            program_array_reserve(&stack.masks_over,slots)
-        if !ready || resize(&stack.layers,slots)!=nil || resize(&stack.asked,slots)!=nil ||
-            resize(&stack.clips,slots)!=nil || resize(&stack.masks_over,slots)!=nil {
+        ready:=program_array_reserve(&stack.layers,STACK_SLOTS) &&
+            program_array_reserve(&stack.asked,STACK_SLOTS) &&
+            program_array_reserve(&stack.clips,STACK_SLOTS) &&
+            program_array_reserve(&stack.masks_over,STACK_SLOTS)
+        if !ready || resize(&stack.layers,STACK_SLOTS)!=nil || resize(&stack.asked,STACK_SLOTS)!=nil ||
+            resize(&stack.clips,STACK_SLOTS)!=nil || resize(&stack.masks_over,STACK_SLOTS)!=nil {
             if state.stack==nil {stack_free(stack)}
             return nil
         }
@@ -1993,16 +1978,13 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
     pose.bound,pose.tick=state.bound,playback.frame
 }
 
+// Of two clips that cross-fade, the one coming in tells its markers, from its first instant, and the
+// one leaving tells none: a step they share sounds once.
 @(private)
 fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems,serial:u64) {
-    fader:=fader
-    leading:=fader.current.clip;best:=lib.fader_current_weight(fader)
-    for outgoing in fader.outgoing[:fader.outgoing_count] {if share:=lib.fade_out_weight(outgoing);share>best {leading,best=outgoing.player.clip,share}}
     for event in batch {
-        if animation.event_policy==.Dominant && event.clip!=leading {continue}
-        share:=lib.fader_current_weight(fader) if event.clip==fader.current.clip else f32(0)
-        for outgoing in fader.outgoing[:fader.outgoing_count] {if outgoing.player.clip==event.clip {share+=lib.fade_out_weight(outgoing)}}
-        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*share,u32(event.clip),group,animation,serial=serial if event.clip==fader.current.clip else 0)
+        if event.clip!=fader.current.clip {continue}
+        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*lib.fader_current_weight(fader),u32(event.clip),group,animation,serial=serial)
     }
     markers_lost(problems,entity,dropped,MARKERS_PAST_BATCH)
 }

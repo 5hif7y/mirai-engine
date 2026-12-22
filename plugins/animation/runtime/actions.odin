@@ -21,13 +21,13 @@ ACTION_PASSES :: 128
 STACK_LAYERS :: 8
 // Slot 0 is the whole body, where an action without a layer plays; slot n, layer n-1 of the set.
 STACK_SLOTS :: STACK_LAYERS+1
-OVERLAY_SLOTS :: 4
-STACK_CAPACITY :: STACK_SLOTS+OVERLAY_SLOTS
-STACK_PARAMETERS :: STACK_LAYERS*3 // a weight and two axes per authored layer
+STACK_PARAMETERS :: STACK_LAYERS*4 // a weight and up to three axes per authored layer
 
 Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK}
 Layer_Suppression :: bit_set[Suppressed_Layer;u8]
 SUPPRESSIBLE_LAYERS :: Layer_Suppression{.Locomotion,.Layers,.Aim,.Look,.Grounding,.IK}
+// What an action over the whole body hides while it plays, unless it keeps it.
+ACTION_HIDES :: Layer_Suppression{.Layers,.Aim,.Look}
 @(private)
 NO_SUPPRESSION :: [Suppressed_Layer]f32{.Locomotion=1,.Layers=1,.Aim=1,.Look=1,.Grounding=1,.IK=1}
 
@@ -96,7 +96,9 @@ Action_Definition :: struct {
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
     exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
     wrap:Action_Wrap `mirai:"optional"`,
-    suppress_layers:Layer_Suppression `mirai:"optional"`,
+    // Over the whole body: what still shows over it, of the layers, the aim (a layer of a space) and
+    // the look, which it hides when it names none.
+    keep_layers:Layer_Suppression `mirai:"optional"`,
 }
 ACTION_DEFINITION_DEFAULT :: Action_Definition{weight=1,speed=1,fade_in=.1,fade_out=.1,exit=1}
 // A section of an action: the span of its clip of that name; next, the section it goes on to.
@@ -140,9 +142,8 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
     }
     for &value,i in profile.actions {
         if !blend_text_valid(value.name[:],false) || !blend_text_valid(value.clip[:],false) || !blend_text_valid(value.layer[:],true) || !blend_text_valid(value.exit_marker[:],true) || value.root_motion>max(Root_Motion_Policy) || value.cancel>max(Action_Cancel_Policy) || value.entry>max(Action_Entry) || value.wrap>max(Action_Wrap) || !profile_weight(value.weight) || !finite(value.speed) || value.speed<=0 || value.clock>max(Action_Clock) || value.body_move>max(Action_Body_Move) || !finite(value.exit) || value.exit<=0 || value.exit>1 {return false}
-        if value.suppress_layers-SUPPRESSIBLE_LAYERS!={} {return false}
         layer,found:=action_layer_find(profile,value.layer)
-        if !found {return false}
+        if !found || value.keep_layers-(ACTION_HIDES if layer<0 else {})!={} {return false}
         if value.root_motion!=.None && layer>=0 && (layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {return false}
         if value.body_move!=.None && value.root_motion==.None || (value.body_vertical || value.no_collide) && value.body_move==.None {return false}
         for number in ([?]f32{value.fade_in,value.fade_out}) {if !finite(number) || number<0 {return false}}
@@ -497,14 +498,20 @@ stack_parameters :: proc(runtime:core.Ref(Action_Runtime),characters:core.Ref(Ch
     }
     for &layer,i in plan.profile.layers {
         if count<len(out) {out[count]={name=layer.name,value=mm.saturate(value_of(state,plan.layer_names[i],layer.weight)),min=0,max=1};count+=1}
-        space:=int(plan.layers[i].space)-1
-        if space<0 || content==nil || space>=len(content.spaces) {continue}
-        info:=content.set.spaces[space]
-        axes:=[2]Blend_Axis{info.x,info.y}
-        for &axis,a in axes[:2 if info.dimension==.Two else 1] {
-            if count>=len(out) {break}
-            row:=Stack_Parameter_Info{value=clamp(value_of(state,content.spaces[space].axis_names[a],0),axis.min,axis.max),min=axis.min,max=axis.max,axis=true}
-            copy(row.name[:],axis.name[:]);out[count]=row;count+=1
+    }
+    if content==nil {return}
+    measures:=state.program.match.chooser_query.measures if state!=nil else {}
+    params:=state.stack.parameters[:] if state!=nil && state.stack!=nil else nil
+    for &ready,i in content.spaces {
+        axes:=space_axes(content.set.spaces[i])
+        for &axis,a in axes {
+            if axis.name[0]==0 {continue}
+            if count>=len(out) {return}
+            row:=Stack_Parameter_Info{value=clamp(parameter_value(params,ready.axis_names[a],measures,mark_used=false),axis.min,axis.max),min=axis.min,max=axis.max,axis=true}
+            copy(row.name[:],axis.name[:])
+            listed:=false
+            for &other in out[:count] {listed||=other.axis && other.name==row.name}
+            if !listed {out[count]=row;count+=1}
         }
     }
     return
@@ -932,9 +939,6 @@ stack_asks :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animation,co
     if count==0 && stack.slots==0 {return true}
     stack.slots=u8(count)
     mem.zero_slice(stack.asked[:])
-    for &clip,i in stack.clips[STACK_SLOTS:] {
-        if clip.active && clip.mask!=0 {stack.asked[STACK_SLOTS+i].over[0].bone=clip.mask}
-    }
     // The root motion of a layer counts from where its clip is now.
     for &layer in stack.layers[:stack.slots] {layer.from,layer.carried=layer.time if layer.space!=0 else layer.player.time,ROOT_DELTA_DEFAULT}
     if plan==nil || content==nil {return true}
@@ -1004,7 +1008,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         standing:=stack.asked[i]
         asked:=standing
         asked.clip,asked.space,asked.weight,asked.speed,asked.fade,asked.loop,asked.sync=source_clip_name(content.id,source,plan.names[slot.action].clip),0,definition.weight,0,definition.fade_in,false,false
-        asked.action,asked.suppress_layers=true,definition.suppress_layers
+        asked.action,asked.suppress_layers=true,ACTION_HIDES-definition.keep_layers if i==0 else {}
         handle:=lib.clip_find(&content.lib,asked.clip)
         duration:=lib.clip_duration(&content.lib,handle)
         // A play asked in this tick starts at the span of its section, and tells it started.

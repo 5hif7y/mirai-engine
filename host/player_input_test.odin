@@ -1,5 +1,6 @@
 package host
 
+import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -15,6 +16,7 @@ import "mirai:ui"
 @(test)
 the_script_of_the_player_drives_the_ui :: proc(t:^testing.T) {
     script:=new(Player_Script,context.temp_allocator)
+    defer delete(script.lines)
     line,parsed:=player_script_parse("# a menu\n3 3 Enter\n5 5 pointer:120.5,40 mouse:Left\n9 9 pointer:7,8\n",script)
     testing.expectf(t,parsed,"line %d",line)
 
@@ -55,9 +57,23 @@ the_script_of_the_player_drives_the_ui :: proc(t:^testing.T) {
     }
 }
 
+// A recorded run of a level has thousands of lines.
+@(test)
+a_script_of_the_player_takes_every_line_it_has :: proc(t:^testing.T) {
+    LINES :: 5000
+    text:=strings.builder_make(context.temp_allocator)
+    for frame in 0..<LINES {fmt.sbprintfln(&text,"%d %d %s",frame,frame,"W" if frame<LINES-1 else "E")}
+    script:=new(Player_Script,context.temp_allocator)
+    defer delete(script.lines)
+    line,parsed:=player_script_parse(strings.to_string(text),script)
+    testing.expectf(t,parsed && len(script.lines)==LINES,"line %d, %d lines",line,len(script.lines))
+    testing.expect(t,.E in player_script_input(script,LINES-1).keys_pressed)
+}
+
 @(test)
 paced_script_plays_every_tap_during_catch_up :: proc(t:^testing.T) {
     script:=new(Player_Script,context.temp_allocator)
+    defer delete(script.lines)
     _,parsed:=player_script_parse("10 11 S look:2,0\n12 12 E mouse:Left pointer:21,38\n13 15 W\n",script)
     if !testing.expect(t,parsed) {return}
     frame:=Frame_Script{clocked=script,at=10,input=player_script_input(script,10)}

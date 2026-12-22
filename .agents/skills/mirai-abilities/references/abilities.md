@@ -1,265 +1,119 @@
 # Plugin `abilities`
 
-`plugins/abilities/runtime`: `abilities.odin` (names, rows, component, queues), `check.odin`
-(what makes a sheet valid and how to fix it) and `step.odin` (`abilities_step`).
-`plugins/abilities/editor/api.odin`: the `abilities.*` methods.
+`plugins/abilities/runtime/abilities.odin` documents every field; this page keeps what they mean
+together. For authors: [abilities](../../../../docs/game/character/abilities.md) and
+[weapons](../../../../docs/game/character/weapons.md).
 
 ## Sheets
 
-An `Ability` is a row of game data; its fields read top to bottom as the sheet of a technique. The
-plugin declares `Ability` and `Ability_Kit` in its `assets/` (`ability.records`,
-`ability_kit.records`, without rows), whose columns hold the types of `abilities.odin`; a game
-writes its rows in tables of its own (`records.create` with `rows_of`).
+An `Ability` is a row that reads as the sheet of a technique. The plugin declares the schemas and a
+game writes its rows in tables of its own (`records.create` with `rows_of`).
 
-- `input`: the input action of the seat that drives the user and when it fires: `pressed`,
-  `released` (after being held at least `hold` seconds), `held` (the tick it reaches `hold`
-  seconds) or `down` (every tick). `none` starts only by request, by `next` or by an effect.
-  - `input.after`: while another ability runs, the input counts only from this many seconds into
-    it; earlier it is ignored (Mantis `InputWindowDelay`). The release of the press that started
-    the running ability does not fire the follow-up.
-  - `input.wait`: `buffer` keeps a fired input the kit's buffer seconds; `running` also keeps it
-    while the ability that ran when it fired goes on, so it starts on the first tick of a cancel
-    window of that one however far it is (a combo's next technique pressed before the branch).
-    It leaves with that run: an interruption or a cancel drops it after the kit's buffer.
-- `requires` (all of them) and `blocked_by` (any) are status masks; `modes` are locomotion modes
-  of the user's `Character` it starts in (none: any); `costs` take `amount` from attribute bases
-  when it starts (it cannot start with less) and `per_second` while it runs after that, as the
-  rate of the base, completing on the tick the attribute is spent; `cooldown` is per ability row.
-- `conditions` hold while what their `kind` measures is within `at_least`..`at_most`, a bound at 0
-  being none: `attribute` (its current value), `speed` (m/s across up relative to the ground),
-  `forward_speed` (that speed along where the `Character` faces, negative going back: `at_most`
-  -1 is going back at 1 m/s or more) and `move_forward` (the share of the move input toward where
-  it faces: 1 ahead, `locomotion.SPRINT_FORWARD` 0.5 at the edge of the 60 degree cone a `Walk`
-  sprints in, 0 sideways or without a move, -1 back). Where it faces is the yaw of its
-  `Locomotion_State` once taken, else its `World_Transform`; with neither a condition on facing
-  does not hold. `move_forward` is the input gate of a sprint (as Fortnite and UE check the
-  input): `forward_speed` 1.5 at 5 m/s still holds 70 degrees off. `ability_check` refuses bounds
-  no value meets (crossed, an attribute or a speed under 0, a share past -1..1).
-- `maintain` re-measures a condition every tick the ability runs, on the statuses and values of
-  that tick (its windows included), and completes it on the tick it stops holding. In
-  `pause_modes` the conditions on movement (every kind but `attribute`) are not measured; an
-  `attribute` one is (energy lost in the air ends a sprint).
-- `pause_modes`: while the `Character` is in one of them its `per_second` costs take nothing and
-  its maintained conditions on movement wait (a sprint in the air); it needs one of them to pause.
-  `end_modes` with `end_grace`: it completes once the `Character` has been `end_grace` seconds in a
-  row in one of them (a sprint that runs off a cliff); leaving them starts the grace again.
-  `cancel_modes`: it completes the tick the `Character` is in one of them (a sprint that a slide
-  ends), with no grace; a mode in it and in `modes`, `pause_modes` or `end_modes` is refused.
-- What the game decides about the world (a ledge ahead, a target in sight) is not a condition: a
-  step of the game asks its query (`locomotion.ledge_ahead`) and uses the ability
-  (`ability_use`), or gives the user a status the ability `requires` with an effect.
-- `duration` gives the minimum world seconds for normal completion. `hold` ends on release.
-- For consecutive sections, give each length in `phase` (positive seconds). Leave `from`, `to`
-  and `span` empty. In array order each phase begins at the previous end on its own clock,
-  starting at zero. The compiler preserves indices and the authored duration. It caches the
-  later of that duration and the World total, plus the Own total. Completion waits for both.
-  Other windows can overlap either sequence and do not advance it. See the
-  [example](../../../../docs/game/character/abilities.md).
-- `action` names an action of the user's `.character` (of its wielder's, for a weapon without an
-  `Animation`): in its layer over locomotion, or over the whole body when it names no layer; on a
-  user whose `Animation` plays a plain `.anim` (a weapon's reload), its clip of that name, once.
-  Empty plays nothing.
-- `windows`: spans `[from, to)` in seconds from the start inside the duration, or bound by clip
-  span name (`span`, mutually exclusive with `from`/`to`) opened/closed by `Animation_Events`
-  `.Span_Begin`/`.Span_End` of the ability's action (unnamed clips match only when `action` is
-  empty). `clock` says what the seconds count: `world`
-  (the fixed step) or `own`, the user's own time (`core.Own_Pace`) as its animation counts it, for
-  a window that follows a clip played slower or faster (the branch of a charge clip in slow
-  motion). An `own` window may close after the duration; the end of the ability closes it. A window
-  can at the same time accept abilities by tag (`cancel_into`), put the user in statuses, modify
-  one of its attributes (with optional `ramp_in`/`ramp_out` durations), carry a hitbox with its
-  effect (and per-target-class `target_effects` matched against `scene.Tags`), move its `Character`
-  with a layered move along the axes it faces when the window opens, hold the user's `Ability_Held`
-  at its socket (`attach`), carry a cue id (`cue`) for the game, and play `on_begin`
-  (`audio.Cue`) at the user when it opens: a window from 0 plays at the start. A window with
-  empty `span` and `to` at 0 is unused unless marked as a phase.
-- `next`: a candidate when it completes (a charge that ends in its dash). It is checked in the
-  statuses the windows gave on the last tick the ability ran, so a dash that `requires` the
-  charging status of its charge (and so never starts while idle) still starts as its `next`.
+- **Input:** `pressed`, `released` (after `hold` seconds), `held` (on reaching `hold`), `down`
+  (every tick) or `none` (only by request, `next` or an effect). `input.after` ignores the input
+  until that far into the running ability. `input.wait=running` keeps it until a cancel window of
+  that ability, however far; `buffer` keeps it only the seconds of the kit.
+- **To start:** `requires` (all) and `blocked_by` (any) are statuses, `modes` are locomotion modes,
+  plus `costs`, `cooldown` and `conditions`. A bound of a condition at 0 is no bound.
+  - `move_forward` is the share of the input toward where the body faces and is the gate of a sprint
+    (`locomotion.SPRINT_FORWARD`); `forward_speed` is not, since it still holds going diagonal.
+- **While it runs:** `per_second` costs, and `maintain`, which completes it on the tick its
+  condition fails. `pause_modes` stops the costs and the conditions on movement (a sprint in the
+  air), not those on an `attribute`. `end_modes` completes it after `end_grace` seconds in them;
+  `cancel_modes` at once.
+- **What the game decides about the world** (a ledge ahead, a target in sight) is not a condition: a
+  step asks its query and calls `ability_use`, or gives a status the ability requires.
+- **Length:** `duration` is the least time in seconds of the world. Consecutive sections give their
+  `phase` and leave `from`, `to` and `span` empty: each begins where the previous one of its clock
+  ended, and the ability waits for both clocks.
+- **`action`** names an action of the `.character`, or a clip when the user plays a plain `.anim`.
+- **`windows`** are `[from,to)` seconds, or a named span of the clip. On the `own` clock they follow
+  the pace of the user, for a window tied to a clip in slow motion; one shorter than the pace of a
+  tick can be passed over. A window can accept other abilities by tag (`cancel_into`), give
+  statuses, modify an attribute, carry a hitbox, move the body along the axes it faces when it
+  opens, hold a prop at a socket (`attach`), and fire cues.
+- **`next`** is checked with the statuses of the last tick the ability ran, so a dash that requires
+  the status of its own charge can follow it and still never start from idle.
+
+An `Ability_Kit` lists the abilities a user starts by input, the seconds of its buffer and the tags
+that `interrupt` anything (reactions, death). A weapon swap is `ability_kit_set`.
 
 ## Rays and weapons
 
-- **Ray hitboxes** (`Hitbox_Shape.Ray`, `rays.odin`): cast once, the tick their window opens, as
-  `ray` says: `range` (0: `RAY_RANGE`), `radius` (a sphere swept along it), `spread` (half angle
-  of a cone) and `pellets` (up to `RAY_PELLETS`), `from` the aim of the seat that drives the user
-  (`input.aim`, never a camera) or from the user at `center` along its -Z. The spread is seeded
-  by the tick, the user's `core.Id`, the run's start tick and the pellet: every end and every
-  resimulation cast the same rays. `abilities_step` only writes the pellets in `Ability_Shots`
-  (`SHOTS` a tick); `abilities_shots`, after it, resolves each through the physics query and then
-  the hit zones of what it reaches (`anim.Hit_Zone_Set`), passing through a collider beside every
-  zone of its entity, and applies the effect the target's `scene.Tags` and the zone's tags pick
-  (`target_effects`): a headshot is a row. Each pellet is a `Shot` event (origin, point, normal,
-  distance, target or none, zone) and a `Hit` when it reached something; only the end that decides
-  the user applies effects, the others show them. Lag compensation fills `resolved` before:
-  [network](#network).
-- **Self hitboxes** touch their own user once when their window opens: a reload that refills a
-  magazine. One without an effect only kicks.
-- **Kick** (a hitbox field): yaw and pitch the look of the body that aims turns by over the window
-  that holds it (`input.look_kick`, evenly by tick, at once on a span or the own clock); a later
-  window with the opposite brings it back. It moves the aim through the `Move_Input` look that a
-  camera looking with the body follows.
-- **Muzzle**: `on_begin` of a window with a hitbox plays at its `socket` (a socket or bone of the
-  user's skeleton, of the rig its `Bone_Attachment` is on, or of its wielder), or at a ray's
-  `center` in the user's axes; a body ray starts at the socket too.
-- **A weapon is a user of its own** with `Ability_Wielded` (`ability_wield`, or authored in a
-  prefab): the wielder's seat drives and aims it, the wielder's statuses gate it, its moves move
-  the wielder and its actions play on it unless the weapon has an `Animation`. Its attributes (a
-  magazine), cooldowns, timers and durability are its own replicated rows, so they go with it from
-  hand to hand and roll back, and it fires beside whatever the wielder's own user runs. A change
-  of wielder cancels the ability the weapon runs.
-- The recipe: `templates/game` (`assets/weapon`, `game_equip`). Ammunition apart from the
-  magazine, fire modes beyond the triggers, and the HUD are the game's.
-
-An `Ability_Kit` lists the abilities a user starts by input, the seconds an input waits in the
-buffer and the tags that may `interrupt` any running ability (reactions, death). A weapon swap is
-`ability_kit_set`.
-
-Times are seconds in the sheet and ticks of the fixed step at run time (rounded; a window lasts at
-least one tick). The duration, `input.after` and `world` windows count ticks of the world; `own`
-windows count `Ability_Local.own`, the ticks of the user's own time since the start (each tick adds
-`core.pace_of`). An `own` window shorter than the user's pace per tick can be passed over.
+- **Ray hitboxes** cast once, on the tick their window opens, from the aim of the seat (`input.aim`,
+  never a camera) or from the user. The spread is seeded by tick, user and pellet, so every end and
+  every replay casts the same. They stop at the world. A `Shot` event tells of each pellet and a
+  `Hit` of what it reached.
+- **Hit zones** (`anim.Hit_Zone_Set`) pick the effect by their tags through `target_effects`: a
+  headshot is a row.
+- **Self hitboxes** touch their user once (a reload that fills a magazine).
+- **Kick** turns the look of the body that aims; a later window with the opposite brings it back.
+- **A weapon is a user of its own** with `Ability_Wielded`: the seat of the wielder drives and aims
+  it, the statuses of the wielder gate it, and its magazine, cooldowns and durability go with it
+  from hand to hand. A change of wielder cancels what it runs.
+- The recipe is `templates/game` (`assets/weapon`, `game_equip`). Reserve ammunition, fire modes and
+  the HUD are of the game.
 
 ## Selection
 
-Each tick, for a user its end decides:
+Each tick, for the users this end decides:
 
-1. The running ability advances to `local = tick - start`: windows that open or close at `local`
-   emit their events, a window with a move asks for it on opening. When both clocks finish it ends
-   and `next` becomes a candidate; a `hold` ability whose input is up, one in its `cancel_modes`
-   or past its `end_grace`, and one whose `per_second` costs cannot pay complete. Then statuses and
-   values are derived (below) with its windows of this tick, and one whose maintained condition no
-   longer holds completes and they are derived again without it.
-2. Each kit ability whose input fires enters the buffer with its tick, unless another ability runs
-   and is not yet `input.after` seconds in; requests enter it the same way (`ability_use` waits as
-   the sheet's `input.wait` says; an effect's `use`, the kit's buffer). An entry leaves after the
-   kit's buffer seconds (with `wait` `running`, once the
-   run it came in is also over) or when its ability starts.
-3. Every candidate is checked, on the statuses and values of this tick: requirements, modes,
-   conditions, costs, cooldown and, while another ability runs, an open window of that one whose
-   `cancel_into` has one of its tags, or the kit's `interrupts`. Of the valid ones the highest
-   `priority` starts; on a tie, the one buffered first.
-4. Starting interrupts the running one (its open windows close and their moves are removed, its
-   animation stops unless the new one plays one of the same kind), takes the costs, starts the
-   cooldown, fires the animation and opens the windows at 0.
-5. Open hitboxes touch each entity once per window of that use. A hitbox open on the tick before
-   is also tested at up to `HITBOX_STEPS` poses between the user's `World_Transform.previous` and
-   its place, spaced at most its smallest half extent apart along what its farthest point moves
-   and turns: a dash at 80 m/s or a fast swing hits what it crossed between two ticks. The tick a
-   window opens it is tested only where the user is, and a teleport (`core.place`) moves the
-   previous pose with it (`core.Jumps`), so neither sweeps across where the user was.
+1. The running ability advances its windows, and completes if it is over, released, unpaid or its
+   maintained condition fails.
+2. Inputs that fire and requests enter the buffer.
+3. The candidates are checked on the statuses and values of this tick. While another ability runs it
+   needs an open window whose `cancel_into` has one of their tags, or the kit's `interrupts`. The
+   highest `priority` starts; on a tie, the one buffered first.
+4. Starting interrupts the running one: its windows close and its moves and animation stop.
+5. Open hitboxes touch each entity once per window. They sweep between the previous pose and this
+   one, so a fast dash hits what it crossed; not on the tick the window opens, nor across a
+   teleport.
 
-Why a candidate does not start is `start_block` (`Ability_Block`), which `abilities.inspect`
-reports for each ability of the kit.
+`abilities.inspect` says why each candidate does not start.
 
 ## Attributes and effects
-- `Ability_User.speed`, `jump` and `acceleration` name the attributes whose current values scale
-  the locomotion of its `Character` (`locomotion.set_speed_scale`, `set_jump_scale`,
-  `set_acceleration_scale`, asked when the value changes). A sprint with an energy bar is then
-  data: a `hold` ability on the sprint action, `modes` walking, a condition on the energy left, a
-  cost `per_second`, `pause_modes` and `end_modes` falling with an `end_grace`, windows whose
-  `modify` raises speed, jump (with `ramp_in`) and acceleration attributes, and energy `regen` with
-  `regen_delay`. A jump off a ledge with a boost is an ability with a `speed` condition and a
-  window whose additive `move` adds to the jump of the walk, which a step of the game uses when
-  jump is pressed with `locomotion.ledge_ahead` true. The recipe is `templates/game`
-  (`movement.records`, `game_ledge_jump`); `movement_test.odin` tests the same sheets.
-- A sprint that holds only while moving forward is a maintained `move_forward` condition at least
-  `locomotion.SPRINT_FORWARD` (and `pause_modes` falling, so the air does not end it); one that a
-  slide ends names `MODE_SLIDING` in `cancel_modes`. A sprint ability owns the `sprint` action
-  while the `Walk`'s `sprint_speed` is at most its `max_speed` (`WALK_DEFAULT`: 0): the walk then
-  never sprints on it, and the speed attribute is the one scale.
-- A cost or a gate on a change of mode while the sprint runs (a jump or a slide that spends
-  energy) is a step of the game that reads `locomotion.Locomotion_Events` (`entity`, `from`,
-  `to`, one per change) and applies an `ability_effect` that takes it; a jump blocked by an
-  attribute is a `jump` attribute at 0, which `set_jump_scale` makes refuse the jump. Locomotion
-  stays below abilities and holds no economy.
-- What those sheets cannot say: an exponential ramp (ramps are linear), a grace that counts only
-  the descent of a jump (`end_grace` counts the whole time in the air), a slide refused by an
-  attribute (only the jump has a scale that stops it), and, of the ledge jump, an upward push, a
-  cap on the speed and a least time at speed before it (the boost is a layered move of a few ticks
-  that air control then brakes).
 
-- `Ability_User.attributes` are entries of an attribute, the base it starts at, its max (0: none),
-  its regeneration per second and its `regen_delay` (seconds to wait after the last cost, negative
-  effect or drain before positive regeneration resumes, which also waits while a drain runs). The
-  bases live in `Ability_State` as a line from `since` (`bases` plus `rates` per second, kept in
-  0..max, `ability_base`); `rates` are regeneration less the drains of the running ability, and
-  change only when one starts, pauses, stops or resumes. `Ability_Local.values` are
-  `(base + add) * (1 + more)` over the modifiers of the timers and of the open windows (each
-  weighted by optional `ramp_in`/`ramp_out`); `Ability_Local.statuses` join the statuses of the
-  timers and of the open windows.
-- An `Ability_Effect` adds `amount` (times the current value of the source's `scale_by`
-  attribute, if named) to the base of an attribute of its target, at once or every `period` while
-  it lasts; grants statuses and a modifier for `seconds`; gives a `knockback` velocity along the
-  axes of its source as an override layered move of the target's `Character`; may filter by target
-  `scene.Tags` (`target_tags`); and may ask the target to `use` an ability (a hit reaction, which
-  reaches a running ability through the kit's `interrupts`). An `Ability_Hitbox` may declare up to
-  four `target_effects` matched in order against the target's `scene.Tags` before falling back to
-  its default `effect` (`hitbox_effect_for`). The `on_hit` cue of the effect it picks plays at
-  the target on the hit tick.
-- What lasts is a timer of the target. Its `tags` say what it is: an effect with the same tags
-  applied again stacks up to `max_stacks` (its modifier and periodic amount count once per stack)
-  and lasts `seconds` from then, keeping the phase of its period. `remove` ends the timers with
-  any of its tags (a cleanse). A target in any status of `blocked_by` takes nothing from the
-  effect: immunity is a status, granted by a window (a dodge) or by another effect. A timer that
-  starts or ends emits `Effect_Begin` / `Effect_End` with its cue.
-- A hitbox's effect and `ability_effect` go through `Ability_Requests` and apply at the start of
-  the next tick. A base that falls to 0 emits `Depleted`.
+- An attribute has a base, a maximum, regeneration and a `regen_delay` after the last loss. The base
+  is stored as a line from a tick, so regenerating or draining writes nothing per tick. Its value is
+  `(base + add) * (1 + more)` over the modifiers of timers and open windows.
+- An `Ability_Effect` adds `amount` (scaled by an attribute of the source with `scale_by`), at once
+  or every `period`; gives statuses and a modifier for `seconds`; knocks back; and may ask the
+  target to `use` a reaction, which enters through the kit's `interrupts`.
+- What lasts is a timer of the target. The same `tags` stack up to `max_stacks` and restart the
+  seconds; `remove` cleanses by tag. Immunity is a status in `blocked_by`.
+- Effects apply at the start of the next tick. A base that falls to 0 emits `Depleted`: that event
+  is death, or a broken weapon ([health and death](../../../../docs/game/character/abilities.md)).
+- `Ability_User.speed`, `jump` and `acceleration` name attributes that scale locomotion. A sprint
+  with an energy bar is data (`movement.records` of `templates/game`). It owns the sprint action
+  while the `sprint_speed` of the `Walk` does not pass its `max_speed`.
+- A cost on a change of mode (a jump or a slide that spends energy) is a step of the game that reads
+  `locomotion.Locomotion_Events` and applies an effect: locomotion holds no economy.
+- **Not expressible in a sheet:** an exponential ramp, a grace that counts only the descent of a
+  jump, a slide refused by an attribute, a cap of speed on a ledge jump.
 
 ## What it asks of others
 
-- `Ability_Events` (a log: each reader gets what is new to it): `Started`, `Completed`,
-  `Interrupted`,
-  `Canceled`, `Window_Begin` and `Window_End` with the window and its cue, `Hit` with the target,
-  `Depleted` with the attribute, `Effect_Begin` and `Effect_End` with the cue of a timer (at the
-  end that decides the user). VFX, sound and camera shake are the game's answer to cues.
-- Give the user's `.character` a cancellable animation named by `action`. The ability owns its
-  timing. `Ability_Local.action_serial` records the play accepted by `anim.play`. Only that play
-  drives its clip spans. On interruption, cancellation or completion of a held ability,
-  `anim.stop` targets that play. A run adopted from replicated state follows the action by
-  name and its owner stops it by name. A refused local play owns no spans and stops nothing.
-  A successor playing the same action takes over directly.
-- Movement uses `locomotion.add_move` with the window's velocity, mix, priority and finish
-  policy. A World window counts fixed ticks even when the character changes pace.
-  Closing an Own or clip window removes its move. Ending the ability early also removes
-  open moves. See [layered moves](../../../../docs/game/character/layered-moves.md).
-- Hitboxes: `phys.overlap_box`, `overlap_sphere` and `overlap_capsule` at the user's
-  `World_Transform` (and between it and its `previous`, above), against the physics of the tick
-  before. They keep what moves and, of static bodies, only `Ability_User`s (a training dummy):
-  ground and walls never fill `HITBOX_RESULTS` or `USER_HITS`. Tests pass their own overlap to
-  `abilities_tick`. Rays: `phys.raycast` or `phys.sweep`,
-  then `anim.hit_zones_ray` against the zones the animation placed on the pose of the tick before.
-- Held props: an `Ability_Held` on the user names an entity with a `Bone_Attachment` on it (a
-  weapon), the `socket` the windows with `attach` hold it at and the `blend` (0 to 0.2 s). Each
-  tick, on the owner and on replicas, the socket is derived from the running ability and asked with
-  `anim.attach`, which does nothing while it is already there: an ability that ends or is
-  interrupted leaves it at the socket of its `Bone_Attachment`, whatever events were missed.
+- `Ability_Events` is a log each reader sees once; the timer events come only at the end that
+  decides the user.
+- The ability owns the timing of its action: only the play it asked drives its spans, and stopping
+  early stops that one. An action must allow cancelling.
+- Moves go through `locomotion.add_move` and leave with their window
+  ([layered moves](../../../../docs/game/character/layered-moves.md)).
+- Hitboxes test the physics of the previous tick. Of static bodies they keep only `Ability_User`s,
+  so the ground and walls do not fill the results: they do not stop at a wall, only rays do.
+- An `Ability_Held` prop goes to the socket of the window with `attach` and comes back by itself,
+  whatever event was missed.
 
 ## Network
 
-- Replicated: `Ability_User` (authored), `Ability_State` (the run and the line of the bases) and
-  `Ability_Tracking` (cooldowns, timers, regeneration deadlines), all written only when they
-  change: a steady sprint sends nothing. `Ability_Local` is never sent: each end works it out from
-  those rows, its input and its animation, and its run fields start again when another run arrives
-  (a replica takes `own` as its pace times the ticks since the start). A rollback copies the rows
-  and the queues with the world and repeats the ticks; the sheets are the same rows in every world.
-- Saves and the world hash include `Ability_Local`. Restore the accumulated pace, span state
-  and per-window hits so that resuming a window cannot apply its effects twice.
-- Only the end that decides a user (`core.owned`) applies requests to it, starts, ends and hits:
-  a client predicts its own character, the server decides the rest. A replica derives its
-  statuses and the window events from the ability and start tick the network gives it, and casts
-  the rays of its windows only to show them.
-- `Ability_Wielded` is replicated: a weapon's rows go with it, and a client predicts the weapon
-  its connection owns as it predicts its character.
-- Lag compensation (`abilities_multiplayer`, an automatic bridge): on a server it keeps the hit
-  zones of every entity with `multiplayer.Rewind` per tick (464 bytes an entity, a ring as deep as
-  `Rewind_History`) and, between `abilities_step` and `abilities_shots`, judges each pellet a remote
-  seat aimed at the tick its player saw (`multiplayer.rewind_tick`): against those zones then
-  (interpolated), the colliders then without zones, and the rest of the world now. The game calls
-  nothing.
+- `Ability_Wielded` replicates, and a client predicts the weapon its connection owns.
+- Other ends show the rays and hits of a user; only the one that decides it applies effects.
+- **Lag compensation** is automatic with `abilities_multiplayer`: the server judges each pellet of a
+  remote seat at the tick its player saw, against the hit zones and colliders then of the entities
+  with `multiplayer.Rewind`, and against the rest of the world now. The game calls nothing.
 
 ## API
 
-Author rows through `records.*` on the `Ability` and `Ability_Kit` tables (by row and field names).
-For `abilities.check`, `abilities.inspect`, and `abilities.use` schemas and arguments, run
-`mirai rpc describe abilities.*`. Methods require a build with the `abilities` plugin enabled;
-testing hitboxes against real colliders requires Play with physics.
+Rows are written with `records.*`. `abilities.check` validates, `abilities.inspect` shows what runs
+and what blocks, and `abilities.use` starts one: `mirai rpc describe abilities.*`. Hitboxes against
+real colliders need Play with physics.

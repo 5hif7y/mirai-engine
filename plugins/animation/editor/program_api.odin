@@ -12,8 +12,8 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import anim "plugins:animation/runtime"
 
-Program_Blend_Sample :: struct {position:mm.Vec2 `mirai:"label=In the units of the axes"`,clip:[64]u8 `mirai:"text,label=A clip of its animation"`,speed:f32 `mirai:"optional"`,animation:base.Asset_Id `mirai:"optional,label=Empty is that of the .character"`}
-Program_Blend_Info :: struct {name:[32]u8 `mirai:"text,label=Of the space, which a layer names"`,dimension:lib.Blend_Dimension,x:anim.Blend_Axis,y:anim.Blend_Axis `mirai:"optional"`}
+Program_Blend_Sample :: struct {position:mm.Vec2 `mirai:"label=In the units of the axes"`,clip:[64]u8 `mirai:"text,label=A clip of its animation"`,speed:f32 `mirai:"optional"`,animation:base.Asset_Id `mirai:"optional,label=Empty is that of the .character"`,level:f32 `mirai:"optional,label=On the axis of levels; ascending"`}
+Program_Blend_Info :: struct {name:[32]u8 `mirai:"text,label=Of the space, which a layer names"`,dimension:lib.Blend_Dimension,x:anim.Blend_Axis,y:anim.Blend_Axis `mirai:"optional"`,levels:anim.Blend_Axis `mirai:"optional,label=A third axis: the samples of each level make a space of x and y"`}
 Blend_Write_Params :: struct {
     path:[1024]u8 `mirai:"text,label=Ending in .character: the space of that name is replaced or added, its other parts kept"`,
     animation:base.Asset_Id `mirai:"optional,label=The .anim of the clips of a new .character"`,
@@ -22,7 +22,7 @@ Blend_Write_Params :: struct {
     remove:bool `mirai:"optional"`,
     dry_run:bool `mirai:"optional,label=Validates and answers without writing"`,
 }
-Blend_Sample_Params :: struct {asset:base.Asset_Id `mirai:"label=The .character"`,space:[32]u8 `mirai:"text"`,position:mm.Vec2 `mirai:"label=Outside the hull it projects to the nearest edge"`}
+Blend_Sample_Params :: struct {asset:base.Asset_Id `mirai:"label=The .character"`,space:[32]u8 `mirai:"text"`,position:mm.Vec2 `mirai:"label=Outside the hull it projects to the nearest edge"`,level:f32 `mirai:"optional,label=On the axis of levels"`}
 Blend_Contribution :: struct {index:u32 `mirai:"label=The sample"`,clip:string,animation:base.Asset_Id,weight:f32}
 Blend_Sample_Result :: struct {samples:[]Blend_Contribution}
 Modifier_Goal_Kind :: enum u8 {IK,Look,Grounding,Bone_Dynamics,Multi_IK,Spline_IK,Follow}
@@ -42,7 +42,7 @@ program_blend_defaults :: proc() -> ^Blend_Write_Params {
 program_register :: proc(s:^editor.Session) {
     blend:=program_blend_defaults()
     if blend==nil {return}
-    editor.api_method_register(s,{params=type_info_of(Blend_Write_Params),result=type_info_of(Authoring_Write_Result),name="animation.space.set",summary="Replaces, adds or removes a space of a .character by its name: clips placed on one or two axes. A layer of the set that names it (animation.action.set) samples it: aim offsets or additive poses its axes sample, set by name. An invalid one changes nothing. In Edit.",defaults=blend,run=program_blend_set})
+    editor.api_method_register(s,{params=type_info_of(Blend_Write_Params),result=type_info_of(Authoring_Write_Result),name="animation.space.set",summary="Replaces, adds or removes a space of a .character by its name: clips placed on one to three axes, each a parameter by its name. A chooser row plays one as the base with its clips in phase (animation.chooser.set); a layer samples one over the base, as an aim offset (animation.action.set). An invalid one changes nothing. In Edit.",defaults=blend,run=program_blend_set})
     editor.api_method_register(s,{params=type_info_of(Blend_Sample_Params),result=type_info_of(Blend_Sample_Result),name="animation.space.sample",summary="The samples of a space of a .character that contribute at a position and their weights, without advancing the world.",flags={.Read_Only},run=program_blend_sample})
 }
 
@@ -77,6 +77,7 @@ program_blend_set :: proc(s:^editor.Session,call:^api.Call) {
     set,id,ok:=character_target(s,call,base.text_get(p.path[:]),p.animation,&target);if !ok {return}
     at:=anim.character_space(set,p.info.name)
     if p.remove && at<0 {authoring_failure(call,"info.name","Missing_Reference","a space of the .character",base.text_get(p.info.name[:]),"The set has no space of that name");return}
+    for row in set.chooser {if p.remove && row.space==p.info.name {authoring_failure(call,"info.name","In_Use","a space no chooser row plays",base.text_get(p.info.name[:]),"A chooser row plays this space",fix="Give the row another target with animation.chooser.set first");return}}
     for layer in set.actions.layers {if p.remove && layer.space==p.info.name {authoring_failure(call,"info.name","In_Use","a space no layer samples",base.text_get(p.info.name[:]),"A layer of the set samples this space",fix="Give the layer another space or a clip with animation.action.set first");return}}
     sample_count,_:=api.params_array_count(call,"samples")
     if !p.remove && (sample_count==0 || sample_count>lib.BLEND_MAX_SAMPLES) {authoring_failure(call,"samples","Capacity","1 to 256 samples",fmt.tprintf("%d",sample_count),"A space needs samples");return}
@@ -94,9 +95,9 @@ program_blend_set :: proc(s:^editor.Session,call:^api.Call) {
     own:=make([]anim.Blend_Sample,sample_count,call.allocator)
     for &value,i in p.samples[:sample_count] {
         if !program_clip_reference(s,call,animation,value.animation,value.clip[:],fmt.tprintf("samples[%d].clip",i)) {return}
-        own[i]={position=value.position,clip=value.clip,speed=value.speed,animation=value.animation}
+        own[i]={position=value.position,clip=value.clip,speed=value.speed,animation=value.animation,level=value.level}
     }
-    info:=anim.Blend_Info{name=p.info.name,dimension=p.info.dimension,x=p.info.x,y=p.info.y}
+    info:=anim.Blend_Info{name=p.info.name,dimension=p.info.dimension,x=p.info.x,y=p.info.y,levels=p.info.levels}
     for &space,i in set.spaces {
         if i==at {if !p.remove {put(&spaces,&samples,info,own)};added=true;continue}
         first,count:=anim.character_space_samples(set,i)
@@ -105,11 +106,10 @@ program_blend_set :: proc(s:^editor.Session,call:^api.Call) {
     if !added {put(&spaces,&samples,info,own)}
     set.spaces,set.space_samples=spaces[:],samples[:]
     if !p.remove {
-        points:[lib.BLEND_MAX_SAMPLES]mm.Vec2
-        for row,i in own {points[i]=anim.blend_position(info,row.position)}
-        failure:lib.Blend_Error
-        if prepared,valid:=lib.blend_space_prepare(points[:sample_count],info.dimension,call.allocator,&failure);valid {lib.blend_space_destroy(&prepared)} else {
-            authoring_failure(call,"samples","Out_Of_Memory" if failure==.Out_Of_Memory else "Invalid_Definition","valid axes, positions and distinct noncollinear samples",fmt.tprintf("%v",failure),"The space cannot be prepared",api.SERVER_ERROR if failure==.Out_Of_Memory else api.INVALID_PARAMS)
+        ready,failure:=anim.space_ready_make(info,own,call.allocator)
+        defer anim.space_ready_free(&ready)
+        if failure!=.None {
+            authoring_failure(call,"samples","Out_Of_Memory" if failure==.Out_Of_Memory else "Invalid_Definition","valid axes, positions, and distinct noncollinear samples in each level",fmt.tprintf("%v",failure),"The space cannot be prepared",api.SERVER_ERROR if failure==.Out_Of_Memory else api.INVALID_PARAMS)
             return
         }
     }
@@ -124,11 +124,10 @@ program_blend_sample :: proc(s:^editor.Session,call:^api.Call) {
     at:=anim.character_space(set,p.space)
     if at<0 {authoring_failure(call,"space","Missing_Reference","a space of the .character",base.text_get(p.space[:]),"The set has no space of that name");return}
     info:=set.spaces[at];first,count:=anim.character_space_samples(set,at)
-    points:[lib.BLEND_MAX_SAMPLES]mm.Vec2
-    for row,i in set.space_samples[first:][:count] {points[i]=anim.blend_position(info,row.position)}
-    space,prepared:=lib.blend_space_prepare(points[:count],info.dimension,call.allocator);defer lib.blend_space_destroy(&space)
-    weights,sampled:=lib.blend_space_sample(space,anim.blend_position(info,p.position))
-    if !prepared || !sampled {authoring_failure(call,"position","Invalid_Value","a finite position",fmt.tprintf("%v",p.position),"The position in the space must be finite");return}
+    space,failure:=anim.space_ready_make(info,set.space_samples[first:][:count],call.allocator)
+    defer anim.space_ready_free(&space)
+    weights,sampled:=anim.space_sample(info,&space,{p.position.x,p.position.y,p.level})
+    if failure!=.None || !sampled {authoring_failure(call,"position","Invalid_Value","a finite position",fmt.tprintf("%v",p.position),"The position in the space must be finite");return}
     samples:=make([]Blend_Contribution,weights.count,call.allocator)
     for weight,i in weights.weights[:weights.count] {
         sample:=set.space_samples[first+int(weights.samples[i])]
@@ -155,12 +154,10 @@ program_parameter_check :: proc(s:^editor.Session,call:^api.Call,animation:anim.
             return true
         }
     }
-    for &layer in set.actions.layers {
-        at:=anim.character_space(set,layer.space) if layer.space[0]!=0 else -1
-        if at<0 {continue}
-        space:=set.spaces[at]
-        axes:=[2]anim.Blend_Axis{space.x,space.y}
-        for &axis in axes[:2 if space.dimension==.Two else 1] {
+    for space in set.spaces {
+        axes:=anim.space_axes(space)
+        for &axis in axes {
+            if axis.name[0]==0 {continue}
             append(&names,base.text_get(axis.name[:]))
             if base.text_get(axis.name[:])!=name {continue}
             if value<axis.min || value>axis.max {authoring_failure(call,"value","Out_Of_Range",fmt.tprintf("%v to %v",axis.min,axis.max),fmt.tprintf("%v",value),"The parameter is outside the range of its axis");return false}

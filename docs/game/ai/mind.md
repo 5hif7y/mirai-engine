@@ -80,9 +80,9 @@ zombie_bite :: proc(p:^Zombie_World, a:^ai.Act(Zombie_Act)) -> ai.Status {
   to that group. Use it only during the call.
 - Give every enum value a procedure in `acts`. Several values can share one procedure and use
   `a.action` to tell which one is running.
-- `behavior.agent(a)` is the agent; the helpers of `behavior` (`move_act`, `chase_act`,
-  `patrol_act`, `path_status`, `agent_path`) read their mind through `a` or `t`. An action shows
-  what it does with `anim.play` and `anim.look` ([animation](../animation.md)).
+- `behavior.agent(a)` is the agent; the helpers of `behavior` (`move_act`, `wander_act`,
+  `chase_act`, `patrol_act`, `path_status`, `agent_path`) read their mind through `a` or `t`. An
+  action shows what it does with `anim.play` and `anim.look` ([animation](../animation.md)).
 - A loaded chase requests its follow path again when the saved target resolves and navigation
   has no matching path. A loaded trip to an offer also resumes from an idle path.
 - An enum holds up to 32 actions and a game declares as many minds as it needs.

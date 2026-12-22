@@ -275,6 +275,96 @@ coyote_time_allows_a_jump_just_after_walking_off_a_ledge :: proc(t:^testing.T) {
     }
 }
 
+// A jump pressed in the air within jump_buffer of the landing starts on it, once: held it rises as a
+// jump held from the ground, let go before landing as a tap from it (jump_cut), and a
+// snapshot of the fall lands in the same jump. Earlier, or without a jump_buffer, it is lost.
+@(test)
+a_jump_pressed_just_before_landing_starts_on_landing :: proc(t:^testing.T) {
+    // The apex of a walker over the floor from its jump, and how many jumps it made.
+    rise :: proc(f:^Loco_Test,held:bool) -> (apex:f32,jumps:int) {
+        was:=false
+        for _ in 0..<120 {
+            loco_test_tick(f,{},1,JUMP if held else 0)
+            now:=loco_state(f)
+            if now.jumped && !was {jumps+=1;apex=0}
+            was=now.jumped
+            if was {apex=max(apex,loco_position(f).y)}
+        }
+        return
+    }
+    setup :: proc(t:^testing.T,f:^Loco_Test,window:f32) -> bool {
+        if !loco_test_init(t,f,{0,1,0}) {return false}
+        loco_test_tick(f,{})
+        walk:=core.edit(&f.walks,f.e)
+        walk.jump_height,walk.jump_cut,walk.jump_buffer=1.5,0.5,window
+        return true
+    }
+    // The tick of the fall it lands on, and the apex of a jump held and of a tap from the ground.
+    lands:=0
+    ground:[2]f32
+    for held in 0..<2 {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !setup(t,f,0) {return}
+        defer loco_test_destroy(f)
+        for lands=0;lands<120 && !loco_found(f).standing;lands+=1 {loco_test_tick(f,{})}
+        loco_test_tick(f,{},30)
+        loco_test_tick(f,{},1,JUMP)
+        for _ in 0..<60 {
+            loco_test_tick(f,{},1,JUMP if held==1 else 0)
+            ground[held]=max(ground[held],loco_position(f).y)
+        }
+    }
+    testing.expectf(t,near(ground[1],1.5,0.05) && ground[0]<0.75,"from the ground: held %v, a tap %v",ground[1],ground[0])
+    Case :: struct {before:int,window:f32,held:bool,jumps:int}
+    for c in ([?]Case{
+        {4,WALK_DEFAULT.jump_buffer,true,1},
+        {4,WALK_DEFAULT.jump_buffer,false,1},
+        {12,WALK_DEFAULT.jump_buffer,true,0},
+        {4,0,true,0},
+    }) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !setup(t,f,c.window) {return}
+        defer loco_test_destroy(f)
+        loco_test_tick(f,{},lands-c.before)
+        loco_test_tick(f,{},1,JUMP)
+        testing.expect(t,!loco_found(f).standing && !loco_state(f).jumped,"pressed in the air")
+        snapshot:=new(Loco_World)
+        defer free(snapshot)
+        if !test_world_init(t,snapshot) {return}
+        defer test_world_destroy(snapshot)
+        if !testing.expect(t,test_world_copy(snapshot,&f.w)) {return}
+        apex,jumps:=rise(f,c.held)
+        testing.expectf(t,jumps==c.jumps,"%v: %d jumps",c,jumps)
+        if c.jumps>0 {testing.expectf(t,near(apex,ground[int(c.held)],0.03),"%v: apex %v, from the ground %v",c,apex,ground[int(c.held)])}
+        if !testing.expect(t,test_world_copy(&f.w,snapshot)) {return}
+        again,jumps_again:=rise(f,c.held)
+        testing.expectf(t,again==apex && jumps_again==jumps,"%v: replayed to %v, not %v",c,again,apex)
+    }
+}
+
+// What takes a press in the air (a launch, a custom mode, a mode asked) leaves no jump for the landing.
+@(test)
+a_press_another_move_took_does_not_jump_on_landing :: proc(t:^testing.T) {
+    Taker :: enum {Launch,Mode}
+    for taker in Taker {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,1,0}) {return}
+        defer loco_test_destroy(f)
+        loco_test_tick(f,{},5)
+        loco_test_tick(f,{},1,JUMP)
+        testing.expect(t,loco_state(f).jump_buffer>0)
+        switch taker {
+        case .Launch: launch(&f.loco_requests,f.e,{0,1,0})
+        case .Mode:   set_mode(&f.loco_requests,f.e,MODE_FALLING)
+        }
+        loco_test_tick(f,{})
+        testing.expectf(t,loco_state(f).jump_buffer==0,"%v: %v s left",taker,loco_state(f).jump_buffer)
+    }
+}
+
 @(test)
 a_dash_overrides_the_locomotion_for_its_ticks_and_a_conveyor_adds_to_it :: proc(t:^testing.T) {
     f:=new(Loco_Test)
@@ -697,7 +787,8 @@ a_place_without_rest_keeps_velocity_and_replaces_the_old_ground_and_facing :: pr
     loco_test_tick(f,{})
     state:=loco_state(f)
     testing.expect(t,state.mode==MODE_FALLING && near(state.yaw,1,1e-4))
-    testing.expect(t,!loco_found(f).standing && near(loco_velocity(f).z,before.z,.05))
+    // Without a move it starts to brake what it walked, a tick of it.
+    testing.expect(t,!loco_found(f).standing && near(loco_velocity(f).z,before.z,.05+WALK_DEFAULT.air_braking/60))
 }
 
 // A place that turns the way a walker was going, as a portal's, leaves it
@@ -963,6 +1054,66 @@ a_launch_throws_a_walker_that_keeps_its_velocity_and_cannot_coyote_jump :: proc(
         testing.expectf(t,loco_velocity(f).y<v.y,"%s: jumped in the air to %v",c.name,loco_velocity(f).y)
         testing.expectf(t,f.problems.count==0,"%s: problems",c.name)
     }
+}
+
+// In the air without a move a walker brakes at its air_braking, down to what its walk did not make: a
+// launch, an impulse and the floor it jumped from keep theirs. With 0 it keeps all, whatever its control.
+@(test)
+a_walker_brakes_in_the_air_only_the_velocity_its_walk_made :: proc(t:^testing.T) {
+    Gift :: enum {None,Launch,Impulse,Floor}
+    cases:=[?]struct{name:string,braking:f32,gift:Gift,after,end:[3]f32}{
+        // 12 m/s2 for a quarter of a second, then until it stops.
+        {"a jump at a run",WALK_DEFAULT.air_braking,.None,{0,0,-2},{}},
+        {"no braking in the air",0,.None,{0,0,-5},{0,0,-5}},
+        {"a launch aside",WALK_DEFAULT.air_braking,.Launch,{6,0,-2},{6,0,0}},
+        {"an impulse aside",WALK_DEFAULT.air_braking,.Impulse,{6,0,-2},{6,0,0}},
+        {"a floor that moves aside",WALK_DEFAULT.air_braking,.Floor,{3,0,-2},{3,0,0}},
+    }
+    for c in cases {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,0,0},false) {return}
+        defer loco_test_destroy(f)
+        floor:=loco_test_box(f,{50,1,50},{0,-1,0})
+        loco_test_tick(f,{},10)
+        walk:=core.edit(&f.walks,f.e)
+        walk.air_braking,walk.jump_height=c.braking,4
+        if c.gift==.Floor {core.edit(&f.colliders,floor).surface_speed={3,0,0}}
+        loco_test_tick(f,{0,0,-1},60)
+        loco_test_tick(f,{0,0,-1},2,JUMP)
+        #partial switch c.gift {
+        case .Launch:  launch(&f.loco_requests,f.e,{6,0,0})
+        case .Impulse: phys.apply_impulse(&f.requests,f.e,[3]f32{6,0,0}*phys.character_default().mass)
+        }
+        loco_test_tick(f,{},15,JUMP)
+        v:=loco_velocity(f);v.y=0
+        testing.expectf(t,linalg.length(v-c.after)<0.45,"%s: %v a quarter of a second later, not %v",c.name,v,c.after)
+        loco_test_tick(f,{},18,JUMP)
+        v=loco_velocity(f);v.y=0
+        testing.expectf(t,!loco_found(f).standing && linalg.length(v-c.end)<0.15,"%s: %v in the end, not %v",c.name,v,c.end)
+    }
+}
+
+// Off a ramp, what it brakes in the air is its way over the ground: it rises and falls as one that brakes nothing.
+@(test)
+a_walker_off_a_ramp_brakes_across_and_not_up :: proc(t:^testing.T) {
+    rise:[2]f32
+    for braking,i in ([2]f32{0,WALK_DEFAULT.air_braking}) {
+        f:=new(Loco_Test)
+        defer free(f)
+        if !loco_test_init(t,f,{0,0.5,0},false) {return}
+        defer loco_test_destroy(f)
+        loco_test_box(f,{20,1,60},{0,-1,0},mm.quat_axis_angle({1,0,0},0.4))
+        loco_test_tick(f,{},10)
+        core.edit(&f.walks,f.e).air_braking=braking
+        loco_test_tick(f,{0,0,-1},60)
+        testing.expect(t,loco_found(f).standing && loco_velocity(f).y>0.5)
+        loco_test_tick(f,{0,0,-1},2,JUMP)
+        loco_test_tick(f,{},12,JUMP)
+        testing.expect(t,!loco_found(f).standing)
+        rise[i]=loco_velocity(f).y
+    }
+    testing.expectf(t,abs(rise[0]-rise[1])<0.02,"%v",rise)
 }
 
 @(test)

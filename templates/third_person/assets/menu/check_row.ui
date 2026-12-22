@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "id": "24f505338db1f6ec85675dc7411dae78",
+  "use": [
+    "menu/theme.ui"
+  ],
+  "params": {
+    "label": "label.text",
+    "bind": "control.bind_value"
+  },
+  "styles": {},
+  "animations": {},
+  "nodes": [
+    {
+      "name": "row",
+      "kind": "Box",
+      "style": "row",
+      "children": [
+        {
+          "name": "label",
+          "kind": "Text",
+          "style": "row_label"
+        },
+        {
+          "name": "control",
+          "kind": "Checkbox",
+          "style": "checkbox"
+        }
+      ]
+    }
+  ]
+}

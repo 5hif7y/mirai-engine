@@ -452,7 +452,7 @@ Api_Camera_Set_Params :: struct {
     distance:f32 `mirai:"optional,label=Above 0"`,
     fov:f32 `mirai:"optional,min=1,max=170,unit=deg,label=Vertical"`,
     entity:Api_Entity_Text `mirai:"text,entity,optional,label=an entity with a perspective Camera by its name, a path Parent/Child, its id or its handle: the camera takes its eye, where it looks and its fov, without changing the scene; excludes position, target, yaw and pitch"`,
-    exposure:Api_Camera_Set_Params_Exposure `mirai:"optional,label=how the view exposes: as the Sky that is on, as the Camera of entity, or at ev100"`,
+    exposure:Api_Camera_Set_Params_Exposure `mirai:"optional,label=how the view exposes: as the volumes where it is, with the look of the Camera of entity too, or at ev100"`,
     ev100:f32 `mirai:"optional,min=-10,max=24,label=exposure value at ISO 100 of manual; alone, it chooses manual"`,
     frame:[API_SPATIAL_LIMIT]Api_Entity_Text `mirai:"text,entity,optional,label=entities by name, path or id the camera frames with what hangs from them, looking the way it looks now; excludes position, target and entity"`,
     from:[3]f32 `mirai:"optional,label=with frame: the direction from what is framed to the camera"`,
@@ -1053,7 +1053,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     }
     fov,has_fov:=p.fov,api.call_given(call,"fov")
     entity,has_entity:=base.text_get(p.entity[:]),api.call_given(call,"entity")
-    exposure:core.View_Exposure
+    look:core.Entity
     source,has_source:=v.exposure_source,api.call_given(call,"exposure")
     if has_source {
         switch p.exposure {
@@ -1107,15 +1107,14 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
             return
         }
         orbit=seen
-        exposure={}
-        if metered,has:=entity_get(w,e,erender.Exposure);has {exposure=erender.exposure_of(metered)}
-        if !has_source {source=exposure.own?.Camera:.Scene}
+        look=e
+        if !has_source {source=.Camera}
     } else if source==.Camera && has_source {
-        api.call_fail(call,api.INVALID_PARAMS,"exposure camera takes the exposure of the camera given in entity")
+        api.call_fail(call,api.INVALID_PARAMS,"exposure camera takes the look of the camera given in entity")
         return
     } else {
-        exposure=v.exposure
-        if !has_source && source==.Camera && (has_position || has_target || has_angles) {source=.Scene}
+        look=v.look
+        if !has_source && source==.Camera && (has_position || has_target || has_angles || framed>0) {source=.Scene}
     }
     if framed>0 {
         if has_position || has_target || has_entity {
@@ -1151,7 +1150,7 @@ api_camera_set :: proc(s:^Session,call:^api.Call) {
     // While the game is viewed, a camera placed shows it, held until Play stops, the user pauses or resumes, or
     // game gives the view back.
     if posed && play_viewed(s) {s.play_camera_held=true}
-    v.exposure,v.exposure_source,v.ev100=exposure,source,ev100
+    v.look,v.exposure_source,v.ev100=look,source,ev100
     viewport_camera(v)
     s.view_cut=true
     api.call_result(call,Api_Camera_Result)^={orbit_position(orbit),orbit.target,orbit.yaw,orbit.pitch,orbit.distance,orbit_fov_degrees(orbit),source,ev100}

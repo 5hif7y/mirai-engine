@@ -38,7 +38,7 @@ character_test_free :: proc(set:^Character_Set) {
 character_roundtrips_every_part_and_rejects_invalid_references_and_ranges :: proc(t:^testing.T) {
     set:=character_test_set();defer character_test_free(&set)
     choice:=CHOOSER_ROW_DEFAULT
-    choice.target,choice.tags,choice.max_angle=.Clip,7,1
+    choice.target,choice.filters=.Clip,chooser_test_filters({"armed",1,1},{"angle",2,-2})
     set.motion.windows[0].freeze_target=true
     base.text_set(choice.clip[:],"wave")
     set.chooser={choice,{fallback=true}}
@@ -137,11 +137,11 @@ character_content_samples_its_spaces_without_allocations_and_reloads_on_change :
     cache:Character_Assets;defer character_assets_free(&cache)
     content:=character_content(&cache,app.assets,app.allocator,id)
     if !testing.expect(t,content!=nil && len(content.spaces)==1) {return}
-    testing.expect_value(t,len(content.spaces[0].space.triangles),2)
+    testing.expect_value(t,len(content.spaces[0].levels[0].space.triangles),2)
     allocations:=tracker.total_allocation_count
     for i in 0..<1000 {
         same:=character_content(&cache,app.assets,app.allocator,id);testing.expect_value(t,same,content)
-        weights,ok:=space_sample(same.set.spaces[0],&same.spaces[0],{f32(i%11)*20-100,f32(i%13)})
+        weights,ok:=space_sample(same.set.spaces[0],&same.spaces[0],{f32(i%11)*20-100,f32(i%13),0})
         sum:f32;for weight in weights.weights[:weights.count] {sum+=weight}
         testing.expect(t,ok && weights.count<=3 && abs(sum-1)<1e-5)
     }
@@ -172,12 +172,12 @@ character_content_keeps_the_previous_version_when_memory_runs_out :: proc(t:^tes
         failure.remaining=1000
         content:=character_content(&cache,app.assets,app.allocator,id)
         if !testing.expect(t,content!=nil) {character_assets_free(&cache);return}
-        old_points:=raw_data(content.spaces[0].space.points);old_revision:=content.revision
+        old_points:=raw_data(content.spaces[0].levels[0].space.points);old_revision:=content.revision
         record.time+=1;assets.revision+=1;failure.remaining=budget
         content=character_content(&cache,app.assets,app.allocator,id)
         if content==nil {
             failed=true
-            testing.expect_value(t,raw_data(cache.contents[0].spaces[0].space.points),old_points)
+            testing.expect_value(t,raw_data(cache.contents[0].spaces[0].levels[0].space.points),old_points)
             testing.expect_value(t,cache.contents[0].revision,old_revision)
         } else {succeeded=true}
         failure.remaining=1000

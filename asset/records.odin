@@ -307,3 +307,26 @@ records_column_problem :: proc(c:^Records_Column) -> string {
     }
     return ""
 }
+
+// The row a document names as "<path of its table>/<name>", the path with or without .records.
+registry_row_resolve :: proc(r:^Registry,name:string) -> (table:base.Asset_Id,row:u64,problem:string) {
+    cut:=strings.last_index_byte(name,'/')
+    if cut<=0 {return {},0,fmt.tprintf("%q names no row: write the path of its table and its name, as hero/abilities/spin",name)}
+    path:=name[:cut]
+    table,problem=registry_resolve(r,path,".records")
+    if problem!="" {return {},0,problem}
+    file,_:=registry_find(r,table)
+    data,error:=registry_read(r,file.path,context.temp_allocator)
+    a:Asset
+    if error!=.None || asset_take(&a,data,context.temp_allocator)!=.None {return {},0,fmt.tprintf("%s could not be read",file.path)}
+    defer asset_close(&a)
+    types:Types
+    types_init(&types,context.temp_allocator)
+    defer types_destroy(&types)
+    view,viewed:=records_view(&a,&types)
+    if viewed!=.None {return {},0,fmt.tprintf("%s could not be read",file.path)}
+    for &known,i in view.names {
+        if serial.text_field(known[:])==name[cut+1:] {return table,view.ids[i],""}
+    }
+    return {},0,fmt.tprintf("%s has no row %s",file.path,name[cut+1:])
+}

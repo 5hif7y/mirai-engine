@@ -58,8 +58,6 @@ Player_Options :: struct {
     show_window:bool, // a window also for a run that --frames, --input or --capture would have run without one
 }
 
-@(private) PLAYER_SCRIPT_CAPACITY :: 256
-
 // Input held from a frame to another, both included.
 @(private)
 Player_Script_Line :: struct {
@@ -72,10 +70,7 @@ Player_Script_Line :: struct {
 }
 
 @(private)
-Player_Script :: struct {
-    lines:[PLAYER_SCRIPT_CAPACITY]Player_Script_Line,
-    count:int,
-}
+Player_Script :: struct {lines:[dynamic]Player_Script_Line}
 
 @(private)
 PLAYER_MEMORY_TEXT :: "mirai: out of memory to start the game"
@@ -178,16 +173,17 @@ player_options_settle :: proc(options:^Player_Options) -> string {
     return ""
 }
 
-// Reads a script. On failure, line is the number of the line it does not understand.
+// Reads a script, whose lines are of the context allocator. On failure, line is the number of the line
+// it does not understand, or 0 without memory.
 @(private)
 player_script_parse :: proc(text:string,script:^Player_Script) -> (line:int,ok:bool) {
-    script.count=0
+    clear(&script.lines)
     rest:=text
     for row in strings.split_lines_iterator(&rest) {
         line+=1
         fields:=strings.fields(row,context.temp_allocator)
         if len(fields)==0 || strings.has_prefix(fields[0],"#") {continue}
-        if len(fields)<3 || script.count==len(script.lines) {return line,false}
+        if len(fields)<3 {return line,false}
         entry:Player_Script_Line
         entry.first=strconv.parse_int(fields[0],10) or_return
         entry.last=strconv.parse_int(fields[1],10) or_return
@@ -212,8 +208,7 @@ player_script_parse :: proc(text:string,script:^Player_Script) -> (line:int,ok:b
                 entry.keys+={key}
             }
         }
-        script.lines[script.count]=entry
-        script.count+=1
+        if _,error:=append(&script.lines,entry);error!=nil {return 0,false}
     }
     return 0,true
 }
@@ -221,7 +216,7 @@ player_script_parse :: proc(text:string,script:^Player_Script) -> (line:int,ok:b
 // What the script holds in a frame, with the edges of what starts and of what ended in the frame before.
 @(private)
 player_script_input :: proc(script:^Player_Script,frame:int) -> (input:core.Input) {
-    for &line in script.lines[:script.count] {
+    for &line in script.lines {
         if frame>=line.first && frame<=line.last {
             input.keys_down+=line.keys
             input.mouse_down+=line.mouse
@@ -245,7 +240,7 @@ player_script_input :: proc(script:^Player_Script,frame:int) -> (input:core.Inpu
 @(private)
 player_script_pointer :: proc(script:^Player_Script,frame:int) -> (pointer:[2]f32,points:bool) {
     latest:=-1
-    for &line in script.lines[:script.count] {
+    for &line in script.lines {
         if line.points && line.first<=frame && line.first>=latest {pointer,points,latest=line.pointer,true,line.first}
     }
     return
@@ -411,7 +406,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         fmt.eprintln(PLAYER_MEMORY_TEXT)
         return PLAYER_FAILED
     }
-    defer free(script)
+    defer {delete(script.lines);free(script)}
     if options.input!="" {
         path:=project.path_absolute(options.input,context.temp_allocator)
         text,read_error:=os.read_entire_file(path,context.allocator)
@@ -421,6 +416,10 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         }
         defer delete(text)
         if line,parsed:=player_script_parse(string(text),script);!parsed {
+            if line==0 {
+                fmt.eprintln(PLAYER_MEMORY_TEXT)
+                return PLAYER_FAILED
+            }
             fmt.eprintfln("mirai: %s, line %d: expected \"<first frame> <last frame> <keys, mouse:Button, look:dx,dy or pointer:x,y>...\"",path,line)
             return PLAYER_USAGE
         }
@@ -579,7 +578,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
             if opening.wait.ctx==nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
             app.opening=&opening
         }
-        played:=script.count>0 && !app.script_hold
+        played:=len(script.lines)>0 && !app.script_hold
         adds:=Frame_Script{at=scripted}
         ticks:=app.stats.ticks
         if played {

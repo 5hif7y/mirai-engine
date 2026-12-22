@@ -40,9 +40,9 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
   Score chase higher when `ai.memory_best(&perception.memory, here)` finds a target. Attack
   scores highest up close. Only positive scores count.
 - **Act.** Check `a.phase` for `Enter`, `Update` or `Exit`. Return `.Running`, `.Success` or
-  `.Failure`. Use `behavior.move_act(a, goal)`, `behavior.patrol_act(a)` or
-  `behavior.chase_act(a, target, distance)` to move. Wait with `ai.after(a, seconds)`.
-  Run a fixed list with `ai.steps(a, .A, .B)` or choose one on entry with `ai.sequence_set`.
+  `.Failure`. Move with `behavior.move_act(a, goal)`, `patrol_act(a)`, `chase_act(a, target, m)` or
+  `wander_act(a, radius)`, to a random point it reaches: a raw one may be off the mesh and fail.
+  Wait with `ai.after(a, s)`. Run a list with `ai.steps(a, .A, .B)` or `ai.sequence_set` on entry.
 - Keep numbers and flags in `ai.act_memory(a, My_Data)`, zeroed on entry. Store targets with
   `behavior.act_entity_set(a, "target", target)` so saved games can resolve them on load.
   Scenes hold the mind name. The engine creates the saved `Mind_State` automatically.
@@ -50,15 +50,15 @@ The capsule selects the navigation class. `navigation.agent_class` reports missi
   proposes the reaction above the rest and the action clears the field on `Enter`.
 - **Boss phases:** health is data that changes what `think` proposes; an attack calls
   `ai.commit(a, score)` on `Enter` so it finishes; stun and death propose above everything.
-- **Cooldowns:** in `think`, `ai.mind_ready(t.mind, .Slam, t.tick, t.dt, 5)`.
+- **Cooldowns:** in `think`, `ai.mind_ready(t.mind, Boss_Act.Slam, t.tick, t.dt, 5)`.
 - **Hordes:** the attack takes `ai.token_take(a, u64(target), N)` and `think` proposes it only if
   `ai.reserve_free(t, target, N)`; the rest circle. Tokens release on `Exit`.
 - **Hearing:** `noise(noises, {position, loudness, maker})` reaches a `Perceiver` within `loudness`
   times its `hearing` m that notices the maker's team (else `team`; none: all). `listener`: only
   it, anywhere (a hit). `age` (ticks) dates a report: never over a fresher one.
 - **Smart objects** offer supplies or cover. Propose a trip to an open offer with `think`.
-- **Move requests:** `nav.nav_move_to`, `nav_follow`, `nav_stop`, `nav_look_at`, `nav_look_along`
-  on `Nav_Requests`; then `Arrived`, `Arrived_Partial` (end of an incomplete route) or `Failed`.
+- **Move requests:** `nav.nav_move_to`, `nav_wander`, `nav_follow`, `nav_stop`, `nav_look_at`,
+  `nav_look_along` on `Nav_Requests`; then `Arrived`, `Arrived_Partial` (cut short) or `Failed`.
 - **Animation** uses `requests:^anim.Animation_Requests` from the step. Call `anim.look` or
   `anim.play(requests,behavior.agent(a),"Bite")`. Clients follow the server's playback.
 

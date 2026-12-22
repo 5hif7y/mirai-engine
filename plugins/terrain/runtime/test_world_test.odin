@@ -52,6 +52,17 @@ layered_chunks :: proc(g:^Test_Terrain) -> (count:int) {
     return
 }
 
+// The chunks whose material may show stylized layers.
+@(private)
+stylized_chunks :: proc(g:^Test_Terrain) -> (count:int) {
+    for &piece in g.generated.values[:core.count(&g.generated)] {
+        for name,i in piece.values.names[:piece.values.count] {
+            if name==base.name_hash("stylized") && piece.values.values[i].x==1 {count+=1}
+        }
+    }
+    return
+}
+
 // An allocator that serves remaining allocations of owner and then fails; below 0, all.
 @(private)
 Failing_Allocator :: struct {owner:runtime.Allocator,remaining:int}

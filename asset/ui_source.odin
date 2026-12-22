@@ -72,5 +72,7 @@ ui_source_probe :: proc(file:^Registry_File,bytes:[]u8) -> Error {
 registry_assets :: proc(registry:^Registry) -> serial.Text_Assets {
     return {user=registry,resolve=proc(user:rawptr,name,kinds:string) -> (id:base.Asset_Id,problem:string) {
         return registry_resolve((^Registry)(user),name,kinds)
+    },row=proc(user:rawptr,name:string) -> (table:base.Asset_Id,row:u64,problem:string) {
+        return registry_row_resolve((^Registry)(user),name)
     }}
 }

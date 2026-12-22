@@ -12,8 +12,8 @@ Formulas are written as `$$...$$` blocks (GitHub renders them as display math).
 | File | Covers |
 | --- | --- |
 | [ocean-waves.md](ocean-waves.md) | Gerstner and Fourier surfaces, the height query, dispersion, the random field, choppy waves and the Jacobian, cascades, foam, spray and unseen slope |
-| [ocean-spectra.md](ocean-spectra.md) | Phillips, JONSWAP, Pierson-Moskowitz, TMA, Donelan, two seas, directional spreading and swell, and how a frequency spectrum becomes the modes of a grid |
-| [ocean-optics.md](ocean-optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics, sun shafts and the Atlas scatter term |
+| [ocean-spectra.md](ocean-spectra.md) | JONSWAP and TMA, the sea fully developed, two seas, directional spreading and swell, the laws left out, and how a frequency spectrum becomes the modes of a grid |
+| [ocean-optics.md](ocean-optics.md) | Exact Fresnel, sun and sky entering the water, the water volume, caustics and sun shafts |
 | [waves.md](../../.agents/skills/mirai-world/references/waves.md) | The components and settings that choose among them, and the demo |
 | [water.md](../../.agents/skills/mirai-world/references/water.md) | The water plugin: what it draws and how |
 
@@ -26,7 +26,7 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
 | --- | --- |
 | `water_ocean` | JONSWAP of the wind over 100 km, spread as [H80] |
 | `water_swell` | Ocean, plus a distant sea of 10 m/s over 500 km crossing it at a quarter share |
-| `water_storm` | Ocean spread as [D] and [Ba], choppier ($\lambda = 1.6$) |
+| `water_storm` | Ocean over 400 km, choppier ($\lambda = 1.6$) |
 | `water_shallow_sea` | TMA over 8 m ([B]) |
 
 - **Wind.** A sea rises under the wind of its scene: place one from **Create > Wind** and set its
@@ -37,7 +37,7 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   playing, in English and Spanish
   ([waves](../../.agents/skills/mirai-world/references/waves.md#demo)).
 - **Demo.** `demo/assets/raft_oceanography/` holds the raft scenes the render check measures: the
-  raft on a Gerstner sea, the JONSWAP sea, the spectral sea, the swell and the storm study.
+  raft on a Gerstner sea, the sea of 100 km and of 50 km, the swell and the storm study.
 - **Test.** `the_seas_of_the_recipes_rise_as_their_papers_say` holds each recipe to its papers
   under a wind of 10 m/s.
 
@@ -64,9 +64,8 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
 
 ## Decisions and measurements
 
-- [E] **Power across cascades.** [T] 39-40 give $P_h$ per mode for one patch, so $A$ absorbs the
-  area of k a mode stands for. Cascade c multiplies by $(L_0/L_c)^2$: the spectral density is
-  continuous across cascades and cascade 0 is exactly [T] 40 with $A$.
+- [E] **Power across cascades.** [T] 39 gives $P_h$ per mode for one patch. A mode of cascade c
+  stands for the area of k of its own patch: the spectral density is continuous across cascades.
 - [E] **Nyquist mode.** On a grid of N the mode $n = -N/2$ has no partner, so [T] 43 cannot keep
   h real; it is zero on the GPU grid. The CPU grid keeps $|n| < 36$ of 128 and never reaches it.
 - **$A$ and $\lambda$ are not of the modes.** The modes are of $A = 1$ and every field is scaled
@@ -79,8 +78,7 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   alone goes under J = 0.6 even in a storm. It is kept in a grid of the world around the camera
   (1024² texels of 0.25 m): [E] $f \leftarrow f e^{-dt/\tau} + r\max(0, b - J)\,dt$, clamped to
   [0, 1] (accumulation and bias from [A]); defaults $b$ 0.4, $r$ 20/s, $\tau$ 2.5 s (`Water`).
-  Measured: Phillips at 20 m/s, A 1e-8 folds only from $\lambda \approx 2.5$; the test's storm
-  (15 m/s, A 1e-7, $\lambda$ 1.6) folds about 1 %.
+  The test's storm (32 m/s over 150 km, $\lambda$ 2) folds, and its calm sea (5 m/s) does not.
 - [E] **Level of detail.** The mesh filters each cascade to its ring cell size. The surface
   samples its map gradients with the same anisotropic filter for the slopes and second moments.
   Their [covariance](ocean-waves.md#roughness-from-the-slope-that-is-not-drawn-e) widens and
@@ -144,8 +142,8 @@ What [T], the video and repository of [A] (GarrettGunnell/Water at `1673a12`) an
 
 | Aspect | [T] | [A] repo | Mirai |
 | --- | --- | --- | --- |
-| Spectrum | Phillips 40-41 | JONSWAP × TMA | Phillips, JONSWAP held to its data, TMA (exact $\phi_K$), TMA of 1987, Pierson-Moskowitz, Donelan |
-| Spreading | $|\hat k \cdot \hat w|^p$ | cos-2s + swell, blended with cos² | cos², Mitsuyasu, Hasselmann 1980, Donelan-Banner, flat, from their papers, the swell of [Ho] |
+| Spectrum | Phillips 40-41 | JONSWAP × TMA | JONSWAP held to its data × TMA (exact $\phi_K$) |
+| Spreading | $|\hat k \cdot \hat w|^p$ | cos-2s + swell, blended with cos² | cos-2s of Hasselmann 1980 + the swell of [Ho] |
 | Dispersion | 31-33, quantized 34-35 | `tanh(kD)` for S, deep water for the phase | 31-33, one dispersion, quantized |
 | Patches | one | four, one k band for all (energy doubled where they overlap) | four, disjoint bands |
 | Foam | J 45 | per-frame decay (frame-rate dependent) | combined J, per-second decay, world grid |
@@ -158,26 +156,18 @@ names (the engine takes the sign of Gerstner); the sign of $\Gamma$ in (60) give
 ## Sources
 
 - **[T]** J. Tessendorf, *Simulating Ocean Water*, SIGGRAPH 2004 course notes. Cited by equation
-  number: [T] 40 is the Phillips spectrum.
+  number.
 - **[H]** K. Hasselmann et al., *Measurements of wind-wave growth and swell decay during the
   Joint North Sea Wave Project (JONSWAP)*, Dt. Hydrogr. Z. A8(12), 1973.
 - **[B]** E. Bouws, H. Günther, W. Rosenthal, C. L. Vincent, *Similarity of the wind wave
   spectrum in finite depth water. Part 1*, J. Geophys. Res. 90(C1), 1985 (TMA).
-- **[B2]** E. Bouws et al., *Part 2*, Dt. Hydrogr. Z. 40, 1987.
-- **[L]** P. C. Liu, *Testing parametric correlations for wind waves in the Great Lakes*,
-  J. Great Lakes Res. 11(4), 1985 (Wallops).
-- **[D]** M. A. Donelan, J. Hamilton, W. H. Hui, *Directional spectra of wind-generated waves*,
-  Phil. Trans. R. Soc. A 315, 1985.
-- **[M]** H. Mitsuyasu et al., *Observations of the directional spectrum of ocean waves using a
-  cloverleaf buoy*, J. Phys. Oceanogr. 5, 1975.
 - **[H80]** D. E. Hasselmann, M. Dunckel, J. A. Ewing, *Directional wave spectra observed during
   JONSWAP 1973*, J. Phys. Oceanogr. 10, 1980.
-- **[Ba]** M. L. Banner, *Equilibrium spectra of wind waves*, J. Phys. Oceanogr. 20, 1990.
 - **[Ho]** C. J. Horvath, *Empirical directional wave spectra for computer graphics*, DigiPro 2015.
 - **[A]** Acerola, *I Tried Simulating The Entire Ocean* (video), and its repository
   GarrettGunnell/Water (MIT, © 2023 Garrett Gunnell; its FFT and JONSWAP credit
-  gasgiant/FFT-Ocean, MIT, © 2020 Ivan Pensionerov). Foam accumulation, cascades and the Atlas
-  term come from it (`THIRD_PARTY_NOTICES.md`); its errata that the code corrects are listed
+  gasgiant/FFT-Ocean, MIT, © 2020 Ivan Pensionerov). Foam accumulation and cascades
+  come from it (`THIRD_PARTY_NOTICES.md`); its errata that the code corrects are listed
   where they apply.
 
 ## Conventions

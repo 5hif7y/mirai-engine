@@ -367,11 +367,32 @@ text_reader_walks_any_json :: proc(t:^testing.T) {
         return {},"no such mesh"
     }
     found:Holder
-    named:Text_Reader;text_reader_init(&named,`{"mesh": "cube"}`,context.temp_allocator);named.assets={nil,resolve}
+    named:Text_Reader;text_reader_init(&named,`{"mesh": "cube"}`,context.temp_allocator);named.assets={resolve=resolve}
     testing.expect(t,text_read(&named,&schema,holder_type,mem.ptr_to_bytes(&found)) && found.mesh==base.Asset_Id{1,2})
-    missing:Text_Reader;text_reader_init(&missing,`{"mesh": "sphere"}`,context.temp_allocator);missing.assets={nil,resolve}
+    missing:Text_Reader;text_reader_init(&missing,`{"mesh": "sphere"}`,context.temp_allocator);missing.assets={resolve=resolve}
     testing.expect(t,!text_read(&missing,&schema,holder_type,mem.ptr_to_bytes(&found)) && missing.error.code==.Unknown_Asset)
     testing.expect_value(t,text_error_message(&missing,allocator=context.temp_allocator),"mesh: no such mesh")
+
+    // And the row of a table where a core.Record goes; any other struct still takes an object.
+    Row :: struct {table:base.Asset_Id,row:u64}
+    Rows_Holder :: struct {death:Row,list:[2]Row,at:struct {x,y:u64}}
+    rows_type,_:=schema_add_type_info(&schema,type_info_of(Rows_Holder))
+    row_resolve :: proc(user:rawptr,name:string) -> (table:base.Asset_Id,row:u64,problem:string) {
+        if name=="hero/abilities/death" {return {3,4},7,""}
+        return {},0,"no such row"
+    }
+    for c in ([]struct{text,problem:string}{
+        {`{"death":"hero/abilities/death","list":["hero/abilities/death",{"table":"00000000000000030000000000000004","row":7}]}`,""},
+        {`{"death":"hero/abilities/dance"}`,"death: no such row"},
+        {`{"at":"hero/abilities/death"}`,"at: expected an object"},
+    }) {
+        holder:Rows_Holder
+        r:Text_Reader;text_reader_init(&r,c.text,context.temp_allocator);r.assets={row=row_resolve}
+        read:=text_read(&r,&schema,rows_type,mem.ptr_to_bytes(&holder))
+        testing.expectf(t,read==(c.problem==""),"%s",c.text)
+        if read {testing.expect(t,holder.death==Row{{3,4},7} && holder.list=={0..<2=Row{{3,4},7}})}
+        else {testing.expect_value(t,text_error_message(&r,allocator=context.temp_allocator),c.problem)}
+    }
 
     id,id_ok:=text_parse_asset_id("000000000000000a000000000000000b")
     testing.expect(t,id_ok && id==base.Asset_Id{0xa,0xb})

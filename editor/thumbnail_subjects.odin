@@ -320,9 +320,8 @@ thumbnail_scene_capture :: proc(s:^Session) {
     if !announce {
         cameras:=core.world_table_of(world,erender.Camera)
         worlds:=core.world_table_of(world,core.World_Transform)
-        exposure:=core.world_table_of(world,erender.Exposure)
-        if e:=erender.active_camera(cameras,worlds);e!=core.NONE && exposure!=nil {
-            erender.view_of_camera(view,cameras,exposure,worlds,e,
+        if e:=erender.active_camera(cameras,worlds);e!=core.NONE {
+            erender.view_of_camera(view,cameras,worlds,e,
                 {THUMBNAIL_CAPTURE_SIDE,THUMBNAIL_CAPTURE_SIDE},cut=true)
         }
     }

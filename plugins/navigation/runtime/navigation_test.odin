@@ -1640,6 +1640,37 @@ an_agent_far_takes_the_requests_of_the_game :: proc(t:^testing.T) {
     testing.expect_value(t,f.problems.count,0)
 }
 
+// Asked to wander, a walker beside the edge of its floor and a flier under the ceiling of its air pick
+// points they reach within the radius, never one outside.
+@(test)
+agents_wander_only_to_points_they_reach :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    f.nav_settings.classes[1]={name={0='B',1='i',2='r',3='d'},space=.Air,radius=0.3,height=0.9}
+    nav_test_box(f,{0,-0.5,0},{6,0.5,6})
+    air:=core.create(&f.entities)
+    core.add(&f.transforms,air,core.Transform{{0,2,0},1,{1,1,1}})
+    core.add(&f.bounds,air,Nav_Bounds{air=true})
+    core.add(&f.volumes,air,volume.box({6,2,6}))
+    nav_test_settled(t,f)
+    RADIUS :: f32(5)
+    walker,flier:=agents_test_walker(f,{5.3,0,5.3}),volume_agent(f,{5,2.6,5},.Air)
+    agents_test_step(f)
+    for e in ([]core.Entity{walker,flier}) {
+        away:=0
+        for _ in 0..<40 {
+            pose,_:=core.get(&f.worlds,e)
+            nav_wander(&f.nav_requests,e,RADIUS)
+            agents_test_step(f)
+            p,_:=core.get(&f.paths,e)
+            testing.expectf(t,p.state!=.Failed && linalg.length((p.goal-pose.position).xz)<=RADIUS+0.5 && abs(p.goal.x)<6 && abs(p.goal.z)<6,
+                "%v at %v wanders to %v",p.state,pose.position,p.goal)
+            if linalg.length(p.goal-pose.position)>1 {away+=1}
+        }
+        testing.expectf(t,away>=30,"it stays where it is %d times of 40",40-away)
+    }
+    testing.expectf(t,f.problems.count==0,"%v",core.problems_list(&f.problems))
+}
+
 // Three sections in a row along x, tall enough to fly in, with the air of
 // one Nav_Bounds over them from 0 to 10 m; in the middle one a wall from 2.5 m
 // up, with a gap under it. The middle one goes away, wall and all: a flier

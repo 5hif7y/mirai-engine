@@ -2,12 +2,14 @@ package author
 
 import "core:fmt"
 import "core:io"
-import "core:os"
+import "core:slice"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/records"
 import "mirai:cook/workspace"
+import "mirai:host"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 // mirai records: the tables of game data (.records) of a project read,
@@ -78,8 +80,8 @@ records_command :: proc(p:^Project,args:[]string,input:io.Reader,output,errors:i
         if len(args)<2 || len(args)>3 {fmt.wprintln(errors,COMMAND_USAGE);return 2}
         document:=""
         if len(args)==3 {
-            bytes,read:=os.read_entire_file(args[2],context.temp_allocator)
-            if read!=nil {problem=fmt.tprintf("%s could not be read",args[2])}
+            bytes,read:=workspace.author_document_read(args[2],input)
+            if !read {problem=fmt.tprintf("%s could not be read",args[2])}
             document=string(bytes)
         }
         if problem=="" {
@@ -251,6 +253,20 @@ table_check :: proc(p:^Project,named:[]string) -> []string {
             if !built {append(&out,fmt.tprintf("%s: the game library has no type %s: mirai build editor builds it",path,records.type_name(&e)))}
         }
         records.destroy(&e)
+    }
+    if p.info==nil {return out[:]}
+    // What the plugins refuse of a row while the game runs.
+    assets:=new(host.Assets,context.temp_allocator)
+    app:=new(host.App,context.temp_allocator)
+    assets.allocator,assets.registry,assets.types=context.allocator,p.assets.registry^,p.assets.types^
+    app.allocator,app.assets,app.info=context.allocator,assets,p.info
+    refused,checked:=host.records_check(app)
+    host.app_records_destroy(app)
+    p.assets.types^=assets.types // it may have grown with the types of the game
+    if !checked {append(&out,"out of memory for the rows of the project")}
+    for &refusal in refused {
+        file,found:=asset.registry_find(p.assets.registry,refusal.table)
+        if found && slice.contains(paths[:],file.path) {append(&out,fmt.tprintf("%s: row %s: %s",file.path,base.text_get(refusal.row[:]),base.text_get(refusal.text[:])))}
     }
     return out[:]
 }

@@ -754,6 +754,22 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     again,why=scene_write(&p,"arena/court.scene",court)
     testing.expect(t,why=="" && again.same,fmt.tprintf("%s %v",why,again))
 
+    // The prefab changes later: the scene that places it reads and writes with what it gives now, and
+    // the instance keeps what it holds on its own.
+    _,gate_why=scene_write(&p,"arena/Gate.prefab",`{"replace":false,"root":"Gate/Frame/Lamp","entities":[{"components":{"Point_Light":{"range":21,"intensity":3}}}]}`)
+    testing.expect(t,gate_why=="",gate_why)
+    shown:serial.Writer
+    serial.writer_init(&shown,0,context.temp_allocator)
+    testing.expect_value(t,scene_read(&p,"arena/court.scene",&shown),"")
+    said:=string(serial.writer_bytes(&shown))
+    testing.expect(t,strings.contains(said,`"range": 21`) && strings.contains(said,`"intensity": 9`),said)
+    _,follow_why:=scene_write(&p,"arena/court.scene",`{"replace":false,"entities":[{"name":"North","position":[5,0,0]}]}`)
+    testing.expect(t,follow_why=="",follow_why)
+    if !testing.expect_value(t,asset.scene_load(&held,&p.types,project.path(p.assets_root,"arena/court.scene",allocator=context.temp_allocator),context.temp_allocator),asset.Error.None) {return}
+    bulb,_=asset.scene_get(&held,lit,"Point_Light",erender.Point_Light)
+    testing.expectf(t,bulb.range==21 && bulb.intensity==9,"%v",bulb)
+    testing.expect(t,!asset.scene_overridden(&held,lit,base.name_hash("Point_Light"),"range"),"what the prefab gives is no override of the instance")
+
     // A prefab is not placed in a file it holds, itself or through the prefabs it places.
     _,wall_why:=scene_write(&p,"arena/Wall.prefab",`{"kind":"Prefab","entities":[{"name":"Wall","children":[{"name":"Door","prefab":"arena/Gate.prefab"}]}]}`)
     testing.expect(t,wall_why=="",wall_why)
@@ -986,7 +1002,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     cache:=project.path(root,".mirai/gen/world_schema.bin")
     testing.expect(t,!os.exists(cache))
     one,two:=project.path(root,"one.json"),project.path(root,"two.json")
-    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"Exposure":{}}}]}`)==nil)
+    testing.expect(t,os.write_entire_file(one,`{"entities":[{"name":"Proof","components":{"Status":{"hits":17},"Interactable":{},"Camera":{},"View_Volume":{}}}]}`)==nil)
     testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","position":[2,4,8]}]}`)==nil)
     scene:="arena/main.scene"
     {
@@ -1022,9 +1038,9 @@ unresolved_default :: proc() -> Unresolved {return {42}}
         v,has:=asset.scene_get(&saved,id,"Interactable",escene.Interactable)
         found=has && v==escene.INTERACTABLE_DEFAULT && v.enabled
         camera,view:=asset.scene_get(&saved,id,"Camera",erender.Camera)
-        exposure,light:=asset.scene_get(&saved,id,"Exposure",erender.Exposure)
+        look,seen:=asset.scene_get(&saved,id,"View_Volume",erender.View_Volume)
         testing.expect(t,view && camera==erender.CAMERA_DEFAULT)
-        testing.expect(t,light && exposure==erender.EXPOSURE_DEFAULT)
+        testing.expect(t,seen && look==erender.VIEW_VOLUME_DEFAULT)
     }
     testing.expect(t,found,"the saved Interactable has the runtime default")
     testing.expect(t,os.write_entire_file(two,`{"entities":[{"name":"Proof","components":{"Unresolved":{}}}]}`)==nil)
@@ -1095,7 +1111,7 @@ unresolved_default :: proc() -> Unresolved {return {42}}
     if !testing.expect_value(t,problem,serial.Schema_Error.None) {return}
     defaults:=0
     for e in entries {
-        if e.library=="render" && (e.name=="Camera" || e.name=="Exposure") ||
+        if e.library=="render" && (e.name=="Camera" || e.name=="View_Volume") ||
            e.library=="scene" && e.name=="Interactable" {
             testing.expectf(t,!e.default_unavailable && len(decoded.types[e.type].default)>0,"%s",e.name)
             defaults+=1
@@ -1118,8 +1134,8 @@ portable_engine_types_match_both_the_library_and_the_name :: proc(t:^testing.T) 
     schema:serial.Schema
     serial.schema_init(&schema)
     entries:=make([dynamic]core.World_Schema_Entry)
-    names:=[]string{"Camera","Exposure","Hidden"}
-    ids:=[]typeid{erender.Camera,erender.Exposure,erender.Hidden}
+    names:=[]string{"Camera","Material_Values","Hidden"}
+    ids:=[]typeid{erender.Camera,erender.Material_Values,erender.Hidden}
     for id,i in ids {
         index,ok:=serial.schema_add_type_info(&schema,type_info_of(id))
         if !testing.expect(t,ok) {return}
@@ -1326,6 +1342,8 @@ author_writes_and_patches_accept_stdin_files_and_inline_json :: proc(t:^testing.
 
     table:="data/fruit.records"
     testing.expect(t,os.write_entire_file(file,`{"columns":[{"name":"cost","kind":"int"}]}`)==nil)
+    inline:=call(base_args,"","records","create","data/inline.records",`{"type":"Inline"}`)
+    testing.expectf(t,inline.code==0,"%s",inline.err)
     created:=call(base_args,"","records","create",table,file)
     if !testing.expect(t,created.code==0,created.err) {return}
     rows:=call(base_args,"","records","write",table,`{"rows":[{"name":"Pear","values":{"cost":4}}]}`)

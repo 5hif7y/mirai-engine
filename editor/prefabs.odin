@@ -1125,13 +1125,13 @@ Prefab_Report :: struct {
 
 // Brings the instances of a prefab, or of all of them, up to date with its file: the members follow the
 // prefab except in what the instance holds on its own.
-prefab_refresh :: proc(s:^Session,prefab_id:base.Asset_Id) -> (report:Prefab_Report,error:Prefab_Error) {
+prefab_refresh :: proc(s:^Session,prefab_id:base.Asset_Id,joined:=false) -> (report:Prefab_Report,error:Prefab_Error) {
     a:=s.app.assets
     if a==nil {return {},.No_Assets}
     if !prefab_linked(s) {return}
     assets_rescan(s)
     w:=edited_world(s)
-    g:=prefab_gesture_begin(s,"Refresh prefabs") or_return
+    g:=prefab_gesture_begin(s,"Refresh prefabs",joined) or_return
     placed:=make([dynamic]base.Asset_Id,context.temp_allocator)
     for root in prefab_roots(w,prefab_id) {
         if instance,_:=scene.prefab_instance(w,root);!slice.contains(placed[:],instance.prefab) {append(&placed,instance.prefab)}
@@ -1148,6 +1148,15 @@ prefab_refresh :: proc(s:^Session,prefab_id:base.Asset_Id) -> (report:Prefab_Rep
     }
     error=prefab_gesture_end(&g,.None)
     return
+}
+
+// Refreshes the instances of the document when a prefab it places changed behind it: from another tab, or
+// by a write of its file. joined: in the step that is open.
+prefabs_follow :: proc(s:^Session,joined:=false) {
+    if !prefab_linked(s) {return}
+    for state in prefab_instances(s) {
+        if state.stale {prefab_refresh(s,{},joined);return}
+    }
 }
 
 // Forgets overrides of an entity of an instance and gives back what the prefab has: its values, and its

@@ -115,13 +115,13 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // limit and VSync are not of them: a preset leaves them where they are, and
 // its render scale draws while the resolution is Auto. The lower presets save
 // per pixel too: fewer pixels, fewer samples of the direct light, coarser
-// subsurface and fog cells. Low is the cheapest image that still has shadows:
-// no indirect light, contact occlusion, contact shadows or subsurface, and
-// one sample of the direct light. It keeps the antialiasing chosen: without
-// it the lines its scale draws under Auto, or dynamic resolution, are stretched
-// to the size they are shown at.
+// subsurface and fog cells. Low has no contact occlusion, contact shadows or
+// subsurface, and one sample of the direct light. It keeps the indirect light,
+// at its fewest probes: without it the sky lights a room through its roof. It
+// keeps the antialiasing chosen: without it the lines its scale draws under
+// Auto, or dynamic resolution, are stretched to the size they are shown at.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={render_scale=50,indirect_light=.Off,light_probes=.Low,contact_occlusion=.Off,light_samples=1,light_half_resolution=true,glass_layers=1,subsurface=.Off,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
+    .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=1,light_half_resolution=true,glass_layers=1,subsurface=.Off,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
     .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
     .High  ={render_scale=77,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
     .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},

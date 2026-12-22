@@ -224,6 +224,7 @@ Fluid_Body :: struct {
     whole:f32,     // m3 of the body: of its shapes with mass, or of a character its mass over its density
     surface:f32,   // height of the surface of its fluid over its center
     reach:f32,     // m from its center to the farthest point of its shapes
+    fluid:Fluid_Handle, // the first it is in
 }
 
 // The awake bodies the last step found in a fluid, in the order of the step; writes up to len(out) of them
@@ -249,7 +250,7 @@ fluid_bodies :: proc(w:^World,out:[]Fluid_Body,skip:=0) -> int {
                 }
             }
             out[at]={body=body_handle(w,index),user_data=body.user_data,center=body.center,velocity=body.linear_velocity,
-                volume=wet.volume,whole=whole,surface=wet.waters[0].height,reach=body.max_extent}
+                volume=wet.volume,whole=whole,surface=wet.waters[0].height,reach=body.max_extent,fluid=fluid_handle(w,wet.waters[0].fluid)}
         }
         count+=1
     }

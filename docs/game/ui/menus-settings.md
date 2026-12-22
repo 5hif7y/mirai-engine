@@ -77,7 +77,7 @@ Write individual fields of `Graphics_Settings` or `Display_Settings` for custom 
 Presets preserve `resolution`, `dynamic_resolution`, `frame_limit`, `vsync`, `antialiasing` and
 `show_fps`. Bind `Graphics_Preset.quality` to `"options":"Low|Medium|High|Ultra"`.
 `render.graphics_quality_of(graphics^)` returns Custom for unmatched settings. Low keeps shadow
-maps and one light sample, with indirect light, contact effects and subsurface off.
+maps, indirect light at its fewest probes and one light sample; contact effects and subsurface off.
 
 `resolution` sets the line count, up to one pixel per point. Auto (0) draws the preset's
 `render_scale` of the display (High 77 %: 1080 draws 832), `render.RESOLUTION_NATIVE` all; TAA or

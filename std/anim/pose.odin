@@ -241,15 +241,15 @@ fade_out_weight :: proc "contextless" (o:Fade_Out) -> f32 {
     if o.duration<=0 {return 0}
     return o.weight*(1-math.ease_apply(o.ease,math.saturate(o.elapsed/o.duration)))
 }
+// Moves the clips of a fade. The one coming in tells its events, from its first instant; those leaving
+// tell none, so a step two of them share sounds once.
 fader_advance :: proc "contextless" (lib:^Library,f:^Fader,dt:f32,events:[]Event) -> (written,dropped:int) {
     if f==nil || !anim_finite(dt) {return}
     f.elapsed+=dt
-    w,d:=player_advance(lib,&f.current,dt,events)
-    written,dropped=w,d
+    written,dropped=player_advance(lib,&f.current,dt,events)
     kept:=0
     for &o in f.outgoing[:f.outgoing_count] {
-        w,d=player_advance(lib,&o.player,dt,events[written:])
-        written+=w;dropped+=d
+        player_advance(lib,&o.player,dt,nil)
         o.elapsed+=dt
         if o.elapsed<o.duration {
             f.outgoing[kept]=o

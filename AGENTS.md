@@ -8,6 +8,9 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 - **Mirai engine.** Native 3D engine with editor, plugins and Odin/API/CLI/MCP workflow (no visual
   scripting or Blueprints). Platforms: Windows, Linux, macOS ARM64 (no consoles/mobile).
+- **Target games.** Stylized or semi-realistic games such as Astro Bot, Fortnite, Uncharted 4 and
+  Ghost of Tsushima. Photogrammetry, hyperrealism and cinema are not goals: add no feature,
+  default or cost that only serves them, and judge a look by how it reads in play.
 - **All in Odin.** C libs allowed; C++ prebuilt only (**never write/compile C++**). Tools are
   `mirai` subcommands; external tools are
   [uv Python scripts](.agents/skills/mirai-projects/references/projects.md#external-scripts).
@@ -116,7 +119,7 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 | Role | Required checks | Forbidden |
 | --- | --- | --- |
 | **Subagent / Worktree** | `mirai check` + focal `mirai test <pkg> <file>_test.odin` (`--no-gpu` unless GPU changed) + domain smoke check (`check_docs.py --fix`, `check_ui_style.py`, project build, or offline CLI smoke); run `mirai session start --sandbox` only when touching editor/render/live flows and holding a GPU turn (stop it when done, never publish by default). | **NEVER** `mirai render check`, `mirai bench`, or full-package GPU sweeps. |
-| **Integrator (per batch)** | `mirai build editor`, touched packages (`--no-gpu`), `mirai play test`, `mirai scene check`; if GPU changed, GPU suite with validation + `mirai render check --fast` (or `--views`) once at batch close. Clean conflict-free merges need only `mirai check`. | Duplicating prior clean runs or running suites unaffected by the diff. |
+| **Integrator (per batch)** | `mirai build editor`, touched packages (`--no-gpu`), `mirai play test demo --rollback`, `mirai play test templates/game --rollback`, `mirai scene check`; if GPU changed, GPU suite with validation + `mirai render check --fast` (or `--views`) once at batch close. Clean conflict-free merges need only `mirai check`. | Duplicating prior clean runs or running suites unaffected by the diff. |
 | **Release / Multi-branch close** | Full test suite with validation + full [render check](.agents/skills/mirai-rendering/references/verification.md#render-check) + game build on an idle machine. | Running while other GPU jobs are active. |
 
 - **Solo changes** include integrator checks, a live call per touched flow, and validation-clean

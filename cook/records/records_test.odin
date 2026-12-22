@@ -243,3 +243,41 @@ Binding :: struct {{action:input.Action,hold:f32,slots:[#config(SLOTS,1)]u8}}
         testing.expectf(t,(why=="")==(i==1),"%s",why)
     }
 }
+
+// Values name a row of any table and an asset by their paths wherever they go, without the compiled
+// types of the game: in a struct of the code, in a list, and a row the same table has just been given.
+@(test)
+values_name_rows_and_assets_by_their_paths :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"record-names")
+    if root=="" {return}
+    Move :: struct {power:i32}
+    Hit :: struct {use:core.Record(Move),then:[2]core.Record(Move),sound:base.Asset_Id}
+    info:=core.World_Info{record_codes={{name="Hit",info=type_info_of(Hit)}}}
+    types:asset.Types
+    asset.types_init(&types)
+    e:Edit
+    if !testing.expect_value(t,create({1,2},project.path(root,"moves.records"),"","Move_Row",&e),"") {return}
+    hit:=column("hit",.Type)
+    base.text_set(hit.type[:],"Hit")
+    if !testing.expect_value(t,column_add(&e,&info,hit),"") {return}
+    ids:=u64(1)
+    row_add(&e,&ids,"slash")
+    data,problem:=file_bytes(&e,&types)
+    if !testing.expect_value(t,problem,"") || !testing.expect_value(t,os.write_entire_file(project.path(root,"moves.records"),data),nil) {return}
+    registry:asset.Registry
+    asset.registry_init(&registry,root)
+    defer asset.registry_destroy(&registry)
+    testing.expect_value(t,asset.registry_scan(&registry),asset.Error.None)
+    row_add(&e,&ids,"dash") // the file does not have it yet
+    c,_:=context_make(&e,nil,&registry,&types,nil)
+    testing.expect_value(t,values_put(&c,row_bytes(&e,0),`{"hit":{"use":"moves/dash","then":["moves.records/slash"],"sound":"moves"}}`),"")
+    put:=(^Hit)(raw_data(cell(&e,0,"hit")))^
+    testing.expect_value(t,put.use,core.Record(Move){{1,2},core.Record_Id(e.ids[1])})
+    testing.expect_value(t,put.then[0],core.Record(Move){{1,2},core.Record_Id(e.ids[0])})
+    testing.expect_value(t,put.sound,base.Asset_Id{1,2})
+    for wrong in ([][2]string{{`{"hit":{"use":"moves/kick"}}`,"moves.records has no row kick"},{`{"hit":{"use":"dash"}}`,"names no row"},{`{"hit":{"use":"none/dash"}}`,"none"}}) {
+        why:=values_put(&c,row_bytes(&e,0),wrong[0])
+        testing.expectf(t,strings.contains(why,wrong[1]),"%s: %q does not say %q",wrong[0],why,wrong[1])
+    }
+}

@@ -124,39 +124,39 @@ crouch_toggles_and_a_press_in_the_air_slides_on_landing :: proc(t:^testing.T) {
     testing.expect(t,!loco_state(f).crouch_on,"moving at the end of the slide stands up")
 }
 
-// With sprint_default it sprints forward without the sprint action, so a crouch while running slides.
+// A jump pressed just before landing with crouch held, which slides on landing, jumps instead: the slide
+// does not take the press.
 @(test)
-sprint_by_default_runs_at_sprint_speed_and_a_crouch_slides :: proc(t:^testing.T) {
+a_jump_buffered_before_a_landing_that_slides_jumps :: proc(t:^testing.T) {
     f:=new(Loco_Test)
     defer free(f)
-    if !loco_test_init(t,f,{0,0,40}) {return}
+    if !loco_test_init(t,f,{0,0,0}) {return}
     defer loco_test_destroy(f)
     core.add(&f.slides,f.e,SLIDE_DEFAULT)
     loco_test_tick(f,{},20)
-    walk:=core.edit(&f.walks,f.e)
-    walk.sprint_speed,walk.sprint_default,walk.crouch_toggle=5.5,true,true
-    loco_test_tick(f,{0,0,-1},60)
-    v:=loco_velocity(f)
-    testing.expectf(t,abs(-v.z-5.5)<0.1,"it runs at sprint_speed without the action: %v",v)
-    loco_test_tick(f,{0,0,-1},1,CROUCH)
-    loco_test_tick(f,{0,0,-1},2)
-    testing.expectf(t,loco_state(f).mode==MODE_SLIDING,"a crouch while running slides: mode %v",loco_state(f).mode)
+    loco_test_tick(f,{0,0,-1},40)
+    loco_test_tick(f,{0,0,-1},1,JUMP)
+    loco_test_tick(f,{0,0,-1},10)
+    for tick:=0;tick<120 && !(loco_velocity(f).y<0 && loco_position(f).y<0.25);tick+=1 {loco_test_tick(f,{0,0,-1},1,CROUCH)}
+    testing.expect(t,!loco_found(f).standing)
+    for tick:=0;tick<8 && loco_velocity(f).y<1;tick+=1 {loco_test_tick(f,{0,0,-1},1,CROUCH|JUMP)}
+    testing.expectf(t,loco_state(f).jumped && loco_velocity(f).y>3,"it jumps: mode %v at %v",loco_state(f).mode,loco_velocity(f))
 }
 
-// Every jump of a walk held goes jump_height over where it leaves, with a jump_rise: from walking, from a
-// slide, and climbing out of the water over its surface.
+// Every jump of a walk held goes jump_height over where it leaves: from walking, from a slide, and
+// climbing out of the water over its surface.
 @(test)
 every_jump_held_reaches_jump_height :: proc(t:^testing.T) {
     From :: enum {Walking,Sliding,Swimming}
     // How high over where it leaves a jump held goes.
-    peak :: proc(t:^testing.T,from:From,height,rise:f32) -> f32 {
+    peak :: proc(t:^testing.T,from:From,height:f32) -> f32 {
         f:=new(Loco_Test)
         defer free(f)
         if !loco_test_init(t,f,{0,0,40},from!=.Swimming) {return 0}
         defer loco_test_destroy(f)
         loco_test_tick(f,{})
         walk:=core.edit(&f.walks,f.e)
-        walk.jump_height,walk.jump_rise=height,rise
+        walk.jump_height=height
         base:f32
         switch from {
         case .Walking:
@@ -164,7 +164,7 @@ every_jump_held_reaches_jump_height :: proc(t:^testing.T) {
             base=loco_position(f).y
         case .Sliding:
             core.add(&f.slides,f.e,SLIDE_DEFAULT)
-            walk.sprint_speed,walk.sprint_default=8,true
+            walk.max_speed=8
             loco_test_tick(f,{0,0,-1},60)
             loco_test_tick(f,{0,0,-1},2,CROUCH)
             testing.expect_value(t,loco_state(f).mode,MODE_SLIDING)
@@ -183,9 +183,9 @@ every_jump_held_reaches_jump_height :: proc(t:^testing.T) {
         }
         return top-base
     }
-    height,rise:=f32(1.5),f32(5.0/30)
+    height:=f32(1.5)
     for from in From {
-        rose:=peak(t,from,height,rise)
+        rose:=peak(t,from,height)
         testing.expectf(t,abs(rose-height)<0.02*height,"%v: held it rises %v",from,rose)
     }
 }

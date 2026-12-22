@@ -59,12 +59,13 @@ jobs:
             ln -s /opt/deps .deps
             mkdir -p .mirai/cache
             cp -r /opt/c-libraries .mirai/cache/'
-      - name: Check every package
-        run: docker exec mirai ./mirai check --all
-      # Offline RPC tests need the dev engine and its import helper before their timer starts.
-      - name: Build the engine for offline tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+      # The demo and the templates compile against the dev engine, and offline RPC tests need it and its
+      # import helper before their timer starts.
+      - name: Build the engine
         run: docker exec mirai ./mirai build engine
+      - name: Check every package, the demo and the templates
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: docker exec mirai ./mirai check --all
       - name: CPU tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |

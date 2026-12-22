@@ -420,7 +420,7 @@ Text_Error :: struct {
     offset:int,   // into the text
     names:string, // Unknown_Field, Unknown_Member: the names the struct, enum or bit set has, as `a, b, c`; a view of Text_Reader.names
     whole:bool,   // names is the whole of what is wrong
-    path:[TEXT_PATH_BYTES]u8, // where in the value, from the outermost (text_error_within): `exposure.adaptation_mode`, `parts[1].shape`
+    path:[TEXT_PATH_BYTES]u8, // where in the value, from the outermost (text_error_within): `exposure.compensation`, `parts[1].shape`
     path_length:int,
 }
 
@@ -453,6 +453,15 @@ Text_Reader :: struct {
 Text_Assets :: struct {
     user:rawptr,
     resolve:proc(user:rawptr,name,kinds:string) -> (id:base.Asset_Id,problem:string),
+    row:proc(user:rawptr,name:string) -> (table:base.Asset_Id,row:u64,problem:string), // a row of a table of game data, as "<table>/<row>"
+}
+
+// A type that names a row of a table of game data: core.Record(T), whose T a schema does not tell.
+type_is_row :: proc(s:^Schema,index:Type_Index) -> bool {
+    if !type_valid(s,index) {return false}
+    fields:=schema_fields(s,index)
+    return len(fields)==2 && fields[0].name=="table" && s.types[fields[0].type].kind==.Asset &&
+        fields[1].name=="row" && s.types[fields[1].type].kind==.Uint && s.types[fields[1].type].size==8
 }
 
 text_reader_init :: proc(r:^Text_Reader,text:string,allocator:=context.allocator) {
@@ -985,6 +994,18 @@ text_read_value :: proc(r:^Text_Reader,s:^Schema,index:Type_Index,bytes:[]u8,is_
         intrinsics.unaligned_store((^base.Asset_Id)(raw_data(bytes)),id)
         return true
     case .Struct:
+        if r.assets.row!=nil && text_peek(r)=='"' && type_is_row(s,index) {
+            text:=text_string(r) or_return
+            table:base.Asset_Id
+            row:u64
+            problem:string
+            if text!="" {table,row,problem=r.assets.row(r.assets.user,text)} // empty: no row
+            if problem!="" {return text_fail_problem(r,.Unknown_Asset,start,problem)}
+            fields:=schema_fields(s,index)
+            intrinsics.unaligned_store((^base.Asset_Id)(raw_data(bytes[fields[0].offset:])),table)
+            scalar_store(bytes[fields[1].offset:][:8],row)
+            return true
+        }
         if !text_accept(r,'{') {return text_fail(r,.Expected_Object)}
         if text_accept(r,'}') {return true}
         for {

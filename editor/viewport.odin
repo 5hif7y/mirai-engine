@@ -173,28 +173,18 @@ Viewport :: struct {
     follow:int,                     // the other editor of the session whose camera this one follows, plus one; 0: none
     followed:Orbit,                 // the orbit it was given last: another means the user moved it
     exposure_source:Viewport_Exposure,
-    exposure:core.View_Exposure,    // Camera: of the Camera of the scene camera.set looks through, until the scene changes
+    look:core.Entity,               // Camera: the Camera of the scene camera.set looks through, whose own look it takes, until the scene changes
     ev100:f32 `mirai:"unit=EV"`,    // Manual: the exposure value at ISO 100
     overlays:[VIEW_MODE_PLUGIN_CAPACITY][VIEW_MODE_NAME_BYTES]u8,
     overlay_count:int,
     view_mode:[VIEW_MODE_NAME_BYTES]u8 `mirai:"text"`, // the mode of inspection it shows (view_modes.odin); empty: lit
 }
 
-// How the editor's view exposes: as the Sky that is on, as the camera it
-// looks through, or at a fixed exposure value.
+// How the editor's view exposes: as where it is, with the look of the camera
+// it looks through too, or at a fixed exposure value.
 Viewport_Exposure :: enum u8 {Scene,Camera,Manual}
 
 VIEWPORT_EV100_DEFAULT :: 12
-
-// The exposure of the editor's view.
-viewport_exposure :: proc(v:^Viewport) -> core.View_Exposure {
-    switch v.exposure_source {
-    case .Scene:  return {}
-    case .Camera: return v.exposure
-    case .Manual: return {mode=.Manual,ev100=v.ev100,own=true}
-    }
-    return {}
-}
 
 @(private)
 Highlight_Key :: struct {
@@ -472,7 +462,9 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
     view.projection,view.height,view.shift,view.custom=.Perspective,0,{},{}
     view.clip_plane,view.layers,view.carried,view.focus={},0,{},0
     view.cut=s.view_cut
-    view.exposure=viewport_exposure(v)
+    view.look=v.exposure_source==.Camera?v.look:core.NONE
+    view.exposure={}
+    if v.exposure_source==.Manual {view.exposure={mode=.Manual,ev100=v.ev100,own=true}}
     s.view_cut=false
 }
 

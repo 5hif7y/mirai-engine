@@ -22,19 +22,18 @@ Mine :: struct {
 
 @(step="fixed",server)
 game_fire :: proc(guns:^core.Table(Gun),actions:inp.Input_Of(Action),time:core.Time) {
-    for row in 0..<core.count(guns) {
-        gun:=core.at(guns,row)
-        e:=core.entity_at(guns,row)
+    it:=core.rows(guns)
+    for e,gun in core.each(&it) {
         if !core.cooldown_ready(gun.shot,time) || !inp.pressed(actions,e,.Fire) {continue}
-        core.cooldown_start(&core.edit_at(guns,row).shot,time,gun.reload)
+        core.cooldown_start(&core.edit_at(guns,it.row).shot,time,gun.reload)
     }
 }
 
 @(step="fixed",server)
 game_mines :: proc(mines:^core.Table(Mine,.Read),commands:core.Commands,time:core.Time) {
-    for row in 0..<core.count(mines) {
-        if !core.countdown_due(core.at(mines,row).fuse,time) {continue}
-        core.destroy(commands,core.entity_at(mines,row))
+    it:=core.rows(mines)
+    for e,mine in core.each(&it) {
+        if core.countdown_due(mine.fuse,time) {core.destroy(commands,e)}
     }
 }
 ```

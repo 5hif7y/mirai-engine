@@ -291,17 +291,19 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     }
 }
 
-// Surface opacity reduces transmission and tints the surface dark without touching underwater absorption.
+// Surface opacity reduces transmission without touching underwater absorption, and scatter_color alone tints it.
 @(test)
 surface_opacity_controls_transmission_and_tint_independently_of_absorption :: proc(t:^testing.T) {
-    atlas:=WATER_DEFAULT
-    scatter:=Water{scatter_color={0.2,0.5,0.8}}
+    look:=WATER_DEFAULT
+    red:=look
+    red.scatter_color={0.8,0.2,0.1}
+    with :: proc(look:Water,opacity,roughness:f32) -> (made:Water) {made=look;made.opacity,made.roughness=opacity,roughness;return}
     for c in ([]struct{name:string,look:Water,transmission,roughness:f32,tint:[3]f32}{
-        {"clear default",atlas,1,0.02,{1,1,1}},
-        {"murky ocean keeps small transmission",Water{opacity=0.96,roughness=0.28,atlas_color=atlas.atlas_color,scatter_color=atlas.scatter_color},0.04,0.28,atlas.atlas_color*0.35},
-        {"fully opaque clamps to zero transmission",Water{opacity=2,roughness=2,atlas_color=atlas.atlas_color},0,1,atlas.atlas_color*0.35},
-        {"negative opacity clamps to clear",Water{opacity=-0.5,roughness=-1,atlas_color=atlas.atlas_color},1,0.02,{1,1,1}},
-        {"fallback to scatter color without atlas",Water{opacity=0.8,scatter_color=scatter.scatter_color},0.2,0.02,scatter.scatter_color*0.06},
+        {"clear default",look,1,0.02,{1,1,1}},
+        {"murky ocean keeps small transmission",with(look,0.96,0.28),0.04,0.28,look.scatter_color*0.06},
+        {"fully opaque clamps to zero transmission",with(look,2,2),0,1,look.scatter_color*0.06},
+        {"negative opacity clamps to clear",with(look,-0.5,-1),1,0.02,{1,1,1}},
+        {"another scatter color over the defaults",with(red,0.8,0),0.2,0.02,red.scatter_color*0.06},
     }) {
         tr,rough,tint:=surface_tint_for(c.look)
         testing.expectf(t,abs(tr-c.transmission)<1e-6,"%s: transmission %v != %v",c.name,tr,c.transmission)
@@ -359,7 +361,7 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
 the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
     shared:=Ocean_Textures{}
     o:=Water_Ocean{shared=&shared,slopes={1,2,3,4}}
-    o.spectrum={kind=.Phillips,wind={11,4},amplitude=1.6e-8}
+    o.spectrum={wind={11,4},amplitude=1}
     key:=phys.spectrum_key(o.spectrum)
     for a in ([]f32{2e-8,1.6e-8,1.6e-8*1.001,3.5e-7,1}) {
         o.spectrum.amplitude=a
@@ -412,4 +414,25 @@ a_view_holds_the_band_of_the_waves_only_where_its_rays_reach_it :: proc(t:^testi
     }) {
         testing.expectf(t,band_seen(c.view,0,2)==c.seen,"%s: seen %v",c.name,!c.seen)
     }
+}
+
+// A body that moves at the surface leaves foam as wide as its hull, which stays in its place of the world as
+// the grid moves, fades, and is none past the grid; one still, or all under the water, leaves none.
+@(test)
+a_body_leaves_a_wake_on_its_way :: proc(t:^testing.T) {
+    N::phys.RIPPLE_CELLS
+    wakes:=new([RIPPLE_GRID]f32,context.temp_allocator)
+    boat:=phys.Fluid_Body{center={16,0,16},velocity={3,0,0},volume=4,whole=8,reach=2}
+    still,sunk:=boat,boat
+    still.velocity,sunk.volume={0,5,0},8
+    wakes_step(wakes,{},{},0.5,0,{still,sunk})
+    for wake in wakes {if !testing.expect_value(t,wake,0) {return}}
+    wakes_step(wakes,{},{},0.5,0,{boat})
+    middle:=32*N+32
+    testing.expect(t,wakes[middle]==1 && wakes[middle+4]==0 && wakes[middle+4*N]==0,"as wide as it: 1.2 m from its middle")
+    wakes_step(wakes,{},{3,-2},0.5,0.5,{})
+    testing.expect(t,wakes[middle-3+2*N]==0.5 && wakes[middle+4]==0,"in its place, half of it")
+    boat.center={-100,0,1e9}
+    wakes_step(wakes,{},{1000,0},0.5,1,{boat})
+    for wake in wakes {if !testing.expect_value(t,wake,0) {return}}
 }

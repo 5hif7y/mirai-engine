@@ -14,7 +14,9 @@ import "mirai:std/spatial"
 // Audio_Reverb, View_Volume, fog), a fluid, a force, a navigation area, what
 // bends the grass. With the plugin physics a box or a sphere also tells the
 // game what bodies go in and out of it (Physics_Events.overlap_begin and
-// overlap_end). Without a Volume a zone value rules the whole world.
+// overlap_end). Without a Volume a zone value rules the whole world; one of how
+// a view looks (View_Volume, Lens_Volume) on the entity of a camera, only what
+// is seen through it (at_view).
 //
 // A library that needs a region asks this one whether a point is in it
 // (depth, weight, holds), whether a box meets it (overlaps) or what box holds
@@ -359,13 +361,33 @@ placed :: proc(at:Where,e:core.Entity) -> (v:Volume,pose:mm.Transform,outline:[]
 // The volumes of the value of table that hold point, in the order they are
 // applied, in one pass over them.
 gather :: proc(at:Where,table:^core.Table($T,$A),point:[3]f32) -> (h:Hits) {
+    for row in 0..<core.count(table) {gather_row(&h,at,core.entity_at(table,row),row,core.at(table,row).zone,point)}
+    return
+}
+
+// The volumes of a value of how a view looks that hold the point it is at,
+// through the camera eye (NONE: none): as gather, but the value of the entity
+// of a camera, on or off, rules without a Volume in the views through that
+// camera alone. The eye is always in it, so it is the smallest: it goes over
+// every volume of its priority.
+gather_view :: proc(at:Where,table:^core.Table($T,$A),cameras:^core.Table($C,$B),eye:core.Entity,point:[3]f32) -> (h:Hits) {
     for row in 0..<core.count(table) {
-        v,pose,outline,ok:=placed(at,core.entity_at(table,row))
-        if !ok {continue}
+        e:=core.entity_at(table,row)
         zone:=core.at(table,row).zone
-        if w:=weight(v,pose,point,zone.blend,outline);w>0 {hits_add(&h,hit_of(row,v,pose,outline,zone,w))}
+        if cameras!=nil && !core.has(at.volumes,e) && core.raw_row(core.raw(cameras),e)>=0 {
+            if e==eye {hits_add(&h,{row=i32(row),weight=1,add=zone.mode==.Add,priority=zone.priority})}
+            continue
+        }
+        gather_row(&h,at,e,row,zone,point)
     }
     return
+}
+
+@(private)
+gather_row :: proc(h:^Hits,at:Where,e:core.Entity,row:int,zone:Zone,point:[3]f32) {
+    v,pose,outline,ok:=placed(at,e)
+    if !ok {return}
+    if w:=weight(v,pose,point,zone.blend,outline);w>0 {hits_add(h,hit_of(row,v,pose,outline,zone,w))}
 }
 
 // What the hits make of value: each changes it by its own value, which
@@ -379,9 +401,17 @@ combine :: proc(h:Hits,value:$V,user:$U,value_of:proc(user:U,row:i32) -> V,mix:p
 // The value of table at a point: every volume that holds it over fallback.
 at :: proc(zones:Where,table:^core.Table($T,$A),point:[3]f32,fallback:T,mix:proc(value:^T,by:T,weight:f32,add:bool)) -> T {
     if table==nil {return fallback}
-    of :: proc(table:^core.Table(T,A),row:i32) -> T {return core.at(table,int(row))}
-    return combine(gather(zones,table,point),fallback,table,of,mix)
+    return combine(gather(zones,table,point),fallback,table,row_value,mix)
 }
+
+// The value of table for a view at a point through the camera eye (gather_view).
+at_view :: proc(zones:Where,table:^core.Table($T,$A),cameras:^core.Table($C,$B),eye:core.Entity,point:[3]f32,fallback:T,mix:proc(value:^T,by:T,weight:f32,add:bool)) -> T {
+    if table==nil {return fallback}
+    return combine(gather_view(zones,table,cameras,eye,point),fallback,table,row_value,mix)
+}
+
+@(private)
+row_value :: proc(table:^core.Table($T,$A),row:i32) -> T {return core.at(table,int(row))}
 
 // mix for a value that is numbers: lerp to replace, scaled to add.
 mix_linear :: proc(value:^$T,by:T,weight:f32,add:bool) {

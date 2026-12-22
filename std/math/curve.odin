@@ -45,12 +45,13 @@ b_spline :: proc "contextless" (p0,p1,p2,p3:$T,t:f32) -> T {
     return (p0*(u*u*u)+p1*(3*t3-6*t2+4)+p2*(-3*t3+3*t2+3*t+1)+p3*t3)*(1.0/6)
 }
 
-// A point of a path, with what lies along it there: its width and height, and
-// the speed of what goes along it (water, a walker).
+// A point of a path, with what lies along it there: its width and height, the
+// speed of what goes along it (water, a walker) and how it leans.
 Path_Point :: struct {
     position:Vec3,
     width,height:f32,
     speed:f32, // m/s toward the last point
+    roll:f32,  // rad, around the path, of a mesh laid along it
 }
 
 // The point of a path at t, from 0 to 1, of its segment from points[segment]
@@ -58,7 +59,7 @@ Path_Point :: struct {
 // Catmull-Rom curve through the points, whose ends go on straight; y goes
 // between the heights of the two points without passing them (the monotone
 // cubic of Fritsch and Carlson), so a path that never rises from point to point
-// never rises between them; width, height and speed go in proportion. Zero for
+// never rises between them; the rest goes in proportion. Zero for
 // a segment the points do not have.
 path_at :: proc "contextless" (points:[]Path_Point,segment:int,t:f32) -> (p:Path_Point,tangent:Vec3) #no_bounds_check {
     if segment<0 || segment>=len(points)-1 {return}
@@ -73,7 +74,7 @@ path_at :: proc "contextless" (points:[]Path_Point,segment:int,t:f32) -> (p:Path
     }
     m0:=slope(before.y,a.position.y,b.position.y)
     m1:=slope(a.position.y,b.position.y,after.y)
-    p={catmull_rom(before,a.position,b.position,after,t),a.width+(b.width-a.width)*t,a.height+(b.height-a.height)*t,a.speed+(b.speed-a.speed)*t}
+    p={catmull_rom(before,a.position,b.position,after,t),a.width+(b.width-a.width)*t,a.height+(b.height-a.height)*t,a.speed+(b.speed-a.speed)*t,a.roll+(b.roll-a.roll)*t}
     // Hermite from the rise, so a level segment stays exactly level.
     p.position.y=a.position.y+(b.position.y-a.position.y)*(3*t*t-2*t*t*t)+m0*(t*t*t-2*t*t+t)+m1*(t*t*t-t*t)
     tangent=catmull_rom_tangent(before,a.position,b.position,after,t)

@@ -41,9 +41,10 @@ share by name. Each uses its own clip speed and the master's elapsed seconds, sc
 
 ### Suppress layers during a span
 
-An action's `suppress_layers` applies throughout the action. To release the feet and IK just
-during the pull of a climb, include this `span_suppressions` row alongside the layers, actions
-and sections in `animation.action.set`. The method replaces those tables together.
+An action without a layer hides the layers, the aim and the look while it plays. Name in its
+`keep_layers` the ones to keep (`Layers`, `Aim`, `Look`), such as the aim while it slides. To
+release the feet and IK just during the pull of a climb, include this `span_suppressions` row
+with the layers, actions and sections of `animation.action.set`, which replaces them together.
 
 ```json
 {
@@ -53,9 +54,8 @@ and sections in `animation.action.set`. The method replaces those tables togethe
 }
 ```
 
-The clip must contain a span named `pull` with a duration. The extra suppression fades in while
-the span is active and fades back when it closes. A span open through the action's last sample
-releases over the action's `fade_out`. `IK` covers two-bone, multi and spline IK.
+The clip must contain a span named `pull` with a duration. The suppression fades with the span, or
+over the `fade_out` of the action when the span is open at its end. `IK` covers every IK solver.
 
 ### Stop a specific play
 

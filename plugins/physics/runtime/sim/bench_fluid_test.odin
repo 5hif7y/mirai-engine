@@ -90,13 +90,13 @@ bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int,pool:^Test_Pool=nil
     return bench_result(times),bench_result(alone)
 }
 
-// Every surface the bodies can float on (still, Gerstner, Fourier of each spectrum, with a distant sea) by
-// every way of ripples (none, Exact, Appendix of 0.5 m cells): the step of 16 boxes bobbing.
+// Every surface the bodies can float on (still, Gerstner, Fourier, in a depth, with a distant sea) by
+// without ripples and with those of 0.5 m cells: the step of 16 boxes bobbing.
 @(test)
 bench_waves :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}
     Surface :: struct {name:string,waves:Fluid_Waves}
-    surfaces:[8]Surface
+    surfaces:[5]Surface
     surfaces[0]={"still",{}}
     gerstner:Fluid_Waves
     gerstner.model,gerstner.count,gerstner.steepness=.Gerstner,FLUID_WAVES,0.6
@@ -107,30 +107,22 @@ bench_waves :: proc(t:^testing.T) {
             speed=cmath.sqrt(SPECTRUM_GRAVITY*length/(2*PI)),phase=f32(i)}
     }
     surfaces[1]={"Gerstner 8",gerstner}
-    sea :: proc(kind:Wave_Spectrum,spreading:Wave_Spreading) -> (w:Fluid_Waves) {
+    sea :: proc(depth:f32=0) -> (w:Fluid_Waves) {
         w.model=.Fourier
-        w.spectrum={kind=kind,wind={12,0},amplitude=kind==.Phillips?3.3e-8:1,align=2,cutoff=0.02,repeat=200,choppiness=0.8,seed=7,
-            fetch=1e5,peak_enhancement=3.3,spreading=spreading,depth=kind==.TMA || kind==.TMA_1987?20:0}
+        w.spectrum={wind={12,0},amplitude=1,cutoff=0.02,repeat=200,choppiness=0.8,seed=7,fetch=1e5,peak_enhancement=3.3,depth=depth}
         return
     }
-    surfaces[2]={"Fourier Phillips",sea(.Phillips,.Cos2)}
-    surfaces[3]={"Fourier JONSWAP",sea(.JONSWAP,.Hasselmann)}
-    surfaces[4]={"Fourier TMA 20 m",sea(.TMA,.Donelan_Banner)}
-    surfaces[5]={"Fourier TMA_1987 20 m",sea(.TMA_1987,.Donelan_Banner)}
-    surfaces[6]={"Fourier Pierson-Moskowitz",sea(.Pierson_Moskowitz,.Mitsuyasu)}
-    two:=sea(.JONSWAP,.Hasselmann)
+    surfaces[2]={"Fourier",sea()}
+    surfaces[3]={"Fourier 20 m deep",sea(20)}
+    two:=sea()
     two.spectrum.distant={wind={0,10},fetch=1e6,share=0.25,swell=1}
-    surfaces[7]={"Fourier JONSWAP + distant sea",two}
+    surfaces[4]={"Fourier + distant sea",two}
     for surface in surfaces {
-        for operator in 0..=len(Ripple_Operator) {
+        for cell in ([?]f32{0,0.5}) {
             waves:=surface.waves
-            name:="none"
-            if operator<len(Ripple_Operator) {
-                waves.ripple_cell,waves.ripple_damping,waves.ripple_operator=0.5,0.3,Ripple_Operator(operator)
-                name=fmt.tprint(Ripple_Operator(operator))
-            }
+            waves.ripple_cell,waves.ripple_damping=cell,0.3
             step,alone:=bench_waves_run(waves,120,BENCH_STEPS)
-            fmt.printfln("BENCH waves | %s | ripples %s | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,step.median,step.best,alone.median)
+            fmt.printfln("BENCH waves | %s | ripples of %.1f m | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,cell,step.median,step.best,alone.median)
         }
     }
     // On 4 threads: the cascades of a Fourier sea take their fields in parallel.
@@ -143,8 +135,8 @@ bench_waves :: proc(t:^testing.T) {
     }
 }
 
-// The modes of the CPU grid (SPECTRUM_CASCADES x SPECTRUM_CPU^2) of every spectrum by every spreading, swell
-// and blend: what a change of the sea costs the physics. And what measuring the modes of the GPU (fluid_put)
+// The modes of the CPU grid (SPECTRUM_CASCADES x SPECTRUM_CPU^2), in deep and shallow water, with and without a
+// swell: what a change of the sea costs the physics. And what measuring the modes of the GPU (fluid_put)
 // takes, with the significant height 4 sigma it gives.
 @(test)
 bench_spectra :: proc(t:^testing.T) {
@@ -152,10 +144,10 @@ bench_spectra :: proc(t:^testing.T) {
     g:Spectrum_Grid
     if !spectrum_grid_make(&g,context.allocator) {return}
     defer spectrum_grid_free(&g,context.allocator)
-    for kind in Wave_Spectrum do for spreading in Wave_Spreading do for swell in ([?]f32{0,0.5}) do for blend in ([?]f32{0,0.4}) {
-        if kind==.Phillips && (spreading!=.Cos2 || swell>0 || blend>0) {continue}
-        s:=Fluid_Spectrum{kind=kind,wind={12,0},amplitude=kind==.Phillips?3.3e-8:1,align=2,cutoff=0.02,repeat=200,seed=7,fetch=1e5,
-            peak_enhancement=3.3,spreading=spreading,swell=swell,spread_blend=blend,depth=kind==.TMA || kind==.TMA_1987?20:0}
+    sea:=Fluid_Spectrum{wind={12,0},amplitude=1,cutoff=0.02,repeat=200,seed=7,fetch=1e5,peak_enhancement=3.3}
+    for depth in ([?]f32{0,20}) do for swell in ([?]f32{0,0.5}) {
+        s:=sea
+        s.depth,s.swell=depth,swell
         modes:=max(f64)
         for _ in 0..<3 {
             lap:=time.tick_now()
@@ -165,10 +157,9 @@ bench_spectra :: proc(t:^testing.T) {
         lap:=time.tick_now()
         sigma:=spectrum_measure(&s)
         measure:=time.duration_milliseconds(time.tick_since(lap))
-        fmt.printfln("BENCH spectrum | %v | %v | swell %.1f | blend %.1f | CPU modes %.2f ms | measure %.1f ms | Hs %.2f m",
-            kind,kind==.Phillips?"(|k.w|^2)":fmt.tprint(spreading),swell,blend,modes,measure,4*sigma)
+        fmt.printfln("BENCH spectrum | depth %.0f m | swell %.1f | CPU modes %.2f ms | measure %.1f ms | Hs %.2f m",depth,swell,modes,measure,4*sigma)
     }
-    s:=Fluid_Spectrum{kind=.JONSWAP,wind={12,0},amplitude=1,align=2,cutoff=0.02,repeat=200,seed=7,fetch=1e5,peak_enhancement=3.3}
+    s:=sea
     spectrum_grid_modes(&g,&s)
     best:=max(f64)
     for i in 0..<20 {

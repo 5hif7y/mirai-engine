@@ -32,7 +32,6 @@ Source :: struct {
     seat_runtime:core.Ref(inp.Seat_States), // whose blocks the interface being built reads its actions past
     seats:^core.Table(inp.Seat,.Read),
     cameras:^core.Table(render.Camera,.Read),
-    exposures:^core.Table(render.Exposure,.Read),
     view_volumes:^core.Table(render.View_Volume,.Read),
     zones:volume.Where, // where the View_Volumes are
     marker_view:ui.Marker_View,
@@ -64,14 +63,14 @@ Particle_Texture :: struct {
 @(private)
 source_bind :: proc(
     s:^Surface,gui:^Gui,app:^host.App,p:int,seat_state:core.Ref(inp.Seats),seat_runtime:core.Ref(inp.Seat_States),seats:^core.Table(inp.Seat,.Read),bindings:core.Ref(inp.Input_Map),
-    actions:core.Ref(inp.Frame_Actions),cameras:^core.Table(render.Camera,.Read),exposures:^core.Table(render.Exposure,.Read),
+    actions:core.Ref(inp.Frame_Actions),cameras:^core.Table(render.Camera,.Read),
     view_volumes:^core.Table(render.View_Volume,.Read),zones:volume.Where,settings:UI_Settings,gamepad:int,effects:^UI_Effects,sounds:^audio.Sound_Requests,
 ) {
     seat:=p>0?inp.local_seat(seats,p-1):core.NONE
     settings:=settings
     s.source={
         gui=gui,app=app,surface=s,effects=effects,sounds=sounds,player=p,seat=seat,gamepad=gamepad,bindings=bindings.ptr,actions=&actions.ptr.slots[clamp(seat_state.focus,0,inp.LOCAL_CAPACITY-1)],seat_state=seat_state,seat_runtime=seat_runtime,seats=seats,
-        cameras=cameras,exposures=exposures,view_volumes=view_volumes,zones=zones,pixels=s.key.scale*max(app.density,0.01),
+        cameras=cameras,view_volumes=view_volumes,zones=zones,pixels=s.key.scale*max(app.density,0.01),
         pack=host.content_prompts(app,settings.prompts),
     }
     s.ctx.game={
@@ -322,8 +321,8 @@ source_view :: proc(user:rawptr,camera:base.Entity,size:[2]f32) -> ui.Quad {
     if src.building!=nil {src.building.live=true}
     if found.drawn!=gui.frame {
         found.drawn=gui.frame
-        render.view_of_camera(&found.view,src.cameras,src.exposures,src.zones.worlds,camera,{f32(pixels.x),f32(pixels.y)})
-        render.view_volume_expose(&found.view,src.view_volumes,src.zones)
+        render.view_of_camera(&found.view,src.cameras,src.zones.worlds,camera,{f32(pixels.x),f32(pixels.y)})
+        render.view_volume_expose(&found.view,src.view_volumes,src.zones,src.cameras)
         render.view_texture_draw(&app.extras,found.texture,found.view,pixels.x,pixels.y,found.view.cut)
     }
     return image_quad(app.renderer,found.texture)

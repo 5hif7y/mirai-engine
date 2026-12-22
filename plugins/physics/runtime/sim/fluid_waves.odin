@@ -33,9 +33,8 @@ Fluid_Waves :: struct {
     ripple_cell:f32,    // m of the cells of the grid of the waves bodies make on a plane (fluid_ripples.odin); 0 none
     ripple_damping:f32, // a of that grid: 1/s its waves fade by
     ripple_follow:u64,  // user_data of the body it follows; 0 none: where it is, or the middle of the fluid
-    ripple_operator:Ripple_Operator, // how the grid finds sqrt(-laplacian) of its heights
-    _:u32, // zero: no padding after ripple_follow aligns the struct to 8, its bytes are hashed (world_hash)
 }
+#assert(size_of(Fluid_Waves)==size_of(Wave_Model)+FLUID_WAVES*size_of(Fluid_Wave)+size_of(Fluid_Spectrum)+4*4+8) // no padding: its bytes are hashed (world_hash)
 
 // A wave at a time, measured from an origin: what wave_point evaluates, on
 // the CPU and in the shaders (water_waves.slang Water_Wave).
@@ -50,7 +49,7 @@ Wave_Term :: struct {
 waves_valid :: proc "contextless" (waves:Fluid_Waves) -> bool {
     if waves.model>max(Wave_Model) || waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
     if !(waves.ripple_cell==0 || (waves.ripple_cell>=RIPPLE_FINEST && waves.ripple_cell<=RIPPLE_COARSEST)) ||
-       !(waves.ripple_damping>=0 && waves.ripple_damping<=RIPPLE_DAMPEST) || waves.ripple_operator>max(Ripple_Operator) {return false}
+       !(waves.ripple_damping>=0 && waves.ripple_damping<=RIPPLE_DAMPEST) {return false}
     if waves.model==.Fourier {return waves.count==0 && spectrum_valid(waves.spectrum)}
     for i in 0..<waves.count {
         wave:=waves.waves[i]

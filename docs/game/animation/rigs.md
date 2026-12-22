@@ -30,7 +30,7 @@ anim.modifier(requests,{rig=e,kind=.IK,fade=.2},"left_hand")
   `min_angle..max_angle`) scales an additive local `position`/`rotation`/`scale` offset on `bone`.
   Influence can be faded or disabled at runtime via `anim.modifier` with `kind = .Corrective`.
 
-For secondary motion on hair, tails, ribbons and capes, see [Bone dynamics](bone-dynamics.md).
+For secondary motion on hair, tails and capes, see [Bone dynamics](bone-dynamics.md).
 
 ## Feet on the ground
 

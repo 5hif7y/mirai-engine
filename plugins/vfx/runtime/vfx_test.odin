@@ -1242,7 +1242,6 @@ an_animated_value_allocates_nothing_and_keeps_the_pool_grouped :: proc(t:^testin
         _=request_value(&f.requests,e,"parameters.heat",value)
         _=request_value(&f.requests,e,"colors.0",[4]f32{value/10,0,0,1})
         _=request_value(&f.requests,e,"vortex_strength",-value)
-        _=request_value(&f.requests,e,"cutout.0",[2]f32{0.25,0.5})
         _=request_value(&f.requests,e,"flipbook_mode",effect.Particle_Flipbook_Mode.Clamp)
         fixture_tick(f,TICK)
         fixture_sync(f,{0,1},TICK)
@@ -1276,7 +1275,6 @@ an_animated_value_allocates_nothing_and_keeps_the_pool_grouped :: proc(t:^testin
     shown:=shown_find(&f.sync,e,0)
     testing.expect(t,shown.desc.spec.owned && abs(shown.desc.info.colors[0].x-1.1)<1e-5)
     testing.expect_value(t,shown.desc.info.vortex_strength,f32(-11))
-    testing.expect_value(t,shown.desc.info.cutout[0],[2]f32{0.25,0.5})
     testing.expect_value(t,shown.desc.info.flipbook_mode,effect.Particle_Flipbook_Mode.Clamp)
 }
 

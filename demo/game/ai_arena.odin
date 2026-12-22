@@ -168,7 +168,6 @@ Zombie_Act :: enum u8 {Wander,Chase,Circle,Bite}
 Zombie_World :: struct {
     world:behavior.Mind_World,
     arena:Arena,
-    flights:^core.Table(locomotion.Fly,.Read),
     state:^Arena_State,
     requests:^anim.Animation_Requests,
 }
@@ -201,16 +200,7 @@ zombie_propose :: proc(p:^Zombie_World,t:^ai.Think(Zombie_Act)) {
 // Walks somewhere near for a second or so, then stands a second and a half.
 zombie_wander :: proc(p:^Zombie_World,a:^ai.Act(Zombie_Act)) -> ai.Status {
     if ai.stage(a)==0 {
-        if a.phase==.Enter {
-            e:=behavior.agent(a)
-            angle:=mm.random_range(&p.state.rng,0,2*math.PI)
-            s,c:=mm.sincos_det(angle)
-            to:=arena_position(p.arena,e)+mm.Vec3{c,0,s}*mm.random_range(&p.state.rng,3,8)
-            // A drone wanders up and down too; its goal is where its middle goes.
-            if core.has(p.flights,e) {to.y+=mm.random_range(&p.state.rng,-1.5,3)}
-            return behavior.move_act(a,to)
-        }
-        status:=behavior.move_act(a,{})
+        status:=behavior.wander_act(a,8)
         if a.phase==.Exit || status==.Running {return status}
         return ai.next_stage(a)
     }

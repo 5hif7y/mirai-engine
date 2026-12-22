@@ -1,67 +1,52 @@
 ---
 name: third-person
-description: A worked third-person game from plugins to a test - plugins, settings, player prefab
-  with orbit camera and jump, scene, rules with respawn and the test that plays it.
+description: A worked third-person game to copy - the third_person template, with an orbit camera,
+  jumps, moving platforms, enemies, checkpoints, respawn, saves and the scenarios that play it.
 ---
 
 # A third-person game
 
-`mirai new <folder> --template game` plays already: floor, spawn point, sky and sun, main menu,
-pause, settings and HUD. Follow these steps; then [rules-test.md](third-person/rules-test.md)
-(rules, the test). Links are only for what a step does not cover.
+`mirai new <folder> --template third_person` makes a small level that plays from start to end: a
+robot that runs, jumps and attacks, guards that strike back, platforms, coins, checkpoints, menus
+and HUD. Its `README.md` says which file holds each thing. Change it, do not start from nothing:
 
-## 1. Plugins and settings
+| To change | Go to |
+| --- | --- |
+| Pace, jump, camera, health of the hero | `assets/hero/Hero.prefab`; [Walk](character.md#walk), [camera](character/camera.md) |
+| The body of the hero | its `Mesh_Renderer` and `Animation`; [animation](animation.md) |
+| Attacks, hits and what they do | `assets/hero/*.records`; [ability phases](character/abilities.md) |
+| What an enemy does | `game/guard.odin`; [minds](ai/mind.md) |
+| What a touch and a death mean, the goal | `game/game.odin`; [triggers](character/platforms-triggers.md) |
+| Platforms, doors, plates | `Mover` and `Signals` of the scene; [signals](core/signals.md) |
+| The level | `assets/level/main.scene`; [scenes as text](assets/text-sources.md) |
+| What proves it | `tests/scenarios`; [scenarios](testing/scenario.md) |
 
-Add `"terrain","foliage","water"` to `plugins` in `project.mirai`. Water activates fog.
-Remove a plugin only after its imports are gone from `game/` and `tools/`. `settings.mirai` stays:
-`Spawn_Settings.prefab` names the player prefab, of which each player gets a body at the
-`Spawn_Point` (its `players` on), with no spawn or camera code. A sunny scene needs no exposure
-setting and no fog: `render.SKY_DEFAULT` and a 100000 lux sun are a clear day, auto exposure
-meters it.
-
-## 2. The player
-
-`assets/player/Player.prefab` is the source of the player, as the scene and each `.ui` are: change
-it through the API or the editor, and nothing writes over it. With the session open:
+A prefab is changed by its document, and the scenes that place it follow:
 
 ```sh
-P="mirai rpc --project ."
-$P scene.open '{"path":"player/Player.prefab"}'
-$P scene.write '{"root":"Player","entities":[{
-  "components":{
-    "Walk":{"turn_speed":12,"max_speed":7,"air_control":0.55,"coyote_time":0.13,
-            "jump_height":1.9,"jump_rise":0.11,"jump_cut":0.42}},
-  "children":[
-    {"name":"Player view","components":{
-      "Camera":{"fov":1.2217,"near":0.05,"active":true},"Audio_Listener":{},
-      "Camera_Follow":{"offset":[0,1.5,0],"distance":5,"pitch":0.3,"min_pitch":-0.3,"max_pitch":1.2,
-                       "turn":true,"recenter":1.5}}},
-    {"name":"Body","position":[0,0.9,0],"scale":[0.6,0.9,0.6],
-     "components":{"Mesh_Renderer":{"shape":"Capsule"},"Material_Values":{"color":[0.9,0.45,0.25,1]}}}]}]}'
+mirai scene patch hero/Hero.prefab '{"root":"Hero","entities":[{"components":{
+  "Walk":{"max_speed":7,"jump_height":2.4}}}]}'
 ```
 
-One `scene.write` changes the fields it names of `Player` and of the child named
-`Player view`, makes `Body`, which no child is named yet, and leaves the rest of the prefab as it
-is.
+## An outdoor level
 
-W goes where the camera looks and the body turns toward its movement: the camera under the body is
-the one its player sees through, and its mode says what forward is. `Camera_Follow` starts as the
-orbit camera, with a probe that keeps it out of walls; `pitch` is in radians and positive is above;
-the look action turns it and it swings back behind. Variable jump: hold or tap.
-
-Move, jump, look and menu have their keys already. Your own actions:
-[actions-seats.md](character/actions-seats.md). Other cameras: [camera.md](character/camera.md).
-
-## 3. The scene
-
-`assets/arena/main.scene` is a file of the project too. A Sea plane is everything under its
-height ([water-fog.md](world/water-fog.md)):
+Add `"terrain","foliage","water"` to `plugins` in `project.mirai` (water activates fog). Hills and
+trees go in one `batch` file: [whole-scene.md](assets/whole-scene.md). A sea is everything under the
+height of a plane ([water-fog.md](world/water-fog.md)):
 
 ```sh
-$P scene.open '{"path":"arena/main.scene"}'
-$P scene.write '{"entities":[{"name":"Sea","position":[0,-1,0],"components":{
+mirai scene patch level/main.scene '{"entities":[{"name":"Sea","position":[0,-1,0],"components":{
   "Volume":{"shape":"Plane"},"Fluid":{"density":1025},"Water":{},"Fluid_Waves":{}}}]}'
 ```
 
-Hills and trees in one `batch` file: [whole-scene.md](assets/whole-scene.md). A moving platform
-or a zone: [platforms-triggers.md](character/platforms-triggers.md).
+A sunny scene needs no exposure setting and no fog: auto exposure meters the default sky and sun.
+A character that falls in the water floats, so nothing below the surface touches it: to make the sea
+deadly, read [its submersion](character/swimming.md).
+
+## Pitfalls that fail silently
+
+- The player gets its body from `Spawn_Settings.prefab` of `settings.mirai` at a `Spawn_Point` with
+  `players` on: without either there is nobody to play.
+- Let go in the air, the hero slows by its `air_braking`: place platforms for the
+  jump you gave it, and play the level again when you change `Walk`.
+- A zone that saves must ignore a body that dies in it, or each load dies again.

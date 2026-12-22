@@ -1,21 +1,15 @@
 # The world generator
 
-`cook/build/world.odin` (engine-time) parses packages with `core:odin/parser` and generates the
-glue joining libraries. Run via `mirai generate <project>` (auto-run by `mirai build`, `edit`,
-`play`). Compiles need `-custom-attribute:` with `build.CUSTOM_ATTRIBUTES` (the `mirai` CLI
-itself uses `-ignore-unknown-attributes`).
+`cook/build/world.odin` parses the packages and writes the glue that joins libraries. `mirai build`,
+`edit`, `play` and `check` run it; `mirai generate <project>` runs it alone and lists every error
+with its file, line and fix. Look at the result in `.mirai/gen/`, never edit it.
 
 ## Which packages it reads
 
-Scanned in library priority order (also used for tie-breaking step order):
-
-1. Engine: `core`, `engine/**` -> `World`, `Shared`.
-2. Active plugins (deps first): `plugins/<n>/runtime/**` -> `World`, `Shared`.
-3. Project: `game/**` -> `World`, `Shared`.
-4. Editor: engine `editor/**`, plugin `plugins/<n>/editor/**`, project `editor/**` -> `Editor`.
-
-Skips `_test.odin`, `.`-prefixed folders, `testdata`, and packages with no attributes. Editor
-packages never reach game builds.
+In library order, which also breaks ties of the order of the steps: engine (`core`, `engine/**`),
+active plugins (dependencies first, `runtime/**`), the project (`game/**`), and the editor parts
+(engine, plugins, project), whose storages live in `Editor` and never reach a game build. Test
+files, hidden folders and `testdata` are skipped.
 
 ## Attributes
 
@@ -24,7 +18,7 @@ package).
 
 | Target | Attributes & semantics |
 |---|---|
-| Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `life="runtime"` (runtime only), `life="save"` (runtime progress in saved games), `description="..."`. Field line comments populate `Table_Info.fields`. |
+| Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `life="runtime"` (runtime only), `life="save"` (runtime progress in saved games), `description="..."`. A line comment of a field is its description. |
 | Storage | `@(storage)` holds one value. Options include `shared` (multiple writers), `queue` (many push, owner takes), [lifetimes and hooks](#storage-hooks), and [settings](../../mirai-projects/references/projects.md#project-settings). |
 | Step | `@(step="phases")` (`input`, `fixed`, `frame`, `late`, `ui`, `render`, `release`; `release` game-only; `ui` engine/editor-only). Options: `loops="game editor"`, `stage="..."` (default `intent`), `after="..."`, `before="..."`, `requires="A B"` (each table needs active rows or unseen removals), `server` (skipped on `Client` incl. resimulation; never on queue consumers). |
 | Other | `@(net_message)` (`from`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
@@ -52,14 +46,13 @@ repeated and unknown senders.
 
 ### Initial values
 
-Generic creation and storage init/clear use package-level `NAME_DEFAULT` or `name_default()`
-(uppercase or `snake_case`; zeros if absent). `@(actions)` enums use `<ENUM>_DEFAULTS` or
-`<enum>_defaults()` returning `[E]Action_Bindings`. Saved scenes load saved bytes, not defaults.
+Creation and clearing use `NAME_DEFAULT` or `name_default()` of the package, zeros without one.
+`@(actions)` enums use `<ENUM>_DEFAULTS` or `<enum>_defaults()`. Saved scenes load their saved
+bytes, not the defaults.
 
-- **Strict literals:** any `T{...}` / `pkg.T{...}` literal (outside its default declaration) for
-  a type with a default MUST name every field that default sets nonzero, or generation fails.
-  Start from the default (`v := phys.WALK_DEFAULT`) and override; use a variable (`none: T`) for
-  intentional zeros. Comparisons/field reads are exempt.
+A literal of a type with a default must name every field that default sets to nonzero, or generation
+fails: start from the default (`v := phys.WALK_DEFAULT`) and change it. For intentional zeros use a
+variable (`none: T`).
 
 ### Storage hooks
 
@@ -87,6 +80,10 @@ slices, maps, pointers, unions and strings. A `life="world_host"` value lives in
 `core.By_World(S)` and can be nil outside an application. Receive it by pointer or reference.
 Only a component can use `life="runtime"`, `life="save"` or `replicated`.
 The `transient` field tag controls serialization independently of storage lifetime.
+
+A rollback leaves `transient`, `host` and `world_host` storages as they are. One that remembers a
+`core.Seen` or `core.Shape` of a table to give its entities rows of another watches both tables, or
+the rows a rollback takes away never come back.
 
 Components default to authored, saved rows. All three lifetimes copy in Play and rollback.
 A component can hold entity handles. Its nested structs and fixed arrays must also be plain.
@@ -128,16 +125,13 @@ and clear frees, zeros and restores the default.
 ```text
 .mirai/gen/
   editor_world/world.odin    package world: World, Shared, Editor, info()
-  shipped_world/world.odin   game world without dev plugins (game build only)
-  game/main.odin             .mirai/gen/game/main.odin — shipped entry: host.player_run
-  editor/main.odin           .mirai/gen/editor/main.odin — dynamic lib: exports mirai_project_info
+  shipped_world/world.odin   the same without Editor or dev plugins (game build only)
+  game/main.odin             entry of the shipped game: host.player_run
+  editor/main.odin, play/main.odin   dynamic libraries that export mirai_project_info
 ```
 
-`gen` is the `generated` collection (rewritten only on diff). Fields use `snake_case` (prefixed
-with package name on collision/keyword); imports alias as `p_<name>`. `info()` builds
-`core.World_Info` via `core.world_info_index` ([reflection](core.md#world-reflection));
-`core.world_init`/`destroy`/`copy`/`copy_changed`/`swap`/`clear` loop over `World_Info` (leaving
-`Id` index synced, [identity](core.md#persistent-identity)).
+`gen` is the `generated` collection. Fields are the `snake_case` of their type, with the package
+name in front on a collision. `info()` is the [reflection](core.md#world-reflection) of the world.
 
 ## Parameters
 
@@ -190,105 +184,56 @@ use `inp.Frame_Input_Of(Action)`.
 
 ## Rules the generator checks
 
-`mirai generate` lists every error with file, line and fix:
+The messages say how to fix each. The rules a design has to know beforehand:
 
-- Unknown param type, wrong app-part form (e.g. `host.Assets` by value), defaulted param, or
-  non-void step return.
-- Multi-library write to non-`shared`, non-`queue` table/storage in same loop (use a `queue`).
-- `queue` on non-storage or storage with `core.Events`, unknown `events` option, conflicting
-  storage lifetimes, and an invalid [hook signature](#storage-hooks).
-- `order=` (removed—use `stage` + `after`/`before`), unknown stage/phase/loop, missing `after`/
-  `before` target, cross-stage `after` to later stage, dependency cycles, duplicate step/type
-  name.
-- `server` without `core.Network`; editor step in `game` loop; `game`/`fixed` step reading
-  editor data, `ui` step in a game or project plugin runtime,
-  `release` outside `game`.
-- `locks` on non-`shared` component; invalid `@(params)` (empty, pointer param, editor bundle in
-  library, duplicate write binding, bad generic); omitted nonzero default field in literal;
-  `[E]Action_Bindings` inside a struct; invalid `replicated`/`net_message`/`record`; [dedicated
-  server](#dedicated-server) violations.
+- One library writes a table or storage that is not `shared` or `queue`.
+- `order=` does not exist: `stage` + `after`/`before`, never `after` a later stage.
+- `game` and `fixed` steps do not read editor data. `ui` steps belong to the engine and the editor;
+  `release` to the game.
+- A by-value `@(params)` never repeats a write another parameter of the step already has.
 
 ### Dedicated server
 
-`--dedicated` ([arguments](host.md#arguments)) skips `ui` and `render`. In every project, a
-`game` step running only in `ui`/`render` (with or without `release`) is rejected if it:
-
-- is `server`; writes a `replicated` component; takes `core.Commands`; or writes a non-`queue`,
-  non-events table/storage that another phase reads and no other phase writes.
+`--dedicated` ([arguments](host.md#arguments)) skips `ui` and `render`. So in every project a `game`
+step that runs only there is rejected if it is `server`, writes a `replicated` component, takes
+`core.Commands`, or writes something another phase reads and no other phase writes.
 
 ## Generated functions
 
-Each step generates `call_<name>` (binding, settle, `app.step_ns`, profile zone
-([profiling](host.md#the-frame)), `core.CHECK_WRITES` wrappers) and per-phase callers
-(`game_fixed`, `editor_frame`, etc.) wired into `info.steps[i].call` and
-`info.order[loop][phase]` for `core.world_run` ([reflection](core.md#world-reflection)).
+Each step is called with its parameters bound and its tables settled afterwards.
 
-- Settles each `^Table` after the step; `Commands`, `World_Ref`, `Disabled`, or `Parent`
-  triggers full `core.settle` (only visits tables marked dirty via `raw_follow`—hand-built
-  worlds scan all). `core.Ref(core.Entities)` triggers no settle.
-- `^S` bumps storage revision before running (`queue`-only storages only when length/dropped/
-  refused changes; `Events` cursors only on cursor movement; `World_Info.events_age` trims aged
-  events). Table `version` moves only on actual row writes ([tables](core.md#tables)).
+- `Commands`, `World_Ref`, or writing `Disabled` or `Parent`, settles every table; `^S` moves the
+  revision of the storage (a queue only when its contents changed). A table `version` moves only
+  when a row did.
+- `context.temp_allocator` is cleared when the step returns.
+- Steps run one after another; heavy work fans out inside with `^jobs.Job_System`.
 
 ### Order
 
-Every phase runs 7 fixed stages (`begin`, `input`, `intent` default, `apply`, `simulate`,
-`react`, `end`). In `fixed`: `begin` (core/net start, pose targets) -> `input` (actions, seats,
-`Move_Input`) -> `intent` (game logic/requests) -> `apply` (spawns, paths, anim sample) ->
-`simulate` (locomotion, ragdolls, fields, terrain, places, physics step) -> `react`
-(destruction, post-physics anim, contacts) -> `end` (transforms, particles, net publish).
+Every phase has 7 stages: `begin`, `input`, `intent` (default), `apply`, `simulate`, `react`, `end`.
+In `fixed`: `begin` network and pose targets, `input` seats, actions and `Move_Input`, `intent` game
+logic and requests, `apply` spawns, paths and animation sampling, `simulate` locomotion, terrain,
+places and the physics step, `react` destruction, contacts and what follows the bodies, `end`
+transforms, particles and publishing to the network.
 
-- Use `stale="A B"` only for reads before the first writer in a later stage of the same
-  phase and loop. The intent stage and late phase may read derived rows from the previous pass;
-  game steps in `fixed` `intent` may also read non-game plugin/engine storages from the previous
-  pass without `stale`. Shared data, logs and explicit ordering need no annotation. A library only
-  accounts for writers in its own code and dependencies. A game sees all active writers. Generation
-  rejects empty, duplicate and ineffective entries in a complete schedule.
-- **Within a stage:** library order, respecting: (1) `after`/`before` names, (2) `queue` push
-  before owner take, (3) write before read. Priority: **name > request > read** (cycles are
-  errors resolved by one explicit name).
-- Use `after`/`before` only for non-data edges (reading previous tick, breaking cycles,
-  `shared`/`Commands`/app ordering, e.g. `before="physics_prepare"`, `net_tick_tail`). Name only
-  engine or depended-plugin steps.
-
-### What a parameter declares
-
-- `^Table(C)` -> single writing library (unless `shared`): any of its steps, ordered by
-  `after`/`before`; a shared `@(params)` keeps each signature short. `CHECK_WRITES`, settled after
-  step (`Disabled`/`Parent` -> full settle). `^Table(C,.Read)` / `Ref(S)` / `S` -> read-only, no
-  settle/revision.
-- `^S` -> owner/queue/shared write, bumps revision. `Events` read -> per-step cursor view
-  (copied with `World` for `fixed`, frame-local otherwise).
-- Steps run serially; parallelize internally with `^jobs.Job_System`. `context.temp_allocator`
-  clears on step return.
-
-## Outputs
-
-- `.mirai/gen/game/main.odin`: `os.exit(host.player_run(&info, <exe_dir>, "", os.args[1:]))`
-  (shipped binary merges `settings.mirai`,
-  [settings](../../mirai-projects/references/projects.md#project-settings)).
-- `.mirai/gen/editor/main.odin` and `.mirai/gen/play/main.odin` (generated, never tracked `editor/`
-  sources): `package mirai_project` exporting `mirai_project_info`
-  ([binaries](../../mirai-projects/references/projects.md#engine-binaries),
-  [host](host.md#project-libraries)). `editor` imports `generated:editor_world`, `game` imports
-  `generated:shipped_world`.
-- `worlds_gen_test.odin`: generated per test package with `@(test_world)` via
-  `test_worlds_write` ([test worlds](core.md#test-worlds)).
+- **Within a stage** the order is that of the libraries, corrected by `after`/`before`, then by
+  queue push before take, then by write before read. A name wins over a queue and a queue over a
+  read; a cycle is an error that one name resolves.
+- Name a step only for what data does not say: reading the previous tick on purpose, breaking a
+  cycle, or ordering around `shared`, `Commands` or the application (`before="physics_prepare"`).
+  Name only steps of the engine or of plugins you depend on.
+- `stale="A B"` accepts reading `A` and `B` before their first writer of a later stage. The `intent`
+  stage and the `late` phase read derived rows of the previous pass without it, and so do the
+  `fixed` `intent` steps of a game with plugin and engine storages. Entries without effect are
+  errors.
 
 ## Changing the generator
 
-- Add new attributes to `CUSTOM_ATTRIBUTES`, `type_read`, `table_row`/
-  `storage_row` (shared by game and test worlds), and [attributes](#attributes); update all
-  consumers together.
-- Generator is syntax-only (compiler computes sizes/aligns). `info` pointers come from
-  `type_info_of` inside the project library. `Table_Info.game` marks non-plugin `project:`
-  types.
-- Verify:
-
-```sh
-mirai test cook/build
-mirai generate templates/empty && mirai generate templates/game && mirai generate demo
-```
-
-Then compile editor/game and run player
-([project verification](../../mirai-projects/SKILL.md#verification)).
+- A new attribute goes in `CUSTOM_ATTRIBUTES`, `type_read`, `table_row` or `storage_row` (shared by
+  game and test worlds) and [attributes](#attributes), with every consumer in the same task.
+- It only reads syntax: the compiler computes sizes, and type pointers come from the project
+  library.
+- The entry points it writes and `core.World_Info` are contracts with `host`
+  ([libraries](host.md#project-libraries)).
+- Verify with `mirai test cook/build`, `mirai generate` on `templates/empty`, `templates/game` and
+  `demo`, then compile editor and game ([projects](../../mirai-projects/SKILL.md#verification)).

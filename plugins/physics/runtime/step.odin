@@ -79,7 +79,7 @@ Sync :: struct {
     waiting:bool, // something waits for the next tick
     reason:Full_Sync_Reason, // when changed_sync returned false
     retry_all:bool, // a pending change cannot be recovered from the empty links
-    resimulating:bool, // the tick ran before: what a job prepares is waited for here (Collider_Meshes)
+    inline:bool, // what a job prepares is waited for here (Collider_Meshes): the tick ran before, or will for a check (Sync_Check)
     unmade:bool,  // a body, a character or a shape found no room
 }
 
@@ -125,7 +125,7 @@ physics_step :: proc(
     }
     state.pass+=1
     s:=Sync{
-        state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,resimulating=time.resimulating,
+        state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,inline=time.resimulating || sync_check.ptr!=nil && sync_check.on,
         rigids=rigids,colliders=colliders,characters=characters,volumes=volumes,splines=splines,statics=statics,fields=fields,parents=parents,hierarchy=hierarchy,names=names,carried=carried,
         transforms=transforms,motions=motions,targets=targets,character_states=character_states,jumps=jumps,problems=problems,
         budget=BODIES_PER_TICK,
@@ -311,7 +311,7 @@ physics_step :: proc(
     sim.world_step(w,time.dt)
     base.profile_end(solver)
     w.desc.parallel_user=nil
-    if app!=nil && app.load_profile.control_pending && app.played_count==1 && !s.resimulating && synced && state.unmade=={} {
+    if app!=nil && app.load_profile.control_pending && app.played_count==1 && !time.resimulating && synced && state.unmade=={} {
         body:=app.load_profile.driven
         if body!=core.NONE {
             at,active:=collision_position(state,body)
@@ -1533,8 +1533,8 @@ area_apply :: proc(s:^Sync,request:Body_Request) -> bool {
         force:=radial?[3]f32{request.strength,0,0}:linalg.normalize0(request.linear)*request.strength
         // Away from a plane is along its normal.
         if radial && place.area.shape==.Plane {radial,force=false,mm.quat_rotate(place.pose.rotation,[3]f32{0,1,0})*request.strength}
-        area:=sim.Area{bounds=volume.bounds(place.area,place.pose,place.outline),center=place.pose.position,rotation=place.pose.rotation,weight=weight,user=&place}
-        _,ok=sim.world_apply_area(&s.state.world,area,force,radial,request.kind==.Area_Impulse,request.override,request.falloff,request.filter,request.falloff_range,request.noise)
+        area:=sim.Area{bounds=volume.bounds(place.area,place.pose,place.outline),center=place.pose.position,weight=weight,user=&place}
+        _,ok=sim.world_apply_area(&s.state.world,area,force,radial,request.kind==.Area_Impulse,request.override,request.filter)
     }
     if !ok {area_problem(s,request)}
     return true
@@ -1841,7 +1841,7 @@ body_own :: proc(s:^Sync,e:core.Entity,l:^Link) -> ^Link {
 // A force or impulse over a volume that the simulation refused.
 @(private)
 area_problem :: proc(s:^Sync,request:Body_Request) {
-    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, its blend, its strength or its direction is not finite, its falloff is not a Radial_Falloff, or its noise scale is negative; send apply_area a volume of volume.box, volume.sphere, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size, finite values and a falloff and noise of physics",request.kind)
+    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, or its blend, its strength or its direction is not finite; send apply_area a volume of volume.box, volume.sphere, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size and finite values",request.kind)
 }
 
 // Brings back into the rows what the step left: the pose, the Motion and the state of the bodies it moved or

@@ -685,6 +685,13 @@ move_act :: proc(a:^ai.Act($A),goal:[3]f32) -> ai.Status {
     return .Success
 }
 
+// Walks the agent to a point at random that it can reach within `radius` m, as move_act.
+wander_act :: proc(a:^ai.Act($A),radius:f32) -> ai.Status {
+    if a.phase!=.Enter {return move_act(a,{})}
+    nav.nav_wander(world_of(a).requests,agent(a),radius)
+    return .Running
+}
+
 // Follows `target`, keeping `distance`, and follows the new one when the
 // target changes: Running while it follows, Failure without a target or when
 // navigation cannot; it stops the agent on Exit.

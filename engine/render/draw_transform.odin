@@ -15,6 +15,12 @@ Draw_Transforms :: struct {
     roots:core.Entity_Map(Draw_Transform),
 }
 
+// Before those that place what is drawn, late in stage end.
+@(step="late",loops="game editor")
+draw_transforms_begin :: proc(draws:^Draw_Transforms) {
+    if draws!=nil {core.entity_map_clear(&draws.roots)}
+}
+
 draw_transforms_free :: proc(draws:^Draw_Transforms) {core.entity_map_destroy(&draws.roots)}
 
 // The render pose of an entity, including a presentation placement above it.

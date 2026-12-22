@@ -438,7 +438,7 @@ random_points_and_wall_distances_stay_on_the_mesh :: proc(t:^testing.T) {
     center:=math.Vec3{2,0,2}
     for _ in 0..<50 {
         _,p,ok:=nav_random_point_around(&q,&mesh,nearest(t,&mesh,center),center,1,&filter,&rng)
-        testing.expect(t,ok && linalg.distance(p,center)<2.5)
+        testing.expect(t,ok && linalg.distance(p,center)<=1+1e-4)
     }
     d,point,normal,ok:=nav_distance_to_wall(&q,&mesh,nearest(t,&mesh,{1,0,2}),{1,0,2},3,&filter)
     testing.expect(t,ok && abs(d-1)<1e-4 && abs(point.x)<1e-4 && linalg.distance(normal,math.Vec3{1,0,0})<1e-4)

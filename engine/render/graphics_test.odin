@@ -509,14 +509,14 @@ contact_shadows_and_subsurface_reach_the_renderer :: proc(t:^testing.T) {
 // Each preset sets every field of the quality, those of the indirect light,
 // the shadows, the contact shadows and occlusion, the subsurface and the
 // foliage among them, and reads back as itself from any other: what a step
-// down costs comes down with it. Low keeps the shadows with one sample of the
-// direct light and none of the rest; no preset touches the resolution, the
+// down costs comes down with it. Low keeps the shadows, the indirect light
+// and one sample of the direct light; no preset touches the resolution, the
 // antialiasing or the pacing chosen.
 @(test)
 each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T) {
     Case :: struct{preset:Graphics_Quality,scale:u32,samples:u32,light:Indirect_Light,occlusion:Contact_Occlusion,subsurface:Subsurface,fog:Volumetric_Fog,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
     cases:=[]Case{
-        {.Low,50,1,.Off,.Off,.Off,.Low,.Low,false,.Low},
+        {.Low,50,1,.Probes,.Off,.Off,.Low,.Low,false,.Low},
         {.Medium,67,7,.Probes,.Screen,.Low,.Medium,.Medium,true,.Medium},
         {.High,77,15,.Probes,.Screen,.High,.High,.High,true,.High},
         {.Ultra,100,31,.Probes,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},

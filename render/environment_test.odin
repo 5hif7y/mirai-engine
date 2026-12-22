@@ -234,6 +234,44 @@ a_mirror_reflects_the_sky_soft_and_a_background_sharp :: proc(t:^testing.T) {
     }
 }
 
+// Under a sky white on one side and black on the other, the floors that lean a hundredth to one side
+// and to the other take nearly the light of a level one: the bumps of a floor do not light it in patches.
+@(test)
+the_least_lean_of_a_floor_does_not_turn_the_light_of_the_sky :: proc(t:^testing.T) {
+    settings:=DEFAULT_SETTINGS;settings.gi_enabled=false;settings.taa=false
+    f:Fixture
+    if !fixture_init(t,&f,96,64,settings,hardware_rt=false) {return}
+    defer fixture_destroy(&f)
+    r,device:=f.renderer,f.device
+    floor:=DEFAULT_MATERIAL
+    floor.base_color,floor.roughness=0.8,1
+    materials_set(r,{floor})
+    W::64;H::32
+    sky:[W*H*4]u8
+    for i in 0..<W*H {v:=u8(255) if i%W<W/2 else 0;sky[i*4],sky[i*4+1],sky[i*4+2],sky[i*4+3]=v,v,v,255}
+    image,loaded:=texture_add(r,{pixels=sky[:],width=W,height=H,srgb=true,name="half a sky"});testing.expect(t,loaded,r.error);if !loaded {return}
+    items:[3]Instance_Desc
+    for lean,i in ([3]f32{-0.01,0,0.01}) {
+        n:=linalg.normalize(Vec3{0,1,lean})
+        x:=f32(i)*2-3
+        corners:=[4]Vec3{{x,0,1},{x+1.9,0,1},{x+1.9,0,-1},{x,0,-1}}
+        vertices:[4]Mesh_Vertex
+        for c,k in corners {vertices[k]={position=c,normal=n,color={1,1,1},material=1}}
+        quad,made:=mesh_add(r,vertices[:],[]u32{0,1,2,0,2,3});testing.expect(t,made,r.error);if !made {return}
+        items[i]={object_id=u64(i)+1,mesh=quad,transform=Mat4(1),material=1,tint={1,1,1}}
+    }
+    scene_given(r,items[:],nil,{},{})
+    scene_set_environment(r,{},{sky={1,1,1},sky_texture=image})
+    camera:=Camera{position={0,5,0},forward={0,-1,0},up={0,0,-1},fov_y=50,near=0.05,far=100,exposure=UNIT_EXPOSURE}
+    for _ in 0..<3 {testing.expect(t,renderer_frame(r,{camera=camera}),r.error)}
+    pixels:=grid_read_hdr(t,r,r.targets.display);defer delete(pixels)
+    width,height:=int(r.targets.width),int(r.targets.height)
+    light:[3]f32
+    for &l,i in light {l=f32(pixels[(height/2*width+width/2+(i-1)*height*2/5)*4])}
+    testing.expectf(t,light[1]>0.01 && max(light[0],light[2])<light[1]*1.05 && min(light[0],light[2])>light[1]*0.95,"the floors that lean take %v",light)
+    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
 // A Sky program (testdata/bands.slang) draws the sky the camera sees and the
 // light of a surface, as an image of the sky would: its image is drawn again
 // when its parameters or the sun change, turns with the sky without being

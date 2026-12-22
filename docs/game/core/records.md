@@ -43,9 +43,9 @@ Pickup :: struct {item:core.Record(Item)}   // names a row: its table and its ro
 @(step="fixed")
 game_pickups :: proc(pickups:^core.Table(Pickup,.Read),items:core.Records(Item),
                      problems:^core.Problems) {
-    for row in 0..<core.count(pickups) {
-        ref:=core.at(pickups,row).item
-        item,found:=core.record(items,ref,problems,core.entity_at(pickups,row))
+    it:=core.rows(pickups)
+    for e,pickup in core.each(&it) {
+        item,found:=core.record(items,pickup.item,problems,e)
         if !found {continue}
         // item.stack, item.value
     }
@@ -88,6 +88,10 @@ mirai records patch data/items.records changes.json # update fields of existing 
 mirai build editor .
 mirai records check
 ```
+
+In a document, of records or of a scene, an asset is its path (`"sounds/hit.sound"`) and a
+`core.Record` the path of its table and its row (`"hero/abilities/spin"`). `check` also says the
+rows a plugin refuses while the game runs, as an ability whose window cannot open.
 
 `write` makes the table hold the rows of the document, in its order: a row keeps its id by its
 name. A content tool writes typed rows the same way ([content tool](../assets/content-tool.md)).

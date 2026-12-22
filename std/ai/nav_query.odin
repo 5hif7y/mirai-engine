@@ -911,8 +911,8 @@ nav_random_point_in_poly :: proc(mesh:^Nav_Mesh,ref:Nav_Ref,rng:^math.Rng) -> ma
 Nav_Around :: struct {
     center:math.Vec3,
     radius:f32,
-    random:bool, // every polygon within the radius, not only up to the nearest wall; one picked when there is an rng
-    rng:^math.Rng,
+    random:bool, // every polygon within the radius, not only up to the nearest wall
+    rng:math.Rng, // picks one of them by its area; zero: none is picked
     total:f32,
     pick:Nav_Ref,
     wall:f32, // squared distance to the nearest wall found
@@ -927,11 +927,11 @@ nav_around_neighbors :: proc(q:^Nav_Query,key:u64,edges:^Edge_List) {
     a:=&q.around
     corners:[NAV_VERTS_PER_POLY]math.Vec3
     n:=nav_poly_vertices(tile,poly,&corners)
-    if a.random && a.rng!=nil {
+    if a.random && a.rng!={} {
         area:=nav_poly_area_xz(tile,poly)
         if area>0 {
             a.total+=area
-            if math.random_f32(a.rng)*a.total<=area {a.pick=from}
+            if math.random_f32(&a.rng)*a.total<=area {a.pick=from}
         }
     }
     flat :: #force_inline proc "contextless" (v:math.Vec3) -> math.Vec3 {return {v.x,0,v.z}}
@@ -978,14 +978,26 @@ nav_around :: proc(q:^Nav_Query,mesh:^Nav_Mesh,start_ref:Nav_Ref,center:math.Vec
     return true
 }
 
-// A random point among the polygons connected to start_ref within `radius`
-// of `center`, each as likely as its area.
+// A random point among the polygons connected to start_ref, at most `radius`
+// from `center` seen from above, each polygon as likely as its area.
 nav_random_point_around :: proc(q:^Nav_Query,mesh:^Nav_Mesh,start_ref:Nav_Ref,center:math.Vec3,radius:f32,filter:^Nav_Filter,rng:^math.Rng) -> (ref:Nav_Ref,point:math.Vec3,ok:bool) {
     if rng==nil {return}
-    q.around={center=center,radius=radius,random=true,rng=rng}
-    if !nav_around(q,mesh,start_ref,center,radius,filter) || q.around.pick==0 {return}
+    q.around={center=center,radius=radius,random=true,rng=rng^}
+    walked:=nav_around(q,mesh,start_ref,center,radius,filter)
+    rng^=q.around.rng
+    if !walked || q.around.pick==0 {return}
     ref=q.around.pick
-    return ref,nav_random_point_in_poly(mesh,ref,rng),true
+    point=nav_random_point_in_poly(mesh,ref,rng)
+    // A wide polygon goes on past the radius: the point comes back toward what of it is nearest.
+    near,_:=nav_closest_point_on_poly(mesh,ref,center)
+    from,way:=near.xz-center.xz,point.xz-near.xz
+    if linalg.length2(from+way)>radius*radius {
+        a,b:=linalg.length2(way),linalg.dot(from,way)
+        t:=(linalg.sqrt(max(b*b-a*(linalg.length2(from)-radius*radius),0))-b)/a if a>0 else 0
+        point=near+(point-near)*max(t,0)*linalg.sqrt(math.random_f32(rng))
+        if y,on:=nav_poly_height(mesh,ref,point);on {point.y=y}
+    }
+    return ref,point,true
 }
 
 // The distance from `center` to the nearest wall among the polygons

@@ -233,14 +233,14 @@ the_prefab_of_an_import_is_written_in_the_layout_of_the_game :: proc(t:^testing.
         resaved,problem:=author.scene_file_bytes(&scene,&p.types,world,&p.scratch)
         testing.expectf(t,problem=="" && slice.equal(saved,resaved),"%s: written again as mirai scene write writes it, the same bytes (%s)",path,problem)
         _,targeted:=asset.scene_component(&scene,"Animation_Target")
-        threshold:=f32(-1)
+        fade:=f32(-1)
         if root,rooted:=asset.prefab_root(&scene);rooted {
-            if animation,found:=asset.scene_get(&scene,root,"Animation",prefab.Game_Animation);found {threshold=animation.event_threshold}
+            if animation,found:=asset.scene_get(&scene,root,"Animation",prefab.Game_Animation);found {fade=animation.fade}
         }
         if c.animated {
-            testing.expectf(t,targeted && threshold==prefab.GAME_ANIMATION_DEFAULT.event_threshold,"%s: the components of the plugin, a field the import does not set at its default (%v)",path,threshold)
+            testing.expectf(t,targeted && fade==prefab.GAME_ANIMATION_DEFAULT.fade,"%s: the components of the plugin, a field the import does not set at its default (%v)",path,fade)
         } else {
-            testing.expectf(t,!targeted && threshold<0,"%s: without the plugin, none of its components",path)
+            testing.expectf(t,!targeted && fade<0,"%s: without the plugin, none of its components",path)
         }
     }
 }

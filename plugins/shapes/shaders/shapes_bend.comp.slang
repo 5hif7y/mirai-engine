@@ -13,25 +13,21 @@ struct Params_Block {
     uint rest;     // words of the vertex pool where the vertices at rest are (render.Gpu_Posed_Vertex), and where the bent ones go
     uint written;
     uint count;
-    uint smooth;   // roll, scale and offset ease out of start and into end
+    uint pad0;
     float3 start;
     float low;     // m along forward where the curve starts
     float3 start_tangent;
     float span;    // m along forward the curve takes; 0: the whole mesh at start
     float3 end;
-    float first;   // the shares of the curve past which it goes straight on
-    float3 end_tangent;
-    float last;
-    float3 up;     // unit
     float start_roll;
-    float3 forward; // of the mesh, unit
+    float3 end_tangent;
     float end_roll;
+    float3 forward; // of the mesh, unit
+    float scale_right;
     float3 right;
-    float pad0;
+    float scale_up;
     float3 mesh_up;
     float pad1;
-    float4 scale;  // xy at start, zw at end
-    float4 offset; // xy at start, zw at end
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_VERTICES, 0)]] RWStructuredBuffer<uint> vertex_words : register(MIRAI_REGISTER(u, SLOT_VERTICES), space0);
@@ -59,22 +55,16 @@ float3 hermite_tangent(float a) {
 struct Slice { float3 origin; float3 right; float3 up; };
 
 Slice bend_slice(float a) {
-    float eased = params.smooth != 0u ? smoothstep(0.0, 1.0, a) : a;
-    float at = a < params.first ? params.first : (a > params.last ? params.last : a);
-    float3 direction = hermite_tangent(at);
-    float3 position = hermite_point(at) + direction * (a - at);
-    direction = normalize0(direction);
-    float3 right = normalize0(cross(direction, params.up));
+    float3 direction = normalize0(hermite_tangent(a));
+    float3 right = cross(direction, float3(0.0, 1.0, 0.0));
+    right = dot(right, right) > 1e-6 ? normalize(right) : float3(1.0, 0.0, 0.0);
     float3 up = normalize0(cross(right, direction));
-    float2 offset = lerp(params.offset.xy, params.offset.zw, eased);
-    position += offset.x * right + offset.y * up;
-    float roll = lerp(params.start_roll, params.end_roll, eased);
+    float roll = lerp(params.start_roll, params.end_roll, a);
     float c = cos(roll), s = sin(roll);
-    float2 scale = lerp(params.scale.xy, params.scale.zw, eased);
     Slice slice;
-    slice.origin = position;
-    slice.right = (c * right - s * up) * scale.x;
-    slice.up = (c * up + s * right) * scale.y;
+    slice.origin = hermite_point(a);
+    slice.right = (c * right - s * up) * params.scale_right;
+    slice.up = (c * up + s * right) * params.scale_up;
     return slice;
 }
 

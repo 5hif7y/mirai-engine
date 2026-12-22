@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "c3a7e95d18f04b62a5d90e7b41f82c36",
+  "use": ["menu/theme.ui", "menu/button.ui", "menu/panel.ui"],
+  "nodes": [
+    {"name": "won", "kind": "Box", "style": "dim", "bind_visible": "Shell.page == Won",
+     "float": {"to": "Surface"}, "children": [
+      {"name": "won_panel", "kind": "panel", "heading": "YOU REACHED THE STAR", "width": 640, "children": [
+        {"name": "won_gap", "kind": "Box", "height": 18},
+        {"name": "won_menu", "kind": "button", "text": "BACK TO MENU", "set": {"Shell.action": "Quit"}}
+      ]}
+    ]}
+  ]
+}

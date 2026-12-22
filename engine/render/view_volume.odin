@@ -8,18 +8,18 @@ import "mirai:std/base"
 
 // How the views look where they are: a tunnel exposes darker, under water
 // the image is tinted, a zone of the game has its effects. Each rules where
-// the Volume of its entity says, by its priority; without a Volume, in the
-// whole world; without any, VIEW_VOLUME_DEFAULT. The view of the game takes
-// them where it is once a frame (render_sync), as the exposure of the scene
-// and its effects; a camera with an Exposure keeps its own exposure, and a
-// view of its own (a player of a split screen, a monitor) takes its exposure
-// where it is (view_volume_expose); a player of a split screen, its effects
-// too (view_postprocess_sync). The display transform is that of where the
-// view of the game is, for every view. The light of the sky and the sun does not
-// change with them: it would change the light of the whole world as the
-// camera moves.
+// the Volume of its entity says, by its priority. Without a Volume, in the
+// whole world, or, on the entity of a Camera, in what is seen through that
+// camera (volume.gather_view); without any, VIEW_VOLUME_DEFAULT. The view of
+// the game takes them where it is once a frame (render_sync), as the exposure
+// of the scene and its effects; a view of its own (a player of a split screen,
+// a monitor) takes its exposure where it is (view_volume_expose); a player of
+// a split screen, its effects too (view_postprocess_sync). The display
+// transform is that of the view of the game, for every view. The light of the
+// sky and the sun does not change with them: it would change the light of the
+// whole world as the camera moves.
 
-@(component,replicated,description="How the views look where its Volume is: their exposure, a tint of the image, its effects and how the display shows it. Without a Volume, in the whole world. A camera with its own Exposure keeps it.")
+@(component,replicated,description="How the views look where its Volume is: their exposure, a tint of the image, its effects and how the display shows it. Without a Volume, in the whole world; on the entity of a Camera, only what is seen through that camera.")
 View_Volume :: struct {
     exposure:Exposure `mirai:"section=Exposure"`,
     tint:[3]f32 `mirai:"color"`, // multiplies the image before the display: white leaves it as it is
@@ -38,14 +38,14 @@ view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
         value.exposure.compensation+=by.exposure.compensation*weight
         value.tint*=1+(by.tint-1)*weight
         if weight<0.5 {return}
+        layers:[POST_PROCESS_CAPACITY]Post_Process_Layer
         at:=0
-        for layer in value.layers {if layer.enabled || layer.material!={} {at+=1}}
+        for layer in value.layers {if layer.enabled || layer.material!={} {layers[at]=layer;at+=1}}
         for layer in by.layers {
             if at==POST_PROCESS_CAPACITY {break}
-            if !layer.enabled || layer.material=={} {continue}
-            value.layers[at]=layer
-            at+=1
+            if layer.enabled && layer.material!={} {layers[at]=layer;at+=1}
         }
+        value.layers=layers
         return
     }
     e,b:=&value.exposure,by.exposure
@@ -56,28 +56,27 @@ view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
     lerp(&e.adaptation,b.adaptation,weight)
     value.tint+=(by.tint-value.tint)*weight
     if weight>=0.5 {
-        e.mode,e.adaptation_mode=b.mode,b.adaptation_mode
+        e.mode=b.mode
         value.layers=by.layers
         value.display=by.display
     }
 }
 
-// How a view looks at point.
-view_volume_at :: proc(views:^core.Table(View_Volume,.Read),at:volume.Where,point:[3]f32) -> View_Volume {
-    return volume.at(at,views,point,VIEW_VOLUME_DEFAULT,view_volume_mix)
+// How a view at point looks through the camera eye (NONE: none).
+view_volume_at :: proc(views:^core.Table(View_Volume,.Read),at:volume.Where,cameras:^core.Table(Camera,$A),eye:core.Entity,point:[3]f32) -> View_Volume {
+    return volume.at_view(at,views,cameras,eye,point,VIEW_VOLUME_DEFAULT,view_volume_mix)
 }
 
 // The exposure of a view that looks as v says.
 view_exposure_of :: proc "contextless" (v:View_Volume) -> core.View_Exposure {
-    e:=exposure_of(v.exposure)
-    e.tint=v.tint
-    return e
+    e:=v.exposure
+    if e.mode==.Manual {return {mode=.Manual,ev100=gpu.ev100_of(e.aperture,e.shutter,e.iso),compensation=e.compensation,own=true,tint=v.tint}}
+    return {mode=.Auto,compensation=e.compensation,range={e.min_ev100,max(e.min_ev100,e.max_ev100)},adaptation=e.adaptation,own=true,tint=v.tint}
 }
 
-// A view through a camera without its own Exposure takes that of where it is.
-view_volume_expose :: proc(view:^core.View,views:^core.Table(View_Volume,.Read),at:volume.Where) {
-    if view.exposure.own {return}
-    view.exposure=view_exposure_of(view_volume_at(views,at,view.position))
+// A view of its own takes the exposure of its camera and of where it is.
+view_volume_expose :: proc(view:^core.View,views:^core.Table(View_Volume,.Read),at:volume.Where,cameras:^core.Table(Camera,$A)) {
+    view.exposure=view_exposure_of(view_volume_at(views,at,cameras,view.look,view.position))
 }
 
 // The effects of layers as the renderer runs them: those on whose material

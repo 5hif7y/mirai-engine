@@ -10,7 +10,7 @@ import "mirai:project"
 import "mirai:std/jobs"
 import "mirai:std/subprocess"
 
-// Include new packages before git add. The demo content tool is checked with its project.
+// Include new packages before git add. The demo and the templates are checked as projects (checkout_projects).
 checkout_sources :: proc(root:string,native_tests:=false) -> ([]string,bool) {
     pattern:="*_test.odin" if native_tests else "*.odin"
     state,out,err,error:=subprocess.exec({working_dir=root,
@@ -50,6 +50,34 @@ cmd_check :: proc(root:string,args:[]string) -> int {
         return 2
     }
     if len(args)==1 && os.is_file(join(args[0],project.PROJECT_FILE)) {return check_project(root,project.path_absolute(args[0],context.temp_allocator))}
+    result:=check_packages(root,args)
+    if len(args)==1 && args[0]=="--all" {
+        for folder in checkout_projects(root) {
+            if code:=check_project(root,folder);code!=0 {
+                fmt.eprintfln("mirai check: the project %s does not compile",folder)
+                result=code
+            }
+        }
+    }
+    return result
+}
+
+// The projects of a checkout: their games and content tools import what only a project has.
+@(private="file")
+checkout_projects :: proc(root:string) -> []string {
+    folders:=make([dynamic]string,context.temp_allocator)
+    append(&folders,project.path(root,"demo",allocator=context.temp_allocator))
+    entries,_:=os.read_all_directory_by_path(project.path(root,"templates",allocator=context.temp_allocator),context.temp_allocator)
+    for entry in entries {
+        if entry.type==.Directory {append(&folders,project.path(root,"templates",entry.name,allocator=context.temp_allocator))}
+    }
+    count:=0
+    for folder in folders {if os.is_file(join(folder,project.PROJECT_FILE)) {folders[count]=folder;count+=1}}
+    return folders[:count]
+}
+
+@(private="file")
+check_packages :: proc(root:string,args:[]string) -> int {
     folders:=make([dynamic]string)
     flags:=args
     if args[0]=="--all" {

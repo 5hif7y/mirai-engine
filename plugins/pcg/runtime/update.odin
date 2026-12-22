@@ -19,9 +19,7 @@ Pcg_Generated :: struct {
     epoch:u64,
     graphs:[dynamic]Generated_Graph,
     workers:[dynamic]Pcg_Scratch, // by job worker
-    spent:int,                    // points built in the frame so far
     seen:[4]core.Seen,            // the tables of Pcg_Zone, Volume, Spline and Id the zones and spans are made of
-    zones:u64,                    // raised when the zones or spans change
     zones_hash:u64,               // of what they were
     allocator:runtime.Allocator,
     stats:Pcg_Generated_Stats,
@@ -35,7 +33,7 @@ Graph_State :: struct {
     wants:u32,
     suppressed:u64, // the hash of what was taken out of it then
     revision:u32,   // raised when one of its cells places otherwise
-    pending:bool,   // some cells wait for the budget of a frame
+    pending:bool,   // some cells wait for the budget of a tick
 }
 Cell_State :: struct {
     coord:[2]i32,
@@ -204,7 +202,6 @@ pcg_update :: proc(
     g:=generated
     changed:=false
     defer {
-        g.spent=0
         if changed && !selection_keep(selection,g) {core.report(problems,core.NONE,"pcg.memory","out of memory keeping generated cells")}
     }
     if g.allocator.procedure==nil {g.allocator=allocator}
@@ -221,7 +218,7 @@ pcg_update :: proc(
     // A table they are made of changed: they changed when what they hold did.
     if core.touched(zones,&g.seen[0]) | core.touched(at.volumes,&g.seen[1]) | core.touched(at.splines,&g.seen[2]) | core.touched(ids,&g.seen[3]) {
         z,inputs_made=zone_inputs(zones,at,ids,problems),true
-        if hash:=zone_inputs_hash(&z);hash!=g.zones_hash {g.zones_hash=hash;g.zones+=1}
+        g.zones_hash=zone_inputs_hash(&z)
     }
     if data.ptr==nil || grounds.ptr==nil {return}
     builds:=make([dynamic]Build,context.temp_allocator)
@@ -241,6 +238,7 @@ pcg_update :: proc(
         seed:=graph_seed(s.info.seed,graph_value.seed)
         key:=base.hash_mix(base.hash_mix(base.hash_mix(base.HASH_SEED,entry.epoch),u64(entry.loads)|u64(seed)<<32),g.zones_hash)
         key=base.hash64(([^]byte)(&entry.id)[:size_of(entry.id)],base.hash_mix(key,domain_hash))
+        key=base.hash_mix(base.hash_mix(key,u64(entry.stamp.time)),u64(entry.stamp.size))
         key=base.hash64(([^]byte)(&frame_pose)[:size_of(frame_pose)],key)
         gone:=suppressed_owner(suppressions.ptr,e)
         gone_hash:=gone.row!=nil?gone.hash:0
@@ -298,15 +296,14 @@ pcg_update :: proc(
         }
     }
     if len(builds)==0 {return}
-    // The nearest first, within the points left in the frame; one goes while some are left.
+    // The nearest first, within the points of this tick; one goes while some are left.
     slice.sort_by(builds[:],build_before)
-    left:=GENERATE_POINTS-g.spent
+    left:=GENERATE_POINTS
     taken:=0
     for &b in builds {
         if left<=0 {break}
         cost:=cell_cost(b.input.source,b.input.share)
         left-=cost
-        g.spent+=cost
         taken+=1
     }
     for b in builds[taken:] {g.graphs[b.graph].pending=true}

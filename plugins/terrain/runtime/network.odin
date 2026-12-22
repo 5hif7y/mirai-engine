@@ -242,7 +242,7 @@ grid_page_put :: proc(s:^Source,entry:^Data_Source,g:^Grid($T),size:[3]int,i:int
         when T==f32 {if limit>0 && !values_within(held,limit) {return}}
     } else if !valid(fill) {return}
     when T==f32 {if limit>0 && len(values)==0 && !(abs(fill)<=limit) {return}}
-    if !source_region_read(s,low,high,entry) || !grid_prepare(g,low,high,s.allocator) {return}
+    if !source_region_read(s,low,high,nil) || !grid_prepare(g,low,high,s.allocator) {return}
     page:=grid_page_ref(g,i,s.allocator)
     if page==nil || len(page.values)!=count {return}
     if len(values)>0 {
@@ -356,7 +356,7 @@ terrain_replay :: proc(replays:^Terrain_Replays,events:^Terrain_Replay_Events,di
 replay_check :: proc(entry:^Data_Source,low,high:[3]i32) -> u64 {
     if high.x<low.x || high.y<low.y || high.z<low.z {return 0}
     s:=&entry.source
-    if !source_region_read(s,{int(low.x),int(low.y),int(low.z)},{int(high.x),int(high.y),int(high.z)},entry) {return 0}
+    if !source_region_read(s,{int(low.x),int(low.y),int(low.z)},{int(high.x),int(high.y),int(high.z)},nil) {return 0}
     return source_check(s,low,high)
 }
 

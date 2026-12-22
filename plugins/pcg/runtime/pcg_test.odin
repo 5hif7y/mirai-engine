@@ -464,7 +464,6 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     test_step(&f,.Fixed,{resimulating=true})
     corrected,_,_:=pcg_cell(&f.generated,graph,{0,0})
     testing.expect_value(t,len(corrected),len(placed))
-    testing.expect_value(t,f.generated.spent,0)
     test_step(&f)
     all,_,_:=pcg_cell(&f.generated,graph,{0,0})
     testing.expect_value(t,len(all),len(placed))

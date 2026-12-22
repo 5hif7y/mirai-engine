@@ -1001,6 +1001,18 @@ source_job :: proc(load:^Pcg_Load,worker:int) {
     if id!=load.entry.id {load.entry.issue=issue_of(.Unread)}
 }
 
+// Foliage reads prefab collision and interaction data in fixed steps.
+// Have those documents resident before the source becomes visible.
+@(private)
+source_adopt :: proc(app:^host.App,load:^Pcg_Load) {
+    if load.entry.issue.kind!=.None {return}
+    for layer in load.entry.source.layers {
+        if file,ok:=asset.registry_find(&app.assets.registry,layer.asset);ok && file.kind==asset.KIND_PREFAB {
+            host.assets_scene(app.assets,layer.asset)
+        }
+    }
+}
+
 @(private)
 source_request :: proc(l:^Pcg_Library,app:^host.App,id:base.Asset_Id,stamp:Pcg_File_Stamp) -> ^Pcg_Data_Entry {
     for load in l.loads {
@@ -1016,7 +1028,7 @@ source_request :: proc(l:^Pcg_Library,app:^host.App,id:base.Asset_Id,stamp:Pcg_F
     found:bool
     load.file,found=host.assets_source(app.assets,id,context.allocator)
     if found && load.file.kind==PCG_KIND {
-        if host.content_submit(app,&load.ticket,source_job,load) {return nil}
+        if host.content_submit(app,&load.ticket,source_job,load,source_adopt) {return nil}
     }
     return &load.entry
 }

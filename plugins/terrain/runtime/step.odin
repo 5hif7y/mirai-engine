@@ -493,8 +493,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         if !installed {return}
         slot.page=nil
         data.stats.pages_read+=1
-        if resident.picking || slot.phase!=.Fixed {data_pages_arrived(entry,first,last,slot.block.returning)}
-        resident.marks+=1
+        if resident.picking || slot.phase!=.Fixed {data_pages_arrived(entry,first,last,slot.block.returning);resident.marks+=1}
     }
     return
 }
@@ -1138,8 +1137,18 @@ terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.Worl
                       app:^host.App,problems:^core.Problems,playing:bool) {
     zone:=host.profile_part(app,"terrain edits")
     defer base.profile_end(zone)
+    pending :: proc(owner:core.Entity,terrains:^core.Table(Terrain),data:^Terrain_Data) -> bool {
+        for row in 0..<core.count(terrains) {
+            if owner!=core.NONE && core.entity_at(terrains,row)!=owner {continue}
+            id:=core.at(terrains,row).source
+            if id!={} && data_find(data,id)==nil && !slice.contains(data.unread[:],id) {return true}
+        }
+        return false
+    }
     // A brush over an edge two terrains share writes both.
-    for asked in core.take(&requests.edits) {spread,count:=edit_spread(asked,data,terrains,worlds);for asked_edit in spread[:count] {
+    for asked in core.take(&requests.edits) {
+        if playing && pending(asked.owner,terrains,data) {core.offer(&requests.edits,asked);continue}
+        spread,count:=edit_spread(asked,data,terrains,worlds);for asked_edit in spread[:count] {
         request,scaled:=edit_resolve(asked_edit,data,terrains,worlds) or_continue
         entry:=request_source(data,terrains,request.owner,"an edit",problems,app.assets) or_continue
         change:=scaled==.None?data_edit(data,entry,request.brush):Change{error=scaled}
@@ -1153,6 +1162,7 @@ terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.Worl
         for value,row in terrains.values[:core.count(terrains)] {if value.source==entry.id {core.edit_at(terrains,row).revision=entry.source.revision}}
     }}
     for request in core.take(&requests.layers) {
+        if playing && pending(request.owner,terrains,data) {core.offer(&requests.layers,request);continue}
         entry:=request_source(data,terrains,request.owner,"a layer change",problems,app.assets) or_continue
         applied,error:=data_layer(data,entry,request.change)
         layer_report(problems,request.owner,app.assets,entry,request.change,error)
@@ -1188,10 +1198,9 @@ terrain_update :: proc(
     resident.pass+=1
     resident.picking=!time.playing
     // What the call does, by its phase: the fixed one is what the simulation reads.
-    fixed:=frame.phase==.Fixed
-    whole:=host.profile_part(app,fixed?"terrain fixed":"terrain visual")
+    whole:=host.profile_part(app,"terrain fixed")
     defer base.profile_end(whole)
-    data.counts,data.phase=&resident.stats,fixed?&resident.stats.fixed:&resident.stats.visual
+    data.counts,data.phase=&resident.stats,&resident.stats.fixed
     defer data.counts,data.phase=nil,nil
     data.phase.calls+=1
     // What the jobs of the calls before made shows before the sources change again.
@@ -1238,7 +1247,7 @@ terrain_update :: proc(
         }
     }
     base.profile_end(zone)
-    if !time.playing || fixed {terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)}
+    terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)
     if time.playing {
         // Entering Play from an edited World retires editor picking children.
         for row in 0..<core.count(chunks) {

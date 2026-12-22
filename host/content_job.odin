@@ -12,13 +12,15 @@ Content_Job :: struct {
     link:^^Content_Job,
     start:jobs.Job_Proc,
     data:rawptr,
+    ready:proc(app:^App,data:rawptr),
 }
 
-content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),data:^T) -> bool {
+content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),data:^T,ready:proc(app:^App,data:^T)=nil) -> bool {
     if app==nil || job==nil || job.link!=nil || work==nil || data==nil {return false}
     c:=app_content(app)
     if c==nil {return false}
     job^={system=&app.jobs,next=c.pending,link=&c.pending,data=data,start=cast(jobs.Job_Proc)work}
+    job.ready=cast(proc(app:^App,data:rawptr))ready
     if job.next!=nil {job.next.link=&job.next}
     c.pending=job
     return true
@@ -45,7 +47,7 @@ content_cancel :: proc(job:^Content_Job) {
 }
 
 @(private)
-content_jobs_adopt :: proc(c:^Content) {
+content_jobs_adopt :: proc(app:^App,c:^Content) {
     for job:=c.pending;job!=nil; {
         next:=job.next
         // Dispatch outside simulation. With no helpers or a full deque the
@@ -58,6 +60,7 @@ content_jobs_adopt :: proc(c:^Content) {
         }
         if !jobs.pending(&job.counter) {
             content_unlink(job)
+            if job.ready!=nil {job.ready(app,job.data)}
             c.generations+=1
             job.adopted=c.generations
         }

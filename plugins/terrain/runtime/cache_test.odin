@@ -89,7 +89,7 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
                 core.add(&w.transforms,alias,core.TRANSFORM_IDENTITY)
                 test_world_settle(&w.w)
             }
-            if tick==3 {
+            if tick==0 || tick==3 {
                 terrain_requests_serve(&w.terrain_requests,TERRAIN_SETTINGS_DEFAULT,&w.problems)
                 testing.expect_value(t,dig(&w.terrain_requests,{kind=.Raise,center={0,0,0},radius=1,amount=1},owner),Edit_Error.None)
             }
@@ -99,13 +99,13 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
             testing.expect_value(t,core.count(&w.chunks)+core.count(&w.generated),0)
             testing.expect_value(t,resident.stats.built,0)
             if tick==0 {
-                testing.expect(t,len(w.data.entries)==0 && core.count(&w.grounds)==0)
+                testing.expect(t,len(w.data.entries)==0 && core.count(&w.grounds)==0 && len(w.terrain_requests.edits.items)==1)
             } else {
                 if !testing.expect(t,len(w.data.entries)==1 && core.count(&w.grounds)>0) {return}
                 if first==core.NONE {first=w.grounds.entities[0]}
                 testing.expect_value(t,w.grounds.entities[0],first)
                 testing.expect(t,source_paged(&w.data.entries[0].source))
-                for marker in w.terrains.values {testing.expect_value(t,marker.revision,tick>=3?u32(2):u32(1))}
+                for marker in w.terrains.values {testing.expect_value(t,marker.revision,tick>=3?u32(3):u32(2))}
             }
             hash:=core.world_state_hash(&w.w,ref.info)
             if run==0 {hashes[tick]=hash} else {testing.expectf(t,hash==hashes[tick],"run %d, tick %d",run,tick)}

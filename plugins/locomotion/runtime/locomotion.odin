@@ -63,7 +63,6 @@ Layered_Move :: struct {
 Walk :: struct {
     max_speed:f32 `mirai:"min=0,unit=m/s"`,
     sprint_speed:f32 `mirai:"min=0,unit=m/s"`,     // while the sprint action is held; at most max_speed: it does not sprint
-    sprint_default:bool,                           // it sprints without the sprint action
     backward_slowdown:f32 `mirai:"min=0,max=1"`,   // share of the speed lost moving straight back from where it looks
     acceleration:f32 `mirai:"min=0,unit=m/s2"`,
     braking:f32 `mirai:"min=0,unit=m/s2"`,
@@ -671,13 +670,13 @@ move_share :: proc "contextless" (move_input:input.Move_Input,top:f32) -> [3]f32
 SPRINT_FORWARD :: f32(0.5)
 
 // The top speed of walking for this input: sprint_speed while sprinting
-// forward (within 60° of the look, with the sprint action or sprint_default)
+// forward (within 60° of the look, with the sprint action)
 // when it is faster, less backward_slowdown by how straight back from the look
 // the move points (-Z of the move is forward); crouched, crouch_speed, which
 // sprint does not change.
 walk_speed :: proc "contextless" (walk:Walk,move_input:input.Move_Input,sprinting:bool,crouched:=false) -> f32 {
     speed:=max(walk.crouch_speed,0) if crouched else walk.max_speed
-    if !crouched && sprint_forward(move_input,sprinting || walk.sprint_default) && walk.sprint_speed>speed {speed=walk.sprint_speed}
+    if !crouched && sprint_forward(move_input,sprinting) && walk.sprint_speed>speed {speed=walk.sprint_speed}
     l:=linalg.length(move_input.move.xz)
     if l>0 && walk.backward_slowdown>0 {
         speed*=1-clamp(walk.backward_slowdown,0,1)*max(move_input.move.z/l,0)

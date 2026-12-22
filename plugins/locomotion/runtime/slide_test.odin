@@ -143,25 +143,6 @@ a_jump_buffered_before_a_landing_that_slides_jumps :: proc(t:^testing.T) {
     testing.expectf(t,loco_state(f).jumped && loco_velocity(f).y>3,"it jumps: mode %v at %v",loco_state(f).mode,loco_velocity(f))
 }
 
-// With sprint_default it sprints forward without the sprint action, so a crouch while running slides.
-@(test)
-sprint_by_default_runs_at_sprint_speed_and_a_crouch_slides :: proc(t:^testing.T) {
-    f:=new(Loco_Test)
-    defer free(f)
-    if !loco_test_init(t,f,{0,0,40}) {return}
-    defer loco_test_destroy(f)
-    core.add(&f.slides,f.e,SLIDE_DEFAULT)
-    loco_test_tick(f,{},20)
-    walk:=core.edit(&f.walks,f.e)
-    walk.sprint_speed,walk.sprint_default,walk.crouch_toggle=5.5,true,true
-    loco_test_tick(f,{0,0,-1},60)
-    v:=loco_velocity(f)
-    testing.expectf(t,abs(-v.z-5.5)<0.1,"it runs at sprint_speed without the action: %v",v)
-    loco_test_tick(f,{0,0,-1},1,CROUCH)
-    loco_test_tick(f,{0,0,-1},2)
-    testing.expectf(t,loco_state(f).mode==MODE_SLIDING,"a crouch while running slides: mode %v",loco_state(f).mode)
-}
-
 // Every jump of a walk held goes jump_height over where it leaves: from walking, from a slide, and
 // climbing out of the water over its surface.
 @(test)
@@ -183,7 +164,7 @@ every_jump_held_reaches_jump_height :: proc(t:^testing.T) {
             base=loco_position(f).y
         case .Sliding:
             core.add(&f.slides,f.e,SLIDE_DEFAULT)
-            walk.sprint_speed,walk.sprint_default=8,true
+            walk.max_speed=8
             loco_test_tick(f,{0,0,-1},60)
             loco_test_tick(f,{0,0,-1},2,CROUCH)
             testing.expect_value(t,loco_state(f).mode,MODE_SLIDING)

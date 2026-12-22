@@ -18,7 +18,9 @@ import "mirai:std/geom"
 // of its islands are small: leaves and cards, of at most
 // ISLAND_MAX_TRIANGLES and 1/ISLAND_MAX_SHARE of its triangles. Clumps of
 // hundreds of triangles are not: quadrics simplify them with less error than
-// dropping them. The small islands of a submesh are split in classes by their
+// dropping them. The loose pieces of a skinned mesh (plates, rivets, buckles)
+// are of islands only as cards: one that grows for those dropped stands out of
+// a body, and may hang from another bone. The small islands of a submesh are split in classes by their
 // radius, an octave each, so a few large ones (a liana, a panel) do not hold
 // back the leaves, in a fixed order spread over the submesh; the rest of the
 // submesh (a trunk, a body) is simplified as any other. In the DAG a group of
@@ -121,7 +123,7 @@ levels_geometry :: proc(levels:Mesh_Levels,flags:asset.Mesh_Flags,out:^asset.Mes
 // each card are one small island, and a submesh with a card is of islands.
 // False without memory.
 @(private="file")
-levels_islands :: proc(positions:[]geom.Vec3,indices:[]u32,submeshes:[]Submesh,outlines:Mesh_Outlines,offset:u32,allocator:=context.allocator) -> (islands:asset.Mesh_Islands,island:[]u32,ok:bool) {
+levels_islands :: proc(positions:[]geom.Vec3,indices:[]u32,submeshes:[]Submesh,outlines:Mesh_Outlines,offset:u32,skinned:bool,allocator:=context.allocator) -> (islands:asset.Mesh_Islands,island:[]u32,ok:bool) {
     cards:=outlines.cards
     card_of,no_cards:=make([]u32,len(indices)/3,context.temp_allocator)
     if no_cards!=nil {return}
@@ -174,7 +176,7 @@ levels_islands :: proc(positions:[]geom.Vec3,indices:[]u32,submeshes:[]Submesh,o
             carded||=given[l]!=NONE
         }
         island_first:=u32(len(found))
-        if small<ISLANDS_MIN && !carded {continue}
+        if (small<ISLANDS_MIN || skinned) && !carded {continue}
         // The small islands in the order of their first triangle, and the triangles of each.
         number,no_number:=make([]u32,count,context.temp_allocator)
         starts,no_starts:=make([dynamic]u32,0,small+1,context.temp_allocator)
@@ -270,7 +272,7 @@ levels_dag :: proc(vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Verte
     if no_positions!=nil {levels.failed=true;return}
     for v,i in vertices {positions[i]=v.position}
     offset:=u32(len(vertices))
-    islands,island_of,found:=levels_islands(positions,indices,submeshes,outlines,offset,allocator)
+    islands,island_of,found:=levels_islands(positions,indices,submeshes,outlines,offset,len(skin)>0,allocator)
     if !found {levels.failed=true;return}
     rest:=indices
     if len(islands.islands)>0 {

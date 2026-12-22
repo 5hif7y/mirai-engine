@@ -21,6 +21,7 @@ Action_Write_Params :: struct {
     layers:[anim.STACK_LAYERS]anim.Stack_Layer `mirai:"optional,label=The stack over the base in order: each plays a clip or a space of the set by itself over a branch of the body or all of it; replacing or adding. The parameter of its name is its weight and the axes of its space are parameters (animation.request parameters)"`,
     actions:[anim.ACTION_CAPACITY]anim.Action_Definition `mirai:"optional,label=What animation.request actions plays by name: a clip once in its layer; or over the whole body when it names none. Over locomotion that one takes the rig from the search through an inertial blend, and hides the layers, the aim and the look unless keep_layers names them. With root_motion and body_move its root motion moves the Character of its entity. The spans of its clip that are not its sections are its windows"`,
     sections:[anim.ACTION_ROWS]Action_Section_Params `mirai:"optional"`,
+    masks:[anim.MASK_ROWS]anim.Mask_Branch `mirai:"optional,label=The branches of the masks the actions name, a row each"`,
     span_suppressions:[anim.ACTION_ROWS]Action_Span_Suppression_Params `mirai:"optional,label=Layers to fade out during each named span"`,
     dry_run:bool `mirai:"optional,label=Validates and answers without writing"`,
 }
@@ -67,7 +68,7 @@ action_named_index :: proc(values:[]anim.Action_Definition,name:[64]u8) -> int {
 @(private)
 action_authoring_prepare :: proc(s:^editor.Session,call:^api.Call,p:^Action_Write_Params,set:anim.Character_Set) -> (profile:anim.Action_Profile,ok:bool) {
     count,_:=api.params_array_count(call,"actions");sections,_:=api.params_array_count(call,"sections");layers,_:=api.params_array_count(call,"layers")
-    rules,_:=api.params_array_count(call,"span_suppressions")
+    rules,_:=api.params_array_count(call,"span_suppressions");masks,_:=api.params_array_count(call,"masks")
     if rules>anim.ACTION_ROWS {
         authoring_failure(call,"span_suppressions","Capacity",fmt.tprintf("up to %d rows",anim.ACTION_ROWS),
             fmt.tprint(rules),"Too many span suppressions")
@@ -79,6 +80,8 @@ action_authoring_prepare :: proc(s:^editor.Session,call:^api.Call,p:^Action_Writ
     profile.actions=make([]anim.Action_Definition,count,call.allocator);profile.sections=make([]anim.Action_Section,sections,call.allocator)
     profile.span_suppressions=make([]anim.Action_Span_Suppression,rules,call.allocator)
     if rules>0 && profile.span_suppressions==nil || layers>0 && profile.layers==nil || count>0 && profile.actions==nil || sections>0 && profile.sections==nil {authoring_failure(call,"definition","Out_Of_Memory","memory for the actions","allocation failed","The actions could not be allocated",api.SERVER_ERROR);return}
+    if masks>anim.MASK_ROWS {authoring_failure(call,"masks","Capacity",fmt.tprintf("up to %d rows",anim.MASK_ROWS),fmt.tprint(masks),"Too many branches of masks");return}
+    profile.masks=p.masks[:masks]
     copy(profile.layers,p.layers[:layers]);copy(profile.actions,p.actions[:count])
     for &layer,i in profile.layers {
         if layer.clip[0]!=0 && layer.space[0]!=0 {authoring_failure(call,fmt.tprintf("layers[%d].space",i),"Two_Contents","a clip or a space","both","A layer plays a clip or samples a space; give it one");return}

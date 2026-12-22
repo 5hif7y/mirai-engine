@@ -1155,9 +1155,11 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
                 each.simulate=erender.stage_pipeline(renderer,{stage=.Simulate,shader=simulate,name="particle simulate"})
                 p.reads_normal||=erender.stage_compute_reads_normal(renderer,emit,8) ||
                                  erender.stage_compute_reads_normal(renderer,simulate,8)
-                each.rebase=erender.stage_pipeline(renderer,{
-                    stage=.Geometry,shader=fmt.tprintf("particle_shift__%s",name),name="particle rebase",
-                })
+                if program!=nil && program.rebase {
+                    each.rebase=erender.stage_pipeline(renderer,{
+                        stage=.Geometry,shader=fmt.tprintf("particle_shift__%s",name),name="particle rebase",
+                    })
+                }
                 if program!=nil && len(program.stages)>0 {
                     each.stage=erender.stage_pipeline(renderer,{stage=.Simulate,shader=fmt.tprintf("particle_stage__%s",name),name="particle stage"})
                 }

@@ -825,11 +825,13 @@ body_labels_name_the_parts_and_regions_the_skeleton_keeps :: proc(t:^testing.T) 
     // from where it starts, and several branches take the most each gives.
     Mask_Case :: struct {name:string,over:Layer_Over,shares:[]struct {bone:string,share:f32}}
     mask_cases:=[]Mask_Case{
-        {"a region",{0={base.name_hash("@upper_body"),0}},{{"spine_01",1},{"head",1},{"hand_r",1},{"pelvis",0},{"thigh_l",0},{"root",0}}},
-        {"a region over a depth",{0={base.name_hash("@upper_body"),3}},{{"spine_01",1.0/3},{"neck_01",2.0/3},{"clavicle_l",2.0/3},{"head",1},{"upperarm_l",1},{"pelvis",0}}},
-        {"a region that wins over its part",{0={base.name_hash("@head"),0}},{{"neck_01",1},{"spine_01",0}}},
-        {"a part over a depth",{0={base.name_hash("@shoulder_l"),2}},{{"upperarm_l",.5},{"lowerarm_l",1},{"hand_l",1},{"clavicle_l",0}}},
-        {"two branches",{0={base.name_hash("@hand_l"),0},1={base.name_hash("@arm_r"),4}},{{"hand_l",1},{"lowerarm_l",0},{"clavicle_r",.25},{"hand_r",1},{"head",0}}},
+        {"a region",{0={base.name_hash("@upper_body"),0,0}},{{"spine_01",1},{"head",1},{"hand_r",1},{"pelvis",0},{"thigh_l",0},{"root",0}}},
+        {"a region over a depth",{0={base.name_hash("@upper_body"),3,0}},{{"spine_01",1.0/3},{"neck_01",2.0/3},{"clavicle_l",2.0/3},{"head",1},{"upperarm_l",1},{"pelvis",0}}},
+        {"a region that wins over its part",{0={base.name_hash("@head"),0,0}},{{"neck_01",1},{"spine_01",0}}},
+        {"a part over a depth",{0={base.name_hash("@shoulder_l"),2,0}},{{"upperarm_l",.5},{"lowerarm_l",1},{"hand_l",1},{"clavicle_l",0}}},
+        {"two branches",{0={base.name_hash("@hand_l"),0,0},1={base.name_hash("@arm_r"),4,0}},{{"hand_l",1},{"lowerarm_l",0},{"clavicle_r",.25},{"hand_r",1},{"head",0}}},
+        {"branches that leave some of the base",{0={base.name_hash("clavicle_l"),0,.8},1={base.name_hash("upperarm_l"),0,.15},2={base.name_hash("hand_l"),0,0},3={base.name_hash("spine_01"),2,.5}},
+            {{"clavicle_l",.2},{"upperarm_l",.85},{"lowerarm_l",.85},{"hand_l",1},{"spine_01",.25},{"head",.5},{"pelvis",0}}},
         {"the whole pose",{},{{"root",1},{"pelvis",1},{"hand_l",1}}},
     }
     weights:=make([]f32,len(state.bindings),context.temp_allocator)
@@ -840,7 +842,7 @@ body_labels_name_the_parts_and_regions_the_skeleton_keeps :: proc(t:^testing.T) 
             testing.expectf(t,abs(weights[bone]-want.share)<1e-6,"%s: %s takes %v of the layer, not %v",c.name,want.bone,weights[bone],want.share)
         }
     }
-    testing.expect(t,!layer_mask(state,{0={base.name_hash("@tail"),0}},weights) && weights[hand]==0,"a branch the rig does not have moves nothing")
+    testing.expect(t,!layer_mask(state,{0={base.name_hash("@tail"),0,0}},weights) && weights[hand]==0,"a branch the rig does not have moves nothing")
     // A world pose set on a part moves its bone.
     hand_bone,hand_bound:=animation_bone_bind(core.ref(&w.playback),rig,bone_ref("@hand_l"))
     testing.expect(t,hand_bound && rig_test_world_set(&w,&app,{dt=1.0/60,playing=true},rig,hand_bone.revision,{{hand_bone.index,{position={2,3,4},rotation=1,scale={1,1,1}},1}}))

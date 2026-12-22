@@ -4,7 +4,8 @@ A gun is an entity with an `Ability_User` of its own (its magazine is one of its
 keeps its rounds from hand to hand) and an `Ability_Wielded` that names the body holding it:
 `abilities.ability_wield(requests,gun,body)`, or authored in the prefab. The seat of that body fires
 and aims it while the body runs its own abilities. Its fire is an ability whose window holds a
-hitbox of shape `Ray`: a range, a radius, a spread and pellets, from the aim of the seat. A ray
+hitbox of shape `Ray`: a range, a radius, a spread and pellets, from the aim of the seat (a tool
+swung in third person takes `from` `Reach`, so its range counts from the body). A ray
 stops at the collider it reaches, then at the hit zone of that entity: a `Hit_Zone_Set` on a rig
 names a `Hit_Zones` row (a sphere on `@head` tagged as a head), and a `target_effects` row of the
 hitbox with that tag takes more. The hitbox's `kick` turns the look (recoil), a `Self` hitbox

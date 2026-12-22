@@ -76,15 +76,17 @@ content_animation_retarget :: proc(app:^App,id,skeleton:base.Asset_Id) -> (conte
 }
 
 // The retarget of `id` onto `skeleton` the content holds, as it is: nil when it holds none, it is
-// pending or failed, or it is the .anim itself. Neither starts it nor marks it used.
-content_animation_retargeted :: proc "contextless" (app:^App,id,skeleton:base.Asset_Id) -> ^Content_Animation {
+// pending or failed, or it is the .anim itself, which direct tells. Neither starts it nor marks it
+// used.
+content_animation_retargeted :: proc "contextless" (app:^App,id,skeleton:base.Asset_Id) -> (content:^Content_Animation,direct:bool) {
     c:=app.content
-    if c==nil || id=={} || skeleton=={} {return nil}
+    if c==nil || id=={} || skeleton=={} {return}
     ref,known:=c.index[asset.animation_retarget_id(id,skeleton)]
-    if !known || ref.kind!=.Animation {return nil}
+    if !known || ref.kind!=.Animation {return}
     entry:=&c.animations[ref.index]
-    if entry.failed || entry.retarget.direct || content_animation_entry_pending(c,entry) {return nil}
-    return entry
+    if entry.failed || content_animation_entry_pending(c,entry) {return}
+    if entry.retarget.direct {return nil,true}
+    return entry,false
 }
 
 // content_animation_retarget for whoever needs it now, as an API call or a test: it waits for the

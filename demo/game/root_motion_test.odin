@@ -125,7 +125,7 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     testing.expect(t,present && abs(delta.translation.x-time.dt)<1e-5)
     before_control,_:=core.get(&f.transforms,controlled);before_driven,_:=core.get(&f.transforms,driven)
     yaw:=core.get(&f.locomotion_states,driven) or_else locomotion.Locomotion_State{}
-    animation_physics.animation_root_motion(core.read(&f.root_bodies),core.read(&f.locomotion_states),core.read(&f.worlds),nil,nil,core.ref(&f.playback),&f.locomotion_requests,time,core.CLOCK_DEFAULT)
+    animation_physics.animation_root_motion(core.read(&f.root_bodies),core.read(&f.locomotion_states),core.read(&f.characters),core.read(&f.worlds),nil,nil,core.ref(&f.playback),&f.locomotion_requests,time,core.CLOCK_DEFAULT)
     // The clip advances 1 m/s and turns 1 rad/s: one layered move of the driven body asks for that.
     if testing.expect_value(t,len(f.locomotion_requests.queue.items),1) {
         asked:=f.locomotion_requests.queue.items[0]

@@ -395,6 +395,10 @@ clips_of_a_skeleton_whose_moved_bones_match_bind_by_name_without_a_retarget :: p
         testing.expectf(t,(state.generation==kick.generation)==c.direct,"%s: plays generation %x",c.name,state.generation)
         bend:=retarget_bend(&f,rigs[i],c.knee)
         testing.expectf(t,abs(bend-.8)<.02,"%s: the knee bends %v",c.name,bend)
+        // A tick played again finds what it found, without asking for it.
+        if !c.entry {continue}
+        again,pending,_:=source_retarget(&a.app,RETARGET_KICK,c.skeleton,true)
+        testing.expectf(t,!pending && again==(kick if c.direct else entry),"%s: pending when played again",c.name)
     }
 }
 

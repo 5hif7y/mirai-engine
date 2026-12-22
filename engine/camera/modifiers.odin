@@ -10,7 +10,7 @@ import render "mirai:engine/render"
 // their weights, add to those of Camera_Follow and of the lens; two that change the same value add
 // up, with no priority. camera_modifier asks for one; camera_follow, the only writer of the camera,
 // plays them: distance, offset and shoulder before its probe of the world, so an arm that grows
-// stops at what is in the way, and roll after it.
+// stops at what is in the way, and its turn after it.
 
 CAMERA_MODIFIERS :: 8
 // The vertical field of view, radians, that a perspective lens keeps with what shakes and modifiers
@@ -23,7 +23,7 @@ Camera_Modifier :: struct {
     distance:f32 `mirai:"unit=m"`, // added to the arm of an Orbit; the sum is 0 or more
     offset:[3]f32 `mirai:"unit=m"`, // added to the offset from the target to the pivot
     shoulder:[2]f32 `mirai:"unit=m"`, // added to the shoulder of an Orbit
-    roll:f32 `mirai:"angle"`,      // the view turns counterclockwise as seen
+    pitch,yaw,roll:f32 `mirai:"angle"`, // the view turns up, to the left and counterclockwise as seen, without the aim
     blend_in,blend_out:f32 `mirai:"min=0,unit=s"`, // to reach its whole weight while asked, and to leave it once released
 }
 
@@ -66,7 +66,7 @@ modifiers_take :: proc(follows:^core.Table(Camera_Follow),states:^core.Table(Cam
             core.report(problems,asked.camera,"camera.modifier","a camera modifier was asked of an entity without a Camera_Follow; ask it of the camera that follows")
             continue
         }
-        sum:=m.fov+m.distance+m.offset.x+m.offset.y+m.offset.z+m.shoulder.x+m.shoulder.y+m.roll
+        sum:=m.fov+m.distance+m.offset.x+m.offset.y+m.offset.z+m.shoulder.x+m.shoulder.y+m.pitch+m.yaw+m.roll
         if !asked.release && (!(abs(sum)<math.F32_MAX) || !(m.blend_in>=0 && m.blend_in<math.F32_MAX) || !(m.blend_out>=0 && m.blend_out<math.F32_MAX)) {
             core.report(problems,asked.camera,"camera.modifier","the camera modifier %d was asked with values that are not finite or blends %v and %v: give it finite values and blends of 0 or more",m.id,m.blend_in,m.blend_out)
             continue
@@ -115,6 +115,8 @@ modifiers_advance :: proc "contextless" (state:^Camera_Follow_State,dt:f32) -> (
         add.distance+=p.modifier.distance*w
         add.offset+=p.modifier.offset*w
         add.shoulder+=p.modifier.shoulder*w
+        add.pitch+=p.modifier.pitch*w
+        add.yaw+=p.modifier.yaw*w
         add.roll+=p.modifier.roll*w
     }
     return

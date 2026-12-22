@@ -87,6 +87,16 @@ stamp_resolve :: proc(g:^Generation,path:string) -> string {
     return path
 }
 
+// The fields of what catalog.json holds: one added is written though no Slang source changed.
+@(private)
+catalog_schema :: proc(allocator:=context.temp_allocator) -> string {
+    b:=strings.builder_make(allocator)
+    for type in ([]typeid{abi.Shader_Catalog,abi.Program,abi.Program_Parameter,abi.Program_Attribute,abi.Program_Resource,abi.Program_Stage}) {
+        fmt.sbprintln(&b,runtime.type_info_base(type_info_of(type)))
+    }
+    return strings.to_string(b)
+}
+
 // Identity of what a generation was asked for.
 @(private)
 request_digest :: proc(
@@ -100,7 +110,7 @@ request_digest :: proc(
         sha_bytes(&hash,[]u8{asset.STREAM_VERSION,u8(f),u8(f>>8),u8(f>>16),u8(f>>24)})
     }
     zero:=[1]u8{0}
-    for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,"project" if g.project!="" else "",stamp_path(g.project,g.output),"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
+    for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),catalog_schema(),material_schema(),shared_constants(),g.root,"project" if g.project!="" else "",stamp_path(g.project,g.output),"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
         sha_text(&hash,text)
         sha_bytes(&hash,zero[:])
     }

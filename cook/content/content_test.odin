@@ -226,6 +226,14 @@ typed_patches_preserve_other_rows_and_discard_failed_edits :: proc(t:^testing.T)
         testing.expect(t,found)
         testing.expect_value(t,value.weight,i32(11 if entity==1 else 3))
     }
+    // The game gave the component a field after the file was written: it is kept too.
+    Grown :: struct {weight:i32,height:f32}
+    tables[0]={name="Patch_Value",type=Grown,default=proc(dst:rawptr) {(^Grown)(dst)^={height=2}}}
+    testing.expect_value(t,scene_patch_set(&w,&loaded,1,Grown{5,7}),asset.Error.None)
+    for want,i in ([2]Grown{{5,7},{3,2}}) {
+        value,found:=scene_patch_get(&w,&loaded,base.Entity_Id(i+1),Grown)
+        testing.expect(t,found && value==want)
+    }
 }
 
 Build_Lamp :: struct {range:f32,on:bool}

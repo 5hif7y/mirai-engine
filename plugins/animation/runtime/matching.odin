@@ -21,7 +21,7 @@ import "base:runtime"
 // (play) takes the whole body from the search through the same inertial blend (a vault, a hit, a
 // death), and matching goes on when it ends, from the pose the action left.
 
-MATCH_CLIPS :: 256
+MATCH_CLIPS :: 512
 MATCH_SPANS :: 64
 MATCH_LIBRARIES :: 16
 // Share of the speed the pose walks at that its root closes on the body by, with a lag.

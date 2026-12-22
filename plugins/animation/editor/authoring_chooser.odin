@@ -20,6 +20,7 @@ Chooser_Row_Params :: struct {
     loop:bool `mirai:"optional"`,
     speed:f32 `mirai:"optional,label=Clip playback rate"`,
     fade:f32 `mirai:"optional,min=-1,unit=s,label=-1 inherits blend and 0 cuts"`,
+    search:u8 `mirai:"optional,max=31,label=Database: the mode bit whose clips it searches in place of the one of the body"`,
 }
 // Database and loop=false are zero values that must survive inspection and re-authoring.
 Asset_Chooser_Row :: struct {
@@ -33,6 +34,7 @@ Asset_Chooser_Row :: struct {
     loop:bool,
     speed:f32,
     fade:f32 `mirai:"unit=s"`,
+    search:u8 `mirai:"optional"`,
 }
 Chooser_Write_Params :: struct {
     path:[1024]u8 `mirai:"text,label=The .character to edit or create"`,

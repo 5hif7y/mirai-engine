@@ -285,6 +285,33 @@ a_ray_hits_the_nearest_collider_once_per_pellet :: proc(t:^testing.T) {
     }
 }
 
+// Behind a camera at the back of the user, Aim meets what is between them and Reach does not: its
+// range counts from the user, wherever the camera is.
+@(test)
+a_reach_counts_from_the_user_along_the_aim :: proc(t:^testing.T) {
+    Case :: struct {from:Ability_Ray_From,camera,wall:f32,hits_wall:bool}
+    cases:=[]Case{
+        {.Aim,4,-2,false}, {.Reach,4,-2,true}, {.Reach,4,-4,false}, {.Reach,0.5,-2,true}, {.Reach,0.5,-4,false},
+    }
+    for c in cases {
+        f:=new(Rifle);defer free(f)
+        if !rifle_make(t,f) {return}
+        defer rifle_destroy(f)
+        core.edit(&f.users,f.player).kit={KIT_TABLE,1}
+        core.edit(&f.users,f.player).attributes[1]={attribute=AMMO,base=30,max=30}
+        inp.seat_runtime_edit(&f.seat_runtime,f.seat).view={eye={0,1.5,c.camera},kind=.Body}
+        between:=target_make(f,{0,1.5,2},{0.5,0.5,0.1})
+        wall:=target_make(f,{0,1.5,c.wall-0.1},{2,2,0.1})
+        f.hitboxes[RAY].ray={range=3,radius=0.2,from=c.from}
+        f.hitboxes[RAY].kick={}
+        ability_use(&f.requests,f.player,ref(FIRE))
+        rifle_step(f,3)
+        testing.expectf(t,seen(f,.Hit,f.player,wall)==(1 if c.hits_wall else 0),"%v: wall %d",c,seen(f,.Hit,f.player,wall))
+        testing.expectf(t,seen(f,.Hit,f.player,between)==(1 if c.from==.Aim else 0),"%v: between %d",c,seen(f,.Hit,f.player,between))
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
 // The zone a ray meets picks the effect by its tags: the head takes the headshot row, the chest the
 // hitbox's effect, and a ray through the collider beside every zone goes on to what is behind it.
 @(test)

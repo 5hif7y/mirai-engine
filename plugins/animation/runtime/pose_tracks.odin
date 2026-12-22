@@ -347,7 +347,7 @@ stack_inertia_apply :: proc(state:^Playing,dt:f32,previous_target:bool) {
                 if asked<=0 {continue}
                 shortest=min(shortest,asked)
                 if stack.asked[i].over=={} {for &duration in durations {duration=asked if duration<0 else min(duration,asked)}} else if len(stack.masks)>=(i+1)*n {
-                    for share,b in stack.masks[i*n:][:n] {if share>0 {durations[b]=asked if durations[b]<0 else min(durations[b],asked)}}
+                    for share,b in stack.masks[i*n:][:n] {if share!=0 {durations[b]=asked if durations[b]<0 else min(durations[b],asked)}}
                 }
             }
             history:=inertia.kept>1
@@ -371,7 +371,7 @@ stack_inertia_apply :: proc(state:^Playing,dt:f32,previous_target:bool) {
             if blend.cuts&(u16(1)<<u16(i))==0 {continue}
             if stack.asked[i].over=={} {mem.zero_slice(inertia.bones[:]);mem.zero_slice(inertia.curves[:]);break}
             if len(stack.masks)<(i+1)*n {continue}
-            for share,b in stack.masks[i*n:][:n] {if share>0 {inertia.bones[b]={}}}
+            for share,b in stack.masks[i*n:][:n] {if share!=0 {inertia.bones[b]={}}}
         }
     }
     if inertia.state.active {

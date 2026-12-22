@@ -709,7 +709,7 @@ follow_one :: proc(
 
     }
     turn,widen:=shakes_advance(s,dt)
-    world_rotation*=turn*mm.quat_axis_angle({0,0,1},add.roll)
+    world_rotation*=turn*mm.quat_from_euler({add.pitch,add.yaw,add.roll})
     if camera!=nil {lens_widen(camera,s,widen+add.fov)}
     if core.world_set(row,transforms,parents,e,world_position,world_rotation) {
         s.written,s.wrote=row^,true

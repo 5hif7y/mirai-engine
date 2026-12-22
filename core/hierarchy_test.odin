@@ -63,6 +63,29 @@ children_follow_their_parent_rows_in_order :: proc(t:^testing.T) {
     testing.expect(t,slice.equal(children(ref(&other),root),{reused,b}))
 }
 
+// Siblings of one order stay in the order they were linked in, also in a World restored from a
+// copy, whose rows are in another order once one was removed.
+@(test)
+a_restored_tree_keeps_the_order_its_siblings_were_linked_in :: proc(t:^testing.T) {
+    w,restored:Hierarchy_Fixture
+    if !test_world_init(t,&w) || !test_world_init(t,&restored) {return}
+    defer {test_world_destroy(&w);test_world_destroy(&restored)}
+    root,a,b,c:=create(&w.entities),create(&w.entities),create(&w.entities),create(&w.entities)
+    for e in ([]Entity{a,b,c}) {add(&w.parents,e,Parent{root,0})}
+    tree_settle(t,&w)
+    remove(&w.parents,a)
+    tree_settle(t,&w)
+    testing.expect(t,slice.equal(children(ref(&w.hierarchy),root),{b,c}) && entity_at(&w.parents,0)==c)
+    if !testing.expect(t,test_world_copy(&restored,&w)) {return}
+    tree_settle(t,&restored)
+    testing.expect(t,slice.equal(children(ref(&restored.hierarchy),root),{b,c}))
+    // A tree that no longer matches the rows is built again.
+    restored.hierarchy.first_child[entity_index(root)]=c
+    restored.hierarchy.seen={}
+    tree_settle(t,&restored)
+    testing.expect(t,first_child(ref(&restored.hierarchy),root)==c && next_sibling(ref(&restored.hierarchy),c)==b)
+}
+
 // What hangs from an entity destroyed goes at the settle, also what a Parent
 // of the same function hangs from it and from those; one taken out first stays.
 @(test)

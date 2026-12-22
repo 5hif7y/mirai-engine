@@ -54,7 +54,7 @@ Layer_Ask :: struct {
     reference_clip:u64,  // Additive: name in the library of that clip; 0: its own clip
     curves:Curve_Blend,
     mesh_space:bool, // its rotations blend or add in the space of the rig
-    action:bool,
+    action,yields:bool,
     suppress_layers:Layer_Suppression,
     space:u8,        // instead of clip: 1 + the space of the set its parameters sample
 }
@@ -274,7 +274,7 @@ Playing :: struct {
     shared_topology:^Skeleton_Topology,
     pose_slab:[]mm.Transform, // its Local, Sampled and Previous poses, pose_count bones each
     pose_count:int,
-    world:[]mm.Transform,      // its bones in Rig_Poses (rig_poses_layout); a copy of the World has none until its next tick
+    world:[]mm.Transform `mirai:"transient"`, // its bones in Rig_Poses (rig_poses_layout); a copy of the World has none until its next tick
     mirror_plane:lib.Mirror_Plane,
     body:[lib.Body_Part]i32,               // by part of the body of the skeleton: its bone; 0 when the body has none
     skeleton:base.Asset_Id,
@@ -1089,8 +1089,14 @@ layers_advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_A
         bit:=u16(1)<<u16(i)
         if asked.over!={} && (stack.masks_made&bit==0 || stack.masks_over[i]!=asked.over) {
             if len(stack.masks)<(i+1)*n && resize(&stack.masks,(i+1)*n)!=nil {memory_problem(problems,state.entity,"the masks of its layers");continue}
+            row:=stack.masks[i*n:][:n]
+            made:=stack.masks_made&bit!=0
+            left:=slice.clone(row,context.temp_allocator) if made else nil
             stack.masks_over[i]=asked.over;stack.masks_made|=bit
-            if !layer_mask(state,asked.over,stack.masks[i*n:][:n]) {
+            shaped:=layer_mask(state,asked.over,row)
+            // A bone it no longer moves blends back with the rest of the layer: a share under 0 says so.
+            for was,b in left {if was>0 && row[b]==0 {row[b]=-1}}
+            if !shaped {
                 mem.zero_slice(stack.masks[i*n:][:n])
                 core.report(problems,state.entity,"animation.layer_bone","layer '%s' of the .character of this entity plays over a bone, or a part or region of the body, that this rig does not have, so it plays nothing; give each branch of its over one of its bones, a part or region of its body (@upper_body), or none",stack_slot_name(actions,state.entity,i))
             }
@@ -1360,7 +1366,7 @@ pose_layers :: proc(playback:^Playback,state:^Playing,content:^host.Content_Anim
         root_bone:=bone_find(state,root.bone) if root.in_place else -1
         reference:=root_reference(state,root_bone,transforms) if root_bone>=0 else mm.TRANSFORM_IDENTITY
         for b in 0..<n {
-            share:=weight*mm.saturate(animation.weight)*(mask[b] if mask!=nil else 1)
+            share:=weight*mm.saturate(animation.weight)*(max(mask[b],0) if mask!=nil else 1)
             if mesh && !(pose_layer_mesh_additive(rotations,state,local,bones[b],b,share) if additive else pose_layer_mesh_rotation(rotations,state,local,bones[b],b,share)) {continue}
             if share<=0 {continue}
             turned:=local[b].rotation

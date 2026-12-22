@@ -163,16 +163,17 @@ entity_map_remove :: proc(m:^Entity_Map($T),e:Entity) -> bool {
 }
 
 // Takes out, one at a time, the value of each entity that left a table since
-// its reader looked (core.changes): those of c.gone without a row on there
-// now and, with c.all, every one without a row on. The value goes to left
-// (nil: nowhere), and what it holds is the caller's. at starts at 0, and the
-// loop calls it with the same changes:
+// its reader looked (core.changes). The value goes to left (nil: nowhere), and
+// what it holds is the caller's. The rows of the values that stay do not depend
+// on c: a tick played again over a World put back has c.all. at starts at 0,
+// and the loop calls it with the same changes:
 //
 //   c,at,left:=core.changes(sources,&voices.seen),0,Voice_Entry{}
 //   for e in core.entity_map_left(&voices.entries,sources,c,&at,&left) {...}
 entity_map_left :: proc(m:^Entity_Map($T),table:^Table($C,$A),c:Changes,at:^int,left:^T) -> (e:Entity,ok:bool) {
     found:=-1
-    if c.all {
+    // More than one that went would leave the rows by the order of the log.
+    if c.all || len(c.gone)>1 {
         // at counts the values kept at the end; the one before them is next.
         for last:=len(m.values)-1-at^;last>=0 && found<0;last=len(m.values)-1-at^ {
             if has(table,m.entities[last]) {at^+=1} else {found=last}

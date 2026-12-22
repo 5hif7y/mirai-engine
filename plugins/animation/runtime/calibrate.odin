@@ -24,7 +24,7 @@ import mm "mirai:std/math"
 // m/s: a body slower than this stands, with the clips that do not travel.
 CALIBRATE_STATIONARY_SPEED :: 0.15
 // Each gesture plays over the upper body and over each arm.
-CALIBRATE_GESTURES :: ACTION_CAPACITY/3
+CALIBRATE_GESTURES :: 42
 
 Calibrate_Part :: enum u8 {Look,Hand_Ik,Foot_Ik}
 Calibrate_Parts :: bit_set[Calibrate_Part]
@@ -156,7 +156,7 @@ calibrate_gestures :: proc(skeleton:asset.Skeleton_View,body:lib.Body_Map,gestur
     defer if error!=nil {delete(actions.layers,allocator);actions={}}
     actions.actions=make([]Action_Definition,layered*len(gestures),allocator) or_return
     layer :: proc(out:^Stack_Layer,name:string,over:Bone_Ref,depth:int=0) {
-        out^=STACK_LAYER_DEFAULT;out.over[0]={over,u8(clamp(depth,0,255))};base.text_set(out.name[:],name)
+        out^=STACK_LAYER_DEFAULT;out.over[0]={bone=over,depth=u8(clamp(depth,0,255))};base.text_set(out.name[:],name)
     }
     define :: proc(out:^Action_Definition,clip,layer:string,suffix:="") {
         out^=ACTION_DEFINITION_DEFAULT;out.fade_in,out.fade_out=.2,.25

@@ -158,7 +158,7 @@ spawn.respawn(requests, body)
 - The arm ignores only the target: what carries it can shorten the arm.
 - **Modes:** `camera_mode(changes,camera,preset or Camera_Setup,blend)` can be asked every tick and
   keeps the target and the free look.
-- **Modifiers** (`camera_modifier`, by `id`) add `fov`, `distance`, `offset`, `shoulder` and `roll`
+- **Modifiers** (`camera_modifier`, by `id`) add `fov`, `distance`, `offset`, `shoulder` and a turn
   over the mode, each with its blends
   ([guide](../../../../docs/game/character/camera.md#add-to-the-view-without-changing-its-mode)).
 - **Look holds** (`camera_look_hold`) stop the look action from turning the view without blocking

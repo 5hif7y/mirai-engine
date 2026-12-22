@@ -161,14 +161,20 @@ shots_add :: proc(t:^Tick,e:core.Entity,u:^Actor,h:^Ability_Hitbox,row,window:in
     origin:[3]f32
     rotation:=mm.Quat(1)
     aim:=core.NONE
-    if h.ray.from==.Aim {
+    if h.ray.from!=.Body {
         if o,_,r,ok:=inp.aim({t.w.seats,t.w.seat_states,t.w.worlds,t.w.verticals},u.driver);ok {origin,rotation,aim=o,r,u.driver}
     }
-    if aim==core.NONE {
+    if aim==core.NONE || h.ray.from==.Reach {
         placed,found:=core.get(t.w.worlds,e)
         pose:=placed.transform if found else mm.TRANSFORM_IDENTITY
         if at,socket:=socket_pose(t,e,u,base.text_get(h.socket[:]));socket {pose=at}
-        origin,rotation=hitbox_world(h,pose)
+        center,facing:=hitbox_world(h,pose)
+        if aim==core.NONE {
+            origin,rotation=center,facing
+        } else {
+            forward:=mm.quat_forward(rotation)
+            origin+=forward*max(linalg.dot(center-origin,forward),0)
+        }
     }
     seed:=base.hash_mix(base.hash_mix(t.tick,u64(core.id_of(t.w.ids,e))),u64(u.state.start)<<8|u64(window))
     spread:=math.tan(clamp(h.ray.spread,0,1.5))

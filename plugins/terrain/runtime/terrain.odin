@@ -63,18 +63,18 @@ Terrain_Data :: struct {
     settings:Terrain_Settings,
     epoch:u32 `mirai:"transient"`,
     ready:bool,
-    samples:u32,
-    registry:u64, // the revision of the registry of the assets when the stamps were last compared
-    stats:Terrain_Data_Stats,
-    pages_taken:u64, // the jobs of pages taken, read or not (pages_stamp)
+    samples:u32 `mirai:"transient"`,
+    registry:u64 `mirai:"transient"`, // the revision of the registry of the assets when the stamps were last compared
+    stats:Terrain_Data_Stats `mirai:"transient"`,
+    pages_taken:u64 `mirai:"transient"`, // the jobs of pages taken, read or not (pages_stamp)
     // The jobs that read these sources, which go with them when the World is
     // swapped; what changes or frees the sources waits for them first. Behind
     // pointers, as loads: what a job writes is not read with the storage
     // until work_take takes it.
     work:[]^Work_Slot `mirai:"transient"`,
     jobs:^jobs.Job_System, // that runs them; nil: each runs where it is made
-    loads:[dynamic]^Source_Load, // the sources read in jobs, until they join entries
-    unread:[dynamic]base.Asset_Id, // sources a load could not read: none waits for them until the registry changes
+    loads:[dynamic]^Source_Load `mirai:"transient"`, // the sources read in jobs, until they join entries
+    unread:[dynamic]base.Asset_Id `mirai:"transient"`, // sources a load could not read: none waits for them until the registry changes
     // The resident that builds for these sources, which a copy names too, and
     // its serial then: the World of a copy shows what it built (resident_sync).
     link:^Resident_Link,

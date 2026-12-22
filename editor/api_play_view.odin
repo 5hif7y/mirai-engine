@@ -76,7 +76,7 @@ Api_Play_View_Modifier :: struct {
     distance:f32 `mirai:"optional,label=Meters added to the arm of an Orbit at its whole weight"`,
     offset:[3]f32 `mirai:"optional,label=Meters added to the offset from the target to the pivot"`,
     shoulder:[2]f32 `mirai:"optional,label=Meters added to the shoulder of an Orbit"`,
-    roll_deg:f32 `mirai:"optional"`,
+    pitch_deg,yaw_deg,roll_deg:f32 `mirai:"optional"`,
 }
 Api_Play_View_Arm :: struct {
     desired:f32 `mirai:"label=Meters it wants from the pivot to the camera: its distance with what modifiers add"`,
@@ -269,7 +269,7 @@ play_view_authority :: proc(w:core.World_Ref,camera:core.Entity,allocator:=conte
             m:=p.modifier
             append(&modifiers,Api_Play_View_Modifier{
                 id=m.id,weight=p.weight,released=!p.asked,fov_deg=m.fov*mm.DEG_PER_RAD,distance=m.distance,
-                offset=m.offset,shoulder=m.shoulder,roll_deg=m.roll*mm.DEG_PER_RAD,
+                offset=m.offset,shoulder=m.shoulder,pitch_deg=m.pitch*mm.DEG_PER_RAD,yaw_deg=m.yaw*mm.DEG_PER_RAD,roll_deg=m.roll*mm.DEG_PER_RAD,
             })
         }
     }

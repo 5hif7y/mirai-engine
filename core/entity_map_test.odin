@@ -1,6 +1,7 @@
 package core
 
 import "base:runtime"
+import "core:slice"
 import "core:testing"
 
 @(test)
@@ -95,6 +96,8 @@ an_entity_map_drops_what_left_its_table_from_the_changes :: proc(t:^testing.T) {
         add(&table,e,i)
         entity_map_put(&m,e,i)
     }
+    last:=create(&es)
+    add(&table,last,5)
     settle(&table,&es)
     seen:Seen
     _=changes(&table,&seen)
@@ -109,14 +112,23 @@ an_entity_map_drops_what_left_its_table_from_the_changes :: proc(t:^testing.T) {
 
     c:=changes(&table,&seen)
     testing.expect(t,!c.all && len(c.gone)==4)
+    // A World put back has no log of what went, and leaves its values in the same rows.
+    live,restored:Entity_Map(int)
+    defer {entity_map_destroy(&live);entity_map_destroy(&restored)}
+    for e,i in ([6]Entity{removed,destroyed,off,back,kept,last}) {
+        entity_map_put(&live,e,i)
+        entity_map_put(&restored,e,i)
+    }
+    testing.expect_value(t,entity_map_prune(&live,&table,c),3)
+    testing.expect_value(t,entity_map_prune(&restored,&table,Changes{all=true}),3)
+    testing.expect(t,slice.equal(live.entities[:],restored.entities[:]) && slice.equal(live.values[:],restored.values[:]))
     left:[dynamic]Entity;defer delete(left)
     at,value:=0,0
     for e in entity_map_left(&m,&table,c,&at,&value) {
         testing.expect(t,entity_index(e)==value+1)
         append(&left,e)
     }
-    // The settle writes what was asked first and the destroyed after.
-    testing.expect(t,len(left)==3 && left[0]==removed && left[1]==off && left[2]==destroyed)
+    testing.expect(t,len(left)==3 && left[0]==off && left[1]==destroyed && left[2]==removed)
     testing.expect(t,len(m.values)==2 && entity_map_get(&m,back)^==3 && entity_map_get(&m,kept)^==4)
     testing.expect_value(t,entity_map_prune(&m,&table,changes(&table,&seen)),0)
 

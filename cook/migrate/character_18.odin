@@ -134,7 +134,7 @@ character_rows :: proc(file:^asset.Asset,types:^asset.Types,name:string,$T:typei
     return rows,.None if error==.Not_Found else error
 }
 // Makes the rows of a table be of T, and gives them to finish.
-@(private="file")
+@(private)
 character_convert :: proc(doc:^asset.Document,types:^asset.Types,name:string,$T:typeid) -> (rows:[]T,error:asset.Error) {
     table,found:=asset.document_table(doc,name)
     if !found || doc.tables[table].rows==0 {return}

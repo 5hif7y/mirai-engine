@@ -55,7 +55,7 @@ Emitter_Clock :: struct {
     emitting:bool,        // it emitted in its last step
     segment:u32,          // stretches of emission it began: one each time it starts to emit again or its entity jumps (core.Jump); the ribbon of its births
     layers:u8, // additional clocks of the primary emitter
-    resolved:u64,         // what emission was resolved from
+    resolved:u64 `mirai:"transient"`, // what emission was resolved from, with handles of loaded assets
     emission:Emission,
 }
 

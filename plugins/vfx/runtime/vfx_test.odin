@@ -913,6 +913,40 @@ replaying_requests_and_culling_changes_only_clocks_and_birth_pairing :: proc(t:^
     testing.expect_value(t,f.channels.channels[channel.name].next,u64(1))
 }
 
+// What an effect draws with may load between a tick and its replay: the clocks read the effect
+// again, and the World is the same while its emission is.
+@(test)
+an_asset_that_loads_before_a_replay_leaves_the_state_of_the_clocks :: proc(t:^testing.T) {
+    f,initialized:=emitters_fixture(t)
+    if !initialized {return}
+    folder:=base.test_folder(t,"vfx-replay-load")
+    id:=base.Asset_Id{0x766678,2}
+    layers:=[1]effect.Particle_Info{layer_of("",120)}
+    if !fake_effect(t,folder,id,layers[:]) {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=folder})) {return}
+    defer host.assets_destroy(&assets)
+    f.app.assets=&assets
+    e:=fixture_emitter(f,Particle_Emitter{particle=id,active=true,loop=true})
+    fixture_settle(f)
+    fixture_tick(f,TICK)
+    saved:Emitters_World
+    if !test_world_init(t,&saved) {return}
+    defer test_world_destroy(&saved)
+    if !testing.expect(t,test_world_copy(&saved,&f.w)) {return}
+    time:=TICK
+    time.tick,time.seconds=1,f64(time.dt)
+    fixture_tick(f,time)
+    read:=clock_find(&f.clocks,e).resolved
+    hash:=core.world_state_hash(&f.w,test_world_info(&f.w))
+    if !testing.expect(t,test_world_copy(&f.w,&saved)) {return}
+    f.sync.effects[id]=Effect_Stamp{inputs=~f.sync.effects[id].inputs,users=1}
+    time.resimulating=true
+    fixture_tick(f,time)
+    testing.expect(t,clock_find(&f.clocks,e).resolved!=read)
+    testing.expect_value(t,core.world_state_hash(&f.w,test_world_info(&f.w)),hash)
+}
+
 // The births of a channel start once through a rollback: a tick run again
 // that pushes a birth again does not start it twice, one only the corrected
 // tick pushes starts at its place, one only the corrected run lacks is not

@@ -123,6 +123,7 @@ action_sets_roundtrip_and_reject_invalid_layers_section_links_and_root_policies 
         {"layers to keep in an action of a layer",
          proc(p:^Action_Profile) {p.actions[1].keep_layers={.Look}},
          proc(p:^Action_Profile) {p.actions[1].keep_layers={}}},
+        {"a mask the set does not have",proc(p:^Action_Profile) {base.text_set(p.actions[1].mask[:],"Grip")},proc(p:^Action_Profile) {p.actions[1].mask={}}},
         {"a section that goes on to none",proc(p:^Action_Profile) {p.sections[0].next=99},proc(p:^Action_Profile) {p.sections[0].next=1}},
         {"a section that goes on to one of another action",proc(p:^Action_Profile) {p.sections[1].action=1},proc(p:^Action_Profile) {p.sections[1].action=0}},
         {"an action in a layer the set does not have",proc(p:^Action_Profile) {base.text_set(p.actions[0].layer[:],"Leg")},proc(p:^Action_Profile) {p.actions[0].layer={}}},
@@ -957,6 +958,10 @@ an_action_of_the_whole_body_hides_what_plays_over_it_but_what_it_keeps_and_other
         testing.expect(t,abs(layer_share(state.stack,0)-first.weight)<1e-5)
         testing.expect_value(t,layer_share(state.stack,1),f32(1))
         testing.expect(t,abs(layer_share(state.stack,2)-want)<1e-5)
+        // One that yields is hidden with what the layers play by themselves.
+        state.stack.asked[1].yields=true
+        testing.expect(t,abs(layer_share(state.stack,1)-want)<1e-5)
+        state.stack.asked[1].yields=false
     }
     testing.expect(t,action_ask(&actions,active,0,-1,true,0,false,&playback,&events,nil))
     for want in ([2]f32{.7,1}) {

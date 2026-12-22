@@ -109,7 +109,7 @@ hitbox_check :: proc(h:^Ability_Hitbox,out:[]u8) -> string {
         if !finite(r.radius) || r.radius<0 || r.radius>1 {return "ray.radius must be 0 (a thin ray) to 1 metre"}
         if !finite(r.spread) || r.spread<0 || r.spread>1.5 {return "ray.spread must be 0 to 1.5 radians"}
         if r.pellets>RAY_PELLETS {return fmt.bprintf(out,"ray.pellets is %d: cast at most %d at once",r.pellets,RAY_PELLETS)}
-        if r.from>max(Ability_Ray_From) {return "ray.from must be aim or body"}
+        if r.from>max(Ability_Ray_From) {return "ray.from must be aim, body or reach"}
     case .Self:
     case:
         used:=3 if h.shape==.Box else 2 if h.shape==.Capsule else 1

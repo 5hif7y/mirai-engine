@@ -122,7 +122,7 @@ source_ids :: proc "contextless" (cache:core.Ref(Source_Assets),state:^Playing) 
 animation_playing_content :: proc(cache:core.Ref(Source_Assets),app:^host.App,state:^Playing) -> ^host.Content_Animation {
     if state==nil || app==nil {return nil}
     if set:=source_playing_set(cache.ptr,state);set!=nil {return &set.content}
-    if retarget:=host.content_animation_retargeted(app,state.asset,state.rig);retarget!=nil {
+    if retarget,_:=host.content_animation_retargeted(app,state.asset,state.rig);retarget!=nil {
         return retarget if retarget.generation==state.generation else nil
     }
     return host.content_animation(app,state.asset)
@@ -390,7 +390,8 @@ source_plan_content :: proc(cache:^Source_Assets,app:^host.App,plan:^Source_Plan
 source_retarget :: proc(app:^host.App,id,skeleton:base.Asset_Id,resimulating:bool) ->
     (^host.Content_Animation,bool,host.Content_Retarget_Fault) {
     if !resimulating {return host.content_animation_retarget(app,id,skeleton)}
-    content:=host.content_animation_retargeted(app,id,skeleton)
+    content,direct:=host.content_animation_retargeted(app,id,skeleton)
+    if direct {content=host.content_animation(app,id)}
     return content,content==nil,{}
 }
 

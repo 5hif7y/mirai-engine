@@ -167,22 +167,17 @@ character_setup_classifies_the_clips_it_is_given_at_their_speeds_and_fails_past_
         asset.asset_close(&match)
     }
 
-    // A blend of Idle and Walk takes their place in the locomotion, with its samples, and the rates
-    // and the weight of the direction of the trajectory are written as given.
-    blends:=`"blends":[{"clips":["Idle","Walk"],"samples":[{"weights":[1,0,0,0,0,0,0,0]},{"weights":[0.5,0.5,0,0,0,0,0,0],"speed":0.6},{"weights":[0,1,0,0,0,0,0,0]}],"min_rate":0.5,"max_rate":2}]`
+    // The rates and the weight of the direction of the trajectory are written as given.
     spans:=`"spans":[{"name":"stumble","kind":"Block"},{"name":"swing_end","kind":"Exclude"},{"name":"turn","kind":"Keep"}]`
     sword:=fmt.tprintf(`"biases":[{{"clip":"Idle","bias":-0.5}}],"extras":[{{"bone":"upperarm_r","offset":[0,0.8,0],"weight":2}}],"libraries":[{{"animation":"%s","no_mirror":true}}]`,authoring_test_id_text(library))
-    result=authoring_test_execute(a,"setup",fmt.tprintf(`{{%s,"want":["Locomotion"],"replace":true,%s,"min_rate":0.3,"max_rate":1.5,"trajectory_direction":0,%s,%s}}`,ids,blends,spans,sword))
+    result=authoring_test_execute(a,"setup",fmt.tprintf(`{{%s,"want":["Locomotion"],"replace":true,"min_rate":0.3,"max_rate":1.5,"trajectory_direction":0,%s,%s}}`,ids,spans,sword))
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
-    text=api.json_compact(string(serial_bytes(a)))
-    testing.expectf(t,strings.contains(text,`"locomotion":[],"blends":[{"clips":["Idle","Walk"],"mode":"WALKING","samples":3,"rates":[0.5,2]}]`),"blends in %s",text)
     if testing.expect_value(t,authoring_test_load(a,"characters/figure.character",&match),asset.Error.None) {
         set,error:=anim.character_view(&match,&a.assets.types);profile:=set.match
-        ok:=error==.None && len(profile.clips)==1 && len(profile.samples)==3
-        if testing.expectf(t,ok,"%v: %d clips, %d samples",error,len(profile.clips),len(profile.samples)) {
+        ok:=error==.None && len(profile.clips)>=2
+        if testing.expectf(t,ok,"%v: %d clips",error,len(profile.clips)) {
             source:=profile.clips[0]
-            testing.expect(t,base.text_get(source.clip[:])=="Idle" && base.text_get(source.blend[0][:])=="Walk" && source.blend[1][0]==0 && source.loop && source.modes==1<<1 && source.min_rate==.5 && source.max_rate==2)
-            testing.expect(t,profile.samples[1]==anim.Match_Sample{source=0,weights={0=.5,1=.5},speed=.6} && profile.samples[2].weights=={1=1})
+            testing.expect(t,base.text_get(source.clip[:])=="Idle" && source.loop && source.modes==1<<1)
             testing.expect(t,profile.info.min_rate==.3 && profile.info.max_rate==1.5 && profile.info.trajectory_direction==0)
             testing.expect(t,len(profile.spans)==3 && profile.spans[1].kind==.Exclude && profile.spans[2].kind==.Keep && base.text_get(profile.spans[0].name[:])=="stumble","the spans are written as given")
             extra:=profile.info.extras[0]
@@ -191,16 +186,10 @@ character_setup_classifies_the_clips_it_is_given_at_their_speeds_and_fails_past_
         }
         asset.asset_close(&match)
     }
-    // What a blend or the rates cannot be says what failed and how to fix it.
+    // What the params cannot be says what failed and how to fix it.
     Refused :: struct {params,path,code:string}
     for refused in ([?]Refused{
-        {`"blends":[{"clips":["Idle","Wave"],"samples":[{"weights":[1,0,0,0,0,0,0,0]}]}]`,"blends[0].clips[1]","Not_Locomotion"},
-        {`"blends":[{"clips":["Idle"],"samples":[{"weights":[1,0,0,0,0,0,0,0]}]}]`,"blends[0].clips","Blend_Size"},
-        {`"blends":[{"clips":["Idle","Walk"],"samples":[{"weights":[0,0,0,0,0,0,0,0]}]}]`,"blends[0].samples[0].weights","Zero_Weights"},
-        {`"blends":[{"clips":["Idle","Walk"],"samples":[{"weights":[1,0,1,0,0,0,0,0]}]}]`,"blends[0].samples[0].weights[2]","Extra_Weight"},
-        {`"blends":[{"clips":["Idle","Walk"]}]`,"blends[0].samples","Required"},
         {`"min_rate":2,"max_rate":1`,"min_rate","Invalid_Rate"},
-        {`"blends":[{"clips":["Idle","Walk"],"samples":[{"weights":[1,0,0,0,0,0,0,0]}],"min_rate":0.5}]`,"blends[0].min_rate","Invalid_Rate"},
         {`"rates":[{"clip":"Wave","min_rate":0.5,"max_rate":1}]`,"rates[0].clip","Not_Locomotion"},
         {`"rates":[{"clip":"Walk","min_rate":2,"max_rate":1}]`,"rates[0].min_rate","Invalid_Rate"},
         {`"rates":[{"clip":"Walk","min_rate":0.5,"max_rate":1},{"clip":"Walk","min_rate":0.5,"max_rate":1}]`,"rates[1].clip","Duplicate"},
@@ -208,7 +197,6 @@ character_setup_classifies_the_clips_it_is_given_at_their_speeds_and_fails_past_
         {`"biases":[{"clip":"Wave","bias":1}]`,"biases[0].clip","Not_Locomotion"},
         {`"extras":[{"bone":"sword","offset":[0,0.8,0],"weight":1}]`,"extras[0].bone","Missing_Bone"},
         {`"extras":[{"bone":"upperarm_r","offset":[0,0.8,0],"weight":-1}]`,"extras[0]","Invalid_Extra"},
-        {`"blends":[{"clips":["Idle","Walk"],"samples":[{"weights":[1,0,0,0,0,0,0,0]}]}],"rates":[{"clip":"Walk","min_rate":0.5,"max_rate":1}]`,"rates[0].clip","Blended"},
     }) {
         result=authoring_test_execute(a,"setup",fmt.tprintf(`{{%s,"want":["Locomotion"],"replace":true,%s}}`,ids,refused.params))
         testing.expectf(t,result.code==api.INVALID_PARAMS && strings.contains(result.data,fmt.tprintf(`"path":"%s"`,refused.path)) && strings.contains(result.data,refused.code) && strings.contains(result.data,`"fix"`),"%s: %s",refused.code,result.data)

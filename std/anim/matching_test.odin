@@ -32,7 +32,7 @@ match_test_rig :: proc(library:^Library) -> (rig:Match_Rig,clips:[3]Match_Clip,o
     for desc,i in descs {
         clip,error:=clip_add(library,desc)
         if error!=.None {return}
-        clips[i]={clips={0=clip},modes=1<<1 if i<2 else 1<<0}
+        clips[i]={clip=clip,modes=1<<1 if i<2 else 1<<0}
     }
     return rig,clips,true
 }
@@ -123,60 +123,12 @@ match_database_finds_each_frame_by_its_features_and_the_clip_a_trajectory_asks_f
     turned_keys:=[1]Keyframe{{value={imag(quarter),jmag(quarter),kmag(quarter),real(quarter)}}}
     turned_feet:=[2]Keyframe{{time=0,value={.1,-.95,0,0}},{time=1,value={.1,-.95,.001,0}}}
     turned,turned_error:=clip_add(&library,{name=base.name_hash("turned"),tracks={{target=rig.skeleton.names[1],property=.Rotation,keys=turned_keys[:]},{target=rig.skeleton.names[2],property=.Position,keys=turned_feet[:]}}})
-    jumps:=[2]Match_Clip{told[0],{clips={0=turned},modes=1<<0,entry=true,speed=2}}
+    jumps:=[2]Match_Clip{told[0],{clip=turned,modes=1<<0,entry=true,speed=2}}
     if testing.expect(t,turned_error==.None && match_database_build(&db,&library,rig,jumps[:],30,weights)==.None) {
         testing.expectf(t,linalg.length(db.ranges[1].travel-{-2,0,0})<1e-3,"a turned clip in place told 2 m/s goes %v",db.ranges[1].travel)
     }
     told[1].speed=-1
     testing.expect_value(t,match_database_build(&db,&library,rig,told[:],30,weights),Match_Build_Error.Invalid)
-
-    // A sample of idle and walk at a quarter each (half and half of their sum) is measured from
-    // their blended pose: its rows are those of a clip keyed halfway between the two, and it
-    // travels at half the speed of the walk.
-    names:=rig.skeleton.names
-    half_left:=[4]Keyframe{{time=0,value={.1,-.95,-.1875,0}},{time=.5,value={.1,-.95,.1875,0}},{time=.75,value={.1,-.875,0,0}},{time=1,value={.1,-.95,-.1875,0}}}
-    half_right:=[4]Keyframe{{time=0,value={-.1,-.95,.1875,0}},{time=.25,value={-.1,-.875,0,0}},{time=.5,value={-.1,-.95,-.1875,0}},{time=1,value={-.1,-.95,.1875,0}}}
-    halfway,e0:=clip_add(&library,{name=base.name_hash("halfway"),loop=.Loop,tracks={{target=names[2],property=.Position,keys=half_left[:]},{target=names[3],property=.Position,keys=half_right[:]}}})
-    if !testing.expect(t,e0==.None) {return}
-    blend:=Match_Clip{clips={0=clips[0].clips[0],1=clips[1].clips[0]},weights={0=.25,1=.25},modes=1<<1}
-    measured:=[5]Match_Clip{clips[0],clips[1],clips[2],blend,{clips={0=halfway},modes=1<<1}}
-    if testing.expect(t,match_database_build(&db,&library,rig,measured[:],30,weights)==.None) {
-        a,b:=db.ranges[3],db.ranges[4]
-        testing.expectf(t,a.count==b.count && abs(a.speed-.75)<.1 && abs(a.speed-b.speed)<1e-3 && a.weights=={0=.5,1=.5} && a.clips==blend.clips,"a blend of idle and walk goes half as fast as the walk: %v",a)
-        for k in 0..<int(a.count) {
-            difference:=match_features(&db,int(a.first)+k)-match_features(&db,int(b.first)+k)
-            largest:f32
-            for lane in difference {for v in simd.to_array(lane) {largest=max(largest,abs(v))}}
-            testing.expectf(t,largest<1e-3,"row %d of the blend is that of the blended pose, off by %v",k,largest)
-        }
-    }
-    // The walk retimed to 1.1 s and to 0.8 s, blended half and half, lasts 0.95 s with its feet in
-    // phase: its rows are those of the walk retimed to 0.95 s.
-    paced:[3]Clip
-    for duration,i in ([3]f32{1.1,.8,.95}) {
-        l:=[4]Keyframe{{time=0,value={.1,-.95,-.375,0}},{time=.5*duration,value={.1,-.95,.375,0}},{time=.75*duration,value={.1,-.8,0,0}},{time=duration,value={.1,-.95,-.375,0}}}
-        r:=[4]Keyframe{{time=0,value={-.1,-.95,.375,0}},{time=.25*duration,value={-.1,-.8,0,0}},{time=.5*duration,value={-.1,-.95,-.375,0}},{time=duration,value={-.1,-.95,.375,0}}}
-        error:Clip_Error
-        paced[i],error=clip_add(&library,{name=base.name_hash("paced")+u64(i),loop=.Loop,tracks={{target=names[2],property=.Position,keys=l[:]},{target=names[3],property=.Position,keys=r[:]}}})
-        if !testing.expect(t,error==.None) {return}
-    }
-    mixed:=[3]Match_Clip{clips[0],{clips={0=paced[0],1=paced[1]},weights={0=.5,1=.5},modes=1<<1},{clips={0=paced[2]},modes=1<<1}}
-    if testing.expect(t,match_database_build(&db,&library,rig,mixed[:],30,weights)==.None) {
-        a,b:=db.ranges[1],db.ranges[2]
-        largest:f32
-        for k in 0..<int(min(a.count,b.count)) {
-            difference:=match_features(&db,int(a.first)+k)-match_features(&db,int(b.first)+k)
-            for lane in difference {for v in simd.to_array(lane) {largest=max(largest,abs(v))}}
-        }
-        testing.expectf(t,a.count==b.count && largest<1e-3,"a blend of 1.1 s and 0.8 s has the %d rows of 0.95 s, not %d, off by %v",b.count,a.count,largest)
-    }
-    // A blend of a clip that does not loop, or a weight out of 0..1.
-    once:=blend;once.clips[1]=clips[1].clips[0];data:=&library.clips[clips[1].clips[0]-1];data.loop=.Once
-    for refused,i in ([2]Match_Clip{once,{clips=blend.clips,weights={0=1.5,1=.5},modes=1<<1}}) {
-        attempt:=[2]Match_Clip{clips[0],refused}
-        testing.expectf(t,match_database_build(&db,&library,rig,attempt[:],30,weights)==.Invalid,"blend %d is refused",i)
-        if i==0 {data.loop=.Loop}
-    }
 }
 
 @(test)
@@ -242,7 +194,7 @@ a_mirrored_clip_adds_the_rows_of_its_reflected_pose :: proc(t:^testing.T) {
     corrections:[5]math.Quat;scratch:[5]math.Transform
     if rig.plane,ok=mirror_prepare(rig.skeleton.parents,pairs[:],rig.skeleton.rest,corrections[:],scratch[:]);!testing.expect(t,ok) {return}
     rig.pairs,rig.corrections=pairs[:],corrections[:]
-    set:=[4]Match_Clip{clips[0],clips[1],{clips={0=turn},modes=1<<1},{clips={0=turn},modes=1<<1,mirror=true}}
+    set:=[4]Match_Clip{clips[0],clips[1],{clip=turn,modes=1<<1},{clip=turn,modes=1<<1,mirror=true}}
     db:Match_Database;defer match_database_free(&db)
     if !testing.expect(t,match_database_build(&db,&library,rig,set[:],30)==.None) {return}
     left,right:=db.ranges[2],db.ranges[3]
@@ -305,23 +257,23 @@ a_range_whose_body_faces_away_from_its_rest_in_every_frame_is_turned :: proc(t:^
     if !testing.expect_value(t,hip_error,Clip_Error.None) {return}
     Case :: struct {name:string,set:[]Match_Clip,turned:[]bool}
     cases:=[]Case{
-        {"a strafe and its mirror along X",{clips[1],{clips={0=strafe},modes=1<<1},{clips={0=strafe},modes=1<<1,mirror=true}},{false,false,false}},
-        {"a walk turned a quarter and a run turned back",{clips[0],{clips={0=side},modes=1<<1},{clips={0=back},modes=1<<1,speed=4}},{false,true,true}},
-        {"a single turned clip",{{clips={0=side},modes=1<<1}},{true}},
-        {"a turned clip in place told its speed",{clips[0],{clips={0=side_idle},modes=1<<1,speed=2}},{false,true}},
-        {"a pivot and a turned entry",{clips[1],{clips={0=pivoting},modes=1<<1},{clips={0=side},modes=1<<0,entry=true}},{false,false,false}},
-        {"a 2.5D side walk and its mirror",{clips[0],{clips={0=hip_side},modes=1<<1},{clips={0=hip_side},modes=1<<1,mirror=true}},{false,false,false}},
-        {"a walk turned at its root and its mirror, which keeps that turn",{clips[0],{clips={0=side},modes=1<<1},{clips={0=side},modes=1<<1,mirror=true}},{false,true,true}},
-        {"a 2.5D walk to each side and a run to one",{clips[0],{clips={0=side},modes=1<<1},{clips={0=other_side},modes=1<<1},{clips={0=side},modes=1<<1,speed=4}},{false,false,false,false}},
-        {"a walk turned back and its mirror",{clips[0],{clips={0=back},modes=1<<1},{clips={0=back},modes=1<<1,mirror=true}},{false,true,true}},
-        {"two walks turned to one side",{{clips={0=side},modes=1<<1},{clips={0=side},modes=1<<1,speed=4}},{true,true}},
+        {"a strafe and its mirror along X",{clips[1],{clip=strafe,modes=1<<1},{clip=strafe,modes=1<<1,mirror=true}},{false,false,false}},
+        {"a walk turned a quarter and a run turned back",{clips[0],{clip=side,modes=1<<1},{clip=back,modes=1<<1,speed=4}},{false,true,true}},
+        {"a single turned clip",{{clip=side,modes=1<<1}},{true}},
+        {"a turned clip in place told its speed",{clips[0],{clip=side_idle,modes=1<<1,speed=2}},{false,true}},
+        {"a pivot and a turned entry",{clips[1],{clip=pivoting,modes=1<<1},{clip=side,modes=1<<0,entry=true}},{false,false,false}},
+        {"a 2.5D side walk and its mirror",{clips[0],{clip=hip_side,modes=1<<1},{clip=hip_side,modes=1<<1,mirror=true}},{false,false,false}},
+        {"a walk turned at its root and its mirror, which keeps that turn",{clips[0],{clip=side,modes=1<<1},{clip=side,modes=1<<1,mirror=true}},{false,true,true}},
+        {"a 2.5D walk to each side and a run to one",{clips[0],{clip=side,modes=1<<1},{clip=other_side,modes=1<<1},{clip=side,modes=1<<1,speed=4}},{false,false,false,false}},
+        {"a walk turned back and its mirror",{clips[0],{clip=back,modes=1<<1},{clip=back,modes=1<<1,mirror=true}},{false,true,true}},
+        {"two walks turned to one side",{{clip=side,modes=1<<1},{clip=side,modes=1<<1,speed=4}},{true,true}},
     }
     for c in cases {
         db:Match_Database;defer match_database_free(&db)
         if !testing.expectf(t,match_database_build(&db,&library,rig,c.set,30)==.None,"%s: no database",c.name) {continue}
         for r,i in db.ranges {
             // Quiet for where it faces, not for standing: all but the idle travel.
-            testing.expectf(t,r.clips[0]==clips[0].clips[0] || r.speed>MATCH_STILL,"%s: range %d stands",c.name,i)
+            testing.expectf(t,r.clip==clips[0].clip || r.speed>MATCH_STILL,"%s: range %d stands",c.name,i)
             testing.expectf(t,r.turned==c.turned[i],"%s: range %d turned %v",c.name,i,r.turned)
         }
     }
@@ -336,7 +288,7 @@ match_query_pose_asks_for_the_row_of_the_feet_the_rig_has :: proc(t:^testing.T) 
     if !testing.expect(t,ok) {return}
     db:Match_Database;defer match_database_free(&db)
     tracks:[5]Bone_Tracks
-    if !testing.expect(t,match_database_build(&db,&library,rig,clips[:],30)==.None && skeleton_bind(&library,clips[1].clips[0],rig.skeleton,tracks[:])) {return}
+    if !testing.expect(t,match_database_build(&db,&library,rig,clips[:],30)==.None && skeleton_bind(&library,clips[1].clip,rig.skeleton,tracks[:])) {return}
     walk:=db.ranges[1];dt:=1/db.rate
     parents,rest:=rig.skeleton.parents,rig.skeleton.rest
     for frame in ([3]int{3,7,22}) {
@@ -423,7 +375,7 @@ match_test_steps :: proc(t:^testing.T,library:^Library,db:^Match_Database) -> bo
     right:=[3]Keyframe{{time=0,value={-.1,-.95,.375,0}},{time=.25,value={-.1,-.8,0,0}},{time=.5,value={-.1,-.95,-.375,0}}}
     step,error:=clip_add(library,{name=base.name_hash("step"),tracks={{target=rig.skeleton.names[2],property=.Position,keys=left[:]},{target=rig.skeleton.names[3],property=.Position,keys=right[:]}}})
     if error!=.None {return false}
-    all:=[4]Match_Clip{clips[0],clips[1],clips[2],{clips={0=step},modes=1<<1}}
+    all:=[4]Match_Clip{clips[0],clips[1],clips[2],{clip=step,modes=1<<1}}
     return match_database_build(db,library,rig,all[:],30)==.None && testing.expect(t,!db.ranges[3].loop && db.ranges[3].speed>MATCH_STILL)
 }
 
@@ -525,7 +477,7 @@ match_test_jump :: proc(t:^testing.T,library:^Library,db:^Match_Database) -> boo
     again:=[1]Marker{{time=.8,id=1}}
     other,other_error:=clip_add(library,{name=base.name_hash("jump again"),tracks={{target=rig.skeleton.names[2],property=.Position,keys=left[:]},{target=rig.skeleton.names[3],property=.Position,keys=right[:]}},markers=again[:]})
     if other_error!=.None {return false}
-    all:=[5]Match_Clip{clips[0],clips[1],clips[2],{clips={0=jump},modes=1<<0,entry=true},{clips={0=other},modes=1<<0,entry=true}}
+    all:=[5]Match_Clip{clips[0],clips[1],clips[2],{clip=jump,modes=1<<0,entry=true},{clip=other,modes=1<<0,entry=true}}
     events:=[2]u32{0,1}
     return match_database_build(db,library,rig,all[:],30,event=events[:])==.None
 }
@@ -605,7 +557,7 @@ spans_exclude_and_block_the_rows_inside_them :: proc(t:^testing.T) {
     if !testing.expect(t,ok) {return}
     marked,marked_ok:=match_test_marked(&library,rig)
     if !testing.expect(t,marked_ok) {return}
-    all:=[4]Match_Clip{clips[0],clips[1],clips[2],{clips={0=marked},modes=1<<1}}
+    all:=[4]Match_Clip{clips[0],clips[1],clips[2],{clip=marked,modes=1<<1}}
     spans:=[2]Match_Span{{marker=0,kind=.Exclude},{marker=1,kind=.Block}}
     db:Match_Database;defer match_database_free(&db)
     if !testing.expect(t,match_database_build(&db,&library,rig,all[:],30,spans=spans[:])==.None) {return}
@@ -647,7 +599,7 @@ bounded_search_with_spans_finds_the_row_the_whole_scan_finds :: proc(t:^testing.
     // Past MATCH_LINEAR_ROWS, with the marked walk among the clips.
     many:[9]Match_Clip
     for &clip,i in many {clip=clips[i%3]}
-    many[4],many[7]={clips={0=marked},modes=1<<1},{clips={0=marked},modes=1<<1}
+    many[4],many[7]={clip=marked,modes=1<<1},{clip=marked,modes=1<<1}
     spans:=[2]Match_Span{{marker=0,kind=.Exclude},{marker=1,kind=.Block}}
     db:Match_Database;defer match_database_free(&db)
     if !testing.expect(t,match_database_build(&db,&library,rig,many[:],120,spans=spans[:])==.None) || !testing.expect(t,len(db.small)>0 && len(db.flags)==db.rows) {return}
@@ -681,7 +633,7 @@ rows_of_a_clip_of_no_whole_number_of_rows_keep_the_spans_and_events_of_their_tim
     tail:=marks[:1]
     stride,stride_error:=clip_add(&library,{name=base.name_hash("stride"),tracks={{target=rig.skeleton.names[2],property=.Position,keys=left[:]},{target=rig.skeleton.names[3],property=.Position,keys=right[:]}},markers=tail})
     if !testing.expect(t,stride_error==.None) {return}
-    all:=[3]Match_Clip{clips[0],{clips={0=step},modes=1<<1},{clips={0=stride},modes=1<<1}}
+    all:=[3]Match_Clip{clips[0],{clip=step,modes=1<<1},{clip=stride,modes=1<<1}}
     spans:=[1]Match_Span{{marker=4,kind=.Block}}
     events:=[1]u32{5}
     db:Match_Database;defer match_database_free(&db)
@@ -709,7 +661,7 @@ match_test_stances :: proc(library:^Library,rig:Match_Rig) -> (stances:[2]Match_
         held:=[2]Keyframe{{time=0,value={imag(turn),jmag(turn),kmag(turn),real(turn)}},{time=1,value={imag(turn),jmag(turn),kmag(turn),real(turn)}}}
         clip,error:=clip_add(library,{name=base.name_hash("guard high" if i==0 else "guard low"),loop=.Loop,tracks={{target=rig.skeleton.names[2],property=.Position,keys=still[:]},{target=rig.skeleton.names[3],property=.Position,keys=other[:]},{target=rig.skeleton.names[4],property=.Rotation,keys=held[:]}}})
         if error!=.None {return}
-        stance={clips={0=clip},modes=1<<1}
+        stance={clip=clip,modes=1<<1}
     }
     return stances,true
 }
@@ -831,7 +783,7 @@ a_keep_span_marks_its_rows_and_leaves_them_to_the_search :: proc(t:^testing.T) {
     if !testing.expect(t,ok) {return}
     marked,marked_ok:=match_test_marked(&library,rig)
     if !testing.expect(t,marked_ok) {return}
-    all:=[2]Match_Clip{clips[0],{clips={0=marked},modes=1<<1}}
+    all:=[2]Match_Clip{clips[0],{clip=marked,modes=1<<1}}
     for kind in Match_Span_Kind {
         spans:=[1]Match_Span{{marker=1,kind=kind}}
         db:Match_Database;defer match_database_free(&db)

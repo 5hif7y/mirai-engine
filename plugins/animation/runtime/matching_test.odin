@@ -365,7 +365,7 @@ match_fixture_free :: proc(f:^Match_Fixture) {
     playback_free(&f.playback);lib.library_destroy(&f.content.lib);delete(f.content.markers);delete(f.content.roots)
     if len(f.graphs.contents)>0 {
         set:=&f.graphs.contents[0].set
-        delete(set.match.clips);delete(set.match.samples);delete(set.match.spans);delete(set.actions.layers);delete(set.actions.actions);delete(set.spaces);delete(set.space_samples)
+        delete(set.match.clips);delete(set.match.spans);delete(set.actions.layers);delete(set.actions.actions);delete(set.spaces);delete(set.space_samples)
     }
     character_assets_free(&f.graphs);action_runtime_free(&f.actions);core.table_destroy(&f.played);core.table_destroy(&f.remotes)
     delete(f.assets.registry.by_id);delete(f.assets.registry.files)
@@ -782,7 +782,7 @@ a_new_mode_of_the_match_goal_enters_by_its_entry_clip :: proc(t:^testing.T) {
         }
         if len(candidates)>0 {
             range:=lib.match_range_of(db,int(candidates[0].row))
-            testing.expectf(t,range>=0 && lib.clip_data(&f.content.lib,db.ranges[range].clips[0]).name==first.clip,"the first candidate is the clip it jumped to")
+            testing.expectf(t,range>=0 && lib.clip_data(&f.content.lib,db.ranges[range].clip).name==first.clip,"the first candidate is the clip it jumped to")
         }
         // Noting candidates bounds each clip by its own best row and gives the same row.
         request:=lib.Match_Request{query=lib.match_features(db,0),trajectory=lib.match_row_trajectory(db,int(db.ranges[1].first)),modes=~u32(0),min_rate=.5,max_rate=1}
@@ -911,83 +911,12 @@ match_assets_roundtrip_refuse_no_memory_or_looping_entries_and_report_a_database
     }
     changed:=profile;changed.info.memory=0
     testing.expect(t,!match_check(changed),"locomotion keeps some memory")
-    // A blended source keeps its clips and samples; one that blends a clip with no sample, a
-    // weight out of 0..1, weights that add to zero or one for a clip it does not blend, a sample
-    // of a source that does not blend, or a blend that does not loop, is refused.
-    blended:=make([]Match_Source,len(profile.clips));defer delete(blended);copy(blended,profile.clips)
-    base.text_set(blended[1].blend[0][:],"idle")
-    samples:=[2]Match_Sample{{source=1,weights={0=1}},{source=1,weights={0=.5,1=.5},speed=.8}}
-    changed=profile;changed.clips,changed.samples=blended,samples[:]
-    if testing.expect(t,match_check(changed)) {
-        blend_doc:asset.Document
-        blended_set:=set;blended_set.match=changed
-        if testing.expect_value(t,character_document(&blend_doc,&types,MATCH_TEST_ID,blended_set),asset.Error.None) {
-            defer asset.document_destroy(&blend_doc)
-            writer:serial.Writer;serial.writer_init(&writer);defer serial.writer_destroy(&writer)
-            file:asset.Asset
-            if testing.expect(t,asset.document_write(&blend_doc,&writer)==.None && asset.asset_open(&file,serial.writer_bytes(&writer))==.None) {
-                defer asset.asset_close(&file)
-                read_set,read:=character_view(&file,&types);view:=read_set.match
-                testing.expect(t,read==.None && len(view.samples)==2 && view.samples[1]==samples[1] && view.clips[1].blend==blended[1].blend,"a blend and its samples read back")
-            }
-        }
-    }
-    Refused :: struct {sample:Match_Sample,loop:bool}
-    for refused,i in ([?]Refused{{{source=1,weights={0=1.5}},true},{{source=1},true},{{source=1,weights={2=1}},true},{{source=0,weights={0=1}},true},{{source=1,weights={0=1}},false}}) {
-        wrong:=samples;wrong[0]=refused.sample;blended[1].loop=refused.loop
-        changed.samples=wrong[:]
-        testing.expectf(t,!match_check(changed),"blend %d is refused",i)
-    }
-    blended[1].loop=true;changed.samples=nil
-    testing.expect(t,!match_check(changed),"a blend without samples is refused")
     clips:=make([]Match_Source,len(profile.clips));defer delete(clips);copy(clips,profile.clips)
     clips[3].loop=true;changed=profile;changed.clips=clips
     invalid:asset.Document;invalid_set:=set;invalid_set.match=changed
     testing.expect(t,!match_check(changed) && character_document(&invalid,&types,MATCH_TEST_ID,invalid_set)==.Invalid,"an entry clip does not loop")
     testing.expect(t,match_step(&f,.1,GROUND))
     testing.expect(t,core.problem_find(&f.problems,f.rig,"animation.match_memory")!=nil,"a database past the memory of its locomotion is reported")
-}
-
-@(test)
-a_blended_sample_plays_its_clips_together_at_its_weights_in_phase :: proc(t:^testing.T) {
-    f:Match_Fixture;defer match_fixture_free(&f)
-    if !testing.expect(t,match_fixture(t,&f)) {return}
-    // walk blended with idle, half and half: it travels at half the 1.5 m/s of the walk.
-    content:=&f.graphs.contents[0]
-    base.text_set(content.set.match.clips[1].blend[0][:],"idle")
-    samples:=make([]Match_Sample,1);samples[0]={source=1,weights={0=.25,1=.25}}
-    content.set.match.samples=samples
-    if !testing.expect(t,match_check(content.set.match)) {return}
-    dt:=f32(1.0/60)
-    for _ in 0..<30 {testing.expect(t,match_step(&f,dt,GROUND,velocity={0,0,-.75},desired={0,0,-.75}))}
-    group:=f.state.program.output
-    if !testing.expectf(t,group.count==2 && group.normalized,"the blend plays two clips together, not %d",group.count) {return}
-    walk,idle:=group.leaves[0],group.leaves[1]
-    testing.expect(t,walk.clip==base.name_hash("walk") && idle.clip==base.name_hash("idle") && walk.weight==.5 && idle.weight==.5 && walk.speed==idle.speed,"at the shares of its weights and one rate")
-    a,b:=f.state.program.players[walk.player].player,f.state.program.players[idle.player].player
-    testing.expectf(t,abs(a.time-b.time)<1e-3,"in phase: %.4f s and %.4f s",a.time,b.time)
-    db:=&content.databases[0].database
-    testing.expectf(t,abs(db.ranges[1].speed-.75)<.1,"measured from the blended feet, it goes %.3f m/s",db.ranges[1].speed)
-    // The left foot is halfway between the stride of the walk and where idle keeps it.
-    time:=lib.player_time(&f.content.lib,a)
-    stride:=lib.clip_evaluate(&f.content.lib,lib.clip_tracks(&f.content.lib,lib.clip_find(&f.content.lib,base.name_hash("walk")))[0],time)
-    foot:=playing_pose(f.state,.Local)[bone_resolve(f.state,bone_ref("foot_l"))].position
-    testing.expectf(t,linalg.length(foot-mm.Vec3{.1,(stride.y-.95)/2,stride.z/2})<.01,"the foot is at %v, halfway to the stride %v",foot,stride)
-
-    // Clips of different durations blend over the mean of their durations by weight: walk (1 s)
-    // and vault (2 s), half and half, last 1.5 s, and each plays at the same share of its own.
-    g:Match_Fixture;defer match_fixture_free(&g)
-    if !testing.expect(t,match_fixture(t,&g)) {return}
-    base.text_set(g.graphs.contents[0].set.match.clips[1].blend[0][:],"vault")
-    long:=make([]Match_Sample,1);long[0]={source=1,weights={0=.5,1=.5}}
-    g.graphs.contents[0].set.match.samples=long
-    for _ in 0..<30 {testing.expect(t,match_step(&g,dt,GROUND,velocity={0,0,-.75},desired={0,0,-.75}))}
-    testing.expect(t,core.problem_find(&g.problems,g.rig,"animation.match_blend")==nil && g.graphs.contents[0].databases[0].database.ranges[1].count==46,"the blend has the rows of 1.5 s")
-    mixed:=g.state.program.output
-    if !testing.expectf(t,mixed.count==2,"the blend of walk and vault plays, not %d clips",mixed.count) {return}
-    walked,vaulted:=g.state.program.players[mixed.leaves[0].player].player,g.state.program.players[mixed.leaves[1].player].player
-    shares:=[2]f32{lib.player_time(&g.content.lib,walked),lib.player_time(&g.content.lib,vaulted)/2}
-    testing.expectf(t,abs(shares[0]-shares[1])<1e-3,"in phase: %v of each clip",shares)
 }
 
 // A source mirrored Only plays its clip reflected: the left foot steps where the clip puts the
@@ -1782,8 +1711,8 @@ a_rig_posed_after_skipped_ticks_blends_from_the_pose_it_showed :: proc(t:^testin
 }
 
 // animation.match_forward names each turned clip of a database once (lib.Match_Range.turned is
-// measured from their poses in std/anim): the clip of a range, of a loop or not, mirrored or the
-// first of a blend, as many as fit and whether more are turned. A database without one names none.
+// measured from their poses in std/anim): the clip of a range, of a loop, mirrored or
+// not, as many as fit and whether more are turned. A database without one names none.
 @(test)
 match_forward_names_each_turned_clip_once :: proc(t:^testing.T) {
     f:Match_Fixture;defer match_fixture_free(&f)
@@ -1794,10 +1723,9 @@ match_forward_names_each_turned_clip_once :: proc(t:^testing.T) {
     loops:=lib.Clip(f.content.clip_count)
     Case :: struct {name:string,ranges:[]R,fits:int,names:[]string,more:bool}
     cases:=[]Case{
-        {"none turned",{{clips={0=1}},{clips={0=2}}},4,{},false},
-        {"a turned loop and its mirror",{{clips={0=1}},{clips={0=2+loops},turned=true},{clips={0=2+loops},mirror=true,turned=true}},4,{"clip_2"},false},
-        {"a blend by its first clip",{{clips={0=3,1=4},weights={0=.5,1=.5},turned=true},{clips={0=3,1=4},weights={0=.2,1=.8},turned=true},{clips={0=5},turned=true}},4,{"clip_3","clip_5"},false},
-        {"more than fit",{{clips={0=2},turned=true},{clips={0=2+loops},turned=true},{clips={0=6},turned=true}},1,{"clip_2"},true},
+        {"none turned",{{clip=1},{clip=2}},4,{},false},
+        {"a turned loop and its mirror",{{clip=1},{clip=2+loops,turned=true},{clip=2+loops,mirror=true,turned=true}},4,{"clip_2"},false},
+        {"more than fit",{{clip=2,turned=true},{clip=2+loops,turned=true},{clip=6,turned=true}},1,{"clip_2"},true},
     }
     for c in cases {
         db:=lib.Match_Database{ranges=c.ranges}

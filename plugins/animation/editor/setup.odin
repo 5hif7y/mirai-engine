@@ -29,19 +29,6 @@ Setup_Rate :: struct {
     max_rate:f32 `mirai:"min=0,label=At least min_rate"`,
 }
 Setup_Bias :: struct {clip:[64]u8 `mirai:"text"`,bias:f32 `mirai:"label=Negative favors the clip, positive keeps it for when nothing else fits"`}
-SETUP_BLENDS :: 8
-SETUP_BLEND_SAMPLES :: 64
-Setup_Blend_Sample :: struct {
-    weights:[anim.MATCH_BLEND]f32 `mirai:"min=0,max=1,label=Eight: one per clip of the blend in its order, 0 past its clips; they play as shares of their sum, above 0"`,
-    speed:f32 `mirai:"optional,min=0,unit=m/s,label=The speed it travels at; omitted is measured from its blended feet"`,
-}
-// Locomotion clips that loop and are in phase, searched as one clip per sample.
-Setup_Blend :: struct {
-    clips:[anim.MATCH_BLEND][64]u8 `mirai:"text,label=2 to 8 looping locomotion clips of one mode, in phase (the directions of a set); they leave the locomotion as clips of their own"`,
-    samples:[SETUP_BLEND_SAMPLES]Setup_Blend_Sample `mirai:"optional,label=The points of the blend the search can pick, each played as those clips at its weights"`,
-    min_rate:f32 `mirai:"optional,min=0,label=The least share of its speed each sample plays at, in place of min_rate of the setup; omitted or 0 keeps that"`,
-    max_rate:f32 `mirai:"optional,min=0,label=The most share of its speed each sample plays at, with min_rate"`,
-}
 
 Setup_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,optional,label=The rig: the entity with the skinned mesh, whose Animation gets the .character. Or skeleton"`,
@@ -50,14 +37,13 @@ Setup_Params :: struct {
     clips:[SETUP_CLIPS][64]u8 `mirai:"text,optional,label=The clips of the library to classify by name; omitted is all of them"`,
     speeds:[anim.MATCH_CLIPS]Setup_Speed `mirai:"optional,label=The m/s a locomotion clip travels at instead of the one measured from its feet"`,
     rates:[anim.MATCH_CLIPS]Setup_Rate `mirai:"optional,label=The least and most share of its own speed a locomotion clip plays at, in place of min_rate and max_rate: a set authored slower than it is played (a crouch), or a jog kept from beating a sprint"`,
-    blends:[SETUP_BLENDS]Setup_Blend `mirai:"optional,label=Blends of locomotion clips, sampled at the weights of each sample (as a blend space sampled for motion matching)"`,
     min_rate:f32 `mirai:"optional,min=0,label=The least share of its own speed a locomotion clip plays at to follow the body; omitted is the default of a .character"`,
     max_rate:f32 `mirai:"optional,min=0,label=The most share of its own speed a locomotion clip plays at, at least min_rate"`,
     trajectory_direction:f32 `mirai:"optional,min=0,label=Weight of where the body faces along its trajectory; 0 for a body that never turns, as one that walks sideways"`,
     landing_marker:[64]u8 `mirai:"text,optional,label=The marker of first contact on the clips that land (a jump), played to reach it when the body lands; omitted is the default of a .character, empty plays no landing"`,
     landing_rates:[2]f32 `mirai:"optional,min=0,label=The least and most rate a clip plays at to reach its landing marker when the body lands; omitted is the default of a .character"`,
     spans:[anim.MATCH_SPANS]anim.Match_Span `mirai:"optional,label=Rules over the rows of the locomotion clips inside their spans of each name: Exclude (never searched, left at once), Block (never searched, played on into) or Keep (searched, and played through without a search leaving it)"`,
-    biases:[anim.MATCH_CLIPS]Setup_Bias `mirai:"optional,label=What the rows of a locomotion clip, or of a blend by its first clip, cost more in a search"`,
+    biases:[anim.MATCH_CLIPS]Setup_Bias `mirai:"optional,label=What the rows of a locomotion clip cost more in a search"`,
     extras:[lib.MATCH_EXTRAS]anim.Match_Extra `mirai:"optional,label=Points the search matches besides the feet: the tip of a bone, offset in its frame (a sword's tip along the hand), by weight"`,
     libraries:[anim.MATCH_LIBRARIES]anim.Match_Library `mirai:"optional,label=The .anim Animation.library swaps in (a weapon's set), whose databases are built ahead; no_mirror plays its mirrored clips as they were made"`,
     want:Setup_Wants `mirai:"optional,label=Locomotion (the clips told apart by name: idle and walk to sprint walk, a fall or air loop falls, jump and land enter falling and walking, swim and fly; the physics plugin moves it); Look (head); Foot_Ik (grounding); Hand_Ik (reach); Gestures (actions that play each clip that is not locomotion over the upper body or one arm). Omitted is all of them"`,
@@ -71,9 +57,7 @@ Setup_Capability_Result :: struct {want:Setup_Want,status:Setup_Status,detail:st
 // A locomotion clip: the Locomotion_Mode it serves; entry: it starts that mode; told: its
 // speed came from speeds; rates: its own from rates.
 Setup_Match_Clip_Result :: struct {clip,mode:string,entry,loop:bool,speed:f32 `mirai:"unit=m/s"`,told:bool `mirai:"optional"`,rates:[2]f32 `mirai:"optional"`}
-// A blend of locomotion clips: its clips, the mode they serve, how many samples it has and its own rates.
-Setup_Blend_Result :: struct {clips:[]string,mode:string,samples:u32,rates:[2]f32 `mirai:"optional"`}
-Setup_Clips_Result :: struct {locomotion:[]Setup_Match_Clip_Result,blends:[]Setup_Blend_Result `mirai:"optional"`,gestures:[]string}
+Setup_Clips_Result :: struct {locomotion:[]Setup_Match_Clip_Result,gestures:[]string}
 Setup_Result :: struct {
     id:base.Entity_Id `mirai:"optional"`,skeleton:base.Asset_Id `mirai:"optional"`,dry_run:bool `mirai:"optional"`,body:string `mirai:"label=stored or detected"`,
     assets:[]Setup_Asset_Result,capabilities:[]Setup_Capability_Result,clips:Setup_Clips_Result,
@@ -168,56 +152,6 @@ setup_clips :: proc(call:^api.Call,animation:asset.Animation_View,skeleton:asset
     return clips,true
 }
 
-// How many blends the params give and, for each, how many clips and samples: the params fill
-// fixed arrays and do not say.
-@(private)
-setup_blend_counts :: proc(call:^api.Call) -> (blends:int,members,samples:[SETUP_BLENDS]int,ok:bool) {
-    r:serial.Text_Reader;serial.text_reader_init(&r,call.raw,call.allocator);defer serial.text_reader_destroy(&r)
-    elements :: proc(r:^serial.Text_Reader) -> (count:int,ok:bool) {
-        serial.text_expect(r,'[') or_return
-        if serial.text_accept(r,']') {return 0,true}
-        for {
-            serial.text_skip(r) or_return
-            count+=1
-            if !serial.text_accept(r,',') {return count,serial.text_expect(r,']')}
-        }
-    }
-    serial.text_expect(&r,'{') or_return
-    if serial.text_accept(&r,'}') {return 0,{},{},true}
-    for {
-        name:=serial.text_string(&r) or_return
-        serial.text_expect(&r,':') or_return
-        if name!="blends" {serial.text_skip(&r) or_return} else {
-            serial.text_expect(&r,'[') or_return
-            for !serial.text_accept(&r,']') {
-                if blends>=SETUP_BLENDS {return}
-                serial.text_expect(&r,'{') or_return
-                for !serial.text_accept(&r,'}') {
-                    key:=serial.text_string(&r) or_return
-                    serial.text_expect(&r,':') or_return
-                    switch key {
-                    case "clips": members[blends]=elements(&r) or_return
-                    case "samples": samples[blends]=elements(&r) or_return
-                    case: serial.text_skip(&r) or_return
-                    }
-                    if !serial.text_accept(&r,',') {serial.text_expect(&r,'}') or_return;break}
-                }
-                blends+=1
-                if !serial.text_accept(&r,',') {serial.text_expect(&r,']') or_return;break}
-            }
-        }
-        if !serial.text_accept(&r,',') {serial.text_expect(&r,'}') or_return;break}
-    }
-    return blends,members,samples,true
-}
-
-// Whether one of the blends of p mixes the clip named name.
-@(private)
-setup_blended :: proc(p:^Setup_Params,count:int,members:[SETUP_BLENDS]int,name:string) -> bool {
-    for &blend,b in p.blends[:count] {for &clip in blend.clips[:members[b]] {if base.text_get(clip[:])==name {return true}}}
-    return false
-}
-
 // Names of clips, the first few of a long list: "a, b, c and 12 more".
 @(private)
 setup_names :: proc(names:[]string,shown:=8) -> string {
@@ -293,7 +227,6 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     // Locomotion: the clips by mode, which the Character of the body drives; the warping stretches
     // the stride of a walk to the speed of the body.
     locomotion:=false
-    blend_count:int;blend_members,blend_samples:[SETUP_BLENDS]int
     rates:=[2]f32{anim.MATCH_INFO_DEFAULT.min_rate,anim.MATCH_INFO_DEFAULT.max_rate}
     if .Locomotion in want {
         modes:=anim.locomotion_modes(s.info)
@@ -323,45 +256,6 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
             for clip in clips.locomotion {found ||= clip.name==name}
             if !found {authoring_failure(call,fmt.tprintf("rates[%d].clip",i),"Not_Locomotion","a locomotion clip",name,"Only the locomotion clips have rates",fix="Leave it out of rates, or rename the clip so that its words say how it moves (idle, walk, run, jump, fall, swim, fly)");return}
         }
-        counted:bool
-        blend_count,blend_members,blend_samples,counted=setup_blend_counts(call)
-        if !counted {authoring_failure(call,"blends","Capacity",fmt.tprintf("at most %d blends",SETUP_BLENDS),"more, or not an array","The blends could not be read",fix=fmt.tprintf("Pass at most %d blends, each an object with clips and samples",SETUP_BLENDS));return}
-        sampled:=0
-        for b in 0..<blend_count {
-            blend:=&p.blends[b];path:=fmt.tprintf("blends[%d]",b)
-            members:=blend_members[b]
-            if members<2 || members>anim.MATCH_BLEND {authoring_failure(call,fmt.tprintf("%s.clips",path),"Blend_Size",fmt.tprintf("2 to %d clips",anim.MATCH_BLEND),fmt.tprintf("%d",members),fmt.tprintf("A blend mixes from 2 to %d clips",anim.MATCH_BLEND),fix=fmt.tprintf("Name 2 to %d looping locomotion clips; a clip alone is a locomotion clip by itself",anim.MATCH_BLEND));return}
-            first:Setup_Clip
-            for k in 0..<members {
-                name:=base.text_get(blend.clips[k][:]);at:=fmt.tprintf("%s.clips[%d]",path,k)
-                index:=-1
-                for clip,c in clips.locomotion {if clip.name==name {index=c}}
-                if index<0 {authoring_failure(call,at,"Not_Locomotion","a looping locomotion clip of the library",name,"A blend mixes locomotion clips",fix="Name a clip whose words say how it moves (idle, walk, run), and that clips names when it is given");return}
-                for &other in blend.clips[:k] {if base.text_get(other[:])==name {authoring_failure(call,at,"Duplicate","each clip once",name,"The blend names the clip twice",fix="Name each clip of a blend once");return}}
-                clip:=clips.locomotion[index]
-                if !clip.loop {authoring_failure(call,at,"Not_Loop","a looping clip",name,"The clips of a blend loop in phase",fix="Make it loop with animation.clip.edit Make_Loop, or leave it out of the blend");return}
-                if k==0 {first=clip;continue}
-                if clip.mode!=first.mode {authoring_failure(call,at,"Mixed_Modes",fmt.tprintf("a clip of the mode of %s",first.name),name,"The clips of a blend serve one locomotion mode",fix="Blend clips of one mode: idle, walk, jog and run walk; a fall or air loop falls");return}
-            }
-            if blend_samples[b]==0 {authoring_failure(call,fmt.tprintf("%s.samples",path),"Required","at least one sample","none","A blend plays only at its samples",fix="Pass samples, each with eight weights, one per clip of the blend in its order and 0 past them: [1,0,0,0,0,0,0,0] plays the first alone, [0.5,0.5,0,0,0,0,0,0] half and half");return}
-            if blend.min_rate!=0 || blend.max_rate!=0 {
-                if !(blend.min_rate>0) || !(blend.min_rate<=blend.max_rate) {authoring_failure(call,fmt.tprintf("%s.min_rate",path),"Invalid_Rate","0 < min_rate <= max_rate, or neither",fmt.tprintf("min_rate %v, max_rate %v",blend.min_rate,blend.max_rate),"A blend plays between a positive least and a greater most share of its speed",fix="Pass both min_rate above 0 and max_rate at least min_rate, or leave both out to keep those of the setup");return}
-            }
-            for sample,i in blend.samples[:blend_samples[b]] {
-                at:=fmt.tprintf("%s.samples[%d].weights",path,i)
-                sum:f32
-                for w,k in sample.weights {
-                    if k>=members && w!=0 {authoring_failure(call,fmt.tprintf("%s[%d]",at,k),"Extra_Weight",fmt.tprintf("%d weights, one per clip of the blend",members),fmt.tprintf("%v",w),"The sample weighs a clip the blend does not have",fix="Give a weight to each clip of the blend in its order, and 0 past them");return}
-                    sum+=w
-                }
-                if !(sum>0) {authoring_failure(call,at,"Zero_Weights","weights with a sum above 0","all 0","A sample with no weight plays nothing",fix="Give some clip of the blend a weight above 0");return}
-            }
-            sampled+=blend_samples[b]
-        }
-        for &value,i in p.rates[:min(rated,len(p.rates))] {
-            if name:=base.text_get(value.clip[:]);setup_blended(p,blend_count,blend_members,name) {authoring_failure(call,fmt.tprintf("rates[%d].clip",i),"Blended","a clip that is no member of a blend",name,"A clip of a blend plays at the rates of its blend",fix="Give min_rate and max_rate to the blend instead");return}
-        }
-        if sampled>anim.MATCH_SAMPLES {authoring_failure(call,"blends","Capacity",fmt.tprintf("at most %d samples in all",anim.MATCH_SAMPLES),fmt.tprintf("%d",sampled),"The blends have more samples than a .character takes",fix="Sample the blends more coarsely");return}
         if authoring_field_present(call,"min_rate") {rates[0]=p.min_rate}
         if authoring_field_present(call,"max_rate") {rates[1]=p.max_rate}
         if !(rates[0]>0) || !(rates[0]<=rates[1]) {authoring_failure(call,"min_rate","Invalid_Rate","0 < min_rate <= max_rate",fmt.tprintf("min_rate %v, max_rate %v",rates[0],rates[1]),"A clip plays between a positive least and a greater most share of its speed",fix="Pass min_rate above 0 and max_rate at least min_rate; 1 plays a clip at its own speed");return}
@@ -412,28 +306,19 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         if authoring_field_present(call,"landing_marker") {info.landing_marker=p.landing_marker}
         if authoring_field_present(call,"landing_rates") {info.landing_rates=p.landing_rates}
         sources:=make([dynamic]anim.Match_Source,call.allocator)
-        samples:=make([dynamic]anim.Match_Sample,call.allocator)
         for clip in clips.locomotion {
-            if setup_blended(p,blend_count,blend_members,clip.name) {continue}
             entry:=anim.clip_class_entry(clip.class,clip.loop)
             source:=anim.Match_Source{modes=u32(1)<<clip.mode,loop=clip.loop,entry=entry,speed=clip.speed if clip.told else 0,min_rate=clip.rates[0],max_rate=clip.rates[1]};base.text_set(source.clip[:],clip.name)
-            append(&sources,source)
-        }
-        for &blend,b in p.blends[:blend_count] {
-            source:=anim.Match_Source{loop=true,min_rate=blend.min_rate,max_rate=blend.max_rate};base.text_set(source.clip[:],base.text_get(blend.clips[0][:]))
-            for k in 1..<blend_members[b] {base.text_set(source.blend[k-1][:],base.text_get(blend.clips[k][:]))}
-            for clip in clips.locomotion {if clip.name==base.text_get(blend.clips[0][:]) {source.modes=u32(1)<<clip.mode}}
-            for sample in blend.samples[:blend_samples[b]] {append(&samples,anim.Match_Sample{source=u32(len(sources)),weights=sample.weights,speed=sample.speed})}
             append(&sources,source)
         }
         biased,_:=api.params_array_count(call,"biases")
         for &value,i in p.biases[:min(biased,len(p.biases))] {
             name:=base.text_get(value.clip[:]);found:=false
             for &source in sources {if base.text_get(source.clip[:])==name {source.bias,found=value.bias,true}}
-            if !found {authoring_failure(call,fmt.tprintf("biases[%d].clip",i),"Not_Locomotion","a locomotion clip, or the first clip of a blend",name,"Only the locomotion clips have a bias",fix="Name a locomotion clip, or leave it out of biases");return}
+            if !found {authoring_failure(call,fmt.tprintf("biases[%d].clip",i),"Not_Locomotion","a locomotion clip",name,"Only the locomotion clips have a bias",fix="Name a locomotion clip, or leave it out of biases");return}
             if !finite(value.bias) {authoring_failure(call,fmt.tprintf("biases[%d].bias",i),"Invalid_Bias","a finite bias",fmt.tprintf("%v",value.bias),"A bias is a finite cost",fix="Pass a negative bias to favor the clip, a positive one to keep it for when nothing else fits");return}
         }
-        set.match.clips,set.match.samples=sources[:],samples[:]
+        set.match.clips=sources[:]
         span_count,_:=api.params_array_count(call,"spans")
         set.match.spans=p.spans[:min(span_count,anim.MATCH_SPANS)]
         if !anim.match_spans_check(set.match.spans) {authoring_failure(call,"spans","Invalid_Span","spans each named, of a kind, and one rule per name","an invalid span","A span rule is invalid",fix="Name each span, give it the kind Exclude, Block or Keep, and give a name one rule");return}
@@ -511,23 +396,10 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     modes:=anim.locomotion_modes(s.info)
     matched:=make([dynamic]Setup_Match_Clip_Result,call.allocator)
     for clip in clips.locomotion {
-        if setup_blended(p,blend_count,blend_members,clip.name) {continue}
         mode,_:=anim.locomotion_mode_name(modes,clip.mode)
         append(&matched,Setup_Match_Clip_Result{clip=strings.clone(clip.name,call.allocator),mode=mode,entry=anim.clip_class_entry(clip.class,clip.loop),loop=clip.loop,speed=clip.speed,told=clip.told,rates=clip.rates[0]>0?{clip.rates[0],clip.rates[1]}:{}})
     }
     r.clips.locomotion=matched[:]
-    r.clips.blends=make([]Setup_Blend_Result,blend_count,call.allocator)
-    for &blend,b in p.blends[:blend_count] {
-        shown:=&r.clips.blends[b]
-        shown.clips=make([]string,blend_members[b],call.allocator)
-        for k in 0..<blend_members[b] {
-            name:=strings.clone(base.text_get(blend.clips[k][:]),call.allocator)
-            shown.clips[k]=name
-            for clip in clips.locomotion {if clip.name==name {shown.mode,_=anim.locomotion_mode_name(modes,clip.mode)}}
-        }
-        shown.samples=u32(blend_samples[b])
-        if blend.min_rate>0 {shown.rates={blend.min_rate,blend.max_rate}}
-    }
     if .Gestures in want {
         r.clips.gestures=make([]string,len(clips.gestures),call.allocator)
         for name,i in clips.gestures {r.clips.gestures[i]=strings.clone(name,call.allocator)}

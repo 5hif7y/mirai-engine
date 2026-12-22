@@ -91,7 +91,6 @@ character_tables :: proc(doc:^asset.Document,types:^asset.Types,set:Character_Se
     asset.document_put_row(doc,types,"info",&info) or_return
     asset.document_put_row(doc,types,"match",&locomotion) or_return
     asset.document_put(doc,types,"clips",set.match.clips) or_return
-    asset.document_put(doc,types,"samples",set.match.samples) or_return
     asset.document_put(doc,types,"spans",set.match.spans) or_return
     asset.document_put(doc,types,"libraries",set.match.libraries) or_return
     if len(set.chooser)>0 {asset.document_put(doc,types,"chooser",set.chooser) or_return}
@@ -215,7 +214,6 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
     set.info=(asset.asset_row(file,types,"info",Character_Info) or_return)^
     set.match.info=(asset.asset_row(file,types,"match",Match_Info) or_return)^
     set.match.clips=asset.asset_rows(file,types,"clips","",Match_Source) or_return
-    set.match.samples=asset.asset_rows(file,types,"samples","",Match_Sample) or_return
     set.match.spans=asset.asset_rows(file,types,"spans","",Match_Span) or_return
     set.match.libraries=asset.asset_rows(file,types,"libraries","",Match_Library) or_return
     if _,found:=asset.asset_table(file,"chooser");found {

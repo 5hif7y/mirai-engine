@@ -11,12 +11,13 @@ import lib "mirai:std/anim"
 import mm "mirai:std/math"
 
 // The program of an Animation whose asset is a .character with locomotion: the clips the search
-// picked, played together in phase when they are a blended sample, entered through an inertial
+// picked or a chooser row names, or those of a space together in one phase, entered through an inertial
 // transition. The layers of the set go over the pose it gives.
-PROGRAM_LEAVES :: MATCH_BLEND
+PROGRAM_LEAVES :: SPACE_LEAVES
 PROGRAM_PLAYERS :: PROGRAM_LEAVES*2
-Program_Leaf :: struct {clip:u64,key:u32,weight,speed:f32,loop,sync:bool,player:u8,start:f32}
-Program_Output :: struct {leaves:[PROGRAM_LEAVES]Program_Leaf,count:u8,normalized,mirror:bool}
+Program_Leaf :: struct {clip:u64,key:u32,weight,speed:f32,loop:bool,player:u8,start:f32}
+// space: its leaves are at the same share of their clips, over the mean of their durations by weight.
+Program_Output :: struct {leaves:[PROGRAM_LEAVES]Program_Leaf,count:u8,space,mirror:bool}
 Program_Player :: struct {key:u32,player:lib.Player,seen:u64,from,to:f32,active_last:bool}
 // Pending: a source still loads (host.content_animation_pending); nothing plays until it is ready.
 // Retarget: a source cannot be retargeted onto the rig (Source_Plan.fault says why).
@@ -171,14 +172,14 @@ space_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     info,ready:=content.set.spaces[at],&content.spaces[at]
     space_follow(&m.place,state.stack.parameters[:] if state.stack!=nil else nil,info,ready,dt,entered)
     weights:=space_sample(info,ready,m.place) or_return
-    output^={normalized=true}
+    output^={space=true}
     most:f32
     for weight,k in weights.weights[:weights.count] {
         if weight<=0 {continue}
         index:=int(weights.samples[k])
         sample:=content.set.space_samples[ready.first+index]
         clip:=source_clip_name(id,source_effective(sample.animation,source,{}),ready.names[index])
-        output.leaves[output.count]={clip=clip,key=u32(index)+1,weight=weight,speed=sample.speed*row.speed,loop=true,sync=true}
+        output.leaves[output.count]={clip=clip,key=u32(index)+1,weight=weight,speed=sample.speed*row.speed,loop=true}
         output.count+=1
         if weight>most {most,m.clip=weight,clip}
     }
@@ -228,6 +229,15 @@ space_phase_apart :: proc(library:^host.Content_Animation,a,b:lib.Clip) -> (apar
     }
     return
 }
+// Where a clip of a space is in the cycle: its share of it, whatever its markers. None for a clip
+// that plays alone.
+@(private)
+space_phase :: proc "contextless" (content:^host.Content_Animation,output:^Program_Output,player:lib.Player) -> (phase:lib.Sync_Phase,ok:bool) {
+    if !output.space {return}
+    phase=lib.sync_phase(&content.lib,player) or_return
+    phase.markers=false
+    return phase,true
+}
 @(private)
 program_player_find :: proc(runtime:^Program_Playing,key:u32) -> int {
     for player,i in runtime.players[:runtime.player_count] {if player.seen!=0 && player.key==key {return i}}
@@ -272,8 +282,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
         if slot.seen!=0 && slot.key==runtime.leader && slot.key>>16==leaves[0].key>>16 {previous=slot.player;break}
     }
     if rising && previous.done {lib.player_restart(&content.lib,&previous)}
-    phase,valid:=lib.sync_phase(&content.lib,previous)
-    if previous.done || output.normalized {phase.markers=false}
+    phase,valid:=space_phase(content,output,previous)
 
     runtime.frame+=1
     runtime.root=root
@@ -295,7 +304,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
         if slot.seen==0 || slot.key!=leaf.key || slot.player.clip!=handles[i] || !slot.active_last {
             player:=lib.player_make(handles[i],leaf.speed*animation.speed)
             lib.player_restart(&content.lib,&player)
-            if leaf.sync && valid {
+            if valid {
                 lib.player_synchronize(&content.lib,&player,phase)
                 player.done=previous.done && !leaf.loop
             } else if leaf.start>0 {player.time=leaf.start}
@@ -306,7 +315,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
         if sought>=0 {slot.player.time=sought;slot.player.done,slot.player.fresh=false,false}
         slot.seen=runtime.frame
         leaf.player=u8(at)
-        if output.normalized {
+        if output.space {
             duration+=lib.clip_duration(&content.lib,handles[i])*leaf.weight/max(abs(leaf.speed),1e-6)
             total+=leaf.weight
         }
@@ -314,20 +323,19 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
     if total>0 {duration/=total}
     lead:=&runtime.players[leaves[leader].player]
     scale:=f32(1)
-    if leaves[leader].sync && duration>0 {
+    if duration>0 {
         scale=lib.clip_duration(&content.lib,lead.player.clip)/(duration*max(abs(leaves[leader].speed),1e-6))
     }
     state.motion=ROOT_DELTA_DEFAULT
     state.root_enabled=has_root
     root_bone:=bone_target(state,root.bone) if has_root else 0
-    phase,valid=lib.sync_phase(&content.lib,lead.player)
-    if lead.player.done || output.normalized {phase.markers=false}
+    phase,valid=space_phase(content,output,lead.player)
     for step in 0..<len(leaves) {
         i:=leader if step==0 else step-1 if step<=leader else step
         leaf:=leaves[i]
         slot:=&runtime.players[leaf.player]
         player:=&slot.player
-        follows:=i!=leader && leaf.sync && valid
+        follows:=i!=leader && valid
         if follows {lib.player_synchronize(&content.lib,player,phase)}
         from:=player.time
         to:=from
@@ -335,8 +343,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
         batch:[EVENT_BATCH]lib.Event
         written,dropped:int
         if follows {
-            next,found:=lib.sync_phase(&content.lib,lead.player)
-            if lead.player.done || output.normalized {next.markers=false}
+            next,found:=space_phase(content,output,lead.player)
             if found {lib.player_synchronize(&content.lib,player,next)}
             to=player.time
             lead_duration:=lib.clip_duration(&content.lib,lead.player.clip)
@@ -345,8 +352,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
             }
             player.done=lead.player.done
         } else if animation.playing {
-            advance:=dt
-            if leaf.sync {advance=dt*(scale if i==leader else 1)}
+            advance:=dt*(scale if i==leader else 1)
             to=from+advance*player.speed
             if !finite(to) {runtime.error=.Invalid_Parameter;return false}
             written,dropped=lib.player_advance(&content.lib,player,advance,batch[:])
@@ -369,7 +375,6 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
     state.clip=int(current.clip-1)%content.clip_count
     state.fader.current=current
     runtime.current_phase,_=lib.sync_phase(&content.lib,current)
-    if output.normalized {runtime.current_phase.markers=false}
     if output.mirror {state.motion=root_delta_mirror(state.mirror_plane,state.motion)}
     state.was_playing=animation.playing
     return true

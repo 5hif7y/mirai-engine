@@ -111,10 +111,7 @@ Asset_Match_Clip :: struct {
     clip:[64]u8 `mirai:"text"`,animation:base.Asset_Id `mirai:"optional,label=Empty is that of the .character"`,modes:[][32]u8 `mirai:"text"`,loop,entry:bool,
     speed:f32 `mirai:"optional,unit=m/s,label=The speed it travels at, set by hand; omitted is measured"`,
     bias:f32 `mirai:"optional,label=What its rows cost more in a search: negative favors it"`,
-    blend:[][64]u8 `mirai:"text,optional,label=The clips it blends with in phase, at the weights of each sample"`,
-    samples:[]Asset_Match_Sample `mirai:"optional,label=A blend: its points the search picks"`,
 }
-Asset_Match_Sample :: struct {weights:[anim.MATCH_BLEND]f32 `mirai:"label=Of clip, then of each of blend"`,speed:f32 `mirai:"optional,unit=m/s,label=Set by hand; omitted is measured from the blended feet"`}
 Asset_Match_Database :: struct {rows:u32,lanes:u32 `mirai:"optional,label=f32x4 a row: 8, or 12 with extra points"`,bytes:u64 `mirai:"optional"`,error:lib.Match_Build_Error `mirai:"label=Memory_Limit: it keeps more than memory; Invalid: a bone or clip is missing on the skeleton"`,turned:[][aa.ANIMATION_NAME_CAPACITY]u8 `mirai:"text,optional,label=Looping clips that travel with the body turned away from -Z, where the rig rests facing, in every frame, and no clip of the set turned the other way: turn them with the Face_Rest verb of animation.clip.edit"`,turned_more:bool `mirai:"optional,label=More clips are turned than turned lists"`}
 Asset_Clip_Track :: struct {target:[aa.NODE_PATH_CAPACITY]u8 `mirai:"text"`,property:lib.Property,slot:u8,keys_total:u32}
 // What a part the entity lacks holds instead of its fields.
@@ -139,21 +136,18 @@ Instance_Match :: struct {
     using missing:Instance_Missing `mirai:"inline"`,
     using playing:Preview_Match_Result `mirai:"inline"`,
     chooser_trace:[]anim.Chooser_Result `mirai:"optional,label=First failed condition or selection outcome by row"`,
-    ranges:[]Instance_Match_Range `mirai:"optional,label=Each clip or blended sample of the database, by its index"`,
+    ranges:[]Instance_Match_Range `mirai:"optional,label=Each clip of the database, by its index"`,
     search:Instance_Match_Search `mirai:"optional,label=Its last search"`,
 }
-// clips: of a blended sample, each clip with its share; travel: where it goes in the space of the
-// rig (-Z forward).
+// travel: where it goes in the space of the rig (-Z forward).
 Instance_Match_Range :: struct {
     clip:[64]u8 `mirai:"text"`,
-    clips:[]Instance_Match_Member `mirai:"optional"`,
     modes:[][32]u8 `mirai:"text"`,
     loop,entry:bool,
     speed:f32 `mirai:"unit=m/s"`,
     travel:mm.Vec3 `mirai:"unit=m/s"`,
     duration:f32 `mirai:"unit=s"`,
 }
-Instance_Match_Member :: struct {clip:[64]u8 `mirai:"text"`,weight:f32}
 Instance_Match_Search :: struct {
     search:u32 `mirai:"label=Which of searches it was"`,
     mode:[32]u8 `mirai:"text"`,
@@ -402,7 +396,7 @@ match_candidates :: proc(call:^api.Call,m:^Match_Open,limit:int) -> []Instance_M
         index:=lib.match_range_of(m.db,int(candidate.row));if index<0 {continue}
         range:=m.db.ranges[index];c:=candidate.costs
         append(&candidates,Instance_Match_Candidate{
-            range=u32(index),clip=anim.source_clip_label(m.library,range.clips[0]),time=f32(int(candidate.row)-int(range.first))/range.rate,rate=candidate.rate,cost=candidate.cost,reason=candidate.reason,
+            range=u32(index),clip=anim.source_clip_label(m.library,range.clip),time=f32(int(candidate.row)-int(range.first))/range.rate,rate=candidate.rate,cost=candidate.cost,reason=candidate.reason,
             costs={c[.Foot_Position],c[.Foot_Velocity],c[.Hip_Velocity],c[.Body_Velocity],c[.Trajectory_Position],c[.Trajectory_Direction],candidate.extra,candidate.bias},
         })
     }
@@ -439,11 +433,7 @@ instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,ent
     r.ranges=make([]Instance_Match_Range,len(db.ranges),call.allocator)
     for &row,i in r.ranges {
         range:=&db.ranges[i]
-        row={clip=anim.source_clip_label(library,range.clips[0]),modes=match_modes(call,modes,range.modes),loop=range.loop,entry=range.entry,speed=range.speed,travel=range.travel,duration=f32(max(range.count-1,0))/range.rate}
-        if range.weights=={0=1} {continue}
-        members:=make([dynamic]Instance_Match_Member,call.allocator)
-        for clip,k in range.clips {if range.weights[k]>0 {append(&members,Instance_Match_Member{clip=anim.source_clip_label(library,clip),weight=range.weights[k]})}}
-        row.clips=members[:]
+        row={clip=anim.source_clip_label(library,range.clip),modes=match_modes(call,modes,range.modes),loop=range.loop,entry=range.entry,speed=range.speed,travel=range.travel,duration=f32(max(range.count-1,0))/range.rate}
     }
     searched:=&m.searched
     if searched.search==0 {return}

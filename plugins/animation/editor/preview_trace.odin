@@ -198,7 +198,7 @@ preview_trace_frame :: proc(call:^api.Call,trace:^Preview_Trace,world:core.World
         for leaf in output.leaves[:output.count] {
             total+=1;if len(leaves)>=PREVIEW_TRACE_ROWS {continue};player:lib.Player
             for slot in runtime.players[:runtime.player_count] {if slot.key==leaf.key {player=slot.player;break}}
-            append(&leaves,preview_leaf(sources,state,content,player,.Program,leaf.key,0,0,false,leaf.weight*description.weight,.Weighted if output.normalized else .Markers if leaf.sync else .Independent))
+            append(&leaves,preview_leaf(sources,state,content,player,.Program,leaf.key,0,0,false,leaf.weight*description.weight,.Weighted if output.space else .Independent))
         }
     } else if state.clip>=0 {total+=1;append(&leaves,preview_leaf(sources,state,content,state.fader.current,.Base,0,0,0,false,lib.fader_current_weight(state.fader)*description.weight,.Independent))
         for outgoing in state.fader.outgoing[:state.fader.outgoing_count] {total+=1;if len(leaves)>=PREVIEW_TRACE_ROWS {continue};append(&leaves,preview_leaf(sources,state,content,outgoing.player,.Base,0,0,0,true,lib.fade_out_weight(outgoing)*description.weight,.Independent))}

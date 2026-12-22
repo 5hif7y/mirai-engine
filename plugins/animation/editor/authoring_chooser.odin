@@ -140,9 +140,8 @@ authoring_chooser_set :: proc(s:^editor.Session,call:^api.Call) {
                 return
             }
             for &clip in set.match.clips {
-                names,count:=anim.match_source_clips(&clip)
                 library:=anim.source_effective(clip.animation,set.info.animation,source)
-                for name in names[:count] {if !chooser_clip(s,call,path,library,name) {return}}
+                if !chooser_clip(s,call,path,library,base.text_get(clip.clip[:])) {return}
             }
         }
     }

@@ -30,7 +30,7 @@ $P scene.open '{"path":"player/Player.prefab"}'
 $P scene.write '{"root":"Player","entities":[{
   "components":{
     "Walk":{"turn_speed":12,"max_speed":7,"air_control":0.55,"coyote_time":0.13,
-            "jump_height":1.9,"jump_rise":0.11,"jump_cut":0.42}},
+            "jump_height":1.9,"jump_cut":0.42}},
   "children":[
     {"name":"Player view","components":{
       "Camera":{"fov":1.2217,"near":0.05,"active":true},"Audio_Listener":{},

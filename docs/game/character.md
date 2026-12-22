@@ -53,10 +53,8 @@ flying or swimming asks `locomotion.set_mode`. Start from `locomotion.WALK_DEFAU
 `max_speed`, `jump_height` and the rest (`component.list` on `Walk`: sprint, air control, coyote
 time, crouch, a `jump_buffer` for a press just before landing). **`jump_height`** is the highest a
 jump goes, held to its apex, from walking, from a slide or out of the water, and the height
-navigation lets agents jump. With **`jump_rise`** a jump starts slower and keeps that speed while
-held for up to `jump_rise` seconds, so a tap goes lower than a held jump. **`jump_cut`** is the
-share of its upward speed a jump keeps when the button is let go while rising: `0.4` lets a tap
-make a short hop, `1` or `0` keeps all of it. Locomotion steers from the seat's actions. For a jump
+navigation lets agents jump. **`jump_cut`** is the share of its upward speed a jump keeps when the
+button is let go while rising: `0.4` lets a tap make a short hop, `1` or `0` keeps all of it. Locomotion steers from the seat's actions. For a jump
 pad use `locomotion.launch(requests,e,v)` with `requests:^locomotion.Locomotion_Requests`. Add
 `.Override` as the fourth argument to replace the velocity. Flying and swimming are components too
 (`locomotion.Fly`, `locomotion.Swim`), and so are a slide and a climb onto ledges

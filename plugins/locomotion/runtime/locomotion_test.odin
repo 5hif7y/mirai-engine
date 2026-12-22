@@ -276,7 +276,7 @@ coyote_time_allows_a_jump_just_after_walking_off_a_ledge :: proc(t:^testing.T) {
 }
 
 // A jump pressed in the air within jump_buffer of the landing starts on it, once: held it rises as a
-// jump held from the ground, let go before landing as a tap from it (jump_rise and jump_cut), and a
+// jump held from the ground, let go before landing as a tap from it (jump_cut), and a
 // snapshot of the fall lands in the same jump. Earlier, or without a jump_buffer, it is lost.
 @(test)
 a_jump_pressed_just_before_landing_starts_on_landing :: proc(t:^testing.T) {
@@ -296,7 +296,7 @@ a_jump_pressed_just_before_landing_starts_on_landing :: proc(t:^testing.T) {
         if !loco_test_init(t,f,{0,1,0}) {return false}
         loco_test_tick(f,{})
         walk:=core.edit(&f.walks,f.e)
-        walk.jump_height,walk.jump_rise,walk.jump_cut,walk.jump_buffer=1.5,0.15,0.5,window
+        walk.jump_height,walk.jump_cut,walk.jump_buffer=1.5,0.5,window
         return true
     }
     // The tick of the fall it lands on, and the apex of a jump held and of a tap from the ground.

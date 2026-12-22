@@ -247,7 +247,7 @@ shaders.
 ```
 
 - **Checks.** `mirai check --all` covers every Odin source not ignored, new ones included, outside
-  `third_party/`, then the demo and each template as a project, with its content tool.
+  `third_party/`, then, with the dev engine built, the demo and each template as a project.
 - **Selection.** Put test names or files after their package. `std/...` takes subpackages and
   `--list` previews. An unknown filter exits 2 before compiling. `--no-gpu` skips the files that
   create a device, `--failed` repeats failures and `--timeout` changes when a test counts as hung.

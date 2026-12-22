@@ -7,6 +7,7 @@ import "core:strings"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:std/subprocess"
 
@@ -52,6 +53,11 @@ cmd_check :: proc(root:string,args:[]string) -> int {
     if len(args)==1 && os.is_file(join(args[0],project.PROJECT_FILE)) {return check_project(root,project.path_absolute(args[0],context.temp_allocator))}
     result:=check_packages(root,args)
     if len(args)==1 && args[0]=="--all" {
+        // A project compiles against the declarations of a built engine, which a check does not build.
+        if !base.is_folder(build.engine_paths(root,.Dev,context.temp_allocator).decl) {
+            fmt.eprintln("mirai check: the demo and the templates are left out: mirai build engine first")
+            return result
+        }
         for folder in checkout_projects(root) {
             if code:=check_project(root,folder);code!=0 {
                 fmt.eprintfln("mirai check: the project %s does not compile",folder)

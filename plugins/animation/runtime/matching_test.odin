@@ -1925,7 +1925,7 @@ chooser_space_plays_the_clips_of_two_levels_in_phase_wherever_its_axes_go :: pro
         set(&f.requests,f.rig,"speed",.5+.5*mm.sin_det(f32(i)/8));set(&f.requests,f.rig,"air",f32(i)/120)
         if !testing.expect(t,match_step(&f,1.0/60,GROUND)) {return}
         out:=&run.output
-        total,cycle:f32
+        total,cycle,far,travel:f32
         lead:=run.players[out.leaves[0].player].player
         share:=lead.time/lib.clip_duration(&f.content.lib,lead.clip)
         for leaf in out.leaves[:out.count] {
@@ -1934,11 +1934,15 @@ chooser_space_plays_the_clips_of_two_levels_in_phase_wherever_its_axes_go :: pro
             away:=abs(player.time/duration-share)
             testing.expect(t,min(away,1-away)<1e-3,"one phase")
             total+=leaf.weight;cycle+=leaf.weight*duration/leaf.speed
+            far+=leaf.weight*leaf.travel*duration/leaf.speed;travel+=leaf.weight*leaf.travel
         }
         testing.expect(t,abs(total-1)<1e-4)
+        if travel>0 {cycle=far/travel}
+        playing,_:=animation_match(core.ref(&f.playback),f.rig)
+        testing.expect(t,abs(travel-run.match.place.x)<1e-4 && abs(playing.speed-travel)<1e-4 && (travel<1e-3 || playing.travel==mm.FORWARD),"it travels at the speed asked")
         if i>0 {
             moved=share-phase;if moved<0 {moved+=1}
-            testing.expect(t,abs(moved-1/(60*cycle))<1e-3,"the cycle lasts the mean of its clips by weight")
+            testing.expect(t,abs(moved-1/(60*cycle))<1e-3,"the cycle lasts the mean of its clips by how far each travels")
         }
         phase=share
     }

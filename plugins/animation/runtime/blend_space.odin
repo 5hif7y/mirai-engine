@@ -10,7 +10,7 @@ import mm "mirai:std/math"
 // smooth: seconds its place takes to follow the parameter, so that one that jumps does not jump the pose.
 Blend_Axis :: struct {name:[32]u8 `mirai:"text"`,min,max:f32,smooth:f32 `mirai:"optional,min=0,unit=s"`}
 // levels, when it has a name, is the third axis: the samples of one level make a space of x and y,
-// and a place between two levels blends both (the speeds of a set of directions).
+// and a place between two levels blends both (the speeds of a set of directions). In the base, an axis called speed is the m/s each clip travels at.
 Blend_Info :: struct {name:[32]u8 `mirai:"text"`,dimension:lib.Blend_Dimension,x,y:Blend_Axis,levels:Blend_Axis `mirai:"optional"`}
 SPACE_LEVELS :: 8
 // A sample of the space of index space, in the order of their levels; animation: of its clip, empty
@@ -59,6 +59,11 @@ Space_Weights :: struct {count:u8,samples:[SPACE_LEAVES]u16,weights:[SPACE_LEAVE
 // The axes of a space, those without use without name.
 space_axes :: proc "contextless" (info:Blend_Info) -> [3]Blend_Axis {
     return {info.x,info.y if info.dimension==.Two else {},info.levels}
+}
+@(private)
+space_axis :: proc "contextless" (ready:^Space_Ready,measure:Motion_Measure) -> int {
+    for name,i in ready.axis_names {if name.measure==measure {return i}}
+    return -1
 }
 // Moves place, in the axes of a space, to where its parameters put it, each axis over its smooth.
 // enter: at once.

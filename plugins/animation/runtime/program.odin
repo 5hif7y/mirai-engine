@@ -15,8 +15,10 @@ import mm "mirai:std/math"
 // transition. The layers of the set go over the pose it gives.
 PROGRAM_LEAVES :: SPACE_LEAVES
 PROGRAM_PLAYERS :: PROGRAM_LEAVES*2
-Program_Leaf :: struct {clip:u64,key:u32,weight,speed:f32,loop:bool,player:u8,start:f32}
-// space: its leaves are at the same share of their clips, over the mean of their durations by weight.
+// travel: m/s its space places it at, 0 for one that stands or is placed by no speed.
+Program_Leaf :: struct {clip:u64,key:u32,weight,speed,travel:f32,loop:bool,player:u8,start:f32}
+// space: its leaves are at the same share of their clips, over the mean of their durations by how far
+// each travels, so that the pose travels at the speed its space is asked; by weight when none does.
 Program_Output :: struct {leaves:[PROGRAM_LEAVES]Program_Leaf,count:u8,space,mirror:bool}
 Program_Player :: struct {key:u32,player:lib.Player,seen:u64,from,to:f32,active_last:bool}
 // Pending: a source still loads (host.content_animation_pending); nothing plays until it is ready.
@@ -157,8 +159,9 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     runtime.ready=ok
     return
 }
-// The clips of the space a chooser row plays at the place its axes are at, in one phase over the
-// mean of their durations by weight.
+// The clips of the space a chooser row plays at the place its axes are at, in one phase. An axis of the
+// speed measure says how fast its clips travel, and one of the angle where to (ahead without one),
+// which the warping of the stride corrects from, as with a clip of matching.
 @(private)
 space_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Content,id,source:base.Asset_Id,row:Chooser_Row,dt:f32,entered:bool) -> bool {
     m:=&state.program.match
@@ -168,16 +171,26 @@ space_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     space_follow(&m.place,state.stack.parameters[:] if state.stack!=nil else nil,m.chooser_query.measures,info,ready,dt,entered)
     weights:=space_sample(info,ready,m.place) or_return
     output^={space=true}
+    speed_axis,angle_axis:=space_axis(ready,.Speed),space_axis(ready,.Angle)
     most:f32
+    going:mm.Vec3
     for weight,k in weights.weights[:weights.count] {
         if weight<=0 {continue}
         index:=int(weights.samples[k])
         sample:=content.set.space_samples[ready.first+index]
         clip:=source_clip_name(id,source_effective(sample.animation,source,{}),ready.names[index])
         output.leaves[output.count]={clip=clip,key=u32(index)+1,weight=weight,speed=sample.speed*row.speed,loop=true}
+        placed:=[3]f32{sample.position.x,sample.position.y,sample.level}
+        if speed_axis>=0 {
+            leaf:=&output.leaves[output.count]
+            leaf.travel=max(placed[speed_axis],0)
+            yaw:=placed[angle_axis] if angle_axis>=0 else 0
+            going+=mm.Vec3{-mm.sin_det(yaw),0,-mm.cos_det(yaw)}*(leaf.travel*weight)
+        }
         output.count+=1
         if weight>most {most,m.clip=weight,clip}
     }
+    m.speed,m.travel=linalg.length(going),linalg.normalize0(going)
     return output.count>0
 }
 // Shares of a cycle a marker of two clips of a space may be apart: past it, one steps with the left
@@ -291,7 +304,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
             }
         }
     }
-    duration,total:f32
+    duration,total,far,travelled:f32
     for &leaf,i in leaves {
         at:=program_player_find(runtime,leaf.key)
         if at<0 {runtime.error=.Capacity;return false}
@@ -311,11 +324,14 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
         slot.seen=runtime.frame
         leaf.player=u8(at)
         if output.space {
-            duration+=lib.clip_duration(&content.lib,handles[i])*leaf.weight/max(abs(leaf.speed),1e-6)
+            cycle:=lib.clip_duration(&content.lib,handles[i])/max(abs(leaf.speed),1e-6)
+            duration+=cycle*leaf.weight
             total+=leaf.weight
+            far+=cycle*leaf.weight*leaf.travel
+            travelled+=leaf.weight*leaf.travel
         }
     }
-    if total>0 {duration/=total}
+    if travelled>0 {duration=far/travelled} else if total>0 {duration/=total}
     lead:=&runtime.players[leaves[leader].player]
     scale:=f32(1)
     if duration>0 {

@@ -12,9 +12,11 @@
 [[vk::binding(VIS_CLUSTERS_SLOT, 0)]] StructuredBuffer<Visible_Cluster> vis_clusters : register(MIRAI_REGISTER(t, VIS_CLUSTERS_SLOT), space0);
 #endif
 
-uint vis_geometry_id(int2 p) {
+// The clusters bound are those of the camera of the view: a pixel of a nested
+// one, by its depth, names a triangle of another list.
+uint vis_geometry_id(int2 p, float depth) {
 #ifdef VIS_ID_SLOT
-    if (VIS_IDS_VALID) return vis_ids.Load(int3(p, 0));
+    if (VIS_IDS_VALID && !depth_nested(depth)) return vis_ids.Load(int3(p, 0));
 #endif
     return 0u;
 }
@@ -26,8 +28,8 @@ uint vis_geometry_row(uint id) {
     return INVALID;
 }
 
-uint vis_geometry_material(int2 p) {
-    return vis_geometry_row(vis_geometry_id(p));
+uint vis_geometry_material(int2 p, float depth) {
+    return vis_geometry_row(vis_geometry_id(p, depth));
 }
 
 // Both the eye origin and ray vary linearly with screen coordinates. Keep the
@@ -74,7 +76,7 @@ float3 vis_geometry_axis(int2 p, float depth, float3 position, uint id, int2 axi
     float meters = depth_distance(depth);
     float right = all(b == p) || depth_empty(db) || !depth_same_side(db, depth)
         ? FLT_MAX : abs(depth_distance(db) - meters);
-    if (id != 0u && right > 0.0 && right < FLT_MAX && vis_geometry_id(b) == id) right = 0.0;
+    if (id != 0u && right > 0.0 && right < FLT_MAX && vis_geometry_id(b, db) == id) right = 0.0;
     int2 tap = b;
     float d = db;
     bool before = false;
@@ -84,7 +86,7 @@ float3 vis_geometry_axis(int2 p, float depth, float3 position, uint id, int2 axi
         float da = opaque_depth_at(g_depth, a);
         float left = all(a == p) || depth_empty(da) || !depth_same_side(da, depth)
             ? FLT_MAX : abs(depth_distance(da) - meters);
-        if (id != 0u && left > 0.0 && left < FLT_MAX && vis_geometry_id(a) == id) left = 0.0;
+        if (id != 0u && left > 0.0 && left < FLT_MAX && vis_geometry_id(a, da) == id) left = 0.0;
         float width = frame.footprint.x + frame.footprint.y * meters;
         if (min(left, right) > 8.0 * width) {
             // A silhouette narrower than a pixel has no reliable slope on this axis.
@@ -111,7 +113,7 @@ float3 vis_geometry_plane(int2 p, float depth, Pixel pixel, uint id) {
 }
 
 float3 vis_geometry_normal(int2 p, float depth, Pixel pixel, out uint material) {
-    uint id = vis_geometry_id(p);
+    uint id = vis_geometry_id(p, depth);
     material = vis_geometry_row(id);
     return vis_geometry_plane(p, depth, pixel, id);
 }

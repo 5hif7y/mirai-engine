@@ -224,7 +224,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     Pixel pixel = pixel_at(source, uv, depth);
     // Weigh visibility by incident irradiance. The full-resolution receiver
     // evaluates the BRDF once with its actual layers, textures and normal.
-    uint id = vis_geometry_id(source), row_id = vis_geometry_row(id);
+    uint id = vis_geometry_id(source, depth), row_id = vis_geometry_row(id);
     float3 plane = vis_geometry_plane(source, depth, pixel, id);
     float3 swayed = pixel_rest(source, depth);
     float3 rest = pixel.position - swayed;

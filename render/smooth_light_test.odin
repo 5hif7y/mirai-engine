@@ -177,6 +177,66 @@ a_direction_turns_with_the_normal_it_leans_from :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
 }
 
+// An opening on screen changes nothing of what the camera itself sees: its
+// points keep the triangles, and so the smooth normals and the roughness, of
+// its own list (vis_geometry_id).
+@(test)
+a_nested_view_on_screen_leaves_the_light_of_the_view_as_it_is :: proc(t: ^testing.T) {
+	WIDTH, HEIGHT :: 256, 192
+	settings := DEFAULT_SETTINGS
+	settings.taa, settings.detail_rays, settings.direct_samples = false, false, 7
+	settings.probe_grid, settings.probe_cascades = 12, 2
+	f: Fixture
+	if !fixture_init(t, &f, WIDTH, HEIGHT, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	mesh, _, ok := tube(t, r)
+	if !ok {return}
+	metal := DEFAULT_MATERIAL
+	metal.base_color, metal.metallic, metal.roughness = {0.8, 0.8, 0.8}, 1, 0.15
+	if !testing.expect(t, materials_set(r, {metal}), r.error) {return}
+	arm, wall := Instance_Desc{object_id = 1, mesh = mesh, transform = 1, tint = {1, 1, 1}}, Instance_Desc{object_id = 2, mesh = mesh, transform = 1, tint = {1, 1, 1}}
+	wall.transform[0, 0], wall.transform[1, 1], wall.transform[2, 2] = 3, 0.1, 3
+	wall.transform[1, 3], wall.transform[2, 3] = -2, 1
+	lamps := []Light_Desc{
+		{position = {0, 3, 1}, color = {1, 1, 1}, intensity = 40, range = 20, radius = 0.05},
+		{position = {0, -3, 2}, color = {1, 1, 1}, intensity = 40, range = 20, radius = 0.05},
+	}
+	camera := Camera{position = {0, 0, 1.6}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for mode in ([]Debug_View{.Lighting, .Direct}) {
+		if !testing.expect(t, scene_given(r, {arm, wall}, lamps, {}, {sky = {1, 1, 1}}), r.error) {return}
+		// The probes settle first and hold still in the two views compared.
+		for _ in 0 ..< 30 {if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}}
+		images: [2][][4]f16
+		shift := 0
+		for &pixels, opened in images {
+			for _ in 0 ..< 3 {
+				if opened == 1 && !testing.expect(t, nested_right_half(r, &shift), r.error) {return}
+				if !testing.expect(t, renderer_frame(r, {camera = camera, offscreen = true, inspection = {mode = mode}}), r.error) {return}
+			}
+			pixels = make([][4]f16, WIDTH * HEIGHT, context.temp_allocator)
+			if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(pixels))) {return}
+		}
+		depth := make([]f32, WIDTH * HEIGHT, context.temp_allocator)
+		if !testing.expect(t, opaque_depth_read(f.device, &r.main.targets, depth)) {return}
+		seen, apart, nested := 0, 0, 0
+		for y in 0 ..< HEIGHT {for x in 0 ..< WIDTH {
+			i := y * WIDTH + x
+			if depth[i] < 0 {nested += 1}
+			// The points and the filter reach a few pixels over the border of the opening.
+			if depth[i] <= 0 || x >= WIDTH / 2 - 16 {continue}
+			seen += 1
+			for channel in 0 ..< 3 {
+				a, b := f32(images[0][i][channel]), f32(images[1][i][channel])
+				if abs(a - b) > 0.01 * max(a, b, 0.01) {apart += 1; break}
+			}
+		}}
+		testing.expectf(t, nested > 0 && seen > 1000, "%v: %d pixels of the opening, %d of the view", mode, nested, seen)
+		testing.expectf(t, apart == 0, "%v: %d of %d pixels of the view are lit otherwise with an opening on screen", mode, apart, seen)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // The light that reaches the points of a wall comes to its pixels the same
 // whatever its normal map and its vertices say, also along the wall: the filter
 // and the pixels take the points on its surface, whose plane is not that of its

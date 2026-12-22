@@ -34,7 +34,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         return;
     }
     Pixel pixel = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, depth);
-    uint id = vis_geometry_id(source), row_id = vis_geometry_row(id);
+    uint id = vis_geometry_id(source, depth), row_id = vis_geometry_row(id);
     float3 plane = vis_geometry_plane(source, depth, pixel, id);
     float3 swayed = pixel_rest(source, depth);
     float3 rest = pixel.position - swayed;

@@ -129,7 +129,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
     float3 position = hit.position, view = -hit.view;
     float3 rest = position - pixel_rest(p, depth);
-    uint id = vis_geometry_id(p);
+    uint id = vis_geometry_id(p, depth);
     float contact = 1.0;
     float3 plane, bent;
     if (MIRAI_GATHER_ONLY) {

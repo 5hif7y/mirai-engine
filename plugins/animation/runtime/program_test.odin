@@ -80,7 +80,7 @@ a_program_blends_its_clips_with_curves_and_root_motion_under_the_layers_without_
     testing.expect(t,abs(animation_curve(core.ref(&playback),state.entity,"pulse",default_value=5)-5.25)<1e-5)
     delta,present:=animation_root_delta(core.ref(&playback),state.entity)
     testing.expect(t,present && abs(delta.translation.x-.875)<1e-5)
-    testing.expect_value(t,len(events.items),2)
+    testing.expect(t,len(events.items)==1 && events.items[0].clip==base.name_hash("walk") && events.items[0].weight==.75,"the clip with the most weight emits, with its share")
     for event in events.items {testing.expect(t,event.entity==state.entity && event.kind==.Marker && event.name==base.name_hash("step") && event.action==0)}
     transforms:core.Table(core.Transform);defer core.table_destroy(&transforms)
     constraints:Modifier_Runtime;defer modifier_runtime_free(&constraints)
@@ -242,4 +242,22 @@ clips_of_a_space_share_a_phase_when_the_markers_they_name_are_at_the_same_point 
     for &marker in markers {marker.time+=long_run*.4;if marker.time>long_run {marker.time-=long_run}}
     apart:=space_phase_apart(&content,walk,run)
     testing.expectf(t,abs(apart-.4)<1e-3 && apart>SPACE_PHASE_APART,"%v",apart)
+}
+
+@(test)
+of_two_clips_that_cross_fade_only_the_one_coming_in_emits :: proc(t:^testing.T) {
+    content:host.Content_Animation;defer program_test_content_free(&content)
+    state:=program_test_content(t,&content);defer playing_free(&state)
+    playback:Playback;defer playback_free(&playback)
+    events:Animation_Events;defer delete(events.items)
+    walk,run:=lib.clip_find(&content.lib,base.name_hash("walk")),lib.clip_find(&content.lib,base.name_hash("run"))
+    fader:=lib.Fader{current=lib.player_make(walk)}
+    lib.fader_play(&fader,run,1,.2)
+    // At a tenth of its fade, the clip that comes in already tells what it crosses.
+    lib.fader_advance(&content.lib,&fader,.02,nil)
+    batch:=[2]lib.Event{{clip=walk,time=.25},{clip=run,time=.01}}
+    fader_emit(&playback,&events,state.entity,&content,batch[:],0,fader,1,0,ANIMATION_DEFAULT,nil,7)
+    if !testing.expect_value(t,len(events.items),1) {return}
+    event:=events.items[0]
+    testing.expectf(t,event.clip==base.name_hash("run") && event.serial==7 && event.weight>0 && event.weight<.5,"%v",event)
 }

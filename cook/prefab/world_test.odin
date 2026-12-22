@@ -6,8 +6,8 @@ import "mirai:core"
 import render "mirai:engine/render"
 import "mirai:std/base"
 
-Game_Animation :: struct {asset:base.Asset_Id,event_threshold:f32}
-GAME_ANIMATION_DEFAULT :: Game_Animation{event_threshold=.01}
+Game_Animation :: struct {asset:base.Asset_Id,fade:f32}
+GAME_ANIMATION_DEFAULT :: Game_Animation{fade=.2}
 Game_Animation_Target :: struct {path_id:u64}
 // A table alone, without the physics decorator, cannot author collision.
 Game_Collider :: struct {from_source:bool}

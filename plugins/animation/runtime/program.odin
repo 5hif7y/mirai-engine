@@ -353,7 +353,7 @@ program_players :: proc(state:^Playing,output:^Program_Output,content:^host.Cont
             written,dropped=lib.player_advance(&content.lib,player,advance,batch[:])
         }
         share:=leaf.weight*mm.saturate(animation.weight)
-        if animation.event_policy!=.Dominant || i==dominant {emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,share,leaf.key,0,animation)}
+        if i==dominant {emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,share,leaf.key,0,animation)}
         slot.from,slot.to=from,to
         if has_root && animation.playing && sought<0 && !was_done {
             moved,turned:=lib.clip_root_motion(&content.lib,player.clip,root_bone,from,to)

@@ -32,15 +32,12 @@ Animation :: struct {
     weight:f32 `mirai:"min=0,max=1"`,
     fade:f32 `mirai:"min=0,unit=s"`,
     root_motion:Root_Motion_Policy `mirai:"section=Motion"`,
-    event_policy:Event_Policy `mirai:"section=Events"`,
-    event_threshold:f32 `mirai:"min=0,max=1"`,
 }
 
 Root_Motion_Policy :: enum u8 {None,Extract,In_Place}
-Event_Policy :: enum u8 {Dominant,Weighted,Always}
 Curve_Blend :: enum u8 {Override,Additive,Ignore}
 
-ANIMATION_DEFAULT :: Animation{speed=1,weight=1,loop=true,playing=true,fade=0.2,event_policy=.Weighted,event_threshold=.01}
+ANIMATION_DEFAULT :: Animation{speed=1,weight=1,loop=true,playing=true,fade=0.2}
 
 // What a slot of the stack of an entity is asked to play in a tick: what its layer plays by
 // itself, or the clip of the action that plays in it.
@@ -141,7 +138,7 @@ Animation_Event :: struct {
     clip:u64,   // name hash in the original clip library
     time:f32,   // where it sits in the clip
     fraction:f32, // Marker: of the tick's advance where it was crossed
-    weight:f32,
+    weight:f32, // share of the pose its clip has: of the clips of a space only the one with the most emits, and of a cross-fade the one coming in
     source:u32,
     group:u16,
     animation:base.Asset_Id, // the .anim of the clip
@@ -451,7 +448,7 @@ animation_tick :: proc(
         if !animated {animation=ANIMATION_DEFAULT;animation.playing=false}
         if !time.playing {animation.playing=animation.playing && animation.preview}
         if !animation_valid(animation) {
-            core.report(problems,e,"animation.invalid","Animation of this entity has a value that is not finite, or an event_threshold outside 0 to 1, so it does not play; fix it")
+            core.report(problems,e,"animation.invalid","Animation of this entity has a value that is not finite, so it does not play; fix it")
             continue
         }
         state:=state_get(playback,e)
@@ -746,9 +743,7 @@ markers_lost :: proc(problems:^core.Problems,e:core.Entity,count:int,cause:strin
 
 @(private)
 animation_valid :: proc "contextless" (animation:Animation) -> bool {
-    if !finite(animation.speed) || !finite(animation.weight) || !finite(animation.fade) {return false}
-    if u8(animation.event_policy)>u8(Event_Policy.Always) || !finite(animation.event_threshold) || animation.event_threshold<0 || animation.event_threshold>1 {return false}
-    return true
+    return finite(animation.speed) && finite(animation.weight) && finite(animation.fade)
 }
 
 // The rigs of the world, found again when its meshes or skins change. A mesh
@@ -1401,7 +1396,7 @@ pose_write :: proc(playback:^Playback,state:^Playing,transforms:^core.Table(core
 
 // action: base.name_hash of the name of the action that plays the clip; 0: none.
 emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0,serial:u64=0) {
-    if weight<=0 || animation.event_policy==.Weighted && weight<animation.event_threshold {return}
+    if weight<=0 {return}
     for event in batch {
         if int(event.id)>=len(content.markers) {
             name:[base.ASSET_ID_TEXT]u8
@@ -1983,16 +1978,13 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
     pose.bound,pose.tick=state.bound,playback.frame
 }
 
+// Of two clips that cross-fade, the one coming in tells its markers, from its first instant, and the
+// one leaving tells none: a step they share sounds once.
 @(private)
 fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems,serial:u64) {
-    fader:=fader
-    leading:=fader.current.clip;best:=lib.fader_current_weight(fader)
-    for outgoing in fader.outgoing[:fader.outgoing_count] {if share:=lib.fade_out_weight(outgoing);share>best {leading,best=outgoing.player.clip,share}}
     for event in batch {
-        if animation.event_policy==.Dominant && event.clip!=leading {continue}
-        share:=lib.fader_current_weight(fader) if event.clip==fader.current.clip else f32(0)
-        for outgoing in fader.outgoing[:fader.outgoing_count] {if outgoing.player.clip==event.clip {share+=lib.fade_out_weight(outgoing)}}
-        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*share,u32(event.clip),group,animation,serial=serial if event.clip==fader.current.clip else 0)
+        if event.clip!=fader.current.clip {continue}
+        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*lib.fader_current_weight(fader),u32(event.clip),group,animation,serial=serial)
     }
     markers_lost(problems,entity,dropped,MARKERS_PAST_BATCH)
 }

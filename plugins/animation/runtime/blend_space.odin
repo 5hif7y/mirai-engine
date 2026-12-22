@@ -60,15 +60,19 @@ Space_Weights :: struct {count:u8,samples:[SPACE_LEAVES]u16,weights:[SPACE_LEAVE
 space_axes :: proc "contextless" (info:Blend_Info) -> [3]Blend_Axis {
     return {info.x,info.y if info.dimension==.Two else {},info.levels}
 }
-// Moves place, in the axes of a space, to where the parameters set gave put it, each axis over its
-// smooth; one nothing was set for is at 0. enter: at once.
-space_follow :: proc "contextless" (place:^mm.Vec3,params:[]Stack_Parameter,info:Blend_Info,ready:^Space_Ready,dt:f32,enter:bool) {
+// Moves place, in the axes of a space, to where its parameters put it, each axis over its smooth.
+// enter: at once.
+space_follow :: proc "contextless" (place:^mm.Vec3,params:[]Stack_Parameter,measures:[Motion_Measure]f32,info:Blend_Info,ready:^Space_Ready,dt:f32,enter:bool) {
     axes:=space_axes(info)
     for &axis,i in axes {
         if axis.name[0]==0 {place[i]=0;continue}
-        value,_:=stack_parameter(params,ready.axis_names[i])
-        value=clamp(value,axis.min,axis.max)
-        place[i]=value if enter || axis.smooth<=0 else mm.damp(place[i],value,1/axis.smooth,dt)
+        name:=ready.axis_names[i]
+        value:=clamp(parameter_value(params,name,measures),axis.min,axis.max)
+        if enter || axis.smooth<=0 {place[i]=value;continue}
+        // An angle goes the short way, through behind when that is it.
+        if name.measure==.Angle {value=place[i]+mm.angle_delta(place[i],value)}
+        place[i]=mm.damp(place[i],value,1/axis.smooth,dt)
+        if name.measure==.Angle {place[i]=clamp(mm.angle_wrap(place[i]),axis.min,axis.max)}
     }
 }
 // The weights of the samples of a ready space at place, in the axes of its space.

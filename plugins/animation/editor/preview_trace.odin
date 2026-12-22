@@ -31,6 +31,7 @@ Preview_Match_Result :: struct {
     space:[32]u8 `mirai:"text,optional,label=The space its chooser row plays; clip is the one with the most weight"`,
     place:mm.Vec3 `mirai:"optional,label=Where that space is sampled: x, y and level"`,
     clips:[]Match_Clip_Share `mirai:"optional,label=The clips that space mixes"`,
+    measures:Match_Measures `mirai:"optional,label=What chooser filters and space axes read of the body, unless animation.request sets a parameter of that name"`,
     searches,jumps:u32 `mirai:"optional"`,
     velocity:mm.Vec3 `mirai:"optional,unit=m/s,label=Of the body it follows, with that of the lag of its root; world axes"`,
     lag:mm.Vec3 `mirai:"optional,unit=m,label=Of the root of the pose from the body; world axes"`,
@@ -41,6 +42,7 @@ Preview_Match_Result :: struct {
     fade_remaining:f32 `mirai:"optional,unit=s,label=Of the inertial blend into its clip"`,
     root_delta:Preview_Root_Result `mirai:"optional,label=The root motion of its last tick"`,
 }
+Match_Measures :: struct {speed:f32 `mirai:"unit=m/s"`,angle:f32 `mirai:"angle"`,turn:f32 `mirai:"label=Radians per second, positive to the left"`,climb:f32 `mirai:"unit=m/s"`}
 Match_Clip_Share :: struct {clip:[64]u8 `mirai:"text"`,weight:f32}
 Match_Intent :: struct {
     mode:[32]u8 `mirai:"text"`,
@@ -148,6 +150,8 @@ preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity,allo
     if stack:=state.stack;stack!=nil {result.fade_remaining=max(0,stack.inertia.state.duration-stack.inertia.state.elapsed)}
     m.library,m.db=match_database(app,world,state)
     if m.library!=nil {result.clip=anim.source_clip_label(m.library,lib.clip_find(&m.library.lib,value.clip))}
+    measured:=state.program.match.chooser_query.measures
+    result.measures={measured[.Speed],measured[.Angle],measured[.Turn],measured[.Climb]}
     if state.program.match.space!=0 {
         characters:=core.world_storage_of(core.world_ref(app.shared,world.info,.Shared),anim.Character_Assets)
         if content:=anim.character_cached(core.ref(characters),state.program.asset);content!=nil && value.chooser_row>=0 && int(value.chooser_row)<len(content.set.chooser) {

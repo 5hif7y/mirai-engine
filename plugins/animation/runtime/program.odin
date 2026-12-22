@@ -64,23 +64,20 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     if has_goal {goal=goals[len(goals)-1]}
     index:=-1
     chosen:Chooser_Row
-    query:Chooser_Query
+    if !has_goal {goal.velocity=runtime.match.body}
+    yaw:=runtime.match.yaw
+    query:=chooser_query(goal,facing,dt,runtime.match.chooser_query,&yaw)
     if content!=nil && len(content.set.chooser)>0 {
-        query=chooser_query(goal,runtime.match.tags,facing)
-        if !has_goal {query.speed=linalg.length(runtime.match.body)}
         params:=state.stack.parameters[:] if state.stack!=nil else nil
         // The axes of a space keep what set gave them while another row plays.
-        for &ready in content.spaces {for name in ready.axis_names {stack_parameter(params,name)}}
+        for &ready in content.spaces {for name in ready.axis_names {stack_parameter(params,name.hash)}}
         index,chosen,_=chooser_select(content.set.chooser,query,params,filter_names=content.filter_names)
     }
     direct:=chosen.target!=.Database
     if content==nil || !direct && len(content.set.match.clips)==0 {
-        tags:=runtime.match.tags
         if runtime.matched || runtime.player_count>0 {runtime^={}}
-        runtime.match.tags,runtime.match.chooser_row=tags,-1
-        if content!=nil {
-            runtime.match.chooser_query,runtime.revision=query,content.revision
-        }
+        runtime.match.chooser_query,runtime.match.yaw,runtime.match.chooser_row=query,yaw,-1
+        if content!=nil {runtime.revision=content.revision}
         runtime.kind,runtime.asset,runtime.checked=kind,animation.asset,assets_stamp(app.assets)
         return nil,false,true
     }
@@ -109,11 +106,9 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     swapped:=same_set && runtime.library!=source
     reset:=!same_set || swapped
     if reset || !direct && (was_direct || force) {
-        tags:=m.tags
         m^=match_swapped(m^) if same_set else MATCH_PLAYING_DEFAULT
-        m.tags=tags
     }
-    m.chooser_row,m.chooser_query=i32(index),query
+    m.chooser_row,m.chooser_query,m.yaw=i32(index),query,yaw
     library:=prepared if prepared!=nil else host.content_animation(app,source)
     if library==nil {runtime.error=.Invalid_Asset;return nil,true,false}
     fade:=chosen.fade if index>=0 && chosen.fade>=0 else content.set.match.info.blend
@@ -170,7 +165,7 @@ space_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     at:=character_space(content.set,row.space)
     if at<0 || at>=len(content.spaces) {return false}
     info,ready:=content.set.spaces[at],&content.spaces[at]
-    space_follow(&m.place,state.stack.parameters[:] if state.stack!=nil else nil,info,ready,dt,entered)
+    space_follow(&m.place,state.stack.parameters[:] if state.stack!=nil else nil,m.chooser_query.measures,info,ready,dt,entered)
     weights:=space_sample(info,ready,m.place) or_return
     output^={space=true}
     most:f32

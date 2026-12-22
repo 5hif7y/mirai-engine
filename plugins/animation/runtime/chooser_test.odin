@@ -1,66 +1,91 @@
 package anim
 
+import "core:math"
 import "core:testing"
 import "mirai:asset"
 import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
+// Filters of a row, in order: each from min to max, open at an end that is infinite.
+@(private)
+chooser_test_filters :: proc(ranges:..struct {name:string,min,max:f32}) -> (filters:[CHOOSER_FILTERS]Chooser_Filter) {
+    for range,i in ranges {
+        f:=&filters[i]
+        f^={min=range.min,max=range.max,min_open=range.min==math.NEG_INF_F32,max_open=range.max==math.INF_F32}
+        base.text_set(f.name[:],range.name)
+    }
+    return
+}
+
 @(test)
-chooser_filters_horizontal_motion_tags_and_signed_yaw_in_authoring_order :: proc(t:^testing.T) {
+chooser_filters_by_mode_and_by_what_the_body_does_in_authoring_order :: proc(t:^testing.T) {
     GROUND,AIR :: u16(1),u16(0)
     rows:=[3]Chooser_Row{
         {priority=-1},
-        {modes=1<<GROUND,tags=3,exclude_tags=4,min_speed=1,max_speed=2,min_angle=-2,max_angle=-1},
+        {modes=1<<GROUND,filters=chooser_test_filters({"speed",1,2},{"angle",-2,-1},{"climb",math.NEG_INF_F32,8},{"turn",0,math.INF_F32},{"armed",1,1})},
         {priority=0},
     }
     testing.expect(t,chooser_check(rows[:]))
-    goal:=Match_Goal{mode=GROUND,tags=2,velocity={0,8,-2},desired={1,0,0}}
-    query:=chooser_query(goal,1,mm.FORWARD)
-    testing.expect(t,query.speed==2 && abs(query.angle+mm.PI/2)<1e-5)
+    // What it goes at, where it heads, how it turns and climbs.
+    yaw:Maybe(f32)=mm.yaw_of_direction(mm.FORWARD)-.1
+    query:=chooser_query({mode=GROUND,velocity={0,8,-2},desired={1,0,0}},mm.FORWARD,.05,{},&yaw)
+    m:=query.measures
+    testing.expectf(t,m[.Speed]==2 && abs(m[.Angle]+mm.PI/2)<1e-5 && abs(m[.Turn]-2)<1e-4 && m[.Climb]==8,"%v",m)
+    still:=chooser_query({},mm.FORWARD,0,query,&yaw)
+    testing.expect(t,still.measures[.Angle]==0 && still.measures[.Turn]==m[.Turn],"a tick without time keeps the turn")
+    armed:=[1]Stack_Parameter{{name=base.name_hash("armed"),value=1}}
     trace:Chooser_Trace
-    for c in ([]struct {q:Chooser_Query,result:Chooser_Result}{
-        {query,.Selected},{{GROUND,3,1,-1},.Selected},{{GROUND,3,1,-2},.Selected},
-        {{AIR,3,2,-1},.Mode},{{GROUND,7,2,-1},.Exclude_Tags},{{GROUND,2,2,-1},.Tags},
-        {{GROUND,3,.9,-1},.Min_Speed},{{GROUND,3,2.1,-1},.Max_Speed},{{GROUND,3,2,1},.Angle},
+    At :: struct {mode:u16,speed,angle,turn,climb:f32}
+    for c in ([]struct {at:At,result:Chooser_Result}{
+        {{GROUND,2,-1.5,2,8},.Selected},{{GROUND,1,-1,0,8},.Selected},{{GROUND,1,-2,0,-9},.Selected},
+        {{AIR,2,-1,0,0},.Mode},{{GROUND,.9,-1,0,0},.Filter},{{GROUND,2.1,-1,0,0},.Filter},
+        {{GROUND,2,1,0,0},.Filter},{{GROUND,2,-1,-.1,0},.Filter},{{GROUND,2,-1,0,8.1},.Filter},
     }) {
-        index,_,ok:=chooser_select(rows[:],c.q,trace=&trace)
+        q:=Chooser_Query{c.at.mode,{.None=0,.Speed=c.at.speed,.Angle=c.at.angle,.Turn=c.at.turn,.Climb=c.at.climb}}
+        index,_,ok:=chooser_select(rows[:],q,armed[:],&trace)
         testing.expect(t,ok && index==(1 if c.result==.Selected else 2))
         testing.expect(t,trace.winner==index && trace.count==3 && trace.rows[1]==c.result &&
             trace.rows[0]==.Priority && trace.rows[2]==(.Earlier_Row if index==1 else .Selected))
     }
+    // What set gives by the name of a measure is what counts.
+    told:=[2]Stack_Parameter{armed[0],{name=base.name_hash("speed"),value=5}}
+    index,_,_:=chooser_select(rows[:],query,told[:])
+    testing.expect_value(t,index,2)
     fallback:=Chooser_Row{fallback=true,priority=10}
-    testing.expect(t,!chooser_check({fallback,fallback}) && !chooser_check({{fallback=true,tags=1}}))
+    testing.expect(t,!chooser_check({fallback,fallback}) && !chooser_check({{fallback=true,filters=rows[1].filters}}))
     for choices in ([][]Chooser_Row{{fallback,rows[1]},{rows[1],fallback}}) {
         testing.expect(t,chooser_check(choices))
         for q in ([]Chooser_Query{query,{}}) {
-            index,row,ok:=chooser_select(choices,q)
-            chooser_select(choices,q,trace=&trace)
+            row:Chooser_Row
+            ok:bool
+            index,row,ok=chooser_select(choices,q,armed[:])
+            chooser_select(choices,q,armed[:],trace=&trace)
             testing.expect(t,ok && row.fallback==(q=={}) && trace.winner==index &&
                 trace.rows[index]==.Selected && trace.rows[1-index]==(.Mode if row.fallback else .Normal_Match))
         }
     }
     rows[0].priority=1
-    index,_,_:=chooser_select(rows[:],query)
+    index,_,_=chooser_select(rows[:],query,armed[:])
     testing.expect_value(t,index,0)
-    testing.expect_value(t,chooser_query({},0,mm.FORWARD).angle,f32(0))
+    // Behind is the arc through +-pi, of an angle alone.
     back:=CHOOSER_ROW_DEFAULT
-    back.min_angle,back.max_angle=2.36,-2.36
+    back.filters=chooser_test_filters({"angle",2.36,-2.36})
     testing.expect(t,chooser_check({back}))
     for angle in ([?]f32{mm.PI,-mm.PI,2.36,-2.36,2,-2,0}) {
-        _,_,matched:=chooser_select({back},{angle=angle})
+        _,_,matched:=chooser_select({back},{measures={.None=0,.Speed=0,.Angle=angle,.Turn=0,.Climb=0}})
         testing.expect(t,matched==(abs(angle)>=2.36))
     }
     nan:=f32(0h7fc00000)
-    for row in ([]Chooser_Row{{min_speed=-1},{min_speed=2,max_speed=1},{min_angle=4},{max_angle=-4},
-        {min_angle=-4},{max_angle=4},{min_angle=nan},{speed=nan},{fade=-.5},{fade=-2},{fade=nan},{interrupt=Chooser_Interrupt(5)},{target=.Clip},{target=Chooser_Target(9)},
-        {target=.Clip,clip={0='x'}},{clip={0='x'}},{tags=1,exclude_tags=1}}) {
+    for row in ([]Chooser_Row{{filters=chooser_test_filters({"speed",2,1})},{filters=chooser_test_filters({"angle",4,5})},
+        {filters=chooser_test_filters({"angle",-4,0})},{filters=chooser_test_filters({"angle",nan,0})},
+        {speed=nan},{fade=-.5},{fade=-2},{fade=nan},{interrupt=Chooser_Interrupt(5)},{target=.Clip},{target=Chooser_Target(9)},
+        {target=.Clip,clip={0='x'}},{clip={0='x'}},{space={0='x'}},{target=.Space,speed=1}}) {
         testing.expect(t,!chooser_check({row}))
     }
-    for invalid in ([]Chooser_Query{{mode=32},{speed=-1},{speed=nan},{angle=nan},
-        {angle=-4},{angle=4}}) {
-        index,_,matched:=chooser_select(rows[:],invalid)
-        testing.expect(t,!matched && index== -1)
+    for invalid in ([]Chooser_Query{{mode=32},{measures={.None=0,.Speed=nan,.Angle=0,.Turn=0,.Climb=0}}}) {
+        at,_,matched:=chooser_select(rows[:],invalid)
+        testing.expect(t,!matched && at== -1)
     }
     too_many:[CHOOSER_CAPACITY+1]Chooser_Row
     testing.expect(t,!chooser_check(too_many[:]))
@@ -132,7 +157,7 @@ chooser_loaded_filter_names_match_direct_selection_and_trace_all_four_bounds :: 
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     set:=character_test_set();defer character_test_free(&set)
     set.chooser={{filters={{min=1,max=2},{min=2,max=2},{min_open=true,max=-1},
-                           {min=3,max_open=true}}},{fallback=true}}
+                           {min=3,max_open=true},{},{}}},{fallback=true}}
     params:[4]Stack_Parameter
     for name,i in ([4]string{"height","depth","drop","distance"}) {
         base.text_set(set.chooser[0].filters[i].name[:],name)
@@ -146,7 +171,7 @@ chooser_loaded_filter_names_match_direct_selection_and_trace_all_four_bounds :: 
     cache:Character_Assets;defer character_assets_free(&cache)
     content:=character_content(&cache,&assets,context.allocator,id)
     if !testing.expect(t,content!=nil && len(content.filter_names)==2) {return}
-    for param,i in params {testing.expect_value(t,content.filter_names[0][i],param.name)}
+    for param,i in params {testing.expect_value(t,content.filter_names[0][i].hash,param.name)}
     testing.expect(t,content.filter_names[1]=={})
     rows:=content.set.chooser
     for c in ([]struct {values:[4]f32,result:Chooser_Result}{

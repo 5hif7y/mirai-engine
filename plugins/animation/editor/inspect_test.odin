@@ -117,7 +117,7 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     authoring_test_register(a,t,"choose",Chooser_Write_Params,authoring_chooser_set,chooser_write_defaults())
     result=authoring_test_execute(a,"choose",
-        `{"path":"c/figure.character","rows":[{"min_speed":2},
+        `{"path":"c/figure.character","rows":[{"filters":[{"name":"speed","min":2,"max_open":true}]},
           {"filters":[{"name":"stance","min":2,"max":2},{"name":"height","min":1,"max":2},
                       {"name":"drop","min_open":true,"max":-1},
                       {"name":"distance","min":3,"max_open":true}]},
@@ -147,7 +147,7 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     if !testing.expectf(t,result.code==0,"%s %s",result.message,result.data) {return}
     text:=api.json_compact(string(serial_bytes(a)))
     testing.expectf(t,strings.contains(text,fmt.tprintf(`"entity":"%s"`,handle)),"inspect must return the full live handle %s",handle)
-    for needle in ([]string{`"chooser_row":1`,`"chooser_trace":["Min_Speed","Selected","Filter","Normal_Match"]`,`"rig":{"clips"`,`"match":{"available":true`,`"ranges":[{"clip":"Idle"`,`"modes":["WALKING"]`,`"travel":[`,`"search":{"search":1,"mode":"WALKING","entry":false,"candidates":[{"range":`,`"costs":{"foot_position":`,`"reason":"None"`,`"reason":"Stationary"`}) {
+    for needle in ([]string{`"chooser_row":1`,`"chooser_trace":["Filter","Selected","Filter","Normal_Match"]`,`"rig":{"clips"`,`"match":{"available":true`,`"ranges":[{"clip":"Idle"`,`"modes":["WALKING"]`,`"travel":[`,`"search":{"search":1,"mode":"WALKING","entry":false,"candidates":[{"range":`,`"costs":{"foot_position":`,`"reason":"None"`,`"reason":"Stationary"`}) {
         testing.expectf(t,strings.contains(text,needle),"inspect lacks %s in %s",needle,text)
     }
     testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")

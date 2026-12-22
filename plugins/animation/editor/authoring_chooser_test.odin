@@ -27,11 +27,12 @@ one_character_has_scoped_views_and_a_validated_ordered_chooser :: proc(t:^testin
     path:="c/figure.character"
     id:=authoring_test_id(a,path)
     revision:=authoring_test_revision(a,path)
-    rows:=`[{"modes":["walking","Flying"],"tags":5,"filters":[
+    rows:=`[{"modes":["walking","Flying"],"filters":[
         {"name":"stance","min":2,"max":2},{"name":"height","min":1,"max":1.75},
-        {"name":"drop","max":-1,"min_open":true},{"name":"distance","min":2,"max_open":true}],
-        "exclude_tags":2,"target":"Clip","clip":"Wave","loop":false,"priority":4,"fade":0,
-        "interrupt":"Force","min_angle":2.36,"max_angle":-2.36},{"target":"Database","fallback":true}]`
+        {"name":"drop","max":-1,"min_open":true},{"name":"distance","min":2,"max_open":true},
+        {"name":"angle","min":2.36,"max":-2.36}],
+        "target":"Clip","clip":"Wave","loop":false,"priority":4,"fade":0,
+        "interrupt":"Force"},{"target":"Database","fallback":true}]`
     for dry in ([2]bool{true,false}) {
         result=authoring_test_execute(a,"animation.chooser.set",fmt.tprintf(
             `{{"path":"%s","rows":%s,"dry_run":%t}}`,path,rows,dry))
@@ -45,11 +46,11 @@ one_character_has_scoped_views_and_a_validated_ordered_chooser :: proc(t:^testin
         `{"filters":[{"name":"height","min":2,"max":1}]}`,
         `{"filters":[{"name":"stance"}],"fallback":true}`,
         `{"filters":[{"name":"height","min_open":true,"max_open":true}]}`,
-        `{"filters":[{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"},{"name":"e"}]}`,
+        `{"filters":[{"name":"a"},{"name":"b"},{"name":"c"},{"name":"d"},{"name":"e"},{"name":"f"},{"name":"g"}]}`,
         `{"fade":-0.5}`,`{"interrupt":"Unknown"}`,
         `{"modes":["hover"]}`,`{"modes":[""]}`,`{"target":"Clip","clip":"missing"}`,
         `{"target":"Clip","clip":"Idle","speed":0}`,`{"target":"Other"}`,
-        `{"min_speed":3,"max_speed":1}`,`{"max_angle":4}`,`{"tags":5,"exclude_tags":1}`,
+        `{"filters":[{"name":"angle","min_open":true,"max":4}]}`,`{"target":"Space","space":"missing"}`,`{"space":"moves"}`,
         `{"target":"Database","clip":"Walk"}`,`{"library":"ffffffffffffffffffffffffffffffff"}`,
     }) {
         result=authoring_test_execute(a,"animation.chooser.set",
@@ -105,9 +106,9 @@ one_character_has_scoped_views_and_a_validated_ordered_chooser :: proc(t:^testin
                 strings.contains(chooser,`"filters":[{"name":"stance","min":2,"max":2},`) &&
                 strings.contains(chooser,`{"name":"height","min":1,"max":1.75},`) &&
                 strings.contains(chooser,`{"name":"drop","max":-1,"min_open":true},`) &&
-                strings.contains(chooser,`{"name":"distance","min":2,"max_open":true}]`) &&
+                strings.contains(chooser,`{"name":"distance","min":2,"max_open":true},{"name":"angle","min":2.36,"max":-2.36}]`) &&
                 strings.contains(chooser,`"interrupt":"Force"`) && strings.contains(chooser,`"fade":0`) &&
-                strings.contains(chooser,`"fade":-1`) && strings.contains(chooser,`"max_angle":-2.36`) &&
+                strings.contains(chooser,`"fade":-1`) &&
                 strings.contains(chooser,`"clip":"Wave"`) && strings.contains(chooser,`"speed":1`) &&
                 strings.contains(chooser,`"target":"Database"`) && strings.contains(chooser,`"loop":false`),
                 "%s",chooser)

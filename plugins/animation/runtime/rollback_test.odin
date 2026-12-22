@@ -47,22 +47,22 @@ played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string,clock:Action_C
     definition.body_move,definition.no_collide=.Override,true
     definition.fade_in,definition.fade_out=0,0
     chooser:=CHOOSER_ROW_DEFAULT
-    chooser.target,chooser.tags=.Clip,1
+    chooser.target,chooser.filters=.Clip,chooser_test_filters({"climbing",1,1})
     base.text_set(chooser.clip[:],"walk")
     window:=MOTION_WINDOW_DEFAULT
     base.text_set(window.name[:],"ledge")
-    set:=character_set_make(f.walk)
+    character_set:=character_set_make(f.walk)
     source:=Match_Source{loop=true,modes=1}
     base.text_set(source.clip[:],"walk")
-    set.match.clips={source}
-    set.chooser={chooser}
-    set.actions.actions={definition}
+    character_set.match.clips={source}
+    character_set.chooser={chooser}
+    character_set.actions.actions={definition}
     reach:=definition
     base.text_set(reach.name[:],"Reach")
     reach.speed=1.5
-    if second_action {set.actions.actions={definition,reach}}
-    set.motion.windows={window}
-    if !test_character_save(t,f.app.assets.registry.root,"climber",&f.app.assets.types,character,set) ||
+    if second_action {character_set.actions.actions={definition,reach}}
+    character_set.motion.windows={window}
+    if !test_character_save(t,f.app.assets.registry.root,"climber",&f.app.assets.types,character,character_set) ||
         !testing.expect(t,host.assets_scan(f.app.assets)) {return false}
     f.rig=core.create(&f.entities)
     core.add(&f.transforms,f.rig,core.TRANSFORM_IDENTITY)
@@ -72,7 +72,7 @@ played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string,clock:Action_C
     base.text_set(animation.clip[:],"walk")
     core.add(&f.animations,f.rig,animation)
     test_world_settle(&f.w)
-    chooser_tags(&f.requests,f.rig,1)
+    set(&f.requests,f.rig,"climbing",1)
     motion_target(&f.requests,f.rig,"ledge",spatial_point({4,0,0}))
     return true
 }
@@ -98,7 +98,7 @@ fixed_runner_replays_an_action_chooser_and_warp_without_touching_skin :: proc(t:
     core.add(&w.meshes,other,{mesh=f.mesh})
     core.add(&w.animations,other,core.at(&w.animations,0))
     test_world_settle(w)
-    chooser_tags(&w.requests,other,1)
+    set(&w.requests,other,"climbing",1)
     serial:=play(&w.requests,f.rig,"Climb")
     info:=test_world_info(w)
     snapshot:Played_World

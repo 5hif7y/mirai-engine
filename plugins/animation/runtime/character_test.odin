@@ -38,7 +38,7 @@ character_test_free :: proc(set:^Character_Set) {
 character_roundtrips_every_part_and_rejects_invalid_references_and_ranges :: proc(t:^testing.T) {
     set:=character_test_set();defer character_test_free(&set)
     choice:=CHOOSER_ROW_DEFAULT
-    choice.target,choice.tags,choice.max_angle=.Clip,7,1
+    choice.target,choice.filters=.Clip,chooser_test_filters({"armed",1,1},{"angle",2,-2})
     set.motion.windows[0].freeze_target=true
     base.text_set(choice.clip[:],"wave")
     set.chooser={choice,{fallback=true}}

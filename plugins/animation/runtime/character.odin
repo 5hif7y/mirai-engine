@@ -254,7 +254,7 @@ character_view :: proc(file:^asset.Asset,types:^asset.Types) -> (set:Character_S
 // A space of a set made ready to sample: its places normalized and triangulated, the names of the
 // clips of its samples and of its axes (base.name_hash).
 Space_Level :: struct {at:f32,first:int,space:lib.Blend_Space}
-Space_Ready :: struct {levels:[SPACE_LEVELS]Space_Level,level_count:int,first:int,names:[]u64,axis_names:[3]u64,allocator:mem.Allocator}
+Space_Ready :: struct {levels:[SPACE_LEVELS]Space_Level,level_count:int,first:int,names:[]u64,axis_names:[3]Parameter_Name,allocator:mem.Allocator}
 // samples: those of the space alone, already checked. What it returns with a failure is freed by the caller too.
 space_ready_make :: proc(info:Blend_Info,samples:[]Blend_Sample,allocator:mem.Allocator) -> (ready:Space_Ready,failure:lib.Blend_Error) {
     if len(samples)==0 || len(samples)>lib.BLEND_MAX_SAMPLES {return ready,.Invalid}
@@ -274,7 +274,7 @@ space_ready_make :: proc(info:Blend_Info,samples:[]Blend_Sample,allocator:mem.Al
         from=to
     }
     axes:=space_axes(info)
-    for &axis,a in axes {if axis.name[0]!=0 {ready.axis_names[a]=base.name_hash(base.text_get(axis.name[:]))}}
+    for &axis,a in axes {ready.axis_names[a]=parameter_name(base.text_get(axis.name[:]))}
     return
 }
 space_ready_free :: proc(ready:^Space_Ready) {
@@ -360,7 +360,7 @@ character_read :: proc(content:^Character_Content,assets:^host.Assets,allocator:
     content.filter_names=filter_names
     for &row,i in set.chooser {
         for &filter,j in row.filters {
-            if filter.name[0]!=0 {filter_names[i][j]=base.name_hash(base.text_get(filter.name[:]))}
+            filter_names[i][j]=parameter_name(base.text_get(filter.name[:]))
         }
     }
     spaces,error:=make([]Space_Ready,len(set.spaces),allocator)
@@ -380,6 +380,9 @@ character_read :: proc(content:^Character_Content,assets:^host.Assets,allocator:
     }
     return .None
 }
+
+// Whether what a set plays follows the body: a rig of one is told what its body does (match_goal).
+character_follows :: proc "contextless" (set:Character_Set) -> bool {return len(set.match.clips)+len(set.chooser)+len(set.spaces)>0}
 
 // The .character an Animation plays: its asset when it is one.
 animation_character :: proc(assets:^host.Assets,animation:Animation) -> base.Asset_Id {

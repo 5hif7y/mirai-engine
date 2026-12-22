@@ -110,7 +110,6 @@ Animation_Requests :: struct {
     preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
     match_goals:core.Queue(Match_Goal),
-    chooser_tags:core.Queue(Chooser_Tags_Request),
     plays:core.Queue(Play_Request),
     play_serial:u64,
     playing:[dynamic]Action_Identity, // active handles for play_at between samples
@@ -420,7 +419,6 @@ animation_tick :: proc(
     defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,
         time,problems,sources,saved_actions,synced,paces,clock) {return}
-    chooser_tags_take(requests,animations,playback,problems)
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}
@@ -1060,7 +1058,7 @@ layer_space_advance :: proc(state:^Playing,layer:^Layer_Playing,asked:Layer_Ask,
     info:=set.set.spaces[index];ready:=&set.spaces[index]
     entered:=layer.space!=asked.space
     if entered {layer^={space=asked.space}}
-    space_follow(&layer.place,state.stack.parameters[:],info,ready,dt,entered)
+    space_follow(&layer.place,state.stack.parameters[:],state.program.match.chooser_query.measures,info,ready,dt,entered)
     weights,sampled:=space_sample(info,ready,layer.place)
     if !sampled {layer^={};return false}
     layer.leaf_count=0
@@ -1588,8 +1586,6 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
     }
     core.queue_serve(&requests.timeline,capacity,problems,code,"timeline commands",setting,"it names an entity, a command, a finite time and a finite speed")
     core.queue_serve(&requests.match_goals,int(settings.match_goals),problems,code,"motion matching goals","Animation_Settings.match_goals","it names a rig and a mode up to 31, with finite values and rates of 0 or more")
-    core.queue_serve(&requests.chooser_tags,capacity,problems,code,"chooser tags",setting,
-        "the request names a rig")
     core.queue_serve(&requests.plays,capacity,problems,code,"plays and stops of actions",setting,"it names an entity, an action of under 64 bytes and a section of under 64 bytes or none")
     core.queue_serve(&requests.values,capacity,problems,code,"animation parameters",setting,"it names an entity and a parameter of under 64 bytes, with a finite value")
     core.queue_serve(&requests.modifiers,capacity,problems,code,"pose modifiers",setting,"it names a rig and an operation, with a valid spatial target, weight and fade")

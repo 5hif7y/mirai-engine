@@ -127,7 +127,7 @@ Match_Span_Fault :: struct {kind:enum u8 {None,Unknown,Whole},span,clip:i32}
 // none known), which the landing marker of the .character plays toward. World axes, m/s. The rig faces
 // -Z of its transform. reference is the velocity of the frame both velocities are relative to,
 // kept for the next goal even when the source of that frame is out of reach.
-Match_Goal :: struct {rig:core.Entity,mode:u16,tags:u64,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
+Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
 
 // Tells the matching of a rig what its body does in this tick.
 match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
@@ -177,8 +177,8 @@ Match_Phase :: enum u8 {Matching,Landing,Landed}
 
 // The matching of a rig between ticks.
 Match_Playing :: struct {
-    tags:u64,
-    chooser_query:Chooser_Query, // replayed on demand for inspection
+    chooser_query:Chooser_Query, // of the last tick: the axes of the layers read its measures, and inspection replays it
+    yaw:Maybe(f32), // where the rig faced then
     chooser_row:i32, // -1 when no chooser rule matched
     range:i32,     // of the database its clip is; -1: none
     clip:u64,      // name in the library of the clip it plays (of a space, the one with the most weight); 0: none yet
@@ -237,7 +237,7 @@ MATCH_PLAYING_DEFAULT :: Match_Playing{chooser_row=-1,range=-1,rate=1,since=max(
 @(private)
 match_swapped :: proc "contextless" (kept:Match_Playing) -> Match_Playing {
     m:=MATCH_PLAYING_DEFAULT
-    m.tags,m.chooser_row=kept.tags,kept.chooser_row
+    m.chooser_row,m.chooser_query,m.yaw=kept.chooser_row,kept.chooser_query,kept.yaw
     m.clip,m.mode,m.loop=kept.clip,kept.mode,kept.loop
     m.trail,m.body,m.lag,m.lag_velocity,m.told=kept.trail,kept.body,kept.lag,kept.lag_velocity,kept.told
     m.searches,m.jumps,m.covered,m.prebuilt=kept.searches,kept.jumps,kept.covered,kept.prebuilt

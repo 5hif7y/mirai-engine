@@ -154,10 +154,7 @@ program_parameter_check :: proc(s:^editor.Session,call:^api.Call,animation:anim.
             return true
         }
     }
-    for &layer in set.actions.layers {
-        at:=anim.character_space(set,layer.space) if layer.space[0]!=0 else -1
-        if at<0 {continue}
-        space:=set.spaces[at]
+    for space in set.spaces {
         axes:=anim.space_axes(space)
         for &axis in axes {
             if axis.name[0]==0 {continue}

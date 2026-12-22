@@ -377,12 +377,11 @@ match_fixture_free :: proc(f:^Match_Fixture) {
 // against a wall of that normal, landing in time_to_land seconds. It serves what play, stop and set
 // asked since the last one, as animation_tick does.
 @(private="file")
-match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:=mm.Vec3{},wall:=mm.Vec3{},time_to_land:f32=0,content:^host.Content_Animation=nil,reference:=mm.Vec3{},tags:u64=0) -> bool {
+match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:=mm.Vec3{},wall:=mm.Vec3{},time_to_land:f32=0,content:^host.Content_Animation=nil,reference:=mm.Vec3{}) -> bool {
     content:=content if content!=nil else &f.content
     clear(&f.events.items)
     f.playback.frame+=1
-    chooser_tags_take(&f.requests,core.read(&f.animations),&f.playback,&f.problems)
-    goals:=[1]Match_Goal{{rig=f.rig,mode=mode,tags=tags,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land,reference=reference}}
+    goals:=[1]Match_Goal{{rig=f.rig,mode=mode,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land,reference=reference}}
     copy(playing_pose(f.state,.Local),playing_topology(f.state).rest[:])
     core.edit(&f.animations,f.rig)^=f.animation
     if !actions_prepare(&f.actions,&f.requests,&f.graphs,core.read(&f.animations),&f.playback,&f.events,f.app,core.read(&f.remotes),&f.played,{dt=dt,playing=true},&f.problems) {return false}
@@ -1763,11 +1762,11 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
     joined:=&cache.sets[0].content
     content:=&f.graphs.contents[0]
     rows:=[5]Chooser_Row{
-        {tags=1,library=other.id,fade=.35},
-        {tags=3,target=.Clip,speed=1.5,fade=.15,priority=1},
-        {tags=4,library=other.id,interrupt=.Keep_Current,fade=-1},
-        {tags=8,library=other.id,interrupt=.Force,fade=0},
-        {tags=16,library=f.content.id,interrupt=.On_Change,fade=0},
+        {filters=chooser_test_filters({"mark",1,1}),library=other.id,fade=.35},
+        {filters=chooser_test_filters({"mark",2,2}),target=.Clip,speed=1.5,fade=.15,priority=1},
+        {filters=chooser_test_filters({"mark",4,4}),library=other.id,interrupt=.Keep_Current,fade=-1},
+        {filters=chooser_test_filters({"mark",8,8}),library=other.id,interrupt=.Force,fade=0},
+        {filters=chooser_test_filters({"mark",16,16}),library=f.content.id,interrupt=.On_Change,fade=0},
     }
     base.text_set(rows[1].clip[:],"vault")
     content.set.chooser=rows[:]
@@ -1781,13 +1780,14 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
     if !testing.expect_value(t,len(content.databases),2) {return}
     old:=raw_data(content.databases)
     run:=&f.state.program
-    chooser_tags(&f.requests,f.rig,1)
+    set(&f.requests,f.rig,"mark",1)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
     testing.expect(t,run.library==other.id && run.match.chooser_row==0 && run.transition==.35)
     testing.expect(t,run.match.clip==source_clip_name(joined.id,other.id,base.name_hash("walk")))
     testing.expect(t,animation_match_database(core.ref(&f.graphs),joined,f.state)!=nil)
     for step in 1..=2 {
-        testing.expect(t,match_step(&f,dt,GROUND,velocity,velocity,content=joined,tags=2))
+        set(&f.requests,f.rig,"mark",2)
+        testing.expect(t,match_step(&f,dt,GROUND,velocity,velocity,content=joined))
         match,playing:=animation_match(core.ref(&f.playback),f.rig)
         testing.expect(t,playing && match.chooser_row==1 && match.clip==base.name_hash("vault"))
         testing.expect(t,animation_match_database(core.ref(&f.graphs),joined,f.state)==nil)
@@ -1795,15 +1795,16 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
         testing.expect(t,abs(match.time-f32(step)*1.5*dt)<1e-5)
         testing.expect_value(t,run.transition,f32(.15 if step==1 else 0))
     }
+    set(&f.requests,f.rig,"mark",1)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
     testing.expect(t,run.match.chooser_row==0 && run.match.range>=0 && run.library==other.id)
-    chooser_tags(&f.requests,f.rig,0)
+    set(&f.requests,f.rig,"mark",0)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
     testing.expect(t,run.match.chooser_row== -1 && run.match.range>=0)
     testing.expect_value(t,run.transition,content.set.match.info.blend)
     testing.expect(t,raw_data(content.databases)==old && len(content.databases)==2)
     clip,searches,at:=run.match.clip,run.match.searches,f.state.time
-    chooser_tags(&f.requests,f.rig,4)
+    set(&f.requests,f.rig,"mark",4)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
     testing.expect(t,run.match.clip==clip && run.match.searches==searches &&
         run.transition==0 && f.state.time>at)
@@ -1811,11 +1812,11 @@ chooser_switches_prebuilt_databases_and_returns_from_a_direct_clip :: proc(t:^te
     testing.expect(t,run.library==other.id && run.match.searches>searches)
     searches=run.match.searches
     run.match.timer=10
-    chooser_tags(&f.requests,f.rig,8)
+    set(&f.requests,f.rig,"mark",8)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
     testing.expect(t,run.match.searches==searches+1 && run.transition== -1)
     f.animation.library=other.id
-    chooser_tags(&f.requests,f.rig,16)
+    set(&f.requests,f.rig,"mark",16)
     testing.expect(t,match_step_with(&f,joined,dt,GROUND,velocity))
     testing.expect(t,run.library==f.content.id && run.match.clip==base.name_hash("walk"))
     testing.expectf(t,f.problems.count==0,"%s",base.text_get(f.problems.entries[0].text[:]))
@@ -1829,7 +1830,8 @@ chooser_keeps_a_clip_clock_until_a_forced_entry_and_uses_speed_between_goals :: 
     rows:[3]Chooser_Row
     for &row,i in rows {
         row=CHOOSER_ROW_DEFAULT
-        row.target,row.tags,row.min_speed=.Clip,u64(i),1
+        row.target=.Clip
+        row.filters=chooser_test_filters({"mark",f32(i),2},{"speed",1,cmath.INF_F32})
         row.priority=i16(i)
         base.text_set(row.clip[:],"vault")
     }
@@ -1837,15 +1839,16 @@ chooser_keeps_a_clip_clock_until_a_forced_entry_and_uses_speed_between_goals :: 
     f.graphs.contents[0].set.chooser=rows[:]
     run:=&f.state.program
     dt:=f32(.05)
-    for tag,i in ([4]u64{0,1,2,2}) {
-        testing.expect(t,match_step(&f,dt,GROUND,{0,0,-2},tags=tag))
-        testing.expect(t,run.match.chooser_row==i32(tag))
+    for mark,i in ([4]f32{0,1,2,2}) {
+        set(&f.requests,f.rig,"mark",mark)
+        testing.expect(t,match_step(&f,dt,GROUND,{0,0,-2}))
+        testing.expect(t,run.match.chooser_row==i32(mark))
         testing.expect(t,abs(f.state.time-dt*f32(1+i%2))<1e-5)
         testing.expect_value(t,run.transition,f32(-1 if i%2==0 else 0))
     }
     for _ in 0..<2 {
         _,programmed,ok:=program_resolve(f.state,f.animation,f.app,&f.graphs,dt,prepared=&f.content)
-        testing.expect(t,programmed && ok && run.match.chooser_row==0 && run.transition==0)
+        testing.expect(t,programmed && ok && run.match.chooser_row==2 && run.match.chooser_query.measures[.Speed]==2)
     }
 }
 
@@ -1854,7 +1857,7 @@ chooser_parameters_persist_until_set_even_when_an_earlier_row_wins :: proc(t:^te
     f:Match_Fixture
     defer match_fixture_free(&f)
     if !testing.expect(t,match_fixture(t,&f)) {return}
-    rows:=[3]Chooser_Row{{tags=1},CHOOSER_ROW_DEFAULT,{fallback=true}}
+    rows:=[3]Chooser_Row{{filters=chooser_test_filters({"mark",1,1})},CHOOSER_ROW_DEFAULT,{fallback=true}}
     rows[1].target=.Clip
     base.text_set(rows[1].clip[:],"vault")
     filters:=&rows[1].filters
@@ -1867,15 +1870,17 @@ chooser_parameters_persist_until_set_even_when_an_earlier_row_wins :: proc(t:^te
         if i==1 {set(&f.requests,f.rig,"distance",3)}
         if i==4 {set(&f.requests,f.rig,"distance",1)}
         if i==5 {set(&f.requests,f.rig,"stance",1);set(&f.requests,f.rig,"distance",2)}
-        if !testing.expect(t,match_step(&f,.05,GROUND,tags=1 if i==2 else 0)) {return}
+        set(&f.requests,f.rig,"mark",1 if i==2 else 0)
+        if !testing.expect(t,match_step(&f,.05,GROUND)) {return}
         testing.expect_value(t,f.state.program.match.chooser_row,expected)
         testing.expect(t,core.problem_find(&f.problems,f.rig,"animation.parameter")==nil)
     }
     // match_step clears used after checking. A fresh selection must set it again on rejection.
     program_resolve(f.state,f.animation,f.app,&f.graphs,.05,prepared=&f.content)
-    for name,i in ([2]string{"stance","distance"}) {
-        param:=f.state.stack.parameters[i]
-        testing.expect(t,param.name==base.name_hash(name) && param.used)
+    for name in ([3]string{"mark","stance","distance"}) {
+        read:=false
+        for param in f.state.stack.parameters {read||=param.name==base.name_hash(name) && param.used}
+        testing.expect(t,read,name)
     }
 }
 
@@ -1948,4 +1953,15 @@ chooser_space_plays_the_clips_of_two_levels_in_phase_wherever_its_axes_go :: pro
     if !testing.expect(t,match_step(&f,1.0/60,GROUND)) {return}
     playing,_:=animation_match(core.ref(&f.playback),f.rig)
     testing.expect(t,run.match.place=={} && playing.clip==base.name_hash("idle") && playing.chooser_row==0)
+    f.state.stack.parameters={}
+    if !testing.expect(t,match_step(&f,1.0/60,GROUND,{0,0,-.5})) {return}
+    testing.expect_value(t,run.match.place.x,f32(.5))
+    turned:=Blend_Info{dimension=.One,x={min=-mm.PI,max=mm.PI,smooth=.1}};base.text_set(turned.x.name[:],"angle")
+    axes:=Space_Ready{axis_names={parameter_name("angle"),{},{}}}
+    place:=mm.Vec3{3,0,0}
+    for _ in 0..<60 {
+        space_follow(&place,nil,{.None=0,.Speed=0,.Angle=-3,.Turn=0,.Climb=0},turned,&axes,1.0/60,false)
+        testing.expectf(t,abs(place.x)>2.9,"through behind, not ahead: %v",place.x)
+    }
+    testing.expect(t,abs(place.x+3)<1e-2)
 }

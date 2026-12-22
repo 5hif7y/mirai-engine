@@ -301,7 +301,7 @@ joined_sources_relocate_delta_bases_and_stream_loop_variants :: proc(t:^testing.
 }
 
 @(test)
-chooser_only_rig_joins_explicit_clip_sources_and_keeps_only_persistent_tags :: proc(t:^testing.T) {
+chooser_only_rig_joins_explicit_clip_sources_and_keeps_what_set_gave :: proc(t:^testing.T) {
     id:=base.Asset_Id{301,3}
     assets:host.Assets
     test_character_register(&assets,id)
@@ -318,26 +318,26 @@ chooser_only_rig_joins_explicit_clip_sources_and_keeps_only_persistent_tags :: p
         content.index[row.library]={kind=.Animation,index=u32(i)}
     }
     rows[0].fallback=true
-    rows[1].tags=3
-    set:=character_set_make({})
-    set.chooser=rows[:]
-    testing.expect(t,character_check(set))
+    rows[1].filters=chooser_test_filters({"armed",1,1},{"speed",1,2})
+    rig_set:=character_set_make({})
+    rig_set.chooser=rows[:]
+    testing.expect(t,character_check(rig_set))
     missing:=rows[0]
     missing.library={}
-    invalid:=set
+    invalid:=rig_set
     invalid.chooser={missing}
     testing.expect(t,!character_check(invalid))
     w:Clip_Test
     defer clip_test_destroy(&w)
     if !clip_test_init(t,&w,&app) {return}
-    test_character_seed(&w.shared.characters,id,set)
+    test_character_seed(&w.shared.characters,id,rig_set)
     animation:=ANIMATION_DEFAULT
     animation.asset=id
     actor:=clip_actor(&w,animation)
-    chooser_tags(&w.requests,actor,1)
+    set(&w.requests,actor,"armed",1)
     for want,i in ([4]i32{1,0,1,0}) {
-        if i==3 {chooser_tags(&w.requests,actor,0)}
-        if i!=1 {match_goal(&w.requests,{rig=actor,tags=2})}
+        if i==3 {set(&w.requests,actor,"armed",0)}
+        match_goal(&w.requests,{rig=actor,velocity={0,0,0 if i==1 else -1}})
         clip_tick(&w,.1)
         match,playing:=animation_match(core.ref(&w.playback),actor)
         if !testing.expect(t,playing && match.chooser_row==want) {return}

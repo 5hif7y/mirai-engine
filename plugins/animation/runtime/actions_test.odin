@@ -1294,7 +1294,7 @@ action_replacement_and_a_fresh_world_both_ignore_the_old_serial :: proc(t:^testi
     core.add(&restored.animations,e,core.at(&f.animations,0))
     core.add(&restored.saved_actions,e,progress)
     test_world_settle(&restored)
-    chooser_tags(&restored.requests,e,1)
+    set(&restored.requests,e,"climbing",1)
     motion_target(&restored.requests,e,"ledge",spatial_point({4,0,0}))
     for w in ([2]^Played_World{&f.w,&restored}) {
         actor:=core.entity_at(&w.animations,0)
@@ -1395,7 +1395,7 @@ plain_clip_stops_only_its_own_occurrence :: proc(t:^testing.T) {
     if !played_fixture(t,f,"prop_serial") {return}
     prop:=f.rig
     core.edit(&f.animations,prop).asset=f.walk
-    clear(&f.requests.warps.items)
+    clear(&f.requests.warps.items);clear(&f.requests.values.items)
     for name in ([2]string{"walk",""}) {
         first:=play(&f.requests,prop,"walk")
         played_tick(&f.w,&f.app)

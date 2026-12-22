@@ -23,7 +23,7 @@ STACK_LAYERS :: 8
 STACK_SLOTS :: STACK_LAYERS+1
 OVERLAY_SLOTS :: 4
 STACK_CAPACITY :: STACK_SLOTS+OVERLAY_SLOTS
-STACK_PARAMETERS :: STACK_LAYERS*3 // a weight and two axes per authored layer
+STACK_PARAMETERS :: STACK_LAYERS*4 // a weight and up to three axes per authored layer
 
 Suppressed_Layer :: enum u8 {Locomotion,Layers,Aim,Look,Grounding,IK}
 Layer_Suppression :: bit_set[Suppressed_Layer;u8]
@@ -497,15 +497,20 @@ stack_parameters :: proc(runtime:core.Ref(Action_Runtime),characters:core.Ref(Ch
     }
     for &layer,i in plan.profile.layers {
         if count<len(out) {out[count]={name=layer.name,value=mm.saturate(value_of(state,plan.layer_names[i],layer.weight)),min=0,max=1};count+=1}
-        space:=int(plan.layers[i].space)-1
-        if space<0 || content==nil || space>=len(content.spaces) {continue}
-        info:=content.set.spaces[space]
-        axes:=space_axes(info)
+    }
+    if content==nil {return}
+    measures:=state.program.match.chooser_query.measures if state!=nil else {}
+    params:=state.stack.parameters[:] if state!=nil && state.stack!=nil else nil
+    for &ready,i in content.spaces {
+        axes:=space_axes(content.set.spaces[i])
         for &axis,a in axes {
             if axis.name[0]==0 {continue}
-            if count>=len(out) {break}
-            row:=Stack_Parameter_Info{value=clamp(value_of(state,content.spaces[space].axis_names[a],0),axis.min,axis.max),min=axis.min,max=axis.max,axis=true}
-            copy(row.name[:],axis.name[:]);out[count]=row;count+=1
+            if count>=len(out) {return}
+            row:=Stack_Parameter_Info{value=clamp(parameter_value(params,ready.axis_names[a],measures,mark_used=false),axis.min,axis.max),min=axis.min,max=axis.max,axis=true}
+            copy(row.name[:],axis.name[:])
+            listed:=false
+            for &other in out[:count] {listed||=other.axis && other.name==row.name}
+            if !listed {out[count]=row;count+=1}
         }
     }
     return

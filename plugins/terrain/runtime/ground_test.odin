@@ -256,6 +256,10 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     resident.marks+=1
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==0,"an empty drawing cannot certify collision")
+    // Returning to the live world after a check reconstructs its resident
+    // with a new counter. Its first change can repeat the old reader's mark.
+    resident.marks=0
+    coverage_restore(&w.terrain_ground,&resident)
     grounds[9].empty=true
     resident.marks+=1
     q=ground_step(&w,&resident)

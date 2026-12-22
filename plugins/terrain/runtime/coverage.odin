@@ -84,6 +84,8 @@ coverage_keep :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,terrains:^cor
 
 @(private)
 coverage_restore :: proc(g:^Terrain_Ground,resident:^Terrain_Resident) {
+    // A new resident must advance past the last mark the restored queries saw.
+    resident.marks=max(resident.marks,g.marks)+1
     for r in g.cover {
         source:=resident_source_find(resident,r.source,r.owner)
         if source==nil || r.node>=len(source.grounds) {continue}

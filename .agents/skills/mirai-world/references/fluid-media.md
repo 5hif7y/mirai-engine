@@ -69,7 +69,7 @@ is the ratio of densities:
 | steel | solder | 96.9 % | 0.967 |
 
 Steel rests on the floor of the water and of the glycerol. A `Fluid_Station` label at each station
-shows the live properties of its fluid (`fluid_gallery_labels`, in the demo).
+shows the live properties of its fluid (`fluid_gallery_labels`, `demo/game/fluid_gallery.odin`).
 
 By the way in stands a **shaking table** (`Gallery_Shaker`, step `gallery_shakers`): its top slides
 2 cm along x in 0.3 s, eased by a cosine (`cos_det_f64`, the same on every machine), holds 6 s and
@@ -92,13 +92,13 @@ deep, where shallow water would ring too fast.
 Between the two tables, a **cart on ice** (3 kg, `Rigid_Body`, on a track without friction and
 with stops) carries a beaker of water 16 cm across and 8 cm deep (1.6 kg, `Mechanical`, a child of
 the cart): its liquid acts back on it ([on a body](../../mirai-physics/references/physics.md)).
-`Gallery_Cart` (in the demo) sends it the other way at 0.05 m/s every 5 s;
+`Gallery_Cart` (`demo/game/fluid_gallery.odin`) sends it the other way at 0.05 m/s every 5 s;
 between, the water sloshing swings its speed, live from 0.025 to 0.046 m/s around the 0.035 that
 its momentum keeps, at the water's 2.33 Hz (its label). The first sending, from rest at the
 first tick, does not stir the water: the vessel has no step of motion before it.
 
 **G opens the panel** (`Gallery panel`, a `UI_Screen` of `fluid_gallery/gallery_panel.ui`, which
-`plugins/fluid_media/fits/gallery_panel.py` writes; the demo's panel code):
+`plugins/fluid_media/fits/gallery_panel.py` writes; `demo/game/gallery_panel.odin`):
 - **Station:** a list of the fluids picks the one it shows (`UI_Screen.entity`), its temperature and
   humidity as sliders (`Fluid_Substance.temperature`, `.humidity`, which the game sets: a binding
   alone shows the field) and the density, viscosity, speed of sound, surface tension and the sound

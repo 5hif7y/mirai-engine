@@ -4,6 +4,7 @@ import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import volume "mirai:engine/volume"
 import scene "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/ai"
@@ -168,6 +169,37 @@ trimmed_tiles_return_from_the_bake_on_the_same_tick_in_replay :: proc(t:^testing
             if replay {testing.expect_value(t,hash,live)} else {live=hash}
         }
         testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// With every other tile built, an agent on ground that is not loaded waits for its tile, and one whose
+// goal is there walks to the edge of what is built, with no problem; both arrive once it loads.
+@(test)
+agents_wait_for_the_mesh_of_ground_that_is_not_loaded :: proc(t:^testing.T) {
+    for start in ([2]f32{20,-20}) {
+        f:=nav_fixture(t)
+        nav_test_box(f,{0,-0.5,0},{30,0.5,6})
+        bounds:=core.create(&f.entities)
+        core.add(&f.transforms,bounds,core.Transform{{},1,{1,1,1}})
+        core.add(&f.bounds,bounds,Nav_Bounds{})
+        core.add(&f.volumes,bounds,volume.box({29,4,5}))
+        f.time.playing=true
+        nav_test_step(f)
+        append(&f.unloaded,mm.Aabb{{f.nav.classes[0].mesh.tile_width,-1000,-1000},{1000,1000,1000}})
+        core.push(&f.ground.unloaded,mm.Aabb{})
+        e:=agents_test_walker(f,{start,0,0})
+        for i in 0..<900 {
+            if i%60==0 {nav_move_to(&f.nav_requests,e,{22,0,0})}
+            if i==420 {
+                testing.expect(t,f.nav.classes[0].pending==0 && f.builds.paged[0].count>0)
+                clear(&f.unloaded)
+                core.push(&f.ground.unloaded,mm.Aabb{})
+            }
+            agents_test_step(f)
+        }
+        pose,_:=core.get(&f.worlds,e)
+        testing.expectf(t,linalg.distance(pose.position.xz,[2]f32{22,0})<0.5,"from %v it is at %v",start,pose.position)
+        testing.expectf(t,f.problems.count==0,"from %v: %v",start,core.problems_list(&f.problems))
     }
 }
 

@@ -90,6 +90,6 @@ own clock and active clip spans.
 - Runtime tests: `mirai test plugins/abilities/runtime` (`abilities_test.odin`, `rays_test.odin`,
   `movement_test.odin`).
 - Lag compensation: `mirai test plugins/abilities_multiplayer/runtime`.
-- Recipe smoke: `mirai play test templates/game rifle`.
+- Recipe smoke: `mirai play test templates/game --rollback`.
 - Live RPC (`abilities.check`/`inspect`/`use`): build `demo` editor and run in a Play session on a
   sandbox copy.

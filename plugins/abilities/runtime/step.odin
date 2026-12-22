@@ -85,7 +85,9 @@ ability_room :: proc(events:^Ability_Events,room:int,problems:^core.Problems) {
 
 @(private)
 ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^core.Problems,time:core.Time) {
-    if !core.reshaped(tables.users,&checks.shape) {return}
+    // A World rolled back loses the rows of a user while the table of users stays as it was.
+    if !(core.reshaped(tables.users,&checks.shapes[0]) | core.reshaped(tables.states,&checks.shapes[1]) |
+         core.reshaped(tables.tracking,&checks.shapes[2]) | core.reshaped(tables.locals,&checks.shapes[3])) {return}
     changes:=core.changes(tables.users,&checks.seen)
     core.entity_map_prune(&checks.entries,tables.users,changes)
     for row in 0..<core.count(tables.users) {
@@ -106,7 +108,7 @@ ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^
         if !saved && !core.add(tables.states,e,start) ||
            !tracked && !core.add(tables.tracking,e,Ability_Tracking{}) ||
            !current && !core.add(tables.locals,e,local) {
-            checks.shape={}
+            checks.shapes={}
             core.report(problems,e,"abilities.state","out of memory for ability state")
         }
     }
@@ -115,7 +117,7 @@ ability_rows :: proc(tables:Ability_Tables,checks:^Ability_Attributes,problems:^
     prune_rows(tables.locals,tables.users)
     room:=cap(tables.users.values)
     if !edit_room(tables.users,room) || !edit_room(tables.states,room) || !edit_room(tables.tracking,room) || !edit_room(tables.locals,room) {
-        checks.shape={}
+        checks.shapes={}
         core.report(problems,core.NONE,"abilities.state","out of memory for ability state edits")
     }
 }

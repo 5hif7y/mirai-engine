@@ -81,6 +81,10 @@ slices, maps, pointers, unions and strings. A `life="world_host"` value lives in
 Only a component can use `life="runtime"`, `life="save"` or `replicated`.
 The `transient` field tag controls serialization independently of storage lifetime.
 
+A rollback leaves `transient`, `host` and `world_host` storages as they are. One that remembers a
+`core.Seen` or `core.Shape` of a table to give its entities rows of another watches both tables, or
+the rows a rollback takes away never come back.
+
 Components default to authored, saved rows. All three lifetimes copy in Play and rollback.
 A component can hold entity handles. Its nested structs and fixed arrays must also be plain.
 Generation rejects dynamic arrays, slices, maps, pointers, unions and strings in component rows.

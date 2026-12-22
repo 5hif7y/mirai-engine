@@ -122,13 +122,14 @@ Nav_Route :: struct {
     stuck:f32,
     bodyless:bool,  // it has no Character: navigation moves it (agents_walk)
     edge:bool,      // its search ends where what is built ends toward a goal whose tiles still build (edge_toward)
+    wander:f32,     // m around it within which its search picks its goal; 0: it has one
 }
 
 agent_route :: proc "contextless" (a:^Navigation_Agents,e:core.Entity) -> ^Nav_Route {
     return core.entity_map_get(&a.routes,e) if a!=nil else nil
 }
 
-Nav_Request_Kind :: enum u8 {Move_To,Follow,Stop,Look_At,Look_Along,Crossing_Done,Crossing_Skip}
+Nav_Request_Kind :: enum u8 {Move_To,Wander,Follow,Stop,Look_At,Look_Along,Crossing_Done,Crossing_Skip}
 
 Nav_Request :: struct {
     kind:Nav_Request_Kind,
@@ -145,6 +146,9 @@ Nav_Requests :: struct {
 
 // Walks the agent to a point.
 nav_move_to :: proc(r:^Nav_Requests,e:core.Entity,point:[3]f32) {core.push(&r.queue,Nav_Request{kind=.Move_To,entity=e,point=point})}
+// Walks the agent to a point at random that it can reach within radius m: one of its mesh, or free in
+// the air or the water. Nav_Path.goal is the point once its search begins.
+nav_wander :: proc(r:^Nav_Requests,e:core.Entity,radius:f32) {core.push(&r.queue,Nav_Request{kind=.Wander,entity=e,distance=radius})}
 // Walks the agent after an entity, keeping that far from it.
 nav_follow :: proc(r:^Nav_Requests,e,target:core.Entity,distance:f32=1) {core.push(&r.queue,Nav_Request{kind=.Follow,entity=e,target=target,distance=distance})}
 // Stops the agent where it is, and its look: what it faces next is not navigation's.
@@ -427,6 +431,9 @@ navigation_agents :: proc(
         for &r in a.routes.values {r.named_known=false}
     }
     for asked in core.take(&requests.queue) {
+        asked:=asked
+        // Until its search picks a goal, and where nothing around it is loaded, it goes nowhere.
+        if asked.kind==.Wander {if pose,ok:=core.get(worlds,asked.entity);ok {asked.point=pose.position}}
         if far_request(paths,fars,asked,worlds) {continue}
         p:=core.staged(paths,asked.entity)
         r:=agent_route(a,asked.entity)
@@ -435,16 +442,16 @@ navigation_agents :: proc(
             continue
         }
         switch asked.kind {
-        case .Move_To:
+        case .Move_To,.Wander:
             agent_cancel_search(a,asked.entity)
             agent_stop_crossing(a,p,r)
             p.goal,p.target,p.state,p.partial=asked.point,core.NONE,.Waiting,false
-            r.stuck=0
+            r.stuck,r.wander=0,asked.distance
         case .Follow:
             agent_cancel_search(a,asked.entity)
             agent_stop_crossing(a,p,r)
             p.target,p.distance,p.state,p.partial=asked.target,max(asked.distance,0),.Waiting,false
-            r.stuck=0
+            r.stuck,r.wander=0,0
             if pose,ok:=core.get(worlds,asked.target);ok {p.goal=pose.position}
         case .Stop:
             agent_cancel_search(a,asked.entity)
@@ -697,12 +704,13 @@ navigation_agents :: proc(
     // Apply reads the previous React step, including during a replay.
     sections:^Nav_Sections
     authored:[]Link_Seen
-    if tracked:=builds_tracking(builds.ptr,time);tracked!=nil {
+    tracked:=builds_tracking(builds.ptr,time)
+    if tracked!=nil {
         sections,authored=&tracked.sections,tracked.links.values[:]
     }
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.search")
-    agents_search(n.ptr,a,authored,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time.dt,events,problems)
+    agents_search(n.ptr,a,tracked,authored,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time,events,problems)
     base.profile_end(zone)
     zone=agents_zone(job_system,"navigation.avoid")
     agents_avoid(n.ptr,a,paths,sources.ptr,time.dt,problems,job_system)
@@ -1081,11 +1089,11 @@ jump_launch :: proc "contextless" (from,to:mm.Vec3,kind:Nav_Link_Kind,gravity:f3
 
 // Searches the paths of the agents that wait, in order, within the budget.
 @(private)
-agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,dt:f32,events:^Nav_Events,problems:^core.Problems) {
+agents_search :: proc(n:^Navigation,a:^Navigation_Agents,builds:^Build_Tracking,authored:[]Link_Seen,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,time:core.Time,events:^Nav_Events,problems:^core.Problems) {
     for &tree,i in a.trees {
         if tree.first==core.NONE {continue}
-        tree.age+=dt
-        tree.idle+=dt
+        tree.age+=time.dt
+        tree.idle+=time.dt
         expired:=tree.target==core.NONE && tree.class>=0 && int(tree.class)<n.count && !ai.nav_ref_valid(&n.classes[tree.class].mesh,tree.end_ref)
         if (tree.idle>NAV_FOLLOW_IDLE || expired) && int(a.searching_tree)!=i+1 {tree.first,tree.built=core.NONE,false}
     }
@@ -1105,7 +1113,7 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
             if p==nil || r==nil || r.placed || !ok || !placed || p.state!=.Waiting || p.class<0 || int(p.class)>=n.count {continue}
             class:=n.classes[p.class].class
             r.medium,r.edge=false,false
-            if r.partner>=0 && int(r.partner)<n.count && agent_medium_begin_search(n,a,authored,p,r,e,agent,pose,characters,colliders,walks,swims,physics,sections) {continue}
+            if r.wander<=0 && r.partner>=0 && int(r.partner)<n.count && agent_medium_begin_search(n,a,authored,p,r,e,agent,pose,characters,colliders,walks,swims,physics,sections) {continue}
             if class_in_volume(n,int(p.class)) {
                 volume:=&n.classes[p.class].volume
                 extents:=mm.Vec3{class.radius*2+0.5,class.height,class.radius*2+0.5}
@@ -1118,13 +1126,14 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
                     if via,ok:=agent_via(n,a,sections,int(p.class),center,p.goal);ok {goal,r.through=via,true}
                 }
                 from,start,found:=ai.nav_volume_find_nearest(volume,center,extents)
+                if found && r.wander>0 {goal=agent_wander(a,&n.classes[p.class],true,p,r,e,from,start,nil,time.tick)}
                 to,end,found_goal:=ai.nav_volume_find_nearest(volume,goal,extents*4)
                 // Its goal in zones still building: toward the edge of what is built meanwhile.
-                if found && !found_goal && n.classes[p.class].pending>0 {
+                if found && !found_goal && still_to_come(n,builds,int(p.class),goal) {
                     to,end,found_goal=edge_toward(&n.classes[p.class],true,start,goal,extents*4,nil)
                     r.edge=found_goal
                 }
-                if (!found || !found_goal) && n.classes[p.class].pending>0 {
+                if (!found || !found_goal) && still_to_come(n,builds,int(p.class),goal if found else center) {
                     agent_enqueue(a,r,e)
                     deferred+=1
                     continue
@@ -1173,15 +1182,16 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
                 from,start,found=ai.nav_find_nearest(mesh,pose.position,extents,&filter)
                 if found {ai.nav_corridor_reset(&r.corridor,from,start)}
             }
+            if found && r.wander>0 {goal=agent_wander(a,&n.classes[p.class],false,p,r,e,from,start,&filter,time.tick)}
             to,end,found_goal:=ai.nav_find_nearest(mesh,goal,extents*4,&filter)
             // Its goal on tiles still building: toward the edge of what is built meanwhile.
-            if found && !found_goal && n.classes[p.class].pending>0 {
+            if found && !found_goal && still_to_come(n,builds,int(p.class),goal) {
                 to,end,found_goal=edge_toward(&n.classes[p.class],false,start,goal,extents*4,&filter)
                 r.edge=found_goal
             }
             ground,_:=core.get(grounds,e)
             // One in the air (falling, or asked elsewhere in the middle of a jump) looks for the mesh again once it stands.
-            if (!found || !found_goal) && (n.classes[p.class].pending>0 || !found && !ground.standing && !r.bodyless) {
+            if (!found || !found_goal) && (still_to_come(n,builds,int(p.class),goal if found else pose.position) || !found && !ground.standing && !r.bodyless) {
                 // The surface there may be building: ask again once it is.
                 agent_enqueue(a,r,e)
                 deferred+=1
@@ -1315,6 +1325,30 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,authored:[]Link_Seen,pa
         p.state=.Moving
         r.time=0
     }
+}
+
+// Whether a mesh or a volume may still come where a search finds none at point: its class has some to
+// build, or that of the point went with its ground (Build_Tracking.paged), until that loads.
+@(private)
+still_to_come :: proc "contextless" (n:^Navigation,builds:^Build_Tracking,class:int,point:mm.Vec3) -> bool {
+    c:=&n.classes[class]
+    if c.pending>0 || builds==nil {return c.pending>0}
+    key:=zone_key(ai.nav_volume_coord(&c.volume,point)) if class_in_volume(n,class) else coord_key(ai.nav_mesh_coord(&c.mesh,point))
+    return base.hash_map_contains(&builds.paged[class],key)
+}
+
+// The goal of an agent that wanders, among what is built around start; start when nothing is free. A
+// tick that runs again picks the same: the seed is its entity and the tick.
+@(private)
+agent_wander :: proc(a:^Navigation_Agents,c:^Class_Mesh,volume:bool,p:^Nav_Path,r:^Nav_Route,e:core.Entity,from:ai.Nav_Ref,start:mm.Vec3,filter:^ai.Nav_Filter,tick:u64) -> mm.Vec3 {
+    rng:=mm.rng_make(u64(e),tick)
+    point:mm.Vec3
+    ok:bool
+    if volume {_,point,ok=ai.nav_volume_random_point_around(&c.volume,start,r.wander,&rng)} else {
+        _,point,ok=ai.nav_random_point_around(&a.query,&c.mesh,from,start,r.wander,filter,&rng)
+    }
+    p.goal,r.wander=point if ok else start,0
+    return p.goal
 }
 
 // The point of the mesh, or of the volume, nearest the goal on the straight

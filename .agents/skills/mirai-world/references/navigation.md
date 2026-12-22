@@ -10,7 +10,7 @@ Navmesh, volumes of air and water, links and agents, built from the static colli
   it (agents, authored links or areas, a query, a view of the editor) and near the simulation
   sources. Bodies that move are not part of it. `nav.status` says who asks for each class.
 - Changing collision marks only the tiles it touches. What is over unloaded ground stays `unloaded`,
-  which is not the same as blocked.
+  which is not the same as blocked: an agent there waits, and one going there stops at the edge.
 - A bounded `Nav_Bounds` limits it. `resident=0` builds everything, for small worlds only.
 - `Nav_Area` changes the cost or blocks. `Nav_Obstacle` is avoided while it moves and cuts the mesh
   once it stops.
@@ -33,8 +33,10 @@ drop limits.
   class where the capsule fits.
 - **Without a body** it walks on the mesh by itself, for crowds: far cheaper, walking only. Teleport
   it with `core.place`.
-- Ask with `Nav_Requests` (`nav_move_to`, `nav_follow`, `nav_stop`) and read `Nav_Path` and
-  `Nav_Events`. Those that go to the same place share the search.
+- Ask with `Nav_Requests` (`nav_move_to`, `nav_wander`, `nav_follow`, `nav_stop`) and read
+  `Nav_Path` and `Nav_Events`. Those that go to the same place share the search.
+- `nav_wander` picks its goal when its search begins, from the entity and the tick, so a rollback
+  picks the same. With nothing free around, or far, the agent stays where it is.
 - If the path does not arrive, `Arrived_Partial`; if something stops it, `navigation.blocked` after
   trying. Waiting behind a player is not a failure.
 - **Crossing a link:** jumps and climbs move alone. A door, one of the game or a `manual` agent

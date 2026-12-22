@@ -57,7 +57,7 @@ Attribute_Check :: struct {
 @(storage,life="transient")
 Ability_Attributes :: struct {
     seen:core.Seen,
-    shape:core.Shape,
+    shapes:[4]core.Shape, // of the users, states, tracking and locals when the users last got their rows
     entries:core.Entity_Map(Attribute_Check),
 }
 

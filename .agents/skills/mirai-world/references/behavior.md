@@ -28,7 +28,8 @@ are in [std/ai](../../mirai-std/references/ai.md#decisions-minds-mindodin). Guid
 `demo/game/ai_arena.odin` has them running
 ([arenas](../../mirai-gameplay/references/demo.md#ai-arenas)):
 
-- Patrol, chase and attack: `patrol_act`, `chase_act` over `perception_best`, and `ai.after`.
+- Wander, patrol, chase and attack: `wander_act`, `patrol_act`, `chase_act` over `perception_best`,
+  and `ai.after`.
 - Hordes: `ai.token_take` to attack; the rest surround until there is room.
 - Bosses: health changes the scores, `ai.commit` protects an attack and `ai.steps` chains a combo.
 - Cover, ammunition and doors: a query of `Offers`, `offer_act` and `cross_act`.

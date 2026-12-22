@@ -614,8 +614,10 @@ move_actions_ask_navigation_and_read_where_the_agent_got :: proc(t:^testing.T) {
     last :: proc(world:^Behavior_World) -> nav.Nav_Request {return world.moves.queue.items[len(world.moves.queue.items)-1]}
     testing.expect_value(t,move_act(&a,{1,2,3}),ai.Status.Running)
     testing.expect(t,len(world.moves.queue.items)==1 && last(&world).kind==.Move_To && last(&world).point=={1,2,3})
+    testing.expect_value(t,wander_act(&a,4),ai.Status.Running)
+    testing.expect(t,last(&world).kind==.Wander && last(&world).entity==e && last(&world).distance==4)
     a.phase=.Update
-    testing.expect_value(t,move_act(&a,{}),ai.Status.Running)
+    testing.expect_value(t,wander_act(&a,4),ai.Status.Running)
     core.edit(&world.paths,e).state=.Arrived
     testing.expect_value(t,move_act(&a,{}),ai.Status.Success)
     core.edit(&world.paths,e).partial=true

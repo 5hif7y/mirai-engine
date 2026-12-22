@@ -35,12 +35,10 @@ import wire "mirai:net"
 // stays as an error of its drawing that fades (wire.Smoothing), like the one a
 // correction leaves.
 //
-// Prediction keeps, per tick, a copy of the whole world as the tick found it,
-// the input of the tick and the pose each predicted replica had after it. A
-// state of the server is compared with what was predicted for its tick: when
-// it differs, the world goes back to the copy of the next tick, takes the
-// states of the server at their ticks and the fixed loop runs again up to the
-// present; when it cannot go back, the replica takes the state in the present.
+// The prediction ring keeps tick entry state, input and the resulting pose
+// of each predicted replica. A mismatch with the server restores the next
+// tick's entry state and replays the fixed loop with each correction applied
+// at its tick. Outside history, the replica takes the state in the present.
 
 @(private) INTERPOLATION_DEPTH :: 32
 @(private) REPLICA_EXTRAPOLATION :: 0.1 // seconds an interpolated replica goes on with its last velocity when its states run out
@@ -121,7 +119,7 @@ Replica :: struct {
     shown_set:bool,
     retyped_set:bool,  // the server gave it another type (the fragments it replicates) after the tick retyped
     retyped:u32,
-    type_before:wire.Type_Id, // the one it had until then: what a copy of the world older than that has of it
+    type_before:wire.Type_Id, // the one it had until then: the type in older prediction slots
     spawned_set:bool,  // its entity is one this client made in tick spawned, ahead of the server (Predicted_Spawn)
     spawned:u32,
     complete:u32,      // server tick of the newest state that was the whole of the server's: a creation, or the update after a message about it
@@ -892,7 +890,7 @@ replica_unlink :: proc(w:core.World_Ref,e:core.Entity) {
     core.remove(core.world_table_of(w,render.Draw_Offset),e)
 }
 
-// Forgets every copy of the world: there is nothing to go back to until new ticks run.
+// Corrections must wait for fresh ticks.
 @(private)
 history_reset :: proc(s:^Net_Session) {
     c:=&s.client
@@ -938,7 +936,7 @@ client_clock :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
     }
 }
 
-// What tick head does: the copy of the world as the tick found it, then the
+// Save prediction state before placing interpolated replicas. The
 // interpolated replicas go where the buffer has them at a server tick, so
 // what the client simulates meets them there.
 @(private)
@@ -1501,7 +1499,7 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
 }
 
 // The ticks libraries asked to go back to: the earliest the client simulated
-// runs again from the copy of the world as it found it, when the history,
+// runs again from its prediction slot when history,
 // this frame and the budget allow it.
 @(private)
 client_rewinds :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,ticks:[]u32) {
@@ -1533,8 +1531,7 @@ client_rewind :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32) 
 
 // The world goes back to the start of the tick after target, takes what the
 // server said of it and of the ticks after it, and the fixed loop runs again
-// up to the present: its clock comes with the copy and the ticks advance it
-// to where it was, and the frame (core.Frame_Time) is not part of the copy.
+// up to the present. Its clock rewinds with prediction. Frame_Time stays live.
 // False when a tick from there on is out of the history.
 @(private)
 client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32) -> bool {
@@ -1612,7 +1609,7 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
 
 // With Net_Settings.sync_test, at the start of a frame, before anything of
 // the network comes in: each of the last sync_test ticks runs again from the
-// copy of the world it started from, with its input and without the states of
+// prediction slot it started from, with its input and without the states of
 // the server, and what it leaves is compared with what it left the last time
 // it ran (the first time, or a correction): by a hash of each table and of the
 // simulation, and row by row after the last tick, which names the entity. A

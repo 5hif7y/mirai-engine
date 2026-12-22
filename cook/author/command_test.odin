@@ -754,6 +754,22 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     again,why=scene_write(&p,"arena/court.scene",court)
     testing.expect(t,why=="" && again.same,fmt.tprintf("%s %v",why,again))
 
+    // The prefab changes later: the scene that places it reads and writes with what it gives now, and
+    // the instance keeps what it holds on its own.
+    _,gate_why=scene_write(&p,"arena/Gate.prefab",`{"replace":false,"root":"Gate/Frame/Lamp","entities":[{"components":{"Point_Light":{"range":21,"intensity":3}}}]}`)
+    testing.expect(t,gate_why=="",gate_why)
+    shown:serial.Writer
+    serial.writer_init(&shown,0,context.temp_allocator)
+    testing.expect_value(t,scene_read(&p,"arena/court.scene",&shown),"")
+    said:=string(serial.writer_bytes(&shown))
+    testing.expect(t,strings.contains(said,`"range": 21`) && strings.contains(said,`"intensity": 9`),said)
+    _,follow_why:=scene_write(&p,"arena/court.scene",`{"replace":false,"entities":[{"name":"North","position":[5,0,0]}]}`)
+    testing.expect(t,follow_why=="",follow_why)
+    if !testing.expect_value(t,asset.scene_load(&held,&p.types,project.path(p.assets_root,"arena/court.scene",allocator=context.temp_allocator),context.temp_allocator),asset.Error.None) {return}
+    bulb,_=asset.scene_get(&held,lit,"Point_Light",erender.Point_Light)
+    testing.expectf(t,bulb.range==21 && bulb.intensity==9,"%v",bulb)
+    testing.expect(t,!asset.scene_overridden(&held,lit,base.name_hash("Point_Light"),"range"),"what the prefab gives is no override of the instance")
+
     // A prefab is not placed in a file it holds, itself or through the prefabs it places.
     _,wall_why:=scene_write(&p,"arena/Wall.prefab",`{"kind":"Prefab","entities":[{"name":"Wall","children":[{"name":"Door","prefab":"arena/Gate.prefab"}]}]}`)
     testing.expect(t,wall_why=="",wall_why)

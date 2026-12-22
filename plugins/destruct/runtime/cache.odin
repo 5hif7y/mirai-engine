@@ -26,7 +26,7 @@ Destruct_Cache :: struct {
     entries:core.Entity_Map(Entry), // by destructible
     seen:[Watched]core.Seen,  // of what a destructible is made of, and of the groups: what changed is looked at again
     role:core.Network_Role,
-    registry:u64,   // the destructibles were looked at for
+    registry:u64, // recheck the two file stamps when this changes
     infos:[]physics.Piece_Info,   // the pieces of the destructible being looked at
     visual_of:[]i32,          // by piece id: its visual in the entry of its destructible, -1 none
     marks:[]u32,              // by body slot: equal to mark for the bodies already taken in the pass under way

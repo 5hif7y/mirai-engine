@@ -428,7 +428,6 @@ Resident_Owner :: struct {
     override:render.Material_Values, // of its layers: what its chunks show over them
     solid:bool,
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
-    pass:u32,
     started:bool, // the first visual cut is known
     full:bool, // shows every chunk again, not only the changed ones
 }
@@ -695,8 +694,7 @@ data_version :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u
     return i<chunks?entry.versions[i]:entry.nodes[i-chunks]
 }
 
-// How many times the samples of node i of entry changed: what collides
-// there is read again when it differs, and not when a page comes.
+// The collision revision follows the content of edits independently of page residency.
 @(private)
 data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?u32(entry.edits[i]):0}
 

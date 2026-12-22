@@ -23,14 +23,15 @@ content_file :: proc(app:^App,files:^[dynamic]^$T,id:base.Asset_Id,kind:asset.Fo
     work:proc(data:^T,worker:int),ready:proc(app:^App,data:^T)=nil) -> ^T {
     stamp:=file_stamp(app.assets,id)
     for item in files^ {if item.id==id && item.stamp==stamp {return item}}
-    item,err:=new(T,runtime.heap_allocator())
+    context.allocator=runtime.heap_allocator()
+    item,err:=new(T)
     if err!=nil {return nil}
-    if append(files,item)!=1 {free(item,runtime.heap_allocator());return nil}
+    if append(files,item)!=1 {free(item);return nil}
     item.id,item.stamp=id,stamp
     if record,ok:=asset.registry_find(&app.assets.registry,id);ok && record.kind==kind {
         if !content_submit(app,&item.ticket,work,item,ready,{{id,&item.file}}) {
             pop(files)
-            free(item,runtime.heap_allocator())
+            free(item)
             return nil
         }
     }
@@ -63,14 +64,21 @@ content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),
     // Track the file independently of the many cuts, collider kinds and
     // scales that can ask for it. A different recipe is not a reload.
     replaced:=false
+    if c.allocator.procedure!=nil {context.allocator=c.allocator}
     defer if !ok {for input in inputs {assets_source_free(input.source)}}
     for input in inputs {
         if input.id=={} {continue}
         found:bool
         input.source^,found=assets_source(app.assets,input.id,runtime.heap_allocator())
         if !found {return false}
+    }
+    for input in inputs {
+        if input.id=={} {continue}
         stamp:=file_stamp(app.assets,input.id)
-        if prior,known:=c.files[input.id];known {replaced||=prior!=stamp}
+        if prior,known:=c.files[input.id];known {
+            if prior==stamp {continue}
+            replaced=true
+        }
         if _,err:=map_insert(&c.files,input.id,stamp);err!=nil {return false}
     }
     job^={replaces=replaced,system=&app.jobs,next=c.pending,link=&c.pending,data=data,start=cast(jobs.Job_Proc)work}

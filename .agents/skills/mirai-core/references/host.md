@@ -189,7 +189,7 @@ use; `.strings` live in `host/texts.odin`. The `generation` of an entry moves wh
 - **Retargets** (`content_animation_retarget`) are the `.anim` played on another skeleton. They load
   like one, are evicted when idle and over budget, and on failure say why instead of playing the
   original.
-- Submit fixed-step loads with `host.content_submit`. Read results only through
+- Use `host.content_file` or declare file inputs to `host.content_submit`. Read results only through
   `host.content_available` after `app_content_adopt`. Replays use the recorded generation.
   Keep the job at a stable address until its owner calls `host.content_cancel`.
 - A missing font fails the `.ui` that names it. Fonts are never unloaded.

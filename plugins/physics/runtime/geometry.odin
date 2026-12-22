@@ -392,10 +392,7 @@ collider_geometry_waits :: proc(s:^Sync,e:core.Entity,collider:Collider,scale:[3
     return waiting
 }
 
-// The built mesh of a Mesh collider at a scale: of a mesh file, built in a
-// job from what its job read; of a generated mesh, built in a job from a
-// copy made now; of a primitive, made now. nil when it cannot be made, or
-// while it waits for a job: then waiting.
+// A scaled collision tree. Only file geometry can wait for adoption.
 @(private)
 mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) -> (built:^sim.Mesh,waiting:bool) {
     meshes:=s.meshes
@@ -453,6 +450,8 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
 
 @(private="file")
 collider_mesh_build :: proc(entry:^Collider_Mesh,worker:int) {
+    context.allocator=runtime.heap_allocator()
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     from:=&entry.from.geometry
     collider_tree_build(&entry.built,from.positions[:],from.indices[:],nil,entry.scale)
 }

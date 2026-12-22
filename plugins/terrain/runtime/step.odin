@@ -936,7 +936,7 @@ visible_piece :: proc(s:^Source,q:^Quad,owner:^Resident_Owner,slot:int) -> int {
 // its count or the chunk tables changed; otherwise only those published or
 // let go since the last call, and those it began or stopped showing.
 @(private)
-owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,marker:Terrain,physics:phys.Physics_Settings,problems:^core.Problems,seen:bool) {
+owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,physics:phys.Physics_Settings,problems:^core.Problems,seen:bool) {
     tint:=owner.tint
     if !seen || owner.full {
         tint=render.MATERIAL_VALUES_DEFAULT
@@ -945,13 +945,11 @@ owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
     // A program of its own reads its parameters from its material.
     override:=entry.source.layers_material=={}?resident_layers_override(resident,source,&entry.source):render.MATERIAL_VALUES_DEFAULT
     material:=piece_material(&entry.source)
-    solid:=marker.solid && !owner.far
-    appearance:=material!=owner.material || tint!=owner.tint || override!=owner.override || solid!=owner.solid
+    appearance:=material!=owner.material || tint!=owner.tint || override!=owner.override
     full:=owner.full || appearance
     owner.material=material
     owner.tint=tint
     owner.override=override
-    owner.solid=solid
     owner.full=false
     // Each origin shows at most one piece. Retire the previous cut before
     // assigning any slot, even when a turn replaces the whole view.
@@ -1354,25 +1352,21 @@ terrain_update :: proc(
         // scheduling new reads so the next Volume root reuses their sample budget.
         for &entry in data.entries {pages_leave(data,resident,&entry)}
         base.profile_end(zone)
-        // What the simulation stands on, whatever shows there: once a tick, from its sources alone, and
-        // out of Play, where nothing simulates, in the call that chooses, from what the editor streams around.
-        {
-            zone=host.profile_part(app,"terrain colliders")
-            around:[]scene.Source
-            if time.playing {
-                if simulation.ptr!=nil {around=simulation.ptr.items[:clamp(simulation.ptr.count,0,scene.SOURCES_MAX)]}
-            } else if sources.ptr!=nil {
-                around=sources.ptr.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)]
-            }
-            if time.playing && resident.grounds_full {coverage_restore(ground,resident)}
-            grounds_recover(&c,resident)
-            grounds_update(&c,data,resident,collision_meshes,worlds,around,settings,time,frame.phase,physics,problems,terrains)
-            base.profile_end(zone)
+        zone=host.profile_part(app,"terrain colliders")
+        around:[]scene.Source
+        if time.playing {
+            if simulation.ptr!=nil {around=simulation.ptr.items[:clamp(simulation.ptr.count,0,scene.SOURCES_MAX)]}
+            if resident.grounds_full {coverage_restore(ground,resident)}
+        } else if sources.ptr!=nil {
+            around=sources.ptr.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)]
         }
-        if !time.playing {
+        grounds_recover(&c,resident)
+        grounds_update(&c,data,resident,collision_meshes,worlds,around,settings,time,frame.phase,physics,problems,terrains)
+        base.profile_end(zone)
+    }
+    if !time.playing {
         schedule_pieces(&c,data,resident,app,frame.phase,settings,physics,problems,terrains)
         zone=host.profile_part(app,"terrain show")
-        defer base.profile_end(zone)
         for &entry in data.entries {pages_leave(data,resident,&entry)}
         seen:=!shown_touched(terrains,&c,&resident.shown)
         for marker,row in terrains.values[:core.count(terrains)] {
@@ -1383,10 +1377,10 @@ terrain_update :: proc(
             owner:=resident_owner(resident,terrains.entities[row],entry,problems)
             if owner==nil {continue}
             if full {owner.full=true}
-            owner_publish(&c,data,resident,owner,entry,source,marker,physics,problems,seen)
+            owner_publish(&c,data,resident,owner,entry,source,physics,problems,seen)
         }
         for &source in resident.sources {clear(&source.changed)}
-        }
+        base.profile_end(zone)
     }
     for &request in core.take(&requests.saves) {
         entry:=request_source(data,terrains,request.owner,"a save",problems,app.assets) or_continue

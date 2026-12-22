@@ -104,8 +104,9 @@ destruct_step :: proc(
     for row in core.each_changed(colliders,&collider) {reconcile(&c,core.entity_at(colliders,row),false)}
     mesh:=core.changes(meshes,&cache.seen[.Mesh_Renderer])
     for row in core.each_changed(meshes,&mesh) {reconcile(&c,core.entity_at(meshes,row),false)}
-    if cache.role!=c.authority || cache.registry!=assets.registry.revision {
-        cache.registry=assets.registry.revision
+    registry:=assets!=nil?assets.registry.revision:0
+    if cache.role!=c.authority || cache.registry!=registry {
+        cache.registry=registry
         cache.role=c.authority
         for row in 0..<core.count(states) {
             reconcile(&c,states.entities[row],states.values[row].passive!=(c.authority==.Client))

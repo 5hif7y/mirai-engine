@@ -718,3 +718,20 @@ frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
 	testing.expect(t, resource_declare(r, "test past") == .None && r.error != "")
 	testing.expect_value(t, resource_declare(r, "test shared"), shared)
 }
+
+// What the last frame missed without a job to wait for is answered by the
+// wait: a caller that asks again before it draws is not told to wait forever.
+@(test)
+a_wait_answers_the_pipelines_the_last_frame_missed :: proc(t: ^testing.T) {
+	thread := new(Pipeline_Thread)
+	defer free(thread)
+	r := new(Renderer)
+	defer free(r)
+	r.pipeline_thread, r.frame = thread, 5
+	for mark in ([]^u64{&thread.missed, &thread.unqueued}) {
+		mark^ = r.frame
+		testing.expect_value(t, renderer_pipelines_pending(r), 1)
+		renderer_pipelines_wait(r)
+		testing.expect_value(t, renderer_pipelines_pending(r), 0)
+	}
+}

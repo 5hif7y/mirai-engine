@@ -68,3 +68,19 @@ $P scene.write '{"entities":[{"name":"Look","components":{"View_Volume":{
 ```
 
 A `View_Volume` with a `Volume` grades only there (a cave, a dream), blended over `zone.blend`.
+
+## Bloom
+
+The glow around what is bright (the sun, a lamp, a spell) is `bloom` of the `lens` plugin, the
+only bloom there is. A game from the `game` template has it; elsewhere add `"lens"` to `plugins`
+and a `Lens_Volume`, which without a `Volume` is of the whole world:
+
+```sh
+$P scene.write '{"entities":[{"name":"Look","components":{
+  "Lens_Volume":{"lens":{"bloom":0.04}}}}]}'
+```
+
+- `bloom` is the share of the light that spreads, with no threshold: 0.04 is soft, 0.1 a haze, 0
+  none. What glows is what is bright, so raise the `emission` (nits) of a spell, not `bloom`.
+- A `Lens_Volume` with a `Volume` blooms only there; without one, on the entity of a `Camera`,
+  only in what that camera sees.

@@ -233,7 +233,7 @@ settings_capacities :: proc(settings:Physics_Settings) -> Physics_Settings {
     if s.breakables<=0 {s.breakables=i32(desc.breakable_capacity)}
     if s.pieces<=0 {s.pieces=i32(desc.piece_capacity)}
     if s.bonds<=0 {s.bonds=i32(desc.bond_capacity)}
-    if s.hulls<=0 {s.hulls=i32(desc.hull_capacity)}
+    if s.hulls<=0 {s.hulls=i32(desc.hull_capacity)+s.pieces} // each piece owns one, beside those of the colliders
     if s.meshes<=0 {s.meshes=i32(desc.mesh_capacity)}
     if s.heightfields<=0 {s.heightfields=i32(desc.heightfield_capacity)}
     if s.events<=0 {s.events=i32(desc.event_capacity)}

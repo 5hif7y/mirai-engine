@@ -795,8 +795,9 @@ geometry_copy :: proc(dst_state,src_state:^Physics_State) -> bool {
     dst,src:=&dst_state.world,&src_state.world
     // What two slots hold is the same when all of it is: the pointers, with what counts their holders.
     same :: #force_inline proc "contextless" (a,b:^$T) -> bool {return mem.compare_ptrs(a,b,size_of(T))==0}
-    for i in 0..<min(len(src.hulls),len(dst.hulls)) {
-        s,d:=&src.hulls[i],&dst.hulls[i]
+    unused:=type_of(src.hulls[0]){}
+    for i in 0..<max(src.hull_high,dst.hull_high) {
+        s,d:=&src.hulls[i] if i<src.hull_high else &unused,&dst.hulls[i]
         live:=s.generation&1!=0
         if d.generation==s.generation && d.revision==s.revision && (!live || s.hull.share!=nil && same(&d.hull,&s.hull)) {continue}
         next:sim.Hull
@@ -804,6 +805,7 @@ geometry_copy :: proc(dst_state,src_state:^Physics_State) -> bool {
         if d.generation&1!=0 {sim.hull_free(&d.hull,dst.allocator)}
         d.generation,d.revision,d.hull=s.generation,s.revision,next
     }
+    dst.hull_high=src.hull_high
     for i in 0..<min(len(src.meshes),len(dst.meshes)) {
         s,d:=&src.meshes[i],&dst.meshes[i]
         live:=s.generation&1!=0

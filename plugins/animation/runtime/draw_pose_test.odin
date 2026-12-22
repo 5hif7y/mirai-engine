@@ -180,6 +180,7 @@ a_viewmodel_keeps_its_animated_eye_on_the_live_camera_between_ticks :: proc(t:^t
         core.edit(&w.worlds,camera).transform=live
         test_world_settle(&w)
         chosen:=erender.View_Camera{entity=camera,live=true}
+        erender.draw_transforms_begin(&draws)
         animation_draw_poses(&poses,core.ref(&w.playback),core.ref(&w.modifiers),
             core.read(&w.drivers),core.read(&w.attachments),locals,parents,worlds,
             &draws,frame,&problems,{playing=true},core.read(&cameras),nil,core.ref(&chosen))

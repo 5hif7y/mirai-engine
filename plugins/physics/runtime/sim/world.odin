@@ -81,6 +81,7 @@ World :: struct {
     trees:[2]spatial.Dynamic_Tree,
     // Geometry shared by shapes; immutable and outside snapshots.
     hulls:[]Hull_Slot,
+    hull_high:i32, // one past the last hull slot ever used: a copy reads and a kept world holds no more
     meshes:[]Mesh_Slot,
     heightfields:[]Heightfield_Slot,
     piece_hulls:[]Hull_Handle,    // hull each piece slot owns; it outlives its piece until the slot is used again

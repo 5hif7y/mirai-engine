@@ -126,7 +126,10 @@ a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t: ^testing.T) {
 	// The distance of v from the nearest multiple of period.
 	off :: proc(v, period: f64) -> f64 {return abs(v - period * math.round(v / period))}
 	turn :: proc(v: [2]f64) -> [2]f64 {return {0.6 * v.x - 0.8 * v.y, 0.8 * v.x + 0.6 * v.y}}
-	for origin in ([]Vec3{{}, {-17408, 0, 9216}, {1024, 512, -3072}, {20480, -1024, -15360}}) {
+	// 15360 m is exactly 2048 repeats of the 7.5 m texture on each axis.
+	for origin in ([]Vec3{
+		{}, {-15360, 0, 15360}, {-17408, 0, 9216}, {1024, 512, -3072}, {20480, -1024, -15360},
+	}) {
 		r.origin = origin
 		m := media_frame(r)
 		testing.expect_value(t, m.pattern_more.yz, [2]f32{283.5, 256})

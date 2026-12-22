@@ -818,3 +818,19 @@ prediction_keeps_unwritten_pools_once_and_separates_writes_across_ring_wrap :: p
     testing.expect_value(t,h.shared[k].users,1)
     testing.expect(t,!prediction_restore(&h,0,ref,&stage))
 }
+
+@(test)
+parking_preserves_live_copy_marks :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Rev_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    w,other:Rev_World
+    for v in ([]^Rev_World{&w,&other}) {testing.expect(t,world_init(&info,.World,v,context.allocator))}
+    defer for v in ([]^Rev_World{&w,&other}) {world_destroy(&info,.World,v)}
+    a,b:[REV_TABLES+3]Copy_Mark
+    prediction_boundary(world_ref(&w,&info),a[:])
+    prediction_park(&info,&w,&other)
+    prediction_park(&info,&w,&other)
+    prediction_boundary(world_ref(&w,&info),b[:])
+    testing.expect_value(t,b,a)
+}

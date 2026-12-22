@@ -400,7 +400,7 @@ client_end :: proc(s:^Net_Session,w:core.World_Ref,allocator:runtime.Allocator,c
     for &r in s.client.replicas[:s.client.replica_high] {
         if r.object!=0 {replica_destroy(s,w,r.object,.Leave)}
     }
-    history_reset(s)
+    history_reset(s,w)
     append(&s.arrived,Connection_Event{kind=.Disconnected,connection=connection,reason=reason})
     s.ended=true
 }
@@ -422,7 +422,7 @@ client_world :: proc(s:^Net_Session,w:core.World_Ref,root:scene.Scene_Root) {
     clear(&s.held);clear(&s.held_bytes)
     clear(&c.sections)
     c.sections_seen={}
-    history_reset(s)
+    history_reset(s,w)
     core.prediction_reset(&c.predictions)
     world_strip(w)
     if c.asked && root.scene==c.scene {

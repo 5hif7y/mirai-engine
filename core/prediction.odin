@@ -267,7 +267,7 @@ prediction_apply :: proc(t:^Raw_Table,size:int,p:^Prediction_Patch) {
 // prediction snapshot. The next tick starts on the new side of the change.
 Prediction_Fence :: struct {
     oldest:u64,
-    reason:enum {None,Section,Reload},
+    reason:enum {None,Section},
 }
 
 prediction_fence :: proc(world:World_Ref) -> Prediction_Fence {

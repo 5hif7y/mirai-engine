@@ -187,12 +187,20 @@ world_restore :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark) -
 
 // A prediction belongs to its original live world. Other histories retain
 // their own marks. A successful restore advances equal marks in this ring.
-prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr,parked:=false) -> bool {
+prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr,parked:[]Copy_Mark=nil) -> bool {
     if h==nil || uint(index)>=uint(len(h.frames)) || w.info!=h.info ||
        w.place!=.World || w.data!=h.source || stage==nil || stage==w.data {return false}
     p:=&h.frames[index]
     if !p.valid {return false}
-    if ok,_:=restore_marked(w.info,w.data,nil,stage,p.marks,p,parked);!ok {return false}
+    // A check restores into its separate timeline. Its stamps have no
+    // relationship to those in the live history, even when equal.
+    if parked!=nil {
+        if len(parked)!=len(p.marks) {return false}
+        mem.zero_slice(parked)
+        ok,_:=restore_marked(w.info,w.data,nil,stage,parked,p,true)
+        return ok
+    }
+    if ok,_:=restore_marked(w.info,w.data,nil,stage,p.marks,p);!ok {return false}
     for &other in h.frames {
         if &other!=p {copy_marks_follow(w,p.marks,other.marks)}
     }
@@ -329,19 +337,26 @@ world_exchange :: proc(info:^World_Info,a,b:rawptr,parking:bool) {
     b_synced:=found.id>=0 && ids_synced(eb,ids_of(info,b,found.id))
     slice.ptr_swap_non_overlapping(ea,eb,size_of(Entities))
     for &t in info.tables {
-        if t.place==.World {raw_swap(table_of(a,&t),table_of(b,&t))}
+        if t.place!=.World {continue}
+        x,y:=table_of(a,&t),table_of(b,&t)
+        if parking {slice.ptr_swap_non_overlapping(x,y,size_of(Raw_Table))} else {raw_swap(x,y)}
     }
     for &s in info.storages {
         if s.place!=.World || s.local {continue}
         x,y:=storage_of(a,&s),storage_of(b,&s)
         if !parking && s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
     }
-    revisions_swapped(revisions_of(info,a),revisions_of(info,b))
+    x,y:=revisions_of(info,a),revisions_of(info,b)
+    if parking {
+        for &v,i in x {v,y[i]=y[i],v}
+        return
+    }
+    revisions_swapped(x,y)
     if found.id>=0 {
         ids_moved(ea,ids_of(info,a,found.id),b_synced)
         ids_moved(eb,ids_of(info,b,found.id),a_synced)
     }
-    if !parking && info.events_rewind!=nil {info.events_rewind(a);info.events_rewind(b)}
+    if info.events_rewind!=nil {info.events_rewind(a);info.events_rewind(b)}
 }
 
 // Where two Worlds of one info differ, as the first storage with a diff hook

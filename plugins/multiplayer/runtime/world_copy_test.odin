@@ -138,6 +138,9 @@ a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were 
     world.frame.fence={3,.Section}
     testing.expect(t,!client_rollback(&session,core.world_ref(&world,&info),&app,1))
     testing.expect(t,client_rollback(&session,core.world_ref(&world,&info),&app,2))
+    world.frame.fence={500,.Section}
+    client_world(&session,core.world_ref(&world,&info),{})
+    testing.expect_value(t,world.frame.fence.oldest,u64(0))
 }
 
 @(test)
@@ -324,6 +327,14 @@ sync_test_run :: proc(t:^testing.T,outside:bool,late:=false) -> (problems:core.P
     testing.expect_value(t,session.stats.sync_tested,u64(4))
     testing.expect_value(t,world.time,time)
     moved,skipped=before!=after,session.stats.sync_skipped
+    world.frame.fence={9,.Section}
+    client_sync_test(&session,ref,&app)
+    testing.expect_value(t,session.stats.sync_tested,u64(4))
+    world.frame.fence={}
+    content:=host.Content{generations=1,reloaded=1}
+    app.content=&content
+    client_sync_test(&session,ref,&app)
+    testing.expect_value(t,session.stats.sync_tested,u64(4))
     return
 }
 

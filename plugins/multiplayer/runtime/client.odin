@@ -892,7 +892,8 @@ replica_unlink :: proc(w:core.World_Ref,e:core.Entity) {
 
 // Corrections must wait for fresh ticks.
 @(private)
-history_reset :: proc(s:^Net_Session) {
+history_reset :: proc(s:^Net_Session,w:core.World_Ref) {
+    if frame:=core.world_storage_of(w,core.Frame_Time);frame!=nil {frame.fence={}}
     c:=&s.client
     if !c.any {return}
     c.any=false
@@ -923,7 +924,7 @@ client_clock :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
     clock_follow(w,state.paused,state.scale)
     if !last.placed || shift!=0 {
         clock.tick=u64(max(i64(clock.tick)+shift,0))
-        history_reset(s)
+        history_reset(s,w)
     }
     ran:=last.placed?max(f32(local-last.local),0):0
     c:=&s.client
@@ -948,7 +949,7 @@ client_head :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,tick:u32,resim
     frame:=&c.frames[slot]
     if !resimulating {
         scene.spawns_history(w,c.history)
-        if c.any && tick!=c.newest+1 {history_reset(s)}
+        if c.any && tick!=c.newest+1 {history_reset(s,w)}
         started:=time.tick_now()
         frame.interpolation=wire.clock_interpolation_tick(&s.host,tick)
         for &r,index in c.replicas[:c.replica_high] {frame.shown[index]={r.object,r.mode==.Interpolated?r.delay:-1,r.shown,r.shown_set}}
@@ -1518,6 +1519,12 @@ client_rewinds :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,ticks:[]u32
     s.stats.resimulate_seconds+=time.duration_seconds(time.tick_since(started))
 }
 
+@(private)
+can_repeat :: proc(c:^Client,w:core.World_Ref,app:^host.App,start:u32) -> bool {
+    fence:=core.prediction_fence(w)
+    return (fence.reason==.None || i32(start-u32(fence.oldest))>=0) && !host.content_reloaded_after(app,c.frames[int(start)%len(c.frames)].content)
+}
+
 // A rollback to target when this frame and the budget have room for it.
 @(private)
 client_rewind :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32) -> bool {
@@ -1542,8 +1549,7 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
     clock:=core.world_storage_of(w,core.Time)
     input:=core.world_storage_of(w,core.Input)
     if w.info.loops[.Game][.Fixed]==nil || clock==nil || i32(c.newest-start)<0 {return false}
-    if fence:=core.prediction_fence(w);fence.reason!=.None && i32(start-u32(fence.oldest))<0 {return false}
-    if host.content_reloaded_after(app,c.frames[int(start)%len(c.frames)].content) {return false}
+    if !can_repeat(c,w,app,start) {return false}
     for tick:=start;i32(c.newest-tick)>=0;tick+=1 {
         if at:=&c.frames[int(tick)%len(c.frames)];!at.valid || at.tick!=tick {return false}
     }
@@ -1628,6 +1634,10 @@ client_sync_test :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
     if w.info.loops[.Game][.Fixed]==nil || clock==nil {return}
     last:=c.newest
     first:=last-u32(min(d.sync_test,c.history-1))+1
+    for !can_repeat(c,w,app,first) {
+        if first==last {return}
+        first+=1
+    }
     for tick:=first;i32(last-tick)>=0;tick+=1 {
         if at:=&c.frames[int(tick)%len(c.frames)];!at.valid || at.tick!=tick || c.record_ticks[int(tick)%c.history]!=tick+1 {return}
     }

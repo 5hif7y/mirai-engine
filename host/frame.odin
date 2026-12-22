@@ -304,10 +304,6 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     ref:=app_world_ref(app,world)
     t,f:=core.world_storage_of(ref,core.Time),core.world_storage_of(ref,core.Frame_Time)
     if t==nil || f==nil {return}
-    if app.content!=nil && app.content.reloaded>f.last_reload {
-        f.last_reload=app.content.reloaded
-        f.fence={t.tick,.Reload}
-    }
     if frame.events_dropped>0 || frame.text_dropped>0 {
         core.report(app_world_storage(app,world,core.Problems),core.NONE,"input.events","%d input events and %d characters of text of a frame were lost: more arrived in one frame than the platform lists (Platform_Desc.event_capacity, 256 by default, and %d characters); the keys and the mouse kept their state. Raise event_capacity, or inject fewer events in one frame",frame.events_dropped,frame.text_dropped,platform.TEXT_CAPACITY)
     }

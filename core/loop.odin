@@ -58,7 +58,6 @@ time_advance :: proc "contextless" (t:^Time) {
 @(storage,life="transient")
 Frame_Time :: struct {
     fence:Prediction_Fence,
-    last_reload:u32,
     accumulator:f64, // s
     lag:f64,         // s the shown time trails the accumulator
     dt:f32,          // s, of the frame

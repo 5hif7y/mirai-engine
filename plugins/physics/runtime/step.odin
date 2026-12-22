@@ -297,8 +297,11 @@ physics_step :: proc(
             core.entity_map_remove_at(&state.held,at)
             continue
         }
-        if (l.kind==.Body || l.kind==.Proxy) && (.Target in h.by || .Mover in h.by ||
-            .Manipulation in h.by && h.follow) && sim.body_valid(w,l.body) {
+        if (l.kind!=.Body && l.kind!=.Proxy) || !sim.body_valid(w,l.body) {continue}
+        if .Section in h.by {
+            // A kinematic body still integrates the velocity it arrived with.
+            sim.body_set_velocity(w,l.body,{},{})
+        } else if .Target in h.by || .Mover in h.by || .Manipulation in h.by && h.follow {
             pose:=hold_pose(h)
             sim.body_set_kinematic_target(w,l.body,pose.p,pose.q,s.dt)
         }

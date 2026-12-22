@@ -87,7 +87,7 @@ target_take :: proc(
 // and not stepped: its body or character is kinematic, at rest where it is, and
 // still collides and is drawn; a place asked meanwhile moves it. Let go, it is
 // dynamic again, at rest.
-@(step="fixed",loops="game",stage="begin")
+@(step="fixed",loops="game",stage="simulate",after="physics_prepare",before="physics_step")
 physics_section_holds :: proc(state:^Physics_State,marks:^core.Table(scene.Section_Held,.Read),rigids:^core.Table(Rigid_Body,.Read)) {
     if !state.ready {return}
     for &h,at in state.held.values {
@@ -100,12 +100,13 @@ physics_section_holds :: proc(state:^Physics_State,marks:^core.Table(scene.Secti
     }
     for row in 0..<core.count(marks) {
         e:=core.entity_at(marks,row)
-        l:=link_find(state,e)
-        if l==nil || !link_made(state,l) {continue}
         h:=held_take(state,e)
         if h==nil || .Section in h.by {continue}
         was:=held_kinematic(h^)
         h.by+={.Section}
+        // A body first made in physics_step takes this hold in target_made.
+        l:=link_find(state,e)
+        if l==nil || !link_made(state,l) {continue}
         hold_type(state,h,l,e,was,rigids)
         link_touch(state,l)
     }
@@ -115,7 +116,7 @@ physics_section_holds :: proc(state:^Physics_State,marks:^core.Table(scene.Secti
 // where it was made, and heading for the pose when it follows.
 @(private)
 target_made :: proc(s:^Sync,l:^Link,e:core.Entity) {
-    if h:=held_of(s.state,e);l.kind==.Body && h!=nil && .Mover in h.by {
+    if h:=held_of(s.state,e);l.kind==.Body && h!=nil && (.Mover in h.by || .Section in h.by) {
         sim.body_hold(&s.state.world,l.body,true)
     }
     target,on:=core.get(s.targets,e)

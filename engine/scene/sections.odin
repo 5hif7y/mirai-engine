@@ -141,8 +141,10 @@ scene_sections :: proc(
             core.report(problems,r.entity,"scene.section","a section state was asked of an entity without Scene_Reference; ask it of the entity that references the scene")
             continue
         }
+        waiting:=section_waiting(reference^)
         if r.streamed {reference.streamed=r.state} else {reference.state=r.state}
         reference.failed={}
+        if waiting!=section_waiting(reference^) {core.prediction_fence_section(world)}
     }
     nears:=[SECTION_LOADS]f32{0..<SECTION_LOADS=max(f32)} // of the sections loading: the place a source that stands in another takes
     holding:[SECTION_LOADS]bool
@@ -299,13 +301,18 @@ section_near :: proc "contextless" (sources:core.Ref(Streaming_Sources),referenc
     return
 }
 
+@(private)
+section_waiting :: proc "contextless" (r:Scene_Reference,allow_failed:=true) -> bool {
+    return section_state(r)!=.Unloaded && r.scene!={} && r.loaded!=r.scene && (!allow_failed || r.failed!=r.scene)
+}
+
 // Whether the sections to load whose boxes hold a point of the world are
 // loaded, or did not load: what a loading screen, a lift or a vehicle that
 // slows before what is not there waits for.
 ready_at :: proc(references:^core.Table(Scene_Reference,$A),worlds:^core.Table(core.World_Transform,$B),point:[3]f32,allow_failed:=true) -> bool {
     for row in 0..<core.count(references) {
         r:=core.at(references,row)
-        if section_state(r)==.Unloaded || r.scene=={} || r.loaded==r.scene || allow_failed && r.failed==r.scene {continue}
+        if !section_waiting(r,allow_failed) {continue}
         if pose,placed:=core.get(worlds,core.entity_at(references,row));placed && section_holds(r,pose.transform,point) {return false}
     }
     return true
@@ -330,32 +337,36 @@ Section_Settings :: struct {
 // stands now is, also after a place moved it. Only where the body is decided:
 // not one another end of the network moves. The rows on of Section_Held are
 // those it holds: what a section holds is off with them.
-@(step="frame",loops="game",after="scene_sections")
+// Seat changes and corrections precede this tick's transform propagation.
+@(step="fixed",loops="game",stage="intent")
 scene_holds :: proc(
     references:^core.Table(Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:^core.Table(input.Seat,.Read),remotes:^core.Table(core.Remote,.Read),
     marks:^core.Table(Section_Held),settings:Section_Settings,
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
 ) {
+    if core.count(references)==0 && core.count(marks)==0 {return}
     for row:=core.count(marks)-1;row>=0;row-=1 {
         body:=core.entity_at(marks,row)
-        at,placed:=core.get(worlds,body)
-        if settings.wait==.Hold && placed && !ready_at(references,worlds,at.position) {continue}
+        at,placed:=core.world_of(transforms,parents,body)
+        if settings.wait==.Hold && placed && core.owned(remotes,body) && !ready_at(references,worlds,at.position) {continue}
         core.remove(marks,body)
     }
     if settings.wait!=.Hold {return}
     for row in 0..<core.count(seats) {
         body:=core.at(seats,row).body
-        at,placed:=core.get(worlds,body)
-        if !placed || core.has(marks,body) || !core.owned(remotes,body) || ready_at(references,worlds,at.position) {continue}
+        if core.has(marks,body) || !core.owned(remotes,body) {continue}
+        at,placed:=core.world_of(transforms,parents,body)
+        if !placed || ready_at(references,worlds,at.position) {continue}
         core.add(marks,body,Section_Held{})
     }
 }
 
-// In late, both the holds and releases from this frame have settled. A seat
-// may have changed hands without moving the body.
-@(step="late",loops="game")
+// Opening frames can join a section without running a tick. Check the
+// current position directly, including a seat that just changed hands.
+@(step="late",loops="game",stage="end",after="transforms_propagate")
 scene_opening :: proc(
     frame:^core.Frame_Input,seats:^core.Table(input.Seat,.Read),
-    marks:core.Owned(Section_Held,.Read),
+    remotes:^core.Table(core.Remote,.Read),
     opening:core.Ref(Opening_Sources),settings:Section_Settings,
     references:^core.Table(Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),
 ) {
@@ -365,11 +376,10 @@ scene_opening :: proc(
             if !ready_at(references,worlds,position) {frame.preparing=true;return}
         }
     }
-    if core.count(marks.table)==0 {return}
     for row in 0..<core.count(seats) {
         seat:=core.at(seats,row)
-        if !input.seat_local(seat) {continue}
-        if _,held:=core.get(marks,seat.body);held {
+        if !input.seat_local(seat) || !core.owned(remotes,seat.body) {continue}
+        if at,placed:=core.get(worlds,seat.body);placed && !ready_at(references,worlds,at.position) {
             frame.preparing=true
             return
         }
@@ -380,7 +390,10 @@ scene_opening :: proc(
 // asked again; one whose scene is inside itself names the scenes around it.
 @(private)
 section_failed :: proc(w:core.World_Ref,assets:^host.Assets,references:^core.Table(Scene_Reference),e:core.Entity,scene:base.Asset_Id,error:Error,problems:^core.Problems) {
-    if reference:=core.edit(references,e);reference!=nil {reference.failed=scene}
+    if reference:=core.edit(references,e);reference!=nil {
+        if section_waiting(reference^) {core.prediction_fence_section(w)}
+        reference.failed=scene
+    }
     if error==.Cycle {
         path:=make([dynamic]base.Asset_Id,context.temp_allocator)
         append(&path,..section_path(w,e))

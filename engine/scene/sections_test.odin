@@ -20,7 +20,7 @@ import "mirai:std/base"
 
 // A World with what sections need, as the generator makes one.
 @(private)
-@(test_world)
+@(test_world,steps="scene_holds")
 Section_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),
@@ -49,6 +49,9 @@ Section_World :: struct {
     records:Section_Records,
     root:Scene_Root,
     frame:core.Frame_Input,
+    time:core.Time,
+    timing:core.Frame_Time,
+    settings:Section_Settings,
 }
 
 // A project with that World and its assets in a temporary folder, and the
@@ -480,6 +483,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         core.add(&w.worlds,c,core.World_Transform{transform={position={f32(i)*20,0,0},rotation=1,scale=1}})
     }
     body,seat:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.transforms,body,core.Transform{position={180,0,0},rotation=1,scale=1})
     core.add(&w.worlds,body,core.World_Transform{transform={position={180,0,0},rotation=1,scale=1}})
     core.add(&w.seats,seat,input.Seat{body=body})
     core.world_settle(section_ref(&f))
@@ -490,9 +494,9 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     frame :: proc(f:^Section_Fixture) {
         section_frame(f)
         w:=f.world
-        scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
+        f.info.loops[.Game][.Fixed](w,nil,nil,&f.app)
         core.world_settle(section_ref(f))
-        scene_opening(&w.frame,core.read(&w.seats),{core.read(&w.held),core.read(&w.remotes)},{},{},core.read(&w.references),core.read(&w.worlds))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
     }
     loading :: proc(f:^Section_Fixture,cells:[]core.Entity) -> (set:bit_set[0..<10]) {
         for l in f.loads.items {for c,i in cells {if l.job!=nil && l.entity==c {set+={i}}}}
@@ -503,6 +507,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         testing.expect(t,core.has(&f.world.held,body)==want,why,loc=loc)
     }
     teleport :: proc(f:^Section_Fixture,body:core.Entity,x:f32) {
+        core.edit(&f.world.transforms,body).position={x,0,0}
         core.edit(&f.world.worlds,body).position={x,0,0}
         stand(f,x)
     }
@@ -515,7 +520,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}),"its cell is not ready")
     hold :: proc(w:^Section_World) -> bool {
         w.frame.preparing=false
-        scene_opening(&w.frame,core.read(&w.seats),{core.read(&w.held),core.read(&w.remotes)},{},{},core.read(&w.references),core.read(&w.worlds))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
         return w.frame.preparing
     }
     testing.expect(t,hold(w),"a held seat still needs another opening draw")
@@ -529,7 +534,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     opening:=Opening_Sources{positions={0={180,0,0}},count=1}
     for wait in Section_Wait {
         w.frame.preparing=false
-        scene_opening(&w.frame,core.read(&w.seats),{core.read(&w.held),core.read(&w.remotes)},core.ref(&opening),{wait=wait},core.read(&w.references),core.read(&w.worlds))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.remotes),core.ref(&opening),{wait=wait},core.read(&w.references),core.read(&w.worlds))
         testing.expect_value(t,w.frame.preparing,wait==.Hold)
     }
     core.edit(&w.seats,seat).remote=false
@@ -605,18 +610,20 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
         w:=f.world
         e,body,seat:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
         core.add(&w.ids,e,core.Id{1})
-        core.add(&w.references,e,Scene_Reference{scene=OUTER,extents={5,5,5},rule=.Manual})
+        core.add(&w.references,e,Scene_Reference{scene=OUTER,extents={5,5,5},rule=.Manual,far=OUTER})
         core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+        core.add(&w.transforms,body,core.TRANSFORM_IDENTITY)
         core.add(&w.worlds,body,core.World_Transform{transform={rotation=1,scale=1}})
         core.add(&w.seats,seat,input.Seat{body=body})
         core.world_settle(section_ref(&f))
         frame :: proc(f:^Section_Fixture) {
             section_frame(f)
             w:=f.world
-            scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
+            f.info.loops[.Game][.Fixed](w,nil,nil,&f.app)
             core.world_settle(section_ref(f))
-            scene_opening(&w.frame,core.read(&w.seats),{core.read(&w.held),core.read(&w.remotes)},{},{},core.read(&w.references),core.read(&w.worlds))
+            scene_opening(&w.frame,core.read(&w.seats),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
         }
+        w.time.tick=37
         testing.expect_value(t,os.remove(fmt.tprintf("%s/%s",f.folder,gone)),nil)
         w.frame.awaiting_view=true
         for _ in 0..<3 {
@@ -631,6 +638,7 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
             testing.expect(t,inner.loaded==INNER && inner.failed=={},"what loads with it stays empty")
         } else {
             testing.expect_value(t,reference.failed,OUTER)
+            testing.expect_value(t,w.timing.fence.oldest,u64(37))
             testing.expect_value(t,reference.loaded,base.Asset_Id{})
         }
         testing.expect_value(t,core.raw_count(core.raw(&w.lamps)),0)
@@ -1131,4 +1139,78 @@ a_prefab_spawns_by_its_one_root_and_a_level_hangs_as_a_section :: proc(t:^testin
         testing.expect_value(t,len(asset.scene_instance_roots(&captured)),0)
         asset.scene_destroy(&captured)
     }
+}
+
+@(test)
+a_section_hold_follows_the_corrected_body_in_the_fixed_loop :: proc(t:^testing.T) {
+    f:Section_Fixture
+    if !section_fixture_open(t,&f,"correction") {return}
+    defer section_fixture_close(&f)
+    w:=f.world
+    room,body,seat,dormant:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.references,room,{scene=SECTION_ROOM,extents={2,2,2},rule=.Manual})
+    core.add(&w.worlds,room,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&w.worlds,body,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&w.transforms,body,core.TRANSFORM_IDENTITY)
+    core.add(&w.seats,seat,{body=body})
+    core.add(&w.disabled,dormant,{})
+    core.add(&w.held,dormant,{})
+    core.world_settle(section_ref(&f))
+    opening :: proc(w:^Section_World) -> bool {
+        w.frame={awaiting_view=true}
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
+        return w.frame.preparing
+    }
+    testing.expect(t,opening(w),"a frame without ticks still waits for the opening view")
+    fixed:=f.info.loops[.Game][.Fixed]
+    if !testing.expect(t,fixed!=nil,"a correction runs only the fixed loop") {return}
+    w.time={playing=true,resimulating=true,tick=10}
+    for x in ([3]f32{0,5,0}) {
+        core.edit(&w.transforms,body).position.x=x
+        fixed(w,nil,nil,&f.app)
+        testing.expect(t,core.has(&w.held,body)==(x==0),"a corrected position applies before drawing")
+        testing.expect(t,!core.entity_off(&w.entities,body))
+        testing.expect(t,core.raw_row(core.raw(&w.held),dormant)>=0)
+        testing.expect_value(t,w.timing.fence,core.Prediction_Fence{})
+        core.time_advance(&w.time)
+    }
+    core.edit(&w.references,room).loaded=SECTION_ROOM
+    testing.expect(t,!opening(w),"a section joining between ticks releases the opening view")
+}
+
+@(test)
+a_pending_section_changes_readiness_without_joining :: proc(t:^testing.T) {
+    f:Section_Fixture
+    if !section_fixture_open(t,&f,"pending") {return}
+    defer section_fixture_close(&f)
+    w:=f.world
+    room:=core.create(&w.entities)
+    core.add(&w.references,room,{scene=SECTION_ROOM,rule=.Spatial,streamed=.Unloaded})
+    core.world_settle(section_ref(&f))
+    for state,i in ([3]Section_State{.Active,.Loaded,.Unloaded}) {
+        w.time.tick=u64(10+i)
+        section_stream(&f.requests,room,state)
+        scene_sections(section_ref(&f),&f.app,&w.references,&f.requests,{},core.read(&w.worlds),core.read(&w.ids),nil,nil,{},{},nil,nil,f.problems)
+        testing.expect_value(t,w.timing.fence.oldest,i==2?u64(12):u64(10))
+    }
+}
+
+@(test)
+a_target_can_resolve_between_ticks_without_a_section_join :: proc(t:^testing.T) {
+    f:Section_Fixture
+    if !section_fixture_open(t,&f,"resolve") {return}
+    defer section_fixture_close(&f)
+    w:=f.world
+    seat,body:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.links,seat,{})
+    append(&w.unresolved.items,Unresolved_Reference{seat,base.name_hash("Section_Test_Link"),0,40})
+    core.add(&w.ids,body,{40})
+    core.world_settle(section_ref(&f))
+    w.time.tick=12
+    section_frame(&f)
+    testing.expect_value(t,core.at(&w.links,0).target,body)
+    testing.expect_value(t,w.timing.fence.oldest,u64(12))
+    w.time.tick=13
+    section_frame(&f)
+    testing.expect_value(t,w.timing.fence.oldest,u64(12))
 }

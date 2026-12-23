@@ -14,7 +14,7 @@ import "mirai:store"
 // project and device. Kai issues new introductions and the transport new keys.
 @(private)
 Live_Reopen :: struct #packed {
-    org:vcs.Org_Id,
+    team:vcs.Team_Id,
     repo:vcs.Repo_Id,
     device:vcs.Key,
     code:store.Hash,
@@ -25,13 +25,13 @@ Live_Reopen :: struct #packed {
 
 @(private)
 live_reopen_read :: proc(r:^Live_Reopen,text:string) -> bool {
-    return vcs.hex_parse(text,mem.ptr_to_bytes(r)) && r.org!={} && r.repo!={} &&
+    return vcs.hex_parse(text,mem.ptr_to_bytes(r)) && r.team!={} && r.repo!={} &&
            r.device!={} && r.code!={} && r.port!=0 && r.name[len(r.name)-1]==0
 }
 
 @(private)
 live_reopen_matches :: proc(r:Live_Reopen,link:remote.Link,device:vcs.Key,code:store.Hash) -> bool {
-    return r.org==link.org && r.repo==link.repo && r.device==device && r.code==code
+    return r.team==link.team && r.repo==link.repo && r.device==device && r.code==code
 }
 
 @(private)
@@ -53,7 +53,7 @@ live_reopen_pass :: proc(s:^Session,extra:[]string,command:^[dynamic]string) -> 
         return false
     }
     r:=Live_Reopen{
-        org=st.org,repo=st.repo,device=st.host_key,code=code,
+        team=st.team,repo=st.repo,device=st.host_key,code=code,
         port=u16le(st.port),
     }
     if !live_reopen_save(s,st,&r) {return false}
@@ -183,7 +183,7 @@ live_reopened :: proc(list:[]remote.Live_Session,previous:^Live_Open) -> bool {
 live_reopen_wait :: proc(link:^Collab_Link,se:^remote.Session) -> (list:[]remote.Live_Session,why:string) {
     previous:=link.previous
     if previous==nil || previous.session=={} || previous.host!=link.prepare.host ||
-       previous.link.org!=link.org || previous.link.repo!=link.repo {
+       previous.link.team!=link.team || previous.link.repo!=link.repo {
         return nil,"The previous session is unknown. Join again."
     }
     TIMEOUT :: "The host did not reopen the session in time. Join again."
@@ -197,20 +197,20 @@ live_reopen_wait :: proc(link:^Collab_Link,se:^remote.Session) -> (list:[]remote
     defer se.patience=patience
     started:=link.prepare.started
     if !budget(se,started) {return nil,TIMEOUT}
-    if e:=remote.watch(se,link.org);e!=.None {return nil,remote.session_why(se,e)}
+    if e:=remote.watch(se,link.team);e!=.None {return nil,remote.session_why(se,e)}
     for !sync.atomic_load(&link.stop) {
         free_all(context.temp_allocator)
         if !budget(se,started) {return nil,TIMEOUT}
-        // Presence is authoritative for both members. Org_Read hides the
+        // Presence is authoritative for both members. Team_Read hides the
         // host's per-repository grants from guests who aren't admins.
-        peers,e:=remote.presence(se,link.org,link.repo)
+        peers,e:=remote.presence(se,link.team,link.repo)
         if e==.Unauthorized {return nil,REVOKED}
         if e!=.None {return nil,remote.session_why(se,e)}
         member:=false
         for p in peers {if p.key==previous.host {member=true;break}}
         if !member {return nil,REVOKED}
         if !budget(se,started) {return nil,TIMEOUT}
-        list,e=remote.live_list(se,link.org,link.repo)
+        list,e=remote.live_list(se,link.team,link.repo)
         if e!=.None {return nil,remote.session_why(se,e)}
         if !budget(se,started) {return nil,TIMEOUT}
         if live_reopened(list,previous) {return list,""}
@@ -219,7 +219,7 @@ live_reopen_wait :: proc(link:^Collab_Link,se:^remote.Session) -> (list:[]remote
                 grace=min(se.patience,COLLAB_LINK_GRACE))
             if e!=.None {return nil,remote.session_why(se,e)}
             if !budget(se,started) {return nil,TIMEOUT}
-            if event.kind==.None || event.lost || event.kind==.Org ||
+            if event.kind==.None || event.lost || event.kind==.Team ||
                event.kind==.Sessions && event.repo==link.repo {break}
         }
     }

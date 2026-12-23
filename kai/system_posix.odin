@@ -62,6 +62,9 @@ lock_take :: proc(path:string) -> (lock:Lock,error:Error) {
 @(private)
 lock_release :: proc(lock:^Lock) {
     if lock.file==nil {return}
+    // A close alone leaves the lock to a child that a thread forked and that
+    // has not run its program yet.
+    flock_release(os.fd(lock.file))
     os.close(lock.file)
     lock^={}
 }
@@ -73,6 +76,32 @@ file_inode :: proc(info:os.File_Info) -> u64 {return u64(info.inode)}
 
 @(private)
 file_rename :: proc(from,to:string) -> bool {return os.rename(from,to)==nil}
+
+// Gives from the name to, unless something has it. A file system without that
+// rename (NFS) links the file under it, which refuses a taken name too; one
+// with neither (exFAT) is Unsupported.
+@(private)
+file_rename_new :: proc(from,to:string) -> Rename_Result {
+    a,ea:=strings.clone_to_cstring(from,context.temp_allocator)
+    b,eb:=strings.clone_to_cstring(to,context.temp_allocator)
+    if ea!=nil || eb!=nil {return .Failed}
+    if result:=rename_exclusive(a,b);result!=.Unsupported {return result}
+    if result:=rename_result(posix.link(a,b)==.OK,posix.errno());result!=.Done {return result}
+    if os.remove(from)==nil {return .Done}
+    os.remove(to)
+    return .Failed
+}
+
+// What a call that names a file only where none is says of its volume.
+@(private)
+rename_result :: proc "contextless" (done:bool,errno:posix.Errno) -> Rename_Result {
+    if done {return .Done}
+    if errno==.EEXIST {return .Taken}
+    for e in ([?]posix.Errno{.ENOTSUP,.EOPNOTSUPP,.EINVAL,.ENOSYS,.EPERM}) {
+        if errno==e {return .Unsupported}
+    }
+    return .Failed
+}
 
 // This machine's host name, in buffer; empty when the system gives none.
 host_name :: proc(buffer:[]u8) -> string {

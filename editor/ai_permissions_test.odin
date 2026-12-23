@@ -1,6 +1,7 @@
 package editor
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -34,8 +35,42 @@ deleting_files_is_asked_of_the_user_and_moving_them_is_not :: proc(t:^testing.T)
     testing.expect(t,ai_permission_deletes(parse(`{"_meta":{"is_mcp_tool_approval":true},"toolCall":{"toolCallId":"7"}}`),"mirai.asset_delete"))
     testing.expect(t,ai_permission_deletes(parse(`{"_meta":{"is_mcp_tool_approval":true},"toolCall":{"title":"MCP tool call approval","rawInput":{"description":"Allow the mirai MCP server to run tool \"panel_delete\"?"}}}`),""))
     testing.expect(t,!ai_permission_deletes(parse(`{"_meta":{"is_mcp_tool_approval":true},"toolCall":{"toolCallId":"8"}}`),"mirai.scene_delete"))
-    for tool in ([?]string{"mirai.kai_workspace","mirai.kai_resolve","mirai.kai_restore","mirai.kai_undo","mirai.kai_redo"}) {
-        testing.expectf(t,ai_permission_deletes(parse(`{"_meta":{"is_mcp_tool_approval":true},"toolCall":{"toolCallId":"9"}}`),tool),"%s asks the user",tool)
+}
+
+// Both agents ask the user before each method of the editor that deletes,
+// by its own tool, through the tool that calls any method, and in a batch.
+@(test)
+every_deleting_method_of_the_editor_asks_the_user_with_both_agents :: proc(t:^testing.T) {
+    parse :: proc(text:string) -> json.Value {
+        value,_:=json.parse_string(text,allocator=context.temp_allocator)
+        return value
+    }
+    listed :: proc(ask:json.Array,rule:string) -> bool {
+        for x in ask {if acp.text(x)==rule {return true}}
+        return false
+    }
+    cases:=[?]struct {method:string,asks:bool} {
+        {"asset.delete",true},{"panel.delete",true},
+        {"kai.restore",true},{"kai.drop",true},{"kai.undo",true},{"kai.redo",true},{"kai.clean",true},{"kai.resolve",true},{"kai.branch",true},
+        {"kai.status",false},{"kai.log",false},{"kai.commit",false},{"scene.write",false},
+    }
+    APPROVAL :: `{{"_meta":{{"is_mcp_tool_approval":true}},"toolCall":{{"toolCallId":"9"%s}}}}`
+    for meta_text in ([2]string{AI_CLAUDE_SESSION_META,AI_CLAUDE_LIVE_META}) {
+        ask,_:=acp.at(parse(meta_text),"claudeCode","options","settings","permissions","ask").(json.Array)
+        for x in cases {
+            tool,_:=strings.replace_all(x.method,".","_",context.temp_allocator)
+            testing.expectf(t,listed(ask,fmt.tprintf("mcp__mirai__%s",tool))==x.asks,"Claude and the tool of %s",x.method)
+            testing.expectf(t,listed(ask,fmt.tprintf("mcp__mirai__call(method:%s)",x.method))==x.asks,"Claude and a call of %s",x.method)
+        }
+    }
+    for x in cases {
+        tool,_:=strings.replace_all(x.method,".","_",context.temp_allocator)
+        by_tool:=parse(fmt.tprintf(APPROVAL,""))
+        testing.expectf(t,ai_permission_deletes(by_tool,fmt.tprintf("mirai.%s",tool))==x.asks,"Codex and the tool of %s",x.method)
+        called:=parse(fmt.tprintf(APPROVAL,fmt.tprintf(`,"rawInput":{{"server":"mirai","tool":"call","arguments":{{"method":"%s","params":{{"remove":"look@team"}}}}}}`,x.method)))
+        testing.expectf(t,ai_permission_deletes(called,"mirai.call")==x.asks,"Codex and a call of %s",x.method)
+        batched:=parse(fmt.tprintf(APPROVAL,fmt.tprintf(`,"rawInput":{{"arguments":{{"method":"batch","params":{{"calls":[{{"method":"scene.inspect"}},{{"method":"%s"}}]}}}}}}`,x.method)))
+        testing.expectf(t,ai_permission_deletes(batched,"mirai.call")==x.asks,"Codex and a batch with %s",x.method)
     }
 }
 
@@ -51,11 +86,6 @@ codex_trusts_the_project_to_read_its_rules_and_claude_gets_them_as_settings :: p
     testing.expect_value(t,meta_error,json.Error.None)
     ask,_:=acp.at(meta,"claudeCode","options","settings","permissions","ask").(json.Array)
     testing.expect(t,len(ask)>0 && acp.text(ask[0])=="Bash(rm:*)")
-    for tool in ([?]string{"mcp__mirai__kai_workspace","mcp__mirai__kai_redo","mcp__mirai__kai_resolve"}) {
-        found:=false
-        for x in ask {found||=acp.text(x)==tool}
-        testing.expectf(t,found,"Claude asks before %s",tool)
-    }
     folder:=base.test_folder(t,"codex-rules");if folder=="" {return}
     testing.expect(t,ai_codex_rules_write(folder))
     data,read_error:=os.read_entire_file(project.path(folder,AI_CODEX_RULES_PATH,allocator=context.temp_allocator),context.temp_allocator)

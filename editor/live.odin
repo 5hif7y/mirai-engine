@@ -182,7 +182,7 @@ live_prepare :: proc(
     l.name=c.name
     job,err:=new(Collab_Link)
     if err!=nil {live_dispose(l);return .Working}
-    job.s,job.org,job.repo,job.prepare=&s.store,link.org,link.repo,l
+    job.s,job.team,job.repo,job.prepare=&s.store,link.team,link.repo,l
     job.previous=s.live
     if job.previous==nil && same_project {
         job.seed=live_export_source(s)
@@ -250,10 +250,10 @@ live_opened :: proc(s:^Session) {
 }
 
 @(private)
-live_download :: proc(job:^Collab_Link,team:^remote.Team,se:^remote.Session) {
+live_download :: proc(job:^Collab_Link,machine:^remote.Machine,se:^remote.Session) {
     l:=job.prepare
     if job.clone_folder!="" {
-        if why:=live_clone_local(job,team);why!="" {
+        if why:=live_clone_local(job,machine);why!="" {
             collab_link_say(job,.Failed,why)
             delete(why)
             return

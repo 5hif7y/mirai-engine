@@ -14,10 +14,10 @@ import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:store"
 
-// What Kai asks an org's server that moves no files: a change of an org and
+// What Kai asks a team's server that moves no files: a change of a team and
 // of its members, repositories, invites, tokens and locks, a join and a note
 // to a member. One at a time in an editor (Kai_Team.request), on a thread of
-// its own with a remote.Team of its own on the editor's store, so no frame
+// its own with a remote.Machine of its own on the editor's store, so no frame
 // waits for a server. The frames take what it did between frames
 // (kai_request_poll): the views follow, and the editor's own says how it
 // failed. One a call of the API asked is kept until that call, which waits on
@@ -25,9 +25,11 @@ import "mirai:store"
 
 Kai_Request_Kind :: enum u8 {
     None,
-    Org_New,       // an org on a server, this device its first admin
-    Org_Add,       // the open project into an org, as a repository of it
+    Team_New,       // a team on a server, this device its first admin
+    Team_Add,       // the open project into a team, as a repository of it
     Repo_Remove,
+    Branch_Remove, // a branch from the team
+    Branch_Protect, // a branch of the team stays when main takes it in and nobody removes it, an admin's; or no longer
     Repo_Access,   // who a repository is for, or a member's role in it
     Member_Set,    // a member's role
     Member_Remove,
@@ -35,10 +37,10 @@ Kai_Request_Kind :: enum u8 {
     Invite_Drop,
     Token,
     Token_Drop,
-    Join,          // the org of an invite
+    Join,          // the team of an invite
     Lock,
     Unlock,
-    Rule,          // who changes a path of a repository, an admin's; or its drop
+    Protect,          // who changes a path of a repository, an admin's; or its drop
     Note,          // to the editors of a member
 }
 
@@ -52,20 +54,21 @@ Kai_Request_State :: enum u8 {
 // What is asked: a started request keeps its texts in its arena.
 Kai_Request_Params :: struct {
     kind:Kai_Request_Kind,
-    org:vcs.Org_Id,
-    repo:vcs.Repo_Id,        // Repo_Remove, Repo_Access
-    access:ka.Access_Change, // Repo_Access; Org_Add: who the repository is for
+    team:vcs.Team_Id,
+    repo:vcs.Repo_Id,        // Repo_Remove, Branch_Remove, Branch_Protect, Repo_Access
+    access:ka.Access_Change, // Repo_Access; Team_Add: who the repository is for
     key:vcs.Key,             // Member_Set, Member_Remove, Note: the member
-    role:vcs.Role,           // Member_Set, Invite; Rule: the least role that changes its path
-    keys:[]vcs.Key,          // Rule: the members that change its path
+    role:vcs.Role,           // Member_Set, Invite; Protect: the least role that changes the path
+    keys:[]vcs.Key,          // Protect: the members that commit the path
     hash:[32]u8,             // Invite_Drop, Token_Drop: which
     scopes:authority.Scopes, // Token
     seconds:u32,             // Invite, Token: how long it holds
-    operator:[32]u8,         // Org_New: the secret of who runs the server; zero on one open to anyone
-    server:string,           // Org_New: host:port#key
-    text:string,             // Org_New: its name; Invite: who it is for; Token: its label; Join: the invite; Rule: its path
+    operator:[32]u8,         // Team_New: the secret of who runs the server; zero on one open to anyone
+    server:string,           // Team_New: host:port#key
+    text:string,             // Team_New: its name; Invite: who it is for; Token: its label; Join: the invite; Protect: its path; Branch_Remove, Branch_Protect: its name
     paths:[]string,          // Lock, Unlock
-    flag:bool,               // Lock, Unlock: force; Rule: drops it
+    flag:bool,               // Lock, Unlock, Branch_Remove: force; Protect: ends it; Branch_Protect: on
+    edited:bool,             // Lock: of files the user edited, so what another device holds goes to kai_lock_refused
     note:[]u8,               // Note
     offer:u64,               // Note: the invitation it offers, kept once delivered; 0: none
     copy:bool,               // Invite: it goes to the clipboard, as Make invite does
@@ -76,20 +79,22 @@ Kai_Request :: struct {
     state:Kai_Request_State, // atomic while its thread runs, which alone writes Ended
     thread:^thread.Thread,
     s:^store.Store,
-    local_repo:vcs.Repo_Id,  // Org_Add, Lock, Unlock: snapshotted on the main thread so the worker never reads or mutates the open workspace
+    local_repo:vcs.Repo_Id,  // Team_Add, Lock, Unlock: snapshotted on the main thread so the worker never reads or mutates the open workspace
     working:vcs.Revision,    // Lock: snapshotted on the main thread
-    root:string,             // Org_Add: snapshotted in arena on the main thread
+    root:string,             // Team_Add: snapshotted in arena on the main thread
     ticket:u64,              // of the call that waits for it (Call.kept); 0: the editor's own
-    cancel:bool,             // atomic: every wait of its thread ends, as the team closes
+    cancel:bool,             // atomic: every wait of its thread ends, as Kai closes
     arena:vmem.Arena,        // its texts and the locks it read
     // What it did, which its thread writes before Ended.
     error:vcs.Error,
     why:[2*KAI_TEXT]u8,
     why_length:int,
-    org:vcs.Org_Id,          // its org: the one made or joined
+    team:vcs.Team_Id,          // its team: the one made or joined
     secret:[1024]u8,         // the invite or token made
     secret_length:int,
     released:int,            // Unlock
+    said:string,             // Branch_Remove, in arena
+    refused:[]string,        // Lock of edited: those another device holds, of asked.paths
     locks:[]ka.Lock_View,    // Lock, Unlock: those of the repository after it, when locks_read
     locks_read:bool,
 }
@@ -107,20 +112,20 @@ kai_request_busy :: proc(s:^Session) -> bool {
     return false
 }
 
-// Starts a request of the open team: "" or why it does not. ticket: of the
+// Starts a request of the open Kai state: "" or why it does not. ticket: of the
 // call that waits for it; 0 for the editor's own.
 kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> string {
     if s.kai==nil {return kai_missing(s)}
     kai_team_open(s,retry=true)
     t:=s.kai.team
     if t==nil || t.status==.Closed {return "The Kai state of the store is not open: start the editor with a store this user may write"}
-    if kai_request_busy(s) {return "Kai asks the org's server something already: wait for its answer"}
+    if kai_request_busy(s) {return "Kai asks the team's server something already: wait for its answer"}
     local_repo:vcs.Repo_Id
     working:vcs.Revision
     root:string
     #partial switch params.kind {
     case .None: return "No request"
-    case .Org_Add,.Lock,.Unlock:
+    case .Team_Add,.Lock,.Unlock:
         w:=kai_workspace(s)
         if w==nil {return kai_missing(s)}
         local_repo=w.repo.id
@@ -130,7 +135,7 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     q:=&t.request
     kai_request_end(q)
     vmem.arena_destroy(&q.arena)
-    q^={asked=params,state=.Running,s=&s.store,local_repo=local_repo,working=working,ticket=ticket,org=params.org}
+    q^={asked=params,state=.Running,s=&s.store,local_repo=local_repo,working=working,ticket=ticket,team=params.team}
     failed:=vmem.arena_init_growing(&q.arena)!=nil
     a:=vmem.arena_allocator(&q.arena)
     x:=&q.asked
@@ -153,7 +158,7 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     if failed {
         vmem.arena_destroy(&q.arena)
         q^={}
-        return "Kai could not ask the org's server: memory ran out"
+        return "Kai could not ask the team's server: memory ran out"
     }
     return ""
 }
@@ -166,72 +171,82 @@ kai_request_end :: proc(q:^Kai_Request) {
     q.thread=nil
 }
 
-// The request's thread: a team of its own on the store, which it closes.
+// The request's thread: a remote.Machine of its own on the store, which it closes.
 @(private="file")
 kai_request_run :: proc(q:^Kai_Request) {
     defer vcs.thread_end()
-    team:remote.Team
-    e:=remote.team_open(&team,q.s)
+    machine:remote.Machine
+    e:=remote.machine_open(&machine,q.s)
     opened:=e==.None
-    team.cancel=&q.cancel
-    if opened {e=kai_request_work(q,&team)}
-    if e!=.None {q.why_length=copy(q.why[:],team.why!=""?team.why:vcs.error_text(e))}
-    if opened {remote.team_close(&team)}
+    machine.cancel=&q.cancel
+    if opened {e=kai_request_work(q,&machine)}
+    if e!=.None {q.why_length=copy(q.why[:],machine.why!=""?machine.why:vcs.error_text(e))}
+    if opened {remote.machine_close(&machine)}
     q.error=e
     sync.atomic_store(&q.state,.Ended)
 }
 
 @(private="file")
-kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
+kai_request_work :: proc(q:^Kai_Request,t:^remote.Machine) -> vcs.Error {
     a:=&q.asked
     switch a.kind {
     case .None:
-    case .Org_New: q.org=remote.team_org_create(t,a.server,a.text,a.operator) or_return
-    case .Org_Add:
-        _,e:=ka.project_join_repo(q.local_repo,q.root,t,a.org,a.access.access.? or_else .Org)
+    case .Team_New: q.team=remote.machine_team_create(t,a.server,a.text,a.operator) or_return
+    case .Team_Add:
+        _,e:=ka.project_join_repo(q.local_repo,q.root,t,a.team,a.access.access.? or_else .Team)
         return e
-    case .Repo_Access: return ka.repo_access_set(t,a.org,a.repo,a.access,&q.cancel)
-    case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo)
-    case .Rule: return ka.rule_set(t,a.org,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
+    case .Repo_Access: return ka.repo_access_set(t,a.team,a.repo,a.access,&q.cancel)
+    case .Repo_Remove: return remote.machine_repo_remove(t,a.team,a.repo)
+    case .Branch_Remove:
+        said:=ka.team_branch_remove(q.s,t,{team=a.team,repo=a.repo},a.text,a.flag,&q.cancel) or_return
+        q.said,_=strings.clone(said,vmem.arena_allocator(&q.arena))
+    case .Branch_Protect: return ka.team_branch_protect(t,{team=a.team,repo=a.repo},a.text,a.flag,&q.cancel)
+    case .Protect: return ka.path_protect(t,a.team,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
     case .Member_Set:
-        o,_:=remote.team_org(t,a.org) or_return
+        o,_:=remote.machine_team(t,a.team) or_return
         for m in o.members {
             if m.key!=a.key {continue}
             member:=m
             member.role=a.role
-            return remote.team_member_set(t,a.org,member)
+            return remote.machine_member_set(t,a.team,member)
         }
         return .Missing
-    case .Member_Remove: return remote.team_member_remove(t,a.org,a.key)
+    case .Member_Remove: return remote.machine_member_remove(t,a.team,a.key)
     case .Invite:
-        text:=remote.team_invite(t,a.org,a.role,a.text,a.seconds) or_return
+        text:=remote.machine_invite(t,a.team,a.role,a.text,a.seconds) or_return
         q.secret_length=copy(q.secret[:],text)
-    case .Join: q.org=remote.team_join(t,a.text) or_return
+    case .Join: q.team=remote.machine_join(t,a.text) or_return
     case .Invite_Drop,.Token,.Token_Drop:
-        _,server:=remote.team_org(t,a.org) or_return
+        server:=remote.machine_server(t,a.team) or_return
         se:remote.Session
-        remote.team_connect(t,a.org,&se) or_return
+        remote.machine_connect(t,a.team,&se) or_return
         defer remote.session_close(&se)
         e:vcs.Error
         #partial switch a.kind {
-        case .Invite_Drop: e=remote.invite_drop(&se,a.org,a.hash)
-        case .Token_Drop: e=remote.token_drop(&se,a.org,a.hash)
+        case .Invite_Drop: e=remote.invite_drop(&se,a.team,a.hash)
+        case .Token_Drop: e=remote.token_drop(&se,a.team,a.hash)
         case .Token:
             secret:[32]u8
-            if secret,e=remote.token_make(&se,a.org,a.scopes,a.text,a.seconds);e==.None {
-                q.secret_length=copy(q.secret[:],remote.invite_text(server,a.org,secret,remote.TOKEN_MARK))
+            if secret,e=remote.token_make(&se,a.team,a.scopes,a.text,a.seconds);e==.None {
+                q.secret_length=copy(q.secret[:],remote.invite_text(server,a.team,secret,remote.TOKEN_MARK))
             }
         }
-        if e!=.None {return remote.team_said(t,&se,e)}
-        remote.team_org_refresh(t,&se,a.org,server)
+        if e!=.None {return remote.machine_said(t,&se,e)}
+        remote.machine_team_refresh(t,&se,a.team,server)
     case .Lock,.Unlock:
         e:vcs.Error
         if a.kind==.Unlock {
             q.released,e=ka.unlock_repo(q.local_repo,t,a.paths,a.flag)
         } else {
+            // The lock of one edited file another device holds leaves the others to ask.
+            refused:=make([dynamic]string,vmem.arena_allocator(&q.arena))
             for path in a.paths {
-                if _,e=ka.lock_at(q.s,q.local_repo,q.working,t,path,a.flag);e!=.None {break}
+                _,e=ka.lock_at(q.s,q.local_repo,q.working,t,path,a.flag,&q.cancel)
+                if e==.Locked && a.edited {append(&refused,path);continue}
+                if e!=.None {break}
             }
+            q.refused=refused[:]
+            if e==.None && len(refused)>0 {e=.Locked}
         }
         // Who holds what shows in the views from now on, also after a lock another device holds.
         why:=t.why
@@ -242,12 +257,12 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
         return e
     case .Note:
         se:remote.Session
-        remote.team_connect(t,a.org,&se) or_return
+        remote.machine_connect(t,a.team,&se) or_return
         defer remote.session_close(&se)
-        delivered,e:=remote.note(&se,a.org,a.key,a.note)
-        if e!=.None {return remote.team_said(t,&se,e)}
+        delivered,e:=remote.note(&se,a.team,a.key,a.note)
+        if e!=.None {return remote.machine_said(t,&se,e)}
         if delivered==0 {
-            t.why="that member has no editor connected to the org's server now"
+            t.why="that member has no editor connected to the team's server now"
             return .Missing
         }
     }
@@ -263,7 +278,7 @@ kai_request_poll :: proc(s:^Session) {
     kai_request_end(q)
     a:=&q.asked
     if st:=s.kai.state;st!=nil && q.locks_read {
-        if l,e:=ka.project_of(&st.project,&t.team);e==.None {kai_watch_locks_set(&t.watch,l,q.locks)}
+        if l,e:=ka.project_of(&st.project,&t.machine);e==.None {kai_watch_locks_set(&t.watch,l,q.locks)}
     }
     if q.error==.None {
         secret:=string(q.secret[:q.secret_length])
@@ -271,13 +286,13 @@ kai_request_poll :: proc(s:^Session) {
         case .Invite:
             titles:=[vcs.Role]string{.None="No-role",.Reader="Reader",.Writer="Writer",.Admin="Admin"}
             title:=titles[a.role]
-            kai_secret_offer(t,a.org,secret,false,fmt.tprintf("%s invite%s · one machine, once, within %d hours · shown this once",title,a.text!=""?fmt.tprintf(" for %s",a.text):"",a.seconds/3600))
+            kai_secret_offer(t,a.team,secret,false,fmt.tprintf("%s invite%s · one machine, once, within %d hours · shown this once",title,a.text!=""?fmt.tprintf(" for %s",a.text):"",a.seconds/3600))
             if a.copy && kai_invite_copy(s) {notify(s,fmt.tprintf("%s invite copied to clipboard",title))}
-        case .Token: kai_secret_offer(t,a.org,secret,true,fmt.tprintf("Token %s · %d days · shown this once",a.text,a.seconds/(24*3600)))
+        case .Token: kai_secret_offer(t,a.team,secret,true,fmt.tprintf("Token %s · %d days · shown this once",a.text,a.seconds/(24*3600)))
         case .Join:
             if q.ticket==0 {
                 t.fields.invite_length=0
-                kai_team_screen_set(s,Kai_Team_Org{org=q.org})
+                kai_team_screen_set(s,Kai_Team_Entry{team=q.team})
             }
         case .Note:
             if a.offer!=0 {collab_invite_sent(s,a.key,a.offer)}
@@ -290,5 +305,8 @@ kai_request_poll :: proc(s:^Session) {
         return
     }
     q.state=.Idle
+    taken:=false
+    for path in q.refused {taken=kai_lock_refused(s,path) || taken}
+    if q.error==.Locked && taken {return}
     if q.error!=.None {notify(s,fmt.tprintf("Kai: %s",string(q.why[:q.why_length])))}
 }

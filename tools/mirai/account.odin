@@ -7,6 +7,7 @@ import "core:strings"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/remote"
+import "mirai:online"
 import "mirai:store"
 
 ACCOUNT_USAGE :: "account register HANDLE DISPLAY [--device NAME] [--confirm-saved-codes] | me | " +
@@ -106,7 +107,7 @@ account_command :: proc(args:[]string,friends:bool) -> int {
     return 0
 }
 
-account_show_codes :: proc(reg:^kai.Registration,out:^os.File,confirmed:bool) -> bool {
+account_show_codes :: proc(reg:^online.Registration,out:^os.File,confirmed:bool) -> bool {
     if !reg.confirmation_required {return true}
     for code in reg.recovery_codes {
         if fmt.fprintln(out,code)<len(code)+1 {return false}
@@ -120,12 +121,12 @@ account_show_codes :: proc(reg:^kai.Registration,out:^os.File,confirmed:bool) ->
             if strings.trim_space(string(buf[:n]))=="saved" {break}
         }
     }
-    remote.account_codes_saved(reg)
+    online.account_codes_saved(reg)
     return true
 }
 
 account_run :: proc(machine:string,p:Account_Options) -> (
-    out:string,reg:kai.Registration,why:string,
+    out:string,reg:online.Registration,why:string,
 ) {
     if _,_,ok:=kai.server_parse(p.server);!ok {
         return "",{},"Pass --server host:port#key or set MIRAI_KAI_SERVER"
@@ -142,7 +143,7 @@ account_run :: proc(machine:string,p:Account_Options) -> (
     b:=strings.builder_make(context.temp_allocator)
     if e:=account_action(&l,p,&b,&reg);e!=.None {
         why=fmt.tprintf("%s %s",kai.error_text(e),l.why)
-        if p.verb=="revoke" && !p.force && l.why==kai.LAST_DEVICE_REFUSAL {
+        if p.verb=="revoke" && !p.force && l.why==online.LAST_DEVICE_REFUSAL {
             why=fmt.tprintf("%s. Use --force only with a saved recovery code.",why)
         }
         return
@@ -153,7 +154,7 @@ account_run :: proc(machine:string,p:Account_Options) -> (
 }
 
 account_action :: proc(l:^remote.Session,p:Account_Options,b:^strings.Builder,
-                       reg:^kai.Registration) -> kai.Error {
+                       reg:^online.Registration) -> kai.Error {
     device:=p.device
     host:[128]u8
     if device=="" {
@@ -165,16 +166,16 @@ account_action :: proc(l:^remote.Session,p:Account_Options,b:^strings.Builder,
     user:kai.Principal_Id
     switch p.verb {
     case "register":
-        handle,ok:=kai.account_handle(a[0],true)
+        handle,ok:=online.account_handle(a[0],true)
         if !ok {return .Invalid_Argument}
-        reg^=remote.account_register(l,handle,a[1],device) or_return
+        reg^=online.account_register(l,handle,a[1],device) or_return
         fmt.sbprintf(b,"@%s user_id=%s\nSingle-use recovery codes",handle,release_hex(reg.user[:]))
     case "me","profile":
-        me:=remote.account_me(l) or_return
+        me:=online.account_me(l) or_return
         if p.verb=="profile" {
             if p.name!="" {me.display_name=p.name}
             if p.presence!="" {me.presence_opt_in=p.presence=="on"}
-            return remote.account_profile_set(l,me.display_name,me.presence_opt_in)
+            return online.account_profile_set(l,me.display_name,me.presence_opt_in)
         }
         fmt.sbprintf(b,"@%s %s user_id=%s presence=%s\n",me.handle,me.display_name,
                      release_hex(me.user[:]),me.presence_opt_in?"on":"off")
@@ -189,47 +190,47 @@ account_action :: proc(l:^remote.Session,p:Account_Options,b:^strings.Builder,
                          release_hex(d.public_key[:]),d.expires_at)
         }
     case "pair":
-        q:=remote.account_pair_request(l,a[0],device) or_return
+        q:=online.account_pair_request(l,a[0],device) or_return
         fmt.sbprintf(b,"Compare on an approved device. request_id=%s public_key=%s "+
                      "short_code=%s expires_at=%d",
                      release_hex(q.request_id[:]),release_hex(l.identity.key[:]),
                      q.short_code,q.expires_at)
     case "approve":
-        request:kai.Pair_Request_Id
+        request:online.Pair_Request_Id
         if !kai.hex_parse(a[0],request[:]) || !kai.hex_parse(a[1],key[:]) {return .Invalid_Argument}
-        return remote.account_pair_approve(l,request,key,a[2],!p.deny)
+        return online.account_pair_approve(l,request,key,a[2],!p.deny)
     case "revoke":
         if !kai.hex_parse(a[0],key[:]) {return .Invalid_Argument}
-        return remote.account_device_revoke(l,key,p.force)
-    case "recover": return remote.account_recover(l,a[0],a[1],device)
+        return online.account_device_revoke(l,key,p.force)
+    case "recover": return online.account_recover(l,a[0],a[1],device)
     case "list":
-        rows:=remote.friend_list(l) or_return
+        rows:=online.friend_list(l) or_return
         for &f in rows {
             fmt.sbprintf(b,"%v @%s %s user_id=%s%s\n",f.status,f.handle,f.display_name,
                          release_hex(f.user[:]),f.online?" Online":"")
         }
         if len(rows)==0 {fmt.sbprintf(b,"No friends or requests")}
-    case "add": return remote.friend_request(l,a[0])
+    case "add": return online.friend_request(l,a[0])
     case "block":
         if kai.hex_parse(a[0],user[:]) {
             if user=={} {return .Invalid_Argument}
-            return remote.friend_block(l,user,!p.unblock)
+            return online.friend_block(l,user,!p.unblock)
         }
-        return remote.friend_block(l,a[0],!p.unblock)
+        return online.friend_block(l,a[0],!p.unblock)
     case "accept","decline","remove","invite":
         if !kai.hex_parse(a[0],user[:]) || user=={} {return .Invalid_Argument}
-        if p.verb=="remove" {return remote.friend_remove(l,user)}
-        if p.verb!="invite" {return remote.friend_respond(l,user,p.verb=="accept")}
-        game:kai.Game_Id
-        release:kai.Release_Id
-        match:kai.Match_Id
+        if p.verb=="remove" {return online.friend_remove(l,user)}
+        if p.verb!="invite" {return online.friend_respond(l,user,p.verb=="accept")}
+        game:online.Game_Id
+        release:online.Release_Id
+        match:online.Match_Id
         if !kai.hex_parse(p.game,game[:]) || !kai.hex_parse(p.release,release[:]) ||
            !kai.hex_parse(p.match,match[:]) {return .Invalid_Argument}
         expires:=time.to_unix_seconds(time.now())+i64(p.seconds)
-        remote.friend_match_invite(l,user,game,release,match,p.token,expires) or_return
+        online.friend_match_invite(l,user,game,release,match,p.token,expires) or_return
         fmt.sbprintf(b,"Match invitation sent. Grants no project or repository access.")
     case "invites":
-        rows:=remote.friend_invites_poll(l) or_return
+        rows:=online.friend_invites_poll(l) or_return
         for &x in rows {
             fmt.sbprintf(b,"from=%s game=%s release=%s match=%s token=%s expires_at=%d\n",
                 release_hex(x.from_user[:]),release_hex(x.game_id[:]),release_hex(x.release_id[:]),

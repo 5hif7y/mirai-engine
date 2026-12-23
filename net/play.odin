@@ -439,9 +439,9 @@ play_dial :: proc(c:^Play_Conn,address:Address,hub_key:Key,identity:^ed25519.Pri
     socket,e:=cnet.create_socket(cnet.family_from_endpoint(ep),.TCP)
     if e!=nil {return false}
     c^={socket=socket.(cnet.TCP_Socket),client=true,open=true,timeout=timeout}
-    if cnet.set_blocking(c.socket,false)==nil && socket_connect(cnet.Socket(c.socket),address) {
+    if cnet.set_blocking(c.socket,false)==nil && socket_connect(c.socket,address) {
         for time.tick_since(start)<timeout {
-            ready,connected:=socket_connected(cnet.Socket(c.socket))
+            ready,connected:=base.socket_connected(c.socket)
             if ready {
                 if connected && play_handshake(c,key,hub_key,start) {return true}
                 break

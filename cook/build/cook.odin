@@ -163,8 +163,9 @@ Cook_Report :: struct {
     far_meshes:int,           // far meshes written beside the scenes sections reference
     retargets:int,            // retargets of an .anim onto a skeleton written beside the .anim
     unretargeted:[]string,    // the .anim and skeletons played together that could not be, and why
-    org_cache:bool,           // the cook took from and gave to the cache of the project's org (Cook_Desc.cache_source)
-    org_taken,org_given:int,  // results of the texture cache taken from it and given to it
+    team_cache:bool,           // the cook took from and gave to the cache of the project's team (Cook_Desc.cache_source)
+    team_taken,team_given:int,  // results taken from it and given to it: textures, and the shaders of a game
+    team_checked,team_differ:int, // of those taken, the ones built here too (cache.Verify), and of them those that differ: what was built here ships
     source_bytes:i64,         // of the whole assets folder
     output_bytes:i64,         // of what was written, with the index
     seconds:f64,
@@ -409,7 +410,14 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     keys_reuse(&work)
     textures_lookup(&work)
 
+    if desc.store!=nil {
+        source:=desc.cache_source
+        source.fetch=nil
+        cache.batch_begin(&work.batch,{store=desc.store,source=source},work.allocator)
+    }
     jobs.parallel_for(on.system,on.worker,len(work.order),1,files_cook,&work)
+    // Whatever the files say: what was compressed is kept.
+    if desc.store!=nil {_=cache.batch_end(&work.batch)}
 
     // The report is the one of a cook on one thread: the first file that failed, by path, and the rest by path.
     written:=make([dynamic]Cook_File,allocator)
@@ -488,6 +496,7 @@ Cook_Work :: struct {
     resolver:asset.Prefab_Resolver,
     resolver_types:asset.Types,
     prefabs:asset.Registry_Prefabs,
+    batch:cache.Batch,     // the textures it compresses, kept in few commits; begun with a store
     cache:sync.Mutex,      // over the writes of the texture cache and cached
     cached:map[u64]struct{}, // the keys this cook wrote into the texture cache
     previous:map[string]Cook_Key, // what an earlier cook wrote, by path in the output
@@ -827,8 +836,9 @@ texture_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types,wor
     if error!=.None {return false,fmt.tprintf("open texture: %v",error)}
     if view.info.format!=.RGBA8 {return false,""}
     // The pass looked up the cache for every texture at once (textures_lookup): no texture asks the
-    // source, which is told what is kept.
-    kept:=cache.Cache{store=work.desc.store,source={kept=work.desc.cache_source.kept,user=work.desc.cache_source.user}}
+    // source, which is told what is kept once the batch commits; one it gave to be checked is built.
+    kept:cache.Cache
+    if work.desc.store!=nil {kept=cache.batch_cache(&work.batch)}
     // Blocks that nothing compresses keep the least error.
     rdo:=work.desc.codecs!=.None
     key:=textures.cache_key_blocks(file.blob.header.content_hash,rdo)
@@ -914,7 +924,8 @@ cook_summary :: proc(report:^Cook_Report,allocator:=context.allocator,verbose:=f
     if report.reparented>0 {fmt.sbprintf(&b,", %d entities they added under members their prefabs removed under the nearest member left (an edit of them in the editor writes that)",report.reparented)}
     if report.removed>0 {fmt.sbprintf(&b,", %d files of an earlier cook removed",report.removed)}
     if report.reused>0 {fmt.sbprintf(&b,", %d files kept from an earlier cook: what they are made of did not change",report.reused)}
-    if report.org_cache {fmt.sbprintf(&b,", kai: %d results taken from the org's cache, %d given to it",report.org_taken,report.org_given)}
+    if report.team_cache {fmt.sbprintf(&b,", kai: %d results taken from the team's cache, %d given to it",report.team_taken,report.team_given)}
+    if report.team_checked>0 {fmt.sbprintf(&b,", %d of them built here too: %d differ",report.team_checked,report.team_differ)}
     strings.write_byte(&b,'\n')
     if verbose {
         for shown in ([2]bool{false,true}) {

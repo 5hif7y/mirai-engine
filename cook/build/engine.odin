@@ -74,8 +74,9 @@ Engine_Package :: struct {
 
 // Every package of the engine with a declaration, each after the ones it
 // imports, with its layer. A package goes in the lowest layer that has what
-// it imports; a C library, with the package that binds it. The packages of a
-// layer, and those of a unit, stand together.
+// it imports, or in Cook when only engine-time code uses it; a C library, with
+// the package that binds it. The packages of a layer, and those of a unit,
+// stand together.
 ENGINE_PACKAGES :: [?]Engine_Package{
     {.Base,"std/base","std"},{.Base,"std/subprocess","std"},{.Base,"std/math","std"},{.Base,"std/geom","std"},{.Base,"std/serial","std"},
     {.Base,"std/spatial","std"},{.Base,"std/jobs","std"},{.Base,"std/anim","std"},{.Base,"std/ai","std"},{.Base,"std/pcg","std"},{.Base,"std/input","std"},
@@ -83,11 +84,11 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Base,"third_party/stb_vorbis","system"},{.Base,"audio","system"},{.Base,"platform","system"},{.Base,"rhi","system"},
     {.Base,"project","system"},{.Base,"store","system"},{.Base,"core",""},
 
-    {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"kai",""},{.Engine,"kai/authority",""},{.Engine,"kai/remote",""},{.Engine,"kai/cache",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
+    {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"kai",""},{.Engine,"kai/authority",""},{.Engine,"kai/remote",""},{.Engine,"kai/cache",""},{.Engine,"online",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
     {.Engine,"ui","ui"},{.Engine,"host/uitree","host"},{.Engine,"host",""},{.Engine,"engine/input","engine"},{.Engine,"engine/scene","engine"},{.Engine,"engine/volume","engine"},
     {.Engine,"engine/render","engine"},{.Engine,"engine/audio","engine"},{.Engine,"engine/gui","engine"},{.Engine,"engine/camera","engine"},{.Engine,"engine/save","engine"},
 
-    {.Cook,"third_party/ufbx","ufbx"},{.Cook,"cook/workspace","cook"},{.Cook,"cook/migrate","cook"},{.Cook,"cook/cache","cook"},{.Cook,"cook/install","cook"},{.Cook,"cook/kai","cook"},{.Cook,"cook/far","cook"},{.Cook,"cook/uitree","cook"},
+    {.Cook,"third_party/ufbx","ufbx"},{.Cook,"cook/workspace","cook"},{.Cook,"cook/migrate","cook"},{.Cook,"cook/cache","cook"},{.Cook,"cook/install","cook"},{.Cook,"kai/client","cook"},{.Cook,"cook/kai","cook"},{.Cook,"cook/far","cook"},{.Cook,"cook/uitree","cook"},
     {.Cook,"cook/textures","cook"},{.Cook,"cook/movie","cook"},{.Cook,"cook/image","cook"},{.Cook,"cook/rig","cook"},
     {.Cook,"cook/import","cook"},{.Cook,"cook/import/obj","cook"},{.Cook,"cook/import/gltf","cook"},{.Cook,"cook/import/usd","cook"},
     {.Cook,"cook/import/fbx","cook"},{.Cook,"cook/shaders","cook"},
@@ -498,7 +499,7 @@ import "mirai:editor"
 main :: proc() {
     args:=os.args[1:]
     if len(args)>0 && args[0]=="describe" {os.exit(editor.describe_command(args[1:],os.to_writer(os.stdout),os.to_writer(os.stderr)))}
-    os.exit(sources.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr),editor.import_library,ka.org_cache_open))
+    os.exit(sources.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr),editor.import_library,ka.team_cache_open,ka.cache_upkeep))
 }
 `,paths.import_program},
         {"author program","author",`package main

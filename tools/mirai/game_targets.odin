@@ -8,9 +8,10 @@ import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:cook/build"
 import "mirai:kai"
+import "mirai:online"
 import "mirai:project"
 
-Game_Targets :: bit_set[kai.Release_Target]
+Game_Targets :: bit_set[online.Release_Target]
 GAME_TARGET_USAGE :: "TARGET is linux_x86_64, windows_x86_64 or darwin_arm64."
 
 game_targets :: proc(name:string) -> Game_Targets {
@@ -21,7 +22,7 @@ game_targets :: proc(name:string) -> Game_Targets {
     if strings.has_suffix(name,",") {return {}}
     for item in strings.split_iterator(&rest,",") {
         before:=result
-        for label,target in kai.RELEASE_TARGETS {
+        for label,target in online.RELEASE_TARGETS {
             if label==item {result+={target}}
         }
         if result==before {return {}}
@@ -29,9 +30,9 @@ game_targets :: proc(name:string) -> Game_Targets {
     return result
 }
 
-game_folder :: proc(out:string,targets:Game_Targets,target:kai.Release_Target) -> string {
+game_folder :: proc(out:string,targets:Game_Targets,target:online.Release_Target) -> string {
     if targets=={target} {return out}
-    labels:=kai.RELEASE_TARGETS
+    labels:=online.RELEASE_TARGETS
     return project.path(out,labels[target],allocator=context.temp_allocator)
 }
 
@@ -59,8 +60,8 @@ game_uv :: proc(root:string) -> string {
     return join(shaders.prebuilt_folder(root,p),p.required)
 }
 
-cross_prepare :: proc(root:string,target:kai.Release_Target,archive:="") -> (build.Cross_Game,bool) {
-    labels:=kai.RELEASE_TARGETS
+cross_prepare :: proc(root:string,target:online.Release_Target,archive:="") -> (build.Cross_Game,bool) {
+    labels:=online.RELEASE_TARGETS
     name:=labels[target]
     cache:=game_cache()
     zig,_:=game_linker()
@@ -102,11 +103,11 @@ Game_Archive :: struct {
     sha256:string,
     bytes:i64,
 }
-Game_Archives :: [kai.Release_Target]Game_Archive
+Game_Archives :: [online.Release_Target]Game_Archive
 GAME_ARCHIVES :: ".deps/game-tools.json"
 
-game_asset :: proc(target:kai.Release_Target) -> string {
-    names:=kai.RELEASE_TARGETS
+game_asset :: proc(target:online.Release_Target) -> string {
+    names:=online.RELEASE_TARGETS
     return fmt.tprintf("mirai-tools-%s-%s-%s.tar.gz",project.ENGINE_VERSION,
                        project.ENGINE_PLATFORM,names[target])
 }
@@ -141,7 +142,7 @@ game_linker :: proc() -> (p:shaders.Prebuilt,bytes:i64) {
     return
 }
 
-game_runtime :: proc(root:string,target:kai.Release_Target) -> (p:shaders.Prebuilt,bytes:i64) {
+game_runtime :: proc(root:string,target:online.Release_Target) -> (p:shaders.Prebuilt,bytes:i64) {
     data,e:=os.read_entire_file(join(root,GAME_ARCHIVES),context.temp_allocator)
     archives:Game_Archives
     if e!=nil || json.unmarshal(data,&archives,allocator=context.temp_allocator)!=nil {return}
@@ -177,12 +178,12 @@ game_downloads :: proc(root:string) -> (sizes:[4]i64) {
     if !game_tool_ready(cache,zig) && game_local_archive(root,zig)=="" {sizes[0]=n}
     if !project.engine_installed(root) {
         kits:=workspace.cache_folder(root,"game-deps",context.temp_allocator)
-        for name,target in kai.RELEASE_TARGETS {
+        for name,target in online.RELEASE_TARGETS {
             if game_kit(kits,name)=="" {sizes[1+int(target)]=-1}
         }
         return
     }
-    for _,target in kai.RELEASE_TARGETS {
+    for _,target in online.RELEASE_TARGETS {
         p,size:=game_runtime(root,target)
         if p.asset=="" {sizes[1+int(target)]=-1;continue}
         if !game_tool_ready(cache,p) && game_local_archive(root,p)=="" {sizes[1+int(target)]=size}

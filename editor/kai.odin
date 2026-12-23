@@ -29,7 +29,7 @@ import "mirai:store"
 
 KAI_QUIET :: 1.0          // seconds files are left alone before the working copy snapshots
 KAI_WATCH_BUDGET :: 512   // of a frame's watch of the folder
-KAI_LOG_ROWS :: 64        // changes the tab and kai.log show by default
+KAI_LOG_ROWS :: 64        // commits the tab and kai.log show by default
 KAI_DESCRIPTION_BYTES :: 1024
 
 // Who changed the working copy since the last snapshot: an editor of a
@@ -38,7 +38,7 @@ Kai_Coauthor :: distinct vcs.Key
 Kai_Turn_Task :: distinct u64
 Kai_Author :: union {Kai_Coauthor,Kai_Turn_Task}
 
-// What a change attaches for an agent's turn: a Kai_Turn object. Kai carries
+// What a commit attaches for an agent's turn: a Kai_Turn object. Kai carries
 // it without reading it; what a turn is stays the editor's.
 KAI_TURN :: u32('t')|u32('u')<<8|u32('r')<<16|u32('n')<<24
 KAI_TURN_VERSION :: 1
@@ -60,7 +60,7 @@ kai_turn_read :: proc(s:^store.Store,address:store.Hash) -> (task:u64,ok:bool) {
     return turn.task,true
 }
 
-// How many agents' turns a change's attachments are.
+// How many agents' turns a commit's attachments are.
 kai_turns :: proc(attachments:[]vcs.Attachment) -> (n:int) {
     for a in attachments {
         if a.type==KAI_TURN {n+=1}
@@ -76,15 +76,15 @@ Kai_File :: struct {
     path:string,
     mark:u8,      // A added, D removed, M changed, C in conflict, R moved
     from:string,  // of a moved file: where it was
-    changed:bool, // by the working change: a conflict of its parents is listed but not
-    locked_by:string, // person@device of another device that holds its lock in the org; "" none
+    changed:bool, // by the working commit: a conflict of its parents is listed but not
+    locked_by:string, // person@device of another device that holds its lock in the team; "" none
     locked:bool,  // this device holds its lock
 }
 
 Kai_Row :: struct {
-    change:string,
+    commit:string,
     description:string,
-    bookmarks:string,
+    branches:string,
     working:bool,
     conflicts:u32,
     authors,turns:int,
@@ -94,20 +94,26 @@ Kai_Row :: struct {
 
 // What the tab shows, in the arena.
 Kai_View :: struct {
-    change:string,        // of the working copy
-    title:string,         // what the tab heads with: "@ " and the change
+    commit:string,        // of the working copy
+    title:string,         // what the tab heads with: the branch, " @ " and the commit
     description:string,
-    parent_revision:vcs.Revision, // @- when the working change has a single parent
+    parent_revision:vcs.Revision, // @- when the working commit has a single parent
     files:[]Kai_File,     // what the working copy changed from its parents
     rows:[]Kai_Row,       // the log, newest first
-    picked:[]Kai_File,    // what the change picked in the log did
-    bookmarks:[]string,   // name and change, as the tab lists them
+    picked:[]Kai_File,    // what the commit picked in the log did
+    branch:string,        // the workspace is on; "" none
+    branches:[]ka.Branch_View, // as the tab lists them
     operation:string,     // what Undo takes back next; "" nothing
     redo:bool,            // an undo stands that Redo takes back
     fields:[]ka.Field_Conflict, // of the conflict unfolded
     whole:bool,           // the conflict unfolded resolves whole: not an asset
-    sync:ka.Workspace_Sync, // against the org's main, as its server said last
-    main_here:bool,       // behind main: its files are on this machine, so a pull needs no server
+    sync:ka.Workspace_Sync, // against the team's branch shared, as its server said last
+    shared:string,        // the branch of the team it is against: its own, main on none
+    sync_text,sync_tone,sync_tip:string, // what the chip says of it
+    publish:string,       // what the button of a publish says
+    main_here:bool,       // behind that one: its files are on this machine, so a pull needs no server
+    waiting:string,       // why the files of the working copy are not all written; "": they are
+    skipped:string,       // what Kai could not version of the project (ka.skipped_text)
 }
 
 Kai_State :: struct {
@@ -120,8 +126,8 @@ Kai_State :: struct {
     seen_state,seen_epoch:u64, // of the history of the scene, whose steps after are authors
     arena:vmem.Arena,
     view:Kai_View,
-    changed:[]Kai_File,      // what the working change changed from its parents, read once per change
-    changed_of:vcs.Revision, // the working change of changed
+    changed:[]Kai_File,      // what the working commit changed from its parents, read once per commit
+    changed_of:vcs.Revision, // the working commit of changed
     changed_arena:vmem.Arena,
     unfolded:string,       // the conflict whose fields show; in the heap
     picks:[dynamic]bool,   // by field of view.fields: theirs
@@ -133,19 +139,35 @@ Kai_State :: struct {
     branch_name:[64]u8,
     branch_name_length:int,
     scroll:[2]f32,
-    picked:vcs.Revision,   // the change of the log whose files show
-    detail:Kai_Detail,     // a file of a change, open in the tab
+    picked:vcs.Revision,   // the commit of the log whose files show
+    detail:Kai_Detail,     // a file of a commit, open in the tab
     tab:Kai_Tab,
-    here:map[vcs.Revision]bool, // whether the files of a change of the log are on this machine, by change
+    here:map[vcs.Revision]bool, // whether the files of a commit of the log are on this machine, by commit
     merges:map[string]Kai_Merge, // by path the working copy changed, its key in the heap: asked of the drivers once
+    touched_paths:[dynamic]string, // files changed since the last snapshot, in the heap; past KAI_EDITS_MAX no more are kept
+    refusals:[dynamic]Kai_Refusal, // of the locks of edited files, until each is settled (kai_refusals_settle)
 }
 
-// Whether the drivers merge a file the working copy changed.
-Kai_Merge :: enum u8 {
+// A file the working copy changed: whether the drivers merge it, and its edit.
+Kai_Merge :: struct {
+    state:Kai_Merge_State,
+    edited:bool, // its change is one edit seen as it was made, over what @- has: undoing it takes no other work back
+    undone:f64,  // seconds: when a refused lock undid its edit last; 0 never
+}
+Kai_Merge_State :: enum u8 {
     Merges,
     Apart, // none does: it is locked once edited
     Asked, // none does, and its lock was asked while it stays changed
 }
+
+// An edited file whose lock another device holds.
+Kai_Refusal :: struct {
+    path:string, // in the heap
+    said:bool,   // the user knows, and the edit waits for the files to settle
+}
+
+KAI_EDITS_MAX :: 64    // files changed between two snapshots that are edits: more are a tool's work, which no refused lock undoes
+KAI_UNDONE_QUIET :: 10.0 // seconds: an edit again this soon is a tool's that writes the file back, so it stays
 
 // Whether the project's workspace is open.
 Kai_Workspace_Status :: enum u8 {
@@ -157,14 +179,14 @@ Kai_Workspace_Status :: enum u8 {
 @(storage)
 Kai :: struct {
     state:^Kai_State,
-    team:^Kai_Team,   // the machine of the store, its orgs and their servers: with the workspace, or alone in a launcher
+    team:^Kai_Team,   // the machine of the store, its teams and their servers: with the workspace, or alone in a launcher
     status:Kai_Workspace_Status,
     error:vcs.Error,  // Closed: why
-    key:vcs.Key,      // this editor's identity in every session and change
+    key:vcs.Key,      // this editor's identity in every session and commit
 }
 
 // The workspace of the project; nil when it has none open, or while a job
-// with the org's server works on it (kai_jobs.odin).
+// with the team's server works on it (kai_jobs.odin).
 kai_workspace :: proc(s:^Session) -> ^vcs.Workspace {
     if s.kai==nil || s.kai.state==nil || kai_job_holds_project(s) {return nil}
     return &s.kai.state.project.workspace
@@ -195,7 +217,7 @@ kai_open :: proc(s:^Session) {
     }
 }
 
-// Makes the project a Kai workspace whose first change holds its files, and
+// Makes the project a Kai workspace whose first commit holds its files, and
 // opens it. reset: a workspace of another store gives way to a new history
 // here. "" or why it could not.
 kai_enable :: proc(s:^Session,reset:=false) -> string {
@@ -205,6 +227,7 @@ kai_enable :: proc(s:^Session,reset:=false) -> string {
     if k.state!=nil {return "The project already uses Kai"}
     if s.store.root=="" {return kai_missing(s)}
     if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended {return kai_missing(s)}
+    if why:=kai_nested(s.project_root);why!="" {return why}
     if reset && k.error==.Other_Store {
         if !ka.project_forget(s.project_root) {return "The Kai workspace of the other store could not be removed"}
         log.infof("%s leaves the Kai workspace of another store for a new history",s.project_root)
@@ -215,7 +238,22 @@ kai_enable :: proc(s:^Session,reset:=false) -> string {
         at:=vcs.Workspace{root=s.project_root}
         return fmt.tprintf("The Kai workspace of the project could not be made: %s",vcs.workspace_why(&at,e))
     }
-    log.infof("%s is a Kai workspace now: its files are its first change",s.project_root)
+    log.infof("%s is a Kai workspace now: its files are its first commit",s.project_root)
+    if text:=ka.gitignore_text(s.project_root);text!="" {notify(s,text)}
+    return ""
+}
+
+// Why the folder at root is made no workspace: one is above it or inside it,
+// and the files of one would be another's too. "" when none is.
+@(private)
+kai_nested :: proc(root:string) -> string {
+    if above:=ka.workspace_over(root);above!="" {return fmt.tprintf("%s is inside the Kai workspace at %s: move the project out of it",root,above)}
+    at:=vcs.Workspace{root=root}
+    folders:=make([dynamic]string,context.temp_allocator)
+    if e:=vcs.others_within(&at,&folders);e!=.None {return fmt.tprintf("The folders of %s could not be read: %s",root,vcs.workspace_why(&at,e))}
+    for folder in folders {
+        if folder!="" && ka.project_exists(project.path(root,folder,allocator=context.temp_allocator)) {return fmt.tprintf("%s holds the Kai workspace %s: move that one out of it",root,folder)}
+    }
     return ""
 }
 
@@ -271,6 +309,10 @@ kai_close :: proc(s:^Session) {
     delete(st.here)
     for path in st.merges {delete(path)}
     delete(st.merges)
+    for path in st.touched_paths {delete(path)}
+    delete(st.touched_paths)
+    for x in st.refusals {delete(x.path)}
+    delete(st.refusals)
     free(st)
     k.state=nil
 }
@@ -292,6 +334,9 @@ kai_touched_relative :: proc(s:^Session,relative:string) {
     // The watch sees every change: what it misses (untracked) makes the next snapshot a scan, which stays.
     vcs.workspace_touched(&st.project.workspace,paths[:],st.watching)
     st.touched,st.touched_at=true,platform.clock_seconds()
+    if len(st.touched_paths)>KAI_EDITS_MAX {return}
+    for path in st.touched_paths {if path==relative {return}}
+    if path,e:=strings.clone(relative);e==nil {append(&st.touched_paths,path)}
 }
 
 @(private)
@@ -319,6 +364,7 @@ kai_poll :: proc(s:^Session) {
     if st.watching {host.app_watch_project_poll(s.app,KAI_WATCH_BUDGET)}
     if kai_workspace(s)==nil {return}
     kai_authors_follow(s)
+    kai_refusals_settle(s)
     if !st.touched || platform.clock_seconds()-st.touched_at<KAI_QUIET || !kai_files_settled(s) {return}
     // A snapshot the files refuse is said once, until one goes through: the tab shows what was recorded last.
     message:=kai_snapshot(s)
@@ -336,7 +382,7 @@ kai_files_settled :: proc(s:^Session) -> bool {
 }
 
 // The steps recorded since it last looked, each its author: an agent's turn
-// is recorded in the change; a step of the user or of the API is this editor's.
+// is recorded in the commit; a step of the user or of the API is this editor's.
 @(private)
 kai_authors_follow :: proc(s:^Session) {
     st:=s.kai.state
@@ -372,6 +418,15 @@ kai_snapshot :: proc(s:^Session) -> string {
     if w==nil {return kai_missing(s)}
     st:=s.kai.state
     st.touched=false
+    // Files edited since the last one that had no change yet.
+    edited:=make([dynamic]string,context.temp_allocator)
+    for path in st.touched_paths {
+        before:=len(st.touched_paths)>KAI_EDITS_MAX
+        for f in st.changed {before||=f.path==path}
+        if !before {append(&edited,strings.clone(path,context.temp_allocator))}
+        delete(path)
+    }
+    clear(&st.touched_paths)
     kai_authors_follow(s)
     authors:=core.take(&s.kai_authorship.queue)
     keys:=make([dynamic]vcs.Key,0,len(authors),context.temp_allocator)
@@ -387,17 +442,20 @@ kai_snapshot :: proc(s:^Session) -> string {
     _,e:=ka.snapshot_authored(w,keys[:],turns[:])
     kai_read(s)
     if e!=.None {return vcs.workspace_why(w,e)}
+    for path in edited {
+        if m,known:=&st.merges[path];known {m.edited=true}
+    }
     return ""
 }
 
 // Why there is no workspace to work with.
 kai_missing :: proc(s:^Session) -> string {
     if !s.has_project {return "The editor has no project"}
-    if s.store.root=="" {return "The editor has no store, where Kai keeps the changes: start it with --store <folder>"}
+    if s.store.root=="" {return "The editor has no store, where Kai keeps the commits: start it with --store <folder>"}
     if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended {return "A guest of a session keeps no changes: its host records them"}
     if kai_job_holds_project(s) {
         doing:=KAI_JOB_DOING
-        return fmt.tprintf("%s with the org's server: the workspace is the job's until it ends (kai.job says how far it is, kai.cancel stops it)",doing[s.kai.team.job.kind])
+        return fmt.tprintf("%s with the team's server: the workspace is the job's until it ends (kai.job says how far it is, kai.cancel stops it)",doing[s.kai.team.job.kind])
     }
     if k:=s.kai;k!=nil && k.status==.Closed {
         if k.error==.Missing {return "The project does not use version control: kai.init, or Enable Kai in the Kai tab, makes it a Kai workspace"}
@@ -447,31 +505,35 @@ kai_prepare :: proc(s:^Session) -> (w:^vcs.Workspace,message:string) {
 kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     kai_wrote(s,changed)
     kai_read(s)
-    // A commit it made goes up to the org's server by itself.
+    // A commit it made goes up to the team's server by itself.
     if t:=s.kai.team;t!=nil && e==.None {kai_watch_backup_ask(&t.watch)}
     if e!=.None {return vcs.workspace_why(kai_workspace(s),e)}
     return ""
 }
 
-// Stands the working copy on a new change over parents, whose trees merge
-// (ka.switch_to). When this machine lacks files of a parent a job brings them
-// from the org's server first and then switches: started says so.
-kai_switch :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> (message:string,started:bool) {
+// Switches to the branch or commit name says (ka.switch_plan). When this
+// machine lacks files of it a job brings them from the team's server first and
+// then switches: started says so. invalid: the message says what is wrong with
+// the name.
+kai_switch :: proc(s:^Session,name:string) -> (message:string,started,invalid:bool) {
     w:^vcs.Workspace
     if w,message=kai_prepare(s);w==nil {return}
-    t:^remote.Team
+    t:^remote.Machine
     if t,message=kai_team_of(s);t==nil {return}
-    if len(parents)>vcs.PARENTS_MAX {return "A change merges fewer changes than that",false}
+    p:=&s.kai.state.project
+    plan,refused:=ka.switch_plan(p,t,name)
+    if refused!=.None {return strings.clone(t.why!=""?t.why:vcs.workspace_why(w,refused),context.temp_allocator),false,refused==.Invalid_Argument}
     working:=vcs.repo_working(&w.repo)
-    for parent in parents {
+    for parent in plan.parents {
         if kai_here(s.kai.state,w,parent,working) {continue}
-        message=kai_job_start(s,{kind=.Switch,parents=parents,description=description})
-        return message,message==""
+        message=kai_job_start(s,{kind=.Switch,parents=plan.parents,branch=plan.onto})
+        return message,message=="",false
     }
     changed:=make([dynamic]string,context.temp_allocator)
-    _,e:=ka.switch_to(&s.kai.state.project,t,parents,description,&changed)
+    done,e:=ka.switch_to(p,t,plan,&changed)
     why:=t.why
     if message=kai_finish(s,e,changed[:]);e!=.None && why!="" {message=why}
+    if message=="" && done.left!="" {notify(s,ka.switched_text(p,plan,done))}
     return
 }
 
@@ -501,9 +563,9 @@ kai_checks_reset :: proc(st:^Kai_State,unchecked:bool) {
     st.unchecked_all=unchecked
 }
 
-// Commits the working change with the files checked in CHANGES (kai_commit):
+// Commits the working commit with the files checked in CHANGES (kai_commit):
 // with some unchecked, only the checked ones close and the others stay in the
-// new working change. The files are read again after the snapshot, so one
+// new working commit. The files are read again after the snapshot, so one
 // that changed since the click goes by its own check. What it says, and
 // whether it committed.
 kai_commit_checked :: proc(s:^Session,description:string) -> (message:string,ok:bool) {
@@ -531,30 +593,30 @@ kai_commit_checked :: proc(s:^Session,description:string) -> (message:string,ok:
     return
 }
 
-// Commits the working change (ka.commit) on this machine, described with
+// Commits the working commit (ka.commit) on this machine, described with
 // description when given and with only the files under paths when given: it
 // asks the server nothing, and the watch backs it up there after. What it
-// says, the change it closed and whether it committed.
+// says, the commit it closed and whether it committed.
 kai_commit :: proc(s:^Session,description:string,paths:[]string) -> (message:string,revision:vcs.Revision,ok:bool) {
     w:^vcs.Workspace
     if w,message=kai_prepare(s);w==nil {return}
-    t:^remote.Team
+    t:^remote.Machine
     if t,message=kai_team_of(s);t==nil {return}
     changed:=make([dynamic]string,context.temp_allocator)
     e:vcs.Error
     revision,e=ka.commit(&s.kai.state.project,t,description,paths,&changed)
     why:=t.why
     if message=kai_finish(s,e,changed[:]);e!=.None {return why!=""?why:message,{},false}
-    c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
-    id:=ka.change_text(c.id)
-    return ka.commit_text(&s.kai.state.project,t,id[:min(len(id),8)]),revision,true
+    c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
+    id:=ka.commit_text(c.id)
+    return ka.committed_text(&s.kai.state.project,t,id[:min(len(id),8)]),revision,true
 }
 
-// Forgets which changes of the log have their files here: a job with the
-// org's server brought some.
+// Forgets which commits of the log have their files here: a job with the
+// team's server brought some.
 kai_here_forget :: proc(st:^Kai_State) {clear(&st.here)}
 
-// Whether the files of revision are on this machine, asked once per change
+// Whether the files of revision are on this machine, asked once per commit
 // against those of the working copy, which are.
 @(private)
 kai_here :: proc(st:^Kai_State,w:^vcs.Workspace,revision,working:vcs.Revision) -> bool {
@@ -567,32 +629,62 @@ kai_here :: proc(st:^Kai_State,w:^vcs.Workspace,revision,working:vcs.Revision) -
     return here
 }
 
-// Splits the change text names by paths: the first keeps the change with the
+// Splits the commit text names by paths: the first keeps the commit with the
 // picked files and description when given, the second the rest. invalid: the
 // message says which argument was wrong.
-kai_split :: proc(s:^Session,change:string,paths:[]string,description:string) -> (first,second:vcs.Revision,message:string,invalid:bool) {
+kai_split :: proc(s:^Session,commit:string,paths:[]string,description:string) -> (first,second:vcs.Revision,message:string,invalid:bool) {
     w:^vcs.Workspace
     if w,message=kai_prepare(s);w==nil {return}
     text:Maybe(string)
     if description!="" {text=description}
+    t:^remote.Machine
+    if t,message=kai_team_of(s);t==nil {return}
     refused:string
     e:vcs.Error
-    first,second,e=ka.split(w,change,paths,text,&refused)
+    first,second,e=ka.split(&s.kai.state.project,t,commit,paths,text,&refused)
     message=kai_finish(s,e,nil)
     if e==.Invalid_Argument && refused!="" {message,invalid=refused,true}
     return
 }
 
-// Describes revision again (ka.amend): a change no shared bookmark holds.
-kai_amend :: proc(s:^Session,revision:vcs.Revision,description:string) -> string {
-    w,message:=kai_prepare(s)
-    if w==nil {return message}
-    t:^remote.Team
-    if t,message=kai_team_of(s);t==nil {return message}
-    _,e:=ka.amend(&s.kai.state.project,t,revision,description)
+// Describes the commit text names again (ka.describe): one no shared branch holds.
+kai_describe :: proc(s:^Session,commit,description:string) -> (described:vcs.Revision,message:string) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^remote.Machine
+    if t,message=kai_team_of(s);t==nil {return}
+    e:vcs.Error
+    described,e=ka.describe(&s.kai.state.project,t,commit,description)
     why:=t.why
-    if message=kai_finish(s,e,nil);e!=.None && why!="" {return why}
-    return message
+    if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
+    return
+}
+
+// Adds the changes of the working copy to the last commit (ka.amend).
+kai_amend :: proc(s:^Session,description:string) -> (amended:vcs.Revision,message:string) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^remote.Machine
+    if t,message=kai_team_of(s);t==nil {return}
+    e:vcs.Error
+    amended,e=ka.amend(&s.kai.state.project,t,description)
+    why:=t.why
+    if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
+    return
+}
+
+// Takes the commit text names out of the log (ka.drop); said: what it did.
+kai_drop :: proc(s:^Session,commit:string) -> (said,message:string) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^remote.Machine
+    if t,message=kai_team_of(s);t==nil {return}
+    changed:=make([dynamic]string,context.temp_allocator)
+    e:vcs.Error
+    said,e=ka.drop(&s.kai.state.project,t,commit,&changed)
+    why:=t.why
+    if message=kai_finish(s,e,changed[:]);e!=.None && why!="" {message=why}
+    return
 }
 
 // Takes back the newest steps operations, or with to every one since the
@@ -631,11 +723,32 @@ kai_restore :: proc(s:^Session,from:vcs.Revision,paths:[]string) -> (message:str
     return
 }
 
-kai_bookmark :: proc(s:^Session,name:string,revision:vcs.Revision) -> string {
-    w,message:=kai_prepare(s)
-    if w==nil {return message}
-    if !vcs.bookmark_name_valid(name) {return fmt.tprintf("%q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX)}
-    return kai_finish(s,vcs.bookmark_set(&w.repo,name,revision),nil)
+// Makes the branch name at the current commit and goes onto it
+// (ka.branch_new). invalid: the name was refused. What else is done to a
+// branch asks the team's server or writes a folder, so it is a job
+// (Kai_Job_Kind.Branch_Open and after).
+kai_branch :: proc(s:^Session,name:string) -> (message:string,invalid:bool) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^remote.Machine
+    if t,message=kai_team_of(s);t==nil {return}
+    e:=ka.branch_new(&s.kai.state.project,t,name)
+    why:=t.why
+    if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
+    return message,e==.Invalid_Argument
+}
+
+// Keeps the branch name of this machine when main takes it in, or no longer
+// (ka.branch_protect). invalid: the name was refused.
+kai_branch_protect :: proc(s:^Session,name:string,on:bool) -> (message:string,invalid:bool) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^remote.Machine
+    if t,message=kai_team_of(s);t==nil {return}
+    e:=ka.branch_protect(&s.kai.state.project,t,name,on)
+    why:=t.why
+    if message=kai_finish(s,e,nil);e!=.None && why!="" {message=why}
+    return message,e==.Invalid_Argument
 }
 
 // Settles what ask says and lists into out what is in conflict after it
@@ -667,7 +780,7 @@ kai_unfold :: proc(s:^Session,path:string) {
     kai_read(s)
 }
 
-// The files the change at revision wrote (ka.changes), in a.
+// The files the commit at revision wrote (ka.changes), in a.
 @(private)
 kai_changed :: proc(w:^vcs.Workspace,revision:vcs.Revision,a:=context.allocator) -> (files:[]Kai_File,ok:bool) {
     rows:=make([dynamic]ka.Changed,context.temp_allocator)
@@ -678,7 +791,7 @@ kai_changed :: proc(w:^vcs.Workspace,revision:vcs.Revision,a:=context.allocator)
     return files,true
 }
 
-// What the working change changed from its parents, kept until it is another.
+// What the working commit changed from its parents, kept until it is another.
 @(private)
 kai_changed_read :: proc(st:^Kai_State,w:^vcs.Workspace,working:vcs.Revision) {
     vmem.arena_destroy(&st.changed_arena)
@@ -688,34 +801,102 @@ kai_changed_read :: proc(st:^Kai_State,w:^vcs.Workspace,working:vcs.Revision) {
     if changed,ok:=kai_changed(w,working,a);ok {st.changed,st.changed_of=changed,working}
 }
 
-// Asks the locks of the files the working copy changed that no driver merges
-// and nobody holds, once each while it stays changed: the org sees who edits
-// them before another starts, and the server refuses another's publish of
-// them. Only of a project an org's repository is, while no request runs.
+// Asks the locks of the files the working copy changed that no driver merges,
+// once each while it stays changed: the team sees who edits them before
+// another starts, and the server refuses another's publish of them. One the
+// views show locked by another device is asked too, as the server knows; it
+// refuses it and the edit is undone (kai_refusals_settle). Only of a project a
+// team's repository is, while no request runs.
 @(private)
 kai_lock_apart :: proc(s:^Session,st:^Kai_State,files:[]Kai_File) {
     for path,&m in st.merges {
-        if m!=.Asked {continue}
         listed:=false
         for f in files {if f.path==path {listed=true;break}}
-        if !listed {m=.Apart}
+        if listed {continue}
+        m.edited=false
+        if m.state==.Asked {m.state=.Apart}
     }
     t:=s.kai.team
-    if t==nil || t.status==.Closed || kai_request_busy(s) {return}
-    if _,linked:=remote.team_link_of(&t.team,st.project.workspace.repo.id);!linked {return}
+    if t==nil || t.status==.Closed {return}
+    if _,linked:=remote.machine_link_of(&t.machine,st.project.workspace.repo.id);!linked {return}
     paths:=make([dynamic]string,context.temp_allocator)
     for f in files {
-        if f.mark=='D' || f.mark=='C' || f.locked || f.locked_by!="" {continue}
+        if f.mark=='D' || f.mark=='C' || f.locked {continue}
         m,asked:=st.merges[f.path]
         if !asked {
-            m=ka.unmergeable(&st.project,f.path)?.Apart:.Merges
+            m.state=ka.unmergeable(&st.project,f.path)?.Apart:.Merges
             if key,e:=strings.clone(f.path);e==nil {st.merges[key]=m}
         }
-        if m==.Apart {append(&paths,f.path)}
+        if m.state!=.Apart || f.locked_by!="" && (t.view.locks_stale || kai_locked_by(s,f.path)=="") {continue}
+        append(&paths,f.path)
     }
-    if len(paths)==0 || kai_request_start(s,{kind=.Lock,paths=paths[:]},0)!="" {return}
+    if len(paths)==0 || kai_request_busy(s) || kai_request_start(s,{kind=.Lock,paths=paths[:],edited=true},0)!="" {return}
     for path in paths {
-        if m,kept:=&st.merges[path];kept {m^=.Asked}
+        if m,kept:=&st.merges[path];kept {m.state=.Asked}
+    }
+}
+
+// The device that took the lock of path, "" when none did, this one did or
+// the path is a protected one, which nobody takes.
+@(private)
+kai_locked_by :: proc(s:^Session,path:string) -> string {
+    if s.kai==nil || s.kai.team==nil {return ""}
+    for l in s.kai.team.view.locks {
+        if l.path==path && !l.mine && !l.protected {return l.holder}
+    }
+    return ""
+}
+
+// The server refused the lock of an edited file: kept until it is settled.
+// False when no other device took it: something else refused it.
+@(private)
+kai_lock_refused :: proc(s:^Session,path:string) -> bool {
+    st:=s.kai.state
+    if st==nil || kai_locked_by(s,path)=="" {return false}
+    for x in st.refusals {if x.path==path {return true}}
+    kept,e:=strings.clone(path)
+    if e!=nil {return false}
+    append(&st.refusals,Kai_Refusal{path=kept})
+    return true
+}
+
+// Between frames: says of each edited file whose lock was refused who holds
+// it, and undoes its edit, which could not be published: the file is again as
+// @- has it, recorded first, so Undo brings the edit back. Only an edit seen
+// as it was made, over a file that had no other change, and once the files
+// are quiet; any other stays, and the user knows.
+@(private)
+kai_refusals_settle :: proc(s:^Session) {
+    st:=s.kai.state
+    settled:=!st.touched && kai_files_settled(s)
+    for k:=0;k<len(st.refusals); {
+        x:=&st.refusals[k]
+        now:=platform.clock_seconds()
+        holder:=kai_locked_by(s,x.path)
+        m,known:=&st.merges[x.path]
+        mark:=u8(0)
+        for f in st.view.files {if f.path==x.path {mark=f.mark;break}}
+        undo:=mark=='M' && known && m.edited && st.view.parent_revision!={} && (m.undone==0 || now-m.undone>=KAI_UNDONE_QUIET)
+        text:=fmt.tprintf("%s is locked by %s",x.path,holder)
+        if holder!="" && mark!=0 && undo && !settled {
+            if !x.said {notify(s,text)}
+            x.said=true
+            k+=1
+            continue
+        }
+        path,said:=strings.clone(x.path,context.temp_allocator),x.said
+        delete(x.path)
+        ordered_remove(&st.refusals,k)
+        switch {
+        case mark==0:
+        case holder=="": if known {m.state=.Apart} // it is free again: the next read asks its lock
+        case !undo: if !said {notify(s,text)}
+        case:
+            m.edited,m.undone=false,now
+            message,_,_:=kai_restore(s,st.view.parent_revision,{path})
+            notify(s,message==""?fmt.tprintf("%s: edit undone",text):fmt.tprintf("%s, and its edit stays: %s",text,message))
+            if kai_workspace(s)==nil {return}
+        }
     }
 }
 
@@ -724,6 +905,8 @@ kai_read :: proc(s:^Session) {
     if w==nil {return}
     st:=s.kai.state
     editor_ui_wake(s)
+    if lost:=ka.branch_lost_text(w);lost!="" {notify(s,lost)}
+    if taken:=ka.branches_taken_text(w);taken!="" {notify(s,taken)}
     vmem.arena_destroy(&st.arena)
     st.view={}
     if vmem.arena_init_growing(&st.arena)!=nil {return}
@@ -731,9 +914,11 @@ kai_read :: proc(s:^Session) {
     v:=&st.view
     r:=&w.repo
     working:=vcs.repo_working(r)
-    if c,e:=vcs.change_get(r.s,working,a);e==.None {
-        v.change=ka.change_text(c.id,a)
-        v.title=strings.concatenate({"@ ",v.change},a)
+    if c,e:=vcs.commit_get(r.s,working,a);e==.None {
+        v.commit=ka.commit_text(c.id,a)
+        v.branch=strings.clone(ka.branch_current(w),a)
+        v.publish=v.branch!=""?strings.concatenate({"Publish to ",v.branch},a):"Publish"
+        v.title=strings.concatenate({v.branch!=""?v.branch:"No branch"," @ ",v.commit},a)
         v.description=c.description
         if len(c.parents)==1 {v.parent_revision=c.parents[0]}
     }
@@ -766,10 +951,13 @@ kai_read :: proc(s:^Session) {
     }
     kai_lock_apart(s,st,files[:])
     if t:=s.kai.team;t!=nil && t.status!=.Closed {
-        state:=ka.project_sync_state(&s.store,&t.team,s.project_root)
-        v.sync,v.main_here=state.sync,state.main_here
+        state:=ka.project_sync_state(&s.store,&t.machine,s.project_root)
+        v.sync,v.shared,v.main_here=state.sync,strings.clone(state.branch,a),state.main_here
+        text,tone,tip:=kai_sync_text(v.sync,v.shared,v.main_here)
+        v.sync_text,v.sync_tone,v.sync_tip=text,tone,strings.clone(tip,a)
     }
     v.files=files[:]
+    v.waiting,v.skipped=strings.clone(w.waiting,a),strings.clone(ka.skipped_text(w),a)
     // A check of a file no longer listed goes.
     for k:=0;k<len(st.toggled); {
         listed:=false
@@ -778,35 +966,27 @@ kai_read :: proc(s:^Session) {
         delete(st.toggled[k])
         unordered_remove(&st.toggled,k)
     }
+    branches:=make([dynamic]ka.Branch_View,a)
+    ka.branches(w,&branches,a)
+    v.branches=branches[:]
     rows:=make([dynamic]ka.Log_Row,context.temp_allocator)
-    team,_:=kai_team_of(s)
-    ka.log(w,team,KAI_LOG_ROWS,&rows,a)
+    machine,_:=kai_team_of(s)
+    ka.log(w,machine,KAI_LOG_ROWS,&rows,a)
     v.rows=make([]Kai_Row,len(rows),a)
     for row,i in rows {
-        names:=make([dynamic]string,0,len(row.bookmarks)+1,context.temp_allocator)
-        append(&names,..row.bookmarks)
+        names:=make([dynamic]string,0,len(row.branches)+1,context.temp_allocator)
+        append(&names,..row.branches)
         if shared:=kai_shared_names(s,row.revision);shared!="" {append(&names,shared)}
         v.rows[i]={
-            change=ka.change_text(row.change.id,a),description=row.change.description,
-            bookmarks=strings.join(names[:],", ",a),working=row.working,conflicts=row.conflicts,
-            authors=len(row.change.coauthors),turns=kai_turns(row.change.attachments),revision=row.revision,
+            commit=ka.commit_text(row.commit.id,a),description=row.commit.description,
+            branches=strings.join(names[:],", ",a),working=row.working,conflicts=row.conflicts,
+            authors=len(row.commit.coauthors),turns=kai_turns(row.commit.attachments),revision=row.revision,
             here=kai_here(st,w,row.revision,working),
         }
     }
     if st.picked!={} {
         if picked,ok:=kai_changed(w,st.picked,a);ok {v.picked=picked} else {st.picked={}}
     }
-    marks:=make([dynamic]string,a)
-    for &b in r.view.bookmarks {
-        if value,resolved:=vcs.terms_resolved(&b.terms);resolved {
-            text:="?"
-            if c,e:=vcs.change_get(r.s,value,context.temp_allocator);e==.None {text=ka.change_text(c.id,a)}
-            append(&marks,fmt.aprintf("%s %s",b.name,text,allocator=a))
-        } else {
-            append(&marks,fmt.aprintf("%s in conflict",b.name,allocator=a))
-        }
-    }
-    v.bookmarks=marks[:]
     if target,e:=vcs.op_undo_target(r);e==.None {
         if op,oe:=vcs.op_get(r.s,target,a);oe==.None {v.operation=op.description}
     }

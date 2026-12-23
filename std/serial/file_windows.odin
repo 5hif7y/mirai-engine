@@ -39,9 +39,9 @@ file_read_at :: proc(file:Read_File,offset:i64,out:[]u8) -> bool {
 }
 
 // A rename with POSIX semantics replaces a file that readers hold open with FILE_SHARE_DELETE; a
-// scanner or an indexer that opened it without sharing delete holds it a moment, so the rename
-// retries (Godot retries the same way). A file system without POSIX renames (FAT) takes the
-// plain replace.
+// scanner or an indexer that opened either file without sharing delete holds it a moment, so
+// opening the staging file and renaming it both retry (Godot retries the same way). A file system
+// without POSIX renames (FAT) takes the plain replace.
 @(private)
 RENAME_PATIENCE :: time.Second
 
@@ -62,23 +62,33 @@ file_replace :: proc(from,to:string) -> bool {
     info:=(^Rename_Info)(raw_data(info_bytes))
     info^={flags=FILE_RENAME_FLAG_REPLACE_IF_EXISTS|FILE_RENAME_FLAG_POSIX_SEMANTICS,name_bytes=u32(size_of(u16)*len(target))}
     copy(info_bytes[offset_of(Rename_Info,name):],slice.to_bytes(target))
-    staging:=win32.CreateFileW(wide_from,win32.DELETE|win32.SYNCHRONIZE,win32.FILE_SHARE_READ|win32.FILE_SHARE_WRITE|win32.FILE_SHARE_DELETE,nil,win32.OPEN_EXISTING,win32.FILE_ATTRIBUTE_NORMAL,nil)
-    if staging==win32.INVALID_HANDLE {return false}
+    start:=time.tick_now()
+    staging:=win32.INVALID_HANDLE
+    for {
+        staging=win32.CreateFileW(wide_from,win32.DELETE|win32.SYNCHRONIZE,win32.FILE_SHARE_READ|win32.FILE_SHARE_WRITE|win32.FILE_SHARE_DELETE,nil,win32.OPEN_EXISTING,win32.FILE_ATTRIBUTE_NORMAL,nil)
+        if staging!=win32.INVALID_HANDLE {break}
+        if !file_held(win32.GetLastError(),start) {return false}
+    }
     defer win32.CloseHandle(staging)
     class:=FILE_RENAME_INFO_EX
-    start:=time.tick_now()
     for !win32.SetFileInformationByHandle(staging,class,info,win32.DWORD(len(info_bytes))) {
         switch error:=win32.GetLastError();error {
         case win32.ERROR_INVALID_PARAMETER,win32.ERROR_NOT_SUPPORTED,win32.ERROR_INVALID_FUNCTION:
             if class==.FileRenameInfo {return false}
             class,info.flags=.FileRenameInfo,1
-        case win32.ERROR_SHARING_VIOLATION,win32.ERROR_ACCESS_DENIED:
-            if time.tick_since(start)>RENAME_PATIENCE {return false}
-            win32.Sleep(1)
         case:
-            return false
+            if !file_held(error,start) {return false}
         }
     }
+    return true
+}
+
+// Whether another handle holds the file and there is patience left since start; pauses if so.
+@(private="file")
+file_held :: proc(error:win32.DWORD,start:time.Tick) -> bool {
+    if error!=win32.ERROR_SHARING_VIOLATION && error!=win32.ERROR_ACCESS_DENIED {return false}
+    if time.tick_since(start)>RENAME_PATIENCE {return false}
+    win32.Sleep(1)
     return true
 }
 

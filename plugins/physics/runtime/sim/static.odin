@@ -1,6 +1,5 @@
 package mirai_physics
 
-import cmath "core:math"
 import "mirai:std/spatial"
 import math "mirai:std/math"
 
@@ -179,7 +178,8 @@ profile_arc :: proc "contextless" (radius,center:f32,band:int) -> [2]f32 {
     if band<=0 {return {0,center-radius}}
     if band>=2*TRIANGLE_BANDS {return {0,center+radius}}
     angle:=0.5*PI*f32(band-TRIANGLE_BANDS)/TRIANGLE_BANDS
-    return {radius*cmath.cos(angle),center+radius*cmath.sin(angle)}
+    s,c:=math.sincos_det(angle)
+    return {radius*c,center+radius*s}
 }
 
 // The surface that a profile of (radius,height) points, from bottom to top, sweeps about the local Y axis
@@ -196,7 +196,8 @@ lathe_triangles :: proc "contextless" (out:^Triangle_Out,profile:[][2]f32,xf:Tra
     turn:[S][2]f32
     for k in 0..<S {
         angle:=2*PI*f32(k)/S
-        turn[k]={cmath.cos(angle),-cmath.sin(angle)}
+        s,c:=math.sincos_det(angle)
+        turn[k]={c,-s}
     }
     previous:u32
     for p,i in profile {

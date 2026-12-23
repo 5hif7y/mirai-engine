@@ -40,6 +40,7 @@ Node_Desc :: gpu.Node_Desc
 Media_Visibility :: gpu.Media_Visibility
 Decal_Targets :: gpu.Decal_Targets
 Blend_Mode :: rhi.Blend_Mode
+Cull_Mode :: rhi.Cull_Mode
 Program :: gpu.Program
 Program_Domain :: gpu.Program_Domain
 Program_Resource :: gpu.Program_Resource

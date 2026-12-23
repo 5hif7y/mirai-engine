@@ -6,7 +6,6 @@ import "mirai:core"
 import render "mirai:engine/render"
 import physics "plugins:physics/runtime"
 import "mirai:host"
-import "mirai:std/jobs"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
@@ -27,7 +26,7 @@ Ctx :: struct {
     cache:^Destruct_Cache,
     events:^Destruct_Events,
     assets:^host.Assets,
-    job_system:^jobs.Job_System,
+    app:^host.App,
     time:core.Time,
     es:^core.Entities,
     authority:core.Network_Role, // in a network session the server damages, and a client only applies what it is told
@@ -53,12 +52,13 @@ Ctx :: struct {
 @(step="fixed",stage="react")
 destruct_step :: proc(
     state:^physics.Physics_State,cache:^Destruct_Cache,requests:^Destruct_Requests,events:^Destruct_Events,
-    authority:core.Ref(core.Network),assets:^host.Assets,job_system:^jobs.Job_System,time:core.Time,commands:core.Commands,
+    authority:core.Ref(core.Network),app:^host.App,time:core.Time,commands:core.Commands,
     destructibles:^core.Table(Destructible,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),slots:^core.Table(render.Material_Slots,.Read),parents:^core.Table(core.Parent,.Read),
     states:^core.Table(Destructible_State),groups:^core.Table(Destructible_Group),
     elsewhere:^core.Table(render.Drawn_Elsewhere),transforms:^core.Table(core.Transform),ids:^core.Table(core.Id),
     colliders:^core.Table(physics.Collider,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),collision:core.Ref(physics.Collision_Settings),jumps:core.Ref(core.Jumps),problems:^core.Problems,
 ) {
+    assets:=app.assets
     if cache==nil || !state.ready || !time.playing || time.dt<=0 {return}
     room:=physics.breakable_room(core.ref(state))
     if !cache_make(cache,room) {
@@ -76,7 +76,7 @@ destruct_step :: proc(
     if replaced {cache_remirror(cache)}
     cache.pass+=1
     c:=Ctx{
-        state=state,view=core.ref(state),cache=cache,events=events,assets=assets,job_system=job_system,time=time,es=commands.entities,
+        state=state,view=core.ref(state),cache=cache,events=events,assets=assets,app=app,time=time,es=commands.entities,
         authority=authority.role,
         destructibles=destructibles,colliders=colliders,rigids=rigids,collision=collision.ptr,meshes=meshes,slots=slots,parents=parents,
         states=states,groups=groups,elsewhere=elsewhere,transforms=transforms,ids=ids,problems=problems,
@@ -94,7 +94,7 @@ destruct_step :: proc(
     entry:Entry
     for e in core.entity_map_left(&cache.entries,destructibles,gone,&at,&entry) {
         entity_end(&c,e,&entry)
-        entry_release(assets,job_system,&entry)
+        entry_release(assets,&entry)
     }
     // A change of what it is made of makes it again; one of its Collider or Mesh_Renderer, when it changed what its pieces are.
     for row in core.each_changed(destructibles,&gone) {reconcile(&c,core.entity_at(destructibles,row),!replaced)}
@@ -104,10 +104,12 @@ destruct_step :: proc(
     for row in core.each_changed(colliders,&collider) {reconcile(&c,core.entity_at(colliders,row),false)}
     mesh:=core.changes(meshes,&cache.seen[.Mesh_Renderer])
     for row in core.each_changed(meshes,&mesh) {reconcile(&c,core.entity_at(meshes,row),false)}
-    if cache.role!=c.authority {
+    registry:=assets!=nil?assets.registry.revision:0
+    if cache.role!=c.authority || cache.registry!=registry {
+        cache.registry=registry
         cache.role=c.authority
         for row in 0..<core.count(states) {
-            if states.values[row].passive!=(c.authority==.Client) {reconcile(&c,states.entities[row],true)}
+            reconcile(&c,states.entities[row],states.values[row].passive!=(c.authority==.Client))
         }
     }
     // Those whose pieces are being cut, and those a replayed state ended.
@@ -122,7 +124,7 @@ destruct_step :: proc(
         st:=states.values[row]
         shortfall_report(&c,e,st.handle)
         entry:=entry_find(cache,e)
-        if entry==nil || entry.prepared==nil || prepared_pending(entry.prepared) || entry.prepared.error!=.None || !physics.breakable_valid(c.view,st.handle) {continue}
+        if entry==nil || entry.prepared==nil || !host.content_available(c.app,&entry.prepared.load) || entry.prepared.error!=.None || !physics.breakable_valid(c.view,st.handle) {continue}
         if revision:=physics.breakable_revision(c.view,st.handle);revision!=st.revision || !entry.mirrored || entry.restated {mirror(&c,e,core.edit_at(states,row),entry,revision)}
         if states.values[row].broken {bodies_pose(&c,entry,jumps.ptr!=nil?jumps.queue.items[:]:nil)}
     }
@@ -187,13 +189,12 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     if !has_rigid {rigid=physics.RIGID_BODY_DYNAMIC}
     filter:=physics.collision_filter(c.collision,collider)
     given,_:=core.get(c.slots,e)
-    _,interior,generated:=slots_of(c.assets,d,static,given)
-    key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,interior=interior}
+    key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,geometry=host.file_stamp(c.assets,static.mesh),authored=host.file_stamp(c.assets,d.fracture)}
     same:=!remake && (entry.prepared==nil || entry.prepared.key==key)
     if density,friction,restitution,made_filter,valid:=physics.breakable_surface(c.view,st.handle);valid {
         if same && density==collider.density && friction==collider.friction && restitution==collider.restitution {
             if made_filter!=filter {physics.breakable_set_filter(c.state,st.handle,filter)}
-            if entry.prepared==nil || st.waiting {cache_recover(c,e,d,static,scale,entry)}
+            if entry.prepared==nil || st.waiting {cache_recover(c,e,d,static,key,entry)}
             return
         }
     }
@@ -207,7 +208,10 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     }
     st.passive=c.authority==.Client
     st.failed,st.waiting=true,false
-    defer if st!=held || !has {core.add(c.states,e,st)}
+    defer {
+        if !has {core.add(c.states,e,st)}
+        else if st!=held {core.edit(c.states,e)^=st}
+    }
     if !has_mesh || !placed || scale.x==0 || scale.y==0 || scale.z==0 {
         why:=!has_mesh?"it has no Mesh_Renderer":!placed?"it has no Transform":"its scale has a zero axis"
         core.report(c.problems,e,"destruct.mesh","its Destructible has nothing to fracture: %s; give it a Mesh_Renderer with a closed mesh and a scale without zero axes",why)
@@ -217,17 +221,15 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
         core.report(c.problems,e,"destruct.pieces","its Destructible asks for %d pieces, and the simulation holds %d (Physics_Settings.pieces); ask for 1 to %d, or raise pieces",d.pieces,len(cache.infos),len(cache.infos))
         return
     }
-    entry.slots=interior+1
-    entry.generated=generated
     if entry.prepared==nil || entry.prepared.key!=key {
-        if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {
+        if !prepare_start(c,entry,key) {
             name:[base.ASSET_ID_TEXT]u8
             core.report(c.problems,e,"destruct.geometry","mesh %s of its Destructible has no geometry to fracture: the mesh is missing or has no triangles, or memory ran out; give Mesh_Renderer.mesh a closed mesh of the assets",host.assets_name(c.assets,static.mesh,&name))
             return
         }
     }
     p:=entry.prepared
-    if prepared_pending(p) {
+    if !host.content_available(c.app,&p.load) {
         st.failed,st.waiting=false,true
         return
     }
@@ -241,6 +243,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
         core.report(c.problems,e,"destruct.fracture","mesh %s of its Destructible cannot be fractured (%v): a mesh breaks only when it is closed; close it in the modelling tool, or give Destructible.fracture a .fracture asset",host.assets_name(c.assets,static.mesh,&name),p.error)
         return
     }
+    slots_set(entry,d,static,given)
     lo,hi:=p.desc.lo,p.desc.hi
     desc:=physics.BREAKABLE_DESC_DEFAULT
     desc.fracture=&p.fracture
@@ -309,18 +312,14 @@ shortfall_report :: proc(c:^Ctx,e:core.Entity,handle:physics.Breakable_Handle) {
 // The geometry of the pieces of a destructible the simulation kept while this cache did not: a world
 // that went back in time, or a copy. Its groups draw again once it is cut.
 @(private)
-cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,static:render.Mesh_Renderer,scale:[3]f32,entry:^Entry) {
+cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,static:render.Mesh_Renderer,key:Prepared_Key,entry:^Entry) {
     st:=core.edit(c.states,e)
     if st==nil {return}
-    if entry.prepared==nil {
-        given,_:=core.get(c.slots,e)
-        _,interior,generated:=slots_of(c.assets,d,static,given)
-        entry.slots=interior+1
-        entry.generated=generated
-        if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {st.failed=true;return}
-    }
-    st.waiting=prepared_pending(entry.prepared)
+    if entry.prepared==nil && !prepare_start(c,entry,key) {st.failed=true;return}
+    st.waiting=!host.content_available(c.app,&entry.prepared.load)
     if st.waiting || entry.prepared.error!=.None {return}
+    given,_:=core.get(c.slots,e)
+    slots_set(entry,d,static,given)
     count:=min(physics.breakable_pieces(c.view,st.handle,c.cache.infos),len(c.cache.infos))
     visuals_source(c.cache,c.assets,c.problems,e,entry,c.cache.infos[:count])
 }

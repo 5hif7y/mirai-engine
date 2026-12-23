@@ -31,11 +31,17 @@ Test_Terrain :: struct {
     terrain_ground:Terrain_Ground,
 }
 
-// terrain_update alone, on the rows as they are and as the loop calls it: in
-// a fixed tick of a world that plays, unless told. commands are those of the
+// An editor update by default, or a simulation tick with its fixture
+// assets loaded before the tick unless cold. Commands are those of the
 // world that holds the tables; meshes, those of the physics step that
 // follows, which without them builds every tree a Volume collides with.
-test_step :: proc(g:^Test_Terrain,commands:core.Commands,resident:^Terrain_Resident,app:^host.App,problems:^core.Problems,settings:=Terrain_Settings{},time:=core.Time{playing=true},frame:=core.Frame_Time{phase=.Fixed},view:=core.View{},locals:=core.Ref(camera.Camera_Views){},meshes:^phys.Collider_Meshes=nil) {
+test_step :: proc(g:^Test_Terrain,commands:core.Commands,resident:^Terrain_Resident,app:^host.App,problems:^core.Problems,settings:=Terrain_Settings{},time:=core.Time{},frame:=core.Frame_Time{phase=.Fixed},view:=core.View{},locals:=core.Ref(camera.Camera_Views){},meshes:^phys.Collider_Meshes=nil,cold:=false) {
+    if time.playing && !cold && !g.data.ready && data_ready(&g.data,settings,app.allocator) {
+        for row in 0..<core.count(&g.terrains) {
+            id:=core.at(&g.terrains,row).source
+            if id!={} && data_find(&g.data,id)==nil {data_load(&g.data,app.assets,id,problems,core.entity_at(&g.terrains,row))}
+        }
+    }
     terrain_update(
         commands,&g.terrains,&g.chunks,core.read(&g.transforms),core.read(&g.parents),core.read(&g.ids),&g.colliders,
         &g.statics,&g.looks,&g.generated,&g.data,resident,&g.terrain_requests,&g.digs,settings,app,time,frame,
@@ -46,8 +52,8 @@ test_step :: proc(g:^Test_Terrain,commands:core.Commands,resident:^Terrain_Resid
 // The chunks that show the table of the layers of Terrain_Layers over their material.
 @(private)
 layered_chunks :: proc(g:^Test_Terrain) -> (count:int) {
-    for &piece in g.generated.values[:core.count(&g.generated)] {
-        if table,has:=render.material_texture_of(&piece.values,0,base.name_hash("layers"));has && table!={} {count+=1}
+    for &piece in g.looks.values[:core.count(&g.looks)] {
+        if table,has:=render.material_texture_of(&piece,0,base.name_hash("layers"));has && table!={} {count+=1}
     }
     return
 }
@@ -55,9 +61,9 @@ layered_chunks :: proc(g:^Test_Terrain) -> (count:int) {
 // The chunks whose material may show stylized layers.
 @(private)
 stylized_chunks :: proc(g:^Test_Terrain) -> (count:int) {
-    for &piece in g.generated.values[:core.count(&g.generated)] {
-        for name,i in piece.values.names[:piece.values.count] {
-            if name==base.name_hash("stylized") && piece.values.values[i].x==1 {count+=1}
+    for &piece in g.looks.values[:core.count(&g.looks)] {
+        for name,i in piece.names[:piece.count] {
+            if name==base.name_hash("stylized") && piece.values[i].x==1 {count+=1}
         }
     }
     return
@@ -75,4 +81,10 @@ failing_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment
         state.remaining-=1
     }
     return state.owner.procedure(state.owner.data,mode,size,alignment,old_memory,old_size,loc)
+}
+
+@(private)
+test_visual :: proc(v:^Terrain_Visual,w:^Terrain_Test_World,app:^host.App,settings:=Terrain_Settings{},view:=core.View{}) -> bool {
+    return visual_prepare(v,core.ref(&w.data),app,settings,core.read(&w.terrains),core.read(&w.ids),
+        core.read(&w.transforms),core.read(&w.worlds),nil,core.ref(&w.streaming),core.ref(&w.simulation),view,{},w.settings,&w.problems)
 }

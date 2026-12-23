@@ -1500,6 +1500,8 @@ bind :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,h
         playing_pose(&next,.Local)[i]=next.rest[i]
         playing_pose(&next,.Previous)[i]=next.rest[i]
     }
+    // A restored hierarchy needs another look, but identical bindings keep their previous pose.
+    if state.skeleton=={} && state.hierarchy_stamp!=0 && state.tracks!=0 && slice.equal(next.bindings,state.bindings) {return true}
     if !pose_topology_link(&next.owned_topology) || !tracks_bind(playback,&next,content) {return false}
     tracks_release(playback,state);state.tracks,next.tracks=next.tracks,0
     playing_topology_free(state)

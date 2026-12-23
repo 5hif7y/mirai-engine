@@ -5,7 +5,6 @@ import "mirai:core"
 import "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
-import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 
 // What a Volume collides with is apart from what it shows, as for a
@@ -264,6 +263,7 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     for k in 0..<waiting {
         turn:=k==0 && time.playing && time.tick%GROUND_TURN==0
+        if time.playing && !turn {break}
         volumes_prepare(&v,ahead[k:k+1],false,false,turn,terrains)
         if (turn || !time.playing) && volume_ready(&v,ahead[k]) {volume_apply(&v,ahead[k])}
     }
@@ -366,7 +366,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     if ground.failed==pass {return .Blocked}
     if slot:=volume_working(data,at.owner.entity,at.source.id,i,edits,ground.wanted);slot!=nil {
         slot.asked=pass
-        if jobs.pending(&slot.counter) {
+        if v.playing || work_pending(slot) {
             if wait {slot.due=pass}
             return .Working
         }
@@ -429,6 +429,7 @@ volume_set_empty :: proc(resident:^Terrain_Resident,ground:^Ground_Piece,edits:u
         resident_mesh_release(resident,ground.mesh)
         ground.mesh={}
     }
+    resident.marks+=1
     ground.empty,ground.revision,ground.join,ground.failed=true,edits,ground.wanted,0
 }
 
@@ -482,6 +483,7 @@ volume_take :: proc(v:^Volume_Call,slot:^Work_Slot,terrains:^core.Table(Terrain,
     // Without it the physics builds the tree in the tick that names the mesh.
     phys.collider_tree_give(v.meshes,resident.assets,mesh,slot.scale,&slot.tree)
     resident_mesh_release(resident,ground.mesh)
+    resident.cover_changed=true
     ground.mesh,ground.empty,ground.revision,ground.join,ground.failed=mesh,false,slot.version,slot.key.join,0
     if data.phase!=nil {data.phase.exact+=1}
 }
@@ -582,7 +584,7 @@ volumes_sweep :: proc(v:^Volume_Call) {
     data,resident:=v.data,v.resident
     pass:=resident.pass
     for slot in data.work {
-        if slot.kind!=.Solid || slot.asked==pass || jobs.pending(&slot.counter) {continue}
+        if slot.kind!=.Solid || slot.asked==pass || work_pending(slot) {continue}
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
         resident.stats.stale+=1
         if source:=resident_source_find(resident,slot.id,slot.owner);source!=nil {source.leave=true}

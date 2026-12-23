@@ -32,7 +32,9 @@ disabled. A cycle is refused with its path.
 - **When it loads:** `With_Document`, `Manual` or `Spatial`. `Loaded` is mounted but disabled,
   `Active` runs.
 - **A body that enters an unloaded section** is held still until it loads, unless
-  `Section_Settings.wait` is `Free`. A failed load lets it go with a problem.
+  `Section_Settings.wait` is `Free`. Each fixed tick checks the current seat and body position
+  before physics. The opening view checks readiness even on frames without a tick. A failed load
+  lets the body go with a problem.
 - **Unloading keeps what the game changed:** modified and added entities wait disabled, deletions
   are remembered, and `@(component,far)` entities (terrain, foliage) stay to draw their far shape.
   Loading again reconciles them.
@@ -140,7 +142,8 @@ Slots in `<user_folder>/saves/<slot>.save`, served in `input` of the game loop.
   leaves the world as it was.
 - `<snake>_save_prepare` turns runtime handles into saved components. It sees only the tables of its
   own library.
-- Loading replaces the scene whole: entity handles change and the clock is restored.
+- Loading replaces the whole scene, changes entity handles, restores the clock and clears the
+  prediction fence from the previous timeline.
 - `Save_Settings` rotates the autosaves on an interval, on a scene change or when a `Manual` section
   activates.
 - **`@(component,life="save")`** is progress that saves carry but documents, the Inspector and undo

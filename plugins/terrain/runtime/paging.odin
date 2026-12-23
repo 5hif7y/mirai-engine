@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/geom"
-import "mirai:std/jobs"
 
 // The pages of the grids of a source, its field, weights and holes, read
 // from its file when a resident chunk needs them and let go when none does; a
@@ -419,7 +418,7 @@ source_pages_edited :: proc(s:^Source) {
 @(private)
 pages_reading :: proc(data:^Terrain_Data,s:^Source) -> bool {
     for slot in data.work {
-        if slot.reads && slot.kind!=.Page && (slot.source==s || slot.join.ground==s || edges_read(&slot.join,s)) && jobs.pending(&slot.counter) {return true}
+        if slot.reads && slot.kind!=.Page && (slot.source==s || slot.join.ground==s || edges_read(&slot.join,s)) && work_pending(slot) {return true}
     }
     return false
 }

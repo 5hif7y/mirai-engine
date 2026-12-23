@@ -2,6 +2,7 @@ package physics
 
 import "core:testing"
 import "mirai:core"
+import "mirai:host"
 import scene "mirai:engine/scene"
 import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
@@ -25,6 +26,7 @@ Physics_Test :: struct {
 @(private)
 physics_test_init :: proc(t:^testing.T,f:^Physics_Test) -> bool {
     if !test_world_init(t,&f.w) {return false}
+    f.app.allocator=context.allocator
     f.settings={bodies=32,shapes=32,contacts=128,joints=8,characters=2}
     return true
 }
@@ -32,6 +34,7 @@ physics_test_init :: proc(t:^testing.T,f:^Physics_Test) -> bool {
 @(private)
 physics_test_destroy :: proc(f:^Physics_Test) {
     test_host_destroy(&f.host)
+    host.app_content_destroy(&f.app)
     test_world_destroy(&f.w)
 }
 

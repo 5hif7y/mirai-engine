@@ -59,7 +59,7 @@ destruct_test_init :: proc(t:^testing.T,f:^Destruct_Test,folder:string,hulls:int
 
 @(private)
 destruct_test_destroy :: proc(f:^Destruct_Test) {
-    cache_destroy(f.app.assets,&f.app.jobs,&f.cache);jobs.system_destroy(&f.app.jobs)
+    cache_destroy(f.app.assets,&f.app.jobs,&f.cache);host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
 }
@@ -389,6 +389,8 @@ a_destructible_moves_as_its_rigid_body_says_and_a_new_one_makes_it_again :: proc
 rejected_authored_destruction_does_not_leave_root_or_fragment_proxies :: proc(t:^testing.T) {
     f:=new(Destruct_Test);defer free(f);if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-budget"),1)) {return};defer destruct_test_destroy(f)
     e:=destruct_test_entity(f,authored())
+    destruct_test_step(f)
+    testing.expect(t,core.at(&f.states,core.row_of(&f.states,e)).waiting)
     destruct_test_step(f)
     testing.expect(t,core.at(&f.states,core.row_of(&f.states,e)).failed)
     testing.expect_value(t,phys.body_of(core.ref(&f.physics),e),phys.Body_Handle(0))
@@ -1114,7 +1116,7 @@ destruct_physics_init :: proc(t:^testing.T,f:^Destruct_Physics_Test,folder:strin
 
 @(private="file")
 destruct_physics_destroy :: proc(f:^Destruct_Physics_Test) {
-    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);jobs.system_destroy(&f.physics_host.app.jobs)
+    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);host.app_content_destroy(&f.physics_host.app);jobs.system_destroy(&f.physics_host.app.jobs)
     phys.test_host_destroy(&f.physics_host)
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
@@ -1127,7 +1129,8 @@ destruct_physics_tick :: proc(f:^Destruct_Physics_Test) {
     phys.test_step(&f.physics,&f.physics_host,1.0/60)
     test_world_settle(&f.w)
     f.tick+=1
-    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.assets,&f.physics_host.app.jobs,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
+    host.app_content_adopt(&f.physics_host.app)
+    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.physics_host.app,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
         core.read(&f.configs),core.read(&f.statics),core.read(&f.slots),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
     test_world_settle(&f.w)
 }
@@ -1320,4 +1323,25 @@ replay_without_hull_room_keeps_the_previous_breakable :: proc(t:^testing.T) {
     if !testing.expect_value(t,len(b.events.replayed.items),1) {return}
     replay:=b.events.replayed.items[0]
     testing.expect(t,!replay.done && !replay.failed && destruct_test_handle(b,dst)==handle)
+}
+
+@(test)
+prepared_geometry_follows_only_its_files :: proc(t:^testing.T) {
+    f:=new(Destruct_Test);defer free(f)
+    folder:=base.test_folder(t,"cut-reload")
+    if !destruct_test_init(t,f,folder) {return}
+    defer destruct_test_destroy(f)
+    e:=destruct_test_entity(f,authored(),core.Transform{{0,2,0},1,{1,1,1}})
+    destruct_test_step(f);destruct_test_step(f)
+    old:=entry_find(&f.cache,e).prepared
+    gen:=host.content_generation(&f.app)
+    f.assets.registry.revision+=1
+    f.physics.epoch+=1
+    destruct_test_step(f)
+    testing.expect(t,entry_find(&f.cache,e).prepared==old && len(f.cache.cuts)==1)
+    testing.expect(t,!host.content_reloaded_after(&f.app,gen))
+    testing.expect(t,fracture_test_save(folder,false,4,false))
+    testing.expect(t,host.assets_refresh(&f.assets,{"source.fracture"}))
+    destruct_test_step(f);destruct_test_step(f)
+    testing.expect(t,entry_find(&f.cache,e).prepared!=old && host.content_reloaded_after(&f.app,gen))
 }

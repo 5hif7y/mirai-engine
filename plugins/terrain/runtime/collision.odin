@@ -156,7 +156,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         }
         if wanted {
             slot.asked=pass
-        } else if jobs.pending(&slot.counter) {
+        } else if work_pending(slot) {
             // A stale read still occupies a slot shared with Volume jobs.
             reading+=1
         } else {ground_let_go(data,resident,slot)}
@@ -181,7 +181,8 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         i:=int(waits.node)
         at.source.grounds[i].marks+={.Reads}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
-        now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !jobs.pending(&slot.counter))
+        now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !work_pending(slot))
+        if time.playing && !now {continue}
         if slot==nil && (now || reading<len(ahead)) {
             slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,false,phase,physics,problems,terrains)
             if slot!=nil && !now {reading+=1}
@@ -647,6 +648,7 @@ ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_edits(entry,i),exact})
     // The physics makes its shape again from the heights it names now.
     core.add(c.fields,e,phys.Collider_Field{mesh=mesh})
+    resident.cover_changed=true
     ground.entity,ground.mesh,ground.exact=e,mesh,exact
     ground.revision,ground.join=data_edits(entry,i),ground.wanted
     return true

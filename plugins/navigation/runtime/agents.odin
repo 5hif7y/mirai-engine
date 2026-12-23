@@ -211,6 +211,7 @@ Nav_Crossings :: struct {
 Navigation_Agents :: struct {
     using tracking:Agent_Tracking,
     replay:^Agent_Replay,
+    checks:[core.CHECK_TICKS]^Agent_Replay,
     space_links:[dynamic]ai.Nav_Space_Link,
     coarse:ai.Search,      // over the portals of a coarse graph
     route:[NAV_FAR_POINTS]mm.Vec3,
@@ -295,9 +296,10 @@ agent_tracking_free :: proc(a:^Agent_Tracking) {
 
 navigation_agents_free :: proc(a:^Navigation_Agents) {
     agent_tracking_free(&a.tracking)
-    if a.replay!=nil {
-        agent_tracking_free(&a.replay.before)
-        free(a.replay)
+    for r in a.checks {
+        if r==nil {continue}
+        agent_tracking_free(&r.before)
+        free(r)
     }
     ai.search_destroy(&a.coarse)
     delete(a.space_links)

@@ -73,7 +73,6 @@ Terrain_Data :: struct {
     // until work_take takes it.
     work:[]^Work_Slot `mirai:"transient"`,
     jobs:^jobs.Job_System, // that runs them; nil: each runs where it is made
-    loads:[dynamic]^Source_Load `mirai:"transient"`, // the sources read in jobs, until they join entries
     unread:[dynamic]base.Asset_Id `mirai:"transient"`, // sources a load could not read: none waits for them until the registry changes
     // The resident that builds for these sources, which a copy names too, and
     // its serial then: the World of a copy shows what it built (resident_sync).
@@ -85,18 +84,11 @@ Terrain_Data :: struct {
     phase:^Terrain_Phase_Stats,
 }
 
-// A source read in a job (data_load_begin): its file, its coarse grid and
-// what its chunks and nodes reach, apart from the main thread, in memory of
-// its own. data_load_end puts it among the sources.
+// An immutable terrain source and its prepared coarse grid and bounds.
 Source_Load :: struct {
-    id:base.Asset_Id,
-    stamp:File_Stamp,
-    path:string,
+    using input:host.Content_File,
     entry:Data_Source,
-    types:asset.Types, // of the job
-    js:^jobs.Job_System,
     ok:bool,
-    counter:jobs.Counter,
     timing:Work_Timing,
 }
 Terrain_Data_Stats :: struct {loads,edits,saves,pages_read,pages_left:u64}
@@ -108,7 +100,8 @@ Data_Source :: struct {
     versions:[]u32, // of each chunk: the change it last took
     quad:Quad,
     nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
-    edits:[]u32,     // by chunk and node: how many times its samples changed (an edit, a layer, another reading of its file), whatever pages came: what collides there was read at one
+    edits:[]u64, // fingerprints of the changes affecting each piece, independent of page residency
+    content:u64, // the same changes over the whole source
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
@@ -256,9 +249,12 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 // own. Each terrain keeps a mesh per chunk and node of the quadtree of its
 // source (Resident_Source), at the levels its views ask for; the data of a
 // source is one for every terrain that shows it.
-@(storage,life="world_host")
+@(storage,life="world_host",replay_driver)
 Terrain_Resident :: struct {
-    called:u64, // the frame of its last call, plus one
+    loads:[dynamic]^Source_Load,
+    writes:[dynamic]Terrain_Write,
+    geometry:map[base.Asset_Id]^Ground_Geometry,
+    cover_changed:bool,
     epoch:u32,
     assets:^host.Assets,
     sources:[dynamic]Resident_Source,
@@ -415,6 +411,9 @@ Resident_Source :: struct {
     join:Terrain_Join,
 }
 Resident_Owner :: struct {
+    drawing:bool,
+    anchor:mm.Vec3,
+    draw_at:mm.Mat4,
     entity:core.Entity,
     source:base.Asset_Id,
     quad:Quad,
@@ -429,10 +428,7 @@ Resident_Owner :: struct {
     override:render.Material_Values, // of its layers: what its chunks show over them
     solid:bool,
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
-    pass:u32,
     started:bool, // the first visual cut is known
-    reserved:bool, // Play has acquired the drawing slots of this terrain
-    spare:[dynamic]core.Entity, // unused drawing slots; active slots are in chunks by origin
     full:bool, // shows every chunk again, not only the changed ones
 }
 // A node as one terrain sees it. The pieces it wants (cut) cover its source
@@ -463,13 +459,9 @@ Split :: struct {near,far:f32,depth:i32,owner,node:u32}
 // What the registry of the assets records of the file of a source: it
 // differs once the file changes, on disk or in the memory of the registry
 // (an edit, undo, its write, a change outside the editor).
-File_Stamp :: struct {size,time:i64,found:bool}
+File_Stamp :: host.File_Stamp
 
-terrain_stamp :: proc(a:^host.Assets,id:base.Asset_Id) -> File_Stamp {
-    file,found:=asset.registry_find(&a.registry,id)
-    if !found {return {}}
-    return {file.size,file.time,true}
-}
+terrain_stamp :: host.file_stamp
 
 terrain_file :: proc(a:^host.Assets,id:base.Asset_Id,allocator:=context.temp_allocator) -> (path:string,found:bool) {
     file:=asset.registry_find(&a.registry,id) or_return
@@ -477,10 +469,8 @@ terrain_file :: proc(a:^host.Assets,id:base.Asset_Id,allocator:=context.temp_all
 }
 
 // Reads the source of a terrain as the registry of the assets holds it: what
-// its memory holds until the file is written, or the file. paged leaves the pages of a
-// Heightfield or Volume on disk in the file, read when needed, and reads the
-// coarse data a world keeps; one only the memory of the registry holds is
-// read whole.
+// its memory holds until the file is written, or the file. A paged source keeps
+// its compressed blocks when Play copies it from the editor.
 terrain_read :: proc(s:^Source,a:^host.Assets,id:base.Asset_Id,allocator:=context.allocator,paged:=false) -> bool {
     if paged {
         record,found:=asset.registry_find(&a.registry,id)
@@ -488,7 +478,7 @@ terrain_read :: proc(s:^Source,a:^host.Assets,id:base.Asset_Id,allocator:=contex
         if _,held:=asset.registry_memory_find(&a.registry,record.path);!held {
             path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
             front:asset.Asset
-            if asset.asset_load_front(&front,path,a.allocator)!=.None {return false}
+            if asset.asset_load(&front,path,a.allocator)!=.None {return false}
             defer asset.asset_close(&front)
             loaded,ok:=source_read(s,&front,&a.types,allocator,path,coarse=true)
             return ok && loaded==id
@@ -542,8 +532,7 @@ data_entry_free :: proc(entry:^Data_Source) {
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
     work_wait(data,nil)
-    for load in data.loads {data_load_free(load)}
-    delete(data.loads);delete(data.unread)
+    delete(data.unread)
     for &entry in data.entries {data_entry_free(&entry)}
     delete(data.entries)
     work_free(data)
@@ -560,16 +549,17 @@ terrain_data_reset :: proc(data:^Terrain_Data) {
 terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     if dst==src {return true}
     work_wait(dst,nil)
+    for slot in dst.work {if slot.kind!=.None {work_release(slot)}}
     dst.ready=false
+    if resize(&dst.unread,len(src.unread))!=nil {return false}
+    copy(dst.unread[:],src.unread[:])
     if reserve(&dst.entries,max(len(src.entries),int(src.settings.sources)))!=nil {return false}
     for &entry in dst.entries[min(len(dst.entries),len(src.entries)):] {data_entry_free(&entry)}
     if resize(&dst.entries,len(src.entries))!=nil {return false}
     dst.samples=0
     for &entry,i in src.entries {
         target:=&dst.entries[i]
-        if !data_source_copy(&target.source,&entry.source) || !data_chunks_copy(target,&entry) {return false}
-        target.ground=entry.ground
-        target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
+        if !entry_copy(target,&entry) {return false}
         dst.samples+=u32(source_cost(&target.source))
     }
     epoch:=max(dst.epoch,src.epoch)+1;if epoch==0 {epoch=1}
@@ -603,7 +593,7 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     if error!=nil {return false}
     entry.nodes,error=make([]u32,total-chunks,allocator)
     if error!=nil {return false}
-    entry.edits,error=make([]u32,total,allocator)
+    entry.edits,error=make([]u64,total,allocator)
     if error!=nil {return false}
     entry.dirty,error=make([]bool,total,allocator)
     if error!=nil {return false}
@@ -617,65 +607,54 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     return entry.source.kind!=.Heightfield || coarse_ready(&entry.source) || source_coarse_build(&entry.source,js,worker)
 }
 
-// Starts reading a source in a job: nil when it is not a file the job can
-// read alone (one the memory of the registry holds), which data_load reads.
 @(private)
-data_load_begin :: proc(data:^Terrain_Data,a:^host.Assets,id:base.Asset_Id) -> ^Source_Load {
-    if load:=data_loading(data,id);load!=nil {return load}
-    record,found:=asset.registry_find(&a.registry,id)
-    if !found || record.kind!=TERRAIN_KIND {return nil}
-    if _,held:=asset.registry_memory_find(&a.registry,record.path);held {return nil}
-    heap:=runtime.heap_allocator()
-    load,allocation_error:=new(Source_Load,heap)
-    if allocation_error!=nil {return nil}
-    load.id,load.stamp,load.js=id,terrain_stamp(a,id),data.jobs
-    load.path=asset.registry_file_path(&a.registry,record.path,heap)
-    asset.types_init(&load.types,heap)
-    if data.loads==nil {data.loads=make([dynamic]^Source_Load,heap)}
-    if _,append_error:=append(&data.loads,load);append_error!=nil {
-        data_load_free(load)
-        return nil
-    }
-    load.timing.asked=time.tick_now()
-    if data.jobs!=nil {jobs.run(data.jobs,jobs.OWNER,.Background,source_load_job,load,&load.counter)} else {source_load_job(load,jobs.OWNER)}
-    return load
+entry_copy :: proc(target,entry:^Data_Source) -> bool {
+    if !data_source_copy(&target.source,&entry.source) || !data_chunks_copy(target,entry) {return false}
+    dst,src:=&target.source,&entry.source
+    if resize(&dst.scratch,len(src.scratch))!=nil {return false}
+    copy(dst.scratch[:],src.scratch[:])
+    dst.dug=src.dug
+    target.ground,target.content=entry.ground,entry.content
+    target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
+    return true
 }
 
+// One immutable source per file version. Only the adopted generation can
+// install it. Its compressed blocks are shared by every snapshot and view.
 @(private)
-data_loading :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Source_Load {
-    for load in data.loads {if load.id==id {return load}}
-    return nil
+data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id) -> ^Source_Load {
+    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job)
 }
 
 // A job: the source of a load, its coarse grid and its chunks, in memory of its own.
 @(private)
 source_load_job :: proc(load:^Source_Load,worker:int) {
     context.allocator=runtime.heap_allocator()
+    load.timing.asked=time.tick_now()
+    types:asset.Types
+    asset.types_init(&types,context.allocator)
+    defer asset.types_destroy(&types)
     work_timing_begin(&load.timing)
     defer work_timing_end(&load.timing)
-    zone:=work_zone(load.js,worker,"terrain source read")
+    zone:=work_zone(load.ticket.system,worker,"terrain source read")
     front:asset.Asset
-    opened:=asset.asset_load_front(&front,load.path,context.allocator)==.None
+    defer host.assets_source_free(&load.file)
+    opened:=host.assets_source_open(&load.file,&front)==.None
     defer if opened {asset.asset_close(&front)}
     id:base.Asset_Id
     read:=false
-    if opened {id,read=source_read(&load.entry.source,&front,&load.types,context.allocator,load.path,coarse=true)}
+    if opened {id,read=source_read(&load.entry.source,&front,&types,context.allocator,load.file.path,coarse=true)}
     base.profile_end(zone)
     if !read || id!=load.id {return}
     load.entry.id,load.entry.stamp,load.entry.change=load.id,load.stamp,1
-    zone=work_zone(load.js,worker,"terrain source pieces")
-    load.ok=data_chunks_allocate(&load.entry,context.allocator,load.js,worker)
+    zone=work_zone(load.ticket.system,worker,"terrain source pieces")
+    load.ok=data_chunks_allocate(&load.entry,context.allocator,load.ticket.system,worker)
     base.profile_end(zone)
 }
 
-// Puts what a load read among the sources, waiting for its job; nil when it
-// could not be read or does not fit. Frees the load.
 @(private)
 data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain)) -> (entry:^Data_Source) {
-    work_await(data,load.js,&load.counter)
     if data.counts!=nil {work_timing_count(&data.counts.loads,load.timing)}
-    for held,i in data.loads {if held==load {ordered_remove(&data.loads,i);break}}
-    defer data_load_free(load)
     e:=source_owner(terrains,load.id)
     switch {
     case !load.ok: source_unread(problems,e,a,load.id)
@@ -684,9 +663,10 @@ data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,proble
         core.report(problems,e,"terrain.sources_full","terrain source %s is not loaded: %d sources are, as many as Terrain_Settings.sources allows; raise it, or share fewer sources among more terrains",host.assets_name(a,load.id,&name),data.settings.sources)
     case !data_fits(data,nil,source_cost(&load.entry.source),problems,e,a,load.id):
     case:
-        if _,err:=append(&data.entries,load.entry);err!=nil {source_memory(problems,e,a,load.id);break}
+        copy:Data_Source
+        if !entry_copy(&copy,&load.entry) {data_entry_free(&copy);source_memory(problems,e,a,load.id);break}
+        if _,err:=append(&data.entries,copy);err!=nil {data_entry_free(&copy);source_memory(problems,e,a,load.id);break}
         data.samples+=u32(source_cost(&load.entry.source))
-        load.entry={}
         data.stats.loads+=1
         entry=&data.entries[len(data.entries)-1]
     }
@@ -701,12 +681,9 @@ data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,proble
 
 @(private)
 data_load_free :: proc(load:^Source_Load) {
-    if jobs.pending(&load.counter) {jobs.wait(load.js,jobs.OWNER,&load.counter)}
-    heap:=runtime.heap_allocator()
+    host.content_file_free(&load.input)
     data_entry_free(&load.entry)
-    asset.types_destroy(&load.types)
-    delete(load.path,heap)
-    free(load,heap)
+    free(load,runtime.heap_allocator())
 }
 
 // The version of what node i of entry shows: of its chunk, or of the last
@@ -717,10 +694,9 @@ data_version :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u
     return i<chunks?entry.versions[i]:entry.nodes[i-chunks]
 }
 
-// How many times the samples of node i of entry changed: what collides
-// there is read again when it differs, and not when a page comes.
+// The collision revision follows the content of edits independently of page residency.
 @(private)
-data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?entry.edits[i]:0}
+data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?u32(entry.edits[i]):0}
 
 @(private)
 data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=context.allocator) -> bool {
@@ -729,6 +705,7 @@ data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=conte
     if settings.sources==0 {settings.sources=TERRAIN_SETTINGS_DEFAULT.sources}
     if settings.chunks==0 {settings.chunks=TERRAIN_SETTINGS_DEFAULT.chunks}
     if settings.samples==0 {settings.samples=TERRAIN_SETTINGS_DEFAULT.samples}
+    delete(data.entries)
     entries,error:=make([dynamic]Data_Source,0,int(settings.sources),allocator)
     if error!=nil {return false}
     data.settings,data.entries,data.ready=settings,entries,true
@@ -738,7 +715,11 @@ data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=conte
 // change of the source.
 // The nodes above take it too.
 @(private)
-data_mark :: proc(entry:^Data_Source,change:Change) {
+data_mark :: proc(entry:^Data_Source,change:Change,digest:u64=0) {
+    // A corrected stroke may have the same revision as the one it replaces.
+    bounds:=[2][3]int{change.low,change.high}
+    fingerprint:=base.hash64(([^]byte)(&bounds)[:size_of(bounds)],digest)
+    entry.content=base.hash_mix(entry.content,fingerprint)
     entry.change+=1
     if change.changed {data_ground_mark(entry,change.low,change.high)}
     low,high:=chunk_range(&entry.source,change)
@@ -746,7 +727,7 @@ data_mark :: proc(entry:^Data_Source,change:Change) {
         if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {
             data_mark_chunk(entry,index)
             data_mark_nodes(entry,index)
-            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]+=1}
+            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]=base.hash_mix(entry.edits[at],fingerprint)}
         }
     }}}
 }
@@ -769,7 +750,7 @@ data_mark_nodes :: proc(entry:^Data_Source,index:int) {
 @(private)
 data_mark_all :: proc(entry:^Data_Source) {
     s:=&entry.source
-    data_mark(entry,{changed=true,high={int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1}})
+    data_mark(entry,{changed=true,high={int(s.samples.x)-1,int(s.samples.y)-1,int(s.samples.z)-1}},layers_check(s))
 }
 // The first terrain of a source: the entity a problem of the source is reported on.
 @(private)
@@ -822,12 +803,15 @@ data_load :: proc(data:^Terrain_Data,a:^host.Assets,id:base.Asset_Id,problems:^c
 // Reads a source again; what fails keeps the one read before and is a
 // problem of the first of terrains that shows it. The jobs that read it ended.
 @(private)
-data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
+data_reload :: proc(data:^Terrain_Data,entry:^Data_Source,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain,$A),load:^Source_Load=nil) -> bool {
     entry.stamp=terrain_stamp(a,entry.id)
     if !entry.stamp.found {return false}
     owner:=source_owner(terrains,entry.id)
     next:Source
-    if !terrain_read(&next,a,entry.id,a.allocator,paged=true) {source_destroy(&next);source_unread(problems,owner,a,entry.id);return false}
+    if load!=nil {
+        if !load.ok {source_unread(problems,owner,a,entry.id);return false}
+        if !data_source_copy(&next,&load.entry.source) {source_destroy(&next);source_memory(problems,owner,a,entry.id);return false}
+    } else if !terrain_read(&next,a,entry.id,a.allocator,paged=true) {source_destroy(&next);source_unread(problems,owner,a,entry.id);return false}
     shape_changed:=next.kind!=entry.source.kind || next.samples!=entry.source.samples || next.cell!=entry.source.cell || next.chunk_cells!=entry.source.chunk_cells
     // Comparing gives next only pages of the source it replaces: it fits as they did.
     if !data_fits(data,entry,source_cost(&next),problems,owner,a,entry.id) {source_destroy(&next);return false}
@@ -901,6 +885,11 @@ terrain_release :: proc(resident:^Terrain_Resident,allocator:runtime.Allocator) 
 
 terrain_resident_free :: proc(resident:^Terrain_Resident) {
     resident_pieces_free(resident)
+    coverage_collect(resident,true)
+    for load in resident.loads {data_load_free(load)}
+    delete(resident.loads)
+    for write in resident.writes {delete(write.bytes,resident.writes.allocator)}
+    delete(resident.writes)
     if resident.link!=nil {
         resident.link.resident=nil
         link_let_go(resident.link)
@@ -919,7 +908,7 @@ resident_pieces_free :: proc(resident:^Terrain_Resident) {
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {
-    delete(owner.spare);delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
+    delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
 }
 @(private)
 resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source) {

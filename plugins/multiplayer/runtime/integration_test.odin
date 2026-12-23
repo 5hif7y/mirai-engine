@@ -56,6 +56,7 @@ Net_Test_Tables :: struct {
     time:core.Time,
     frame:core.Frame_Time,
     input:core.Input,
+    streaming:scene.Streaming_Sources,
     bindings:inp.Input_Map,
     remote:Remote_Inputs,
     messages:core.Net_Messages,

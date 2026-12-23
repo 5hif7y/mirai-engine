@@ -79,7 +79,6 @@ Sync :: struct {
     waiting:bool, // something waits for the next tick
     reason:Full_Sync_Reason, // when changed_sync returned false
     retry_all:bool, // a pending change cannot be recovered from the empty links
-    inline:bool, // what a job prepares is waited for here (Collider_Meshes): the tick ran before, or will for a check (Sync_Check)
     unmade:bool,  // a body, a character or a shape found no room
 }
 
@@ -125,7 +124,7 @@ physics_step :: proc(
     }
     state.pass+=1
     s:=Sync{
-        state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,inline=time.resimulating || sync_check.ptr!=nil && sync_check.on,
+        state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,
         rigids=rigids,colliders=colliders,characters=characters,volumes=volumes,splines=splines,statics=statics,fields=fields,parents=parents,hierarchy=hierarchy,names=names,carried=carried,
         transforms=transforms,motions=motions,targets=targets,character_states=character_states,jumps=jumps,problems=problems,
         budget=BODIES_PER_TICK,
@@ -298,8 +297,11 @@ physics_step :: proc(
             core.entity_map_remove_at(&state.held,at)
             continue
         }
-        if (l.kind==.Body || l.kind==.Proxy) && (.Target in h.by || .Mover in h.by ||
-            .Manipulation in h.by && h.follow) && sim.body_valid(w,l.body) {
+        if (l.kind!=.Body && l.kind!=.Proxy) || !sim.body_valid(w,l.body) {continue}
+        if .Section in h.by {
+            // A kinematic body still integrates the velocity it arrived with.
+            sim.body_set_velocity(w,l.body,{},{})
+        } else if .Target in h.by || .Mover in h.by || .Manipulation in h.by && h.follow {
             pose:=hold_pose(h)
             sim.body_set_kinematic_target(w,l.body,pose.p,pose.q,s.dt)
         }

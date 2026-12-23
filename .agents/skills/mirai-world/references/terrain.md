@@ -25,7 +25,12 @@ saved.
 ## Geometry and collision
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
-  (simulation sources, bodies, settings), so every end and every replay has the same.
+  (simulation sources, bodies, settings) and the locally adopted content generation.
+  Pending ground has no collider. Prediction can fall until it loads or the server corrects it.
+- A game submits visual pieces as frame instances from `Terrain_Visual`. The editor keeps
+  `Terrain_Chunk` children for picking. A dedicated server builds collision alone.
+- Keep compressed blocks with the adopted source. Page residency changes no simulation
+  revision. Empty collision nodes are part of coverage even without collider entities.
 - Near what moves it is exact in the same tick, and far away coarse until its turn. What does not
   fit is `terrain.collider_budget` or `terrain.ground_budget`.
 - Different levels of detail share their borders, so there are no cracks.

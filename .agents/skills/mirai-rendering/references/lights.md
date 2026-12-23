@@ -125,8 +125,9 @@ Visibility shading evaluates the final direct light for the current pixel in `vi
   sheets also trace through intervening leaves. The grid bounds the work per point by
   `direct_samples`, independent of the number of lights.
 - **Receivers.** A point covers 2x2 pixels at half resolution, otherwise one pixel. Each
-  uses the geometric normal from visibility and depth plus constant row reflectance and
-  transmission, without material programs or texture lookups. Hardware traces inline in
+  weighs its lights by the interpolated normal of the mesh (`vis_geometry_frame`) and its
+  rays leave the geometric plane: weights by the plane light each triangle as flat. It takes
+  constant row transmission, without material programs or texture lookups. Hardware traces inline in
   `direct_samples`. Software shares blockers from `direct_rays` across 2x2 points.
   Extension lights trace both segments.
 - **Reconstruction.** Deterministic sampling distributes weighted lights over a 3x3

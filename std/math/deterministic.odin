@@ -11,7 +11,7 @@ import "core:math/linalg"
 // same, and round once to f32 at the end: the result is within one unit in
 // the last place of f32 of the exact value. What the simulation of a fixed
 // tick computes with them (damp, damp_angle, spring_critical,
-// random_gaussian) is the same on Windows, Linux and macOS, as long as the
+// random_gaussian, the physics and its seas) is the same on Windows, Linux and macOS, as long as the
 // compiler does not fuse a product and a sum into one instruction. Rendering
 // keeps the faster ones: color conversions, easing curves, noise and camera
 // projections call core:math.

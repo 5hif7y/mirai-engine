@@ -38,3 +38,24 @@ a_save_replaces_a_file_another_handle_reads :: proc(t:^testing.T) {
         testing.expectf(t,string(data)=="after","%s: %q",c.name,string(data))
     }
 }
+
+// A scanner opens the staging file as soon as it closes, before the rename.
+@(test)
+a_save_waits_for_a_scanner_of_its_staging_file :: proc(t:^testing.T) {
+    folder,_:=os.make_directory_temp("","serial-staging-*",context.temp_allocator)
+    defer os.remove_all(folder)
+    path:=os.join_path({folder,"held.scene"},context.temp_allocator) or_else ""
+    staging:=os.join_path({folder,"held.scene.tmp"},context.temp_allocator) or_else ""
+    testing.expect(t,os.write_entire_file(staging,transmute([]u8)string("after"))==nil)
+    held,error:=os.open(staging)
+    if !testing.expect(t,error==nil) {return}
+    release:=thread.create_and_start_with_poly_data(held,proc(held:^os.File) {
+        time.sleep(100*time.Millisecond)
+        os.close(held)
+    })
+    testing.expect(t,file_replace(staging,path))
+    thread.join(release)
+    thread.destroy(release)
+    data,_:=file_read(path,context.temp_allocator)
+    testing.expect_value(t,string(data),"after")
+}

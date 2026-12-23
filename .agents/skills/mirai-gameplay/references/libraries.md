@@ -30,7 +30,8 @@ Its `Id`s combine with that of the reference. A `Sky` or `Sun` of a section or p
 disabled. A cycle is refused with its path.
 
 - **When it loads:** `With_Document`, `Manual` or `Spatial`. `Loaded` is mounted but disabled,
-  `Active` runs.
+  except its root `@(component,far)` entities, which get ready; `Active` runs. A frame joins one
+  section and drops one at most.
 - **A body that enters an unloaded section** is held still until it loads, unless
   `Section_Settings.wait` is `Free`. Each fixed tick checks the current seat and body position
   before physics. The opening view checks readiness even on frames without a tick. A failed load

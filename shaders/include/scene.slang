@@ -1978,6 +1978,15 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
     float seen_weight = 0.0;
     float seen_share = 0.0;
     uint held = 0u;
+    // A probe behind the plane of a surface sees the other side of what the
+    // surface is part of: through a wall thinner than the spacing, its light
+    // leaks. 5 cm at most, in metres: what a probe stays behind the plane it lights.
+    // It fades out before that, or a curved surface shows a line where it goes:
+    // whole a fifth of the spacing before the plane, where the relocation
+    // brings the probes of an open surface (ddgi_relocate.comp).
+    // A smoothstep in the loop makes this read a quarter dearer on Apple GPUs.
+    float behind = -min(0.05, 0.05 * spacing);
+    float ahead_scale = 1.0 / (0.2 * spacing - behind);
     [unroll]
     for (int i = 0; i < 8; i++) {
         int3 offset = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
@@ -1998,18 +2007,9 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
             continue;
         }
         float3 probe_pos = probe_cell_position(cascade, cell) + probe.offset.xyz;
-        // A probe behind the plane of a surface sees the other side of what the
-        // surface is part of: through a wall thinner than the spacing, its light
-        // leaks. 5 cm at most, in metres: what a probe stays behind the plane it lights.
-        // It fades out before that, or a curved surface shows a line where it goes:
-        // whole a fifth of the spacing before the plane, where the relocation
-        // brings the probes of an open surface (ddgi_relocate.comp).
-        float ahead = 1.0;
-        if (surface) {
-            float height = dot(probe_pos - position, normal), low = -min(0.05, 0.05 * spacing);
-            if (height <= low) continue;
-            ahead = smoothstep(low, 0.2 * spacing, height);
-        }
+        // 0 where it goes, 1 where it counts whole.
+        float ahead = saturate((dot(probe_pos - position, normal) - behind) * ahead_scale);
+        if (surface && ahead <= 0.0) continue;
         float2 tile = probe_atlas_tile(index);
         held++;
         float3 to_probe = normalize(probe_pos - position);
@@ -2032,7 +2032,8 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         weight = max(0.000001, weight);
         const float crush = 0.2;
         if (weight < crush) weight *= weight * weight / (crush * crush);
-        weight *= trilinear * ahead;
+        weight *= trilinear;
+        if (surface) weight *= ahead * ahead * (3.0 - 2.0 * ahead);
         float sees = saturate(1.0 - max(distance_to_probe - mean, 0.0) / (PROBE_SEEN_MARGIN * spacing));
         [ForceUnroll]
         for (int d = 0; d < PROBE_READS; d++) {

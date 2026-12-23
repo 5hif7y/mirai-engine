@@ -147,8 +147,8 @@ offset to stderr, and to the file `MIRAI_CRASH_REPORT` names.
   `dbghelp` would give the nearest export, which is another procedure.
 - The text is built on the stack, without heap. On Linux and macOS the handler has an alternate
   stack; on Windows a stack overflow may leave no room for the report.
-- The engine binaries are always compiled with debug information; a project's libraries, with
-  `build.debug`.
+- The release engine binaries are always compiled with debug information, the dev ones are not; a
+  project's libraries, with `build.debug`.
 - **Events before the failure.** `crash_events_open(path)` memory-maps a ring of lines and
   `crash_event` adds one without allocating. The system keeps the file when the process ends, and if
   `MIRAI_CRASH_EVENTS` names it the report copies its lines after the stack, the oldest first.
@@ -169,6 +169,17 @@ fit counts in `lost`); naming them is the reader's job.
 - **What a sample means.** Windows samples each thread every period, so a waiting thread has
   samples; Linux samples the time a thread runs. On Windows a stop costs 10-30 us, more with more
   busy threads than cores (`stopped_ns`). Frames without unwind data end the stack.
+- **Which threads.** `host/profile.odin` samples the threads with rings: the main thread and the
+  workers of the job system. A thread of its own, as the audio device's, has no samples, and a job
+  it hands to a worker shows from `jobs.worker_main` up.
+- **Names.** As in a crash report, a procedure and its line need debug information. The release
+  engine binaries have it and the dev ones do not; a project's plugins and game, only with
+  `build.debug`. Without it `profile.samples` names a frame by module and the start of its procedure
+  (`plugin-physics-runtime-speed-….dll+0xea410`): the stack goes on above them.
+- **Procedures without unwind data.** With `-o:speed` Odin (dev-2026-12) gives no `uwtable` to what
+  LLVM finds `nounwind`, so on Windows many procedures that use the stack have no `.pdata` (700 of
+  2185 in the release physics plugin, `gjk_run` among them). A stack ends at one of them, at times
+  with one frame that is not code. `-o:minimal` (dev) keeps their callers.
 
 ## File watching
 

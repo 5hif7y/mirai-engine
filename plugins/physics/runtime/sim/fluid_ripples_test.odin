@@ -2,6 +2,7 @@ package mirai_physics
 
 import "base:runtime"
 import "core:testing"
+import "core:time"
 import cmath "core:math"
 import math "mirai:std/math"
 
@@ -507,4 +508,30 @@ viscosity_damps_the_ripples_as_lamb_says :: proc(t:^testing.T) {
     lamb:=2*nu*k*k
     testing.expectf(t,abs(rate/lamb-1)<0.03,"the amplitude falls at %v 1/s, Lamb's 2 nu k^2 %v",rate,lamb)
     testing.expectf(t,rate>=stencil && rate<1.05*stencil,"the amplitude falls at %v 1/s, the stencil's 2 nu kappa^2 alone %v",rate,stencil)
+}
+
+// A liquid as viscous as pitch (1e8 Pa s) over cells of 5 cm: at its own viscosity a step would take ten
+// million substeps. It takes RIPPLE_VISCOUS, and what is raised goes back slowly, never under the still surface.
+@(test)
+the_ripples_of_a_very_viscous_liquid_take_few_substeps_and_go_back :: proc(t:^testing.T) {
+    w:World
+    if !testing.expect(t,test_world(&w)) {return}
+    defer world_destroy(&w)
+    world_set_gravity(&w,{0,-9.81,0})
+    tar:=fluid_create(&w,{shape=.Plane,density=1100,viscosity=1e8,waves={ripple_cell=0.05}})
+    world_step(&w,1.0/60)
+    if !testing.expect(t,fluid_ripple_push(&w,tar,0,0,0.2,0.001)) {return}
+    peak :: proc(w:^World) -> (most:f32) {
+        for h in w.fluid_ripples[0].now {most=max(most,abs(h))}
+        return
+    }
+    raised:=peak(&w)
+    start:=time.tick_now()
+    for _ in 0..<10 {world_step(&w,1.0/60)}
+    testing.expect(t,time.duration_seconds(time.tick_since(start))<10,"ten steps take few substeps")
+    left:=peak(&w)
+    testing.expectf(t,raised>0 && left>0 && left<raised,"%v m raised, %v m left",raised,left)
+    g:=&w.fluid_ripples[0]
+    middle:=g.now[ripple_slot(0,0)]
+    testing.expectf(t,middle>0,"the middle at %v m",middle)
 }

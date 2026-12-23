@@ -260,6 +260,34 @@ impact_damage_configuration_keeps_passive_clients_intact_and_explicit_server_dam
     }
 }
 
+// The share of the volume under which what comes off is debris is of each destructible: with 0 the smallest
+// piece has its entity and a moving body hits it; with the default it has none and the body goes through.
+@(test)
+a_small_piece_is_a_body_with_an_entity_where_nothing_is_debris :: proc(t:^testing.T) {
+    for share in ([2]f32{0,destructible().debris_share}) {
+        f:=new(Destruct_Test)
+        defer free(f)
+        if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-small-piece"),debris=true)) {return}
+        defer destruct_test_destroy(f)
+        config:=authored();config.debris_share=share
+        e:=destruct_test_entity(f,config,gravity_scale=0)
+        destruct_test_step(f);destruct_test_step(f)
+        damage(&f.requests,e,{},4,1000);destruct_test_step(f)
+        out:[4]Group_Info
+        if !testing.expect_value(t,groups(destruct_test_view(f),e,out[:]),3) {return}
+        small:Group_Info
+        for group in out[:3] {if group.center.x>1 {small=group}}
+        testing.expect(t,small.debris==(share>0) && (small.entity==core.NONE)==(share>0) && small.expires==(share>0))
+        at:=small.center
+        ball:=phys.test_ball(&f.physics,at+{.2,0,2},{0,0,-20},radius=.1)
+        for _ in 0..<12 {destruct_test_tick(f)}
+        hit,_:=phys.body_info(core.ref(&f.physics),small.body)
+        struck,_:=phys.body_info(core.ref(&f.physics),ball)
+        testing.expectf(t,share>0?hit.linear=={} && struck.linear=={0,0,-20}:hit.linear.z< -1,"share %v: the piece goes at %v and the ball at %v",share,hit.linear,struck.linear)
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
 // remove takes a body that came off out of the world, its entity with it; the destructible itself, or
 // what is not the entity of such a body, is refused.
 @(test)

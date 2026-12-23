@@ -11,9 +11,12 @@ ready, its pieces replace its `Collider` and the entity stands for the body that
 
 ## Components
 
-- `Destructible`: source, `anchored`, damage in m/s, life of the debris and `interior` material.
+- `Destructible`: source, `anchored`, damage in m/s, share and life of the debris and `interior`
+  material.
 - `Destructible_Group`: an entity without mesh for each body that came off, at its center of mass.
-  Debris has none.
+  Debris has none: lower `debris_share` where the game moves or stacks small pieces. Each is then an
+  entity that stays and replicates: count them in `Physics_Settings` (`bodies`, `contacts`) and in
+  `Net_Settings.max_objects`, 1,024 by default.
 
 ## Configuration and setup
 

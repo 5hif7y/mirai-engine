@@ -37,9 +37,10 @@ with entities, materials and the network. There is no load, bending or stress.
 
 ## Removal
 
-What comes off with under 5% of the volume is debris: it touches only statics, is not seen by
-queries, and expires after `debris_ticks`, on each end by itself. The rest never expires: the game
-removes it. The initial group cannot be removed.
+What comes off with less than `debris_share` of the volume (5% by default) is debris: it touches
+only statics, is not seen by queries, and expires after `debris_ticks`, on each end by itself. With
+0 nothing is debris, and every piece is a body that collides and stacks. The rest never expires:
+the game removes it. The initial group cannot be removed.
 
 ## Cut
 

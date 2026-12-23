@@ -22,12 +22,12 @@ bench_destruct_world :: proc(w:^World) -> bool {
 
 // A slab of 16 x 4 x 16 cubes of 25 cm whose faces bond.
 @(private="file")
-bench_slab :: proc(w:^World,position:Vec3) -> (h:Breakable_Handle,error:Breakable_Error) {
+bench_slab :: proc(w:^World,position:Vec3,layers:=BENCH_LAYERS,debris_share:=BREAKABLE_DESC_DEFAULT.debris_share) -> (h:Breakable_Handle,error:Breakable_Error) {
     f:geom.Fracture;geom.fracture_init(&f);defer geom.fracture_destroy(&f)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube)
     geom.cube_build(&cube)
     index :: proc(x,y,z:int) -> u32 {return u32((y*BENCH_SIDE+z)*BENCH_SIDE+x)}
-    for y in 0..<BENCH_LAYERS {for z in 0..<BENCH_SIDE {for x in 0..<BENCH_SIDE {
+    for y in 0..<layers {for z in 0..<BENCH_SIDE {for x in 0..<BENCH_SIDE {
         first_vertex,first_index:=u32(len(f.mesh.positions)),u32(len(f.mesh.indices))
         center:=BENCH_CUBE*Vec3{f32(x)-0.5*BENCH_SIDE+0.5,f32(y)-0.5*BENCH_LAYERS+0.5,f32(z)-0.5*BENCH_SIDE+0.5}
         for point in cube.positions {append(&f.mesh.positions,point*BENCH_CUBE+center)}
@@ -37,14 +37,14 @@ bench_slab :: proc(w:^World,position:Vec3) -> (h:Breakable_Handle,error:Breakabl
             first_index=first_index,index_count=u32(len(cube.indices)),volume=BENCH_CUBE*BENCH_CUBE*BENCH_CUBE,center=center})
     }}}
     area:=BENCH_CUBE*BENCH_CUBE
-    for y in 0..<BENCH_LAYERS {for z in 0..<BENCH_SIDE {for x in 0..<BENCH_SIDE {
+    for y in 0..<layers {for z in 0..<BENCH_SIDE {for x in 0..<BENCH_SIDE {
         if x+1<BENCH_SIDE {append(&f.connections,geom.Fracture_Connection{index(x,y,z),index(x+1,y,z),area})}
-        if y+1<BENCH_LAYERS {append(&f.connections,geom.Fracture_Connection{index(x,y,z),index(x,y+1,z),area})}
+        if y+1<layers {append(&f.connections,geom.Fracture_Connection{index(x,y,z),index(x,y+1,z),area})}
         if z+1<BENCH_SIDE {append(&f.connections,geom.Fracture_Connection{index(x,y,z),index(x,y,z+1),area})}
     }}}
     desc:=BREAKABLE_DESC_DEFAULT
     desc.fracture,desc.position=&f,position
-    desc.impact_damage=false
+    desc.impact_damage,desc.debris_share=false,debris_share
     return breakable_create(w,desc)
 }
 
@@ -91,6 +91,33 @@ bench_destruct :: proc(t:^testing.T) {
     }
     fmt.printfln("BENCH destruct 1024 pieces: build %.3f ms, shatter into single pieces %.3f ms, split in two %.3f ms",build,shatter,split)
     fmt.printfln("BENCH destruct whole slab on the ground: %.4f ms/step, %v shapes, %v active contacts",step,shapes,contacts)
+}
+
+// 512 loose cubes of 25 cm that fall on the ground, as debris and as bodies that collide and stack.
+@(test)
+bench_loose_pieces :: proc(t:^testing.T) {
+    if !PHYSICS_BENCH {return}
+    for share in ([2]f32{BREAKABLE_DESC_DEFAULT.debris_share,0}) {
+        w:=new(World)
+        defer free(w)
+        if !bench_destruct_world(w) {return}
+        defer world_destroy(w)
+        test_ground(w)
+        h,error:=bench_slab(w,{0,2.5,0},layers=2,debris_share=share)
+        if error!=.None {fmt.printfln("BENCH loose pieces: %v",error);return}
+        breakable_strain(w,h,{0,2.5,0},100,1000)
+        falling,resting,worst:f64
+        contacts:=0
+        for step in 0..<240 {
+            mark:=time.tick_now()
+            world_step(w,1.0/60)
+            ms:=time.duration_milliseconds(time.tick_since(mark))
+            worst=max(worst,ms)
+            if step<120 {falling+=ms/120} else {resting+=ms/120}
+            contacts=max(contacts,world_stats(w).active_contacts)
+        }
+        fmt.printfln("BENCH 512 loose pieces, debris share %v: %.3f ms/step in the first 2 s, %.3f in the next 2, worst %.3f; at most %v contacts",share,falling,resting,worst,contacts)
+    }
 }
 
 // A wall of 128 pieces anchored to the ground, broken by a 520 kg ball at 40 m/s.

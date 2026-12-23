@@ -347,7 +347,7 @@ debris_touches_only_static_bodies_raises_no_events_and_expires :: proc(t:^testin
     test_ground(&w)
     desc:=BREAKABLE_DESC_DEFAULT
     desc.debris_ticks=50
-    // 64 pieces: each is well under DEBRIS_SHARE of the block.
+    // 64 pieces: each is well under debris_share of the block.
     block,error:=test_destructible(&w,{0.5,0.5,0.5},{0,0.26,0},64,false,desc)
     testing.expect_value(t,error,Breakable_Error.None)
     box:=test_body(&w,Box{{0.25,0.25,0.25}},{0.9,0.25,0})

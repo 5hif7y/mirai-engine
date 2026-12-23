@@ -32,6 +32,7 @@ Breakable_Desc :: struct {
     impact_damage:bool,
     min_impact_speed:f32,  // m/s of approach below which a contact does no damage
     brittleness:f32,       // 0 to 1: share of the strain left over by a bond that breaks that goes on to the other bonds of its two pieces, by their area
+    debris_share:f32,      // 0 to 1: a group that comes off with less than this share of the volume of the breakable is debris; 0: none is
     debris_ticks:u32,      // steps a piece of debris lasts; zero keeps it
     fracture:^geom.Fracture, // the mesh already fractured by whoever also needs its pieces: mesh and sites are not read
     piece_anchors:[]bool,
@@ -41,14 +42,13 @@ Breakable_Desc :: struct {
 
 BREAKABLE_DESC_DEFAULT :: Breakable_Desc{
     rotation=QUAT_IDENTITY,density=1000,friction=0.6,gravity_scale=1,filter=FILTER_DEFAULT,
-    strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_ticks=480,
+    strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_share=0.05,debris_ticks=480,
 }
 
 Breakable_Error :: enum {None,Invalid_Desc,Invalid_Mesh,No_Pieces,Capacity,Out_Of_Memory}
 
 BREAKABLE_ANCHOR_CAPACITY :: 4
 PIECE_HULL_VERTICES :: 32 // most vertices of the hull of a piece
-DEBRIS_SHARE :: 0.05      // a group that comes off with less than this share of the volume of its breakable is debris
 
 // What a body that comes off a breakable loses of its motion, so that rubble settles and sleeps.
 @(private) FRAGMENT_LINEAR_DAMPING :: 0.05
@@ -140,7 +140,7 @@ Breakable :: struct {
     density,friction,restitution:f32,
     gravity_scale:f32,
     strength,min_impact_speed,brittleness:f32,
-    debris_volume:f32, // m3: DEBRIS_SHARE of the volume of its pieces when it was made
+    debris_volume:f32, // m3: debris_share of the volume of its pieces when it was made
     debris_ticks:u32,
     flags:Breakable_Flags,
     filter:Filter,
@@ -607,10 +607,10 @@ breakable_piece_convex :: geom.fracture_piece_convex
 // of the mesh as shape, connected to the pieces it shares a face with. It starts as one body, static if
 // any piece is anchored and dynamic otherwise. A transaction that allocates: not for the middle of a tick.
 breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Handle,error:Breakable_Error) {
-    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,
+    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,desc.debris_share,
        desc.position.x,desc.position.y,desc.position.z,desc.rotation.x,desc.rotation.y,desc.rotation.z,desc.rotation.w) ||
        desc.friction<0 || desc.restitution<0 || desc.restitution>1 || desc.strength<0 || desc.min_impact_speed<0 ||
-       desc.brittleness<0 || desc.brittleness>1 {return {},.Invalid_Desc}
+       desc.brittleness<0 || desc.brittleness>1 || desc.debris_share<0 || desc.debris_share>1 {return {},.Invalid_Desc}
     if desc.fracture==nil && (len(desc.sites)==0 || !geom.mesh_is_valid(desc.mesh) || len(desc.mesh.indices)==0) {return {},.Invalid_Desc}
     if len(desc.anchors)>BREAKABLE_ANCHOR_CAPACITY || w.kept {return {},.Invalid_Desc}
     if !breakables_make(w) {return {},.Out_Of_Memory}
@@ -680,7 +680,7 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
         anchored||=.Anchor in w.pieces[slot].flags
         volume+=w.pieces[slot].volume
     }
-    d.debris_volume=DEBRIS_SHARE*volume
+    d.debris_volume=desc.debris_share*volume
     failed:=world_stats(w).geometry_capacity_exhausted!=hulls_refused
     if !failed && d.piece_count==0 {
         breakable_release(w,index)

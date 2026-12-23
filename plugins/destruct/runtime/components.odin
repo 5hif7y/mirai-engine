@@ -33,7 +33,7 @@ Group_Pose :: phys.Breakable_Pose
 // The mesh must be closed. Its pieces replace the Collider of the entity, of
 // any kind, and take its surface and collision (none: COLLIDER_DEFAULT); they
 // move as its Rigid_Body says (none: dynamic): of a kinematic or static one
-// the body it is made as is kinematic, and every piece falls with its
+// the body it is made as is alike, and every piece falls with its
 // gravity_scale. Physics moves it as a body: physics.move_kinematic moves a
 // kinematic one.
 @(component)
@@ -47,7 +47,9 @@ Destructible :: struct {
     impact_damage:bool,
     min_impact_speed:f32 `mirai:"min=0,unit=m/s"`, // a contact slower than this does no damage
     brittleness:f32 `mirai:"min=0,max=1"`,        // share of the strain a broken bond had beyond its strength that goes on to its neighbours
-    debris_lifetime:f32 `mirai:"min=0,unit=s,section=Debris"`, // of a body that comes off with less than 5% of the volume, which touches only static bodies; 0: it stays
+    load_margin:f32 `mirai:"min=0,section=Weight"`, // when anchored: times the weight a bond carries while it stands whole that it holds; what loses its support comes down in waves. 1 or more, 8 suits a building; 0: any weight
+    debris_share:f32 `mirai:"min=0,max=1,section=Debris"`, // a body that comes off with less than this share of the volume is debris: it has no entity and touches only static bodies; 0: none is, and each piece is an entity that stays and replicates
+    debris_lifetime:f32 `mirai:"min=0,unit=s"`, // of debris; 0: it stays
     interior:base.Asset_Id `mirai:"kind=.mat,section=Appearance"`, // material of the faces a fracture opens; zero: the one of the first slot
 }
 
@@ -56,7 +58,7 @@ destructible :: proc "contextless" (pieces:u32=16,anchored:=false,seed:u64=1) ->
     d:=phys.BREAKABLE_DESC_DEFAULT
     return {
         pieces=pieces,seed=seed,anchored=anchored,strength=d.strength,impact_damage=d.impact_damage,
-        min_impact_speed=d.min_impact_speed,brittleness=d.brittleness,debris_lifetime=8,
+        min_impact_speed=d.min_impact_speed,brittleness=d.brittleness,debris_share=d.debris_share,debris_lifetime=8,
     }
 }
 

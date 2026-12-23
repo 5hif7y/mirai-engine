@@ -7,16 +7,23 @@ Joins the [breakables of the solver](destruction.md) with entities, through the 
 An entity with `Mesh_Renderer` and `Destructible` breaks by a
 [.fracture](../../mirai-assets/references/kinds.md#fracture) or by a Voronoi made in a job. Once
 ready, its pieces replace its `Collider` and the entity stands for the body that stays. Without
-`Rigid_Body` it is dynamic; with a static or kinematic one, its anchored part is kinematic.
+`Rigid_Body` it is dynamic; with a static or kinematic one, its anchored part is alike.
 
 ## Components
 
-- `Destructible`: source, `anchored`, damage in m/s, life of the debris and `interior` material.
+- `Destructible`: source, `anchored`, damage in m/s, [weight](destruction.md#weight), share and life
+  of the debris and `interior` material.
 - `Destructible_Group`: an entity without mesh for each body that came off, at its center of mass.
-  Debris has none.
+  Debris has none: lower `debris_share` where the game moves or stacks small pieces. Each is then an
+  entity that stays and replicates: count them in `Physics_Settings` (`bodies`, `contacts`) and in
+  `Net_Settings.max_objects`, 1,024 by default.
 
 ## Configuration and setup
 
+- The load makes the mesh of every piece in its job and publishes them when it is adopted, once for
+  all the destructibles of a source and scale. A break makes no mesh. A `Slice` makes its halves.
+  The structure for rays of a piece waits until it is shown. The renderer drops the meshes of a cut
+  nobody used for `CUT_KEEP_SECONDS`; using it again makes them at the break.
 - Changing the source, the body, the surface or the scale builds it again intact; the filter changes
   in place.
 - A `.fracture` made for another mesh is refused.

@@ -26,12 +26,15 @@ Breakable_Desc :: struct {
     density:f32,           // kg/m3
     friction,restitution:f32,
     gravity_scale:f32,
-    kinematic:bool,
+    type:Body_Type,        // of its first body: a Dynamic one with anchors is Static
     filter:Filter,
     strength:f32,          // m/s of strain a bond takes before it breaks
     impact_damage:bool,
     min_impact_speed:f32,  // m/s of approach below which a contact does no damage
     brittleness:f32,       // 0 to 1: share of the strain left over by a bond that breaks that goes on to the other bonds of its two pieces, by their area
+    load_margin:f32,       // 1 or more: times the weight each bond carries while the breakable is whole that it holds once some break; 0: any
+    passive:bool,          // only the events applied to it break it, not the hits of a step nor its weight
+    debris_share:f32,      // 0 to 1: a group that comes off with less than this share of the volume of the breakable is debris; 0: none is
     debris_ticks:u32,      // steps a piece of debris lasts; zero keeps it
     fracture:^geom.Fracture, // the mesh already fractured by whoever also needs its pieces: mesh and sites are not read
     piece_anchors:[]bool,
@@ -40,15 +43,14 @@ Breakable_Desc :: struct {
 }
 
 BREAKABLE_DESC_DEFAULT :: Breakable_Desc{
-    rotation=QUAT_IDENTITY,density=1000,friction=0.6,gravity_scale=1,filter=FILTER_DEFAULT,
-    strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_ticks=480,
+    rotation=QUAT_IDENTITY,type=.Dynamic,density=1000,friction=0.6,gravity_scale=1,filter=FILTER_DEFAULT,
+    strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_share=0.05,debris_ticks=480,
 }
 
 Breakable_Error :: enum {None,Invalid_Desc,Invalid_Mesh,No_Pieces,Capacity,Out_Of_Memory}
 
 BREAKABLE_ANCHOR_CAPACITY :: 4
 PIECE_HULL_VERTICES :: 32 // most vertices of the hull of a piece
-DEBRIS_SHARE :: 0.05      // a group that comes off with less than this share of the volume of its breakable is debris
 
 // What a body that comes off a breakable loses of its motion, so that rubble settles and sleeps.
 @(private) FRAGMENT_LINEAR_DAMPING :: 0.05
@@ -65,6 +67,7 @@ Break_Kind :: enum u32 {
     Slice,  // cut by the plane through the point
     Weaken,
     Remove,
+    Load,   // the bonds that carry too much of its weight break: a wave of a collapse
 }
 
 // Where a strain reaches, in the world: a sphere, or a box when half_extents is not zero. Its weight is
@@ -122,11 +125,13 @@ Bond :: struct {
     strain:f32,   // m/s taken
     center:Vec3,  // in the frame of the breakable
     strength:f32, // m/s
+    load:f32,     // m3 of pieces it carries while the breakable is whole (loads_carry)
 }
-#assert(size_of(Bond)==40)
+#assert(size_of(Bond)==44)
 
 @(private) Breakable_Flag :: enum u32 {
-    Anchored,Impact_Damage,
+    Anchored,Impact_Damage,Passive,
+    Loaded, // its bonds know what they carry while it is whole (loads_take)
     Held, // it holds each body that is not static (break_hold): they neither take hits nor expire
 }
 @(private) Breakable_Flags :: bit_set[Breakable_Flag;u32]
@@ -140,7 +145,7 @@ Breakable :: struct {
     density,friction,restitution:f32,
     gravity_scale:f32,
     strength,min_impact_speed,brittleness:f32,
-    debris_volume:f32, // m3: DEBRIS_SHARE of the volume of its pieces when it was made
+    debris_volume:f32, // m3: debris_share of the volume of its pieces when it was made
     debris_ticks:u32,
     flags:Breakable_Flags,
     filter:Filter,
@@ -151,8 +156,10 @@ Breakable :: struct {
     next_free:i32,
     version:u32,      // changes of what breakable_state_write writes, the passing of time aside
     lost_events:u32,  // cumulative, including events lost before this tick
+    load_margin:f32,
+    load_tick:u32,    // when what is left is asked whether it holds its weight; 0: nothing broke since
 }
-#assert(size_of(Breakable)==224)
+#assert(size_of(Breakable)==232)
 
 Piece_Info :: struct {
     id:i32,             // its slot, stable while it lives: a state that undoes its cut gives the slot to another piece
@@ -187,6 +194,7 @@ Break_Scratch :: struct {
     changed:[]bool,            // per body slot: its shapes changed and its mass waits for settle
     changed_list:[]Body_Handle,
     changed_count:int,
+    loads:[]Load_Node,         // per piece slot, while the weight of a breakable is shared
     spread:[][2]f32,           // per piece slot, while a crack runs: area of its unbroken bonds, and strain per m2 that reaches them
     // The unbroken bonds of each piece of the breakable that a damage runs on: links[link_first[p]:][:link_count[p]].
     link_first,link_count:[]i32, // per piece slot
@@ -254,6 +262,7 @@ breakables_make :: proc(w:^World) -> bool {
         s.ids=alloc(u32,max(pieces,bonds),a,&ok)
         s.volume=alloc(f32,pieces,a,&ok)
         s.spread=alloc([2]f32,pieces,a,&ok)
+        s.loads=alloc(Load_Node,pieces,a,&ok)
         s.anchored=alloc(bool,pieces,a,&ok)
         s.side=alloc(i8,pieces,a,&ok)
         s.link_first=alloc(i32,pieces,a,&ok)
@@ -292,7 +301,7 @@ breakables_free :: proc(w:^World) {
     }
     s:=&w.breaking
     delete(s.parent,a);delete(s.group,a);delete(s.source,a);delete(s.firsts,a);delete(s.body,a);delete(s.made_body,a);delete(s.from,a);delete(s.ids,a)
-    delete(s.volume,a);delete(s.spread,a);delete(s.anchored,a);delete(s.side,a);delete(s.keeper,a);delete(s.marks,a);delete(s.changed,a);delete(s.changed_list,a)
+    delete(s.volume,a);delete(s.spread,a);delete(s.loads,a);delete(s.anchored,a);delete(s.side,a);delete(s.keeper,a);delete(s.marks,a);delete(s.changed,a);delete(s.changed_list,a)
     delete(s.link_first,a);delete(s.link_count,a);delete(s.links,a);delete(s.bond_marks,a)
     delete(s.hits,a);delete(s.batched,a);delete(s.batch_first,a);delete(s.lost,a);delete(s.refused,a)
     geom.slicer_destroy(&s.slicer)
@@ -607,10 +616,11 @@ breakable_piece_convex :: geom.fracture_piece_convex
 // of the mesh as shape, connected to the pieces it shares a face with. It starts as one body, static if
 // any piece is anchored and dynamic otherwise. A transaction that allocates: not for the middle of a tick.
 breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Handle,error:Breakable_Error) {
-    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,
+    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,desc.debris_share,desc.load_margin,
        desc.position.x,desc.position.y,desc.position.z,desc.rotation.x,desc.rotation.y,desc.rotation.z,desc.rotation.w) ||
        desc.friction<0 || desc.restitution<0 || desc.restitution>1 || desc.strength<0 || desc.min_impact_speed<0 ||
-       desc.brittleness<0 || desc.brittleness>1 {return {},.Invalid_Desc}
+       desc.brittleness<0 || desc.brittleness>1 || desc.debris_share<0 || desc.debris_share>1 ||
+       desc.load_margin!=0 && desc.load_margin<1 {return {},.Invalid_Desc}
     if desc.fracture==nil && (len(desc.sites)==0 || !geom.mesh_is_valid(desc.mesh) || len(desc.mesh.indices)==0) {return {},.Invalid_Desc}
     if len(desc.anchors)>BREAKABLE_ANCHOR_CAPACITY || w.kept {return {},.Invalid_Desc}
     if !breakables_make(w) {return {},.Out_Of_Memory}
@@ -656,10 +666,10 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     d^={
         user_data=desc.user_data,piece_list=-1,piece_tail=-1,bond_list=-1,bond_tail=-1,
         density=desc.density,friction=desc.friction,restitution=desc.restitution,gravity_scale=desc.gravity_scale,
-        strength=desc.strength,min_impact_speed=desc.min_impact_speed,brittleness=desc.brittleness,debris_ticks=desc.debris_ticks,
+        strength=desc.strength,min_impact_speed=desc.min_impact_speed,brittleness=desc.brittleness,load_margin=desc.load_margin,debris_ticks=desc.debris_ticks,
         filter=desc.filter,anchor_count=i32(len(desc.anchors)),generation=d.generation+1,next_free=-1,
     }
-    if desc.impact_damage {d.flags+={.Impact_Damage}}
+    if desc.passive {d.flags+={.Passive}} else if desc.impact_damage {d.flags+={.Impact_Damage}}
     copy(d.anchors[:],desc.anchors)
     slots,slots_error:=make([]i32,count,w.allocator)
     defer delete(slots,w.allocator)
@@ -680,7 +690,7 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
         anchored||=.Anchor in w.pieces[slot].flags
         volume+=w.pieces[slot].volume
     }
-    d.debris_volume=DEBRIS_SHARE*volume
+    d.debris_volume=desc.debris_share*volume
     failed:=world_stats(w).geometry_capacity_exhausted!=hulls_refused
     if !failed && d.piece_count==0 {
         breakable_release(w,index)
@@ -688,7 +698,7 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     }
     if !failed {
         body_desc:=BODY_DESC_DEFAULT
-        body_desc.type=desc.kinematic?.Kinematic:anchored?.Static:.Dynamic
+        body_desc.type=desc.type==.Dynamic && anchored?.Static:desc.type
         body_desc.gravity_scale=desc.gravity_scale
         body_desc.position,body_desc.rotation=desc.position,desc.rotation==0?QUAT_IDENTITY:desc.rotation
         body_desc.user_data=desc.user_data
@@ -705,7 +715,8 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
         a,b:=slots[bond.a],slots[bond.b]
         if a<0 || b<0 {continue}
         strength:=len(desc.bond_strength)>0 && desc.bond_strength[at]>0?desc.bond_strength[at]:d.strength
-        bond_append(w,d,{a=a,b=b,area=bond.area,strength=strength,center=0.5*(w.pieces[a].center+w.pieces[b].center)})
+        bond_append(w,d,{a=a,b=b,area=bond.area,strength=strength,center=0.5*(w.pieces[a].center+w.pieces[b].center),
+            load=LOAD_FLOOR*min(w.pieces[a].volume,w.pieces[b].volume)})
     }
     // Every piece starts on the first body.
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {w.breaking.body[slot]=d.body}
@@ -847,7 +858,8 @@ piece_body :: proc(w:^World,index,piece:i32) -> Body_Handle {
 
 // Applies an event to its breakable: what is asked of it now, or what this world or another one in the
 // same state recorded. A Damage strains the bonds in its region by `strain`, and what comes off shares the
-// impulse; a Weaken strains them and breaks nothing yet; a Slice cuts by the plane through point; a Remove takes out the body of its piece, when it is one that came off. Returns the event
+// impulse; a Weaken strains them and breaks nothing yet; a Slice cuts by the plane through point; a Remove takes out the body of its piece, when it is one that came off; a Load breaks the bonds that carry
+// too much. Returns the event
 // with its tick, whether the pieces changed, and whether a strain reached a bond. The impacts of one step
 // are applied together: break_impacts.
 break_apply :: proc(w:^World,event:Break_Event) -> (applied:Break_Event,changed,strained:bool) {
@@ -856,10 +868,12 @@ break_apply :: proc(w:^World,event:Break_Event) -> (applied:Break_Event,changed,
     if d==nil || event.piece>=0 && piece_body(w,index,event.piece)=={} {return}
     w.breaking.tick=w.tick
     applied.tick=u32(w.tick)
+    loads_take(w,index)
     switch event.kind {
     case .Damage,.Impact,.Weaken: changed,strained=break_damage(w,index,([^]Break_Event)(&applied)[:1])
     case .Slice: changed=break_slice(w,index,&applied)
     case .Remove: changed=break_remove_body(w,index,event.piece)
+    case .Load: changed=break_load(w,index,&applied)
     }
     return
 }
@@ -874,6 +888,7 @@ break_impacts :: proc(w:^World,events:[]Break_Event) -> (changed:bool) {
     d,index:=breakable_get(w,events[0].breakable)
     if d==nil {return}
     s.tick=w.tick
+    loads_take(w,index)
     count:=0
     for &event in events {
         event.tick=u32(w.tick)
@@ -1085,6 +1100,7 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
         }
     }
     break_settle(w)
+    load_ask(w,d)
 }
 
 // Whether the next `count` new piece slots find hulls: a slot used before builds over its own, any other
@@ -1194,8 +1210,9 @@ break_slice :: proc(w:^World,index:i32,event:^Break_Event) -> bool {
             a:=sa==2?(k==0?s.group[c.a]:s.source[c.a]):sa==want?c.a:-1
             b:=sb==2?(k==0?s.group[c.b]:s.source[c.b]):sb==want?c.b:-1
             if a<0 || b<0 {continue}
+            if !(c.area*scale>0) {continue}
             // Strain is a speed: a bond cut along its length shares its area, not what it took.
-            bond_append(w,d,{a=a,b=b,area=c.area*scale,strain=c.strain,center=c.center,strength=c.strength})
+            bond_append(w,d,{a=a,b=b,area=c.area*scale,strain=c.strain,center=c.center,strength=c.strength,load=c.load*scale})
         }
     }
     if changed {
@@ -1237,6 +1254,7 @@ breakables_update :: proc(w:^World) {
     mem.zero_slice(s.refused)
     if w.breakable_count==0 {return}
     s.tick=w.tick-1
+    for index in 0..<w.breakable_high {loads_take(w,index)}
     count:=0
     mem.zero_slice(s.batch_first[:w.breakable_high+1])
     for hit in world_events(w).hit {
@@ -1278,6 +1296,12 @@ breakables_update :: proc(w:^World) {
         }
     }
     for &d,index in w.breakables[:w.breakable_high] {
+        if d.load_tick!=0 && u32(s.tick)>=d.load_tick && d.flags&{.Passive,.Held}=={} {
+            breakable_stamp(w,i32(index))
+            d.load_tick=0
+            event:=Break_Event{breakable=breakable_handle(w,i32(index)),tick=u32(s.tick),piece=-1,kind=.Load}
+            if break_load(w,i32(index),&event) {break_push(w,i32(index),event)}
+        }
         // Only a broken breakable has debris, which does not expire while it is held.
         if d.generation&1==0 || d.revision==0 || .Held in d.flags {continue}
         for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {

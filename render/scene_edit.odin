@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:math/linalg"
+import "core:slice"
 import "mirai:rhi"
 import "mirai:std/base"
 
@@ -77,6 +78,24 @@ pool_release :: proc(pool:^[dynamic]$T,free:^[dynamic]Pool_Range,first,count:u32
         unordered_remove(free,i)
         i=0
     }
+}
+
+// The ranges of a pool in order and joined, once for the many added to them at the same time: pool_release
+// looks through the others for each.
+@(private)
+pool_free_join :: proc(pool:^[dynamic]$T,free:^[dynamic]Pool_Range) {
+    slice.sort_by(free[:],proc(a,b:Pool_Range) -> bool {return a.first<b.first})
+    kept:=0
+    for range in free^ {
+        if kept>0 && free[kept-1].first+free[kept-1].count==range.first {free[kept-1].count+=range.count;continue}
+        free[kept]=range
+        kept+=1
+    }
+    if kept>0 && free[kept-1].first+free[kept-1].count==u32(len(pool)) {
+        kept-=1
+        base.truncate(pool,free[kept].first)
+    }
+    base.truncate(free,kept)
 }
 
 // The instances and what is built of them. Gone until the next scene_update.

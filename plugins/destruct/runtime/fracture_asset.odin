@@ -71,19 +71,26 @@ fracture_check :: proc(view:Fracture_View) -> bool {
     return true
 }
 
-fracture_geometry :: proc(view:Fracture_View,out:^geom.Fracture,scale:=[3]f32{1,1,1}) -> asset.Error {
+// tangents, when given, takes those of the vertices, with the sign of the bitangent in w.
+fracture_geometry :: proc(view:Fracture_View,out:^geom.Fracture,scale:=[3]f32{1,1,1},tangents:^[dynamic][4]f32=nil) -> asset.Error {
     if out==nil || !fracture_check(view) {return .Invalid}
     for axis in scale {if !(axis>0) || !asset.finite(axis) {return .Invalid}}
     mesh:=&out.mesh
     if reserve(&mesh.positions,len(view.vertices))!=nil || reserve(&mesh.normals,len(view.vertices))!=nil ||
        reserve(&mesh.uvs,len(view.vertices))!=nil || reserve(&mesh.colors,len(view.vertices))!=nil ||
        reserve(&mesh.indices,len(view.indices))!=nil || reserve(&mesh.materials,len(view.indices)/3)!=nil ||
-       reserve(&out.pieces,len(view.pieces))!=nil || reserve(&out.connections,len(view.connections))!=nil {return .Out_Of_Memory}
+       tangents!=nil && reserve(tangents,len(view.vertices))!=nil || reserve(&out.pieces,len(view.pieces))!=nil || reserve(&out.connections,len(view.connections))!=nil {return .Out_Of_Memory}
     geom.mesh_buffer_clear(mesh);clear(&out.pieces);clear(&out.connections)
     for vertex in view.vertices {
         append(&mesh.positions,vertex.position*scale)
         append(&mesh.normals,linalg.normalize0(mm.normal_unpack(vertex.normal)/scale))
         append(&mesh.uvs,vertex.uv);append(&mesh.colors,mm.rgba8_unpack(vertex.color))
+        if tangents!=nil {
+            // It lies on the surface, so it stretches with it; the normal, by the inverse, stays across it.
+            tangent,sign:=mm.tangent_unpack(vertex.tangent)
+            stretched:=linalg.normalize0(tangent*scale)
+            append(tangents,[4]f32{stretched.x,stretched.y,stretched.z,sign})
+        }
     }
     append(&mesh.indices,..view.indices)
     for piece,at in view.pieces {

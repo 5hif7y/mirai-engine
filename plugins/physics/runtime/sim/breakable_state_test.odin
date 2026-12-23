@@ -488,14 +488,18 @@ poses_and_states_that_are_not_of_the_breakable_change_nothing :: proc(t:^testing
         testing.expect(t,!breakable_poses_apply(&w,wall,hostile[:n],true))
     }
     testing.expect_value(t,world_hash(&w),hash)
-    // A state cut short, of another breakable, or with flags no piece has, is refused before anything changes.
+    // A state cut short, of another breakable, with flags no piece has or a bond of no area, is refused before
+    // anything changes.
     state:[64<<10]u8
     size:=breakable_state_write(&w,wall,state[:],true)
     alien:[64<<10]u8
     alien_size:=breakable_state_write(&w,other,alien[:],true)
     bad:=state
     (^Break_State_Piece)(&bad[size_of(Break_State_Header)])^.flags+=transmute(Piece_Flags)u32(1<<12)
-    for refused in ([][]u8{state[:size-1],state[:3],alien[:alien_size],bad[:size]}) {testing.expect(t,!breakable_state_apply(&w,wall,refused))}
+    flat:=state
+    _,_,bonds:=state_records(flat[:size],(^Break_State_Header)(&flat)^)
+    bonds[0].area=0
+    for refused in ([][]u8{state[:size-1],state[:3],alien[:alien_size],bad[:size],flat[:size]}) {testing.expect(t,!breakable_state_apply(&w,wall,refused))}
     testing.expect_value(t,world_hash(&w),hash)
 }
 
@@ -687,7 +691,7 @@ compact_and_large_states_keep_cuts_lifetimes_and_strain :: proc(t:^testing.T) {
         a,_:=test_bonded_cubes(&src,{},centers[:],graph[:count])
         b,_:=test_bonded_cubes(&dst,{},centers[:],graph[:count])
         initial:=breakable_state_size(&src,a)
-        testing.expect_value(t,initial,count==180?4644:9844)
+        testing.expect_value(t,initial,count==180?5368:11608)
         _,weakened:=breakable_weaken(&src,a,{},300,1.234567)
         _,cut:=breakable_slice(&src,a,{0.1,0,0},{1,0.1,0})
         if !testing.expect(t,weakened && cut) {return}

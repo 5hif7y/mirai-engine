@@ -13,7 +13,7 @@ prepare_authored :: proc(p:^Prepared,types:^asset.Types) -> bool {
     if error!=.None {return false}
     if view.info.source_mesh!={} && view.info.source_mesh!=p.key.mesh {return false}
     f:=&p.fracture
-    if fracture_geometry(view,f,p.key.scale)!=.None {return false}
+    if fracture_geometry(view,f,p.key.scale,&p.tangents)!=.None {return false}
     if reserve(&p.anchors,len(view.pieces))!=nil || reserve(&p.connection_strength,len(view.connections))!=nil {return false}
     for piece in view.pieces {append(&p.anchors,piece.anchor)}
     for connection in view.connections {append(&p.connection_strength,connection.strength)}

@@ -551,9 +551,14 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     reference,_:=core.get(&w.references,cells[9])
     testing.expect_value(t,reference.loaded,CELL)
     held(t,&f,body,false,"its cell joined")
-    testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{2,3,4,5})
-    // Loads that go on in their jobs from here on; the player teleports to the first cell.
-    for l in f.loads.items {l.job.counter.pending+=1}
+    // One joins in each frame, the nearest first; those that begin go on in their jobs from here on.
+    for begun:=5;; begun-=1 {
+        for l in f.loads.items {if l.entity==cells[begun] {l.job.counter.pending+=1}}
+        testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{begun,begun+1,begun+2,begun+3})
+        if begun==2 {break}
+        frame(&f)
+    }
+    // The player teleports to the first cell.
     teleport(&f,body,0)
     frame(&f)
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{0,2,3,4})
@@ -579,12 +584,57 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect(t,ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}),"its cell is ready")
     for l in f.loads.items {if l.job!=nil {l.job.counter.pending-=1}}
     for job in f.loads.cancelled {job.counter.pending-=1}
-    for _ in 0..<4 {frame(&f)}
+    for _ in 0..<len(cells) {frame(&f)}
     for c in cells {
         r,_:=core.get(&w.references,c)
         testing.expect_value(t,r.loaded,CELL)
     }
     testing.expect_value(t,len(f.loads.cancelled),0)
+}
+
+// Loads that end together join one a frame, and sections asked to go together
+// drop one a frame; what waits for its turn stays as it was, on or held. What
+// draws a far form of its own is on from the frame its section joins, also off.
+@(test)
+a_frame_joins_one_section_and_drops_one :: proc(t:^testing.T) {
+    for held in ([2]bool{false,true}) {
+        f:Section_Fixture
+        if !section_fixture_open(t,&f,"turns") {return}
+        defer section_fixture_close(&f)
+        CELL :: base.Asset_Id{0x6c,2}
+        cell:asset.Scene;asset.scene_init(&cell,&f.types,CELL)
+        asset.scene_entity_add(&cell,1,0,"Lamp")
+        asset.scene_set(&cell,1,"Section_Test_Lamp",&Section_Test_Lamp{1})
+        asset.scene_entity_add(&cell,2,0,"Ground")
+        asset.scene_set(&cell,2,"Section_Test_Ground",&Section_Test_Ground{3})
+        section_save(t,&f,&cell,"cell.scene")
+        host.assets_scan(f.app.assets)
+        w:=f.world
+        cells:[SECTION_LOADS]core.Entity
+        for &c,i in cells {
+            c=core.create(&w.entities)
+            core.add(&w.ids,c,core.Id{base.Entity_Id(i+1)})
+            core.add(&w.references,c,Scene_Reference{scene=CELL,extents={5,5,5},rule=.Manual,state=held?.Loaded:.Active})
+        }
+        core.world_settle(section_ref(&f))
+        count :: proc(w:^Section_World) -> (loaded,on:int) {
+            for r in w.references.values {if r.loaded!={} {loaded+=1}}
+            return loaded,core.count(&w.lamps)
+        }
+        section_frame(&f)
+        for want in 1..=len(cells) {
+            section_frame(&f)
+            loaded,on:=count(w)
+            testing.expect_value(t,[2]int{loaded,on},[2]int{want,held?0:want})
+            testing.expect_value(t,core.count(&w.grounds),want)
+        }
+        for c in cells {section_request(&f.requests,c,.Unloaded)}
+        for gone in 1..=len(cells) {
+            section_frame(&f)
+            loaded,on:=count(w)
+            testing.expect_value(t,[2]int{loaded,on},[2]int{len(cells)-gone,held?0:len(cells)-gone})
+        }
+    }
 }
 
 // A section whose file goes while it loads does not load, is not tried

@@ -30,9 +30,9 @@ pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host
 @(private="file")
 pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},ticks:=192) {
     for _ in 0..<ticks {
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         pipeline_tick(w,resident,app,settings,view)
-        idle:=!work_busy(&w.data,nil)
+        idle:=!work_busy(&w.data)
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
         if idle {break}
     }
@@ -44,10 +44,10 @@ pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^ho
 @(private="file")
 pipeline_built :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,ticks:=192) {
     for _ in 0..<ticks {
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         trees:=w.collision_meshes.built
         pipeline_tick(w,resident,app,settings)
-        idle:=!work_busy(&w.data,nil) && w.collision_meshes.built==trees
+        idle:=!work_busy(&w.data) && w.collision_meshes.built==trees
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
         if idle {break}
     }
@@ -111,7 +111,7 @@ an_edit_collides_in_its_tick_whatever_the_threads_and_shows_once_rebuilt_and_sta
         hit,ok:=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
         testing.expectf(t,ok && abs(hit.point.y-1)<1e-4,"the ground has the edit in its tick (%d threads): %v",threads,hit.point)
         // The frame phase does not advance the editor simulation.
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         pipeline_tick(&w,&resident,&app,phase=.Frame)
         queued:=0
         for slot in w.data.work {
@@ -122,7 +122,7 @@ an_edit_collides_in_its_tick_whatever_the_threads_and_shows_once_rebuilt_and_sta
         testing.expect_value(t,now,before)
         changed:=0
         for _ in 0..<4 {
-            work_wait(&w.data,nil)
+            work_wait(&w.data)
             pipeline_tick(&w,&resident,&app)
             pipeline_meshes(&resident,now[:])
             changed=0
@@ -142,7 +142,7 @@ an_edit_collides_in_its_tick_whatever_the_threads_and_shows_once_rebuilt_and_sta
         pipeline_tick(&w,&resident,&app,playing=false)
         testing.expect_value(t,resident.stats.stale,stale+1)
         // Out of Play no call waits for a build: it is taken once its job ended.
-        for _ in 0..<2 {work_wait(&w.data,nil);pipeline_tick(&w,&resident,&app,playing=false)}
+        for _ in 0..<2 {work_wait(&w.data);pipeline_tick(&w,&resident,&app,playing=false)}
         hit,ok=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
         testing.expect(t,ok && abs(hit.point.y-3)<1e-4,"the chunk shows both edits once its stale build is done again")
         calls,built,version:=counter.requests,resident.stats.built,w.statics.version
@@ -189,9 +189,9 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
         w.streaming.items[0],w.streaming.count={near,near,0},1
         w.streaming.revision+=1
         for _ in 0..<64 {
-            work_wait(&w.data,nil)
+            work_wait(&w.data)
             pipeline_tick(&w,&resident,&app,coarse,view,playing=test_case.playing)
-            if !work_busy(&w.data,nil) && len(resident.sources[0].pending)==0 && len(resident.sources[0].staged)==0 {break}
+            if !work_busy(&w.data) && len(resident.sources[0].pending)==0 && len(resident.sources[0].staged)==0 {break}
         }
         source:=&resident.sources[0]
         chunks:=source.quad.first[1]
@@ -205,7 +205,7 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
         w.streaming.items[0]={test_case.moved,test_case.moved,0}
         w.streaming.revision+=1
         for tick in 1..<64 {
-            work_wait(&w.data,nil)
+            work_wait(&w.data)
             ended:[WORK_SLOTS_MAX]int
             for slot,s in w.data.work {ended[s]=slot.kind==.Build?slot.index:-1}
             pipeline_tick(&w,&resident,&app,test_case.to,view,playing=test_case.playing)
@@ -232,7 +232,7 @@ builds_that_end_together_are_published_over_calls_nearest_first_within_the_bound
                 testing.expectf(t,source.chunks[index].distance>=farthest,"%v, tick %d: a nearer build waits behind a farther one",test_case,tick)
             }
             testing.expectf(t,pipeline_cracks(&resident)==0,"%v, tick %d: chunks side by side show other levels along their edge",test_case,tick)
-            done:=!work_busy(&w.data,nil) && len(source.staged)==0
+            done:=!work_busy(&w.data) && len(source.staged)==0
             for chunk in source.chunks[:chunks] {done&&=chunk.built==chunk.wanted}
             if done {break}
         }
@@ -290,7 +290,7 @@ frame_jobs_keep_the_other_workers_while_many_long_terrain_builds_run :: proc(t:^
     w:Terrain_Test_World
     if !terrain_test_world_init(t,&w) {return}
     defer terrain_test_world_free(&w)
-    defer work_wait(&w.data,nil)
+    defer work_wait(&w.data)
     resident:Terrain_Resident;defer terrain_resident_free(&resident)
     pipeline_owner(&w,id)
     // The long part of a build: the job that makes the levels of its piece.
@@ -563,7 +563,7 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         block,_:=grid_page_at(&s.field,at)
         // An editor job can still hold the page. Reclaim it before
         // verifying that the eviction preserved the edit.
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         if !grid_absent(&s.field,block) {
             slot,_:=grid_find(&s.field,at/s.field.side)
             testing.expect(t,grid_page_leave(&s.field,slot,s.allocator))
@@ -733,7 +733,7 @@ pieces_that_wait_for_pages_that_do_not_fit_cost_nothing_while_nothing_changes ::
     w.streaming.revision+=1
     // A frame of the editor: a tick in a frame of its own.
     tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:core.View) {
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         app.stats.frames+=1
         test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=false},{phase=.Fixed},view)
         test_world_settle(&w.w)
@@ -742,7 +742,7 @@ pieces_that_wait_for_pages_that_do_not_fit_cost_nothing_while_nothing_changes ::
     read:=u64(max(u64))
     for _ in 0..<256 {
         tick(&w,&resident,&app,settings,view)
-        if !work_busy(&w.data,nil) && w.data.stats.pages_read==read {break}
+        if !work_busy(&w.data) && w.data.stats.pages_read==read {break}
         read=w.data.stats.pages_read
     }
     if !testing.expect_value(t,len(resident.sources),1) {return}
@@ -818,7 +818,7 @@ a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         pipeline_owner(&w,id)
         settings:=Terrain_Settings{resident_distance=30}
@@ -842,7 +842,7 @@ a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows
         testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides in the call that finds it there (%d threads): %v",threads,hit.point)
         under:=hit.entity
         // What the jobs build shows in the calls after, and changes nothing under the body.
-        for _ in 0..<32 {work_wait(&visual.data,nil);test_visual(&visual,&w,&app,settings)}
+        for _ in 0..<32 {work_wait(&visual.data);test_visual(&visual,&w,&app,settings)}
         testing.expect(t,visual.resident.stats.built>built && resident.stats.built==0,"the pieces near the body come from jobs")
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && hit.entity==under && abs(hit.point.y)<1e-3,"the same chunk collides under the body once what shows there is built (%d threads): %v",threads,hit.point)
@@ -868,7 +868,7 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         pipeline_owner(&w,id)
         body:=[3]f32{-50,0,-50}
@@ -923,7 +923,7 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         // The simulation never keeps jobs between turns. Visual jobs may
         // remain pending while the next turn promotes its exact ground.
         for tick in 0..<256 {
-            work_wait(&visual.data,nil)
+            work_wait(&visual.data)
             pipeline_tick(&w,&resident,&app,settings,view,playing=true,tick=u64(tick))
             test_visual(&visual,&w,&app,settings,view)
             for chunk,i in shown.chunks[:roots] {testing.expectf(t,!chunk.urgent,"piece %d waits for a visual job",i)}
@@ -963,7 +963,7 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         pipeline_owner(&w,id)
         settings:=Terrain_Settings{resident_distance=10000}
@@ -1041,9 +1041,9 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
         waited:=resident.stats.fixed.waited
         for _ in 0..<256 {
             // Between calls: no call counts it.
-            work_wait(&w.data,nil)
+            work_wait(&w.data)
             pipeline_tick(&w,&resident,&app,settings,view)
-            idle:=!work_busy(&w.data,nil)
+            idle:=!work_busy(&w.data)
             for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
             if idle {break}
         }
@@ -1074,7 +1074,7 @@ streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc
     w:Terrain_Test_World
     if !terrain_test_world_init(t,&w) {return}
     defer terrain_test_world_free(&w)
-    defer work_wait(&w.data,nil)
+    defer work_wait(&w.data)
     resident:Terrain_Resident;defer terrain_resident_free(&resident)
     owner:=pipeline_owner(&w,id,solid=false)
     // A 257x33x257 Volume has 16 roots whose combined surface blocks exceed
@@ -1084,11 +1084,11 @@ streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc
     view.position={0,20,0}
     source_place(&w,view.position)
     for _ in 0..<512 {
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         app.stats.frames+=1
         test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,{playing=false},{phase=.Fixed},view)
         test_world_settle(&w.w)
-        if !work_busy(&w.data,nil) && len(resident.sources)>0 && len(resident.sources[0].pending)==0 {break}
+        if !work_busy(&w.data) && len(resident.sources)>0 && len(resident.sources[0].pending)==0 {break}
     }
     if !testing.expect_value(t,len(resident.sources),1) {return}
     source:=&resident.sources[0]

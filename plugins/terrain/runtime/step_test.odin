@@ -444,7 +444,7 @@ terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app
     terrain_test_tick(w,resident,app,time,view,settings,locals)
     for k in 0..<8+512 {
         reading:=!grounds_settled(w,resident)
-        idle:=!work_busy(&w.data,nil) && !resident.cut
+        idle:=!work_busy(&w.data) && !resident.cut
         for &source in resident.sources {
             if len(source.pending)>0 {idle=false}
             for chunk in source.chunks {if chunk.resident && !chunk.shown {idle=false}}

@@ -35,7 +35,7 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
         for _ in 0..<3 {
             test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,time={playing=playing},view=core.VIEW_DEFAULT)
             test_world_settle(&w.w)
-            if work_busy(&w.data,nil) {work_wait(&w.data,nil)}
+            if work_busy(&w.data) {work_wait(&w.data)}
         }
         held,bare:=0,0
         if playing {
@@ -94,7 +94,7 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
         for _ in 0..<3 {
             test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,time={playing=playing},view=core.VIEW_DEFAULT)
             test_world_settle(&w.w)
-            if work_busy(&w.data,nil) {work_wait(&w.data,nil)}
+            if work_busy(&w.data) {work_wait(&w.data)}
         }
         testing.expect_value(t,len(w.chunks.values),16)
         testing.expect(t,core.count(&w.chunks)>0)

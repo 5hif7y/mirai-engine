@@ -42,7 +42,7 @@ terrain_visual :: proc(
     parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),kept:^core.Table(scene.Far_Kept,.Read),
     offsets:^core.Table(render.Draw_Offset,.Read),cameras:^core.Table(render.Camera,.Read),draws:core.Ref(render.Draw_Transforms),
     sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),view:core.View,
-    camera_views:core.Ref(camera.Camera_Views),frame:core.Frame_Time,physics:phys.Physics_Settings,problems:^core.Problems,
+    camera_views:core.Ref(camera.Camera_Views),shown:core.Ref(core.Frame_Input),frame:core.Frame_Time,physics:phys.Physics_Settings,problems:^core.Problems,
 ) {
     if app.renderer==nil || v==nil || input.ptr==nil {return}
     context.allocator=app.allocator
@@ -51,7 +51,7 @@ terrain_visual :: proc(
     if len(input.entries)==0 && len(data.entries)==0 {return}
     zone:=host.profile_part(app,"terrain visual")
     defer base.profile_end(zone)
-    if !visual_prepare(v,input,app,settings,terrains,ids,locals,worlds,kept,sources,simulation,view,camera_views,physics,problems) {
+    if !visual_prepare(v,input,app,settings,terrains,ids,locals,worlds,kept,sources,simulation,view,camera_views,physics,problems,shown.ptr!=nil && shown.awaiting_view) {
         clear(&v.draws);v.stamp={}
         return
     }
@@ -120,7 +120,7 @@ visual_prepare :: proc(
     terrains:^core.Table(Terrain,.Read),ids:^core.Table(core.Id,.Read),locals:^core.Table(core.Transform,.Read),
     worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),
     sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),view:core.View,
-    camera_views:core.Ref(camera.Camera_Views),physics:phys.Physics_Settings,problems:^core.Problems,
+    camera_views:core.Ref(camera.Camera_Views),physics:phys.Physics_Settings,problems:^core.Problems,opening:=false,
 ) -> bool {
     data,resident:=&v.data,&v.resident
     if !input.ready {return false}
@@ -129,51 +129,60 @@ visual_prepare :: proc(
     c:=Chunk_Tables{ids=ids}
     key:=base.HASH_SEED
     for &entry in input.entries {key=base.hash_mix(base.hash_mix(base.hash_mix(key,entry.id[0]),entry.id[1]),entry.source.origin);key=base.hash_mix(key,entry.content)}
-    changed:=v.change!=key || !resident.ready
-    if changed {
-        // Retire pending reads before replacing their source. Keep the last
-        // complete cut on screen while the new pieces are built.
-        version:=u32(1)
-        for &entry in data.entries {version=max(version,entry.change+1)}
-        previous:=make([][]u32,len(input.entries),context.temp_allocator)
-        for &entry,row in input.entries {
-            old:=data_find(data,entry.id)
-            if old==nil || old.quad!=entry.quad || old.source.origin!=entry.source.origin {continue}
-            previous[row]=make([]u32,len(entry.edits),context.temp_allocator)
-            for edit,i in entry.edits {
-                if edit==old.edits[i] {previous[row][i]=data_version(old,i)}
-            }
-        }
-        if !terrain_data_copy(data,input.ptr) {return false}
-        data_link_set(data,nil)
-        if !work_ready(data,&app.jobs,app.allocator) {return false}
-        if !resident.ready && !resident_sync(resident,data,app.assets,app.allocator,problems) {return false}
-        for &source in resident.sources {
-            for &chunk in source.chunks {chunk.working=false}
-        }
-        for &entry,row in data.entries {
-            entry.change=version
-            for &dirty,i in entry.dirty {
-                prior:=i<len(previous[row])?previous[row][i]:0
-                mark:=prior!=0?prior:version
-                if i<len(entry.versions) {entry.versions[i]=mark} else {entry.nodes[i-len(entry.versions)]=mark}
-                if prior==0 && !dirty {dirty=true;append(&entry.pending,u32(i))}
-            }
-        }
-        v.change=key
-    }
-    resident.pass+=1
     data.counts,data.phase=&resident.stats,&resident.stats.visual
     defer data.counts,data.phase=nil,nil
     data.phase.calls+=1
+    changed:=v.change!=key || !resident.ready
+    if changed {
+        if !visual_follow(data,input.ptr) || !work_ready(data,&app.jobs,app.allocator) {return false}
+        if !resident.ready && !resident_sync(resident,data,app.assets,app.allocator,problems) {return false}
+        v.change=key
+    }
+    resident.pass+=1
+    views:=lod_views_of(view,camera_views,app)
+    // As the player moves nothing waits: what shows stays until its jobs end.
+    resident.wait=opening || views.cut || !resident.looked
     works_take(&c,data,resident,.Render,physics,problems,terrains)
     owners_sync(&c,resident,data,terrains,kept,problems)
     data_pending_spread(data,resident)
     resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-    resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed)
+    resident_lod(resident,data,worlds,views,sources,simulation,settings,terrains,&c,problems,changed)
     resident_cut(resident,data)
     for &entry in data.entries {pages_leave(data,resident,&entry)}
     schedule_pieces(&c,data,resident,app,.Render,settings,physics,problems,terrains)
     host.assets_commit(app.assets)
+    return true
+}
+
+// Takes the sources of the simulation into those that show. One with the
+// same content stays, with the pages it reads for itself and the jobs that
+// read it. One that changed waits for its readers alone: the pieces its
+// edits left as they were keep their version, and what is built for them.
+@(private)
+visual_follow :: proc(data,input:^Terrain_Data) -> bool {
+    version:=u32(1)
+    for &entry in data.entries {version=max(version,entry.change+1)}
+    data.ready,data.settings=false,input.settings
+    if !data_match(data,input) {return false}
+    samples:=0
+    for &entry,i in input.entries {
+        held:=&data.entries[i]
+        shaped:=held.id==entry.id && held.quad==entry.quad && held.source.kind==entry.source.kind
+        same:=shaped && held.source.origin==entry.source.origin
+        if !same || held.content!=entry.content {
+            kept:=make([]u32,len(entry.edits),context.temp_allocator)
+            if same {for edit,k in entry.edits {if edit==held.edits[k] {kept[k]=data_version(held,k)}}}
+            if shaped {work_wait(data,entry.id)} else {work_drop(data,entry.id)}
+            if !entry_copy(held,&entry) {return false}
+            held.change=version
+            for &dirty,k in held.dirty {
+                mark:=kept[k]!=0?kept[k]:version
+                if k<len(held.versions) {held.versions[k]=mark} else {held.nodes[k-len(held.versions)]=mark}
+                if kept[k]==0 && !dirty {dirty=true;append(&held.pending,u32(k))}
+            }
+        }
+        samples+=source_cost(&held.source)
+    }
+    data.samples,data.ready=u32(samples),true
     return true
 }

@@ -35,9 +35,9 @@ quad_viewer :: proc(w:^Terrain_Test_World,position:[3]f32) {
 @(private)
 quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{},ticks:=192) {
     for _ in 0..<ticks {
-        work_wait(&w.data,nil)
+        work_wait(&w.data)
         quad_tick(w,resident,app,settings,view)
-        idle:=!work_busy(&w.data,nil)
+        idle:=!work_busy(&w.data)
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
         if idle {break}
     }
@@ -71,12 +71,12 @@ quad_coverage :: proc(owner:^Resident_Owner,seen:[]bool=nil) -> (holes,overlaps:
 quad_bump :: proc "contextless" (x,z:int) -> f32 {return f32((x*7+z*3)%5)*0.125}
 
 @(private="file")
-quad_source :: proc(t:^testing.T,root:string,samples,cells:int,id:base.Asset_Id,base_height:f32=0) {
-    source:Source;testing.expect(t,source_make(&source,.Heightfield,{samples,1,samples},1,cells));defer source_destroy(&source)
-    for z in 0..<samples {for x in 0..<samples {testing.expect(t,source_set(&source,{x,0,z},base_height+quad_bump(x,z)))}}
+quad_source :: proc(t:^testing.T,root:string,samples,cells:int,id:base.Asset_Id,base_height:f32=0,name:="source",kind:=Source_Kind.Heightfield) {
+    source:Source;testing.expect(t,source_make(&source,kind,{samples,kind==.Volume?2*cells+1:1,samples},1,cells));defer source_destroy(&source)
+    if kind==.Heightfield {for z in 0..<samples {for x in 0..<samples {testing.expect(t,source_set(&source,{x,0,z},base_height+quad_bump(x,z)))}}}
     source.revision=1
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&types),asset.Error.None)
+    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/%s.terrain",root,name),id,&types),asset.Error.None)
 }
 
 @(private="file")
@@ -435,7 +435,7 @@ the_first_visible_heightfield_matches_the_ground_near_each_view :: proc(t:^testi
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         entity:=quad_owner(&w,id)
         core.edit(&w.terrains,entity).solid=false
         view:=core.VIEW_DEFAULT
@@ -644,6 +644,7 @@ check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
         for tick in 0..<len(reference) {
             route:=[4][3]f32{{-110,3,-110},{110,3,110},{-110,3,110},{-110,3,-110}}
             view.position=run==2?{110,40,-110}:route[tick/10]
+            view.cut=run!=2 && tick%10==0
             if kind==.Volume {view.position*=0.5;view.position.y=1.5}
             quad_viewer(&w,view.position)
             if delayed {
@@ -691,5 +692,178 @@ check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
         testing.expect_value(t,len(w.chunks.values),0)
         spawn:=core.create(&w.entities)
         if run>0 {testing.expect_value(t,spawn,after)} else {after=spawn}
+    }
+}
+
+// A game waits for the terrain of its first view and of one that jumps, and
+// for nothing as the player moves: a terrain that arrives then takes jobs of
+// the frame, the coarsest first, covers itself once within a few calls and
+// is refined behind what covers it.
+@(test)
+a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    ids:=[Source_Kind]base.Asset_Id{.Heightfield={741,1},.Volume={741,2}}
+    for id,kind in ids {quad_source(t,root,65,16,id,name=fmt.tprintf("%v",kind),kind=kind)}
+    cases:=[?]struct{kind:Source_Kind,resident:f32,threads:int}{
+        {.Heightfield,0,3},{.Heightfield,30,3},{.Heightfield,30,0},{.Volume,0,3},{.Volume,30,3},{.Volume,0,0},
+    }
+    for c in cases {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if c.threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=c.threads,allocator=runtime.heap_allocator()}))}
+        defer if c.threads>0 {jobs.system_destroy(&app.jobs)}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        visual:Terrain_Visual;defer terrain_visual_free(&visual)
+        w.settings={bodies=256,shapes=1024,meshes=1024,heightfields=1024}
+        settings:=Terrain_Settings{resident_distance=c.resident}
+        view:=core.VIEW_DEFAULT
+        view.size={1280,720}
+        stats:=&visual.resident.stats.visual
+        Step :: enum {Open,Move,Jump}
+        for step in Step {
+            // Another terrain, beside those before.
+            place:=[3]f32{f32(step)*200,0,0}
+            core.edit(&w.terrains,quad_owner(&w,ids[c.kind],place)).solid=false
+            test_world_settle(&w.w)
+            view.position=place+{-20,3,-20}
+            view.cut=step==.Jump
+            ahead:=view.position+{40,0,0}
+            w.streaming.items[0],w.streaming.count={view.position,ahead,0},1
+            w.streaming.revision+=1
+            terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+            before:=stats^
+            if !testing.expect(t,test_visual(&visual,&w,&app,settings,view)) {return}
+            owner:=&visual.resident.owners[int(step)]
+            source:=resident_source_find(&visual.resident,owner.source,owner.entity)
+            at:=chunk_index(&visual.data.entries[0].source,{0,0,0})
+            if step!=.Move {
+                testing.expectf(t,stats.urgent>before.urgent && owner.nodes[at].covered,"%v %v: the call shows what the view stands on",c,step)
+                view.cut=false
+                for _ in 0..<256 {
+                    work_wait(&visual.data)
+                    test_visual(&visual,&w,&app,settings,view)
+                    if !work_busy(&visual.data) && visual.resident.stats.pending=={} {break}
+                }
+                continue
+            }
+            testing.expect(t,visual.resident.stats.built==0 || !owner.nodes[at].visible,"it arrives in the calls after")
+            for chunk,i in source.chunks[:owner.quad.first[1]] {testing.expectf(t,!chunk.urgent,"%v: chunk %d before what covers it",c,i)}
+            if c.kind==.Heightfield {
+                // The ground it moves to is asked for with the one it is on.
+                for x in 0..<2 {testing.expectf(t,source.chunks[quad_index(&owner.quad,1,{x,0})].wanted.tiles!=0,"%v: detail around node %d",c,x)}
+            }
+            covered:=0
+            for call in 1..=256 {
+                work_wait(&visual.data)
+                test_visual(&visual,&w,&app,settings,view)
+                holes,overlaps:=quad_coverage(owner)
+                testing.expectf(t,overlaps==0 && (covered==0 || holes==0),"%v, call %d: %d chunks without a piece, %d with more",c,call,holes,overlaps)
+                if holes==0 && covered==0 {
+                    covered=call
+                    if c.kind==.Volume {testing.expect(t,owner.nodes[quad_total(&owner.quad)-1].visible,"the coarsest covers first")}
+                }
+                // What covers is not in a hurry as the view moves over it.
+                if covered>0 {
+                    for chunk in source.chunks {testing.expect(t,!chunk.urgent)}
+                    if call<covered+8 {view.position.x+=2;w.streaming.items[0].position=view.position;w.streaming.revision+=1}
+                    else if !work_busy(&visual.data) && visual.resident.stats.pending=={} {break}
+                }
+            }
+            testing.expectf(t,covered>0 && covered<=16,"%v: covered in %d calls",c,covered)
+            testing.expect(t,owner.nodes[at].visible,"its chunks replace what covered them")
+            testing.expect_value(t,[4]u64{stats.waited,stats.urgent,stats.rounds,stats.pages},[4]u64{before.waited,before.urgent,before.rounds,before.pages})
+        }
+        for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
+    }
+}
+
+// A change of a source waits for the jobs that read that one, and lets go of
+// what they made where it changed. The others go on where they were, also as
+// the table of the sources closes over one that goes.
+@(test)
+a_source_that_changes_or_goes_leaves_the_jobs_of_the_others_alone :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    ids:=[2]base.Asset_Id{{743,1},{743,2}}
+    for id,i in ids {quad_source(t,root,513,64,id,name=fmt.tprintf("s%d",i))}
+    for goes in ([2]bool{false,true}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        testing.expect(t,jobs.system_init(&app.jobs,{threads=1,allocator=runtime.heap_allocator()}))
+        defer jobs.system_destroy(&app.jobs)
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        visual:Terrain_Visual;defer terrain_visual_free(&visual)
+        w.settings={bodies=256,shapes=1024,meshes=1024,heightfields=1024}
+        // What is near each: enough to have both read, and to see them end.
+        settings:=Terrain_Settings{resident_distance=60}
+        for x,i in ([2]f32{-300,300}) {w.streaming.items[i]={{x,3,0},{x,3,0},0}}
+        w.streaming.count,w.streaming.revision=2,1
+        view:=core.VIEW_DEFAULT
+        view.position,view.size={0,30,0},{1280,720}
+        owners:[2]core.Entity
+        for id,i in ids {owners[i]=quad_owner(&w,id,{f32(i)*600-300,0,0});core.edit(&w.terrains,owners[i]).solid=false}
+        test_world_settle(&w.w)
+        terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+        // What the first view does not wait for stays in its jobs from here on.
+        gate:Work_Gate
+        work_gate_close(&gate,&app.jobs)
+        defer work_gate_open(&gate)
+        testing.expect(t,test_visual(&visual,&w,&app,settings,view))
+        reading :: proc(data:^Terrain_Data,id:base.Asset_Id) -> (slots:bit_set[0..<WORK_SLOTS_MAX+GROUND_SLOTS]) {
+            for slot,i in data.work {if slot.id==id && slot.reads && work_pending(slot) {slots+={i}}}
+            return
+        }
+        // Both have jobs that read them.
+        for k in 0..<64 {
+            if reading(&visual.data,ids[0])!={} && reading(&visual.data,ids[1])!={} {break}
+            for slot in visual.data.work {if slot.kind==.Page {work_await(&visual.data,&app.jobs,&slot.counter)}}
+            view.position.x=k%2==0?-300:300
+            test_visual(&visual,&w,&app,settings,view)
+        }
+        kept:=reading(&visual.data,ids[1])
+        if !testing.expect(t,reading(&visual.data,ids[0])!={} && kept!={}) {return}
+        Job :: struct {kind:Work_Kind,grid:Grid_Kind,index:int,timing:Work_Timing}
+        before:[WORK_SLOTS_MAX+GROUND_SLOTS]Job
+        for slot,i in visual.data.work {before[i]={slot.kind,slot.grid,slot.index,slot.timing}}
+        waited,wait_ns:=visual.resident.stats.visual.waited,visual.resident.stats.visual.wait_ns
+        if goes {
+            core.destroy(&w.entities,owners[0])
+            test_world_settle(&w.w)
+            terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+            testing.expect_value(t,len(w.data.entries),1)
+        } else {
+            testing.expect(t,data_edit(&w.data,data_find(&w.data,ids[0]),{kind=.Raise,center={0,0,0},radius=4,amount=3}).changed)
+        }
+        testing.expect(t,test_visual(&visual,&w,&app,settings,view))
+        testing.expect_value(t,len(visual.data.entries),goes?1:2)
+        // A wait may run jobs of the others too: what they made is taken.
+        other:=&data_find(&visual.data,ids[1]).source
+        for i in kept {
+            was,slot:=before[i],visual.data.work[i]
+            taken:=was.kind==.Page && (was.grid==.Field?!grid_absent(&other.field,was.index):!grid_absent(&other.weights,was.index))
+            testing.expectf(t,taken || slot.kind==was.kind && slot.timing.asked==was.timing.asked,"the %v %d of the other source goes on",was.kind,was.index)
+        }
+        testing.expect(t,visual.resident.stats.visual.waited>waited && visual.resident.stats.visual.wait_ns>wait_ns,"the wait for those of the one that changed counts")
+        stale:=visual.resident.stats.stale
+        work_gate_open(&gate)
+        for _ in 0..<1024 {
+            work_wait(&visual.data)
+            test_visual(&visual,&w,&app,settings,view)
+            if !work_busy(&visual.data) && visual.resident.stats.pending=={} {break}
+        }
+        for &owner in visual.resident.owners {
+            holes,overlaps:=quad_coverage(&owner)
+            testing.expect(t,holes==0 && overlaps==0)
+            source:=resident_source_find(&visual.resident,owner.source,owner.entity)
+            for chunk in source.chunks {testing.expect(t,!chunk.resident || chunk.shown && chunk.built==chunk.wanted)}
+        }
+        // One build at most read the source that changed: background builds share the workers.
+        testing.expect(t,visual.resident.stats.stale<=stale+(goes?0:1))
+        testing.expect_value(t,w.problems.count,0)
     }
 }

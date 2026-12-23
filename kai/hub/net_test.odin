@@ -36,26 +36,26 @@ client_connects_over_ipv6_loopback :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&six,server_name(&sv,fmt.tprintf("[::1]:%d",sv.port)),identity),kai.Error.None) {return}
     defer remote.session_close(&six)
     testing.expect(t,kai.ip_loopback(kai.conn_local(six.c)) && kai.address_of(kai.conn_local(six.c))==net.Address(net.IP6_Loopback),"the machine reaches the server from ::1")
-    org:=kai.random_id(kai.Org_Id)
+    team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.org_create(&six,org,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&six,org,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.team_create(&six,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&six,team,{id=repo,name="game"}),kai.Error.None)
     address,_:=store.put(&s,transmute([]u8)string("over the new network"))
     tree,_:=kai.tree_build(&s,{{path="a.txt",kind=.File,address=address,size=20}})
-    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=identity.key,created=1,written=1,description="work"}
-    revision,ce:=kai.change_put(&s,&c,&identity)
+    c:=kai.Commit{id=kai.random_id(kai.Commit_Id),tree=tree,author=identity.key,created=1,written=1,description="work"}
+    revision,ce:=kai.commit_put(&s,&c,&identity)
     testing.expect_value(t,ce,kai.Error.None)
     store.commit(&s)
-    testing.expect_value(t,remote.push_head(&six,&s,org,repo,revision,nil),kai.Error.None)
-    m,me:=remote.bookmark_move(&six,org,repo,"main",{},revision)
+    testing.expect_value(t,remote.push_head(&six,&s,team,repo,revision,nil),kai.Error.None)
+    m,me:=remote.branch_move(&six,team,repo,"main",{},revision)
     testing.expect(t,me==.None && m.held==revision,"main is published over IPv6")
     // Watching, the machine says where a member meets it: an address of 16 bytes.
-    testing.expect_value(t,remote.watch(&six,org),kai.Error.None)
-    testing.expect_value(t,remote.holds(&six,org,repo,revision),kai.Error.None)
+    testing.expect_value(t,remote.watch(&six,team),kai.Error.None)
+    testing.expect_value(t,remote.holds(&six,team,repo,revision),kai.Error.None)
 
     if !testing.expect_value(t,remote.session_open(&four,server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port)),kai.identity_make()),kai.Error.None) {return}
     defer remote.session_close(&four)
-    testing.expect_value(t,remote.org_create(&four,kai.random_id(kai.Org_Id),"other","bo","mac",{}),kai.Error.None)
+    testing.expect_value(t,remote.team_create(&four,kai.random_id(kai.Team_Id),"other","bo","mac",{}),kai.Error.None)
     sync.mutex_lock(&sv.lock)
     seen:=make([dynamic]net.Address,context.temp_allocator)
     held:kai.Ip

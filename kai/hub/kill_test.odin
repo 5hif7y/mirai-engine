@@ -117,22 +117,22 @@ child_kill :: proc(t:^testing.T,c:^Child,loc:=#caller_location) -> bool {
 
 // Where the server the machine has a session with says main is.
 @(private="file")
-main_read :: proc(m:^Machine,org:kai.Org_Id,repo:kai.Repo_Id) -> (main:kai.Revision,error:kai.Error) {
-    refs,_:=remote.refs_read(&m.l,org,repo) or_return
-    if len(refs.bookmarks)==1 {main=refs.bookmarks[0].target}
+main_read :: proc(m:^Machine,team:kai.Team_Id,repo:kai.Repo_Id) -> (main:kai.Revision,error:kai.Error) {
+    refs,_:=remote.refs_read(&m.l,team,repo) or_return
+    if len(refs.branches)==1 {main=refs.branches[0].target}
     return main,.None
 }
 
-// What the machine of the harness does while a server lives: a change on the
+// What the machine of the harness does while a server lives: a commit on the
 // last one, pushed as its head and published to main, again and again until
 // the connection ends. A server that lives takes each: an answer that is not
 // one is a failure, which ends the work.
 @(private="file")
 Work :: struct {
     m:^Machine,
-    org:kai.Org_Id,
+    team:kai.Team_Id,
     repo:kai.Repo_Id,
-    last:kai.Revision,   // the newest change the machine made
+    last:kai.Revision,   // the newest commit the machine made
     main:kai.Revision,   // where the server said main is
     flying:kai.Revision, // where a move it did not answer would put main
     sent:int,            // atomic: pushes begun
@@ -152,26 +152,26 @@ work_run :: proc(w:^Work) {
         w.n+=1
         parents:[]kai.Revision
         if w.last!={} {parents={w.last}}
-        revision:=change_make(&w.m.s,&w.m.identity,{{"big.bin",rig_noise(200<<10)},{"notes.txt",fmt.tprint(w.n)}},parents)
+        revision:=commit_make(&w.m.s,&w.m.identity,{{"big.bin",rig_noise(200<<10)},{"notes.txt",fmt.tprint(w.n)}},parents)
         if revision=={} {
-            w.failure="the machine's own store refuses a change"
+            w.failure="the machine's own store refuses a commit"
             return
         }
         w.last=revision
         known:[]kai.Revision
         if w.main!={} {known={w.main}}
         sync.atomic_add(&w.sent,1)
-        e:=remote.push_head(&w.m.l,&w.m.s,w.org,w.repo,revision,known)
+        e:=remote.push_head(&w.m.l,&w.m.s,w.team,w.repo,revision,known)
         if e==.Unreachable {return}
         if e!=.None {
-            w.failure=fmt.bprintf(w.text[:],"change %d: its push is refused: %v",w.n,e)
+            w.failure=fmt.bprintf(w.text[:],"commit %d: its push is refused: %v",w.n,e)
             return
         }
         w.flying=revision
-        m,me:=remote.bookmark_move(&w.m.l,w.org,w.repo,"main",w.main,revision)
+        m,me:=remote.branch_move(&w.m.l,w.team,w.repo,"main",w.main,revision)
         if me==.Unreachable {return}
         if me!=.None || m.held!=revision {
-            w.failure=fmt.bprintf(w.text[:],"change %d: main does not move to a head the server took: %v, %d objects lacking",w.n,me,m.lacking)
+            w.failure=fmt.bprintf(w.text[:],"commit %d: main does not move to a head the server took: %v, %d objects lacking",w.n,me,m.lacking)
             return
         }
         w.main=revision
@@ -206,9 +206,9 @@ a_server_killed_at_any_moment_keeps_what_its_refs_reach :: proc(t:^testing.T) {
         ok:bool
         if death==0 {
             ok=machine_open(t,&m,child.name,folder,"a")
-            if ok {work.org,work.repo,ok=rig_org(t,&m)}
+            if ok {work.team,work.repo,ok=rig_team(t,&m)}
         } else if ok=testing.expect_value(t,remote.session_open(&m.l,child.name,m.identity),kai.Error.None);ok {
-            main,e:=main_read(&m,work.org,work.repo)
+            main,e:=main_read(&m,work.team,work.repo)
             ok=testing.expectf(t,e==.None && (main==work.main || main==work.flying),"death %d (seed %d): main is where the server said, or where its last move put it: %v",death,seed,e)
             // A move that did not land is over: main is this one's to say.
             work.main,work.flying=main,main
@@ -237,7 +237,7 @@ a_server_killed_at_any_moment_keeps_what_its_refs_reach :: proc(t:^testing.T) {
         problems,text:=verify_text(folder)
         if !testing.expectf(t,problems==0,"death %d (seed %d): the folder the server left verifies clean: %d problems\n%s",death,seed,problems,text) {break}
     }
-    fmt.printfln("kill harness: %d deaths asked, seed %d, %d changes made, %d published",deaths,seed,work.n,sync.atomic_load(&work.published))
+    fmt.printfln("kill harness: %d deaths asked, seed %d, %d commits made, %d published",deaths,seed,work.n,sync.atomic_load(&work.published))
     if m.s.state!=nil {store.close(&m.s)}
 }
 
@@ -246,7 +246,7 @@ a_server_killed_at_any_moment_keeps_what_its_refs_reach :: proc(t:^testing.T) {
 @(private="file")
 Shot :: struct {
     m:^Machine,
-    org:kai.Org_Id,
+    team:kai.Team_Id,
     repo:kai.Repo_Id,
     old,next:kai.Revision,
     answered:bool, // the server said main is at next
@@ -257,8 +257,8 @@ Shot :: struct {
 shot_run :: proc(x:^Shot) {
     defer kai.thread_end()
     defer sync.atomic_store(&x.ended,true)
-    if remote.push(&x.m.l,&x.m.s,x.org,x.repo,x.next,{x.old})!=.None {return}
-    m,e:=remote.bookmark_move(&x.m.l,x.org,x.repo,"main",x.old,x.next)
+    if remote.push(&x.m.l,&x.m.s,x.team,x.repo,x.next,{x.old})!=.None {return}
+    m,e:=remote.branch_move(&x.m.l,x.team,x.repo,"main",x.old,x.next)
     x.answered=e==.None && m.held==x.next
 }
 
@@ -266,7 +266,7 @@ shot_run :: proc(x:^Shot) {
 // publish, leaves a folder the oracle finds clean, and the next server says
 // main is where it was or where the publish put it, never a third place, and
 // where the move put it when the dead server had answered it: with what a
-// Put_End wrote not committed, with a bookmark checked and not written, and
+// Put_End wrote not committed, with a branch checked and not written, and
 // with a sweep that read the refs and has not swept while the publish lands.
 @(test)
 a_server_killed_at_a_point_leaves_main_old_or_new :: proc(t:^testing.T) {
@@ -280,22 +280,22 @@ a_server_killed_at_a_point_leaves_main_old_or_new :: proc(t:^testing.T) {
         return
     }
     defer store.close(&m.s)
-    org,repo,_:=rig_org(t,&m)
-    main:=rig_change(t,&m.s,&m.identity,{{"big.bin",rig_noise(200<<10)}})
-    testing.expect_value(t,remote.push_head(&m.l,&m.s,org,repo,main,nil),kai.Error.None)
-    moved,me:=remote.bookmark_move(&m.l,org,repo,"main",{},main)
+    team,repo,_:=rig_team(t,&m)
+    main:=rig_commit(t,&m.s,&m.identity,{{"big.bin",rig_noise(200<<10)}})
+    testing.expect_value(t,remote.push_head(&m.l,&m.s,team,repo,main,nil),kai.Error.None)
+    moved,me:=remote.branch_move(&m.l,team,repo,"main",{},main)
     published:=testing.expect(t,me==.None && moved.held==main,"main is published")
     remote.session_close(&m.l)
     if !child_kill(t,&child) || !published {return}
     crossed:bit_set[Pause_Point]={.Sweep_Roots,.Put_End,.Ref_Write} // by a publish
     for point in crossed {
-        next:=rig_change(t,&m.s,&m.identity,{{"big.bin",rig_noise(200<<10)},{"notes.txt",fmt.tprint(point)}},{main})
+        next:=rig_commit(t,&m.s,&m.identity,{{"big.bin",rig_noise(200<<10)},{"notes.txt",fmt.tprint(point)}},{main})
         if !child_start(t,&child,root,false,fmt.tprint(point)) {return}
         if !testing.expect_value(t,remote.session_open(&m.l,child.name,m.identity),kai.Error.None) {
             child_kill(t,&child)
             return
         }
-        shot:=Shot{m=&m,org=org,repo=repo,old=main,next=next}
+        shot:=Shot{m=&m,team=team,repo=repo,old=main,next=next}
         worker:=thread.create_and_start_with_poly_data(&shot,shot_run)
         line,said:=child_line(&child,30*time.Second)
         // A sweep that waits holds no request: the publish lands beside it.
@@ -312,7 +312,7 @@ a_server_killed_at_a_point_leaves_main_old_or_new :: proc(t:^testing.T) {
         if !child_start(t,&child,root,false) {return}
         held:kai.Revision
         e:=remote.session_open(&m.l,child.name,m.identity)
-        if e==.None {held,e=main_read(&m,org,repo)}
+        if e==.None {held,e=main_read(&m,team,repo)}
         remote.session_close(&m.l)
         child_kill(t,&child)
         if !testing.expectf(t,e==.None && (held==next || (held==main && !shot.answered)),"%v: main is where it was or where the publish put it, and there once the server said so: %v, answered %v",point,e,shot.answered) {return}

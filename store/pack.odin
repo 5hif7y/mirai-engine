@@ -7,6 +7,7 @@ import "core:hash/xxhash"
 import "core:mem"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:time"
 import "mirai:std/base"
@@ -438,6 +439,7 @@ writer_pack_open_locked :: proc(s:^Store) -> Error {
         file_remove(path)
         return error
     }
+    io_folder_sync(s,path[:strings.last_index_byte(path,'/')])
     files_make_room_locked(s)
     state.files+=1
     p:=&state.packs[index]

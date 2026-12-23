@@ -16,7 +16,7 @@ import "mirai:store"
 NAME :: "textures"
 
 // The file of a result: a small texture whose id is that of key built by version.
-@(private="file")
+@(private)
 result_bytes :: proc(types:^asset.Types,key,version:u64,fill:u8) -> []u8 {
     pixels:=make([]u8,4*4*4,context.temp_allocator)
     for &value in pixels {value=fill}
@@ -203,12 +203,12 @@ the_machine_sets_what_its_caches_keep :: proc(t:^testing.T) {
     file:=project.settings_file(.Engine,"",engine,context.temp_allocator)
     testing.expect(t,os.make_directory_all(filepath.dir(file))==nil)
     fallback:=policy_of(CACHE_SETTINGS_DEFAULT)
-    testing.expect(t,fallback.ttl==store.CACHE_TTL && fallback.budget==asset.MACHINE_CACHE_BUDGET)
+    testing.expect(t,fallback.ttl==store.CACHE_TTL && fallback.budget==store.MACHINE_CACHE_BUDGET)
     cases:=[?]struct{text:string,policy:store.Cache_Policy}{
         {"",fallback},
         {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"unused_days": 30, "budget_gib": 5}}}}`,project.SETTINGS_VERSION),{30*24*time.Hour,5<<30}},
         {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"budget_gib": 0}}}}`,project.SETTINGS_VERSION),{store.CACHE_TTL,0}},
-        {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"unused_days": 0}}}}`,project.SETTINGS_VERSION),{0,asset.MACHINE_CACHE_BUDGET}},
+        {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"unused_days": 0}}}}`,project.SETTINGS_VERSION),{0,store.MACHINE_CACHE_BUDGET}},
         {`not settings`,fallback},
     }
     for c in cases {

@@ -21,7 +21,7 @@ free_port :: proc() -> int {
 }
 
 // A member that serves the files of a revision ends a meeting at the first
-// message that is not a Get of that org and repository read whole: of another
+// message that is not a Get of that team and repository read whole: of another
 // kind, with no id, cut short, with a count past its addresses or past what
 // one asks, with bytes after it. Of a Get read whole it serves what it holds
 // for that revision and lacks the rest, its own store's other chunks too.
@@ -34,7 +34,7 @@ a_member_ends_a_meeting_at_a_hostile_frame :: proc(t:^testing.T) {
     served,_:=store.put(&s,transmute([]u8)string("a room of the level"))
     private,_:=store.put(&s,transmute([]u8)string("what no meeting serves"))
     store.commit(&s)
-    org,other:=kai.Org_Id{0=1},kai.Org_Id{0=2}
+    team,other:=kai.Team_Id{0=1},kai.Team_Id{0=2}
     repo,elsewhere:=kai.Repo_Id{0=3},kai.Repo_Id{0=4}
     revision:=kai.Revision{0=5}
     member,downloader:=kai.identity_make(),kai.identity_make()
@@ -55,22 +55,22 @@ a_member_ends_a_meeting_at_a_hostile_frame :: proc(t:^testing.T) {
     many:=make([]u8,2+(kai.WANT_MAX+1)*size_of(store.Hash),context.temp_allocator)
     many[0],many[1]=u8((kai.WANT_MAX+1)&0xff),u8((kai.WANT_MAX+1)>>8)
     cases:=[]struct {name:string,kind:kai.Msg,body:[]u8,serves:bool} {
-        {"a message that is no Get",.Graph,body(id,org[:],repo[:],revision[:],{0,0}),false},
+        {"a message that is no Get",.Graph,body(id,team[:],repo[:],revision[:],{0,0}),false},
         {"a Get with no id",.Get,{1,0},false},
-        {"a Get cut short of its org",.Get,body(id,org[:9]),false},
-        {"a Get of another org",.Get,body(id,other[:],repo[:],{0,0}),false},
-        {"a Get of another repository",.Get,body(id,org[:],elsewhere[:],{0,0}),false},
-        {"a Get with a count past its addresses",.Get,body(id,org[:],repo[:],{2,0},served[:]),false},
-        {"a Get of more than one asks",.Get,body(id,org[:],repo[:],many),false},
-        {"a Get with bytes after it",.Get,body(id,org[:],repo[:],{1,0},served[:],{0}),false},
-        {"a Get read whole",.Get,body(id,org[:],repo[:],{2,0},served[:],private[:]),true},
+        {"a Get cut short of its team",.Get,body(id,team[:9]),false},
+        {"a Get of another team",.Get,body(id,other[:],repo[:],{0,0}),false},
+        {"a Get of another repository",.Get,body(id,team[:],elsewhere[:],{0,0}),false},
+        {"a Get with a count past its addresses",.Get,body(id,team[:],repo[:],{2,0},served[:]),false},
+        {"a Get of more than one asks",.Get,body(id,team[:],repo[:],many),false},
+        {"a Get with bytes after it",.Get,body(id,team[:],repo[:],{1,0},served[:],{0}),false},
+        {"a Get read whole",.Get,body(id,team[:],repo[:],{2,0},served[:],private[:]),true},
     }
     buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
     defer delete(buffer)
     for c in cases {
         mine,theirs:=free_port(),free_port()
         job,_:=new(Peer_Job)
-        job^={&p,org,{key=downloader.key,ip=kai.ip_of(net.IP4_Loopback),port=u16le(mine),repo=repo,revision=revision},held,theirs}
+        job^={&p,team,{key=downloader.key,ip=kai.ip_of(net.IP4_Loopback),port=u16le(mine),repo=repo,revision=revision},held,theirs}
         sync.atomic_add(&held.users,1)
         sync.atomic_add(&p.serving,1)
         sync.wait_group_add(&p.done,1)
@@ -147,4 +147,43 @@ ddc_meeting_ends_at_the_shared_deadline :: proc(t:^testing.T) {
                        kai.identity_make(),kai.identity_make().key,true,nil,DDC_PEER_TIMEOUT)
     testing.expect_value(t,e,kai.Error.Unreachable)
     testing.expect(t,time.tick_since(began)<DDC_PEER_TIMEOUT+150*time.Millisecond)
+}
+
+// A member serves the outputs of its store another asks, and never a shader:
+// who asks one refuses to, and one that is asked all the same ends the meeting.
+@(test)
+a_member_never_serves_a_shader :: proc(t:^testing.T) {
+    TEAM :: kai.Team_Id{0=1}
+    TOOLCHAIN :: store.Hash{0=5}
+    folder:=base.test_folder(t,"kai-peer-shader")
+    p:Peers
+    s,se:=store.open(folder)
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    defer store.close(&s)
+    p.s=&s
+    counts:Peers_Counts
+    p.counts=&counts
+    key:=store.Hash{0=9}
+    output,_:=store.put(&s,{1,2,3})
+    name:[64]u8
+    testing.expect_value(t,store.ref_set(&s,ddc_namespace(TEAM,TOOLCHAIN),store.hex(key,&name),output),store.Error.None)
+    f:Fake
+    if !testing.expect(t,fake_start(&f,proc(f:^Fake,c:^kai.Conn) {
+        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        out,e:=kai.chunk_out_make(c,.Chunks,nil,context.temp_allocator)
+        if e!=.None {return}
+        ddc_serve((^Peers)(f.data),c,TEAM,TOOLCHAIN,buffer,&out,time.tick_add(time.tick_now(),2*time.Second))
+    },&p,2)) {return}
+    defer fake_stop(&f)
+    for shader in ([2]bool{false,true}) {
+        l:Session
+        if !testing.expect_value(t,session_open(&l,fake_name(&f),kai.identity_make()),kai.Error.None) {return}
+        defer session_close(&l)
+        got:[1]store.Hash
+        e:=cache_get(&l,TEAM,{key},got[:],shader)
+        testing.expectf(t,shader?e==.Unreachable && got[0]=={}:e==.None && got[0]==output,"shader %v: %v %v",shader,e,got[0])
+    }
+    l:=Session{ddc=&DDC_Receive{}}
+    got:[1]store.Hash
+    testing.expect_value(t,cache_get(&l,TEAM,{key},got[:],true),kai.Error.Unauthorized)
 }

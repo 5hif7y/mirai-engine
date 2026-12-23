@@ -87,8 +87,8 @@ Desc :: struct {
     test:Test_Options,           // Test: how its executable runs
     store_root:string,           // the store that keeps the libraries it builds and, of a Game, the textures its cook makes; "": the machine's (store.default_root)
     asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
-    org_cache:cache.Org_Cache_Open, // Game: what gives its cook what the machines of the project's org built, through the org's cache on its server, and gives it what it builds (cook/kai.org_cache_open); nil: none
-    cache_source:cache.Source,   // Game: the same through a team its caller keeps open (cook/kai.shared_source), which outlives the job; org_cache is then not opened
+    team_cache:cache.Team_Cache_Open, // Game: what gives its cook what the machines of the project's team built, through the team's cache on its server, and gives it what it builds (cook/kai.team_cache_open); nil: none
+    cache_source:cache.Source,   // Game: the same through a remote.Machine its caller keeps open (cook/kai.shared_source), which outlives the job; team_cache is then not opened
     allocator:runtime.Allocator, // of the job. Unset: context.allocator
     parsed:^Parsed,              // what the caller parsed of the project for this build (target_state), which outlives the job; nil: the job parses
 }
@@ -131,7 +131,7 @@ Job :: struct {
     engine:Engine_Mode,
     compiled_status:Status,     // Built once the target compiled, also when the job fails after
     store_root:string,          // Desc.store_root, or the machine's
-    org_cache:cache.Org_Cache_Open, // Desc.org_cache
+    team_cache:cache.Team_Cache_Open, // Desc.team_cache
     cache_source:cache.Source,  // Desc.cache_source
     cross:Cross_Game,
     game_backends:shaders.Backends,
@@ -263,7 +263,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.result.bindings,job.result.bindings_problem=shader_bindings_write(p,a)
     job.engine=desc.engine
     job.store_root=strings.clone(desc.store_root!=""?desc.store_root:store.default_root(context.temp_allocator),a)
-    job.org_cache,job.cache_source=desc.org_cache,desc.cache_source
+    job.team_cache,job.cache_source=desc.team_cache,desc.cache_source
     // The packages the generator reads, the plugin libraries hash and declare them again.
     own:Parsed
     parsed:=desc.parsed

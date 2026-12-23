@@ -3,9 +3,10 @@ package kai_assets
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
+import "core:sync"
 import "mirai:asset"
 import "mirai:cook/cache"
-import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
 import "mirai:store"
@@ -13,23 +14,29 @@ import vcs "mirai:kai"
 import kcache "mirai:kai/cache"
 import "mirai:kai/remote"
 
-// What a project's imports and cooks share with its org: a miss of cook/cache
-// asks compatible producers, then the org's hosted cache for what another machine
+// What a project's imports and cooks share with its team: a miss of cook/cache
+// asks compatible producers, then the team's hosted cache for what another machine
 // built under the same key, and what an import or a cook keeps is given to
 // it, through a queue a thread of the client sends, so no import or cook
-// waits on the server. The key of a result is the hash of its cache ref. With
-// the server away or the project in no org, the imports and cooks work alone,
-// as without Kai.
+// waits on the server. The key of a result is the hash of its cache ref and of
+// what builds its cache (builder_hash), so a change of one builder loses no
+// result of another; a cache of no builder is not shared. Shaders are code that
+// readers run: they come from the hosted cache alone, where only an admin of
+// the team or a build token puts them. With the server away or the project in
+// no team, the imports and cooks work alone, as without Kai.
 
 LABEL_CACHE_KEY :: "kai-1/ddc-cache"
 
-// A token of an org (mirai kai org token), for a machine that is in no org of the
-// project it builds: a build machine takes from and gives to that org's cache
-// with it.
-TOKEN_ENV :: "MIRAI_KAI_TOKEN"
+// 1 builds here too every mesh and shader taken from the team and compares the
+// two (cache.Verify), n one of n: what differs is told and not used. Textures are
+// left out: the block encoder of another GPU may give other bits.
+VERIFY_ENV :: "MIRAI_DDC_VERIFY"
 
 Shared_Cache :: struct {
     client:kcache.Client,
+    keys:[Builder]store.Hash, // builder_hash of each
+    verify:cache.Verify,
+    verified:[2]string, // the caches it checks
     s:^store.Store, // where what is kept is read from to be given
 }
 
@@ -48,22 +55,40 @@ cache_key :: proc(toolchain:store.Hash,namespace,name:string) -> store.Hash {
 }
 
 // The source of the imports and cooks of the project at root for a caller
-// that keeps team open while they run (the editor), kept in c, which
-// shared_close ends: none when root is no workspace of an org of team and
-// the environment gives no token (TOKEN_ENV).
-shared_source :: proc(c:^Shared_Cache,team:^remote.Team,root:string,options:kcache.Options={}) -> cache.Source {
-    c.s=team.store
+// that keeps machine open while they run (the editor), kept in c, which
+// shared_close ends: none when root is no workspace of a team of machine and
+// the environment gives no token (TOKEN_ENV). verify is the stride of what is
+// built here too (cache.Verify); 0: what VERIFY_ENV says.
+shared_source :: proc(c:^Shared_Cache,machine:^remote.Machine,root:string,options:kcache.Options={},verify:=u64(0)) -> cache.Source {
+    c.s=machine.store
+    for &key,builder in c.keys {key=builder_hash(builder)}
+    c.verified={"meshes","shaders"}
+    stride:=verify
+    if stride==0 {
+        text,_:=os.lookup_env(VERIFY_ENV,context.temp_allocator)
+        stride,_=strconv.parse_u64(text)
+    }
+    source:=cache.Source{fetch=shared_fetch,kept=shared_kept,user=c}
+    if stride!=0 {
+        cache.verify_init(&c.verify,stride,c.verified[:],machine.allocator)
+        c.verify.mismatch=shared_mismatch
+        source.verify=&c.verify
+    }
     opts:=options
     opts.toolchain=toolchain_hash()
     if repo,workspace:=vcs.workspace_repo_of(root);workspace {
-        if l,linked:=remote.team_link_of(team,repo);linked {
-            kcache.client_open(&c.client,team,l.org,opts)
-            return {fetch=shared_fetch,kept=shared_kept,user=c}
+        if l,linked:=remote.machine_link_of(machine,repo);linked {
+            role,member:=remote.machine_role(machine,l.team)
+            opts.allow_shader_write|=member && role==.Admin
+            kcache.client_open(&c.client,machine,l.team,opts)
+            return source
         }
     }
-    if text,set:=os.lookup_env(TOKEN_ENV,context.temp_allocator);set && kcache.client_open_token(&c.client,team,text,opts) {
-        return {fetch=shared_fetch,kept=shared_kept,user=c}
+    opts.allow_shader_write=true
+    if text,set:=os.lookup_env(TOKEN_ENV,context.temp_allocator);set && kcache.client_open_token(&c.client,machine,text,opts) {
+        return source
     }
+    cache.verify_destroy(&c.verify)
     return {}
 }
 
@@ -71,95 +96,171 @@ shared_source :: proc(c:^Shared_Cache,team:^remote.Team,root:string,options:kcac
 // results went each way.
 shared_close :: proc(c:^Shared_Cache) -> (taken,given:int) {
     kcache.client_close(&c.client)
+    if checked:=sync.atomic_load(&c.verify.checked);checked>0 {
+        fmt.eprintfln("%s: %d results of the team were built here too, %d differ",VERIFY_ENV,checked,sync.atomic_load(&c.verify.mismatched))
+    }
+    cache.verify_destroy(&c.verify)
     return c.client.taken,c.client.given
 }
 
 // What the imports and cooks of the project at root take from and give to
-// its org (cache.Org_Cache_Open), for a program that runs one job: when root
-// is a workspace of an org's repository on the machine of the store s, which
+// its team (cache.Team_Cache_Open), for a program that runs one job: when root
+// is a workspace of a team's repository on the machine of the store s, which
 // it borrows until close. Otherwise no source, and close is nil.
-org_cache_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cache.Org_Cache_Close) {
+team_cache_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cache.Team_Cache_Close) {
     allocator:=context.allocator
     if s==nil || root=="" {return}
-    p,pe:=new(Org_Cache,allocator)
+    if _,workspace:=vcs.workspace_repo_of(root);!workspace {
+        if _,token:=os.lookup_env(TOKEN_ENV,context.temp_allocator);!token {return}
+    }
+    p,pe:=new(Team_Cache,allocator)
     if pe!=nil {return}
     p.allocator=allocator
-    if remote.team_open(&p.team,s,allocator)!=.None {
+    if remote.machine_open(&p.machine,s,allocator)!=.None {
         free(p,allocator)
         return
     }
-    if source=shared_source(&p.cache,&p.team,root);source.user==nil {
-        remote.team_close(&p.team)
+    if source=shared_source(&p.cache,&p.machine,root);source.user==nil {
+        remote.machine_close(&p.machine)
         free(p,allocator)
         return {},nil
     }
     source.user=p
-    return source,org_cache_close
+    return source,team_cache_close
 }
 
 // cache is first: a source's user is one or the other.
 @(private="file")
-Org_Cache :: struct {
+Team_Cache :: struct {
     cache:Shared_Cache,
-    team:remote.Team,
+    machine:remote.Machine,
     allocator:runtime.Allocator,
 }
 
 @(private="file")
-org_cache_close :: proc(source:cache.Source) -> (taken,given:int) {
-    p:=(^Org_Cache)(source.user)
+team_cache_close :: proc(source:cache.Source) -> (taken,given:int) {
+    p:=(^Team_Cache)(source.user)
     taken,given=shared_close(&p.cache)
-    remote.team_close(&p.team)
+    remote.machine_close(&p.machine)
     free(p,p.allocator)
     return
 }
 
-// Gives each ref of names the output the org's cache keeps for its key,
-// brought whole into into: Missing for a key the cache has none of, Failed
-// for all when the server could not be asked.
+// Gives each ref of names the output the team's cache keeps for its key,
+// brought whole into into, their refs set in one commit: Missing for a key the
+// cache has none of and for a cache that is not shared, Failed for all when the
+// server could not be asked.
 @(private)
 shared_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
     c:=(^Shared_Cache)(user)
+    builder,shared:=builder_of(namespace)
+    if !shared {return}
     keys,ke:=make([]store.Hash,len(names),context.temp_allocator)
     outputs,oe:=make([]store.Hash,len(names),context.temp_allocator)
-    if ke!=nil || oe!=nil {
+    sets,se:=make([dynamic]store.Ref_Set,0,len(names),context.temp_allocator)
+    if ke!=nil || oe!=nil || se!=nil {
         for &x in status {x=.Failed}
         return
     }
-    for name,k in names {keys[k]=cache_key(c.client.options.toolchain,namespace,name)}
+    for name,k in names {keys[k]=cache_key(c.keys[builder],namespace,name)}
     check:=Peer_Refs{namespace,names}
-    if !kcache.fetch(&c.client,into,keys,outputs,peer_accept,&check) {
+    if !kcache.fetch(&c.client,into,keys,outputs,peer_accept,&check,trusted=builder==.Shaders) {
         for &x in status {x=.Failed}
         return
     }
     for name,k in names {
         if outputs[k]=={} {continue}
-        if store.ref_set(into,namespace,name,outputs[k])==.None {status[k]=.Taken}
+        append(&sets,store.Ref_Set{namespace,name,outputs[k]})
+        status[k]=.Taken
+    }
+    if len(sets)==0 || store.refs_set(into,sets[:])==.None {return}
+    for &x in status {
+        if x==.Taken {x=.Failed}
     }
 }
 
-// Gives the org what the cache kept: queued, and sent while the build goes on.
+// Gives the team what the cache kept: queued, and sent while the build goes on.
+// A shader is given only by who may (kcache.Options.allow_shader_write).
 @(private)
 shared_kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
     c:=(^Shared_Cache)(user)
-    kcache.give(&c.client,c.s,cache_key(c.client.options.toolchain,namespace,name),object)
+    builder,shared:=builder_of(namespace)
+    if !shared {return}
+    kcache.give(&c.client,c.s,cache_key(c.keys[builder],namespace,name),object,trusted=builder==.Shaders)
 }
 
-// The identity of this machine: the seed kept in the root of the store, made
-// the first time (vcs.machine_identity).
-identity_load :: proc(s:^store.Store) -> (identity:vcs.Identity,error:vcs.Error) {
-    return vcs.machine_identity(s)
+@(private)
+shared_mismatch :: proc(user:rawptr,namespace,name:string,given,built:store.Hash) {
+    a,b:[64]u8
+    fmt.eprintfln("%s: %s/%s of the team is %s, built here %s",VERIFY_ENV,namespace,name,store.hex(given,&a),store.hex(built,&b))
 }
 
-// What the shared results are made by: the versions of the engine and of the
-// formats, never the host, since a mesh or a texture cooks to the same format
-// on every platform (a block encoder of another GPU may give other bits, both
-// valid; the first result of a key stands).
-toolchain_hash :: proc() -> store.Hash {
-    scope:=fmt.tprintf("%s/%d/%d/%d/%d/%d/%d/%d",project.ENGINE_VERSION,store.NODE_VERSION,
-        asset.HEADER_SIZE,asset.VERSION,asset.STREAM_VERSION,asset.MESH_VERSION,
-        asset.TEXTURE_VERSION,cache.RESULTS_VERSION)
+// Keeps the machine's store s small when it is due (store.cache_maintain): the
+// results its caches keep past what the engine at engine_root sets are
+// forgotten, sooner when the disk is low, and never what Kai holds. For a
+// program that opens or closes the store; no thread runs it.
+// MIRAI_CACHE_SWEEP=0 leaves it to `kai clean`.
+cache_upkeep :: proc(s:^store.Store,engine_root:string) -> (store.Cache_Maintained,store.Error) {
+    if s==nil || s.state==nil {return {},.None}
+    if off,_:=os.lookup_env("MIRAI_CACHE_SWEEP",context.temp_allocator);off=="0" {return {},.None}
+    roots :: proc(user:rawptr,s:^store.Store,live:^[dynamic]store.Hash) -> store.Error {
+        return vcs.store_live(s,live)==.None?.None:.Corrupt
+    }
+    return store.cache_maintain(s,{policy=cache.machine_policy(engine_root),roots=roots,reserve=store.RESERVE})
+}
+
+// What builds the caches a team shares.
+Builder :: enum u8 {Meshes,Textures,Shaders}
+
+@(private)
+builder_of :: proc(namespace:string) -> (builder:Builder,shared:bool) {
+    switch namespace {
+    case store.CACHE_PREFIX+"meshes": return .Meshes,true
+    case store.CACHE_PREFIX+"textures": return .Textures,true
+    case store.CACHE_PREFIX+"shaders": return .Shaders,true
+    }
+    return
+}
+
+// The formats and the sources that say what a builder gives. Never the
+// host, since each cooks to the same format on every platform (a block encoder
+// of another GPU may give other bits, both valid; the first result of a key
+// stands), and the sources are the same bytes on each (.gitattributes).
+@(private)
+Versions :: struct {
+    node,header,asset,stream,mesh,texture,results,entry:int,
+    sources:[Builder]u64,
+}
+
+@(private)
+versions :: proc() -> Versions {
+    return {
+        node=store.NODE_VERSION,header=asset.HEADER_SIZE,asset=asset.VERSION,stream=asset.STREAM_VERSION,
+        mesh=asset.MESH_VERSION,texture=asset.TEXTURE_VERSION,
+        results=cache.RESULTS_VERSION,entry=cache.ENTRY_VERSION,
+        sources={.Meshes=sources_hash(MESH_SOURCES),.Textures=sources_hash(TEXTURE_SOURCES),.Shaders=sources_hash(SHADER_SOURCES)},
+    }
+}
+
+// What the results of builder are made by, of v.
+@(private)
+builder_scope :: proc(builder:Builder,v:Versions) -> store.Hash {
+    scope:string
+    switch builder {
+    case .Meshes: scope=fmt.tprintf("meshes/%d/%d/%d/%d/%d/%d/%x",v.node,v.header,v.asset,v.stream,v.mesh,v.results,v.sources[builder])
+    case .Textures: scope=fmt.tprintf("textures/%d/%d/%d/%d/%d/%d/%x",v.node,v.header,v.asset,v.stream,v.texture,v.results,v.sources[builder])
+    case .Shaders: scope=fmt.tprintf("shaders/%d/%d/%x",v.node,v.entry,v.sources[builder])
+    }
     return store.address_of_bytes(transmute([]u8)scope)
+}
+
+builder_hash :: proc(builder:Builder) -> store.Hash {return builder_scope(builder,versions())}
+
+// What the machines that give each other results agree on: the formats that
+// carry any of them. What built one is in its key (builder_hash).
+toolchain_hash :: proc() -> store.Hash {
+    v:=versions()
+    return store.address_of_bytes(transmute([]u8)fmt.tprintf("%s/%d/%d/%d",LABEL_CACHE_KEY,v.node,v.header,v.asset))
 }
 
 @(private)
@@ -186,4 +287,82 @@ peer_accept :: proc(user:rawptr,index:int,s:^store.Store,output:store.Hash) -> b
     }
     name:=fmt.tprintf("%016x-%016x",h.id[0],base.hash_combine(h.id[1],cache.RESULTS_VERSION))
     return name==refs.names[index] && asset.asset_object_settle(&a)==.None
+}
+
+// The sources that say what each builder gives, hashed as this program is
+// built: a change of one makes other keys of its results, with no version to
+// raise by hand. What they call and is not listed (std/math, the readers of
+// sources) is in the key of a result or raises the version of its format.
+
+@(private)
+sources_hash :: proc(hashes:[$N]u64) -> u64 {
+    hash:=u64(N)
+    for h in hashes {hash=base.hash_combine(hash,h)}
+    return hash
+}
+
+@(private)
+MESH_SOURCES :: [?]u64{
+    u64(#load_hash("../../cook/import/cook.odin","murmur64")),
+    u64(#load_hash("../../cook/import/levels.odin","murmur64")),
+    u64(#load_hash("../../cook/import/settings.odin","murmur64")),
+    u64(#load_hash("../../asset/mesh.odin","murmur64")),
+    u64(#load_hash("../../asset/mesh_build.odin","murmur64")),
+    u64(#load_hash("../../asset/mesh_page_code.odin","murmur64")),
+    u64(#load_hash("../../asset/morph.odin","murmur64")),
+    u64(#load_hash("../../std/geom/cluster.odin","murmur64")),
+    u64(#load_hash("../../std/geom/cluster_dag.odin","murmur64")),
+    u64(#load_hash("../../std/geom/cluster_islands.odin","murmur64")),
+    u64(#load_hash("../../std/geom/mesh.odin","murmur64")),
+    u64(#load_hash("../../std/geom/partition.odin","murmur64")),
+    u64(#load_hash("../../std/geom/simplify.odin","murmur64")),
+    u64(#load_hash("../../asset/compress.odin","murmur64")),
+    u64(#load_hash("../../asset/container.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/arrays.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/columns.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/data.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/filter.odin","murmur64")),
+}
+
+@(private)
+TEXTURE_SOURCES :: [?]u64{
+    u64(#load_hash("../../cook/textures/cache.odin","murmur64")),
+    u64(#load_hash("../../cook/textures/gpu.odin","murmur64")),
+    u64(#load_hash("../../cook/textures/textures.odin","murmur64")),
+    u64(#load_hash("../../asset/texture.odin","murmur64")),
+    u64(#load_hash("../../asset/texture_bc6h.odin","murmur64")),
+    u64(#load_hash("../../asset/texture_bc7.odin","murmur64")),
+    u64(#load_hash("../../asset/texture_bc_planes.odin","murmur64")),
+    u64(#load_hash("../../asset/texture_blocks.odin","murmur64")),
+    u64(#load_hash("../../std/geom/grid.odin","murmur64")),
+    u64(#load_hash("../../shaders/cook/bcn.slang","murmur64")),
+    u64(#load_hash("../../shaders/cook/bcn_blocks.slang","murmur64")),
+    u64(#load_hash("../../shaders/cook/bcn_bptc.slang","murmur64")),
+    u64(#load_hash("../../shaders/cook/bcn_encode.comp.slang","murmur64")),
+    u64(#load_hash("../../shaders/cook/bcn_rdo.slang","murmur64")),
+    u64(#load_hash("../../shaders/cook/bcn_rdo.comp.slang","murmur64")),
+    u64(#load_hash("../../asset/compress.odin","murmur64")),
+    u64(#load_hash("../../asset/container.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/arrays.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/columns.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/data.odin","murmur64")),
+    u64(#load_hash("../../std/compressor/data/filter.odin","murmur64")),
+}
+
+// With the versions of the compilers: GENERATOR_CONTRACT, SLANG_VERSION, COMPILER_PROTOCOL.
+@(private)
+SHADER_SOURCES :: [?]u64{
+    u64(#load_hash("../../cook/shaders/cache.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/compiler.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/declarations.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/extensions.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/layouts.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/programs.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/schema.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/shaders.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/slang_setup.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/spirv_size.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/surface.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/tools.odin","murmur64")),
+    u64(#load_hash("../../cook/shaders/vfx.odin","murmur64")),
 }

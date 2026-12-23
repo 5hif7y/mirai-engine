@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "mirai:asset"
 import "mirai:std/serial"
 import "mirai:store"
 
@@ -13,7 +14,7 @@ import "mirai:store"
 // an entry, one after the other, as one object under the ref (cache-<name>,
 // <ref>), their names and sizes in the meta of the object. The store
 // compresses their chunks and shares those that repeat, and the sweep of the
-// machine's store (asset.store_sweep) forgets the entries read longest ago, as
+// machine's store (store.machine_sweep) forgets the entries read longest ago, as
 // it does the other results of a cache. An entry that does not read whole is
 // a miss.
 
@@ -41,8 +42,9 @@ Entry :: struct {
 }
 
 // Keeps files as the entry ref of the cache name, committed, set at now. False
-// when it cannot be kept, which costs only making them again.
-entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File,now:Maybe(time.Time)=nil) -> bool {
+// when it cannot be kept, which costs only making them again. source is told
+// of it, as put tells the one of its cache.
+entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File,now:Maybe(time.Time)=nil,source:=Source{}) -> bool {
     buffer:[store.NAME_MAX]u8
     namespace:=folder_namespace(name,&buffer)
     if s==nil || s.state==nil || !store.name_valid(namespace) || !store.name_valid(ref) || len(files)==0 || len(files)>ENTRY_FILES_MAX {return false}
@@ -64,16 +66,22 @@ entry_put :: proc(s:^store.Store,name,ref:string,files:[]Entry_File,now:Maybe(ti
         }
     }
     object,_,finished:=store.put_finish(&p,serial.writer_bytes(&meta))
-    return finished==.None && store.ref_set(s,namespace,ref,object,now)==.None
+    return finished==.None && keep({store=s,source=source},namespace,ref,object,now)
 }
 
 // The entry ref of the cache name, open in e for entry_close; its names in
-// allocator. False when there is none or it is not laid out as one.
-entry_open :: proc(s:^store.Store,name,ref:string,allocator:=context.temp_allocator) -> (e:Entry,ok:bool) {
+// allocator. False when there is none or it is not laid out as one. source is
+// asked for one that is not here.
+entry_open :: proc(s:^store.Store,name,ref:string,allocator:=context.temp_allocator,source:=Source{}) -> (e:Entry,ok:bool) {
     buffer:[store.NAME_MAX]u8
     namespace:=folder_namespace(name,&buffer)
     if s==nil || s.state==nil || !store.name_valid(namespace) || !store.name_valid(ref) {return}
+    if verify_waits(source.verify,namespace,ref) {return}
     hash,set,error:=store.ref_get_time(s,namespace,ref)
+    if source.fetch!=nil && (error!=.None || !asset.object_whole(s,hash)) {
+        if source_fetch(source,s,namespace,ref)!=.Taken || verify_waits(source.verify,namespace,ref) {return}
+        hash,set,error=store.ref_get_time(s,namespace,ref)
+    }
     if error!=.None {return}
     object,open_error:=store.object_open(s,hash)
     if open_error!=.None {return}

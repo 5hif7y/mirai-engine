@@ -63,12 +63,13 @@ Projects_Row :: struct {
     path:[project.RECENT_PATH]u8,
     name:[64]u8,
     missing:bool,       // the folder or its project.mirai is gone
-    kai:[64]u8,         // what its workspace is on: a bookmark or the working change
+    kai:[64]u8,         // what its workspace is on: a branch or the working commit
     link:remote.Link,
     team_name:[vcs.NAME_MAX+1]u8,
-    sync:ka.Workspace_Sync, // its Kai workspace against its org's shared main
-    can_publish:bool,   // this machine has write permission in its linked org
-    main_here:bool,     // when behind: every object of shared main is in the store, so Pull can start
+    sync:ka.Workspace_Sync, // its Kai workspace against branch
+    branch:[64]u8,      // of its team: the one it is on, main on none
+    can_publish:bool,   // this machine has write permission in its linked team, and it is on a branch
+    main_here:bool,     // when behind: every object of that branch is in the store, so Pull can start
     conflicts:u32,      // files in conflict in its working copy: no Publish until they are resolved
     detail:[128]u8,     // last opened and a short location for namesakes
     bytes:i64,          // project content bytes (excluding .mirai and .git)
@@ -94,7 +95,7 @@ Projects_Size_Task :: struct {
 // What the screen shows beside its sidebar.
 Projects_View :: enum u8 {
     Recent,      // the projects opened on this machine
-    All,         // every project discovered on this machine, then the org repositories not pulled
+    All,         // every project discovered on this machine, then the team repositories not pulled
     Team,        // the Team view in place of the list (kai_launcher.odin)
     Friends,
     Settings,
@@ -109,7 +110,7 @@ ACCOUNT_VIEWS :: bit_set[Projects_View]{.Account,.Friends}
 Projects_Removal :: struct {
     folder:[project.RECENT_PATH]u8,
     kai:bool,         // it is a Kai workspace, snapshotted before the question
-    unpublished:bool, // no org has all it holds
+    unpublished:bool, // no team has all it holds
 }
 
 @(storage)
@@ -203,7 +204,7 @@ projects_list :: proc(p:^Projects) -> Projects_View {
 }
 
 // Shows view: the rows are read again when the list changes, and Team opens
-// on its org cards.
+// on its team cards.
 projects_view_set :: proc(s:^Session,view:Projects_View) {
     p:=s.projects
     if p==nil || p.view==view {return}
@@ -368,16 +369,17 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
     }
     base.text_set(row.name[:],name)
     if !row.missing {
-        team:^remote.Team
-        if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {team=&s.kai.team.team}
-        state:=ka.project_sync_state(&s.store,team,folder)
+        machine:^remote.Machine
+        if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {machine=&s.kai.team.machine}
+        state:=ka.project_sync_state(&s.store,machine,folder)
         row.link=state.link
-        if team!=nil && row.link.org!={} {
-            for &org in s.kai.team.view.orgs {
-                if org.id==row.link.org {base.text_set(row.team_name[:],org.name);break}
+        if machine!=nil && row.link.team!={} {
+            for &team in s.kai.team.view.teams {
+                if team.id==row.link.team {base.text_set(row.team_name[:],team.name);break}
             }
         }
         base.text_set(row.kai[:],state.kai)
+        base.text_set(row.branch[:],state.branch)
         row.sync,row.can_publish,row.main_here,row.conflicts=state.sync,state.can_publish,state.main_here,state.conflicts
         if bytes,sized:=state.size.?;sized {
             row.bytes,row.has_size=bytes,true
@@ -475,7 +477,7 @@ projects_folder_bytes :: proc(root:string,stop:^bool=nil) -> (total:i64) {
                 if stop!=nil && sync.atomic_load(stop) {break}
                 seen+=1
                 if seen>=FILES_CAP {break}
-                if e.name==".mirai" || e.name==".git" || e.name=="bin" || e.name=="node_modules" {continue}
+                if e.name==".mirai" || e.name==vcs.STATE_FOLDER || e.name==".git" || e.name=="bin" || e.name=="node_modules" {continue}
                 if e.type==.Directory {
                     if depth<STACK_CAP {
                         base.text_set(stack[depth][:],e.fullpath)
@@ -867,6 +869,11 @@ projects_make :: proc(s:^Session) -> (folder,message:string) {
         return "","Version control is unavailable. Turn it off to create a local project."
     }
     folder=project.path(location,name,allocator=context.temp_allocator)
+    if p.kai {
+        if above:=ka.workspace_over(project.path_absolute(folder,context.temp_allocator));above!="" {
+            return "",fmt.tprintf("That location is inside the Kai workspace at %s. Choose another location.",above)
+        }
+    }
     template:=build.template_folder(s.engine_root,base.text_get(p.templates[p.template][:]),context.temp_allocator)
     selected:^[project.MAX_PLUGINS]project.Name
     opened:project.Project
@@ -887,7 +894,7 @@ projects_make :: proc(s:^Session) -> (folder,message:string) {
     case .Manifest_Failed:  return "","Couldn't save project settings. Check the name and location."
     }
     if p.kai {
-        // Its files are the first change of a Kai workspace of its own.
+        // Its files are the first commit of a Kai workspace of its own.
         k:=new(ka.Project,context.temp_allocator)
         if k==nil {return "","No memory for the Kai workspace of the project"}
         if e:=ka.project_create(k,project.path_absolute(folder,context.temp_allocator),&s.store);e!=.None {
@@ -1216,7 +1223,7 @@ projects_content :: proc(s:^Session,popup:bool) {
         .Account="Account",.New_Project="New project"}
     detail:=false
     if p.view==.Team && s.kai!=nil && s.kai.team!=nil {
-        _,detail=s.kai.team.screen.(Kai_Team_Org)
+        _,detail=s.kai.team.screen.(Kai_Team_Entry)
     }
     if detail {
         projects_team_build(s,projects_content_width(s,popup))
@@ -1232,7 +1239,7 @@ projects_content :: proc(s:^Session,popup:bool) {
                 projects_new_start(s)
                 return
             }
-        } else if p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.orgs)>0 {
+        } else if p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.teams)>0 {
             kai_team_launcher_actions(s)
         } else if p.view==.Explore {
             result:=launcher_search(ctx,ui.id(ctx,"explore_search"),p.search[:],
@@ -1257,7 +1264,7 @@ projects_content :: proc(s:^Session,popup:bool) {
     if p.view==.Settings {projects_settings(s);return}
     if p.view in ACCOUNT_VIEWS {account_page(s);return}
     if p.view==.All {kai_team_open(s)}
-    teams:=p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.orgs)>0
+    teams:=p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.teams)>0
     if list || teams {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(list?38:32),gap=8,
            padding={0,0,0,list?2:0},align_y=.Center}) {
@@ -1332,7 +1339,7 @@ projects_content :: proc(s:^Session,popup:bool) {
             if clicked {open=true}
             shown|=p.selected==i+1
         }
-        if p.view==.All {any_result|=projects_org_rows(s,needle)}
+        if p.view==.All {any_result|=projects_team_rows(s,needle)}
         ui.box_end(ctx,{})
         if !shown {p.selected=0}
         if removed>=0 {
@@ -1546,7 +1553,7 @@ projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:
             action="Publish"
             arrow,tone=ui.icon_user(u8(User_Icon.Up)),ui.tone(ctx,"focus")
         } else {
-            action,tone="Only team members with write access can publish",ui.tone(ctx,"focus")
+            action,tone=base.text_get(row.kai[:])==base.text_get(row.branch[:])?"Only team members with write access can publish":"On no branch: open the project and make one to publish it",ui.tone(ctx,"focus")
         }
     }
     team:=base.text_get(row.team_name[:])

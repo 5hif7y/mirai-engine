@@ -19,11 +19,11 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
   [cache expiry](references/store.md#caches), and
   [chunking & nodes](references/store.md#chunking-nodes-and-hostile-input).
 - Code: one file per topic in `store/`; OS locks and mmap in `store/system_*.odin`. The sweep of
-  assets is `asset/collect.odin`.
+  a machine's store, with its caches, is `store/machine.odin`.
 - Users of the store: [asset containers](../mirai-assets/references/formats.md#compression),
   [Kai sync](../mirai-kai/references/sync.md#push),
   [live collaboration](../mirai-editor/references/collaboration.md#what-travels) and
-  [Kai](../mirai-kai/SKILL.md) (version control, org server).
+  [Kai](../mirai-kai/SKILL.md) (version control, team server).
 
 ## Workflow
 
@@ -33,21 +33,30 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
    worker jobs.
 3. Readers open objects by root address and read by group and offset; use `read_index` for bulk
    lookups and an `Object_Scratch` for sequential opens.
-4. Long-running owners run `sweep` with their live roots and a budgeted `scrub`. Holders of
+4. Long-running owners run `sweep` with their live roots and a budgeted `scrub`; the machine's store
+   goes through `machine_sweep`, and programs that open or close it call
+   `cook/kai.cache_upkeep`, which expires caches only when that is due (`cache_maintain`; sooner
+   with the disk low, never with `MIRAI_CACHE_SWEEP=0`). Holders of
    unreferenced addresses past `GRACE` keep them alive with leases.
 
 ## Invariants
 
-- **Layout.** `LAYOUT` fixes the pack, frame, generation, node and FastCDC formats; a root of
-  another layout is refused. If the default `Mirai/store` has another layout, `default_root`
-  selects `Mirai/store/v<layout>` and leaves the original in place; `machine_root` keeps the
-  machine files that are not packs at the shared root. An explicit `--store` path is used as is.
-  A project's `.mirai/store` cache rotates to a sibling `store.incompatible-*` and starts fresh.
+- **Layout.** `LAYOUT` fixes the pack, frame, generation, node and FastCDC formats. From Kai v1.0
+  (layout 6) a newer store reads every older layout
+  ([contract](../../../docs/KAI_FORMAT.md#the-contract)); any other is refused. If the default
+  `Mirai/store` has another layout, `default_root` selects `Mirai/store/v<layout>` and leaves the
+  original in place; `machine_root` keeps the machine files that are not packs at the shared root.
+  An explicit `--store` path is used as is. A project's `.mirai/store` cache rotates to a sibling
+  `store.incompatible-*` and starts fresh.
 - **Durability.** A commit is durable on success and flushes once; torn tails are ignored.
 - **Borrowing.** `read_index` ends before the store closes; an `Object_Scratch` is lent from
   `object_open` until `object_close`.
 - **Liveness.** `store` never invents liveness: only refs, OS-locked leases, caller roots and
   `GRACE` keep chunks alive. Ref namespaces and names are lowercase ASCII (`a-z0-9._-`).
+- **Reserve.** `Sweep_Options.reserve` keeps a file `reserve` that only takes room (`RESERVE`,
+  64 MiB, for a machine), which a sweep gives up to compact a full volume.
+- **What a sweep did.** `Sweep_Result` counts the bytes that live and those freed, the packs
+  compacted and the time, and says why anything stayed (`incomplete_reason`, `skipped`, `busy`).
 - **Safety.** Hostile, truncated or corrupt data returns `Error` without crashing; a full volume
   reports `No_Space`.
 

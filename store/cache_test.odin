@@ -76,3 +76,66 @@ a_cache_read_sets_a_stale_ref_again :: proc(t:^testing.T) {
     _,missing:=cache_get(&s,"cache-x","none",now)
     testing.expect_value(t,missing,Error.Missing)
 }
+
+// What the opener of a cache calls does nothing while the volume has room and
+// nothing expired; else it forgets the refs of caches its policy says, those
+// alone, and sweeps, but a root that holds more than caches only with what
+// their owner says lives. Swept lately, it waits.
+@(test)
+maintaining_a_cache_forgets_what_expired_and_no_other_ref :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-cache-maintain");if folder=="" {return}
+    now:=time.now()
+    DAY :: 24*time.Hour
+    Roots :: struct {asked:int,live:Hash}
+    roots_of :: proc(user:rawptr,s:^Store,live:^[dynamic]Hash) -> Error {
+        r:=(^Roots)(user)
+        r.asked+=1
+        append(live,r.live)
+        return .None
+    }
+    Case :: struct {name:string,room:i64,expired,others,roots:bool,low:bool,forgotten:int,swept:bool}
+    cases:=[?]Case{
+        {"nothing to do",8<<30,false,true,true,false,0,false},
+        {"expired",8<<30,true,true,true,false,1,true},
+        {"low",100<<20,false,true,true,true,0,true},
+        {"low and expired",100<<20,true,true,true,true,1,true},
+        {"others without roots",100<<20,true,true,false,true,1,false},
+        {"caches alone",100<<20,true,false,false,true,1,true},
+    }
+    for c,i in cases {
+        root:=fmt.tprintf("%s/%d",folder,i)
+        s,ok:=test_store(t,root);if !ok {return}
+        defer close(&s)
+        old:=time.time_add(now,-20*DAY)
+        // Named by no ref, as what a record of Kai links to.
+        linked,_:=test_put(&s,test_bytes(40<<10,1),old)
+        stale,_:=test_put(&s,test_bytes(40<<10,2),old)
+        fresh,_:=test_put(&s,test_bytes(40<<10,3),old)
+        testing.expect_value(t,ref_set(&s,"cache-a","stale",stale,old if c.expired else now),Error.None)
+        testing.expect_value(t,ref_set(&s,"cache-a","fresh",fresh,now),Error.None)
+        if c.others {testing.expect_value(t,ref_set(&s,"kai-ops","head",fresh,time.time_add(now,-90*DAY)),Error.None)}
+        hooks:=Hooks{limited=true,space=c.room}
+        s.state.hooks=&hooks
+        defer s.state.hooks=nil
+        roots:=Roots{live=linked}
+        options:=Cache_Maintain{policy={ttl=CACHE_TTL},now=now,user=&roots,roots=roots_of if c.roots else nil}
+        got,error:=cache_maintain(&s,options)
+        testing.expectf(t,error==.None && got.low==c.low && got.forgotten==c.forgotten && got.swept==c.swept,"%s: %v %v",c.name,error,got)
+        testing.expectf(t,(roots.asked==1)==(c.swept && c.roots),"%s: the roots are asked for a sweep alone",c.name)
+        _,gone:=ref_get(&s,"cache-a","stale")
+        testing.expectf(t,(gone==.Missing)==c.expired,"%s: %v",c.name,gone)
+        _,stays:=ref_get(&s,"cache-a","fresh")
+        testing.expect_value(t,stays,Error.None)
+        if c.others {
+            _,kai:=ref_get(&s,"kai-ops","head")
+            testing.expectf(t,kai==.None && chunk_has(&s,linked),"%s: a ref of no cache and what it links to stay",c.name)
+        }
+        if !c.swept {continue}
+        testing.expect_value(t,ref_set(&s,"cache-a","later",fresh,time.time_add(now,-30*DAY)),Error.None)
+        got,error=cache_maintain(&s,options)
+        testing.expectf(t,error==.None && !got.swept && got.forgotten==0,"%s: swept just now, it waits: %v",c.name,got)
+        options.now=time.time_add(now,CACHE_MAINTAIN_LOW_EVERY+time.Minute)
+        got,error=cache_maintain(&s,options)
+        testing.expectf(t,error==.None && got.swept==c.low,"%s: sooner on a volume that is low: %v",c.name,got)
+    }
+}

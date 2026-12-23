@@ -205,7 +205,7 @@ launcher_cover :: proc(ctx:^ui.Context,width,height:f32,image:ui.Quad,fallback:u
 }
 
 @(private)
-launcher_org_icon :: proc(ctx:^ui.Context) {
+launcher_team_icon :: proc(ctx:^ui.Context) {
     if ui.box(ctx,{width=ui.fixed(42),height=ui.fixed(42),align_x=.Center,align_y=.Center,
        stroke=LAUNCHER_RING,stroke_width=1,radius=9}) {
         ui.icon(ctx,ui.icon_user(u8(User_Icon.Teams)),LAUNCHER_AVATAR,22)

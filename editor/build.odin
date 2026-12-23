@@ -111,7 +111,7 @@ Build_Run :: struct {
     open_error:string,         // why project.open failed, if !opened
     shaders:^build.Shaders_Job,
     sparse:bool,
-    org_cache:cache.Org_Cache_Open, // what gives a game's cook what the machines of the project's org built (cook/kai.org_cache_open); nil: none
+    team_cache:cache.Team_Cache_Open, // what gives a game's cook what the machines of the project's team built (cook/kai.team_cache_open); nil: none
     job:^build.Job,
     stage:Build_Stage,         // atomic
     done,cancel:bool,          // atomic
@@ -120,7 +120,7 @@ Build_Run :: struct {
 // Starts a build, check or test run on its own thread and returns at once;
 // nil when the thread could not be started.
 @(private)
-// kai: the project is a Kai workspace, whose org's cache a game's cook asks.
+// kai: the project is a Kai workspace, whose team's cache a game's cook asks.
 build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_package:string,names:[]string,action:build.Action,target:build.Target,seconds:f64,kai:=false,sparse:=false) -> ^Build_Run {
     a:=runtime.heap_allocator()
     r:=new(Build_Run,a)
@@ -130,7 +130,7 @@ build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_pac
     r.names=make([]string,len(names),a)
     for name,i in names {r.names[i]=strings.clone(name,a)}
     r.action,r.target,r.seconds,r.started=action,target,seconds,time.tick_now()
-    if kai {r.org_cache=ka.org_cache_open}
+    if kai {r.team_cache=ka.team_cache_open}
     r.sparse=sparse
     r.thread=thread.create_and_start_with_poly_data(r,build_run)
     if r.thread==nil {
@@ -230,7 +230,7 @@ build_run :: proc(r:^Build_Run) {
     // The shaders of the project read neither its library nor those of its
     // plugins: they generate while those compile.
     shaders_wanted:=r.action==.Build && r.target==.Editor
-    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,org_cache=r.org_cache,asset_skip=r.sparse})
+    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,team_cache=r.team_cache,asset_skip=r.sparse})
     if shaders_wanted && r.job.result.status!=.Failed {r.shaders=build.shaders_start(&p)}
     shaders_stop :: proc(r:^Build_Run) {
         if r.shaders==nil {return}

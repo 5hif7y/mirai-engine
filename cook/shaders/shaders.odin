@@ -22,6 +22,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import results "mirai:cook/cache"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import "mirai:project"
@@ -163,6 +164,9 @@ Options :: struct {
     every:   abi.Program_Uses,  // uses of every Surface program: the tests of a package draw theirs every way
     deferred:abi.Deferred_Stages, // of a generation of a project: the kinds of stages it leaves without code (abi.Deferred_Stage) unless the shared cache or the previous output has the code of the same sources
     store_root:string, // the store that keeps the stages compiled (STAGES_CACHE); "": the machine's (store.default_root)
+    cache_source:results.Source, // what gives the stages the store lacks and is told of those compiled, open while the generation runs; none: team_cache
+    team_cache:results.Team_Cache_Open, // opens that source for the project once a stage has to be looked for (cook/kai.team_cache_open); nil: none
+    team:    string, // the project whose team it is; "": project
     unlayered:bool,  // no material of the project draws layers (build.program_uses): the variant LAYERS_VARIANT of a stage per Surface program is compiled for none, unless a Surface program writes layers itself. A draw that needs it is reported (render.program_missing) and an editor generates again
 }
 
@@ -211,6 +215,7 @@ Result :: struct {
     compiling:f64,       // seconds the stages compiled took, added up
     cpu:     f64,        // seconds of processor time of every compiler and tool the generation ran
     stages_cpu:f64,      // of that, of Slang compiling the stages
+    team_taken,team_given:int, // stages the cache of the team gave and was given (Options.team_cache)
     at_once: int,        // the most compilations that ran at once
     largest:[SLOWEST]Stage_Size, // the stages compiled that ask most of a driver (spirv_size), largest first; name "" past the last
     over_budget:int,     // of the stages compiled, those past a budget (stage_size_over)
@@ -237,6 +242,7 @@ Generation :: struct {
     shared:       string, // the cache every checkout of the repository shares (CACHE_NAME)
     store:        store.Store, // of Options.store_root, which keeps the stages compiled (STAGES_CACHE); unopened: none
     uses:         Stage_Uses, // what it took of store
+    source:       results.Source, // of Options.cache_source or team_cache; its fetch goes once stages_fetch asked for every stage
     backends:     Backends,
     sources:      Sources,
     tools:        [Tool]string,
@@ -299,6 +305,7 @@ Job :: struct {
     has_engine:bool,
     result:   Shader,
     reused:   bool,
+    digest:   string, // of what it is compiled from (job_digest)
     seconds:  f64, // what compiling it took, without waiting for memory
     turn:     int, // its place in order, from 1: of the compilations that wait for memory, the earliest goes first
     waited:   time.Duration, // what it waited for memory
@@ -614,6 +621,17 @@ job_fail :: proc(job:^Job,allocator:runtime.Allocator,format:string,args:..any) 
     job.error=fmt.aprintf(format,..args,allocator=allocator)
 }
 
+// The digest of what a stage is compiled from: its sources, its defines and the
+// configuration of the generation.
+@(private)
+job_digest :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) -> string {
+    configuration:=make([dynamic]u8,context.temp_allocator)
+    append(&configuration,..g.configuration)
+    if job.specialize {append(&configuration,..transmute([]u8)strings.join(SLANG_SPECIALIZE," ",context.temp_allocator))}
+    append(&configuration,..transmute([]u8)strings.join(job.defines,"\n",context.temp_allocator))
+    return fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources)
+}
+
 // Compiles one stage for the backends of the generation, or takes it from the
 // shared cache when it was compiled from the same sources with the same tools
 // in any checkout. The previous output gives back what the cache lost.
@@ -623,17 +641,13 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     _,stage,_:=stage_of(path_name(job.source))
     name:=job.name
     if job.error!="" {return}
-    configuration:=make([dynamic]u8,context.temp_allocator)
-    append(&configuration,..g.configuration)
-    if job.specialize {append(&configuration,..transmute([]u8)strings.join(SLANG_SPECIALIZE," ",context.temp_allocator))}
-    append(&configuration,..transmute([]u8)strings.join(job.defines,"\n",context.temp_allocator))
-    digest:=fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources)
+    digest:=job.digest
     backends:=job.backends
     vulkan,metal:=.Vulkan in backends,.Metal in backends
     spv_name:=strings.concatenate({name,".spv"},allocator) if vulkan else ""
     msl_name:=strings.concatenate({name,".metal"},allocator) if metal else ""
     names:=[Backend]string{.Vulkan=spv_name,.Metal=msl_name}
-    if stored,files,found:=cache_stage_read(&g.store,digest,backends,allocator,&g.uses);found && artifacts_stage(files,names,job.staging,backends) {
+    if stored,files,found:=cache_stage_read(&g.store,digest,backends,allocator,&g.uses,g.source);found && artifacts_stage(files,names,job.staging,backends) {
         stored.id,stored.name,stored.spv,stored.msl=identifier(name,allocator),name,spv_name,msl_name
         job.result=shader_trim(stored,backends)
         job.reused=true
@@ -641,13 +655,14 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         job.result.constants=job.constants
         return
     }
-    if job.has_prior {
+    // While the team's stages are checked here, one an earlier generation took from it proves nothing.
+    if job.has_prior && g.source.verify==nil {
         if files,found:=artifacts_read(job.prior,digest,job.out,backends);found && artifacts_stage(files,names,job.staging,backends) {
             job.result=shader_trim(job.prior,backends)
             job.reused=true
             job.result.staged=true
             job.result.constants=job.constants
-            cache_stage_write(&g.store,job.result,files,backends)
+            cache_stage_write(&g.store,job.result,files,backends,source=g.source)
             return
         }
     }
@@ -668,7 +683,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     flight,waited:=stage_flight(g,digest,backends)
     defer stage_flight_end(&flight)
     if waited {
-        if stored,files,found:=cache_stage_read(&g.store,digest,backends,allocator,&g.uses);found && artifacts_stage(files,names,job.staging,backends) {
+        if stored,files,found:=cache_stage_read(&g.store,digest,backends,allocator,&g.uses,g.source);found && artifacts_stage(files,names,job.staging,backends) {
             stored.id,stored.name,stored.spv,stored.msl=identifier(name,allocator),name,spv_name,msl_name
             job.result=shader_trim(stored,backends)
             job.reused=true
@@ -768,7 +783,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     group:[3]int
     spirv:[]u8
     if metal {
-        if stored,files,found:=cache_stage_read(&g.store,digest,{.Vulkan},allocator,&g.uses);found {
+        if stored,files,found:=cache_stage_read(&g.store,digest,{.Vulkan},allocator,&g.uses,g.source);found {
             if write_file(module,files[.Vulkan]) {
                 spirv,resources,group=files[.Vulkan],stored.bindings,stored.group
             }
@@ -820,7 +835,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         bindings=resources,constants=job.constants,group=group,fingerprint=digest,staged=true,
         spv_hash=sha_of(spirv,allocator) if vulkan else "",msl_hash=sha_of(metal_bytes,allocator) if metal else "",
     }
-    cache_stage_write(&g.store,job.result,{.Vulkan=spirv,.Metal=metal_bytes},backends)
+    cache_stage_write(&g.store,job.result,{.Vulkan=spirv,.Metal=metal_bytes},backends,source=g.source)
 }
 
 // How often a compilation that waits for another of its digest looks again.
@@ -833,7 +848,7 @@ FLIGHT_POLL :: 25*time.Millisecond
 // wait: the compilation goes on alone.
 @(private)
 stage_flight :: proc(g:^Generation,digest:string,backends:Backends) -> (flight:workspace.Lock,waited:bool) {
-    path:=path_join(g.shared,CACHE_FLIGHTS,strings.concatenate({stage_ref(digest,backends),".lock"},context.temp_allocator),allocator=context.temp_allocator)
+    path:=path_join(g.shared,CACHE_FLIGHTS,strings.concatenate({digest,REFLECTED if reflected_only(backends) else "",".lock"},context.temp_allocator),allocator=context.temp_allocator)
     for !runner_cancelled(g.runner) {
         lock,taken,_,failed:=workspace.lock_take(path,fmt.tprintf("pid %d",os.get_pid()))
         if taken || failed {return lock,waited}
@@ -1196,6 +1211,16 @@ Stages_Work :: struct {
     arenas:    []virtual.Arena, // by worker
 }
 
+// Names what the stages of the range are compiled from, before any of them runs.
+@(private)
+digests_run :: proc(work:^Stages_Work,first,last:int,worker:int) {
+    g:=work.generation
+    for at in first..<last {
+        job:=&g.jobs[g.order[at]]
+        if job.error=="" && !runner_cancelled(g.runner) {job.digest=job_digest(g,job,virtual.arena_allocator(&work.arenas[worker]))}
+    }
+}
+
 // Compiles the stages of the range unless the generation is cancelled. A
 // stage that fails does not stop the others: what compiles is in the cache
 // for the next generation.
@@ -1433,8 +1458,10 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     // Before its own turn: one into another folder of the engine has the same.
     if g.engine_build!="" && !project.engine_installed(g.root) {
         engine:=generate_staged({root=options.root,odin=true,workers=options.workers,
-            tools=options.tools,backends=g.backends+{HOST_BACKEND},store_root=options.store_root},scratch)
+            tools=options.tools,backends=g.backends+{HOST_BACKEND},store_root=options.store_root,
+            cache_source=options.cache_source,team_cache=options.team_cache,team=options.team if options.team!="" else g.project},scratch)
         if engine.error!="" {fail(&result,allocator,"the shaders of the engine: %s",engine.error);return}
+        result.team_taken,result.team_given=engine.team_taken,engine.team_given
     }
     g.progress=options.progress
     g.runner=&g.progress.runner if g.progress!=nil else &g.own_runner
@@ -1624,7 +1651,20 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
             if virtual.arena_init_growing(&arena)!=nil {fail(&result,allocator,"could not reserve the memory the stages are compiled in");return}
         }
         work:=Stages_Work{g,stage_arenas}
+        job_system.parallel_for(&js,job_system.OWNER,len(g.order),1,digests_run,&work)
+        g.source=options.cache_source
+        close:results.Team_Cache_Close
+        if root:=options.team if options.team!="" else g.project;g.source.fetch==nil && options.team_cache!=nil && root!="" && g.store.state!=nil {
+            g.source,close=options.team_cache(&g.store,root)
+        }
+        opened:=g.source
+        stages_fetch(g)
         job_system.parallel_for(&js,job_system.OWNER,len(g.order),1,stages_run,&work)
+        if close!=nil {
+            taken,given:=close(opened)
+            result.team_taken+=taken
+            result.team_given+=given
+        }
     }
     result.warnings=strings.clone(strings.to_string(g.warnings),allocator)
     {

@@ -16,6 +16,7 @@ import "mirai:editor/api"
 import "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -28,7 +29,7 @@ RELEASE_NET_VERSION :: wire.TRANSPORT_VERSION
 
 Release_Options :: struct {
     server,visibility,shipped,release,install_root:string,
-    additional:[kai.Release_Target]string,
+    additional:[online.Release_Target]string,
     play_service,target:string,
     no_launch,drop_targets,allow_duplicate_name:bool,
 }
@@ -87,7 +88,7 @@ release_parse :: proc(args:[]string) -> (verb,owner,machine:string,p:Release_Opt
             dest:=&p.shipped
             path:=value
             if name,sep,dir:=strings.partition(value,"=");sep!="" {
-                targets:=kai.RELEASE_TARGETS
+                targets:=online.RELEASE_TARGETS
                 dest=nil
                 for target_name,target in targets {
                     if name!=target_name {continue}
@@ -228,8 +229,8 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
        (workspace.TARGET==.Unsupported || workspace.TARGET==.Linux_Arm64) {
         return {},"No release platform for this machine"
     }
-    game:kai.Game_Id
-    id:kai.Release_Id
+    game:online.Game_Id
+    id:online.Release_Id
     if p.release!="" || verb=="rollback" {
         if !kai.hex_parse(p.release,id[:]) || id=={} {return {},"Expected a 32-hex release ID"}
     }
@@ -258,18 +259,18 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
         if e:=remote.session_open(l,state.server,identity);e!=.None {return {},kai.error_text(e)}
         defer remote.session_close(l)
         if verb=="list" {
-            head,ids,e:=remote.release_list(l,game)
+            head,ids,e:=online.release_list(l,game)
             if e!=.None {return {},kai.error_text(e)}
             r.game_id,r.release_id,r.server=game_id,release_hex(head[:]),state.server
             r.releases=make([]string,len(ids),a)
             for &x,i in ids {r.releases[i]=release_hex(x[:])}
             return r,""
         }
-        m,ge:=remote.release_get(l,game,id)
+        m,ge:=online.release_get(l,game,id)
         if ge!=.None {return {},kai.error_text(ge)}
         if verb=="play" {return release_install(l,&m,p)}
         if verb!="rollback" {return {},"Unknown release action"}
-        if e:=remote.release_rollback(l,game,id);e!=.None {return {},kai.error_text(e)}
+        if e:=online.release_rollback(l,game,id);e!=.None {return {},kai.error_text(e)}
         state.last_release_id=release_hex(id[:])
         state.last_inputs_digest,state.sources,state.play="",{},""
         state.published={}
@@ -306,14 +307,14 @@ release_check_kai :: proc(s:^store.Store,owner:string,verified:^kai.Stat_Index=n
     ka.checkouts_read(&checkouts,owner)
     path,e:=kai.workspace_pending(s,owner,checkouts.folders[:],verified,index_out)
     if e!=.None {return fmt.tprintf("Cannot verify the Kai workspace. Check Kai status: %s",kai.error_text(e))}
-    if path=="@" {return "Commit or discard the current Kai change before publishing."}
+    if path=="@" {return "Commit or discard your changes in Kai before publishing."}
     if path!="" {return fmt.tprintf("Commit or discard pending changes in Kai before publishing (%s).",path)}
     return ""
 }
 
-release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity:kai.Identity,
+release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,identity:kai.Identity,
                              p:Release_Options,state:^Release_State,
-                             native:kai.Release_Target,s:^store.Store=nil) -> string {
+                             native:online.Release_Target,s:^store.Store=nil) -> string {
     a:=context.temp_allocator
     if os.make_directory_all(scratch)!=nil && !os.is_dir(scratch) {return "Cannot create .mirai"}
     stage,e:=os.make_directory_temp(scratch,"release-*",a)
@@ -352,7 +353,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         }
         for target in targets {folders[target]=game_folder(shipped,targets,target)}
     }
-    m:=kai.Release_Manifest{game_id=game,created_at=i64le(time.to_unix_nanoseconds(time.now())/1e9),
+    m:=online.Release_Manifest{game_id=game,created_at=i64le(time.to_unix_nanoseconds(time.now())/1e9),
         visibility=state.visibility=="public"?.Public:.Private,net_version=RELEASE_NET_VERSION}
     crypto.rand_bytes(m.release_id[:])
     base.text_set(m.engine_version[:],project.ENGINE_VERSION)
@@ -361,7 +362,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     service,key,valid:=build.release_play_endpoint(state.server,p.play_service)
     if !valid {return "Invalid Play endpoint"}
     state.play=fmt.tprintf("%s\n\n%s#%s\n",state.game_id,service,release_hex(key[:]))
-    archives:[kai.Release_Target]string
+    archives:[online.Release_Target]string
     for folder,target in folders {
         if folder=="" {continue}
         i:=int(m.artifact_count)
@@ -374,7 +375,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         if why:=build.game_archive_check(archives[target],info.tree,info.entry_path,
             state.game_id,inputs,target,public,&optimized);why!="" {return fmt.tprintf("%v: %s",target,why)}
         item:=&m.artifacts[i]
-        if info.archive_bytes>kai.RELEASE_BYTES_MAX || len(info.entry_path)>=len(item.entry) {
+        if info.archive_bytes>online.RELEASE_BYTES_MAX || len(info.entry_path)>=len(item.entry) {
             return "Game archive or entry path exceeds the release limit"
         }
         item.target=target
@@ -399,30 +400,32 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     l:remote.Session
     if err:=remote.session_open(&l,state.server,identity);err!=.None {return kai.error_text(err)}
     defer remote.session_close(&l)
-    account,err:=remote.account_me(&l)
+    account,err:=online.account_me(&l)
     if err==.None {
         m.publisher=account.user
     } else if err!=.Unauthorized {
         return fmt.tprintf("Cannot identify publisher: %s %s",kai.error_text(err),l.why)
     }
-    if m.publisher=={} {m.publisher=kai.release_principal(l.identity.key)}
+    if m.publisher=={} {m.publisher=online.release_principal(l.identity.key)}
     if why:=release_publish_prepare(&l,state.server,&m,p,&archives);why!="" {return why}
     state.published={}
     for &item in m.artifacts[:m.artifact_count] {
         state.published[item.target]=true
     }
-    if e:=kai.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
+    if e:=online.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
     state.last_inputs_digest=inputs
     stamp:=project.path(scratch,fmt.tprintf("release-%s.json",state.last_release_id),allocator=a)
     if !release_save(stamp,state^) {return "Cannot save release inputs in .mirai"}
-    if err:=release_upload_archives(&l,&m,archives);err!=.None {
+    paths:[len(m.artifacts)]string
+    for &item,i in m.artifacts[:m.artifact_count] {paths[i]=archives[item.target]}
+    if err:=online.release_publish_file(&l,&m,paths[:m.artifact_count]);err!=.None {
         os.remove(stamp)
         return fmt.tprintf("Publish failed: %s %s",kai.error_text(err),l.why)
     }
     return ""
 }
 
-release_duplicate :: proc(m:^kai.Release_Manifest,server:string) -> (kai.Game_Id,string) {
+release_duplicate :: proc(m:^online.Release_Manifest,server:string) -> (online.Game_Id,string) {
     service,_:=os.lookup_env("MIRAI_CATALOG_SERVICE",context.temp_allocator)
     url:=build.release_catalog_url(server,service)
     if url=="" {return {},"Check the server and MIRAI_CATALOG_SERVICE."}
@@ -438,7 +441,7 @@ release_duplicate :: proc(m:^kai.Release_Manifest,server:string) -> (kai.Game_Id
         catalog,why:=build.release_catalog_read(data,server,after)
         if why!="" {return {},why}
         for game in catalog.games {
-            id:kai.Game_Id
+            id:online.Game_Id
             publisher:kai.Principal_Id
             if !kai.hex_parse(game.game_id,id[:]) || id=={} ||
                !kai.hex_parse(game.publisher,publisher[:]) || publisher=={} ||
@@ -461,10 +464,10 @@ release_duplicate :: proc(m:^kai.Release_Manifest,server:string) -> (kai.Game_Id
     }
 }
 
-release_publish_prepare :: proc(l:^remote.Session,server:string,m:^kai.Release_Manifest,
-    p:Release_Options,archives:^[kai.Release_Target]string) -> string {
+release_publish_prepare :: proc(l:^remote.Session,server:string,m:^online.Release_Manifest,
+    p:Release_Options,archives:^[online.Release_Target]string) -> string {
     // A complete replacement can advance a channel whose previous manifest is obsolete.
-    head,e:=remote.release_get(l,m.game_id)
+    head,e:=online.release_get(l,m.game_id)
     if e==.Version {
         if p.drop_targets || int(m.artifact_count)==len(m.artifacts) {return ""}
         return "The previous release uses an older manifest. Rebuild with --target all or explicitly --drop-targets."
@@ -501,35 +504,7 @@ release_publish_prepare :: proc(l:^remote.Session,server:string,m:^kai.Release_M
     return ""
 }
 
-release_upload_archives :: proc(l:^remote.Session,m:^kai.Release_Manifest,
-                                paths:[kai.Release_Target]string) -> kai.Error {
-    for &item in m.artifacts[:m.artifact_count] {
-        if path:=paths[item.target];path!="" {release_upload_archive(l,&item,path) or_return}
-    }
-    return remote.release_commit(l,m)
-}
-
-release_upload_archive :: proc(l:^remote.Session,item:^kai.Release_Artifact,path:string) -> kai.Error {
-    size:=i64(item.size)
-    offset,sealed:=remote.release_upload_begin(l,item.digest,size) or_return
-    if !sealed {
-        file,e:=os.open(path)
-        if e!=nil {return .Io}
-        defer os.close(file)
-        buffer:[kai.RELEASE_CHUNK]u8
-        for offset<size {
-            chunk:=buffer[:min(size-offset,i64(len(buffer)))]
-            n,err:=os.read_at(file,chunk,offset)
-            if err!=nil || n!=len(chunk) {return .Io}
-            remote.release_upload_chunk(l,offset,chunk) or_return
-            offset+=i64(n)
-        }
-        remote.release_upload_finish(l) or_return
-    }
-    return .None
-}
-
-release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,p:Release_Options) -> (
+release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,p:Release_Options) -> (
     r:Release_Result,why:string,
 ) {
     game,err:=build.release_install(l,m,p.install_root,current=p.release=="",launch=!p.no_launch)

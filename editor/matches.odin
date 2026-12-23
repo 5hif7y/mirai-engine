@@ -8,6 +8,7 @@ import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
+import "mirai:online"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:ui"
@@ -55,13 +56,13 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     p:=&q.params
     preview,why:=match_resolve(p.server,p.invite_token)
     if why!="" {return why}
-    game,release:=vcs.Game_Id(preview.game_id),vcs.Release_Id(preview.release_id)
+    game,release:=online.Game_Id(preview.game_id),online.Release_Id(preview.release_id)
     if p.game_id!="" && (p.game_id!=ka.hex(game[:]) || p.release_id!=ka.hex(release[:]) ||
                          p.match_id!=ka.hex(preview.match_id[:])) {
         return "Invitation does not match this game or version."
     }
     p.game_id,p.release_id,p.match_id=ka.hex(game[:]),ka.hex(release[:]),ka.hex(preview.match_id[:])
-    m,e:=remote.release_get(l,game,release)
+    m,e:=online.release_get(l,game,release)
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public {return "This build is private."}
     for &item in m.artifacts[:m.artifact_count] {

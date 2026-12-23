@@ -2000,8 +2000,16 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         float3 probe_pos = probe_cell_position(cascade, cell) + probe.offset.xyz;
         // A probe behind the plane of a surface sees the other side of what the
         // surface is part of: through a wall thinner than the spacing, its light
-        // leaks. 5 cm, in metres: the most a probe stays behind the plane it lights.
-        if (surface && dot(probe_pos - position, normal) < -0.05) continue;
+        // leaks. 5 cm at most, in metres: what a probe stays behind the plane it lights.
+        // It fades out before that, or a curved surface shows a line where it goes:
+        // whole a fifth of the spacing before the plane, where the relocation
+        // brings the probes of an open surface (ddgi_relocate.comp).
+        float ahead = 1.0;
+        if (surface) {
+            float height = dot(probe_pos - position, normal), low = -min(0.05, 0.05 * spacing);
+            if (height <= low) continue;
+            ahead = smoothstep(low, 0.2 * spacing, height);
+        }
         float2 tile = probe_atlas_tile(index);
         held++;
         float3 to_probe = normalize(probe_pos - position);
@@ -2024,7 +2032,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         weight = max(0.000001, weight);
         const float crush = 0.2;
         if (weight < crush) weight *= weight * weight / (crush * crush);
-        weight *= trilinear;
+        weight *= trilinear * ahead;
         float sees = saturate(1.0 - max(distance_to_probe - mean, 0.0) / (PROBE_SEEN_MARGIN * spacing));
         [ForceUnroll]
         for (int d = 0; d < PROBE_READS; d++) {
@@ -2043,6 +2051,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         }
         weight_sum += weight;
         seen_weight += weight * sees;
+        // Not by ahead: with fewer that see the point, the hidden ones would count again.
         seen_share += trilinear * sees;
     }
     // Where every probe sees the point hidden, their tiny weights still share

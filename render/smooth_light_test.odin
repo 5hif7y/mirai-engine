@@ -239,3 +239,42 @@ the_normals_of_a_wall_leave_the_shadow_on_it_as_it_is :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// Around something round and thin, probes go behind the plane of one point after
+// another: each fades out before, and leaves no line where it does.
+@(test)
+the_light_around_a_pole_has_no_line :: proc(t: ^testing.T) {
+	SIZE :: 256
+	settings := DEFAULT_SETTINGS
+	settings.taa, settings.detail_rays, settings.contact_occlusion = false, false, false
+	settings.probe_grid, settings.probe_cascades = 16, 2
+	f: Fixture
+	if !fixture_init(t, &f, SIZE, SIZE, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	pole, _, ok := tube(t, r, 96)
+	if !ok || !testing.expect(t, materials_set(r, {DEFAULT_MATERIAL}), r.error) {return}
+	lying := Instance_Desc{object_id = 1, mesh = pole, transform = 1, tint = {1, 1, 1}}
+	lying.transform[1, 1], lying.transform[2, 2] = 0.1, 0.1
+	// A bright bar above it and a dim one below.
+	above, below := lying, lying
+	above.object_id, above.transform[1, 3], above.emission = 2, 1.3, {4, 4, 4}
+	below.object_id, below.transform[1, 3], below.emission = 3, -1.3, {0.4, 0.4, 0.4}
+	worst: f32
+	for height in ([]f32{0, 0.15, 0.3, 0.45}) {
+		lying.transform[1, 3] = height
+		camera := Camera{position = {0.1, height, 0.25}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 28, near = 0.02, far = 50, exposure = UNIT_EXPOSURE}
+		if !testing.expect(t, scene_given(r, {lying, above, below}, nil, {}, {sky = {0.05, 0.05, 0.05}}), r.error) {return}
+		for _ in 0 ..< 60 {if !testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Indirect}}), r.error) {return}}
+		pixels := make([][4]f16, SIZE * SIZE, context.temp_allocator)
+		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(pixels))) {return}
+		low, high, step := max(f32), min(f32), f32(0)
+		for y in 40 ..< 215 {
+			v, next := f32(pixels[y * SIZE + SIZE / 2].x), f32(pixels[(y + 1) * SIZE + SIZE / 2].x)
+			low, high, step = min(low, v), max(high, v), max(step, abs(next - v))
+		}
+		worst = max(worst, step / max(high, 1e-6))
+	}
+	testing.expectf(t, worst > 0 && worst < 0.05, "a step of %.3f of the light", worst)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}

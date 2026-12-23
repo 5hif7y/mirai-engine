@@ -1,7 +1,10 @@
 package main
 
 import "core:fmt"
+import "core:mem"
+import "core:slice"
 import "core:strings"
+import "core:time"
 import "mirai:cook/build"
 import "mirai:editor/api"
 import "mirai:project"
@@ -42,8 +45,17 @@ describe_call :: proc(target:^Describe_Target,params:string) ->
         target.command.allocator=context.temp_allocator
         append(&target.command,paths.import_program,"describe","--project",owner,
                "--engine",connection.root)
-        if code,_,_:=build_project(connection.root,.Editor,{owner},mode,library_only=true);code!=0 {
-            append(&target.command,"--sources")
+        // Checking that the engine and the library are current reads every source: over two seconds.
+        // While no file of theirs changed, the last check that found them so stands.
+        stamp:=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"build","describe.stamp",allocator=context.temp_allocator)
+        key,found:=describe_key(&p,connection.root,paths.folder)
+        if !found || !describe_stamped(stamp,key) {
+            if code,_,_:=build_project(connection.root,.Editor,{owner},mode,library_only=true);code!=0 {
+                append(&target.command,"--sources")
+            } else if after,ok:=describe_key(&p,connection.root,paths.folder);found && ok && after==key {
+                // It built nothing, and no source changed while it looked.
+                _=serial.file_write_atomic(stamp,mem.ptr_to_bytes(&key))
+            }
         }
     }
     n:=len(target.command)
@@ -62,6 +74,45 @@ describe_call :: proc(target:^Describe_Target,params:string) ->
     }
     if message!="" && message!=target.notice {fmt.eprintln(message);target.notice=message}
     return string(stdout),{},true
+}
+
+// What says that a check of the engine and of the editor library of p would find what the last one
+// found: the paths, sizes and times of the files of the engine and of the project, of their
+// libraries, of the tools and of the compiler. Not found when a folder cannot be read.
+@(private)
+describe_key :: proc(p:^project.Project,root,binaries:string) -> (key:u64,ok:bool) {
+    context.allocator=context.temp_allocator
+    tree :: proc(key:^u64,folder:string,deep:bool) -> bool {
+        entries,error:=base.folder_list(folder,context.temp_allocator)
+        if error!=nil {return false}
+        slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
+        for e in entries {
+            // The time of a folder moves with what it holds, hidden or not: its files say what changed.
+            if e.kind==.Other || deep && base.name_hidden(e.name) {continue}
+            key^=base.name_hash(e.name,key^)
+            if e.kind==.File {key^=base.hash_mix(base.hash_mix(key^,e.size),u64(e.modified))}
+            if e.kind==.Folder && deep && !tree(key,project.path(folder,e.name),true) {return false}
+        }
+        return true
+    }
+    key=base.name_hash(p.root,base.name_hash(root))
+    if !tree(&key,root,true) || !tree(&key,p.root,true) {return 0,false}
+    for folder in ([]string{binaries,project.folder_path(p.root,.Generated)}) {
+        if !tree(&key,folder,false) {return 0,false}
+    }
+    if deps:=project.path(root,".deps");base.is_folder(deps) && !tree(&key,deps,false) {return 0,false}
+    compiler,found:=build.compiler_find(root)
+    if !found {return 0,false}
+    state,error:=base.file_state(compiler)
+    key=base.hash_mix(base.name_hash(compiler,key),u64(time.to_unix_nanoseconds(state.modified)))
+    return key,error==nil
+}
+
+@(private)
+describe_stamped :: proc(path:string,key:u64) -> bool {
+    data,error:=serial.file_read(path,context.temp_allocator)
+    key:=key
+    return error==.None && slice.equal(data,mem.ptr_to_bytes(&key))
 }
 
 describe_search_text :: proc(listing:string) -> string {

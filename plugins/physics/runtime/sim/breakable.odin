@@ -2,7 +2,6 @@ package mirai_physics
 
 import "base:runtime"
 import "core:mem"
-import "core:slice"
 import "mirai:std/base"
 import "mirai:std/geom"
 import math "mirai:std/math"
@@ -1125,9 +1124,16 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
         }
     }
     if room:=max(BREAKABLE_GROUPS-standing,0);count>room {
-        // Those of one volume keep their order.
-        slice.sort_by_with_data(solids[:count],proc(a,b:i32,volume:rawptr) -> bool {return ([^]f32)(volume)[a]>([^]f32)(volume)[b]},raw_data(s.volume))
-        for root in solids[room:count] {s.group[root]=GROUP_DEBRIS}
+        // Keep the largest up to room; ties stay in piece_list order.
+        for root in solids[:count] {s.group[root]=GROUP_DEBRIS}
+        for _ in 0..<room {
+            best:=i32(-1)
+            for root in solids[:count] {
+                if s.group[root]==GROUP_DEBRIS && (best<0 || s.volume[root]>s.volume[best]) {best=root}
+            }
+            if best<0 {break}
+            s.group[best]=GROUP_SOLID
+        }
     }
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
         piece:=&w.pieces[slot]

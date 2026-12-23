@@ -174,7 +174,8 @@ loads_update :: proc(w:^World,most:=LOAD_BONDS) {
         count+=1
     }
     slice.sort_by_with_data(due[:count],proc(a,b:i32,breakables:rawptr) -> bool {
-        return ([^]Breakable)(breakables)[a].load_tick<([^]Breakable)(breakables)[b].load_tick
+        bs:=([^]Breakable)(breakables)
+        return bs[a].load_tick<bs[b].load_tick || bs[a].load_tick==bs[b].load_tick && a<b
     },raw_data(w.breakables))
     bonds:=0
     for index,at in due[:count] {

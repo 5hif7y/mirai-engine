@@ -3,6 +3,7 @@ package importer
 import "base:runtime"
 import "core:crypto"
 import "core:fmt"
+import "core:hash"
 import "core:math/linalg"
 import "core:mem"
 import "core:os"
@@ -197,6 +198,17 @@ writer_reuse :: proc(w:^Writer,types:^asset.Types,target:string,id:base.Asset_Id
     return error==.None && imported && header.id==id && header.kind==kind && header.kind_version==known.version && header.owner==owner && slice.contains(expected,recorded)
 }
 
+// Writes the name of a material as the label of a slot: whole where it fits,
+// else its start and a hash of all of it, which tells apart long names that
+// start alike.
+@(private)
+slot_label_set :: proc(field:[]u8,name:string) {
+    if base.text_set(field,name) {return}
+    HASH_BYTES :: len("_h00000000")
+    start:=name[:base.text_fit(name,len(field)-1-HASH_BYTES)]
+    base.text_format(field,"%s_h%08x",start,hash.fnv32a(transmute([]u8)name))
+}
+
 // The slots of a mesh as its file stores them, naming the materials by row; in
 // the temp allocator.
 @(private="file")
@@ -204,7 +216,7 @@ mesh_slots :: proc(mesh:^Imported_Mesh,material_ids:[]base.Asset_Id) -> []asset.
     slots:=make([]asset.Material_Slot,len(mesh.slots),context.temp_allocator)
     for slot,at in mesh.slots {
         slots[at].id=slot.id
-        asset.text_set(slots[at].label[:],slot.label)
+        slot_label_set(slots[at].label[:],slot.label)
         if slot.material>=0 {slots[at].material=material_ids[slot.material]}
     }
     return slots

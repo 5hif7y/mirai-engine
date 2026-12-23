@@ -43,6 +43,7 @@ ripple_cap_chord :: proc "contextless" (s:f32) -> f32 {
 RIPPLE_CELLS :: 64 // cells across the grid of a fluid
 RIPPLE_FINEST :: f32(0.05) // m: the least cell; at a tick of 1/15 s g dt^2 |k| stays under 4 there
 
+@(private) RIPPLE_VISCOUS :: 32  // most substeps the viscosity of a fluid's ripples takes a step
 @(private) RIPPLE_EDGE :: 4      // cells at the edge of the grid over which its waves fade out
 @(private) RIPPLE_RING :: f32(4) // cells of the ring around the waterline of a body its source raises
 
@@ -233,7 +234,11 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
         if !(g_world>0) {g_world=SPECTRUM_GRAVITY} // a world with no gravity of its own: the waves keep Earth's, as a sea's spectrum does
         capillary:=f32(0)
         if f.surface_tension>0 && f.density>0 && g_world>0 {capillary=f.surface_tension/(f.density*g_world)}
+        // A liquid so viscous that its shortest ripples would need more than RIPPLE_VISCOUS substeps damps them
+        // at the most those substeps hold (a declared limit: pitch or molten glass would otherwise take millions).
+        // What is raised still goes back without oscillating, sooner than the true liquid's.
         nu:=f.density>0?f.viscosity/f.density:0
+        nu=min(nu,f32(RIPPLE_VISCOUS)*cell*cell/(16*dt))
         stiff:=g_world*RIPPLE_K_CORNER/(cell*RIPPLE_STABLE)
         if capillary>0 {stiff*=1+RIPPLE_K_CORNER*RIPPLE_K_CORNER*capillary/(cell*cell)}
         substeps:=max(1,int(cmath.ceil(dt*cmath.sqrt(stiff))))

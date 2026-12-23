@@ -2472,6 +2472,23 @@ influence_resumes_a_partial_pass_from_a_world_snapshot :: proc(t:^testing.T) {
     testing.expect(t,snapshot.influence.grid.passes==0 && snapshot.influence.grid.cursor==64)
 }
 
+// A copy knows whether its map is empty: else a map restored over one that never held a source would
+// not fade.
+@(test)
+a_copied_influence_map_fades_as_the_one_it_came_from :: proc(t:^testing.T) {
+    live,copied:Influence
+    defer influence_free(&live)
+    defer influence_free(&copied)
+    if !testing.expect(t,ai.influence_init(&live.grid,{-4,-4},1,8,8,1)) {return}
+    ai.influence_stamp(&live.grid,0,{},1)
+    for !ai.influence_spread(&live.grid,64,0.2,1) {}
+    if !testing.expect(t,influence_copy(&copied,&live)) {return}
+    ai.influence_spread(&live.grid,64,0.2,1)
+    ai.influence_spread(&copied.grid,64,0.2,1)
+    testing.expect_value(t,copied.grid.passes,live.grid.passes)
+    testing.expect(t,slice.equal(copied.grid.values,live.grid.values))
+}
+
 @(test)
 a_watched_mind_keeps_its_last_decision_until_an_off_cadence_completion :: proc(t:^testing.T) {
     w:Behavior_World

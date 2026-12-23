@@ -10,7 +10,8 @@ import mm "mirai:std/math"
 // spreads every layer to the neighbors of each cell, `falloff` less per metre,
 // blended with what the cell held; it runs over `cells` cells a tick, so a
 // tick costs at most that, and the map a reader sees is the last finished
-// pass. Each cell keeps too the eight directions in which something blocks a
+// pass. A pass over a map of zeros with no source stamped would leave it so,
+// and is skipped. Each cell keeps too the eight directions in which something blocks a
 // body near it (cover), which the caller measures and writes. Plain slices
 // made once: nothing allocates after influence_init.
 
@@ -31,6 +32,8 @@ Influence_Grid :: struct {
     known:[]u8,    // 1 for a cell whose cover was measured
     cursor:int,    // the next cell of the pass, over all the layers
     passes:u64,    // finished
+    stamped:bool,  // some source of the pass that runs is not zero
+    empty:bool,    // every value of the last finished pass is zero
     allocator:runtime.Allocator,
 }
 
@@ -45,7 +48,7 @@ influence_init :: proc(g:^Influence_Grid,origin:[2]f32,cell:f32,width,height,lay
     sources,e2:=make([]f32,count*layers,allocator)
     cover,e3:=make([]u8,count,allocator)
     known,e4:=make([]u8,count,allocator)
-    g^={origin=origin,cell=cell,width=width,height=height,layers=layers,values=values,next=next,sources=sources,cover=cover,known=known,allocator=allocator}
+    g^={origin=origin,cell=cell,width=width,height=height,layers=layers,values=values,next=next,sources=sources,cover=cover,known=known,empty=true,allocator=allocator}
     if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil {influence_destroy(g);return false}
     return true
 }
@@ -88,6 +91,7 @@ influence_stamp :: proc "contextless" (g:^Influence_Grid,layer:int,position:mm.V
     if !inside || layer<0 || layer>=g.layers || !(strength>0) || strength>max(f32) {return}
     at:=layer*g.width*g.height+int(cell.y)*g.width+int(cell.x)
     g.sources[at]+=strength
+    g.stamped=true
 }
 
 // Spreads the pass that runs over at most `cells` cells: each takes the
@@ -103,27 +107,35 @@ influence_spread :: proc "contextless" (g:^Influence_Grid,cells:int,falloff,blen
     mix:=clamp(blend,0,1) if blend==blend else 1
     plane:=g.width*g.height
     total:=plane*g.layers
-    for _ in 0..<cells {
-        if g.cursor>=total {break}
-        i:=g.cursor
-        g.cursor+=1
-        layer:=i/plane
-        rest:=i%plane
-        x,z:=rest%g.width,rest/g.width
+    if g.cursor==0 && g.empty && !g.stamped {return false}
+    // A run of cells along a row, without a division per cell.
+    for left:=cells;left>0 && g.cursor<total; {
+        layer:=g.cursor/plane
+        rest:=g.cursor%plane
+        z,first:=rest/g.width,rest%g.width
+        run:=min(g.width-first,left)
         base:=layer*plane
-        best:=g.sources[i]
-        for o in NEIGHBORS_8 {
-            nx,nz:=x+int(o.x),z+int(o.y)
-            if nx<0 || nz<0 || nx>=g.width || nz>=g.height {continue}
-            v:=g.values[base+nz*g.width+nx]*(step if o.x==0 || o.y==0 else diagonal)
-            if v>best {best=v}
+        for x in first..<first+run {
+            i:=base+z*g.width+x
+            best:=g.sources[i]
+            for o in NEIGHBORS_8 {
+                nx,nz:=x+int(o.x),z+int(o.y)
+                if nx<0 || nz<0 || nx>=g.width || nz>=g.height {continue}
+                v:=g.values[base+nz*g.width+nx]*(step if o.x==0 || o.y==0 else diagonal)
+                if v>best {best=v}
+            }
+            held:=g.values[i]
+            g.next[i]=held+(best-held)*mix
         }
-        held:=g.values[i]
-        g.next[i]=held+(best-held)*mix
+        g.cursor+=run
+        left-=run
     }
     if g.cursor<total {return false}
     g.values,g.next=g.next,g.values
     for &s in g.sources {s=0}
+    g.empty=true
+    for v in g.values {if v!=0 {g.empty=false;break}}
+    g.stamped=false
     g.cursor=0
     g.passes+=1
     return true

@@ -3,6 +3,7 @@ package behavior
 import "core:testing"
 import "mirai:core"
 import scene "mirai:engine/scene"
+import "mirai:host"
 import "mirai:std/ai"
 import "mirai:std/jobs"
 import locomotion "plugins:locomotion/runtime"
@@ -46,7 +47,8 @@ Mesh_World :: struct {
 @(private="file")
 Mesh_Test :: struct {
     using w:Mesh_World,
-    using host:phys.Test_Physics_Host,
+    using physics_host:phys.Test_Physics_Host,
+    content:host.Content,
     builds:nav.Navigation_Builds,
     ground:core.Ground_Queries,
     places:Places,
@@ -61,6 +63,7 @@ mesh_test_init :: proc(t:^testing.T,f:^Mesh_Test) -> bool {
     f.nav_settings.tile_cells=48
     f.behavior_settings=Behavior_Settings{queries=4}
     jobs.system_init(&f.app.jobs,{threads=0})
+    f.app.content=&f.content
     return true
 }
 
@@ -68,7 +71,7 @@ mesh_test_init :: proc(t:^testing.T,f:^Mesh_Test) -> bool {
 mesh_test_destroy :: proc(f:^Mesh_Test) {
     places_free(&f.places)
     nav.navigation_builds_free(&f.builds)
-    phys.test_host_destroy(&f.host)
+    phys.test_host_destroy(&f.physics_host)
     test_world_destroy(&f.w)
     jobs.system_destroy(&f.app.jobs)
 }
@@ -88,7 +91,8 @@ mesh_place_world :: proc(f:^Mesh_Test) -> Place_World {
 mesh_test_step :: proc(f:^Mesh_Test,ticks:=1) {
     for _ in 0..<ticks {
         test_world_settle(&f.w)
-        phys.test_step(&f.physics,&f.host,0)
+        host.app_content_adopt(&f.app)
+        phys.test_step(&f.physics,&f.physics_host,0)
         test_world_settle(&f.w)
         nav.navigation_build(&f.navigation,&f.builds,core.ref(&f.nav_settings),core.ref(&f.root),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.ref(&f.sync_check))
         f.tick+=1

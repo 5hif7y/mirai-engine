@@ -2,6 +2,7 @@
 package base
 
 import "core:mem"
+import "core:os"
 import "core:slice"
 import win32 "core:sys/windows"
 import "core:time"
@@ -37,16 +38,48 @@ file_read_at :: proc(file:Read_File,offset:i64,out:[]u8) -> bool {
     return true
 }
 
-// A rename with POSIX semantics replaces a file that readers hold open with FILE_SHARE_DELETE; a
-// scanner or an indexer that opened either file without sharing delete holds it a moment, so
-// opening the staging file and renaming it both retry (Godot retries the same way). A file system
-// without POSIX renames (FAT) takes the plain replace.
+// How long a step of a save (create the staging file, open it to read, rename it) waits for a
+// scanner or an indexer that holds the file.
 @(private)
-RENAME_PATIENCE :: time.Second
+HELD_PATIENCE :: time.Second
+
+// The staging file, empty, to write. A save that failed because a scanner held its staging file could
+// not remove it either, and the next one finds it, maybe held still. Denied access fails at once: here
+// it is the folder's.
+@(private)
+staging_create :: proc(native:string) -> ^os.File {
+    wide:=win32.utf8_to_wstring(native,context.temp_allocator)
+    if wide==nil {return nil}
+    start:=time.tick_now()
+    for {
+        handle:=win32.CreateFileW(wide,win32.FILE_GENERIC_WRITE,win32.FILE_SHARE_READ|win32.FILE_SHARE_WRITE,nil,win32.CREATE_ALWAYS,win32.FILE_ATTRIBUTE_NORMAL,nil)
+        if handle!=win32.INVALID_HANDLE {
+            file:=os.new_file(uintptr(handle),native)
+            if file==nil {win32.CloseHandle(handle)}
+            return file
+        }
+        error:=win32.GetLastError()
+        if error!=win32.ERROR_SHARING_VIOLATION || !file_held(error,start) {return nil}
+    }
+}
+
+// file_open_read of a staging file just closed: a scanner may hold it without sharing reads.
+@(private)
+staging_open_read :: proc(path:string) -> (file:Read_File,error:File_Error) {
+    start:=time.tick_now()
+    for {
+        file,error=file_open_read(path)
+        if error!=.Open || !file_held(win32.GetLastError(),start) {return}
+    }
+}
 
 @(private="file")
 Rename_Info :: struct {flags:u32,root:win32.HANDLE,name_bytes:u32,name:[1]u16}
 
+// A rename with POSIX semantics replaces a file that readers hold open with FILE_SHARE_DELETE; a
+// scanner or an indexer that opened either file without sharing delete holds it a moment, so
+// opening the staging file and renaming it both retry (Godot retries the same way). A file system
+// without POSIX renames (FAT) takes the plain replace.
 @(private)
 file_replace :: proc(from,to:string) -> bool {
     FILE_RENAME_INFO_EX :: win32.FILE_INFO_BY_HANDLE_CLASS(22)
@@ -86,7 +119,7 @@ file_replace :: proc(from,to:string) -> bool {
 @(private="file")
 file_held :: proc(error:win32.DWORD,start:time.Tick) -> bool {
     if error!=win32.ERROR_SHARING_VIOLATION && error!=win32.ERROR_ACCESS_DENIED {return false}
-    if time.tick_since(start)>RENAME_PATIENCE {return false}
+    if time.tick_since(start)>HELD_PATIENCE {return false}
     win32.Sleep(1)
     return true
 }

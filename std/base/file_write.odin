@@ -38,8 +38,8 @@ file_atomic_begin :: proc(path:string) -> (f:Atomic_File,error:File_Error) {
     staging:=fmt.tprintf("%s.%d.tmp",path,os.get_pid())
     native,native_error:=file_path(staging)
     if native_error!=nil {return {},.Open}
-    file,open_error:=os.open(native,{.Write,.Create,.Trunc},os.Permissions_Read_All+{.Write_User})
-    if open_error!=nil {return {},.Open}
+    file:=staging_create(native)
+    if file==nil {return {},.Open}
     return {file=file,native=native,staging=staging,path=path},.None
 }
 
@@ -65,7 +65,7 @@ file_atomic_commit :: proc(f:^Atomic_File,sync:=false,reader:^Read_File=nil) -> 
         return .Write
     }
     if reader!=nil {
-        opened,open_error:=file_open_read(f.staging)
+        opened,open_error:=staging_open_read(f.staging)
         if open_error!=.None {os.remove(f.native);return .Open}
         reader^=opened
     }

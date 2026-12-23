@@ -33,3 +33,12 @@ file_read_at :: proc(file:Read_File,offset:i64,out:[]u8) -> bool {
 
 @(private)
 file_replace :: proc(from,to:string) -> bool {return os.rename(from,to)==nil}
+
+@(private)
+staging_create :: proc(native:string) -> ^os.File {
+    file,error:=os.open(native,{.Write,.Create,.Trunc},os.Permissions_Read_All+{.Write_User})
+    return file if error==nil else nil
+}
+
+@(private)
+staging_open_read :: proc(path:string) -> (Read_File,File_Error) {return file_open_read(path)}

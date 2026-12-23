@@ -27,7 +27,7 @@
 // with nothing in the way, y the part of it that got there, z 16 * flags (1:
 // what changed reaches its shadow, 2: some light samples it at some places of
 // the pattern only) + the width of its penumbra in points, SOFT_MOST at most,
-// w its normal (receiver_normal).
+// w its geometric normal (receiver_normal), by which the filter tells its surface.
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_samples : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 #ifndef MIRAI_HW_RT
 [[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] Texture2D<uint> blockers : register(MIRAI_REGISTER(t, SLOT_DIRECT_BLOCKERS), space0);
@@ -224,8 +224,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     Pixel pixel = pixel_at(source, uv, depth);
     // Weigh visibility by incident irradiance. The full-resolution receiver
     // evaluates the BRDF once with its actual layers, textures and normal.
-    uint row_id;
-    float3 normal = vis_geometry_normal(source, depth, pixel, row_id);
+    uint id = vis_geometry_id(source), row_id = vis_geometry_row(id);
+    float3 plane = vis_geometry_plane(source, depth, pixel, id);
+    float3 swayed = pixel_rest(source, depth);
+    float3 rest = pixel.position - swayed;
+    Vis_Geometry_Frame smooth = vis_geometry_frame(id, rest, pixel.view, plane, false);
+    float3 normal = smooth.normal;
     float footprint = frame.footprint.x + frame.footprint.y * pixel.distance;
     bool thin = false;
     float3 transmit = float3(0.0);
@@ -238,11 +242,11 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
             transmit = saturate(leaf.color) * saturate(leaf.weight) * (1.0 - saturate(receiver.metallic)) * base_diffuse_share(receiver_surface);
         }
     }
-    float3 swayed = pixel_rest(source, depth);
-    float3 rest = pixel.position - swayed;
-    float3 origin = offset_origin(rest, normal, view_bias(pixel.distance));
+    float3 origin = offset_origin(rest, plane, view_bias(pixel.distance));
     float3 weighed = thin ? float3(0.0) : normal;
-    float3 behind = offset_origin(rest, -normal, view_bias(pixel.distance));
+    float3 behind = offset_origin(rest, -plane, view_bias(pixel.distance));
+    // The side of a sheet a ray leaves from is that of its plane.
+    float3 horizon = thin ? plane : normal;
     bool marked = false;
     bool changes = frame.moved.x > 0u || frame.moved.y > 0u || (frame.moved.z & MOVED_LIGHTS_ALL) != 0u;
     uint disc = disc_place(p), disc_rays = (params.rays + 1u) / 2u;
@@ -356,7 +360,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     for (uint across = 0u; across < (thin ? 1u : 2u); across++) {
                         if (across != 0u) at = shaped ? float2(16.0 - at.x, at.y) : float2(at.x, at.y + PI);
                         direct_ray(light, origin, at.x, at.y, params.sun_radius, direction, reach);
-                        turned = !(dot(direction, normal) > 0.0);
+                        turned = !(dot(direction, horizon) > 0.0);
                         if (!turned) break;
                     }
                     if (table && changes && !marked) marked = light_moved(light) || occluder_changed(origin, direction, reach, INVALID, reach);
@@ -364,7 +368,14 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                     bool other = thin && turned;
                     met += 1.0;
                     float through;
-                    float near = direct_hit(other ? behind : origin, direction, reach, mask, other, transmit, through);
+                    float3 from = other ? behind : origin;
+                    // A light the smooth normal sees from under the plane: the
+                    // ray would meet the triangle it leaves.
+                    if (!other && !(dot(direction, plane) > 0.0)) {
+                        from += smooth.lift;
+                        direct_ray(light, from, at.x, at.y, params.sun_radius, direction, reach);
+                    }
+                    float near = direct_hit(from, direction, reach, mask, other, transmit, through);
                     if (near < 0.0) {
                         // What thin surfaces take has no distance: the widest.
                         seen += through;
@@ -396,7 +407,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     for (uint at = 0u; at < ext_count * ext_sides; at++) {
         uint ei = at / ext_sides;
         bool other = thin && at % ext_sides != 0u;
-        float3 from_side = other ? behind : origin, side_normal = other ? -normal : normal;
+        float3 from_side = other ? behind : origin, side_normal = other ? -horizon : horizon;
         Extension_Light ext;
         if (!mirai_extension_light(ei, from_side, side_normal, float2(-1.0, 0.0), ext)) continue;
         float3 radiance = ext.irradiance;
@@ -421,13 +432,19 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
             bool faces = false;
             [loop]
             for (uint across = 0u; across < 2u && !faces; across++) {
-                if (!mirai_extension_light(ei, from_side, side_normal, float2(at_light.x, at_light.y + float(across) * PI), sample_ext)) sample_ext = ext;
+                if (across != 0u) at_light.y += PI;
+                if (!mirai_extension_light(ei, from_side, side_normal, at_light, sample_ext)) sample_ext = ext;
                 faces = dot(sample_ext.direction, side_normal) > 0.0;
             }
             if (!faces) continue;
             met += 1.0;
             float near = -1.0;
-            float3 from = from_side, direction = sample_ext.direction;
+            float3 from = from_side;
+            if (!other && !(dot(sample_ext.direction, plane) > 0.0)) {
+                from += smooth.lift;
+                if (!mirai_extension_light(ei, from, side_normal, at_light, sample_ext)) sample_ext = ext;
+            }
+            float3 direction = sample_ext.direction;
             float reach = sample_ext.reach;
             [loop]
             for (uint segment = 0u; segment < 2u; segment++) {
@@ -455,6 +472,6 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float part = open_luma > 0.0 ? saturate(luminance(lit) / open_luma) : 1.0;
     float width = hidden > 0.0 ? min(softness / hidden, SOFT_MOST) : 0.0;
     float flags = (rare ? 2.0 : 0.0) + (marked ? 1.0 : 0.0);
-    out_samples[p] = float4(open_luma, isfinite(part) ? part : 1.0, 16.0 * flags + (isfinite(width) ? width : SOFT_MOST), receiver_normal(normal));
+    out_samples[p] = float4(open_luma, isfinite(part) ? part : 1.0, 16.0 * flags + (isfinite(width) ? width : SOFT_MOST), receiver_normal(plane));
     out_sun[p] = isfinite(sun_part) ? sun_part : 1.0;
 }

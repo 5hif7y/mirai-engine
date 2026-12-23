@@ -1,10 +1,12 @@
 // Surface information for lighting points before any material program runs.
 // A neighbour of the same triangle gives its exact plane from raster depth.
 // Across a triangle edge prefer the nearest depth on this side of the opening.
+// Rays leave that plane. Light is weighed around the normal of the mesh.
 #ifndef MIRAI_VIS_GEOMETRY_SLANG
 #define MIRAI_VIS_GEOMETRY_SLANG
 #include "pixel.slang"
 #ifdef VIS_ID_SLOT
+#include "gbuffer_build.slang"
 #include "visibility.slang"
 [[vk::binding(VIS_ID_SLOT, 0)]] Texture2D<uint> vis_ids : register(MIRAI_REGISTER(t, VIS_ID_SLOT), space0);
 [[vk::binding(VIS_CLUSTERS_SLOT, 0)]] StructuredBuffer<Visible_Cluster> vis_clusters : register(MIRAI_REGISTER(t, VIS_CLUSTERS_SLOT), space0);
@@ -113,4 +115,62 @@ float3 vis_geometry_normal(int2 p, float depth, Pixel pixel, out uint material) 
     material = vis_geometry_row(id);
     return vis_geometry_plane(p, depth, pixel, id);
 }
+
+#ifdef VIS_ID_SLOT
+struct Vis_Geometry_Frame {
+    float3 normal;  // unit, on the side the view sees
+    float4 tangent; // where asked for
+    float3 lift;    // from the triangle to the surface its normals bend it into, out of a convex one
+};
+
+// The interpolated frame of the mesh at a point, before any map. `rest` is
+// where the point is without the vertex hook, `view` the direction it is seen
+// along, `plane` its geometric normal.
+// Geometry of extensions and vertices moved by a program have only the plane.
+Vis_Geometry_Frame vis_geometry_frame(uint id, float3 rest, float3 view, float3 plane, bool tangents) {
+    Vis_Geometry_Frame f;
+    f.normal = plane;
+    f.tangent = float4(0.0);
+    f.lift = float3(0.0);
+    if (id == 0u) return f;
+    Visible_Cluster entry = vis_clusters[visibility_entry(id)];
+    if (instance_batched(entry.instance)
+        && (materials[entry.material].volume.flags & MATERIAL_PROGRAM_VERTEX) != 0u) return f;
+    Instance inst = scene_instance(entry.instance);
+    Mesh mesh = meshes[instance_mesh(inst)];
+    Cluster cluster = cluster_at(entry.cluster);
+    Cluster_Block block = visible_block(mesh, cluster, entry);
+    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
+    uint3 local = block_triangle(block, visibility_triangle(id));
+    Gbuffer_Corner corners[3];
+    [ForceUnroll] for (uint i = 0u; i < 3u; i++)
+        corners[i] = gbuffer_local_place(inst, mesh, cluster, block, k, local[i], tangents);
+    float3 a = corners[0].rest - rest, b = corners[1].rest - rest, c = corners[2].rest - rest;
+    float3 face = cross(b - a, c - a);
+    float3 w = max(float3(dot(cross(b, c), face), dot(cross(c, a), face), dot(cross(a, b), face)), 0.0);
+    float sum = w.x + w.y + w.z;
+    if (!(sum > 0.0)) return f;
+    w /= sum;
+    float3 to[3] = {a, b, c};
+    float3 normal = float3(0.0);
+    [ForceUnroll] for (uint i = 0u; i < 3u; i++) {
+        float3 n = transform_normal(inst.world_inv, corners[i].v.normal);
+        normal += n * w[i];
+        // Up to the plane each corner is tangent to.
+        f.lift += n * (max(dot(to[i], n), 0.0) * w[i]);
+        if (tangents) f.tangent += instance_tangent(inst, k.mirrored, corners[i].v.tangent) * w[i];
+    }
+    normal = normalize(normal);
+    // Its side is that of the triangle before sway. A two-sided card can carry
+    // the normal of its plant, along the card more than out of it, which
+    // lights both of its faces (raster_facing).
+    float out_of = dot(normal, dot(face, view) > 0.0 ? -face : face);
+    bool along = (entry.program & VISIBLE_TWO_SIDED) != 0u && 2.0 * out_of * out_of < dot(face, face);
+    bool turned = out_of < 0.0 && !along;
+    f.normal = turned ? -normal : normal;
+    // The far side of a surface is bent the other way.
+    if (turned) f.lift = float3(0.0);
+    return f;
+}
+#endif
 #endif

@@ -34,13 +34,15 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         return;
     }
     Pixel pixel = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, depth);
-    uint row_id;
-    float3 normal = vis_geometry_normal(source, depth, pixel, row_id);
+    uint id = vis_geometry_id(source), row_id = vis_geometry_row(id);
+    float3 plane = vis_geometry_plane(source, depth, pixel, id);
+    float3 swayed = pixel_rest(source, depth);
+    float3 rest = pixel.position - swayed;
+    Vis_Geometry_Frame smooth = vis_geometry_frame(id, rest, pixel.view, plane, false);
+    float3 normal = smooth.normal;
     bool thin = false;
     if (row_id != INVALID) thin = direct_thin(material_row(row_id).layers);
     float3 weighed = thin ? float3(0.0) : normal;
-    float3 swayed = pixel_rest(source, depth);
-    float3 rest = pixel.position - swayed;
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
     float sun = direct_sun_sampled(sun_map_covers(depth_nested(depth)), thin, params.traced) ? direct_sun_weight(pixel.position, weighed) : 0.0;
@@ -92,11 +94,18 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         uint j = ((traced - first) * rays) / run;
         pt = direct_point(place, rays, j);
     }
-    float3 origin = offset_origin(rest, normal, view_bias(pixel.distance));
+    float3 origin = offset_origin(rest, plane, view_bias(pixel.distance));
     float3 direction;
     float reach;
     direct_ray(light, origin, pt, direct_spin(p), params.sun_radius, direction, reach);
-    if (thin && !(dot(direction, normal) > 0.0)) origin = offset_origin(rest, -normal, view_bias(pixel.distance));
+    if (!(dot(direction, plane) > 0.0)) {
+        if (thin) {
+            origin = offset_origin(rest, -plane, view_bias(pixel.distance));
+        } else {
+            origin += smooth.lift;
+            direct_ray(light, origin, pt, direct_spin(p), params.sun_radius, direction, reach);
+        }
+    }
     Hit hit = trace_ray_impl(origin, direction, 0.0, reach, true, BLEND_PASSES, RAY_SHADOWS);
     bool changed = occluder_changed(origin, direction, reach, hit.instance, hit.instance == INVALID ? reach : hit.t) || (light != INVALID && light_moved(light));
     out_blockers[p] = (hit.instance == INVALID ? DIRECT_NONE : min(hit.instance, DIRECT_NONE - 1u)) | (changed ? DIRECT_CHANGED : 0u);

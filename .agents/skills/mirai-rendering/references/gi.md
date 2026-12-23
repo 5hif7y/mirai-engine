@@ -44,6 +44,8 @@ not made. Neither has a halo, so every lane of a group works.
 
 Geometry comes from raster depth. `vis_geometry.slang` prefers neighbours of the same visible
 triangle and uses the nearest continuous slope at edges or for extension and nested geometry.
+Horizon and rays use that plane. The probes are read around the interpolated normal of the mesh
+(`vis_geometry_frame`), or a smooth low-poly mesh would show its triangles.
 Static row values provide roughness, coat and transmission hints. Only anisotropic points
 interpolate the visible triangle's mesh tangent and rotate it by the row's anisotropy angle.
 Programs, maps and layer response run at the receiving pixel only.

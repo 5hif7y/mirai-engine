@@ -130,11 +130,20 @@ fracture_builder_preserves_attributes_and_cooks_exact_gap_proximity :: proc(t:^t
     info:=Fracture_Info{}
     view:=Fracture_View{info=&info,vertices=b.vertices[:],indices=b.indices[:],pieces=b.pieces[:],connections=b.connections[:]}
     f:geom.Fracture;geom.fracture_init(&f);defer geom.fracture_destroy(&f)
-    testing.expect_value(t,fracture_geometry(view,&f,{2,1,.5}),asset.Error.None)
+    tangents:[dynamic][4]f32;defer delete(tangents)
+    testing.expect_value(t,fracture_geometry(view,&f,{2,1,.5},&tangents),asset.Error.None)
     testing.expect_value(t,f.mesh.positions[36],b.vertices[36].position*[3]f32{2,1,.5})
     testing.expect_value(t,f.mesh.materials[0],u32(1))
     testing.expect(t,abs(f.mesh.colors[0].g-.5)<.005)
     testing.expect(t,abs(f.connections[0].area-2)<1e-3)
+    // The tangents it was authored with go along its stretched faces, with their sign.
+    if testing.expect_value(t,len(tangents),len(b.vertices)) {
+        for tangent,i in tangents {
+            authored,sign:=mm.tangent_unpack(b.vertices[i].tangent)
+            want:=linalg.normalize(authored*[3]f32{2,1,.5})
+            testing.expect(t,linalg.length(tangent.xyz-want)<1e-5 && tangent.w==sign && abs(linalg.dot(tangent.xyz,f.mesh.normals[i]))<.01)
+        }
+    }
     testing.expect_value(t,fracture_connect_proximity(&b,-1),asset.Error.Invalid)
     testing.expect_value(t,fracture_connect_proximity(&b,.1,-1),asset.Error.Invalid)
     testing.expect_value(t,fracture_geometry(view,&f,{-1,1,1}),asset.Error.Invalid)

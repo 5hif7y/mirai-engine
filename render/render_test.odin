@@ -3967,11 +3967,18 @@ render_mesh_added_under_software_tracing_gets_its_native_structure_when_hardware
 	vertices, indices := cube_mesh()
 	late, added := mesh_add(r, vertices[:], indices[:])
 	testing.expect(t, added)
+	// One that waits for an instance holds back neither the switch nor any structure.
+	geometry, built := uploads_grid(2)
+	testing.expect(t, built)
+	ahead := Mesh_Ahead{on_show = true}
+	waiting, kept := mesh_add_geometry(r, geometry, nil, &ahead)
+	testing.expect(t, kept)
 	instances := []Instance_Desc{
 		{object_id = 1, mesh = f.cube, transform = trs({0, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
 		{object_id = 2, mesh = late, transform = trs({0, -0.1, 0}, {8, 0.2, 8}), tint = {1, 1, 1}},
+		{object_id = 3, mesh = waiting, transform = trs({2, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
 	}
-	scene_given(r, instances, nil, sun, {})
+	scene_given(r, instances[:2], nil, sun, {})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect(t, r.scene.meshes[late].rays[0].blas == 0, "software tracing builds no native structure")
 	settings.trace_mode = .Hardware
@@ -3980,6 +3987,10 @@ render_mesh_added_under_software_tracing_gets_its_native_structure_when_hardware
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	rhi.device_wait_idle(f.device)
 	testing.expect(t, r.scene.meshes[late].rays[0].blas != 0, "the mesh rays did not have is built when they are traced by hardware again")
+	testing.expect(t, r.scene.meshes[waiting].rays[0].blas == 0, "nothing shows it")
+	scene_given(r, instances, nil, sun, {})
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+	testing.expect(t, r.scene.meshes[waiting].rays[0].blas != 0 && r.scene.instances[2].meta.w & INSTANCE_FLAG_HIDDEN == 0, "the frame that shows it has its structure")
 	expect_clean(t, f.device)
 }
 

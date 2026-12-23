@@ -44,5 +44,5 @@ Test_Destruct_Host :: struct {
 test_step :: proc(d:^Test_Destruct,h:^Test_Destruct_Host,commands:core.Commands,time:core.Time,jumps:^core.Jumps=nil) {
     if !time.resimulating {host.app_content_adopt(&h.app)}
     destruct_step(&d.physics,&h.cache,&d.requests,&d.events,core.ref(&d.authority),&h.app,time,commands,
-        core.read(&d.configs),core.read(&d.meshes),core.read(&d.slots),core.read(&d.parents),&d.states,&d.groups,&d.elsewhere,&d.transforms,&d.ids,core.read(&d.colliders),core.read(&d.rigids),{},{jumps},&h.problems)
+        core.read(&d.configs),core.read(&d.meshes),core.read(&d.parents),&d.states,&d.groups,&d.elsewhere,&d.transforms,&d.ids,core.read(&d.colliders),core.read(&d.rigids),{},{jumps},&h.problems)
 }

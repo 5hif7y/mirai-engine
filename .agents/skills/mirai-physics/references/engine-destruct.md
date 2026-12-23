@@ -17,6 +17,10 @@ ready, its pieces replace its `Collider` and the entity stands for the body that
 
 ## Configuration and setup
 
+- The load makes the mesh of every piece in its job and publishes them when it is adopted, once for
+  all the destructibles of a source and scale. A break makes no mesh. A `Slice` makes its halves.
+  The structure for rays of a piece waits until it is shown. The renderer drops the meshes of a cut
+  nobody used for `CUT_KEEP_SECONDS`; using it again makes them at the break.
 - Changing the source, the body, the surface or the scale builds it again intact; the filter changes
   in place.
 - A `.fracture` made for another mesh is refused.

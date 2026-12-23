@@ -1131,7 +1131,7 @@ destruct_physics_tick :: proc(f:^Destruct_Physics_Test) {
     f.tick+=1
     host.app_content_adopt(&f.physics_host.app)
     destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.physics_host.app,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
-        core.read(&f.configs),core.read(&f.statics),core.read(&f.slots),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
+        core.read(&f.configs),core.read(&f.statics),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
     test_world_settle(&f.w)
 }
 

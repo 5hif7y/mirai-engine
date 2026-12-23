@@ -47,22 +47,21 @@ Destructible :: struct {
     impact_damage:bool,
     min_impact_speed:f32 `mirai:"min=0,unit=m/s"`, // a contact slower than this does no damage
     brittleness:f32 `mirai:"min=0,max=1"`,        // share of the strain a broken bond had beyond its strength that goes on to its neighbours
-    load_margin:f32 `mirai:"min=0,section=Weight"`, // when anchored: times the weight a bond carries while it stands whole that it holds; what loses its support comes down in waves. 1 or more, 8 suits a building; 0: any weight
-    debris_share:f32 `mirai:"min=0,max=1,section=Debris"`, // a body that comes off with less than this share of the volume is debris: it has no entity and touches only static bodies; 0: none is, and each piece is an entity that stays and replicates
-    debris_lifetime:f32 `mirai:"min=0,unit=s"`, // of debris; 0: it stays
+    collapse:bool `mirai:"section=Weight"`, // when anchored: it carries its weight, and what loses its support comes down in waves
+    debris_lifetime:f32 `mirai:"min=0,unit=s,section=Debris"`, // of the small pieces that come off, which have no entity and touch only static bodies; 0: they stay
     interior:base.Asset_Id `mirai:"kind=.mat,section=Appearance"`, // material of the faces a fracture opens; zero: the one of the first slot
 }
 
-// The values of physics.BREAKABLE_DESC_DEFAULT.
-destructible :: proc "contextless" (pieces:u32=16,anchored:=false,seed:u64=1) -> Destructible {
-    d:=phys.BREAKABLE_DESC_DEFAULT
-    return {
-        pieces=pieces,seed=seed,anchored=anchored,strength=d.strength,impact_damage=d.impact_damage,
-        min_impact_speed=d.min_impact_speed,brittleness=d.brittleness,debris_share=d.debris_share,debris_lifetime=8,
-    }
+DESTRUCTIBLE_DEFAULT :: Destructible{
+    pieces=16,seed=1,strength=phys.BREAKABLE_DESC_DEFAULT.strength,impact_damage=phys.BREAKABLE_DESC_DEFAULT.impact_damage,
+    min_impact_speed=phys.BREAKABLE_DESC_DEFAULT.min_impact_speed,brittleness=phys.BREAKABLE_DESC_DEFAULT.brittleness,debris_lifetime=8,
 }
 
-destructible_default :: proc "contextless" () -> Destructible {return destructible()}
+destructible :: proc "contextless" (pieces:u32=16,anchored:=false,seed:u64=1) -> Destructible {
+    d:=DESTRUCTIBLE_DEFAULT
+    d.pieces,d.anchored,d.seed=pieces,anchored,seed
+    return d
+}
 
 // What this library keeps of a destructible. Only it writes it.
 @(component,life="runtime")
@@ -99,7 +98,7 @@ Destruct_Request :: struct {
 // about, so that it applies the same to the same destructible made from the
 // same mesh wherever that body is: what another end replays.
 Fracture_Record :: struct {
-    tick:u32,      // of the simulation that applied it: the hits of one tick are replayed together, as they were applied
+    tick,batch:u32, // of the simulation that applied it: the strains of one tick and batch are replayed at once, as they were applied
     piece:u32,     // place in the list of pieces of one of the body it is about, whose frame point and vector are in; max: the destructible's own body
     kind:Fracture_Kind,
     point,vector:[3]f32,

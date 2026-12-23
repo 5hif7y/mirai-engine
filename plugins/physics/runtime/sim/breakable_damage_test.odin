@@ -1,5 +1,6 @@
 package mirai_physics
 
+import "core:slice"
 import "core:testing"
 import math "mirai:std/math"
 import "mirai:std/geom"
@@ -128,7 +129,7 @@ an_explicit_removal_takes_a_detached_group_and_replays_after_a_restore :: proc(t
 }
 
 // Single cubes of a row of 24 are debris (each is a 24th of it): a state with its debris gives the world that
-// takes it the steps they had left, or none when they never expire.
+// takes it the steps they had left, each group its own, or none when they never expire.
 @(test)
 a_written_state_keeps_the_finite_or_unlimited_lifetime_of_debris :: proc(t:^testing.T) {
     PARTS :: 24
@@ -148,7 +149,7 @@ a_written_state_keeps_the_finite_or_unlimited_lifetime_of_debris :: proc(t:^test
             debris+=int(.Debris in piece.flags)
             ticks,expires:=breakable_body_remaining_ticks(&b,second,piece.body)
             testing.expect_value(t,expires,piece.group!=0 && lifetime!=0)
-            if expires {testing.expect_value(t,ticks,u32(2))}
+            if expires {testing.expect_value(t,ticks,2+piece.group%DEBRIS_STAGGER_TICKS)}
         }
         testing.expect_value(t,debris,PARTS-1)
         testing.expect_value(t,breakable_check(&b,second),breakable_check(&a,first))
@@ -297,9 +298,9 @@ a_crack_shares_what_a_bond_leaves_over_by_area_through_every_branch :: proc(t:^t
 // Two balls hit a free beam on its second and fourth cubes in one step. All its hits are applied at once and
 // it splits once, into single cubes: the big first cube keeps the body and the other four leave, named in
 // the order of the pieces. Applied one by one, the first hit would split the beam and the second split again
-// a group that had just left. break_impacts gives an equal world the same from the events of that step.
+// a group that had just left. break_strains gives an equal world the same from the events of that step.
 @(test)
-the_hits_of_a_step_on_a_breakable_split_it_once_and_replay_with_break_impacts :: proc(t:^testing.T) {
+the_hits_of_a_step_on_a_breakable_split_it_once_and_replay_with_break_strains :: proc(t:^testing.T) {
     a,b,c:World
     testing.expect(t,test_destruct_world(&a) && test_destruct_world(&b) && test_destruct_world(&c))
     defer world_destroy(&a)
@@ -340,7 +341,7 @@ the_hits_of_a_step_on_a_breakable_split_it_once_and_replay_with_break_impacts ::
         testing.expect_value(t,pieces[0].group,u32(0))
         for piece,at in pieces[1:count] {testing.expectf(t,piece.group==revision+u32(at)+1,"cube %v is group %v",at+1,piece.group)}
         // The world as it was before the step breaks the same from its events.
-        testing.expect(t,break_impacts(&b,events))
+        testing.expect_value(t,len(break_strains(&b,slice.clone(events,context.temp_allocator))),len(events))
         testing.expect_value(t,breakable_check(&b,h),breakable_check(&a,h))
         testing.expect_value(t,breakable_revision(&b,h),breakable_revision(&a,h))
         other:[8]Piece_Info
@@ -354,6 +355,109 @@ the_hits_of_a_step_on_a_breakable_split_it_once_and_replay_with_break_impacts ::
         return
     }
     testing.expect(t,false,"the balls did not break the beam")
+}
+
+// A damage of a tick on a breakable already in several bodies: its events, overlapping and of every kind that
+// strains, go through the bonds once and split it once, each throwing only what comes off its body. Another world
+// gives the same from the events that reached something, and one that takes them one by one does not.
+@(test)
+the_damage_of_a_tick_on_many_bodies_splits_it_once_and_replays_alike :: proc(t:^testing.T) {
+    PARTS :: 16
+    a,b,c:World
+    ends:=[3]^World{&a,&b,&c}
+    defer for w in ends {world_destroy(w)}
+    h:Breakable_Handle
+    for w in ends {
+        if !testing.expect(t,test_destruct_world(w)) {return}
+        settings:=BREAKABLE_DESC_DEFAULT;settings.gravity_scale=0
+        h,_=test_authored_destructible(w,settings,PARTS)
+        // Four rows of four cubes.
+        for at in ([3]f32{-4.4,0,4.4}) {breakable_strain(w,h,{at,3,0},.3,9)}
+        testing.expect_value(t,break_group_count(w,h),4)
+    }
+    pieces:[PARTS]Piece_Info
+    breakable_pieces(&a,h,pieces[:])
+    events:=make([dynamic]Break_Event,context.temp_allocator)
+    add :: proc(events:^[dynamic]Break_Event,h:Breakable_Handle,pieces:[]Piece_Info,event:Break_Event) {
+        for row in 0..<4 {
+            of_row:=event
+            of_row.breakable,of_row.piece=h,pieces[4*row].id
+            append(events,of_row)
+        }
+    }
+    add(&events,h,pieces[:],{kind=.Weaken,strain=5,region={point={0,3,0},radius=8}})
+    add(&events,h,pieces[:],{kind=.Damage,strain=5,region={point={-3,3,0},radius=4},vector={0,900,0}})
+    add(&events,h,pieces[:],{kind=.Damage,strain=1000,region={point={-7,3,0},radius=2},vector={0,0,700}})
+    append(&events,Break_Event{breakable=h,piece=pieces[14].id,kind=.Impact,strain=20})
+    append(&events,Break_Event{breakable=h,piece=max(i32),kind=.Damage,strain=20,region={point={},radius=100}},Break_Event{breakable=h,piece=pieces[0].id,kind=.Slice,vector={1,0,0}})
+    version,revision,asked:=breakable_state_version(&a,h),breakable_revision(&a,h),len(events)
+    reached:=break_strains(&a,events[:])
+    testing.expect_value(t,breakable_state_version(&a,h),version+1)
+    testing.expectf(t,len(reached)>4 && len(reached)<asked-2,"%d of %d events reached a bond",len(reached),asked)
+    for event in reached {testing.expect(t,event.batch==version+1 && event.tick==u32(world_tick(&a)) && event.kind!=.Slice)}
+    testing.expect(t,breakable_revision(&a,h)-revision==u32(break_group_count(&a,h)-4) && test_graph_is_consistent(t,&a,h))
+    momentum:Vec3
+    breakable_pieces(&a,h,pieces[:])
+    for piece in pieces {momentum+=body_linear_velocity(&a,piece.body)*(1000*piece.volume)}
+    // Each body the first damage broke shares the whole of its impulse, as does the one of the second.
+    thrown:=0
+    for event in reached {thrown+=int(event.vector.y!=0)}
+    testing.expectf(t,abs(momentum.y-900*f32(thrown))<1 && abs(momentum.z-700)<1,"momentum %v by %d events",momentum,thrown)
+    // By the events that reached something, another world is the same to the bit.
+    again:=slice.clone(reached,context.temp_allocator)
+    testing.expect_value(t,len(break_strains(&b,again)),len(reached))
+    testing.expect_value(t,breakable_check(&b,h),breakable_check(&a,h))
+    testing.expect_value(t,world_hash(&b),world_hash(&a))
+    for event in reached {break_apply(&c,event)}
+    testing.expect(t,breakable_state_version(&c,h)>version+1 && breakable_check(&c,h)!=breakable_check(&a,h),"one by one, they split it several times")
+}
+
+// A breakable keeps at most BREAKABLE_GROUPS bodies that are no debris off it: of what a break adds past them,
+// the largest stay solid and the rest is debris, which sleeps sooner. The choice follows the order of the pieces
+// alone: a world whose slots were used before, in another order, makes the same.
+@(test)
+a_breakable_keeps_its_largest_groups_solid_and_makes_debris_of_the_rest_alike_in_every_world :: proc(t:^testing.T) {
+    PARTS :: 16
+    centers,sizes:=[PARTS]Vec3{},[PARTS]f32{}
+    bonds:[PARTS-1]geom.Fracture_Connection
+    // The first, the largest, keeps the body; every third of the others is larger.
+    for part in 0..<PARTS {centers[part],sizes[part]={f32(part)*1.3,3,0},part==0?1.25:part%3==0?1.1:1}
+    for &bond,at in bonds {bond={u32(at),u32(at+1),1}}
+    for halves in ([2]bool{false,true}) {
+        checks:[2]u32
+        for &check,used in checks {
+            w:World;testing.expect(t,test_destruct_world(&w));defer world_destroy(&w)
+            if used==1 {
+                // Slots freed in the order of a list are given again from the last.
+                old,_:=test_authored_destructible(&w,{},PARTS+3)
+                breakable_destroy(&w,old)
+            }
+            settings:=BREAKABLE_DESC_DEFAULT;settings.gravity_scale,settings.brittleness=0,0
+            h,error:=test_bonded_cubes(&w,settings,centers[:],bonds[:],sizes[:])
+            if !testing.expect_value(t,error,Breakable_Error.None) {return}
+            // At once, or the far end first: what stands already counts.
+            if halves {breakable_strain(&w,h,{f32(PARTS)*1.3,3,0},8,1000)}
+            breakable_strain(&w,h,{f32(PARTS)*.65,3,0},100,1000)
+            check=breakable_check(&w,h)
+            pieces:[PARTS]Piece_Info
+            breakable_pieces(&w,h,pieces[:])
+            solid,debris:=0,0
+            smallest,largest:=max(f32),f32(0)
+            for piece in pieces {
+                if piece.group==0 {continue}
+                testing.expect_value(t,.Debris in piece.flags,body_is_debris(&w,piece.body))
+                body_set_velocity(&w,piece.body,{0,.2,0},{})
+                if .Debris in piece.flags {debris+=1;largest=max(largest,piece.volume)} else {solid+=1;smallest=min(smallest,piece.volume)}
+            }
+            testing.expectf(t,solid==BREAKABLE_GROUPS && debris==PARTS-1-BREAKABLE_GROUPS,"%d solid and %d of debris",solid,debris)
+            testing.expectf(t,halves || smallest>=largest,"a body of %v m3 stayed solid and one of %v is debris",smallest,largest)
+            test_steps(&w,60)
+            for piece in pieces {
+                if piece.group!=0 {testing.expect_value(t,body_is_awake(&w,piece.body),.Debris not_in piece.flags)}
+            }
+        }
+        testing.expect_value(t,checks[1],checks[0])
+    }
 }
 
 @(test)

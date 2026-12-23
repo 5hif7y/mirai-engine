@@ -34,8 +34,17 @@ Destruct_Cache :: struct {
     firsts:[]i32,             // one piece of each body of a destructible
     mark:u32,
     bodies:[dynamic]Body_Draw, // the bodies a mirror makes, before they replace those of the entry
-    impacts:[dynamic]physics.Break_Event, // replayed impacts of one tick of a destructible, applied together
+    places:[]i32,             // by piece id: its place in infos, for the events of a destructible being noted
+    asked:[dynamic]Asked,     // the requests of the tick, by destructible
+    strains:[dynamic]physics.Break_Event, // the events of one of them applied at once
     slicer:geom.Slicer,
+}
+
+// A request that found its destructible, and the body it is about; zero: all.
+@(private)
+Asked :: struct {
+    using request:Destruct_Request, // its entity is the destructible
+    body:physics.Body_Handle,
 }
 
 @(private)
@@ -137,8 +146,8 @@ cache_destroy :: proc(assets:^host.Assets,job_system:^jobs.Job_System,cache:^Des
 
 @(private)
 scratch_free :: proc(cache:^Destruct_Cache) {
-    delete(cache.infos);delete(cache.visual_of);delete(cache.marks);delete(cache.body_of);delete(cache.firsts)
-    cache.infos,cache.visual_of,cache.marks,cache.body_of,cache.firsts=nil,nil,nil,nil,nil
+    delete(cache.infos);delete(cache.visual_of);delete(cache.marks);delete(cache.body_of);delete(cache.firsts);delete(cache.places)
+    cache.infos,cache.visual_of,cache.marks,cache.body_of,cache.firsts,cache.places=nil,nil,nil,nil,nil,nil
 }
 
 // Frees the memory of the cache when the application ends: its meshes go with the assets.
@@ -146,7 +155,7 @@ destruct_cache_free :: proc(cache:^Destruct_Cache) {
     for _,p in cache.cuts {prepared_release(p)}
     delete(cache.cuts)
     for &entry in cache.entries.values {entry_free(&entry)}
-    core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.impacts)
+    core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.strains);delete(cache.asked)
     scratch_free(cache)
     geom.slicer_destroy(&cache.slicer)
     cache^={}
@@ -195,12 +204,13 @@ cache_make :: proc(cache:^Destruct_Cache,room:physics.Breakable_Room) -> bool {
     marks,marks_error:=make([]u32,bodies)
     body_of,body_error:=make([]i32,bodies)
     firsts,firsts_error:=make([]i32,pieces)
-    if infos_error!=nil || visual_error!=nil || marks_error!=nil || body_error!=nil || firsts_error!=nil || reserve(&cache.bodies,bodies)!=nil || reserve(&cache.impacts,max(room.events,1))!=nil {
-        delete(infos);delete(visual_of);delete(marks);delete(body_of);delete(firsts)
+    places,places_error:=make([]i32,pieces)
+    if infos_error!=nil || visual_error!=nil || marks_error!=nil || body_error!=nil || firsts_error!=nil || places_error!=nil || reserve(&cache.bodies,bodies)!=nil || reserve(&cache.strains,max(room.events,1))!=nil {
+        delete(infos);delete(visual_of);delete(marks);delete(body_of);delete(firsts);delete(places)
         return false
     }
     for &at in visual_of {at=-1}
-    cache.infos,cache.visual_of,cache.marks,cache.body_of,cache.firsts=infos,visual_of,marks,body_of,firsts
+    cache.infos,cache.visual_of,cache.marks,cache.body_of,cache.firsts,cache.places=infos,visual_of,marks,body_of,firsts,places
     cache.mark=0
     if !cache.ready {
         geom.slicer_init(&cache.slicer)

@@ -10,35 +10,46 @@ import mm "mirai:std/math"
 // from that frame to where this end has that body (replay), in their order:
 // a destructible made from the same mesh breaks the same wherever its bodies are.
 
-// The next event of the sequence of a destructible, in the frame of its body.
+// The next events of the sequence of a destructible, those this end just applied, each in the frame of its body.
 @(private)
-event_note :: proc(c:^Ctx,e:core.Entity,event:physics.Break_Event) {
+events_note :: proc(c:^Ctx,e:core.Entity,entry:^Entry,events:[]physics.Break_Event) {
     st:=core.edit(c.states,e)
-    if st==nil || !physics.breakable_valid(c.view,st.handle) {return}
-    count:=min(physics.breakable_pieces(c.view,st.handle,c.cache.infos),len(c.cache.infos))
-    frame,_:=physics.body_pose(c.view,physics.breakable_body(c.view,st.handle))
-    place:=max(u32)
-    for piece,at in c.cache.infos[:count] {
-        if piece.id==event.piece {place=u32(at)}
-        // A piece the event cut left its frame to its halves.
-        if piece.body!={} && (piece.id==event.piece || piece.parent==event.piece) {frame,_=physics.body_pose(c.view,piece.body)}
-    }
-    inverse:=conj(frame.q)
-    st.sequence+=1
-    if !core.events_push(&c.events.applied,Applied{e,{
-        tick=event.tick,piece=place,kind=event.kind,
-        point=mm.quat_rotate(inverse,event.point-frame.p),vector=mm.quat_rotate(inverse,event.vector),radius=event.radius,strain=event.strain,
-        half_extents=event.half_extents,rotation=inverse*(event.rotation==0?mm.QUAT_IDENTITY:event.rotation),blend=event.blend,
-    }}) {
-        st.lost_applied+=1
-        core.report(c.problems,e,"destruct.events","out of memory recording a fracture event")
+    if len(events)==0 || st==nil || !physics.breakable_valid(c.view,st.handle) {return}
+    infos,places:=c.cache.infos,c.cache.places
+    count:=min(physics.breakable_pieces(c.view,st.handle,infos),len(infos))
+    for piece,at in infos[:count] {places[piece.id]=i32(at)}
+    for event in events {
+        event_applied(c,entry,event)
+        place:=max(u32)
+        body:=physics.breakable_body(c.view,st.handle)
+        if event.piece>=0 && int(event.piece)<len(places) {
+            if at:=int(places[event.piece]);at<count && infos[at].id==event.piece {
+                place=u32(at)
+                if infos[at].body!={} {body=infos[at].body}
+            }
+        }
+        if event.kind==.Slice {
+            // A piece the event cut left its frame to its halves.
+            for piece in infos[:count] {if piece.body!={} && piece.parent==event.piece {body=piece.body}}
+        }
+        frame,_:=physics.body_pose(c.view,body)
+        inverse:=conj(frame.q)
+        st.sequence+=1
+        if !core.events_push(&c.events.applied,Applied{e,{
+            tick=event.tick,batch=event.batch,piece=place,kind=event.kind,
+            point=mm.quat_rotate(inverse,event.point-frame.p),vector=mm.quat_rotate(inverse,event.vector),radius=event.radius,strain=event.strain,
+            half_extents=event.half_extents,rotation=inverse*(event.rotation==0?mm.QUAT_IDENTITY:event.rotation),blend=event.blend,
+        }}) {
+            st.lost_applied+=1
+            core.report(c.problems,e,"destruct.events","out of memory recording a fracture event")
+        }
     }
 }
 
 // The states, the poses, then the events, other ends or other ticks recorded,
 // in the order asked. A destructible whose replay is not done takes no more
-// replays in the tick. The impacts recorded in one tick of a destructible, which
-// follow each other, apply together, as the step that recorded them applied them.
+// replays in the tick. The strains recorded with one tick and batch, which follow
+// each other, apply at once, as they were applied there.
 @(private)
 replays_apply :: proc(c:^Ctx,states:[]State_Replay,poses:[]Pose_Replay,pose_values:[]Group_Pose,replays:[]Replay) {
     from:=len(c.events.replayed.items) // those of this tick come after
@@ -66,10 +77,10 @@ replays_apply :: proc(c:^Ctx,states:[]State_Replay,poses:[]Pose_Replay,pose_valu
     for first:=0;first<len(replays); {
         asked:=replays[first]
         count:=1
-        if asked.record.kind==.Impact {
+        if physics.break_strains_kind(asked.record.kind) {
             for first+count<len(replays) {
                 next:=replays[first+count]
-                if next.entity!=asked.entity || next.record.kind!=.Impact || next.record.tick!=asked.record.tick {break}
+                if next.entity!=asked.entity || !physics.break_strains_kind(next.record.kind) || next.record.tick!=asked.record.tick || next.record.batch!=asked.record.batch {break}
                 count+=1
             }
         }
@@ -101,12 +112,12 @@ replay_stopped :: proc(c:^Ctx,e:core.Entity,from:int) -> bool {
 }
 
 // Events another end recorded, from the frame of the body each was recorded in to where this end has
-// that body: one, or the impacts of one tick, which apply together. False when one does not apply here.
+// that body: one, or strains that apply at once. False when one does not apply here.
 @(private)
 events_replay :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,batch:[]Replay) -> bool {
     count:=min(physics.breakable_pieces(c.view,st.handle,c.cache.infos),len(c.cache.infos))
-    impacts:=&c.cache.impacts
-    clear(impacts)
+    strains:=&c.cache.strains
+    clear(strains)
     all:=true
     for asked in batch {
         record:=asked.record
@@ -127,17 +138,14 @@ events_replay :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,b
         event.point=frame.p+mm.quat_rotate(frame.q,record.point)
         event.vector=mm.quat_rotate(frame.q,record.vector)
         event.rotation=frame.q*record.rotation
-        if record.kind==.Impact {
-            if _,err:=append(impacts,event);err!=nil {all=false}
+        if physics.break_strains_kind(record.kind) {
+            if _,err:=append(strains,event);err!=nil {all=false}
             continue
         }
         event,_,_=physics.break_apply(c.state,event)
-        event_applied(c,e,entry,event,false)
+        event_applied(c,entry,event)
     }
-    if len(impacts)>0 {
-        physics.break_impacts(c.state,impacts[:])
-        for event in impacts {event_applied(c,e,entry,event,false)}
-    }
+    for event in physics.break_strains(c.state,strains[:]) {event_applied(c,entry,event)}
     return all
 }
 

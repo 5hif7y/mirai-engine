@@ -229,14 +229,14 @@ impact_damage_configuration_keeps_passive_clients_intact_and_explicit_server_dam
         defer free(f)
         if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-impact-policy"))) {return}
         defer destruct_test_destroy(f)
-        config:=authored();config.min_impact_speed,config.load_margin=0,8
+        config:=authored();config.min_impact_speed,config.collapse=0,true
         testing.expect(t,config.impact_damage)
         f.authority.role=.Client if client else .Server
         e:=destruct_test_entity(f,config,gravity_scale=0)
         destruct_test_step(f);destruct_test_step(f)
         // Neither the hits nor its weight break it on a client, which is told both.
         made:=&f.physics.world.breakables[base.handle_index(base.Handle(destruct_test_handle(f,e)))]
-        testing.expect(t,made.load_margin==8 && (.Passive in made.flags)==client)
+        testing.expect(t,(.Collapses in made.flags) && (.Passive in made.flags)==client)
         ball:=phys.test_ball(&f.physics,{-.51,0,3},{0,0,-30})
         impacts:=0
         for _ in 0..<12 {
@@ -263,16 +263,16 @@ impact_damage_configuration_keeps_passive_clients_intact_and_explicit_server_dam
     }
 }
 
-// The share of the volume under which what comes off is debris is of each destructible: with 0 the smallest
-// piece has its entity and a moving body hits it; with the default it has none and the body goes through.
+// What comes off with a small share of the volume is debris: it has no entity, a moving body goes through it, and
+// it leaves by itself; with a lifetime of 0 it stays.
 @(test)
-a_small_piece_is_a_body_with_an_entity_where_nothing_is_debris :: proc(t:^testing.T) {
-    for share in ([2]f32{0,destructible().debris_share}) {
+a_small_piece_that_comes_off_is_debris_without_an_entity :: proc(t:^testing.T) {
+    for lifetime in ([2]f32{destructible().debris_lifetime,0}) {
         f:=new(Destruct_Test)
         defer free(f)
         if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-small-piece"),debris=true)) {return}
         defer destruct_test_destroy(f)
-        config:=authored();config.debris_share=share
+        config:=authored();config.debris_lifetime=lifetime
         e:=destruct_test_entity(f,config,gravity_scale=0)
         destruct_test_step(f);destruct_test_step(f)
         damage(&f.requests,e,{},4,1000);destruct_test_step(f)
@@ -280,18 +280,20 @@ a_small_piece_is_a_body_with_an_entity_where_nothing_is_debris :: proc(t:^testin
         if !testing.expect_value(t,groups(destruct_test_view(f),e,out[:]),3) {return}
         small:Group_Info
         for group in out[:3] {if group.center.x>1 {small=group}}
-        testing.expect(t,small.debris==(share>0) && (small.entity==core.NONE)==(share>0) && small.expires==(share>0))
-        at:=small.center
-        ball:=phys.test_ball(&f.physics,at+{.2,0,2},{0,0,-20},radius=.1)
+        testing.expect(t,small.debris && small.entity==core.NONE && small.expires==(lifetime>0))
+        for b in entry_find(&f.cache,e).bodies {
+            testing.expect_value(t,b.expire,b.debris && lifetime>0?f.tick+u64(small.remaining_ticks):max(u64))
+        }
+        ball:=phys.test_ball(&f.physics,small.center+{.2,0,2},{0,0,-20},radius=.1)
         for _ in 0..<12 {destruct_test_tick(f)}
         hit,_:=phys.body_info(core.ref(&f.physics),small.body)
         struck,_:=phys.body_info(core.ref(&f.physics),ball)
-        testing.expectf(t,share>0?hit.linear=={} && struck.linear=={0,0,-20}:hit.linear.z< -1,"share %v: the piece goes at %v and the ball at %v",share,hit.linear,struck.linear)
+        testing.expectf(t,hit.linear=={} && struck.linear=={0,0,-20},"the piece goes at %v and the ball at %v",hit.linear,struck.linear)
         testing.expect_value(t,f.problems.count,0)
     }
 }
 
-// An arch that loses a leg comes down where the server says: the wave its weight breaks is an event of the
+// A wall that loses its base but for one end comes down where the server says: the wave its weight breaks is an event of the
 // destructible like any other, and a client that is told it ends alike.
 @(test)
 a_destructible_that_loses_its_support_comes_down_on_both_ends :: proc(t:^testing.T) {
@@ -300,23 +302,23 @@ a_destructible_that_loses_its_support_comes_down_on_both_ends :: proc(t:^testing
     for &f,at in ends {
         f=new(Destruct_Test)
         folder:=base.test_folder(t,at==0?"destruct-weight-server":"destruct-weight-client")
-        if !testing.expect(t,destruct_test_init(t,f,folder,hulls=32)) {return}
+        if !testing.expect(t,destruct_test_init(t,f,folder)) {return}
+        phys.physics_state_free(&f.physics)
+        if !testing.expect(t,phys.test_state_make(&f.physics)) {return}
         types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
         b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
         cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
-        for y in 0..<5 {for x in 0..<7 {
-            if y==4 || x==0 || x==6 {fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(x)-3,f32(y),0},1,{1,1,1}},anchor=y==0)}
-        }}
+        for y in 0..<5 {for x in 0..<9 {fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(x)-4,f32(y),0},1,{1,1,1}},anchor=y==0)}}
         fracture_connect_proximity(&b,.01)
-        testing.expect_value(t,fracture_save(fmt.tprintf("%s/arch.fracture",folder),&types,fracture_builder_desc(&b,{1,3})),asset.Error.None)
-        testing.expect(t,host.assets_refresh(&f.assets,{"arch.fracture"}))
+        testing.expect_value(t,fracture_save(fmt.tprintf("%s/wall.fracture",folder),&types,fracture_builder_desc(&b,{1,3})),asset.Error.None)
+        testing.expect(t,host.assets_refresh(&f.assets,{"wall.fracture"}))
         f.authority.role=at==0?.Server:.Client
-        config:=authored();config.fracture={1,3};config.load_margin,config.impact_damage,config.brittleness=1,false,0
+        config:=authored();config.fracture={1,3};config.collapse,config.impact_damage,config.brittleness=true,false,0
         entities[at]=destruct_test_entity(f,config)
         for _ in 0..<3 {destruct_test_tick(f)}
     }
     defer for f in ends {destruct_test_destroy(f);free(f)}
-    damage(&ends[0].requests,entities[0],{3,1.5,0},1.2,1000)
+    for x in -4..<4 {damage(&ends[0].requests,entities[0],{f32(x),.5,0},.4,1000)}
     waves:=0
     for _ in 0..<40 {
         destruct_test_tick(ends[0])
@@ -707,7 +709,7 @@ the_entity_of_a_body_that_came_off_stands_at_the_center_of_mass_of_its_pieces ::
 }
 
 // Records of the impacts one step applied together on a destructible, the hits of two balls on two of its
-// pieces, replayed on another end, are applied together there too (physics.break_impacts): they give the
+// pieces, replayed on another end, are applied together there too (physics.break_strains): they give the
 // check of the source. Applied one by one, each after the regroup of the one before, they do not.
 @(test)
 the_impacts_of_one_tick_replay_together_as_the_step_applied_them :: proc(t:^testing.T) {
@@ -772,6 +774,59 @@ the_impacts_of_one_tick_replay_together_as_the_step_applied_them :: proc(t:^test
     }
     // Without brittleness each hit breaks the bonds of its own cube alone: one by one, the groups are named otherwise.
     testing.expect(t,phys.breakable_check(core.ref(&c.physics),handle)!=source,"impacts applied apart break it otherwise")
+}
+
+// Several damages of one tick on a destructible already in pieces, asked of it and of a body that came off, go
+// through it once: one version of its state. A cut between them parts them in two, and a volume that strains it in
+// the step of the tick is apart. Told in the records, the other end applies them alike and gives the same check.
+@(test)
+the_damage_asked_in_one_tick_applies_at_once_and_replays_alike :: proc(t:^testing.T) {
+    for case_ in ([3]struct{cut,area:bool,batches:int}{{false,false,1},{true,false,3},{false,true,2}}) {
+        a,b:=new(Destruct_Test),new(Destruct_Test)
+        defer free(a);defer free(b)
+        if !testing.expect(t,destruct_test_init(t,a,base.test_folder(t,"destruct-batch-source"),pieces=10,hulls=32,anchor_first=false)) {return}
+        defer destruct_test_destroy(a)
+        if !testing.expect(t,destruct_test_init(t,b,base.test_folder(t,"destruct-batch-replay"),pieces=10,hulls=32,anchor_first=false)) {return}
+        defer destruct_test_destroy(b)
+        b.authority.role=.Client
+        config:=authored();config.brittleness=0
+        es:[2]core.Entity
+        for f,i in ([2]^Destruct_Test{a,b}) {
+            es[i]=destruct_test_entity(f,config,gravity_scale=0)
+            destruct_test_step(f);destruct_test_step(f)
+        }
+        tell :: proc(t:^testing.T,a,b:^Destruct_Test,from,to:core.Entity) -> (batches:int) {
+            last:=max(u32)
+            for item in a.events.applied.items {
+                if item.record.batch!=last {batches+=1}
+                last=item.record.batch
+                replay(&b.requests,to,item.record)
+            }
+            destruct_test_tick(b)
+            for item in b.events.replayed.items {testing.expect(t,item.done)}
+            testing.expect_value(t,phys.breakable_check(core.ref(&b.physics),destruct_test_handle(b,to)),phys.breakable_check(core.ref(&a.physics),destruct_test_handle(a,from)))
+            return
+        }
+        // In two halves of five cubes first.
+        damage(&a.requests,es[0],{0,0,0},.3,100);destruct_test_tick(a)
+        testing.expect_value(t,tell(t,a,b,es[0],es[1]),1)
+        out:[2]Group_Info
+        if !testing.expect_value(t,groups(destruct_test_view(a),es[0],out[:]),2) {return}
+        half:=out[0].group!=0?out[0]:out[1]
+        version:=state_version(destruct_test_view(a),es[0])
+        damage(&a.requests,es[0],{-2.04,0,0},1.2,30,{0,40,0})
+        damage(&a.requests,half.entity,half.center,.8,30,{0,0,40})
+        if case_.cut {slice(&a.requests,es[0],{-4.6,0,0},{1,0,0})}
+        damage(&a.requests,es[0],{0,0,0},9,15,{10,0,0})
+        bodies:phys.Body_Requests;defer delete(bodies.queue.items)
+        if case_.area {phys.strain_area(&bodies,volume.sphere(1),{position={3.5,0,0}},20)}
+        phys.simulate(&a.physics,&bodies,&a.app.jobs,1.0/60)
+        destruct_test_step(a)
+        testing.expect(t,len(a.events.applied.items)>=4)
+        testing.expect_value(t,state_version(destruct_test_view(a),es[0])-version,u32(case_.batches))
+        testing.expect_value(t,tell(t,a,b,es[0],es[1]),case_.batches)
+        testing.expect(t,groups(destruct_test_view(a),es[0],nil)>4 && a.problems.count==0 && b.problems.count==0)
+    }
 }
 
 // Damage is a speed: two destructibles of the same pieces, one of 0.3 kg and one of 1500 kg, dropped from

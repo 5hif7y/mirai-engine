@@ -278,8 +278,9 @@ world_step :: proc(w:^World,dt:f32) {
     w.time+=f64(dt)
     fluid_ripples_step(w,dt)
     fluid_spectra_refresh(w,allocate=false)
-    breakables_update(w)
     profile_lap(&w.profile.sleep,&mark)
+    breakables_update(w)
+    profile_lap(&w.profile.breaking,&mark)
 }
 
 @(private)

@@ -1108,8 +1108,8 @@ the_surface_reflects_as_fresnel_says :: proc(t: ^testing.T) {
 
 // Each switch of Water_Settings that changes the light under the water changes what a floor under waves and
 // ripples shows, lit by a low sun: whole, the light lights it more; each of the others, which compare a rule
-// with what the light does, changes it. 12 m down, the disc of the sun blurs the caustics over more than a
-// texel, so that a point sun changes them.
+// with what the light does, changes it. The disc of the sun blurs the caustics, which a pixel of the
+// image holds several of: their planes tell that of a point sun.
 @(test)
 each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -1170,23 +1170,28 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	base := mean(base_pixels, low, high)
 	testing.expectf(t, base > 10 && base < 245, "the floor under the water is lit and not past white: %v", base)
 	// Every depth receives the same incident light. A focus above the cap can lose some.
-	texels := make([][4]f16, CAUSTIC_TEXELS * CAUSTIC_TEXELS, context.temp_allocator)
-	for handle, i in f.state.ocean_textures.caustics {
-		if !testing.expect(t, handle != 0) {return}
-		texture := f.renderer.textures.textures[handle - 1]
-		if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
-		for k in 0 ..< min(4, CAUSTIC_PLANES - 4*i) {
-			total, square: f64
-			for p in texels {
-				v := f64(p[k])
-				total += v
-				square += v*v
+	planes :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> (variances: [CAUSTIC_PLANES]f64) {
+		texels := make([][4]f16, CAUSTIC_TEXELS * CAUSTIC_TEXELS, context.temp_allocator)
+		for handle, i in f.state.ocean_textures.caustics {
+			if !testing.expect(t, handle != 0) {return}
+			texture := f.renderer.textures.textures[handle - 1]
+			if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
+			for k in 0 ..< min(4, CAUSTIC_PLANES - 4*i) {
+				total, square: f64
+				for p in texels {
+					v := f64(p[k])
+					total += v
+					square += v*v
+				}
+				average := total / f64(len(texels))
+				variance := square / f64(len(texels)) - average*average
+				testing.expectf(t, average > 0.9 && average <= 1.001 && variance > 0.005, "plane %d mean %v variance %v", 4*i+k, average, variance)
+				variances[4*i+k] = variance
 			}
-			average := total / f64(len(texels))
-			variance := square / f64(len(texels)) - average*average
-			testing.expectf(t, average > 0.9 && average <= 1.001 && variance > 0.005, "plane %d mean %v variance %v", 4*i+k, average, variance)
 		}
+		return
 	}
+	blurred := planes(t, f)
 	Case :: struct {name: string, settings: Water_Settings, brighter: bool}
 	cases := []Case{
 		{"caustics_sharp", {caustics_sharp = true}, false},
@@ -1196,6 +1201,11 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 		pixels, ok := frame(t, f, light, shown, c.settings)
 		if !ok {continue}
 		defer delete(pixels)
+		if c.settings.caustics_sharp {
+			sharp := planes(t, f)
+			testing.expectf(t, sharp[3] > 1.1 * blurred[3] && sharp[4] > 1.1 * blurred[4], "%s: planes that vary by %v, blurred by the sun by %v", c.name, sharp, blurred)
+			continue
+		}
 		start, end := low, high
 		if c.settings.light_unrippled {
 			// At 26 m from the camera the central 24 pixels span 6 m of

@@ -8,6 +8,7 @@ import "core:testing"
 import "core:thread"
 import "mirai:asset"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
@@ -17,13 +18,28 @@ import phys "plugins:physics/runtime"
 // opens: what the terrain builds and reads in the background stays queued,
 // and ends only where the main thread waits for something, in the order it
 // was asked for last (jobs.wait, stalled), whatever the clock.
-@(private="file")
-Volume_Gate :: struct {js:^jobs.Job_System,entered:i32,release,counter:jobs.Counter}
+@(private)
+Work_Gate :: struct {js:^jobs.Job_System,entered:i32,release,counter:jobs.Counter}
 
-@(private="file")
-volume_gate_hold :: proc(gate:^Volume_Gate,worker:int) {
-    intrinsics.atomic_add(&gate.entered,1)
-    jobs.wait(gate.js,worker,&gate.release)
+@(private)
+work_gate_close :: proc(gate:^Work_Gate,js:^jobs.Job_System) {
+    gate^={js=js,release={pending=1}}
+    hold :: proc(gate:^Work_Gate,worker:int) {
+        intrinsics.atomic_add(&gate.entered,1)
+        jobs.wait(gate.js,worker,&gate.release)
+    }
+    jobs.run(js,jobs.OWNER,.Background,hold,gate,&gate.counter)
+    for intrinsics.atomic_load(&gate.entered)<1 {thread.yield()}
+}
+
+@(private)
+work_gate_open :: proc(gate:^Work_Gate) {
+    if gate.js==nil {return}
+    intrinsics.atomic_store(&gate.release.pending,0)
+    intrinsics.atomic_add(&gate.js.wake_epoch,1)
+    sync.futex_broadcast(&gate.js.wake_epoch)
+    jobs.wait(gate.js,jobs.OWNER,&gate.counter)
+    gate^={}
 }
 
 // One way of looking at a world and of running its jobs: the simulation is
@@ -89,24 +105,16 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
     app:=host.App{assets=&assets,allocator=context.allocator}
     if run.threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=run.threads,allocator=runtime.heap_allocator()}))}
     defer if run.threads>0 {jobs.system_destroy(&app.jobs)}
-    gate:=Volume_Gate{js=&app.jobs,release={pending=1}}
-    if run.held {
-        jobs.run(&app.jobs,jobs.OWNER,.Background,volume_gate_hold,&gate,&gate.counter)
-        for intrinsics.atomic_load(&gate.entered)<1 {thread.yield()}
-    }
+    gate:Work_Gate
+    if run.held {work_gate_close(&gate,&app.jobs)}
     worlds:[2]Terrain_Test_World
     defer for &world in worlds {terrain_test_world_free(&world)}
     for &world in worlds {if !terrain_test_world_init(t,&world) {return false}}
     w,kept:=&worlds[0],&worlds[1]
     resident:Terrain_Resident;defer terrain_resident_free(&resident)
-    defer work_wait(&kept.data,nil)
-    defer work_wait(&w.data,nil)
-    defer if run.held {
-        intrinsics.atomic_store(&gate.release.pending,0)
-        intrinsics.atomic_add(&app.jobs.wake_epoch,1)
-        sync.futex_broadcast(&app.jobs.wake_epoch)
-        jobs.wait(&app.jobs,jobs.OWNER,&gate.counter)
-    }
+    defer work_wait(&kept.data)
+    defer work_wait(&w.data)
+    defer work_gate_open(&gate)
     w.settings={bodies=256,shapes=256,contacts=256,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}
     owner:=core.create(&w.entities)
     core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
@@ -277,5 +285,73 @@ a_volume_collides_the_same_whatever_shows_it_and_whenever_its_jobs_end :: proc(t
         testing.expectf(t,covers==0,"%s: other nodes collide in %d ticks, from tick %d",run.name,covers,cover)
         testing.expectf(t,entities==0,"%s: another entity collides under the runner in %d ticks, from tick %d",run.name,entities,entity)
         testing.expectf(t,ray==0,"%s: a ray meets the ground %.3f m away at tick %d",run.name,ray,ray_tick)
+    }
+}
+
+// A Volume of a section that is loaded and off fills in turns, and what the
+// bodies of the section will stand on is refined before they are on. The
+// tick that turns it on waits for nothing if there was time, and otherwise
+// for what is missing: it has ground everywhere either way, and the same
+// whatever the threads.
+@(test)
+a_volume_of_a_section_that_is_off_is_ready_to_collide_once_it_is_on :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{343,344}
+    volume_scene_source(t,root,id)
+    for held in ([3]int{0,6,160}) {
+        covers:[2]u64
+        for threads,run in ([2]int{0,3}) {
+            assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+            app:=host.App{assets=&assets,allocator=context.allocator}
+            if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads,allocator=runtime.heap_allocator()}))}
+            defer if threads>0 {jobs.system_destroy(&app.jobs)}
+            w:Terrain_Test_World
+            if !terrain_test_world_init(t,&w) {return}
+            defer terrain_test_world_free(&w)
+            resident:Terrain_Resident;defer terrain_resident_free(&resident)
+            w.settings={bodies=256,shapes=256,contacts=256,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}
+            section,terrain:=core.create(&w.entities),core.create(&w.entities)
+            core.add(&w.transforms,section,core.TRANSFORM_IDENTITY)
+            core.add(&w.references,section,scene.Scene_Reference{scene={1,2},loaded={1,2},held=held>0})
+            core.add(&w.transforms,terrain,core.TRANSFORM_IDENTITY)
+            core.add(&w.parents,terrain,core.Parent{entity=section})
+            core.add(&w.terrains,terrain,Terrain{source=id,solid=true})
+            crate:=volume_scene_body(&w,{40,2,40})
+            core.add(&w.parents,crate,core.Parent{entity=section})
+            test_world_settle(&w.w)
+            if held>0 {
+                core.add(&w.disabled,crate,core.Disabled{})
+                test_world_settle(&w.w)
+            }
+            w.simulation.items[0],w.simulation.count={{-150,2,0},{-150,2,0},0},1
+            settings:=Terrain_Settings{resident_distance=30}
+            for tick in 1..=held {
+                terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick),dt=1.0/60},settings=settings)
+                if tick==1 {testing.expect(t,core.count(&w.rigids)==0 && len(resident.resting)==1 && resident.resting[0]=={40,2,40},"the crate is off")}
+                if tick<GROUND_TURN {
+                    testing.expect(t,core.count(&w.grounds)==0 && resident.stats.fixed.waited==0,"off, it takes its turn")
+                    if threads>0 {testing.expect(t,work_busy(&w.data),"and is built ahead of it")}
+                }
+                work_wait(&w.data)
+            }
+            waited,exact:=resident.stats.fixed.waited,resident.stats.fixed.exact
+            if held>0 {
+                core.edit(&w.references,section).held=false
+                core.remove(&w.disabled,crate)
+                test_world_settle(&w.w)
+            }
+            terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(held)+1,dt=1.0/60},settings=settings)
+            if held==160 {testing.expect_value(t,[2]u64{resident.stats.fixed.waited,resident.stats.fixed.exact},[2]u64{waited,exact})}
+            for j in 0..<VOLUME_RAYS {for i in 0..<VOLUME_RAYS {
+                at:=[3]f32{-56+14*f32(i)+0.37,30,-56+14*f32(j)+0.61}
+                _,ok:=phys.raycast({&w.state},at,{0,-1,0},100)
+                testing.expectf(t,ok,"%d ticks off, %d threads: no ground at %v",held,threads,at)
+            }}
+            hit,ok:=phys.raycast({&w.state},{40,1.4,40},{0,-1,0},100,crate)
+            testing.expect(t,ok && piece_depth(&w,hit)==0,"the crate stands on a chunk in its first tick")
+            for ground in w.grounds.values {covers[run]+=base.hash_mix(u64(ground.node),0x9e3779b97f4a7c15)}
+            for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
+        }
+        testing.expect_value(t,covers[1],covers[0])
     }
 }

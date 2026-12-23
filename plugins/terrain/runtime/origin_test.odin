@@ -60,7 +60,7 @@ terrain_pieces_far_from_the_render_origin_cover_their_region_on_both_sides :: pr
     for _ in 0..<64 {
         test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,Terrain_Settings{},view=view)
         test_world_settle(&w.w)
-        idle:=!work_busy(&w.data,nil)
+        idle:=!work_busy(&w.data)
         for &source in resident.sources {if len(source.pending)>0 {idle=false}}
         if idle {break}
     }

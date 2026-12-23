@@ -1,5 +1,6 @@
 package mirai_math
 
+import "base:intrinsics"
 import "core:math"
 import "core:math/linalg"
 
@@ -133,6 +134,15 @@ pow_det_f64 :: proc "contextless" (x,y:f64) -> f64 {
     return exp_det_f64(y*ln_det_f64(x))
 }
 
+// core:math's tanh with the exponential of the engine: under 0.625 it is a ratio of polynomials, past it 1 - 2/(e^2x + 1).
+tanh_det_f64 :: proc "contextless" (x:f64) -> f64 {
+    z:=abs(x)
+    if !(z>=0.625) {return math.tanh(x)}
+    t:=1-2/(exp_det_f64(2*z)+1) if z<22 else 1 // 1 from 22 on: 2 e^-44 is under half a unit in the last place
+    return -t if x<0 else t
+}
+tanh_det :: proc "contextless" (x:f32) -> f32 {return f32(tanh_det_f64(f64(x)))}
+
 // Exact to the last place for |x| below 2^20; beyond, the reduction to a quarter turn loses bits.
 sincos_det :: proc "contextless" (x:f32) -> (sin,cos:f32) {
     if x!=x || x==F32_INF || x==-F32_INF {return F32_NAN,F32_NAN}
@@ -172,6 +182,29 @@ sincos_reduced :: #force_inline proc "contextless" (x:f64) -> (sin,cos:f64) {
     case 2: return -s,-c
     }
     return -c,s
+}
+
+// The sine and cosine of 2 pi t, t in turns from 0 to 1 (1 excluded): the reduction to a quarter turn is exact, so
+// it needs no parts of pi, and nothing branches on the quadrant, which a run of phases takes at random. The
+// polynomials are within 5e-13, a hundred thousandth of a unit in the last place of the f32 they round to.
+sincos_turns_det :: #force_inline proc "contextless" (t:f64) -> (sin,cos:f32) {
+    Two :: #simd[2]f64 // the sine and the cosine in the two lanes of a vector
+    WHOLE :: 4503599627370496.0 // 2^52: a sum with it rounds to a whole number, left in its low bits
+    k:=4*t+WHOLE
+    r:=(t-(k-WHOLE)*0.25)*(2*math.PI) // |r| <= pi/4
+    r2:=Two(r*r)
+    p:=Two{1.0/6227020800,1.0/479001600}
+    p=p*r2+Two{-1.0/39916800,-1.0/3628800}
+    p=p*r2+Two{1.0/362880,1.0/40320}
+    p=p*r2+Two{-1.0/5040,-1.0/720}
+    p=p*r2+Two{1.0/120,1.0/24}
+    p=p*r2+Two{-1.0/6,-1.0/2}
+    p=(p*r2+1)*Two{r,1}
+    // An odd quadrant swaps them; the sine is negative in 2 and 3, the cosine in 1 and 2.
+    q:=transmute(u64)k
+    a,b:=transmute(u64)intrinsics.simd_extract(p,0),transmute(u64)intrinsics.simd_extract(p,1)
+    swap:=(a~b)&-(q&1)
+    return f32(transmute(f64)(a~swap~((q&2)<<62))),f32(transmute(f64)(b~swap~(((q+1)&2)<<62)))
 }
 
 mat3_mul_det :: proc "contextless" (a,b:matrix[3,3]$T) -> (out:matrix[3,3]T) {

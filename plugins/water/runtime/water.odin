@@ -32,8 +32,7 @@ import shaders "plugins:water/runtime/shaders"
 CAPACITY :: 8 // fluids and dry boxes a frame draws: those nearest the view (water_nearest)
 SURFACE_PROGRAM :: "Water_Surface"
 WATER_IOR :: f32(1.333)
-CAUSTIC_SAMPLES :: 256 // across one repeat of the surface, water.slang WATER_CAUSTIC_SAMPLES
-CAUSTIC_TEXELS :: 64 // across the 8 m repeat of the detail waves at the receiver
+CAUSTIC_SAMPLES :: 256 // across one repeat of the surface and of the receivers its light lands on, water.slang WATER_CAUSTIC_SAMPLES
 LENS_WIDTH :: f32(0.01) // m of the surface over and under the near plane where its line shows on the lens
 
 @(component,description="How the water of the Fluid of this entity looks: the material of its surface, and of its solid what it absorbs and scatters. A Fluid without it looks as the default.")
@@ -183,7 +182,6 @@ eye_ripple :: proc "contextless" (state:^Water_Gpu,x,z:f32) -> f32 {
 @(private)
 Gpu_Params :: struct {
     count:u32,
-    texels:u32,
     lens:f32,
     ior:f32, // of the surface the caustic pattern is made for
     caustic_body:i32,    // the spectral ocean the pattern is made of, among the bodies; -1: the detail waves
@@ -201,18 +199,12 @@ WATER_LIGHT_UNRIPPLED :: u32(2) // Gpu_Params.flags: the light under the water d
 CAUSTIC_PLANES :: 5 // layers of the caustic pattern, one a depth (water.slang WATER_CAUSTIC_DEPTHS)
 // Even if the entire repeat focuses onto one texel, its fixed-point sum fits.
 #assert(CAUSTIC_SAMPLES*CAUSTIC_SAMPLES*32768<=max(u32))
-#assert(CAUSTIC_TEXELS>0 && CAUSTIC_TEXELS&(CAUSTIC_TEXELS-1)==0 && CAUSTIC_SAMPLES%CAUSTIC_TEXELS==0)
 #assert(CAUSTIC_SAMPLES&(CAUSTIC_SAMPLES-1)==0)
 CAUSTIC_DEPTHS :: [CAUSTIC_PLANES]f32{1.5,3,6,12,24} // water.slang WATER_CAUSTIC_DEPTHS
 CAUSTIC_PATCHES :: f32(280)                 // m: water.slang WATER_CAUSTIC_PATCHES
 DETAIL_SIZE :: f32(8) // m: water.slang WATER_DETAIL_SIZE, the repeat of the detail waves
 
 RIPPLE_FOCUS_TEXELS :: 128 // across the focus of the ripples (water_ripple_caustics.comp WATER_RIPPLE_FOCUS_TEXELS)
-// The ocean's 29.3 m patch and the point sun keep the full resolution.
-@(private)
-caustic_texels :: proc "contextless" (state:^Water_Gpu) -> u32 {
-    return state.sharp || state.caustic_body>=0?CAUSTIC_SAMPLES:CAUSTIC_TEXELS
-}
 
 // The band of the waves of a plane around the camera (water_band.comp): BAND_TEXELS a side of BAND_TEXEL m.
 BAND_TEXELS :: 256 // water_band.comp WATER_BAND_TEXELS
@@ -878,15 +870,10 @@ light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View)
     }
     if t.renderer!=renderer {return}
     held :: proc(renderer:^render.Renderer,texture:^render.Texture_Handle,side:u32,name:string) -> bool {
-        if texture^!=0 && render.texture_size(renderer,texture^).x!=side {
-            if !render.texture_remove(renderer,texture^) {return false}
-            texture^=0
-        }
         if texture^==0 {texture^,_=render.texture_add_dynamic(renderer,side,side,.RGBA16F,false,name,storage=true)}
         return texture^!=0
     }
-    side:=caustic_texels(state)
-    if state.caustic && !(held(renderer,&t.caustics[0],side,"water caustics") && held(renderer,&t.caustics[1],side,"water caustics deepest")) {state.caustic=false}
+    if state.caustic && !(held(renderer,&t.caustics[0],CAUSTIC_SAMPLES,"water caustics") && held(renderer,&t.caustics[1],CAUSTIC_SAMPLES,"water caustics deepest")) {state.caustic=false}
     state.focused=state.caustic && state.ripple_body>=0 && state.ripple_body==state.pattern_body && !state.unrippled &&
         held(renderer,&t.focus[0],RIPPLE_FOCUS_TEXELS,"water ripple focus") && held(renderer,&t.focus[1],RIPPLE_FOCUS_TEXELS,"water ripple focus deepest")
     for b,i in state.bodies[:state.count] {
@@ -964,8 +951,7 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
     t:=&state.ocean_textures
     if state.caustic && state.pipelines.caustics!=0 && state.pipelines.photons!=0 {
         render.pass_timestamp(pass,"water caustics")
-        side:=caustic_texels(state)
-        light:=render.Buffer_Desc{name="water caustic light",size=u64(side)*u64(side)*CAUSTIC_PLANES*size_of(u32)}
+        light:=render.Buffer_Desc{name="water caustic light",size=CAUSTIC_SAMPLES*CAUSTIC_SAMPLES*CAUSTIC_PLANES*size_of(u32)}
         if ok,_:=render.pass_buffer(pass,2,light);!ok {return}
         if !render.pass_buffer_fill(pass,light,0,light.size) {return}
         render.pass_pipeline(pass,state.pipelines.photons)
@@ -974,7 +960,7 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
         render.pass_pipeline(pass,state.pipelines.caustics)
         if ok,_:=render.pass_buffer(pass,2,light);!ok {return}
         if !bodies_bind(pass,state) || !render.pass_texture_bind(pass,0,t.caustics[0],0) || !render.pass_texture_bind(pass,1,t.caustics[1],0) {return}
-        render.pass_dispatch(pass,(side+7)/8,(side+7)/8)
+        render.pass_dispatch(pass,(CAUSTIC_SAMPLES+7)/8,(CAUSTIC_SAMPLES+7)/8)
         for texture in t.caustics {render.pass_texture_settle(pass,texture)}
     }
     if state.focused && state.pipelines.focus!=0 {
@@ -1010,7 +996,7 @@ over_record :: proc(pass:^render.Pass,user:rawptr) {
 // its pipeline.
 bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
     sides:=phys.SPECTRUM_SIDES
-    params:=Gpu_Params{count=u32(state.count),texels=caustic_texels(state),lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
+    params:=Gpu_Params{count=u32(state.count),lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
         caustic_cascade=CAUSTIC_CASCADE,caustic_side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:0,
         flags=(state.sharp?WATER_CAUSTICS_SHARP:0)|(state.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius,
         band_body=i32(state.band_body),band_texel=BAND_TEXEL,

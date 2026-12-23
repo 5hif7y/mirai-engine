@@ -83,7 +83,7 @@ Ocean_Textures :: struct {
     corner:render.Texture_Handle,               // RGBA8 2 x 1: the lowest texel of the world of the grid, x and z as i32
     ripples:render.Texture_Handle,              // RGBA16F RIPPLE_CELLS^2: in r the heights of the ripples of the water of the frame that has them (ripples_record)
     ripples_corner:render.Texture_Handle,       // RGBA8 3 x 1: the lowest world cell of their grid, x and z as i32, and the metres of a cell as f32; 0 none
-    caustics:[2]render.Texture_Handle,          // RGBA16F caustic_texels^2: the caustic pattern, planes 0 to 3 and 4 (render.Media_Pattern)
+    caustics:[2]render.Texture_Handle,          // RGBA16F CAUSTIC_SAMPLES^2: the caustic pattern, planes 0 to 3 and 4 (render.Media_Pattern)
     focus:[2]render.Texture_Handle,             // RGBA16F RIPPLE_FOCUS_TEXELS^2: the focus of the ripples at the depths of those planes
     band:render.Texture_Handle,                 // RGBA16F BAND_TEXELS^2: the band of the waves around the camera (render.Media_Band)
     renderer:^render.Renderer,                  // the textures are of

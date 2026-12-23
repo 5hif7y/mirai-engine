@@ -1170,7 +1170,7 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	base := mean(base_pixels, low, high)
 	testing.expectf(t, base > 10 && base < 245, "the floor under the water is lit and not past white: %v", base)
 	// Every depth receives the same incident light. A focus above the cap can lose some.
-	texels := make([][4]f16, CAUSTIC_TEXELS * CAUSTIC_TEXELS, context.temp_allocator)
+	texels := make([][4]f16, CAUSTIC_SAMPLES * CAUSTIC_SAMPLES, context.temp_allocator)
 	for handle, i in f.state.ocean_textures.caustics {
 		if !testing.expect(t, handle != 0) {return}
 		texture := f.renderer.textures.textures[handle - 1]

@@ -119,14 +119,19 @@ $$
 The lookup point is the crossing of a flat refracted ray, so the stored offset subtracts the
 flat ray's displacement. Each landing splits 32768 integer units among the four surrounding
 texels by bilinear weight. The shares sum exactly, including across the seam of the repeat.
-Folded beams add at the same receiver. For a receiver of side $N$ texels, its irradiance is
+Folded beams add at the same receiver. A receiver has as many texels as the surface has samples,
+so its irradiance is
 
 $$
-I = \frac{N^2}{256^2}\frac{\sum_i w_i}{32768}.
+I = \frac{\sum_i w_i}{32768}.
 $$
 
-The 8 m detail repeat uses $N=64$, or 16 surface samples per receiver texel on a flat sheet.
-The larger ocean repeat and the point sun use $N=256$.
+On the 8 m detail repeat a texel is 3 cm, against 23 cm of the shortest wave: a coarser one shows
+its grid on ground near the eye.
+
+**Pace [E].** The light of the detail waves crosses them at `WATER_CAUSTIC_PACE` (0.4) of the time
+of the surface, since at depth their physical pace flickers. The waves of `Fluid_Waves` do not
+change it. Under an ocean the pattern moves with the ocean.
 
 **Blur.** $I$ is averaged over the sun's disc. Under the ocean, it is also averaged over the
 spreading of the cascades finer than the pattern. The two add in quadrature, with

@@ -47,6 +47,7 @@ Destructible :: struct {
     impact_damage:bool,
     min_impact_speed:f32 `mirai:"min=0,unit=m/s"`, // a contact slower than this does no damage
     brittleness:f32 `mirai:"min=0,max=1"`,        // share of the strain a broken bond had beyond its strength that goes on to its neighbours
+    load_margin:f32 `mirai:"min=0,section=Weight"`, // when anchored: times the weight a bond carries while it stands whole that it holds; what loses its support comes down in waves. 1 or more, 8 suits a building; 0: any weight
     debris_share:f32 `mirai:"min=0,max=1,section=Debris"`, // a body that comes off with less than this share of the volume is debris: it has no entity and touches only static bodies; 0: none is, and each piece is an entity that stays and replicates
     debris_lifetime:f32 `mirai:"min=0,unit=s"`, // of debris; 0: it stays
     interior:base.Asset_Id `mirai:"kind=.mat,section=Appearance"`, // material of the faces a fracture opens; zero: the one of the first slot

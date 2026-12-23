@@ -229,11 +229,14 @@ impact_damage_configuration_keeps_passive_clients_intact_and_explicit_server_dam
         defer free(f)
         if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-impact-policy"))) {return}
         defer destruct_test_destroy(f)
-        config:=authored();config.min_impact_speed=0
+        config:=authored();config.min_impact_speed,config.load_margin=0,8
         testing.expect(t,config.impact_damage)
         f.authority.role=.Client if client else .Server
         e:=destruct_test_entity(f,config,gravity_scale=0)
         destruct_test_step(f);destruct_test_step(f)
+        // Neither the hits nor its weight break it on a client, which is told both.
+        made:=&f.physics.world.breakables[base.handle_index(base.Handle(destruct_test_handle(f,e)))]
+        testing.expect(t,made.load_margin==8 && (.Passive in made.flags)==client)
         ball:=phys.test_ball(&f.physics,{-.51,0,3},{0,0,-30})
         impacts:=0
         for _ in 0..<12 {
@@ -286,6 +289,47 @@ a_small_piece_is_a_body_with_an_entity_where_nothing_is_debris :: proc(t:^testin
         testing.expectf(t,share>0?hit.linear=={} && struck.linear=={0,0,-20}:hit.linear.z< -1,"share %v: the piece goes at %v and the ball at %v",share,hit.linear,struck.linear)
         testing.expect_value(t,f.problems.count,0)
     }
+}
+
+// An arch that loses a leg comes down where the server says: the wave its weight breaks is an event of the
+// destructible like any other, and a client that is told it ends alike.
+@(test)
+a_destructible_that_loses_its_support_comes_down_on_both_ends :: proc(t:^testing.T) {
+    ends:[2]^Destruct_Test
+    entities:[2]core.Entity
+    for &f,at in ends {
+        f=new(Destruct_Test)
+        folder:=base.test_folder(t,at==0?"destruct-weight-server":"destruct-weight-client")
+        if !testing.expect(t,destruct_test_init(t,f,folder,hulls=32)) {return}
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
+        cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
+        for y in 0..<5 {for x in 0..<7 {
+            if y==4 || x==0 || x==6 {fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(x)-3,f32(y),0},1,{1,1,1}},anchor=y==0)}
+        }}
+        fracture_connect_proximity(&b,.01)
+        testing.expect_value(t,fracture_save(fmt.tprintf("%s/arch.fracture",folder),&types,fracture_builder_desc(&b,{1,3})),asset.Error.None)
+        testing.expect(t,host.assets_refresh(&f.assets,{"arch.fracture"}))
+        f.authority.role=at==0?.Server:.Client
+        config:=authored();config.fracture={1,3};config.load_margin,config.impact_damage,config.brittleness=1,false,0
+        entities[at]=destruct_test_entity(f,config)
+        for _ in 0..<3 {destruct_test_tick(f)}
+    }
+    defer for f in ends {destruct_test_destroy(f);free(f)}
+    damage(&ends[0].requests,entities[0],{3,1.5,0},1.2,1000)
+    waves:=0
+    for _ in 0..<40 {
+        destruct_test_tick(ends[0])
+        for item in ends[0].events.applied.items {
+            waves+=int(item.record.kind==.Load)
+            replay(&ends[1].requests,entities[1],item.record)
+        }
+        destruct_test_tick(ends[1])
+    }
+    checks:[2]u32
+    for f,at in ends {checks[at]=phys.breakable_check(core.ref(&f.physics),destruct_test_handle(f,entities[at]))}
+    st,_:=core.get(&ends[1].states,entities[1])
+    testing.expectf(t,waves>0 && checks[0]==checks[1] && st.detached>5,"%d waves, %d pieces off the client, checks %v",waves,st.detached,checks)
 }
 
 // remove takes a body that came off out of the world, its entity with it; the destructible itself, or

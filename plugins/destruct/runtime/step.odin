@@ -252,8 +252,8 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     desc.filter=filter
     desc.piece_anchors,desc.bond_strength=p.anchors[:],p.connection_strength[:]
     desc.strength,desc.min_impact_speed,desc.brittleness=d.strength,d.min_impact_speed,d.brittleness
-    desc.debris_share=d.debris_share
-    desc.impact_damage=d.impact_damage && c.authority!=.Client
+    desc.debris_share,desc.load_margin=d.debris_share,d.load_margin
+    desc.impact_damage,desc.passive=d.impact_damage,c.authority==.Client
     if !(d.debris_lifetime>=0) || f64(d.debris_lifetime)/f64(c.time.dt)>f64(max(u32))-.5 {
         core.report(c.problems,e,"destruct.lifetime","Destructible.debris_lifetime (%v s) is negative, not finite or longer than the ticks can count; give 0 or more seconds",d.debris_lifetime)
         return
@@ -279,7 +279,7 @@ destructible_problem :: proc(c:^Ctx,e:core.Entity,error:physics.Breakable_Error)
     why,fix:string
     switch error {
     case .None:
-    case .Invalid_Desc: why,fix="a value of the Destructible or of its Collider is not valid","give it a strength and a min_impact_speed of 0 or more, a brittleness and a debris_share from 0 to 1, a positive density, and finite values"
+    case .Invalid_Desc: why,fix="a value of the Destructible or of its Collider is not valid","give it a strength and a min_impact_speed of 0 or more, a brittleness and a debris_share from 0 to 1, a load_margin of 0 or from 1 on, a positive density, and finite values"
     case .Invalid_Mesh: why,fix="its mesh has open, degenerate or non-convex pieces",
         "split complex concavities into closed convex solids and bond them in the .fracture asset"
     case .No_Pieces:    why,fix="its mesh gave no pieces","give it a closed mesh with volume"

@@ -248,7 +248,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     desc.fracture=&p.fracture
     desc.position,desc.rotation=world.position,world.rotation
     desc.density,desc.friction,desc.restitution=collider.density,collider.friction,collider.restitution
-    desc.gravity_scale,desc.kinematic=rigid.gravity_scale,rigid.type!=.Dynamic
+    desc.gravity_scale,desc.type=rigid.gravity_scale,physics.Body_Type(rigid.type)
     desc.filter=filter
     desc.piece_anchors,desc.bond_strength=p.anchors[:],p.connection_strength[:]
     desc.strength,desc.min_impact_speed,desc.brittleness=d.strength,d.min_impact_speed,d.brittleness

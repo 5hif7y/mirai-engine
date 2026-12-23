@@ -405,12 +405,17 @@ a_destructible_moves_as_its_rigid_body_says_and_a_new_one_makes_it_again :: proc
     made:=destruct_test_handle(f,e)
     held,_:=phys.body_info(core.ref(&f.physics),phys.body_of(core.ref(&f.physics),e))
     testing.expect_value(t,held.type,phys.Body_Type.Dynamic)
-    core.add(&f.rigids,e,phys.RIGID_BODY_KINEMATIC)
-    destruct_test_step(f)
-    handle:=destruct_test_handle(f,e)
-    testing.expect(t,handle!=made && phys.breakable_valid(core.ref(&f.physics),handle))
-    held,_=phys.body_info(core.ref(&f.physics),phys.body_of(core.ref(&f.physics),e))
-    testing.expect_value(t,held.type,phys.Body_Type.Kinematic)
+    // A static one is static, and not only still: what comes off as debris touches static bodies alone.
+    for type in ([2]phys.Body_Type{.Kinematic,.Static}) {
+        rigid:=phys.RIGID_BODY_KINEMATIC;rigid.type=type
+        core.add(&f.rigids,e,rigid)
+        destruct_test_step(f)
+        handle:=destruct_test_handle(f,e)
+        testing.expect(t,handle!=made && phys.breakable_valid(core.ref(&f.physics),handle))
+        held,_=phys.body_info(core.ref(&f.physics),phys.body_of(core.ref(&f.physics),e))
+        testing.expect_value(t,held.type,type)
+        made=handle
+    }
 }
 
 @(test)

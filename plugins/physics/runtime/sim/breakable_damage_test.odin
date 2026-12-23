@@ -496,7 +496,7 @@ an_impact_throws_what_it_breaks_off_a_body_that_is_not_dynamic :: proc(t:^testin
         defer world_destroy(&w)
         anchors:=[2]bool{true,false}
         settings:=BREAKABLE_DESC_DEFAULT;settings.gravity_scale=0
-        settings.kinematic=c.type==.Kinematic
+        if c.type==.Kinematic {settings.type=.Kinematic}
         if c.type!=.Dynamic {settings.piece_anchors=anchors[:]}
         // Two cubes of 1000 kg bonded by 1 m2; the impact hits the second, which comes off.
         centers:=[2]Vec3{{-0.55,3,0},{0.55,3,0}}

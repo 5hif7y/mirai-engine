@@ -33,7 +33,7 @@ Group_Pose :: phys.Breakable_Pose
 // The mesh must be closed. Its pieces replace the Collider of the entity, of
 // any kind, and take its surface and collision (none: COLLIDER_DEFAULT); they
 // move as its Rigid_Body says (none: dynamic): of a kinematic or static one
-// the body it is made as is kinematic, and every piece falls with its
+// the body it is made as is alike, and every piece falls with its
 // gravity_scale. Physics moves it as a body: physics.move_kinematic moves a
 // kinematic one.
 @(component)

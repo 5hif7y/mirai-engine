@@ -26,7 +26,7 @@ Breakable_Desc :: struct {
     density:f32,           // kg/m3
     friction,restitution:f32,
     gravity_scale:f32,
-    kinematic:bool,
+    type:Body_Type,        // of its first body: a Dynamic one with anchors is Static
     filter:Filter,
     strength:f32,          // m/s of strain a bond takes before it breaks
     impact_damage:bool,
@@ -41,7 +41,7 @@ Breakable_Desc :: struct {
 }
 
 BREAKABLE_DESC_DEFAULT :: Breakable_Desc{
-    rotation=QUAT_IDENTITY,density=1000,friction=0.6,gravity_scale=1,filter=FILTER_DEFAULT,
+    rotation=QUAT_IDENTITY,type=.Dynamic,density=1000,friction=0.6,gravity_scale=1,filter=FILTER_DEFAULT,
     strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_share=0.05,debris_ticks=480,
 }
 
@@ -688,7 +688,7 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     }
     if !failed {
         body_desc:=BODY_DESC_DEFAULT
-        body_desc.type=desc.kinematic?.Kinematic:anchored?.Static:.Dynamic
+        body_desc.type=desc.type==.Dynamic && anchored?.Static:desc.type
         body_desc.gravity_scale=desc.gravity_scale
         body_desc.position,body_desc.rotation=desc.position,desc.rotation==0?QUAT_IDENTITY:desc.rotation
         body_desc.user_data=desc.user_data

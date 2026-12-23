@@ -7,7 +7,7 @@ Joins the [breakables of the solver](destruction.md) with entities, through the 
 An entity with `Mesh_Renderer` and `Destructible` breaks by a
 [.fracture](../../mirai-assets/references/kinds.md#fracture) or by a Voronoi made in a job. Once
 ready, its pieces replace its `Collider` and the entity stands for the body that stays. Without
-`Rigid_Body` it is dynamic; with a static or kinematic one, its anchored part is kinematic.
+`Rigid_Body` it is dynamic; with a static or kinematic one, its anchored part is alike.
 
 ## Components
 

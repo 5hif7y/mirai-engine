@@ -19,7 +19,7 @@ with entities, materials and the network. There is no load, bending or stress.
 
 - Each piece must be closed and convex: its volume may differ 1% from that of its hull, else
   `Invalid_Mesh`. Voronoi splits concave cells; authored pieces must come convex.
-- With `anchors` the initial body is static (or `kinematic`); without them, dynamic.
+- The initial body has the `type` asked. A dynamic one with `anchors` is static.
 - A removed piece keeps its slot until the breakable is destroyed: events and states name pieces by
   their place in the list.
 

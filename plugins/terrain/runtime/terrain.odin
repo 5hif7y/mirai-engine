@@ -267,7 +267,9 @@ Terrain_Resident :: struct {
     stats:Terrain_Resident_Stats,
     lod_views:[LOD_VIEWS][3]f32, // where the views were at the last evaluation of levels
     lod_view_count:int,
-    looked:bool, // at least one view had a viewport at the last evaluation
+    looked:bool, // at least one view had a viewport over a terrain at the last evaluation
+    entering:bool, // this call evaluated the first view, or one that jumped
+    wait:bool,     // this call waits for what is urgent: out of Play, at the first view and as a view jumps
     lod_stamp:[3]u64, // the revision of the streaming sources, the count of owners, marks
     lod_simulation:[scene.SOURCES_MAX]scene.Source, // the simulation sources at the last evaluation
     lod_simulation_count:int,
@@ -283,6 +285,7 @@ Terrain_Resident :: struct {
     stack:[dynamic]u32,     // the nodes an owner's walk is still to look at
     moves:[dynamic]Volume_Move, // what takes the Volumes to what the simulation wants of them, in the call that chose it (volume_cover)
     targets:[dynamic]u32,   // the nodes one of them builds
+    resting:[dynamic][3]f32, // where those of the sections that are loaded and off wait to be on
     bodies:[dynamic][3]f32, // where the bodies that move and the characters are, in the world, at the last call
     border:Piece_Border,    // of a node, while its pages are looked for
     picking:bool,           // chunks keep their triangles on the CPU: while the world does not play, for the picking of the editor
@@ -351,7 +354,8 @@ Resident_Chunk :: struct {
     reach:f32,              // its distance over the resident distance of the nearest viewer: resident up to 1
     resident:bool,          // a piece an owner wants, or a root of a streamed source: wanted with a mesh
     visible:bool,           // an owner shows it
-    urgent:bool,            // built in the call that wants it (resident_cut): a root where nothing shows
+    urgent:bool,            // it covers where nothing shows (resident_cut): a job of the frame, which the call waits for or not (Terrain_Resident.wait)
+    covers:bool,            // a node that would cover where nothing shows: before any chunk
     shown:bool,             // what it built is published: a mesh, or none for an empty chunk
     bare:bool,              // its mesh shows without its levels (piece_levels): built in a call that waited for it, it is built again with them
     working:bool,           // a job builds it
@@ -427,6 +431,7 @@ Resident_Owner :: struct {
     tint:render.Material_Values,     // the color and the light of its entity, which its chunks take
     override:render.Material_Values, // of its layers: what its chunks show over them
     solid:bool,
+    held:bool, // of a section that is loaded and off: what it collides with comes in turns before it is on
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
     started:bool, // the first visual cut is known
     full:bool, // shows every chunk again, not only the changed ones
@@ -531,7 +536,7 @@ data_entry_free :: proc(entry:^Data_Source) {
     entry^={}
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
-    work_wait(data,nil)
+    work_wait(data)
     delete(data.unread)
     for &entry in data.entries {data_entry_free(&entry)}
     delete(data.entries)
@@ -546,16 +551,19 @@ terrain_data_reset :: proc(data:^Terrain_Data) {
     terrain_data_free(data)
     data.epoch=epoch
 }
+// The copy holds the pages src holds, so it lets go of what its jobs made of
+// others; a collision job with a copy of its own goes on (work_solid).
 terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     if dst==src {return true}
-    work_wait(dst,nil)
-    for slot in dst.work {if slot.kind!=.None {work_release(slot)}}
+    for slot in dst.work {
+        if slot.kind==.None || slot.private {continue}
+        work_await(dst,dst.jobs,&slot.counter)
+        work_release(slot)
+    }
     dst.ready=false
     if resize(&dst.unread,len(src.unread))!=nil {return false}
     copy(dst.unread[:],src.unread[:])
-    if reserve(&dst.entries,max(len(src.entries),int(src.settings.sources)))!=nil {return false}
-    for &entry in dst.entries[min(len(dst.entries),len(src.entries)):] {data_entry_free(&entry)}
-    if resize(&dst.entries,len(src.entries))!=nil {return false}
+    if !data_match(dst,src) {return false}
     dst.samples=0
     for &entry,i in src.entries {
         target:=&dst.entries[i]
@@ -563,6 +571,7 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
         dst.samples+=u32(source_cost(&target.source))
     }
     epoch:=max(dst.epoch,src.epoch)+1;if epoch==0 {epoch=1}
+    for slot in dst.work {slot.epoch=epoch}
     dst.settings,dst.ready,dst.stats,dst.epoch,dst.registry=src.settings,src.ready,src.stats,epoch,src.registry
     // What the resident of src built for it is what the copy shows.
     if dst.link!=src.link {
@@ -571,6 +580,28 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
         dst.link=src.link
     }
     dst.link_serial=src.link_serial
+    return true
+}
+
+// Gives dst an entry for each source of src, at the place src has it: the
+// one it held of the same id, wherever it was. Those src lacks go, once
+// their jobs end; the rest go on, for no job knows the place of its source.
+@(private)
+data_match :: proc(dst,src:^Terrain_Data) -> bool {
+    if reserve(&dst.entries,max(len(src.entries),int(src.settings.sources)))!=nil {return false}
+    for i:=len(dst.entries)-1;i>=0;i-=1 {
+        entry:=&dst.entries[i]
+        if entry.id!={} && data_find(src,entry.id)!=nil {continue}
+        work_drop(dst,entry.id)
+        data_entry_free(entry)
+        unordered_remove(&dst.entries,i)
+    }
+    for &entry,i in src.entries {
+        at:=i
+        for at<len(dst.entries) && dst.entries[at].id!=entry.id {at+=1}
+        if at==len(dst.entries) && append(&dst.entries,Data_Source{})!=1 {return false}
+        if at!=i {slice.swap(dst.entries[:],at,i)}
+    }
     return true
 }
 
@@ -903,7 +934,7 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.bodies);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
 }
 @(private)

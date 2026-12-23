@@ -152,7 +152,7 @@ plain_valid :: proc(data:rawptr,info:^runtime.Type_Info) -> bool {
 // marks. terrain_update and terrain_replay edit with it.
 @(private)
 data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:Change) {
-    work_wait(data,&entry.source)
+    work_wait(data,entry.id)
     previous_cost:=source_cost(&entry.source)
     if !brush_pages_read(entry,brush) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
@@ -258,7 +258,7 @@ grid_page_put :: proc(s:^Source,entry:^Data_Source,g:^Grid($T),size:[3]int,i:int
 @(private)
 replay_page :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay) -> (change:Change) {
     s:=&entry.source
-    work_wait(data,s)
+    work_wait(data,entry.id)
     before:=source_cost(s)
     i:=int(replay.page)
     fill:=replay.fill
@@ -438,7 +438,7 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
         s:=&entry.source
         if s.kind!=head.info.kind || s.samples!=head.info.samples || s.cell!=head.info.cell || s.chunk_cells!=head.info.chunk_cells {return result,.Invalid}
         if s.layer_count==head.info.layer_count && s.layers==head.info.layers && s.layers_material==head.info.layers_material && s.interior==head.info.interior {return}
-        work_wait(data,s)
+        work_wait(data,entry.id)
         before:=source_cost(s)
         s.layer_count=head.info.layer_count
         s.layers=head.info.layers
@@ -460,7 +460,7 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
     next.content=base.hash64(mem.ptr_to_bytes(&grid),layers_check(s))
     for &edit in next.edits {edit=next.content}
     if entry!=nil {
-        work_wait(data,&entry.source)
+        work_wait(data,entry.id)
         data.samples=u32(max(int(data.samples)-source_cost(&entry.source),0))
         data_entry_free(entry)
         entry^=next

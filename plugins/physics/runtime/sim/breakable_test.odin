@@ -340,14 +340,14 @@ restoring_before_a_fracture_and_applying_its_event_reproduces_it :: proc(t:^test
 }
 
 @(test)
-debris_touches_only_static_bodies_raises_no_events_and_expires :: proc(t:^testing.T) {
+debris_touches_only_static_bodies_raises_no_events_and_expires_a_few_at_a_time :: proc(t:^testing.T) {
     w:World
     testing.expect(t,test_destruct_world(&w))
     defer world_destroy(&w)
     test_ground(&w)
     desc:=BREAKABLE_DESC_DEFAULT
     desc.debris_ticks=50
-    // 64 pieces: each is well under debris_share of the block.
+    // 64 pieces: each is well under DEBRIS_SHARE of the block.
     block,error:=test_destructible(&w,{0.5,0.5,0.5},{0,0.26,0},64,false,desc)
     testing.expect_value(t,error,Breakable_Error.None)
     box:=test_body(&w,Box{{0.25,0.25,0.25}},{0.9,0.25,0})
@@ -400,7 +400,13 @@ debris_touches_only_static_bodies_raises_no_events_and_expires :: proc(t:^testin
         testing.expect(t,hit.body!={} && seen.body!={} && seen.body!=hit.body && seen.fraction<hit.fraction)
         break
     }
-    test_steps(&w,15)
+    most:=0
+    for _ in 40..<int(desc.debris_ticks)+DEBRIS_STAGGER_TICKS+1 {
+        before:=world_stats(&w).bodies
+        world_step(&w,1.0/60)
+        most=max(most,before-world_stats(&w).bodies)
+    }
+    testing.expectf(t,most<=(debris+DEBRIS_STAGGER_TICKS-1)/DEBRIS_STAGGER_TICKS,"%d of %d pieces of debris expired in one step",most,debris)
     testing.expect_value(t,world_stats(&w).bodies,bodies)
     after:[128]Piece_Info
     breakable_pieces(&w,block,after[:])

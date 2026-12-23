@@ -156,8 +156,8 @@ bodies_that_cross_a_heightfield_stand_on_every_sample_whatever_the_threads_and_w
                 defer for &world in worlds {terrain_test_world_free(&world)}
                 for &world in worlds {if !terrain_test_world_init(t,&world) {return}}
                 w,kept:=&worlds[0],&worlds[1]
-                defer work_wait(&w.data,nil)
-                defer work_wait(&kept.data,nil)
+                defer work_wait(&w.data)
+                defer work_wait(&kept.data)
                 resident:Terrain_Resident;defer terrain_resident_free(&resident)
                 owner:=cover_owner(w,id)
                 bodies:[2]core.Entity
@@ -245,7 +245,7 @@ a_cube_on_a_plateau_the_coarse_grid_misses_rests_on_it_from_the_first_tick :: pr
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         cover_owner(&w,id)
         at:=[3]f32{68-128,4.518,68-128}
@@ -307,7 +307,7 @@ crossing_a_heightfield_that_settled_allocates_and_reads_nothing :: proc(t:^testi
     for _ in 0..<64*GROUND_TURN+16 {
         playing.tick+=1
         terrain_test_tick(&w,&resident,&app,playing,view)
-        if grounds_settled(&w,&resident) && !work_busy(&w.data,nil) && len(resident.sources[0].pending)==0 {break}
+        if grounds_settled(&w,&resident) && !work_busy(&w.data) && len(resident.sources[0].pending)==0 {break}
     }
     if !testing.expect(t,grounds_settled(&w,&resident),"every chunk took its samples") {return}
     // What moves the body made its room: what is counted from here is the terrain and the physics.
@@ -455,7 +455,7 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
                 w:Terrain_Test_World
                 if !terrain_test_world_init(t,&w) {return}
                 defer terrain_test_world_free(&w)
-                defer work_wait(&w.data,nil)
+                defer work_wait(&w.data)
                 resident:Terrain_Resident;defer terrain_resident_free(&resident)
                 // Room for every chunk of the largest case, and its bodies.
                 w.settings={bodies=64,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=256}
@@ -589,7 +589,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
             used:=int(data.samples)
             for slot in data.work {
                 if slot.kind!=.Page {continue}
-                first,last:=source_page_region(slot.source,slot.grid,slot.index)
+                first,last:=source_page_region(&data_find(data,slot.id).source,slot.grid,slot.index)
                 size:=last-first+1
                 used+=size.x*size.y*size.z
             }
@@ -606,7 +606,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         w.settings={bodies=64,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=1024}
         for id,k in ids {cover_owner(&w,id,place(k))}
@@ -704,12 +704,12 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         {
             stable:=0
             for tick in TICKS..<TICKS+512 {
-                work_wait(&w.data,nil)
+                work_wait(&w.data)
                 app.stats.frames+=1
                 before:=counter.requests
                 terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view,settings)
                 measure(t,&w.data,&peak)
-                idle:=!work_busy(&w.data,nil)
+                idle:=!work_busy(&w.data)
                 for &source in resident.sources {idle&&=len(source.pending)==0 && len(source.staged)==0}
                 if idle && before==counter.requests {stable+=1} else {stable=0}
                 if stable>=16 {break}

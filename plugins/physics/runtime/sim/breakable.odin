@@ -32,10 +32,9 @@ Breakable_Desc :: struct {
     impact_damage:bool,
     min_impact_speed:f32,  // m/s of approach below which a contact does no damage
     brittleness:f32,       // 0 to 1: share of the strain left over by a bond that breaks that goes on to the other bonds of its two pieces, by their area
-    load_margin:f32,       // 1 or more: times the weight each bond carries while the breakable is whole that it holds once some break; 0: any
+    collapse:bool,         // when anchored, it carries its weight: what loses its support comes down (breakable_load.odin)
     passive:bool,          // only the events applied to it break it, not the hits of a step nor its weight
-    debris_share:f32,      // 0 to 1: a group that comes off with less than this share of the volume of the breakable is debris; 0: none is
-    debris_ticks:u32,      // steps a piece of debris lasts; zero keeps it
+    debris_ticks:u32,      // steps a piece of debris lasts, up to DEBRIS_STAGGER_TICKS more; zero keeps it
     fracture:^geom.Fracture, // the mesh already fractured by whoever also needs its pieces: mesh and sites are not read
     piece_anchors:[]bool,
     bond_strength:[]f32,   // m/s, one per connection of the fracture; zero takes strength
@@ -44,7 +43,7 @@ Breakable_Desc :: struct {
 
 BREAKABLE_DESC_DEFAULT :: Breakable_Desc{
     rotation=QUAT_IDENTITY,type=.Dynamic,density=1000,friction=0.6,gravity_scale=1,filter=FILTER_DEFAULT,
-    strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_share=0.05,debris_ticks=480,
+    strength=8,impact_damage=true,min_impact_speed=4,brittleness=0.25,debris_ticks=480,
 }
 
 Breakable_Error :: enum {None,Invalid_Desc,Invalid_Mesh,No_Pieces,Capacity,Out_Of_Memory}
@@ -56,6 +55,11 @@ PIECE_HULL_VERTICES :: 32 // most vertices of the hull of a piece
 @(private) FRAGMENT_LINEAR_DAMPING :: 0.05
 @(private) FRAGMENT_ANGULAR_DAMPING :: 0.2
 @(private) FRAGMENT_SLEEP_THRESHOLD :: 0.1 // m/s
+@(private) DEBRIS_SLEEP_THRESHOLD :: 0.3   // m/s
+
+@(private) DEBRIS_SHARE :: f32(0.05)   // of the volume of the breakable: a group that comes off with less is debris
+@(private) DEBRIS_STAGGER_TICKS :: 30  // the debris of one break expires over these ticks, group by group
+@(private) BREAKABLE_GROUPS :: 8       // groups off a breakable that are no debris at once: past them, the smallest a break adds are debris
 
 // What a breakable can need from its pools or from the world after it was made.
 Break_Capacity :: enum u8 {Pieces,Hulls,Bonds,Shapes,Bodies}
@@ -84,6 +88,7 @@ Break_Region :: struct {
 Break_Event :: struct {
     breakable:Breakable_Handle,
     tick:u32,     // of the world when it was applied
+    batch:u32,    // of its breakable: the strains of one tick and batch were applied at once (break_strains)
     piece:i32,    // id of a piece: only the body that holds it is damaged or cut. -1: every body of the breakable
     using region:Break_Region, // of a strain; point is also where the plane of a slice goes through
     vector:Vec3,  // impulse in N s, or the normal of the plane of a slice
@@ -131,6 +136,7 @@ Bond :: struct {
 
 @(private) Breakable_Flag :: enum u32 {
     Anchored,Impact_Damage,Passive,
+    Collapses, // Breakable_Desc.collapse
     Loaded, // its bonds know what they carry while it is whole (loads_take)
     Held, // it holds each body that is not static (break_hold): they neither take hits nor expire
 }
@@ -145,9 +151,9 @@ Breakable :: struct {
     density,friction,restitution:f32,
     gravity_scale:f32,
     strength,min_impact_speed,brittleness:f32,
-    debris_volume:f32, // m3: debris_share of the volume of its pieces when it was made
     debris_ticks:u32,
     flags:Breakable_Flags,
+    load_tick:u32,    // when what is left is asked whether it holds its weight; 0: nothing broke since
     filter:Filter,
     anchors:[BREAKABLE_ANCHOR_CAPACITY]Aabb,
     anchor_count:i32,
@@ -156,10 +162,8 @@ Breakable :: struct {
     next_free:i32,
     version:u32,      // changes of what breakable_state_write writes, the passing of time aside
     lost_events:u32,  // cumulative, including events lost before this tick
-    load_margin:f32,
-    load_tick:u32,    // when what is left is asked whether it holds its weight; 0: nothing broke since
 }
-#assert(size_of(Breakable)==232)
+#assert(size_of(Breakable)==224)
 
 Piece_Info :: struct {
     id:i32,             // its slot, stable while it lives: a state that undoes its cut gives the slot to another piece
@@ -169,11 +173,20 @@ Piece_Info :: struct {
     volume:f32,
     flags:Piece_Flags,
     group:u32,          // id of its body among those of the breakable: 0 is the one it was created as. The same wherever the same events were applied
+    remaining:u32,      // steps until it expires; max: never
     source:i32,         // piece of the fracture it is; -1 for a half of a cut
     parent:i32,         // id of the piece it was cut from; -1 for a piece of the fracture
     cut_normal:Vec3,    // plane of that cut in the frame of the body: the half in front, when front
     cut_offset:f32,
     front:bool,
+}
+
+// One event of a damage, while it runs.
+@(private)
+Strike :: struct {
+    next:i32,     // the next event on the same body; -1: none
+    reached:bool, // a bond was in its reach
+    total:f32,    // m3 of what comes off its body, by closeness: what shares its impulse
 }
 
 @(private)
@@ -194,7 +207,11 @@ Break_Scratch :: struct {
     changed:[]bool,            // per body slot: its shapes changed and its mass waits for settle
     changed_list:[]Body_Handle,
     changed_count:int,
+    strikes:[]Strike,          // per event of the damage under way
+    struck:[]i32,              // per body slot in marks: its first event
+    struck_every:i32,          // the first of the events on every body; -1: none
     loads:[]Load_Node,         // per piece slot, while the weight of a breakable is shared
+    wires:[]Load_Wire,         // the unbroken bonds its anchors hold, meanwhile
     spread:[][2]f32,           // per piece slot, while a crack runs: area of its unbroken bonds, and strain per m2 that reaches them
     // The unbroken bonds of each piece of the breakable that a damage runs on: links[link_first[p]:][:link_count[p]].
     link_first,link_count:[]i32, // per piece slot
@@ -263,6 +280,7 @@ breakables_make :: proc(w:^World) -> bool {
         s.volume=alloc(f32,pieces,a,&ok)
         s.spread=alloc([2]f32,pieces,a,&ok)
         s.loads=alloc(Load_Node,pieces,a,&ok)
+        s.wires=alloc(Load_Wire,bonds,a,&ok)
         s.anchored=alloc(bool,pieces,a,&ok)
         s.side=alloc(i8,pieces,a,&ok)
         s.link_first=alloc(i32,pieces,a,&ok)
@@ -274,7 +292,9 @@ breakables_make :: proc(w:^World) -> bool {
         s.changed=alloc(bool,bodies,a,&ok)
         s.changed_list=alloc(Body_Handle,bodies,a,&ok)
         s.hits=alloc(Break_Event,2*d.event_capacity,a,&ok) // a hit damages the piece on each of its sides
-        s.batched=alloc(Break_Event,2*d.event_capacity,a,&ok)
+        s.batched=alloc(Break_Event,max(2*d.event_capacity,pieces),a,&ok) // or one per body of a breakable
+        s.strikes=alloc(Strike,len(s.batched),a,&ok)
+        s.struck=alloc(i32,bodies,a,&ok)
         s.batch_first=alloc(i32,d.breakable_capacity+1,a,&ok)
         s.lost=alloc(u32,d.breakable_capacity,a,&ok)
         s.refused=alloc(Break_Capacities,d.breakable_capacity,a,&ok)
@@ -301,7 +321,7 @@ breakables_free :: proc(w:^World) {
     }
     s:=&w.breaking
     delete(s.parent,a);delete(s.group,a);delete(s.source,a);delete(s.firsts,a);delete(s.body,a);delete(s.made_body,a);delete(s.from,a);delete(s.ids,a)
-    delete(s.volume,a);delete(s.spread,a);delete(s.loads,a);delete(s.anchored,a);delete(s.side,a);delete(s.keeper,a);delete(s.marks,a);delete(s.changed,a);delete(s.changed_list,a)
+    delete(s.volume,a);delete(s.spread,a);delete(s.loads,a);delete(s.wires,a);delete(s.strikes,a);delete(s.struck,a);delete(s.anchored,a);delete(s.side,a);delete(s.keeper,a);delete(s.marks,a);delete(s.changed,a);delete(s.changed_list,a)
     delete(s.link_first,a);delete(s.link_count,a);delete(s.links,a);delete(s.bond_marks,a)
     delete(s.hits,a);delete(s.batched,a);delete(s.batch_first,a);delete(s.lost,a);delete(s.refused,a)
     geom.slicer_destroy(&s.slicer)
@@ -539,7 +559,7 @@ break_body_create :: proc(w:^World,d:^Breakable,xf:Transform,debris:bool) -> Bod
     desc.gravity_scale=d.gravity_scale
     desc.position,desc.rotation,desc.user_data=xf.p,xf.q,d.user_data
     desc.linear_damping,desc.angular_damping=FRAGMENT_LINEAR_DAMPING,FRAGMENT_ANGULAR_DAMPING
-    desc.sleep_threshold=FRAGMENT_SLEEP_THRESHOLD
+    desc.sleep_threshold=debris?DEBRIS_SLEEP_THRESHOLD:FRAGMENT_SLEEP_THRESHOLD
     desc.debris=debris
     body:=body_create(w,desc)
     if .Held in d.flags {body_hold(w,body,true)}
@@ -616,11 +636,10 @@ breakable_piece_convex :: geom.fracture_piece_convex
 // of the mesh as shape, connected to the pieces it shares a face with. It starts as one body, static if
 // any piece is anchored and dynamic otherwise. A transaction that allocates: not for the middle of a tick.
 breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Handle,error:Breakable_Error) {
-    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,desc.debris_share,desc.load_margin,
+    if !(desc.density>0) || !finite(desc.density,desc.friction,desc.restitution,desc.gravity_scale,desc.strength,desc.min_impact_speed,desc.brittleness,
        desc.position.x,desc.position.y,desc.position.z,desc.rotation.x,desc.rotation.y,desc.rotation.z,desc.rotation.w) ||
        desc.friction<0 || desc.restitution<0 || desc.restitution>1 || desc.strength<0 || desc.min_impact_speed<0 ||
-       desc.brittleness<0 || desc.brittleness>1 || desc.debris_share<0 || desc.debris_share>1 ||
-       desc.load_margin!=0 && desc.load_margin<1 {return {},.Invalid_Desc}
+       desc.brittleness<0 || desc.brittleness>1 {return {},.Invalid_Desc}
     if desc.fracture==nil && (len(desc.sites)==0 || !geom.mesh_is_valid(desc.mesh) || len(desc.mesh.indices)==0) {return {},.Invalid_Desc}
     if len(desc.anchors)>BREAKABLE_ANCHOR_CAPACITY || w.kept {return {},.Invalid_Desc}
     if !breakables_make(w) {return {},.Out_Of_Memory}
@@ -666,10 +685,11 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     d^={
         user_data=desc.user_data,piece_list=-1,piece_tail=-1,bond_list=-1,bond_tail=-1,
         density=desc.density,friction=desc.friction,restitution=desc.restitution,gravity_scale=desc.gravity_scale,
-        strength=desc.strength,min_impact_speed=desc.min_impact_speed,brittleness=desc.brittleness,load_margin=desc.load_margin,debris_ticks=desc.debris_ticks,
+        strength=desc.strength,min_impact_speed=desc.min_impact_speed,brittleness=desc.brittleness,debris_ticks=desc.debris_ticks,
         filter=desc.filter,anchor_count=i32(len(desc.anchors)),generation=d.generation+1,next_free=-1,
     }
     if desc.passive {d.flags+={.Passive}} else if desc.impact_damage {d.flags+={.Impact_Damage}}
+    if desc.collapse {d.flags+={.Collapses}}
     copy(d.anchors[:],desc.anchors)
     slots,slots_error:=make([]i32,count,w.allocator)
     defer delete(slots,w.allocator)
@@ -679,7 +699,6 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     }
     hulls_refused:=world_stats(w).geometry_capacity_exhausted
     anchored:=false
-    volume:f32
     for _,i in fracture.pieces {
         slot:=piece_build(w,index,geom.fracture_piece_mesh(fracture,i).positions)
         slots[i]=slot
@@ -688,9 +707,7 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
         if len(desc.piece_anchors)>0 && desc.piece_anchors[i] {w.pieces[slot].flags+={.Anchor}}
         piece_append(w,d,slot)
         anchored||=.Anchor in w.pieces[slot].flags
-        volume+=w.pieces[slot].volume
     }
-    d.debris_volume=desc.debris_share*volume
     failed:=world_stats(w).geometry_capacity_exhausted!=hulls_refused
     if !failed && d.piece_count==0 {
         breakable_release(w,index)
@@ -809,7 +826,7 @@ breakable_pieces :: proc(w:^World,h:Breakable_Handle,out:[]Piece_Info) -> int {
         if count<len(out) {
             origin:=w.piece_origins[slot]
             out[count]={
-                id=slot,body=shape_body(w,piece.shape),shape=piece.shape,center=piece.center,volume=piece.volume,flags=piece.flags,group=piece.group,
+                id=slot,body=shape_body(w,piece.shape),shape=piece.shape,center=piece.center,volume=piece.volume,flags=piece.flags,group=piece.group,remaining=ticks_left(w,piece.expire),
                 source=origin.source,parent=origin.parent,cut_normal=origin.plane,cut_offset=origin.offset,front=origin.front,
             }
         }
@@ -835,18 +852,26 @@ hull_to_mesh :: proc(hull:^Hull,out:^geom.Mesh_Buffer) {
     }
 }
 
+// Steps until a tick; max for the one of what never expires.
+@(private)
+ticks_left :: #force_inline proc "contextless" (w:^World,expire:u64) -> u32 {
+    if expire==max(u64) {return max(u32)}
+    return u32(min(u64(max(u32)-1),expire>w.tick?expire-w.tick:0))
+}
+
 // Steps until the pieces of the breakable on a body expire, and whether they do: only debris expires.
 breakable_body_remaining_ticks :: proc(w:^World,h:Breakable_Handle,body:Body_Handle) -> (ticks:u32,expires:bool) {
-    d,_:=breakable_read(w,h)
-    if d==nil || !body_valid(w,body) {return}
+    _,index:=breakable_read(w,h)
+    b,_:=body_read(w,body)
+    if index<0 || b==nil {return}
     deadline:=max(u64)
-    for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
-        piece:=&w.pieces[slot]
-        if piece.group!=0 && piece.shape!={} && shape_body(w,piece.shape)==body {deadline=min(deadline,piece.expire)}
+    for shape:=b.shape_list;shape>=0;shape=w.shapes[shape].next {
+        tag:=w.shapes[shape].tag
+        if tag==0 || tag-1>=u32(w.piece_high) || piece_body(w,index,i32(tag-1))!=body {continue}
+        deadline=min(deadline,w.pieces[tag-1].expire)
     }
-    tick:=world_tick(w)
-    if deadline!=max(u64) {return u32(min(u64(max(u32)),deadline>tick?deadline-tick:0)),true}
-    return
+    if deadline==max(u64) {return}
+    return ticks_left(w,deadline),true
 }
 
 // The body a piece of a breakable is on; zero for what is not a piece of it in the world.
@@ -858,10 +883,10 @@ piece_body :: proc(w:^World,index,piece:i32) -> Body_Handle {
 
 // Applies an event to its breakable: what is asked of it now, or what this world or another one in the
 // same state recorded. A Damage strains the bonds in its region by `strain`, and what comes off shares the
-// impulse; a Weaken strains them and breaks nothing yet; a Slice cuts by the plane through point; a Remove takes out the body of its piece, when it is one that came off; a Load breaks the bonds that carry
-// too much. Returns the event
-// with its tick, whether the pieces changed, and whether a strain reached a bond. The impacts of one step
-// are applied together: break_impacts.
+// impulse; a Weaken strains them and breaks nothing yet; a Slice cuts by the plane through point; a Remove
+// takes out the body of its piece, when it is one that came off; a Load breaks the bonds that carry too much.
+// Returns the event with its tick and batch, whether the pieces changed, and whether a strain reached a bond.
+// Strains asked in one tick go together: break_strains.
 break_apply :: proc(w:^World,event:Break_Event) -> (applied:Break_Event,changed,strained:bool) {
     d,index:=breakable_get(w,event.breakable)
     applied=event
@@ -875,14 +900,19 @@ break_apply :: proc(w:^World,event:Break_Event) -> (applied:Break_Event,changed,
     case .Remove: changed=break_remove_body(w,index,event.piece)
     case .Load: changed=break_load(w,index,&applied)
     }
+    applied.batch=d.version
     return
 }
 
-// Applies the impacts one step of a world raised on one breakable, as that step did: their strain at once,
-// then what comes off, once (world_events(w).breaks lists them together). Another world in the same state
-// breaks alike. Each event takes the tick it is applied in; one of another breakable or kind, or whose piece
-// is on no body, is left out. Returns whether the pieces changed.
-break_impacts :: proc(w:^World,events:[]Break_Event) -> (changed:bool) {
+// Whether an event strains bonds: those of one batch are applied at once.
+break_strains_kind :: proc "contextless" (kind:Break_Kind) -> bool {return kind==.Damage || kind==.Impact || kind==.Weaken}
+
+// Strains one breakable by several events at once: the damage asked of it in one tick, or what another world
+// recorded with one tick and batch. Its bonds are gone through once and what comes off does so once, whatever
+// the events and the bodies they are about. Events of another breakable or kind, or whose piece is on no body,
+// are left out. Returns those that reached a bond, moved to the front of events, with their tick and batch:
+// another world in the same state breaks alike by them.
+break_strains :: proc(w:^World,events:[]Break_Event) -> (reached:[]Break_Event) {
     s:=&w.breaking
     if len(events)==0 || !s.made || w.kept {return}
     d,index:=breakable_get(w,events[0].breakable)
@@ -890,14 +920,16 @@ break_impacts :: proc(w:^World,events:[]Break_Event) -> (changed:bool) {
     s.tick=w.tick
     loads_take(w,index)
     count:=0
-    for &event in events {
-        event.tick=u32(w.tick)
-        if event.breakable!=events[0].breakable || event.kind!=.Impact || piece_body(w,index,event.piece)=={} || count>=len(s.batched) {continue}
-        s.batched[count]=event
-        count+=1
+    for first:=0;first<len(events);first+=len(s.strikes) {
+        batch:=events[first:min(first+len(s.strikes),len(events))]
+        break_damage(w,index,batch)
+        for event,at in batch {
+            if !s.strikes[at].reached {continue}
+            events[count]=event
+            count+=1
+        }
     }
-    changed,_=break_damage(w,index,s.batched[:count])
-    return
+    return events[:count]
 }
 
 // The unbroken bonds of every piece of the breakable, by piece: what a damage reaches from a piece, and
@@ -933,62 +965,93 @@ piece_links :: #force_inline proc "contextless" (s:^Break_Scratch,piece:i32) -> 
     return s.links[s.link_first[piece]:][:s.link_count[piece]]
 }
 
-// Strains the bonds the events reach, lets a crack run from those that broke, and splits the bodies once.
+// Whether an event strains this breakable, with values that can.
 @(private)
-break_damage :: proc(w:^World,index:i32,events:[]Break_Event) -> (broke,strained:bool) {
-    d:=&w.breakables[index]
-    links_build(w,d)
-    broken:=0
-    for &event in events {strained|=break_strain(w,index,&event,&broken)}
-    if broken>0 && d.brittleness>0 {break_propagate(w,index,broken)}
-    broke=broken>0
-    if broke {breakable_regroup(w,index,events)}
-    if broke || strained {d.version+=1}
+strain_valid :: proc(w:^World,index:i32,event:^Break_Event) -> bool {
+    if !break_strains_kind(event.kind) || event.breakable!=breakable_handle(w,index) || !(event.strain>0) || !finite(event.strain) ||
+       !finite(event.point) || !finite(event.vector) || event.piece>=0 && piece_body(w,index,event.piece)=={} {return false}
+    if event.kind==.Impact {return event.piece>=0}
+    h:=event.half_extents
+    return event.blend>=0 && finite(event.blend,event.radius,event.rotation.x,event.rotation.y,event.rotation.z,event.rotation.w) && finite(h) &&
+        (h=={}?event.radius>0:h.x>0 && h.y>0 && h.z>0)
+}
+
+// Lists the regions of the events by the body they are about, in their order: strikes_of. False without any.
+@(private)
+strikes_build :: proc(w:^World,index:i32,events:[]Break_Event) -> (regions:bool) {
+    s:=&w.breaking
+    mark:=break_mark(s)
+    s.struck_every=-1
+    #reverse for &event,at in events {
+        s.strikes[at]={next=-1}
+        if event.piece>=0 || !strain_valid(w,index,&event) {continue}
+        s.strikes[at].next=s.struck_every
+        s.struck_every,regions=i32(at),true
+    }
+    #reverse for &event,at in events {
+        if event.piece<0 || event.kind==.Impact || !strain_valid(w,index,&event) {continue}
+        body:=body_slot(piece_body(w,index,event.piece))
+        s.strikes[at].next=s.marks[body]==mark?s.struck[body]:s.struck_every
+        s.marks[body],s.struck[body],regions=mark,i32(at),true
+    }
     return
 }
 
-// Strains the bonds one event reaches: an impact, every unbroken bond of the piece it hit by its strain;
-// any other strain, the bonds in its region by their weight there. Those that break are appended to
-// breaking.ids from broken.
+// The first event on a body; -1 without any.
 @(private)
-break_strain :: proc(w:^World,index:i32,event:^Break_Event,broken:^int) -> (strained:bool) {
+strikes_of :: #force_inline proc "contextless" (s:^Break_Scratch,body:Body_Handle) -> i32 {
+    slot:=body_slot(body)
+    return s.marks[slot]==s.mark?s.struck[slot]:s.struck_every
+}
+
+// Strains the bonds the events reach, lets a crack run from those that broke, and splits the bodies once. An
+// impact strains the bonds of the piece it hit by its strain; any other event, the bonds in its region by
+// their weight there. breaking.strikes says which reached a bond.
+@(private)
+break_damage :: proc(w:^World,index:i32,events:[]Break_Event) -> (broke,strained:bool) {
     d:=&w.breakables[index]
     s:=&w.breaking
-    size:=event.strain
-    if !(size>0) || !finite(size) || !finite(event.point) || !finite(event.vector) {return}
-    if event.kind==.Impact {
-        if event.piece<0 {return}
-        only:=piece_body(w,index,event.piece)
-        if only=={} {return}
+    links_build(w,d)
+    regions:=strikes_build(w,index,events)
+    broken:=0
+    for &event,at in events {
+        if event.kind!=.Impact || !strain_valid(w,index,&event) {continue}
         for slot in piece_links(s,event.piece) {
             c:=&w.bonds[slot]
-            if .Broken in c.flags || shape_body(w,w.pieces[c.a].shape)!=only {continue}
-            strained=true
-            if bond_strain(c,size) {
-                s.ids[broken^]=u32(slot)
-                broken^+=1
+            s.strikes[at].reached=true
+            if .Broken not_in c.flags && bond_strain(c,event.strain) {
+                s.ids[broken]=u32(slot)
+                broken+=1
             }
         }
-        return
     }
-    if !(event.blend>=0) || !finite(event.blend,event.radius,event.rotation.x,event.rotation.y,event.rotation.z,event.rotation.w) || !finite(event.half_extents) ||
-       (event.half_extents=={}?!(event.radius>0):!(event.half_extents.x>0 && event.half_extents.y>0 && event.half_extents.z>0)) {return}
-    only:=piece_body(w,index,event.piece)
-    for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
+    for slot:=regions?d.bond_list:-1;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
-        if .Broken in c.flags {continue}
         body:=shape_body(w,w.pieces[c.a].shape)
-        if body=={} || event.piece>=0 && body!=only {continue}
-        weight:=break_region_weight(&event.region,xf_point(body_transform(w,body),c.center))
-        if weight<=0 {continue}
-        strained=true
-        if event.kind==.Weaken {
-            c.strain=min(max(f32),c.strain+size*weight)
-        } else if bond_strain(c,size*weight) {
-            s.ids[broken^]=u32(slot)
-            broken^+=1
+        if .Broken in c.flags || body=={} {continue}
+        at:=strikes_of(s,body)
+        if at<0 {continue}
+        point:=xf_point(body_transform(w,body),c.center)
+        for ;at>=0;at=s.strikes[at].next {
+            event:=&events[at]
+            weight:=break_region_weight(&event.region,point)
+            if weight<=0 {continue}
+            s.strikes[at].reached=true
+            if .Broken in c.flags {continue}
+            if event.kind==.Weaken {
+                c.strain=min(max(f32),c.strain+event.strain*weight)
+            } else if bond_strain(c,event.strain*weight) {
+                s.ids[broken]=u32(slot)
+                broken+=1
+            }
         }
     }
+    for strike in s.strikes[:len(events)] {strained||=strike.reached}
+    if broken>0 && d.brittleness>0 {break_propagate(w,index,broken)}
+    broke=broken>0
+    if broke {breakable_regroup(w,index,events)}
+    if strained {d.version+=1}
+    for &event in events {event.tick,event.batch=u32(s.tick),d.version}
     return
 }
 
@@ -1001,17 +1064,27 @@ bond_strain :: #force_inline proc "contextless" (c:^Bond,amount:f32) -> bool {
     return true
 }
 
+// What a break makes of a group, by its root in breaking.group; from 0 on, its body is made.
+@(private) GROUP_UNSEEN :: i32(-1)
+@(private) GROUP_STAYS :: i32(-2)
+@(private) GROUP_SOLID :: i32(-3)
+@(private) GROUP_DEBRIS :: i32(-4)
+@(private) GROUP_REFUSED :: i32(-5)
+
 // Splits the bodies of a breakable along its broken bonds. In a static body the groups without
 // an anchor come off; in a dynamic body, all but the largest. Each group becomes a dynamic body in the
-// frame of the one it leaves, with its velocity there, and debris when it is small. The events that broke
-// it throw what comes off with their impulse.
+// frame of the one it leaves, with its velocity there, and debris when it is small, or one of the smallest
+// past BREAKABLE_GROUPS. The events of the damage that broke it (breaking.strikes) throw what comes off with
+// their impulse. All of it follows the order of the pieces, never their slots: it is the same in every world.
 @(private)
 breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
     d:=&w.breakables[index]
     s:=&w.breaking
+    whole:f32
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
-        s.parent[slot],s.group[slot]=slot,-1
+        s.parent[slot],s.group[slot]=slot,GROUP_UNSEEN
         s.volume[slot],s.anchored[slot]=0,false
+        if w.piece_origins[slot].parent<0 {whole+=w.pieces[slot].volume}
     }
     for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
@@ -1027,22 +1100,52 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
         s.keeper[body_slot(from)]=-1
     }
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
-        from:=s.body[slot]
-        if from=={} || s.parent[slot]!=slot {continue}
-        if keeper:=s.keeper[body_slot(from)];keeper<0 || s.volume[slot]>s.volume[keeper] {s.keeper[body_slot(from)]=slot}
+        if s.body[slot]=={} {continue}
+        root,from:=union_find(s.parent,slot),body_slot(s.body[slot])
+        if keeper:=s.keeper[from];keeper<0 || s.volume[root]>s.volume[keeper] {s.keeper[from]=root}
+    }
+    solids:=s.firsts
+    count,standing:=0,0
+    for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
+        piece,from:=&w.pieces[slot],s.body[slot]
+        if from=={} || .Debris in piece.flags {continue}
+        root:=union_find(s.parent,slot)
+        if s.group[root]!=GROUP_UNSEEN {continue}
+        switch {
+        case body_own_type(w,from)!=.Dynamic && .Anchored in d.flags?s.anchored[root]:s.keeper[body_slot(from)]==root:
+            s.group[root]=GROUP_STAYS
+            standing+=int(piece.group!=0)
+        case s.volume[root]<DEBRIS_SHARE*whole:
+            s.group[root]=GROUP_DEBRIS
+        case:
+            s.group[root]=GROUP_SOLID
+            solids[count]=root
+            count+=1
+        }
+    }
+    if room:=max(BREAKABLE_GROUPS-standing,0);count>room {
+        // Keep the largest up to room; ties stay in piece_list order.
+        for root in solids[:count] {s.group[root]=GROUP_DEBRIS}
+        for _ in 0..<room {
+            best:=i32(-1)
+            for root in solids[:count] {
+                if s.group[root]==GROUP_DEBRIS && (best<0 || s.volume[root]>s.volume[best]) {best=root}
+            }
+            if best<0 {break}
+            s.group[best]=GROUP_SOLID
+        }
     }
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
         piece:=&w.pieces[slot]
         from:=s.body[slot]
         if from=={} || .Debris in piece.flags {continue}
         root:=union_find(s.parent,slot)
-        if body_own_type(w,from)!=.Dynamic && .Anchored in d.flags?s.anchored[root]:s.keeper[body_slot(from)]==root {continue}
-        if s.group[root]==-1 {
-            created:=break_body_create(w,d,body_transform(w,from),s.volume[root]<d.debris_volume)
+        if s.group[root]==GROUP_SOLID || s.group[root]==GROUP_DEBRIS {
+            created:=break_body_create(w,d,body_transform(w,from),s.group[root]==GROUP_DEBRIS)
             if created=={} {
                 w.stats.breakable_capacity_exhausted+=1
                 s.refused[index]+={.Bodies}
-                s.group[root]=-2
+                s.group[root]=GROUP_REFUSED
             } else {
                 d.revision+=1
                 s.ids[root]=d.revision
@@ -1057,7 +1160,7 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
         piece.expire=max(u64)
         if body_is_debris(w,to) {
             piece.flags+={.Debris}
-            if d.debris_ticks>0 {piece.expire=s.tick+u64(d.debris_ticks)}
+            if d.debris_ticks>0 {piece.expire=s.tick+u64(d.debris_ticks)+u64(piece.group%DEBRIS_STAGGER_TICKS)}
         }
     }
     break_place(w,d)
@@ -1072,31 +1175,35 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
         angular:=body_angular_velocity(w,parent)
         body_set_velocity(w,body,body_linear_velocity(w,parent)+cross(angular,body_center(w,body)-body_center(w,parent)),angular)
     }
-    // The groups share the impulse of a damage by volume and closeness to its point; that of an impact goes
-    // to the group of the piece it hit, only when it leaves a body that is not dynamic: the solver already hit
-    // a dynamic one.
-    for &event in events {
-        if event.kind==.Impact {
-            if event.piece<0 || s.body[event.piece]=={} {continue}
-            root:=union_find(s.parent,event.piece)
-            if s.group[root]!=0 || body_type(w,s.from[root])==.Dynamic {continue}
-            if body:=s.made_body[root];body_type(w,body)==.Dynamic {
-                body_set_linear_velocity(w,body,body_linear_velocity(w,body)+event.vector/body_mass(w,body))
-            }
-            continue
+    // What comes off a body shares the impulse of a damage by volume and closeness to its point; that of an
+    // impact goes to the group of the piece it hit, only when it leaves a body that is not dynamic: the solver
+    // already hit a dynamic one.
+    thrown:=false
+    for &event,at in events {
+        if !s.strikes[at].reached {continue}
+        thrown||=event.kind==.Damage && event.vector!={}
+        if event.kind!=.Impact || s.body[event.piece]=={} {continue}
+        root:=union_find(s.parent,event.piece)
+        if s.group[root]!=0 || body_type(w,s.from[root])==.Dynamic {continue}
+        if body:=s.made_body[root];body_type(w,body)==.Dynamic {
+            body_set_linear_velocity(w,body,body_linear_velocity(w,body)+event.vector/body_mass(w,body))
         }
-        if event.kind!=.Damage || event.vector=={} {continue}
-        total:f32
-        for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
-            if s.group[slot]!=0 || body_type(w,s.made_body[slot])!=.Dynamic {continue}
-            total+=s.volume[slot]*break_region_weight(&event.region,body_center(w,s.made_body[slot]))
-        }
-        if !(total>0) {continue}
+    }
+    for shares in 0..<(thrown?2:0) {
         for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
             if s.group[slot]!=0 || body_type(w,s.made_body[slot])!=.Dynamic {continue}
             body:=s.made_body[slot]
-            share:=s.volume[slot]*break_region_weight(&event.region,body_center(w,body))/total
-            body_set_linear_velocity(w,body,body_linear_velocity(w,body)+event.vector*(share/body_mass(w,body)))
+            center:=body_center(w,body)
+            for at:=strikes_of(s,s.from[slot]);at>=0;at=s.strikes[at].next {
+                event,strike:=&events[at],&s.strikes[at]
+                if !strike.reached || event.kind!=.Damage || event.vector=={} {continue}
+                closeness:=s.volume[slot]*break_region_weight(&event.region,center)
+                if shares==0 {
+                    strike.total+=closeness
+                } else if strike.total>0 {
+                    body_set_linear_velocity(w,body,body_linear_velocity(w,body)+event.vector*(closeness/strike.total/body_mass(w,body)))
+                }
+            }
         }
     }
     break_settle(w)
@@ -1217,7 +1324,7 @@ break_slice :: proc(w:^World,index:i32,event:^Break_Event) -> bool {
     }
     if changed {
         d.version+=1
-        breakable_regroup(w,index,([^]Break_Event)(event)[:1])
+        breakable_regroup(w,index,nil)
     } else if cuts>0 {
         break_settle(w)
     }
@@ -1295,21 +1402,17 @@ breakables_update :: proc(w:^World) {
             for event in batch {break_push(w,slot,event)}
         }
     }
+    loads_update(w)
     for &d,index in w.breakables[:w.breakable_high] {
-        if d.load_tick!=0 && u32(s.tick)>=d.load_tick && d.flags&{.Passive,.Held}=={} {
-            breakable_stamp(w,i32(index))
-            d.load_tick=0
-            event:=Break_Event{breakable=breakable_handle(w,i32(index)),tick=u32(s.tick),piece=-1,kind=.Load}
-            if break_load(w,i32(index),&event) {break_push(w,i32(index),event)}
-        }
         // Only a broken breakable has debris, which does not expire while it is held.
         if d.generation&1==0 || d.revision==0 || .Held in d.flags {continue}
+        stamped:=false
         for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
             piece:=&w.pieces[slot]
-            if piece.flags&{.Debris,.Gone}=={.Debris} && piece.expire<=s.tick {
-                breakable_stamp(w,i32(index))
-                piece_remove(w,slot)
-            }
+            if piece.flags&{.Debris,.Gone}!={.Debris} || piece.expire>s.tick {continue}
+            if !stamped {breakable_stamp(w,i32(index))}
+            stamped=true
+            piece_remove(w,slot)
         }
     }
 }

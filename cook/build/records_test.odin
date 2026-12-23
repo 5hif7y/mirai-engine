@@ -334,18 +334,13 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         {"terrain","Terrain_Debris",`"pieces_per_tick": 8`},
         {"pcg_shapes","Pcg_Shapes_Output",`"form": "Shape"`},
         {"pcg_terrain","Pcg_Terrain_Stamp",`"radius": 4`},
+        {"destruct","Destructible",`"min_impact_speed": 4`},
     }
     found:=make([]bool,len(unlocked))
-    unavailable:=0
     for e in roots {
         if e.storage || e.derived || e.place!=.World {continue}
         testing.expectf(t,e.type!=serial.TYPE_NONE,"%s.%s has no schema type",e.library,e.name)
-        if e.default_unavailable {
-            unavailable+=1
-            testing.expectf(t,e.library=="destruct" && e.name=="Destructible",
-                "unexpected unavailable default: %s.%s",e.library,e.name)
-            continue
-        }
+        if !testing.expectf(t,!e.default_unavailable,"unexpected unavailable default: %s.%s",e.library,e.name) {continue}
         for c,i in unlocked {
             if e.library!=c.library || e.name!=c.name {continue}
             found[i]=true
@@ -364,7 +359,6 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     for ok,i in found {
         testing.expectf(t,ok,"expected %s.%s in schema",unlocked[i].library,unlocked[i].name)
     }
-    testing.expect_value(t,unavailable,1)
 }
 
 @(test)

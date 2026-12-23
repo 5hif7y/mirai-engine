@@ -383,9 +383,7 @@ breakable_poses :: proc(w:^World,h:Breakable_Handle,out:[]Breakable_Pose) -> int
         if body=={} || s.marks[body_slot(body)]==mark {continue}
         s.marks[body_slot(body)]=mark
         if count<len(out) {
-            remaining:=max(u32)
-            if piece.expire!=max(u64) {remaining=u32(min(u64(max(u32)-1),piece.expire>w.tick?piece.expire-w.tick:0))}
-            out[count]=pose(w,body,piece.group,remaining)
+            out[count]=pose(w,body,piece.group,ticks_left(w,piece.expire))
         }
         count+=1
     }

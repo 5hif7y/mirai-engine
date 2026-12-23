@@ -9,23 +9,19 @@ import "core:strings"
 import "core:thread"
 import "core:time"
 import win32 "core:sys/windows"
+import "mirai:std/x86"
 
 foreign import kernel32 "system:Kernel32.lib"
 
-RUNTIME_FUNCTION :: struct {BeginAddress,EndAddress,UnwindData:u32}
-
 @(default_calling_convention="system")
 foreign kernel32 {
-    RtlLookupFunctionEntry :: proc(ControlPc:u64,ImageBase:^u64,HistoryTable:rawptr) -> ^RUNTIME_FUNCTION ---
     QueryThreadCycleTime :: proc(ThreadHandle:win32.HANDLE,CycleTime:^u64) -> win32.BOOL ---
     GetModuleFileNameA :: proc(hModule:win32.HMODULE,lpFilename:[^]u8,nSize:win32.DWORD) -> win32.DWORD ---
-    RtlVirtualUnwind :: proc(HandlerType:u32,ImageBase:u64,ControlPc:u64,FunctionEntry:^RUNTIME_FUNCTION,ContextRecord:^win32.CONTEXT,HandlerData:^rawptr,EstablisherFrame:^u64,ContextPointers:rawptr) -> rawptr ---
 }
 
 CONTEXT_AMD64 :: 0x00100000
 CONTEXT_CONTROL :: CONTEXT_AMD64|0x1 // Rip, Rsp, Rbp and flags
 CONTEXT_INTEGER :: CONTEXT_AMD64|0x2 // the integer registers RtlVirtualUnwind restores
-UNW_FLAG_NHANDLER :: 0
 TIMER_ALL_ACCESS :: 0x1F0003
 
 // Zeroes after the copied stack: an unwind that steps past the copy, by the
@@ -47,6 +43,7 @@ Sampler_Native :: struct {
     copied:int, // bytes of it that copy took
     cycles:[SAMPLER_THREADS]u64, // each thread's cycles when it was last sampled
     last:[SAMPLER_THREADS]int,   // its last sample in Sampler.samples, -1 before the first
+    code:^Code_Unwinder, // for procedures without unwind data
     worker:^thread.Thread,
 }
 
@@ -69,6 +66,12 @@ _sampler_start :: proc(s:^Sampler) -> bool {
         return false
     }
     n.stack=stack
+    n.code,error=new(Code_Unwinder)
+    if error==nil {n.code.walk.tables,error=x86.tables_make()}
+    if error!=nil {
+        sampler_close(s)
+        return false
+    }
     n.timer=win32.CreateWaitableTimerExW(nil,nil,win32.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS)
     n.worker=thread.create_and_start_with_data(s,sampler_run)
     if n.worker==nil {
@@ -98,6 +101,7 @@ sampler_close :: proc(s:^Sampler) {
     if n.timer!=nil {win32.CloseHandle(n.timer);n.timer=nil}
     delete(n.stack)
     n.stack=nil
+    if n.code!=nil {x86.tables_destroy(n.code.walk.tables);free(n.code);n.code=nil}
 }
 
 sampler_run :: proc(data:rawptr) {
@@ -170,42 +174,26 @@ sampler_take :: proc(s:^Sampler,h:win32.HANDLE,out:^Stack_Sample) -> bool {
     if s.native.copied>copied {runtime.mem_zero(&s.native.stack[copied],s.native.copied-copied)}
     s.native.copied=copied
     unwinding:=time.tick_now()
-    out.depth=u16(sampler_unwind(&c.ctx,s.native.stack,copied,out.frames[:]))
+    out.depth=u16(sampler_unwind(&c.ctx,s.native.stack,copied,out.frames[:],s.native.code))
     s.unwind_ns+=time.duration_nanoseconds(time.tick_since(unwinding))
     return true
 }
 
 // Unwinds ctx over the copy of its stack: Rsp, and Rbp while it points into
 // the copied range, are moved into the copy, so every read of the unwinder is
-// of the copy. Ends at a zero return address or out of the copy.
-sampler_unwind :: proc(ctx:^win32.CONTEXT,stack:[]u8,copied:int,frames:[]uintptr) -> (depth:int) {
+// of the copy. Ends at a zero return address, out of the copy or where
+// neither unwind data nor the code gives a caller.
+sampler_unwind :: proc(ctx:^win32.CONTEXT,stack:[]u8,copied:int,frames:[]uintptr,code:^Code_Unwinder) -> (depth:int) {
     lo:=u64(ctx.Rsp)
     hi:=lo+u64(copied)
     delta:=u64(uintptr(raw_data(stack)))-lo
-    inside :: proc "contextless" (v,lo,hi:u64) -> bool {return v>=lo && v<hi}
     ctx.Rsp+=delta
-    if inside(ctx.Rbp,lo,hi) {ctx.Rbp+=delta}
-    first,last:=lo+delta,hi+delta
     for depth<len(frames) && ctx.Rip!=0 {
+        // A frame pointer restored from the copy is an address of the live stack.
+        if ctx.Rbp>=lo && ctx.Rbp<hi {ctx.Rbp+=delta}
         frames[depth]=uintptr(ctx.Rip)
         depth+=1
-        if !inside(ctx.Rsp,first,last) {break}
-        image:u64
-        entry:=RtlLookupFunctionEntry(ctx.Rip,&image,nil)
-        if entry==nil {
-            // A leaf without unwind data: its return address is at Rsp. Only
-            // the first frame can be a leaf; above it, no unwind data ends the
-            // stack rather than read a return address that is not there.
-            if depth>1 || u64(ctx.Rsp)+8>last {break}
-            ctx.Rip=(^u64)(uintptr(ctx.Rsp))^
-            ctx.Rsp+=8
-        } else {
-            handler:rawptr
-            establisher:u64
-            RtlVirtualUnwind(UNW_FLAG_NHANDLER,image,ctx.Rip,entry,ctx,&handler,&establisher,nil)
-        }
-        // A frame pointer restored from the copy is an address of the live stack.
-        if inside(ctx.Rbp,lo,hi) {ctx.Rbp+=delta}
+        if stack_step(ctx,lo+delta,hi+delta,depth==1,code)==.End {break}
     }
     return
 }

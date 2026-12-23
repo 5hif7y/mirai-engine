@@ -10,25 +10,24 @@
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> flux : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 
 void land(uint plane, int2 p, uint share) {
-    uint2 at = uint2(p) & (WATER_CAUSTIC_SAMPLES - 1u);
-    InterlockedAdd(flux[(plane * WATER_CAUSTIC_SAMPLES + at.y) * WATER_CAUSTIC_SAMPLES + at.x], share);
+    uint2 at = uint2(p) & (WATER_CAUSTIC_TEXELS - 1u);
+    InterlockedAdd(flux[(plane * WATER_CAUSTIC_TEXELS + at.y) * WATER_CAUSTIC_TEXELS + at.x], share);
 }
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= uint2(WATER_CAUSTIC_SAMPLES))) return;
-    float side = water.caustic_body < 0 ? WATER_DETAIL_SIZE : water.caustic_side;
-    float2 source = float2(id.xy) + 0.5;
-    float2 uv = source / float(WATER_CAUSTIC_SAMPLES);
+    float2 uv = (float2(id.xy) + 0.5) / float(WATER_CAUSTIC_SAMPLES);
+    float2 source = uv * float(WATER_CAUSTIC_TEXELS);
     float2 slope;
-    if (water.caustic_body < 0) slope = water_detail_slope(uv * side, frame.time.x);
+    if (water.caustic_body < 0) slope = water_detail_slope(uv * WATER_DETAIL_SIZE, water.caustic_pace * frame.time.x);
     else slope = water_ocean_map(bodies[water.caustic_body], water.caustic_cascade, 1u, uv, 0.0).xy;
     float3 normal = normalize(float3(-slope.x, 1.0, -slope.y));
     float3 ray = refract(-frame.sun_direction.xyz, normal, 1.0 / water.ior);
     // sun_through reads the pattern at the crossing of the flat ray.
     float3 still = water_sun_under(water.ior);
-    float2 shift = (ray.xz / max(-ray.y, 0.2) - still.xz / max(-still.y, 0.2)) * (float(WATER_CAUSTIC_SAMPLES) / side);
+    float2 shift = (ray.xz / max(-ray.y, 0.2) - still.xz / max(-still.y, 0.2)) * (float(WATER_CAUSTIC_TEXELS) / water.caustic_side);
     [loop] for (uint plane = 0u; plane < WATER_CAUSTIC_PLANES; plane++) {
         float2 x = source - 0.5 + shift * WATER_CAUSTIC_DEPTHS[plane];
         int2 p = int2(floor(x));

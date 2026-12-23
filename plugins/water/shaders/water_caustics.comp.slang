@@ -12,8 +12,9 @@
 [[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<uint> flux : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 
 float light_at(uint plane, int2 p) {
-    uint2 at = uint2(p) & (WATER_CAUSTIC_SAMPLES - 1u);
-    return float(flux[(plane * WATER_CAUSTIC_SAMPLES + at.y) * WATER_CAUSTIC_SAMPLES + at.x]) / float(WATER_PHOTON_UNITS);
+    uint2 at = uint2(p) & (WATER_CAUSTIC_TEXELS - 1u);
+    float ratio = float(WATER_CAUSTIC_TEXELS) / float(WATER_CAUSTIC_SAMPLES);
+    return float(flux[(plane * WATER_CAUSTIC_TEXELS + at.y) * WATER_CAUSTIC_TEXELS + at.x]) * (ratio * ratio / float(WATER_PHOTON_UNITS));
 }
 
 float light_sample(uint plane, float2 x) {
@@ -41,8 +42,7 @@ float caustic_plane(uint plane, uint2 at, float width) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= uint2(WATER_CAUSTIC_SAMPLES))) return;
-    float side = water.caustic_body < 0 ? WATER_DETAIL_SIZE : water.caustic_side;
+    if (any(id.xy >= uint2(WATER_CAUSTIC_TEXELS))) return;
     float radius = tan(water.sun_radius / water.ior);
     if (water.caustic_body >= 0) {
         float finer = 0.0;
@@ -51,7 +51,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         radius = sqrt(radius * radius + spread * spread);
     }
     float width = (water.flags & WATER_CAUSTICS_SHARP) != 0u ? 0.0
-        : radius * float(WATER_CAUSTIC_SAMPLES) / (side * max(-water_sun_under(water.ior).y, 0.2));
+        : radius * float(WATER_CAUSTIC_TEXELS) / (water.caustic_side * max(-water_sun_under(water.ior).y, 0.2));
     float4 four;
     [loop] for (uint i = 0u; i < 4u; i++) four[i] = caustic_plane(i, id.xy, width);
     planes[id.xy] = four;

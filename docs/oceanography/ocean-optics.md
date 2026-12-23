@@ -115,23 +115,26 @@ $$
 \mathbf L(\mathbf x) = \mathbf x + \mathbf t_{xz}\,\frac{d}{\max(-t_y, 0.2)} .
 $$
 
-**Intensity.** Each of the $256^2$ surface samples sends an equal share of the incident light.
+**Intensity.** Each of the $512^2$ surface samples sends an equal share of the incident light.
 The lookup point is the crossing of a flat refracted ray, so the stored offset subtracts the
-flat ray's displacement. Each landing splits 32768 integer units among the four surrounding
+flat ray's displacement. Each landing splits 8192 integer units among the four surrounding
 texels by bilinear weight. The shares sum exactly, including across the seam of the repeat.
-Folded beams add at the same receiver. A receiver has as many texels as the surface has samples,
-so its irradiance is
+Folded beams add at the same receiver. A receiver has $256^2$ texels, so its irradiance is
 
 $$
-I = \frac{\sum_i w_i}{32768}.
+I = \frac{256^2}{512^2}\frac{\sum_i w_i}{8192}.
 $$
 
-On the 8 m detail repeat a texel is 3 cm, against 23 cm of the shortest wave: a coarser one shows
-its grid on ground near the eye.
+A texel is 1/7 of the shortest detail wave: a coarser one shows its grid on ground near the eye.
+Two samples a texel along each axis keep light that spreads from landing apart, which draws a
+fine weave where it is dark.
 
-**Pace [E].** The light of the detail waves crosses them at `WATER_CAUSTIC_PACE` (0.4) of the time
-of the surface, since at depth their physical pace flickers. The waves of `Fluid_Waves` do not
-change it. Under an ocean the pattern moves with the ocean.
+**Size and speed [E].** The detail waves of the pattern are those of the surface, wider by
+`Water.caustics_size` $s$ with the same slopes, so their light first crosses $s$ times deeper: with
+$s = 1$ it has crossed many times over at 15 m and its light and shade lie too close. They run at
+`Water.caustics_speed` of the speed of deep water waves of their length, $1/\sqrt s$ of the time of
+the surface: at depth the physical speed flickers. `Fluid_Waves` changes neither. Under an ocean the
+pattern is that of the ocean, at its size and speed.
 
 **Blur.** $I$ is averaged over the sun's disc. Under the ocean, it is also averaged over the
 spreading of the cascades finer than the pattern. The two add in quadrature, with

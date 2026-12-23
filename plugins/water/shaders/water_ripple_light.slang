@@ -37,7 +37,8 @@ float2 pattern_slope(float2 crossed) {
         float4 cascade = bodies[water.caustic_body].waves[water.caustic_cascade];
         return water_ocean_map(bodies[water.caustic_body], water.caustic_cascade, 1u, cascade.yz + crossed / water.caustic_side, 0.0).xy;
     }
-    return water_detail_slope(water_detail_place(crossed, frame.origin.xyz), frame.time.x);
+    float2 place = crossed + origin_wrap(frame.origin.xyz, float3(water.caustic_side * WATER_CAUSTIC_TURNS)).xz;
+    return water_detail_slope(place * (WATER_DETAIL_SIZE / water.caustic_side), water.caustic_pace * frame.time.x);
 }
 
 // Where the light of the sun that crosses at xz, where the surface has a slope, lands `under` metres down

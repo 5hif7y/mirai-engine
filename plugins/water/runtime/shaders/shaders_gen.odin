@@ -13,11 +13,12 @@ Water_Params :: struct {
     caustic_side:f32,
     flags:u32,
     sun_radius:f32,
+    caustic_pace:f32,
     band_body:i32,
     band_texel:f32,
     band_low:[2]f32,
 }
-#assert(size_of(Water_Params)==48)
+#assert(size_of(Water_Params)==52)
 #assert(offset_of(Water_Params,count)==0)
 #assert(offset_of(Water_Params,lens)==4)
 #assert(offset_of(Water_Params,ior)==8)
@@ -26,9 +27,10 @@ Water_Params :: struct {
 #assert(offset_of(Water_Params,caustic_side)==20)
 #assert(offset_of(Water_Params,flags)==24)
 #assert(offset_of(Water_Params,sun_radius)==28)
-#assert(offset_of(Water_Params,band_body)==32)
-#assert(offset_of(Water_Params,band_texel)==36)
-#assert(offset_of(Water_Params,band_low)==40)
+#assert(offset_of(Water_Params,caustic_pace)==32)
+#assert(offset_of(Water_Params,band_body)==36)
+#assert(offset_of(Water_Params,band_texel)==40)
+#assert(offset_of(Water_Params,band_low)==44)
 
 Water_Body :: struct {
     to_box:[3][4]f32,

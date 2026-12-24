@@ -56,7 +56,7 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 		r.solid_top_count = 0
 		room, _ := mm.transform_inverse_matrix({eye, mm.QUAT_IDENTITY, {4, 0.4, 8}})
 		cabin := mm.mat4_rows(room)
-		frame_solid_top(r, 7, 9, eye, 600, {cabin})
+		frame_solid_top(r, 7, 9, eye, 600, {{to_box = cabin}})
 		instance, _, air := medium_at(r, origin_point(eye, origin), culled = true)
 		testing.expect_value(t, instance, u32(1))
 		testing.expect_value(t, air.count, u32(1))
@@ -70,7 +70,7 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 		// A visible sheet with dry cuts binds its cuts even from the air above it.
 		above := Vec3{3, 620, -4}
 		r.solid_top_count = 0
-		frame_solid_top(r, 7, 9, above, 600, {cabin})
+		frame_solid_top(r, 7, 9, above, 600, {{to_box = cabin}})
 		instance, _, air = medium_at(r, origin_point(above, origin))
 		testing.expect_value(t, instance, u32(1))
 		testing.expect_value(t, air.count, u32(1))

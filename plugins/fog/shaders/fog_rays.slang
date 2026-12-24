@@ -121,12 +121,14 @@ void main(uint3 c : SV_DispatchThreadID) {
         media_set_froxel_filter(radius, width);
         if (shadowed) {
             float g;
-            uint volumes = word >> FOG_BLOCK_VOLUMES;
+            uint3 block = c / uint3(2u, 2u, 4u);
+            uint2 volumes = uint2(blocks.Load(int4(int3(fog_mask_at(0u, block)), 0)), blocks.Load(int4(int3(fog_mask_at(1u, block)), 0)));
+            float2 dims;
             float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
             float4 mean, field_loss;
             float3 shafts, local_shafts, glow;
             fog_medium(middle, footprint, position_from_depth(middle_uv, near),
-                       view_ray(middle_uv) * (far - near), volumes, false, mean, shafts, local_shafts, glow, g, field_loss);
+                       view_ray(middle_uv) * (far - near), volumes, false, mean, shafts, local_shafts, glow, g, field_loss, dims);
             sum += fog_rays_at(at, view_direction(uv), g, width, changed);
         }
         sun_sum += sun ? media_sun_through(at, changed) : 1.0;

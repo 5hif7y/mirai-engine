@@ -2,6 +2,7 @@ package fog
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "mirai:core"
 import scene "mirai:engine/scene"
 import volume "mirai:engine/volume"
@@ -9,8 +10,8 @@ import render "mirai:engine/render"
 import "mirai:host"
 import mm "mirai:std/math"
 
-// Volumetric fog: a medium where the Volume of its entity says, a box, a
-// sphere or everything under a plane, that dims what is behind it and shows
+// Volumetric fog: a medium where the Volume of its entity says, any shape
+// with a border, that dims what is behind it and shows
 // the light that crosses it, with the shafts that what stands in the way of
 // the sun and the lights cuts in it. The haze over the whole world is the air
 // of the sky (render.Air, its Mie), not a fog: a Fog_Volume without a bounded
@@ -27,13 +28,13 @@ import mm "mirai:std/math"
 // Volumetric fog setting of the graphics gives in pixels of the render
 // resolution, not how many lights there are.
 // Other plugins add media of their own to a frame (Fog_Media): the water
-// under a surface and the dry boxes that take it out. What of the sun reaches
+// under a surface and the dry volumes that take it out. What of the sun reaches
 // a point of a medium through them is what the bodies of media of the frame
 // let through (render.frame_media), as for every surface.
 
-CAPACITY :: 16      // volumes a frame takes
+CAPACITY :: 64 // volumes a view takes of those of the frame (fog_take)
 
-@(component,description="A medium that dims what is behind it and shows the light that crosses it, with the shafts of the sun and the lights. Fills the Volume of its entity, a box, a sphere or everything under a plane, over what is below it or added to it. The haze of the whole world is the Mie of the air of the Sky.")
+@(component,description="A medium that dims what is behind it and shows the light that crosses it, with the shafts of the sun and the lights. Fills the Volume of its entity, any shape with a border, over what is below it or added to it, and can dim the sun and the light around in it, as in a cave. The haze of the whole world is the Mie of the air of the Sky.")
 Fog_Volume :: struct {
     density:f32 `mirai:"min=0,unit=1/m"`,        // of the light that crosses a metre of it, about the share it stops
     color:[3]f32 `mirai:"color"`,                // of what it stops, the share it scatters; it absorbs the rest
@@ -44,10 +45,12 @@ Fog_Volume :: struct {
     wisp_size:f32 `mirai:"min=0.1,unit=m"`,      // about how big its largest wisps are
     drift:[3]f32 `mirai:"unit=m/s"`,             // how fast its wisps move, and where to
     start_distance:f32 `mirai:"min=0,unit=m"`,   // from the eye: nearer than this it holds no medium, so what lies near the camera is clear
+    sun_scale:f32 `mirai:"min=0,max=4"`,         // what the light of the sun is times where media scatter it in this volume, water and its caustics too: 0 in a cave no shaft reaches; an Add zone dims it over what is below
+    ambient_scale:f32 `mirai:"min=0,max=4"`,     // the same of the light around, of the sky and the probes; the lights and the glow stay
     zone:volume.Zone,
 }
 
-FOG_VOLUME_DEFAULT :: Fog_Volume{density=0.05,color={1,1,1},anisotropy=0.5,wisp_size=1.5,drift={0.5,0.05,0.2},zone=volume.ZONE_DEFAULT}
+FOG_VOLUME_DEFAULT :: Fog_Volume{density=0.05,color={1,1,1},anisotropy=0.5,wisp_size=1.5,drift={0.5,0.05,0.2},sun_scale=1,ambient_scale=1,zone=volume.ZONE_DEFAULT}
 
 // The wisps of a variable volume are WISP_OCTAVES layers of noise, each
 // smaller than the one before (fog.slang FOG_WISP_SIZES). Each moves with
@@ -64,11 +67,11 @@ WISP_OCTAVES :: 3
 Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
     medium:[4]f32, // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
-    params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
+    params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base, of a dry one where its air starts
     carve:[4]f32,  // x priority, y CARVE_* bits, z the most of shade.rgb (over 0: its glass takes each colour by shade), w 0
     glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
     shade:[4]f32,  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
-    start:[4]f32,  // x metres from the eye where its medium begins (Fog_Volume.start_distance); yzw 0
+    start:[4]f32,  // x metres from the eye where its medium begins (Fog_Volume.start_distance); y and z what the light of the sun and the light around are times in it; w 0
     cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of wisps, or the grid of a field (field_gpu)
     within:[WISP_OCTAVES][4]f32, // xyz where in that cell, or the corner and size of the cells of the field
 }
@@ -79,20 +82,84 @@ Gpu_Volume :: struct {
 @(private) CARVE_SUN_ONLY :: 4
 @(private) CARVE_GLASS :: 8
 
-// The volumes of the frame for its shaders, whose places are relative to the
-// origin the renderer draws from: built in the world, they move by it. The
-// layers of the wisps of each, where they are at the time of the frame.
+// A volume of the frame, in the world.
 @(private)
-volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin:[3]f32) -> (volumes:[CAPACITY]Gpu_Volume) {
-    for v,i in state.volumes[:state.count] {
-        volumes[i]=v
-        volumes[i].volume=volume.gpu_volume_relative(v.volume,origin)
-        volumes[i].params.w=render.origin_point({0,v.params.w,0},origin).y
+Placed :: struct {
+    gpu:Gpu_Volume,
+    drift:[3]f32,   // of the wisps of a variable one, m/s
+    priority:i32,   // of its zone, for a view without room for all
+    bounds:mm.Aabb, // without end where it has none
+    outline:i32,    // of an Outline, its points in Fog_Gpu.outlines
+}
+
+// Some of the volumes of a view: a bit for each (fog.slang fog_set_has).
+@(private) Volume_Set :: [2]u32
+#assert(CAPACITY==32*len(Volume_Set))
+@(private)
+set_add :: proc "contextless" (set:^Volume_Set,i:int) {set[i>>5]|=1<<u32(i&31)}
+
+// The volumes of the frame a view takes, in the order they apply: of those
+// its frustum meets (without one, of all), the media of the plugins, the
+// last `media` of them, then the highest priorities and, of equal ones, the
+// nearest to the eye. frustum and eye: relative to origin.
+@(private)
+fog_take :: proc "contextless" (volumes:[]Placed,media:int,frustum:^mm.Frustum,eye,origin:[3]f32,out:^[CAPACITY]i32) -> int {
+    Rank :: struct {media:bool,priority:i32,distance:f32,at:i32}
+    before :: proc "contextless" (a,b:Rank) -> bool {
+        if a.media!=b.media {return a.media}
+        if a.priority!=b.priority {return a.priority>b.priority}
+        if a.distance!=b.distance {return a.distance<b.distance}
+        return a.at>b.at
+    }
+    ranks:[CAPACITY]Rank
+    count:=0
+    for &v,i in volumes {
+        box:=mm.Aabb{v.bounds.min-origin,v.bounds.max-origin}
+        if frustum!=nil && !mm.frustum_overlaps_aabb(frustum^,box) {continue}
+        outside:=linalg.max(linalg.max(box.min-eye,eye-box.max),[3]f32{})
+        rank:=Rank{i>=len(volumes)-media,v.priority,linalg.length(outside),i32(i)}
+        at:=count
+        if count<CAPACITY {count+=1} else if !before(rank,ranks[CAPACITY-1]) {continue} else {at-=1}
+        for at>0 && before(rank,ranks[at-1]) {
+            ranks[at]=ranks[at-1]
+            at-=1
+        }
+        ranks[at]=rank
+    }
+    for rank,i in ranks[:count] {
+        at:=i
+        for at>0 && out[at-1]>rank.at {
+            out[at]=out[at-1]
+            at-=1
+        }
+        out[at]=rank.at
+    }
+    return count
+}
+
+// The volumes a view takes for its shaders, whose places are relative to the
+// origin the renderer draws from: built in the world, they move by it. The
+// layers of the wisps of each, where they are at the time of the frame; and
+// what the constants of the view say of them.
+@(private)
+volumes_relative :: proc "contextless" (state:^Fog_Gpu,taken:[]i32,origin:[3]f32,params:^Gpu_Params) -> (volumes:[CAPACITY]Gpu_Volume) {
+    params.grid.w=u32(len(taken))
+    for at,i in taken {
+        p:=&state.volumes[at]
+        v:=p.gpu
+        if v.volume.kind.x==u32(volume.Volume_Shape.Outline) {volume.gpu_volume_move(&v.volume,&state.outlines[p.outline],&params.outlines)}
+        v.volume=volume.gpu_volume_relative(v.volume,origin)
+        v.params.w=render.origin_point({0,v.params.w,0},origin).y
         if v.params.x>0 {
             for k in 0..<WISP_OCTAVES {
-                volumes[i].cells[k],volumes[i].within[k]=wisp_lattice(state.drift[i],1/f64(v.params.x),k,origin,state.time)
+                v.cells[k],v.within[k]=wisp_lattice(p.drift,1/f64(v.params.x),k,origin,state.time)
             }
         }
+        bits:=u32(v.carve.y)
+        if bits&CARVE_DRY!=0 {set_add(&params.dry,i)}
+        if bits&CARVE_GLASS!=0 {set_add(&params.glass,i)}
+        if v.start.yz!={1,1} {params.dims=1}
+        volumes[i]=v
     }
     return
 }
@@ -117,19 +184,22 @@ wisp_lattice :: proc "contextless" (drift:[3]f32,wisp_size:f64,k:int,origin:[3]f
     return
 }
 
-// A medium another plugin adds to a frame, before fog_render: a box of the
-// world, which adds to the volumes of the world. A dry box holds no medium:
-// it takes out of itself the media that carve and have a lower priority.
+// A medium another plugin adds to a frame, before fog_render: what a shape
+// fills of a box of the world, which adds to the volumes of the world. A dry
+// one holds no medium: it takes out of itself the media that carve and have a
+// lower priority.
 Medium :: struct {
-    box:mm.Transform,  // the box, whose sides are its scale
+    box:mm.Transform,         // the box, whose sides are its scale
+    shape:render.Media_Shape, // no Plane
     density:f32,       // 1/m, of the light that crosses a metre of it, about the share it stops
     color:[3]f32,      // of what it stops, the share it scatters; it absorbs the rest
     anisotropy:f32,
     priority:i32,
     dry:bool,
-    carved:bool,       // dry boxes of higher priority take it out
+    air_floor:Maybe(f32), // of a dry one: the height its air starts at, under which water came back into it; nil: all of it is air
+    carved:bool,       // dry ones of higher priority take it out
     sun_only:bool,     // the sun alone lights it, in shafts: the light around it is drawn by the plugin that adds it
-    glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
+    glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it; the zones of the water of the frame (render.Media_Zone) change it where they are
     shade:[3]f32,      // with glass: 1/m that glass takes of each colour of the light that crosses it on its way to the eye
 }
 
@@ -140,29 +210,50 @@ Gpu_Params :: struct {
     kept:u32,    // the light of the frame before is there
     distance:f32,
     scale:f32,
-    dry:u32,     // bit per dry box in the frame
     far:u32,     // slices past the grid
     reach:f32,   // metres along the view where the last of them begins
     side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
-    glass:u32,   // bit per volume whose surface absorbs the background
-    fields:u32,  // one bit per volume of a field
-    pad:[3]u32,
+    dims:u32,    // 1 when some volume scales the sun or the light around
+    pad0:u32,
+    dry:Volume_Set,
+    glass:Volume_Set,  // those whose surface absorbs the background
+    fields:Volume_Set, // those of a field
+    pad1:[2]u32,
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==64+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==80+size_of(volume.Gpu_Outlines))
 
-// What the passes of each view draw the fog of the frame with.
+// What the passes of each view draw the fog of the frame with. The volumes are
+// all of the frame, in the order they apply: each view takes the CAPACITY it
+// sees best. Their room grows with the world and stays.
 @(storage,life="host")
 Fog_Gpu :: struct {
     pipelines:[Fog_Pipeline]render.Pipeline,
-    volumes:[CAPACITY]Gpu_Volume,
-    drift:[CAPACITY][3]f32, // of the wisps of each variable volume, m/s
-    count:int,
+    volumes:[dynamic]Placed,
+    media:int,  // of them, the last ones: those the plugins add
+    outlines:[dynamic]volume.Gpu_Outlines, // of the volumes that are Outlines, one each
+    order:[dynamic]Ordered,                // of the rows of the world, while they are gathered
     time:f64,   // seconds of the world the frame shows
-    dry:u32,    // bit per dry box in the frame
-    outlines:volume.Gpu_Outlines,
     textures:[Fog_Texture]render.Render_Resource, // of this frame (render.resource_declare)
 }
+
+fog_gpu_free :: proc(state:^Fog_Gpu) {
+    delete(state.volumes)
+    delete(state.outlines)
+    delete(state.order)
+    state.volumes,state.outlines,state.order=nil,nil,nil
+}
+
+@(private)
+fog_clear :: proc(state:^Fog_Gpu) {
+    clear(&state.volumes)
+    clear(&state.outlines)
+    clear(&state.order)
+    state.media=0
+}
+
+@(private)
+Ordered :: struct {using hit:volume.Hit,entity:core.Entity}
 
 // The textures the fog keeps in each view besides the media of the view:
 // the farthest depth of each column and of those around it, the light of
@@ -208,6 +299,9 @@ FOG_PIPELINE_NAMES :: [Fog_Pipeline]string{
 // FOG_LIST_*), which fog_blocks fills in the blocks texture past the words
 // of the slices beyond the grid, a list as many blocks as the grid has.
 @(private) LISTS :: 2
+// After them, the volumes that reach each block, half of a Volume_Set in each
+// (fog_cells.slang fog_mask_at).
+@(private) MASKS :: len(Volume_Set)
 
 // fog_cells.slang FOG_DISPATCH_*: the groups of the dispatches of the lists,
 // which fog_blocks counts up from these, and how many blocks each holds. One
@@ -236,20 +330,45 @@ fog_render :: proc(
     hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),app:^host.App,problems:^core.Problems,
     time:core.Time,frame:core.Frame_Time,
 ) {
-    zones:=volume.Where{places,worlds,parents,sections,splines}
-    state.count,state.dry,state.outlines.count=0,0,{}
     added:=core.take(&media.queue)
-    if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {return}
-    // The media keep their room: the lowest priorities of the world are left out first.
-    rows:[CAPACITY]i32
-    for row in rows[:volume.ordered(zones,volumes,rows[:CAPACITY-min(len(added),CAPACITY)])] {
-        e:=core.entity_at(volumes,int(row))
-        fog:=core.at(volumes,int(row))
-        // A clear Replace volume removes the lower-priority fog behind it.
-        if !(fog.density>=0) || fog.density==0 && fog.zone.mode==.Add || render.is_hidden(hidden,parents,e) {continue}
+    if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {
+        fog_clear(state)
+        return
+    }
+    fog_gather(state,volumes,{places,worlds,parents,sections,splines},hidden,added,problems,time,frame)
+    fog_submit(state,app)
+}
+
+// The volumes of the world, in the order they apply, and over them the media of the plugins into the frame.
+@(private)
+fog_gather :: proc(
+    state:^Fog_Gpu,volumes:^core.Table(Fog_Volume,.Read),zones:volume.Where,hidden:^core.Table(render.Hidden,.Read),added:[]Medium,problems:^core.Problems,
+    time:core.Time,frame:core.Frame_Time,
+) {
+    places,worlds,parents:=zones.volumes,zones.worlds,zones.parents
+    fog_clear(state)
+    if reserve(&state.order,core.count(volumes))!=nil || reserve(&state.volumes,core.count(volumes)+len(added))!=nil {
+        core.report(problems,core.NONE,"fog.memory","No memory for the %d volumes of fog of the frame: none is drawn; free memory",core.count(volumes)+len(added))
+        return
+    }
+    for row in 0..<core.count(volumes) {
+        e:=core.entity_at(volumes,row)
+        fog:=core.at(volumes,row)
+        // A clear Replace volume removes the lower-priority fog behind it, and one that only dims the light holds none.
+        if !(fog.density>=0) || fog.density==0 && fog.zone.mode==.Add && fog.sun_scale==1 && fog.ambient_scale==1 || render.is_hidden(hidden,parents,e) {continue}
+        if place,at,outline,ok:=volume.placed(zones,e);ok {append(&state.order,Ordered{volume.hit_of(row,place,at,outline,fog.zone,1),e})}
+    }
+    // The order they apply where they meet (volume.hit_below), the same in every frame.
+    slice.sort_by(state.order[:],proc(a,b:Ordered) -> bool {
+        if volume.hit_below(a.hit,b.hit) {return true}
+        return !volume.hit_below(b.hit,a.hit) && a.entity<b.entity
+    })
+    for entry in state.order {
+        e:=entry.entity
+        fog:=core.at(volumes,int(entry.row))
         place,at,outline,_:=volume.placed(zones,e)
         if place.shape==.Unbounded {
-            core.report(problems,e,"fog.volume","its Fog_Volume fills nothing: a fog fills a Volume of shape Box, Sphere, Plane or Outline; give its entity one, or for a haze over the whole world raise the mie of the air of the Sky")
+            core.report(problems,e,"fog.volume","its Fog_Volume fills nothing: a fog fills a Volume of shape Box, Sphere, Capsule, Cylinder, Plane or Outline; give its entity one, or for a haze over the whole world raise the mie of the air of the Sky")
             continue
         }
         if own,has:=core.get(places,e);time.playing && has && own.shape!=.Unbounded {
@@ -257,27 +376,26 @@ fog_render :: proc(
         }
         volume_gpu(state,fog,place,at,outline)
     }
-    for medium in added {medium_gpu(state,medium)}
-    fog_submit(state,app)
+    for medium in added {if medium_gpu(state,medium) {state.media+=1}}
 }
 
 // A volume of the world placed at a pose into the frame.
 @(private)
 volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Transform,outline:[]mm.Path_Point) {
-    if state.count>=CAPACITY {return}
     color:=linalg.clamp(fog.color,0,1)
-    entry:=Gpu_Volume{
-        volume=volume.gpu_volume(place,at,fog.zone,outline,&state.outlines),
+    points:volume.Gpu_Outlines
+    entry:=Placed{drift=fog.drift,priority=fog.zone.priority,bounds=volume.bounds(place,at,outline),outline=i32(len(state.outlines))}
+    entry.gpu={
+        volume=volume.gpu_volume(place,at,fog.zone,outline,&points),
         medium={color.r*fog.density,color.g*fog.density,color.b*fog.density,fog.density},
         params={fog.variable?1/max(fog.wisp_size,0.1):0,clamp(fog.anisotropy,-0.95,0.95),max(fog.falloff,0),at.position.y},
         glow={max(fog.glow.r,0),max(fog.glow.g,0),max(fog.glow.b,0),0},
-        start={max(fog.start_distance,0),1,0,0},
+        start={max(fog.start_distance,0),clamp(fog.sun_scale,0,4),clamp(fog.ambient_scale,0,4),0},
     }
-    // The base is the lowest point of a box, a sphere or an outline.
-    if place.shape==.Box || place.shape==.Sphere || place.shape==.Outline {entry.params.w=volume.bounds(place,at,outline).min.y}
-    state.volumes[state.count]=entry
-    state.drift[state.count]=fog.drift
-    state.count+=1
+    // The base is the lowest point of a volume that has one.
+    if place.shape!=.Plane && place.shape!=.Unbounded {entry.gpu.params.w=entry.bounds.min.y}
+    if place.shape==.Outline {if _,err:=append(&state.outlines,points);err!=nil {return}}
+    append(&state.volumes,entry)
 }
 
 // The volumes of the state into the frame, at the time of the world it shows;
@@ -286,7 +404,7 @@ volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Trans
 @(private)
 fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
     stops:=false
-    for v in state.volumes[:state.count] {stops||=v.medium.a>0}
+    for &v in state.volumes {stops||=v.gpu.medium.a>0}
     if !stops {return}
     state.time=f64(app.time)
     // 0 while the shaders in use have no fog: a generation made without the plugin.
@@ -316,10 +434,8 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
 // holes anywhere in its box, so it cannot certify a path through the fog.
 @(private)
 fog_clearance :: proc "contextless" (g:^volume.Gpu_Volume,eye:[3]f32) -> f32 {
-    if g.kind.x>u32(volume.Volume_Shape.Plane) {return 0}
-    local:[3]f32
-    for row,j in g.to_local {local[j]=linalg.dot(row.xyz,eye)+row.w}
-    return volume.depth({shape=volume.Volume_Shape(g.kind.x),extents=g.shape.xyz},{rotation=1,scale=1},local)
+    if g.kind.x==u32(volume.Volume_Shape.Outline) {return 0}
+    return volume.gpu_volume_depth(g^,eye)
 }
 
 // A sphere about the eye covered by a fog at full weight. Work back through
@@ -330,15 +446,14 @@ fog_visibility :: proc(eye:[3]f32,user:rawptr) -> render.Media_Visibility {
     state:=cast(^Fog_Gpu)user
     reach:=max(f32)
     result:render.Media_Visibility
-    if state.dry!=0 {
-        for &v in state.volumes[:state.count] {
-            if u32(v.carve.y)&CARVE_DRY!=0 {reach=min(reach,-fog_clearance(&v.volume,eye))}
-        }
-        if reach<=0 {return {}}
+    for &p in state.volumes {
+        if u32(p.gpu.carve.y)&CARVE_DRY!=0 {reach=min(reach,-fog_clearance(&p.gpu.volume,eye))}
     }
+    if reach<=0 {return {}}
     optical:f32
-    for i:=state.count-1;i>=0;i-=1 {
-        v:=&state.volumes[i]
+    // Past CAPACITY a view may not draw one, even around the eye: it hides nothing.
+    for i:=len(state.volumes)-1;i>=max(len(state.volumes)-CAPACITY,0);i-=1 {
+        v:=&state.volumes[i].gpu
         flags:=u32(v.carve.y)
         if flags&CARVE_DRY!=0 {continue}
         g:=&v.volume
@@ -375,32 +490,39 @@ fog_visibility :: proc(eye:[3]f32,user:rawptr) -> render.Media_Visibility {
     return result
 }
 
-// A medium into the frame, a box that adds to what is there; false when the
-// frame holds CAPACITY volumes already or its box has no size.
+// A medium into the frame, which adds to what is there; false when its box
+// has no size or without memory for it.
 @(private)
 medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
-    sides:=linalg.abs(medium.box.scale)
-    if state.count>=CAPACITY || !(sides.x*sides.y*sides.z>0) {return false}
+    place:volume.Volume
+    switch medium.shape {
+    case .Box:      place=volume.box({0.5,0.5,0.5})
+    case .Cylinder: place=volume.cylinder(0.5,0.5)
+    case .Capsule:
+        // Its round ends take half its width each, of its height.
+        sides:=linalg.abs(medium.box.scale)
+        place=volume.capsule(0.5,max(0.5-0.5*max(sides.x,sides.z)/max(sides.y,1e-6),0))
+    case .Plane:    return false
+    }
+    if !volume.valid(place,medium.box) {return false}
     density:=medium.dry?0:max(medium.density,0)
     color:=linalg.clamp(medium.color,0,1)
-    low:=max(f32)
-    for corner in 0..<8 {
-        local:=[3]f32{f32(corner&1),f32(corner>>1&1),f32(corner>>2&1)}-0.5
-        low=min(low,mm.transform_point(medium.box,local).y)
-    }
+    bounds:=volume.bounds(place,medium.box)
+    low:=bounds.min.y
+    if floor,flooded:=medium.air_floor.?;flooded && medium.dry {low=max(low,floor)}
     shade:=medium.dry || !medium.glass?[3]f32{}:linalg.max(medium.shade,0)
     bits:=(medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)
-    state.drift[state.count]={}
-    state.volumes[state.count]={
-        volume=volume.gpu_volume(volume.box({0.5,0.5,0.5}),medium.box,{mode=.Add}),
+    entry:=Placed{priority=medium.priority,bounds=bounds}
+    entry.gpu={
+        volume=volume.gpu_volume(place,medium.box,{mode=.Add}),
         medium={color.r*density,color.g*density,color.b*density,density},
         params={0,clamp(medium.anisotropy,-0.95,0.95),0,low},
         carve={f32(medium.priority),f32(bits),max(shade.r,shade.g,shade.b),0},
         shade={shade.r,shade.g,shade.b,0},
+        start={0,1,1,0},
     }
-    if medium.dry {state.dry|=1<<u32(state.count)}
-    state.count+=1
-    return true
+    _,err:=append(&state.volumes,entry)
+    return err==nil
 }
 
 // A field uses the rows of the wisps for its grid. Its box is already
@@ -413,6 +535,7 @@ field_gpu :: proc(field:render.Media_Field) -> (v:Gpu_Volume) {
     v.medium*=field.density
     v.glow.rgb=field.emission
     v.params.y=field.anisotropy
+    v.start.yz={1,1}
     v.cells[0]={i32(field.cells.x),i32(field.cells.y),i32(field.cells.z),i32(field.layers)}
     v.cells[1]={i32(field.phase.x),i32(field.phase.y),i32(field.phase.z),i32(field.parity)}
     v.cells[2].x=i32(field.offset)
@@ -448,13 +571,19 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     light:=render.Pass_Texture_Desc{resource=t[.Light],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w,history=true}
     seen:=render.Pass_Texture_Desc{resource=.Media,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
     params:=Gpu_Params{
-        grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,dry=state.dry,far=media.cells.w,
+        grid={grid.x,grid.y,grid.z,0},distance=media.distance,scale=media.scale,far=media.cells.w,
         reach=media.reach,side=u32(pass.glass),
-        outlines=state.outlines,
     }
+    // The volumes this view sees: an eye ray meets no other. Past its far plane the fog goes on to the sky, and
+    // through a nested view the view sees from other places too.
+    frustum:=transmute(mm.Frustum)pass.pass.frame.frustum
+    frustum.planes[.Far]={}
+    slots:[CAPACITY]i32
+    taken:=slots[:fog_take(state.volumes[:],state.media,pass.pass.nested_count==0?&frustum:nil,pass.camera.position,pass.origin,&slots)]
+    volumes:=volumes_relative(state,taken,pass.origin,&params)
     buffer,fields:=render.pass_media_fields(pass)
     pipelines:=state.pipelines
-    count:=min(len(fields),CAPACITY-state.count)
+    count:=min(len(fields),CAPACITY-len(taken))
     if count>0 && (!render.pass_buffer_held(pass,buffer) || !field_pipelines(pass,&pipelines)) {count=0}
     // In front of glass the grid of the view is lit already: the fog from the eye to the glass goes over it.
     if pass.glass==.Front {
@@ -466,7 +595,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     far:=render.Pass_Texture_Desc{resource=t[.Far],format=.R32_Float,width=grid.x,height=grid.y,history=true}
     reach:=render.Pass_Texture_Desc{resource=t[.Reach],format=.R32_Float,width=grid.x,height=grid.y}
     medium:=render.Pass_Texture_Desc{resource=t[.Medium],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z}
-    words:=render.Pass_Texture_Desc{resource=t[.Blocks],format=.R32_Uint,width=blocks.x,height=blocks.y,depth=blocks.z+far_blocks+LISTS*blocks.z}
+    words:=render.Pass_Texture_Desc{resource=t[.Blocks],format=.R32_Uint,width=blocks.x,height=blocks.y,depth=blocks.z+far_blocks+(LISTS+MASKS)*blocks.z}
     noise:=render.Pass_Texture_Desc{resource=t[.Noise],format=.R8_Unorm,width=NOISE_SIDE,height=NOISE_SIDE,depth=NOISE_SIDE}
     coarse:=[3]u32{(grid.x+1)/2,(grid.y+1)/2,grid.z}
     rays:=render.Pass_Texture_Desc{resource=t[.Rays],format=.RGBA16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
@@ -496,15 +625,11 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
         if !render.pass_params(pass,&params,size_of(params)) {return}
         render.pass_dispatch(pass,(NOISE_SIDE+BLOCK-1)/BLOCK,(NOISE_SIDE+BLOCK-1)/BLOCK,(NOISE_SIDE+BLOCK-1)/BLOCK)
     }
-    volumes:=volumes_relative(state,pass.origin)
-    for &v,i in volumes[:state.count] {
-        if u32(v.carve.y)&CARVE_GLASS!=0 {params.glass|=1<<u32(i)}
-    }
     for field,i in fields[:count] {
-        volumes[state.count+i]=field_gpu(field)
-        params.fields|=1<<u32(state.count+i)
+        volumes[len(taken)+i]=field_gpu(field)
+        set_add(&params.fields,len(taken)+i)
     }
-    rows,uploaded:=render.pass_rows_upload(pass,&volumes,(state.count+count)*size_of(Gpu_Volume))
+    rows,uploaded:=render.pass_rows_upload(pass,&volumes,max(len(taken)+count,1)*size_of(Gpu_Volume))
     if !uploaded {return}
     // The medium of each cell of this frame, and the word of each block.
     now,light_kept:=render.pass_texture_shape(pass,light)

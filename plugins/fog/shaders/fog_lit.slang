@@ -105,12 +105,14 @@ struct Fog_Lit_Cell {
     float3 shafts, local_shafts, glow;
     float4 field_loss;
     float g;
+    float2 dims;  // what the light of the sun and the light around are times there
     float amount; // fog_amount of what it scatters: 0 without a medium
 };
 
-Fog_Lit_Cell fog_lit_cell_of(uint3 id, uint word) {
+Fog_Lit_Cell fog_lit_cell_of(uint3 id) {
     Fog_Lit_Cell c;
-    uint volumes = word >> FOG_BLOCK_VOLUMES;
+    uint3 block = fog_block_of(id);
+    uint2 volumes = uint2(blocks.Load(int4(int3(fog_mask_at(0u, block)), 0)), blocks.Load(int4(int3(fog_mask_at(1u, block)), 0)));
     float depth;
     c.center = fog_cell_center(id, c.uv, depth);
     c.eye_ray = view_direction(c.uv);
@@ -120,7 +122,7 @@ Fog_Lit_Cell fog_lit_cell_of(uint3 id, uint word) {
     media_set_froxel_filter(radius, c.width);
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
     float4 medium = fog_medium(c.center, footprint, position_from_depth(c.uv, near),
-               view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss);
+               view_ray(c.uv) * (far - near), volumes, false, c.mean, c.shafts, c.local_shafts, c.glow, c.g, c.field_loss, c.dims);
     c.amount = fog_amount(medium);
     return c;
 }
@@ -136,8 +138,8 @@ Shading fog_lit_lamps_at(uint3 id, Fog_Lit_Cell c) {
 #ifdef FOG_LIT_CUT
 // The light of the lights with shadows of a cell for each unit of fog_amount
 // of its medium.
-float3 fog_cut_cell(uint3 id, uint word) {
-    Fog_Lit_Cell c = fog_lit_cell_of(id, word);
+float3 fog_cut_cell(uint3 id) {
+    Fog_Lit_Cell c = fog_lit_cell_of(id);
     float3 local = c.mean.rgb + c.local_shafts;
     if (!(c.amount > 0.0) || !any(local > 0.0)) return float3(0.0);
     float3 lamps = direct_lighting(fog_lit_lamps_at(id, c), 0.0, MEDIA_LIGHT_BUDGET, LIGHTS_LOCAL | LIGHTS_SCATTERED | LIGHTS_SHADOWED);
@@ -165,14 +167,14 @@ float3 fog_around_read(uint3 id) {
 // of its medium, times 1; none without a medium. cut: fog_lit_cut left the
 // light of the lights with shadows there.
 float4 fog_lit_cell(uint3 id, uint word, bool cut) {
-    Fog_Lit_Cell c = fog_lit_cell_of(id, word);
+    Fog_Lit_Cell c = fog_lit_cell_of(id);
     if (!(c.amount > 0.0)) return float4(0.0);
     float3 scattered = max(c.mean.rgb + c.shafts - c.field_loss.rgb, 0.0);
     float4 before = float4(0.0);
     bool held = (word & FOG_BLOCK_CHANGED) == 0u && fog_before(id, before)
         && before.a >= 0.99 && !fog_rays_changed(id);
     float3 light = render_units(c.glow);
-    if (fog_sun_lights() && any(scattered > 0.0)) {
+    if (fog_sun_lights() && c.dims.x > 0.0 && any(scattered > 0.0)) {
         float traced = 1.0;
         if (fog_sun_traced()) traced = fog_rays_sun(id);
         uint count = held ? 1u : FOG_SUN_POINTS;
@@ -183,9 +185,9 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
             float3 at = fog_cell_sample(id, fog_sun_offset(k, count), at_uv);
             sun += fog_sun_at(at, view_direction(at_uv), c.g, traced);
         }
-        light += sun / float(count) * scattered;
+        light += sun / float(count) * scattered * c.dims.x;
     }
-    if (any(c.mean.rgb > 0.0)) light += c.mean.rgb * fog_around_read(id);
+    if (any(c.mean.rgb > 0.0)) light += c.mean.rgb * fog_around_read(id) * c.dims.y;
     float3 local = c.mean.rgb + c.local_shafts;
     if ((word & FOG_BLOCK_LOCAL) != 0u && any(local > 0.0)) {
         Shading s = fog_lit_lamps_at(id, c);
@@ -224,7 +226,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     bool cut = (word & FOG_BLOCK_SHADOWED) != 0u && frame.light_nodes != 0u;
     if (any(id.xy >= fog.grid.xy) || id.z >= fog.grid.z) return;
 #ifdef FOG_LIT_CUT
-    light_now[id] = float4(fog_cut_cell(id, word), 0.0);
+    light_now[id] = float4(fog_cut_cell(id), 0.0);
 #else
     light_now[id] = fog_lit_cell(id, word, cut);
 #endif

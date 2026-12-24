@@ -235,7 +235,7 @@ stroke_touch :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref,k
         r:=mm.rng_make(base.hash_u64(tool.touches))
         brush.turn=mm.random_f32(&r)*math.TAU
     }
-    change:=terrain.source_edit(&stroke.source,brush)
+    change:=stroke_edit(s,tool,world,brush)
     if change.error!=.None {edit_error(s,change.error,brush.kind);return}
     if change.changed {stroke_brush_keep(tool,brush)}
     stroke_changed(stroke,change)

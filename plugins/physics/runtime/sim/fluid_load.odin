@@ -100,7 +100,8 @@ Wet :: struct {
 
 // The planes of one part of the region of a fluid around a body, keeping dot(n,p)<=d: the fluid (sign 1),
 // or the fluid inside a dry box, taken out (sign -1). Interface planes are those between fluid and air.
-@(private) TERM_PLANES :: 2*(2+VESSEL_SIDES)+2+PRISM_WALLS // two vessels and a dry box: each the surface, the floor and its walls
+@(private) TERM_PLANES :: 2*(2+max(VESSEL_SIDES,math.REVOLUTION_PLANES))+2+max(PRISM_WALLS,math.REVOLUTION_PLANES) // two waters and a dry volume, each its surface, its floor and the walls of a vessel or the planes of a round
+#assert(TERM_PLANES<=32) // Fluid_Term.interface
 @(private)
 Fluid_Term :: struct {
     planes:[TERM_PLANES]Plane,
@@ -218,7 +219,9 @@ wet_find :: proc "contextless" (w:^World,body:^Body,reach:Vec3,wet:^Wet) #no_bou
         fluid,_:=fluid_find(w,probe,near[:near_count])
         if fluid<0 || wet.water_count>0 && wet.waters[0].fluid==fluid {continue}
         spot:=fluid_spot(w,fluid,c)
-        wet.waters[wet.water_count]={fluid=fluid,segment=spot.segment,surface={spot.normal,dot(spot.normal,Vec3{c.x,spot.top,c.z})},height=spot.top,current=spot.current,density=w.fluids[fluid].density,viscosity=w.fluids[fluid].viscosity}
+        over:=spot.top
+        if w.fluids[fluid].shape==.Round {over=w.fluids[fluid].bounds.max.y} // its planes close it over the body
+        wet.waters[wet.water_count]={fluid=fluid,segment=spot.segment,surface={spot.normal,dot(spot.normal,Vec3{c.x,over,c.z})},height=spot.top,current=spot.current,density=w.fluids[fluid].density,viscosity=w.fluids[fluid].viscosity}
         wet.water_count+=1
         if wet.water_count==len(wet.waters) {break}
     }
@@ -352,7 +355,7 @@ body_load :: proc(w:^World,body:^Body,com:Vec3,q:Quat,wet:^Wet,water:int,flow:Ve
 }
 
 // The parts of the region of one water of a body that reaches reach from its center of mass, with planes
-// relative to that center: the water, less the first water of the second, less the dry prisms over it.
+// relative to that center: the water, less the first water of the second, less the dry volumes over it.
 @(private)
 fluid_terms :: proc "contextless" (w:^World,wet:^Wet,water:int,com:Vec3,reach:f32,terms:^[WET_TERMS]Fluid_Term) -> int #no_bounds_check {
     shift :: #force_inline proc "contextless" (p:Plane,com:Vec3) -> Plane {return {p.n,p.d-dot(p.n,com)}}
@@ -364,6 +367,18 @@ fluid_terms :: proc "contextless" (w:^World,wet:^Wet,water:int,com:Vec3,reach:f3
         walls:[PRISM_WALLS]Plane
         for plane in walls[:prism_walls(fluid_points(w,fluid),com,reach,&walls)] {
             term.planes[term.count]=shift(plane,com)
+            term.count+=1
+        }
+    }
+    // The floor of what a round holds and the planes that touch it nearest to the body, which what is small
+    // beside it cannot tell from it.
+    round :: proc "contextless" (w:^World,fluid:i32,com:Vec3,term:^Fluid_Term) {
+        f:=&w.fluids[fluid]
+        term.planes[term.count]=shift({-UP,-f.bounds.min.y},com)
+        term.count+=1
+        walls,count:=math.revolution_planes(fluid_round(f),com)
+        for wall in walls[:count] {
+            term.planes[term.count]=shift({wall.n,wall.d},com)
             term.count+=1
         }
     }
@@ -390,6 +405,8 @@ fluid_terms :: proc "contextless" (w:^World,wet:^Wet,water:int,com:Vec3,reach:f3
                 term.planes[term.count]=shift(plane,com)
                 term.count+=1
             }
+        } else if f.shape==.Round {
+            round(w,water.fluid,com,term)
         }
     }
     own:=&wet.waters[water]
@@ -402,7 +419,7 @@ fluid_terms :: proc "contextless" (w:^World,wet:^Wet,water:int,com:Vec3,reach:f3
         region(w,&wet.waters[0],com,reach,&terms[1])
         count=2
     }
-    // Each dry prism over it in priority takes itself out of what is left: of a second water, the water less
+    // Each dry volume over it in priority takes itself out of what is left: of a second water, the water less
     // the first, so what both take out is given back once.
     bases:=count
     priority:=w.fluids[own.fluid].priority
@@ -412,12 +429,12 @@ fluid_terms :: proc "contextless" (w:^World,wet:^Wet,water:int,com:Vec3,reach:f3
             term:=&terms[count]
             term^=terms[base]
             term.sign=-term.sign
-            term.planes[term.count]=shift({UP,w.fluids[d].position.y},com)
+            air:=&w.fluids[d]
+            term.planes[term.count]=shift({UP,air.bounds.max.y},com)
             term.count+=1
             term.interface|=1<<u32(term.count) // the floor of the air is the surface under it
-            prism(w,d,com,reach,term)
+            if air.shape==.Round {round(w,d,com,term)} else {prism(w,d,com,reach,term)}
             count+=1
-
         }
     }
     return count

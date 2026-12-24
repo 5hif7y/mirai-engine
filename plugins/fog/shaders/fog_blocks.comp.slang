@@ -51,7 +51,7 @@ void fog_list_add(uint list, uint3 block) {
 // What the glass of the volumes stops to `at` metres along the ray, of the
 // colour it stops least of.
 float fog_glass_least(Fog_Ray ray, float at) {
-    if (fog.glass == 0u) return 0.0;
+    if (!fog_set_any(fog.glass)) return 0.0;
     float3 depth = glass_depth_to(ray, at);
     return min(depth.x, min(depth.y, depth.z));
 }

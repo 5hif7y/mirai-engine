@@ -26,6 +26,7 @@
 #define MIRAI_TEXTURE_FEEDBACK
 #define MIRAI_FORWARD_GRID
 #define MIRAI_POINT_LISTS
+#define MIRAI_LIGHTS_EACH
 #include "raster.slang"
 #include "glass.slang"
 #include "light_lists.slang"

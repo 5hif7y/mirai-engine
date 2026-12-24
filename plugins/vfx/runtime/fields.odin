@@ -56,10 +56,8 @@ fluid_volume_size :: proc "contextless" (v:volume.Volume,at:mm.Transform) -> f32
     case .Box,.Outline:
         s:=v.extents*linalg.abs(at.scale)*2
         return s.x*s.y*s.z
-    case .Sphere:
-        scale:=linalg.abs(at.scale)
-        r:=v.extents.x*max(scale.x,scale.y,scale.z)
-        return r*r*r
+    case .Sphere,.Capsule,.Cylinder:
+        return volume.size(v,at)
     }
     return max(f32)
 }
@@ -199,15 +197,17 @@ fields_affect :: proc(f:^Gpu_Fields,d:^Emitter_Desc) -> bool {
     radius:=emitter_reach(d,linalg.length(GRAVITY),0,0)
     meets :: proc(volumes:[]volume.Gpu_Volume,center:[3]f32,radius:f32) -> bool {
         for &v in volumes {
+            if v.kind.x>=volume.VOLUME_NONE {continue}
             local:[3]f32
             for row,i in v.to_local {local[i]=linalg.dot(row.xyz,center)+row.w}
-            switch v.kind.x {
-            case 0: return true
-            case 1,4:
+            switch volume.Volume_Shape(v.kind.x) {
+            case .Unbounded: return true
+            case .Box,.Outline,.Capsule,.Cylinder:
+                // Of a round one, its box.
                 gap:=linalg.max(linalg.abs(local)-v.shape.xyz,[3]f32{})
                 if linalg.dot(gap,gap)<=radius*radius {return true}
-            case 2: if linalg.length(local)<=radius+v.shape.x {return true}
-            case 3: if local.y<=radius {return true}
+            case .Sphere: if linalg.length(local)<=radius+v.shape.x {return true}
+            case .Plane:  if local.y<=radius {return true}
             }
         }
         return false

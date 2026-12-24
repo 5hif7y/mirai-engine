@@ -26,9 +26,10 @@ import phys "plugins:physics/runtime"
 // thermal damping grows with the hot air's diffusivity: a Q of 17 in solder at 473 K, 16 in Al-Si at 900 K, 11 in
 // iron at 1811 K. bubbles.py writes three banks: water's, the hot ones dying BUBBLES_HOT_DAMPING times as fast, and
 // the viscous ones (glycerol at 20 C, BUBBLES_VISCOUS_DAMPING times as fast at 1 mm); a liquid rings the one nearest
-// in damping geometrically (bubble_sound), of those Water_Settings names. Declared: the bank in between is a step,
-// not a damping of each liquid's own; the pitch leaves out Devin's polytropic and surface tension corrections (eqs.
-// 61, 66: about 1 % at 1 mm in water, 2 % at 0.4 mm in mercury).
+// in damping geometrically (bubble_sound), of those Water_Settings names, and takes it down as fast as its own
+// bubbles die (bubble_fall; Water_Settings.bubble_ring). Declared: what is left between the bank and the liquid, a
+// factor under 2, is that of the bubble of BUBBLE_Q_RADIUS for every radius; the pitch leaves out Devin's polytropic
+// and surface tension corrections (eqs. 61, 66: about 1 % at 1 mm in water, 2 % at 0.4 mm in mercury).
 //
 // A body that splashes (splash_of) rings SPLASH_RING_MOST bubbles at most, one a tick, as loud as fast as it
 // fell in (the amplitude of a bubble goes as the speed of the water that closes it, van den Doel eq. 4); one
@@ -61,6 +62,7 @@ POUR_BANK_HINZE :: f32(1e-3)
 BUBBLES_HOT_DAMPING :: f32(2)
 BUBBLES_VISCOUS_DAMPING :: f32(8.064)
 BUBBLE_Q_RADIUS :: f32(1e-3) // m: the bubble whose damping chooses the bank
+BUBBLE_END :: f32(60) // dB down at which a sound of the banks ends (bubbles.py QUIET)
 
 Liquid_Sound_Kind :: enum u8 {Splash,Bubbling}
 
@@ -106,12 +108,21 @@ bubble_pitch :: proc "contextless" (density,depth,pressure:f32) -> f32 {
 // The set a bubble of kind rings from in a liquid whose bubbles die `damping` times as fast as water's
 // (bubble_damping_ratio): the bank nearest geometrically of water's (1), the hot (BUBBLES_HOT_DAMPING) and the viscous
 // (BUBBLES_VISCOUS_DAMPING), of those settings name, the hot or water's in place of one they do not; none: silent.
-bubble_sound :: proc "contextless" (settings:Water_Settings,kind:Liquid_Sound_Kind,damping:f32) -> base.Asset_Id {
+// With how many times as fast as water's the bubbles of that bank die.
+bubble_sound :: proc "contextless" (settings:Water_Settings,kind:Liquid_Sound_Kind,damping:f32) -> (sound:base.Asset_Id,bank:f32) {
     water,hot,viscous:=settings.splash_sound,settings.hot_splash_sound,settings.viscous_splash_sound
     if kind==.Bubbling {water,hot,viscous=settings.bubbling_sound,settings.hot_bubbling_sound,settings.viscous_bubbling_sound}
-    if damping>=math.sqrt(BUBBLES_HOT_DAMPING*BUBBLES_VISCOUS_DAMPING) && viscous!={} {return viscous}
-    if damping>=math.sqrt(BUBBLES_HOT_DAMPING) && hot!={} {return hot}
-    return water
+    if damping>=math.sqrt(BUBBLES_HOT_DAMPING*BUBBLES_VISCOUS_DAMPING) && viscous!={} {return viscous,BUBBLES_VISCOUS_DAMPING}
+    if damping>=math.sqrt(BUBBLES_HOT_DAMPING) && hot!={} {return hot,BUBBLES_HOT_DAMPING}
+    return water,1
+}
+
+// dB a bubble of a bank falls over the length of its sound besides what the sound does, to die `damping` times as fast
+// as water's when the bank dies `bank` times as fast: every sound of a bank ends BUBBLE_END down (bubbles.py QUIET),
+// so its decay rate d goes as BUBBLE_END over its length, whatever its radius, and d damping/bank as this more.
+bubble_fall :: proc "contextless" (damping,bank:f32) -> f32 {
+    if !(damping>0) || !(bank>0) {return 0}
+    return BUBBLE_END*(damping/bank-1)
 }
 
 // The air in a bubble. Its heat capacity: of the mole fractions of dry air of Cramer 1993 (JASA 93:2510, table I),
@@ -272,10 +283,11 @@ liquid_sounds_play :: proc(heard:^Liquid_Sounds,settings:core.Ref(Water_Settings
             if .Gas in made.flags {continue}
             damping=bubble_damping_ratio(made,pressure+made.density*STANDARD_GRAVITY*max(s.depth,0),settings.bubble_gas)
         }
-        sound:=bubble_sound(settings.ptr^,s.kind,damping)
+        sound,bank:=bubble_sound(settings.ptr^,s.kind,damping)
         if sound=={} {continue}
         pitch:=bubble_pitch(sample.density,s.depth,pressure)*(s.pitch>0?s.pitch:1)
         if !(pitch>0) || !(s.volume>0) {continue}
-        audio.play_id(sounds,sound,s.at,audio.BUS_EFFECTS,s.volume,pitch,s.by)
+        fall:=bubble_fall(damping,bank) if settings.bubble_ring==.Own else 0
+        audio.play_id(sounds,sound,s.at,audio.BUS_EFFECTS,s.volume,pitch,s.by,fall)
     }
 }

@@ -153,22 +153,43 @@ a_bubble_damps_as_devin_says :: proc(t:^testing.T) {
 // viscous; a bank the settings do not name gives way to the hot or water's.
 @(test)
 a_liquid_rings_the_bank_nearest_its_damping :: proc(t:^testing.T) {
+    rings :: proc(t:^testing.T,settings:Water_Settings,kind:Liquid_Sound_Kind,damping:f32,want:base.Asset_Id,want_bank:f32,loc:=#caller_location) {
+        sound,bank:=bubble_sound(settings,kind,damping)
+        testing.expect_value(t,sound,want,loc=loc)
+        testing.expect_value(t,bank,want_bank,loc=loc)
+    }
     water_set,bubbling_set,viscous_set,viscous_bubbling_set:=base.Asset_Id{1,0},base.Asset_Id{2,0},base.Asset_Id{3,0},base.Asset_Id{4,0}
     hot_set,hot_bubbling_set:=base.Asset_Id{5,0},base.Asset_Id{6,0}
     settings:=Water_Settings{splash_sound=water_set,bubbling_sound=bubbling_set}
-    testing.expect_value(t,bubble_sound(settings,.Splash,7),water_set) // no other banks: water's
+    rings(t,settings,.Splash,7,water_set,1) // no other banks: water's
     settings.viscous_splash_sound,settings.viscous_bubbling_sound=viscous_set,viscous_bubbling_set
-    testing.expect_value(t,bubble_sound(settings,.Splash,1.5),water_set) // no hot bank: water's
+    rings(t,settings,.Splash,1.5,water_set,1) // no hot bank: water's
     settings.hot_splash_sound,settings.hot_bubbling_sound=hot_set,hot_bubbling_set
-    testing.expect_value(t,bubble_sound(settings,.Splash,1),water_set)    // water
-    testing.expect_value(t,bubble_sound(settings,.Splash,1.25),water_set) // mercury
-    testing.expect_value(t,bubble_sound(settings,.Splash,1.5),hot_set)    // solder at 473 K
-    testing.expect_value(t,bubble_sound(settings,.Bubbling,2.3),hot_bubbling_set) // iron at 1811 K
-    testing.expect_value(t,bubble_sound(settings,.Splash,7),viscous_set)  // glycerol at 20 C
-    testing.expect_value(t,bubble_sound(settings,.Bubbling,7),viscous_bubbling_set)
-    testing.expect_value(t,bubble_sound(settings,.Splash,f32(0h7fc00000)),water_set)
+    rings(t,settings,.Splash,1,water_set,1)    // water
+    rings(t,settings,.Splash,1.25,water_set,1) // mercury
+    rings(t,settings,.Splash,1.5,hot_set,BUBBLES_HOT_DAMPING)    // solder at 473 K
+    rings(t,settings,.Bubbling,2.3,hot_bubbling_set,BUBBLES_HOT_DAMPING) // iron at 1811 K
+    rings(t,settings,.Splash,7,viscous_set,BUBBLES_VISCOUS_DAMPING)  // glycerol at 20 C
+    rings(t,settings,.Bubbling,7,viscous_bubbling_set,BUBBLES_VISCOUS_DAMPING)
+    rings(t,settings,.Splash,f32(0h7fc00000),water_set,1)
     settings.viscous_splash_sound={}
-    testing.expect_value(t,bubble_sound(settings,.Splash,7),hot_set) // no viscous bank: the hot one
+    rings(t,settings,.Splash,7,hot_set,BUBBLES_HOT_DAMPING) // no viscous bank: the hot one
+}
+
+// What is left between a bank and a liquid is a fall: none for water in water's bank, and the liquid's own decay rate
+// whatever the bank, so it does not jump where the nearest bank changes.
+@(test)
+a_bubble_falls_as_its_liquid_damps_it :: proc(t:^testing.T) {
+    testing.expect_value(t,bubble_fall(1,1),0)
+    testing.expect_value(t,bubble_fall(0,1),0)
+    testing.expect_value(t,bubble_fall(1,0),0)
+    for bank in ([]f32{1,BUBBLES_HOT_DAMPING,BUBBLES_VISCOUS_DAMPING}) {
+        // The bank's sound ends BUBBLE_END down after a time as 1/bank: its rate and the fall's add up to the liquid's.
+        for damping in ([]f32{0.8,1.41,1.42,2.3,4.0,4.1,7}) {
+            rate:=(BUBBLE_END+bubble_fall(damping,bank))*bank/BUBBLE_END
+            testing.expectf(t,abs(rate-damping)<1e-5,"damping %v by the bank of %v: %v",damping,bank,rate)
+        }
+    }
 }
 
 // Topliss, Cooker & Peregrine 1992: their table 2 (p. 1649), a pocket of their data no. 132-3 scaled, at 207, 42, 21,

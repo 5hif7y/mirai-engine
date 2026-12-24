@@ -102,8 +102,13 @@ What is heard when a body falls in or moves under water are the bubbles it traps
   as fast; `splash_viscous`/`bubbling_viscous`, glycerol at 20 °C (1.419 Pa·s, Cheng 2008), water's
   decay plus $$\pi f \delta_{vis}$$ (8.06 times at 1 mm, `BUBBLES_VISCOUS_DAMPING`). A liquid rings
   the bank nearest geometrically to its damping ratio (`bubble_damping_ratio`, `bubble_sound`); an
-  unnamed bank falls back to the hot one or water's. Declared: the banks are steps; the pitch leaves
-  out Devin's polytropic and surface tension corrections (eqs. 61, 66: 1-2 %); 16 radii a bank.
+  unnamed bank falls back to the hot one or water's. Declared: the pitch leaves out Devin's
+  polytropic and surface tension corrections (eqs. 61, 66: 1-2 %); 16 radii a bank.
+- **The rest of the damping:** `Water_Settings.bubble_ring` `Own` (default) takes the bank down by
+  60 (damping/bank - 1) dB over each sound (`bubble_fall`, `Voice_Desc.fall`): every sound of a bank
+  ends 60 dB down, so it dies at the liquid's rate, with no jump where the nearest bank changes.
+  `Nearest` leaves the three banks as steps. Declared: that rest is the 1 mm bubble's at every
+  radius.
 - **Volume of fluid landings** (`phys.fluid_landings`) ring one splash bubble a tick per vessel
   where `LANDING_BUBBLE` (1 cm³) lands, as loud as it landed up to `SPLASH_LOUD` (declared: the
   grid does not resolve how many bubbles a drop traps).

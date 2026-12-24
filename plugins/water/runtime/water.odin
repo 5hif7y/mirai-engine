@@ -73,6 +73,7 @@ Water_Settings :: struct {
     hot_splash_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`,   // none: splash_sound
     hot_bubbling_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`, // none: bubbling_sound
     bubble_gas:Bubble_Gas,   // the temperature the air of a bubble has, which its thermal damping goes with (Devin eq. 54)
+    bubble_ring:Bubble_Ring, // how long a bubble rings: Own, as its liquid damps it; Nearest, as the bank nearest in damping, three steps
     pour:Pour_Sound,         // how the air a pour takes in rings: Sized, at its bubbles' Hinze radius; Bank, at the splash bank's own pitch; Silent
     wall:Wall_Sound,         // how a wave against a wall rings: Topliss, its impact and its pocket of air in the pocket's free modes; Pocket, the pocket as a hemisphere; Impact, the impact alone; Silent
 }
@@ -80,6 +81,10 @@ Water_Settings :: struct {
 // The temperature of the air in a bubble (sounds.odin: bubble_damping). Liquid: the liquid's own, which in a melt
 // makes its thermal damping larger as the hot air conducts heat faster. Room: 293.15 K in every liquid.
 Bubble_Gas :: enum u8 {Liquid, Room}
+
+// How long a bubble rings (sounds.odin: bubble_fall). Own: its bank dies faster or slower, by the damping of a bubble
+// of BUBBLE_Q_RADIUS in its liquid. Nearest: as its bank was written, one of water's, the hot and the viscous.
+Bubble_Ring :: enum u8 {Own, Nearest}
 
 // How the air a stream poured into a vessel takes in rings (sounds.odin: landing_pitch).
 Pour_Sound :: enum u8 {Sized, Bank, Silent}

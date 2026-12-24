@@ -1,6 +1,7 @@
 package mirai_physics
 
 import cmath "core:math"
+import math "mirai:std/math"
 import "mirai:std/base"
 
 // The liquid of a vessel as a sheet of shallow water (Fluid_Motion.Shallow): the Saint-Venant equations over a
@@ -577,7 +578,7 @@ pour_jet :: proc "contextless" (flow,spout,fall,g:f32) -> (speed,diameter:f32) {
 pour_entrains :: proc "contextless" (speed,diameter,g:f32) -> f32 {
     if !(speed>0) || !(diameter>0) || !(g>0) {return 0}
     froude:=speed*speed/(g*diameter)
-    return POUR_CAVITY*cmath.pow(froude,1.0/3)*diameter*diameter*diameter
+    return POUR_CAVITY*math.pow_det(froude,1.0/3)*diameter*diameter*diameter
 }
 
 // The air (m3/s) a steady stream of flow (m3/s) out of a spout (m across; 0 POUR_SPOUT) falling `fall` m in gravity
@@ -587,8 +588,8 @@ pour_aerates :: proc "contextless" (flow,spout,fall,g:f32) -> f32 {
     speed,_:=pour_jet(flow,spout,fall,g)
     if !(speed>=POUR_ONSET) {return 0}
     d:=spout>0?spout:POUR_SPOUT
-    length:=min(fall,17.4*cmath.pow(flow,0.31),100*d)
-    return 0.04*cmath.pow(speed*speed/(g*d),0.28)*cmath.pow(length/d,0.4)*flow
+    length:=min(fall,17.4*math.pow_det(flow,0.31),100*d)
+    return 0.04*math.pow_det(speed*speed/(g*d),0.28)*math.pow_det(length/d,0.4)*flow
 }
 
 // The bubbles a plunging stream takes in are broken by the turbulence of the pool under it down to the Hinze scale,
@@ -610,10 +611,10 @@ pour_hinze :: proc "contextless" (flow,spout,speed,density,surface_tension:f32) 
     if !(flow>0) || !(speed>0) || !(density>0) || !(surface_tension>0) {return 0}
     d:=spout>0?spout:POUR_SPOUT
     v0:=4*flow/(PI*d*d)
-    depth:=v0*d<0.01?61*cmath.pow(v0*d,1.36):2.4*cmath.pow(v0*d,0.66)
+    depth:=v0*d<0.01?61*math.pow_det(v0*d,1.36):2.4*math.pow_det(v0*d,0.66)
     cone:=PI*(0.22*depth)*(0.22*depth)*depth/3
     eps:=0.5*flow*speed*speed/cone
-    return cmath.pow(f32(2),-1.6)*cmath.pow(eps,-0.4)*cmath.pow(POUR_WEBER*surface_tension/density,0.6)
+    return math.pow_det(f32(2),-1.6)*math.pow_det(eps,-0.4)*math.pow_det(POUR_WEBER*surface_tension/density,0.6)
 }
 
 // How a volume of fluid takes what is poured into it (Fluid_Desc.pour_form). Source: into the columns within a
@@ -637,13 +638,13 @@ POUR_RAYLEIGH :: f32(4.508) // the wavelength of the fastest-growing disturbance
 pour_drops :: proc "contextless" (flow,spout,fall,g,density,viscosity,surface_tension,air:f32) -> (across:f32,broken:bool) {
     speed,diameter:=pour_jet(flow,spout,fall,g)
     if !(speed>0) {return}
-    length:=17.4*cmath.pow(flow,0.31)
+    length:=17.4*math.pow_det(flow,0.31)
     if !(fall>length) {return diameter,false}
     _,at_break:=pour_jet(flow,spout,length,g)
-    drop:=cmath.pow(1.5*POUR_RAYLEIGH,1.0/3)*at_break
+    drop:=math.pow_det(1.5*POUR_RAYLEIGH,1.0/3)*at_break
     if air>0 && surface_tension>0 && density>0 {
         on:=viscosity/cmath.sqrt(density*drop*surface_tension)
-        critical:=12*(1+1.077*cmath.pow(on,1.6))
+        critical:=12*(1+1.077*math.pow_det(on,1.6))
         drop=min(drop,critical*surface_tension/(air*speed*speed))
     }
     return drop,true

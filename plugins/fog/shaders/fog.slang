@@ -3,7 +3,6 @@
 #define FOG_SLANG
 #include "scene.slang"
 #include "volume.slang"
-#include "box_interval.slang"
 #include "media_grid.slang"
 
 // fog.Gpu_Params.
@@ -12,13 +11,15 @@ struct Fog_Params {
     uint kept;      // the light of the frame before is there
     float distance; // metres along the view the grid reaches
     float scale;    // metres: about where slices start growing with the distance
-    uint dry;       // bit per dry box in the frame
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
-    uint glass;          // bit per volume whose surface absorbs the background
-    uint fields;         // one bit per volume of a field
-    uint pad0, pad1, pad2;
+    uint dims;      // 1 when some volume scales the sun or the light around (Fog_Volume.start yz)
+    uint pad0;
+    uint2 dry;      // the dry volumes of the frame (fog_set_has)
+    uint2 glass;    // those whose surface absorbs the background
+    uint2 fields;   // those of a field
+    uint pad1, pad2;
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -32,6 +33,13 @@ struct Fog_Outlines : IVolume_Outlines {
     float2 outline_point(uint i) { return fog.outlines.outline_point(i); }
 };
 
+// Some of the volumes of the frame: a bit for each (fog.Volume_Set).
+bool fog_set_any(uint2 set) { return (set.x | set.y) != 0u; }
+bool fog_set_has(uint2 set, uint i) { return (set[i >> 5u] & (1u << (i & 31u))) != 0u; }
+uint fog_set_first(uint2 set) { return set.x != 0u ? firstbitlow(set.x) : 32u + firstbitlow(set.y); }
+uint2 fog_set_rest(uint2 set) { return set.x != 0u ? uint2(set.x & (set.x - 1u), set.y) : uint2(0u, set.y & (set.y - 1u)); }
+static const uint2 FOG_SET_ALL = uint2(0xffffffffu);
+
 // fog.WISP_OCTAVES.
 #define FOG_WISP_OCTAVES 3u
 
@@ -39,11 +47,11 @@ struct Fog_Outlines : IVolume_Outlines {
 struct Fog_Volume {
     Gpu_Volume volume;
     float4 medium; // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
-    float4 params; // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
+    float4 params; // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base, of a dry one where its air starts
     float4 carve;  // x priority, y FOG_CARVE_* bits, z the most of shade.rgb (over 0: its glass takes each colour by shade), w 0
     float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
     float4 shade;  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
-    float4 start;  // x metres from the eye where its medium begins; yzw 0
+    float4 start;  // x metres from the eye where its medium begins; what is times in it: y the light of the sun, z the light around; w 0
     int4 cells[FOG_WISP_OCTAVES];    // each layer of wisps at the origin, or the grid of a field (fog_field)
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, or the corner and size of cells of the field
 };
@@ -142,44 +150,10 @@ float fog_wisps(Fog_Volume v, float3 position, float footprint) {
 // The shares of a segment from a to b inside a volume, by its shape without
 // its blend: start >= end when it misses it.
 void fog_volume_segment(Fog_Volume v, float3 a, float3 b, out float start, out float end) {
-    start = 0.0;
-    end = 1.0;
-    Gpu_Volume g = v.volume;
-    if (g.kind.x == 0u) return;
-    float3 o = float3(dot(g.to_local[0].xyz, a) + g.to_local[0].w, dot(g.to_local[1].xyz, a) + g.to_local[1].w, dot(g.to_local[2].xyz, a) + g.to_local[2].w);
-    float3 d = float3(dot(g.to_local[0].xyz, b - a), dot(g.to_local[1].xyz, b - a), dot(g.to_local[2].xyz, b - a));
-    if (g.kind.x == 2u) {
-        float dd = max(dot(d, d), 1e-20);
-        float half_b = dot(o, d) / dd;
-        float c = (dot(o, o) - g.shape.x * g.shape.x) / dd;
-        float root = half_b * half_b - c;
-        if (root < 0.0) {
-            start = 1.0;
-            end = 0.0;
-            return;
-        }
-        root = sqrt(root);
-        start = max(-half_b - root, 0.0);
-        end = min(-half_b + root, 1.0);
-        return;
-    }
-    if (g.kind.x == 3u) {
-        // Everything under the plane: the part of the segment where its local y is not above 0.
-        if (abs(d.y) <= 1e-20) {
-            if (o.y > 0.0) {
-                start = 1.0;
-                end = 0.0;
-            }
-            return;
-        }
-        float t = -o.y / d.y;
-        if (d.y > 0.0) end = min(t, 1.0);
-        else start = max(t, 0.0);
-        return;
-    }
-    float2 interval = box_interval(o, d, g.shape.xyz);
-    start = max(interval.x, 0.0);
-    end = min(interval.y, 1.0);
+    float2 span = volume_interval(v.volume, a, b - a);
+    if (fog_carve(v, FOG_CARVE_DRY)) span = interval_above(span, v.params.w, a.y, b.y - a.y);
+    start = max(span.x, 0.0);
+    end = min(span.y, 1.0);
 }
 
 // How many places of a segment its mean weight in a volume is taken at.
@@ -231,27 +205,13 @@ float fog_optical_depth(Fog_Volume v, float ya, float yb, float length) {
 }
 
 // How much of a volume there is at a point: its weight, thinner with the
-// height over its base.
+// height over its base; none of a dry one under it.
 float fog_volume_share(Fog_Volume v, float3 position) {
+    if (fog_carve(v, FOG_CARVE_DRY) && position.y < v.params.w) return 0.0;
     Fog_Outlines outlines;
     float w = volume_weight(v.volume, position, outlines);
     if (!(w > 0.0)) return 0.0;
     return w * exp(-v.params.z * max(position.y - v.params.w, 0.0));
-}
-
-// Metres from a point inside a volume to where a ray along a direction of
-// length 1 leaves it; 0 for one without a border.
-float fog_volume_exit(Fog_Volume v, float3 position, float3 direction) {
-    Gpu_Volume g = v.volume;
-    if (g.kind.x == 0u) return 0.0;
-    float3 o = float3(dot(g.to_local[0].xyz, position) + g.to_local[0].w, dot(g.to_local[1].xyz, position) + g.to_local[1].w, dot(g.to_local[2].xyz, position) + g.to_local[2].w);
-    float3 d = float3(dot(g.to_local[0].xyz, direction), dot(g.to_local[1].xyz, direction), dot(g.to_local[2].xyz, direction));
-    if (g.kind.x == 2u) {
-        float b = dot(o, d);
-        return max(-b + sqrt(max(b * b - dot(o, o) + g.shape.x * g.shape.x, 0.0)), 0.0);
-    }
-    if (g.kind.x == 3u) return d.y > 1e-12 ? max(-o.y / d.y, 0.0) : FOG_ENDLESS;
-    return max(box_interval(o, d, g.shape.xyz).y, 0.0);
 }
 
 #endif

@@ -89,8 +89,16 @@ Gpu_Frame :: struct {
 // A body of a medium in the constants of a view (Media_Body of common.slang).
 Gpu_Media_Body :: struct {
 	to_box:  [3]Vec4, // rows: from the place of the frame to its box, whose sides are 1
-	surface: Vec4,    // x the height of its still surface; y 1 for a plane; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+	surface: Vec4,    // x the height of its still surface, of a dry body the height its air starts at; y media_fill; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
 	loss:    Vec4,    // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+}
+
+// A zone of the water in the constants of a view (Media_Zone of common.slang).
+Gpu_Media_Zone :: struct {
+	volume:  abi.Gpu_Volume, // from the place of the frame
+	loss:    Vec4, // as Gpu_Media_Body
+	scatter: Vec4, // rgb 1/m of each colour it scatters; w how much of the sun pattern it keeps
+	light:   Vec4, // x what the light of the sun is times in it; yzw 0
 }
 
 // The bodies of media of a view and the pattern the sun takes under them (Media_Frame of common.slang).
@@ -103,8 +111,9 @@ Gpu_Media :: struct {
 	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across
 	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
 	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
-	band_texture:     [4]u32, // x in the texture table
+	band_texture:     [4]u32, // x in the texture table; y zones, in the order they apply
 	bodies:           [abi.MEDIA_BODIES]Gpu_Media_Body,
+	zones:            [abi.MEDIA_ZONES]Gpu_Media_Zone,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
 MOVED_SUN        :: abi.MOVED_SUN // the sun moved further than its radius, or came on

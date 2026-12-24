@@ -270,6 +270,7 @@ SHADOW_RECEIVER_WORDS      :: SHADOW_RECEIVER_RAYS + SHADOW_RECEIVER_BINS
 // The bodies of media the view constants hold (render.frame_media), and the
 // depths of the pattern the sun takes under the surface of one of them.
 MEDIA_BODIES         :: 8
+MEDIA_ZONES          :: 8 // the zones where the water of the frame is another
 MEDIA_PATTERN_PLANES :: 5
 MEDIA_SHAFTS_EVEN    :: 1 // Media_Frame.counts.w: media take the sun without the pattern
 
@@ -327,6 +328,14 @@ DEPTH_PROBE_CELL     :: 2
 
 // The points of the outlines of one table of volumes a shader weighs (engine/volume).
 VOLUME_OUTLINE_POINTS :: 64
+
+// volume.slang Gpu_Volume: where a volume is, for volume_weight on the GPU (engine/volume gpu_volume).
+Gpu_Volume :: struct {
+	to_local: [3][4]f32, // rows: from the world to the volume, turned and moved, not scaled; of an outline, to the middle of its box
+	shape:    [4]f32,    // xyz half its size along each axis, metres (of an outline, of its box; none of a plane); w its blend
+	kind:     [4]u32,    // x volume.Volume_Shape, or volume.VOLUME_NONE; y 1 when it adds; of an outline z its first point in its Gpu_Outlines, w how many
+}
+#assert(size_of(Gpu_Volume) == 80)
 
 // The winds a shader combines (engine/volume).
 WIND_VOLUMES :: 8

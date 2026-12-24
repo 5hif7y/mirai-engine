@@ -133,15 +133,56 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
 // flat top it entered through or found over the camera; below SOLID_TOP_UNKNOWN,
 // the top of the box of the solid.
 #define SOLID_TOP_UNKNOWN -1e29
+float solid_top(uint instance, float top) { return top > SOLID_TOP_UNKNOWN ? top : instances[instance].bounds_max.y; }
+// scatter, loss: 1/m of each colour; overhead: what the way down takes.
+float3 solid_scattered(float3 scatter, float3 loss, float3 overhead, float3 direction, float path) {
+    float3 optical = loss * (path * (1.0 - clamp(direction.y, -1.0, 1.0)));
+    return scatter * (0.5 * sky_irradiance(float3(0.0, 1.0, 0.0))) * exp(-overhead) * path * mean_transmittance(optical);
+}
+float3 solid_loss(Material m) { return m.attenuation_distance > 0.0 ? -log(clamp(m.attenuation_color, 1e-4, 1.0)) / m.attenuation_distance : float3(0.0); }
 float3 solid_scatter(Material m, uint instance, float3 origin, float3 direction, float path, float top) {
     float3 scatter = materials[m.row].volume.scatter;
     if (!any(scatter > 0.0) || !(path > 0.0 && m.attenuation_distance > 0.0)) return float3(0.0);
-    if (!(top > SOLID_TOP_UNKNOWN)) top = instances[instance].bounds_max.y;
-    float under = max(top - origin.y, 0.0);
-    float3 loss = -log(clamp(m.attenuation_color, 1e-4, 1.0)) / m.attenuation_distance;
-    float3 depth = loss * path;
-    float3 optical = depth * (1.0 - clamp(direction.y, -1.0, 1.0));
-    return scatter * (0.5 * sky_irradiance(float3(0.0, 1.0, 0.0))) * exp(-loss * under) * depth * mean_transmittance(optical);
+    float3 loss = solid_loss(m);
+    return solid_scattered(scatter * loss, loss, loss * max(solid_top(instance, top) - origin.y, 0.0), direction, path);
+}
+
+// What `path` of a solid along a ray lets through of what lies behind it, and
+// what it sends towards the eye. The sheet of a water takes the zones over it
+// where they are on the way (media_walk_end), each stretch dimming what the ones
+// past it send; a closed solid is of one matter.
+struct Solid_Way { float3 through, sent; };
+Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, float path, float top) {
+    Solid_Way way;
+    if (!media_zones_any() || (meshes[instance_mesh(instances[instance])].flags & MESH_FLAG_CLOSED) != 0u) {
+        way.through = material_absorption(m, path);
+        way.sent = solid_scatter(m, instance, origin, direction, path, top);
+        return way;
+    }
+    way.through = float3(1.0);
+    way.sent = float3(0.0);
+    Media_Water own = media_water(solid_loss(m), 1.0);
+    own.scatter = materials[m.row].volume.scatter * own.loss;
+    top = solid_top(instance, top);
+    float at = 0.0;
+    [loop]
+    for (uint i = 0u; i < MEDIA_WALK_STEPS && at < path; i++) {
+        bool zoned;
+        float end = media_walk_end(origin, direction, at, path, zoned);
+        uint points = zoned ? MEDIA_ZONE_POINTS : 1u;
+        float part = (end - at) / float(points);
+        [loop]
+        for (uint k = 0u; k < points; k++) {
+            float3 from = origin + direction * (at + float(k) * part);
+            Media_Water w = own;
+            if (zoned) w = media_zoned(own, from + direction * (0.5 * part));
+            // As without zones, the way down is through the water of here.
+            way.sent += way.through * solid_scattered(w.scatter, w.loss, w.loss * max(top - from.y, 0.0), direction, part);
+            way.through *= exp(-w.loss * part);
+        }
+        at = end;
+    }
+    return way;
 }
 
 #endif

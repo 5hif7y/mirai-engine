@@ -554,7 +554,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         r.blend_reads_depth=false
         r.blend_reads_opaque=false
         r.main_pipeline=0;r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
-        r.media_count=0;r.media_pattern={};r.media_band={}
+        r.media_count=0;r.media_zone_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
         r.antialiasing_offered_count=r.antialiasing_count

@@ -198,12 +198,16 @@ frame_medium_changed :: gpu.frame_medium_changed
 // particle the sun lights takes of it, and the rays of lamps and probes on their way (render.frame_media).
 // Ask in each frame they last.
 MEDIA_BODIES :: gpu.MEDIA_BODIES
+MEDIA_ZONES :: gpu.MEDIA_ZONES
 MEDIA_PATTERN_PLANES :: gpu.MEDIA_PATTERN_PLANES
 Media_Body :: gpu.Media_Body
+Media_Shape :: gpu.Media_Shape
+media_fill :: gpu.media_fill
+Media_Zone :: gpu.Media_Zone
 Media_Pattern :: gpu.Media_Pattern
 Media_Band :: gpu.Media_Band
-frame_media :: proc(renderer:^Renderer,bodies:[]Media_Body,pattern:Media_Pattern={},band:Media_Band={}) {
-    if renderer!=nil {gpu.frame_media(renderer,bodies,pattern,band)}
+frame_media :: proc(renderer:^Renderer,bodies:[]Media_Body,pattern:Media_Pattern={},band:Media_Band={},zones:[]Media_Zone=nil) {
+    if renderer!=nil {gpu.frame_media(renderer,bodies,pattern,band,zones)}
 }
 
 // The height of the surface of a solid of glass over an eye of the next frame, as the plugin that shapes it
@@ -211,7 +215,7 @@ frame_media :: proc(renderer:^Renderer,bodies:[]Media_Body,pattern:Media_Pattern
 // height, not under the top of its box; passes of other cameras keep the box. eye and top: in the world.
 // object and owner: of its instance (Instance_Desc.object_id, copy_owner). Ask in each frame, for each eye.
 // Each dry opening maps the world to a unit box centred at zero. A ray can cross several.
-frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,eye:[3]f32,top:f32,openings:[][3][4]f32=nil) {
+frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,eye:[3]f32,top:f32,openings:[]Media_Body=nil) {
     if renderer!=nil {gpu.frame_solid_top(renderer,object,owner,eye,top,openings)}
 }
 

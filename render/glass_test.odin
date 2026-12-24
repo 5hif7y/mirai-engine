@@ -1671,9 +1671,14 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 	long := [3]Vec4{{0, 0, -0.0625, 0}, {0, 0.25, 0, 0}, {0.25, 0, 0, 0}}
 	next := short
 	next[2].w = 1.25 // dry between 3 and 7 m, beyond a metre of water
-	Case :: struct {cuts: [][3]Vec4, wet: f32}
-	cases := [?]Case{{{short}, 8}, {{short, long}, 2}, {{long, short}, 2},
-	                 {nil, 10}, {{next}, 6}, {{short, next}, 4}, {{next, short}, 4}}
+	// A round room beside the ray, which crosses it over less than its box: 1.25 of its 4 m.
+	aside := next
+	aside[0].w = -0.475
+	room :: proc(box: [3]Vec4, shape := Media_Shape.Box) -> Media_Body {return {to_box = box, shape = shape}}
+	Case :: struct {cuts: []Media_Body, wet: f32}
+	cases := [?]Case{{{room(short)}, 8}, {{room(short), room(long)}, 2}, {{room(long), room(short)}, 2},
+	                 {nil, 10}, {{room(next)}, 6}, {{room(short), room(next)}, 4}, {{room(next), room(short)}, 4},
+	                 {{room(aside)}, 6}, {{room(aside, .Capsule)}, 8.751}, {{room(aside, .Cylinder)}, 8.751}}
 	for layers in 1 ..= GLASS_LAYERS_MAX {
 		settings := r.settings
 		settings.glass_layers = u32(layers)
@@ -1692,7 +1697,7 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 			at := Vec3{0, y, -2}
 			air := shown(t, &f, camera, at, 1)
 			for level in ([]f32{0, 12}) {
-				frame_solid_top(r, 23, 0, {}, level, {short})
+				frame_solid_top(r, 23, 0, {}, level, {room(short)})
 				c := shown(t, &f, camera, at, 1)
 				expected := f32(1) if level == 0 && y > 0 else f32(0.25)
 				testing.expectf(t, abs(c.g / air.g - expected) < 0.05 && abs(c.b / air.b - 1) < 0.02,
@@ -1874,7 +1879,7 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 	separate := make([]u8, len(masks), context.temp_allocator)
 	for split in ([2]bool{false, true}) {
 		r.scene.translucent[0].transmits = split
-		frame_solid_top(r, 1, 0, camera.position, 0, {cut})
+		frame_solid_top(r, 1, 0, camera.position, 0, {{to_box = cut}})
 		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
 		rhi.device_wait_idle(f.device)
 		image := colors if split else halves
@@ -1893,8 +1898,8 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 	// An idle effect must not spread the light of the shallow shelf into deep water.
 	idle :: proc(_: ^Stage_Pass, _: rawptr) {}
 	for blend in ([2]bool{false, true}) {
-		frame_media(r, {{plane = true, ior = water.ior, loss = 1}})
-		frame_solid_top(r, 1, 0, camera.position, 0, {cut})
+		frame_media(r, {{shape = .Plane, ior = water.ior, loss = 1}})
+		frame_solid_top(r, 1, 0, camera.position, 0, {{to_box = cut}})
 		uses := []Render_Use{{resource = .Water_Depth}}
 		if !blend {uses = nil}
 		testing.expect(t, frame_node(r, {stage = .Blend, name = "empty", record = idle, uses = uses}))
@@ -2307,7 +2312,7 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 	camera := Camera{position = {0, 6, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	SURFACE :: f32(2)
 	LOSS :: Vec3{0.3, 0.1, 0.05}
-	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = SURFACE, plane = true, ior = 1.333, loss = LOSS, diffuse_share = 1}
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = SURFACE, shape = .Plane, ior = 1.333, loss = LOSS, diffuse_share = 1}
 	shallow := sea
 	shallow.still = 1.1
 	// A room from y -0.5 to 1.5 around the floor, which takes the water out of where it is.

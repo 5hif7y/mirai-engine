@@ -14,19 +14,19 @@ struct Fog_Dry_Boxes : IDry_Boxes {
 };
 
 // The priority of the dry boxes a point is in (dry_priority).
-float fog_dry_at(float3 position, uint volumes) {
-    if ((volumes & fog.dry) == 0u) return DRY_NONE;
+float fog_dry_at(float3 position, uint2 volumes) {
+    if (!fog_set_any(volumes & fog.dry)) return DRY_NONE;
     Fog_Dry_Boxes boxes;
     return dry_priority(boxes, position);
 }
 
 // Intervals are in units of ray, metres for a column and fractions for
 // a cell. Count overlapping dry volumes only once, even from outside.
-Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far, uint volumes = 0xffffffffu) {
+Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far, uint2 volumes = FOG_SET_ALL) {
     Ray_Gap gap = (Ray_Gap)0;
     if (near >= far || !fog_carve(v, FOG_CARVE_CARVED)) return gap;
-    for (uint mask = fog.dry & volumes; mask != 0u; mask &= mask - 1u) {
-        Fog_Volume dry = fog_volumes[firstbitlow(mask)];
+    for (uint2 set = fog.dry & volumes; fog_set_any(set); set = fog_set_rest(set)) {
+        Fog_Volume dry = fog_volumes[fog_set_first(set)];
         if (!dry_takes(dry.carve.x, v.carve.x)) continue;
         float start, end;
         fog_volume_segment(dry, origin, origin + ray * far, start, end);
@@ -36,7 +36,7 @@ Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far, 
 }
 
 struct Wet_Path { float start, end; float3 loss; Ray_Gap gap; uint volume; };
-Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS, uint volumes = 0xffffffffu) {
+Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS, uint2 volumes = FOG_SET_ALL) {
     Wet_Path path;
     Fog_Volume v = fog_volumes[i];
     fog_volume_segment(v, origin, origin + ray * reach, path.start, path.end);
@@ -60,8 +60,35 @@ float wet_length(Wet_Path path, float at, float3 origin, float3 ray) {
     return max(wet, 0.0);
 }
 
+// ray: of length 1. With zones over the water (media_taken), by each wet stretch.
 float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
-    return path.loss * wet_length(path, at, origin, ray);
+    if (!media_zones_any()) return path.loss * wet_length(path, at, origin, ray);
+    float3 depth = float3(0.0);
+    float from = path.start, end = min(at, path.end);
+    Ray_Gap gap = path.gap;
+    for (uint i = 0u; i < fog.grid.w + 1u && from < end; i++) {
+        bool cut = gap.span.y > gap.span.x && gap.span.x < end;
+        float stop = cut ? gap.span.x : end;
+        if (stop > from) depth += media_taken(media_water(path.loss, 0.0), origin, ray, from, stop).beam;
+        if (!cut) break;
+        from = gap.span.y;
+        gap = gap.more ? fog_gap(fog_volumes[path.volume], origin, ray, from, end) : (Ray_Gap)0;
+    }
+    return depth;
+}
+
+// What the water of a volume with glass scatters at a point, with the zones over it.
+float3 wet_scatter(Fog_Volume v, float3 position) {
+    if (!media_zones_any()) return v.medium.rgb;
+    Media_Water w = media_water(float3(0.0), 0.0);
+    w.scatter = v.medium.rgb;
+    return media_zoned(w, position).scatter;
+}
+
+// What the light of the sun (x) and the light around (y) are times under a
+// volume of weight w: replaced by its own, or dimmed over what is below.
+float2 fog_dims_mix(float2 dims, Fog_Volume v, float w) {
+    return v.volume.kind.y != 0u ? dims * lerp(float2(1.0), v.start.yz, w) : lerp(dims, v.start.yz, w);
 }
 
 // The ray of a column of the grid from the eye, with the volumes whose glass
@@ -70,7 +97,7 @@ float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
 struct Fog_Ray {
     float3 origin, direction;
     Wet_Path first;
-    uint others;
+    uint2 others;
 };
 
 Fog_Ray fog_ray(float2 uv) {
@@ -79,9 +106,9 @@ Fog_Ray fog_ray(float2 uv) {
     ray.direction = view_direction(uv);
     ray.first = (Wet_Path)0;
     ray.others = fog.glass;
-    if (ray.others != 0u) {
-        ray.first = wet_path(firstbitlow(ray.others), ray.origin, ray.direction);
-        ray.others &= ray.others - 1u;
+    if (fog_set_any(ray.others)) {
+        ray.first = wet_path(fog_set_first(ray.others), ray.origin, ray.direction);
+        ray.others = fog_set_rest(ray.others);
     }
     return ray;
 }
@@ -89,9 +116,16 @@ Fog_Ray fog_ray(float2 uv) {
 // What the glass of those volumes stops of each colour along the ray, to
 // `at` metres from its origin.
 float3 glass_depth_to(Fog_Ray ray, float at) {
-    float3 depth = wet_depth(ray.first, at, ray.origin, ray.direction);
-    for (uint mask = ray.others; mask != 0u; mask &= mask - 1u)
-        depth += wet_depth(wet_path(firstbitlow(mask), ray.origin, ray.direction), at, ray.origin, ray.direction);
+    float3 depth = float3(0.0);
+    Wet_Path path = ray.first;
+    uint2 set = ray.others;
+    [loop]
+    for (uint i = 0u; i <= fog.grid.w; i++) {
+        depth += wet_depth(path, at, ray.origin, ray.direction);
+        if (!fog_set_any(set)) break;
+        path = wet_path(fog_set_first(set), ray.origin, ray.direction);
+        set = fog_set_rest(set);
+    }
     return depth;
 }
 

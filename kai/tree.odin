@@ -1,6 +1,7 @@
 package kai
 
 import "base:runtime"
+import "core:hash"
 import "core:mem"
 import "core:slice"
 import "core:strings"
@@ -8,14 +9,17 @@ import "core:unicode"
 import "core:unicode/utf8"
 import "mirai:store"
 
-// A tree: the files of a change as folders of the store. A file is an object
-// of its bytes, cut on content, so a changed file shares the chunks the change
+// A tree: the files of a commit as folders of the store. A file is an object
+// of its bytes, cut on content, so a changed file shares the chunks the commit
 // did not touch. A folder is an object whose bytes list its entries sorted by
 // name: {kind, name_len: u8, name, address, size: u64, files: u32, conflicts:
-// u32}; its meta carries the totals under it, so whether a tree has conflicts
+// u32, id}; its meta carries the totals under it, so whether a tree has conflicts
 // is one read of its root's meta. A conflict entry names a Conflict object.
 // Two trees that differ in one file share every folder off its path, and the
-// same files give the same tree.
+// same files give the same tree. The id says which file an entry is, wherever
+// it is and whatever it holds: a merge follows a file one side renamed by it.
+// A file and a conflict have one, a folder has none, and tree_build gives no
+// two files of a tree the same.
 
 Entry_Kind :: enum u8 {File,Executable,Folder,Conflict}
 
@@ -26,6 +30,7 @@ Tree_Entry :: struct {
     size:u64,       // a file's bytes; the bytes of the files under a folder; 0 for a conflict
     files:u32,      // 1 for a file or a conflict
     conflicts:u32,  // 1 for a conflict
+    id:File_Id,     // zero for a folder
 }
 
 // What a folder holds under it, in the meta of its object.
@@ -41,9 +46,10 @@ File :: struct {
     kind:Entry_Kind, // File, Executable or Conflict
     address:store.Hash,
     size:u64,
+    id:File_Id,      // zero: tree_build gives it one of its path
 }
 
-@(private) ENTRY_FIXED :: 1+1+32+8+4+4
+@(private) ENTRY_FIXED :: 1+1+32+8+4+4+size_of(File_Id)
 FOLDER_BYTES_MAX :: FOLDER_ENTRIES_MAX*(ENTRY_FIXED+NAME_BYTES_MAX) // of the object of one folder
 
 // The address of the object of no bytes: an empty file's.
@@ -62,7 +68,7 @@ folder_encode :: proc(entries:[]Tree_Entry,allocator:=context.allocator) -> (byt
     if made!=nil {return nil,{},.Out_Of_Memory}
     w:=Writer{data=data}
     for e in entries {
-        if len(e.name)==0 || len(e.name)>NAME_BYTES_MAX {return nil,{},.Invalid_Argument}
+        if len(e.name)==0 || len(e.name)>NAME_BYTES_MAX || (e.id=={})!=(e.kind==.Folder) {return nil,{},.Invalid_Argument}
         write_value(&w,u8(e.kind))
         write_value(&w,u8(len(e.name)))
         write_string(&w,e.name)
@@ -71,6 +77,7 @@ folder_encode :: proc(entries:[]Tree_Entry,allocator:=context.allocator) -> (byt
         write_value(&w,e.size)
         write_value(&w,e.files)
         write_value(&w,e.conflicts)
+        write_value(&w,e.id)
         totals.files+=e.files
         totals.conflicts+=e.conflicts
         totals.size+=e.size
@@ -80,7 +87,7 @@ folder_encode :: proc(entries:[]Tree_Entry,allocator:=context.allocator) -> (byt
 }
 
 // The entries of the bytes of a folder, whose totals must be totals. Names
-// point into bytes. Every kind, name, order, size and count is checked.
+// point into bytes. Every kind, name, order, size, count and id is checked.
 folder_decode :: proc(bytes:[]u8,totals:Totals,out:^[dynamic]Tree_Entry) -> Error {
     clear(out)
     if totals.files>FILES_MAX || totals.conflicts>totals.files {return .Corrupt}
@@ -97,11 +104,13 @@ folder_decode :: proc(bytes:[]u8,totals:Totals,out:^[dynamic]Tree_Entry) -> Erro
         e.size=read_value(&r,u64)
         e.files=read_value(&r,u32)
         e.conflicts=read_value(&r,u32)
+        e.id=read_value(&r,File_Id)
         if r.short || kind>u8(max(Entry_Kind)) {return .Corrupt}
         e.kind=Entry_Kind(kind)
         if len(out)>=FOLDER_ENTRIES_MAX {return .Corrupt}
         if !part_valid(e.name) || (len(out)>0 && e.name<=previous) {return .Corrupt}
         previous=e.name
+        if (e.id=={})!=(e.kind==.Folder) {return .Corrupt}
         switch e.kind {
         case .File,.Executable:
             if e.files!=1 || e.conflicts!=0 || (e.size==0 && e.address!=empty) {return .Corrupt}
@@ -203,15 +212,47 @@ tree_empty :: proc(s:^store.Store) -> (root:store.Hash,error:Error) {
 // already: the address of the root. Each folder put is added to folders. Two
 // paths no tree holds together (a file and a folder of one name, or names
 // that differ only in case) are Invalid_Argument, with them in clash, in the
-// temp allocator, when given.
+// temp allocator, when given. A file with no id, or the id of one before it,
+// gets one made of that and its path (file_id_at).
 tree_build :: proc(s:^store.Store,files:[]File,folders:^[dynamic]store.Hash=nil,clash:^[2]string=nil) -> (root:store.Hash,error:Error) {
     if len(files)>FILES_MAX {return {},.Too_Large}
     for f,k in files {
         if !path_valid(f.path) || f.kind==.Folder {return {},.Invalid_Argument}
         if k>0 && files[k-1].path>=f.path {return {},.Invalid_Argument}
     }
-    folder:=build_folder(s,files,0,0,folders,clash) or_return
+    folder:=build_folder(s,ids_unique(files) or_return,0,0,folders,clash) or_return
     return folder.address,.None
+}
+
+// The id of what is at path and would else have id, which another file has or
+// is zero: the same for the same two.
+@(private)
+file_id_at :: proc(id:File_Id,path:string) -> (at:File_Id) {
+    named:=store.address_of_bytes(transmute([]u8)path)
+    parts:=[2][16]u8{([16]u8)(id),(^[16]u8)(&named)^}
+    address:=store.address_of_bytes(mem.ptr_to_bytes(&parts))
+    copy(at[:],address[:])
+    if at=={} {at[0]=1}
+    return
+}
+
+// files with an id each, no two the same: files itself when they are so.
+@(private)
+ids_unique :: proc(files:[]File) -> (unique:[]File,error:Error) {
+    seen:=make(map[File_Id]struct{},len(files),context.temp_allocator)
+    unique=files
+    for f,k in files {
+        id:=f.id
+        for (id=={} || id in seen) {id=file_id_at(id,f.path)}
+        if _,e:=map_insert(&seen,id,struct{}{});e!=nil {return nil,.Out_Of_Memory}
+        if id==f.id {continue}
+        if raw_data(unique)==raw_data(files) {
+            made:runtime.Allocator_Error
+            if unique,made=slice.clone(files,context.temp_allocator);made!=nil {return nil,.Out_Of_Memory}
+        }
+        unique[k].id=id
+    }
+    return
 }
 
 @(private)
@@ -223,7 +264,7 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
         rest:=f.path[prefix:]
         slash:=strings.index_byte(rest,'/')
         if slash<0 {
-            e:=Tree_Entry{name=rest,kind=f.kind,address=f.address,size=f.size,files=1}
+            e:=Tree_Entry{name=rest,kind=f.kind,address=f.address,size=f.size,files=1,id=f.id}
             if f.kind==.Conflict {e.conflicts,e.size=1,0}
             append(&items,e)
             i+=1
@@ -305,7 +346,7 @@ files_walk :: proc(w:^Files_Walk,address:store.Hash,expected:^Totals,prefix:stri
             continue
         }
         if len(w.out)>=FILES_MAX {return .Corrupt}
-        if _,err:=append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size});err!=nil {return .Out_Of_Memory}
+        if _,err:=append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size,id=e.id});err!=nil {return .Out_Of_Memory}
     }
     return .None
 }
@@ -339,13 +380,14 @@ diff_mark :: proc "contextless" (d:Diff) -> u8 {
 tree_diff :: proc(s:^store.Store,a,b:store.Hash,out:^[dynamic]Diff,allocator:=context.allocator,missing:^[dynamic]store.Hash=nil) -> Error {
     if a==b {return .None}
     at:=len(out)
-    diff_folders(s,a,b,"",0,out,allocator,missing) or_return
+    diff_folders(s,a,b,"",0,out,allocator,missing,false) or_return
     slice.sort_by(out[at:],proc(x,y:Diff) -> bool {return x.path<y.path})
     return .None
 }
 
+// ids: a path that holds the same bytes as another file differs too.
 @(private)
-diff_folders :: proc(s:^store.Store,a,b:store.Hash,prefix:string,depth:int,out:^[dynamic]Diff,allocator:runtime.Allocator,missing:^[dynamic]store.Hash) -> Error {
+diff_folders :: proc(s:^store.Store,a,b:store.Hash,prefix:string,depth:int,out:^[dynamic]Diff,allocator:runtime.Allocator,missing:^[dynamic]store.Hash,ids:bool) -> Error {
     if depth>DEPTH_MAX {return .Corrupt}
     left:=make([dynamic]Tree_Entry,context.temp_allocator)
     right:=make([dynamic]Tree_Entry,context.temp_allocator)
@@ -370,19 +412,19 @@ diff_folders :: proc(s:^store.Store,a,b:store.Hash,prefix:string,depth:int,out:^
         case: l,r=left[i],right[j];i+=1;j+=1
         }
         name:=l.address!={} ? l.name : r.name
-        if l.address==r.address && l.kind==r.kind {continue}
+        if l.address==r.address && l.kind==r.kind && (!ids || l.id==r.id) {continue}
         path,pe:=path_join(prefix,name,allocator)
         if pe!=nil {return .Out_Of_Memory}
         lf,rf:=l.kind==.Folder && l.address!={},r.kind==.Folder && r.address!={}
         // A file before the folder of its name: a checkout removes it first.
         if (l.address!={} && !lf) || (r.address!={} && !rf) {
             d:=Diff{path=path}
-            if !lf && l.address!={} {d.before={kind=l.kind,address=l.address,size=l.size}}
-            if !rf && r.address!={} {d.after={kind=r.kind,address=r.address,size=r.size}}
+            if !lf && l.address!={} {d.before={kind=l.kind,address=l.address,size=l.size,id=l.id}}
+            if !rf && r.address!={} {d.after={kind=r.kind,address=r.address,size=r.size,id=r.id}}
             append(out,d)
         }
         if lf || rf {
-            diff_folders(s,lf?l.address:{},rf?r.address:{},path,depth+1,out,allocator,missing) or_return
+            diff_folders(s,lf?l.address:{},rf?r.address:{},path,depth+1,out,allocator,missing,ids) or_return
         }
     }
     return .None
@@ -457,4 +499,181 @@ part_valid :: proc(part:string) -> bool {
 path_join :: proc(prefix,name:string,allocator:=context.temp_allocator) -> (path:string,error:runtime.Allocator_Error) #optional_allocator_error {
     if prefix=="" {return strings.clone(name,allocator)}
     return strings.concatenate({prefix,"/",name},allocator)
+}
+
+// Gives files the id each path had in was, both sorted by path. moved: a path
+// came or went, so files_identify has to say which file is which.
+@(private)
+files_carry :: proc(files,was:[]File) -> (moved:bool) {
+    at:=0
+    for &f in files {
+        for at<len(was) && was[at].path<f.path {
+            at+=1
+            moved=true
+        }
+        if at<len(was) && was[at].path==f.path {
+            f.id=was[at].id
+            at+=1
+        } else {
+            moved=true
+        }
+    }
+    return moved || at<len(was)
+}
+
+@(private) RENAME_FILES_MAX :: 128     // of each side compared by what they share, past those of the same bytes
+@(private) RENAME_TEXT_MAX :: 256<<10  // bytes of a file compared line by line
+@(private) RENAME_CHUNKS_MAX :: 1<<14  // of a file compared chunk by chunk
+
+// Says which file is each of files that files_carry left with no id. gone:
+// files that were there, those with an id of files left out, in the order they
+// are preferred; parent: the tree the commit stands on, sorted by path. A path
+// that parent holds, and whose file is nowhere else, is that file again, so
+// what a commit did and took back leaves nothing. Then a file is the one gone
+// of the same bytes, one of its name first, else the one it shares the most
+// with, half of the larger of both at least: chunks, or lines when both are
+// short texts. The rest are new. kinds: the disk keeps no executable bit, so
+// a file renamed keeps the one it had.
+@(private)
+files_identify :: proc(s:^store.Store,files,gone,parent:[]File,kinds:bool) -> Error {
+    used,known:=make(map[File_Id]struct{},context.temp_allocator),make(map[File_Id]struct{},context.temp_allocator)
+    for f in files {if f.id!={} {used[f.id]={}}}
+    for p in parent {known[p.id]={}}
+    for &f in files {
+        if f.id in known {continue}
+        at,found:=slice.binary_search_by(parent,f.path,proc(p:File,path:string) -> slice.Ordering {return slice.cmp(p.path,path)})
+        if !found || parent[at].id in used {continue}
+        delete_key(&used,f.id)
+        f.id=parent[at].id
+        used[f.id]={}
+    }
+    take :: proc(f:^File,g:File,used:^map[File_Id]struct{},kinds:bool) {
+        f.id=g.id
+        used[g.id]={}
+        if kinds && g.kind!=.Conflict {f.kind=g.kind}
+    }
+    name_of :: proc(path:string) -> string {return path[strings.last_index_byte(path,'/')+1:]}
+    same:=make(map[store.Hash][dynamic]File,context.temp_allocator)
+    for g in gone {
+        if g.id in used || g.size==0 {continue}
+        list:=same[g.address] or_else make([dynamic]File,context.temp_allocator)
+        if _,e:=append(&list,g);e!=nil {return .Out_Of_Memory}
+        same[g.address]=list
+    }
+    for named in ([2]bool{true,false}) {
+        for &f in files {
+            if f.id!={} {continue}
+            for g in same[f.address] {
+                if g.id in used || named && name_of(g.path)!=name_of(f.path) {continue}
+                take(&f,g,&used,kinds)
+                break
+            }
+        }
+    }
+    Side :: struct {file:File,at:int,chunks,lines:[]Piece}
+    fresh,left:=make([dynamic]Side,context.temp_allocator),make([dynamic]Side,context.temp_allocator)
+    for f,i in files {
+        if f.id=={} && f.size>0 && len(fresh)<RENAME_FILES_MAX {append(&fresh,Side{file=f,at=i})}
+    }
+    if len(fresh)>0 {
+        listed:=make(map[File_Id]struct{},context.temp_allocator)
+        for g in gone {
+            if g.id in used || g.id in listed || g.size==0 || len(left)==RENAME_FILES_MAX {continue}
+            listed[g.id]={}
+            append(&left,Side{file=g})
+        }
+    }
+    if len(left)>0 {
+        for list in ([2][]Side{fresh[:],left[:]}) {
+            for &x in list {x.chunks,x.lines=file_pieces(s,x.file)}
+        }
+    }
+    Pair :: struct {fresh,left:int,shared:f64,named:bool}
+    pairs:=make([dynamic]Pair,context.temp_allocator)
+    for a,i in fresh {
+        for b,j in left {
+            larger,smaller:=max(a.file.size,b.file.size),min(a.file.size,b.file.size)
+            if smaller*2<larger {continue}
+            shared:=max(pieces_shared(a.chunks,b.chunks),pieces_shared(a.lines,b.lines))
+            if shared*2<larger {continue}
+            if _,e:=append(&pairs,Pair{i,j,f64(shared)/f64(larger),name_of(a.file.path)==name_of(b.file.path)});e!=nil {return .Out_Of_Memory}
+        }
+    }
+    slice.sort_by(pairs[:],proc(a,b:Pair) -> bool {
+        if a.shared!=b.shared {return a.shared>b.shared}
+        if a.named!=b.named {return a.named}
+        return a.fresh<b.fresh || a.fresh==b.fresh && a.left<b.left
+    })
+    for p in pairs {
+        f,g:=&files[fresh[p.fresh].at],left[p.left].file
+        if f.id=={} && g.id not_in used {take(f,g,&used,kinds)}
+    }
+    for &f in files {
+        for f.id=={} {f.id=random_id(File_Id)}
+    }
+    return .None
+}
+
+// A chunk or a line of a file, to tell what two files share.
+@(private)
+Piece :: struct {
+    hash:u64,
+    size:u64, // bytes
+}
+
+// The chunks of a file and, of a short text, its lines, each sorted by hash;
+// none of what the store does not hold whole or a bound leaves out.
+@(private)
+file_pieces :: proc(s:^store.Store,f:File) -> (chunks,lines:[]Piece) {
+    leaves :: proc(s:^store.Store,address:store.Hash,depth:int,out:^[dynamic]Piece) -> bool {
+        scratch,made:=make([]u8,store.CHUNK_MAX,context.temp_allocator)
+        if made!=nil || depth>store.NODE_LEVEL_MAX {return false}
+        bytes,e:=store.chunk_read(s,address,scratch)
+        if e!=.None {return false}
+        n,ne:=store.node_parse(bytes)
+        if ne!=.None || len(out)+len(n.entries)>RENAME_CHUNKS_MAX {return false}
+        for x in n.entries {
+            if n.level>0 {
+                if !leaves(s,x.address,depth+1,out) {return false}
+                continue
+            }
+            x:=x
+            piece:=Piece{size=x.size}
+            copy(mem.ptr_to_bytes(&piece.hash),x.address[:])
+            if _,ae:=append(out,piece);ae!=nil {return false}
+        }
+        return true
+    }
+    by_hash :: proc(a,b:Piece) -> bool {return a.hash<b.hash || a.hash==b.hash && a.size<b.size}
+    all:=make([dynamic]Piece,context.temp_allocator)
+    if leaves(s,f.address,0,&all) {chunks=all[:]}
+    slice.sort_by(chunks,by_hash)
+    if f.size>RENAME_TEXT_MAX {return}
+    bytes,e:=file_bytes(s,f.address,context.temp_allocator,RENAME_TEXT_MAX)
+    if e!=.None || binary(bytes) {return}
+    text:=make([dynamic]Piece,context.temp_allocator)
+    rest:=string(bytes)
+    for line in strings.split_after_iterator(&rest,"\n") {
+        if _,ae:=append(&text,Piece{hash.fnv64a(transmute([]u8)line),u64(len(line))});ae!=nil {return}
+    }
+    lines=text[:]
+    slice.sort_by(lines,by_hash)
+    return
+}
+
+// The bytes of the pieces a and b both have, each counted as often as both do.
+@(private)
+pieces_shared :: proc(a,b:[]Piece) -> (shared:u64) {
+    i,j:=0,0
+    for i<len(a) && j<len(b) {
+        switch {
+        case a[i]==b[j]:
+            shared+=a[i].size
+            i+=1
+            j+=1
+        case a[i].hash<b[j].hash || a[i].hash==b[j].hash && a[i].size<b[j].size: i+=1
+        case: j+=1
+        }
+    }
+    return
 }

@@ -60,8 +60,8 @@ Restoring needs `Edit`, the original document and a complete record.
 
 ## The record and its capacity
 
-- It lives in memory: closing the editor ends the review, and what the turn wrote stays in the
-  working change with the turn recorded ([authors](kai.md#authors)).
+- It lives in memory: closing the editor ends the review, and what the turn wrote stays among
+  your changes with the turn recorded ([authors](kai.md#authors)).
 - On opening a document it is reconciled with what is there: declined if the files went back (a Kai
   restore), pending if they hold what the turn left.
 - A turn that was running returns `failed` and a subagent `interrupted`

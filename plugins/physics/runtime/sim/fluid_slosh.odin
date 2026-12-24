@@ -285,8 +285,8 @@ slosh_surface_box :: proc "contextless" (wave,wave2:[2]f32,half,box,dx,dz:f32) -
         odd:=f32(2*n+1)
         sign:=f32(n==0?1:-1) // sin(k a / 2) of the mode
         kx,kz:=odd*cmath.PI/(2*half),odd*cmath.PI/(2*box)
-        sx,cx:=cmath.sin(kx*dx),cmath.cos(kx*dx)
-        sz,cz:=cmath.sin(kz*dz),cmath.cos(kz*dz)
+        sx,cx:=math.sincos_det(kx*dx)
+        sz,cz:=math.sincos_det(kz*dz)
         height+=sign*(w.x*sx+w.y*sz)
         slope+=sign*[2]f32{w.x*kx*cx,w.y*kz*cz}
     }

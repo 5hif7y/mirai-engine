@@ -54,6 +54,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     pending:=false
     if once_more {for &source in resident.sources {if len(source.pending)>0 {pending=true;break}}}
     looked:=false
+    resident.entering=false
     still:=views.count==resident.lod_view_count
     for view,v in views.items[:views.count] {
         looked||=view.size.x>0 && view.size.y>0
@@ -70,8 +71,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     resident.lod_view_count,resident.lod_stamp,resident.lod_distances,resident.focus=views.count,stamp,distances,brush
     resident.cut=true
     stream:=settings.resident_distance>0
-    entering:=looked && !resident.looked
-    resident.looked=looked
+    entering:=looked && (!resident.looked || views.cut)
+    resident.entering,resident.looked=entering,looked && (resident.looked || len(resident.owners)>0)
     resident.lod_pass+=1
     pass:=resident.lod_pass
     clear(&resident.splits)
@@ -164,7 +165,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         s:=&entry.source
         q:=&source.quad
         chunks:=q.first[1]
-        opening:=s.kind==.Heightfield && looked && !owner.far
+        field:=s.kind==.Heightfield
+        opening:=field && looked && !owner.far
         if opening {opening_cut(&owner,place,views.count,resident.bodies[:],entering)}
         for i in owner.visit {
             node:=&owner.nodes[i]
@@ -184,7 +186,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             chunk.wanted.preview=standing
             // Play can adopt an editor cut that still shows an earlier stroke.
             node.preview&&=entering || !node.covered
-            chunk.resident=node.cut || standing || stream && (node.open || root) || node.open && !node.initial
+            // So does a Volume that arrives as the player moves: its roots come first.
+            stands:=stream || !field && !resident.wait && !node.covered
+            chunk.resident=node.cut || standing || stands && (node.open || root) || node.open && !node.initial
             if int(i)<chunks {source.deep[i]=node.cut && (!stream || node.reach<=DEEP_REACH)}
         }
         if s.kind!=.Heightfield {continue}
@@ -257,13 +261,15 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     }
 }
 
-// While leaves are coming, descend towards the ground around each view
-// and simulation source. Siblings cover the rest until their children show.
+// While leaves are coming, descend towards the ground around each view,
+// streaming source and simulation source, and where each one goes. Siblings
+// cover the rest until their children show.
 @(private)
 opening_cut :: proc(owner:^Resident_Owner,place:^Lod_Place,count:int,bodies:[][3]f32,entering:bool) {
     q:=place.q
     root:=q.first[q.depth]
     for p in place.views[:count] {support_tiles(owner,place,p)}
+    for p in place.near.points[:place.near.count] {support_tiles(owner,place,p)}
     for p in place.ground.points[:place.ground.count] {support_tiles(owner,place,p)}
     // At entry a body can already stand on ground before the camera arrives.
     if entering || !owner.nodes[root].covered {
@@ -362,11 +368,12 @@ owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
 
 // What each terrain shows: the pieces it wants where they are built, and
 // elsewhere what it showed, until all that replaces it is built. Marks as
-// urgent, built in the call that wants them, only what a first frame needs:
-// where a Heightfield shows nothing, the first cut around the viewers and
-// the ground they stand on (opening_cut). The rest arrives from jobs over
-// the frames. A Volume, without a coarse grid, builds the pieces it wants
-// where it shows nothing near a viewer. No body and no simulation source
+// urgent, ahead of the rest, only what covers where nothing shows: of a
+// Heightfield the first cut around the viewers and the ground they stand on
+// (opening_cut), of a Volume its roots. A call that waits for them
+// (Terrain_Resident.wait) takes in place of the roots of a Volume, which has
+// no coarse grid, the pieces it wants near a viewer. The rest arrives from
+// jobs over the frames. No body and no simulation source
 // makes a piece urgent: what they stand on collides apart from what shows
 // (volume_collision.odin). It lets go of what it neither wants nor shows.
 // It looks at the nodes the last evaluation of levels looked at.
@@ -378,10 +385,11 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
         if source==nil || len(source.chunks)!=len(entry.dirty) || len(owner.nodes)!=len(source.chunks) {continue}
-        for i in owner.visit {source.chunks[i].urgent=false}
+        for i in owner.visit {source.chunks[i].urgent,source.chunks[i].covers=false,false}
         stream:=resident.lod_distances[1]>0
         owner_cut(&owner,source,stream)
         field:=entry.source.kind==.Heightfield
+        q:=&source.quad
         for at in owner.visit {
             i:=int(at)
             node:=&owner.nodes[i]
@@ -389,12 +397,15 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
             chunk.visible=node.visible
             switch {
             case field:
-                stale:=chunk.wanted.tiles!=0 && (chunk.built.tiles!=chunk.wanted.tiles || chunk.revision!=data_version(entry,i))
+                // What already covers is built again without haste as its tiles change.
+                stale:=resident.entering && chunk.wanted.tiles!=0 && (chunk.built.tiles!=chunk.wanted.tiles || chunk.revision!=data_version(entry,i))
                 chunk.urgent=node.preview && chunk.resident && (!chunk.shown || stale)
             case chunk.shown:
-            case !node.covered && (!stream || node.reach<=URGENT_REACH):
-                chunk.urgent=node.cut || node.open && !node.initial
+            case node.covered:
+            case resident.wait: chunk.urgent=(!stream || node.reach<=URGENT_REACH) && (node.cut || node.open && !node.initial)
+            case: chunk.urgent=chunk.resident && i>=q.first[q.depth]
             }
+            chunk.covers=!node.covered && !chunk.shown && chunk.resident && i>=q.first[1]
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}
         }
         // What stands for a section that is not loaded has no viewer on it: it waits for its jobs.
@@ -410,10 +421,11 @@ LOD_VIEWS :: 1+len(camera.Camera_Views{}.slots)
 Lod_Views :: struct {
     items:[LOD_VIEWS]core.View,
     count:int,
+    cut:bool, // one of them jumped
 }
 
 lod_views_of :: proc(view:core.View,slots:core.Ref(camera.Camera_Views),app:^host.App) -> (views:Lod_Views) {
-    views.items[0],views.count=view,1
+    views.items[0],views.count,views.cut=view,1,view.cut
     if slots.ptr==nil || app==nil {return}
     // The slots in play: those up to the last with a camera.
     count:=0
@@ -427,6 +439,7 @@ lod_views_of :: proc(view:core.View,slots:core.Ref(camera.Camera_Views),app:^hos
         local.fov,local.height,local.size=seen.pose.fov,seen.pose.height,{f32(rect.z),f32(rect.w)}
         local.projection=seen.pose.projection==.Orthographic && seen.pose.height>0?.Orthographic:.Perspective
         views.items[views.count]=local
+        views.cut||=seen.cut
         views.count+=1
     }
     return
@@ -466,7 +479,8 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
         for view,v in views.items[:views.count] {
             place.views[v]=(inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz
         }
-        if stream {place.near=scene.sources_near(sources.ptr,placed,resident_distance)}
+        // Without a resident distance no reach is read: every source is kept for its place.
+        place.near=scene.sources_near(sources.ptr,placed,stream?resident_distance:1)
         place.ground=scene.sources_near_of(simulated,placed,entry.source.cell*f32(entry.source.chunk_cells)*place.scale)
         places[o]=place
     }

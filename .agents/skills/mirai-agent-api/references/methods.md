@@ -90,7 +90,8 @@ capture. Frames count from 0. Summaries are compact; `details:true` gives everyt
   callees; `profile.instructions`, the hot instructions of one. Stopping threads costs time, so
   compare sampled captures only with sampled ones. `clock` says if they count CPU time (Linux) or
   wall time (Windows). A capture from before a code reload is refused, because its addresses may
-  name other code.
+  name other code. Plugins and the game are named by module and offset unless the project has
+  `build.debug`.
 - **`profile.ignore`** leaves zones or functions out of the shares, shared with the Profiler. Frame
   times keep them.
 - **`profile.export`** writes `Chrome` (Perfetto, Spall), `Folded` (flamegraphs) or `Dot` (call

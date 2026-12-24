@@ -28,8 +28,17 @@ destruct_draw :: proc(
         values,tinted:=core.get(tints,e)
         if !tinted {values=render.MATERIAL_VALUES_DEFAULT}
         given,_:=core.get(slots,e)
-        // The last slot of the pieces is the interior: what the entity gives its own slots does not reach it.
-        if entry.slots>0 {given.materials[entry.slots-1]={}}
+        // The meshes of the pieces are of the cut, which other destructibles may share: where the entity shows
+        // another material than they came with, its instances say so. The last slot is the interior: what the
+        // entity gives its own slots does not reach it.
+        if p:=entry.prepared;p!=nil {
+            own:=host.Assets_Mesh{slot_count=p.slots.count,slot_materials=p.slots.materials}
+            for slot in 0..<p.interior {
+                shown:=render.slot_material(static,given,&own,int(slot))
+                given.materials[slot]=shown!=p.slots.materials[slot]?shown:{}
+            }
+            given.materials[p.interior]=entry.interior!={}?entry.interior:given.materials[0]
+        }
         for b in entry.bodies {
             if b.posed==max(u64) || b.entity!=e && b.entity!=core.NONE && core.has(hidden,b.entity) {continue}
             shown:=values
@@ -46,7 +55,7 @@ destruct_draw :: proc(
             placed:=mm.transform_matrix(pose)
             for at in entry.drawn[b.first:][:b.count] {
                 if at<0 {continue}
-                mesh:=entry.visuals[at].mesh
+                mesh:=visual_mesh_of(nil,entry,&entry.visuals[at])
                 if mesh=={} {continue}
                 instance,ok:=render.mesh_instance(assets,{mesh=mesh,shadows=static.shadows},placed,shown,nil,given)
                 if !ok {continue}

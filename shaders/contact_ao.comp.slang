@@ -142,7 +142,7 @@ float contact_horizon(int2 p, float turn, float3 position, float3 n, float depth
             // Transmission can only lower the tap. A smaller one needs no material read.
             if (hides <= side) continue;
             if (transmission) {
-                uint row = vis_geometry_material(at);
+                uint row = vis_geometry_material(at, d);
                 if (row != INVALID && direct_thin(materials[row].shared.layers)) {
                     hides *= mhalf(CONTACT_THIN_SHARE);
                     if (hides <= side) continue;
@@ -221,7 +221,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     uint2 raw = uint2(0u);
     if (!depth_empty(depth)) {
         Pixel hit = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
-        uint id = vis_geometry_id(p);
+        uint id = vis_geometry_id(p, depth);
         float3 n = vis_geometry_plane(p, depth, hit, id);
         float3 bent;
         float contact = contact_point(q, p, depth, hit, n, id, bent);

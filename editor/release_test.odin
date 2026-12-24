@@ -5,11 +5,11 @@ import "core:os"
 import "core:testing"
 import "core:time"
 import "mirai:cook/build"
-import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
-import "mirai:kai"
 import "mirai:kai/hub"
+import "mirai:online"
+import "mirai:online/service"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -73,8 +73,9 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     bin:=project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX,allocator=a)
     testing.expect(t,os.write_entire_file(bin,"v1",os.perm(0o755))==nil)
     sv:hub.Server
-    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
-        root=project.path(root,"server",allocator=a)})
+    services:=service.Service{config={release_open=true}}
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+        root=project.path(root,"server",allocator=a),extension=service.extension(&services)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
@@ -99,7 +100,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     status:=request(t,&s,v,"release.status")
     if !testing.expect(t,status.action=="Publish Game" && !v.can_play) {return}
     params:=Api_Release_Params{server=server,shipped=ship}
-    foreign_target:=kai.Release_Target.Linux_X86_64 if ODIN_OS==.Darwin else .Darwin_Arm64
+    foreign_target:=online.Release_Target.Linux_X86_64 if ODIN_OS==.Darwin else .Darwin_Arm64
     other:=project.path(root,"other",allocator=a)
     if !testing.expect(t,base.copy_directory_all(other,ship)==nil) {return}
     when ODIN_OS==.Windows {

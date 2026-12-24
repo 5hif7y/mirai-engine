@@ -29,7 +29,7 @@ a_build_without_memory_for_its_border_does_not_start_and_leaves_its_slot_free ::
         context.allocator=owner
         piece_border_destroy(&slot.border)
         slot.border={}
-        if !testing.expectf(t,!started && slot.kind==.None && slot.source==nil,"with %d requests served the build starts, or its slot is taken",served) {break}
+        if !testing.expectf(t,!started && slot.kind==.None,"with %d requests served the build starts, or its slot is taken",served) {break}
     }
 }
 

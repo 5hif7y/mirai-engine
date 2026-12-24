@@ -751,9 +751,17 @@ ref_fold :: proc(s:^Store,namespace,name:string,v:Ref_Value) -> Error {
 
 @(private)
 ref_newer :: proc "contextless" (a,b:Ref_Value) -> bool {
-    if a.time!=b.time {return a.time>b.time}
-    if a.pack!=b.pack {return a.pack>b.pack}
-    return a.offset>b.offset
+    return ref_after(a.address,a.time,b.address,b.time)
+}
+
+// Whether the frame of a stands over the one of b. Two writers that did not
+// see each other may give a name the same time: the higher address stands
+// then, so a set stands over a removal. Only what a generation keeps of a
+// frame decides, so every reader agrees, whatever it folded and in what order.
+@(private)
+ref_after :: proc "contextless" (a:Hash,a_time:i64,b:Hash,b_time:i64) -> bool {
+    if a_time!=b_time {return a_time>b_time}
+    return hash_compare(a,b)>0
 }
 
 @(private)
@@ -776,7 +784,7 @@ ref_resolve_locked :: proc(s:^Store,namespace,name:string) -> (v:Ref_Value,found
     switch {
     case in_fold && in_generation:
         v=folded
-        if indexed.time>folded.time {v={address=indexed.address,time=indexed.time,pack=-1}}
+        if ref_after(indexed.address,indexed.time,folded.address,folded.time) {v={address=indexed.address,time=indexed.time,pack=-1}}
     case in_fold: v=folded
     case in_generation: v={address=indexed.address,time=indexed.time,pack=-1}
     case: return {},false

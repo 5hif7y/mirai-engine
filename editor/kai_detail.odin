@@ -8,8 +8,8 @@ import vcs "mirai:kai"
 import "mirai:std/base"
 import "mirai:ui"
 
-// The detail of one file of a change, in the Kai tab where the list of the
-// view was: what the change did to it (ka.file_detail), read into an arena of
+// The detail of one file of a commit, in the Kai tab where the list of the
+// view was: what the commit did to it (ka.file_detail), read into an arena of
 // its own when it opens, and drawn from there, only the rows in sight.
 
 Kai_Detail :: struct {
@@ -17,21 +17,21 @@ Kai_Detail :: struct {
     revision:vcs.Revision,
     arena:vmem.Arena,
     view:ka.File_Detail,
-    title:string,         // the change and what it did, in the arena
+    title:string,         // the commit and what it did, in the arena
     heights:[dynamic]f32,
     offset:f32,
 }
 
-// Reads what the change at revision did to the file at path into out; "" or
+// Reads what the commit at revision did to the file at path into out; "" or
 // why it does not read.
 kai_detail_read :: proc(s:^Session,revision:vcs.Revision,path:string,out:^ka.File_Detail,allocator:=context.temp_allocator) -> (message:string) {
     w:=kai_workspace(s)
     if w==nil {return kai_missing(s)}
     #partial switch e:=ka.file_detail(w,revision,path,out,allocator);e {
     case .None: return ""
-    case .Invalid_Argument: return fmt.tprintf("the change did not change %s: give a file it lists",path)
-    case .Missing: return fmt.tprintf("the bytes of %s are not in this store yet: kai.switch (Switch in the log) brings them from the org's server",path)
-    case: return fmt.tprintf("what the change did to %s does not read: %s",path,vcs.error_text(e))
+    case .Invalid_Argument: return fmt.tprintf("the commit did not change %s: give a file it lists",path)
+    case .Missing: return fmt.tprintf("the bytes of %s are not in this store yet: kai.switch (Switch in the log) brings them from the team's server",path)
+    case: return fmt.tprintf("what the commit did to %s does not read: %s",path,vcs.error_text(e))
     }
 }
 
@@ -49,7 +49,7 @@ kai_detail_open :: proc(s:^Session,revision:vcs.Revision,path:string) -> string 
     }
     w:=kai_workspace(s)
     id:=""
-    if c,e:=vcs.change_get(w.repo.s,revision,context.temp_allocator);e==.None {id=ka.change_text(c.id,context.temp_allocator)}
+    if c,e:=vcs.commit_get(w.repo.s,revision,context.temp_allocator);e==.None {id=ka.commit_text(c.id,context.temp_allocator)}
     v:=&d.view
     id=id[:min(len(id),8)]
     switch v.kind {
@@ -70,7 +70,7 @@ kai_detail_close :: proc(st:^Kai_State) {
     d^={}
 }
 
-// The detail: its file, the change and what it did, then its rows.
+// The detail: its file, the commit and what it did, then its rows.
 kai_detail_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
     st:=s.kai.state

@@ -27,8 +27,8 @@ ddc_peers_drop :: proc(sv:^Server,slot:int) {
 }
 
 @(private)
-ddc_writer :: proc(o:^authority.Org,key:kai.Key,p:DDC_Peer) -> bool {
-    role,member:=authority.org_role(o,key)
+ddc_writer :: proc(o:^authority.Team,key:kai.Key,p:DDC_Peer) -> bool {
+    role,member:=authority.team_role(o,key)
     if !member {return false}
     if role>=.Writer && o.cache_policy!=.Tokens_Only {return true}
     if p.token!={} {
@@ -42,10 +42,10 @@ ddc_writer :: proc(o:^authority.Org,key:kai.Key,p:DDC_Peer) -> bool {
 }
 
 @(private)
-ddc_prune :: proc(sv:^Server,org:kai.Org_Id,o:^authority.Org) {
+ddc_prune :: proc(sv:^Server,team:kai.Team_Id,o:^authority.Team) {
     if len(sv.ddc_peers)==0 {return}
     for &x,i in sv.slots {
-        if x.watch_org!=org {continue}
+        if x.watch_team!=team {continue}
         if p,ok:=sv.ddc_peers[i];ok {
             if !x.watching || x.c==nil || !ddc_writer(o,x.c.peer,p) {ddc_peers_drop(sv,i)}
         }
@@ -53,7 +53,7 @@ ddc_prune :: proc(sv:^Server,org:kai.Org_Id,o:^authority.Org) {
 }
 
 @(private)
-ddc_sources :: proc(se:^Caller,o:^authority.Org,ask:DDC_Peer,wan:bool,
+ddc_sources :: proc(se:^Caller,o:^authority.Team,ask:DDC_Peer,wan:bool,
                     out:^[kai.SOURCES_MAX]kai.Cache_Source) -> (n:int) {
     sv:=se.sv
     ddc_prune(sv,o.id,o)
@@ -64,7 +64,7 @@ ddc_sources :: proc(se:^Caller,o:^authority.Org,ask:DDC_Peer,wan:bool,
         if !lan && !wan {break}
         peers: for i,p in sv.ddc_peers {
             x:=&sv.slots[i]
-            if x.watch_org!=o.id || p.toolchain!=ask.toolchain || x.c.peer==se.key {continue}
+            if x.watch_team!=o.id || p.toolchain!=ask.toolchain || x.c.peer==se.key {continue}
             if (kai.ip_of(se.c.remote.address)==kai.ip_of(x.c.remote.address))!=lan {continue}
             for prior in out[:n] {if prior.key==x.c.peer {continue peers}}
             m:=Meet{key=se.key,toolchain=p.toolchain}
@@ -80,7 +80,7 @@ ddc_sources :: proc(se:^Caller,o:^authority.Org,ask:DDC_Peer,wan:bool,
 }
 
 @(private)
-request_ddc :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
+request_ddc :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool {
     p:=DDC_Peer{toolchain=kai.read_value(r,store.Hash)}
     p.ip=kai.read_value(r,kai.Ip)
     p.port=u16(kai.read_value(r,u16le))
@@ -92,17 +92,17 @@ request_ddc :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader)
     }
     // Introductions never inherit a cached standing from before a revocation.
     se.standing={}
-    if !session_may(se,org,kai.CACHE,write) {return settle(se,id,.Unauthorized)}
+    if !session_may(se,team,kai.CACHE,write) {return settle(se,id,.Unauthorized)}
     sv:=se.sv
-    o,e:=authority.org_read(sv.backing,org)
+    o,e:=authority.team_read(sv.backing,team)
     if e!=.None {return settle(se,id,e)}
     if write {
         for t in se.tokens {
-            if t.org==org && .Cache_Write in t.scopes {p.token=authority.secret_hash(t.secret)}
+            if t.team==team && .Cache_Write in t.scopes {p.token=authority.secret_hash(t.secret)}
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        allowed:=x.watching && x.watch_org==org && ddc_writer(&o,se.key,p)
+        allowed:=x.watching && x.watch_team==team && ddc_writer(&o,se.key,p)
         if allowed {
             if p.toolchain=={} {
                 ddc_peers_drop(sv,se.slot)

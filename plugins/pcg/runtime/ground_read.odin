@@ -14,16 +14,15 @@ import mm "mirai:std/math"
 // streaming sources, within the reach of its layers, by scene.resident), and
 // reads again the tiles over what the ground announces changed, over the
 // excluding zones that came, went or moved, the cells a graph gains and those
-// the editor asks for: GROUND_SAMPLES samples a frame (its ticks and itself
-// together), in jobs that end within the call, those the editor asks for
-// first and then the nearest the sources; the rest wait for the next frames.
+// the editor asks for: GROUND_SAMPLES samples a tick, in jobs that end within the call, those the editor asks for
+// first and then the nearest the sources; the rest wait for the next ticks.
 // While some wait, a cell without a tile takes a coarse one of SAMPLES_MIN a
 // side first, from GROUND_COARSE of them, so its points show and correct when
 // its tile is read. A tile is whole within GROUND_REACH of a source (or the
 // reach of its layers, if less) and where the editor asks; farther it is
 // sparse: the samples around the points of the layers seen that far.
 
-// Samples of ground read in a frame: a count, not a time, so what a frame
+// Samples of ground read in a tick: a count, not a time, so what a tick
 // reads does not depend on the load of the machine.
 GROUND_SAMPLES :: 32768
 GROUND_COARSE :: GROUND_SAMPLES/4 // of them kept for coarse tiles while tiles wait
@@ -305,7 +304,7 @@ graph_wants :: proc(owner:Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,box
     }
 }
 
-@(step="fixed frame",loops="game editor",stage="simulate",stale="World_Transform")
+@(step="fixed",loops="game editor",stage="simulate",stale="World_Transform")
 pcg_ground :: proc(
     ground:^Pcg_Ground,requests:^Pcg_Ground_Requests,data:core.Ref(Pcg_Data),graphs:^core.Table(Pcg_Graph,.Read),
     sources:core.Ref(scene.Streaming_Sources),queries:core.Ref(core.Ground_Queries),zones:^core.Table(Pcg_Zone,.Read),at:volume.Where,
@@ -325,8 +324,6 @@ pcg_ground :: proc(
     defer {
         if !zones_moved && len(ground.queue)>0 {exclusions_gather(zones,at,&exclusions,problems)}
         ground_read(ground,&q,data.ptr,graphs,at,exclusions[:],sources.ptr,job_system,problems)
-        // The frame call ends the frame: its ticks came before it.
-        if frame.phase!=.Fixed {ground.spent=0}
     }
     data_now:=[2]u64{data.made,data.stats.loads}
     moved:=core.touched(graphs,&ground.seen[0]) | core.touched(at.worlds,&ground.seen[1]) | core.touched(at.volumes,&ground.seen[2])
@@ -625,7 +622,7 @@ sparse_keys :: proc(s:^Pcg_Source,seed:u32,coord:[2]i32,samples:int,reach:f32,ke
 // wait, the cells of those without a tile take a coarse one, nearest first.
 @(private)
 ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,$A),at:volume.Where,exclusions:[]Exclusion,sources:^scene.Streaming_Sources,job_system:^jobs.Job_System,problems:^core.Problems) {
-    left:=GROUND_SAMPLES-ground.spent
+    left:=GROUND_SAMPLES
     if len(ground.queue)==0 || left<=0 {return}
     Reading :: struct {q:^core.Ground_Query,exclusions:[]Exclusion,work:[dynamic]Tile_Work}
     // Temporary like the slices it holds: kept in the storage, the world would free them.
@@ -685,7 +682,6 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
         append(&reading.work,w)
         used+=count
     }
-    ground.spent+=used
     sample :: proc(reading:^Reading,first,last:int,worker:int) {
         for &w in reading.work[first:last] {
             w.any=tile_sample(reading.q,&w)

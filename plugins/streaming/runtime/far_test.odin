@@ -480,9 +480,12 @@ a_change_looks_only_at_the_sections_it_reaches :: proc(t:^testing.T) {
     if bed==nil {return}
     defer far_bed_destroy(bed)
     U :: scene.Section_State.Unloaded
+    bed.w.time.tick=9
     // Three sections of one scene among five of their own.
     for id,at in ([]int{1,0,2,0,3,0,4,5}) {far_bed_apply(bed,{op=.Add,id=id,state=U,x=f32(at)})}
     far_bed_drain(t,bed)
+    testing.expect_value(t,bed.w.frame.fence.oldest,u64(9))
+    bed.w.time.tick=10
     looked :: proc(bed:^Far_Bed,step:Far_Step) -> int {
         far_bed_apply(bed,step)
         before:=bed.shown.looked
@@ -496,9 +499,15 @@ a_change_looks_only_at_the_sections_it_reaches :: proc(t:^testing.T) {
     // The proxy it moved is looked at once more, and then nothing.
     testing.expect(t,looked(bed,{op=.Frame})<=1)
     testing.expect_value(t,looked(bed,{op=.Frame}),0)
+    testing.expect(t,bed.w.frame.fence.oldest==9,"moving a visual proxy leaves the window open")
+    far_bed_apply(bed,{op=.Twin,section=3})
+    far_bed_drain(t,bed)
+    testing.expect_value(t,bed.w.frame.fence.oldest,u64(10))
     testing.expect_value(t,looked(bed,{op=.Hang,section=6,id=0}),1)
     far_bed_drain(t,bed)
+    bed.w.time.tick=11
     testing.expect_value(t,looked(bed,{op=.State,section=0,loaded=true,state=.Active}),1)
+    testing.expect_value(t,bed.w.frame.fence.oldest,u64(11))
     far_bed_drain(t,bed)
     // The far mesh of one scene is unloaded: its three sections are looked at, and the table
     // twice, loaded sections first, for the far mesh to read again.

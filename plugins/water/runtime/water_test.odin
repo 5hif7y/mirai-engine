@@ -258,16 +258,16 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
         ior:f32,
     }
     cases:=[]Case{
-        {"over an opaque sea",{PLANE},0,{{water,0,true,true}},40,0,false,false,WATER_IOR},
-        {"under an opaque sea",{PLANE},0,{{water,0,true,true}},-5,1,true,true,1.2},
-        {"at the line of an opaque sea",{PLANE},0,{{water,0,true,true}},2.03,1,true,true,1.2},
-        {"over the crests of an opaque sea",{PLANE},1.5,{{water,0,true,true}},3,1,true,true,1.2},
-        {"over a sea of glass",{PLANE},0,{{water,0,false,true}},40,1,true,true,1.2},
-        {"over an opaque sea a dry box opens",{PLANE,dry},0,{{water,0,true,true},{air,1,false,false}},40,2,true,true,1.2},
-        {"over an opaque lake",{LAKE},0,{{water,0,true,true}},40,1,true,true,1.4},
-        {"over an opaque sea and a lake of glass",{PLANE,LAKE},0,{{water,0,true,true},{water,1,false,true}},40,1,true,true,1.4},
-        {"under clear water",{PLANE},0,{{clear,0,false,true}},-5,0,true,true,1.2},
-        {"a water not drawn",{},0,{{water,-1,false,true}},-5,1,false,false,WATER_IOR},
+        {"over an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},40,0,false,false,WATER_IOR},
+        {"under an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},-5,1,true,true,1.2},
+        {"at the line of an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},2.03,1,true,true,1.2},
+        {"over the crests of an opaque sea",{PLANE},1.5,{{water,0,true,true,4,0.5}},3,1,true,true,1.2},
+        {"over a sea of glass",{PLANE},0,{{water,0,false,true,4,0.5}},40,1,true,true,1.2},
+        {"over an opaque sea a dry box opens",{PLANE,dry},0,{{water,0,true,true,4,0.5},{air,1,false,false,0,0}},40,2,true,true,1.2},
+        {"over an opaque lake",{LAKE},0,{{water,0,true,true,4,0.5}},40,1,true,true,1.4},
+        {"over an opaque sea and a lake of glass",{PLANE,LAKE},0,{{water,0,true,true,4,0.5},{water,1,false,true,4,0.5}},40,1,true,true,1.4},
+        {"under clear water",{PLANE},0,{{clear,0,false,true,4,0.5}},-5,0,true,true,1.2},
+        {"a water not drawn",{},0,{{water,-1,false,true,4,0.5}},-5,1,false,false,WATER_IOR},
     }
     for c in cases {
         state:Water_Gpu
@@ -287,6 +287,8 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
         // The caustic pattern lies under the first water with caustics something under shows of, of its
         // index of refraction.
         testing.expectf(t,state.caustic==(state.pattern_body>=0) && (!state.caustic || state.ior==state.bodies[state.pattern_body].look.z),"%s: the pattern under body %d",c.name,state.pattern_body)
+        // Four times as wide, at half the speed waves of that length have: the root of it.
+        if state.caustic {testing.expectf(t,state.caustic_side==4*DETAIL_SIZE && state.caustic_pace==0.25,"%s: a pattern of %v m at %v of the time",c.name,state.caustic_side,state.caustic_pace)}
         testing.expectf(t,len(media.queue.items)==c.given,"%s: %d media, not %d",c.name,len(media.queue.items),c.given)
         testing.expectf(t,state.wet==c.wet && state.caustic==c.caustic && state.ior==c.ior,"%s: wet %v, caustic %v at %v, not %v, %v at %v",c.name,state.wet,state.caustic,state.ior,c.wet,c.caustic,c.ior)
     }
@@ -341,6 +343,7 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
         state.bodies[0]=sea
         state.count=1
         state.caustic,state.caustic_body,state.pattern_body,state.ripple_body=true,-1,0,-1
+        state.caustic_side=12
         state.band_body=c.band?0:-1
         state.band_low={-64,32}
         state.ocean_textures.caustics={1,2}
@@ -350,7 +353,7 @@ the_light_under_a_water_reads_its_caustics_and_its_band :: proc(t:^testing.T) {
         defer free(r)
         media_publish(&state,r,c.even)
         p:=r.media_pattern
-        testing.expectf(t,r.media_count==1 && p.body==0 && p.planes==state.ocean_textures.caustics && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS && p.side==DETAIL_SIZE && p.shafts_even==c.even,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
+        testing.expectf(t,r.media_count==1 && p.body==0 && p.planes==state.ocean_textures.caustics && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS && p.side==state.caustic_side && p.shafts_even==c.even,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
         band:=r.media_band
         testing.expectf(t,(band.texture!=0)==c.band && (!c.band || band.body==0 && band.low==state.band_low && band.side==BAND_TEXELS*BAND_TEXEL),"%s: band %v",c.name,band)
     }

@@ -283,26 +283,26 @@ stage_cache_gives_a_stage_by_its_digest_and_rejects_corrupt_files :: proc(t:^tes
     testing.expect_value(t,restored.spv,"spv")
     _,_,other:=cache_stage_read(&s,"another-digest",both,context.temp_allocator)
     testing.expect(t,!other,"code of other sources is not reused")
-    // What a disk lost is a miss.
-    e,kept:=cache.entry_open(&s,STAGES_CACHE,"digest")
+    // What a disk lost is a miss, of its backend alone.
+    e,kept:=cache.entry_open(&s,STAGES_CACHE,"digest.metal")
     if !testing.expect(t,kept) {return}
     text,_:=cache.entry_read(&e,STAGE_FILE,context.temp_allocator)
     cache.entry_close(&e)
-    stage_files_put(t,&s,"digest",{STAGE_FILE,text},{"spv",files[.Vulkan]},{"metal",transmute([]u8)string("corrupt")})
+    stage_files_put(t,&s,"digest.metal",{STAGE_FILE,text},{"metal",transmute([]u8)string("corrupt")})
     _,_,corrupt:=cache_stage_read(&s,"digest",both,context.temp_allocator)
     testing.expect(t,!corrupt,"code that is not what its hash says is not reused")
     _,_,vulkan:=cache_stage_read(&s,"digest",{.Vulkan},context.temp_allocator)
     testing.expect(t,vulkan,"the code of the other backend still serves")
-    stage_files_put(t,&s,"digest",{STAGE_FILE,transmute([]u8)string("{\"id\": \"A_Comp\",")},{"spv",files[.Vulkan]})
+    stage_files_put(t,&s,"digest.spv",{STAGE_FILE,transmute([]u8)string("{\"id\": \"A_Comp\",")},{"spv",files[.Vulkan]})
     _,_,truncated:=cache_stage_read(&s,"digest",{.Vulkan},context.temp_allocator)
     testing.expect(t,!truncated,"an entry that cannot be read is a miss")
-    stage_files_put(t,&s,"digest",{"spv",files[.Vulkan]})
+    stage_files_put(t,&s,"digest.spv",{"spv",files[.Vulkan]})
     _,_,unnamed:=cache_stage_read(&s,"digest",{.Vulkan},context.temp_allocator)
     testing.expect(t,!unnamed,"code without its entry is a miss")
 }
 
 @(test)
-stage_cache_keeps_an_entry_per_digest_and_completes_one_with_another_backend :: proc(t:^testing.T) {
+stage_cache_keeps_an_entry_per_digest_and_backend :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
     if root=="" {return}
     s,opened:=stages_store(t,root)
@@ -315,19 +315,29 @@ stage_cache_keeps_an_entry_per_digest_and_completes_one_with_another_backend :: 
         testing.expect(t,cache_stage_write(&s,entry,files,both))
     }
     stored:=cache.entries_of(&s,STAGES_CACHE,"")
-    testing.expectf(t,len(stored)==3,"branches and projects do not replace each other's entries: %d entries",len(stored))
+    testing.expectf(t,len(stored)==6,"branches and projects do not replace each other's entries: %d entries",len(stored))
     for name in ([]string{"one","two","three"}) {
         _,_,found:=cache_stage_read(&s,name,both,context.temp_allocator)
         testing.expectf(t,found,"%s is still there",name)
     }
-    // A generation for Vulkan stores its code, and one for Metal completes the entry.
+    // A generation for Vulkan stores its code, one for Metal its own, and one for both takes the two.
     entry.fingerprint="completed"
     testing.expect(t,cache_stage_write(&s,shader_trim(entry,{.Vulkan}),files,{.Vulkan}))
     _,_,metal:=cache_stage_read(&s,"completed",{.Metal},context.temp_allocator)
-    testing.expect(t,!metal,"an entry without the code of a backend is a miss for it")
+    testing.expect(t,!metal,"the entry of a backend is a miss for the other")
     testing.expect(t,cache_stage_write(&s,shader_trim(entry,{.Metal}),files,{.Metal}))
     completed,code,found:=cache_stage_read(&s,"completed",both,context.temp_allocator)
-    testing.expect(t,found && completed.entry=="main0" && string(code[.Vulkan])=="spirv-bytes" && string(code[.Metal])=="metal-source","the entry keeps the Vulkan code")
+    testing.expect(t,found && completed.entry=="main0" && string(code[.Vulkan])=="spirv-bytes" && string(code[.Metal])=="metal-source","each keeps its code")
+    // An entry has the same bytes whatever it was compiled with, so machines of a team make one.
+    object :: proc(t:^testing.T,s:^store.Store,name:string) -> store.Hash {
+        hash,error:=store.ref_get(s,"cache-shaders",name)
+        testing.expect_value(t,error,store.Error.None)
+        return hash
+    }
+    alone:=object(t,&s,"completed.spv")
+    entry.abi="of another generation"
+    testing.expect(t,cache_stage_write(&s,entry,files,both))
+    testing.expect(t,object(t,&s,"completed.spv")==alone,"the same entry alone and with the other backend")
 }
 
 // A stage taken from the cache sets its ref again once it is stale, with the
@@ -356,10 +366,10 @@ stage_cache_sets_again_the_refs_of_the_stages_it_gives :: proc(t:^testing.T) {
     }
     _,_,vulkan_only:=cache_stage_read(&s,"unread",{.Vulkan,.Metal},context.temp_allocator)
     testing.expect(t,vulkan_only)
-    if !testing.expectf(t,len(uses.sets)==1 && uses.sets[0].name=="read","only the stale ref it read: %v",uses.sets[:]) {return}
+    if !testing.expectf(t,len(uses.sets)==2 && uses.sets[0].name=="read.spv" && uses.sets[1].name=="read.metal","only the stale refs it read: %v",uses.sets[:]) {return}
     testing.expect(t,store.refs_set(&s,uses.sets[:])==.None)
-    for x in ([]struct{name:string,stale:bool}{{"read",false},{"fresh",false},{"unread",true}}) {
-        _,set,error:=store.ref_get_time(&s,"cache-stages",x.name)
+    for x in ([]struct{name:string,stale:bool}{{"read.spv",false},{"read.metal",false},{"fresh.spv",false},{"unread.metal",true}}) {
+        _,set,error:=store.ref_get_time(&s,"cache-shaders",x.name)
         testing.expectf(t,error==.None && store.cache_stale(set,time.now())==x.stale,"%s stale %v",x.name,x.stale)
     }
 }

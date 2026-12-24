@@ -33,7 +33,7 @@ Terrain_Ground_Color :: struct {
 @(step="render",loops="game editor",after="render_sync")
 terrain_ground_color :: proc(
     g:^Terrain_Ground_Color,data:core.Ref(Terrain_Data),terrains:^core.Table(Terrain,.Read),chunks:^core.Table(Terrain_Chunk,.Read),worlds:^core.Table(core.World_Transform,.Read),
-    looks:^core.Table(render.Material_Values,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),generated:^core.Table(render.Generated_Mesh,.Read),synced:core.Ref(render.Render_Sync),renderer:^render.Renderer,view:core.View,
+    looks:^core.Table(render.Material_Values,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),generated:^core.Table(render.Generated_Mesh,.Read),synced:core.Ref(render.Render_Sync),renderer:^render.Renderer,view:core.View,visual:core.Ref(Terrain_Visual),
 ) {
     if renderer==nil || synced.ptr==nil || data.ptr==nil {return}
     sync:=synced.ptr
@@ -43,23 +43,39 @@ terrain_ground_color :: proc(
         if world,placed:=core.get(worlds,core.entity_at(terrains,row));placed {given[3]+=base.hash64(mem.ptr_to_bytes(&world.transform))}
     }
     if sync.world!=g.world {g.world,g.count,g.given=sync.world,0,{}}
+    if visual.ptr!=nil {given[0]=base.hash_mix(given[0],visual.revision)}
     if given==g.given {return}
     g.given=given
     // From the middle of the chunk that starts at low to the view, along x and z.
     away :: proc(low:[2]f32,size:f32,view:core.View) -> f32 {return linalg.length(low+size/2-[2]f32{view.position.x,view.position.z})}
     Wanted :: struct {using chunk:render.Ground_Chunk,away:f32}
     wanted:=make([dynamic]Wanted,context.temp_allocator)
-    for row in 0..<core.count(chunks) {
-        chunk:=core.at(chunks,row)
-        e:=core.entity_at(chunks,row)
+    count:=core.count(chunks)
+    play:=visual.ptr!=nil && len(visual.draws)>0
+    if play {count=len(visual.draws)}
+    for row in 0..<count {
+        e:core.Entity
+        chunk:Terrain_Chunk
+        origin:[3]f32
+        look:render.Material_Values
+        mesh:render.Mesh_Renderer
+        index:int
+        if play {
+            draw:=&visual.draws[row]
+            e,chunk,origin,look,mesh=draw.chunk.owner,draw.chunk,draw.mesh.origin,draw.mesh.values,draw.mesh.renderer
+            index=len(sync.drawn.entities)+draw.index
+        } else {
+            chunk,e=core.at(chunks,row),core.entity_at(chunks,row)
+            look=render.appearance_of(looks,generated,e)
+            drawn:bool
+            mesh,drawn=render.mesh_of(meshes,generated,e,origin=&origin)
+            if !drawn {continue}
+            index=render.instance_of(sync,e)
+        }
         marker,found:=core.get(terrains,chunk.owner)
         entry:=found?data_find(data.ptr,marker.source):nil
         world,placed:=core.get(worlds,e)
-        look:=render.appearance_of(looks,generated,e)
-        origin:[3]f32
-        mesh,drawn:=render.mesh_of(meshes,generated,e,origin=&origin)
-        index:=render.instance_of(sync,e)
-        if chunk.depth!=0 || entry==nil || entry.source.kind!=.Heightfield || !placed || !drawn || index<0 {continue}
+        if chunk.depth!=0 || entry==nil || entry.source.kind!=.Heightfield || !placed || index<0 {continue}
         if abs(world.rotation.w)<0.99999 || world.scale.x!=world.scale.z {continue}
         revision:=base.hash64(mem.ptr_to_bytes(&look),base.hash64(mem.ptr_to_bytes(&mesh.material),u64(chunk.revision)))
         size:=f32(entry.source.chunk_cells)*entry.source.cell*world.scale.x

@@ -271,6 +271,111 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
     testing.expect(t,fifth.engine!=first.engine && mini_read(&mini,"render/shaders_gen.odin")!=table,"a binding is what the stage shares with the engine")
 }
 
+// A team of the fixture: the stages of the store of another machine, what was
+// asked of it and what it was told of.
+@(private="file")
+Mini_Team :: struct {
+    peer:store.Store,
+    calls,names,kept:int,
+    away:bool,
+}
+
+@(private="file")
+mini_source :: proc(team:^Mini_Team) -> cache.Source {
+    fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
+        team:=(^Mini_Team)(user)
+        team.calls+=1
+        team.names+=len(names)
+        if team.away {
+            for &x in status {x=.Failed}
+            return
+        }
+        cache.store_source(&team.peer).fetch(&team.peer,into,namespace,names,status)
+    }
+    kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
+        team:=(^Mini_Team)(user)
+        sync.atomic_add(&team.kept,int(namespace=="cache-shaders"))
+    }
+    return {fetch=fetch,kept=kept,user=team}
+}
+
+// What a machine of the team compiled another takes without compiling, asked in
+// one request; a team that is away is asked once and costs nothing else; and
+// what is checked compiles here too, where a stage that differs is not used.
+@(test)
+a_generation_takes_the_stages_its_team_compiled :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    team:Mini_Team
+    options:=mini.options
+    options.cache_source={kept=mini_source(&team).kept,user=&team}
+    first:=mini_generate(t,&mini,options)
+    if !testing.expect_value(t,first.error,"") {return}
+    testing.expect(t,first.compiled==6 && team.kept==6,"the team is told of every stage compiled")
+    code:=strings.concatenate({"shaders/build/fill.comp",HOST_CODE},context.temp_allocator)
+    fill:=mini_read(&mini,code)
+    again :: proc(t:^testing.T,mini:^Mini,name:string,options:Options) -> Result {
+        options:=options
+        os.remove_all(mini.output)
+        options.store_root=path_join(mini.root,name,allocator=context.temp_allocator)
+        result:=mini_generate(t,mini,options)
+        testing.expectf(t,result.error=="","%s: %s",name,result.error)
+        return result
+    }
+
+    // A generation opens the cache of the team of its project itself, and closes it.
+    open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cache.Team_Cache_Close) {
+        team:=new(Mini_Team)
+        error:store.Error
+        team.peer,error=store.open(path_join(root,"store",allocator=context.temp_allocator))
+        if error!=.None {free(team);return}
+        return mini_source(team),proc(source:cache.Source) -> (taken,given:int) {
+            team:=(^Mini_Team)(source.user)
+            taken,given=team.names,team.calls
+            store.close(&team.peer)
+            free(team)
+            return
+        }
+    }
+    options=mini.options
+    options.team_cache,options.team=open,mini.root
+    taken:=again(t,&mini,"taken",options)
+    testing.expectf(t,taken.compiled==0 && taken.reused==6,"%d compiled, %d reused",taken.compiled,taken.reused)
+    testing.expectf(t,taken.team_taken==6 && taken.team_given==1,"one request for the six stages: %d in %d",taken.team_taken,taken.team_given)
+    testing.expect(t,mini_read(&mini,code)==fill,"the code the team compiled")
+
+    options=mini.options
+    team={away=true}
+    options.cache_source=mini_source(&team)
+    alone:=again(t,&mini,"away",options)
+    testing.expectf(t,alone.compiled==6 && team.calls==1,"%d compiled, asked %d times",alone.compiled,team.calls)
+
+    // One stage of the team is other code, whole by its own hash.
+    team={}
+    error:store.Error
+    team.peer,error=store.open(mini.options.store_root)
+    if !testing.expect_value(t,error,store.Error.None) {return}
+    defer store.close(&team.peer)
+    for x in cache.entries_of(&team.peer,STAGES_CACHE,"") {
+        digest:=x.name[:strings.index_byte(x.name,'.')]
+        entry,files,found:=cache_stage_read(&team.peer,digest,{HOST_BACKEND},context.temp_allocator)
+        if !testing.expect(t,found) || entry.name!="fill.comp" {continue}
+        other:=transmute([]u8)string("another code")
+        entry.spv_hash,entry.msl_hash=sha_of(other,context.temp_allocator),sha_of(other,context.temp_allocator)
+        files[HOST_BACKEND]=other
+        testing.expect(t,cache_stage_write(&team.peer,entry,files,{HOST_BACKEND}))
+    }
+    verify:cache.Verify
+    cache.verify_init(&verify,1,{STAGES_CACHE})
+    defer cache.verify_destroy(&verify)
+    options.cache_source=mini_source(&team)
+    options.cache_source.verify=&verify
+    checked:=again(t,&mini,"checked",options)
+    testing.expect_value(t,checked.compiled,6)
+    testing.expectf(t,verify.checked==6 && verify.mismatched==1,"%d checked, %d differ",verify.checked,verify.mismatched)
+    testing.expect(t,mini_read(&mini,code)==fill,"what was compiled here is what is published")
+}
+
 @(test)
 adding_metal_translates_the_cached_vulkan_stages :: proc(t:^testing.T) {
     mini:Mini

@@ -422,8 +422,10 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         t.dt=app.tick_dt
         if rollback!=nil && !rollback.failed && .Fixed in phases {
             if check:=core.world_storage_of(ref,core.Sync_Check);check!=nil {check.on=true}
-            rollback.content=content_generation(app)
-            rollback.failed=!core.prediction_save(&rollback.history,0,ref)
+            index:=int(rollback.checked%len(rollback.block))
+            rollback.block[index].content=content_generation(app)
+            core.prediction_boundary(ref,rollback.block[index].entry)
+            rollback.failed=!core.prediction_save(&rollback.history,index,ref)
         }
         run_phase(app,loop,.Fixed,phases,world,nil)
         f.accumulator-=tick

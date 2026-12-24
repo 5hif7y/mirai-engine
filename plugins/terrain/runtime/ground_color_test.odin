@@ -73,7 +73,7 @@ the_nearest_heightfield_chunks_keep_the_color_of_their_ground :: proc(t:^testing
         view:=core.VIEW_DEFAULT
         view.position={step.view.x,3,step.view.y}
         r.error=""
-        terrain_ground_color(&ground,core.ref(&w.data),core.read(&w.terrains),core.read(&w.chunks),core.read(&w.worlds),core.read(&w.looks),core.read(&w.statics),core.read(&w.generated),core.ref(&sync),r,view)
+        terrain_ground_color(&ground,core.ref(&w.data),core.read(&w.terrains),core.read(&w.chunks),core.read(&w.worlds),core.read(&w.looks),core.read(&w.statics),core.read(&w.generated),core.ref(&sync),r,view,{})
         testing.expectf(t,r.error=="","step %d: %s",i,r.error)
         if !testing.expectf(t,ground.count==4,"step %d: %d chunks keep their color",i,ground.count) {continue}
         for low in step.kept {

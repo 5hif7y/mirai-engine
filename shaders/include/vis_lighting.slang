@@ -53,7 +53,7 @@ float4 visibility_background(int2 p) {
     return float4(compose_background(p, (float2(p) + 0.5) * frame.inv_resolution), 1.0);
 }
 
-float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 motion) {
+float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float3 plane, float depth, float2 motion) {
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     bool unlit = (g.layers.bits & MATERIAL_LAYER_UNLIT) != 0u;
     // A lit bin runs only without a debug view, which the constant can say
@@ -74,7 +74,7 @@ float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 moti
         reflectance = luminance(lerp(g.base_color, g.f0, g.metallic));
     // Reconstruct the points before expanding the surface into its BRDF lobes.
     bool gathered = params.gathered != 0u;
-    Light_Points points = light_points(p, pixel.position, g, depth, int(params.scale), gathered);
+    Light_Points points = light_points(p, pixel.position, g, plane, depth, int(params.scale), gathered);
     Shading s = gbuffer_shading(g, pixel);
     mhalf occlusion = mhalf(saturate(g.occlusion));
     bool scatters = !MIRAI_VIS_SINGLE_WALK && visibility_scatter() &&
@@ -114,7 +114,7 @@ float4 illuminate(int2 p, Pixel pixel, Gbuffer_Pixel g, float depth, float2 moti
         frame.sun_direction.w > 0.5 ? visible : points.local.y, depth, motion, reflectance, params.meter != 0u);
 }
 
-float4 visibility_light(Fragment f, Raster_Input input, int2 p) {
+float4 visibility_light(Fragment f, Raster_Input input, float3 plane, int2 p) {
     float2 motion = float2(0.0);
     if (!MIRAI_VIS_LIT && frame.debug_view == DEBUG_MOTION &&
         (frame.flags & FRAME_FLAG_MOTION) != 0u) {
@@ -131,5 +131,5 @@ float4 visibility_light(Fragment f, Raster_Input input, int2 p) {
     }
     if (MIRAI_VIS_SIMPLE_LAYERS) g.layers.bits &= MATERIAL_LAYER_COAT | MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_STYLIZED;
     if (params.output != 0u) normal_out[p] = gbuffer_normal_pack(g.normal, g.bits);
-    return illuminate(p, pixel, g, opaque_depth_at(g_depth, p), motion);
+    return illuminate(p, pixel, g, plane, opaque_depth_at(g_depth, p), motion);
 }

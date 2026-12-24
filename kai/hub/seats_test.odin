@@ -10,7 +10,7 @@ import "mirai:kai/remote"
 import "mirai:std/base"
 
 // What many watchers cost the server, said when KAI_SEATS=<count> asks: each
-// is a device of an org that watches it, so it holds a member's seat, a
+// is a device of a team that watches it, so it holds a member's seat, a
 // thread for its connection and one more for what it is told. The process
 // holds both ends of every connection: what a seat costs the server is at
 // most what this says.
@@ -35,22 +35,22 @@ many_watchers_say_what_a_seat_costs :: proc(t:^testing.T) {
     defer for &l in watchers {remote.session_close(&l)}
     before:=base.process_memory()
     seated:=0
-    // An org holds so many devices: the first of each ORG makes it and invites the rest.
-    ORG :: 1024
-    org:kai.Org_Id
+    // A team holds so many devices: the first of each TEAM makes it and invites the rest.
+    TEAM :: 1024
+    team:kai.Team_Id
     for &l,i in watchers {
         oe:=remote.session_open(&l,server,kai.identity_make())
         je:=oe
-        if oe==.None && i%ORG==0 {
-            org=kai.random_id(kai.Org_Id)
-            je=remote.org_create(&l,org,fmt.tprintf("studio-%d",i/ORG),"ana","desk",{})
+        if oe==.None && i%TEAM==0 {
+            team=kai.random_id(kai.Team_Id)
+            je=remote.team_create(&l,team,fmt.tprintf("studio-%d",i/TEAM),"ana","desk",{})
         } else if oe==.None {
             secret:[32]u8
-            if secret,je=remote.invite_make(&watchers[i-i%ORG],org,.Reader,"guest",3600);je==.None {
-                _,je=remote.invite_redeem(&l,org,secret,"guest","laptop")
+            if secret,je=remote.invite_make(&watchers[i-i%TEAM],team,.Reader,"guest",3600);je==.None {
+                _,je=remote.invite_redeem(&l,team,secret,"guest","laptop")
             }
         }
-        we:=je==.None?remote.watch(&l,org):je
+        we:=je==.None?remote.watch(&l,team):je
         if !testing.expectf(t,we==.None,"watcher %d: opens %v, joins %v, watches %v (%s)",i,oe,je,we,l.why) {break}
         seated+=1
         free_all(context.temp_allocator)

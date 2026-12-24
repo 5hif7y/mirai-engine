@@ -241,7 +241,7 @@ record :: proc(w:^World,h:Breakable_Handle,r:^Recorded) {
     r.count=breakable_poses(w,h,r.poses[:])
 }
 
-// A wall of 64 pieces anchored by its base whose small groups come off as debris that lasts 20 steps.
+// A wall of 64 pieces anchored by its base whose small groups come off as debris that lasts 20 steps and what it is staggered.
 @(private="file")
 test_debris_wall :: proc(w:^World) -> (Breakable_Handle,Breakable_Error) {
     desc:=BREAKABLE_DESC_DEFAULT
@@ -287,7 +287,7 @@ debris_a_state_carries_expires_after_the_steps_it_had_left :: proc(t:^testing.T)
     }
     had:=left(&a,walls[0])
     testing.expect(t,had>0 && left(&b,walls[1])==had,"the state carries the debris")
-    for step in 0..<30 {
+    for step in 0..<20+DEBRIS_STAGGER_TICKS {
         test_steps(&a,1)
         test_steps(&b,1)
         if !testing.expectf(t,left(&a,walls[0])==left(&b,walls[1]),"step %v: %v pieces of debris here, %v there",step,left(&a,walls[0]),left(&b,walls[1])) {return}
@@ -326,7 +326,7 @@ a_broken_breakable_takes_back_each_recorded_state_in_place_and_without_allocatin
     test_steps(&w,5)
     record(&w,wall,&stages[2])
     versions[2]=breakable_state_version(&w,wall)
-    test_steps(&w,30)
+    test_steps(&w,20+DEBRIS_STAGGER_TICKS)
     record(&w,wall,&stages[3])
     versions[3]=breakable_state_version(&w,wall)
     testing.expect(t,versions[0]<versions[1] && versions[1]<versions[2] && versions[2]<versions[3],"every change counts, the expiring debris too")
@@ -488,14 +488,18 @@ poses_and_states_that_are_not_of_the_breakable_change_nothing :: proc(t:^testing
         testing.expect(t,!breakable_poses_apply(&w,wall,hostile[:n],true))
     }
     testing.expect_value(t,world_hash(&w),hash)
-    // A state cut short, of another breakable, or with flags no piece has, is refused before anything changes.
+    // A state cut short, of another breakable, with flags no piece has or a bond of no area, is refused before
+    // anything changes.
     state:[64<<10]u8
     size:=breakable_state_write(&w,wall,state[:],true)
     alien:[64<<10]u8
     alien_size:=breakable_state_write(&w,other,alien[:],true)
     bad:=state
     (^Break_State_Piece)(&bad[size_of(Break_State_Header)])^.flags+=transmute(Piece_Flags)u32(1<<12)
-    for refused in ([][]u8{state[:size-1],state[:3],alien[:alien_size],bad[:size]}) {testing.expect(t,!breakable_state_apply(&w,wall,refused))}
+    flat:=state
+    _,_,bonds:=state_records(flat[:size],(^Break_State_Header)(&flat)^)
+    bonds[0].area=0
+    for refused in ([][]u8{state[:size-1],state[:3],alien[:alien_size],bad[:size],flat[:size]}) {testing.expect(t,!breakable_state_apply(&w,wall,refused))}
     testing.expect_value(t,world_hash(&w),hash)
 }
 
@@ -687,7 +691,7 @@ compact_and_large_states_keep_cuts_lifetimes_and_strain :: proc(t:^testing.T) {
         a,_:=test_bonded_cubes(&src,{},centers[:],graph[:count])
         b,_:=test_bonded_cubes(&dst,{},centers[:],graph[:count])
         initial:=breakable_state_size(&src,a)
-        testing.expect_value(t,initial,count==180?4644:9844)
+        testing.expect_value(t,initial,count==180?5368:11608)
         _,weakened:=breakable_weaken(&src,a,{},300,1.234567)
         _,cut:=breakable_slice(&src,a,{0.1,0,0},{1,0.1,0})
         if !testing.expect(t,weakened && cut) {return}
@@ -709,7 +713,7 @@ compact_and_large_states_keep_cuts_lifetimes_and_strain :: proc(t:^testing.T) {
         poses:[66]Breakable_Pose
         total:=breakable_poses(&dst,b,poses[:])
         finite_life:=false
-        for pose in poses[:total] {finite_life||=pose.remaining==d.debris_ticks-3}
+        for pose in poses[:total] {finite_life||=pose.remaining==d.debris_ticks+pose.group%DEBRIS_STAGGER_TICKS-3}
         testing.expect(t,finite_life)
         data[3]=1
         testing.expect(t,!breakable_state_apply(&dst,b,data))

@@ -10,14 +10,21 @@ import "core:thread"
 import "core:time"
 
 @(private="file")
-Spin :: struct {id:int,ready,stop:bool,sum:f64}
+Spin :: struct {id:int,ready,stop:bool,sum:f64,turn:proc "contextless" (x:f64) -> f64}
 
-// Burns the CPU in a procedure the samples must find, until told to stop.
 @(private="file")
-sampler_test_spin :: proc "contextless" (spin:^Spin) {
+sampler_test_turn :: proc "contextless" (x:f64) -> f64 {return x>1e9?1:x}
+
+// Burns the CPU in a procedure the samples must find, until told to stop. It calls through a pointer
+// so that on Windows a release build gives it unwind data, which its name comes from without symbols:
+// Odin (dev-2026-12) writes none for a procedure LLVM finds unable to unwind. Nor is it inlined there.
+@(private="file")
+sampler_test_spin :: #force_no_inline proc "contextless" (spin:^Spin) {
     x:=1.0
+    turn:=intrinsics.volatile_load(&spin.turn)
     for !intrinsics.atomic_load(&spin.stop) {
         for _ in 0..<1000 {x=x*1.0000001+0.5}
+        x=turn(x)
     }
     spin.sum=x
 }
@@ -38,7 +45,7 @@ sampler_test_wait :: proc(s:^Sampler,wanted:int) {
 @(test)
 a_sampled_thread_runs_on_and_its_samples_name_where_it_spins :: proc(t:^testing.T) {
     when !SAMPLER_SUPPORTED {return}
-    spin:Spin
+    spin:=Spin{turn=sampler_test_turn}
     worker:=thread.create_and_start_with_data(&spin,proc(data:rawptr) {
         spin:=(^Spin)(data)
         intrinsics.atomic_store(&spin.id,sync.current_thread_id())

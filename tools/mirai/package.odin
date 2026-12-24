@@ -9,7 +9,7 @@ import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:project"
-import "mirai:kai"
+import "mirai:online"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
@@ -375,7 +375,7 @@ package_game_tools :: proc(root,out:string) -> (ok:bool) {
     }
     defer if !ok {os.remove_all(dest)}
     vendor:=join(out,".deps",PACKAGE_ODIN,"vendor")
-    for _,target in kai.RELEASE_TARGETS {
+    for _,target in online.RELEASE_TARGETS {
         archive:=join(dest,game_asset(target))
         kit,ready:=cross_prepare(root,target,archive)
         if !ready {return false}

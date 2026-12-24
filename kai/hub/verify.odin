@@ -7,25 +7,25 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:store"
 
-// What `mirai kai serve --verify` checks of a server's folder, with no server
+// What `kai serve --verify` checks of a server's folder, with no server
 // running on it: after a death, before a start, or between two steps of a
-// test. Every org is looked at, those the documents list and those a store
+// test. Every team is looked at, those the documents list and those a store
 // is kept of. Its document decodes. The refs and the uploads of each of its
-// repositories decode, listed or not: one the org took out keeps its
+// repositories decode, listed or not: one the team took out keeps its
 // documents until its store is gone, and no more is asked of it. Every
-// bookmark and device head of a repository it lists reaches only objects its
+// branch and device head of a repository it lists reaches only objects its
 // store holds whole, each read through by the store's reader and each chunk
 // of it checked against its address (a local read checks none). Every key of
-// an org's cache names an output it holds whole. And the scrub of each store,
+// a team's cache names an output it holds whole. And the scrub of each store,
 // of what every pack committed, sealed or not, finds nothing damaged and no
 // pack that does not read. It writes no chunk: a damaged one is said and left
 // as it is.
 
-@(private)
 Verify :: struct {
     sv:Server, // its root and its backing alone: nothing listens and no secret is read
     out:io.Writer,
@@ -33,7 +33,6 @@ Verify :: struct {
 }
 
 // The hex of an id, a key or a hash, in the temp allocator.
-@(private)
 id_text :: proc(x:$T) -> string {
     v:=x
     bytes:=mem.ptr_to_bytes(&v)
@@ -44,7 +43,7 @@ id_text :: proc(x:$T) -> string {
 @(private)
 Verify_Place :: struct {
     using place:Store_Place,
-    objects:bool, // its refs reach only what it holds; not asked of a repository its org took out, whose store goes before its documents
+    objects:bool, // its refs reach only what it holds; not asked of a repository its team took out, whose store goes before its documents
 }
 
 // What is wrong with an object, or with a chunk of it.
@@ -58,7 +57,7 @@ FAULTS :: [Fault]string{.None="",.Missing="is missing",.Unreadable="does not rea
 @(private)
 Checked :: struct {
     s:^store.Store,
-    org:kai.Org_Id,
+    team:kai.Team_Id,
     repo:kai.Repo_Id,
     objects:map[store.Hash]Fault,
     chunks:map[Checked_Key]Fault, // a node stands for all under it
@@ -76,7 +75,7 @@ Checked_Key :: struct {address:store.Hash,level:i8}
 // counts them. A ref is charged with what the refs before it did not reach:
 // its line names the first object of it that is missing or does not read, and
 // says how many more are not whole.
-server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{}) -> (problems:int) {
+server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{},x:=Extension{}) -> (problems:int) {
     v:=Verify{out=out}
     sv:=&v.sv
     sv.allocator,sv.root=context.allocator,root
@@ -86,7 +85,7 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{}) -> (problems:i
     mem.dynamic_arena_init(&scratch,sv.allocator,sv.allocator)
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
-    // A server writes its first document when its first org is made: until
+    // A server writes its first document when its first team is made: until
     // then its folder holds its key, and nothing to check.
     held:=false
     for part in ([2]string{"state",KEY_FILE}) {held||=os.exists(strings.concatenate({root,"/",part},context.temp_allocator))}
@@ -96,58 +95,42 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{}) -> (problems:i
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
-    accounts_ok:=accounts_open(&sv.accounts,root,true)
-    missing:=sv.accounts.db==nil
-    if !accounts_ok {problem(&v,"accounts.db missing or failed integrity check")}
-    accounts_close(&sv.accounts)
-    if !objects_open(sv,cfg) {
+    if !blobs_open(sv,cfg) {
         problem(&v,"invalid R2 configuration")
-    } else {
-        defer if sv.objects.close!=nil {sv.objects.close(sv.objects.data)}
-        if cfg!={} {
-            if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list R2 storage (%v)",e)}
-        }
-        verify_releases(&v)
+    } else if cfg!={} {
+        if _,e:=s3_usage(&sv.s3);e!=.None {problem(&v,"cannot list R2 storage (%v)",e)}
     }
-    verify_matches(&v)
+    if x.verify!=nil {x.verify(x.data,&v)}
     places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
-    add :: proc(places:^[dynamic]Verify_Place,org:kai.Org_Id,repo:kai.Repo_Id,objects:bool) {
+    add :: proc(places:^[dynamic]Verify_Place,team:kai.Team_Id,repo:kai.Repo_Id,objects:bool) {
         for p in places {
-            if p.org==org && p.repo==repo {return}
+            if p.team==team && p.repo==repo {return}
         }
-        append(places,Verify_Place{{org,repo},objects})
+        append(places,Verify_Place{{team,repo},objects})
     }
-    listed,e:=authority.orgs_list(sv.backing)
-    if e!=.None {problem(&v,"the orgs of the server do not list: %s",authority.error_text(e))}
+    listed,e:=authority.teams_list(sv.backing)
+    if e!=.None {problem(&v,"the teams of the server do not list: %s",authority.error_text(e))}
     stores,whole:=stores_kept(sv)
     if !whole {problem(&v,"the stores of the server do not list")}
-    orgs:=make([dynamic]kai.Org_Id,context.temp_allocator)
-    append(&orgs,..listed)
+    teams:=make([dynamic]kai.Team_Id,context.temp_allocator)
+    append(&teams,..listed)
     for s in stores {
-        if !slice.contains(orgs[:],s.org) {append(&orgs,s.org)}
+        if !slice.contains(teams[:],s.team) {append(&teams,s.team)}
     }
-    for org in orgs {
-        // An org whose document is gone or does not decode still has all that is kept of it checked.
-        o,oe:=authority.org_read(sv.backing,org)
-        if oe!=.None {problem(&v,"org %s: its document does not read: %s",id_text(org),authority.error_text(oe))}
-        if missing && accounts_ok {
-            for m in o.members {
-                if m.user=={} {continue}
-                problem(&v,"accounts.db missing for account-linked org %s",id_text(org))
-                accounts_ok=false
-                break
-            }
-        }
-        for r in o.repos {add(&places,org,r.id,true)}
-        kept,ke:=authority.repos_kept(sv.backing,org)
-        if ke!=.None {problem(&v,"org %s: the documents of its repositories do not list: %s",id_text(org),authority.error_text(ke))}
-        // What the org does not list it took out, unless nothing says what it lists.
-        for r in kept {add(&places,org,r,oe!=.None)}
+    for team in teams {
+        // A team whose document is gone or does not decode still has all that is kept of it checked.
+        o,oe:=authority.team_read(sv.backing,team)
+        if oe!=.None {problem(&v,"team %s: its document does not read: %s",id_text(team),authority.error_text(oe))}
+        for r in o.repos {add(&places,team,r.id,true)}
+        kept,ke:=authority.repos_kept(sv.backing,team)
+        if ke!=.None {problem(&v,"team %s: the documents of its repositories do not list: %s",id_text(team),authority.error_text(ke))}
+        // What the team does not list it took out, unless nothing says what it lists.
+        for r in kept {add(&places,team,r,oe!=.None)}
         for s in stores {
-            if s.org==org && s.repo!=kai.CACHE {add(&places,org,s.repo,oe!=.None)}
+            if s.team==team && s.repo!=kai.CACHE {add(&places,team,s.repo,oe!=.None)}
         }
-        add(&places,org,kai.CACHE,true)
+        add(&places,team,kai.CACHE,true)
     }
     for p in places {
         free_all(context.temp_allocator)
@@ -156,46 +139,46 @@ server_verify :: proc(root:string,out:io.Writer,cfg:=S3_Config{}) -> (problems:i
     return v.problems
 }
 
-@(private)
 problem :: proc(v:^Verify,format:string,args:..any) {
     v.problems+=1
     fmt.wprintfln(v.out,format,..args)
 }
 
-// Checks the documents of a repository of an org and its store against its
-// refs, or the store of the org's cache (kai.CACHE) against its keys.
+// Checks the documents of a repository of a team and its store against its
+// refs, or the store of the team's cache (kai.CACHE) against its keys.
 @(private)
 verify_store :: proc(v:^Verify,p:Verify_Place) {
     sv:=&v.sv
-    org,repo:=p.org,p.repo
-    what:=repo==kai.CACHE?fmt.tprintf("org %s cache",id_text(org)):fmt.tprintf("org %s repository %s",id_text(org),id_text(repo))
+    team,repo:=p.team,p.repo
+    what:=repo==kai.CACHE?fmt.tprintf("team %s cache",id_text(team)):fmt.tprintf("team %s repository %s",id_text(team),id_text(repo))
     refs:authority.Refs
     if repo!=kai.CACHE {
         e:authority.Error
-        if refs,e=authority.refs_kept(sv.backing,org,repo);e!=.None {problem(v,"%s: its refs do not read: %s",what,authority.error_text(e))}
-        if _,ue:=authority.uploads_kept(sv.backing,org,repo);ue!=.None {problem(v,"%s: its uploads do not read: %s",what,authority.error_text(ue))}
+        if refs,e=authority.refs_kept(sv.backing,team,repo);e!=.None {problem(v,"%s: its refs do not read: %s",what,authority.error_text(e))}
+        if _,ue:=authority.uploads_kept(sv.backing,team,repo);ue!=.None {problem(v,"%s: its uploads do not read: %s",what,authority.error_text(ue))}
+        if _,ae:=authority.artifacts_kept(sv.backing,team,repo);ae!=.None {problem(v,"%s: its artifacts do not read: %s",what,authority.error_text(ae))}
         if e!=.None || !p.objects {return}
     }
     // A store nothing was written to is not made, and then no ref names anything.
-    if !store_exists(sv,org,repo) {
-        if len(refs.bookmarks)+len(refs.heads)>0 {problem(v,"%s: its refs name objects and its store is gone",what)}
+    if !store_exists(sv,team,repo) {
+        if len(refs.branches)+len(refs.heads)>0 {problem(v,"%s: its refs name objects and its store is gone",what)}
         return
     }
-    s,se:=store.open(org_store_root(sv,org,repo),sv.allocator)
+    s,se:=store.open(team_store_root(sv,team,repo),sv.allocator)
     if se!=.None {
         problem(v,"%s: its store does not open: %s",what,store.error_text(se))
         return
     }
     defer store.close(&s)
-    c:=Checked{s=&s,org=org,repo=repo,buffer=kai.scratch_make()}
+    c:=Checked{s=&s,team=team,repo=repo,buffer=kai.scratch_make()}
     c.objects,c.chunks=make(map[store.Hash]Fault,context.temp_allocator),make(map[Checked_Key]Fault,context.temp_allocator)
     span:=kai.span_make()
     oe:authority.Error
     if span.obliterated,oe=authority.refs_obliterated(&refs);oe!=.None {problem(v,"%s: %s",what,authority.error_text(oe))}
-    for b in refs.bookmarks {verify_ref(v,&c,&span,what,b.name,b.target)}
+    for b in refs.branches {verify_ref(v,&c,&span,what,b.name,b.target)}
     for h in refs.heads {verify_ref(v,&c,&span,what,fmt.tprintf("head %s",id_text(h.key)),h.target)}
     if repo==kai.CACHE {
-        keys,le:=store.ref_list(&s,CACHE_NAMESPACE,context.temp_allocator)
+        keys,le:=store.cache_refs(&s,{CACHE_NAMESPACE,SHADER_NAMESPACE})
         if le!=.None {problem(v,"%s: its keys do not list: %s",what,store.error_text(le))}
         for key in keys {
             if fault:=object_fault(&c,key.hash);fault!=.None {
@@ -214,12 +197,12 @@ verify_store :: proc(v:^Verify,p:Verify_Place) {
 // first object of it that is not whole in the store and how many more.
 @(private)
 verify_ref :: proc(v:^Verify,c:^Checked,span:^kai.Span,what,ref:string,target:kai.Revision) {
-    from:=[4]int{len(span.missing),len(span.changes),len(span.folders),len(span.files)}
+    from:=[4]int{len(span.missing),len(span.commits),len(span.folders),len(span.files)}
     kai.span_history(c.s,span,{target})
     first:store.Hash
     worst:Fault
     more:=0
-    for list,i in ([4][]store.Hash{span.missing[from[0]:],span.changes[from[1]:],span.folders[from[2]:],span.files[from[3]:]}) {
+    for list,i in ([4][]store.Hash{span.missing[from[0]:],span.commits[from[1]:],span.folders[from[2]:],span.files[from[3]:]}) {
         for address in list {
             fault:=object_fault(c,address)
             // It is an object, and not the record that what names it reads.
@@ -283,9 +266,10 @@ chunk_fault :: proc(c:^Checked,address:store.Hash,level:int) -> (fault:Fault) {
 Pause_Point :: enum u8 {
     Sweep_Roots, // a sweep read the refs of a repository and has not swept its store
     Put_End,     // a Put_End came and what its Puts wrote is not committed
-    Ref_Write,   // a head or a bookmark was checked whole and is not written
+    Ref_Write,   // a head or a branch was checked whole and is not written
     Cache_Write, // an output of a cache was checked whole and its key is not set
     Event_Send,  // a watcher's thread took events of its outbox and has sent none of them
+    Read_Serve,  // a reader of a connection took a Get and has sent nothing of its answer
 }
 
 // What a test gives the server it starts (Server_Options.pauses) to stop it
@@ -296,6 +280,34 @@ Pauses :: struct {
     changed:sync.Cond,
     armed:bit_set[Pause_Point],
     waiting:[Pause_Point]int,   // threads that wait at each point
+}
+
+// Whoever of the server reaches point from now on waits there.
+pause_arm :: proc(p:^Pauses,point:Pause_Point) {
+    sync.mutex_lock(&p.lock)
+    p.armed+={point}
+    sync.mutex_unlock(&p.lock)
+}
+
+// Waits until a thread of the server waits at point; false after five seconds.
+pause_reached :: proc(p:^Pauses,point:Pause_Point) -> bool {
+    sync.mutex_lock(&p.lock)
+    defer sync.mutex_unlock(&p.lock)
+    started:=time.tick_now()
+    for p.waiting[point]==0 {
+        left:=5*time.Second-time.tick_since(started)
+        if left<=0 {return false}
+        sync.cond_wait_with_timeout(&p.changed,&p.lock,left)
+    }
+    return true
+}
+
+// Lets go on whoever waits at point, and whoever reaches it later.
+pause_release :: proc(p:^Pauses,point:Pause_Point) {
+    sync.mutex_lock(&p.lock)
+    p.armed-={point}
+    sync.cond_broadcast(&p.changed)
+    sync.mutex_unlock(&p.lock)
 }
 
 // Nothing in a server no test built.
@@ -330,51 +342,3 @@ pause_stop :: proc(sv:^Server) {
     }
 }
 
-@(private)
-verify_releases :: proc(v:^Verify) {
-    sv:=&v.sv
-    b:=sv.backing
-    names,e:=b.list(b.data,authority.RELEASE_PREFIX,context.temp_allocator)
-    if e!=.None {problem(v,"release documents do not list");return}
-    for name in names {
-        game:kai.Game_Id
-        if !strings.has_prefix(name,authority.RELEASE_PREFIX) ||
-           !kai.hex_parse(name[len(authority.RELEASE_PREFIX):],game[:]) ||
-           name[len(authority.RELEASE_PREFIX):]!=id_text(game) {
-            problem(v,"invalid release document name %s",name)
-            continue
-        }
-        d,de:=authority.release_read(b,game)
-        if de!=.None {problem(v,"%s: %s",name,authority.error_text(de));continue}
-        for &entry in d.releases {
-            owners,oe:=authority.release_objects(b,&entry)
-            if oe!=.None {problem(v,"%s: invalid release object keys",name);continue}
-            for &a,i in entry.artifacts[:entry.artifact_count] {
-                key:=Object_Key{owners[i],a.digest}
-                if object_verify(&sv.objects,key,i64(a.size))!=.None {
-                    problem(v,"%s release %s: artifact %s missing or corrupt",
-                            name,id_text(entry.release_id),id_text(a.digest))
-                }
-            }
-        }
-    }
-}
-
-@(private)
-verify_matches :: proc(v:^Verify) {
-    b:=v.sv.backing
-    names,e:=b.list(b.data,authority.MATCH_PREFIX,context.temp_allocator)
-    if e!=.None {problem(v,"match documents do not list");return}
-    for name in names {
-        id:kai.Match_Id
-        if !strings.has_prefix(name,authority.MATCH_PREFIX) ||
-           !kai.hex_parse(name[len(authority.MATCH_PREFIX):],id[:]) ||
-           name[len(authority.MATCH_PREFIX):]!=id_text(id) {
-            problem(v,"invalid match document name")
-            continue
-        }
-        if _,_,err:=authority.match_read(b,id);err!=.None {
-            problem(v,"%s: %s",name,authority.error_text(err))
-        }
-    }
-}

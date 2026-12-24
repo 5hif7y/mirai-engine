@@ -48,15 +48,19 @@ machine_store_open :: proc(root:string) -> (s:store.Store) {
 }
 
 // Sweeps s once SWEEP_EVERY passed since a build last did, with what Kai
-// holds live (cook/kai.sweep), and closes it. MIRAI_CACHE_SWEEP=0 leaves the
-// sweep to `mirai kai workspace prune`.
+// holds live (cook/kai.sweep), and closes it. Before that, only what is due goes
+// (cook/kai.cache_upkeep), as when the disk is low. MIRAI_CACHE_SWEEP=0 leaves
+// both to `mirai kai clean`.
 @(private)
 machine_store_close :: proc(s:^store.Store,engine_root:string) {
     if s.state==nil {return}
     defer store.close(s)
     if os.get_env("MIRAI_CACHE_SWEEP",context.temp_allocator)=="0" {return}
     marker:=project.path(store.machine_root(s),SWEPT_FILE,allocator=context.temp_allocator)
-    if info,error:=os.stat(marker,context.temp_allocator);error==nil && time.diff(info.modification_time,time.now())<SWEEP_EVERY {return}
+    if info,error:=os.stat(marker,context.temp_allocator);error==nil && time.diff(info.modification_time,time.now())<SWEEP_EVERY {
+        _,_=ka.cache_upkeep(s,engine_root)
+        return
+    }
     if result,error:=ka.sweep(s,engine_root);error==.None && !result.busy {_=os.write_entire_file(marker,[]u8{})}
 }
 

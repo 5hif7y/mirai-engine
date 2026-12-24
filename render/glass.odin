@@ -119,13 +119,12 @@ glass_medium :: proc(p: ^Pass, entry: ^Translucent, box: mm.Aabb, camera: Vec3,
 		surface = min(origin_point({given.eye.x, given.top, given.eye.z}, r.origin).y, hi.y)
 		matched = true
 		cuts.count, dry = 0, false
-		for rows in given.cuts.boxes[:given.cuts.count] {
-			local := origin_from_world(rows, r.origin)
-			inside := true
-			for row in local {inside &&= abs(linalg.dot(row.xyz, camera) + row.w) <= 0.5}
-			dry ||= inside
-			cuts.boxes[cuts.count] = local
+		for rows, i in given.cuts.boxes[:given.cuts.count] {
+			cuts.boxes[i] = origin_from_world(rows, r.origin)
+			cuts.rooms[i] = given.cuts.rooms[i]
+			cuts.rooms[i].y = origin_point({0, cuts.rooms[i].y, 0}, r.origin).y
 			cuts.count += 1
+			dry ||= solid_cut_holds(&cuts, i, camera)
 		}
 	}
 	cut_view := visible && cuts.count > 0

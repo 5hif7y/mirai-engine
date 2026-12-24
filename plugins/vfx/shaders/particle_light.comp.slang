@@ -3,6 +3,7 @@
 // All programs share the lighting of the last step's surviving particles.
 // Late births enter the draw list after this dispatch.
 #define MIRAI_LAMBERT_LIGHTING
+#define MIRAI_NO_SUN_LIGHT
 #define PARTICLES_WRITABLE
 // The maps of the sun of the view (particles_simulate binds them over the depth for this pass).
 #define SUN_SHADOW_SLOT SLOT_PASS7

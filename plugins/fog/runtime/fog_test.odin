@@ -2,34 +2,51 @@ package fog
 
 import "core:math/linalg"
 import "core:testing"
+import "mirai:core"
+import scene "mirai:engine/scene"
 import render "mirai:engine/render"
 import volume "mirai:engine/volume"
+import "mirai:host"
 import mm "mirai:std/math"
+
+@(private)
+@(test_world)
+Fog_World :: struct {
+    using world:Test_World,
+    fogs:core.Table(Fog_Volume),
+    places:core.Table(volume.Volume),
+    worlds:core.Table(core.World_Transform),
+    hidden:core.Table(render.Hidden),
+    parents:core.Table(core.Parent),
+    sections:core.Table(scene.Scene_Reference),
+    splines:core.Table(volume.Spline),
+}
 
 @(test)
 only_continuous_fog_around_the_eye_occludes :: proc(t:^testing.T) {
     state:=Fog_Gpu{}
+    defer fog_gpu_free(&state)
     pose:=mm.Transform{position={80,-5,0},rotation=1,scale=1}
     place:=volume.box({100,100,100})
     fog:=Fog_Volume{density=1,zone={blend=4}}
     volume_gpu(&state,fog,place,pose,nil)
     v:=fog_visibility(pose.position,&state)
     testing.expect_value(t,v,render.Media_Visibility{loss=1,reach=98,opaque=32})
-    state.volumes[0].start.x=3
+    state.volumes[0].gpu.start.x=3
     testing.expect_value(t,fog_visibility(pose.position,&state),render.Media_Visibility{loss=0.25,reach=98})
-    state.volumes[0].start.x=0
+    state.volumes[0].gpu.start.x=0
     testing.expect_value(t,fog_visibility({155,-5,0},&state).opaque,f32(0))
-    state.volumes[0].params.x=1
+    state.volumes[0].gpu.params.x=1
     mist:=fog_visibility(pose.position,&state)
     testing.expect_value(t,mist.opaque,f32(0))
     testing.expect_value(t,mist.loss,v.loss)
-    state.volumes[0].params.x=0
+    state.volumes[0].gpu.params.x=0
     volume_gpu(&state,{},volume.box({5,5,5}),{position={100,-5,0},rotation=1,scale=1},nil)
     gap:=fog_visibility(pose.position,&state)
     testing.expect_value(t,gap.reach,f32(15))
     testing.expect_value(t,gap.opaque,f32(0))
     testing.expect_value(t,fog_visibility({100,-5,0},&state),render.Media_Visibility{})
-    state.count=1
+    resize(&state.volumes,1)
     testing.expect(t,medium_gpu(&state,{box={position=pose.position,rotation=1,scale=100},
         density=8,glass=true,shade={0.9,0.5,0.25}}))
     testing.expect_value(t,fog_visibility(pose.position,&state),
@@ -99,15 +116,17 @@ fog_fields_keep_their_grid_and_only_replace_the_march_where_applied :: proc(t:^t
 @(test)
 fog_volumes_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     state:Fog_Gpu
+    defer fog_gpu_free(&state)
     pose:=mm.Transform{position={-18000.5,250,9000},rotation=1,scale=1}
-    state.volumes[0]={volume=volume.gpu_volume(volume.box({10,5,10}),pose,{}),medium={0.1,0.1,0.1,0.1},params={0,0.5,0.2,245}}
-    state.count=1
+    append(&state.volumes,Placed{gpu={volume=volume.gpu_volume(volume.box({10,5,10}),pose,{}),medium={0.1,0.1,0.1,0.1},params={0,0.5,0.2,245},start={0,1,1,0}}})
     origin:=[3]f32{-17408,0,9216}
-    got:=volumes_relative(&state,origin)[0]
+    params:Gpu_Params
+    got:=volumes_relative(&state,{0},origin,&params)[0]
     testing.expect_value(t,got.params,[4]f32{0,0.5,0.2,245})
-    testing.expect_value(t,got.medium,state.volumes[0].medium)
-    testing.expect_value(t,got.volume,volume.gpu_volume_relative(state.volumes[0].volume,origin))
-    far:=volumes_relative(&state,{0,1024,0})[0]
+    testing.expect_value(t,got.medium,state.volumes[0].gpu.medium)
+    testing.expect_value(t,got.volume,volume.gpu_volume_relative(state.volumes[0].gpu.volume,origin))
+    testing.expect(t,params.grid.w==1 && params.dims==0 && params.dry=={} && params.glass=={})
+    far:=volumes_relative(&state,{0},{0,1024,0},&params)[0]
     testing.expect_value(t,far.params.w,f32(245-1024))
 }
 
@@ -119,29 +138,46 @@ the_base_of_a_fog_is_the_bottom_of_its_volume :: proc(t:^testing.T) {
     cases:=[]struct{place:volume.Volume,expected:f32}{
         {volume.box({10,5,10}),10},
         {volume.sphere(3),14},
+        {volume.capsule(3,4),9},
+        {volume.cylinder(3,4),12},
         {volume.plane(),20},
     }
     for c in cases {
         state:Fog_Gpu
+        defer fog_gpu_free(&state)
         volume_gpu(&state,FOG_VOLUME_DEFAULT,c.place,pose,nil)
-        testing.expectf(t,state.volumes[0].params.w==c.expected,"%v: %v, not %v",c.place.shape,state.volumes[0].params.w,c.expected)
+        base:=state.volumes[0].gpu.params.w
+        testing.expectf(t,base==c.expected,"%v: %v, not %v",c.place.shape,base,c.expected)
     }
 }
 
 // Where a fog begins from the eye goes to the shaders in metres, none below
-// the eye: by default it begins at the eye.
+// the eye, and with it what the sun and the light around are times in it: by
+// default it begins at the eye and leaves both as they are. A view whose
+// volumes all leave them asks nothing more of its far slices.
 @(test)
-a_fog_gives_the_shaders_where_it_begins_from_the_eye :: proc(t:^testing.T) {
+a_fog_gives_the_shaders_where_it_begins_and_how_it_dims_the_light :: proc(t:^testing.T) {
     pose:=mm.Transform{rotation=1,scale=1}
-    cases:=[]struct{start,expected:f32}{{0,0},{15.7,15.7},{-3,0}}
+    cases:=[]struct{start,sun,around:f32,expected:[4]f32,dims:u32}{
+        {0,1,1,{0,1,1,0},0},
+        {15.7,1,1,{15.7,1,1,0},0},
+        {-3,1,1,{0,1,1,0},0},
+        {0,0,0,{0,0,0,0},1},
+        {0,1,0.25,{0,1,0.25,0},1},
+        {2,-1,9,{2,0,4,0},1},
+    }
     for c in cases {
         state:Fog_Gpu
+        defer fog_gpu_free(&state)
         fog:=FOG_VOLUME_DEFAULT
-        fog.start_distance=c.start
+        fog.start_distance,fog.sun_scale,fog.ambient_scale=c.start,c.sun,c.around
         volume_gpu(&state,fog,volume.box({10,5,10}),pose,nil)
-        testing.expectf(t,state.volumes[0].start==[4]f32{c.expected,1,0,0},"a start of %v: %v",c.start,state.volumes[0].start)
+        params:Gpu_Params
+        got:=volumes_relative(&state,{0},{},&params)[0].start
+        testing.expectf(t,got==c.expected && params.dims==c.dims,"%v: %v, dims %d",c,got,params.dims)
     }
-    testing.expect_value(t,FOG_VOLUME_DEFAULT.start_distance,f32(0))
+    default:=FOG_VOLUME_DEFAULT
+    testing.expect(t,default.start_distance==0 && default.sun_scale==1 && default.ambient_scale==1)
 }
 
 // A medium another plugin adds is a box whose sides are the scale of its
@@ -150,12 +186,13 @@ a_fog_gives_the_shaders_where_it_begins_from_the_eye :: proc(t:^testing.T) {
 @(test)
 fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     state:Fog_Gpu
+    defer fog_gpu_free(&state)
     box:=mm.Transform{position={3,-2,1},rotation=1,scale={4,2,6}}
     testing.expect(t,medium_gpu(&state,{box=box,density=0.5,color={1,1,1},carved=true,sun_only=true,glass=true,shade={0.25,0.25,0.25}}))
     testing.expect(t,medium_gpu(&state,{box=box,priority=1,dry=true}))
     testing.expect(t,!medium_gpu(&state,{box={rotation=1,scale={1,0,1}},density=1}))
-    testing.expect_value(t,state.count,2)
-    water,dry:=state.volumes[0],state.volumes[1]
+    testing.expect_value(t,len(state.volumes),2)
+    water,dry:=state.volumes[0].gpu,state.volumes[1].gpu
     testing.expect_value(t,water.volume.shape.xyz,[3]f32{2,1,3})
     testing.expect_value(t,water.volume.kind,[4]u32{1,1,0,0})
     testing.expect_value(t,water.params.w,f32(-3))
@@ -165,9 +202,125 @@ fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     testing.expect_value(t,dry.carve,[4]f32{1,f32(CARVE_DRY),0,0})
     // Without glass a shade takes nothing.
     testing.expect(t,medium_gpu(&state,{box=box,density=0.2,shade={0.3,0.3,0.3}}))
-    testing.expect_value(t,state.volumes[2].shade,[4]f32{})
-    testing.expect_value(t,state.volumes[2].carve.z,f32(0))
-    testing.expect_value(t,state.dry,u32(0b010))
+    testing.expect_value(t,state.volumes[2].gpu.shade,[4]f32{})
+    testing.expect_value(t,state.volumes[2].gpu.carve.z,f32(0))
+    params:Gpu_Params
+    volumes_relative(&state,{0,1,2},{},&params)
+    testing.expect(t,params.dry==Volume_Set{0b010,0} && params.glass==Volume_Set{0b001,0} && params.dims==0)
+}
+
+// A round room of another plugin fills what its shape does of its box, in
+// metres, and its air starts where the water that came back into it ends.
+@(test)
+a_round_medium_fills_its_box_by_its_shape :: proc(t:^testing.T) {
+    hull:=mm.Transform{position={0,-20,0},rotation=mm.quat_axis_angle({0,0,1},mm.PI/2),scale={6,30,6}}
+    Case :: struct {name:string,medium:Medium,kind:volume.Volume_Shape,shape:[3]f32,base:f32}
+    for c in ([]Case{
+        {"a sphere",{box={position={0,-20,0},rotation=1,scale=8},shape=.Capsule,dry=true},.Capsule,{4,4,4},-24},
+        {"a hull on its side",{box=hull,shape=.Capsule,dry=true},.Capsule,{3,15,3},-23},
+        {"a silo",{box={position={0,-20,0},rotation=1,scale={6,30,6}},shape=.Cylinder,dry=true},.Cylinder,{3,15,3},-35},
+        {"a hull half flooded",{box=hull,shape=.Capsule,dry=true,air_floor=-20},.Capsule,{3,15,3},-20},
+        {"a box",{box={position={0,-20,0},rotation=1,scale={6,30,6}},dry=true},.Box,{3,15,3},-35},
+    }) {
+        state:Fog_Gpu
+        defer fog_gpu_free(&state)
+        if !testing.expect(t,medium_gpu(&state,c.medium),c.name) {continue}
+        v:=state.volumes[0].gpu
+        testing.expectf(t,v.volume.kind.x==u32(c.kind) && linalg.length(v.volume.shape.xyz-c.shape)<1e-4,"%s: kind %d of %v",c.name,v.volume.kind.x,v.volume.shape)
+        testing.expectf(t,abs(v.params.w-c.base)<1e-4,"%s: its air from %v, not %v",c.name,v.params.w,c.base)
+    }
+    state:Fog_Gpu
+    testing.expect(t,!medium_gpu(&state,{box=hull,shape=.Plane}) && len(state.volumes)==0,"a plane fills no box")
+}
+
+// A view takes the volumes its frustum meets, the media of the plugins
+// first, then the highest priorities and of equal ones the nearest, in the
+// order they apply; past the 64 it has room for, the rest are left out.
+@(test)
+a_view_takes_the_volumes_it_sees_by_priority_and_distance :: proc(t:^testing.T) {
+    looking :: proc(yaw:f32) -> mm.Frustum {
+        forward:=mm.quat_rotate(mm.quat_axis_angle({0,1,0},yaw),[3]f32{0,0,-1})
+        frustum:=mm.frustum_from_matrix(mm.perspective(mm.PI/2,1,0.1,1000)*linalg.matrix4_look_at_f32({},forward,{0,1,0}))
+        frustum.planes[.Far]={}
+        return frustum
+    }
+    // Biomes along -z, 10 m apart, i of them i steps away; behind the eye as many more.
+    BIOMES :: 80
+    state:Fog_Gpu
+    defer fog_gpu_free(&state)
+    put :: proc(state:^Fog_Gpu,z:f32,priority:i32=0) {
+        fog:=FOG_VOLUME_DEFAULT
+        fog.zone.priority=priority
+        volume_gpu(state,fog,volume.sphere(4),{position={0,0,z},rotation=1,scale=1},nil)
+    }
+    for i in 0..<BIOMES {put(&state,-10*f32(i+1))}
+    for i in 0..<BIOMES {put(&state,10*f32(i+1))}
+    slots:[CAPACITY]i32
+    ahead,behind:=looking(0),looking(mm.PI)
+    n:=fog_take(state.volumes[:],0,&ahead,{},{},&slots)
+    testing.expect_value(t,n,CAPACITY)
+    for at,i in slots[:n] {testing.expectf(t,at==i32(i),"slot %d holds %d: the nearest ahead, in their order",i,at)}
+    n=fog_take(state.volumes[:],0,&behind,{},{},&slots)
+    for at,i in slots[:n] {testing.expectf(t,at==i32(BIOMES+i),"slot %d holds %d: the nearest behind",i,at)}
+    // The same from an origin: the places a view gives are relative to it.
+    n=fog_take(state.volumes[:],0,&ahead,{},{0,0,-700},&slots)
+    testing.expect(t,n==BIOMES-69 && slots[0]==69,"from 700 m ahead, the one around the eye and the last ten")
+    // A cave far away of a higher priority, and a medium of a plugin farther still, keep their room.
+    put(&state,-5000,3)
+    testing.expect(t,medium_gpu(&state,{box={position={0,0,-6000},rotation=1,scale=2},density=1}))
+    n=fog_take(state.volumes[:],1,&ahead,{},{},&slots)
+    testing.expect(t,n==CAPACITY && slots[n-1]==2*BIOMES+1 && slots[n-2]==2*BIOMES && slots[n-3]==CAPACITY-3,"the farthest of the lowest priority go")
+    // What a view through a nested one sees is anywhere: nothing is culled.
+    n=fog_take(state.volumes[:],1,nil,{0,0,400},{},&slots)
+    testing.expect(t,n==CAPACITY && slots[0]>=BIOMES,"without a frustum, the nearest on any side")
+    // A plane has no end, and the eye in a volume is at no distance of it.
+    volume_gpu(&state,FOG_VOLUME_DEFAULT,volume.plane(),{position={0,-3,0},rotation=1,scale=1},nil)
+    n=fog_take(state.volumes[2*BIOMES+2:],0,&ahead,{},{},&slots)
+    testing.expect_value(t,n,1)
+}
+
+// A cave dims the light in the order of its zone, and more than 16 of them
+// keep each their own.
+@(test)
+the_frame_gathers_every_volume_in_the_order_they_apply :: proc(t:^testing.T) {
+    f:Fog_World
+    if !test_world_init(t,&f) {return}
+    defer test_world_destroy(&f)
+    state:Fog_Gpu
+    defer fog_gpu_free(&state)
+    media:Fog_Media
+    defer delete(media.queue.items)
+    problems:core.Problems
+    app:host.App
+    entity :: proc(f:^Fog_World,fog:Fog_Volume,place:volume.Volume,at:[3]f32) -> core.Entity {
+        e:=core.create(&f.entities)
+        core.add(&f.fogs,e,fog)
+        core.add(&f.places,e,place)
+        core.add(&f.worlds,e,core.World_Transform{transform={position=at,rotation=1,scale=1}})
+        return e
+    }
+    biome,cave,clearing:=FOG_VOLUME_DEFAULT,FOG_VOLUME_DEFAULT,FOG_VOLUME_DEFAULT
+    cave.sun_scale,cave.ambient_scale,cave.zone.priority=0,0,5
+    clearing.density,clearing.zone.mode=0,.Add
+    entity(&f,cave,volume.capsule(4,10),{0,-40,0})
+    for i in 0..<30 {entity(&f,biome,volume.box({5,5,5}),{20*f32(i),0,0})}
+    entity(&f,biome,volume.box({500,50,500}),{})
+    entity(&f,clearing,volume.sphere(5),{})   // nothing to add
+    clearing.sun_scale=0.5
+    entity(&f,clearing,volume.sphere(5),{})   // but the light it dims
+    world:=entity(&f,biome,volume.world(),{})
+    test_world_settle(&f)
+    for pass in 0..<2 {
+        _=pass
+        fog_gather(&state,core.read(&f.fogs),{core.read(&f.places),core.read(&f.worlds),core.read(&f.parents),core.read(&f.sections),core.read(&f.splines)},core.read(&f.hidden),{},&problems,{},{})
+        if !testing.expect_value(t,len(state.volumes),33) {return}
+        testing.expect_value(t,state.volumes[0].gpu.volume.shape.xyz,[3]f32{500,50,500}) // the biggest under all of its priority
+        testing.expect_value(t,state.volumes[31].gpu.start.yz,[2]f32{0.5,1})              // the smallest over them
+        last:=state.volumes[32].gpu
+        testing.expect(t,last.volume.kind.x==u32(volume.Volume_Shape.Capsule) && last.start.yz=={0,0},"the cave over every biome")
+        for i in 1..<31 {testing.expectf(t,state.volumes[i].bounds.min.x==20*f32(i-1)-5,"equal ones by their entity: %d at %v",i,state.volumes[i].bounds.min.x)}
+    }
+    testing.expect(t,core.problem_find(&problems,world,"fog.volume")!=nil)
 }
 
 // A layer of the wisps is where the world and the time put it, whatever the

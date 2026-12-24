@@ -7,6 +7,13 @@
 // around what frame.indirect gives.
 #ifndef MIRAI_MEDIA_SLANG
 #define MIRAI_MEDIA_SLANG
+// Every point these passes light is of a medium, and none takes the sun from
+// direct_lighting: they hold no code of surfaces nor of it.
+#ifdef MIRAI_LIGHTING_SLANG
+#error media.slang goes before lighting.slang
+#endif
+#define MIRAI_MEDIUM_LIGHTING
+#define MIRAI_NO_SUN_LIGHT
 #include "lighting.slang"
 #include "probe_light.slang"
 #ifdef SUN_SHADOW_SLOT

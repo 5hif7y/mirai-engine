@@ -92,10 +92,13 @@ Volume_Call :: struct {
 }
 
 // A key of what node i of a Volume reads past its samples: the ground it
-// joins, in the band of its sides.
+// joins, in the band of its sides, or the Volumes beside it, by their edits.
 @(private)
-volume_ground_key :: proc "contextless" (s:^Source,source:^Resident_Source,q:^Quad,i:int) -> u64 {
-    if source.join.ground=={} {return 0}
+volume_ground_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,s:^Source,source:^Resident_Source,q:^Quad,i:int) -> u64 {
+    if source.join.ground=={} {
+        low,high:=quad_region3(s,q,i)
+        return edge_key(resident,data,owner,s,low,high,true)
+    }
     return i>=q.first[1] || join_band_chunk(s,i,0)?source.join.hash:0
 }
 
@@ -127,7 +130,7 @@ volume_within :: proc "contextless" (place:^Ground_Place,s:^Source,q:^Quad,groun
 // what the simulation wants. Around each simulation source and each body
 // only the chunks it reaches are looked at.
 @(private)
-volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,pass:u32) {
+volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,o:u32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,pass:u32) {
     s,q:=&entry.source,&owner.quad
     place:=ground_place(s,worlds,owner.entity,sources,settings)
     if !place.ok {return}
@@ -199,7 +202,7 @@ volume_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,entr
         i:=int(pop(stack))
         ground:=&grounds[i]
         marks:=ground_marks(ground,pass)
-        ground.wanted=volume_ground_key(s,source,q,i)
+        ground.wanted=volume_ground_key(resident,data,owner,s,source,q,i)
         // A node with chunks the simulation keeps under it.
         open:=i>=chunks && (!place.stream || .Open in marks^)
         within:=volume_within(&place,s,q,ground,i,pass)
@@ -367,7 +370,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     pass:=v.resident.pass
     ground:=&at.source.grounds[i]
     ground_marks(ground,pass)^+={.Reads}
-    ground.wanted=volume_ground_key(s,at.source,q,i)
+    ground.wanted=volume_ground_key(v.resident,data,at.owner,s,at.source,q,i)
     edits:=data_edits(at.entry,i)
     if volume_fresh(ground,at.entry,i) {return .Ready}
     if ground.failed==pass {return .Blocked}
@@ -386,7 +389,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
         if low,high,valid=chunk_pages_region(s,i);!valid {return .Blocked}
     } else {low,high=node_pages_region(s,q,i)}
     // No block of its own there: no surface, and nothing to build.
-    if ground.wanted==0 && !volume_region_surface(s,low,high) {
+    if ground.wanted==0 && volume_region_sign(s,low,high,at.source.join.ground=={})!=0 {
         volume_set_empty(v.resident,ground,edits)
         return .Ready
     }
@@ -400,17 +403,26 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
         for other in data.work {if other.kind==.Solid {held+=1}}
         if slot==nil || held>=VOLUME_AHEAD_JOBS || v.playing && data.jobs==nil {return .Waits}
         if v.playing {
-            // The band of a joined Volume reads another source too: in its turn.
+            // The band of a joined Volume and a side another goes on from read another source too: in its turn.
             if ground.wanted!=0 || source_region_cost(s,low,high)>int(data.settings.samples) || !work_solid(data,slot,at.entry,at.source.owner,i,0,false,scale,v.phase,nil,private=true,region={low,high}) {return .Waits}
             slot.asked=pass
             return .Working
         }
     }
-    regions:[2]Ground_Region
+    regions:[1+SIDES]Ground_Region
     regions[0]={at.entry,low,high}
     count:=1
+    edges:[SIDES]Edge_Read
+    if ground.wanted!=0 {edges=owner_edges(v.resident,data,at.owner)}
+    for &edge,k in edges {
+        from,to:=edge_region(s,&edge,k,low,high) or_continue
+        regions[count]={data_find(data,edge.id),from,to}
+        count+=1
+        // They go once what is built from them is.
+        side_leave(v.resident,at.owner.sides[k])
+    }
     // A chunk in the band of a joined Volume reads the samples of the ground under it.
-    if ground.wanted!=0 && i<q.first[1] {
+    if at.source.join.ground!={} && ground.wanted!=0 && i<q.first[1] {
         if joined:=data_find(data,at.source.join.ground);joined!=nil && source_paged(&joined.source) {
             g:=&joined.source
             offset:=at.source.join.offset
@@ -425,7 +437,7 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     if slot==nil {slot=ground_slot(data)}
     // Those that build ahead leave some: this call takes what it asked for and goes on (VOLUME_AHEAD_JOBS).
     if slot==nil {return .Waits}
-    work_solid(data,slot,at.entry,at.source.owner,i,ground.wanted,wait,scale,v.phase,&at.source.join)
+    work_solid(data,slot,at.entry,at.source.owner,i,ground.wanted,wait,scale,v.phase,&at.source.join,edges=edges)
     slot.asked=pass
     if wait {slot.due=pass}
     return .Working

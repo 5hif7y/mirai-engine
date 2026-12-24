@@ -66,6 +66,9 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
   a stage whose halves do not widen fails the generation by name.
 - **Local memory:** Dynamic-indexed local arrays inflate driver `outside_bytes` across all threads;
   share non-nested scratch via `static` arrays or read from buffers.
+- **Light a stage never takes:** `MIRAI_NO_SUN_LIGHT` drops the sun of `direct_lighting`,
+  `MIRAI_LAMBERT_LIGHTING` the surface lobes; `media.slang` sets the first and
+  `MIRAI_MEDIUM_LIGHTING` (phase function alone), so include it before `lighting.slang`.
 - **Constants vs variants:**
   - `//! constant <name> <DEFINE>` (`native.slang`): specialization boolean (`pipeline_of`, zero
     extra shader compiles; bound resources need stand-ins when off). Mandatory sets build at

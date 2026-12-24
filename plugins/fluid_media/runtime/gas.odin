@@ -3,6 +3,7 @@ package fluid_media
 import "core:math"
 import "mirai:core"
 import volume "mirai:engine/volume"
+import mm "mirai:std/math"
 
 // A heavy gas that lies in a pit, as a column of layers that carry what they are made of and their own
 // temperature, and the candles that burn in it. The full form of the gas of the gallery's pits: a layer
@@ -113,9 +114,9 @@ plume_flux :: proc "contextless" (heat,pressure:f32) -> f32 {
 plume_deficit :: proc "contextless" (flux,x,r:f32) -> f32 {
     if !(x>0) || !(flux>0) {return 0}
     b:=6.0/5.0*PLUME_ALPHA*x
-    U:=math.pow(3*flux/(2*(6.0/5.0*PLUME_ALPHA)*(6.0/5.0*PLUME_ALPHA)),1.0/3)
-    axis:=min(2.0/3.0*U*U*math.pow(x,-5.0/3)/STANDARD_GRAVITY,PLUME_DEFICIT_MOST)
-    return axis*math.exp(-r*r/(b*b))
+    U:=mm.pow_det(3*flux/(2*(6.0/5.0*PLUME_ALPHA)*(6.0/5.0*PLUME_ALPHA)),1.0/3)
+    axis:=min(2.0/3.0*U*U*mm.pow_det(x,-5.0/3)/STANDARD_GRAVITY,PLUME_DEFICIT_MOST)
+    return axis*mm.exp_det(-r*r/(b*b))
 }
 
 // The diffusion coefficient (m2/s) of a trace of a gas into air at T (K) and pressure (Pa), by Marrero & Mason 1972
@@ -139,7 +140,7 @@ marrero_diffusivity :: proc "contextless" (pair:Gas_Pair,kelvin,pressure:f32) ->
         if T>450 {A,s=2.75e-5,1.632}
     }
     atm:=f64(max(pressure,1))/101325
-    return f32(A*math.pow(T,s)*math.exp(-S/T)/atm*1e-4)
+    return f32(A*mm.pow_det_f64(T,s)*mm.exp_det_f64(-S/T)/atm*1e-4)
 }
 
 @(component,description="A column of the gas of this entity's Fluid, from the bottom of its Volume to `above` metres over its top: layers that carry their O2, CO2, water vapour and gas and their own temperature, in which candles burn and which schlieren and shadowgraphs show.")
@@ -333,7 +334,7 @@ gas_column_step :: proc "contextless" (c:^Gas_Column,gas_molar,dt:f32,pair:=Gas_
     diffuse(&c.h2o,&c.kelvin,.H2O,GAS_DIFFUSIVITY,pressure,scale,data)
     diffuse(&c.gas,&c.kelvin,pair,GAS_DIFFUSIVITY,pressure,scale,data)
     diffuse(&c.kelvin,&c.kelvin,.O2,GAS_HEAT_DIFFUSIVITY,pressure,scale,.Simple)
-    cool:=1-math.exp(-dt/GAS_COOLING)
+    cool:=1-mm.exp_det(-dt/GAS_COOLING)
     for k in 0..<GAS_LAYERS {c.kelvin[k]+=(GAS_ROOM-c.kelvin[k])*cool}
     top:=GAS_LAYERS-1
     c.o2[top],c.co2[top],c.h2o[top],c.gas[top],c.kelvin[top]=AIR_O2,AIR_CO2,0,0,GAS_ROOM

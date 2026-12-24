@@ -120,7 +120,7 @@ a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t: ^testing.T) {
 	for i in 0 ..< 2 {r.textures.textures[i], r.textures.sizes[i] = 1, {256, 256}}
 	r.textures.count = 2
 	TEXELS :: f64(256)
-	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = 2, plane = true, ior = 1.333, loss = 0.1}
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = 2, shape = .Plane, ior = 1.333, loss = 0.1}
 	pattern := Media_Pattern{planes = {1, 2}, depths = {1.5, 3, 6, 12, 24}, side = 7.5, strength = 0.7, patches = 283.5}
 	frame_media(r, {sea}, pattern)
 	// The distance of v from the nearest multiple of period.

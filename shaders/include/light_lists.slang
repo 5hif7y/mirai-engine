@@ -34,7 +34,10 @@ uint grid_lights(float3 position) {
 // call, as each is a copy of all the lobes, and the lanes look for their next
 // light together before they take it.
 float3 lights_each(Shading s, bool trees, bool dynamic, uint at, uint end, uint split, float part, uint list, uint share = LIGHT_SHARE_ALL) {
-    uint count = list > LIGHT_GRID_LIST_WALK ? light_grid_word(list) : 0u;
+    // Where the entire scene fits (compact_lights), a cell without room takes
+    // all its lamps, whose IDs are simply 0 through n - 1.
+    bool whole = MIRAI_LIGHTS_COMPACT && list == LIGHT_GRID_LIST_WALK;
+    uint count = whole ? frame.light_nodes / 2u : list > LIGHT_GRID_LIST_WALK ? light_grid_word(list) : 0u;
     Dynamic_Walk walk = (Dynamic_Walk)0;
     if (dynamic) walk = dynamic_walk_begin();
     float3 result = float3(0.0);
@@ -57,7 +60,7 @@ float3 lights_each(Shading s, bool trees, bool dynamic, uint at, uint end, uint 
             at++;
         }
         if (light == INVALID && count != 0u) {
-            light = light_grid_word(list + count);
+            light = whole ? count - 1u : light_grid_word(list + count);
             count--;
         }
         if (dynamic && light == INVALID) light = dynamic_walk_next(walk, s.position);
@@ -68,14 +71,15 @@ float3 lights_each(Shading s, bool trees, bool dynamic, uint at, uint end, uint 
 }
 
 #ifdef MIRAI_LIGHTS_EACH
-// The lights without shadows of a forward fragment, each by itself through one
+// The lights without shadows of a surface that blends, a point of glass or a
+// forward fragment, each by itself through one
 // copy of the lobes. A cell without room takes those of their tree, not the walk
 // of its groups, which is most of what the fragment would ask of a driver.
 float3 grid_lights_lighting(Shading s, float known, uint first, uint share = LIGHT_SHARE_ALL) {
     uint split = frame.shadowless_lights;
     uint list = split != 0u ? first : LIGHT_GRID_LIST_EMPTY;
     uint end = list == LIGHT_GRID_LIST_WALK ? frame.light_nodes : split;
-    return lights_each(s, true, true, split, end, split, 1.0, list, share);
+    return lights_each(s, !MIRAI_LIGHTS_COMPACT, !MIRAI_LIGHTS_COMPACT, split, end, split, 1.0, list, share);
 }
 #else
 // A cell without room takes the bounded walk. Where the entire scene fits

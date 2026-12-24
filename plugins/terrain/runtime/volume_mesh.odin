@@ -24,7 +24,7 @@ source_volume_mesh :: proc(s:^Source,operand:geom.Mesh,brush:Brush) -> (change:C
     low,high:[3]int
     for axis in 0..<3 {
         lo,hi:=math.ceil((bounds_low[axis]-margin-origin[axis])/s.cell),math.floor((bounds_high[axis]+margin-origin[axis])/s.cell)
-        first,last:=f32(1),f32(s.samples[axis]-2)
+        first,last:=volume_writes(s,axis,brush.open)
         if hi<first || lo>last {return}
         low[axis],high[axis]=int(clamp(lo,first,last)),int(clamp(hi,first,last))
     }

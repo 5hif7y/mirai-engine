@@ -303,11 +303,25 @@ frame_eye_medium :: proc(r: ^Renderer, taken: Vec3) {
 // finite, ignored.
 SOLID_TOPS :: 8
 SOLID_TOP_EYE :: f32(0.05) // m: how near a pass's camera is to the eye a top was given for to take it
-// solid_cuts.slang. Each transform maps a dry space to a unit box.
+// solid_cuts.slang. Each transform maps the box of a dry room to a unit box.
 Solid_Cuts :: struct {
 	count: u32,
 	pad:   [3]u32,
 	boxes: [8][3]Vec4,
+	rooms: [8]Vec4, // x what the room fills of its box (media_fill); y the height its air starts at; zw 0
+}
+// Whether a cut holds a point, by the same places.
+@(private)
+solid_cut_holds :: proc "contextless" (cuts: ^Solid_Cuts, i: int, at: Vec3) -> bool {
+	p: Vec3
+	for row, k in cuts.boxes[i] {p[k] = linalg.dot(row.xyz, at) + row.w}
+	if max(abs(p.x), abs(p.y), abs(p.z)) > 0.5 || at.y < cuts.rooms[i].y {return false}
+	fill := cuts.rooms[i].x
+	if fill < f32(Media_Shape.Cylinder) {return true}
+	// The box is 1 across, and as tall as its proportions say.
+	caps := fill >= f32(Media_Shape.Capsule)
+	tall := fill - 2 if caps else 1
+	return mm.revolution_depth({axis = {0, 1, 0}, radius = 0.5, half = 0.5 * tall - (0.5 if caps else 0), caps = b32(caps)}, {p.x, p.y * tall, p.z}) >= 0
 }
 Solid_Top :: struct {
 	object, owner: u64,
@@ -315,15 +329,17 @@ Solid_Top :: struct {
 	top:           f32,
 	cuts:          Solid_Cuts,
 }
-frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32, openings: [][3]Vec4 = nil) {
+// openings: the dry bodies cut out of it (Media_Body without ior), at most 8.
+frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32, openings: []Media_Body = nil) {
 	if r.solid_top_count >= SOLID_TOPS || top - top != 0 || eye - eye != {} {return}
 	cuts: Solid_Cuts
 	if len(openings) > len(cuts.boxes) {return}
-	for box in openings {
-		for row in box {
+	for room in openings {
+		for row in room.to_box {
 			if row - row != {} || row.xyz == {} {return}
 		}
-		cuts.boxes[cuts.count] = box
+		cuts.boxes[cuts.count] = room.to_box
+		cuts.rooms[cuts.count] = {media_fill(room.to_box, room.shape), media_floor(room), 0, 0}
 		cuts.count += 1
 	}
 	r.solid_tops[r.solid_top_count] = {object, owner, eye, top, cuts}
@@ -339,18 +355,44 @@ frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32, o
 // pattern says how the surface of one of them gathers and spreads the light of
 // the sun under it (its caustics), and the band where the waves of a plane
 // displace its surface around the camera: under the band, the still surface.
-// Past MEDIA_BODIES, or with places that are not finite, ignored; a pattern or
+// The zones say where that water is another (a murky lagoon, a dark cave of
+// the same sea): in the order they apply, each changes what the wet bodies it
+// lies in take of the light and scatter, by its weight at each point.
+// Past MEDIA_BODIES or MEDIA_ZONES, or with places that are not finite, ignored; a pattern or
 // a band without its textures or of a body not given, none. Ask in each frame
 // they last.
 MEDIA_BODIES :: abi.MEDIA_BODIES
+MEDIA_ZONES :: abi.MEDIA_ZONES
 MEDIA_PATTERN_PLANES :: abi.MEDIA_PATTERN_PLANES
+// What a body fills of its box.
+Media_Shape :: enum u32 {
+	Box,      // all of it
+	Plane,    // everything under still: the box bounds it only sideways
+	Cylinder, // along the y of the box, as wide as it
+	Capsule,  // the same, with round ends: a sphere when the box is a cube
+}
+// What a body fills of its box for the shaders (MEDIA_* of shape_interval.slang): its shape and, of a capsule, 2
+// plus the height of the box over its width, by the rows into it. 3: a sphere.
+media_fill :: proc "contextless" (to_box: [3]Vec4, shape: Media_Shape) -> f32 {
+	if shape != .Capsule {return f32(shape)}
+	return 2 + max(linalg.length(to_box[0].xyz) / max(linalg.length(to_box[1].xyz), 1e-20), 1)
+}
 Media_Body :: struct {
 	to_box:        [3]Vec4, // rows: from the world to its box, whose sides are 1
 	still:         f32,     // y of its still surface in the world
-	plane:         bool,    // everything under still: the box bounds it only sideways
+	shape:         Media_Shape,
+	air_floor:     Maybe(f32), // of a dry body: y its air starts at in the world, where water came back into it; nil: all of it is air
 	ior:           f32,     // of its top, over 0; 0: a dry body, which takes the bodies of lower priority out of itself
 	loss:          Vec3,    // 1/m it takes of each colour of light that crosses it
 	diffuse_share: f32,     // of loss, what diffuse light coming down takes (K / c)
+}
+Media_Zone :: struct {
+	volume:        abi.Gpu_Volume, // where it is in the world and how it fades, no outline (engine/volume gpu_volume)
+	loss:          Vec3, // 1/m its water takes of each colour
+	diffuse_share: f32,  // as Media_Body
+	scatter:       Vec3, // 1/m of each colour it scatters
+	caustics:      f32,  // as Media_Pattern.strength
+	sun_scale:     f32,  // what the light of the sun is times in it
 }
 Media_Pattern :: struct {
 	body:       int,               // the body it lies under, in the order frame_media takes them
@@ -371,11 +413,21 @@ Media_Band :: struct {
 	side:    f32,            // m across it
 	reach:   f32,            // m the waves reach over and under the still surface
 }
-frame_media :: proc(r: ^Renderer, bodies: []Media_Body, pattern: Media_Pattern = {}, band: Media_Band = {}) {
-	r.media_count = 0
+frame_media :: proc(r: ^Renderer, bodies: []Media_Body, pattern: Media_Pattern = {}, band: Media_Band = {}, zones: []Media_Zone = nil) {
+	r.media_count, r.media_zone_count = 0, 0
+	for z in zones {
+		if r.media_zone_count >= MEDIA_ZONES {break}
+		finite := z.volume.shape - z.volume.shape == {} && z.loss - z.loss == {} && z.scatter - z.scatter == {}
+		for v in ([3]f32{z.diffuse_share, z.caustics, z.sun_scale}) {finite &&= v - v == 0}
+		for row in z.volume.to_local {finite &&= row - row == {}}
+		if !finite {continue}
+		r.media_zones[r.media_zone_count] = z
+		r.media_zone_count += 1
+	}
 	for b in bodies {
 		if r.media_count >= MEDIA_BODIES {break}
 		finite := b.still - b.still == 0 && b.loss - b.loss == {} && b.ior - b.ior == 0 && b.diffuse_share - b.diffuse_share == 0
+		if floor, given := b.air_floor.?; given {finite &&= floor - floor == 0}
 		for row in b.to_box {finite &&= row - row == {}}
 		if !finite {continue}
 		r.media[r.media_count] = b
@@ -383,8 +435,12 @@ frame_media :: proc(r: ^Renderer, bodies: []Media_Body, pattern: Media_Pattern =
 	}
 	r.media_pattern, r.media_band = pattern, band
 	if pattern.body < 0 || pattern.body >= r.media_count || !(pattern.side > 0) || pattern.planes[0] == 0 || pattern.planes[1] == 0 {r.media_pattern = {}}
-	if band.body < 0 || band.body >= r.media_count || !r.media[band.body].plane || !(band.side > 0) || band.texture == 0 {r.media_band = {}}
+	if band.body < 0 || band.body >= r.media_count || r.media[band.body].shape != .Plane || !(band.side > 0) || band.texture == 0 {r.media_band = {}}
 }
+
+// The height the air of a dry body starts at: far under everything while all of it is air.
+@(private)
+media_floor :: proc "contextless" (b: Media_Body) -> f32 {return b.air_floor.? or_else -1e30}
 
 // The bodies of media of a frame for the constants of its views, relative to the origin.
 @(private)
@@ -394,11 +450,21 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 		dry := !(b.ior > 0)
 		m.bodies[i] = {
 			to_box  = origin_from_world(b.to_box, origin),
-			surface = {origin_point({0, b.still, 0}, origin).y, 1 if b.plane else 0, 1 if dry else mm.fresnel_diffuse_transmittance(b.ior), 0 if dry else b.ior},
+			surface = {origin_point({0, media_floor(b) if dry else b.still, 0}, origin).y, media_fill(b.to_box, b.shape), 1 if dry else mm.fresnel_diffuse_transmittance(b.ior), 0 if dry else b.ior},
 			loss    = {} if dry else {b.loss.x, b.loss.y, b.loss.z, b.diffuse_share},
 		}
 	}
 	m.counts.x = u32(r.media_count)
+	for z, i in r.media_zones[:r.media_zone_count] {
+		m.zones[i] = {
+			volume  = z.volume,
+			loss    = {z.loss.x, z.loss.y, z.loss.z, z.diffuse_share},
+			scatter = {z.scatter.x, z.scatter.y, z.scatter.z, z.caustics},
+			light   = {z.sun_scale, 0, 0, 0},
+		}
+		m.zones[i].volume.to_local = origin_from_world(z.volume.to_local, origin)
+	}
+	m.band_texture.y = u32(r.media_zone_count)
 	if p := r.media_pattern; p.planes[0] != 0 {
 		texels := f32(texture_size(r, p.planes[0]).x)
 		if texels > 0 && texture_size(r, p.planes[1]).x > 0 {

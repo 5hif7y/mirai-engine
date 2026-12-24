@@ -1,9 +1,11 @@
 package volume
 
+import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
 import scene "mirai:engine/scene"
+import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/spatial"
 
@@ -60,6 +62,8 @@ level_indexed :: proc(f:^Fixture,ix:^Index,point:[3]f32) -> f32 {
 the_shapes_are_as_their_constructors_say_and_a_world_volume_with_extents_is_reported :: proc(t:^testing.T) {
     testing.expect_value(t,box({1,2,3}),Volume{shape=.Box,extents={1,2,3}})
     testing.expect_value(t,sphere(4),Volume{shape=.Sphere,extents={4,0,0}})
+    testing.expect_value(t,capsule(2,3),Volume{shape=.Capsule,extents={2,3,0}})
+    testing.expect_value(t,cylinder(2,3),Volume{shape=.Cylinder,extents={2,3,0}})
     testing.expect_value(t,plane(),Volume{shape=.Plane})
     testing.expect_value(t,world(),Volume{})
     f:Fixture
@@ -153,6 +157,8 @@ the_index_finds_overlapping_volumes_by_priority_as_a_pass_over_them :: proc(t:^t
     place(&f,10,box({4,4,4}),zone={blend=2})
     place(&f,20,Volume{shape=.Box,extents={1,1,1}},position={1,0,0})
     place(&f,40,sphere(3),position={20,0,0},zone={priority=7})
+    place(&f,15,capsule(2,4),position={0,30,0},zone={priority=2,blend=1})
+    place(&f,25,cylinder(3,1),position={0,33,0},zone={priority=3})
     place(&f,-6,sphere(2),position={21,0,0},zone={priority=6,mode=.Add,blend=1})
     turned:=place(&f,7,box({10,1,1}),position={-30,0,0},zone={priority=1})
     core.edit(&f.worlds,turned).rotation=mm.quat_axis_angle({0,0,1},mm.PI/2)
@@ -162,7 +168,7 @@ the_index_finds_overlapping_volumes_by_priority_as_a_pass_over_them :: proc(t:^t
     core.edit(&f.worlds,wall).rotation=mm.quat_axis_angle({0,0,1},mm.PI/2)
     changed,ok:=index_update(&ix,where_of(&f),core.read(&f.levels))
     testing.expect(t,changed && ok)
-    points:=[?][3]f32{{},{0.5,0,0},{1.5,0,0},{3,0,0},{4.5,0,0},{19,0,0},{21,0,0},{22.5,0,0},{24,0,0},{-30,8,0},{-38,0,0},{100,100,100},{0,-55,0},{-500,-70,900},{61,-70,0}}
+    points:=[?][3]f32{{},{0.5,0,0},{1.5,0,0},{3,0,0},{4.5,0,0},{19,0,0},{21,0,0},{22.5,0,0},{24,0,0},{-30,8,0},{-38,0,0},{100,100,100},{0,-55,0},{-500,-70,900},{61,-70,0},{0,25,0},{1.5,24.6,0},{0,33.5,2.5},{2.9,31,0}}
     for p in points {
         testing.expectf(t,level_indexed(&f,&ix,p)==level_at(&f,p),"at %v: %v indexed, %v gathered",p,level_indexed(&f,&ix,p),level_at(&f,p))
     }
@@ -449,5 +455,153 @@ a_pose_change_only_invalidates_the_mix_for_a_value_or_section :: proc(t:^testing
     for e in ([2]core.Entity{region,section}) {
         core.edit(&f.worlds,e).position.x=1
         testing.expect(t,poses_changed(&f.worlds,&f.levels,&f.sections,&seen))
+    }
+}
+
+// A capsule and a cylinder along the up of their entity, whatever turns and
+// scales it: across they take the larger of the two scales, along it its own.
+@(test)
+a_capsule_and_a_cylinder_hold_their_points_wherever_they_lie :: proc(t:^testing.T) {
+    lying:=mm.quat_axis_angle({0,0,1},mm.PI/2) // its up along -x
+    nan:=f32(0);nan=nan/nan
+    Case :: struct {name:string,v:Volume,pose:mm.Transform,at:[3]f32,depth:f32}
+    for c in ([]Case{
+        {"the middle of a capsule",capsule(2,3),{{},1,1},{0,0,0},2},
+        {"in its straight part",capsule(2,3),{{},1,1},{1.5,2.9,0},0.5},
+        {"in its round end",capsule(2,3),{{},1,1},{0,4.5,0},0.5},
+        {"at the tip of it",capsule(2,3),{{},1,1},{0,5,0},0},
+        {"past it, off its axis",capsule(2,3),{{},1,1},{3,7,0},2-5},
+        {"beside it",capsule(2,3),{{},1,1},{0,1,6},-4},
+        {"a capsule without a straight part",capsule(2,0),{{},1,1},{0,1.5,0},0.5},
+        {"the middle of a cylinder",cylinder(4,1),{{},1,1},{0,0,0},1},
+        {"nearer to its side",cylinder(4,3),{{},1,1},{3.5,0,0},0.5},
+        {"nearer to its end",cylinder(4,3),{{},1,1},{0,-2.75,1},0.25},
+        {"in the corner its box holds and it does not",cylinder(4,3),{{},1,1},{3,0,3},4-4.2426405},
+        {"over its end",cylinder(4,3),{{},1,1},{0,5,0},-2},
+        {"lying and moved",capsule(2,3),{{10,0,0},lying,1},{14.5,0,0},0.5},
+        {"lying, over it",cylinder(2,3),{{10,0,0},lying,1},{10,2.5,0},-0.5},
+        {"scaled",cylinder(1,1),{{},1,{2,-3,4}},{3.5,0,0},0.5},
+        {"scaled along",capsule(1,1),{{},1,{1,3,1}},{0,3.75,0},0.25},
+        {"a point that is no number",cylinder(1,1),mm.TRANSFORM_IDENTITY,{nan,0,0},-max(f32)},
+        {"a size that is no number",capsule(nan,1),mm.TRANSFORM_IDENTITY,{},-max(f32)},
+    }) {
+        d:=depth(c.v,c.pose,c.at)
+        testing.expectf(t,abs(d-c.depth)<1e-4,"%s: %v deep, not %v",c.name,d,c.depth)
+        testing.expect(t,holds(c.v,c.pose,c.at)==(d>=0),c.name)
+        testing.expectf(t,abs(weight(c.v,c.pose,c.at,2)-clamp(d/2,0,1))<1e-5,"%s: its weight over a blend of 2",c.name)
+        if c.depth==c.depth && c.depth> -1e30 {
+            g:=gpu_volume(c.v,c.pose,{blend=2})
+            testing.expectf(t,abs(gpu_volume_weight(g,c.at)-clamp(d/2,0,1))<1e-4,"%s: the GPU weighs it %v",c.name,gpu_volume_weight(g,c.at))
+        }
+    }
+    for c in ([]struct{v:Volume,scale:[3]f32,ok:bool}{
+        {capsule(2,3),1,true},{capsule(2,0),1,true},{capsule(0,3),1,false},{capsule(2,-1),1,false},{capsule(2,3),{0,1,0},false},
+        {cylinder(2,3),1,true},{cylinder(2,0),1,false},{cylinder(2,3),{1,0,1},false},{cylinder(nan,3),1,false},{capsule(2,nan),1,false},
+    }) {testing.expectf(t,valid(c.v,{{},1,c.scale})==c.ok,"%v scaled by %v",c.v,c.scale)}
+    testing.expect(t,abs(size(capsule(1,2),mm.TRANSFORM_IDENTITY)-mm.PI*(4+4.0/3))<1e-4 && abs(size(cylinder(2,3),mm.TRANSFORM_IDENTITY)-mm.PI*24)<1e-3)
+}
+
+// The box of the world of a round volume holds all of it and no more, and a
+// box of the world meets it when some point of that box is in it.
+@(test)
+round_volumes_know_their_box_and_the_boxes_they_meet :: proc(t:^testing.T) {
+    rng:=base.rng_make(7)
+    unit :: proc(rng:^base.Rng) -> f32 {return f32(base.rng_u32(rng)>>8)/f32(1<<23)-1}
+    met,missed:=0,0
+    for round in 0..<300 {
+        v:=round%3==0?sphere(1.5):round%3==1?capsule(1+0.5*unit(&rng),2+unit(&rng)):cylinder(1.5+unit(&rng),1.5+unit(&rng))
+        pose:=mm.Transform{{unit(&rng),unit(&rng),unit(&rng)},linalg.normalize(quaternion(x=unit(&rng),y=unit(&rng),z=unit(&rng),w=unit(&rng)+0.01)),1}
+        around:=bounds(v,pose)
+        reached:=spatial.Aabb{pose.position,pose.position}
+        N :: 24
+        for i in 0..=N {
+            for k in 0..=N {
+                for j in 0..=N {
+                    p:=around.min+(around.max-around.min)*[3]f32{f32(i),f32(j),f32(k)}/N
+                    if holds(v,pose,p) {reached={linalg.min(reached.min,p),linalg.max(reached.max,p)}}
+                }
+            }
+        }
+        step:=(around.max-around.min)/N
+        for axis in 0..<3 {
+            testing.expectf(t,reached.min[axis]<=around.min[axis]+6*step[axis] && reached.max[axis]>=around.max[axis]-6*step[axis],"%v: its box %v past what it holds, %v",v,around,reached)
+            // A little farther out on each side it holds nothing.
+            for side in ([2]f32{-1,1}) {
+                for a in 0..=N {
+                    for b in 0..=N {
+                        p:[3]f32
+                        p[axis]=(side<0?around.min[axis]:around.max[axis])+side*1e-3
+                        u,w:=(axis+1)%3,(axis+2)%3
+                        p[u],p[w]=around.min[u]+step[u]*f32(a),around.min[w]+step[w]*f32(b)
+                        testing.expectf(t,!holds(v,pose,p),"%v out of its box at %v",v,p)
+                    }
+                }
+            }
+        }
+        middle,half:=3.5*[3]f32{unit(&rng),unit(&rng),unit(&rng)},[3]f32{1.01+unit(&rng),1.01+unit(&rng),1.01+unit(&rng)}
+        box:=spatial.Aabb{middle-half,middle+half}
+        nearest:=-max(f32)
+        for i in 0..=N {
+            for j in 0..=N {
+                for k in 0..=N {nearest=max(nearest,depth(v,pose,box.min+(box.max-box.min)*[3]f32{f32(i),f32(j),f32(k)}/N))}
+            }
+        }
+        meets:=overlaps(v,pose,box)
+        if nearest>=0 {testing.expectf(t,meets,"%v at %v holds a point of %v",v,pose,box)}
+        // The samples of the box are this far apart at most.
+        if nearest< -0.5*linalg.length(box.max-box.min)/N*1.5 {testing.expectf(t,!meets,"%v at %v is %v from %v",v,pose,-nearest,box)}
+        if meets {met+=1} else {missed+=1}
+    }
+    testing.expectf(t,met>60 && missed>60,"%d met and %d missed",met,missed)
+    // Beside the round side of a silo its box is met and it is not.
+    corner:=spatial.Aabb{{3,-1,3},{4,1,4}}
+    testing.expect(t,overlaps(box({4,3,4}),mm.TRANSFORM_IDENTITY,corner) && !overlaps(cylinder(4,3),mm.TRANSFORM_IDENTITY,corner) && !overlaps(capsule(4,3),mm.TRANSFORM_IDENTITY,corner))
+    testing.expect(t,overlaps(cylinder(4,3),mm.TRANSFORM_IDENTITY,{{0,3,0},{1,5,1}}),"touching its end")
+}
+
+// What the shaders get of a round volume: half its box in metres, with the
+// round ends of a capsule, its blend, and rows without its scale.
+@(test)
+round_volumes_go_to_the_shaders_by_their_box :: proc(t:^testing.T) {
+    pose:=mm.Transform{{5,-2,1},mm.quat_axis_angle({1,0,0},0.7),{2,3,1}}
+    for c in ([]struct{v:Volume,kind:u32,shape:[3]f32}{
+        {sphere(1),2,{3,3,3}},
+        {capsule(1,2),5,{2,8,2}},
+        {cylinder(1,2),6,{2,6,2}},
+    }) {
+        g:=gpu_volume(c.v,pose,{blend=0.5,mode=.Add})
+        testing.expectf(t,g.kind=={c.kind,1,0,0} && linalg.length(g.shape.xyz-c.shape)<1e-5 && g.shape.w==0.5,"%v: %v",c.v.shape,g)
+        for row in g.to_local {testing.expect(t,abs(linalg.length(row.xyz)-1)<1e-5)}
+        moved:=gpu_volume_relative(g,{1024,0,-2048})
+        testing.expect(t,abs(gpu_volume_depth(moved,pose.position-{1024,0,-2048})-min(c.shape.x,c.shape.y))<1e-3)
+    }
+    testing.expect_value(t,u32(VOLUME_NONE),u32(7)) // shape_interval.slang SHAPE_NONE
+}
+
+// The outlines a view takes move together into its own points, and one
+// without room there holds nothing.
+@(test)
+the_outlines_of_a_view_keep_their_points :: proc(t:^testing.T) {
+    points:[24]mm.Path_Point
+    for &p,i in points {
+        s,c:=math.sincos(2*math.PI*f32(i)/24)
+        p.position={(4+f32(i%3))*c,0,(4+f32(i%3))*s}
+    }
+    view:Gpu_Outlines
+    for i in 0..<4 {
+        own:Gpu_Outlines
+        loop:=points[:i==1?23:24-i] // an odd count shifts the pairs of the next
+        g:=gpu_volume(outline(4),mm.TRANSFORM_IDENTITY,{},loop,&own)
+        first:=view.count.x
+        gpu_volume_move(&g,&own,&view)
+        if first+u32(len(loop))>VOLUME_OUTLINE_POINTS {
+            testing.expect(t,g.kind.x==VOLUME_NONE && view.count.x==first && gpu_volume_depth(g,{})<0)
+            continue
+        }
+        testing.expect(t,g.kind.z==first && g.kind.w==u32(len(loop)))
+        for k in 0..<g.kind.w {
+            a,b:=own.rows[k>>1],view.rows[(first+k)>>1]
+            testing.expect(t,(k&1==0?a.xy:a.zw)==((first+k)&1==0?b.xy:b.zw))
+        }
     }
 }

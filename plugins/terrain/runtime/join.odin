@@ -40,7 +40,7 @@ Chunk_Join :: struct {
     offset:[2]int,
     lift:f32,
     cuts:[]Join_Cut, // Heightfield
-    edges:[4]Edge_Read, // Heightfield: the terrains beside it (adjacency.odin)
+    edges:[SIDES]Edge_Read, // the terrains beside it (adjacency.odin); none beside a Volume that joins a ground
     coarse:bool,     // Volume: the ground from its coarse grid wherever it is read by pages, whatever pages are in memory: what a node above the chunks collides with
 }
 

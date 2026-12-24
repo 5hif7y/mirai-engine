@@ -18,6 +18,7 @@
 #include "origin.slang"
 
 import base;
+#include "volume.slang"
 
 // One entry per selected ray between probe tracing and lighting. Only surfaces
 // need the packed hit, and only emissive ones need unquantized reflectance.
@@ -51,8 +52,17 @@ struct Nested_View {
 // out of itself.
 struct Media_Body {
     float4 to_box[3]; // rows: from the place of the frame to its box, whose sides are 1
-    float4 surface;   // x the height of its still surface; y 1 for a plane, everything under that height, which the box bounds only sideways; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+    float4 surface;   // x the height of its still surface, of a dry body the height its air starts at; y what it fills of its box (MEDIA_*); z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
     float4 loss;      // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+};
+
+// A zone where the water of the frame is another (render.Media_Zone): it
+// changes what the wet bodies it lies in take and scatter, by its weight.
+struct Media_Zone {
+    Gpu_Volume volume;
+    float4 loss;    // as Media_Body
+    float4 scatter; // rgb 1/m of each colour it scatters; w how much of the sun pattern it keeps, as pattern_map.w
+    float4 light;   // x what the light of the sun is times in it; yzw 0
 };
 
 // The bodies of media of a frame and what the light of the sun under them
@@ -66,8 +76,9 @@ struct Media_Frame {
     float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w 0
     float4 pattern_local;   // of the square what scales it covers: xy its lowest corner (x, z), z m across, 0 none; w 0
     float4 band;            // of the square the band of the waves covers: xy its lowest corner (x, z), z m across, 0 none; w m the waves reach over and under the still surface
-    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal
+    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal; y how many zones; zw 0
     Media_Body bodies[MEDIA_BODIES];
+    Media_Zone zones[MEDIA_ZONES]; // in the order they apply
 };
 
 struct Frame_Data {
@@ -119,7 +130,8 @@ struct Frame_Data {
     float4 clip_plane;       // world plane nothing is drawn behind; zero for none
     float2 footprint;        // x width of a pixel at depth 0, y what it grows by per unit of depth
     uint layers;             // the instances the view draws: those whose layers share a bit with these
-    uint ground_table;       // that table in the texture table, GROUND_TABLE chunks a side, each the texture of its chunk in two bytes; 0: none
+    uint ground_table;       // that table in the texture table, GROUND_TABLE chunks a side for every height and then for each slab, each the texture of its chunk in two bytes; 0: none
+    float4 ground_slabs;     // x where the first slab of that table starts along y, relative to the origin; y slabs a metre, 0: none; zw 0
     float4 sky_map;          // x = the image of the sky in the texture table, y = 1 for an atmosphere lit by the sun, z = its last level, w = 1 with an image
     float4 sky_orientation;  // the turn of the sky, a quaternion (xyz, w): a direction of the world is one of the sky by its inverse
     float4 sky_from;         // a change of the sky on its way: rgb the luminance it changes from (render units), a how much of it still shows

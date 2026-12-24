@@ -132,8 +132,22 @@ dry_crosses :: proc "contextless" (state:^Water_Gpu,dry,plane:int) -> bool {
     return floor<p.surface.x+reach && top>p.surface.x-reach
 }
 
+// The loop the flat surface of a lake ends at: of a prism its own, of a cylinder that stands upright its rim. None of
+// another round: filled to its highest point, it has no flat surface.
+@(private)
+surface_loop :: proc(physics:core.Ref(phys.Physics_State),lake:^phys.Fluid_Info,points:^[phys.FLUID_PATH_POINTS]mm.Path_Point) -> int {
+    d:=&lake.desc
+    if d.shape!=.Round {return phys.fluid_path(physics,lake.fluid,points)}
+    if d.caps || abs(d.axis.y)<0.9999 {return 0}
+    for &p,i in points {
+        s,c:=math.sincos(2*math.PI*f32(i)/f32(len(points)))
+        p={position={d.position.x+d.radius*c,lake.top,d.position.z+d.radius*s}}
+    }
+    return len(points)
+}
+
 // The grid of the plane `body` of the frame around the camera: as it is generated while the plane is still,
-// else through its sheet. That of a lake (a prism of the physics) only through its sheet, which ends at its loop.
+// else through its sheet. That of a lake (a prism or a round of the physics) only through its sheet, which ends at its loop.
 // Unseen, the band of its waves out of every view of the frame: its sheet is not written, and draws as it was
 // last written while the grid stays where it was.
 @(private)
@@ -146,7 +160,7 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     instance.object_id,instance.copy_owner=u64(e),base.name_hash("water")
     bounded:=lake!=nil
     points:[phys.FLUID_PATH_POINTS]mm.Path_Point
-    loop:=points[:bounded?phys.fluid_path(physics,lake.fluid,&points):0]
+    loop:=points[:bounded?surface_loop(physics,lake,&points):0]
     if bounded && len(loop)<3 {return}
     drawn:=!bounded
     defer if drawn {render.instance_add(extras,instance)}

@@ -7,6 +7,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:engine/input"
 import render "mirai:engine/render"
+import "mirai:engine/scene"
 import "mirai:engine/volume"
 import "mirai:host"
 import "mirai:std/base"
@@ -27,7 +28,9 @@ import shaders "plugins:water/runtime/shaders"
 // around the camera go to the renderer as the bodies of media of the frame
 // (render.frame_media): everything under the water takes the light it lets
 // through on its way down, with the caustics of the sun. A volume draws as
-// WATER_DEFAULT unless its entity has a Water.
+// WATER_DEFAULT unless its entity has a Water. A Water on a Volume without a
+// Fluid draws no surface: it is a zone where the water around looks another
+// way (zones.odin).
 
 CAPACITY :: 8 // fluids and dry boxes a frame draws: those nearest the view (water_nearest)
 SURFACE_PROGRAM :: "Water_Surface"
@@ -36,7 +39,7 @@ CAUSTIC_TEXELS :: 256 // across one repeat of the pattern where the light lands,
 CAUSTIC_SAMPLES :: 2*CAUSTIC_TEXELS // of the surface across it, water.slang WATER_CAUSTIC_SAMPLES: light that spreads up to twice as wide still reaches every texel
 LENS_WIDTH :: f32(0.01) // m of the surface over and under the near plane where its line shows on the lens
 
-@(component,description="How the water of the Fluid of this entity looks: the material of its surface, and of its solid what it absorbs and scatters. A Fluid without it looks as the default.")
+@(component,description="How the water of the Fluid of this entity looks: the material of its surface, and of its solid what it absorbs and scatters. A Fluid without it looks as the default. On an entity with a Volume and no Fluid, a zone where the water it lies in absorbs, scatters and takes the sun as it says.")
 Water :: struct {
     material:base.Asset_Id,                          // of its surface and its solid; zero: a glass of water with the program of Water_Settings and the values below
     attenuation_color:[3]f32 `mirai:"color"`,        // what the water leaves of white light that crosses attenuation_distance of it
@@ -50,6 +53,8 @@ Water :: struct {
     foam_bias:f32 `mirai:"min=-1,max=1"`,            // of a spectral ocean: foam gathers where the Jacobian of its surface is under it; 0 where the crests fold over (Tessendorf eq. 45)
     foam_rate:f32 `mirai:"min=0"`,                   // how fast it gathers, a second, for each unit the Jacobian is under foam_bias
     foam_decay:f32 `mirai:"min=0,unit=s"`,           // it, and the wake of a body on any water, fades by 1/e in this long
+    sun_scale:f32 `mirai:"section=Zone,min=0,max=4"`, // of a zone: what the light of the sun is times in its water, 0 in a cave it does not reach; an Add zone dims it over what is below
+    zone:volume.Zone,                                // of a Water with a Volume and no Fluid: how it meets the water around, over its blend, and other zones
 }
 
 // The Surface program of the water without a material of its own; "" is
@@ -67,13 +72,13 @@ Water_Settings :: struct {
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
 
-WATER_DEFAULT :: Water{attenuation_color={0.3,0.7,0.75},attenuation_distance=4,scatter_color={0.1,0.6,0.7},caustics=1,caustics_size=2,caustics_speed=0.4,foam_bias=0.4,foam_rate=20,foam_decay=2.5}
+WATER_DEFAULT :: Water{attenuation_color={0.3,0.7,0.75},attenuation_distance=4,scatter_color={0.1,0.6,0.7},caustics=1,caustics_size=2,caustics_speed=0.4,foam_bias=0.4,foam_rate=20,foam_decay=2.5,sun_scale=1,zone=volume.ZONE_DEFAULT}
 
 // water_waves.slang Water_Body: a fluid or a dry box of the frame.
 @(private)
 Gpu_Body :: struct {
     to_box:[3][4]f32, // rows: from the world to its box, whose sides are 1
-    surface:[4]f32,   // x the height of its still surface, y 1 for a plane, z 1 for a dry box, w priority
+    surface:[4]f32,   // x the height of its still surface, of a dry room the height its air starts at (AIR_WHOLE: all of it); y what it fills of its box (render.media_fill); z 1 for a dry room, w priority
     look:[4]f32,      // x caustics, y the share of absorption diffuse light takes (diffuse_share), z the index of refraction of its surface, w its waves
     absorption:[4]f32, // xyz 1/m it takes of red, green and blue light; w of the spectral ocean how far its waves reach, else 0
     waves:[phys.FLUID_WAVES][4]f32, // physics.Wave_Term: k along x and z, amplitude, across; of the ocean, of each cascade its side and the origin in repeats of it (ocean_relative)
@@ -81,6 +86,19 @@ Gpu_Body :: struct {
     ripples:[4]f32,   // of a plane with ripples (phys.fluid_ripples): x 1, y m of a cell, z and w x and z of the lowest corner of their grid; else 0
 }
 #assert(size_of(Gpu_Body)==272)
+
+@(private) AIR_WHOLE :: f32(-1e30) // m: where the air of a dry room starts while no water came back into it
+
+@(private)
+is_plane :: proc "contextless" (b:Gpu_Body) -> bool {return b.surface.y==f32(render.Media_Shape.Plane)}
+
+// A dry room of the frame as a body of media: what the light, the fog and the glass of the surface cut by.
+@(private)
+room_media :: proc "contextless" (b:Gpu_Body) -> (room:render.Media_Body) {
+    room={to_box=b.to_box,shape=render.Media_Shape(min(b.surface.y,f32(render.Media_Shape.Capsule)))}
+    if b.surface.x>AIR_WHOLE {room.air_floor=b.surface.x}
+    return
+}
 
 // The bodies of the frame for the light that crosses them (render.frame_media): highest priority first, a
 // water before a dry room of the same priority (a room must outrank the water it carves), up to the last water; the caustic pattern of the
@@ -106,9 +124,10 @@ media_publish :: proc(state:^Water_Gpu,renderer:^render.Renderer,shafts_even:boo
     count:=0
     for i,j in order[:state.count] {
         b:=state.bodies[i]
-        bodies[j]={to_box=b.to_box,still=b.surface.x,plane=b.surface.y>0}
+        bodies[j]=room_media(b)
         placed[i]=j
         if b.surface.z==0 {
+            bodies[j].still,bodies[j].air_floor=b.surface.x,nil
             bodies[j].ior,bodies[j].loss,bodies[j].diffuse_share=b.look.z,b.absorption.xyz,b.look.y
             count=j+1
         }
@@ -131,7 +150,7 @@ media_publish :: proc(state:^Water_Gpu,renderer:^render.Renderer,shafts_even:boo
         band={body=placed[state.band_body],texture=t.band,low=state.band_low,side=BAND_TEXELS*BAND_TEXEL,reach=phys.waves_reach(state.waves[state.band_body])}
         if state.band_body==ocean_body(state) {band.reach=state.bodies[state.band_body].absorption.w}
     }
-    render.frame_media(renderer,bodies[:count],pattern,band)
+    render.frame_media(renderer,bodies[:count],pattern,band,state.zones[:state.zone_count])
 }
 
 RIPPLE_GRID :: phys.RIPPLE_CELLS*phys.RIPPLE_CELLS
@@ -222,6 +241,9 @@ Water_Gpu :: struct {
     boxes:[CAPACITY]mm.Transform,
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
     count:int,
+    zones:[render.MEDIA_ZONES]render.Media_Zone, // where the water of the frame is another, in the order they apply (zones.odin)
+    zone_bounds:[render.MEDIA_ZONES]mm.Aabb,     // of each, in the world; without end where it has none
+    zone_count:int,
     time:f64,     // s of the simulation the waves of the frame are at
     wet:bool,     // some fluid of the frame is water, not a dry box
     caustic:bool, // some fluid of the frame has caustics
@@ -588,7 +610,7 @@ waves_time :: proc(physics:core.Ref(phys.Physics_State),time:core.Time,frame:cor
 @(private)
 medium_change :: proc(r:^render.Renderer,before,after:Gpu_Body,from,to:mm.Transform) {
     changed:=before.surface!=after.surface || before.absorption.xyz!=after.absorption.xyz || before.look.yz!=after.look.yz
-    if before.surface.y>0 || after.surface.y>0 {
+    if is_plane(before) || is_plane(after) {
         if changed {render.frame_medium_changed(r)}
     } else if changed || from!=to {
         unit:=mm.aabb_from_center({},{0.5,0.5,0.5})
@@ -604,6 +626,7 @@ water_render :: proc(
     state:^Water_Gpu,media:^fog.Fog_Media,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),
     settings:Water_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,id:core.World_Id,
     places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:core.Ref(input.Seats),
+    sources:^core.Table(phys.Fluid,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),problems:^core.Problems,
 ) {
     previous,was_wet:=state.count,state.wet
     state.count,state.wet,state.caustic,state.ior,state.caustic_body,state.ripple_body,state.rippled=0,false,false,WATER_IOR,-1,-1,false
@@ -630,6 +653,7 @@ water_render :: proc(
     count:=water_nearest(state.fluids[:total],view.position,CAPACITY)
     copy(found[:],state.fluids[:count])
     if count==0 {return}
+    zones_place(state,app.renderer,waters,sources,{places,worlds,parents,sections,nil},view.position,problems,time,frame)
     // The textures of the ripples and the pass that writes them, only for a frame with water.
     state.ripple_textures=ripples_prepare(state,app.renderer)
     if !state.made {
@@ -689,19 +713,24 @@ water_render :: proc(
         }
         body:Gpu_Body
         box:=fluid_box(info)
+        shape:=desc.shape==.Plane?render.Media_Shape.Plane:.Box
+        solid:=phys.fluid_round(desc)
         // The simulation bounds enclose a turned prism. Use the drawn pose
         // for the wall, the water mask and the fog, including between ticks.
         if dry {
             place,has:=core.get(places,info.entity)
             world,posed:=core.get(worlds,info.entity)
+            drawn:=time.playing?render.drawn_transform(world,frame):world.transform
+            if has && posed && desc.shape==.Round {solid=volume.revolution(place,drawn)}
             if has && posed && place.shape==.Box {
-                drawn:=time.playing?render.drawn_transform(world,frame):world.transform
                 size:=2*place.extents*linalg.abs(drawn.scale)
                 lift:=0.5*(size.y-desc.depth)
                 size.y=desc.depth
                 box={drawn.position+mm.quat_rotate(drawn.rotation,{0,lift,0}),drawn.rotation,size+0.002}
             }
         }
+        air:=AIR_WHOLE
+        if desc.shape==.Round {box,shape,air=round_box(solid,desc.depth,dry)}
         top:=info.top
         reach:=phys.waves_reach(desc.waves)
         if desc.shape==.Plane {
@@ -711,11 +740,13 @@ water_render :: proc(
         // The solid of the glass absorbs what the view crosses along its bent way and scatters the light
         // around. The fog adds the shafts of the sun and local lights in the water.
         medium:=fog.Medium{box=box,priority=desc.priority,dry=true}
+        if air>AIR_WHOLE {medium.air_floor=air}
         taken:=absorption(look)
         if !dry {
             density,color:=scattering(taken,look.scatter_color)
             medium={box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,glass=true,shade=taken}
         }
+        if desc.shape==.Round {medium.shape=shape}
         pending[pending_count]={medium=medium,body=-1}
         pending_count+=1
         to_world:=mm.transform_matrix(box)
@@ -723,11 +754,13 @@ water_render :: proc(
         inverse:=linalg.inverse(to_world)
         body.to_box=mm.mat4_rows(inverse)
         local:=linalg.abs((inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz)
-        if dry && max(local.x,local.y,local.z)<=0.5 {
-            occupied+={state.count}
-            if lens_enclosed(local,box.scale,near) {covered+={state.count}}
+        if dry {
+            margin:=desc.shape==.Round?mm.revolution_depth(solid,view.position):lens_margin(local,box.scale)
+            margin=min(margin,view.position.y-air)
+            if margin>=0 {occupied+={state.count}}
+            if margin>near {covered+={state.count}}
         }
-        body.surface={top,desc.shape==.Plane?1:0,dry?1:0,f32(desc.priority)}
+        body.surface={dry?air:top,render.media_fill(body.to_box,shape),dry?1:0,f32(desc.priority)}
         body.look={max(look.caustics,0),diffuse_share(look),made.ior,f32(desc.waves.count)}
         body.absorption={taken.r,taken.g,taken.b,0}
         if i==ocean_at && !dry {
@@ -740,7 +773,7 @@ water_render :: proc(
             state.ripple_body=state.count
             body.ripples={1,state.ripple_cell,0,0}
         }
-        pending[pending_count-1].body,pending[pending_count-1].opaque,pending[pending_count-1].caustics=state.count,made.opaque,!dry && look.caustics>0
+        pending[pending_count-1].body,pending[pending_count-1].opaque,pending[pending_count-1].caustics=state.count,made.opaque,!dry && (look.caustics>0 || zones_caustic(state))
         pending[pending_count-1].size,pending[pending_count-1].speed=look.caustics_size,look.caustics_speed
         if !dry && abs(view.position.y-top)<=near+reach {lens+={state.count}}
         materials[state.count]=made.row
@@ -783,20 +816,21 @@ water_render :: proc(
     if eye_in && eye.density>0 {
         look,custom:=core.get(waters,eye_entity)
         if !custom {look=WATER_DEFAULT}
-        render.frame_eye_medium(app.renderer,absorption(look)*diffuse_share(look)*max(eye.height-view.position.y,0))
+        seen:=optics_zoned(optics_of(look),state.zones[:state.zone_count],view.position)
+        render.frame_eye_medium(app.renderer,seen.loss*seen.diffuse_share*max(eye.height-view.position.y,0))
     }
     // Pass every water surface's wave top and higher-priority dry cuts so glass
     // clips the surface per fragment and integrates only wet ray segments.
     for info,i in kept[:state.count] {
         if info.desc.density<=0 {continue}
-        cuts:[CAPACITY][3][4]f32
+        cuts:[CAPACITY]render.Media_Body
         count:=0
         inside:=false
         for room,j in kept[:state.count] {
             if room.desc.density>0 || room.desc.priority<=info.desc.priority {continue}
             inside||=j in occupied
             if j in covered {lens-={i}}
-            cuts[count]=state.bodies[j].to_box
+            cuts[count]=room_media(state.bodies[j])
             count+=1
         }
         follows:=eye_in && eye.normal.y>0 && info.entity==eye_entity
@@ -867,7 +901,8 @@ water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,v
                 }
             }
         }
-        if b.medium.dry || b.medium.density>0 {fog.medium_add(media,b.medium)}
+        // A clear water is seen where a zone makes it another.
+        if b.medium.dry || b.medium.density>0 || state.zone_count>0 && b.body>=0 {fog.medium_add(media,b.medium)}
     }
 }
 
@@ -891,7 +926,7 @@ light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View)
         held(renderer,&t.focus[0],RIPPLE_FOCUS_TEXELS,"water ripple focus") && held(renderer,&t.focus[1],RIPPLE_FOCUS_TEXELS,"water ripple focus deepest")
     for b,i in state.bodies[:state.count] {
         if state.unbanded {break}
-        if b.surface.z!=0 || !(b.surface.y>0) {continue}
+        if b.surface.z!=0 || !is_plane(b) {continue}
         if !(b.look.w>0 || i==ocean_body(state)) {break}
         reach:=b.absorption.w if i==ocean_body(state) else phys.waves_reach(state.waves[i])
         if !band_seen(view,b.surface.x,reach) || !held(renderer,&t.band,BAND_TEXELS,"water band") {break}
@@ -908,17 +943,29 @@ light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View)
 @(private)
 water_hidden :: proc "contextless" (state:^Water_Gpu,body:int,view:core.View) -> bool {
     b:=state.bodies[body]
-    if !(b.surface.y>0.5) || !(view.position.y-b.surface.x>LENS_WIDTH+phys.waves_reach(state.waves[body])+lens_reach(view)) {return false}
+    if !is_plane(b) || !(view.position.y-b.surface.x>LENS_WIDTH+phys.waves_reach(state.waves[body])+lens_reach(view)) {return false}
     for dry in 0..<state.count {if dry_crosses(state,dry,body) {return false}}
     return true
 }
 
-// Absolute eye coordinates in the dry box. A ball covering the near plane and
-// the waterline must clear all six faces, including for a tilted cabin.
+// Metres from the eye to the nearest face of the dry box it is in, below 0 outside, from its absolute
+// coordinates in it. A ball covering the near plane and the waterline must clear all six faces, including for a
+// tilted cabin.
 @(private)
-lens_enclosed :: proc "contextless" (local,size:[3]f32,reach:f32) -> bool {
+lens_margin :: proc "contextless" (local,size:[3]f32) -> f32 {
     margin:=(0.5-local)*linalg.abs(size)
-    return min(margin.x,margin.y,margin.z)>reach
+    return min(margin.x,margin.y,margin.z)
+}
+
+// The box around a round of the physics, whose sides are its scale, what the round fills of it and, of a dry one,
+// where its air starts: depth under its highest point, all of it unless water came back into it (AIR_WHOLE).
+@(private)
+round_box :: proc "contextless" (r:mm.Revolution,depth:f32,dry:bool) -> (box:mm.Transform,shape:render.Media_Shape,air:f32) {
+    // As fluid_box, a dry one ends 1 mm behind its walls.
+    box={r.center,mm.quat_between({0,1,0},r.axis),2*[3]f32{r.radius,r.half+(r.caps?r.radius:0),r.radius}+(dry?0.002:0)}
+    whole:=mm.revolution_bounds(r)
+    air=dry && depth<0.9999*(whole.max.y-whole.min.y)?whole.max.y-depth:AIR_WHOLE
+    return box,r.caps?.Capsule:.Cylinder,air
 }
 
 // Whether a view may hold some of the band the waves of a surface reach, from top - reach to top + reach:

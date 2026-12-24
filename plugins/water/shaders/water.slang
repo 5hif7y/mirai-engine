@@ -3,7 +3,6 @@
 // caustics follow.
 #ifndef WATER_SLANG
 #define WATER_SLANG
-#include "box_interval.slang"
 
 // The trains of small waves over a surface of water: each runs along a
 // direction of whole turns across WATER_DETAIL_SIZE metres, so what they make
@@ -110,14 +109,16 @@ static const float WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES] = { 1.5, 3.0, 6.0,
 bool water_inside(Water_Body b, float3 position, out float top, out bool sampled) {
     top = b.surface.x;
     sampled = false;
-    if (b.surface.y > 0.5) {
+    if (b.surface.y == MEDIA_PLANE) {
         float reach = water_wave_reach(b);
         if (position.y <= b.surface.x - reach || position.y > b.surface.x + reach) return position.y <= b.surface.x;
         sampled = true;
         top = water_surface_at(b, position.xz);
         return position.y <= top;
     }
-    return all(abs(transform_point(b.to_box, position)) <= 0.5);
+    // The air of a dry room starts at its height (Water_Body.surface).
+    if (b.surface.z > 0.5 && position.y < b.surface.x) return false;
+    return boxed_holds(b.surface.y, b.to_box, position);
 }
 
 struct Water_Dry_Boxes : IDry_Boxes {

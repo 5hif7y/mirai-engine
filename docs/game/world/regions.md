@@ -18,15 +18,16 @@ $P scene.write '{"entities":[
 ## The Volume
 
 - `shape`: `Box` (`extents` is half its size on each axis), `Sphere` (`extents[0]` is its radius),
-  `Plane` (everything under the entity; its up, +Y, says where under is), `Outline` (the column
-  over the loop of the points of the `Spline` of its entity, their `x` and `z`, from `extents[1]`
-  under the entity to `extents[1]` over it: a lake, a valley, an L-shaped room) or `Unbounded`
-  (the whole world; under a streamed section, the box of that section). Box, sphere and outline
-  scale with the entity, and all turn with it. The corner tool of the `shapes` plugin moves,
-  inserts and removes the points of an outline.
-- In code: `volume.box(half)`, `volume.sphere(radius)`, `volume.plane()`, `volume.outline(height)`
-  and `volume.world()`.
-- The editor draws the selected `Volume` whatever is in it.
+  `Capsule` and `Cylinder` (along the up of the entity: `extents[0]` the radius, `extents[1]` half
+  the straight part, past which a capsule ends round), `Plane` (everything under the entity; its up,
+  +Y, says where under is), `Outline` (the column over the loop of the points of the `Spline` of its
+  entity, their `x` and `z`, from `extents[1]` under the entity to `extents[1]` over it: a lake, an
+  L-shaped room) or `Unbounded` (the whole world; under a streamed section, the box of that
+  section). Those with an end scale with the entity, a round one staying round, and all turn with
+  it. The corner tool of the `shapes` plugin edits the points of an outline.
+- In code: `volume.box(half)`, `sphere(radius)`, `capsule(radius, half_height)`,
+  `cylinder(radius, half_height)`, `plane()`, `outline(height)` and `world()`. The editor draws the
+  selected `Volume` whatever is in it.
 
 ## What can happen in it
 
@@ -36,25 +37,25 @@ $P scene.write '{"entities":[
   equals the smaller volume wins; `mode`, `Replace` or `Add`. Without a `Volume` it rules the whole
   world; a `View_Volume` or `Lens_Volume` on the entity of a `Camera`, only what that camera sees.
 - `phys.Fluid`: water, where bodies float and characters swim ([water](water-fog.md)); density 0
-  is a dry box, and its `priority` decides where fluids meet. A `Plane`, a `Box` or an `Outline`;
-  without one, the problem `physics.fluid`.
+  is dry air, and its `priority` decides where fluids meet. Any shape but the whole world (dry, one
+  with an end); without one, the problem `physics.fluid`. A `Water` without a `Fluid` is a zone
+  where the water around looks [another way](water-fog.md#water-that-changes-by-zone).
 - `phys.Force_Field`: pushes the bodies there each tick, rising over its `blend`, in any shape:
   `force` (N) moves a light body more than a heavy one, `acceleration` (m/s^2) moves any the same;
   both add up. Without a `Volume` it pushes everywhere.
 - `destruct.Strain_Field`: strains the destructibles there each tick. A `Box` or a `Sphere`;
   without one, the problem `destruct.strain_field`.
 - `nav.Nav_Bounds`, `nav.Nav_Area`, `nav.Nav_Obstacle`: where navmeshes are made, an area with a
-  cost, a blocker ([ai](../ai.md)). A `Box`, a `Sphere` or an `Outline`; without one, the problem
+  cost, a blocker ([ai](../ai.md)). Any shape with an end; without one, the problem
   `navigation.volume`.
 - `foliage.Foliage_Bender`: leans the foliage around a body, as far as its volume reaches; it
   stands back up over a few seconds after the body leaves.
 
-Several of them on one entity share its `Volume`: a `Force_Field` and a `Strain_Field` make a
-field that pushes and breaks.
+Several on one entity share its `Volume`: a `Force_Field` and a `Strain_Field` push and break.
 
 ## Something went in
 
-With the plugin `physics`, a `Box` or `Sphere` volume on an entity without a `Collider` reports the
+With the plugin `physics`, a volume with an end on an entity without a `Collider` reports the
 bodies that go in and out of it, as `phys.Physics_Events.overlap_begin` and `overlap_end` with the
 zone as `event.collider` ([triggers](../character/platforms-triggers.md#trigger-zones)). What
 entering does is game code on that event; a sky that changes in a passage:
@@ -103,7 +104,6 @@ v,pose,outline,ok:=volume.placed(zones,e)  // the Volume of e where it is, the p
 inside:=ok && volume.holds(v,pose,point,outline)
 weight:=volume.weight(v,pose,point,blend,outline) // 0 outside, 1 inside, between over blend
 meets:=volume.overlaps(v,pose,box,outline)        // a box of the world
-
 ```
 
 `volume.at` gives a zone value at a point with every volume applied; `volume.wind_at` the wind.

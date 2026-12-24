@@ -21,28 +21,41 @@ import "mirai:rhi"
 // sample is centered on it, so two chunks hold the same along the edge they
 // share and a read never leaves its chunk. A table of GROUND_TABLE chunks a
 // side names the texture of each baked chunk; a place of the world finds its
-// chunk by arithmetic. The slots, the table and the texels of a bake are made
-// when the first chunk is registered; a frame with nothing to bake records
-// nothing.
+// chunk by arithmetic. A chunk covers every height, or a slab of them (a chunk
+// of a cave, with others over and under it), and the slabs are of one height
+// too: the table has a layer for the chunks of every height and one for each
+// of GROUND_SLABS slabs, from the lowest. A place reads its slab, then the one
+// under it, which what stands on that ground reaches out of, then the chunk of
+// every height. The slots, the table and the texels of a bake are made when
+// the first chunk is registered; a frame with nothing to bake records nothing.
 
 GROUND_TEXELS :: abi.GROUND_TEXELS
 GROUND_TABLE :: abi.GROUND_TABLE
+GROUND_SLABS :: abi.GROUND_SLABS
+@(private) GROUND_TABLE_ROWS :: GROUND_TABLE * (1 + GROUND_SLABS)
+@(private) GROUND_EVERY :: min(i32) // the slab of the cell of a chunk of every height
 GROUND_MIPS :: 5
 GROUND_CHUNKS_MAX :: 64 // the most Settings.ground_chunks asks for
 @(private) GROUND_LEVEL_TEXELS :: GROUND_TEXELS * GROUND_TEXELS * 341 / 256 // of the GROUND_MIPS levels of a chunk
 GROUND_CHUNK_BYTES :: GROUND_LEVEL_TEXELS * 4 // GPU memory of a slot
 
+// Where what a chunk covers starts, which tells it from the others of its world.
+Ground_Place :: struct {
+	low:    [3]f32, // of its first sample, in the world; y: the bottom of its slab, 0 for every height
+	height: f32,    // metres up from there; 0: every height
+}
+
 Ground_Chunk :: struct {
-	instance: u32,    // of the scene, by its descriptor: what draws the chunk, which the rays of its bake meet
-	low:      [2]f32, // x and z of its first sample, in the world
-	size:     f32,    // metres from its first sample to its last, along x and along z
-	revision: u64,    // another when what the chunk shows changed: it is baked again
+	using place: Ground_Place,
+	instance:    u32, // of the scene, by its descriptor: what draws the chunk, which the rays of its bake meet
+	size:        f32, // metres from its first sample to its last, along x and along z
+	revision:    u64, // another when what the chunk shows changed: it is baked again
 }
 
 @(private)
 Ground_Slot :: struct {
 	chunk:   Ground_Chunk,
-	cell:    [2]i32, // of the chunk on the grid
+	cell:    [3]i32, // of the chunk on the grid; y: its slab, or GROUND_EVERY
 	used:    bool,
 	stale:   bool, // its texture does not hold what the chunk shows now
 	baked:   bool, // its texture holds a bake of the chunk: the table names it
@@ -54,22 +67,28 @@ Ground :: struct {
 	slots:        [GROUND_CHUNKS_MAX]Ground_Slot,
 	made:         int,     // slots with a texture
 	world:        u64,     // the world the chunks are of (scene_world)
-	origin:       [2]f32,  // x and z of the first sample of the chunk of cell 0, in the world
+	origin:       [3]f32,  // where the chunk of cell 0 starts, in the world
 	size:         f32,     // of every chunk
-	low:          [2]i32,  // the cell of the first chunk of the table
+	height:       f32,     // of every slab; 0 before the first
+	low:          [3]i32,  // the cell of the first chunk of the table, and its first slab
 	table:        rhi.Texture,
 	table_handle: Texture_Handle,
 	table_stale:  bool, // the table does not name the baked chunks
 	staging:      rhi.Buffer, // the texels of the levels of a bake, a word each, level after level
 }
 
-// The cell of the grid a chunk that starts at low is in; false off the grid.
+// The cell of the grid a chunk is in; false off the grid.
 @(private)
-ground_cell :: proc "contextless" (g: ^Ground, low: [2]f32) -> (cell: [2]i32, ok: bool) {
-	at := (low - g.origin) / g.size
-	if !(abs(at.x) < 1e6 && abs(at.y) < 1e6) {return}
-	cell = {i32(math.round(at.x)), i32(math.round(at.y))}
-	return cell, abs(at.x - f32(cell.x)) < 0.01 && abs(at.y - f32(cell.y)) < 0.01
+ground_cell :: proc "contextless" (g: ^Ground, place: Ground_Place) -> (cell: [3]i32, ok: bool) {
+	at := (place.low - g.origin) / [3]f32{g.size, g.height, g.size}
+	if place.height == 0 {at.y = 0}
+	for axis in 0 ..< 3 {
+		if !(abs(at[axis]) < 1e6) {return}
+		cell[axis] = i32(math.round(at[axis]))
+		if abs(at[axis] - f32(cell[axis])) >= 0.01 {return}
+	}
+	if place.height == 0 {cell.y = GROUND_EVERY}
+	return cell, place.height == 0 || place.height == g.height
 }
 
 // Registers a chunk of the ground of a world, or changes the one registered
@@ -84,12 +103,13 @@ ground_chunk_set :: proc(r: ^Renderer, world: u64, chunk: Ground_Chunk) -> bool 
 		for &slot in g.slots {slot.used, slot.baked = false, false}
 		g.world, g.table_stale = world, true
 	}
-	held := false
-	for slot in g.slots {held ||= slot.used}
-	if !held && chunk.size > 0 {g.origin, g.size = chunk.low, chunk.size}
-	cell, on_grid := ground_cell(g, chunk.low)
+	held, slabs := false, false
+	for slot in g.slots {held, slabs = held || slot.used, slabs || slot.used && slot.chunk.height > 0}
+	if !held && chunk.size > 0 {g.origin.xz, g.size = chunk.low.xz, chunk.size}
+	if !slabs && chunk.height > 0 {g.origin.y, g.height = chunk.low.y, chunk.height}
+	cell, on_grid := ground_cell(g, chunk)
 	if !on_grid || chunk.size != g.size {
-		set_error(r, "ground color: the chunk at %v, %v m across, is off the grid of the chunks registered (%v m across, from %v); register the chunks of one regular grid", chunk.low, chunk.size, g.size, g.origin)
+		set_error(r, "ground color: the chunk at %v, %v m across and %v m high (0: every height), is off the grid of the chunks registered (%v m across and %v m high, from %v); register the chunks of one regular grid", chunk.low, chunk.size, chunk.height, g.size, g.height, g.origin)
 		return false
 	}
 	free: ^Ground_Slot
@@ -106,10 +126,10 @@ ground_chunk_set :: proc(r: ^Renderer, world: u64, chunk: Ground_Chunk) -> bool 
 	return true
 }
 
-// Lets go of the chunk of a world that starts at low; false without one.
-ground_chunk_remove :: proc(r: ^Renderer, world: u64, low: [2]f32) -> bool {
+// Lets go of the chunk of a world at a place; false without one.
+ground_chunk_remove :: proc(r: ^Renderer, world: u64, place: Ground_Place) -> bool {
 	g := &r.ground
-	cell, on_grid := ground_cell(g, low)
+	cell, on_grid := ground_cell(g, place)
 	if world != g.world || !on_grid {return false}
 	for &slot in g.slots {
 		if !slot.used || slot.cell != cell {continue}
@@ -144,7 +164,7 @@ ground_prepare :: proc(r: ^Renderer) {
 		}
 	}
 	if g.table == 0 {
-		g.table, g.table_handle = written_texture(r, GROUND_TABLE, GROUND_TABLE, 1, .RGBA8_Unorm, "ground color table")
+		g.table, g.table_handle = written_texture(r, GROUND_TABLE, GROUND_TABLE_ROWS, 1, .RGBA8_Unorm, "ground color table")
 		if g.table == 0 {return}
 	}
 	for g.made < wanted {
@@ -164,14 +184,16 @@ ground_destroy :: proc(r: ^Renderer) {
 	g^ = {}
 }
 
-// What a frame gives its shaders of the table (Gpu_Frame.ground and
-// ground_table): nothing while the world shown is not that of the chunks.
+// What a frame gives its shaders of the table (Gpu_Frame.ground, ground_slabs
+// and ground_table): nothing while the world shown is not that of the chunks.
 @(private)
-ground_frame :: proc "contextless" (r: ^Renderer) -> (ground: [3]f32, table: u32) {
+ground_frame :: proc "contextless" (r: ^Renderer) -> (ground: [3]f32, slabs: Vec4, table: u32) {
 	g := &r.ground
 	if g.table == 0 || g.world != r.world_key {return}
-	for axis in 0 ..< 2 {ground[axis] = f32(f64(g.origin[axis]) + f64(g.low[axis]) * f64(g.size) - f64(r.origin[2 * axis]))}
-	return {ground.x, ground.y, 1 / g.size}, texture_entry(int(g.table_handle) - 1)
+	low: [3]f32
+	for size, axis in ([3]f32{g.size, g.height, g.size}) {low[axis] = f32(f64(g.origin[axis]) + f64(g.low[axis]) * f64(size) - f64(r.origin[axis]))}
+	if g.height > 0 {slabs = {low.y, 1 / g.height, 0, 0}}
+	return {low.x, low.z, 1 / g.size}, slabs, texture_entry(int(g.table_handle) - 1)
 }
 
 // At the start of a frame, before its views: the table, when the baked chunks
@@ -181,33 +203,39 @@ ground_frame :: proc "contextless" (r: ^Renderer) -> (ground: [3]f32, table: u32
 ground_table_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	g := &r.ground
 	if !g.table_stale || g.table == 0 {return true}
-	t := rhi.frame_alloc(r.device, GROUND_TABLE * GROUND_TABLE * 4, 16)
+	t := rhi.frame_alloc(r.device, GROUND_TABLE * GROUND_TABLE_ROWS * 4, 16)
 	if t.ptr == nil {
 		set_error(r, "transient ring exhausted uploading the table of the color of the ground")
 		return false
 	}
-	g.low = ground_table_fill(g, ([^][4]u8)(t.ptr)[:GROUND_TABLE * GROUND_TABLE])
+	g.low = ground_table_fill(g, ([^][4]u8)(t.ptr)[:GROUND_TABLE * GROUND_TABLE_ROWS])
 	rhi.cmd_copy_buffer_to_texture(cmd, t.buffer, t.offset, g.table)
 	rhi.cmd_barrier_texture(cmd, g.table, .Shader_Read)
 	g.table_stale = false
 	return true
 }
 
-// The entries of the table, by chunk along x and then along z: the place in
-// the texture table of the texture of each baked chunk, in two bytes; 0 for
-// none. low: the cell of its first chunk.
+// The entries of the table, by chunk along x, then along z, then by layer, the
+// one of every height and one for each slab: the place in the texture table of
+// the texture of each baked chunk, in two bytes; 0 for none. low: the cell of
+// its first chunk, and its first slab.
 @(private)
-ground_table_fill :: proc "contextless" (g: ^Ground, entries: [][4]u8) -> (low: [2]i32) {
-	low = {max(i32), max(i32)}
+ground_table_fill :: proc "contextless" (g: ^Ground, entries: [][4]u8) -> (low: [3]i32) {
+	low = {max(i32), max(i32), max(i32)}
 	for slot in g.slots[:g.made] {
-		if slot.used && slot.baked {low = {min(low.x, slot.cell.x), min(low.y, slot.cell.y)}}
+		if !slot.used || !slot.baked {continue}
+		low.x, low.z = min(low.x, slot.cell.x), min(low.z, slot.cell.z)
+		if slot.cell.y != GROUND_EVERY {low.y = min(low.y, slot.cell.y)}
 	}
+	if low.y == max(i32) {low.y = 0}
 	for &entry in entries {entry = {}}
 	for slot in g.slots[:g.made] {
-		at := slot.cell - low
-		if !slot.used || !slot.baked || at.x >= GROUND_TABLE || at.y >= GROUND_TABLE {continue}
+		if !slot.used || !slot.baked {continue}
+		x, z, layer := slot.cell.x - low.x, slot.cell.z - low.z, i32(0)
+		if slot.cell.y != GROUND_EVERY {layer = 1 + slot.cell.y - low.y}
+		if x >= GROUND_TABLE || z >= GROUND_TABLE || layer > GROUND_SLABS {continue}
 		index := texture_entry(int(slot.handle) - 1)
-		entries[at.x + GROUND_TABLE * at.y] = {u8(index), u8(index >> 8), 0, 0}
+		entries[x + GROUND_TABLE * (z + GROUND_TABLE * layer)] = {u8(index), u8(index >> 8), 0, 0}
 	}
 	return
 }
@@ -255,7 +283,7 @@ ground_bake :: proc(p: ^Pass) {
 	Params :: struct {resume, level, instance, pad0: u32, low: [2]f32, step, bottom, height: f32, pad1: [3]f32}
 	params := Params {
 		instance = slot.chunk.instance,
-		low = {f32(f64(slot.chunk.low.x) - f64(r.origin.x)), f32(f64(slot.chunk.low.y) - f64(r.origin.z))},
+		low = {f32(f64(slot.chunk.low.x) - f64(r.origin.x)), f32(f64(slot.chunk.low.z) - f64(r.origin.z))},
 		step = g.size / (GROUND_TEXELS - 1),
 		bottom = inst.bounds_min.y - 1,
 		height = inst.bounds_max.y - inst.bounds_min.y + 2,

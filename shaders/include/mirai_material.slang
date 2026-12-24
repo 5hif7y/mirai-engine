@@ -311,7 +311,9 @@ float4 mirai_load_texture(uint index, int2 texel);
 // from it with one sample (grass that matches the soil it grows on) instead
 // of the material of the terrain. Where no terrain keeps the color of its
 // ground (none there, a hole of it, one not baked yet) it gives fallback, and
-// at the edge of a hole a blend of both.
+// at the edge of a hole a blend of both. In a cave it is the ground of the
+// slab of heights the place is in, a chunk of its terrain high, or where that
+// one has none, of the slab under it.
 float4 mirai_ground_color(Mirai_Surface_Context ctx, float3 world_position, float4 fallback);
 // What an effect reads at any uv of the image, 0 to 1 from the top left
 // corner, as ctx holds it for its own pixel.

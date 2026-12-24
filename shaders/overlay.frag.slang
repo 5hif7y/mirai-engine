@@ -2,8 +2,10 @@
 //! per surface program overlay
 //! variant hw MIRAI_HW_RT=1
 //! variant multiply MIRAI_OVERLAY_MULTIPLY=1
+#define MIRAI_POINT_LISTS
+#define MIRAI_LIGHTS_EACH
 #include "raster.slang"
-#include "lighting.slang"
+#include "light_lists.slang"
 #include <extension_hooks.slang>
 
 struct Overlay_Params { uint overlay_material; uint blend; uint light_budget; uint pad; };

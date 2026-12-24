@@ -75,6 +75,19 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
     float3 ambient = indirect_cached() ? around : media_ambient(middle, -eye_ray);
     float cosine = dot(eye_ray, sun_dir);
     float length = distance(a, b);
+    if (fog.dims != 0u) {
+        float2 dims = float2(1.0);
+        for (uint i = 0u; i < fog.grid.w; i++) {
+            Fog_Volume v = fog_volumes[i];
+            if (fog_carve(v, FOG_CARVE_DRY)) continue;
+            float start, end;
+            fog_volume_segment(v, a, b, start, end);
+            fog_start_segment(v, a, b, start);
+            if (end > start) dims = fog_dims_mix(dims, v, (end - start) * fog_segment_weight(v, a, b, start, end));
+        }
+        sun *= dims.x;
+        ambient *= dims.y;
+    }
     float depth = 0.0;
     float3 sent = float3(0.0); // what each volume scatters over what it stops, times what it stops
     for (uint i = 0u; i < fog.grid.w; i++) {
@@ -90,7 +103,8 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
         bool glass = fog_carve(v, FOG_CARVE_GLASS);
         if (!glass && !fog_carve(v, FOG_CARVE_SUN_ONLY)) light += ambient;
         // What it sends for each of what it stops: the share it scatters of its light, and its glow.
-        float3 sends = v.medium.rgb / max(v.medium.a, 1e-12) * light + render_units(v.glow.rgb);
+        float3 scatter = glass ? wet_scatter(v, middle) : v.medium.rgb;
+        float3 sends = scatter / max(v.medium.a, 1e-12) * light + render_units(v.glow.rgb);
         float3 by = sends * stopped;
         if (v.volume.kind.y != 0u) {
             if (!glass) depth += stopped;
@@ -108,7 +122,7 @@ float4 fog_beyond(float3 a, float3 b, float3 eye_ray, float3 around, float3 thro
 // already applied by the surface. All scattered light travels through both
 // media. Keep that path out of the history of the lighting in world space.
 void fog_accumulate(Fog_Ray ray, float near, float far, float4 cell, inout float4 seen, inout float4 glass) {
-    if (fog.glass == 0u) {
+    if (!fog_set_any(fog.glass)) {
         float through = exp(-cell.a);
         float mean = cell.a < 1e-3 ? 1.0 - 0.5 * cell.a : (1.0 - through) / cell.a;
         seen.rgb += seen.a * cell.rgb * mean;
@@ -116,9 +130,12 @@ void fog_accumulate(Fog_Ray ray, float near, float far, float4 cell, inout float
         return;
     }
     // Adjacent slices share an endpoint. Empty slices can still span absorbing glass.
-    if (glass.w != near) glass.rgb = glass_depth_to(ray, near);
     float3 before = glass.rgb;
-    glass = float4(glass_depth_to(ray, far), far);
+    [loop]
+    for (uint side = glass.w != near ? 0u : 1u; side < 2u; side++) {
+        before = glass.rgb;
+        glass = float4(glass_depth_to(ray, side == 0u ? near : far), side == 0u ? near : far);
+    }
     float3 depth = cell.a + max(glass.rgb - before, 0.0);
     seen.rgb += seen.a * exp(-before) * cell.rgb * mean_transmittance(depth);
     seen.a *= exp(-cell.a);

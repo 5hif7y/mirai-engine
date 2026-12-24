@@ -27,8 +27,9 @@ costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md).
   ([hooks](../../mirai-rendering/references/views.md#extension-hooks-and-constants)). The scattering
   is of the [fog](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins). Do not
   add another: it would count twice.
-- **Dry boxes** (`Fluid` of zero density) cut water, fog and surface without a second mesh, also
-  through windows.
+- **Dry rooms** (`Fluid` of zero density) cut water, fog and surface without a second mesh, also
+  through windows, by the shape of their `Volume`: box, sphere, capsule or cylinder
+  (`shape_interval.slang`, one for every reader).
 - **Vessels** (`vessel.odin`, `vessels_render`): the liquid of a `phys.Fluid_Vessel` is a closed
   solid of revolution from its floor to the physics' level, rebuilt only when profile or level
   change. A `Vessel_Glass` draws the vessel as a shell of its material (clear glass of index 1.5
@@ -40,6 +41,9 @@ costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md).
   wave as much as it is high in the liquid, wall vertices slide along the wall, and the free surface
   (`VESSEL_SURFACE_RINGS` rings) tilts. For `Shallow` the wave is the sheet (`phys.fluid_shallow`,
   bilinear between cell middles). Once settled, the solid is drawn again.
+- **Zones** (`zones.odin`): a `Water` with a `Volume` and no `Fluid` changes what the water there
+  takes, scatters and gets of the sun, at each point by its weight. They go to `frame_media`, which
+  the glass of the surface, the fog and `sun_through` read; `optics_zoned` is their CPU twin.
 
 ## What physics shows
 
@@ -143,7 +147,9 @@ A `Fluid` and a `Volume`, and `Particle_Channel` emitters for `splashes`, `bubbl
 
 - Medium, caustics and the test of being inside use the box of a pool, not its outline.
 - A far floater can differ from the water drawn under it, where short waves fade.
-- A dry room is an authored box: the shape of a curved window does not define it.
+- A dry room is an authored volume: the shape of a curved window does not define it. An outline cuts
+  what is drawn by its box.
+- A sphere, a capsule or a leaning cylinder of water has no drawn surface.
 - Portals do not count for deciding whether the ocean is seen.
 - Nothing scatters in a vessel's liquid (no medium).
 - **Glass in glass:** the liquid behind its vessel's wall is a deeper layer; with `Glass layers` 1

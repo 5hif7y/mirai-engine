@@ -24,16 +24,24 @@ void probe_volume_light(float3 position, float3 normal, float3 view_dir, float v
     float beyond = pending >= 0.0 ? probe_volume_beyond(position) : 1.0;
     float sky = lerp(pending, 1.0, beyond);
     if (sky <= 0.0) return;
-    [ForceUnroll]
+    // One copy of the sky and of the media for all the directions, each picked
+    // by value, not by index, to keep the light in registers.
+    [loop]
     for (int d = 0; d < PROBE_READS; d++) {
         if (!probe_wants(directions, d)) continue;
+        float3 direction = d == 0 ? directions.at[0] : (d == 1 ? directions.at[1] : directions.at[2]);
+        float rough = d == 0 ? directions.rough[0] : (d == 1 ? directions.rough[1] : directions.rough[2]);
         // Keep the same lobe beyond the last probe. A hemisphere in place of
         // the reflected sky makes a band across a smooth surface at that edge.
-        float gloss = d == PROBE_DIFFUSE ? 0.0 : probe_gloss_share(directions.rough[d]);
-        float3 outside = gloss < 1.0 ? sky_irradiance(directions.at[d]) : float3(0.0);
-        if (gloss > 0.0) outside = lerp(outside, sky_radiance(directions.at[d], directions.rough[d]), gloss);
-        outside *= medium_through(position, d == PROBE_DIFFUSE ? float3(0, 1, 0) : directions.at[d], FLT_MAX, true);
-        light[d] = light[d] * (1.0 - beyond) + float4(outside, 1.0) * sky;
+        float gloss = d == PROBE_DIFFUSE ? 0.0 : probe_gloss_share(rough);
+        float3 outside = gloss < 1.0 ? sky_irradiance(direction) : float3(0.0);
+        if (gloss > 0.0) outside = lerp(outside, sky_radiance(direction, rough), gloss);
+        outside *= medium_through(position, d == PROBE_DIFFUSE ? float3(0, 1, 0) : direction, FLT_MAX, true);
+        float4 here = d == 0 ? light[0] : (d == 1 ? light[1] : light[2]);
+        float4 mixed = here * (1.0 - beyond) + float4(outside, 1.0) * sky;
+        light[0] = d == 0 ? mixed : light[0];
+        light[1] = d == 1 ? mixed : light[1];
+        light[2] = d == 2 ? mixed : light[2];
     }
 }
 
@@ -46,20 +54,34 @@ void sample_probes_around(float3 position, float3 normal, float3 view_dir, Probe
 #ifndef MIRAI_VIS_SHADE
     if (frame.volume_atlas.w == 0u || directions.wants == 0u) return;
     if (viewer_distance < 0.0) viewer_distance = eye_distance(position);
+#ifndef MIRAI_HOOK_PROBES
     probe_volume_light(position, normal, view_dir, viewer_distance, directions, surface, light);
-#ifdef MIRAI_HOOK_PROBES
-    // Each direction looks through the gate that gives it the most, one after
-    // another (picked by value, not by index, to keep the light in registers).
+#else
+    // The point reads the volume where it is, then each direction looks
+    // through the gate that gives it the most, one after another (picked by
+    // value, not by index, to keep the light in registers): all through one
+    // call, as each is a copy of the read of the volume.
     [loop]
-    for (uint d = 0u; d < uint(PROBE_READS); d++) {
-        if ((directions.wants & (1u << d)) == 0u) continue;
-        float3 direction = d == 0u ? directions.at[0] : (d == 1u ? directions.at[1] : directions.at[2]);
-        float3 beyond, front;
-        float4 through[3];
-        float share = mirai_probe_gate(position, direction, beyond, front, through);
-        if (share <= 0.0) continue;
+    for (uint read = 0u; read <= uint(PROBE_READS); read++) {
+        uint d = read - 1u;
+        Probe_Directions asked = directions;
+        float3 from = position, side = normal, front = view_dir;
+        float share = 0.0;
+        if (read != 0u) {
+            if ((directions.wants & (1u << d)) == 0u) continue;
+            float3 direction = d == 0u ? directions.at[0] : (d == 1u ? directions.at[1] : directions.at[2]);
+            float4 through[3];
+            share = mirai_probe_gate(position, direction, from, front, through);
+            if (share <= 0.0) continue;
+            side = normalize(transform_vector(through, normal));
+            asked = probe_directions(normalize(transform_vector(through, direction)));
+        }
         float4 there[PROBE_READS];
-        probe_volume_light(beyond, normalize(transform_vector(through, normal)), front, viewer_distance, probe_directions(normalize(transform_vector(through, direction))), surface, there);
+        probe_volume_light(from, side, front, viewer_distance, asked, surface, there);
+        if (read == 0u) {
+            light = there;
+            continue;
+        }
         float4 here = d == 0u ? light[0] : (d == 1u ? light[1] : light[2]);
         float4 mixed = lerp(here, there[0], share);
         light[0] = d == 0u ? mixed : light[0];
@@ -165,18 +187,15 @@ Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading
         directions.rough[PROBE_COAT] = s.coat_roughness;
         directions.wants = asked;
         float3 irradiance = float3(0.0), radiance = float3(0.0), coat = float3(0.0);
-        if (!indirect_cached()) {
-            if ((asked & INDIRECT_DIFFUSE) != 0u) irradiance = sky_irradiance(n) * frame.indirect * medium_through(position, float3(0, 1, 0), FLT_MAX, true);
-            if ((asked & INDIRECT_SPECULAR) != 0u) radiance = sky_reflected(directions.at[PROBE_SPECULAR], s.roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_SPECULAR], FLT_MAX, true));
-            if ((asked & INDIRECT_COAT) != 0u) coat = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_COAT], FLT_MAX, true));
-        } else {
-            float4 around[PROBE_READS];
+        float4 around[PROBE_READS];
+        bool cached = indirect_cached();
+        bool reflect_sky = exterior;
+        if (cached) {
 #ifdef MIRAI_CONTACT_COARSE
             if (MIRAI_CONTACT_COARSE) directions.wants = INDIRECT_DIFFUSE;
 #endif
             sample_probes_around(position, n, view_dir, directions, around);
             irradiance = around[PROBE_DIFFUSE].rgb * frame.indirect;
-            bool reflect_sky = exterior;
 #ifdef MIRAI_CONTACT_COARSE
             if (MIRAI_CONTACT_COARSE) {
                 // E / pi is the mean incident radiance. Restore direction only for
@@ -188,12 +207,25 @@ Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading
                                                  FLT_MAX, true) == float3(1.0));
             }
 #endif
-            if ((asked & INDIRECT_SPECULAR) != 0u)
-                radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR],
-                                          s.roughness, reflect_sky) * frame.indirect;
-            if ((asked & INDIRECT_COAT) != 0u)
-                coat = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT],
-                                      s.coat_roughness, reflect_sky) * frame.indirect;
+        }
+        // The lobes one after another through one copy of the sky and the media.
+        [loop]
+        for (uint lobe = cached ? uint(PROBE_SPECULAR) : 0u; lobe < uint(PROBE_READS); lobe++) {
+            if ((asked & (1u << lobe)) == 0u) continue;
+            bool diffuse = lobe == uint(PROBE_DIFFUSE), specular = lobe == uint(PROBE_SPECULAR);
+            float3 direction = specular ? directions.at[PROBE_SPECULAR] : directions.at[PROBE_COAT];
+            float rough = specular ? s.roughness : s.coat_roughness;
+            float3 taken;
+            if (cached) {
+                taken = probe_specular(specular ? around[PROBE_SPECULAR] : around[PROBE_COAT], direction, rough, reflect_sky) * frame.indirect;
+            } else {
+                if (diffuse) taken = sky_irradiance(n) * frame.indirect;
+                else taken = sky_reflected(direction, rough) * frame.indirect;
+                if (diffuse || !exterior) taken *= medium_through(position, diffuse ? float3(0, 1, 0) : direction, FLT_MAX, true);
+            }
+            if (diffuse) irradiance = taken;
+            else if (specular) radiance = taken;
+            else coat = taken;
         }
         if (side != 0u) {
             light.back_irradiance = irradiance;

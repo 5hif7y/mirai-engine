@@ -1797,6 +1797,7 @@ particle_volumes_share_the_grid_only_where_resolved :: proc(t: ^testing.T) {
 	if !test_program(t, f, &puff, "Puff", Resource_Desc{kind = .Grid, first = smoke}) {return}
 	puff.program.parameters[0] = {10, 1, 0, 0}
 	state: fog.Fog_Gpu
+	defer fog.fog_gpu_free(&state)
 	media: fog.Fog_Media
 	defer delete(media.queue.items)
 	coverage := make([]u8, WIDTH * HEIGHT, context.temp_allocator)
@@ -1874,6 +1875,7 @@ particle_volumes_choose_once_per_view_across_glass :: proc(t: ^testing.T) {
 	if !test_program(t, f, &puff, "Puff", Resource_Desc{kind = .Grid, first = smoke}) {return}
 	puff.program.parameters[0] = {10, 1, 0, 0}
 	state: fog.Fog_Gpu
+	defer fog.fog_gpu_free(&state)
 	media: fog.Fog_Media
 	defer delete(media.queue.items)
 	Seen :: [2][gpu.Glass_Side]int
@@ -2292,6 +2294,7 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	thin := medium
 	thin.density = 0.3
 	state := fog.Fog_Gpu{}
+	defer fog.fog_gpu_free(&state)
 	media: fog.Fog_Media
 	defer delete(media.queue.items)
 	volumes: core.Table(fog.Fog_Volume)
@@ -2319,7 +2322,7 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 			testing.expect(t, frame_emitters(f, &f.sync, {behind, front}, DT))
 			if foggy == 1 {fog.medium_add(&media, run == 1 ? medium : thin)}
 			if run >= 4 {
-				erender.frame_media(r, {{plane = true, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}})
+				erender.frame_media(r, {{shape = .Plane, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}})
 				erender.frame_solid_top(r, 4, 0, {}, 40)
 			}
 			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
@@ -2362,7 +2365,7 @@ particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
 	SPARK :: [3]f32{0, 0, -3}
 	spark := test_emitter(1, SPARK)
 	spark.info.lifetime, spark.info.intensity = {5, 5}, 0.5
-	water := erender.Media_Body{plane = true, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}
+	water := erender.Media_Body{shape = .Plane, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}
 	seen: [3][3]f32
 	for &sample, run in seen {
 		if run == 0 {gpu.scene_update(r, 0, {wall}, true)}
@@ -2396,7 +2399,7 @@ particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
 		for frame in 0 ..< 8 {
 			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
 			erender.frame_media(r, {dry, water})
-			erender.frame_solid_top(r, 2, 0, {}, 40, {room})
+			erender.frame_solid_top(r, 2, 0, {}, 40, {dry})
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(24 + run * 8 + frame) / 60}), r.error)
 		}
 		rhi.device_wait_idle(f.device)
@@ -2421,7 +2424,7 @@ particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
 			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
 			if wet_room {
 				erender.frame_media(r, {dry, water})
-				erender.frame_solid_top(r, 2, 0, {}, 40, {room})
+				erender.frame_solid_top(r, 2, 0, {}, 40, {dry})
 			}
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(40 + run * 8 + frame) / 60}), r.error)
 		}
@@ -2802,7 +2805,7 @@ particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {
 	for frame in 0 ..< 8 {
 		emitters[0].spawns = {}
 		testing.expect(t, frame_emitters(f, &f.sync, emitters[:], 1.0 / 60))
-		erender.frame_media(r, {{plane = true, still = 1, ior = 1.01}})
+		erender.frame_media(r, {{shape = .Plane, still = 1, ior = 1.01}})
 		erender.frame_solid_top(r, 1, 0, camera.position, 1, {})
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(6 + frame) / 60}), r.error)
 	}
@@ -3543,7 +3546,7 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 	for frame in 0 ..< 6 {
 		warp.spawns = test_burst(1) if frame == 0 else {}
 		testing.expect(t, frame_emitters(f, &f.sync, {warp}, 1.0 / 60))
-		erender.frame_media(r, {{plane = true, still = 1, ior = 1.01}})
+		erender.frame_media(r, {{shape = .Plane, still = 1, ior = 1.01}})
 		erender.frame_solid_top(r, 5, 0, camera.position, 1, {})
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(frame) / 60}), r.error)
 	}

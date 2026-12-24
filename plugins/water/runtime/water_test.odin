@@ -22,7 +22,7 @@ a_dry_cabin_only_covers_the_lens_clear_of_every_wall :: proc(t:^testing.T) {
         {{0,0,0.49},{8,4,16},false},
         {{0,0,0},{8,0.3,16},false},
     }) {
-        testing.expect_value(t,lens_enclosed(c.local,c.size,0.25),c.covered)
+        testing.expect_value(t,lens_margin(c.local,c.size)>0.25,c.covered)
     }
 }
 
@@ -126,7 +126,7 @@ the_bodies_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
 
     // A room at equal priority cannot carve a lake. An overlapping
     // higher-priority room wins, and lower rooms cannot affect any ray.
-    state.bodies[0].surface.z=1
+    state.bodies[0].surface.xz={AIR_WHOLE,1}
     state.bodies[1]={surface={-7,1,0,1},look={0,0.6,1.33,0},absorption={2,1,0,0}}
     state.bodies[2]=state.bodies[0]
     state.bodies[2].surface.w=2
@@ -138,7 +138,7 @@ the_bodies_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     media_publish(&state,r,false)
     testing.expect_value(t,r.media_count,2)
     testing.expect_value(t,r.media[0],render.Media_Body{to_box=state.bodies[2].to_box})
-    testing.expect_value(t,r.media[1],render.Media_Body{to_box=state.bodies[1].to_box,still=-7,plane=true,ior=1.33,loss={2,1,0},diffuse_share=0.6})
+    testing.expect_value(t,r.media[1],render.Media_Body{to_box=state.bodies[1].to_box,still=-7,shape=.Plane,ior=1.33,loss={2,1,0},diffuse_share=0.6})
 }
 
 // The waves of a plane go to the shaders measured from the origin of the
@@ -152,9 +152,9 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     state.bodies[0]={surface={2,1,0,0}}
     room:=fluid_box({bounds={{27,-0.5,-3},{33,3.5,3}},top=3.5,desc={depth=4,density=0}})
     testing.expect(t,room.scale.x>6 && room.scale.z>6,"the water ends behind the dry walls")
-    state.bodies[1]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
+    state.bodies[1]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={AIR_WHOLE,0,1,1}}
     deep:=mm.Transform{{30,-20,0},1,{6,4,6}}
-    state.bodies[2]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(deep))),surface={-18,0,1,1}}
+    state.bodies[2]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(deep))),surface={AIR_WHOLE,0,1,1}}
     state.boxes[1],state.boxes[2]=room,deep
     state.count,state.time=3,123.5
     origin:=[3]f32{-17408,1024,9216}
@@ -243,7 +243,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     PLANE :: Gpu_Body{surface={2,1,0,0},look={0,0,1.2,0}}
     LAKE :: Gpu_Body{surface={2,0,0,0},look={0,0,1.4,0}}
     room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
-    dry:=Gpu_Body{to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
+    dry:=Gpu_Body{to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={AIR_WHOLE,0,1,1}}
     water:=fog.Medium{density=0.3,carved=true,shade={0.3,0.3,0.3},glass=true}
     clear:=fog.Medium{carved=true,glass=true}
     air:=fog.Medium{priority=1,dry=true}

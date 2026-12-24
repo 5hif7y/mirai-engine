@@ -146,7 +146,7 @@ boxes_touched :: proc "contextless" (rows:^core.Table($T,.Read),volumes:^core.Ta
 }
 
 // The upright prism the Volume of e covers placed at pose, as the navigation
-// marks it: a box by its corners, a sphere by the octagon around it, an
+// marks it: a box by its corners, a round one by the octagon around it, an
 // outline by the loop of its points. False
 // without a Volume or for one without an end, a plane or the whole world,
 // which no navmesh can bound.
@@ -179,11 +179,12 @@ volume_prism :: proc(volumes:^core.Table(volume.Volume,$A),splines:^core.Table(v
         c:=prism.points
         if (c[1].x-c[0].x)*(c[2].y-c[0].y)-(c[1].y-c[0].y)*(c[2].x-c[0].x)<0 {prism.points[1],prism.points[3]=c[3],c[1]}
         prism.count=4
-    case .Sphere:
-        reach:=(box.max.x-box.min.x)*0.5/math.cos(f32(math.PI/8))
-        for &point,k in prism.points {
+    case .Sphere,.Capsule,.Cylinder:
+        // Around its box, which a leaning one is longer along one way than the other.
+        half:=0.5*(box.max-box.min)/math.cos(f32(math.PI/8))
+        for &point,k in prism.points[:8] {
             turn:=(f32(k)+0.5)*math.PI/4
-            point={pose.position.x+reach*math.cos(turn),pose.position.z+reach*math.sin(turn)}
+            point={pose.position.x+half.x*math.cos(turn),pose.position.z+half.z*math.sin(turn)}
         }
         prism.count=8
     case:
@@ -210,7 +211,7 @@ obstacle_prism :: proc(
 
 @(private)
 prism_missing :: proc(problems:^core.Problems,e:core.Entity,what:string) {
-    core.report(problems,e,"navigation.volume","its %s has no Volume with an end, so the navigation does not see it: give its entity a Volume of shape Box, Sphere or Outline (volume.box, volume.sphere, volume.outline with a Spline)",what)
+    core.report(problems,e,"navigation.volume","its %s has no Volume with an end, so the navigation does not see it: give its entity a Volume of shape Box, Sphere, Capsule, Cylinder or Outline (volume.box, volume.sphere, volume.capsule, volume.cylinder, volume.outline with a Spline)",what)
 }
 
 @(private)
@@ -888,7 +889,7 @@ bounds_update :: proc(n:^Navigation,b:^Navigation_Builds,bounds:^core.Table(Nav_
     for info in fluids[:min(phys.fluids_in(physics,{{-far,-far,-far},{far,far,far}},fluids[:]),len(fluids))] {
         if info.desc.density<=0 {
             if count_dry<len(dry) {dry[count_dry]=info.bounds;count_dry+=1}
-        } else if info.desc.shape==.Prism || info.desc.shape==.Vessel {
+        } else if info.desc.shape==.Prism || info.desc.shape==.Round || info.desc.shape==.Vessel {
             if count_water<len(water) {water[count_water]=info.bounds;count_water+=1}
         } else {
             for limit in surface[:count] {

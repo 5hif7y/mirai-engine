@@ -2,7 +2,7 @@
 
 A breakable of the solver (`sim/breakable*.odin`) is a set of convex pieces and the bonds that hold
 them. Other plugins use it through `physics.breakable_*`; [`destruct`](engine-destruct.md) joins it
-with entities, materials and the network. There is no load, bending or stress.
+with entities, materials and the network. Nothing bends.
 
 ## With the world
 
@@ -19,7 +19,7 @@ with entities, materials and the network. There is no load, bending or stress.
 
 - Each piece must be closed and convex: its volume may differ 1% from that of its hull, else
   `Invalid_Mesh`. Voronoi splits concave cells; authored pieces must come convex.
-- With `anchors` the initial body is static (or `kinematic`); without them, dynamic.
+- The initial body has the `type` asked. A dynamic one with `anchors` is static.
 - A removed piece keeps its slot until the breakable is destroyed: events and states name pieces by
   their place in the list.
 
@@ -31,15 +31,46 @@ with entities, materials and the network. There is no load, bending or stress.
   [`Volume`](../../mirai-gameplay/references/libraries.md#volume).
 - **A crack** passes on what exceeds the strength, times `brittleness`, to the neighbor bonds. It is
   a function of events and state, so a replay cracks alike and nothing more travels.
-- A hit strains when it comes faster than `min_impact_speed`. A load at rest does not break
-  anything, and debris takes no damage.
+- A hit strains when it comes faster than `min_impact_speed`. Debris takes no damage.
 - Groups that keep an anchor stay; without anchors, the largest. The rest become dynamic bodies.
+- **Events applied together go through a breakable once** (`break_strains`), however many events and
+  bodies: the bonds once, one crack and one split. The hits of a step, each strained area and what
+  is asked of a `Destructible` in a tick are one batch each. An event carries its `tick` and
+  `batch`; a replay groups those of one pair, so both ends split alike.
+
+## Weight
+
+`collapse` (off by default) makes an anchored breakable carry its weight (`breakable_load.odin`).
+The first step it weighs, each bond keeps what it carries: its share of the weight on its way to the
+anchors, by area, and more the farther aside that weight stands. After a break the same sum runs
+again, and a bond that carries over `LOAD_MARGIN` times that breaks (`Load`).
+
+- What stands whole holds by itself, whatever its shape: both sums are the same one.
+- A collapse runs in waves `LOAD_WAVE_TICKS` apart. Each breaks a bond at least, so they end. No
+  break, no cost.
+- The margin is for a building: it holds a lost corner and falls toward a side cut deep. A bond is
+  taken to carry whole `LOAD_FLOOR` times its lighter piece at least, so a small hole brings nothing
+  down.
+- A step runs the waves due up to `LOAD_BONDS` bonds, the longest due first, and at least one. The
+  rest stay due for the next step. It counts bonds, never time, so every run gives the same.
+- What falls is one body until it lands. How far it breaks there is of `min_impact_speed` and
+  `brittleness`: at 2 and 1 a tower shatters.
+- Its weight is by `gravity_scale` and the gravity of its place; without any it runs no waves. The
+  loads it keeps are for the gravity of that first step: one that turns later, or whose gravity
+  does, is still measured against them.
+- A `passive` breakable (that of a client) runs no waves: it applies those it is told, with the same
+  sum. ARM and x86 can give pieces a volume a bit apart, which moved no bond in 160 trials. If it
+  did, the check of the event asks for the whole state.
 
 ## Removal
 
-What comes off with under 5% of the volume is debris: it touches only statics, is not seen by
-queries, and expires after `debris_ticks`, on each end by itself. The rest never expires: the game
-removes it. The initial group cannot be removed.
+What comes off with less than `DEBRIS_SHARE` of the volume is debris: it touches only statics, is
+not seen by queries, sleeps sooner, and expires after `debris_ticks` (0: never), on each end by
+itself. The debris of one break leaves over `DEBRIS_STAGGER_TICKS`, group by group.
+
+The rest never expires: the game removes it. A breakable has at most `BREAKABLE_GROUPS` of those
+groups at once: of what a break adds past them, the smallest is debris too. That count is of the
+breakable alone, so both ends choose alike. The initial group cannot be removed.
 
 ## Cut
 

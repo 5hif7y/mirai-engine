@@ -187,17 +187,50 @@ world_restore :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark) -
 
 // A prediction belongs to its original live world. Other histories retain
 // their own marks. A successful restore advances equal marks in this ring.
-prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr) -> bool {
+prediction_restore :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr,parked:[]Copy_Mark=nil) -> bool {
     if h==nil || uint(index)>=uint(len(h.frames)) || w.info!=h.info ||
        w.place!=.World || w.data!=h.source || stage==nil || stage==w.data {return false}
     p:=&h.frames[index]
     if !p.valid {return false}
+    // A check restores into its separate timeline. Its stamps have no
+    // relationship to those in the live history, even when equal.
+    if parked!=nil {
+        if len(parked)!=len(p.marks) {return false}
+        mem.zero_slice(parked)
+        ok,_:=restore_marked(w.info,w.data,nil,stage,parked,p,true)
+        return ok
+    }
     if ok,_:=restore_marked(w.info,w.data,nil,stage,p.marks,p);!ok {return false}
     for &other in h.frames {
         if &other!=p {copy_marks_follow(w,p.marks,other.marks)}
     }
     copy_marks_follow(w,p.marks,p.marks)
     return true
+}
+
+// Mark the end of a fixed step. At entry to the next step only columns
+// changed by frame logic or the input driver are new replay inputs.
+prediction_boundary :: proc(w:World_Ref,marks:[]Copy_Mark) {
+    assert(len(marks)==copy_marks_count(w.info))
+    for &t,i in w.info.tables {
+        if t.place!=.World {continue}
+        live:=world_table_at(w,&t)
+        marks[i]={live.version,live.layout,true}
+    }
+    for revision,i in world_revisions(w) {marks[len(w.info.tables)+i]={revision,0,true}}
+}
+
+// After comparing the preceding tick in full, carry its results forward.
+// Only the columns the host wrote between ticks come from the next slot.
+prediction_inputs :: proc(h:^Prediction_History,index:int,w:World_Ref,stage:rawptr,
+                          prior,entry,work:[]Copy_Mark) -> bool {
+    if h==nil || uint(index)>=uint(len(h.frames)) || w.info!=h.info ||
+       w.data!=h.source || stage==nil || stage==w.data || !h.frames[index].valid ||
+       len(prior)!=copy_marks_count(w.info) || len(entry)!=len(prior) || len(work)!=len(prior) {return false}
+    prediction_boundary(w,work)
+    for &mark,i in work {mark.valid=prior[i]==entry[i]}
+    ok,_:=restore_marked(h.info,w.data,nil,stage,work,&h.frames[index],true)
+    return ok
 }
 
 @(private="file")
@@ -219,7 +252,7 @@ restore_storage :: #force_inline proc(src:rawptr,s:^Storage_Info,k:int,p:^Predic
 }
 
 @(private="file")
-restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p:^Prediction) -> (ok,mixed:bool) {
+restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p:^Prediction,parked:=false) -> (ok,mixed:bool) {
     to,held:=entities_of(info,dst),entities_of(info,stage)
     context.allocator=held.generation.allocator
     found:=settles(info)
@@ -282,13 +315,21 @@ restore_marked :: proc(info:^World_Info,dst,src,stage:rawptr,marks:[]Copy_Mark,p
         ids_moved(to,ids_of(info,dst,found.id),synced)
         ids_moved(held,ids_of(info,stage,found.id),false)
     }
-    if info.events_rewind!=nil {info.events_rewind(dst)}
+    // Frame consumers keep their cursors when the checker parks the live timeline.
+    if !parked && info.events_rewind!=nil {info.events_rewind(dst)}
     return true,true
 }
 
 // Trades what two Worlds hold without allocating: what publishes a World
 // prepared apart. What says transient stays in each.
-world_swap :: proc(info:^World_Info,a,b:rawptr) {
+world_swap :: proc(info:^World_Info,a,b:rawptr) {world_exchange(info,a,b,false)}
+
+// Keep both simulation timelines intact during a check. No world is being
+// replaced, so its jobs, collision log and other private caches travel with it.
+prediction_park :: proc(info:^World_Info,a,b:rawptr) {world_exchange(info,a,b,true)}
+
+@(private)
+world_exchange :: proc(info:^World_Info,a,b:rawptr,parking:bool) {
     if a==b {return}
     ea,eb:=entities_of(info,a),entities_of(info,b)
     found:=settles(info)
@@ -296,14 +337,21 @@ world_swap :: proc(info:^World_Info,a,b:rawptr) {
     b_synced:=found.id>=0 && ids_synced(eb,ids_of(info,b,found.id))
     slice.ptr_swap_non_overlapping(ea,eb,size_of(Entities))
     for &t in info.tables {
-        if t.place==.World {raw_swap(table_of(a,&t),table_of(b,&t))}
+        if t.place!=.World {continue}
+        x,y:=table_of(a,&t),table_of(b,&t)
+        if parking {slice.ptr_swap_non_overlapping(x,y,size_of(Raw_Table))} else {raw_swap(x,y)}
     }
     for &s in info.storages {
         if s.place!=.World || s.local {continue}
         x,y:=storage_of(a,&s),storage_of(b,&s)
-        if s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
+        if !parking && s.procs.swap!=nil {s.procs.swap(x,y)} else {slice.ptr_swap_non_overlapping(x,y,s.info.size)}
     }
-    revisions_swapped(revisions_of(info,a),revisions_of(info,b))
+    x,y:=revisions_of(info,a),revisions_of(info,b)
+    if parking {
+        for &v,i in x {v,y[i]=y[i],v}
+        return
+    }
+    revisions_swapped(x,y)
     if found.id>=0 {
         ids_moved(ea,ids_of(info,a,found.id),b_synced)
         ids_moved(eb,ids_of(info,b,found.id),a_synced)

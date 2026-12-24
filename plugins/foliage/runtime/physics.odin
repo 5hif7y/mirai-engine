@@ -407,9 +407,9 @@ shape_instance :: proc(state:^physics.Physics_State,body:physics.Body_Handle,sha
 foliage_physics :: proc(
     fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,collision:core.Ref(physics.Collision_Settings),
     data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),
-    worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),sources:core.Ref(scene.Simulation_Sources),assets:^host.Assets,time:core.Time,problems:^core.Problems,
+    worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),sources:core.Ref(scene.Simulation_Sources),assets:^host.Assets,problems:^core.Problems,
 ) {
-    if !state.ready || data.ptr==nil || time.resimulating {return}
+    if !state.ready || data.ptr==nil {return}
     // Without settings every preset is the Default category, colliding with all.
     defaults:physics.Collision_Settings
     settings:=collision.ptr if collision.ptr!=nil else &defaults

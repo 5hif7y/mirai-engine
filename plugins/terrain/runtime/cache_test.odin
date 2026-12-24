@@ -1,6 +1,8 @@
 package terrain
 
 import "core:testing"
+import "core:fmt"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
@@ -29,7 +31,7 @@ loaded_pages_are_not_state_and_edits_are :: proc(t:^testing.T) {
 }
 
 @(test)
-prediction_restores_both_sides_of_fixed_chunk_creation :: proc(t:^testing.T) {
+prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=32})) {return}
@@ -40,7 +42,10 @@ prediction_restores_both_sides_of_fixed_chunk_creation :: proc(t:^testing.T) {
     defer source_destroy(&source)
     source.revision=1
     id:=base.Asset_Id{71,72}
-    terrain_test_write(t,&assets,"source.terrain",&source,id)
+    defer host.app_content_destroy(&app)
+    source_set(&source,{4,0,4},2)
+    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&assets.types),asset.Error.None)
+    testing.expect(t,host.assets_scan(&assets))
     w,stage:Terrain_Test_World
     if !terrain_test_world_init(t,&w) {return}
     defer terrain_test_world_free(&w)
@@ -50,26 +55,99 @@ prediction_restores_both_sides_of_fixed_chunk_creation :: proc(t:^testing.T) {
     defer terrain_resident_free(&resident)
     owner:=core.create(&w.entities)
     core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
-    core.add(&w.terrains,owner,Terrain{source=id,revision=1})
+    core.add(&w.terrains,owner,Terrain{source=id,solid=true})
+    core.add(&w.worlds,owner,core.World_Transform{transform={rotation=1,scale=1}})
+    w.streaming.items[0],w.streaming.count={{0,2,0},{0,2,0},0},1
+    w.simulation.items[0],w.simulation.count=w.streaming.items[0],1
+    w.settings={bodies=64,shapes=64,heightfields=64,meshes=64}
     test_world_settle(&w.w)
     ref:=test_world_ref(&w.w)
     history:core.Prediction_History
-    if !testing.expect(t,core.prediction_init(&history,ref.info,2)) {return}
+    if !testing.expect(t,core.prediction_init(&history,ref.info,5)) {return}
     defer core.prediction_destroy(&history)
-    if !testing.expect(t,core.prediction_save(&history,0,ref)) {return}
-    core.revisions_moved(w.storage_revisions[:])
-    test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems)
+    settings:=Terrain_Settings{resident_distance=5}
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={0,5,0},{1280,720}
+    hashes:[5]u64
+    content:[5]u32
+    first:=core.NONE
+    for run in 0..<3 {
+        start:=run==2?2:0
+        if run>0 && !testing.expect(t,core.prediction_restore(&history,start,ref,&stage.w)) {return}
+        for tick in start..<len(hashes) {
+            if run==0 {
+                host.app_content_adopt(&app)
+                content[tick]=host.content_generation(&app)
+                core.revisions_moved(w.storage_revisions[:])
+                if !testing.expect(t,core.prediction_save(&history,tick,ref)) {return}
+            } else {app.content.replay=content[tick]}
+            if tick==2 {
+                alias:=core.create(&w.entities)
+                core.add(&w.terrains,alias,Terrain{source=id})
+                core.add(&w.transforms,alias,core.TRANSFORM_IDENTITY)
+                test_world_settle(&w.w)
+            }
+            if tick==0 || tick==3 {
+                terrain_requests_serve(&w.terrain_requests,TERRAIN_SETTINGS_DEFAULT,&w.problems)
+                testing.expect_value(t,dig(&w.terrain_requests,{kind=.Raise,center={0,0,0},radius=1,amount=1},owner),Edit_Error.None)
+            }
+            test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,settings,
+                {playing=true,resimulating=run!=0,tick=u64(tick)},view=view,cold=true)
+            test_world_settle(&w.w)
+            testing.expect_value(t,core.count(&w.chunks)+core.count(&w.generated),0)
+            testing.expect_value(t,resident.stats.built,0)
+            if tick==0 {
+                testing.expect(t,len(w.data.entries)==0 && core.count(&w.grounds)==0 && len(w.terrain_requests.edits.items)==1)
+                testing.expect_value(t,w.terrain_requests.edits.changes,u64(1))
+            } else {
+                if !testing.expect(t,len(w.data.entries)==1 && core.count(&w.grounds)>0) {return}
+                if first==core.NONE {first=w.grounds.entities[0]}
+                testing.expect_value(t,w.grounds.entities[0],first)
+                testing.expect(t,source_paged(&w.data.entries[0].source))
+                for marker in w.terrains.values {testing.expect_value(t,marker.revision,tick>=3?u32(3):u32(2))}
+            }
+            hash:=core.world_state_hash(&w.w,ref.info)
+            if run==0 {hashes[tick]=hash} else {testing.expectf(t,hash==hashes[tick],"run %d, tick %d",run,tick)}
+            if run==0 && tick>0 {
+                testing.expect(t,test_visual(&visual,&w,&app,settings,view))
+                testing.expect_value(t,core.world_state_hash(&w.w,ref.info),hash)
+            }
+        }
+        app.content.replay=nil
+        if !testing.expect(t,len(visual.resident.sources)>0) {return}
+        shown:=0
+        for &source in visual.resident.sources {for chunk in source.chunks {
+            if chunk.mesh!={} {shown+=1;testing.expect(t,host.assets_mesh_generated(&assets,chunk.mesh))}
+        }}
+        testing.expect(t,shown>0,"the live cut survived a multi-tick correction")
+    }
+    for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&problem))}
+}
+
+@(test)
+failed_coverage_keeps_the_previous_selection :: proc(t:^testing.T) {
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    id:=base.Asset_Id{3,4}
+    e:=core.create(&w.entities)
+    core.add(&w.terrains,e,Terrain{source=id})
     test_world_settle(&w.w)
-    if !testing.expect_value(t,len(w.chunks.values),4) {return}
-    first:=w.chunks.entities[0]
-    if !testing.expect(t,core.prediction_save(&history,1,ref)) {return}
-    if !testing.expect(t,core.prediction_restore(&history,0,ref,&stage.w)) {return}
-    testing.expect_value(t,len(w.chunks.values),0)
-    testing.expect(t,!core.alive(&w.entities,first))
-    testing.expect_value(t,len(w.data.entries),0)
-    if !testing.expect(t,core.prediction_restore(&history,1,ref,&stage.w)) {return}
-    testing.expect_value(t,len(w.chunks.values),4)
-    testing.expect_value(t,len(w.data.entries),1)
-    testing.expect(t,core.alive(&w.entities,first))
-    testing.expect_value(t,w.chunks.values[0].owner,owner)
+    pieces:=[2]Ground_Piece{{empty=true},{entity=e,mesh={5,6}}}
+    sources:=[1]Resident_Source{{owner=e,id=id,grounds=pieces[:]}}
+    failure:=Failing_Allocator{owner=context.allocator,remaining=0}
+    assets:=host.Assets{allocator={failing_allocator,&failure}}
+    resident:=Terrain_Resident{assets=&assets}
+    append(&resident.sources,sources[0])
+    defer delete(resident.sources)
+    g:=&w.terrain_ground
+    append(&g.cover,Ground_Record{node=9})
+    defer coverage_collect(&resident,true)
+    for room in 0..=1 {
+        failure.remaining=room
+        testing.expect(t,!coverage_keep(g,&resident,&w.terrains))
+        testing.expect(t,len(g.cover)==1 && g.cover[0].node==9 && len(resident.geometry)==0)
+    }
 }

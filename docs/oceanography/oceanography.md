@@ -128,8 +128,7 @@ spares GPU time for less of the light under the water; their defaults are the ph
 | --- | --- | --- |
 | `shafts_unpatterned` | shafts carry the caustic pattern ([T] §7.2.2) | 0.5 ms of `fog light` (3.2 against 2.65) |
 
-`caustics_sharp` replaces the sun's disc with a point sun. It also retains the full 256 × 256
-receiver for the detail waves. The cost depends on the receiver as well as the disc.
+`caustics_sharp` replaces the sun's disc with a point sun.
 
 Deleted as comparisons that won nothing (within the noise, 0.05 ms, and physically worse): the
 sun and sky let in whole, the sun by the still surface, one caustic plane, the caustics of the

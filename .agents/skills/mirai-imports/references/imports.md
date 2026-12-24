@@ -105,7 +105,7 @@ Jobs build and one writer places, with the same bytes with any number of jobs an
 ### Texture cache
 
 Encoded textures are kept in the store of the machine by content and settings, for every project
-and, in a Kai organization, for everyone ([expiry](../../mirai-store/references/store.md#caches)).
+and, in a Kai team, for everyone ([expiry](../../mirai-store/references/store.md#caches)).
 
 ### Mesh cache
 

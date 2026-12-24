@@ -12,9 +12,10 @@ import mm "mirai:std/math"
 // Sections that load when they are asked: each Scene_Reference says what it
 // should be (section_state) and holds what it loaded (loaded); scene_sections
 // brings one to the other, loading apart in a job a few at a time and dropping
-// what is no longer wanted. The game asks through Section_Requests; with a
-// network the server asks and the state travels with the reference. Nothing
-// settles while it goes through the references: what it adds, removes and
+// what is no longer wanted. A frame joins one and drops one at most: what
+// they cost does not add up as several end together. The game asks through
+// Section_Requests; with a network the server asks and the state travels with
+// the reference. Nothing settles while it goes through the references: what it adds, removes and
 // destroys settles once it ends.
 
 SECTION_LOADS :: 4 // sections loading apart at once, by World
@@ -133,7 +134,7 @@ scene_sections :: proc(
     es:=core.world_entities(world)
     waited:=core.take(&waits.assets) if waits!=nil else nil
     staying:=core.take(&stays.queue) if stays!=nil else nil
-    joined:[SECTION_LOADS]core.Entity
+    joined,dropped:core.Entity
     if u:=core.world_storage_of(world,Unresolved_References);u!=nil {clear(&u.resolved)}
     for r in core.take(&requests.queue) {
         reference:=core.edit(references,r.entity)
@@ -141,8 +142,10 @@ scene_sections :: proc(
             core.report(problems,r.entity,"scene.section","a section state was asked of an entity without Scene_Reference; ask it of the entity that references the scene")
             continue
         }
+        waiting:=section_waiting(reference^)
         if r.streamed {reference.streamed=r.state} else {reference.state=r.state}
         reference.failed={}
+        if waiting!=section_waiting(reference^) {core.prediction_fence_section(world)}
     }
     nears:=[SECTION_LOADS]f32{0..<SECTION_LOADS=max(f32)} // of the sections loading: the place a source that stands in another takes
     holding:[SECTION_LOADS]bool
@@ -159,6 +162,7 @@ scene_sections :: proc(
             loads.root=changes
         }
         loads_waits_settle(loads,waited)
+        next:=-1 // of the sections whose load is done, the one that joins: as they load, the nearest first
         // The last read may have finished before this frame changed its destination.
         for slots in ([2][]Section_Load{loads.items[:],loads.far[:]}) {
             for &l,i in slots {
@@ -179,16 +183,22 @@ scene_sections :: proc(
                         else {host.assets_load_follow(app.assets,job.budget,false)}
                     }
                 }
-                if !load_step(job) {continue}
-                l={}
-                if job.far {far_load_end(job,world,e);continue}
-                scene:=job.root
-                report,error:=section_load_end(job,world,e)
-                if error!=.None {section_failed(world,app.assets,references,e,scene,error,problems)}
-                else {joined[i]=e}
-                if error==.None && report.missing>0 {
-                    core.report(problems,e,"scene.section","%d scenes this section loads with are not there, and stay empty; put their files back, or take out the references that name them",report.missing)
-                }
+                // One the libraries are ready for goes on waiting, and naming its assets to them, until its turn.
+                if !(job.phase==.Waiting?job.ready:load_step(job)) {continue}
+                if job.far {l={};far_load_end(job,world,e);core.prediction_fence_section(world);continue}
+                if next<0 || holding[i] && !holding[next] || holding[i]==holding[next] && nears[i]<nears[next] {next=i}
+            }
+        }
+        if next>=0 {
+            job:=loads.items[next].job
+            joined=loads.items[next].entity
+            loads.items[next]={}
+            scene:=job.root
+            report,error:=section_load_end(job,world,joined)
+            if error!=.None {section_failed(world,app.assets,references,joined,scene,error,problems)}
+            else {core.prediction_fence_section(world)}
+            if error==.None && report.missing>0 {
+                core.report(problems,joined,"scene.section","%d scenes this section loads with are not there, and stay empty; put their files back, or take out the references that name them",report.missing)
             }
         }
     }
@@ -205,11 +215,13 @@ scene_sections :: proc(
         reference:=core.at(references,row)
         state:=section_wanted(views.ptr,e,reference)
         // What joined in this frame hangs from it once the frame settles: it goes, or turns off, in the next.
-        stay:=reference.loaded==reference.scene && (slice.contains(staying,e) || slice.contains(joined[:],e))
+        stay:=reference.loaded==reference.scene && (slice.contains(staying,e) || joined==e)
         switch {
         case state==.Unloaded || reference.rule!=.With_Document && reference.loaded!={} && reference.loaded!=reference.scene:
-            if reference.loaded=={} || stay {break}
+            if reference.loaded=={} || stay || dropped!=core.NONE {break}
+            dropped=e
             section_drop(world,documents,e)
+            core.prediction_fence_section(world)
         case reference.loaded=={} && loads!=nil && reference.failed!=reference.scene && reference.scene!={}:
             pending:=false
             for l in loads.items {if l.job!=nil && l.entity==e {pending=true;break}}
@@ -220,12 +232,13 @@ scene_sections :: proc(
             append(&candidates,Section_Candidate{near,holds,id.value,e})
         }
         reference=core.at(references,row)
-        // Loaded and off: what hangs from it under Disabled; on, without it.
-        if held:=state==.Loaded;reference.loaded!={} && held!=reference.held && !(held && stay) {
+        // Loaded and off: what hangs from it under Disabled; on, without it. One that waits to go stays as it is.
+        if held:=state==.Loaded;state!=.Unloaded && reference.loaded!={} && held!=reference.held && !(held && stay) {
             if section_hold(world,e,held)!=.None {
                 core.report(problems,e,"scene.memory","out of memory to tell what this section turned on from what changed in it: a save holds it all as changed; free memory")
             }
             core.edit_at(references,row).held=held
+            core.prediction_fence_section(world)
         }
     }
     slice.sort_by(candidates[:],candidate_before)
@@ -264,7 +277,7 @@ scene_sections :: proc(
         job,_:=far_load_begin(app,world,e)
         if job!=nil {job.gated=waits!=nil}
         // A load without jobs to wait for shows in this frame.
-        if job!=nil && load_step(job) {far_load_end(job,world,e)} else if job!=nil {loads.far[free]={job,e}}
+        if job!=nil && load_step(job) {far_load_end(job,world,e);core.prediction_fence_section(world)} else if job!=nil {loads.far[free]={job,e}}
     }
     if records_look(world)!=.None {
         core.report(problems,core.NONE,"scene.memory","out of memory to follow what changes in the sections: they are looked at again next frame; free memory")
@@ -297,13 +310,18 @@ section_near :: proc "contextless" (sources:core.Ref(Streaming_Sources),referenc
     return
 }
 
+@(private)
+section_waiting :: proc "contextless" (r:Scene_Reference,allow_failed:=true) -> bool {
+    return section_state(r)!=.Unloaded && r.scene!={} && r.loaded!=r.scene && (!allow_failed || r.failed!=r.scene)
+}
+
 // Whether the sections to load whose boxes hold a point of the world are
 // loaded, or did not load: what a loading screen, a lift or a vehicle that
 // slows before what is not there waits for.
 ready_at :: proc(references:^core.Table(Scene_Reference,$A),worlds:^core.Table(core.World_Transform,$B),point:[3]f32,allow_failed:=true) -> bool {
     for row in 0..<core.count(references) {
         r:=core.at(references,row)
-        if section_state(r)==.Unloaded || r.scene=={} || r.loaded==r.scene || allow_failed && r.failed==r.scene {continue}
+        if !section_waiting(r,allow_failed) {continue}
         if pose,placed:=core.get(worlds,core.entity_at(references,row));placed && section_holds(r,pose.transform,point) {return false}
     }
     return true
@@ -328,32 +346,36 @@ Section_Settings :: struct {
 // stands now is, also after a place moved it. Only where the body is decided:
 // not one another end of the network moves. The rows on of Section_Held are
 // those it holds: what a section holds is off with them.
-@(step="frame",loops="game",after="scene_sections")
+// Seat changes and corrections precede this tick's transform propagation.
+@(step="fixed",loops="game",stage="intent")
 scene_holds :: proc(
     references:^core.Table(Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:^core.Table(input.Seat,.Read),remotes:^core.Table(core.Remote,.Read),
     marks:^core.Table(Section_Held),settings:Section_Settings,
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
 ) {
+    if core.count(references)==0 && core.count(marks)==0 {return}
     for row:=core.count(marks)-1;row>=0;row-=1 {
         body:=core.entity_at(marks,row)
-        at,placed:=core.get(worlds,body)
-        if settings.wait==.Hold && placed && !ready_at(references,worlds,at.position) {continue}
+        at,placed:=core.world_of(transforms,parents,body)
+        if settings.wait==.Hold && placed && core.owned(remotes,body) && !ready_at(references,worlds,at.position) {continue}
         core.remove(marks,body)
     }
     if settings.wait!=.Hold {return}
     for row in 0..<core.count(seats) {
         body:=core.at(seats,row).body
-        at,placed:=core.get(worlds,body)
-        if !placed || core.has(marks,body) || !core.owned(remotes,body) || ready_at(references,worlds,at.position) {continue}
+        if core.has(marks,body) || !core.owned(remotes,body) {continue}
+        at,placed:=core.world_of(transforms,parents,body)
+        if !placed || ready_at(references,worlds,at.position) {continue}
         core.add(marks,body,Section_Held{})
     }
 }
 
-// In late, both the holds and releases from this frame have settled. A seat
-// may have changed hands without moving the body.
-@(step="late",loops="game")
+// Opening frames can join a section without running a tick. Check the
+// current position directly, including a seat that just changed hands.
+@(step="late",loops="game",stage="end",after="transforms_propagate")
 scene_opening :: proc(
     frame:^core.Frame_Input,seats:^core.Table(input.Seat,.Read),
-    marks:core.Owned(Section_Held,.Read),
+    remotes:^core.Table(core.Remote,.Read),
     opening:core.Ref(Opening_Sources),settings:Section_Settings,
     references:^core.Table(Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),
 ) {
@@ -363,11 +385,10 @@ scene_opening :: proc(
             if !ready_at(references,worlds,position) {frame.preparing=true;return}
         }
     }
-    if core.count(marks.table)==0 {return}
     for row in 0..<core.count(seats) {
         seat:=core.at(seats,row)
-        if !input.seat_local(seat) {continue}
-        if _,held:=core.get(marks,seat.body);held {
+        if !input.seat_local(seat) || !core.owned(remotes,seat.body) {continue}
+        if at,placed:=core.get(worlds,seat.body);placed && !ready_at(references,worlds,at.position) {
             frame.preparing=true
             return
         }
@@ -378,7 +399,10 @@ scene_opening :: proc(
 // asked again; one whose scene is inside itself names the scenes around it.
 @(private)
 section_failed :: proc(w:core.World_Ref,assets:^host.Assets,references:^core.Table(Scene_Reference),e:core.Entity,scene:base.Asset_Id,error:Error,problems:^core.Problems) {
-    if reference:=core.edit(references,e);reference!=nil {reference.failed=scene}
+    if reference:=core.edit(references,e);reference!=nil {
+        if section_waiting(reference^) {core.prediction_fence_section(w)}
+        reference.failed=scene
+    }
     if error==.Cycle {
         path:=make([dynamic]base.Asset_Id,context.temp_allocator)
         append(&path,..section_path(w,e))

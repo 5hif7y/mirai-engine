@@ -63,6 +63,14 @@ Cover_Mark :: enum u8 {
     Merge,  // a node of a Volume that takes the place of those that collide under it, in its turn
 }
 
+// What marks the chunks about it (grounds_cover, volume_cover).
+@(private)
+Ground_Point :: enum u8 {
+    Body,    // stands there: what it stands on is exact in this call
+    Resting, // will once its section is on: exact in its turn
+    Source,  // of the simulation
+}
+
 // The marks of node i in this call.
 @(private)
 ground_marks :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32) -> ^bit_set[Cover_Mark;u8] {
@@ -145,7 +153,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     for slot in data.work {
         if slot.kind!=.Ground || slot.epoch!=data.epoch {continue}
         wanted:=false
-        if entry:=data_find(data,slot.id);entry!=nil && &entry.source==slot.source {
+        if entry:=data_find(data,slot.id);entry!=nil {
             source:=resident_source_find(resident,slot.id,slot.owner)
             if source!=nil && slot.index<len(source.grounds) {
                 ground:=&source.grounds[slot.index]
@@ -156,7 +164,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         }
         if wanted {
             slot.asked=pass
-        } else if jobs.pending(&slot.counter) {
+        } else if work_pending(slot) {
             // A stale read still occupies a slot shared with Volume jobs.
             reading+=1
         } else {ground_let_go(data,resident,slot)}
@@ -181,7 +189,8 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         i:=int(waits.node)
         at.source.grounds[i].marks+={.Reads}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
-        now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !jobs.pending(&slot.counter))
+        now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !work_pending(slot))
+        if time.playing && !now {continue}
         if slot==nil && (now || reading<len(ahead)) {
             slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,false,phase,physics,problems,terrains)
             if slot!=nil && !now {reading+=1}
@@ -296,9 +305,9 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
     origin:=source_origin(s)
     near:=GROUND_REACH*place.width
     // What a point of the simulation reaches: a body only the ground under it.
-    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,is_source:bool,pass:u32) {
+    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
         far:=near
-        if is_source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
+        if point==.Source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
         low:=(p.xz-origin.xz-far)/place.width
         high:=(p.xz-origin.xz+far)/place.width
         // Not a number, or out of the terrain: no chunk.
@@ -312,17 +321,20 @@ grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,ran
                 d:=scene.box_distance(a,b,p)
                 was:=ground.entity!=core.NONE
                 marks:=ground_marks(ground,pass)
-                if d<=near {marks^+={.Near,.Chunk,.Within}}
-                if !is_source {continue}
+                if d<=near {marks^+=point==.Resting?{.Chunk,.Within}:{.Near,.Chunk,.Within}}
+                if point!=.Source {continue}
                 if place.stream && scene.resident(d/reach,was) {marks^+={.Chunk}}
                 if d<=place.distance || was && d<=place.distance*LOD_HYSTERESIS {marks^+={.Within}}
             }
         }
     }
     for body in resident.bodies {
-        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,false,pass)
+        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,.Body,pass)
     }
-    for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],true,pass)}
+    for body in resident.resting {
+        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,.Resting,pass)
+    }
+    for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],.Source,pass)}
     members:=&resident.splits
     first:=len(members)
     member :: proc(members:^[dynamic]Split,grounds:[]Ground_Piece,place:^Ground_Place,s:^Source,q:^Quad,o:u32,rank:i32,i:int,chunks:int,pass:u32) {
@@ -494,7 +506,7 @@ ground_pages :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         if !now {return false}
         progress:=false
         for slot in data.work {
-            if slot.kind!=.Page || slot.source!=s {continue}
+            if slot.kind!=.Page || slot.id!=entry.id {continue}
             first,last:=source_page_region(s,slot.grid,slot.index)
             if first.x>high.x || first.y>high.y || first.z>high.z || last.x<low.x || last.y<low.y || last.z<low.z {continue}
             work_await(data,data.jobs,&slot.counter)
@@ -553,7 +565,7 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         defer work_release(slot)
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
         entry:=data_find(data,slot.id)
-        if slot.epoch!=data.epoch || entry==nil || &entry.source!=slot.source {resident.stats.stale+=1;continue}
+        if slot.epoch!=data.epoch || entry==nil {resident.stats.stale+=1;continue}
         source:=resident_source_find(resident,slot.id,slot.owner)
         owner:=resident_owner_find(resident,slot.owner,slot.id)
         if source==nil || owner==nil || slot.index>=len(source.grounds) || slot.index>=len(owner.nodes) {continue}
@@ -647,6 +659,7 @@ ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_edits(entry,i),exact})
     // The physics makes its shape again from the heights it names now.
     core.add(c.fields,e,phys.Collider_Field{mesh=mesh})
+    resident.cover_changed=true
     ground.entity,ground.mesh,ground.exact=e,mesh,exact
     ground.revision,ground.join=data_edits(entry,i),ground.wanted
     return true

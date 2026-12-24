@@ -1244,7 +1244,8 @@ raw_restore :: proc "contextless" (dst,src:^Raw_Table,size:int,since:i64,patch:^
                 if size>0 {value=&patch.values[at*size]}
             }
         }
-        if stamp!=from && ((stamp~from)&1==1 || mem.compare_ptrs(raw_at(dst,size,row),value,size)!=0) {
+        // Without a common baseline the two timelines can reuse a stamp.
+        if (since==0 || stamp!=from) && ((stamp~from)&1==1 || mem.compare_ptrs(raw_at(dst,size,row),value,size)!=0) {
             if size>0 {mem.copy_non_overlapping(raw_at(dst,size,row),value,size)}
             stamp_set(dst,row,next+(from&1))
             written=true

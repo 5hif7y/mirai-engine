@@ -36,6 +36,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 MAGIC = b"KAI-BACKUP\x01"
 BLOCK = 1 << 20
 GB = 10**9
+RESERVE = 4 << 30  # --disk-reserve of the server, as it starts
 ACCOUNTS = "accounts.db"
 SIDECARS = {ACCOUNTS + suffix for suffix in ("-wal", "-shm", "-journal")}
 
@@ -275,17 +276,34 @@ def backup(args):
     print(f"Verified {len(manifest['files'])} files. Keep both outputs off-host.")
 
 
-def headroom(manifest, quota, folder):
-    if quota is None:
-        print("40 GB OVH host: lower the 50 GB per-org --cache-quota before enabling writes.")
+def headroom(manifest, quota, cache_quota, folder):
+    if quota is None and cache_quota is None:
+        print("Check --quota and --cache-quota for this host with --max-quota-gb and "
+              "--max-cache-quota-gb before enabling writes.")
         return
-    orgs = max(1, sum(name.startswith("state/org/") for name in manifest["files"]))
+    if quota is None or cache_quota is None or quota <= 0 or cache_quota < 0:
+        raise ValueError("give both --max-quota-gb (above 0) and "
+                         "--max-cache-quota-gb (0: no cache)")
+    teams = max(1, sum(name.startswith("state/org/") for name in manifest["files"]))
+    # What each team holds of its two limits, by the folder it is in.
+    held = {}
+    for name, data in manifest["files"].items():
+        parts = name.split("/")
+        if parts[0] == "orgs" and len(parts) > 3 and parts[2] in ("repos", "cache"):
+            place = parts[1], parts[2]
+            held[place] = held.get(place, 0) + data["size"]
+    # A team past a limit keeps its bytes and one under it may still fill it.
+    growth = (quota + cache_quota) * GB * teams
+    for (_, space), size in held.items():
+        growth -= min(size, (quota if space == "repos" else cache_quota) * GB)
     used = sum(data["size"] for data in manifest["files"].values())
     free = min(40 * GB - used, shutil.disk_usage(folder).free)
-    remaining = free - quota * GB * orgs
-    if quota <= 0 or remaining <= 0:
-        raise ValueError(f"unsafe --cache-quota for {orgs} org(s) and 40 GB host or free disk")
-    print(f"--cache-quota {quota * GB} per org leaves {remaining / GB:.2f} GB for OS and clones")
+    remaining = free - growth
+    if remaining <= RESERVE:
+        raise ValueError(f"unsafe --quota and --cache-quota for {teams} team(s): a 40 GB host "
+                         f"or this disk would be left {remaining / GB:.2f} GB, under the reserve")
+    print(f"--quota {quota * GB} --cache-quota {cache_quota * GB} for {teams} team(s) leave "
+          f"{remaining / GB:.2f} GB for the OS, releases, uploads and --disk-reserve")
 
 
 def restore(args):
@@ -301,11 +319,11 @@ def restore(args):
         manifest = verify(args.archive, secret, args.manifest.read_bytes(), stage)
         if ACCOUNTS in manifest["files"]:
             check_accounts(stage / ACCOUNTS)
-        headroom(manifest, args.max_cache_quota_gb, stage)
+        headroom(manifest, args.max_quota_gb, args.max_cache_quota_gb, stage)
         stage.rename(dest)
         if args.verify_bin:
             command = [str(args.verify_bin)]
-            if not Path(args.verify_bin).name.startswith("mirai-kai"):
+            if not Path(args.verify_bin).name.startswith(("mirai-hub", "mirai-kai")):
                 command.append("kai")
             try:
                 subprocess.run([*command, "serve", "--verify", "--root", str(dest)], check=True)
@@ -353,6 +371,7 @@ def main():
             group.add_argument("--passphrase-env")
         if action == restore:
             sub.add_argument("--verify-bin")
+            sub.add_argument("--max-quota-gb", type=int)
             sub.add_argument("--max-cache-quota-gb", type=int)
     args = parser.parse_args()
     try:

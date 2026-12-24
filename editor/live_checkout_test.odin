@@ -112,8 +112,8 @@ a_failed_incremental_guest_build_restores_the_previous_sources :: proc(t:^testin
         slice.sort_by(files[:],proc(left,right:vcs.File) -> bool {return left.path<right.path})
         tree,built:=vcs.tree_build(s,files[:])
         if !testing.expect_value(t,built,vcs.Error.None) {return {}}
-        change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
-        rev,written:=vcs.change_put(s,&change,author)
+        commit:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),tree=tree,author=author.key}
+        rev,written:=vcs.commit_put(s,&commit,author)
         testing.expect_value(t,written,vcs.Error.None)
         return rev
     }
@@ -271,7 +271,7 @@ live_checkout_builds_the_guest_library_in_its_own_directory :: proc(t:^testing.T
     defer delete(why)
     if !testing.expect_value(t,why,"") {return}
     testing.expect(t,build.target_stamp_of(root,.Editor,context.temp_allocator)!="")
-    testing.expect(t,!os.exists(project.path(root,".mirai/kai",allocator=context.temp_allocator)))
+    testing.expect(t,!os.exists(project.path(root,vcs.STATE_FOLDER,allocator=context.temp_allocator)))
     // The personal checkout may be dirty, and have stale links from a move.
     // A change of host logic relinks the same editor objects under the new root.
     next_lock:workspace.Lock
@@ -323,23 +323,23 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     defer store.close(&guest_store)
 
     server:=kai_server_text(&sv)
-    admin,member:remote.Team
-    if !testing.expect_value(t,remote.team_open(&admin,&host_store),vcs.Error.None) {return}
-    defer remote.team_close(&admin)
-    if !testing.expect_value(t,remote.team_open(&member,&guest_store),vcs.Error.None) {return}
-    defer remote.team_close(&member)
-    testing.expect_value(t,remote.team_profile_set(&admin,"Ana","PC"),vcs.Error.None)
-    testing.expect_value(t,remote.team_profile_set(&member,"Ben","Desk"),vcs.Error.None)
-    org,oe:=remote.team_org_create(&admin,server,"studio",{})
+    admin,member:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&admin,&host_store),vcs.Error.None) {return}
+    defer remote.machine_close(&admin)
+    if !testing.expect_value(t,remote.machine_open(&member,&guest_store),vcs.Error.None) {return}
+    defer remote.machine_close(&member)
+    testing.expect_value(t,remote.machine_profile_set(&admin,"Ana","PC"),vcs.Error.None)
+    testing.expect_value(t,remote.machine_profile_set(&member,"Ben","Desk"),vcs.Error.None)
+    team,oe:=remote.machine_team_create(&admin,server,"studio",{})
     if !testing.expect_value(t,oe,vcs.Error.None) {return}
     repo:=vcs.random_id(vcs.Repo_Id)
     hse_net:remote.Session
-    if !testing.expect_value(t,remote.team_connect(&admin,org,&hse_net),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&admin,team,&hse_net),vcs.Error.None) {return}
     defer remote.session_close(&hse_net)
-    if !testing.expect_value(t,remote.repo_set(&hse_net,org,{id=repo,name="game",access=.Org}),vcs.Error.None) {return}
-    secret,ie:=remote.invite_make(&hse_net,org,.Writer,"Ben",3600)
+    if !testing.expect_value(t,remote.repo_set(&hse_net,team,{id=repo,name="game",access=.Team}),vcs.Error.None) {return}
+    secret,ie:=remote.invite_make(&hse_net,team,.Writer,"Ben",3600)
     if !testing.expect_value(t,ie,vcs.Error.None) {return}
-    _,je:=remote.team_join(&member,remote.invite_text(server,org,secret))
+    _,je:=remote.machine_join(&member,remote.invite_text(server,team,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -366,8 +366,8 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
         slice.sort_by(files[:],proc(x,y:vcs.File) -> bool {return x.path<y.path})
         tree,te:=vcs.tree_build(s,files[:])
         if !testing.expect_value(t,te,vcs.Error.None) {return {}}
-        change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
-        rev,ce:=vcs.change_put(s,&change,author)
+        commit:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),tree=tree,author=author.key}
+        rev,ce:=vcs.commit_put(s,&commit,author)
         if !testing.expect_value(t,ce,vcs.Error.None) {return {}}
         testing.expect_value(t,store.commit(s),store.Error.None)
         return rev
@@ -381,10 +381,10 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
         {"assets/scenes/level.scene",scene_bytes},
         {"assets/raw/note.bin",raw_note},
     })
-    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,org,repo,rev1,nil),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,team,repo,rev1,nil),vcs.Error.None) {return}
 
     gse_net:remote.Session
-    if !testing.expect_value(t,remote.team_connect(&member,org,&gse_net),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.machine_connect(&member,team,&gse_net),vcs.Error.None) {return}
     defer remote.session_close(&gse_net)
 
     lock:workspace.Lock
@@ -395,8 +395,8 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     record:vcs.Tree_Export
     defer vcs.export_free(&record)
     exclude:=[1]string{ASSETS_FOLDER}
-    if !testing.expect_value(t,remote.export_revision(&gse_net,&guest_store,org,repo,rev1,guest_root,nil,&record,exclude=exclude[:]),vcs.Error.None) {return}
-    if !testing.expect_value(t,live_assets_fetch(&gse_net,&guest_store,org,repo,rev1,ASSETS_FOLDER),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.export_revision(&gse_net,&guest_store,team,repo,rev1,guest_root,nil,&record,exclude=exclude[:]),vcs.Error.None) {return}
+    if !testing.expect_value(t,live_assets_fetch(&gse_net,&guest_store,team,repo,rev1,ASSETS_FOLDER),vcs.Error.None) {return}
 
     // Non-asset files exported; zero physical files or folder under assets/.
     testing.expect(t,os.is_file(project.path(guest_root,project.PROJECT_FILE,allocator=a)))
@@ -442,8 +442,8 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
         {"assets/scenes/level.scene",scene_bytes},
         {"assets/raw/note.bin",raw_note},
     })
-    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,org,repo,rev2,{rev1}),vcs.Error.None) {return}
-    if !testing.expect_value(t,remote.pull_graph(&gse_net,&guest_store,org,repo,rev2,{rev1}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.push_head(&hse_net,&host_store,team,repo,rev2,{rev1}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.pull_graph(&gse_net,&guest_store,team,repo,rev2,{rev1}),vcs.Error.None) {return}
 
     diffs,allowed:=live_source_changes(&guest_store,rev1,rev2,"assets/scenes/level.scene")
     if !testing.expect(t,allowed && len(diffs)==4) {return}
@@ -451,7 +451,7 @@ guest_checkout_exports_zero_assets_to_disk_and_serves_from_virtual_store :: proc
     // Fetch missing objects for the incremental update and verify virtual refresh.
     missing:=make([dynamic]store.Hash,a)
     for d in diffs {if d.after.size>0 {append(&missing,d.after.address)}}
-    if !testing.expect_value(t,remote.fetch_objects(&gse_net,&guest_store,org,repo,missing[:],rev2),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.fetch_objects(&gse_net,&guest_store,team,repo,missing[:],rev2),vcs.Error.None) {return}
 
     // Verify live_assets_refresh updates stone.mat + adds moss.mat while keeping an in-memory edit on kept sessions.
     app_mgr:host.App

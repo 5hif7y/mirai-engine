@@ -53,7 +53,7 @@ read :: proc(root,path:string) -> string {
 
 @(private="file")
 tree_of :: proc(t:^testing.T,s:^store.Store,revision:Revision) -> store.Hash {
-    c,e:=change_get(s,revision,context.temp_allocator)
+    c,e:=commit_get(s,revision,context.temp_allocator)
     testing.expect_value(t,e,Error.None)
     return c.tree
 }
@@ -158,7 +158,7 @@ an_ignored_path_leaves_the_tree_and_stays_on_disk :: proc(t:^testing.T) {
     testing.expect_value(t,workspace_ignored(&w,&ignored),Error.None)
     said:=make([dynamic]string,context.temp_allocator)
     for x in ignored {append(&said,fmt.tprintf("%s:%d:%s",x.path,x.line,x.line>0?x.rule:""))}
-    testing.expect_value(t,strings.join(said[:]," ",context.temp_allocator),".env:1:.env .mirai/:0: art/.DS_Store:0: plugins/unreal/:0: sub/.git/:0: vendor/:2:vendor/")
+    testing.expect_value(t,strings.join(said[:]," ",context.temp_allocator),".env:1:.env .kai/:0: .mirai/:0: art/.DS_Store:0: plugins/unreal/:0: sub/.git/:0: vendor/:2:vendor/")
 
     // Reported changes: an ignored path that changed stays out, and a change of the list reads the folder whole.
     write(t,root,".env","TOKEN=2",30*time.Minute)
@@ -178,7 +178,63 @@ an_ignored_path_leaves_the_tree_and_stays_on_disk :: proc(t:^testing.T) {
     testing.expect_value(t,read(root,".env"),"TOKEN=2")
 }
 
-// A switch between a change that versions a path and one whose list leaves
+// What a snapshot cannot version is listed with why: links, special files,
+// names one system refuses and empty folders, also when only the changes are
+// reported, until it is versioned or gone.
+@(test)
+what_a_snapshot_cannot_version_is_listed :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-skipped");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    write(t,root,"a.txt","alpha")
+    write(t,root,".DS_Store","litter")
+    write(t,root,"._a.txt","what macOS keeps beside a file of a volume of another system")
+    write(t,root,"a.txt.0123456789abcdef.kai-tmp","half of a")
+    testing.expect(t,os.make_directory_all(path_join(root,"art/empty"))==nil)
+    when ODIN_OS!=.Windows {
+        write(t,root,"art/what?/x.txt","x")
+        testing.expect(t,os.symlink("a.txt",path_join(root,"link"))==nil)
+        said:=[?]string{"art/empty/ art/what?/ link","art/what?/ link","art/empty/one.txt/ art/what?/ later link","art/empty/ art/what?/ later"}
+    } else {
+        said:=[?]string{"art/empty/","","art/empty/one.txt/","art/empty/"}
+    }
+    w:Workspace
+    testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None)
+    defer workspace_close(&w)
+    listed :: proc(t:^testing.T,w:^Workspace,at:string,want:string) {
+        paths:=make([dynamic]string,context.temp_allocator)
+        for x in w.skipped {
+            testing.expectf(t,x.rule!="" && x.line==0,"%s says why",x.path)
+            append(&paths,x.path)
+        }
+        testing.expectf(t,strings.join(paths[:]," ",context.temp_allocator)==want,"%s: %v, not %s",at,paths[:],want)
+    }
+    testing.expect_value(t,tree_paths(t,&w),"a.txt")
+    listed(t,&w,"scanned",said[0])
+    ignored:=make([dynamic]Ignored,context.temp_allocator)
+    testing.expect_value(t,workspace_ignored(&w,&ignored),Error.None)
+    for x in w.skipped {
+        found:=false
+        for i in ignored {found||=i==x}
+        testing.expectf(t,found,"%s is among what is not versioned",x.path)
+    }
+
+    write(t,root,"art/empty/one.txt","one")
+    testing.expect_value(t,workspace_touched(&w,{"art/empty/one.txt"}),Error.None)
+    testing.expect_value(t,tree_paths(t,&w),"a.txt art/empty/one.txt")
+    listed(t,&w,"a file in the empty folder",said[1])
+    testing.expect(t,os.remove(path_join(root,"art/empty/one.txt"))==nil && os.make_directory(path_join(root,"art/empty/one.txt"))==nil)
+    when ODIN_OS!=.Windows {testing.expect(t,os.symlink("a.txt",path_join(root,"later"))==nil)}
+    testing.expect_value(t,workspace_touched(&w,{"art/empty/one.txt","later"}),Error.None)
+    testing.expect_value(t,tree_paths(t,&w),"a.txt")
+    listed(t,&w,"reported",said[2])
+    testing.expect(t,os.remove(path_join(root,"art/empty/one.txt"))==nil)
+    when ODIN_OS!=.Windows {testing.expect(t,os.remove(path_join(root,"link"))==nil)}
+    testing.expect_value(t,tree_paths(t,&w),"a.txt")
+    listed(t,&w,"scanned again",said[3])
+}
+
+// A switch between a commit that versions a path and one whose list leaves
 // it out neither writes nor removes it, whichever way it goes: the file of
 // this machine stays as it is.
 @(test)
@@ -209,7 +265,7 @@ a_checkout_over_an_ignored_path_leaves_the_file_untouched :: proc(t:^testing.T) 
     testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
 }
 
-// Every way a workspace goes between a change that versions .env and one
+// Every way a workspace goes between a commit that versions .env and one
 // whose list leaves it out (a switch, an undo and its redo, a reset to an
 // earlier operation) neither writes nor removes it, and where it is left out
 // the stat index forgets it, so a snapshot of reported paths does not bring
@@ -242,7 +298,7 @@ every_checkout_route_keeps_what_a_list_leaves_out :: proc(t:^testing.T) {
             }
             testing.expectf(t,e==.None,"%v %v: %v",route,back,e)
             testing.expectf(t,read(root,".env")=="of this machine","%v %v: the file of this machine stays",route,back)
-            testing.expectf(t,read(root,IGNORE_FILE)==(back?"<missing>":".env\n"),"%v %v: the list is the change's",route,back)
+            testing.expectf(t,read(root,IGNORE_FILE)==(back?"<missing>":".env\n"),"%v %v: the list is the commit's",route,back)
         }
         _,indexed:=stat_find(&w.index,".env")
         testing.expectf(t,!indexed,"%v: no row of the index stands for a path left out",route)
@@ -252,23 +308,32 @@ every_checkout_route_keeps_what_a_list_leaves_out :: proc(t:^testing.T) {
     }
 }
 
-// A checkout that would put a file where a folder holds what no change
+// A checkout that would put a file where a folder holds what no commit
 // versions (a folder a list leaves out, one that holds an ignored file, or
-// one that holds another version control's folder) is refused before it
-// writes or removes anything, saying the folder and what to do; every
-// snapshot says the same until that is out of the way, then it finishes.
+// one that holds another version control's folder, a link or a name that is
+// not portable) is refused before it writes or removes anything, saying the
+// folder and what to do, and so is one over a link or under it. The workspace
+// works on, and the same command goes through once that is out of the way.
 @(test)
 a_checkout_never_removes_a_folder_that_holds_what_is_not_versioned :: proc(t:^testing.T) {
     // file: what the target holds as a file and the disk as a folder; held:
-    // what the folder holds that no change versions; versioned: a file of it
-    // the change on disk versions; cleared: what the user moves away.
-    Case :: struct {list,file,held,versioned,cleared:string}
+    // what the folder holds that no commit versions; versioned: a file of it
+    // the commit on disk versions; cleared: what the user moves away; link:
+    // held is a link.
+    Case :: struct {list,file,held,versioned,cleared:string,link:bool}
     cases:=[?]Case{
-        {"build/\n","build","build/cache.bin","","build"},
-        {".env\n","data","data/.env","data/a.txt","data/.env"},
-        {"# nothing\n","data","data/.git/HEAD","data/a.txt","data/.git"},
+        {"build/\n","build","build/cache.bin","","build",false},
+        {".env\n","data","data/.env","data/a.txt","data/.env",false},
+        {"# nothing\n","data","data/.git/HEAD","data/a.txt","data/.git",false},
+        {"# nothing\n","data","data/deep/notes?.txt","data/a.txt","data/deep/notes?.txt",false},
+        {"# nothing\n","data","data/deep/link","data/a.txt","data/deep/link",true},
+        {"# nothing\n","data","data","","data",true},
+        {"# nothing\n","data/a.txt","data","","data",true},
     }
     for c,k in cases {
+        when ODIN_OS==.Windows {
+            if c.link || strings.contains(c.held,"?") {continue}
+        }
         f,ok:=fixture(t,fmt.tprintf("kai-blocked-%d",k));if !ok {return}
         defer store.close(&f.s)
         root:=folder_of(&f,"work")
@@ -279,25 +344,207 @@ a_checkout_never_removes_a_folder_that_holds_what_is_not_versioned :: proc(t:^te
         defer workspace_close(&w)
         target:=repo_working(&w.repo)
         testing.expect(t,os.remove(path_join(root,c.file))==nil)
-        write(t,root,c.held,"not versioned")
+        if c.link {
+            os.remove(path_join(root,c.held))
+            if at:=strings.last_index_byte(c.held,'/');at>=0 {os.make_directory_all(path_join(root,c.held[:at]))}
+            write(t,f.folder,"elsewhere/a.txt","not versioned")
+            testing.expect(t,os.symlink(path_join(f.folder,"elsewhere"),path_join(root,c.held))==nil)
+        } else {
+            write(t,root,c.held,"not versioned")
+        }
+        held :: proc(root:string,c:Case) -> bool {
+            info,e:=os.lstat(path_join(root,c.held),context.temp_allocator)
+            return e==nil && (c.link?info.type==.Symlink && read(root,strings.concatenate({c.held,"/a.txt"},context.temp_allocator))=="not versioned":read(root,c.held)=="not versioned")
+        }
         if c.versioned!="" {write(t,root,c.versioned,"versioned")}
         _,e:=workspace_snapshot(&w)
         testing.expect_value(t,e,Error.None)
+        stays:=repo_working(&w.repo)
 
         _,e=workspace_new(&w,{target})
         testing.expectf(t,e==.Blocked,"%s: refused: %v",c.held,e)
         why:=workspace_why(&w,e)
-        testing.expectf(t,strings.contains(why,fmt.tprintf("puts a file at %s,",c.file)) && strings.contains(why,"move the folder out of the way"),"%s: says the folder and what to do: %s",c.held,why)
-        testing.expectf(t,read(root,c.held)=="not versioned","%s: what it holds stays",c.held)
+        testing.expectf(t,strings.contains(why,fmt.tprintf("puts a file at %s,",c.file)) && strings.contains(why,c.cleared) && strings.contains(why," out of the way"),"%s: says the folder and what to do: %s",c.held,why)
+        testing.expectf(t,held(root,c),"%s: what it holds stays",c.held)
         if c.versioned!="" {testing.expectf(t,read(root,c.versioned)=="versioned","%s: nothing is removed",c.held)}
-        _,e=workspace_snapshot(&w)
-        testing.expectf(t,e==.Blocked,"%s: a snapshot finishes nothing meanwhile: %v",c.held,e)
+        testing.expectf(t,repo_working(&w.repo)==stays && w.state.target=={},"%s: refused, the workspace stays where it was",c.held)
+        write(t,root,"later.txt","edited since")
+        _,se:=workspace_snapshot(&w)
+        testing.expectf(t,se==.None && w.waiting=="" && strings.contains(tree_paths(t,&w),"later.txt"),"%s: and works on: %v %s",c.held,se,w.waiting)
 
-        testing.expect(t,os.remove_all(path_join(root,c.cleared))==nil)
-        _,e=workspace_snapshot(&w)
-        testing.expectf(t,e==.None,"%s: moved away, the checkout finishes: %v",c.held,e)
+        testing.expect(t,(c.link?os.remove(path_join(root,c.cleared)):os.remove_all(path_join(root,c.cleared)))==nil)
+        testing.expect(t,!c.link || read(f.folder,"elsewhere/a.txt")=="not versioned","what a link leads to stays")
+        _,e=workspace_new(&w,{target})
+        testing.expectf(t,e==.None,"%s: moved away, the same command goes through: %v",c.held,e)
         testing.expectf(t,read(root,c.file)=="a file","%s: the file is written",c.held)
     }
+}
+
+// What a program saves as a file goes stays, whatever takes the file away: a
+// close, or a checkout that removes it, replaces it or puts a conflict there;
+// and whenever it is saved: before it is taken, once it is, or both.
+@(test)
+a_file_saved_as_it_goes_stays :: proc(t:^testing.T) {
+    How :: enum {Close,Remove,Replace,Conflict}
+    Save :: enum {Before,After,Both}
+    f,ok:=fixture(t,"kai-saved");if !ok {return}
+    defer store.close(&f.s)
+    save :: proc(w:^Workspace,path,text:string,last:bool) {
+        if !strings.has_suffix(path,"/a.txt") {return}
+        _=os.write_entire_file(path,transmute([]u8)text)
+        if last {w.meanwhile={}}
+    }
+    saves:=[Save]proc(w:^Workspace,path:string,taken:bool){
+        .Before=proc(w:^Workspace,path:string,taken:bool) {if !taken {save(w,path,"saved first\n",true)}},
+        .After=proc(w:^Workspace,path:string,taken:bool) {if taken {save(w,path,"saved second\n",true)}},
+        .Both=proc(w:^Workspace,path:string,taken:bool) {save(w,path,taken?"saved second\n":"saved first\n",taken)},
+    }
+    for how in How {
+        for when_ in Save {
+            name:=fmt.tprintf("%v-%v",how,when_)
+            root:=folder_of(&f,name)
+            write(t,root,"a.txt","one\n",50*time.Minute)
+            write(t,root,"sub/b.txt","b\n",50*time.Minute)
+            w,b:Workspace
+            if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+            defer workspace_close(&w)
+            one:=repo_working(&w.repo)
+            workspace_new(&w,{one})
+            target,at:=one,root
+            switch how {
+            case .Close:
+                at=strings.concatenate({root,"-beside"},context.temp_allocator)
+                if !testing.expect_value(t,workspace_add(&b,at,&f.s,root,identity_make()),Error.None) {return}
+                b.meanwhile=saves[when_]
+                _,stays,e:=workspace_forget(&b)
+                testing.expectf(t,e==.None && slice.contains(stays,"a.txt") && len(stays)==(when_==.Both?2:1),"%s: %v %v",name,e,stays)
+                testing.expectf(t,!os.exists(path_join(at,"sub")),"%s: what a commit holds goes",name)
+            case .Remove:
+                os.remove(path_join(root,"a.txt"))
+                report,_:=workspace_snapshot(&w)
+                target=report.revision
+            case .Replace,.Conflict:
+                write(t,root,"a.txt","two\n",40*time.Minute)
+                report,_:=workspace_snapshot(&w)
+                target=report.revision
+            }
+            if how!=.Close {
+                testing.expect_value(t,workspace_switch(&w,one),Error.None)
+                w.meanwhile=saves[when_]
+                if how==.Conflict {
+                    workspace_new(&w,{one})
+                    write(t,root,"a.txt","three\n",30*time.Minute)
+                    workspace_snapshot(&w)
+                    _,_=workspace_new(&w,{repo_working(&w.repo),target})
+                } else {
+                    _=workspace_switch(&w,target)
+                }
+                testing.expectf(t,w.meanwhile=={},"%s: the save came as the file went",name)
+                _,e:=workspace_snapshot(&w)
+                testing.expectf(t,e==.None,"%s: %v",name,e)
+            }
+            all:=strings.builder_make(context.temp_allocator)
+            listed,_:=os.read_all_directory_by_path(at,context.temp_allocator)
+            for x in listed {
+                testing.expectf(t,!strings.has_suffix(x.name,TEMP_SUFFIX),"%s: %s is left",name,x.name)
+                if x.type==.Regular {strings.write_string(&all,read(at,x.name))}
+            }
+            text:=strings.to_string(all)
+            testing.expectf(t,when_==.After || strings.contains(text,"saved first"),"%s: the first save stays: %s",name,text)
+            testing.expectf(t,when_==.Before || strings.contains(text,"saved second"),"%s: the second save stays: %s",name,text)
+        }
+    }
+}
+
+// A switch cut midway, by a kill or by what came to stand in its way, is
+// finished by the next command over what is on disk then: an edit made since
+// is merged into the commit switched to, never written over, and a file cut
+// short is written again. While something stands in the way the workspace works
+// on, says what waits, and an undo goes back.
+@(test)
+a_cut_switch_never_writes_over_an_edit_made_since :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-cut-edit");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    names:=[?]string{"a.txt","b.txt","c.txt","d.txt"}
+    for name in names {write(t,root,name,"1\n2\n3\n4\n5\n")}
+    identity:=identity_make()
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}
+    one:=repo_working(&w.repo)
+    _,e:=workspace_new(&w,{one})
+    testing.expect_value(t,e,Error.None)
+    for name in names {write(t,root,name,"1\n2\n3\n4\nfive\n",50*time.Minute)}
+    write(t,root,"new.txt","a file only this commit has",50*time.Minute)
+    report,_:=workspace_snapshot(&w)
+    two:=report.revision
+    testing.expect_value(t,workspace_switch(&w,one),Error.None)
+
+    // Cut after some files; every file is edited and the new one is cut short.
+    w.cut_after=3
+    testing.expect_value(t,workspace_switch(&w,two),Error.Io)
+    workspace_close(&w)
+    for name in names {
+        text,_:=strings.replace(read(root,name),"1","one",1,context.temp_allocator)
+        write(t,root,name,text,40*time.Minute)
+    }
+    write(t,root,"new.txt","a file on",40*time.Minute)
+    write(t,root,"b.txt.0123456789abcdef.kai-tmp","1\n2",40*time.Minute)
+    // The cut came as c.txt was taken away to be looked at.
+    testing.expect(t,os.rename(path_join(root,"c.txt"),path_join(root,"c.txt.0123456789abcdef.old.kai-tmp"))==nil)
+    if !testing.expect_value(t,workspace_open(&w,root,&f.s,identity),Error.None) {return}
+    defer workspace_close(&w)
+    status,se:=workspace_status(&w,context.temp_allocator)
+    testing.expect_value(t,se,Error.None)
+    testing.expect(t,status.recovered && w.waiting=="" && status.conflicts==0,w.waiting)
+    testing.expect(t,!os.exists(path_join(root,"b.txt.0123456789abcdef.kai-tmp")),"what the cut left half written goes")
+    for name in names {testing.expect_value(t,read(root,name),"one\n2\n3\n4\nfive\n")}
+    testing.expect_value(t,read(root,"new.txt"),"a file only this commit has")
+    commit,_:=commit_get(&f.s,status.revision,context.temp_allocator)
+    was,_:=commit_get(&f.s,two,context.temp_allocator)
+    testing.expect(t,commit.id==was.id && commit.tree==w.state.tree,"the working copy is the commit switched to, with the edits")
+
+    // A folder with what is not versioned comes to stand where the commit puts a file, after
+    // the operation is recorded.
+    root_b:=folder_of(&f,"blocked")
+    write(t,root_b,"data","a file")
+    write(t,root_b,"b.txt","b")
+    b:Workspace
+    if !testing.expect_value(t,workspace_create(&b,root_b,&f.s,identity),Error.None) {return}
+    defer workspace_close(&b)
+    with_file:=repo_working(&b.repo)
+    os.remove(path_join(root_b,"data"))
+    on:Revision
+    on,e=workspace_new(&b,{with_file})
+    testing.expect_value(t,e,Error.None)
+    os.remove(path_join(root_b,"data"))
+    write(t,root_b,"data/.git/HEAD","not versioned")
+    kept,_:=workspace_snapshot(&b)
+    on=kept.revision
+    b.repo.fits=nil
+    _,e=workspace_new(&b,{with_file})
+    testing.expect_value(t,e,Error.Blocked)
+    write(t,root_b,"b.txt","edited while it waits",30*time.Minute)
+    kept,e=workspace_snapshot(&b)
+    testing.expect_value(t,e,Error.None)
+    testing.expect(t,strings.contains(b.waiting,"puts a file at data,") && strings.contains(b.waiting,PROGRAM+" undo"),b.waiting)
+    testing.expect_value(t,read(root_b,"data/.git/HEAD"),"not versioned")
+    testing.expect_value(t,tree_paths(t,&b),"b.txt data")
+    _,e=workspace_new(&b,{kept.revision},closing="committed while it waits")
+    testing.expect_value(t,e,Error.None)
+    for _ in 0..<2 {
+        target,te:=op_undo_target(&b.repo)
+        if !testing.expect_value(t,te,Error.None) {return}
+        testing.expect_value(t,op_undo(&b.repo,target),Error.None)
+    }
+    testing.expect_value(t,workspace_update(&b),Error.None)
+    kept,e=workspace_snapshot(&b)
+    before,_:=commit_get(&f.s,on,context.temp_allocator)
+    commit,_=commit_get(&f.s,kept.revision,context.temp_allocator)
+    testing.expect(t,e==.None && b.waiting=="" && commit.id==before.id && slice.equal(commit.parents,before.parents),"undone, nothing waits")
+    testing.expect_value(t,read(root_b,"b.txt"),"edited while it waits")
+    testing.expect(t,!strings.contains(tree_paths(t,&b),"data"))
+    testing.expect_value(t,read(root_b,"data/.git/HEAD"),"not versioned")
 }
 
 // A list in conflict leaves out what any of its sides leaves out: a merge in
@@ -328,7 +575,7 @@ a_list_in_conflict_keeps_what_any_side_leaves_out :: proc(t:^testing.T) {
     testing.expect_value(t,e,Error.None)
     _,e=workspace_new(&w,{alice,bob})
     testing.expect_value(t,e,Error.None)
-    c,_:=change_get(&f.s,repo_working(&w.repo),context.temp_allocator)
+    c,_:=commit_get(&f.s,repo_working(&w.repo),context.temp_allocator)
     totals,_:=tree_totals(&f.s,c.tree)
     testing.expect_value(t,totals.conflicts,1)
     testing.expect_value(t,read(root,"bar/local.dat"),"of this machine")
@@ -504,34 +751,34 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
     identity:=identity_make()
     parent:=Revision{0=1}
     other:=Revision{0=2}
-    c:=Change{id={0=9},tree={0=3},author=identity.key,created=5,written=6,parents={parent,other},coauthors={Key{0=4}},attachments={{1,{0=7}},{1,{0=8}},{2,{0=1}}},description="fix the door"}
-    change_bytes,e:=change_encode(&c,&identity,context.temp_allocator)
+    c:=Commit{id={0=9},tree={0=3},author=identity.key,created=5,written=6,parents={parent,other},coauthors={Key{0=4}},attachments={{1,{0=7}},{1,{0=8}},{2,{0=1}}},description="fix the door"}
+    commit_bytes,e:=commit_encode(&c,&identity,context.temp_allocator)
     testing.expect_value(t,e,Error.None)
     // An attachment list out of order, repeated, untyped, of no object or past its bound is refused.
-    head_size:=size_of(Change_Head)+len(c.parents)*size_of(Revision)+len(c.coauthors)*size_of(Key)
+    head_size:=size_of(Commit_Head)+len(c.parents)*size_of(Revision)+len(c.coauthors)*size_of(Key)
     for bad in ([]Attachment{{1,{0=7}},{1,{0=6}},{0,{0=9}},{1,{}}}) {
-        forged_list:=slice.clone(change_bytes,context.temp_allocator)
+        forged_list:=slice.clone(commit_bytes,context.temp_allocator)
         (^Attachment)(&forged_list[head_size+size_of(Attachment)])^=bad
-        _,de:=change_decode(forged_list,context.temp_allocator)
+        _,de:=commit_decode(forged_list,context.temp_allocator)
         testing.expectf(t,de==.Corrupt,"an attachment list with %v second is refused",bad)
     }
     listed:=make([]Attachment,ATTACHMENTS_MAX+1,context.temp_allocator)
     for &a,i in listed {a={1,{0=u8(i+1),1=u8(i>>8)+1}}}
     past:=c
     past.attachments=listed
-    _,e=change_encode(&past,&identity,context.temp_allocator)
+    _,e=commit_encode(&past,&identity,context.temp_allocator)
     testing.expect_value(t,e,Error.Too_Large)
-    past_bytes:=slice.clone(change_bytes,context.temp_allocator)
-    (^Change_Head)(raw_data(past_bytes)).attachments=ATTACHMENTS_MAX+1
-    _,e=change_decode(past_bytes,context.temp_allocator)
+    past_bytes:=slice.clone(commit_bytes,context.temp_allocator)
+    (^Commit_Head)(raw_data(past_bytes)).attachments=ATTACHMENTS_MAX+1
+    _,e=commit_decode(past_bytes,context.temp_allocator)
     testing.expect_value(t,e,Error.Corrupt)
-    testing.expect(t,change_verify(change_bytes),"a change verifies by its author")
-    forged:=slice.clone(change_bytes,context.temp_allocator)
-    forged[size_of(Change_Head)+3]~=1
-    testing.expect(t,!change_verify(forged),"a changed parent breaks the signature")
-    expect_refused(t,change_bytes,proc(b:[]u8) -> Error {_,e:=change_decode(b,context.temp_allocator);return e},"a change")
+    testing.expect(t,commit_verify(commit_bytes),"a commit verifies by its author")
+    forged:=slice.clone(commit_bytes,context.temp_allocator)
+    forged[size_of(Commit_Head)+3]~=1
+    testing.expect(t,!commit_verify(forged),"a changed parent breaks the signature")
+    expect_refused(t,commit_bytes,proc(b:[]u8) -> Error {_,e:=commit_decode(b,context.temp_allocator);return e},"a commit")
 
-    adds:=[]Term{{address={0=1},size=1,kind=.File},{address={0=2},size=2,kind=.File}}
+    adds:=[]Term{{address={0=1},size=1,kind=.File},{address={0=2},size=2,kind=.File,path="art/b.txt"}}
     removes:=[]Term{{address={0=3},size=3,kind=.File}}
     conflict_bytes,_:=conflict_encode(adds,removes,context.temp_allocator)
     expect_refused(t,conflict_bytes,proc(b:[]u8) -> Error {
@@ -543,6 +790,11 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
     terms:=terms_make(Term,context.temp_allocator)
     e=conflict_decode(unsimplified,&terms)
     testing.expect_value(t,e,Error.Corrupt)
+    // A term from a path no tree holds, and one of nothing that says where it was.
+    for bad in ([]Term{{address={0=2},size=2,kind=.File,path="../b.txt"},{address={0=2},size=2,kind=.File,path="a//b"},{path="b.txt"}}) {
+        placed,_:=conflict_encode({adds[0],bad},removes,context.temp_allocator)
+        testing.expectf(t,conflict_decode(placed,&terms)==.Corrupt,"a term at %s is read",bad.path)
+    }
     _,e=conflict_encode(adds[:1],nil,context.temp_allocator)
     testing.expect_value(t,e,Error.Invalid_Argument)
 
@@ -550,23 +802,29 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
     view_init(&v,context.temp_allocator)
     append(&v.heads,parent,other)
     append(&v.workspaces,View_Workspace{{0=1},parent})
-    bookmark_add(&v,"main",{parent},nil)
-    bookmark_add(&v,"split",{parent,other},{Revision{0=5}})
+    branch_add(&v,"main",{parent},nil)
+    branch_add(&v,"split",{parent,other},{Revision{0=5}},protected=true)
     view_bytes,_:=view_encode(&v,context.temp_allocator)
+    flagged:=slice.clone(view_bytes,context.temp_allocator)
+    record:=(^Branch_Record)(&flagged[size_of(View_Head)+len(v.heads)*size_of(Revision)+len(v.workspaces)*size_of(View_Workspace)])
+    record.flags=transmute(bit_set[Branch_Flag;u8])u8(2)
+    unread:View
+    view_init(&unread,context.temp_allocator)
+    testing.expect_value(t,view_decode(flagged,&unread),Error.Corrupt)
     expect_refused(t,view_bytes,proc(b:[]u8) -> Error {
         v:View
         view_init(&v,context.temp_allocator)
         return view_decode(b,&v)
     },"a view")
 
-    op:=Operation{kind=.Bookmark,parents={store.Hash{0=8}},view={0=9},workspace={0=1},time=10,rewrites={Rewrite{parent,other}},description="move main"}
+    op:=Operation{kind=.Branch,parents={store.Hash{0=8}},view={0=9},workspace={0=1},time=10,rewrites={Rewrite{parent,other}},description="move main"}
     op_bytes,_:=op_encode(&op,context.temp_allocator)
     expect_refused(t,op_bytes,proc(b:[]u8) -> Error {_,e:=op_decode(b,context.temp_allocator);return e},"an operation")
 
     entries:=[]Tree_Entry{
-        {name="a.txt",kind=.File,address={0=1},size=3,files=1},
+        {name="a.txt",kind=.File,address={0=1},size=3,files=1,id={0=1}},
         {name="b",kind=.Folder,address={0=2},size=10,files=4,conflicts=1},
-        {name="c",kind=.Conflict,address={0=3},files=1,conflicts=1},
+        {name="c",kind=.Conflict,address={0=3},files=1,conflicts=1,id={0=3}},
     }
     folder_bytes,totals,_:=folder_encode(entries,context.temp_allocator)
     @(static) folder_totals:Totals
@@ -575,14 +833,26 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         out:=make([dynamic]Tree_Entry,context.temp_allocator)
         return folder_decode(b,folder_totals,&out)
     },"a folder",versioned=false)
+    // A file or a conflict of no id and a folder with one are neither written nor read.
+    for k in 0..<len(entries) {
+        wrong:=slice.clone(entries,context.temp_allocator)
+        wrong[k].id=wrong[k].kind==.Folder?File_Id{0=9}:File_Id{}
+        _,_,fe:=folder_encode(wrong,context.temp_allocator)
+        testing.expectf(t,fe==.Invalid_Argument,"%s of a wrong id is written",wrong[k].name)
+        forged:=slice.clone(folder_bytes,context.temp_allocator)
+        at:=strings.index(string(forged),entries[k].name)+len(entries[k].name)+ENTRY_FIXED-2-size_of(File_Id)
+        (^File_Id)(&forged[at])^=wrong[k].id
+        out:=make([dynamic]Tree_Entry,context.temp_allocator)
+        testing.expectf(t,folder_decode(forged,totals,&out)==.Corrupt,"%s of a wrong id is read",wrong[k].name)
+    }
     // Names that differ only in case, side by side in byte order or apart ("Ab" < "B" < "aB").
     f,opened:=fixture(t,"kai-hostile-fold")
     if !opened {return}
     defer store.close(&f.s)
     // A kind's version is in the meta of its object's root, from VERSIONS: one of another is refused there.
-    for kind in ([]Object_Kind{.Change,.Operation,.Told}) {
+    for kind in ([]Object_Kind{.Commit,.Operation,.Told}) {
         p,_:=store.put_begin(&f.s)
-        store.put_write(&p,change_bytes)
+        store.put_write(&p,commit_bytes)
         meta:=object_meta(kind)
         meta[offset_of(Meta,version)]+=1
         address,_,_:=store.put_finish(&p,meta[:])
@@ -590,7 +860,7 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         testing.expectf(t,ge==.Corrupt,"an object of kind %v of another version is read",kind)
         meta[offset_of(Meta,version)]-=1
         p,_=store.put_begin(&f.s)
-        store.put_write(&p,change_bytes)
+        store.put_write(&p,commit_bytes)
         address,_,_=store.put_finish(&p,meta[:])
         _,ge=object_get(&f.s,address,kind,context.temp_allocator)
         testing.expectf(t,ge==.None,"an object of kind %v of its version is not read",kind)
@@ -598,7 +868,7 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
     for names in ([?][3]string{{"A","a","b"},{"Ab","B","aB"},{"\u00c9t\u00e9","b","\u00e9t\u00e9"}}) {
         out:=make([dynamic]Tree_Entry,context.temp_allocator)
         folded:=[3]Tree_Entry{}
-        for name,k in names {folded[k]={name=name,kind=.File,address={0=u8(k+1)},size=1,files=1}}
+        for name,k in names {folded[k]={name=name,kind=.File,address={0=u8(k+1)},size=1,files=1,id={0=u8(k+1)}}}
         folded_bytes,folded_totals,_:=folder_encode(folded[:],context.temp_allocator)
         testing.expectf(t,folder_decode(folded_bytes,folded_totals,&out)==.Corrupt,"%v decodes",names)
         files:=[3]File{}
@@ -664,7 +934,7 @@ objects_copy :: proc(from,to:^store.Store,revisions:[]Revision) {
 
 // An address is walked once per kind it is named as: bytes that went by as a
 // file hide neither the record a later entry names them as nor what that
-// record names, whether the file came with the same tree, with a change's
+// record names, whether the file came with the same tree, with a commit's
 // attachments or with what the other end is known to hold.
 @(test)
 an_address_named_as_two_kinds_is_walked_as_each :: proc(t:^testing.T) {
@@ -672,29 +942,29 @@ an_address_named_as_two_kinds_is_walked_as_each :: proc(t:^testing.T) {
     if !opened {return}
     defer store.close(&f.s)
     identity:=identity_make()
-    change :: proc(t:^testing.T,s:^store.Store,identity:^Identity,entries:[]Tree_Entry,parents:[]Revision={},attachments:[]Attachment={}) -> Revision {
+    commit :: proc(t:^testing.T,s:^store.Store,identity:^Identity,entries:[]Tree_Entry,parents:[]Revision={},attachments:[]Attachment={}) -> Revision {
         root,fe:=folder_put(s,entries)
         testing.expect_value(t,fe,Error.None)
-        c:=Change{id=random_id(Change_Id),tree=root.address,author=identity.key,created=1,written=1,parents=parents,attachments=attachments,description="work"}
-        revision,ce:=change_put(s,&c,identity)
+        c:=Commit{id=random_id(Commit_Id),tree=root.address,author=identity.key,created=1,written=1,parents=parents,attachments=attachments,description="work"}
+        revision,ce:=commit_put(s,&c,identity)
         testing.expect_value(t,ce,Error.None)
         return revision
     }
     text:="alpha"
     plain,_:=store.put(&f.s,transmute([]u8)text)
     // A folder whose one file is not here.
-    hollow,he:=folder_put(&f.s,{{name="gone.bin",kind=.File,address={0=5},size=9,files=1}})
+    hollow,he:=folder_put(&f.s,{{name="gone.bin",kind=.File,address={0=5},size=9,files=1,id={0=1}}})
     testing.expect_value(t,he,Error.None)
     hollow.name="a"
-    file_of :: proc(name:string,address:store.Hash) -> Tree_Entry {return {name=name,kind=.File,address=address,size=1,files=1}}
+    file_of :: proc(name:string,address:store.Hash) -> Tree_Entry {return {name=name,kind=.File,address=address,size=1,files=1,id={0=1}}}
     // A walk takes the last entry of a folder first, so `z` goes by before `a`.
-    held:=change(t,&f.s,&identity,{file_of("z",hollow.address)})
-    under:=change(t,&f.s,&identity,{hollow})
+    held:=commit(t,&f.s,&identity,{file_of("z",hollow.address)})
+    under:=commit(t,&f.s,&identity,{hollow})
     cases:=[]struct{name:string,known:[]Revision,target:Revision,closure:bool}{
-        {"a file and a folder of one tree",{},change(t,&f.s,&identity,{hollow,file_of("z",hollow.address)}),true},
-        {"an attachment and a folder of a parent",{},change(t,&f.s,&identity,{file_of("z",plain)},{under},{{1,hollow.address}}),true},
+        {"a file and a folder of one tree",{},commit(t,&f.s,&identity,{hollow,file_of("z",hollow.address)}),true},
+        {"an attachment and a folder of a parent",{},commit(t,&f.s,&identity,{file_of("z",plain)},{under},{{1,hollow.address}}),true},
         {"a file the other end holds and a folder",{held},under,false},
-        {"a file named as a folder too",{},change(t,&f.s,&identity,{{name="a",kind=.Folder,address=plain,size=1,files=1},file_of("z",plain)}),false},
+        {"a file named as a folder too",{},commit(t,&f.s,&identity,{{name="a",kind=.Folder,address=plain,size=1,files=1},file_of("z",plain)}),false},
     }
     testing.expect_value(t,store.commit(&f.s),store.Error.None)
     for c in cases {
@@ -736,15 +1006,15 @@ conflicts_simplify_and_resolve_by_edit :: proc(t:^testing.T) {
     w:Workspace
     testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None)
     defer workspace_close(&w)
-    base_change:=repo_working(&w.repo)
+    base_commit:=repo_working(&w.repo)
 
-    left,e:=workspace_new(&w,{base_change},"left")
+    left,e:=workspace_new(&w,{base_commit},"left")
     testing.expect_value(t,e,Error.None)
     write(t,root,"f.txt","one\n2\n3\n4\n5\n",50*time.Minute)
     write(t,root,"g.txt","A\nb\nc\nd\ne\n",50*time.Minute)
     report,_:=workspace_snapshot(&w)
     left=report.revision
-    right,_:=workspace_new(&w,{base_change},"right")
+    right,_:=workspace_new(&w,{base_commit},"right")
     testing.expect_value(t,read(root,"f.txt"),"1\n2\n3\n4\n5\n")
     write(t,root,"f.txt","uno\n2\n3\n4\n5\n",40*time.Minute)
     write(t,root,"g.txt","a\nb\nc\nd\nE\n",40*time.Minute)
@@ -780,6 +1050,58 @@ conflicts_simplify_and_resolve_by_edit :: proc(t:^testing.T) {
     for file in files {testing.expect(t,file.kind==.File,file.path)}
 }
 
+// A text conflict stays one while a marker line the checkout wrote is in the
+// file: what was edited around it is recorded in its sides, so it survives a
+// switch away and back, and taking the last marker out resolves it.
+@(test)
+a_conflict_stays_while_its_markers_are_in_the_file :: proc(t:^testing.T) {
+    // edited: the file as saved over the one written; stays: still a conflict;
+    // again: what a switch away and back writes, "" as edited.
+    Case :: struct {name,edited:string,stays:bool,again:string}
+    BOTH :: "<<<<<<< ours\none\n||||||| base\n1\n=======\nuno\n>>>>>>> theirs\n2\n3\n<<<<<<< ours\nfour\n||||||| base\n4\n=======\ncuatro\n>>>>>>> theirs\n"
+    cases:=[?]Case{
+        {"an edit elsewhere","<<<<<<< ours\none\n||||||| base\n1\n=======\nuno\n>>>>>>> theirs\n2\nthree\n<<<<<<< ours\nfour\n||||||| base\n4\n=======\ncuatro\n>>>>>>> theirs\n",true,""},
+        {"one of two resolved","settled\n2\n3\n<<<<<<< ours\nfour\n||||||| base\n4\n=======\ncuatro\n>>>>>>> theirs\n",true,""},
+        {"a line left behind","settled\n2\n3\nfour\n>>>>>>> theirs\n",true,"settled\n"},
+        {"other line ends","settled\r\n2\r\n3\r\n<<<<<<< ours\r\nfour\r\n||||||| base\r\n4\r\n=======\r\ncuatro\r\n>>>>>>> theirs\r\n",true,"settled\r\n"},
+        {"resolved","settled\n2\n3\nfour\n",false,""},
+        {"resolved, with a line of its own that looks like one","settled\n=======\n2\n3\nfour\n",false,""},
+    }
+    for c,k in cases {
+        f,ok:=fixture(t,fmt.tprintf("kai-markers-%d",k));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        write(t,root,"f.txt","1\n2\n3\n4\n")
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        origin:=repo_working(&w.repo)
+        sides:[2]Revision
+        for text,i in ([2]string{"one\n2\n3\nfour\n","uno\n2\n3\ncuatro\n"}) {
+            workspace_new(&w,{origin})
+            write(t,root,"f.txt",text)
+            workspace_snapshot(&w)
+            sides[i]=repo_working(&w.repo)
+        }
+        workspace_new(&w,sides[:])
+        testing.expect_value(t,read(root,"f.txt"),BOTH)
+        write(t,root,"f.txt",c.edited)
+        status,e:=workspace_status(&w,context.temp_allocator)
+        testing.expectf(t,e==.None && status.conflicts==u32(c.stays) && read(root,"f.txt")==c.edited,"%s: %v, %d in conflict: %s",c.name,e,status.conflicts,read(root,"f.txt"))
+        again,_:=workspace_status(&w,context.temp_allocator)
+        testing.expectf(t,again.revision==status.revision,"%s: recorded once",c.name)
+
+        workspace_new(&w,{origin})
+        testing.expect_value(t,read(root,"f.txt"),"1\n2\n3\n4\n")
+        workspace_new(&w,{status.revision})
+        back,_:=workspace_status(&w,context.temp_allocator)
+        testing.expectf(t,back.conflicts==u32(c.stays) && (c.again=="" ? read(root,"f.txt")==c.edited : strings.contains(read(root,"f.txt"),c.again)),"%s: away and back: %s",c.name,read(root,"f.txt"))
+        write(t,root,"f.txt","settled\n2\n3\nfour\n",30*time.Minute)
+        back,_=workspace_status(&w,context.temp_allocator)
+        testing.expectf(t,back.conflicts==0,"%s: no marker left, resolved",c.name)
+    }
+}
+
 @(test)
 every_operation_undoes :: proc(t:^testing.T) {
     f,ok:=fixture(t,"kai-undo");if !ok {return}
@@ -792,30 +1114,32 @@ every_operation_undoes :: proc(t:^testing.T) {
     tree,_:=tree_build(&f.s,{File{path="hello.txt",kind=.File,address=file,size=6},File{path="world.txt",kind=.File,address=file,size=6}})
     other:Revision
 
-    Step :: enum {Snapshot,Split,New,Describe,Restore,Bookmark,Rebase,Merge,Workspace,Abandon,Move_Bookmark}
+    Step :: enum {Snapshot,Split,New,Describe,Restore,Branch,Switch,Remove_Branch,Rebase,Merge,Workspace,Abandon,Move_Branch}
     for step in Step {
         before:=r.view_address
         e:Error
         switch step {
-        case .Snapshot: _,e=change_snapshot(&r,tree)
-        case .Split: _,_,e=change_split(&r,repo_working(&r),{"hello.txt"})
-        case .New: other,e=change_new(&r,{repo_working(&r)},"second")
-        case .Describe: _,e=change_describe(&r,repo_working(&r),"described")
+        case .Snapshot: _,e=commit_snapshot(&r,tree)
+        case .Split: _,_,e=commit_split(&r,repo_working(&r),{"hello.txt"})
+        case .New: other,e=commit_new(&r,{repo_working(&r)},"second")
+        case .Describe: _,e=commit_describe(&r,repo_working(&r),"described")
         case .Restore:
-            c,_:=change_get(&f.s,repo_working(&r),context.temp_allocator)
-            _,e=change_restore(&r,repo_working(&r),c.parents[0])
-        case .Bookmark: e=bookmark_set(&r,"main",repo_working(&r))
+            c,_:=commit_get(&f.s,repo_working(&r),context.temp_allocator)
+            _,e=commit_restore(&r,repo_working(&r),c.parents[0])
+        case .Branch: e=branch_new(&r,"side")
+        case .Switch: _,e=commit_new(&r,{r.view.heads[0]},onto="far")
+        case .Remove_Branch: e=branch_remove(&r,"side")
         case .Rebase:
-            side,_:=change_new(&r,{r.view.heads[0]},"side")
+            side,_:=commit_new(&r,{r.view.heads[0]},"side")
             before=r.view_address
-            other,e=change_rebase(&r,side,{first})
+            other,e=commit_rebase(&r,side,{first})
         case .Merge:
-            x,_:=change_new(&r,{first},"x")
+            x,_:=commit_new(&r,{first},"x")
             before=r.view_address
-            _,e=change_new(&r,{x,other},"merge")
+            _,e=commit_new(&r,{x,other},"merge")
         case .Workspace: _,e=workspace_add_to_view(&r,random_id(Workspace_Id),r.view.heads[0])
-        case .Abandon: e=change_abandon(&r,repo_working(&r))
-        case .Move_Bookmark: e=bookmark_set(&r,"main",other)
+        case .Abandon: e=commit_abandon(&r,repo_working(&r))
+        case .Move_Branch: e=branch_put(&r,"main",other)
         }
         testing.expectf(t,e==.None,"%v: %v",step,e)
         after:=r.view_address
@@ -831,8 +1155,8 @@ every_operation_undoes :: proc(t:^testing.T) {
     second:Repo
     testing.expect_value(t,repo_open(&second,&f.s,r.id,random_id(Workspace_Id),identity_make()),Error.None)
     defer repo_close(&second)
-    testing.expect_value(t,bookmark_set(&second,"theirs",first),Error.None)
-    testing.expect_value(t,bookmark_set(&r,"ours",first),Error.None)
+    testing.expect_value(t,branch_put(&second,"theirs",first),Error.None)
+    testing.expect_value(t,branch_put(&r,"ours",first),Error.None)
     own:=r.op
     testing.expect_value(t,repo_refresh(&r),Error.None)
     merge,_:=op_get(&f.s,r.op,context.temp_allocator)
@@ -843,15 +1167,15 @@ every_operation_undoes :: proc(t:^testing.T) {
     target,te:=op_undo_target(&r)
     testing.expect(t,te==.None && target==own,"the undo takes back this workspace's operation under the merge")
     testing.expect_value(t,op_undo(&r,target),Error.None)
-    testing.expect(t,view_bookmark(&r.view,"ours")==nil && view_bookmark(&r.view,"theirs")!=nil,"what the other workspace did stays")
+    testing.expect(t,view_branch(&r.view,"ours")==nil && view_branch(&r.view,"theirs")!=nil,"what the other workspace did stays")
 
     // A restore of paths refuses one that is no path of a project or that names no file of either
-    // change, says which, and runs no operation.
+    // commit, says which, and runs no operation.
     Refused :: struct {path,says:string}
     op:=r.op
-    for x in ([]Refused{{"../hello.txt","not a path"},{"hello.txt/","not a path"},{"nope.txt","neither change holds"}}) {
+    for x in ([]Refused{{"../hello.txt","not a path"},{"hello.txt/","not a path"},{"nope.txt","neither commit holds"}}) {
         why:string
-        _,e:=change_restore(&r,repo_working(&r),first,{x.path},&why)
+        _,e:=commit_restore(&r,repo_working(&r),first,{x.path},&why)
         testing.expectf(t,e==.Invalid_Argument && strings.contains(why,x.path) && strings.contains(why,x.says) && r.op==op,"%s: %v %q",x.path,e,why)
     }
 }
@@ -872,7 +1196,7 @@ undo_walks_back_and_redo_walks_forward :: proc(t:^testing.T) {
     views,ops:[STEPS+1]store.Hash
     views[0],ops[0]=r.view_address,r.op
     for k in 1..=STEPS {
-        _,e:=change_describe(&r,repo_working(&r),fmt.tprintf("step %d",k))
+        _,e:=commit_describe(&r,repo_working(&r),fmt.tprintf("step %d",k))
         testing.expect_value(t,e,Error.None)
         views[k],ops[k]=r.view_address,r.op
     }
@@ -932,10 +1256,10 @@ undo_walks_back_and_redo_walks_forward :: proc(t:^testing.T) {
     testing.expect_value(t,len(short),3)
 
     // New work on top of two undos: what they took back is no longer redone, and an undo takes the new work back first.
-    testing.expect_value(t,bookmark_set(&r,"kept",repo_working(&r)),Error.None)
+    testing.expect_value(t,branch_put(&r,"kept",repo_working(&r)),Error.None)
     testing.expect_value(t,step(&r,true),Error.Missing)
     testing.expect_value(t,step(&r,false),Error.None)
-    testing.expect(t,r.view_address==views[STEPS-2] && view_bookmark(&r.view,"kept")==nil,"the undo takes back the new work")
+    testing.expect(t,r.view_address==views[STEPS-2] && view_branch(&r.view,"kept")==nil,"the undo takes back the new work")
     testing.expect_value(t,step(&r,false),Error.None)
     testing.expect(t,r.view_address==views[STEPS-3],"then goes on back from where the undos had left it")
     for _ in 0..<STEPS-3 {testing.expect_value(t,step(&r,false),Error.None)}
@@ -943,44 +1267,45 @@ undo_walks_back_and_redo_walks_forward :: proc(t:^testing.T) {
     testing.expect_value(t,step(&r,false),Error.Invalid_Argument)
 }
 
-// A working change a new one leaves behind goes from the view when it holds
-// nothing: no file of its own, no description, no bookmark, and the new change
+// A working commit a new one leaves behind goes from the view when it holds
+// nothing: no file of its own, no description, no branch, and the new commit
 // is not on it. Anything else stays visible.
 @(test)
-a_working_change_left_empty_goes_from_the_view :: proc(t:^testing.T) {
+a_working_commit_left_empty_goes_from_the_view :: proc(t:^testing.T) {
     f,ok:=fixture(t,"kai-left-empty");if !ok {return}
     defer store.close(&f.s)
     file,_:=store.put(&f.s,transmute([]u8)string("hello\n"))
     tree,_:=tree_build(&f.s,{File{path="hello.txt",kind=.File,address=file,size=6}})
-    Left :: enum {Empty,Described,With_A_File,Bookmarked,Under_The_New_One}
-    stays:=[Left]bool{.Empty=false,.Described=true,.With_A_File=true,.Bookmarked=true,.Under_The_New_One=true}
+    Left :: enum {Empty,Described,With_A_File,Branched,Under_The_New_One}
+    stays:=[Left]bool{.Empty=false,.Described=true,.With_A_File=true,.Branched=true,.Under_The_New_One=true}
     for left in Left {
         r:Repo
         testing.expect_value(t,repo_create(&r,&f.s,identity_make(),random_id(Workspace_Id)),Error.None)
         defer repo_close(&r)
         root:=repo_working(&r)
-        _,se:=change_snapshot(&r,tree)
+        _,se:=commit_snapshot(&r,tree)
         testing.expect_value(t,se,Error.None)
         base:=repo_working(&r)
         testing.expect(t,base!=root)
-        working,ne:=change_new(&r,{base})
+        working,ne:=commit_new(&r,{base})
         testing.expect_value(t,ne,Error.None)
         on:=base
         switch left {
         case .Empty:
-        case .Described: working,_=change_describe(&r,working,"kept")
+        case .Described: working,_=commit_describe(&r,working,"kept")
         case .With_A_File:
             empty,_:=tree_empty(&f.s)
-            working,_=change_snapshot(&r,empty)
-        case .Bookmarked: testing.expect_value(t,bookmark_set(&r,"here",working),Error.None)
+            working,_=commit_snapshot(&r,empty)
+        case .Branched: testing.expect_value(t,branch_put(&r,"here",working),Error.None)
         case .Under_The_New_One: on=working
         }
-        next,e:=change_new(&r,{on})
+        next,e:=commit_new(&r,{on})
         testing.expectf(t,e==.None,"%v: %v",left,e)
-        testing.expectf(t,slice.contains(r.view.heads[:],working)==(stays[left] && left!=.Under_The_New_One),"%v: whether the change left is a head",left)
+        // Main, which was on it with the branch, stands on top of it.
+        testing.expectf(t,slice.contains(r.view.heads[:],working)==(stays[left] && left!=.Under_The_New_One && left!=.Branched),"%v: whether the commit left is a head",left)
         testing.expectf(t,len(r.view.heads)==(stays[left] && left!=.Under_The_New_One?2:1) && slice.contains(r.view.heads[:],next),"%v: the heads are %d",left,len(r.view.heads))
         if !stays[left] {
-            testing.expectf(t,op_undo(&r,r.op)==.None && slice.contains(r.view.heads[:],working),"%v: an undo brings the change back",left)
+            testing.expectf(t,op_undo(&r,r.op)==.None && slice.contains(r.view.heads[:],working),"%v: an undo brings the commit back",left)
         }
     }
 }
@@ -1003,25 +1328,27 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
         return root
     }
     // The working copy written twice: old operations alone reach its first revision.
-    first,_:=change_snapshot(&r,tree(&f.s,"first\n"))
-    kept,_:=change_snapshot(&r,tree(&f.s,"kept\n"))
-    testing.expect_value(t,bookmark_set(&r,"main",kept),Error.None)
-    // What a change attaches is kept as its tree is, and so is what a kept view's change attaches.
+    first,_:=commit_snapshot(&r,tree(&f.s,"first\n"))
+    kept,_:=commit_snapshot(&r,tree(&f.s,"kept\n"))
+    testing.expect_value(t,branch_put(&r,"main",kept),Error.None)
+    // What a commit attaches is kept as its tree is, and so is what a kept view's commit attaches.
     attached,ae:=store.put(&f.s,transmute([]u8)string("an agent's turn"))
     testing.expect_value(t,ae,store.Error.None)
     attached_kept,ake:=store.put(&f.s,transmute([]u8)string("a turn of the working copy"))
     testing.expect_value(t,ake,store.Error.None)
-    working:=change_get(&f.s,repo_working(&r),context.temp_allocator) or_else Change{}
+    working:=commit_get(&f.s,repo_working(&r),context.temp_allocator) or_else Commit{}
     working.attachments={{1,attached_kept}}
+    repo_enter(&r)
     rewrite_tx,_:=tx_begin(&r)
-    testing.expect_value(t,change_sign_as(&working,&r.identity),Error.None)
-    working_revision,we:=change_put(&f.s,&working,&r.identity)
+    testing.expect_value(t,commit_sign_as(&working,&r.identity),Error.None)
+    working_revision,we:=commit_put(&f.s,&working,&r.identity)
     testing.expect_value(t,we,Error.None)
     testing.expect_value(t,tx_rewrite(&rewrite_tx,repo_working(&r),working_revision),Error.None)
     testing.expect_value(t,tx_commit(&rewrite_tx,.Snapshot,"attach"),Error.None)
+    repo_leave(&r)
     kept=working_revision
-    published_change:=Change{id=random_id(Change_Id),tree=tree(&f.s,"published\n"),author=identity.key,created=1,written=1,attachments={{1,attached}},description="only the shared bookmarks name it"}
-    published,_:=change_put(&f.s,&published_change,&identity)
+    published_commit:=Commit{id=random_id(Commit_Id),tree=tree(&f.s,"published\n"),author=identity.key,created=1,written=1,attachments={{1,attached}},description="only the shared branches name it"}
+    published,_:=commit_put(&f.s,&published_commit,&identity)
     sealed :: proc(t:^testing.T,s:^store.Store,text:string) -> store.Hash {
         address,e:=store.put(s,transmute([]u8)text)
         testing.expect_value(t,e,store.Error.None)
@@ -1053,11 +1380,11 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     testing.expect(t,!object_present(&f.s,loose),"an object nothing reaches is reclaimed")
     told,doc,te:=told_get(&f.s,"refs-test")
     testing.expect(t,te==.None && len(told)==1 && told[0]==published && len(doc)==3,"what a server said stays as it was kept")
-    testing.expect(t,object_present(&f.s,attached) && object_present(&f.s,attached_kept),"what a kept change attaches survives the sweep")
+    testing.expect(t,object_present(&f.s,attached) && object_present(&f.s,attached_kept),"what a kept commit attaches survives the sweep")
     for revision in ([]Revision{kept,published,repo_working(&r)}) {
         files:=make([dynamic]File,context.temp_allocator)
-        c,ce:=change_get(&f.s,revision,context.temp_allocator)
-        testing.expect(t,ce==.None && tree_files(&f.s,c.tree,&files,context.temp_allocator)==.None,"what a view or the shared bookmarks reach stays whole")
+        c,ce:=commit_get(&f.s,revision,context.temp_allocator)
+        testing.expect(t,ce==.None && tree_files(&f.s,c.tree,&files,context.temp_allocator)==.None,"what a view or the shared branches reach stays whole")
     }
 
     // After the prune every operation undoes; the prune and what came before it do not,
@@ -1067,7 +1394,7 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     _,walked:=op_undo_target(&r)
     testing.expect_value(t,walked,Error.Pruned)
     view:=r.view_address
-    _,e:=change_describe(&r,repo_working(&r),"after the prune")
+    _,e:=commit_describe(&r,repo_working(&r),"after the prune")
     testing.expect_value(t,e,Error.None)
     after:=r.view_address
     _,across:=op_undo_to(&r,before)
@@ -1098,8 +1425,8 @@ op_heads_of_two_workspaces_merge :: proc(t:^testing.T) {
     testing.expect(t,a.repo.view_address==b.repo.view_address)
 
     // Each writes an operation without seeing the other's.
-    testing.expect_value(t,bookmark_set(&a.repo,"from-a",repo_working(&a.repo)),Error.None)
-    testing.expect_value(t,bookmark_set(&b.repo,"from-b",repo_working(&b.repo)),Error.None)
+    testing.expect_value(t,branch_put(&a.repo,"from-a",repo_working(&a.repo)),Error.None)
+    testing.expect_value(t,branch_put(&b.repo,"from-b",repo_working(&b.repo)),Error.None)
     refs,_:=store.ref_list(&f.s,a.repo.namespace,context.temp_allocator)
     ops:=0
     for ref in refs {if strings.has_prefix(ref.name,"ws-") {ops+=1}}
@@ -1109,7 +1436,7 @@ op_heads_of_two_workspaces_merge :: proc(t:^testing.T) {
     merged,_:=op_get(&f.s,a.repo.op,context.temp_allocator)
     testing.expect_value(t,merged.kind,Op_Kind.Merge)
     testing.expect_value(t,len(merged.parents),2)
-    testing.expect(t,view_bookmark(&a.repo.view,"from-a")!=nil && view_bookmark(&a.repo.view,"from-b")!=nil,"the merged view keeps both")
+    testing.expect(t,view_branch(&a.repo.view,"from-a")!=nil && view_branch(&a.repo.view,"from-b")!=nil,"the merged view keeps both")
     testing.expect_value(t,len(a.repo.view.workspaces),2)
 
     // The other workspace reads the merge as its newest operation.
@@ -1122,14 +1449,14 @@ op_heads_of_two_workspaces_merge :: proc(t:^testing.T) {
     target,te:=op_undo_target(&b.repo)
     testing.expect_value(t,te,Error.None)
     undone,_:=op_get(&f.s,target,context.temp_allocator)
-    testing.expect(t,undone.workspace==b.repo.workspace && undone.kind==.Bookmark,"b's own bookmark")
+    testing.expect(t,undone.workspace==b.repo.workspace && undone.kind==.Branch,"b's own branch")
     testing.expect_value(t,op_undo(&b.repo,target),Error.None)
-    testing.expect(t,view_bookmark(&b.repo.view,"from-b")==nil && view_bookmark(&b.repo.view,"from-a")!=nil,"only b's operation is taken back")
+    testing.expect(t,view_branch(&b.repo.view,"from-b")==nil && view_branch(&b.repo.view,"from-a")!=nil,"only b's operation is taken back")
     testing.expect_value(t,len(b.repo.view.workspaces),2)
 
     // a writes another operation apart and b reads both: under that merge b's redo still
-    // takes its own undo back and keeps what a did, and the undo after it is b's bookmark again.
-    testing.expect_value(t,bookmark_set(&a.repo,"later-a",repo_working(&a.repo)),Error.None)
+    // takes its own undo back and keeps what a did, and the undo after it is b's branch again.
+    testing.expect_value(t,branch_put(&a.repo,"later-a",repo_working(&a.repo)),Error.None)
     testing.expect_value(t,repo_refresh(&b.repo),Error.None)
     merged,_=op_get(&f.s,b.repo.op,context.temp_allocator)
     testing.expect_value(t,merged.kind,Op_Kind.Merge)
@@ -1137,19 +1464,19 @@ op_heads_of_two_workspaces_merge :: proc(t:^testing.T) {
     redone,_:=op_get(&f.s,redo,context.temp_allocator)
     testing.expect(t,re==.None && redone.kind==.Undo && redone.workspace==b.repo.workspace,"b's undo, under the merge")
     testing.expect_value(t,op_undo(&b.repo,redo),Error.None)
-    testing.expect(t,view_bookmark(&b.repo.view,"from-b")!=nil && view_bookmark(&b.repo.view,"from-a")!=nil && view_bookmark(&b.repo.view,"later-a")!=nil,"the redo brings b's bookmark and keeps a's")
+    testing.expect(t,view_branch(&b.repo.view,"from-b")!=nil && view_branch(&b.repo.view,"from-a")!=nil && view_branch(&b.repo.view,"later-a")!=nil,"the redo brings b's branch and keeps a's")
     _,re=op_redo_target(&b.repo)
     testing.expect_value(t,re,Error.Missing)
     target,te=op_undo_target(&b.repo)
     undone,_=op_get(&f.s,target,context.temp_allocator)
-    testing.expect(t,te==.None && undone.workspace==b.repo.workspace && undone.kind==.Bookmark,"b's own bookmark again, past its undo, its redo and both merges")
+    testing.expect(t,te==.None && undone.workspace==b.repo.workspace && undone.kind==.Branch,"b's own branch again, past its undo, its redo and both merges")
     // a, which undid nothing, has nothing to redo under what it read of b.
     testing.expect_value(t,repo_refresh(&a.repo),Error.None)
     _,re=op_redo_target(&a.repo)
     testing.expect_value(t,re,Error.Missing)
     target,te=op_undo_target(&a.repo)
     undone,_=op_get(&f.s,target,context.temp_allocator)
-    testing.expect(t,te==.None && undone.workspace==a.repo.workspace && undone.description!="" && undone.kind==.Bookmark,"a's own newest bookmark")
+    testing.expect(t,te==.None && undone.workspace==a.repo.workspace && undone.description!="" && undone.kind==.Branch,"a's own newest branch")
 }
 
 @(test)
@@ -1186,7 +1513,7 @@ a_switch_cut_midway_recovers_on_status :: proc(t:^testing.T) {
     status,e:=workspace_status(&w,context.temp_allocator)
     testing.expect_value(t,e,Error.None)
     testing.expect(t,status.recovered,"the cut switch is finished")
-    testing.expect(t,status.revision==one,"the working copy is the change switched to")
+    testing.expect(t,status.revision==one,"the working copy is the commit switched to")
     testing.expect_value(t,read(root,"a.txt"),"a1")
     testing.expect_value(t,read(root,"b.txt"),"b1")
     testing.expect_value(t,read(root,"c/d.txt"),"d1")
@@ -1195,13 +1522,13 @@ a_switch_cut_midway_recovers_on_status :: proc(t:^testing.T) {
     _=two
 
     // What a list of projects shows of the workspace, read without opening it: its working
-    // change, and a bookmark on it once one points there.
-    change,bookmark,on:=workspace_working_of(&f.s,root)
-    one_change,_:=change_get(&f.s,one,context.temp_allocator)
-    testing.expect(t,on && change==one_change.id && bookmark=="","the working change, read without opening the workspace")
-    testing.expect_value(t,bookmark_set(&w.repo,"main",one),Error.None)
-    _,bookmark,on=workspace_working_of(&f.s,root)
-    testing.expect_value(t,bookmark,"main")
+    // commit, and a branch on it once one points there.
+    commit,branch,on:=workspace_working_of(&f.s,root)
+    one_commit,_:=commit_get(&f.s,one,context.temp_allocator)
+    testing.expect(t,on && commit==one_commit.id && branch=="","the working commit, read without opening the workspace")
+    testing.expect_value(t,branch_put(&w.repo,"main",one),Error.None)
+    _,branch,on=workspace_working_of(&f.s,root)
+    testing.expect_value(t,branch,"main")
     _,_,on=workspace_working_of(&f.s,folder_of(&f,"none"))
     testing.expect(t,!on,"a folder that is no workspace shows nothing")
 
@@ -1288,14 +1615,14 @@ a_switch_cut_midway_recovers_on_status :: proc(t:^testing.T) {
     testing.expect_value(t,workspace_open(&w,root,&other,identity_make()),Error.Other_Store)
 }
 
-// A change splits by paths in one operation: the first half keeps its id,
+// A commit splits by paths in one operation: the first half keeps its id,
 // parents and description with the files picked over its parents and a
 // conflict it inherits; the second, on it, keeps the whole tree, and what
-// pointed at the change follows it. What is not a file the change touched is
+// pointed at the commit follows it. What is not a file the commit touched is
 // refused with why. One undo gives the view before; an edit on disk after the
 // last snapshot reaches the next one.
 @(test)
-a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
+a_commit_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     f,ok:=fixture(t,"kai-split");if !ok {return}
     defer store.close(&f.s)
     alice,bob:=identity_make(),identity_make()
@@ -1329,13 +1656,13 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     report,e=workspace_snapshot(&w)
     testing.expect_value(t,e,Error.None)
     split:=report.revision
-    before_split,_:=change_get(&f.s,split,context.temp_allocator)
+    before_split,_:=commit_get(&f.s,split,context.temp_allocator)
     totals,_:=tree_totals(&f.s,before_split.tree)
     testing.expect_value(t,totals.conflicts,1)
 
-    // A bookmark and a child on it, and another workspace, of another key, on it too.
-    testing.expect_value(t,bookmark_set(&w.repo,"wip",split),Error.None)
-    child,_:=change_new(&w.repo,{split},"child")
+    // A branch and a child on it, and another workspace, of another key, on it too.
+    testing.expect_value(t,branch_put(&w.repo,"wip",split),Error.None)
+    child,_:=commit_new(&w.repo,{split},"child")
     testing.expect_value(t,workspace_switch(&w,split),Error.None)
     testing.expect_value(t,workspace_add(&b,other,w.repo.s,w.root,bob),Error.None)
     defer workspace_close(&b)
@@ -1352,7 +1679,7 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     }
     for refusal in refusals {
         why:string
-        _,_,re:=change_split(&b.repo,split,refusal.paths,nil,&why)
+        _,_,re:=commit_split(&b.repo,split,refusal.paths,nil,&why)
         testing.expectf(t,re==.Invalid_Argument && strings.contains(why,refusal.says),"%v: %v %q",refusal.paths,re,why)
     }
 
@@ -1362,17 +1689,17 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     why:string
     // A split cut after its objects and before its commit moved nothing.
     b.repo.cut_commit=true
-    cut_first,_,ce:=change_split(&b.repo,split,{"new.txt","gone.txt","art","d","d/x.txt"},nil,&why)
+    cut_first,_,ce:=commit_split(&b.repo,split,{"new.txt","gone.txt","art","d","d/x.txt"},nil,&why)
     testing.expect_value(t,ce,Error.Io)
     testing.expect(t,b.repo.view_address==before && cut_first!={},"the view is the one before the cut split")
-    first,second,se:=change_split(&b.repo,split,{"new.txt","gone.txt","art","d","d/x.txt"},nil,&why)
+    first,second,se:=commit_split(&b.repo,split,{"new.txt","gone.txt","art","d","d/x.txt"},nil,&why)
     if !testing.expectf(t,se==.None,"%v %s",se,why) {return}
     after:=b.repo.view_address
     op,_:=op_get(&f.s,b.repo.op,context.temp_allocator)
     testing.expect(t,op.kind==.Rewrite && len(op.parents)==1,"one operation")
-    a,_:=change_get(&f.s,first,context.temp_allocator)
-    z,_:=change_get(&f.s,second,context.temp_allocator)
-    testing.expect(t,a.id==before_split.id && a.created==before_split.created && a.description=="work" && slice.equal(a.parents,before_split.parents),"the first keeps the change's id, parents and text")
+    a,_:=commit_get(&f.s,first,context.temp_allocator)
+    z,_:=commit_get(&f.s,second,context.temp_allocator)
+    testing.expect(t,a.id==before_split.id && a.created==before_split.created && a.description=="work" && slice.equal(a.parents,before_split.parents),"the first keeps the commit's id, parents and text")
     testing.expect(t,a.author==bob.key && slice.contains(a.coauthors,alice.key),"the author that did not sign is a coauthor")
     testing.expect(t,z.id!=a.id && z.description=="" && len(z.parents)==1 && z.parents[0]==first && z.tree==before_split.tree,"the second is the whole tree on the first")
     paths_of :: proc(s:^store.Store,from,to:store.Hash) -> string {
@@ -1388,16 +1715,15 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     totals,_=tree_totals(&f.s,a.tree)
     testing.expect_value(t,totals.conflicts,1)
     testing.expect(t,view_workspace(&b.repo.view,w.repo.workspace)==second && view_workspace(&b.repo.view,b.repo.workspace)==second,"both workspaces are on the second")
-    mark:=view_bookmark(&b.repo.view,"wip")
-    value,_:=terms_resolved(&mark.terms)
-    testing.expect(t,value==second,"the bookmark follows the second")
+    value,_:=branch_stands(&b.repo,view_branch(&b.repo.view,"wip"))
+    testing.expect(t,value==second || commit_parent(t,&f.s,value)==second,"the branch follows the second")
     testing.expect(t,!slice.contains(b.repo.view.heads[:],split) && !slice.contains(b.repo.view.heads[:],first))
     moved:Revision
     for h in b.repo.view.heads {
-        if c,_:=change_get(&f.s,h,context.temp_allocator);c.description=="child" {moved=h}
+        if c,_:=commit_get(&f.s,h,context.temp_allocator);c.description=="child" {moved=h}
     }
-    moved_change,_:=change_get(&f.s,moved,context.temp_allocator)
-    testing.expect(t,moved!=child && len(moved_change.parents)==1 && moved_change.parents[0]==second && moved_change.tree==tree_of(t,&f.s,child),"the child moves onto the second as it was")
+    moved_commit,_:=commit_get(&f.s,moved,context.temp_allocator)
+    testing.expect(t,moved!=child && len(moved_commit.parents)==1 && moved_commit.parents[0]==second && moved_commit.tree==tree_of(t,&f.s,child),"the child moves onto the second as it was")
 
     testing.expect_value(t,op_undo(&b.repo,b.repo.op),Error.None)
     testing.expect(t,b.repo.view_address==before,"one undo gives the view before the split")
@@ -1408,60 +1734,87 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     testing.expect_value(t,read(root,"edit.txt"),"v3, on disk")
     report,e=workspace_snapshot(&w)
     testing.expect_value(t,e,Error.None)
-    now,_:=change_get(&f.s,report.revision,context.temp_allocator)
+    now,_:=commit_get(&f.s,report.revision,context.temp_allocator)
     testing.expect(t,now.id==z.id && now.parents[0]==first,"the working copy is the second")
     testing.expect_value(t,paths_of(&f.s,z.tree,now.tree),"edit.txt")
 }
 
+// The packages of Kai build from a repository of their own: what they import is
+// theirs, or one of the few packages under them that go there too; of their
+// tests also.
 @(test)
 kai_imports_stay_engine_agnostic :: proc(t:^testing.T) {
-    folder,_:=os.split_path(#file)
-    listed,e:=os.read_all_directory_by_path(folder,context.temp_allocator)
-    testing.expect(t,e==nil)
-    allowed_exact:=[]string{"mirai:store","mirai:net"}
-    sources:=0
-    for info in listed {
-        if !strings.has_suffix(info.name,".odin") {continue}
-        sources+=1
-        bytes,_:=os.read_entire_file(info.fullpath,context.temp_allocator)
-        for line in strings.split_lines(string(bytes),context.temp_allocator) {
-            trimmed:=strings.trim_space(line)
-            if !strings.has_prefix(trimmed,"import ") {continue}
-            quote:=strings.index_byte(trimmed,'"')
-            end:=strings.last_index_byte(trimmed,'"')
-            if quote<0 || end<=quote {continue}
-            path:=trimmed[quote+1:end]
-            ok:=strings.has_prefix(path,"base:") || strings.has_prefix(path,"core:") || strings.has_prefix(path,"mirai:std/") || slice.contains(allowed_exact,path)
-            testing.expectf(t,ok,"%s imports %s: kai stays engine-agnostic",info.name,path)
+    here,_:=os.split_path(#file)
+    engine:=strings.concatenate({here,"/.."},context.temp_allocator)
+    own:=[]string{"store","std/diff","kai","kai/authority","kai/remote","kai/cache","kai/hub","kai/client","kai/cli","tools/kai"}
+    under:=[]string{"std/base","std/blake3","std/jobs","std/compressor/data","std/subprocess","third_party/sqlite"}
+    for folder in own {
+        listed,e:=os.read_all_directory_by_path(path_join(engine,folder),context.temp_allocator)
+        testing.expectf(t,e==nil,"%s is a package of Kai",folder)
+        sources:=0
+        for info in listed {
+            if !strings.has_suffix(info.name,".odin") {continue}
+            sources+=1
+            bytes,re:=os.read_entire_file(info.fullpath,context.temp_allocator)
+            testing.expect(t,re==nil,info.fullpath)
+            text:=string(bytes)
+            for line in strings.split_lines_iterator(&text) {
+                trimmed:=strings.trim_space(line)
+                if !strings.has_prefix(trimmed,"import ") && !strings.has_prefix(trimmed,"foreign import ") {continue}
+                first,last:=strings.index_byte(trimmed,'"'),strings.last_index_byte(trimmed,'"')
+                if first<0 || last<=first {continue}
+                path:=trimmed[first+1:last]
+                name:=strings.trim_prefix(path,"mirai:")
+                // A library of the system, or one beside the package, belongs to no other package.
+                ok:=strings.has_prefix(path,"base:") || strings.has_prefix(path,"core:") || strings.has_prefix(path,"system:")
+                ok||=len(name)<len(path) && (slice.contains(own,name) || slice.contains(under,name))
+                testing.expectf(t,ok,"%s/%s imports %s, which is no package of Kai or under it",folder,info.name,path)
+            }
         }
+        testing.expectf(t,sources>0,"%s has sources",folder)
     }
-    testing.expect(t,sources>5)
 }
 
 // Moves revision onto other parents.
-change_rebase :: proc(r:^Repo,revision:Revision,onto:[]Revision) -> (rewritten:Revision,error:Error) {
+commit_rebase :: proc(r:^Repo,revision:Revision,onto:[]Revision) -> (rewritten:Revision,error:Error) {
     if len(onto)==0 || len(onto)>PARENTS_MAX {return {},.Invalid_Argument}
-    c:=change_get(r.s,revision,context.temp_allocator) or_return
+    c:=commit_get(r.s,revision,context.temp_allocator) or_return
     from_tree:=parents_tree(r,c.parents) or_return
     onto_tree:=parents_tree(r,onto) or_return
     tree:=tree_rebase(&r.merger,c.tree,from_tree,onto_tree) or_return
+    repo_enter(r) or_return
+    defer repo_leave(r)
     tx:=tx_begin(r) or_return
     c.parents=onto
     c.tree=tree
     c.written=time.now()._nsec
-    change_sign_as(&c,&r.identity) or_return
-    rewritten=change_put(r.s,&c,&r.identity) or_return
+    commit_sign_as(&c,&r.identity) or_return
+    rewritten=commit_put(r.s,&c,&r.identity) or_return
     tx_rewrite(&tx,revision,rewritten) or_return
     if _,e:=append(&tx.view.heads,rewritten);e!=nil {return {},.Out_Of_Memory}
-    tx_commit(&tx,.Rewrite,"rebase change") or_return
+    tx_commit(&tx,.Rewrite,"rebase commit") or_return
     return
 }
 
-// Abandons revision: its children move onto its parents, a bookmark on it
-// moves to its first parent, and a workspace on it gets a new empty change on
+// Points the branch name at revision, as a program that takes no turn and
+// reads nothing newer would.
+@(private="file")
+branch_put :: proc(r:^Repo,name:string,revision:Revision) -> Error {
+    r.turns+=1
+    defer r.turns-=1
+    tx:=tx_begin(r) or_return
+    view_branch_put(&tx.view,name,revision) or_return
+    if revision==repo_working(r) {tx.on=name}
+    return tx_commit(&tx,.Branch,"set branch")
+}
+
+// Abandons revision: its children move onto its parents, a branch on it
+// moves to its first parent, and a workspace on it gets a new empty commit on
 // its parents.
-change_abandon :: proc(r:^Repo,revision:Revision) -> Error {
-    c:=change_get(r.s,revision,context.temp_allocator) or_return
+commit_abandon :: proc(r:^Repo,revision:Revision) -> Error {
+    c:=commit_get(r.s,revision,context.temp_allocator) or_return
+    repo_enter(r) or_return
+    defer repo_leave(r)
     tx:=tx_begin(r) or_return
     if _,e:=append(&tx.rewrites,Rewrite{revision,{}});e!=nil {return .Out_Of_Memory}
     parents,e:=slice.clone(c.parents,context.temp_allocator)
@@ -1475,26 +1828,28 @@ change_abandon :: proc(r:^Repo,revision:Revision) -> Error {
     for p in c.parents {
         if _,f:=append(&tx.view.heads,p);f!=nil {return .Out_Of_Memory}
     }
-    for &b in tx.view.bookmarks {
+    for &b in tx.view.branches {
         parent:=len(c.parents)>0 ? c.parents[0] : Revision{}
         for &a in b.terms.adds {if a==revision {a=parent}}
         for &x in b.terms.removes {if x==revision {x=parent}}
         terms_simplify(&b.terms)
     }
-    bookmarks_prune(&tx.view)
+    branches_prune(&tx.view)
     for &w in tx.view.workspaces {
         if w.revision!=revision {continue}
         tree:=parents_tree(r,c.parents) or_return
-        w.revision=change_create(&tx,c.parents,tree,"") or_return
+        w.revision=commit_create(&tx,c.parents,tree,"") or_return
     }
-    return tx_commit(&tx,.Rewrite,"abandon change")
+    return tx_commit(&tx,.Rewrite,"abandon commit")
 }
 
 // Makes revision this workspace's working copy and writes its files, after a
 // snapshot keeps what was on disk.
 workspace_switch :: proc(w:^Workspace,revision:Revision) -> Error {
     workspace_snapshot(w) or_return
-    c:=change_get(w.repo.s,revision,context.temp_allocator) or_return
+    c:=commit_get(w.repo.s,revision,context.temp_allocator) or_return
+    repo_enter(&w.repo) or_return
+    defer repo_leave(&w.repo)
     tx:=tx_begin(&w.repo) or_return
     workspace_point(&tx,w.repo.workspace,revision) or_return
     tx_commit(&tx,.Workspace,"switch workspace") or_return
@@ -1503,9 +1858,399 @@ workspace_switch :: proc(w:^Workspace,revision:Revision) -> Error {
 
 // A workspace added beside another, which an editor may hold, clones its
 // files and starts on the parent of its working copy; once forgotten its
-// edits stay a visible change (none when it had none), the view no longer
+// edits stay a visible commit (none when it had none), the view no longer
 // lists it, its state leaves the folder while its files stay, and the next
 // prune drops its ref.
+// Where the branches of r stand, by name, with the one its workspace is on marked.
+@(private="file")
+branches_text :: proc(r:^Repo,names:map[Revision]string) -> string {
+    out:=make([dynamic]string,context.temp_allocator)
+    for &b in r.view.branches {
+        at,_:=branch_stands(r,&b)
+        on:=view_branch_of(&r.view,r.workspace)==b.name
+        append(&out,strings.concatenate({on?"*":"",b.name,"=",names[at] or_else "?"},context.temp_allocator))
+    }
+    return strings.join(out[:]," ",context.temp_allocator)
+}
+
+// The branch a workspace is on follows its commits, stays with what the
+// workspace left there, and goes back and forth with undo and redo, one
+// operation each; on no branch a commit is made all the same.
+@(test)
+a_branch_follows_the_workspace_that_is_on_it :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-branch");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"game")
+    w:Workspace
+    write(t,root,"a.txt","0\n")
+    testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None)
+    defer workspace_close(&w)
+    r:=&w.repo
+    names:=make(map[Revision]string,context.temp_allocator)
+    names[{}]="nothing"
+    testing.expect_value(t,branches_text(r,names),"*main=nothing")
+    testing.expect_value(t,branch_new(r,"early"),Error.Invalid_Argument)
+
+    // does: commit <name>, new <branch>, onto <branch>, at <commit>, remove <branch>. After it the branches are says.
+    Step :: struct {does,name,says:string,error:Error}
+    steps:=[]Step{
+        {"commit","one","*main=one",.None},
+        {"commit","two","*main=two",.None},
+        {"new","hero","*hero=two main=two",.None},
+        {"new","hero","*hero=two main=two",.Invalid_Argument},
+        {"new","a b","*hero=two main=two",.Invalid_Argument},
+        {"commit","three","*hero=three main=two",.None},
+        {"remove","hero","*hero=three main=two",.Invalid_Argument},
+        {"remove","main","*hero=three main=two",.Invalid_Argument},
+        {"onto","main","hero=three *main=two",.None},
+        {"commit","four","hero=three *main=four",.None},
+        {"at","one","hero=three main=four",.None},
+        {"commit","five","hero=three main=four",.None},
+        {"new","fix","*fix=five hero=three main=four",.None},
+        {"onto","main","fix=five hero=three *main=four",.None},
+        {"remove","fix","hero=three *main=four",.None},
+        {"remove","fix","hero=three *main=four",.Invalid_Argument},
+        // An edit nobody committed stays with the branch.
+        {"edit","six","hero=three *main=four",.None},
+        {"onto","hero","*hero=three main=six",.None},
+        {"onto","main","hero=three *main=six",.None},
+    }
+    said:=make([dynamic]string,context.temp_allocator)
+    ops:=make([dynamic]store.Hash,context.temp_allocator)
+    append(&said,branches_text(r,names))
+    append(&ops,r.op)
+    for step,i in steps {
+        e:Error
+        at:Revision
+        for revision,name in names {if name==step.name {at=revision}}
+        if b:=view_branch(&r.view,step.name);b!=nil {at,_=branch_stands(r,b)}
+        switch step.does {
+        case "commit","edit":
+            write(t,root,"a.txt",strings.concatenate({step.name,"\n"},context.temp_allocator),0)
+            _,e=workspace_snapshot(&w)
+            if step.does=="edit" {
+                names[repo_working(r)]=step.name
+                break
+            }
+            _,e=workspace_new(&w,{repo_working(r)},closing=step.name)
+            names[commit_parent(t,&f.s,repo_working(r))]=step.name
+        case "new": e=branch_new(r,step.name)
+        case "remove": e=branch_remove(r,step.name)
+        case "onto": _,e=workspace_new(&w,{at},onto=step.name)
+        case "at": _,e=workspace_new(&w,{at},onto="")
+        }
+        testing.expectf(t,e==step.error,"%d %s %s: %v",i,step.does,step.name,e)
+        testing.expectf(t,branches_text(r,names)==step.says,"%d %s %s: %s",i,step.does,step.name,branches_text(r,names))
+        if r.op!=ops[len(ops)-1] {
+            append(&ops,r.op)
+            append(&said,branches_text(r,names))
+        }
+    }
+    testing.expect_value(t,read(root,"a.txt"),"six\n")
+    // Every commit made is still there, whatever branch it lost.
+    for revision,name in names {
+        if revision=={} {continue}
+        graph_extend(&r.graph,&f.s,r.view.heads[:])
+        testing.expectf(t,graph_reaches(&r.graph,r.view.heads[:],revision),"%s is visible",name)
+    }
+
+    // Undo walks back over the operations and redo forward, the branches with them.
+    walk:=0
+    last:=branches_text(r,names)
+    for {
+        op,e:=op_undo_target(r)
+        if e!=.None {break}
+        testing.expect_value(t,op_undo(r,op),Error.None)
+        walk+=1
+        now:=branches_text(r,names)
+        found:=false
+        for text in said {found||=text==now}
+        testing.expectf(t,found || strings.contains(now,"?"),"undo %d gives branches the repository had: %s",walk,now)
+    }
+    testing.expect_value(t,branches_text(r,names),"*main=nothing")
+    for _ in 0..<walk {
+        op,e:=op_redo_target(r)
+        testing.expect_value(t,e,Error.None)
+        testing.expect_value(t,op_undo(r,op),Error.None)
+    }
+    testing.expect_value(t,branches_text(r,names),last)
+}
+
+// A branch may be left on a commit another workspace still works on, by its id
+// or as an undo brings that one back there: neither workspace is on it then,
+// the other stays on its own, and it holds what it held.
+@(test)
+a_branch_left_on_a_commit_another_works_on_is_nobodys :: proc(t:^testing.T) {
+    for on in ([2]string{"main",""}) {
+        f,ok:=fixture(t,on==""?"kai-branch-none":"kai-branch-shared");if !ok {return}
+        defer store.close(&f.s)
+        root_a,root_b:=folder_of(&f,"a"),strings.concatenate({f.folder,"/b"},context.temp_allocator)
+        write(t,root_a,"a.txt","0\n")
+        a,b:Workspace
+        testing.expect_value(t,workspace_create(&a,root_a,&f.s,identity_make()),Error.None)
+        defer workspace_close(&a)
+        workspace_snapshot(&a)
+        workspace_new(&a,{repo_working(&a.repo)},closing="one")
+        one:=commit_parent(t,&f.s,repo_working(&a.repo))
+        testing.expect_value(t,workspace_add(&b,root_b,&f.s,root_a,identity_make()),Error.None)
+        defer workspace_close(&b)
+        if on=="" {workspace_new(&a,{one},onto="")}
+        write(t,root_a,"a.txt","1\n",1)
+        workspace_snapshot(&a)
+        // b makes fix where a works, or a leaves first and comes back.
+        fix :: proc(t:^testing.T,b:^Workspace,name:string,at,then:Revision) {
+            _,e:=workspace_new(b,{at},onto="")
+            testing.expect_value(t,e,Error.None)
+            testing.expect_value(t,branch_new(&b.repo,name),Error.None)
+            _,e=workspace_new(b,{then},onto="")
+            testing.expect_value(t,e,Error.None)
+        }
+        apart :: proc(t:^testing.T,a,b:^Workspace,on,name:string,loc:=#caller_location) {
+            workspace_snapshot(a)
+            r:=&a.repo
+            stands,_:=branch_stands(r,view_branch(&r.view,name))
+            graph_extend(&r.graph,r.s,r.view.heads[:])
+            testing.expectf(t,view_branch_of(&r.view,r.workspace)==on,"a is on %q",view_branch_of(&r.view,r.workspace),loc=loc)
+            testing.expect(t,view_branch_workspace(&r.view,name)=={},"nobody is on it",loc=loc)
+            testing.expect(t,graph_reaches(&r.graph,{stands},repo_working(r)),"it holds what a works on",loc=loc)
+        }
+        fix(t,&b,"fix",repo_working(&a.repo),one)
+        apart(t,&a,&b,on,"fix")
+        write(t,root_a,"a.txt","2\n",2)
+        apart(t,&a,&b,on,"fix")
+
+        working:=repo_working(&a.repo)
+        workspace_new(&a,{one},onto="")
+        fix(t,&b,"late",working,one)
+        target,_:=op_undo_target(&a.repo)
+        testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+        apart(t,&a,&b,on,"late")
+        apart(t,&a,&b,on,"fix")
+    }
+}
+
+// A workspace leaves main, another commits there and leaves it too: neither
+// an undo nor a redo of the first takes that commit off main, and one that
+// would is on none after it.
+@(test)
+an_undo_takes_no_commit_of_another_off_a_branch :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-undo-moved");if !ok {return}
+    defer store.close(&f.s)
+    root_a,root_b:=folder_of(&f,"a"),strings.concatenate({f.folder,"/b"},context.temp_allocator)
+    write(t,root_a,"a.txt","0\n")
+    a,b:Workspace
+    testing.expect_value(t,workspace_create(&a,root_a,&f.s,identity_make()),Error.None)
+    defer workspace_close(&a)
+    workspace_snapshot(&a)
+    _,e:=workspace_new(&a,{repo_working(&a.repo)},closing="one")
+    one:=commit_parent(t,&f.s,repo_working(&a.repo))
+    testing.expect_value(t,branch_new(&a.repo,"side"),Error.None)
+    testing.expect_value(t,workspace_add(&b,root_b,&f.s,root_a,identity_make()),Error.None)
+    defer workspace_close(&b)
+    main_holds :: proc(t:^testing.T,r:^Repo,on:string,revision:Revision,when_:string,loc:=#caller_location) {
+        at,_:=branch_stands(r,view_branch(&r.view,"main"))
+        testing.expectf(t,at==revision && view_branch_of(&r.view,r.workspace)==on,"%s: main moved %v, a is on %q",when_,at!=revision,view_branch_of(&r.view,r.workspace),loc=loc)
+    }
+    // b on main: a commit there, then off it again.
+    visit :: proc(t:^testing.T,b:^Workspace,text:string) -> Revision {
+        workspace_snapshot(b)
+        stands,_:=branch_stands(&b.repo,view_branch(&b.repo.view,"main"))
+        workspace_new(b,{stands},onto="main")
+        write(t,b.root,text,text)
+        workspace_snapshot(b)
+        workspace_new(b,{repo_working(&b.repo)},closing=text)
+        made:=commit_parent(t,b.repo.s,repo_working(&b.repo))
+        workspace_new(b,{made},onto="")
+        return made
+    }
+    two:=visit(t,&b,"two")
+    target,te:=op_undo_target(&a.repo)
+    testing.expect_value(t,te,Error.None)
+    testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+    main_holds(t,&a.repo,"",two,"undo")
+
+    // The same of a redo: a leaves main, takes it back, b moves it, and a does the leaving and the coming again.
+    _,e=workspace_new(&a,{two},onto="main")
+    testing.expect_value(t,e,Error.None)
+    _,e=workspace_new(&a,{one},onto="")
+    testing.expect_value(t,e,Error.None)
+    target,_=op_undo_target(&a.repo)
+    testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+    main_holds(t,&a.repo,"main",two,"nobody moved it")
+    target,_=op_undo_target(&a.repo)
+    testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+    main_holds(t,&a.repo,"",two,"before it came")
+    three:=visit(t,&b,"three")
+    target,te=op_redo_target(&a.repo)
+    testing.expect_value(t,te,Error.None)
+    testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+    main_holds(t,&a.repo,"",three,"redo")
+
+    // One b removed since stays removed.
+    testing.expect_value(t,branch_new(&a.repo,"side"),Error.None)
+    _,e=workspace_new(&a,{one},onto="")
+    testing.expect_value(t,e,Error.None)
+    testing.expect_value(t,branch_remove(&b.repo,"side"),Error.None)
+    testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+    target,_=op_undo_target(&a.repo)
+    testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+    main_holds(t,&a.repo,"",three,"a branch removed")
+    testing.expect(t,view_branch(&a.repo.view,"side")==nil,"side stays removed")
+
+    // b describes the commit under a's newest again, so a stands on another than its operation left: its undo would change nothing, and says so until b's is undone.
+    for on in ([2]string{"over",""}) {
+        testing.expect_value(t,branch_new(&a.repo,"over"),Error.None)
+        if on!="" {
+            _,e=workspace_new(&a,{one},onto="")
+            testing.expect_value(t,e,Error.None)
+        }
+        _,e=commit_describe(&b.repo,one,"one, said better")
+        testing.expect_value(t,e,Error.None)
+        testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+        target,_=op_undo_target(&a.repo)
+        testing.expect_value(t,op_undo(&a.repo,target),Error.Depended)
+        of_b,_:=op_undo_target(&b.repo)
+        testing.expect_value(t,op_undo(&b.repo,of_b),Error.None)
+        testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+        testing.expect_value(t,view_branch_of(&a.repo.view,a.repo.workspace),on)
+        if on!="" {
+            target,_=op_undo_target(&a.repo)
+            testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+        }
+    }
+}
+
+// Two workspaces of a repository, each on a branch of its own: neither an
+// undo, a redo, a reset nor operations written apart ever move the branch the
+// other is on, and what a store of before branches holds reads as main.
+@(test)
+a_branch_stays_with_its_workspace_whatever_another_does :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-branch-apart");if !ok {return}
+    defer store.close(&f.s)
+    root_a,root_b:=folder_of(&f,"a"),strings.concatenate({f.folder,"/b"},context.temp_allocator)
+    write(t,root_a,"a.txt","0\n")
+    a,b:Workspace
+    testing.expect_value(t,workspace_create(&a,root_a,&f.s,identity_make()),Error.None)
+    defer workspace_close(&a)
+    commit_in :: proc(t:^testing.T,w:^Workspace,text:string,loc:=#caller_location) -> Revision {
+        write(t,w.root,text,text,0,loc)
+        workspace_snapshot(w)
+        _,e:=workspace_new(w,{repo_working(&w.repo)},closing=text)
+        testing.expect_value(t,e,Error.None,loc=loc)
+        return commit_parent(t,w.repo.s,repo_working(&w.repo))
+    }
+    stands :: proc(r:^Repo,name:string) -> Revision {
+        b:=view_branch(&r.view,name)
+        if b==nil {return {}}
+        at,_:=branch_stands(r,b)
+        return at
+    }
+    one:=commit_in(t,&a,"one")
+    begin:=a.repo.op
+    testing.expect_value(t,workspace_add(&b,root_b,&f.s,root_a,identity_make()),Error.None)
+    defer workspace_close(&b)
+    testing.expect_value(t,view_branch_of(&b.repo.view,b.repo.workspace),"")
+    testing.expect_value(t,branch_new(&b.repo,"b"),Error.None)
+    _,taken:=commit_new(&b.repo,{one},onto="main")
+    testing.expect_value(t,taken,Error.Invalid_Argument)
+
+    // a makes hero and leaves it; b goes onto it and commits. a's undo takes a back, never hero from b.
+    testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+    testing.expect_value(t,branch_new(&a.repo,"hero"),Error.None)
+    _,e:=workspace_new(&a,{one},onto="main")
+    testing.expect_value(t,e,Error.None)
+    workspace_snapshot(&b)
+    _,e=workspace_new(&b,{one},onto="hero")
+    testing.expect_value(t,e,Error.None)
+    two:=commit_in(t,&b,"two")
+    workspace_snapshot(&a)
+    for step in 0..<4 {
+        target,te:=op_undo_target(&a.repo)
+        if step>=2 {target,te=op_redo_target(&a.repo)}
+        testing.expect_value(t,te,Error.None)
+        testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+        testing.expectf(t,view_branch_of(&a.repo.view,b.repo.workspace)=="hero" && stands(&a.repo,"hero")==two,"step %d leaves hero with b",step)
+    }
+    testing.expect_value(t,view_branch_of(&a.repo.view,a.repo.workspace),"main")
+
+    // A reset of a to before hero takes back a's side alone.
+    three:=commit_in(t,&a,"three")
+    testing.expect_value(t,stands(&a.repo,"main"),three)
+    testing.expect_value(t,workspace_reset(&a,begin),Error.None)
+    testing.expect(t,stands(&a.repo,"main")==one && stands(&a.repo,"hero")==two && view_branch(&a.repo.view,"b")!=nil,"main went back, hero and b did not")
+
+    // Both commit without seeing the other's: the merge keeps each branch with its workspace.
+    workspace_snapshot(&b)
+    at_a,ae:=commit_new(&a.repo,{repo_working(&a.repo)},closing="apart in a")
+    at_b,be:=commit_new(&b.repo,{repo_working(&b.repo)},closing="apart in b")
+    testing.expect(t,ae==.None && be==.None)
+    testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+    for x in ([]struct {name:string,id:Workspace_Id,working:Revision}{{"main",a.repo.workspace,at_a},{"hero",b.repo.workspace,at_b}}) {
+        testing.expect_value(t,view_branch_of(&a.repo.view,x.id),x.name)
+        testing.expect_value(t,view_workspace(&a.repo.view,x.id),x.working)
+    }
+    // b looked before a went onto the branch: it is refused, and neither moves.
+    testing.expect_value(t,repo_refresh(&b.repo),Error.None)
+    _,ae=commit_new(&a.repo,{one},onto="b")
+    testing.expect_value(t,ae,Error.None)
+    b_working:=repo_working(&b.repo)
+    _,be=commit_new(&b.repo,{one},onto="b")
+    testing.expect_value(t,be,Error.Invalid_Argument)
+    testing.expect_value(t,branch_new(&b.repo,"b"),Error.Invalid_Argument)
+    testing.expect_value(t,branch_remove(&b.repo,"b"),Error.Invalid_Argument)
+    testing.expect(t,repo_working(&b.repo)==b_working && view_branch_of(&b.repo.view,b.repo.workspace)=="hero" && view_branch_of(&b.repo.view,a.repo.workspace)=="b")
+    // a commits there and leaves it: b, which goes where the branch no longer is, looks again.
+    four:=commit_in(t,&a,"four")
+    main:=stands(&a.repo,"main")
+    _,ae=commit_new(&a.repo,{main},onto="main")
+    testing.expect_value(t,ae,Error.None)
+    _,be=commit_new(&b.repo,{one},onto="b")
+    testing.expect_value(t,be,Error.Busy)
+    testing.expect_value(t,stands(&b.repo,"b"),four)
+
+    // An older program takes no turn: the merge gives the branch to one, and the other hears which it lost.
+    b.repo.turns+=1
+    _,ae=commit_new(&a.repo,{four},onto="b")
+    _,be=commit_new(&b.repo,{four},onto="b")
+    b.repo.turns-=1
+    testing.expect(t,ae==.None && be==.None)
+    for r in ([]^Repo{&a.repo,&b.repo}) {
+        testing.expect_value(t,repo_refresh(r),Error.None)
+        testing.expect_value(t,r.lost,view_branch_of(&r.view,r.workspace)==""?"b":"")
+    }
+    testing.expect(t,(a.repo.lost=="")!=(b.repo.lost==""),"one has it, one lost it")
+    // Its commits are where they were, and it makes a branch of them.
+    loser:=a.repo.lost!=""?&a.repo:&b.repo
+    testing.expect_value(t,branch_new(loser,"again"),Error.None)
+    testing.expect_value(t,stands(loser,"again"),four)
+    testing.expect_value(t,repo_refresh(&b.repo),Error.None)
+
+    // A folder that is gone holds no branch; one that moved is found where it is opened.
+    folder,found:=workspace_folder(&f.s,b.repo.id,b.repo.workspace)
+    testing.expect(t,found && folder==root_b)
+    id,repo:=b.repo.workspace,b.repo.id
+    workspace_close(&b)
+    moved:=strings.concatenate({f.folder,"/",strings.repeat("long-",40,context.temp_allocator)},context.temp_allocator)
+    testing.expect(t,os.rename(root_b,moved)==nil)
+    _,found=workspace_folder(&f.s,repo,id)
+    testing.expect(t,!found)
+    testing.expect_value(t,workspace_open(&b,moved,&f.s,identity_make()),Error.None)
+    folder,found=workspace_folder(&f.s,repo,id)
+    testing.expect(t,found && folder==moved)
+
+    // A view reads as it was written: a workspace on no branch is on none.
+    written,read_back:View
+    view_init(&written,context.temp_allocator)
+    view_init(&read_back,context.temp_allocator)
+    append(&written.heads,two)
+    append(&written.workspaces,View_Workspace{id,two})
+    address,pe:=view_put(&f.s,&written)
+    testing.expect_value(t,pe,Error.None)
+    testing.expect_value(t,view_get(&f.s,address,&read_back),Error.None)
+    testing.expect_value(t,view_branch_of(&read_back,id),"")
+    testing.expect_value(t,len(read_back.branches),0)
+}
+
 @(test)
 a_workspace_added_beside_another_is_forgotten_and_pruned :: proc(t:^testing.T) {
     Case :: struct {name:string,edit:bool}
@@ -1528,15 +2273,15 @@ a_workspace_added_beside_another_is_forgotten_and_pruned :: proc(t:^testing.T) {
         testing.expect_value(t,read(root_b,"draft.txt"),"<missing>")
         id:=b.repo.workspace
         if c.edit {write(t,root_b,"b.txt","from b\n")}
-        kept,fe:=workspace_forget(&b)
+        kept,_,fe:=workspace_forget(&b)
         testing.expect_value(t,fe,Error.None)
-        testing.expect(t,(kept!={})==c.edit,"an edited workspace leaves its change, an untouched one none")
-        testing.expect_value(t,read(root_b,"readme.txt"),"shared\n")
+        testing.expect(t,(kept!={})==c.edit,"an edited workspace leaves its commit, an untouched one none")
+        testing.expect(t,read(root_b,"readme.txt")=="<missing>" && read(root_b,"b.txt")=="<missing>","what a commit holds leaves the folder")
         _,still:=workspace_repo_of(root_b)
         testing.expect(t,!still,"the folder is no workspace any more")
         testing.expect_value(t,repo_refresh(&a.repo),Error.None)
         testing.expect(t,view_workspace(&a.repo.view,id)=={},"the view no longer lists it")
-        if c.edit {testing.expect(t,slice.contains(a.repo.view.heads[:],kept),"its edits stay a visible change")}
+        if c.edit {testing.expect(t,slice.contains(a.repo.view.heads[:],kept),"its edits stay a visible commit")}
         hex:[32]u8
         ref:=strings.concatenate({"ws-",hex_text(id[:],hex[:])},context.temp_allocator)
         _,re:=store.ref_get(&f.s,a.repo.namespace,ref)
@@ -1608,11 +2353,11 @@ a_checkout_of_many_files_writes_each_whole :: proc(t:^testing.T) {
     testing.expect(t,!os.exists(strings.concatenate({root,"/gone"},context.temp_allocator)),"the folder a removal empties goes")
 }
 
-// A change is reached from tips when it is one of them or an ancestor of
-// one, in one walk whatever the tips; a tip or a change the index does not
+// A commit is reached from tips when it is one of them or an ancestor of
+// one, in one walk whatever the tips; a tip or a commit the index does not
 // hold reaches and is reached by nothing.
 @(test)
-a_graph_reaches_a_change_from_any_of_its_tips :: proc(t:^testing.T) {
+a_graph_reaches_a_commit_from_any_of_its_tips :: proc(t:^testing.T) {
     g:Graph_Index
     graph_init(&g,context.temp_allocator)
     rev :: proc(n:int) -> (r:Revision) {
@@ -1626,7 +2371,7 @@ a_graph_reaches_a_change_from_any_of_its_tips :: proc(t:^testing.T) {
         append(&g.parent_ranges,[2]u32{u32(len(g.parents)),u32(len(parents))})
         append(&g.parents,..parents)
         append(&g.generation,generation+1)
-        append(&g.change_id,Change_Id{})
+        append(&g.commit_id,Commit_Id{})
         append(&g.trees,store.Hash{})
         g.lookup[rev(n)]=u32(n)
         append(&g.revisions,rev(n))
@@ -1686,17 +2431,17 @@ what_no_driver_merges_is_told_apart_and_found_by_path :: proc(t:^testing.T) {
 default_server_falls_back_to_official_and_honors_override :: proc(t:^testing.T) {
     addr,key,ok:=server_parse(OFFICIAL_SERVER)
     testing.expect(t,ok && addr=="kai.mirai.net.ar:7350" && key!={},"official server parses")
-    saved,had:=os.lookup_env("MIRAI_KAI_SERVER",context.temp_allocator)
-    defer if had {_=os.set_env("MIRAI_KAI_SERVER",saved)} else {_=os.unset_env("MIRAI_KAI_SERVER")}
+    saved,had:=os.lookup_env(SERVER_ENV,context.temp_allocator)
+    defer if had {_=os.set_env(SERVER_ENV,saved)} else {_=os.unset_env(SERVER_ENV)}
 
-    _=os.unset_env("MIRAI_KAI_SERVER")
+    _=os.unset_env(SERVER_ENV)
     testing.expect_value(t,default_server(context.temp_allocator),OFFICIAL_SERVER)
 
-    _=os.set_env("MIRAI_KAI_SERVER","   ")
+    _=os.set_env(SERVER_ENV,"   ")
     testing.expect_value(t,default_server(context.temp_allocator),OFFICIAL_SERVER)
 
     custom:=server_text("127.0.0.1:7350",{0=1})
-    _=os.set_env("MIRAI_KAI_SERVER",fmt.tprintf("  %s  ",custom))
+    _=os.set_env(SERVER_ENV,fmt.tprintf("  %s  ",custom))
     testing.expect_value(t,default_server(context.temp_allocator),custom)
 }
 
@@ -1742,4 +2487,797 @@ pending_checks_disk_against_the_commit_without_mutating_the_workspace :: proc(t:
     check(t,&w,"game/a",true)
     testing.expect(t,os.remove(path_join(root,"game/a"))==nil)
     check(t,&w,"game/a")
+
+    // What the one that holds the lock took away for a moment stays its own: only it gives it back.
+    away:=path_join(root,"game/a.0123456789abcdef"+OLD_SUFFIX)
+    testing.expect(t,os.write_entire_file(away,transmute([]u8)string("edit"))==nil)
+    check(t,&w,"game/a")
+    check(t,&w,"game/a",true)
+    testing.expect(t,os.exists(away) && !os.exists(path),"a reader without the lock renames nothing")
+    _,e=workspace_snapshot(&w)
+    testing.expect_value(t,e,Error.None)
+    testing.expect(t,!os.exists(away) && read(root,"game/a")=="edit","the one with it does")
+}
+
+// Work recorded after the clock was ahead for one operation, and is right
+// again, is in the log of whoever opens the workspace next.
+@(test)
+work_after_the_clock_was_ahead_is_in_the_log :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-clock");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    write(t,root,"a.txt","one")
+    identity:=identity_make()
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}
+    first:=repo_working(&w.repo)
+    testing.expect_value(t,store.ref_set(&f.s,w.repo.namespace,w.repo.ref,w.repo.op,time.time_add(time.now(),24*time.Hour)),store.Error.None)
+    write(t,root,"a.txt","two",30*time.Minute)
+    made,e:=workspace_new(&w,{first},"next")
+    testing.expect_value(t,e,Error.None)
+    op:=w.repo.op
+    workspace_close(&w)
+    if !testing.expect_value(t,workspace_open(&w,root,&f.s,identity),Error.None) {return}
+    defer workspace_close(&w)
+    testing.expect(t,w.repo.op==op && repo_working(&w.repo)==made,"the operation written last is the one the workspace stands on")
+}
+
+// A conflict goes where a folder stood: the files the commit on disk versions
+// there go and the conflict is written, and a folder that holds what no commit
+// does is refused like that of any file. A switch cut once the conflict is
+// written keeps it a conflict.
+@(test)
+a_conflict_is_written_where_a_folder_stood :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-conflict-folder");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    write(t,root,"a","one\n")
+    write(t,root,"c","written after the conflict")
+    identity:=identity_make()
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}
+    defer workspace_close(&w)
+    from:=repo_working(&w.repo)
+    sides:[2]Revision
+    for &side,k in sides {
+        _,e:=workspace_new(&w,{from},"side")
+        testing.expect_value(t,e,Error.None)
+        write(t,root,"a",k==0?"left\n":"right\n",time.Duration(50-k)*time.Minute)
+        report,_:=workspace_snapshot(&w)
+        side=report.revision
+    }
+    _,e:=workspace_new(&w,{from})
+    testing.expect_value(t,e,Error.None)
+    os.remove(path_join(root,"a"))
+    os.remove(path_join(root,"c"))
+    write(t,root,"a/x","versioned")
+    write(t,root,"a/.git/HEAD","not versioned")
+    report,_:=workspace_snapshot(&w)
+    folder:=report.revision
+    _,e=workspace_new(&w,sides[:])
+    testing.expectf(t,e==.Blocked && strings.contains(workspace_why(&w,e),"a/.git") && read(root,"a/x")=="versioned","refused with nothing removed: %v %s",e,workspace_why(&w,e))
+
+    os.remove_all(path_join(root,"a/.git"))
+    _,e=workspace_new(&w,sides[:])
+    testing.expect_value(t,e,Error.None)
+    text:=read(root,"a")
+    testing.expect(t,strings.contains(text,"<<<<<<< ours\nleft\n") && strings.contains(text,"right\n>>>>>>> theirs\n") && len(w.state.conflicts)==1,text)
+    merged:=repo_working(&w.repo)
+
+    // The two files this commit alone has go first, then the conflict is written: cut there, before c.
+    testing.expect_value(t,workspace_switch(&w,folder),Error.None)
+    testing.expect_value(t,read(root,"a/x"),"versioned")
+    write(t,root,"b","another file")
+    report,_=workspace_snapshot(&w)
+    w.cut_after=3
+    testing.expect_value(t,workspace_switch(&w,merged),Error.Io)
+    workspace_close(&w)
+    testing.expect(t,strings.contains(read(root,"a"),"<<<<<<< ours"),"the cut left the conflict written")
+    if !testing.expect_value(t,workspace_open(&w,root,&f.s,identity),Error.None) {return}
+    status,se:=workspace_status(&w,context.temp_allocator)
+    testing.expectf(t,se==.None && status.conflicts==1 && len(w.state.conflicts)==1 && read(root,"a")==text,"the conflict is one still: %v %d %q",se,status.conflicts,read(root,"a"))
+    testing.expect_value(t,tree_of(t,&f.s,status.revision),tree_of(t,&f.s,merged))
+}
+
+// An undo in a workspace takes back what that workspace did, past what the
+// others did since: nothing when it did nothing but begin, and it is refused
+// when another one stands on what it would take away. A workspace whose
+// working copy another one rewrote merges that with its files instead of
+// recording them over it, and one that ended between the operation of a
+// snapshot and its state takes its files for that snapshot's.
+@(test)
+a_workspace_undoes_its_own_and_takes_in_what_others_rewrote :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-undo-own");if !ok {return}
+    defer store.close(&f.s)
+    root_a,root_b:=folder_of(&f,"a"),folder_of(&f,"b")
+    write(t,root_a,"a.txt","1\n2\n3\n4\n5\n")
+    identity:=identity_make()
+    a,b:Workspace
+    if !testing.expect_value(t,workspace_create(&a,root_a,&f.s,identity),Error.None) {return}
+    defer workspace_close(&a)
+    first,e:=workspace_new(&a,{repo_working(&a.repo)},closing="first")
+    testing.expect_value(t,e,Error.None)
+    if !testing.expect_value(t,workspace_add(&b,root_b,&f.s,root_a,identity),Error.None) {return}
+
+    // a commits after b began: that is not b's to take back, and b began with nothing under it.
+    write(t,root_a,"a.txt","one\n2\n3\n4\n5\n",50*time.Minute)
+    second:Revision
+    second,e=workspace_new(&a,{repo_working(&a.repo)},closing="second")
+    testing.expect_value(t,e,Error.None)
+    _,e=workspace_snapshot(&b)
+    testing.expect_value(t,e,Error.None)
+    target,te:=op_undo_target(&b.repo)
+    testing.expectf(t,te==.Invalid_Argument && target=={},"b did nothing to undo: %v",te)
+    testing.expect_value(t,branch_put(&b.repo,"b",first),Error.None)
+    mine:=b.repo.op
+    _,e=workspace_snapshot(&a)
+    testing.expect_value(t,branch_put(&a.repo,"a",first),Error.None)
+    testing.expect_value(t,repo_refresh(&b.repo),Error.None)
+    target,te=op_undo_target(&b.repo)
+    testing.expect(t,te==.None && target==mine,"b's own operation, under a's later one")
+    steps,ue:=op_undo_to(&b.repo,b.repo.op)
+    testing.expect(t,ue==.Invalid_Argument && steps==0,"standing on it, nothing is since")
+
+    // b stands on what a's newest commit made, so a's undo of it is refused, naming the way out.
+    testing.expect_value(t,op_undo(&b.repo,mine),Error.None)
+    _,e=workspace_new(&b,{commit_parent(t,&f.s,second)})
+    testing.expect_value(t,e,Error.None)
+    testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+    for {
+        target,te=op_undo_target(&a.repo)
+        if !testing.expect_value(t,te,Error.None) {return}
+        o,_:=op_get(&f.s,target,context.temp_allocator)
+        if o.kind==.New {break}
+        testing.expect_value(t,op_undo(&a.repo,target),Error.None)
+    }
+    op:=a.repo.op
+    testing.expect_value(t,op_undo(&a.repo,target),Error.Depended)
+    testing.expect(t,a.repo.op==op && strings.contains(error_text(.Depended),PROGRAM+" undo"),"refused with nothing written")
+
+    // a rewrites the commit b is on while b edits another line: b's snapshot holds both.
+    write(t,root_b,"a.txt","one\n2\n3\n4\nfive\n",40*time.Minute)
+    tree_a,_:=tree_build(&f.s,{file_entry(t,&f.s,"a.txt","one\n2\n3\n4\n5\n"),file_entry(t,&f.s,"b.txt","from a\n")})
+    repo_enter(&a.repo)
+    tx,_:=tx_begin(&a.repo)
+    _,re:=commit_rewrite(&tx,view_workspace(&a.repo.view,b.repo.workspace),nil,tree_a)
+    testing.expect_value(t,re,Error.None)
+    testing.expect_value(t,tx_commit(&tx,.Rewrite,"rewrite b's commit"),Error.None)
+    repo_leave(&a.repo)
+    _,e=workspace_snapshot(&b)
+    testing.expect_value(t,e,Error.None)
+    testing.expect_value(t,read(root_b,"a.txt"),"one\n2\n3\n4\nfive\n")
+    testing.expect_value(t,read(root_b,"b.txt"),"from a\n")
+    testing.expect_value(t,tree_paths(t,&b),"a.txt b.txt")
+
+    // Ended after the snapshot's operation and before its state: the next edit is one on top of it.
+    state_path:=path_join(root_b,STATE_FOLDER+"/workspace")
+    state,_:=os.read_entire_file(state_path,context.temp_allocator)
+    write(t,root_b,"a.txt","one\n2\n3\nfour\nfive\n",30*time.Minute)
+    _,e=workspace_snapshot(&b)
+    testing.expect_value(t,e,Error.None)
+    workspace_close(&b)
+    testing.expect(t,os.write_entire_file(state_path,state)==nil)
+    write(t,root_b,"a.txt","one\n2\n3\nvier\nfive\n",20*time.Minute)
+    if !testing.expect_value(t,workspace_open(&b,root_b,&f.s,identity),Error.None) {return}
+    defer workspace_close(&b)
+    status,se:=workspace_status(&b,context.temp_allocator)
+    testing.expect(t,se==.None && status.conflicts==0,"an edit over the snapshot, not beside it")
+    testing.expect_value(t,read(root_b,"a.txt"),"one\n2\n3\nvier\nfive\n")
+}
+
+@(private="file")
+commit_parent :: proc(t:^testing.T,s:^store.Store,revision:Revision) -> Revision {
+    c,e:=commit_get(s,revision,context.temp_allocator)
+    testing.expect_value(t,e,Error.None)
+    return c.parents[0]
+}
+
+@(private="file")
+file_entry :: proc(t:^testing.T,s:^store.Store,path,text:string) -> File {
+    address,e:=store.put(s,transmute([]u8)text)
+    testing.expect_value(t,e,store.Error.None)
+    return {path=path,kind=.File,address=address,size=u64(len(text))}
+}
+
+// A file saved after the snapshot of a switch and before the switch reaches it
+// is merged into the commit switched to, or conflicts with it: never written
+// over nor removed. The switch still goes through.
+@(test)
+a_file_saved_while_a_switch_writes_is_kept :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-saved-meanwhile");if !ok {return}
+    defer store.close(&f.s)
+    // path: "a.txt" the switch replaces, "gone.txt" it removes, "new.txt" it writes, "same.txt"
+    // it does not touch, "part/x.txt" it replaces by a file at part.
+    Case :: struct {path,saved,after:string,conflicts:int}
+    cases:=[?]Case{
+        {"a.txt","ONE\n2\n3\n","ONE\n2\nthree\n",0},
+        {"gone.txt","saved meanwhile\n","saved meanwhile\n",1},
+        {"new.txt","saved meanwhile\n","saved meanwhile\n",1},
+        {"same.txt","saved meanwhile\n","saved meanwhile\n",0},
+        {"part/x.txt","saved meanwhile\n","saved meanwhile\n",1},
+    }
+    for c,k in cases {
+        root:=folder_of(&f,fmt.tprintf("work%d",k))
+        write(t,root,"a.txt","1\n2\nthree\n")
+        write(t,root,"new.txt","of the commit\n")
+        write(t,root,"same.txt","same\n")
+        write(t,root,"part","a file\n")
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        target:=repo_working(&w.repo)
+        _,e:=workspace_new(&w,{target})
+        testing.expect_value(t,e,Error.None)
+        write(t,root,"a.txt","1\n2\n3\n",50*time.Minute)
+        write(t,root,"gone.txt","of this commit\n",50*time.Minute)
+        for path in ([]string{"new.txt","part"}) {os.remove(path_join(root,path))}
+        write(t,root,"part/x.txt","in a folder\n",50*time.Minute)
+        _,e=workspace_snapshot(&w)
+        testing.expect_value(t,e,Error.None)
+
+        // What workspace_new does, with a save between its snapshot and its files.
+        write(t,root,c.path,c.saved,0)
+        revision,ne:=commit_new(&w.repo,{target})
+        testing.expect_value(t,ne,Error.None)
+        testing.expectf(t,workspace_write(&w,tree_of(t,&f.s,revision))==.None && w.waiting=="","%s: the switch goes through: %s",c.path,w.waiting)
+        kept:=false
+        for path in ([]string{c.path,"part"}) {kept||=strings.contains(read(root,path),strings.trim_right(c.after,"\n"))}
+        files:=make([dynamic]File,context.temp_allocator)
+        report,_:=workspace_snapshot(&w)
+        tree_files(&f.s,tree_of(t,&f.s,report.revision),&files,context.temp_allocator)
+        for file in files {
+            if file.kind!=.Conflict {continue}
+            terms:=terms_make(Term,context.temp_allocator)
+            testing.expect_value(t,conflict_get(&f.s,file.address,&terms),Error.None)
+            for side in terms.adds {
+                under:=make([dynamic]File,context.temp_allocator)
+                if side.kind==.Folder {tree_files(&f.s,side.address,&under,context.temp_allocator)}
+                for x in under {
+                    bytes,_:=file_bytes(&f.s,x.address,context.temp_allocator)
+                    kept||=string(bytes)==c.saved
+                }
+                if side.kind!=.File || side.address=={} {continue}
+                bytes,_:=file_bytes(&f.s,side.address,context.temp_allocator)
+                kept||=string(bytes)==c.saved
+            }
+        }
+        testing.expectf(t,kept,"%s: what was saved is on disk or a side of its conflict",c.path)
+        testing.expectf(t,len(w.state.conflicts)==c.conflicts,"%s: %d conflicts",c.path,len(w.state.conflicts))
+    }
+}
+
+// A file of a tree as a test says it: of the id {0=id}.
+@(private="file")
+Said_File :: struct {
+    path,text:string,
+    id:u8,
+}
+
+@(private="file")
+said_tree :: proc(t:^testing.T,s:^store.Store,said:[]Said_File) -> store.Hash {
+    files:=make([]File,len(said),context.temp_allocator)
+    for f,k in said {
+        address,e:=store.put(s,transmute([]u8)f.text)
+        testing.expect_value(t,e,store.Error.None)
+        files[k]={path=f.path,kind=.File,address=address,size=u64(len(f.text)),id={0=f.id}}
+    }
+    root,e:=tree_build(s,sorted_files(files))
+    testing.expect_value(t,e,Error.None)
+    return root
+}
+
+// The files of a tree, each path#id=text, the id "?" when no test gave it. A
+// conflict is path#id!ours|base|theirs, each path:text with no path where the
+// conflict is, or - for none.
+@(private="file")
+tree_said :: proc(t:^testing.T,s:^store.Store,root:store.Hash) -> string {
+    out:=strings.builder_make(context.temp_allocator)
+    text_of :: proc(s:^store.Store,address:store.Hash) -> string {
+        bytes,_:=file_bytes(s,address,context.temp_allocator)
+        text,_:=strings.replace_all(string(bytes),"\n","",context.temp_allocator)
+        return text
+    }
+    files:=make([dynamic]File,context.temp_allocator)
+    testing.expect_value(t,tree_files(s,root,&files,context.temp_allocator),Error.None)
+    ids:=make(map[File_Id]struct{},context.temp_allocator)
+    for f in sorted_files(files[:]) {
+        testing.expectf(t,f.id!={} && f.id not_in ids,"%s has an id of its own",f.path)
+        ids[f.id]={}
+        id:="?"
+        if f.id==(File_Id{0=f.id[0]}) {id=fmt.tprint(f.id[0])}
+        if strings.builder_len(out)>0 {strings.write_byte(&out,' ')}
+        fmt.sbprintf(&out,"%s#%s",f.path,id)
+        if f.kind!=.Conflict {
+            fmt.sbprintf(&out,"=%s",text_of(s,f.address))
+            continue
+        }
+        terms:=terms_make(Term,context.temp_allocator)
+        testing.expect_value(t,conflict_get(s,f.address,&terms),Error.None)
+        for k in 0..<len(terms.adds)+len(terms.removes) {
+            term:=k%2==0?terms.adds[k/2]:terms.removes[k/2]
+            strings.write_byte(&out,k==0?'!':'|')
+            if term.address=={} {
+                strings.write_byte(&out,'-')
+            } else {
+                fmt.sbprintf(&out,"%s:%s",term.path,text_of(s,term.address))
+            }
+        }
+    }
+    return strings.to_string(out)
+}
+
+// A merge follows a file by its id: what one side did to it goes where the
+// other renamed it. Two that renamed it apart, or one that renamed it and one
+// that deleted it, conflict at one path, with every version and where it was;
+// nothing is there twice and no edit is lost.
+@(test)
+a_merge_follows_a_renamed_file :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-renames");if !ok {return}
+    defer store.close(&f.s)
+    B,FIRST,LAST,BOTH :: "1\n2\n3\n4\n5\n","one\n2\n3\n4\n5\n","1\n2\n3\n4\nfive\n","one\n2\n3\n4\nfive\n"
+    OTHER :: "uno\n2\n3\n4\n5\n"
+    BIN,BIN_X,BIN_Y :: "\x00b","\x00x","\x00y"
+    Case :: struct {name:string,base,ours,theirs:[]Said_File,says:string}
+    cases:=[?]Case{
+        {"renamed, edited",{{"a",B,1}},{{"b",B,1}},{{"a",LAST,1}},"b#1=1234five"},
+        {"renamed and edited, edited",{{"a",B,1}},{{"b",FIRST,1}},{{"a",LAST,1}},"b#1=one234five"},
+        {"renamed and edited, edited there too",{{"a",B,1}},{{"b",FIRST,1}},{{"a",OTHER,1}},"b#1!:one2345|:12345|:uno2345"},
+        {"renamed alike, both edited",{{"a",B,1}},{{"b",FIRST,1}},{{"b",LAST,1}},"b#1=one234five"},
+        {"renamed alone",{{"a",B,1},{"z",B,2}},{{"b",B,1},{"z",B,2}},{{"a",B,1},{"z",LAST,2}},"b#1=12345 z#2=1234five"},
+        {"moved into a folder, edited",{{"a",B,1}},{{"new/sub/a",B,1}},{{"a",LAST,1}},"new/sub/a#1=1234five"},
+        {"under a folder of its name, edited",{{"a",B,1}},{{"a/x",B,1}},{{"a",LAST,1}},"a/x#1=1234five"},
+        {"renamed in case alone, edited",{{"a",B,1}},{{"A",B,1}},{{"a",LAST,1}},"A#1=1234five"},
+        {"two renamed crosswise, both edited",{{"a",B,1},{"b",BIN,2}},{{"a",BIN,2},{"b",B,1}},{{"a",LAST,1},{"b",BIN_X,2}},"a#2=\x00x b#1=1234five"},
+        {"a binary renamed, edited",{{"a",BIN,1}},{{"b",BIN,1}},{{"a",BIN_X,1}},"b#1=\x00x"},
+        {"a binary renamed and edited, edited",{{"a",BIN,1}},{{"b",BIN_X,1}},{{"a",BIN_Y,1}},"b#1!:\x00x|:\x00b|:\x00y"},
+        {"renamed apart",{{"a",B,1}},{{"b",B,1}},{{"c",B,1}},"b#1!:12345|a:12345|c:12345"},
+        {"renamed apart, both edited",{{"a",B,1}},{{"b",FIRST,1}},{{"c",LAST,1}},"b#1!:one2345|a:12345|c:1234five"},
+        {"renamed, deleted",{{"a",B,1}},{{"b",FIRST,1}},{{"z",B,2}},"b#1!:one2345|a:12345|- z#2=12345"},
+        {"deleted, renamed",{{"a",B,1}},{},{{"b",B,1}},"b#1!-|a:12345|:12345"},
+        {"edited, deleted",{{"a",B,1},{"z",B,2}},{{"a",FIRST,1},{"z",B,2}},{{"z",B,2}},"a#1!:one2345|:12345|- z#2=12345"},
+        {"renamed onto a path the other took",{{"a",B,1}},{{"b",FIRST,1}},{{"a",LAST,1},{"b",BIN,2}},"a#1!-|:12345|:1234five b#?!:one2345|-|:\x00b"},
+        {"renamed onto a folder the other made",{{"a",B,1}},{{"b",FIRST,1}},{{"a",LAST,1},{"b/x",BIN,2}},""},
+        {"one new file at two paths",{{"z",B,2}},{{"n",B,3},{"z",B,2}},{{"m",B,3},{"z",B,2}},"m#3=12345 n#?=12345 z#2=12345"},
+    }
+    for c in cases {
+        m:=Merger{s=&f.s}
+        base_tree,ours,theirs:=said_tree(t,&f.s,c.base),said_tree(t,&f.s,c.ours),said_tree(t,&f.s,c.theirs)
+        merged,e:=tree_merge3(&m,base_tree,ours,theirs)
+        if !testing.expectf(t,e==.None,"%s: %v",c.name,e) {continue}
+        says:=tree_said(t,&f.s,merged)
+        again,_:=tree_merge3(&m,base_tree,ours,theirs)
+        testing.expectf(t,again==merged,"%s: the same merge gives the same tree",c.name)
+        if c.says=="" {
+            // Whatever paths it takes, no version of a side goes.
+            testing.expectf(t,strings.contains(says,"one2345") && strings.contains(says,"1234five"),"%s: an edit is lost: %q",c.name,says)
+            continue
+        }
+        testing.expectf(t,says==c.says,"%s: %q, not %q",c.name,says,c.says)
+        if !strings.contains(c.says,"!") {
+            swapped,_:=tree_merge3(&m,base_tree,theirs,ours)
+            testing.expectf(t,tree_said(t,&f.s,swapped)==c.says,"%s, the other way: %q",c.name,tree_said(t,&f.s,swapped))
+            continue
+        }
+        // What one side did, taken out of the conflict again, leaves the other.
+        back,be:=tree_rebase(&m,merged,theirs,base_tree)
+        testing.expect_value(t,be,Error.None)
+        if strings.contains(c.name,"apart") {
+            testing.expectf(t,back==ours,"%s, one side taken out: %q",c.name,tree_said(t,&f.s,back))
+        }
+    }
+
+    // Two files of one id, which no Kai writes: both stay.
+    twice,te:=folder_put(&f.s,{
+        {name="a",kind=.File,address=store.address_of_bytes(transmute([]u8)string("a")),size=1,files=1,id={0=1}},
+        {name="b",kind=.File,address=store.address_of_bytes(transmute([]u8)string("b")),size=1,files=1,id={0=1}},
+    })
+    testing.expect_value(t,te,Error.None)
+    store.put(&f.s,transmute([]u8)string("a"))
+    store.put(&f.s,transmute([]u8)string("b"))
+    m:=Merger{s=&f.s}
+    merged,me:=tree_merge3(&m,twice.address,said_tree(t,&f.s,{{"b","b",2},{"c","a",1}}),said_tree(t,&f.s,{{"a","A",1},{"b","b",2}}))
+    testing.expect_value(t,me,Error.None)
+    says:=tree_said(t,&f.s,merged)
+    testing.expectf(t,strings.contains(says,"b#") && strings.contains(says,"c#") && strings.contains(says,"A"),"a tree with an id twice: %q",says)
+}
+
+// A snapshot gives a file an id of its own the first time and keeps it as the
+// file is edited, and as it is renamed when it still holds half of what it
+// held; one that holds something else is another file, and one put back where
+// its commit began is the one it was.
+@(test)
+a_snapshot_follows_a_renamed_file :: proc(t:^testing.T) {
+    lines :: proc(first,last:int,word:="line") -> string {
+        b:=strings.builder_make(context.temp_allocator)
+        for i in first..<last {fmt.sbprintf(&b,"%s %d of a file\n",word,i)}
+        return strings.to_string(b)
+    }
+    noise :: proc(seed:u64,size:int) -> string {
+        bytes:=make([]u8,size,context.temp_allocator)
+        r:=rand.create(seed)
+        for &b in bytes {b=u8(rand.uint32(rand.default_random_generator(&r)))}
+        bytes[0]=0
+        return string(bytes)
+    }
+    joined :: proc(parts:..string) -> string {return strings.concatenate(parts,context.temp_allocator)}
+    TEXT:=lines(0,100)
+    // One of eight chunks and more: an edit in the middle leaves the rest.
+    LARGE:=noise(1,2<<20)
+    edited:=joined(LARGE[:1<<20],"edited here",LARGE[1<<20:])
+    Case :: struct {name:string,before,after:[]Said_File} // id: which file it is, by the ids of before; 9: another one
+    cases:=[?]Case{
+        {"edited",{{"a.txt",TEXT,1}},{{"a.txt","something else",1}}},
+        {"renamed",{{"a.txt",TEXT,1},{"b.txt","b",2}},{{"b.txt","b",2},{"sub/c.txt",TEXT,1}}},
+        {"renamed with an edit",{{"a.txt",TEXT,1}},{{"c.txt",joined(lines(0,70),lines(70,100,"other")),1}}},
+        {"half of it and less",{{"a.txt",TEXT,1}},{{"c.txt",joined(lines(0,30),lines(30,100,"other")),9}}},
+        {"a short text of another",{{"a.txt","alpha",1}},{{"c.txt","omega",9}}},
+        {"a large binary with an edit",{{"a.bin",LARGE,1}},{{"c.bin",edited,1}}},
+        {"a large binary of another",{{"a.bin",LARGE,1}},{{"c.bin",noise(2,2<<20),9}}},
+        {"two of the same bytes keep their names",{{"x/a.txt",TEXT,1},{"x/b.txt",TEXT,2}},{{"y/a.txt",TEXT,1},{"y/b.txt",TEXT,2}}},
+        {"the nearest of two",{{"a.txt",joined(lines(0,60),lines(0,40,"far")),1},{"b.txt",TEXT,2}},{{"c.txt",joined(lines(0,90),lines(0,10,"near")),2}}},
+        {"empty files say nothing",{{"a.txt","",1}},{{"c.txt","",9}}},
+        {"another at the path it left",{{"a.txt",TEXT,1}},{{"a.txt","alpha",1},{"c.txt",TEXT,9}}},
+        {"one more",{{"a.txt",TEXT,1}},{{"a.txt",TEXT,1},{"c.txt",TEXT,9}}},
+    }
+    ids_of :: proc(t:^testing.T,w:^Workspace) -> map[string]File_Id {
+        report,e:=workspace_snapshot(w)
+        testing.expect_value(t,e,Error.None)
+        files:=make([dynamic]File,context.temp_allocator)
+        testing.expect_value(t,tree_files(w.repo.s,tree_of(t,w.repo.s,report.revision),&files,context.temp_allocator),Error.None)
+        ids:=make(map[string]File_Id,context.temp_allocator)
+        for f in files {ids[f.path]=f.id}
+        return ids
+    }
+    put :: proc(t:^testing.T,root:string,from,to:[]Said_File,age:time.Duration) {
+        for f in from {os.remove(path_join(root,f.path))}
+        for f in to {write(t,root,f.path,f.text,age)}
+    }
+    for c,k in cases {
+        f,ok:=fixture(t,fmt.tprintf("kai-identify-%d",k));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        put(t,root,nil,c.before,time.Hour)
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        before:=ids_of(t,&w)
+        working,_:=workspace_new(&w,{repo_working(&w.repo)})
+        start:=tree_of(t,&f.s,working)
+        put(t,root,c.before,c.after,50*time.Minute)
+        after:=ids_of(t,&w)
+        testing.expect_value(t,len(after),len(c.after))
+        for x in c.after {
+            known:=false
+            for y in c.before {
+                testing.expectf(t,before[y.path]!={},"%s: %s has an id",c.name,y.path)
+                if before[y.path]!=after[x.path] {continue}
+                known=true
+                testing.expectf(t,x.id==y.id,"%s: %s is taken for %s",c.name,x.path,y.path)
+            }
+            testing.expectf(t,after[x.path]!={} && known==(x.id!=9),"%s: %s is known: %v",c.name,x.path,known)
+        }
+        put(t,root,c.after,c.before,40*time.Minute)
+        ids_of(t,&w)
+        testing.expectf(t,tree_of(t,&f.s,repo_working(&w.repo))==start,"%s: taken back, the commit holds nothing",c.name)
+    }
+}
+
+// The same through the folder: a merge of two commits writes the edit of one
+// at the path the other gave the file, and a file renamed apart is on disk
+// once, in conflict until it is saved.
+@(test)
+a_rename_and_an_edit_meet_in_the_folder :: proc(t:^testing.T) {
+    TEXT :: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"
+    EDIT :: "one\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n"
+    for apart in ([2]bool{false,true}) {
+        f,ok:=fixture(t,fmt.tprintf("kai-rename-folder-%v",apart));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        write(t,root,"a.txt",TEXT)
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        origin:=repo_working(&w.repo)
+        sides:[2]Revision
+        for path,k in ([2]string{"b.txt",apart?"c.txt":"a.txt"}) {
+            workspace_new(&w,{origin})
+            os.remove(path_join(root,"a.txt"))
+            write(t,root,path,k==0?TEXT:EDIT,50*time.Minute)
+            _,e:=workspace_snapshot(&w)
+            testing.expect_value(t,e,Error.None)
+            sides[k]=repo_working(&w.repo)
+        }
+        _,e:=workspace_new(&w,sides[:])
+        testing.expect_value(t,e,Error.None)
+        testing.expect_value(t,read(root,"b.txt"),EDIT)
+        testing.expect(t,!os.exists(path_join(root,"a.txt")) && !os.exists(path_join(root,"c.txt")),"the file is there once")
+        status,se:=workspace_status(&w,context.temp_allocator)
+        testing.expect_value(t,se,Error.None)
+        testing.expect_value(t,status.conflicts,u32(apart))
+        write(t,root,"b.txt",TEXT,40*time.Minute)
+        status,_=workspace_status(&w,context.temp_allocator)
+        testing.expect_value(t,status.conflicts,0)
+        testing.expect_value(t,tree_paths(t,&w),"b.txt")
+    }
+}
+
+// A conflict saved with its markers stays one whatever its size, and each line
+// of it stays on the side it was in, also one that looks like the separator.
+@(test)
+what_a_marked_file_says_of_each_side :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-marks");if !ok {return}
+    defer store.close(&f.s)
+    TITLE_A,TITLE_B,TITLE_C :: "Title\n=======\nx\n","Titre\n=======\nx\n","Titulo\n========\nx\n"
+    // edited: the saved file, from what a checkout writes with the text find replaced; limit: Merger.bytes_max;
+    // ours, theirs: what the conflict left holds, "" twice: none is left, and * for ours: the saved file.
+    Case :: struct {name,base,ours,theirs,find,replace:string,limit:int,left_ours,left_theirs:string}
+    cases:=[?]Case{
+        {"as written","1\n","one\n","uno\n","","",0,"one\n","uno\n"},
+        {"resolved","1\n","one\n","uno\n","*","both\n",0,"",""},
+        {"past the limit, marked","1\n","one\n","uno\n",">>>>>>> theirs\n",">>>>>>> theirs\nand a line more than the limit takes\n",64,"*","uno\n"},
+        {"past the limit, resolved","1\n","one\n","uno\n","*","both, in a text longer than the limit takes for it, by some bytes\n",64,"",""},
+        {"underlined in ours","1\n","one\n","uno\n","one\n","One\n=======\nmore\n",0,"One\n=======\nmore\n","uno\n"},
+        {"underlined in theirs","1\n","one\n","uno\n","uno\n","Uno\n=======\nmas\n",0,"one\n","Uno\n=======\nmas\n"},
+        {"titles underlined on every side","1\n",TITLE_B,TITLE_C,"Titulo","Titulo nuevo",0,TITLE_B,"Titulo nuevo\n========\nx\n"},
+        {"titles over a base with one",TITLE_A,TITLE_B,"Titulo\n=======\ny\n","Titre\n","Titre neuf\n",0,"Titre neuf\n=======\ny\n","Titulo\n=======\ny\n"},
+        {"no base marker, underlined in theirs","1\n","one\n","uno\n","||||||| base\n1\n=======\nuno\n","=======\nUno\n=======\n",0,"one\n","Uno\n=======\n"},
+        {"the separator gone","1\n","one\n","uno\n","=======\n","",0,"*","uno\n"},
+        {"the end gone","1\n","one\n","uno\n",">>>>>>> theirs\n","",0,"*","uno\n"},
+    }
+    for c in cases {
+        m:=Merger{s=&f.s,bytes_max=c.limit}
+        terms:=terms_make(Term,context.temp_allocator)
+        put :: proc(s:^store.Store,text:string) -> Term {
+            address,_:=store.put(s,transmute([]u8)text)
+            return {address=address,size=u64(len(text)),kind=.File}
+        }
+        append(&terms.adds,put(&f.s,c.ours),put(&f.s,c.theirs))
+        append(&terms.removes,put(&f.s,c.base))
+        entry,_:=conflict_put(&f.s,&terms)
+        out:=make([dynamic]u8,context.temp_allocator)
+        _,_,e:=conflict_materialize(&m,entry.address,"f.txt",&out)
+        testing.expect_value(t,e,Error.None)
+        edited:=c.replace
+        if c.find!="*" {
+            testing.expectf(t,c.find=="" || strings.contains(string(out[:]),c.find),"%s: %s",c.name,string(out[:]))
+            edited,_=strings.replace(string(out[:]),c.find,c.replace,c.find==""?0:1,context.temp_allocator)
+        }
+        saved:=put(&f.s,edited)
+        left,le:=conflict_edited(&m,entry.address,saved.address,saved.size)
+        testing.expect_value(t,le,Error.None)
+        if c.left_theirs=="" {
+            testing.expectf(t,left=={},"%s: a conflict is left",c.name)
+            continue
+        }
+        if !testing.expectf(t,left!={},"%s: taken for resolved",c.name) {continue}
+        testing.expect_value(t,conflict_get(&f.s,left,&terms),Error.None)
+        ours,_:=file_bytes(&f.s,terms.adds[0].address,context.temp_allocator)
+        theirs,_:=file_bytes(&f.s,terms.adds[1].address,context.temp_allocator)
+        testing.expectf(t,string(ours)==(c.left_ours=="*"?edited:c.left_ours),"%s: ours is %q",c.name,string(ours))
+        testing.expectf(t,string(theirs)==c.left_theirs,"%s: theirs is %q",c.name,string(theirs))
+    }
+
+    // Markers are told wherever the runs a large file is read in cut them.
+    for cut in 0..<len(MARK_THEIRS)+3 {
+        text:=strings.concatenate({strings.repeat("x",READ_BYTES-1-cut,context.temp_allocator),"\n",MARK_THEIRS,"\r\n",MARK_THEIRS,"x\n",MARK_OURS},context.temp_allocator)
+        address,_:=store.put(&f.s,transmute([]u8)text)
+        count,e:=file_marks(&f.s,address)
+        testing.expectf(t,e==.None && count==2,"cut %d bytes into a marker: %d (%v)",cut,count,e)
+    }
+}
+
+// A checkout on a volume with no rename to a free name (exFAT) writes every
+// file all the same, and one whose renames fail leaves each file it took
+// under some name, never recorded as removed, for the next snapshot to give back.
+@(test)
+a_volume_without_exclusive_renames_loses_no_file :: proc(t:^testing.T) {
+    for fault in ([]Rename_Result{.Unsupported,.Taken,.Failed}) {
+        f,ok:=fixture(t,fmt.tprintf("kai-rename-%v",fault));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        write(t,root,"a.txt","a1")
+        write(t,root,"sub/b.txt","b1")
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        one:=repo_working(&w.repo)
+        workspace_new(&w,{one})
+        write(t,root,"a.txt","a2",50*time.Minute)
+        write(t,root,"sub/b.txt","b2",50*time.Minute)
+        write(t,root,"new/c.txt","c2",50*time.Minute)
+        report,_:=workspace_snapshot(&w)
+        two:=report.revision
+
+        w.rename_fault=fault
+        e:=workspace_switch(&w,one)
+        testing.expectf(t,(e==.None)==(fault==.Unsupported),"%v: %v",fault,e)
+        if fault!=.Unsupported {
+            // What a.txt held is still in the folder, and no snapshot takes it for removed.
+            holds:=read(root,"a.txt")=="a2"
+            listed,_:=base.folder_list(root,context.temp_allocator)
+            for entry in listed {holds||=strings.has_prefix(entry.name,"a.txt.") && read(root,entry.name)=="a2"}
+            testing.expectf(t,holds,"%v: what a.txt held is gone",fault)
+            _,se:=workspace_snapshot(&w)
+            testing.expectf(t,se!=.None,"%v: a folder that lacks a file is recorded",fault)
+            w.rename_fault={}
+            _,se=workspace_snapshot(&w)
+            testing.expect_value(t,se,Error.None)
+        }
+        testing.expectf(t,read(root,"a.txt")=="a1" && read(root,"sub/b.txt")=="b1" && !os.exists(path_join(root,"new/c.txt")),"%v: the files are the commit's: %s %s",fault,read(root,"a.txt"),read(root,"sub/b.txt"))
+        w.rename_fault=fault==.Unsupported?fault:{}
+        testing.expect_value(t,workspace_switch(&w,two),Error.None)
+        testing.expect_value(t,read(root,"new/c.txt"),"c2")
+
+        // Saved as the switch takes it: it stays.
+        w.meanwhile=proc(w:^Workspace,path:string,taken:bool) {
+            if !taken && strings.has_suffix(path,"/a.txt") {
+                _=os.write_entire_file(path,transmute([]u8)string("mine"))
+                w.meanwhile={}
+            }
+        }
+        w.repo.fits=nil
+        _=checkout(&w,tree_of(t,&f.s,one))
+        testing.expectf(t,read(root,"a.txt")=="mine","%v: a file saved meanwhile is %s",fault,read(root,"a.txt"))
+    }
+}
+
+// What a cut switch left is told from what a person put: a file at a path the
+// folder leaves absent is theirs, whatever it holds. One cut while it
+// was coming to disk leaves nothing at its path, and no litter once it is tried again.
+@(test)
+a_file_put_at_an_absent_path_stays :: proc(t:^testing.T) {
+    for text in ([]string{"","large","larger than it was"}) {
+        f,ok:=fixture(t,fmt.tprintf("kai-absent-%d",len(text)));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        write(t,root,"a.txt","a1")
+        write(t,root,"art/large.bin","large bytes")
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        one:=repo_working(&w.repo)
+        workspace_new(&w,{one})
+        write(t,root,"a.txt","a2",50*time.Minute)
+        write(t,root,"b.txt","b2",50*time.Minute)
+        workspace_snapshot(&w)
+        testing.expect_value(t,workspace_only(&w,{"a.txt","b.txt"}),Error.None)
+        dropped,de:=workspace_drop_unused(&w)
+        testing.expect(t,de==.None && dropped==1 && !os.exists(path_join(root,"art/large.bin")),"the large file is absent")
+
+        testing.expect_value(t,workspace_only(&w,nil),Error.None)
+        w.rename_fault=.Failed
+        _,he:=workspace_hydrate(&w,nil)
+        w.rename_fault={}
+        testing.expect_value(t,he,Error.Io)
+        testing.expect(t,!os.exists(path_join(root,"art/large.bin")),"one that did not come whole is not there")
+        write(t,root,"art/large.bin.0123456789abcdef"+TEMP_SUFFIX,"lar")
+
+        write(t,root,"art/large.bin",text,30*time.Minute)
+        report,e:=workspace_snapshot(&w)
+        testing.expect_value(t,e,Error.None)
+        testing.expectf(t,read(root,"art/large.bin")==text,"%q put there is %q",text,read(root,"art/large.bin"))
+        testing.expect(t,!os.exists(path_join(root,"art/large.bin.0123456789abcdef"+TEMP_SUFFIX)),"what was half written goes")
+        entry,_:=tree_entry(&f.s,tree_of(t,&f.s,report.revision),"art/large.bin")
+        testing.expect(t,entry.address!={} && entry.size==u64(len(text)),"and is recorded as an edit")
+    }
+}
+
+// The folders a checkout flushes are those whose names it changed and the ones
+// they are in, each once.
+@(test)
+a_checkout_flushes_the_folders_it_changed :: proc(t:^testing.T) {
+    folders,e:=folders_changed({{path="a.txt"},{path="x/y/b.txt"},{path="x/y/c.txt"},{path="x/d.txt"},{path="gone/e.txt"}})
+    testing.expect_value(t,e,Error.None)
+    testing.expect_value(t,strings.join(folders,",",context.temp_allocator),",gone,x,x/y")
+    root:=base.test_folder(t,"kai-flush")
+    if root=="" {return}
+    testing.expect(t,os.make_directory_all(path_join(root,"x/y"))==nil)
+    testing.expect(t,files_sync(root,folders),"a folder removed since is no failure")
+    testing.expect(t,!files_sync(path_join(root,"none"),nil) || ODIN_OS==.Windows,"a root that is not there is")
+}
+
+// Main taking in the commits of a branch removes it unless it is protected,
+// which a merge of views, an undo and the store keep.
+@(test)
+a_protected_branch_outlives_what_main_takes_in :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-protected");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"game")
+    write(t,root,"a.txt","0\n")
+    identity:=identity_make()
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}
+    defer workspace_close(&w)
+    r:=&w.repo
+    work :: proc(t:^testing.T,w:^Workspace,name:string) -> Revision {
+        write(t,w.root,strings.concatenate({name,".txt"},context.temp_allocator),name,0)
+        _,e:=workspace_snapshot(w)
+        testing.expect_value(t,e,Error.None)
+        _,e=workspace_new(w,{repo_working(&w.repo)},closing=name)
+        testing.expect_value(t,e,Error.None)
+        return commit_parent(t,w.repo.s,repo_working(&w.repo))
+    }
+    one:=work(t,&w,"one")
+    testing.expect_value(t,branch_new(r,"feature"),Error.None)
+    work(t,&w,"two")
+    testing.expect_value(t,branch_new(r,"stable"),Error.None)
+    three:=work(t,&w,"three")
+    testing.expect_value(t,branch_protect(r,"none",true),Error.Invalid_Argument)
+    testing.expect(t,!view_branch_protected(&r.view,"stable") && !view_branch_protected(&r.view,"none"))
+    testing.expect_value(t,branch_protect(r,"stable",true),Error.None)
+    op:=r.op
+    testing.expect(t,branch_protect(r,"stable",true)==.None && r.op==op,"what it is already writes no operation")
+    testing.expect_value(t,op_undo(r,op),Error.None)
+    testing.expect(t,!view_branch_protected(&r.view,"stable"),"undone")
+    testing.expect_value(t,op_undo(r,r.op),Error.None)
+    testing.expect(t,view_branch_protected(&r.view,"stable"),"and again")
+
+    _,e:=workspace_new(&w,{one},onto=BRANCH_DEFAULT)
+    testing.expect_value(t,e,Error.None)
+    _,e=workspace_new(&w,{three},onto=BRANCH_DEFAULT)
+    testing.expect_value(t,e,Error.None)
+    work(t,&w,"four")
+    testing.expect(t,view_branch(&r.view,"feature")==nil,"main took feature in")
+    testing.expect(t,view_branch_protected(&r.view,"stable"),"stable stays")
+    for x in r.taken {testing.expect(t,x.name!="stable","and is not said to have gone")}
+    workspace_close(&w)
+    testing.expect_value(t,workspace_open(&w,root,&f.s,identity),Error.None)
+    testing.expect(t,view_branch_protected(&r.view,"stable"),"read again")
+    testing.expect_value(t,branch_protect(r,"stable",false),Error.None)
+    testing.expect(t,!view_branch_protected(&r.view,"stable") && branch_remove(r,"stable")==.None)
+
+    // base, ours, theirs: 0 the branch is not there, 1 it is, 2 it is protected; merged: the same.
+    for c in ([][4]int{{1,2,1,2},{1,1,2,2},{2,1,2,1},{2,2,1,1},{0,2,0,2},{0,0,2,2},{2,2,2,2},{0,1,2,2}}) {
+        views:[4]View
+        for &v,k in views {
+            view_init(&v,context.temp_allocator)
+            if k<3 && c[k]>0 {branch_add(&v,"x",{one},nil,c[k]==2)}
+        }
+        testing.expect_value(t,view_merge(&views[0],&views[1],&views[2],&views[3]),Error.None)
+        got:=view_branch(&views[3],"x")==nil?0:view_branch_protected(&views[3],"x")?2:1
+        testing.expectf(t,got==c[3],"%v merges to %d",c,got)
+    }
+}
+
+// A commit made on no branch is a line of its own once the workspace goes
+// elsewhere, so what backs lines up takes it.
+@(test)
+a_commit_on_no_branch_is_a_line :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-lines");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"game")
+    write(t,root,"a.txt","0\n")
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    _,e:=workspace_new(&w,{repo_working(&w.repo)},closing="one")
+    testing.expect_value(t,e,Error.None)
+    one:=commit_parent(t,&f.s,repo_working(&w.repo))
+    _,e=workspace_new(&w,{one},onto="")
+    testing.expect_value(t,e,Error.None)
+    write(t,root,"a.txt","loose\n",0)
+    _,e=workspace_snapshot(&w)
+    testing.expect_value(t,e,Error.None)
+    _,e=workspace_new(&w,{repo_working(&w.repo)},closing="loose")
+    testing.expect_value(t,e,Error.None)
+    loose:=commit_parent(t,&f.s,repo_working(&w.repo))
+    _,e=workspace_new(&w,{one},onto=BRANCH_DEFAULT)
+    testing.expect_value(t,e,Error.None)
+    _,lines,on:=workspace_lines(&f.s,root)
+    testing.expectf(t,on && len(lines)==2 && lines[0]==one && lines[1]==loose,"%d lines, the one stood on first",len(lines))
+    testing.expect_value(t,branch_put(&w.repo,"named",loose),Error.None)
+    _,lines,_=workspace_lines(&f.s,root)
+    testing.expectf(t,len(lines)==2 && lines[1]==loose,"once, on a branch: %d",len(lines))
+    // Of a branch removed on purpose nothing waits, whatever is done after, until it is back.
+    testing.expect_value(t,branch_remove(&w.repo,"named"),Error.None)
+    removed:=w.repo.op
+    for _ in 0..<2 {
+        _,lines,_=workspace_lines(&f.s,root)
+        testing.expectf(t,len(lines)==1,"removed: %d",len(lines))
+        testing.expect_value(t,branch_put(&w.repo,"other",one),Error.None)
+        if op,ue:=op_undo_target(&w.repo);ue==.None {testing.expect_value(t,op_undo(&w.repo,op),Error.None)}
+    }
+    testing.expect_value(t,op_undo(&w.repo,removed),Error.None)
+    _,lines,_=workspace_lines(&f.s,root)
+    testing.expectf(t,len(lines)==2 && lines[1]==loose,"back: %d",len(lines))
 }

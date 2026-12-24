@@ -24,23 +24,17 @@ breakables_strain :: proc(w:^World,region:Break_Region,amount:f32,impulse:Vec3={
     if !s.made || w.kept || w.breakable_count==0 {return}
     for &d,slot in w.breakables[:w.breakable_high] {
         if d.generation&1==0 || query_filter_response(filter,d.filter)==.Ignore {continue}
-        // One piece of each body, taken before any of them breaks.
-        break_mark(s)
+        // One event for each body, applied at once.
+        mark:=break_mark(s)
         bodies:=0
         for piece:=d.piece_list;piece>=0;piece=w.pieces[piece].next {
             body:=shape_body(w,w.pieces[piece].shape)
-            if body=={} || .Debris in w.pieces[piece].flags || body==filter.ignore_body {continue}
-            at:=body_slot(body)
-            if s.marks[at]==s.mark {continue}
-            s.marks[at]=s.mark
-            s.firsts[bodies]=piece
+            if body=={} || .Debris in w.pieces[piece].flags || body==filter.ignore_body || s.marks[body_slot(body)]==mark {continue}
+            s.marks[body_slot(body)]=mark
+            s.batched[bodies]={breakable=breakable_handle(w,i32(slot)),piece=piece,region=region,vector=impulse,strain=amount,kind=weaken?.Weaken:.Damage}
             bodies+=1
         }
-        asked:=Break_Event{breakable=breakable_handle(w,i32(slot)),region=region,vector=impulse,strain=amount,kind=weaken?.Weaken:.Damage}
-        for piece in s.firsts[:bodies] {
-            asked.piece=piece
-            event,_,reached:=break_apply(w,asked)
-            if !reached {continue}
+        for event in break_strains(w,s.batched[:bodies]) {
             break_push(w,i32(slot),event)
             strained+=1
         }

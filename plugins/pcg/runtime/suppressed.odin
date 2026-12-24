@@ -216,7 +216,7 @@ suppressions_index :: proc(s:^Pcg_Suppressions,suppressed:^core.Table(Pcg_Suppre
 // not generated yet takes any id. A client asks nothing; what the server took
 // out arrives. The cells place without them from the next tick, when the
 // index of the entities is made again.
-@(step="fixed frame",loops="game editor",stage="simulate",before="pcg_update",stale="World_Transform")
+@(step="fixed",loops="game editor",stage="simulate",before="pcg_update",stale="World_Transform")
 pcg_suppress :: proc(
     s:^Pcg_Suppressions,suppress:^Pcg_Suppress_Requests,promote:^Pcg_Promote_Requests,suppressed:^core.Table(Pcg_Suppressed),
     graphs:^core.Table(Pcg_Graph,.Read),ids:^core.Table(core.Id,.Read),worlds:^core.Table(core.World_Transform,.Read),

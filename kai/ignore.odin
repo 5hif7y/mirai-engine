@@ -9,10 +9,11 @@ import "mirai:std/base"
 import "mirai:store"
 
 // What a workspace does not version. Structural rules, in code, hold for
-// every workspace: the engine's folder, the folders of another version
-// control, the checkouts its owner names and operating-system litter. The
-// rest is the project's: one list, .kaiignore at its root, versioned as any
-// file. A line is a pattern that excludes; nothing takes a path back in.
+// every workspace: what Kai keeps of a workspace (STATE_FOLDER), the engine's
+// folder, the folders of another version control, the checkouts its owner
+// names and operating-system litter. The rest is the project's: one list,
+// .kaiignore at its root, versioned as any file. A line is a pattern that
+// excludes; nothing takes a path back in.
 //   name      a file or a folder of that name, at any depth
 //   folder/   a folder alone, with what it holds
 //   a/b, /a   a path from the root (a slash before its end)
@@ -61,8 +62,9 @@ __pycache__/
 
 @(private) ENGINE_FOLDER :: ".mirai"
 @(private) VERSION_CONTROL :: [?]string{".git",".hg",".svn",".jj"}
-@(private) LITTER :: [?]string{".DS_Store","Thumbs.db","desktop.ini"}
-@(private) LITTER_RULE :: "operating-system litter"
+// *.kai-tmp: a file a checkout cut midway was writing, or took away (files_back).
+@(private) LITTER :: [?]string{".DS_Store","Thumbs.db","desktop.ini","._*","*"+TEMP_SUFFIX}
+@(private) LITTER_RULE :: "litter of the system or of a switch cut midway"
 
 Ignore_Rule :: struct {
     text:string,    // its line, as the list wrote it
@@ -81,8 +83,8 @@ Ignore :: struct {
 // What a walk left out: a folder once, with a slash at its end, not what it holds.
 Ignored :: struct {
     path:string,
-    rule:string, // the line of the list as written, or what a structural rule says
-    line:int,    // of the list; 0 for a structural rule
+    rule:string, // the line of the list as written, or what a structural rule or skipped_add says
+    line:int,    // of the list; 0 for the others
 }
 
 // Whether text matches pattern: * is any run of bytes but a slash, and ASCII
@@ -119,12 +121,11 @@ ignore_entry :: proc(ig:^Ignore,path:string,folder:bool,lines_alone:=false) -> (
     if !lines_alone {
         if path=="" {return "",0,true}
         if glob(ENGINE_FOLDER,path) {return "what the engine makes on each machine",0,true}
+        if glob(STATE_FOLDER,name) {return "what Kai keeps of a workspace",0,true}
         for v in VERSION_CONTROL {
             if glob(v,name) {return "the folder of another version control",0,true}
         }
-        for l in LITTER {
-            if glob(l,name) {return LITTER_RULE,0,true}
-        }
+        if litter(name) {return LITTER_RULE,0,true}
         for c in ig.checkouts {
             if c!="" && glob(c,path) {return "the checkout of a plugin from git, which git versions",0,true}
         }
@@ -134,6 +135,14 @@ ignore_entry :: proc(ig:^Ignore,path:string,folder:bool,lines_alone:=false) -> (
         if (folder || !r.folder) && glob(r.pattern,r.rooted?path:name) {return r.text,r.line,true}
     }
     return
+}
+
+@(private)
+litter :: proc(name:string) -> bool {
+    for l in LITTER {
+        if glob(l,name) {return true}
+    }
+    return false
 }
 
 // The same of any path: each folder on its way is asked first.
@@ -251,7 +260,7 @@ ignore_refusal :: proc(root:string) -> string {
 // checkout asks of the trees it goes between. A list in conflict gives the
 // lines of every side, so what any of them leaves out stays as it is. A line
 // that does not read adds nothing and stops nothing: no snapshot writes one,
-// and a checkout that refused it would leave a change no workspace reaches.
+// and a checkout that refused it would leave a commit no workspace reaches.
 @(private)
 ignore_of_tree :: proc(ig:^Ignore,s:^store.Store,tree:store.Hash) -> Error {
     entries:=make([dynamic]Tree_Entry,context.temp_allocator)

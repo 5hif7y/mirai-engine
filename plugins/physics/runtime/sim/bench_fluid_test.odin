@@ -164,7 +164,7 @@ bench_spectra :: proc(t:^testing.T) {
     best:=max(f64)
     for i in 0..<20 {
         lap:=time.tick_now()
-        spectrum_grid_evaluate(&g,&s,f64(i)*0.1)
+        spectrum_grid_evaluate(&g,&s,37.3+f64(i)*0.1) // at 0 every phase is 0, and a sine of 0 is free
         best=min(best,time.duration_milliseconds(time.tick_since(lap)))
     }
     fmt.printfln("BENCH spectrum fields of a time on the CPU (any spectrum): %.3f ms",best)
@@ -179,7 +179,7 @@ bench_spectra :: proc(t:^testing.T) {
     best=max(f64)
     for i in 0..<20 {
         lap:=time.tick_now()
-        _,_=spectrum_surface_at(kept[:],now,&s,f64(i)*0.1,f64(i)*3.1+1200,-f64(i)*2.3-800)
+        _,_=spectrum_surface_at(kept[:],now,&s,37.3+f64(i)*0.1,f64(i)*3.1+1200,-f64(i)*2.3-800)
         best=min(best,time.duration_milliseconds(time.tick_since(lap)))
     }
     fmt.printfln("BENCH spectrum exact surface of %v modes at a place: %.3f ms",len(kept),best)

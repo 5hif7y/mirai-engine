@@ -480,7 +480,7 @@ geometry_uploads_retire :: proc(r: ^Renderer, drawing := false) {
 	// Continuous instance edits or refused optional cuts need not delay the switch.
 	if !drawing && s.migrating && changed {
 		for &m in s.meshes {
-			if m.vertex_count > 0 && !ray_cut_traceable(m, ray_cut_always(m), true) {return}
+			if m.vertex_count > 0 && !mesh_rays_wait(m) && !ray_cut_traceable(m, ray_cut_always(m), true) {return}
 		}
 		renderer_apply_settings(r, r.settings)
 	}

@@ -6,11 +6,12 @@ import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "mirai:asset"
 import "mirai:cook/cache"
 import "mirai:cook/shaders"
 import "mirai:cook/textures"
-import "mirai:kai"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/serial"
 import "mirai:render/abi"
@@ -74,13 +75,13 @@ game_cover :: proc(root:string,m:^project.Manifest) -> []u8 {
     image,png:[dynamic]u8
     defer delete(image)
     png=make([dynamic]u8,context.temp_allocator)
-    if !textures.project_thumbnail(root,m,kai.COVER_SIDE,&file,&image) ||
-       !textures.thumbnail_png(image[:],kai.COVER_SIDE,&png) {return nil}
-    if len(png)>kai.COVER_LIMIT {
+    if !textures.project_thumbnail(root,m,online.COVER_SIDE,&file,&image) ||
+       !textures.thumbnail_png(image[:],online.COVER_SIDE,&png) {return nil}
+    if len(png)>online.COVER_LIMIT {
         // Very noisy transparency can exceed the catalog budget. Opaque alpha
         // keeps the color detail and compresses below the limit.
         for i:=3;i<len(image);i+=4 {image[i]=255}
-        if !textures.thumbnail_png(image[:],kai.COVER_SIDE,&png) || len(png)>kai.COVER_LIMIT {
+        if !textures.thumbnail_png(image[:],online.COVER_SIDE,&png) || len(png)>online.COVER_LIMIT {
             return nil
         }
     }
@@ -102,15 +103,36 @@ game_catalog_write :: proc(folder,path:string,data:[]u8) -> bool {
 job_ship :: proc(job:^Job) -> Failure {
     folder:=job.published[:strings.last_index_byte(job.published,'/')]
     features:string
+    // The shaders and the cook share one source: the team's cache is opened and told of once.
+    shared:=job.cache_source
+    close:cache.Team_Cache_Close
+    if shared.fetch==nil && job.team_cache!=nil && (!job.server || job.cook.assets!="") {
+        if s:=job_store(job);s.state!=nil {shared,close=job.team_cache(s,job.root)}
+    }
+    checks :: proc(source:cache.Source) -> (checked,differ:int) {
+        if source.verify==nil {return}
+        return sync.atomic_load(&source.verify.checked),sync.atomic_load(&source.verify.mismatched)
+    }
+    checked,differ:=checks(shared)
+    defer {
+        cook:=&job.result.cook
+        cook.team_checked,cook.team_differ=checks(shared)
+        cook.team_checked-=checked
+        cook.team_differ-=differ
+        if close!=nil {
+            cook.team_cache=true
+            cook.team_taken,cook.team_given=close(shared)
+        }
+    }
     if !job.server {
         p,error:=project.open(job.root,job.engine_root,context.temp_allocator)
         if error.code!=.None {return .Shaders}
         defer project.close(&p)
-        if !game_catalog_write(folder,kai.RELEASE_COVER,game_cover(job.root,&p.manifest)) ||
-           !game_catalog_write(folder,kai.RELEASE_ABOUT,transmute([]u8)base.text_get(p.manifest.description[:])) {return .Copy_Failed}
+        if !game_catalog_write(folder,online.RELEASE_COVER,game_cover(job.root,&p.manifest)) ||
+           !game_catalog_write(folder,online.RELEASE_ABOUT,transmute([]u8)base.text_get(p.manifest.description[:])) {return .Copy_Failed}
         backend:=shaders.HOST_BACKEND
         if job.cross.folder!="" {backend=job.cross.target==.Darwin_Arm64?.Metal:.Vulkan}
-        generation:=shaders_start(&p,backends=job.game_backends+{backend},wanted=abi.DEFERRED_ALL)
+        generation:=shaders_start(&p,backends=job.game_backends+{backend},wanted=abi.DEFERRED_ALL,store_root=job.store_root,source=shared)
         shaders_wait(generation)
         defer shaders_destroy(generation)
         // A game ships every shader of its project or none.
@@ -127,8 +149,8 @@ job_ship :: proc(job:^Job) -> Failure {
         }
         features=abi.render_features_text(generation.result.features,context.temp_allocator)
     }
-    if job.server && (!game_catalog_write(folder,kai.RELEASE_COVER,nil) ||
-                      !game_catalog_write(folder,kai.RELEASE_ABOUT,nil)) {return .Copy_Failed}
+    if job.server && (!game_catalog_write(folder,online.RELEASE_COVER,nil) ||
+                      !game_catalog_write(folder,online.RELEASE_ABOUT,nil)) {return .Copy_Failed}
     if !copies_run(job.copies) {return .Copy_Failed}
     if os.write_entire_file(project.path(folder,project.SETTINGS_FILE,allocator=context.temp_allocator),job.settings)!=nil {return .Copy_Failed}
     if !job.server && os.write_entire_file(project.path(folder,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),features)!=nil {return .Copy_Failed}
@@ -137,16 +159,9 @@ job_ship :: proc(job:^Job) -> Failure {
         if !game_cooked_copy(dest,job.cooked_assets) {return .Copy_Failed}
     }
     if job.cook.assets=="" {return .None}
-    shared:=job.cache_source
-    close:cache.Org_Cache_Close
-    if shared.fetch==nil && job.org_cache!=nil && job.cook.store!=nil {shared,close=job.org_cache(job.cook.store,job.root)}
     job.cook.cache_source=shared
     job.result.cook=cook_assets(job.cook)
     job.cook.cache_source={}
-    if close!=nil {
-        job.result.cook.org_cache=true
-        job.result.cook.org_taken,job.result.cook.org_given=close(shared)
-    }
     return job.result.cook.error==.None?.None:.Cook_Failed
 }
 

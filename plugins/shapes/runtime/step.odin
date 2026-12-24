@@ -20,7 +20,7 @@ import "base:runtime"
 // is not copied with the world: a copy (Play, rollback) finds the children of
 // its shapes, makes its own meshes for them and never releases those of
 // another world.
-@(storage,life="world_host")
+@(storage,life="world_host",replay_driver)
 Shapes_Cache :: struct {
     entries:core.Entity_Map(Shape_Entry), // by shape, bend or spline entity
     brushes:core.Entity_Map(Brush_Entry), // by brush entity
@@ -51,7 +51,6 @@ Shape_Entry :: struct {
     bend:bool,          // of a Bend without a Shape: its child only collides, its entity draws itself bent (bend_gpu.odin)
     stamp:u64,          // of a bend, mesh_stamp of the mesh whose collision it bent
     place:mm.Transform, // of a spline, in the world: where it lies
-    laid:u32,           // of a spline, how many changes of the ground under it it was laid again on
 }
 
 @(private)
@@ -72,6 +71,8 @@ Shape_Build :: struct {
     limits:host.Assets_Limits,
     error:Shape_Error,
     geometry:Shape_Geometry,
+    tree:physics.Collider_Tree,
+    scale:[3]f32,
     render:host.Mesh_Render_Geometry,
     render_ready:bool,
 }
@@ -112,16 +113,18 @@ shapes_release :: proc(cache:^Shapes_Cache,assets:^host.Assets) {
 // Rigid_Body, Collider or Material_Values changed, and the splines that
 // changed, moved or whose ground changed, are built again, all of them in
 // parallel, and their meshes are generated here.
-@(step="fixed frame",loops="game editor",stage="simulate",before="physics_prepare")
+@(step="fixed",loops="game editor",stage="simulate",before="physics_prepare")
 shapes_update :: proc(
-    cache:^Shapes_Cache,assets:^host.Assets,job_system:^jobs.Job_System,allocator:runtime.Allocator,commands:core.Commands,
+    cache:^Shapes_Cache,trees:^physics.Collider_Meshes,assets:^host.Assets,job_system:^jobs.Job_System,allocator:runtime.Allocator,commands:core.Commands,
     shapes:^core.Table(Shape,.Read),brushes:^core.Table(Shape_Brush,.Read),parts:^core.Table(Shape_Part,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),
     colliders:^core.Table(physics.Collider),meshes:^core.Table(render.Mesh_Renderer),tints:^core.Table(render.Material_Values),
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),problems:^core.Problems,
     splines:^core.Table(volume.Spline,.Read),ground:core.Ref(core.Ground_Queries),world:core.World_Ref,
     bends:^core.Table(Bend,.Read),elsewhere:^core.Table(render.Drawn_Elsewhere,.Read),time:core.Time,
 ) {
-    if time.resimulating || cache==nil || assets==nil {return}
+    if cache==nil || assets==nil {return}
+    // The source may be unchanged while a restore took its child away.
+    if time.resimulating {cache.shapes_seen,cache.splines_seen,cache.bends_seen={},{},{}}
     cs:=core.changes(shapes,&cache.shapes_seen)
     cp:=core.changes(splines,&cache.splines_seen)
     cn:=core.changes(bends,&cache.bends_seen)
@@ -195,7 +198,6 @@ shapes_update :: proc(
             if place!=entry.place {
                 mark(&u,e)
             } else if grounded && volume.spline_under(splines,e,place,under) {
-                entry.laid+=1
                 mark(&u,e)
             }
         }
@@ -271,16 +273,13 @@ shapes_update :: proc(
                 continue
             }
             material=spline.material
-            key=base.hash64(mem.ptr_to_bytes(&entry.place),u64(entry.laid))
+            key=base.hash64(mem.ptr_to_bytes(&entry.place))
             key=base.hash64(mem.ptr_to_bytes(&material),key)
             key=base.hash64(slice.to_bytes(spline.points[:min(int(spline.count),volume.SPLINE_POINTS)]),key)
         }
         entry.child=child_find(&u,e,entry.child)
-        if entry.mesh!={} && entry.key==key && entry.child!=core.NONE && child_shows(&u,entry.child,entry.mesh) {
-            if entry.bend {show_write(&u,entry.child,shown_of(&u,e,entry.mesh))}
-            drawn_write(&u,entry.child,entry.bend)
-            collider_write(&u,entry.child,collider,!collides)
-            tint_write(&u,e,entry.child)
+        if !entry.spline && entry.mesh!={} && entry.key==key {
+            child_write(&u,e,entry,collides,collider)
             continue
         }
         if used==len(cache.builds) {
@@ -298,6 +297,7 @@ shapes_update :: proc(
         b.entity,b.body,b.spline,b.bent,b.material,b.cut_first,b.key,b.limits=e,body,entry.spline,entry.bend,material,cut_first,key,limits
         b.collider=collider
         b.collides=collides
+        if collides && !body {place,_:=core.world_of(transforms,parents,e);b.scale=place.scale}
         b.stamp=stamp
         if entry.bend {
             b.bend=bend
@@ -307,6 +307,11 @@ shapes_update :: proc(
             }
         } else if entry.spline {
             ribbon_lay(q,&spline,entry.place,&b.geometry)
+            b.key=base.hash64(slice.to_bytes(b.geometry.ribbon[:]),base.hash_mix(key,u64(b.geometry.columns)))
+            if entry.mesh!={} && entry.key==b.key {
+                child_write(&u,e,entry,collides,collider)
+                continue
+            }
         } else if append(&b.brushes,..cache.gathered[:])!=len(cache.gathered) {
             core.report(problems,e,"shapes.memory","no memory to build the shape: it keeps its previous mesh; free memory or remove brushes")
             continue
@@ -323,7 +328,8 @@ shapes_update :: proc(
     } else {
         build_range(&builds,0,used,jobs.OWNER)
     }
-    for &b in builds {install(&u,&b)}
+    id:=core.world_storage_of(world,core.World_Id)
+    for &b in builds {install(&u,&b,id,trees)}
 }
 
 @(private)
@@ -452,7 +458,9 @@ brushes_gather :: proc(u:^Update,e:core.Entity,shape:^Shape) -> (cut_first,ok:bo
 @(private)
 entry_end :: proc(u:^Update,e:core.Entity,entry:Shape_Entry) {
     if entry.mesh!={} {host.assets_mesh_release(u.assets,entry.mesh)}
-    if entry.child!=core.NONE {core.commands_destroy(u.commands,entry.child)}
+    if parent,ok:=core.get(u.parents,entry.child);ok && parent.entity==e && core.has(u.parts,entry.child) {
+        core.commands_destroy(u.commands,entry.child)
+    }
 }
 
 // The child of a shape that has Shape_Part: the one it knew if it still
@@ -468,12 +476,6 @@ child_find :: proc(u:^Update,e,known:core.Entity) -> core.Entity {
         if found==core.NONE {found=child} else {core.commands_destroy(u.commands,child)}
     }
     return found
-}
-
-@(private)
-child_shows :: proc(u:^Update,child:core.Entity,mesh:base.Asset_Id) -> bool {
-    row:=core.row_of(u.meshes,child)
-    return row>=0 && u.meshes.values[row].mesh==mesh
 }
 
 // The collider of the child: the surface and filtering of the Collider of the
@@ -509,6 +511,10 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
         case b.bent:   b.error=bend_build(&b.bend,&b.geometry.mesh)
         case:          b.error=shape_geometry_build(&b.shape,b.brushes[:],b.body,&b.geometry)
         }
+        if b.error==.None && b.collides && !b.body {
+            mesh:=b.bent?&b.geometry.mesh:&b.geometry.collision
+            physics.collider_tree_build(&b.tree,mesh.positions[:],mesh.indices[:],b.geometry.disabled_edges[:],b.scale)
+        }
         if b.error==.None && b.limits.renderer {
             b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,1,&b.render,b.limits)
         }
@@ -518,7 +524,8 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
 // Generates the mesh of a build and gives it to the child of its shape; a
 // shape that could not be built keeps the mesh it had.
 @(private)
-install :: proc(u:^Update,b:^Shape_Build) {
+install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id,trees:^physics.Collider_Meshes) {
+    defer if b.tree.triangles!=nil {physics.collider_tree_free(&b.tree)}
     entry:=core.entity_map_get(&u.cache.entries,b.entity)
     if entry==nil {return}
     if b.error!=.None {
@@ -537,31 +544,39 @@ install :: proc(u:^Update,b:^Shape_Build) {
         options.collision_mesh,options.disabled_edges=geom.mesh_buffer_view(&b.geometry.collision),b.geometry.disabled_edges[:]
     }
     if b.render_ready {options.render_geometry=&b.render}
+    // Rebuilding a ribbon on the earlier side of a dig must name its original mesh.
+    if world!=nil {options.identity=base.hash_mix(base.hash_mix(transmute(u64)world^,u64(b.entity)),b.key)|1}
     slots:=[1]base.Asset_Id{b.material}
     id,ok:=host.assets_mesh_generate(u.assets,geom.mesh_buffer_view(&b.geometry.mesh),slots[:],nil,options)
     if !ok {
         core.report(u.problems,b.entity,"shapes.mesh","the mesh of the shape was not generated (out of memory or assets full); it keeps its previous mesh: free memory or remove shapes")
         return
     }
+    if b.tree.triangles!=nil {physics.collider_tree_give(trees,u.assets,id,b.scale,&b.tree)}
     if entry.mesh!={} {host.assets_mesh_release(u.assets,entry.mesh)}
     entry.mesh,entry.key,entry.stamp=id,b.key,b.stamp
-    shown:=shown_of(u,b.entity,id)
+    child_write(u,b.entity,entry,b.collides,b.collider)
+}
+
+@(private)
+child_write :: proc(u:^Update,e:core.Entity,entry:^Shape_Entry,collides:bool,collider:physics.Collider) {
+    shown:=shown_of(u,e,entry.mesh)
     if entry.child==core.NONE {
         child:=core.commands_create(u.commands)
-        core.commands_add(u.commands,child,core.Parent{entity=b.entity})
+        core.commands_add(u.commands,child,core.Parent{entity=e})
         core.commands_add(u.commands,child,core.TRANSFORM_IDENTITY)
         core.commands_add(u.commands,child,Shape_Part{})
         core.commands_add(u.commands,child,shown)
-        if b.bent {core.commands_add(u.commands,child,render.Drawn_Elsewhere{})}
-        if b.collides {core.commands_add(u.commands,child,b.collider)}
-        if tint,has:=core.get(u.tints,b.entity);has {core.commands_add(u.commands,child,tint)}
+        if entry.bend {core.commands_add(u.commands,child,render.Drawn_Elsewhere{})}
+        if collides {core.commands_add(u.commands,child,collider)}
+        if tint,has:=core.get(u.tints,e);has {core.commands_add(u.commands,child,tint)}
         entry.child=child
         return
     }
     show_write(u,entry.child,shown)
-    drawn_write(u,entry.child,b.bent)
-    collider_write(u,entry.child,b.collider,!b.collides)
-    tint_write(u,b.entity,entry.child)
+    drawn_write(u,entry.child,entry.bend)
+    collider_write(u,entry.child,collider,!collides)
+    tint_write(u,e,entry.child)
 }
 
 // The child of a bend only collides: its entity draws the mesh bent itself.

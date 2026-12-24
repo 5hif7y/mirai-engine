@@ -56,6 +56,7 @@ Mesh_Record :: struct {
 	rays:                            [asset.MESH_RAY_LEVELS]Mesh_Ray_Record,
 	ray_count:                       u32,
 	first_instance:                  i32,
+	rays_on_show:                    bool, // it has no native BLAS until an instance shows it (Mesh_Ahead.on_show)
 	skin_binding:                    ^Skin_Binding,
 	tangent_weld_first:              u32,
 	tangent_weld_count:              u32,
@@ -301,6 +302,7 @@ Mesh_Ahead :: struct {
 	slab_axes: u32,
 	lod_reach: f32,
 	positions, indices: []u32, // generated geometry, indexed per cluster for its mandatory cut
+	on_show:   bool, // no batch draws the mesh and it can wait long for an instance: its native BLAS waits too
 	input_ms: f32,
 }
 
@@ -534,6 +536,7 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 	}
 	record.cluster_count, record.page_count, record.level_count, record.slot_count = u32(len(g.clusters)), u32(len(g.pages)), u32(len(g.levels)), u32(len(slot_words))
 	record.triangle_count = g.levels[0].triangle_count
+	record.rays_on_show = ahead != nil && ahead.on_show
 	record.lod_reach = ahead.lod_reach if checked else lod_reach(g)
 	record.ray_count = u32(given.count)
 	for cut, k in given.cuts[:given.count] {record.rays[k].error = cut.error}
@@ -993,11 +996,19 @@ posed_input_indices :: proc(p: Pooled_Mesh, primitive, vertex_base: u32, out: []
 @(private)
 blas_inputs_release :: proc(r: ^Renderer) {
 	s := &r.scene
+	held := false
 	for &m in s.meshes {
 		for &ray in m.rays[:m.ray_count] {
-			if ray.blas != 0 {blas_input_free(s, &ray)}
+			if ray.blas == 0 || ray.input_indices == 0 {continue}
+			append(&s.pool_free[.Vertex], Pool_Range{ray.input_vertex, ray.input_vertices})
+			append(&s.pool_free[.Index], Pool_Range{ray.input_index, ray.input_indices})
+			ray.input_vertex, ray.input_vertices, ray.input_index, ray.input_indices = 0, 0, 0, 0
+			held = true
 		}
 	}
+	if !held {return}
+	pool_free_join(&s.vertices, &s.pool_free[.Vertex])
+	pool_free_join(&s.indices, &s.pool_free[.Index])
 }
 
 @(private)

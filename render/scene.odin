@@ -1567,7 +1567,7 @@ geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
 	if r.hardware_rt {return true}
 	missing, bytes := 0, 0
 	for &m, index in s.meshes {
-		if m.vertex_count == 0 || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
+		if m.vertex_count == 0 || mesh_rays_wait(m) || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
 		missing += 1
 		// A primitive word and twelve input words per triangle. Existing
 		// tables may still be partial after a cancelled migration.
@@ -2713,6 +2713,7 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		head:=s.meshes[desc.mesh].first_instance
 		s.instance_next[index],s.instance_prev[index]=head,-1
 		if head>=0 {s.instance_prev[head]=i32(index)}
+		s.geometry_dirty ||= mesh.rays_on_show && mesh.rays[0].blas==0
 		s.meshes[desc.mesh].first_instance=i32(index)
 		pose_link_instance(s, index, pose_handle)
 		layers:=desc.overlays

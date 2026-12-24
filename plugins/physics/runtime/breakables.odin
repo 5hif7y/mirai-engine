@@ -134,10 +134,12 @@ break_apply :: proc(state:^Physics_State,event:Break_Event) -> (applied:Break_Ev
     return sim.break_apply(&state.world,event)
 }
 
-// Strains a breakable by hits recorded together, as one tick of its own steps strained it: sim.break_impacts.
-break_impacts :: proc(state:^Physics_State,events:[]Break_Event) -> (changed:bool) {
-    return made(state) && sim.break_impacts(&state.world,events)
+// Strains a breakable by all the events of a tick at once, or by those another simulation recorded together
+// (one tick and batch); returns those that reached a bond: sim.break_strains.
+break_strains :: proc(state:^Physics_State,events:[]Break_Event) -> (reached:[]Break_Event) {
+    return made(state)?sim.break_strains(&state.world,events):nil
 }
+break_strains_kind :: sim.break_strains_kind
 
 // What broke the breakables in the last step: its hits, what expired and what strain_area asked. The slice
 // lasts until the next step.

@@ -1,44 +1,52 @@
 ---
 name: mirai-kai
-description: Kai, Mirai's version control and org server. Use to commit, publish, pull, undo,
+description: Kai, Mirai's version control and team server. Use to commit, publish, pull, undo,
   resolve conflicts, lock files, invite devices, set roles, share derived data (DDC), release or
-  install games, run or back up `mirai kai serve`, billing, accounts and friends, or when an
-  operation is refused or slow.
+  install games, run or back up `mirai kai serve`, build the standalone `kai`, accounts and
+  friends, or when an operation is refused or slow.
 ---
 
 # Mirai Kai
 
-Kai is Mirai's native version control and org sharing system: changes and operations live in the
-machine's [store](../mirai-store/SKILL.md), and an org server (`mirai kai serve`) is the sole
-authority for membership, shared bookmarks, and file holds. Local commits, undo, merges and cached
-pulls need no server; backups, publishes, new pulls and org changes do. Optional per project
-(`.mirai/kai`); used via `mirai kai`, `kai.*` RPC methods, and the
+Kai is Mirai's native version control and team sharing system: commits and operations live in the
+machine's [store](../mirai-store/SKILL.md), and a team server (`mirai kai serve`) is the sole
+authority for membership, shared branches, and file locks. Local commits, undo, merges and cached
+pulls need no server; backups, publishes, new pulls and team changes do. Optional per project
+(`.kai`); used via `mirai kai`, `kai.*` RPC methods, and the
 [editor Kai tab](../mirai-editor/references/kai.md#working-copy).
 
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/20` wire (`KAI0020`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `net`). |
-| `kai/authority` | 5 | Server documents (org, refs/holds, uploads, audit log, releases, match leases) over a `Backing` with no I/O, clock or RNG (`kai`). |
-| `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources), `Team` local org cache, and live-editor coordination. |
-| `kai/hub`, `tools/kai` | 6 / — | Org server, sweep, account and friend transactions. `mirai-kai` links SQLite statically on Linux ARM64 and x86-64. |
-| `kai/cache`, `cook/kai` | 7 | Org build-cache client (`kai_cache`) and Mirai asset driver, `.kaiignore`, workspace verbs, locks and shared cook cache (`kai_assets`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/23` wire (`KAI0023`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`). |
+| `kai/authority` | 5 | Server documents (team, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
+| `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
+| `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
+| `kai/client` | 7 | Workspace verbs, reports, locks, backups, sandboxes and `.kaiignore` defaults of any folder; a `Host` adds what a program knows of its projects. |
+| `kai/hub` | 7 | Team server and its sweep; a `hub.Extension` adds services. |
+| `kai/cli`, `tools/kai` | 8 / — | The command line, and the standalone `kai` (client and `serve`). |
+| `online`, `online/service` | 7 / 8 | Mirai's platform: clients of accounts, friends, releases, matches and live editing, and their services as an extension of the hub. |
+| `cook/kai` | 7 | Kai over Mirai projects: the `Host` (asset merge, manifest, plugin checkouts) and the shared cook cache (`kai_assets`). |
+| `tools/hub` | — | `mirai-hub`: the server with Mirai's services alone, for a headless machine. |
 
 ## Map
 
 - **Model & workspaces:** [records](references/model.md#records),
+  [formats & compatibility](../../../docs/KAI_FORMAT.md#the-contract),
   [conflicts](references/model.md#conflicts), [drivers](references/model.md#drivers-and-diff),
   [operations & undo](references/model.md#operations-and-undo),
+  [branches](references/model.md#branches),
   [workspaces](references/model.md#workspaces),
+  [standalone `kai`](references/model.md#the-standalone-kai),
   [`.kaiignore`](references/model.md#what-is-not-versioned) and
   [verbs & states](references/model.md#verbs).
-- **Machine, org & access:** [machine](references/org.md#the-machine),
-  [org & roles](references/org.md#roles),
-  [bookmarks & heads](references/org.md#shared-bookmarks-and-device-heads),
-  [revert](references/org.md#revert-and-the-journal),
-  [obliterate](references/org.md#removed-for-good),
-  [commit & publish](references/org.md#commit-and-publish),
-  [invites](references/org.md#invites-and-joins) and [tokens](references/org.md#tokens).
+- **Machine, team & access:** [machine](references/team.md#the-machine),
+  [team & roles](references/team.md#roles),
+  [branches & heads](references/team.md#shared-branches-and-device-heads),
+  [journal](references/team.md#the-journal),
+  [obliterate](references/team.md#removed-for-good),
+  [commit & publish](references/team.md#commit-and-publish),
+  [invites](references/team.md#invites-and-joins) and [tokens](references/team.md#tokens).
 - **Transport, sync & cache:** [connection](references/sync.md#the-connection),
   [requests](references/sync.md#requests-and-refusals), [push/publish](references/sync.md#publish),
   [pull](references/sync.md#pull), [peer sources](references/sync.md#members-as-sources),
@@ -47,9 +55,9 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - **Server (`mirai kai serve`):** [server](references/server.md#the-server),
   [state on disk](references/server.md#state-on-disk),
   [R2 and pack recovery](references/server.md#object-storage-and-recovery),
-  [org plans and billing](references/server.md#org-plans-and-billing),
   [`--verify`](references/server.md#checking-a-servers-folder),
   [limits & quotas](references/server.md#limits-and-quotas),
+  [extensions](references/server.md#extensions),
   [sweep](references/server.md#sweep-and-retention) and
   [deployment](references/server.md#deployment).
 - **Editor & CLI:** [editor Kai](../mirai-editor/references/kai.md#working-copy),
@@ -62,13 +70,13 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 ### Start a project on Kai
 
 1. `mirai new` enables Kai unless `--no-kai`; existing projects run `mirai kai init` (or `kai.init`
-   / Enable Kai in the editor).
-2. Work directly in the working change `@` (no staging): `status [--ignored]`, `diff`, `commit`,
-   `undo`/`redo`, `resolve`, `switch`, `restore`. For agent experiments use
-   `mirai session start --sandbox` or `mirai kai sandbox` (or `mirai kai workspace add <folder>`),
-   and never `publish` unless the owner asks.
-3. For org setup, invites, joining, cloning, publishing and server deployment see
-   [org.md](references/org.md#commit-and-publish), [sync.md](references/sync.md#pull) and
+   / Enable Kai in the editor), and so does any other folder: Kai needs no `project.mirai`.
+2. Work directly in your changes, `@` (no staging): `status [--ignored]`, `diff`, `commit`,
+   `undo`/`redo`, `resolve`, `branch`, `switch`, `restore`. For agent experiments use
+   `mirai session start --sandbox` (or `mirai kai branch <name> --in <folder>`), and never `publish`
+   unless the owner asks.
+3. For team setup, invites, joining, cloning, publishing and server deployment see
+   [team.md](references/team.md#commit-and-publish), [sync.md](references/sync.md#pull) and
    [server.md](references/server.md#deployment).
 
 ### Publish a game and manage devices
@@ -110,35 +118,48 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 
 ### Change Kai
 
-1. Record or document layout changes bump `VERSIONS` (`kai/types.odin`) or `DOC_VERSIONS`
-   (`kai/authority/authority.odin`) without migration; update `walk_children` (`kai/reach.odin`) if
-   the record references other objects, and add hostile-input tests.
-2. Wire message changes bump `NOISE_PROLOGUE` (`kai/noise.odin`) and `WIRE_BANNER`, and update
+1. A record's layout change bumps `VERSIONS` (`kai/types.odin`) and **keeps the reader of every
+   version since v1.0** ([how](../../../docs/KAI_FORMAT.md#change-a-format)). Never edit a vector of
+   `kai/format_v1_test.odin`. Update `walk_children` (`kai/reach.odin`) if the record references
+   other objects, and add hostile-input tests.
+2. A server document's change bumps `DOC_VERSIONS` (`kai/authority/authority.odin`), and no reader
+   takes an older one. When a server folder must survive a commit, its one step is
+   `kai/hub/migrate.odin`, which only `kai serve --migrate` runs: replace it, do not chain it.
+3. Wire message changes bump `NOISE_PROLOGUE` (`kai/noise.odin`) and `WIRE_BANNER`, and update
    `kai/wire.odin`, `kai/hub/server.odin` and `kai/remote/session.odin`.
-3. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `cook/kai` (workspace), never
-   duplicated in `editor` or `tools/mirai`; surface actionable errors via `t.why`.
+4. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `kai/client` (workspace), and
+   only what needs an asset, a manifest or a plugin into `cook/kai`; never into `editor` or
+   `tools/mirai`. Surface actionable errors via `t.why`. A message names commands with
+   `kai.PROGRAM`, never `mirai kai`.
+5. A service of Mirai's platform goes into `online/service` behind `hub.Extension`, with its
+   messages from `kai.MSG_EXTENSION` on, never into `kai/hub`.
 
 ## Invariants
 
-- **Engine-agnostic core:** `kai` never imports engine packages; Mirai enters via `cook/kai`
-  (`Driver` and git plugin checkouts).
+- **A repository of its own:** `store`, `std/diff`, `kai/*` and `tools/kai` import only each other,
+  `std/{base,blake3,jobs,subprocess,compressor/data}` and `third_party/sqlite`, so they build with
+  nothing else of Mirai (`kai_imports_stay_engine_agnostic`). Mirai enters by `client.Host`
+  (`cook/kai`), `hub.Extension` (`online/service`) and `cli.Setup` (`tools/mirai/kai.odin`).
 - **Content-addressed & strict:** every record is a store object with kind+version meta; hostile
-  bytes return `Corrupt` and version mismatches fail without migration. The server verifies change
-  signatures before any ref names them; local reads do not.
+  bytes return `Corrupt`. The server verifies commit signatures before any ref names them; local
+  reads do not.
+- **Old history always reads:** from v1.0 a newer Kai reads every older record and store layout, and
+  rewrites none; the wire is strict instead ([contract](../../../docs/KAI_FORMAT.md#the-contract)).
 - **Atomic operations & non-blocking conflicts:** one operation = one store commit = one undo.
-  Conflicts are values in trees (never blocking work); editing the partial checkout resolves them.
-- **Server authority & monotonic bookmarks:** the server owns orgs, roles, bookmarks, heads, holds
-  and audit logs via conditional writes (`UPDATE_TRIES`). Bookmarks move only forward by
-  compare-and-swap (going back is a revert change) and only when the closure is complete and no
-  hold blocks changed paths. Refused publishes leave the working change open and untouched.
+  Conflicts are values in trees (never blocking work); editing the partial checkout until no
+  marker line is left resolves them.
+- **Server authority & monotonic branches:** the server owns teams, roles, branches, heads, locks
+  and audit logs via conditional writes (`UPDATE_TRIES`). Branches move only forward by
+  compare-and-swap (going back is one more commit) and only when the closure is complete and no
+  lock blocks changed paths. Refused publishes leave your changes untouched.
 - **Security & isolation:** TCP Noise NNhfs (X25519 + ML-KEM-768) with Ed25519 key pinning; invites
-  and tokens store only hashes; each org and repository uses its own store on the server; public
-  repos expose only published bookmarks/history (no device heads, holds, journal or peer
+  and tokens store only hashes; each team and repository uses its own store on the server; public
+  repos expose only published branches/history (no device heads, locks, journal or peer
   introductions) and refuse commits adding secret-like filenames.
-- **Exclusions & sparse workspaces:** structural ignores (`.mirai`, `.git`/`.hg`/`.svn`/`.jj`,
-  git plugin checkouts, OS litter) plus root `.kaiignore` (exclusions only, no `!` or `**`);
-  checkouts never overwrite or delete ignored files. Partial workspaces keep omitted entries as
-  `STAT_ABSENT`.
+- **Exclusions & sparse workspaces:** structural ignores (`.kai`, `.mirai`,
+  `.git`/`.hg`/`.svn`/`.jj`, git plugin checkouts, OS litter) plus root `.kaiignore` (exclusions
+  only, no `!` or `**`); checkouts never overwrite or delete ignored files. Partial workspaces keep
+  omitted entries as `STAT_ABSENT`.
 - **Safe sweep & obliterate:** server sweeps never reclaim objects reachable from refs, active live
   sessions or in-flight uploads, and abort reclamation on unreadable objects. Obliterated files are
   tombstones in `Refs.obliterated` without rewriting history.
@@ -149,13 +170,18 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 | --- | --- |
 | Diff & merge | `mirai test std/diff --no-gpu` |
 | Core model, Noise & wire | `mirai test kai --no-gpu` |
+| Formats of v1.0 | `mirai test store format_v1_test.odin --no-gpu`, `mirai test kai format_v1_test.odin --no-gpu` |
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
 | Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
 | R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
-| Hub billing and HTTP routes | `mirai test kai/hub billing_test.odin match_test.odin --no-gpu` |
-| Workspace, asset merge & flows | `mirai test cook/kai --no-gpu` |
+| Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |
+| Accounts, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |
+| Workspace & flows | `mirai test kai/client --no-gpu` |
+| Asset merge, plugin checkouts & cook cache | `mirai test cook/kai --no-gpu` |
+| Random steps against a small model | `MIRAI_KAI_MODEL="<seed> <seeds> <steps>" mirai test kai/client random_steps_hold_to_the_model --no-gpu` |
+| Command line | `mirai test tools/mirai arguments_test.odin --no-gpu`, then `mirai build kai` and `bin/mirai-kai init` in a folder outside the checkout |
 | Releases and accounts | `mirai test tools/mirai release_test.odin account_test.odin --no-gpu`, `mirai test editor release_test.odin account_test.odin --no-gpu` |
-| Static Linux ARM64 server binary | `mirai build kai --target linux_arm64` (when touching server/CLI) |
+| Static Linux ARM64 server binary | `mirai build hub --target linux_arm64` (when touching server/CLI) |
 
 Editor Kai tests: [mirai-editor verification](../mirai-editor/SKILL.md#verification).

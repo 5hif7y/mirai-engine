@@ -145,10 +145,15 @@ offset to stderr, and to the file `MIRAI_CRASH_REPORT` names.
 
 - Windows adds procedure, file and line for modules with a PDB. Without one it names nothing:
   `dbghelp` would give the nearest export, which is another procedure.
-- The text is built on the stack, without heap. On Linux and macOS the handler has an alternate
-  stack; on Windows a stack overflow may leave no room for the report.
-- The engine binaries are always compiled with debug information; a project's libraries, with
-  `build.debug`.
+- The text is built on the stack, without heap. For a stack overflow, the handler has an alternate
+  stack on Linux and macOS, and on Windows a thread of its own writes the report.
+- **Two handlers on Windows.** Windows calls the unhandled exception filter only after walking the
+  stack by its unwind data, and it ends the process with no report when it gets lost on the way
+  ([procedures without unwind data](#sampling)). A vectored exception handler runs before that
+  walk: it walks the stack itself and reports only a fault that Windows would lose before reaching
+  anything that may handle it. Any other fault goes on to its handler, or to the filter.
+- The release engine binaries are always compiled with debug information, the dev ones are not; a
+  project's libraries, with `build.debug`.
 - **Events before the failure.** `crash_events_open(path)` memory-maps a ring of lines and
   `crash_event` adds one without allocating. The system keeps the file when the process ends, and if
   `MIRAI_CRASH_EVENTS` names it the report copies its lines after the stack, the oldest first.
@@ -168,7 +173,20 @@ fit counts in `lost`); naming them is the reader's job.
 - Elsewhere (`SAMPLER_SUPPORTED` false: macOS, ARM64) `sampler_start` returns false.
 - **What a sample means.** Windows samples each thread every period, so a waiting thread has
   samples; Linux samples the time a thread runs. On Windows a stop costs 10-30 us, more with more
-  busy threads than cores (`stopped_ns`). Frames without unwind data end the stack.
+  busy threads than cores (`stopped_ns`).
+- **Which threads.** `host/profile.odin` samples the threads with rings: the main thread and the
+  workers of the job system. A thread of its own, as the audio device's, has no samples, and a job
+  it hands to a worker shows from `jobs.worker_main` up.
+- **Names.** As in a crash report, a procedure and its line need debug information. The release
+  engine binaries have it and the dev ones do not; a project's plugins and game, only with
+  `build.debug`. Without it `profile.samples` names a frame by module and the start of its procedure
+  (`plugin-physics-runtime-speed-….dll+0xea410`): the stack goes on above them.
+- **Procedures without unwind data.** With `-o:speed` Odin (dev-2026-12) gives no `uwtable` to what
+  LLVM finds `nounwind`, so on Windows many procedures that use the stack have no `.pdata` (700 of
+  2185 in the release physics plugin, `gjk_run` among them). `stack_step` (`unwind_windows.odin`)
+  finds their caller from their code (`std/x86/unwind.odin`), for samples and crash reports. It
+  gives only a return address that follows a call, and ends the stack where the code does not say:
+  about 2 of 100 points of the release libraries. Debuggers outside Mirai lose the stack there.
 
 ## File watching
 

@@ -467,3 +467,170 @@ a_lease_holds_while_its_holder_runs :: proc(t:^testing.T) {
     held_path,_:=lease_path(&held,&buffer)
     testing.expect(t,os.exists(held_path),"a held lease stays")
 }
+
+// Packs whose live and dead parts interleave, sealed and folded, so that only
+// copying what lives frees what is dead: the addresses that stay.
+@(private="file")
+test_mixed_packs :: proc(t:^testing.T,root:string,packs:int,size:int,old,now:time.Time) -> (kept:[dynamic]Hash,dead:[dynamic]Hash) {
+    kept,dead=make([dynamic]Hash,context.temp_allocator),make([dynamic]Hash,context.temp_allocator)
+    for p in 0..<packs {
+        s,ok:=test_store(t,root);if !ok {return}
+        defer close(&s)
+        for i in 0..<4 {
+            a,error:=put(&s,test_bytes(size,u64(1000+p*10+i)),old)
+            testing.expect_value(t,error,Error.None)
+            if i==0 {
+                append(&kept,a)
+                testing.expect_value(t,ref_set(&s,"keep",fmt.tprintf("%d",p),a,old),Error.None)
+            } else {
+                append(&dead,a)
+            }
+        }
+        testing.expect_value(t,commit(&s,old),Error.None)
+    }
+    s,ok:=test_store(t,root);if !ok {return}
+    defer close(&s)
+    _,error:=sweep(&s,dead[:],{now=now})
+    testing.expect_value(t,error,Error.None)
+    return
+}
+
+// On a full volume the reserve of the root is what the copies of a sweep are
+// written in: without one the packs that mix live and dead wait and the sweep
+// says so; with one they go, as many as its room copies, and it is made again.
+@(test)
+a_reserve_lets_a_sweep_compact_on_a_full_volume :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-reserve");if folder=="" {return}
+    now:=time.now()
+    old:=time.time_add(now,-2*GRACE)
+    Case :: struct {name:string,reserve,room:i64,compacts,complete,again:bool}
+    cases:=[?]Case{
+        {"none",0,0,false,false,false},
+        {"room for all",0,64<<20,true,true,false},
+        {"reserve",4<<20,0,true,true,true},
+        {"kept with room",4<<20,64<<20,true,true,true},
+        {"too small",512<<10,0,false,false,false},
+    }
+    for c in cases {
+        root:=fmt.tprintf("%s/%s",folder,strings.concatenate({"r-",c.name},context.temp_allocator))
+        kept,dead:=test_mixed_packs(t,root,1,1<<20,old,now)
+        if len(kept)==0 {return}
+        s,ok:=test_store(t,root);if !ok {return}
+        defer close(&s)
+        reserve_keep(&s,c.reserve)
+        testing.expect_value(t,reserve_bytes(&s),c.reserve)
+        hooks:=Hooks{limited=true,space=c.room}
+        s.state.hooks=&hooks
+        defer s.state.hooks=nil
+        before,_:=usage(&s)
+        swept,error:=sweep(&s,nil,{now=now})
+        after,_:=usage(&s)
+        testing.expectf(t,swept.duration_ns>0,"%s: it says how long it took",c.name)
+        testing.expectf(t,(swept.packs_compacted==1)==c.compacts,"%s: %v",c.name,swept)
+        testing.expectf(t,chunk_has(&s,dead[0])!=c.compacts,"%s: the dead go when their pack does",c.name)
+        if c.compacts {
+            testing.expectf(t,error==.None && swept.bytes_freed==before.bytes-after.bytes && swept.bytes_freed>=3<<20,"%s: %v %v, the folder shrank by %d",c.name,error,swept,before.bytes-after.bytes)
+            testing.expectf(t,swept.bytes_live>=1<<20 && swept.bytes_live<2<<20,"%s: what lives is counted: %d",c.name,swept.bytes_live)
+        }
+        if c.complete {testing.expect_value(t,swept.incomplete_reason,Sweep_Incomplete.None)}
+        testing.expectf(t,(reserve_bytes(&s)==c.reserve && c.reserve>0)==c.again,"%s: the reserve is there again: %d",c.name,reserve_bytes(&s))
+        s.state.hooks=nil
+        test_object_bytes(t,&s,kept[0],test_bytes(1<<20,1000))
+    }
+}
+
+// Where the reserve copies some of the packs and not all, the sweep takes
+// those, says the volume had no room, and the next ones take the rest.
+@(test)
+a_sweep_short_of_room_leaves_packs_to_the_next :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-reserve-part");if folder=="" {return}
+    now:=time.now()
+    old:=time.time_add(now,-2*GRACE)
+    PACKS :: 6
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    kept:=make([dynamic]Hash,context.temp_allocator)
+    // Each pack alone is above PACK_SMALL's merge by being mostly dead.
+    all_dead:=make([dynamic]Hash,context.temp_allocator)
+    for p in 0..<PACKS {
+        w,opened:=test_store(t,folder);if !opened {return}
+        for i in 0..<4 {
+            a,_:=put(&w,test_bytes(1<<20,u64(2000+p*10+i)),old)
+            if i==0 {
+                append(&kept,a)
+                testing.expect_value(t,ref_set(&w,"keep",fmt.tprintf("%d",p),a,old),Error.None)
+            } else {
+                append(&all_dead,a)
+            }
+        }
+        testing.expect_value(t,commit(&w,old),Error.None)
+        close(&w)
+    }
+    reserve_keep(&s,4<<20)
+    hooks:=Hooks{limited=true}
+    s.state.hooks=&hooks
+    defer s.state.hooks=nil
+    first,error:=sweep(&s,nil,{now=now})
+    testing.expectf(t,error==.None && first.incomplete_reason==.No_Room && first.packs_compacted>0 && first.packs_compacted<PACKS,"%v %v",error,first)
+    rounds:=1
+    for ;rounds<PACKS;rounds+=1 {
+        next,next_error:=sweep(&s,nil,{now=now})
+        testing.expect_value(t,next_error,Error.None)
+        if next.incomplete_reason==.None {break}
+    }
+    testing.expect(t,rounds<PACKS,"what each frees lets the next take more")
+    for a in all_dead {testing.expect(t,!chunk_has(&s,a))}
+    testing.expect_value(t,reserve_bytes(&s),4<<20)
+    s.state.hooks=nil
+    for a,p in kept {test_object_bytes(t,&s,a,test_bytes(1<<20,u64(2000+p*10)))}
+}
+
+// The options make the reserve, keep it and remove it; a volume it would fill gets none.
+@(test)
+a_sweep_keeps_the_reserve_it_is_asked_for :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-reserve-size");if folder=="" {return}
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    hooks:=Hooks{limited=true}
+    s.state.hooks=&hooks
+    defer s.state.hooks=nil
+    MIB :: i64(1<<20)
+    for step,i in ([?]struct{room,asked,held:i64}{
+        {64*MIB,0,0},
+        {64*MIB,3*MIB+5,3*MIB+5},
+        {64*MIB,0,3*MIB+5},
+        {64*MIB,2*MIB,2*MIB},
+        {64*MIB,-1,0},
+        {5*MIB,4*MIB,0},
+    }) {
+        hooks.space=step.room
+        swept,error:=sweep(&s,nil,{reserve=step.asked})
+        testing.expectf(t,error==.None && swept.incomplete_reason==.None && reserve_bytes(&s)==step.held,"step %d: %v, %d held",i,error,reserve_bytes(&s))
+    }
+}
+
+// A sweep says why it left what it could have reclaimed.
+@(test)
+a_sweep_says_why_it_is_incomplete :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-incomplete");if folder=="" {return}
+    now:=time.now()
+    for reason in ([?]Sweep_Incomplete{.None,.Busy,.Unreadable,.Undeletable}) {
+        root:=fmt.tprintf("%s/%v",folder,reason)
+        test_dead_object(t,root,test_bytes(100<<10,u64(reason)+1),time.time_add(now,-2*GRACE))
+        s,ok:=test_store(t,root);if !ok {return}
+        defer close(&s)
+        other,_:=test_store(t,root)
+        defer close(&other)
+        hooks:Hooks
+        s.state.hooks=&hooks
+        live:=make([dynamic]Hash,context.temp_allocator)
+        #partial switch reason {
+        case .Busy: put(&other,test_bytes(100,9),now)
+        case .Unreadable: append(&live,Hash{0=7})
+        case .Undeletable: hooks.undeletable=true
+        }
+        swept,error:=sweep(&s,live[:],{now=now})
+        s.state.hooks=nil
+        testing.expectf(t,error==.None && swept.incomplete_reason==reason,"%v: %v %v",reason,error,swept)
+    }
+}

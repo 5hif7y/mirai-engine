@@ -45,7 +45,8 @@ DISPLACEMENT_STEP :: f32(1.0/32) // the part of the distance the place it is mea
 Displaced :: struct {
     owner:core.Entity,
     coord:[3]i32,
-    entity:core.Entity, // the chunk
+    entity:core.Entity, // the chunk in the editor, its owner in Play
+    extra:int, // one plus the index of the frame instance
     source:base.Asset_Id,
     change:u32,         // of the chunk in its source when it was built
     detail:u8,          // its cells split in 2^detail now
@@ -124,7 +125,7 @@ displaced_release :: proc(assets:^host.Assets,renderer:^render.Renderer,poses:^r
 displaced_unbuild :: proc(
     assets:^host.Assets,renderer:^render.Renderer,poses:^render.Posed_Meshes,entry:^Displaced,
 ) {
-    render.posed_drop(poses,entry.entity)
+    if entry.extra==0 {render.posed_drop(poses,entry.entity)}
     if entry.copy!=0 {render.pose_remove(renderer,entry.copy)}
     if entry.mesh!={} {host.assets_mesh_release(assets,entry.mesh)}
     if entry.control!={} {host.assets_texture_release(assets,entry.control)}
@@ -155,6 +156,7 @@ Displace_Placement :: struct {anchor:mm.Vec3,world:mm.Mat4}
 @(private)
 Displace_Candidate :: struct {
     entity,owner:core.Entity,
+    extra:int,
     coord:[3]i32,
     source:base.Asset_Id,
     distance:f32,
@@ -166,7 +168,7 @@ terrain_displace :: proc(
     d:^Terrain_Displacement,data:core.Ref(Terrain_Data),settings:Terrain_Settings,terrains:^core.Table(Terrain,.Read),chunks:^core.Table(Terrain_Chunk,.Read),
     meshes:^core.Table(render.Mesh_Renderer,.Read),generated:^core.Table(render.Generated_Mesh,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),
     locals:^core.Table(core.Transform,.Read),cameras:^core.Table(render.Camera,.Read),
-    draws:core.Ref(render.Draw_Transforms),
+    draws:core.Ref(render.Draw_Transforms),visual:core.Ref(Terrain_Visual),app:^host.App,
     offsets:^core.Table(render.Draw_Offset,.Read),assets:^host.Assets,renderer:^render.Renderer,allocator:runtime.Allocator,frame:core.Frame_Time,view:core.View,poses:^render.Posed_Meshes,
 ) {
     if renderer==nil || assets==nil {return}
@@ -185,20 +187,29 @@ terrain_displace :: proc(
     nearer :: proc(a,b:Displace_Candidate) -> bool {return a.distance<b.distance}
     room:=d.candidates[:]
     candidates:=room[:0]
+    source_data:=data.ptr
+    count:=core.count(chunks)
+    if visual.ptr!=nil && len(visual.draws)>0 {source_data,count=&visual.data,len(visual.draws)}
     if d.pipeline!=0 {
-        for row in 0..<core.count(chunks) {
-            chunk:=core.at(chunks,row)
+        for row in 0..<count {
+            e:core.Entity
+            chunk:Terrain_Chunk
+            origin:mm.Vec3
+            extra:=0
+            if source_data!=data.ptr {
+                draw:=&visual.draws[row]
+                chunk,e,origin,extra=draw.chunk,draw.chunk.owner,draw.mesh.origin,draw.index+1
+            } else {
+                chunk,e=core.at(chunks,row),core.entity_at(chunks,row)
+                if _,shown:=render.mesh_of(meshes,generated,e,origin=&origin);!shown {continue}
+            }
             if chunk.depth!=0 || chunk.lod.level!=0 || chunk.joined {continue}
-            e:=core.entity_at(chunks,row)
             marker,found:=core.get(terrains,chunk.owner)
             if !found {continue}
-            entry:=data_find(data.ptr,marker.source)
+            entry:=data_find(source_data,marker.source)
             if entry==nil || source_displacement(&entry.source)<=0 {continue}
             world,placed:=core.get(worlds,e)
             if !placed {continue}
-            origin:mm.Vec3
-            _,shown:=render.mesh_of(meshes,generated,e,origin=&origin)
-            if !shown {continue}
             eye,m:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,
                 draws,origin)
             near:=chunk_view_distance(&entry.source,chunk.coord,m,anchor-eye)
@@ -207,7 +218,7 @@ terrain_displace :: proc(
                 slice.sort_by(candidates,nearer)
                 candidates=candidates[:DISPLACED_CAPACITY+1]
             }
-            room[len(candidates)]={e,chunk.owner,chunk.coord,marker.source,near,{eye,m}}
+            room[len(candidates)]={e,chunk.owner,extra,chunk.coord,marker.source,near,{eye,m}}
             candidates=room[:len(candidates)+1]
         }
         slice.sort_by(candidates,nearer)
@@ -227,6 +238,7 @@ terrain_displace :: proc(
             if item==nil {continue}
             item.entity,item.owner,item.coord=candidate.entity,candidate.owner,candidate.coord
         }
+        item.extra=candidate.extra
         item.source,item.distance,item.seen=candidate.source,candidate.distance,d.frame
         item.detail=displaced_detail(finest,candidate.distance,distance)
         if item.placement!=candidate.placement {
@@ -245,7 +257,7 @@ terrain_displace :: proc(
     builds:=0
     for &item in d.displaced {
         if item.entity==core.NONE {continue}
-        entry:=data_find(data.ptr,item.source)
+        entry:=data_find(source_data,item.source)
         if entry==nil {continue}
         index:=chunk_index(&entry.source,item.coord)
         if index<0 || index>=len(entry.versions) {continue}
@@ -280,16 +292,16 @@ terrain_displace :: proc(
     for &item,at in d.displaced {
         if item.entity==core.NONE {continue}
         e:=item.entity
-        entry:=data_find(data.ptr,item.source)
+        entry:=data_find(source_data,item.source)
         rest:=host.assets_mesh(assets,item.mesh)
         // One not shown draws the mesh of its entity.
         if !item.shown || entry==nil || rest==nil || rest.handle==host.ASSETS_MESH_NONE || render.is_hidden(hidden,parents,e) {
-            render.posed_drop(poses,e)
+            if item.extra==0 {render.posed_drop(poses,e)}
             continue
         }
         if item.copy==0 || item.rest!=rest.handle {
             if item.copy!=0 {
-                render.posed_drop(poses,e)
+                if item.extra==0 {render.posed_drop(poses,e)}
                 render.pose_remove(renderer,item.copy)
                 item.copy=0
             }
@@ -312,9 +324,12 @@ terrain_displace :: proc(
                 params.rest=u32(at)
                 d.jobs[d.job_count]=params
                 d.job_count+=1
-            } else {render.posed_drop(poses,e);continue}
+            } else {if item.extra==0 {render.posed_drop(poses,e)};continue}
         }
-        if !render.posed_set(poses,e,{pose=item.copy,source=item.rest,replace_source=true}) {
+        if item.extra>0 {
+            instance:=&app.extras.instances[item.extra-1]
+            instance.pose,instance.mesh=item.copy,item.rest
+        } else if !render.posed_set(poses,e,{pose=item.copy,source=item.rest,replace_source=true}) {
             render.posed_drop(poses,e)
         }
     }

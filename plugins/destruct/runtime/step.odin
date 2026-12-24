@@ -1,12 +1,12 @@
 package destruct
 
 import "core:math/linalg"
+import sorting "core:slice"
 import "core:strings"
 import "mirai:core"
 import render "mirai:engine/render"
 import physics "plugins:physics/runtime"
 import "mirai:host"
-import "mirai:std/jobs"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
@@ -27,7 +27,7 @@ Ctx :: struct {
     cache:^Destruct_Cache,
     events:^Destruct_Events,
     assets:^host.Assets,
-    job_system:^jobs.Job_System,
+    app:^host.App,
     time:core.Time,
     es:^core.Entities,
     authority:core.Network_Role, // in a network session the server damages, and a client only applies what it is told
@@ -36,7 +36,6 @@ Ctx :: struct {
     rigids:^core.Table(physics.Rigid_Body,.Read),
     collision:^physics.Collision_Settings,
     meshes:^core.Table(render.Mesh_Renderer,.Read),
-    slots:^core.Table(render.Material_Slots,.Read),
     parents:^core.Table(core.Parent,.Read),
     states:^core.Table(Destructible_State),
     groups:^core.Table(Destructible_Group),
@@ -53,12 +52,13 @@ Ctx :: struct {
 @(step="fixed",stage="react")
 destruct_step :: proc(
     state:^physics.Physics_State,cache:^Destruct_Cache,requests:^Destruct_Requests,events:^Destruct_Events,
-    authority:core.Ref(core.Network),assets:^host.Assets,job_system:^jobs.Job_System,time:core.Time,commands:core.Commands,
-    destructibles:^core.Table(Destructible,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),slots:^core.Table(render.Material_Slots,.Read),parents:^core.Table(core.Parent,.Read),
+    authority:core.Ref(core.Network),app:^host.App,time:core.Time,commands:core.Commands,
+    destructibles:^core.Table(Destructible,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),parents:^core.Table(core.Parent,.Read),
     states:^core.Table(Destructible_State),groups:^core.Table(Destructible_Group),
     elsewhere:^core.Table(render.Drawn_Elsewhere),transforms:^core.Table(core.Transform),ids:^core.Table(core.Id),
     colliders:^core.Table(physics.Collider,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),collision:core.Ref(physics.Collision_Settings),jumps:core.Ref(core.Jumps),problems:^core.Problems,
 ) {
+    assets:=app.assets
     if cache==nil || !state.ready || !time.playing || time.dt<=0 {return}
     room:=physics.breakable_room(core.ref(state))
     if !cache_make(cache,room) {
@@ -76,9 +76,9 @@ destruct_step :: proc(
     if replaced {cache_remirror(cache)}
     cache.pass+=1
     c:=Ctx{
-        state=state,view=core.ref(state),cache=cache,events=events,assets=assets,job_system=job_system,time=time,es=commands.entities,
+        state=state,view=core.ref(state),cache=cache,events=events,assets=assets,app=app,time=time,es=commands.entities,
         authority=authority.role,
-        destructibles=destructibles,colliders=colliders,rigids=rigids,collision=collision.ptr,meshes=meshes,slots=slots,parents=parents,
+        destructibles=destructibles,colliders=colliders,rigids=rigids,collision=collision.ptr,meshes=meshes,parents=parents,
         states=states,groups=groups,elsewhere=elsewhere,transforms=transforms,ids=ids,problems=problems,
     }
     if replaced {
@@ -94,7 +94,7 @@ destruct_step :: proc(
     entry:Entry
     for e in core.entity_map_left(&cache.entries,destructibles,gone,&at,&entry) {
         entity_end(&c,e,&entry)
-        entry_release(assets,job_system,&entry)
+        entry_release(assets,&entry,time.tick)
     }
     // A change of what it is made of makes it again; one of its Collider or Mesh_Renderer, when it changed what its pieces are.
     for row in core.each_changed(destructibles,&gone) {reconcile(&c,core.entity_at(destructibles,row),!replaced)}
@@ -104,12 +104,15 @@ destruct_step :: proc(
     for row in core.each_changed(colliders,&collider) {reconcile(&c,core.entity_at(colliders,row),false)}
     mesh:=core.changes(meshes,&cache.seen[.Mesh_Renderer])
     for row in core.each_changed(meshes,&mesh) {reconcile(&c,core.entity_at(meshes,row),false)}
-    if cache.role!=c.authority {
+    registry:=assets!=nil?assets.registry.revision:0
+    if cache.role!=c.authority || cache.registry!=registry {
+        cache.registry=registry
         cache.role=c.authority
         for row in 0..<core.count(states) {
-            if states.values[row].passive!=(c.authority==.Client) {reconcile(&c,states.entities[row],true)}
+            reconcile(&c,states.entities[row],states.values[row].passive!=(c.authority==.Client))
         }
     }
+    if !time.resimulating {cuts_unpublish(cache,assets,app,time)}
     // Those whose pieces are being cut, and those a replayed state ended.
     for row in 0..<core.count(states) {
         st:=states.values[row]
@@ -122,7 +125,7 @@ destruct_step :: proc(
         st:=states.values[row]
         shortfall_report(&c,e,st.handle)
         entry:=entry_find(cache,e)
-        if entry==nil || entry.prepared==nil || prepared_pending(entry.prepared) || entry.prepared.error!=.None || !physics.breakable_valid(c.view,st.handle) {continue}
+        if entry==nil || entry.prepared==nil || !host.content_available(c.app,&entry.prepared.load) || entry.prepared.error!=.None || !physics.breakable_valid(c.view,st.handle) {continue}
         if revision:=physics.breakable_revision(c.view,st.handle);revision!=st.revision || !entry.mirrored || entry.restated {mirror(&c,e,core.edit_at(states,row),entry,revision)}
         if states.values[row].broken {bodies_pose(&c,entry,jumps.ptr!=nil?jumps.queue.items[:]:nil)}
     }
@@ -186,14 +189,12 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     rigid,has_rigid:=core.get(c.rigids,e)
     if !has_rigid {rigid=physics.RIGID_BODY_DYNAMIC}
     filter:=physics.collision_filter(c.collision,collider)
-    given,_:=core.get(c.slots,e)
-    _,interior,generated:=slots_of(c.assets,d,static,given)
-    key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,interior=interior}
+    key:=Prepared_Key{pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,geometry=host.file_stamp(c.assets,static.mesh),authored=host.file_stamp(c.assets,d.fracture)}
     same:=!remake && (entry.prepared==nil || entry.prepared.key==key)
     if density,friction,restitution,made_filter,valid:=physics.breakable_surface(c.view,st.handle);valid {
         if same && density==collider.density && friction==collider.friction && restitution==collider.restitution {
             if made_filter!=filter {physics.breakable_set_filter(c.state,st.handle,filter)}
-            if entry.prepared==nil || st.waiting {cache_recover(c,e,d,static,scale,entry)}
+            if entry.prepared==nil || st.waiting {cache_recover(c,e,d,key,entry)}
             return
         }
     }
@@ -207,7 +208,10 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     }
     st.passive=c.authority==.Client
     st.failed,st.waiting=true,false
-    defer if st!=held || !has {core.add(c.states,e,st)}
+    defer {
+        if !has {core.add(c.states,e,st)}
+        else if st!=held {core.edit(c.states,e)^=st}
+    }
     if !has_mesh || !placed || scale.x==0 || scale.y==0 || scale.z==0 {
         why:=!has_mesh?"it has no Mesh_Renderer":!placed?"it has no Transform":"its scale has a zero axis"
         core.report(c.problems,e,"destruct.mesh","its Destructible has nothing to fracture: %s; give it a Mesh_Renderer with a closed mesh and a scale without zero axes",why)
@@ -217,17 +221,15 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
         core.report(c.problems,e,"destruct.pieces","its Destructible asks for %d pieces, and the simulation holds %d (Physics_Settings.pieces); ask for 1 to %d, or raise pieces",d.pieces,len(cache.infos),len(cache.infos))
         return
     }
-    entry.slots=interior+1
-    entry.generated=generated
     if entry.prepared==nil || entry.prepared.key!=key {
-        if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {
+        if !prepare_start(c,entry,key) {
             name:[base.ASSET_ID_TEXT]u8
             core.report(c.problems,e,"destruct.geometry","mesh %s of its Destructible has no geometry to fracture: the mesh is missing or has no triangles, or memory ran out; give Mesh_Renderer.mesh a closed mesh of the assets",host.assets_name(c.assets,static.mesh,&name))
             return
         }
     }
     p:=entry.prepared
-    if prepared_pending(p) {
+    if !host.content_available(c.app,&p.load) {
         st.failed,st.waiting=false,true
         return
     }
@@ -241,16 +243,17 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
         core.report(c.problems,e,"destruct.fracture","mesh %s of its Destructible cannot be fractured (%v): a mesh breaks only when it is closed; close it in the modelling tool, or give Destructible.fracture a .fracture asset",host.assets_name(c.assets,static.mesh,&name),p.error)
         return
     }
+    entry.slots,entry.interior=p.interior+1,d.interior
     lo,hi:=p.desc.lo,p.desc.hi
     desc:=physics.BREAKABLE_DESC_DEFAULT
     desc.fracture=&p.fracture
     desc.position,desc.rotation=world.position,world.rotation
     desc.density,desc.friction,desc.restitution=collider.density,collider.friction,collider.restitution
-    desc.gravity_scale,desc.kinematic=rigid.gravity_scale,rigid.type!=.Dynamic
+    desc.gravity_scale,desc.type=rigid.gravity_scale,physics.Body_Type(rigid.type)
     desc.filter=filter
     desc.piece_anchors,desc.bond_strength=p.anchors[:],p.connection_strength[:]
     desc.strength,desc.min_impact_speed,desc.brittleness=d.strength,d.min_impact_speed,d.brittleness
-    desc.impact_damage=d.impact_damage && c.authority!=.Client
+    desc.collapse,desc.impact_damage,desc.passive=d.collapse,d.impact_damage,c.authority==.Client
     if !(d.debris_lifetime>=0) || f64(d.debris_lifetime)/f64(c.time.dt)>f64(max(u32))-.5 {
         core.report(c.problems,e,"destruct.lifetime","Destructible.debris_lifetime (%v s) is negative, not finite or longer than the ticks can count; give 0 or more seconds",d.debris_lifetime)
         return
@@ -309,18 +312,13 @@ shortfall_report :: proc(c:^Ctx,e:core.Entity,handle:physics.Breakable_Handle) {
 // The geometry of the pieces of a destructible the simulation kept while this cache did not: a world
 // that went back in time, or a copy. Its groups draw again once it is cut.
 @(private)
-cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,static:render.Mesh_Renderer,scale:[3]f32,entry:^Entry) {
+cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,key:Prepared_Key,entry:^Entry) {
     st:=core.edit(c.states,e)
     if st==nil {return}
-    if entry.prepared==nil {
-        given,_:=core.get(c.slots,e)
-        _,interior,generated:=slots_of(c.assets,d,static,given)
-        entry.slots=interior+1
-        entry.generated=generated
-        if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {st.failed=true;return}
-    }
-    st.waiting=prepared_pending(entry.prepared)
+    if entry.prepared==nil && !prepare_start(c,entry,key) {st.failed=true;return}
+    st.waiting=!host.content_available(c.app,&entry.prepared.load)
     if st.waiting || entry.prepared.error!=.None {return}
+    entry.slots,entry.interior=entry.prepared.interior+1,d.interior
     count:=min(physics.breakable_pieces(c.view,st.handle,c.cache.infos),len(c.cache.infos))
     visuals_source(c.cache,c.assets,c.problems,e,entry,c.cache.infos[:count])
 }
@@ -356,6 +354,8 @@ mirror :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,revision
         b:=&cache.bodies[cache.body_of[slot]]
         b.count+=1
         b.debris||=.Debris in piece.flags
+        // Read again each time: a state or poses replayed may have given it another life.
+        if piece.remaining!=max(u32) {b.expire=min(b.expire,c.time.tick+u64(piece.remaining))}
         b.center+=piece.center*piece.volume
         b.volume+=piece.volume
         detached+=u32(piece.group!=0)
@@ -417,16 +417,12 @@ mirror :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,revision
             continue
         }
         b:=&cache.bodies[found]
-        b.entity,b.previous,b.current,b.posed,b.fade,b.expire=old.entity,old.previous,old.current,old.posed,old.fade,old.expire
+        b.entity,b.previous,b.current,b.posed,b.fade=old.entity,old.previous,old.current,old.posed,old.fade
     }
     for &b in cache.bodies {
         switch {
         case b.group==0: b.entity=e
-        case b.debris:
-            // Read again each time: a state or poses replayed may have given it another life.
-            b.entity=core.NONE
-            ticks,expires:=physics.breakable_body_remaining_ticks(c.view,st.handle,b.body)
-            b.expire=expires?c.time.tick+u64(ticks):max(u64)
+        case b.debris: b.entity=core.NONE
         case: group_sync(c,e,&b)
         }
         physics.breakable_body_name(c.state,b.body,b.entity!=core.NONE?b.entity:e)
@@ -453,6 +449,10 @@ mirror :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,revision
 group_sync :: proc(c:^Ctx,owner:core.Entity,b:^Body_Draw) {
     if b.entity==core.NONE || !core.alive(c.es,b.entity) || !core.has(c.groups,b.entity) {
         b.entity=core.create(c.es)
+        if b.entity==core.NONE {
+            core.report(c.problems,owner,"destruct.memory","out of memory for the entity of a body that came off its Destructible: it collides and is drawn, and nothing names it; free memory")
+            return
+        }
         body,_:=physics.body_pose(c.view,b.body)
         pose:=core.TRANSFORM_IDENTITY
         pose.position,pose.rotation=body.p+mm.quat_rotate(body.q,b.center),body.q
@@ -490,59 +490,98 @@ bodies_pose :: proc(c:^Ctx,entry:^Entry,jumped:[]core.Jump) {
     }
 }
 
-// What damaged the destructibles in this tick: the contacts of the step and what the game asked for.
+// What damaged the destructibles in this tick: the contacts of the step and what the game asked for. What is
+// asked of one destructible to strain it applies at once, however many requests and bodies, between its cuts.
 @(private)
 events_apply :: proc(c:^Ctx,waiting,requests:[]Destruct_Request,retry:^core.Queue(Destruct_Request)) {
     cache:=c.cache
-    for event in physics.breakable_events(c.view) {
-        e:=physics.breakable_entity(c.view,event.breakable)
-        if !core.has(c.states,e) {continue}
-        if entry:=entry_find(cache,e);entry!=nil {event_applied(c,e,entry,event,true)}
+    listed:=physics.breakable_events(c.view)
+    for first:=0;first<len(listed); {
+        last:=first+1
+        for last<len(listed) && listed[last].breakable==listed[first].breakable {last+=1}
+        if e:=physics.breakable_entity(c.view,listed[first].breakable);core.has(c.states,e) {
+            if entry:=entry_find(cache,e);entry!=nil {events_note(c,e,entry,listed[first:last])}
+        }
+        first=last
     }
     if c.authority==.Client {return}
+    clear(&cache.asked)
     for batch in ([2][]Destruct_Request{waiting,requests}) {for request in batch {
-        target:=request.entity
-        body:physics.Body_Handle
-        if group,has:=core.get(c.groups,target);has {
-            body=physics.body_of(c.view,target);target=group.owner
-            if body==0 {
-                if core.has(c.destructibles,target) {core.push(retry,request)}
+        asked:=Asked{request=request}
+        if group,has:=core.get(c.groups,request.entity);has {
+            asked.body,asked.entity=physics.body_of(c.view,request.entity),group.owner
+            if asked.body==0 {
+                if core.has(c.destructibles,group.owner) {core.push(retry,request)}
                 continue
             }
         } else if request.kind==.Remove {continue}
-        st,has:=core.get(c.states,target)
-        entry:=entry_find(cache,target)
-        if !has || entry==nil || !physics.breakable_valid(c.view,st.handle) {
-            if core.has(c.destructibles,target) && (!has || st.waiting || !st.failed) {core.push(retry,request)}
+        st,has:=core.get(c.states,asked.entity)
+        if !has || entry_find(cache,asked.entity)==nil || !physics.breakable_valid(c.view,st.handle) {
+            if core.has(c.destructibles,asked.entity) && (!has || st.waiting || !st.failed) {core.push(retry,request)}
             continue
         }
-        // One event per body of the destructible, so each can travel in the frame of its body.
-        count:=min(physics.breakable_pieces(c.view,st.handle,cache.infos),len(cache.infos))
-        cache.mark+=1
-        bodies:=0
-        for piece in cache.infos[:count] {
-            if piece.body=={} || .Debris in piece.flags || body!={} && piece.body!=body {continue}
-            slot:=base.handle_index(base.Handle(piece.body))
-            if cache.marks[slot]==cache.mark {continue}
-            cache.marks[slot]=cache.mark
-            cache.firsts[bodies]=piece.id
-            bodies+=1
-        }
-        asked:=request.event
-        asked.breakable=st.handle
-        for piece in cache.firsts[:bodies] {
-            asked.piece=piece
-            event,changed,strained:=physics.break_apply(c.state,asked)
-            if changed || strained {event_applied(c,target,entry,event,true)}
+        if _,err:=append(&cache.asked,asked);err!=nil {
+            core.report(c.problems,asked.entity,"destruct.memory","out of memory for what is asked of its Destructible in a tick; it waits for the next: free memory")
+            core.push(retry,request)
         }
     }}
+    // Those of one destructible keep their order.
+    sorting.stable_sort_by(cache.asked[:],proc(a,b:Asked) -> bool {return u64(a.entity)<u64(b.entity)})
+    for first:=0;first<len(cache.asked); {
+        last:=first+1
+        if physics.break_strains_kind(cache.asked[first].kind) {
+            for last<len(cache.asked) && cache.asked[last].entity==cache.asked[first].entity && physics.break_strains_kind(cache.asked[last].kind) {last+=1}
+        }
+        asked_apply(c,cache.asked[first:last])
+        first=last
+    }
 }
 
-// Keeps the strongest event of the tick: what Fracture tells. One this end
-// caused (noted) is recorded in Applied.
+// Applies what was asked of one destructible: a cut or a removal, or strains, at once. One event per request
+// and body, so each can travel in the frame of its body.
 @(private)
-event_applied :: proc(c:^Ctx,e:core.Entity,entry:^Entry,event:physics.Break_Event,noted:bool) {
-    if noted {event_note(c,e,event)}
+asked_apply :: proc(c:^Ctx,asked:[]Asked) {
+    cache:=c.cache
+    e:=asked[0].entity
+    st,_:=core.get(c.states,e)
+    entry:=entry_find(cache,e)
+    count:=min(physics.breakable_pieces(c.view,st.handle,cache.infos),len(cache.infos))
+    cache.mark+=1
+    bodies:=0
+    for piece,at in cache.infos[:count] {
+        if piece.body=={} || .Debris in piece.flags {continue}
+        slot:=base.handle_index(base.Handle(piece.body))
+        if cache.marks[slot]==cache.mark {continue}
+        cache.marks[slot]=cache.mark
+        cache.firsts[bodies]=i32(at)
+        bodies+=1
+    }
+    clear(&cache.strains)
+    for request in asked {
+        for first in cache.firsts[:bodies] {
+            piece:=&cache.infos[first]
+            if request.body!={} && piece.body!=request.body {continue}
+            event:=request.event
+            event.breakable,event.piece=st.handle,piece.id
+            if _,err:=append(&cache.strains,event);err!=nil {
+                core.report(c.problems,e,"destruct.memory","out of memory for the damage asked of its Destructible in a tick: part of it was not done; free memory")
+                break
+            }
+        }
+    }
+    if physics.break_strains_kind(asked[0].kind) {
+        events_note(c,e,entry,physics.break_strains(c.state,cache.strains[:]))
+        return
+    }
+    for event in cache.strains {
+        applied,changed,_:=physics.break_apply(c.state,event)
+        if changed {events_note(c,e,entry,{applied})}
+    }
+}
+
+// Keeps the strongest event of the tick: what Fracture tells.
+@(private)
+event_applied :: proc(c:^Ctx,entry:^Entry,event:physics.Break_Event) {
     if entry.event_tick!=c.time.tick || linalg.length2(event.vector)>linalg.length2(entry.event.vector) || event.kind==.Slice {
         entry.event=event
         entry.event_tick=c.time.tick

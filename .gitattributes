@@ -1,6 +1,7 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
 *.hrtf binary
+*.pack binary
 # The asset kinds of the engine (asset.KINDS) and of its plugins (asset_kinds of each plugin.mirai).
 *.mesh binary
 *.tex binary

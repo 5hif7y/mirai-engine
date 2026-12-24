@@ -467,7 +467,6 @@ asset_writes_respect_project_ownership :: proc(t:^testing.T) {
         testing.expect_value(t,asset_rm("",{file}),1)
         testing.expect_value(t,asset_pack("",{unpacked,packed}),1)
         testing.expect(t,!os.exists(packed))
-        testing.expect_value(t,asset_repack("",{file}),1)
         after,err:=os.read_entire_file(file,context.allocator)
         testing.expect(t,err==nil && string(before)==string(after))
         if editor {os.remove(port)} else {workspace.lock_release(&lock)}
@@ -482,11 +481,10 @@ asset_writes_respect_project_ownership :: proc(t:^testing.T) {
         lock,held,_,_:=workspace.lock_take(workspace.writer_path(other),"other writer")
         if !testing.expect(t,held) {return}
         defer workspace.lock_release(&lock)
-        testing.expect_value(t,asset_repack("",{file,another}),1)
-        untouched,err:=os.read_entire_file(file,context.allocator)
-        testing.expect(t,err==nil && string(before)==string(untouched))
+        testing.expect_value(t,asset_pack("",{unpacked,another}),1)
+        testing.expect_value(t,asset_rm("",{another}),1)
+        testing.expect(t,os.exists(another))
     }
-    testing.expect_value(t,asset_repack("",{file,another,packed}),0)
     testing.expect_value(t,asset_set("",{file,"material.alpha_mode=Blend"}),0)
     testing.expect_value(t,asset_rm("",{file}),0)
 }

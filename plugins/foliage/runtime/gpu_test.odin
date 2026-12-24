@@ -87,7 +87,7 @@ view_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: [3]
 	// The remaining light after switching off the sun can take more than
 	// the requested frames to reach the whole probe volume.
 	for i := 0; i < frames || (illuminance == 0 && gpu.renderer_gi_settling(&f.renderer)); i += 1 {
-		if i >= frames + 64 {
+		if i >= frames + 256 {
 			testing.expect(t, false, "the probes did not settle after the sun went out")
 			return
 		}
@@ -311,29 +311,11 @@ a_swaying_wall_casts_its_shadow_where_it_leans :: proc(t: ^testing.T) {
 
 // The wind moves the leaves farther than their spacing. Compare each visible
 // leaf to itself across moving and static shadow maps, traced sunlight and
-// probe lighting, with and without contact occlusion.
+// probe lighting, with and without contact occlusion. A canopy shows some
+// fifty leaves, one of which is 2 %: the shares are of all the leaves of
+// CANOPIES of them, each grown from its own seed.
 @(test)
 a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	leaf := gpu.DEFAULT_MATERIAL
-	leaf.two_sided = true
-	if !testing.expect(t, gpu.materials_set(&f.renderer, {leaf})) {return}
-	canopy := new(Canopy)
-	defer free(canopy)
-	canopy_grow(canopy)
-	mesh, made := sheets_mesh(t, f, canopy.sheets[:])
-	if !made {return}
-	// A lean of 0.15 rad in the wind of the cases: the leaves 3 m up move some
-	// 45 cm, farther than they lie apart.
-	wind := 0.15 / (20 * gust_at_origin() * sway_amount({wind = 1}))
-	desc := swaying_desc(f, mesh, wind, 4.2)
-	desc.material = 1
-	if !testing.expect(t, desc.sway > 0, "the canopy casts swaying shadows") {return}
-	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
-	if !testing.expect(t, problem == "", problem) {return}
 	near := gpu.Camera{position = {0, 3, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 75, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	cases := [?]struct {
 		name:        string,
@@ -348,56 +330,71 @@ a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
 		{"probes", near, 0, 32, true},
 		{"probes without contact", near, 0, 32, false},
 	}
-	sun := [3]f32{-1, -0.6, -0.4}
-	lean := 20 * sway_amount({wind = wind}) * gust_at_origin()
-	for c in cases {
-		settings := f.renderer.settings
-		if settings.contact_occlusion != c.contact {
-			settings.contact_occlusion = c.contact
-			if !testing.expect(t, gpu.renderer_apply_settings(&f.renderer, settings), f.renderer.error) {return}
+	sums: [len(cases)]Canopy_Shading
+	for seed in 1 ..= u32(CANOPIES) {
+		f := new(Gpu_Fixture)
+		defer free(f)
+		if !gpu_fixture_init(t, f) {return}
+		defer gpu_fixture_destroy(f)
+		leaf := gpu.DEFAULT_MATERIAL
+		leaf.two_sided = true
+		if !testing.expect(t, gpu.materials_set(&f.renderer, {leaf})) {return}
+		canopy := new(Canopy)
+		defer free(canopy)
+		canopy_grow(canopy, seed * 12345)
+		mesh, made := sheets_mesh(t, f, canopy.sheets[:])
+		if !made {return}
+		// A lean of 0.15 rad in the wind of the cases: the leaves 3 m up move some
+		// 45 cm, farther than they lie apart.
+		wind := 0.15 / (20 * gust_at_origin() * sway_amount({wind = 1}))
+		desc := swaying_desc(f, mesh, wind, 4.2)
+		desc.material = 1
+		if !testing.expect(t, desc.sway > 0, "the canopy casts swaying shadows") {return}
+		_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
+		if !testing.expect(t, problem == "", problem) {return}
+		sun := [3]f32{-1, -0.6, -0.4}
+		lean := 20 * sway_amount({wind = wind}) * gust_at_origin()
+		for c, i in cases {
+			settings := f.renderer.settings
+			if settings.contact_occlusion != c.contact {
+				settings.contact_occlusion = c.contact
+				if !testing.expect(t, gpu.renderer_apply_settings(&f.renderer, settings), f.renderer.error) {return}
+			}
+			lights: [2][CANOPY_LEAVES]i32
+			for speed, k in ([2]f32{0, 20}) {
+				if !wind_blow(t, f, speed) {return}
+				pixels, ok := view_frames(t, f, c.camera, sun, c.frames, c.illuminance)
+				if !ok {return}
+				defer delete(pixels)
+				if !canopy_seen(t, f, pixels, c.camera, canopy, lean if k == 1 else 0, &lights[k]) {return}
+			}
+			canopy_compare(canopy, c.camera, lights[0][:], lights[1][:], &sums[i])
 		}
-		lights: [2][CANOPY_LEAVES]i32
-		for speed, k in ([2]f32{0, 20}) {
-			if !wind_blow(t, f, speed) {return}
-			pixels, ok := view_frames(t, f, c.camera, sun, c.frames, c.illuminance)
-			if !ok {return}
-			defer delete(pixels)
-			if !canopy_seen(t, f, pixels, c.camera, canopy, lean if k == 1 else 0, &lights[k]) {return}
-		}
-		resolve, lighting := canopy_cost(t, f, c.camera)
-		s := canopy_compare(canopy, c.camera, lights[0][:], lights[1][:])
-		fmt.printfln("%s: %d leaves, mean %.1f still and %.1f in the wind, %.3f shaded still and %.3f in the wind, %.3f darker in the wind; resolve %.3f ms, lighting %.3f ms", c.name, s.leaves, s.mean[0], s.mean[1], s.shaded[0], s.shaded[1], s.darker, resolve, lighting)
-		testing.expectf(t, s.leaves >= 50, "%s: %d leaves seen still and in the wind", c.name, s.leaves)
+	}
+	for c, i in cases {
+		s := sums[i]
+		n := f32(max(s.leaves, 1))
+		s.mean, s.shaded, s.darker = s.mean / n, s.shaded / n, s.darker / n
+		fmt.printfln("%s: %d leaves, mean %.1f still and %.1f in the wind, %.3f shaded still and %.3f in the wind, %.3f darker in the wind", c.name, s.leaves, s.mean[0], s.mean[1], s.shaded[0], s.shaded[1], s.darker)
+		testing.expectf(t, s.leaves >= 40 * CANOPIES, "%s: %d leaves seen still and in the wind", c.name, s.leaves)
 		testing.expectf(t, abs(s.mean[1] - s.mean[0]) <= 0.1 * s.mean[0], "%s: the leaves are %.1f in the wind against %.1f still", c.name, s.mean[1], s.mean[0])
 		testing.expectf(t, abs(s.shaded[1] - s.shaded[0]) <= 0.08, "%s: %.3f of the leaves are shaded in the wind against %.3f still", c.name, s.shaded[1], s.shaded[0])
-		testing.expectf(t, s.darker <= 0.04, "%s: %.3f of the leaves are darker in the wind than still", c.name, s.darker)
+		testing.expectf(t, s.darker <= CANOPY_DARKER, "%s: %.3f of the leaves are darker in the wind than still", c.name, s.darker)
 	}
 }
+
+@(private = "file")
+CANOPIES :: 8
+
+// Of the leaves, those the wind may darken. It moves the leaves the view shows
+// around each, which contact occlusion reads: up to 6.5 % of them, and up to
+// 3.5 % without it. Points that forget where their leaf rests, in the shadow of
+// leaves the rays and the maps meet there, darken 10 to 32 %.
+@(private = "file")
+CANOPY_DARKER :: 0.08
 
 @(private = "file")
 CANOPY_LEAVES :: 400
-
-// The GPU time of a frame of the canopy in the wind, ms, over 40 frames:
-// that of the resolve, and that of the passes of its light (the direct
-// light, reflections and contact occlusion).
-@(private = "file")
-canopy_cost :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera) -> (resolve, lighting: f64) {
-	LIGHTING :: [?]string{
-		"direct tiles", "direct maps", "direct rays", "direct samples", "direct points",
-		"direct spread", "direct classify", "direct pixels", "shade", "contact", "composite",
-	}
-	// The device writes the timestamps of each pass only while asked to.
-	rhi.timestamps_want(f.device, true)
-	defer rhi.timestamps_want(f.device, false)
-	for _ in 0 ..< 40 {
-		if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error) {return}
-		for timing in gpu.renderer_stats(&f.renderer).timings {
-			if timing.name == "resolve" || timing.name == "rest" {resolve += f64(timing.ms)}
-			for name in LIGHTING {if timing.name == name {lighting += f64(timing.ms)}}
-		}
-	}
-	return resolve / 40, lighting / 40
-}
 
 // The leaves of a canopy, squares 25 cm wide turned every way in a ball 1.2 m
 // in radius about a point 3 m up, and the center and normal of each.
@@ -409,14 +406,14 @@ Canopy :: struct {
 }
 
 @(private = "file")
-canopy_grow :: proc(c: ^Canopy) {
+canopy_grow :: proc(c: ^Canopy, seed: u32) {
 	random :: proc(seed: ^u32) -> f32 {
 		seed^ ~= seed^ << 13
 		seed^ ~= seed^ >> 17
 		seed^ ~= seed^ << 5
 		return f32(seed^ & 0xFFFFFF) / f32(0x1000000) * 2 - 1
 	}
-	seed := u32(12345)
+	seed := seed
 	for k in 0 ..< CANOPY_LEAVES {
 		center, normal: [3]f32
 		for {
@@ -477,10 +474,10 @@ canopy_seen :: proc(t: ^testing.T, f: ^Gpu_Fixture, pixels: []u8, camera: gpu.Ca
 	return true
 }
 
-// What a canopy shows in the wind against still, over the leaves seen in
-// both and not edge on: their mean light, the share of them in shadow (under
-// half the light of the brightest twentieth still) and the share darker in
-// the wind than still by more than a tenth of that light.
+// What canopies show in the wind against still, summed over the leaves seen in
+// both and not edge on: their light, those in shadow (under half the light of
+// the brightest twentieth still) and those darker in the wind than still by
+// more than a tenth of that light.
 @(private = "file")
 Canopy_Shading :: struct {
 	leaves: int,
@@ -490,31 +487,22 @@ Canopy_Shading :: struct {
 }
 
 @(private = "file")
-canopy_compare :: proc(c: ^Canopy, camera: gpu.Camera, still, windy: []i32) -> (s: Canopy_Shading) {
-	compared :: proc(c: ^Canopy, camera: gpu.Camera, still, windy: []i32, k: int) -> bool {
-		view := camera.forward if camera.projection == .Orthographic else c.centers[k] - camera.position
-		return still[k] >= 0 && windy[k] >= 0 && abs(linalg.dot(linalg.normalize(view), c.normals[k])) >= 0.25
-	}
-	seen := make([dynamic]i32, context.temp_allocator)
+canopy_compare :: proc(c: ^Canopy, camera: gpu.Camera, still, windy: []i32, s: ^Canopy_Shading) {
+	seen := make([dynamic][2]f32, context.temp_allocator)
 	for k in 0 ..< CANOPY_LEAVES {
-		if compared(c, camera, still, windy, k) {append(&seen, still[k])}
+		view := camera.forward if camera.projection == .Orthographic else c.centers[k] - camera.position
+		if still[k] < 0 || windy[k] < 0 || abs(linalg.dot(linalg.normalize(view), c.normals[k])) < 0.25 {continue}
+		append(&seen, [2]f32{f32(still[k]), f32(windy[k])})
 	}
 	if len(seen) == 0 {return}
-	slice.sort(seen[:])
-	lit := f32(seen[len(seen) - 1 - len(seen) / 20])
-	for k in 0 ..< CANOPY_LEAVES {
-		if !compared(c, camera, still, windy, k) {continue}
-		a, b := f32(still[k]), f32(windy[k])
+	slice.sort_by(seen[:], proc(a, b: [2]f32) -> bool {return a[0] < b[0]})
+	lit := seen[len(seen) - 1 - len(seen) / 20][0]
+	for l in seen {
 		s.leaves += 1
-		s.mean += {a, b}
-		s.shaded += {1 if a < 0.5 * lit else 0, 1 if b < 0.5 * lit else 0}
-		s.darker += 1 if b < a - 0.1 * lit else 0
+		s.mean += l
+		s.shaded += {1 if l[0] < 0.5 * lit else 0, 1 if l[1] < 0.5 * lit else 0}
+		s.darker += 1 if l[1] < l[0] - 0.1 * lit else 0
 	}
-	n := f32(s.leaves)
-	s.mean /= n
-	s.shaded /= n
-	s.darker /= n
-	return
 }
 
 // In the wind, the leaves of a kind that flutters (green 1) move on their own

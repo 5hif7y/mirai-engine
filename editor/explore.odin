@@ -12,6 +12,7 @@ import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
+import "mirai:online"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
@@ -20,7 +21,7 @@ import "mirai:ui"
 
 Explore_Game :: struct {
     title,author,description,download_size,install_tip,update_tip:string,
-    platforms:bit_set[vcs.Release_Target],
+    platforms:bit_set[online.Release_Target],
     pixels:[dynamic]u8,
     cover:[]u8,
     thumbnail:u64,
@@ -31,7 +32,7 @@ Explore_Game :: struct {
 
 @(private)
 explore_image :: proc(row:^Explore_Game,encoded:string) {
-    if encoded=="" || len(encoded)>(vcs.COVER_LIMIT+2)/3*4 {return}
+    if encoded=="" || len(encoded)>(online.COVER_LIMIT+2)/3*4 {return}
     a:=context.temp_allocator
     data,err:=base64.decode(encoded,allocator=a,options={.Strict})
     if err==nil {explore_cover(row,data)}
@@ -39,10 +40,10 @@ explore_image :: proc(row:^Explore_Game,encoded:string) {
 
 @(private)
 explore_cover :: proc(row:^Explore_Game,data:[]u8) {
-    if len(data)==0 || len(data)>vcs.COVER_LIMIT {return}
+    if len(data)==0 || len(data)>online.COVER_LIMIT {return}
     a:=context.temp_allocator
     width,height,info:=textures.image_size(data)
-    if info!=.None || width!=vcs.COVER_SIDE || height!=vcs.COVER_SIDE {return}
+    if info!=.None || width!=online.COVER_SIDE || height!=online.COVER_SIDE {return}
     picture,e:=textures.image_decode(data,a)
     if e!=.None {return}
     row.pixels=make([dynamic]u8,a)
@@ -73,11 +74,11 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
     if why!="" {return why}
     rows,e:=make([dynamic]Explore_Game,len(catalog.games),a)
     if e!=nil {return "Not enough memory to open the catalog."}
-    targets:=vcs.RELEASE_TARGETS
+    targets:=online.RELEASE_TARGETS
     n:=0
     games: for game in catalog.games {
-        id:vcs.Game_Id
-        release:vcs.Release_Id
+        id:online.Game_Id
+        release:online.Release_Id
         publisher:vcs.Principal_Id
         if !vcs.hex_parse(game.game_id,id[:]) || id=={} ||
            !vcs.hex_parse(game.release_id,release[:]) || release=={} ||
@@ -85,11 +86,11 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
            len(game.artifacts)==0 || len(game.artifacts)>len(targets) {continue}
         row:=&rows[n]
         row^={}
-        if vcs.description_valid(game.description) {row.description=game.description}
+        if online.description_valid(game.description) {row.description=game.description}
         row.params={server=server,game_id=game.game_id,release_id=game.release_id,
                     user_id=game.publisher}
         for item in game.artifacts {
-            if item.entry=="" || item.size<=0 || item.size>vcs.RELEASE_BYTES_MAX {continue games}
+            if item.entry=="" || item.size<=0 || item.size>online.RELEASE_BYTES_MAX {continue games}
             found:=false
             for name,target in targets {
                 if name==item.target && target not_in row.platforms {
@@ -111,7 +112,7 @@ explore_read :: proc(q:^Account_Task,data:[]u8,root:string) -> string {
         }
         row.title=launcher_game_title(row.title)
         explore_installed(row,root)
-        if handle,ok:=vcs.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
+        if handle,ok:=online.account_handle(game.handle);ok {row.author=fmt.tprintf("@%s",handle)}
         else {row.author="Unlinked publisher"}
         explore_image(row,game.thumbnail)
         if row.has_copies {explore_cached_cover(row,root)}
@@ -136,12 +137,12 @@ match_cover :: proc(row:^Explore_Game,save:bool) {
     url:=build.release_catalog_url(p.server,service)
     if url=="" {return}
     data:=build.release_catalog_fetch(fmt.tprintf("%s/%s",url,p.game_id),true)
-    game:vcs.Public_Game_Detail
+    game:online.Public_Game_Detail
     _,key,ok:=vcs.server_parse(p.server)
     if !ok || len(data)==0 || json.unmarshal(data,&game,allocator=a)!=nil ||
        game.game_id!=p.game_id || game.release_id!=p.release_id ||
        game.publisher!=p.user_id || game.key!=ka.hex(key[:]) {return}
-    if handle,valid:=vcs.account_handle(game.handle);valid {row.author=fmt.tprintf("@%s",handle)}
+    if handle,valid:=online.account_handle(game.handle);valid {row.author=fmt.tprintf("@%s",handle)}
     explore_image(row,game.thumbnail)
     if save && row.thumbnail!=0 {explore_cached_cover(row,root)}
 }
@@ -160,10 +161,10 @@ explore_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         return explore_read(q,data,root)
     }
     p:=q.params
-    id:vcs.Game_Id
+    id:online.Game_Id
     if !vcs.hex_parse(p.game_id,id[:]) {return "Invalid game ID"}
     if e:=remote.session_open_guest(l,p.server,&q.cancel);e!=.None {return vcs.error_text(e)}
-    m,e:=remote.release_get(l,id)
+    m,e:=online.release_get(l,id)
     if e!=.None {return vcs.error_text(e)}
     if m.visibility!=.Public || ka.hex(m.release_id[:])!=p.release_id ||
        ka.hex(m.publisher[:])!=p.user_id {return "Game changed. Refresh to see the latest release."}
@@ -326,7 +327,7 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool,width:f32) -> bool {
                 } else if row.params.release_id!="" {
                     tip:=explore_tip(row)
                     if ctx.hot==action {
-                        names:=[vcs.Release_Target]string{.Linux_X86_64="Linux",.Windows_X86_64="Windows",.Darwin_Arm64="macOS"}
+                        names:=[online.Release_Target]string{.Linux_X86_64="Linux",.Windows_X86_64="Windows",.Darwin_Arm64="macOS"}
                         for target in row.platforms {tip=fmt.tprintf("%s   ·   %s",tip,names[target])}
                     }
                     play=launcher_button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
@@ -441,7 +442,7 @@ explore_cached_cover :: proc(row:^Explore_Game,root:string,installed:[]string=ni
     read :: proc(row:^Explore_Game,path:string) {
         a:=context.temp_allocator
         info,e:=os.lstat(path,a)
-        if e!=nil || info.type!=.Regular || info.size<=0 || info.size>vcs.COVER_LIMIT {return}
+        if e!=nil || info.type!=.Regular || info.size<=0 || info.size>online.COVER_LIMIT {return}
         if data,err:=os.read_entire_file(path,a);err==nil {explore_cover(row,data)}
     }
     read(row,path)
@@ -450,7 +451,7 @@ explore_cached_cover :: proc(row:^Explore_Game,root:string,installed:[]string=ni
     if copies==nil {copies,_=build.release_copies(root,row.params.game_id)}
     for dir in copies {
         if row.installed && os.base(dir)!=row.params.release_id {continue}
-        read(row,project.path(dir,vcs.RELEASE_COVER,allocator=a))
+        read(row,project.path(dir,online.RELEASE_COVER,allocator=a))
         if row.thumbnail!=0 {return}
     }
 }
@@ -495,8 +496,8 @@ explore_uninstall :: proc(root,game:string) -> string {
 @(private)
 explore_uninstall_build :: proc(s:^Session) {
     if s.kai==nil || s.kai.team==nil {return}
-    team:=s.kai.team
-    catalog:=team.account.catalog
+    kai_team:=s.kai.team
+    catalog:=kai_team.account.catalog
     if catalog==nil || catalog.removing==nil {return}
     ctx:=s.gui.ctx
     row:=catalog.removing
@@ -509,10 +510,10 @@ explore_uninstall_build :: proc(s:^Session) {
             "Your saved games will stay on this device.",
             ui.prose(ctx,ui.metric(ctx,"font"),ui.tone(ctx,"text_label")))
         cancelled,confirmed:=launcher_modal_actions(ctx,ui.id(ctx,"game_keep"),ui.id(ctx,"game_remove"),
-                                                    "Uninstall",disabled=team.account.task!=nil)
+                                                    "Uninstall",disabled=kai_team.account.task!=nil)
         if cancelled {closed=true}
         if confirmed {
-            if why:=account_start(team,"explore.uninstall",row.params,0);why!="" {notify(s,why)}
+            if why:=account_start(kai_team,"explore.uninstall",row.params,0);why!="" {notify(s,why)}
             closed=true
         }
     }

@@ -46,7 +46,7 @@ cleaning_the_build_cache_keeps_the_kai_workspace_and_the_project :: proc(t:^test
         testing.expect(t,os.write_entire_file(file,"x")==nil,loc=loc)
     }
     gone:=[]string{".mirai/build/editor.stamp",".mirai/shaders/a.metallib",".mirai/gen/world.odin",".mirai/cache/registry",".mirai/plugins/lib/a.dylib",".mirai/shader-cache/generation.json",join(".mirai",project.library_file("editor",context.temp_allocator))}
-    kept:=[]string{project.PROJECT_FILE,"assets/level.scene",".mirai/kai/workspace",".mirai/ai/chat.json",".mirai/thumbs/a.png",".mirai/session.json",join(".mirai",project.library_file("game",context.temp_allocator))}
+    kept:=[]string{project.PROJECT_FILE,"assets/level.scene",".kai/workspace",".mirai/ai/chat.json",".mirai/thumbs/a.png",".mirai/session.json",join(".mirai",project.library_file("game",context.temp_allocator))}
     for path in gone {write(t,join(folder,path))}
     for path in kept {write(t,join(folder,path))}
     removed,e:=cache_clean(folder)

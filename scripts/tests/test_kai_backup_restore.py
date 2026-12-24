@@ -7,7 +7,7 @@
 # ///
 """Run with uv run scripts/tests/test_kai_backup_restore.py."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import hashlib
 import io
 import json
@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import kai_backup_restore as kai
@@ -71,11 +73,10 @@ class Recovery(unittest.TestCase):
 
     def test_round_trip_with_offline_verifier(self):
         self.dest.mkdir()
-        verifier = self.base / "mirai-kai-linux-amd64"
+        verifier = self.base / "mirai-hub-linux-amd64"
         verifier.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n')
         verifier.chmod(0o700)
-        output = self.restore("--verify-bin", verifier, "--max-cache-quota-gb", "1")
-        self.assertIn("--cache-quota 1000000000", output)
+        self.assertIn("--max-quota-gb", self.restore("--verify-bin", verifier))
         args = Path(str(verifier) + ".args").read_text().splitlines()
         self.assertEqual(args, ["serve", "--verify", "--root", str(self.dest)])
         raw = self.manifest.read_bytes()
@@ -159,7 +160,12 @@ class Recovery(unittest.TestCase):
         self.assertFalse(self.dest.exists())
 
     def test_refuses_overwrite_and_failed_verification(self):
-        self.assertIn("--cache-quota", self.restore("--max-cache-quota-gb", "50", ok=False))
+        for limits in (("50", "0"), ("1", "50"), ("0", "1"), ("1", "-1"), ("20", "17")):
+            output = self.restore("--max-quota-gb", limits[0], "--max-cache-quota-gb", limits[1],
+                                  ok=False)
+            self.assertIn("quota", output)
+            self.assertFalse(self.dest.exists())
+        self.assertIn("give both", self.restore("--max-cache-quota-gb", "1", ok=False))
         verifier = self.base / "mirai"
         verifier.write_text('#!/bin/sh\n[ "$1" = kai ] && exit 1\n')
         verifier.chmod(0o700)
@@ -170,6 +176,28 @@ class Recovery(unittest.TestCase):
         path.write_text("keep")
         self.assertIn("--dest", self.restore(ok=False))
         self.assertEqual(path.read_text(), "keep")
+
+    def test_headroom_counts_both_limits_and_what_teams_hold(self):
+        def left(files, quota, cache_quota, free=10**15):
+            sizes = {name: {"size": size * kai.GB} for name, size in files.items()}
+            output = io.StringIO()
+            usage = SimpleNamespace(free=free)
+            disk = patch.object(kai.shutil, "disk_usage", return_value=usage)
+            with disk, redirect_stdout(output):
+                kai.headroom({"files": sizes}, quota, cache_quota, self.base)
+            return output.getvalue()
+
+        teams = {"state/org/one": 0, "state/org/two": 0}
+        self.assertIn("2 team(s) leave 28.00 GB", left(teams, 5, 1))
+        self.assertIn("--quota 5000000000 --cache-quota 0 for 2 team(s) leave 30.00 GB",
+                      left(teams, 5, 0))
+        # What a team holds of its limit is not counted twice; past it, it stays.
+        self.assertIn("leave 28.00 GB", left(teams | {"orgs/one/repos/a/pack": 3}, 5, 1))
+        self.assertIn("leave 26.00 GB", left(teams | {"orgs/one/repos/a/pack": 7}, 5, 1))
+        self.assertIn("leave 23.00 GB", left(teams | {"releases/objects/x": 5}, 5, 1))
+        for limits in ((5, 1, 16 * kai.GB), (18, 0, 10**15)):
+            with self.assertRaisesRegex(ValueError, "reserve"):
+                left(teams, *limits)
 
     def test_compare_all_authority_documents(self):
         after = self.base / "after"

@@ -1943,10 +1943,10 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 }
 
 // A raster extension clears the triangle ID unless it has a separate instance target.
-// Nested views reuse the visible cluster list.
+// Pixels of nested views have none here (vis_geometry_id): their cameras list their own clusters.
 @(private)
 visibility_ids_valid :: proc(p: ^Pass) -> bool {
-	return p.draw && p.nested_count == 0
+	return p.draw
 }
 
 @(private)

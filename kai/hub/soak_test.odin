@@ -9,12 +9,12 @@ import "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:std/base"
 
-// One machine of the soak: it makes changes one on another and pushes each
+// One machine of the soak: it makes commits one on another and pushes each
 // as its head, and moves main to it when it publishes.
 @(private="file")
 Soaker :: struct {
     m:Machine,
-    org:kai.Org_Id,
+    team:kai.Team_Id,
     repo:kai.Repo_Id,
     publishes:bool,
     stop:^bool,      // atomic
@@ -55,19 +55,19 @@ soaker_run :: proc(x:^Soaker) {
         // What the server took last is its parent, and what the push leaves out.
         known:[]kai.Revision
         if last!={} {known={last}}
-        revision:=change_make(&x.m.s,&x.m.identity,{{"big.bin",rig_noise(96<<10)},{"notes.txt",fmt.tprint(k)}},known)
+        revision:=commit_make(&x.m.s,&x.m.identity,{{"big.bin",rig_noise(96<<10)},{"notes.txt",fmt.tprint(k)}},known)
         if revision=={} {
-            x.failed="a change was not made"
+            x.failed="a commit was not made"
             return
         }
         // Missing too: a sweep took what the push had sent before its head named it.
-        if e:=remote.push_head(&x.m.l,&x.m.s,x.org,x.repo,revision,known);e!=.None {
+        if e:=remote.push_head(&x.m.l,&x.m.s,x.team,x.repo,revision,known,known);e!=.None {
             x.failed=fmt.bprintf(x.said[:],"a push failed: %v %s",e,x.m.l.why)
             return
         }
         x.pushed+=1
         if x.publishes {
-            m,me:=remote.bookmark_move(&x.m.l,x.org,x.repo,"main",last,revision)
+            m,me:=remote.branch_move(&x.m.l,x.team,x.repo,"main",last,revision)
             if me!=.None || m.held!=revision {
                 x.failed=fmt.bprintf(x.said[:],"main did not move to the head the server took: %v, %d objects lacking",me,m.lacking)
                 return
@@ -93,17 +93,17 @@ a_server_swept_while_it_is_written_keeps_what_its_refs_reach :: proc(t:^testing.
     stop:=false
     soakers:[2]Soaker
     opened:=machine_open(t,&soakers[0].m,rig_name(&sv),folder,"a") && machine_open(t,&soakers[1].m,rig_name(&sv),folder,"b")
-    org:kai.Org_Id
+    team:kai.Team_Id
     repo:kai.Repo_Id
     if opened {
-        org,repo,opened=rig_org(t,&soakers[0].m)
-        secret,_:=remote.invite_make(&soakers[0].m.l,org,.Writer,"bo",3600)
-        _,re:=remote.invite_redeem(&soakers[1].m.l,org,secret,"bo","laptop")
+        team,repo,opened=rig_team(t,&soakers[0].m)
+        secret,_:=remote.invite_make(&soakers[0].m.l,team,.Writer,"bo",3600)
+        _,re:=remote.invite_redeem(&soakers[1].m.l,team,secret,"bo","laptop")
         opened&&=testing.expect_value(t,re,kai.Error.None)
     }
     if opened {
         for &x,i in soakers {
-            x.org,x.repo,x.publishes,x.stop=org,repo,i==0,&stop
+            x.team,x.repo,x.publishes,x.stop=team,repo,i==0,&stop
             x.thread=thread.create_and_start_with_poly_data(&x,soaker_run)
         }
         sweeper:=Sweeper{sv=&sv,stop=&stop}

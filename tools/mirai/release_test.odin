@@ -10,6 +10,8 @@ import ka "mirai:cook/kai"
 import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import "mirai:online"
+import "mirai:online/service"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
@@ -30,16 +32,17 @@ release_local_game :: proc(t:^testing.T) {
         testing.expect(t,project.manifest_write(path,&m).code==.None)
     }
     sv:hub.Server
-    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
-        http_addr="127.0.0.1:0",root=project.path(folder,"server",allocator=a)})
+    v:=service.Service{config={release_open=true,http_addr="127.0.0.1:0"}}
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+        root=project.path(folder,"server",allocator=a),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
-    service,configured_service:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
-    address:=fmt.tprintf("127.0.0.1:%d",sv.http.port)
+    catalog,configured_service:=os.lookup_env("MIRAI_CATALOG_SERVICE",a)
+    address:=fmt.tprintf("127.0.0.1:%d",v.http.port)
     if !testing.expect(t,os.set_env("MIRAI_CATALOG_SERVICE",address)==nil) {return}
     defer {
-        if configured_service {os.set_env("MIRAI_CATALOG_SERVICE",service)}
+        if configured_service {os.set_env("MIRAI_CATALOG_SERVICE",catalog)}
         else {os.unset_env("MIRAI_CATALOG_SERVICE")}
     }
     exe:="Pilot"+project.EXECUTABLE_SUFFIX
@@ -64,7 +67,7 @@ release_local_game :: proc(t:^testing.T) {
                         err==nil && string(unchanged)==text,"%s: %s",text,problem)
     }
     if !testing.expect(t,project.manifest_write(file,&m).code==.None) {return}
-    receipt :: proc(t:^testing.T,owner,dir:string,target:kai.Release_Target) {
+    receipt :: proc(t:^testing.T,owner,dir:string,target:online.Release_Target) {
         testing.expect(t,build.game_receipt_write(dir,build.release_sources(owner,""),target,true))
     }
     receipt(t,owner,ship,build.release_target())
@@ -144,7 +147,7 @@ release_local_game :: proc(t:^testing.T) {
     receipt(t,owner,ship,build.release_target())
     unix:=project.path(folder,"third",allocator=a)
     if !testing.expect(t,base.copy_directory_all(unix,ODIN_OS==.Windows?other:ship)==nil) {return}
-    for label,platform in kai.RELEASE_TARGETS {
+    for label,platform in online.RELEASE_TARGETS {
         if label==target {receipt(t,owner,other,platform)}
         if label==third {receipt(t,owner,unix,platform)}
     }
@@ -214,9 +217,9 @@ release_local_game :: proc(t:^testing.T) {
     l:remote.Session
     if !testing.expect_value(t,remote.session_open(&l,server,identity),kai.Error.None) {return}
     defer remote.session_close(&l)
-    game:kai.Game_Id
+    game:online.Game_Id
     if !testing.expect(t,kai.hex_parse(first.game_id,game[:])) {return}
-    before,be:=remote.release_get(&l,game)
+    before,be:=online.release_get(&l,game)
     if !testing.expect(t,be==.None && before.artifact_count==3) {return}
     testing.expect(t,os.remove_all(other)==nil)
     edit:=project.path(owner,"game","edited.odin",allocator=a)
@@ -240,7 +243,7 @@ release_local_game :: proc(t:^testing.T) {
         r,problem:=release_run("",owner,machine,"publish",{shipped=ship,visibility=c.visibility,
                                drop_targets=c.drop,allow_duplicate_name=true})
         if !testing.expectf(t,problem=="" && !r.update_needed,"%v: %s",c,problem) {return}
-        head,he:=remote.release_get(&l,game)
+        head,he:=online.release_get(&l,game)
         testing.expect(t,he==.None && release_hex(head.release_id[:])==r.release_id &&
                        head.artifact_count==(c.drop?1:3))
         for &item in head.artifacts[:head.artifact_count] {
@@ -292,8 +295,9 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if !testing.expect(t,project.manifest_write(path,&manifest).code==.None) {return}
     }
     sv:hub.Server
-    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,release_open=true,
-        root=project.path(root,"hub",allocator=a)})
+    v:=service.Service{config={release_open=true}}
+    why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
+        root=project.path(root,"hub",allocator=a),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
@@ -301,14 +305,14 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
     _,reg,problem:=account_run(first,{verb="register",args={"@pilot","Pilot"},server=server})
     if !testing.expectf(t,problem=="","%s",problem) {return}
     recovery:=reg.recovery_codes[0]
-    remote.account_codes_saved(&reg)
+    online.account_codes_saved(&reg)
     desktop:remote.Session
     defer remote.session_close(&desktop)
-    game:kai.Game_Id
+    game:online.Game_Id
     if !testing.expect(t,kai.hex_parse(base.text_get(manifest.game_id[:]),game[:])) {return}
-    targets:=[3]kai.Release_Target{.Linux_X86_64,.Darwin_Arm64,.Windows_X86_64}
-    expected:[kai.Release_Target]kai.Release_Artifact
-    bytes:=make([]u8,2*kai.RELEASE_CHUNK+1,a)
+    targets:=[3]online.Release_Target{.Linux_X86_64,.Darwin_Arm64,.Windows_X86_64}
+    expected:[online.Release_Target]online.Release_Artifact
+    bytes:=make([]u8,2*online.RELEASE_CHUNK+1,a)
     for name,i in ([]string{"desktop","laptop","recovered"}) {
         machine:=project.path(root,name,allocator=a)
         s,se:=store.open(machine)
@@ -322,12 +326,12 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         defer if i!=0 {remote.session_close(l)}
         switch i {
         case 1:
-            q,e:=remote.account_pair_request(l,"pilot",name)
+            q,e:=online.account_pair_request(l,"pilot",name)
             if !testing.expect_value(t,e,kai.Error.None) {return}
-            err:=remote.account_pair_approve(&desktop,q.request_id,identity.key,q.short_code,true)
+            err:=online.account_pair_approve(&desktop,q.request_id,identity.key,q.short_code,true)
             if !testing.expect_value(t,err,kai.Error.None) {return}
         case 2:
-            err:=remote.account_recover(l,"pilot",recovery,name)
+            err:=online.account_recover(l,"pilot",recovery,name)
             if !testing.expect_value(t,err,kai.Error.None) {return}
         }
         target:=targets[i]
@@ -352,16 +356,16 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
             prefix:=buffer[:min(len(buffer),int(info.archive_bytes)-1)]
             n,re:=os.read_full(f,prefix)
             if !testing.expect(t,re==nil && n==len(prefix)) {return}
-            at,sealed,ue:=remote.release_upload_begin(l,store.Hash(info.digest),
+            at,sealed,ue:=online.release_upload_begin(l,store.Hash(info.digest),
                                                       i64(info.archive_bytes))
             if !testing.expect(t,ue==.None && !sealed && at==0) {return}
-            if !testing.expect(t,remote.release_upload_chunk(l,at,prefix)==.None) {return}
+            if !testing.expect(t,online.release_upload_chunk(l,at,prefix)==.None) {return}
         }
         scratch:=project.path(owner,".mirai",allocator=a)
         error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target)
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
         if !testing.expect(t,os.remove(bin)==nil) {return}
-        m,e:=remote.release_get(&desktop,game)
+        m,e:=online.release_get(&desktop,game)
         if !testing.expect(t,e==.None && release_hex(m.release_id[:])==state.last_release_id &&
             m.publisher==reg.user && m.signing_key==identity.key && int(m.artifact_count)==i+1 &&
             m.net_version==RELEASE_NET_VERSION) {return}
@@ -369,8 +373,8 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
             if item.target==target {expected[target]=item}
             testing.expect(t,item==expected[item.target])
             path:=project.path(root,"download.mrel",allocator=a)
-            testing.expect_value(t,remote.release_download_to_file(&desktop,&m,item.target,
-                                  path,kai.RELEASE_BYTES_MAX),kai.Error.None)
+            testing.expect_value(t,online.release_download_to_file(&desktop,&m,item.target,
+                                  path,online.RELEASE_BYTES_MAX),kai.Error.None)
             testing.expect(t,os.remove(path)==nil)
         }
         if expected[build.release_target()]!={} {
@@ -383,7 +387,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
                 fmt.tprintf("%s\n%s\n",state.game_id,state.last_release_id)))
         }
     }
-    _,ids,e:=remote.release_list(&desktop,game)
+    _,ids,e:=online.release_list(&desktop,game)
     testing.expect(t,e==.None && len(ids)==3)
 }
 
@@ -397,7 +401,7 @@ release_build_mode :: proc(t:^testing.T) {
 
 @(test)
 release_game_target_selection :: proc(t:^testing.T) {
-    for name,platform in kai.RELEASE_TARGETS {
+    for name,platform in online.RELEASE_TARGETS {
         testing.expect(t,game_targets(name)=={platform})
         testing.expect(t,game_folder("out",game_targets(name),platform)=="out")
         testing.expect(t,game_folder("out",game_targets("all"),platform)==fmt.tprintf("out/%s",name))

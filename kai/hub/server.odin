@@ -3,6 +3,7 @@ package hub
 import "base:runtime"
 import "core:crypto"
 import "core:fmt"
+import "core:log"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -11,24 +12,23 @@ import "core:thread"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
-import wire "mirai:net"
 import "mirai:store"
 
-// The Kai server: the one authority of its orgs. It keeps who is in each org
-// and where each repository's bookmarks are (kai/authority, over a folder of
+// The Kai server: the one authority of its teams. It keeps who is in each team
+// and where each repository's branches are (kai/authority, over a folder of
 // documents), every chunk its members push, in a store per repository, and
-// the outputs of each org's cache in another, so evicting the cache never
+// the outputs of each team's cache in another, so evicting the cache never
 // touches history and a reader of one repository is served nothing of
 // another. A machine connects, proves its device key in the handshake, asks
 // and is answered (kai.Msg): the server never calls a machine, and nothing it
-// is told is trusted until checked: a chunk against its address, a change
+// is told is trusted until checked: a chunk against its address, a commit
 // against its author's signature, a head against the objects it reaches, a
 // request against the role of the key that asks.
 
 SERVER_CONNECTIONS :: 256
 UNPROVED_MAX :: 64           // connections that proved no key yet, in all
 UNPROVED_PER_ADDRESS :: 8    // and from one address
-GUEST_SEATS :: 32            // connections of devices that are members of no org, in all
+GUEST_SEATS :: 32            // connections of devices that are members of no team, in all
 GUESTS_PER_ADDRESS :: 4      // and from one address
 GUEST_FRAME :: 256<<10       // bytes of the longest message a guest sends: every request but chunks fits
 STOP_SECONDS :: 10           // an upload under way when the server stops has this long to end
@@ -36,34 +36,33 @@ FIRST_REQUEST_SECONDS :: 10  // a connection that asks nothing for this long aft
 CONNECTIONS_PER_KEY :: 16    // connections one device key holds once proved
 IDLE_SECONDS :: 300          // a proved connection that watches nothing and asks nothing for this long ends
 RECEIVE_SLICE :: 200*time.Millisecond // how often a waiting connection looks at stopping
-ROLE_SECONDS :: 2            // a session reads its role and its tokens in an org again after this long
+ROLE_SECONDS :: 2            // a session reads its role and its tokens in a team again after this long
 OUTBOX_BYTES :: 64<<10       // events that wait for a watcher beyond what its socket holds, past which it is let go
-ORGS_DEFAULT :: 64
+TEAMS_DEFAULT :: 64
+QUOTA :: 5<<30         // bytes of the repositories of one team
+CACHE_QUOTA :: 1<<30   // and of its hosted cache, as kai serve starts a server
+DISK_RESERVE :: 4<<30  // bytes of the disk uploads never take, as kai serve starts a server
+DISK_SAID_MINUTES :: 10 // the log says at most this often that the disk is at its reserve
 TOKENS_PER_SESSION :: 4
-CACHE_NAMESPACE :: "cache"
+CACHE_NAMESPACE :: "cache" // the refs of what any writer puts in a team's cache
+SHADER_NAMESPACE :: "cache-shaders" // and of the shaders, which only who is trusted puts: a key of one says nothing of the other
 KEY_FILE :: "key" // under the root, where the server's secrets are while options.key names no file
 
 Server_Options :: struct {
     s3:S3_Config,
-    http_addr,web_root:string,
-    public_play:string,
-    play_port:int, // 0: disabled, -1: choose a free TCP port
-    trusted_proxy:kai.Ip,
-    release_open:bool,
-    release_allow:[]kai.Key,
-    release_max_bytes:i64, // per artifact
-    release_quota:i64, // sealed and staging bytes together
+    r2_chunks:bool, // what repositories publish is kept as packs in the bucket of s3 too, for downloads to read there
+    extension:Extension, // what the program that runs it adds (extension.odin)
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
-    open:bool,    // anyone may make an org, else only who holds the operator's secret (open.odin)
-    open_quota:i64, // override for self-service Free orgs
-    max_orgs:int, // 0: ORGS_DEFAULT
-    quota:i64, // override for operator-created Free orgs
-    free_quota,pro_quota,pro_cache_quota,pro_relay_quota:i64,
-    relay_enabled:bool,
-    billing:Billing_Config,
+    open:bool,    // anyone may make a team, else only who holds the operator's secret (open.odin)
+    max_teams:int, // 0: TEAMS_DEFAULT
+    quota:i64,       // bytes the repositories of one team hold together; 0: QUOTA
+    cache_quota:i64, // bytes the hosted build cache of one team holds; 0: none is hosted
+    disk_reserve:i64, // free bytes of the disk under which no upload or cache output is taken; 0: none
+    reserve:i64,      // bytes a store larger than this keeps for its own sweeps (reserve_of); 0: store.RESERVE
+    relay_rate:i64, // bytes a second the relay of live sessions carries in all (relay_take); 0: no relay
     cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: store.CACHE_TTL
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
@@ -78,68 +77,48 @@ Server_Options :: struct {
 
 Server :: struct {
     fence:sync.RW_Mutex,
-    accounts:Accounts,
-    billing_lock:sync.Mutex,
     membership_lock:sync.Mutex, // membership changes and device bindings
-    matches:Match_Service,
-    http:Play_Http,
-    play:Service_Listener,
     options:Server_Options,
     root:string,
-    objects:Object_Store,
+    blobs:Blob_Backend, // the packs of --r2-chunks, and what an extension seals
+    disk:Disk_Blobs,    // of blobs with no bucket
     s3:S3_Client,
-    release_lock:sync.Mutex, // staging files and release_used
-    sealing:map[Object_Key]bool,
-    staged:map[kai.Key]Stage_Usage,
-    release_used:i64, // -1 until measured
+    disk_said:time.Tick, // when the log last said the disk is at its reserve; under lock
     identity:kai.Identity,
-    operator:[32]u8,        // the secret that lets its holder make an org
+    operator:[32]u8,        // the secret that lets its holder make a team
     folder:Folder,
     backing:authority.Backing,
     listener:net.TCP_Socket,
     port:int,
     members_lock:sync.Mutex, // of the two that follow
-    members:map[kai.Key]struct{}, // the devices that are members of an org, as last read (server_member)
+    members:map[kai.Key]struct{}, // the devices that are members of a team, as last read (server_member)
     members_read:time.Tick,
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
     ddc_peers:map[int]DDC_Peer, // watching slot, under lock
+    relay_due:time.Tick, // when all that was relayed is paid at options.relay_rate
     threads:[]^thread.Thread, // the connection thread of each slot, joined by the accept thread, then by server_stop
-    orgs:map[kai.Org_Id]^Org_Stores,
+    teams:map[kai.Team_Id]^Team_Stores,
     senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
     ended:sync.Cond,        // a slot was freed
     settled:sync.Cond,      // a store ended opening, or a request gave back one that is being removed
     stopping:bool,          // atomic
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
-    open:Open_Ledger,       // the free orgs an open server's addresses made
+    open:Open_Ledger,       // the free teams an open server's addresses made
     echo:Echo,              // the UDP of live sessions (echo.odin)
     allocator:runtime.Allocator,
 }
 
 // Opens the server's state under options.root and starts listening.
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
-    sv^={options=options,allocator=allocator,release_used=-1}
-    cfg:=&sv.options
-    if cfg.free_quota<0 || cfg.pro_quota<0 || cfg.pro_cache_quota<0 ||
-       cfg.pro_relay_quota<0 || cfg.billing.grace_seconds<0 ||
-       cfg.billing.grace_seconds>36500*86400 || cfg.quota<0 || cfg.open_quota<0 {
-        return "invalid plan limits",false
+    sv^={options=options,allocator=allocator}
+    if options.quota<0 || options.cache_quota<0 || options.disk_reserve<0 {
+        return "invalid --quota, --cache-quota or --disk-reserve",false
     }
-    if cfg.free_quota==0 {cfg.free_quota=OPEN_QUOTA}
-    if cfg.pro_quota==0 {cfg.pro_quota=100<<30}
-    if cfg.pro_cache_quota==0 {cfg.pro_cache_quota=20<<30}
-    if cfg.pro_relay_quota==0 {cfg.pro_relay_quota=10<<30}
-    if cfg.billing.grace_seconds==0 {cfg.billing.grace_seconds=7*86400}
-    if options.play_port < -1 || options.play_port>65535 ||
-       options.public_play!="" && !wire.play_service_valid(options.public_play) {
-        return "invalid --play-port or --public-play address",false
-    }
-    if options.release_max_bytes<0 || options.release_max_bytes>kai.RELEASE_BYTES_MAX ||
-       options.release_quota<0 {return "invalid release byte limit",false}
-    if options.release_max_bytes==0 {sv.options.release_max_bytes=2<<30}
-    if options.release_quota==0 {sv.options.release_quota=32<<30}
-    if sv.options.max_orgs<=0 {sv.options.max_orgs=ORGS_DEFAULT}
+    if options.quota==0 {sv.options.quota=QUOTA}
+    if options.relay_rate<0 {return "invalid --relay-rate",false}
+    if sv.options.max_teams<=0 {sv.options.max_teams=TEAMS_DEFAULT}
     if sv.options.stop<=0 {sv.options.stop=STOP_SECONDS*time.Second}
     if sv.options.connections<=0 {sv.options.connections=SERVER_CONNECTIONS}
     if sv.options.guests<=0 {sv.options.guests=GUEST_SEATS}
@@ -151,22 +130,19 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
-    if !objects_open(sv,options.s3) {return fail(sv,"invalid R2 configuration")}
+    if !blobs_open(sv,options.s3) {return fail(sv,"invalid R2 configuration")}
+    if options.r2_chunks && options.s3=={} {return fail(sv,"--r2-chunks needs the bucket --r2-endpoint and --r2-bucket name")}
     if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
-    if !accounts_open(&sv.accounts,sv.root) {
-        return fail(sv,"cannot open accounts.db with schema version 2")
-    }
     sv.backing=folder_backing(&sv.folder)
-    sv.backing.accounts={&sv.accounts,account_resolve}
-    sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
-    sv.sealing=make(map[Object_Key]bool,allocator)
-    sv.staged=make(map[kai.Key]Stage_Usage,allocator)
+    x:=&sv.options.extension
+    if x.open!=nil {
+        if why:=x.open(x.data,sv);why!="" {return fail(sv,why)}
+    }
+    if why:=folder_documents_why(&sv.folder);why!="" {return fail(sv,why)}
+    sv.teams=make(map[kai.Team_Id]^Team_Stores,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
-    if sv.matches.live,me=make([]Match_Live,1024,allocator);me!=nil {
-        return fail(sv,"memory ran out")
-    }
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     if sv.threads,me=make([]^thread.Thread,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
@@ -234,33 +210,30 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         net.close(sv.listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
-    if options.play_port!=0 &&
-       !service_start(&sv.play,sv,{address,max(0,options.play_port)},play_run) {
-        server_stop(sv)
-        return "cannot bind --play-port",false
-    }
-    if options.http_addr!="" && !http_start(sv) {
-        server_stop(sv)
-        return "cannot bind --http-addr or open --web-root",false
+    if x.start!=nil {
+        if why:=x.start(x.data,sv,address);why!="" {
+            server_stop(sv)
+            return why,false
+        }
     }
     if sv.options.sweeps {
         sv.sweeper=thread.create_and_start_with_poly_data(sv,proc(sv:^Server) {
             defer kai.thread_end()
-            if sv.options.sweep_reclaim {
+            for first:=true;;first=false {
                 free_all(context.temp_allocator)
-                sync.rw_mutex_shared_lock(&sv.fence)
-                server_sweep(sv)
-                sync.rw_mutex_shared_unlock(&sv.fence)
-            }
-            for {
+                if !first || sv.options.sweep_reclaim {
+                    sync.rw_mutex_shared_lock(&sv.fence)
+                    swept_log(server_sweep(sv))
+                    sync.rw_mutex_shared_unlock(&sv.fence)
+                    free_all(context.temp_allocator)
+                }
+                if sealed,compacted,_:=server_packs(sv);sealed>0 {
+                    log.infof("bucket: %d packs written, %d of them to replace others",sealed,compacted)
+                }
                 for waited:=time.Duration(0);waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
                     if sync.atomic_load(&sv.stopping) {return}
                     time.sleep(RECEIVE_SLICE)
                 }
-                free_all(context.temp_allocator)
-                sync.rw_mutex_shared_lock(&sv.fence)
-                server_sweep(sv)
-                sync.rw_mutex_shared_unlock(&sv.fence)
             }
         },server_context(sv))
     }
@@ -288,7 +261,6 @@ server_secrets :: proc(sv:^Server) -> (why:string) {
     return "the server's key does not read: give this user access to its file (--key)"
 }
 
-@(private)
 wake_listener :: proc(listener:net.TCP_Socket,port:int) {
     // Connect to the bound address or the loopback of its family to wake accept.
     wake:=net.Endpoint{net.IP4_Loopback,port}
@@ -315,8 +287,7 @@ server_stop :: proc(sv:^Server) {
     }
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
-    http_stop(sv)
-    service_stop(&sv.play)
+    if x:=&sv.options.extension;x.stop!=nil {x.stop(x.data,sv)}
     wake_listener(sv.listener,sv.port)
     thread.join(sv.accept)
     thread.destroy(sv.accept)
@@ -352,11 +323,12 @@ server_stop :: proc(sv:^Server) {
 
 @(private)
 server_free :: proc(sv:^Server) {
-    for _,o in sv.orgs {
+    for _,o in sv.teams {
         for _,k in o.repos {
             if k.open {store.close(&k.s)}
             delete(k.proposals)
             kai.graph_destroy(&k.graph)
+            delete(k.packs)
             free(k,sv.allocator)
         }
         delete(o.repos)
@@ -364,15 +336,12 @@ server_free :: proc(sv:^Server) {
         delete(o.cache_used)
         free(o,sv.allocator)
     }
-    delete(sv.orgs)
+    delete(sv.teams)
     delete(sv.senders)
-    delete(sv.sealing)
-    if sv.objects.close!=nil {sv.objects.close(sv.objects.data)}
-    delete(sv.staged)
-    accounts_close(&sv.accounts)
+    if x:=&sv.options.extension;x.close!=nil {x.close(x.data,sv)}
+    sv.s3={}
     delete(sv.members)
     delete(sv.slots,sv.allocator)
-    delete(sv.matches.live,sv.allocator)
     delete(sv.threads,sv.allocator)
     delete(sv.open.made)
     folder_destroy(&sv.folder)
@@ -386,7 +355,6 @@ server_name :: proc(sv:^Server,address:string,allocator:=context.temp_allocator)
     return kai.server_text(address,sv.identity.key,allocator)
 }
 
-@(private)
 server_context :: proc(sv:^Server) -> runtime.Context {
     c:=runtime.default_context()
     c.allocator=sv.allocator
@@ -407,10 +375,11 @@ server_accept_run :: proc(sv:^Server) {
             // Before a key is proved a connection costs a thread and a
             // handshake: one address holds few of them, and all of them a part.
             unproved,same:=0,0
+            from:=rate_ip(kai.ip_of(remote.address))
             for x in sv.slots {
                 if !x.open || x.proved {continue}
                 unproved+=1
-                if x.address==remote.address {same+=1}
+                if rate_ip(kai.ip_of(x.address))==from {same+=1}
             }
             if unproved<UNPROVED_MAX && same<UNPROVED_PER_ADDRESS {
                 for x,k in sv.slots {
@@ -454,7 +423,6 @@ server_accept_run :: proc(sv:^Server) {
     }
 }
 
-@(private)
 connection_join :: proc(t:^^thread.Thread) {
     if t^==nil {return}
     thread.destroy(t^)
@@ -467,12 +435,12 @@ connection_join :: proc(t:^^thread.Thread) {
 slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.mutex_lock(&sv.lock)
     socket:=sv.slots[slot].socket
-    org,hosted:=sv.slots[slot].watch_org,sv.slots[slot].live.repo
+    team,hosted:=sv.slots[slot].watch_team,sv.slots[slot].live.repo
     ddc_peers_drop(sv,slot)
     sv.slots[slot]={}
     sync.cond_broadcast(&sv.ended)
     sync.mutex_unlock(&sv.lock)
-    live_ended(sv,org,hosted)
+    live_ended(sv,team,hosted)
     if c!=nil {
         kai.conn_free(c)
     } else {
@@ -481,33 +449,32 @@ slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
 }
 
 // What one connection is to the server once its key is proved.
-@(private)
 Caller :: struct {
     sv:^Server,
     slot:int,
     c:^kai.Conn,
     key:kai.Key,
     tokens:[TOKENS_PER_SESSION]Session_Token,
-    standing:Standing,   // what it is in the org and the repository it asked of last
+    standing:Standing,   // what it is in the team and the repository it asked of last
     put_open:bool,       // a Put came since the last Put_End
-    put_org:kai.Org_Id,  // the org of those Puts
-    put_repo:kai.Repo_Id, // and their repository, or the org's cache
+    put_team:kai.Team_Id,  // the team of those Puts
+    put_repo:kai.Repo_Id, // and their repository, or the team's cache
     put_chunks:u32,      // kept since the last Put_End
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
-    release:Release_Upload,
-    supplied:[3]store.Hash,
-    release_access:authority.Release_Access,
+    disk_full:bool,      // the last Full it was refused with is the disk's, not a quota's
+    extension:rawptr,    // what the server's extension keeps of this connection (Extension.leave)
     upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches
-    guest:bool,          // its device is a member of no org and used no token: it holds a guest's seat
+    readers:^Readers,    // once it asked chunks
+    guest:bool,          // its device is a member of no team and used no token: it holds a guest's seat
     raw:[]u8,            // store.CHUNK_MAX bytes, made with out the first time chunks are asked or sent (caller_chunks)
     out:kai.Chunk_Out,
 }
 
 // A token the session uses: its scopes, read again with the session's role.
 @(private)
-Session_Token :: struct {org:kai.Org_Id,secret:[32]u8,scopes:authority.Scopes}
+Session_Token :: struct {team:kai.Team_Id,secret:[32]u8,scopes:authority.Scopes}
 
 @(private)
 server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.Endpoint) {
@@ -518,7 +485,7 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     }
     defer slot_end(sv,slot,c)
     // Once proved, the limits are the key's: one key holds few connections,
-    // and the devices that are members of no org hold few seats together and
+    // and the devices that are members of no team hold few seats together and
     // fewer from one address, so the seats of members are never theirs.
     sync.rw_mutex_shared_lock(&sv.fence)
     member:=server_member(sv,c.peer)
@@ -526,12 +493,13 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     // Check and install under the same lock as revoke's slot scan.
     _,revoked:=authority.resolve(sv.backing.accounts,c.peer)
     same,guests,near:=0,0,0
+    from:=rate_ip(kai.ip_of(sv.slots[slot].address))
     for x in sv.slots {
         if !x.open || x.c==nil {continue}
         if x.c.peer==c.peer {same+=1}
         if x.guest {
             guests+=1
-            if x.address==sv.slots[slot].address {near+=1}
+            if rate_ip(kai.ip_of(x.address))==from {near+=1}
         }
     }
     admitted:=!revoked && same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
@@ -548,6 +516,8 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
         delete(se.raw)
         kai.chunk_out_destroy(&se.out)
     }
+    defer readers_end(&se)
+    defer {if x:=&sv.options.extension;x.leave!=nil {x.leave(x.data,&se)}}
     buffer:[]u8
     defer delete(buffer)
     first:=true
@@ -563,7 +533,10 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
         if first {wait=sv.options.first_request>0?sv.options.first_request:FIRST_REQUEST_SECONDS*time.Second}
         if se.outbox!=nil {wait=0}
         // An upload under way when the server stops goes on to its Put_End (server_stop).
+        readers_wait(se.readers)
         kind,body,ok:=kai.conn_receive(c,buffer,se.put_open?nil:&sv.stopping,wait)
+        // Whoever waits for a long answer asks nothing meanwhile and is not idle.
+        if !ok && !sync.atomic_load(&c.closed) && !sync.atomic_load(&sv.stopping) && readers_busy(se.readers) {continue}
         if !ok || len(body)<4 {return}
         first=false
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
@@ -572,19 +545,19 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     }
 }
 
-// Whether key is a member of an org of this server, asked as a connection
-// proves it: the members of every org are read again at most every
+// Whether key is a member of a team of this server, asked as a connection
+// proves it: the members of every team are read again at most every
 // ROLE_SECONDS, so a crowd of keys the server never saw costs it one reading
-// of its orgs.
+// of its teams.
 @(private)
 server_member :: proc(sv:^Server,key:kai.Key) -> bool {
     sync.mutex_lock(&sv.members_lock)
     defer sync.mutex_unlock(&sv.members_lock)
     if sv.members_read=={} || time.tick_since(sv.members_read)>ROLE_SECONDS*time.Second {
         clear(&sv.members)
-        orgs,_:=authority.orgs_list(sv.backing)
-        for org in orgs {
-            if o,e:=authority.org_read(sv.backing,org);e==.None {
+        teams,_:=authority.teams_list(sv.backing)
+        for team in teams {
+            if o,e:=authority.team_read(sv.backing,team);e==.None {
                 for m in o.members {sv.members[m.key]={}}
             }
         }
@@ -593,8 +566,8 @@ server_member :: proc(sv:^Server,key:kai.Key) -> bool {
     return key in sv.members
 }
 
-// Gives a guest's connection a member's seat: its device is a member of an
-// org, whose next connections are a member's at once, or bears a token of one.
+// Gives a guest's connection a member's seat: its device is a member of a
+// team, whose next connections are a member's at once, or bears a token of one.
 @(private)
 caller_admit :: proc(se:^Caller,member:bool) {
     if member {
@@ -626,13 +599,11 @@ caller_chunks :: proc(se:^Caller) -> bool {
 
 // --- Answers ---
 
-@(private)
 answer :: proc(se:^Caller,id:u32,a:[]u8=nil,b:[]u8=nil) -> bool {
     head:=transmute([4]u8)u32le(id)
     return kai.conn_send(se.c,.Ok,head[:],a,b)
 }
 
-@(private)
 refuse :: proc(se:^Caller,id:u32,refusal:kai.Refusal,why:string) -> bool {
     head:[5]u8
     id_bytes:=transmute([4]u8)u32le(id)
@@ -642,13 +613,11 @@ refuse :: proc(se:^Caller,id:u32,refusal:kai.Refusal,why:string) -> bool {
 }
 
 // Answers what the authority said: ok with body, or its refusal.
-@(private)
 settle :: proc(se:^Caller,id:u32,e:authority.Error,body:[]u8=nil) -> bool {
     if e==.None {return answer(se,id,body)}
     return refuse(se,id,refusal_of(e),authority.error_text(e))
 }
 
-@(private)
 refusal_of :: proc(e:authority.Error) -> kai.Refusal {
     switch e {
     case .None: return .None
@@ -661,7 +630,8 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
     case .Locked: return .Locked
     case .Busy,.Conflict: return .Busy
     case .Corrupt,.Out_Of_Memory,.Io: return .Failed
-    case .Diverged: return .Diverged
+    case .Diverged,.Unmerged: return .Diverged
+    case .Protected: return .Unauthorized
     case .Stale: return .Stale
     case .Gone: return .Gone
     }
@@ -671,7 +641,6 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
 // --- Requests ---
 
 // Whether a request's body was read whole and nothing follows it.
-@(private)
 whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 
 // Serves one request; false ends the connection: a body that does not parse,
@@ -681,42 +650,34 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     sv:=se.sv
     sync.rw_mutex_shared_lock(&sv.fence)
     defer sync.rw_mutex_shared_unlock(&sv.fence)
-    membership:=kind==.Org_Create || kind==.Member_Set || kind==.Member_Remove ||
+    membership:=kind==.Team_Create || kind==.Member_Set || kind==.Member_Remove ||
                 kind==.Invite_Redeem
     if membership {sync.mutex_lock(&sv.membership_lock)}
     defer {if membership {sync.mutex_unlock(&sv.membership_lock)}}
     if sync.atomic_load(&se.c.closed) {return false}
-    if kind>=.Account_Register && kind<=.Friend_Invites_Poll {
-        return request_account(se,kind,id,r)
+    if u8(kind)>=kai.MSG_EXTENSION {
+        x:=&sv.options.extension
+        return x.request!=nil && x.request(x.data,se,kind,id,r)
     }
-    if kind>=.Release_Upload_Begin && kind<=.Release_List {
-        return request_release(se,kind,id,r)
-    }
-    org:=kai.read_value(r,kai.Org_Id)
-    if kind==.Org_Checkout {
-        if !whole(r) {return false}
-        url,e:=billing_checkout_url(sv,se.key,org)
-        if e==.Exists {return refuse(se,id,.Exists,"this organization already has Kai Pro")}
-        if e==.Missing {return refuse(se,id,.Missing,"checkout is unavailable for this organization")}
-        if e!=.None {return settle(se,id,e)}
-        return answer(se,id,transmute([]u8)url)
-    }
-    if kind==.Org_Plan_Get || kind==.Org_Plan_Set {return request_plan(se,kind,id,org,r)}
+    team:=kai.read_value(r,kai.Team_Id)
     #partial switch kind {
-    case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
+    case .Team_Create,.Team_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Ephemeral_Set,.Ephemeral_List,.Ephemeral_Drop,
-         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
-        return request_refs(se,kind,id,org,r)
-    case .Missing,.Put,.Put_End,.Get,.Graph,.Cache_Get,.Cache_Put:
+         .Refs_Read,.Head_Set,.Head_Retire,.Branch_Move,.Branch_Protect,.Lock_Set,.Lock_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
+        return request_refs(se,kind,id,team,r)
+    case .Missing,.Put,.Put_End,.Get,.Packed,.Graph,.Cache_Get,.Cache_Put:
         if !caller_chunks(se) {return false}
-        if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
-        return request_storage(se,kind,id,org,r)
-    case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
-    case .Cache_Holds,.Cache_Sources,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
-    case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,org,r)
-    case .Session_Relay: return request_relay(se,id,org,r)
-    case .Session_Data: return id==0 && relay_packet(se,org,r)
-    case .Presence: return request_presence(se,id,org,r)
+        if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,team,r)}
+        return request_storage(se,kind,id,team,r)
+    case .Team_Usage: return request_usage(se,id,team,r)
+    case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,team,r)
+    case .Cache_Holds,.Cache_Sources,.Team_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,team,r)
+    case .Artifact_Set,.Artifact_List,.Artifact_Drop: return request_artifact(se,kind,id,team,r)
+    case .Sweep_Stats: return request_sweep_stats(se,id,team,r)
+    case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,team,r)
+    case .Session_Relay: return request_relay(se,id,team,r)
+    case .Session_Data: return id==0 && relay_packet(se,team,r)
+    case .Presence: return request_presence(se,id,team,r)
     }
     return false
 }

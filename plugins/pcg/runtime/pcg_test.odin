@@ -1,5 +1,6 @@
 package pcg
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -33,6 +34,7 @@ Pcg_World :: struct {
     instances:core.Table(scene.Prefab_Instance),
     members:core.Table(scene.Prefab_Member),
     data:Pcg_Data,
+    selection:Pcg_Selection,
     ground:Pcg_Ground,
     ground_requests:Pcg_Ground_Requests,
     suppressions:Pcg_Suppressions,
@@ -89,12 +91,13 @@ test_where :: proc(w:^Pcg_World) -> volume.Where {
 test_step :: proc(f:^Pcg_Test,phase:=core.Phase.Frame,time:core.Time={}) {
     w:=&f.w
     f.probes=0
+    pcg_bind(&f.generated,core.ref(&w.selection),context.allocator)
     at:=test_where(w)
     spawner:=scene.Spawner{core.commands(w,test_world_info(w)),f.assets,&f.problems}
     pcg_suppress(&w.suppressions,&w.suppress,&w.promote,&w.suppressed,core.read(&w.graphs),core.read(&w.ids),core.read(&w.worlds),core.ref(&f.generated),core.ref(&w.network),spawner,context.allocator)
     test_world_settle(w)
     pcg_ground(&w.ground,&w.ground_requests,core.ref(&w.data),core.read(&w.graphs),core.ref(&w.streaming),core.ref(&w.queries),core.read(&w.zones),at,test_world_ref(w),{phase=phase},nil,&f.problems)
-    pcg_update(&f.generated,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
+    pcg_update(&f.generated,&w.selection,core.ref(&w.data),core.ref(&w.ground),core.ref(&w.suppressions),core.read(&w.graphs),core.read(&w.zones),core.read(&w.ids),at,time,{phase=phase},nil,context.allocator,&f.problems)
     clear(&w.queries.changed.items)
     // The begin of the next tick: the room of its requests.
     pcg_requests_serve(&w.suppress,&w.promote,&w.ground_requests,PCG_SETTINGS_DEFAULT,&f.problems)
@@ -459,10 +462,9 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     testing.expect(t,slice.equal(back,shown),"what the rollback puts back shows again")
     // Taking the pages away puts everything back.
     for core.count(&f.suppressed)>0 {core.destroy(&f.entities,core.entity_at(&f.suppressed,0));test_world_settle(&f.w)}
-    before_replay:=f.generated.stats
     test_step(&f,.Fixed,{resimulating=true})
-    testing.expect_value(t,f.generated.stats,before_replay)
-    testing.expect_value(t,f.generated.spent,0)
+    corrected,_,_:=pcg_cell(&f.generated,graph,{0,0})
+    testing.expect_value(t,len(corrected),len(placed))
     test_step(&f)
     all,_,_:=pcg_cell(&f.generated,graph,{0,0})
     testing.expect_value(t,len(all),len(placed))
@@ -593,8 +595,15 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     core.add(&f.worlds,graph,core.World_Transform{transform=place})
     core.add(&f.volumes,graph,volume.box({15,10,15}))
     test_world_settle(&f.w)
-    pcg_load(&f.data,core.read(&f.graphs),&assets,context.allocator,&f.problems)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    library:Pcg_Library
+    defer pcg_library_free(&library)
+    pcg_load(&f.data,core.read(&f.graphs),&app,&library,&f.problems)
+    host.app_content_adopt(&app)
+    pcg_load(&f.data,core.read(&f.graphs),&app,&library,&f.problems)
     if !testing.expect(t,len(f.data.entries)==1 && f.data.entries[0].issue.kind==.None,"the source is read from its file") {return}
+    testing.expect_value(t,f.data.entries[0].source.allocator.procedure,runtime.heap_allocator().procedure)
     test_step(&f)
     test_step(&f)
     placed,_,ok:=pcg_cell(&f.generated,graph,{0,0})
@@ -623,7 +632,7 @@ promoting_a_point_suppresses_it_and_spawns_its_prefab_where_it_stood :: proc(t:^
     testing.expect(t,linalg.length(at.position-want.position)<1e-3,"where it stood in the world")
     testing.expect(t,abs(linalg.dot(at.rotation,want.rotation))>0.9999)
     // A point of a layer without a prefab is taken out, and says why it was not promoted.
-    bushes:=of_layer(placed,bush)
+    bushes:=of_layer(after,bush)
     if !testing.expect(t,len(bushes)>0) {return}
     before:=f.problems.count
     pcg_promote(&f.promote,{graph,{0,0},bushes[0].id})
@@ -1051,4 +1060,81 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
         reported:=f.problems.count>before
         testing.expectf(t,reported==tc.expect_problem,"%s: pcg.layers reported=%v expected=%v",tc.name,reported,tc.expect_problem)
     }
+}
+
+// The corrected terrain announces the same region at the same revision,
+// with different samples. The original placement is in the cache throughout.
+@(test)
+a_corrected_dig_moves_the_trees_before_foliage_builds_their_colliders :: proc(t:^testing.T) {
+    f:Pcg_Test
+    if !test_init(t,&f) {return}
+    defer test_destroy(&f)
+    test_world_info(&f.w).ground_query_open=test_open
+    s:Pcg_Source
+    tree,_,_:=forest(&s)
+    if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
+    graph:=test_graph(&f,&s,{8,8})
+    core.add(&f.volumes,graph,volume.box({35,10,35}))
+    test_world_settle(&f.w)
+    test_step(&f,.Fixed)
+    saved,first:Pcg_World
+    if !test_world_init(t,&saved) {return}
+    defer test_world_destroy(&saved)
+    if !test_world_init(t,&first) {return}
+    defer test_world_destroy(&first)
+    if !testing.expect(t,test_world_copy(&saved,&f.w)) {return}
+    content:u64
+    for height,k in ([3]f32{-1,-4,-1}) {
+        if k>0 && !testing.expect(t,test_world_copy(&f.w,&saved)) {return}
+        f.height=height
+        append(&f.queries.changed.items,mm.Aabb{{-35,-10,-35},{35,10,35}})
+        builds:=f.generated.stats.builds
+        test_step(&f,.Fixed,{playing=true,resimulating=k>0})
+        cell:=generated_cell(generated_graph(&f.generated,graph),{0,0})
+        if !testing.expect(t,cell!=nil) {return}
+        plants:=of_layer(cell.placed[:],tree)
+        if !testing.expect(t,len(plants)>0) {return}
+        for p in plants {testing.expect(t,p.collides && abs(p.position.y-height)<1e-4)}
+        if k==0 {
+            testing.expect(t,test_world_copy(&first,&f.w))
+            content=cell.content
+        } else if k==1 {testing.expect(t,cell.content!=content)} else {
+            testing.expect_value(t,cell.content,content)
+            testing.expect_value(t,f.generated.stats.builds,builds)
+        }
+    }
+}
+
+@(test)
+a_failed_rebind_preserves_every_cell_and_its_owner :: proc(t:^testing.T) {
+    g:Pcg_Generated
+    defer pcg_generated_free(&g)
+    append(&g.graphs,Generated_Graph{entity=7})
+    g.graphs[0].cells=make([dynamic]Generated_Cell,mem.nil_allocator())
+    s:=Pcg_Selection{epoch=1}
+    defer pcg_selection_free(&s)
+    append(&s.graphs,Graph_Selection{state={entity=8},count=2})
+    append(&s.cells,Cell_Selection{},Cell_Selection{})
+    pcg_bind(&g,core.ref(&s),mem.nil_allocator())
+    testing.expect(t,len(g.graphs)==1 && g.graphs[0].entity==7 && g.epoch==0)
+    for k in 0..<16 {
+        b:=Build{}
+        testing.expect(t,build_key(u64(k),&b)&1==1,"zero is reserved for cells without a shared result")
+    }
+}
+
+@(test)
+a_failed_cell_cache_insert_does_not_take_a_hold :: proc(t:^testing.T) {
+    g:Pcg_Generated
+    defer pcg_generated_free(&g)
+    append(&g.graphs,Generated_Graph{entity=7})
+    append(&g.graphs[0].cells,Generated_Cell{})
+    s:=Pcg_Selection{epoch=1}
+    defer pcg_selection_free(&s)
+    result:=new(Result)
+    result^={holders=1,allocator=context.allocator}
+    append(&s.graphs,Graph_Selection{state={entity=8},count=1})
+    append(&s.cells,Cell_Selection{content=1,result=result})
+    pcg_bind(&g,core.ref(&s),mem.nil_allocator())
+    testing.expect(t,g.epoch==0 && result.holders==1 && len(g.cache)==0)
 }

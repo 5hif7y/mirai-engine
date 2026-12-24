@@ -354,11 +354,9 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         // surface. Keep the previous cut until the edited pieces can swap together.
         waiting:=false
         if entry.source.kind==.Volume && owner!=nil && len(source.staged)>0 {
-            for i in owner.visit {
-                piece:=&source.chunks[i]
-                if !piece.visible || !piece.resident || !piece.shown || piece.edits==data_edits(entry,int(i)) {continue}
-                if !staged_fresh(entry,piece,int(i)) {waiting=true;break}
-            }
+            waiting=volume_waits(resident,data,owner)
+            // An edit over a side writes both Volumes.
+            for side in owner.sides {if side.owner>=0 && side.owner<len(resident.owners) {waiting||=volume_waits(resident,data,&resident.owners[side.owner])}}
         }
         for index in source.staged {
             i:=int(index)
@@ -387,6 +385,20 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
         }
         base.truncate(&source.staged,kept)
     }
+}
+
+// Whether a piece of a Volume that shows and was edited is still to be built.
+@(private)
+volume_waits :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner) -> bool {
+    entry:=data_find(data,owner.source)
+    source:=resident_source_find(resident,owner.source,owner.entity)
+    if entry==nil || source==nil || len(source.chunks)!=len(entry.dirty) {return false}
+    for i in owner.visit {
+        piece:=&source.chunks[i]
+        if !piece.visible || !piece.resident || !piece.shown || piece.edits==data_edits(entry,int(i)) {continue}
+        if !staged_fresh(entry,piece,int(i)) {return true}
+    }
+    return false
 }
 
 // A stroke may change both banks of a shared edge. Keep the old surface
@@ -654,6 +666,20 @@ pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:
     return
 }
 
+// Whether a job reads a page of source id.
+@(private)
+pages_coming :: proc "contextless" (data:^Terrain_Data,id:base.Asset_Id) -> bool {
+    for slot in data.work {if slot.kind==.Page && slot.id==id {return true}}
+    return false
+}
+
+// The pages a build reads across a side may go with it, unless what is resident there holds them.
+@(private)
+side_leave :: proc(resident:^Terrain_Resident,side:Owner_Side) {
+    if side.owner<0 {return}
+    if beside:=resident_source_find(resident,side.source,resident.owners[side.owner].entity);beside!=nil {beside.leave=true}
+}
+
 // Remaining samples, counting the exact size of in-flight pages, even
 // when a source changed since the page job started.
 @(private)
@@ -817,13 +843,16 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
         case:
             urgent:=chunk.urgent
             border:^Piece_Border
+            edges:[SIDES]Edge_Read
+            owner:=resident_owner_find(resident,source.owner,source.id)
+            if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {edges=owner_edges(resident,data,owner)}
             chunk.waits=0
             room:=urgent || work_room(data)
             if s.kind==.Volume {
                 // Where its directory holds no surface a piece is empty: nothing is read or built.
                 low,high:=node_pages_region(s,q,i)
                 if i<chunks {low,high,_=chunk_pages_region(s,i)}
-                if !volume_region_surface(s,low,high) && chunk.wanted.join==0 {
+                if chunk.wanted.join==0 && volume_region_sign(s,low,high,source.join.ground=={})!=0 {
                     if chunk.mesh!={} && chunk.visible && chunk.edits!=data_edits(entry,i) {
                         chunk.next={revision=data_version(entry,i),built=chunk.wanted,ready=true}
                         if !chunk.listed {chunk.listed=true;append(&source.staged,u32(i))}
@@ -842,7 +871,16 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                     }
                     source.node_paging=i+1
                 }
-                if ready,settled:=pages_ready(data,resident,entry,low,high,urgent,phase,problems,terrains);!ready {
+                ready,settled:=pages_ready(data,resident,entry,low,high,urgent,phase,problems,terrains)
+                // And what it reads of the Volumes beside it, while there is room for them: without them its own stand in.
+                if ready {for &edge,k in edges {
+                    from,to:=edge_region(s,&edge,k,low,high) or_continue
+                    beside:=data_find(data,edge.id)
+                    ready,settled=pages_ready(data,resident,beside,from,to,urgent,phase,problems,terrains)
+                    ready||=settled && !pages_coming(data,beside.id)
+                    if !ready {break}
+                }}
+                if !ready {
                     if settled {chunk.waits=pages_stamp(data,entry)}
                     keep=true
                     waiting.pages+=1
@@ -875,8 +913,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 waiting.slots+=1
                 break build
             }
-            edges:[4]Edge_Read
-            if owner:=resident_owner_find(resident,source.owner,source.id);owner!=nil && s.kind==.Heightfield {edges=owner_edges(resident,data,owner)}
+            if s.kind==.Volume {for edge,k in edges {if edge.s!=nil {side_leave(resident,owner.sides[k])}}}
             if !work_build(data,slot,entry,source.owner,i,chunk.wanted,urgent,phase,host.assets_limits(resident.assets),border,&source.join,edges) {
                 name:[base.ASSET_ID_TEXT]u8
                 core.report(problems,source.owner,"terrain.memory","out of memory for the border of a piece of terrain source %s; it is built in a later frame: free memory, or make the source smaller",host.assets_name(resident.assets,entry.id,&name))
@@ -1384,7 +1421,7 @@ terrain_update :: proc(
             for &source in resident.sources {clear(&source.pending)}
         } else {data_pending_spread(data,resident)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        owners_sides(resident,data,worlds,ids)
+        owners_sides(resident,data,terrains,worlds,ids)
         if !time.playing {
             resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed,focus)
             resident_cut(resident,data)

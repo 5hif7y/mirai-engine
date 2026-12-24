@@ -118,9 +118,11 @@ float solid_exit(Material m, Glass g, uint instance, inout float3 direction, out
     return path;
 }
 
+// The view that leaves a solid through its inside face: `way` through the
+// solid along the reflection, and the light `around` that comes back by it.
 // Resolve the two sides of the critical angle over a pixel. Fresnel is
 // continuous at the critical angle but its slope there is unbounded.
-float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, uint instance) {
+float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, Solid_Way way, float3 around) {
     float covered = saturate(g.alpha);
     float3 face = (1.0 - covered) * scene.Load(int3(p, 0)).rgb + covered * g.emission;
     if (!(covered > 0.0)) return face;
@@ -140,15 +142,7 @@ float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, uint ins
         face += covered * scene_refracted(g.position, normalize(outside), depth, g.roughness, uv)
             * surface_through(m, g.base_color, float3(reflection));
     }
-    float3 transmission = material_absorption(m, params.max_distance);
-    float3 around = float3(0.0);
-    if (any(transmission != 0.0)) {
-        Shading s = glass_shading(m, g);
-        around = indirect_lobes(g.position, g.normal, g.view, s, INDIRECT_SPECULAR, g.occlusion).radiance;
-    }
-    float3 back = reflect(-g.view, g.normal);
-    float3 inside = around * transmission
-        + solid_scatter(m, instance, g.position, back, params.max_distance, params.medium_top);
+    float3 inside = around * way.through + way.sent;
     return face + covered * inside * reflection;
 }
 
@@ -179,14 +173,7 @@ float3 glass_sun(Shading s) {
     return light;
 }
 
-float3 glass_lit(int2 p, Glass g, Shading s, uint instance, bool sheet, float covered) {
-    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
-    Points_Seen seen = (Points_Seen)0;
-    if (params.points != 0u) seen = glass_points_at(p, g, instance);
-    float3 around;
-    [branch]
-    if (seen.probes && glass_probes_shared(s)) around = glass_indirect_given(g, s, seen.diffuse, seen.specular, sheet);
-    else around = glass_indirect(g, s, 0.0, covered, sheet);
+float3 glass_lit(Glass g, Shading s, Points_Seen seen, float3 around, float covered) {
     return (glass_sun(s) + g.emission + seen.light * glass_point_reflectance(s) + around) * covered;
 }
 
@@ -198,15 +185,32 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     Material m = material_row(meta.x, material_values_of(instance));
     Glass g = glass_of(p, uv, depth, surface, meta);
     float covered = saturate(g.alpha);
-    if (!MIRAI_GLASS_BLEND && (bits & GBUFFER_GLASS_EXIT) != 0u) {
-        glass_coverage(p, covered);
-        return glass_leave(p, uv, depth, g, m, instance);
-    }
-    bool sheet = (bits & GBUFFER_GLASS_SHEET) != 0u;
+    bool leaving = !MIRAI_GLASS_BLEND && (bits & GBUFFER_GLASS_EXIT) != 0u;
+    bool sheet = !leaving && (bits & GBUFFER_GLASS_SHEET) != 0u;
     Shading s = glass_shading(m, g);
-    float3 own = g.emission * covered;
     bool matched = m.transmission == 1.0 && g.f90 == 0.0 && all(g.f0 == 0.0) && g.layers.bits == 0u;
-    if (covered > 0.0 && !matched) own = glass_lit(p, g, s, instance, sheet, covered);
+    bool lit = !leaving && covered > 0.0 && !matched && (s.layers & MATERIAL_LAYER_UNLIT) == 0u;
+    Points_Seen seen = (Points_Seen)0;
+    if (lit && params.points != 0u) seen = glass_points_at(p, g, instance);
+    bool shared = seen.probes && glass_probes_shared(s);
+    Solid_Way way = (Solid_Way)0;
+    if (leaving && covered > 0.0) way = solid_way(m, instance, g.position, reflect(-g.view, g.normal), params.max_distance, params.medium_top);
+    // What the probes give a face the view enters and one it leaves, through
+    // one call: a second would be a second copy of the read of the volume.
+    uint wants = 0u;
+    if (leaving) wants = any(way.through != 0.0) ? INDIRECT_SPECULAR : 0u;
+    else if (lit && !shared) wants = glass_wants(s, true);
+    Indirect light = indirect_make(float3(0.0), float3(0.0), g.occlusion);
+    light.coat_radiance = float3(0.0);
+    [branch]
+    if (wants != 0u) light = indirect_lobes(g.position, g.normal, g.view, s, wants, g.occlusion, sheet);
+    if (leaving) {
+        glass_coverage(p, covered);
+        return glass_leave(p, uv, depth, g, m, way, light.radiance);
+    }
+    if (lit && shared) light = glass_indirect_given(g, s, seen.diffuse, seen.specular, sheet);
+    float3 own = g.emission * covered;
+    if (lit) own = glass_lit(g, s, seen, indirect_compose(s, light), covered);
     Air_Between air = air_between(uv, length(g.position - frame.camera_position.xyz));
     // Lit blends outside a medium need no scene copy.
     if (MIRAI_GLASS_BLEND || (!(m.transmission > 0.0) && params.medium == 0u)) {
@@ -230,27 +234,24 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
         return own * air.kept + behind + scene_through(uv, depth, roughness, sharp, opaque_depth(uv)) * through
             + saturate(1.0 - passed) * air.sent;
     }
-    float3 direction;
     float3 radiance;
-    float path;
     float3 absorbed;
+    float3 scattered;
     if (sheet) {
         Sheet_Seen seen = sheet_through(m, g, uv, instance, sharp, effect);
         absorbed = seen.absorbed;
+        scattered = seen.scattered;
         radiance = seen.radiance;
-        path = seen.travelled;
-        direction = seen.direction;
     } else {
         float3 exit;
-        direction = refract(-g.view, g.normal, 1.0 / m.ior);
+        float3 direction = refract(-g.view, g.normal, 1.0 / m.ior);
         float3 outside = direction;
-        path = solid_exit(m, g, instance, outside, exit);
+        float path = solid_exit(m, g, instance, outside, exit);
         absorbed = material_absorption(m, path);
+        // Through a top that faces up the view entered at the height of the top.
+        scattered = solid_scatter(m, instance, solid_scatters(m) ? solid_around() : float3(0.0), g.position, direction, path, g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
         radiance = scene_refracted(exit, outside, depth, g.roughness, uv) * absorbed;
     }
-    // Through a top that faces up the view entered at the height of the top.
-    float3 scattered = solid_scatter(m, instance, g.position, direction, path,
-                                     g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
     float3 passed = (1.0 - covered) + absorbed * through;
     glass_coverage(p, 1.0 - luminance(saturate(passed)), sheet && covered >= 0.5);
     return (own + scattered * through) * air.kept + behind + radiance * through + saturate(1.0 - passed) * air.sent;

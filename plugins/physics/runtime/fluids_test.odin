@@ -113,11 +113,16 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
     Case :: struct {fluid:Fluid,region:Maybe(volume.Volume),made:bool}
     cases:=[?]Case{
         {Fluid{density=1000},nil,false},
-        {Fluid{density=1000},volume.sphere(3),false},
+        {Fluid{density=1000},volume.sphere(0),false},
+        {Fluid{density=1000},volume.cylinder(3,0),false},
+        {Fluid{},volume.capsule(0,3),false},
         {Fluid{density=1000},volume.world(),false},
         {Fluid{},volume.plane(),false},
         {Fluid{density=1000},volume.box({2,0,2}),false},
         {Fluid{density=1000},volume.box({2,1,2}),true},
+        {Fluid{density=1000},volume.sphere(3),true},
+        {Fluid{},volume.capsule(2,3),true},
+        {Fluid{density=1000},volume.cylinder(3,1),true},
     }
     made:=0
     refused:[len(cases)]core.Entity
@@ -420,4 +425,65 @@ a_vessel_on_a_cart_weighs_on_the_cart :: proc(t:^testing.T) {
     core.remove(&f.fluids,glass)
     physics_test_step(&f,0)
     testing.expectf(t,abs(sim.body_mass(&f.state.world,l.body)-dry)<1e-4,"without the vessel the cart weighs %v, dry %v",sim.body_mass(&f.state.world,l.body),dry)
+}
+
+// A round Volume holds its fluid or its air by its own shape, however its entity turns and scales it: what a
+// point asks, whose column a dry one opens in the sea around it, and where its fill leaves its floor.
+@(test)
+a_round_volume_holds_its_fluid_or_its_air_by_its_shape :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    put :: proc(f:^Physics_Test,fluid:Fluid,v:volume.Volume,pose:core.Transform) -> core.Entity {
+        e:=core.create(&f.entities)
+        core.add(&f.fluids,e,fluid)
+        core.add(&f.volumes,e,v)
+        core.add(&f.transforms,e,pose)
+        return e
+    }
+    lying:=mm.quat_axis_angle({0,0,1},mm.PI/2) // its up along -x
+    sea:=put(f,Fluid{density=1025},volume.plane(),{{},1,{1,1,1}})
+    hull:=put(f,Fluid{priority=1},volume.capsule(2,6),{{0,-20,0},lying,{1,1,1}})
+    dome:=put(f,Fluid{priority=1},volume.sphere(5),{{40,-20,0},1,{1,1,1}})
+    silo:=put(f,Fluid{priority=1},volume.cylinder(2,3),{{80,-20,0},1,{2,1,2}})
+    tank:=put(f,Fluid{density=900},volume.cylinder(3,2),{{120,10,0},1,{1,1,1}})
+    _,_=sea,hull
+    physics_test_step(f,0)
+    if !testing.expect(t,f.problems.count==0 && f.state.world.fluid_count==5) {return}
+    Case :: struct {name:string,at:[3]f32,density,height:f32}
+    check :: proc(t:^testing.T,f:^Physics_Test,cases:[]Case) {
+        for c in cases {
+            sample,_,ok:=fluid_at({&f.state},c.at)
+            testing.expectf(t,ok && sample.density==c.density && abs(sample.height-c.height)<2e-3,"%s: %v at %v, not %v at %v",c.name,sample.density,sample.height,c.density,c.height)
+        }
+    }
+    check(t,f,{
+        {"on the axis of the hull",{3,-20,0},0,-22},
+        {"beside its axis its floor is higher",{3,-20,1.5},0,-20-1.3228757},
+        {"in its round end",{7,-20,0},0,-20-1.7320508},
+        {"in the corner of its box, past its round end",{7.9,-20,1.5},1025,0},
+        {"over it, the sea to its surface",{3,-17.9,0},1025,0},
+        {"under it, up to its floor",{3,-22.1,0},1025,-22},
+        {"in the dome",{43,-16.5,0},0,-24},
+        {"in the corner of the box of the dome",{44,-16,0},1025,0},
+        {"in the silo, twice as wide",{83.9,-18,0},0,-23},
+        {"in the corner of the box of the silo",{83,-18,3},1025,0},
+        {"in the tank",{122,9,1},900,12},
+        {"in the corner of its box",{122.5,9,2.5},0,0},
+    })
+    // Its fill raises the floor of its air level, whatever its shape; whole, the sea is back.
+    for e in ([2]core.Entity{dome,silo}) {core.edit(&f.fluids,e).fill=0.5}
+    physics_test_step(f,0)
+    check(t,f,{
+        {"under the floor of the half flooded dome",{43,-20.5,0},1025,-20},
+        {"over it",{43,-19.5,0},0,-20},
+        {"half of the silo",{80,-20.5,0},1025,-20},
+    })
+    core.edit(&f.fluids,dome).fill=1
+    physics_test_step(f,0)
+    check(t,f,{{"the dome is sea again",{43,-16.5,0},1025,0}})
+    found:[8]Fluid_Info
+    n:=fluids_in({&f.state},{{110,0,-10},{130,20,10}},found[:])
+    testing.expect(t,n==2 && found[1].entity==tank && found[1].top==12)
 }

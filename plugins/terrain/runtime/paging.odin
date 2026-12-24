@@ -13,8 +13,9 @@ import "mirai:std/geom"
 // The grids of a source, which paging, the network, residency and saves go through alike.
 Grid_Kind :: enum u8 {Field,Weights,Holes,Paint}
 
-// The samples a build of a Volume chunk reads past its own along each axis:
-// its gradients, and the cells its collider looks at across its faces.
+// The samples a build of a Volume chunk reads past its own along each axis,
+// also of the Volume beside its source: its gradients, and the cells its
+// collider looks at across its faces.
 @(private) VOLUME_HALO :: 2
 
 // The samples a build of a chunk reads: its own and the halo of a Volume,
@@ -48,30 +49,31 @@ node_volume_level :: proc "contextless" (q:^Quad,index:int) -> u8 {return u8(cla
 @(private)
 node_volume_halo :: proc "contextless" (q:^Quad,index:int) -> int {return max(VOLUME_HALO,1<<uint(node_volume_level(q,index)))}
 
-// Whether the Volume holds a surface in an inclusive region of samples, as
-// far as its directory tells without reading a block: a block with values of
-// its own, or blocks on both sides of it.
+// What the Volume holds in an inclusive region of samples, as far as its
+// directory tells without reading a block: 1 all air, -1 all solid, or 0 a
+// surface: a block with values of its own, or blocks on both sides of it.
+// closed: the end of the source is air, whatever it holds, as a build closes it.
 @(private)
-volume_region_surface :: proc "contextless" (s:^Source,low,high:[3]int) -> bool {
+volume_region_sign :: proc "contextless" (s:^Source,low,high:[3]int,closed:=false) -> (sign:int) {
     g:=&s.field
+    if closed {for axis in 0..<3 {if low[axis]<=0 || high[axis]>=g.size[axis]-1 {sign=1}}}
     from,to:=grid_pages(g,low,high)
-    sign:=0
     for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
         slot,value:=grid_find(g,{px,py,pz})
         step:=1
         if slot>=0 {
-            if g.pages[slot].values!=nil || g.paged && g.blocks[slot].size>0 {return true}
+            if g.pages[slot].values!=nil || g.paged && g.blocks[slot].size>0 {return 0}
             value=g.pages[slot].fill
         } else {
             span,_:=grid_uniform_span(g,{px,py,pz})
             step=max(span,1)
         }
         side:=value<0?-1:1
-        if sign!=0 && side!=sign {return true}
+        if sign!=0 && side!=sign {return 0}
         sign=side
         px+=step
     }}}
-    return false
+    return
 }
 
 // Whether a source reads pages from its file.

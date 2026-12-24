@@ -16,6 +16,8 @@
 #define GLASS_LIGHT
 #define GLASS_POINTS
 #define MIRAI_POINT_LISTS
+#define MIRAI_LIGHTS_EACH
+#define MIRAI_NO_SUN_LIGHT
 #include "glass_pass.slang"
 #include "light_lists.slang"
 // From GLASS_DISPATCH_THROUGH, four words per dispatch, zeroed by the view.

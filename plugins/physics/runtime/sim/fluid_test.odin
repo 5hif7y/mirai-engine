@@ -723,3 +723,104 @@ a_fluid_without_viscosity_drags_as_before :: proc(t:^testing.T) {
     speed:=-body_linear_velocity(&w,ball).y
     testing.expectf(t,abs(speed-terminal)<=0.02*terminal,"sinks at %v m/s, terminal %v",speed,terminal)
 }
+
+// A body in a round hull under the sea feels none of it, one across its wall the half outside of it, and one
+// beside it, in its box, all of it; the same in a round tank the other way about.
+@(test)
+a_round_hull_keeps_its_bodies_dry_and_a_round_tank_floats_them :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    ocean(&w)
+    hull:=Fluid_Desc{shape=.Round,position={0,-20,0},axis={1,0,0},radius=3,half=8,caps=true,depth=6,priority=1}
+    lean:=Fluid_Desc{shape=.Round,position={40,-20,0},axis=normalize(Vec3{1,1,0}),radius=4,half=3,depth=100,priority=1}
+    tank:=Fluid_Desc{shape=.Round,position={0,20,0},axis=UP,radius=3,half=4,depth=8,density=1000}
+    for desc in ([]Fluid_Desc{hull,lean,tank}) {testing.expect(t,fluid_create(&w,desc)!={})}
+    R :: f32(0.4)
+    whole:=4.0/3*f32(PI)*R*R*R
+    slant:=f32(3*0.70710678)
+    Case :: struct {name:string,at:Vec3,wet,slack:f32}
+    for c in ([]Case{
+        {"in the middle of the hull",{0,-20,0},0,0},
+        {"inside its wall",{0,-20,2.5},0,0},
+        {"across its wall",{0,-20,3},0.5,0.05},
+        {"across its floor",{4,-23,0},0.5,0.05},
+        {"beside it",{0,-20,3.5},1,1e-4},
+        {"across its round end",{8+slant,-20,slant},0.5,0.05},
+        {"in the corner of its box",{10.8,-20,2.8},1,1e-4},
+        {"in the leaning one",{41,-19,0},0,0},
+        {"across the end of the leaning one",{40+slant,-20+slant,0},0.5,0.05},
+        {"past its end",{40+1.5*slant,-20+1.5*slant,0},1,1e-4},
+        {"in the tank",{1,20,1},1,1e-4},
+        {"at its surface",{1,24,1},0.5,1e-3},
+        {"across its wall in the air",{3,20,0},0.5,0.05},
+        {"in the corner of the box of the tank",{2.7,20,2.7},0,0},
+    }) {
+        ball:=solid(&w,Sphere{R},c.at,500)
+        load,center:=submerged(&w,ball)
+        testing.expectf(t,abs(load.volume/whole-c.wet)<=c.slack+1e-5,"%s: %v of it wet, not %v",c.name,load.volume/whole,c.wet)
+        if c.wet==0.5 && c.at.y<0 {
+            // What is wet of it is on the side away from the air.
+            from:=c.at.x>20?lean:hull
+            solid:=math.Revolution{center=from.position,axis=from.axis,radius=from.radius,half=from.half,caps=from.caps}
+            testing.expectf(t,math.revolution_depth(solid,center)<math.revolution_depth(solid,c.at)-0.1,"%s: its wet part is at %v",c.name,center)
+        }
+        body_destroy(&w,ball)
+    }
+    // Two tanks whose boxes meet and they do not are no overlap; moved together they are.
+    a:=fluid_create(&w,{shape=.Round,position={100,0,0},axis=UP,radius=3,half=1,depth=2,density=1000,priority=5})
+    b:=fluid_create(&w,{shape=.Round,position={104.8,0,4.8},axis=UP,radius=3,half=1,depth=2,density=1000,priority=5})
+    testing.expect(t,math.aabb_overlaps(fluid_bounds(&w,a),fluid_bounds(&w,b)) && !fluids_meet(&w,a,b))
+    moved,_:=fluid_desc(&w,b)
+    moved.position={103,0,3}
+    testing.expect(t,fluid_set(&w,b,moved) && fluids_meet(&w,a,b))
+    // What has no size, no axis or waves is refused.
+    nan:=cmath.nan_f32()
+    for change in 0..<7 {
+        bad:=tank
+        switch change {
+        case 0: bad.radius=0
+        case 1: bad.half=0
+        case 2: bad.axis={}
+        case 3: bad.depth=0
+        case 4: bad.radius=nan
+        case 5: bad.axis={nan,1,0}
+        case 6: bad.waves.ripple_cell=0.5
+        }
+        testing.expectf(t,fluid_create(&w,bad)=={},"change %d is refused",change)
+    }
+    lines:[256]Debug_Line
+    out:=Debug_Draw{lines=lines[:]}
+    fluids_only:World
+    testing.expect(t,test_world(&fluids_only))
+    defer world_destroy(&fluids_only)
+    fluid_create(&fluids_only,hull)
+    world_debug_draw(&fluids_only,&out,{.Fluids})
+    testing.expect(t,out.line_count>20 && out.lines_dropped==0)
+    for line in lines[:out.line_count] {testing.expect(t,line.kind==.Dry && abs(math.revolution_depth({center=hull.position,axis=hull.axis,radius=3,half=8,caps=true},line.a))<1e-3)}
+}
+
+// A swimmer is in the water of a round tank between its walls and its surface, and dry in a bubble of the sea.
+@(test)
+a_swimmer_is_in_a_round_tank_and_dry_in_a_round_bubble :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_character_world(&w))
+    defer world_destroy(&w)
+    ocean(&w,-50)
+    fluid_create(&w,{shape=.Round,position={0,0,0},axis=UP,radius=3,half=4,depth=8,density=1000})
+    fluid_create(&w,{shape=.Round,position={0,-70,0},axis=UP,radius=4,caps=true,depth=8,priority=1})
+    for c in ([]struct{name:string,feet:Vec3,submersion:f32}{
+        {"in the tank",{1,-1,1},1},
+        {"in the corner of its box",{2.8,-1,2.8},0},
+        {"out of its surface",{0,5,0},0},
+        {"in the bubble",{0,-71,0},0},
+        {"under the sea beside it",{3.8,-71,3.8},1},
+    }) {
+        ch:=character_create(&w,CHARACTER_DESC_DEFAULT,c.feet)
+        body,_:=character_get(&w,ch)
+        owner,_:=body_get(&w,body.body)
+        character_fluid_keep(&w,body,owner)
+        testing.expectf(t,abs(body.state.submersion-c.submersion)<1e-3,"%s: %v of it under, not %v",c.name,body.state.submersion,c.submersion)
+        character_destroy(&w,ch)
+    }
+}

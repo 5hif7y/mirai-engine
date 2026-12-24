@@ -126,15 +126,19 @@ for c in crossings.items {
 `Fog_Volume` is a medium in a [volume](../../mirai-gameplay/references/libraries.md#volume):
 `density` in 1/m, `color`, `glow` in nits, `anisotropy`, height `falloff` and `variable` wisps whose
 mean is `density`. An unbounded one is reported and fills nothing: the haze of the world is the
-`Sky`'s. A view takes 16 media, plugin ones included; the lowest priorities drop first. A
-zero-density `Replace` clears what is below it.
+`Sky`'s. `fog_gather` keeps every volume of the frame in the order it applies; each view takes up to
+64 its frustum meets (`fog_take`): plugin media first, then by priority and distance. With nested
+views it culls none. A zero-density `Replace` clears what is below it. `sun_scale` and
+`ambient_scale` scale the sun and the light around for every medium in the volume, never lamps or
+`glow`.
 
 ### Media from other plugins
 
-Add boxes with `medium_add` before `fog_render`; [water](../../mirai-world/references/water.md)
-does. `dry` carves the media marked `carved` with lower priority. `sun_only` takes only sun shafts.
-With `glass`, the glass of the surface takes what the medium stops of the view, by `shade` (1/m per
-color). What sun and sky reach a cell comes from the bodies the frame publishes
+Add them with `medium_add` before `fog_render`; [water](../../mirai-world/references/water.md) does.
+`shape` is what one fills of its box (`Media_Shape`). `dry` carves the media marked `carved` with
+lower priority. `sun_only` takes only sun shafts. With `glass`, the glass of the surface takes what
+the medium stops of the view, by `shade` (1/m per color). What sun and sky reach a cell comes from
+the bodies the frame publishes
 ([`frame_media`](../../mirai-rendering/references/views.md#extension-hooks-and-constants)), the same
 for surfaces, glass, particles and fog.
 

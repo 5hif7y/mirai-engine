@@ -84,17 +84,22 @@ Glass fragment_glass(Fragment f, float3 position) {
 }
 #endif
 
+// The lobes of indirect_lobes a blended surface has light for, and with
+// `shown` its specular ones.
+uint glass_wants(Shading s, bool shown) {
+    bool diffuse = max(s.diffuse.r, max(s.diffuse.g, s.diffuse.b)) > 0.0 || s.fuzz > 0.0;
+    return (diffuse ? INDIRECT_DIFFUSE : 0u) | (shown ? INDIRECT_SPECULAR : 0u) | (s.coat > 0.0 && shown ? INDIRECT_COAT : 0u);
+}
+
 // The light of the probe volume the surface `s` sends to the viewer where it
 // covers, before its cover. A surface that shows less than `faint` of what is
 // around does not read the probes for its specular lobes; their share comes
 // in between that and twice as much, so no edge shows where the reflectance
 // of a pane crosses it.
-float3 glass_indirect(Glass g, Shading s, float faint, float covered, bool exterior) {
+float3 glass_indirect(Glass g, Shading s, float faint, float covered) {
     float3 specular = specular_albedo(s) * covered;
     float shown = faint > 0.0 ? smoothstep(faint, 2.0 * faint, max(specular.r, max(specular.g, specular.b))) : 1.0;
-    bool diffuse = max(s.diffuse.r, max(s.diffuse.g, s.diffuse.b)) > 0.0 || s.fuzz > 0.0;
-    uint wants = (diffuse ? INDIRECT_DIFFUSE : 0u) | (shown > 0.0 ? INDIRECT_SPECULAR : 0u) | (s.coat > 0.0 && shown > 0.0 ? INDIRECT_COAT : 0u);
-    Indirect light = indirect_lobes(g.position, g.normal, g.view, s, wants, g.occlusion, exterior);
+    Indirect light = indirect_lobes(g.position, g.normal, g.view, s, glass_wants(s, shown > 0.0), g.occlusion, false);
     light.radiance *= shown;
     light.coat_radiance *= shown;
     return indirect_compose(s, light);
@@ -118,7 +123,7 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
     if (!(covered > 0.0)) return float3(0.0);
     if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
     float3 color = glass_direct(s, light_budget, LIGHTS_SUN | LIGHTS_LOCAL | LIGHTS_EXTENSION, false);
-    color += glass_indirect(g, s, faint, covered, false);
+    color += glass_indirect(g, s, faint, covered);
     return (color + g.emission) * covered;
 }
 
@@ -133,15 +138,63 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget) {
 // flat top it entered through or found over the camera; below SOLID_TOP_UNKNOWN,
 // the top of the box of the solid.
 #define SOLID_TOP_UNKNOWN -1e29
-float3 solid_scatter(Material m, uint instance, float3 origin, float3 direction, float path, float top) {
-    float3 scatter = materials[m.row].volume.scatter;
-    if (!any(scatter > 0.0) || !(path > 0.0 && m.attenuation_distance > 0.0)) return float3(0.0);
-    if (!(top > SOLID_TOP_UNKNOWN)) top = instances[instance].bounds_max.y;
-    float under = max(top - origin.y, 0.0);
-    float3 loss = -log(clamp(m.attenuation_color, 1e-4, 1.0)) / m.attenuation_distance;
-    float3 depth = loss * path;
-    float3 optical = depth * (1.0 - clamp(direction.y, -1.0, 1.0));
-    return scatter * (0.5 * sky_irradiance(float3(0.0, 1.0, 0.0))) * exp(-loss * under) * depth * mean_transmittance(optical);
+float solid_top(uint instance, float top) { return top > SOLID_TOP_UNKNOWN ? top : instances[instance].bounds_max.y; }
+// What a solid scatters of the light around: half of what the sky gives a
+// surface facing up, once for all the stretches of a ray.
+float3 solid_around() { return 0.5 * sky_irradiance(float3(0.0, 1.0, 0.0)); }
+bool solid_scatters(Material m) { return any(materials[m.row].volume.scatter > 0.0) && m.attenuation_distance > 0.0; }
+// around: solid_around; scatter, loss: 1/m of each colour; overhead: what the way down takes.
+float3 solid_scattered(float3 around, float3 scatter, float3 loss, float3 overhead, float3 direction, float path) {
+    float3 optical = loss * (path * (1.0 - clamp(direction.y, -1.0, 1.0)));
+    return scatter * around * exp(-overhead) * path * mean_transmittance(optical);
+}
+float3 solid_loss(Material m) { return m.attenuation_distance > 0.0 ? -log(clamp(m.attenuation_color, 1e-4, 1.0)) / m.attenuation_distance : float3(0.0); }
+float3 solid_scatter(Material m, uint instance, float3 around, float3 origin, float3 direction, float path, float top) {
+    if (!solid_scatters(m) || !(path > 0.0)) return float3(0.0);
+    float3 loss = solid_loss(m);
+    return solid_scattered(around, materials[m.row].volume.scatter * loss, loss, loss * max(solid_top(instance, top) - origin.y, 0.0), direction, path);
+}
+
+// What `path` of a solid along a ray lets through of what lies behind it, and
+// what it sends towards the eye. The sheet of a water takes the zones over it
+// where they are on the way (media_walk_end), each stretch dimming what the ones
+// past it send; a closed solid is of one matter.
+struct Solid_Way { float3 through, sent; };
+Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, float path, float top) {
+    Solid_Way way;
+    bool zones = media_zones_any() && (meshes[instance_mesh(instances[instance])].flags & MESH_FLAG_CLOSED) == 0u;
+    // The zones scatter in a water that by itself does not.
+    float3 around = float3(0.0);
+    if (path > 0.0 && (zones || solid_scatters(m))) around = solid_around();
+    if (!zones) {
+        way.through = material_absorption(m, path);
+        way.sent = solid_scatter(m, instance, around, origin, direction, path, top);
+        return way;
+    }
+    way.through = float3(1.0);
+    way.sent = float3(0.0);
+    Media_Water own = media_water(solid_loss(m), 1.0);
+    own.scatter = materials[m.row].volume.scatter * own.loss;
+    top = solid_top(instance, top);
+    float at = 0.0;
+    [loop]
+    for (uint i = 0u; i < MEDIA_WALK_STEPS && at < path; i++) {
+        bool zoned;
+        float end = media_walk_end(origin, direction, at, path, zoned);
+        uint points = zoned ? MEDIA_ZONE_POINTS : 1u;
+        float part = (end - at) / float(points);
+        [loop]
+        for (uint k = 0u; k < points; k++) {
+            float3 from = origin + direction * (at + float(k) * part);
+            Media_Water w = own;
+            if (zoned) w = media_zoned(own, from + direction * (0.5 * part));
+            // As without zones, the way down is through the water of here.
+            way.sent += way.through * solid_scattered(around, w.scatter, w.loss, w.loss * max(top - from.y, 0.0), direction, part);
+            way.through *= exp(-w.loss * part);
+        }
+        at = end;
+    }
+    return way;
 }
 
 #endif

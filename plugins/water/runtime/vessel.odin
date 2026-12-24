@@ -373,7 +373,7 @@ solid_add :: proc(app:^host.App,mesh:base.Asset_Id,floor:[3]f32,material:u32,ent
 // without the program of the water's surface, whose small waves and flow are of open water; a melt, the
 // opaque metal of its look.
 @(private)
-vessel_liquid_material :: proc(assets:^host.Assets,look:Water,optics:Optics) -> (row:u32,ok:bool) {
+vessel_liquid_material :: proc(assets:^host.Assets,look:Water,optics:Surface_Optics) -> (row:u32,ok:bool) {
     if look.material!={} {return host.assets_material_row(assets,look.material),true}
     if optics.melt {return default_material(assets,look,"",optics=optics)}
     desc:=host.assets_material_values(assets,0)

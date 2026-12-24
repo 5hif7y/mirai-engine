@@ -77,7 +77,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     pass:=resident.lod_pass
     clear(&resident.splits)
     roots:=0
-    owners_sides(resident,data,worlds,c.ids)
+    owners_sides(resident,data,terrains,worlds,c.ids)
     defer clear(&resident.places)
     if !lod_places(resident,data,worlds,terrains,views,sources,simulated,settings.resident_distance,stream) {return}
     // What each terrain held a state of is looked at again, with what is above it.
@@ -224,7 +224,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         s:=&entry.source
         q:=&source.quad
         chunks:=q.first[1]
-        border:=resident_border(resident,source)
+        border:Border_Levels
+        if s.kind==.Heightfield {border=resident_border(resident,source)}
         for at in owner.visit {
             i:=int(at)
             chunk:=&source.chunks[i]
@@ -239,21 +240,19 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
                 key.lod=chunk_lod_border(&border,{int(coord.x),int(coord.z)})
                 key.join=join_cut_key(s,source.join.cuts[:],i)
                 if source.join.ground!={} && join_band_chunk(s,i,key.lod.level) {key.join=source.join.hash}
-                if s.kind==.Heightfield {
-                    low,high,_:=chunk_region(s,coord)
-                    key.join~=edge_key(resident,data,&owner,s,low.xz,high.xz)
-                }
+                low,high,_:=chunk_region(s,coord)
+                key.join~=edge_key(resident,data,&owner,s,low,high)
             } else {
                 key.lod=Chunk_Lod{level=node_lod_min(s,q,i)}
                 // A node of a joined Volume blends the ground under its chunks of the band as they do.
                 key.join=source.join.ground!={}?source.join.hash:0
+                low,high:=quad_region3(s,q,i)
                 if s.kind==.Heightfield {
                     a,b:=quad_chunks(q,i)
                     key.border=piece_border(&border,a,b)
-                    low,high:=quad_region(s,q,i)
-                    key.join=join_cut_region_key(source.join.cuts[:],low,high)
-                    key.join~=edge_key(resident,data,&owner,s,low,high)
+                    key.join=join_cut_region_key(source.join.cuts[:],low.xz,high.xz)
                 }
+                key.join~=edge_key(resident,data,&owner,s,low,high)
             }
             chunk.wanted=key
             if chunk.wanted!=chunk.built || !chunk.shown || chunk.revision!=data_version(entry,i) {source_pending(source,i)}

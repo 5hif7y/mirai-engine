@@ -86,6 +86,8 @@ world_debug_draw :: proc(w:^World,out:^Debug_Draw,flags:Debug_Draw_Flags,region:
             } else if !meets(f.bounds,region,everywhere) {
             } else if f.shape==.Path {
                 debug_fluid_path(out,fluid_points(w,i32(i)))
+            } else if f.shape==.Round {
+                debug_fluid_round(out,&f,f.density>0?.Fluid:.Dry)
             } else {
                 debug_fluid_prism(out,&f,fluid_points(w,i32(i)),f.density>0?.Fluid:.Dry)
             }
@@ -167,6 +169,22 @@ debug_fluid_prism :: proc "contextless" (out:^Debug_Draw,f:^Fluid,points:[]Path_
     }
 }
 
+
+// A round: a circle at each end, or three about each round end, and four lines along its side.
+@(private)
+debug_fluid_round :: proc "contextless" (out:^Debug_Draw,f:^Fluid,kind:Debug_Kind) {
+    u:=perp(f.axis)
+    v:=cross(f.axis,u)
+    for end in ([2]f32{-1,1}) {
+        c:=f.position+f.axis*(end*f.half)
+        debug_arc(out,c,u,v,f.radius,1,kind)
+        if f.caps {
+            debug_arc(out,c,u,end*f.axis,f.radius,0.5,kind)
+            debug_arc(out,c,v,end*f.axis,f.radius,0.5,kind)
+        }
+    }
+    if f.half>0 {for side in ([4]Vec3{u,-u,v,-v}) {debug_line(out,f.position+side*f.radius-f.axis*f.half,f.position+side*f.radius+f.axis*f.half,kind)}}
+}
 
 // A grid on the surface of a plane, each line in pieces that follow its height.
 @(private)

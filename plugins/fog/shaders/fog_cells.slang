@@ -12,8 +12,7 @@
 
 // A block: the cells of a group of the passes of the cells.
 #define FOG_BLOCK 4u
-// fog.BLOCK_*: the bits of the word of a block in the blocks texture, and
-// from FOG_BLOCK_VOLUMES up the volumes that reach it.
+// fog.BLOCK_*: the bits of the word of a block in the blocks texture.
 #define FOG_BLOCK_MEDIUM 1u   // some cell of it holds a medium that no wall hides
 #define FOG_BLOCK_SHADOWED 2u // a light with shadows may reach it (fog_rays, fog_lit_cut)
 #define FOG_BLOCK_LOCAL 4u    // a local light may reach it
@@ -21,7 +20,6 @@
 #define FOG_BLOCK_CHANGED 16u // what lights it changed since the frame before: it keeps nothing of it
 #define FOG_BLOCK_SEEN 32u    // the eye sees it through what lies before it (fog_blocks.comp)
 #define FOG_BLOCK_FIELD 64u   // a field can change the source from one frame to the next
-#define FOG_BLOCK_VOLUMES 16u
 
 // The weight of what the frames before found, in each frame.
 static const float FOG_HISTORY_WEIGHT = 0.9;
@@ -53,6 +51,8 @@ uint3 fog_list_at(uint list, uint i) {
     uint3 b = fog_block_at(i);
     return uint3(b.xy, fog_blocks_along(fog.grid.z) + fog_blocks_along(fog.far) + list * fog_grid_blocks().z + b.z);
 }
+// Where half `part` of the volumes that reach a block of the grid is in the blocks texture (fog.MASKS), past the lists.
+uint3 fog_mask_at(uint part, uint3 b) { return fog_list_at(2u + part, 0u) + b; }
 // The spans of cells fog_around.comp takes the light around at the corners
 // of: 2 x 2 across the view, 1 along it, where it changes most over a cell.
 uint3 fog_around_cells() { return uint3((fog.grid.xy + 1u) / 2u, fog.grid.z); }
@@ -118,10 +118,11 @@ Field_Grid fog_field(Fog_Volume v) {
 // sun alone or the glass of a surface lights (fog.Medium), local_shafts those
 // of it the local lights light too; glow what they give off; g their phase.
 // field_loss: rgb the scattering lost to self-shadowing, a the extinction
-// of the fields alone, for their coverage in the temporal resolve.
-float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint volumes, bool wisps,
+// of the fields alone, for their coverage in the temporal resolve. dims:
+// what the light of the sun and the light around are times there.
+float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint2 volumes, bool wisps,
                   out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g,
-                  out float4 field_loss) {
+                  out float4 field_loss, out float2 dims) {
     float4 sum = float4(0.0);
     float4 given = float4(0.0);
     float3 field_glow = float3(0.0);
@@ -132,11 +133,12 @@ float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint 
     bool tested = false;
     mean = float4(0.0);
     shafts = local_shafts = float3(0.0);
-    for (uint mask = volumes & ~fog.dry; mask != 0u; mask &= mask - 1u) {
-        uint i = firstbitlow(mask);
+    dims = float2(1.0);
+    for (uint2 set = volumes & ~fog.dry; fog_set_any(set); set = fog_set_rest(set)) {
+        uint i = fog_set_first(set);
         Fog_Volume v = fog_volumes[i];
 #ifdef FOG_FIELDS
-        if ((fog.fields & (1u << i)) != 0u) {
+        if (fog_set_has(fog.fields, i)) {
             Field_Grid grid = fog_field(v);
             if (any(position < grid.corner) || any(position > grid.corner + float3(grid.cells) * grid.cell_size)) continue;
             uint copy = field_grid_copy(grid);
@@ -157,7 +159,8 @@ float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint 
         }
 #endif
         float w;
-        if (fog_carve(v, FOG_CARVE_GLASS)) {
+        bool glass = fog_carve(v, FOG_CARVE_GLASS);
+        if (glass) {
             // The surface and dry rooms can cross a slice. A point test
             // would switch its entire shaft on or off as the view moves.
             w = wet_length(wet_path(i, a, span, 1.0, volumes), 1.0, a, span);
@@ -173,14 +176,16 @@ float4 fog_medium(float3 position, float footprint, float3 a, float3 span, uint 
             w = volume_weight(v.volume, position, outlines) * fog_start_share(v, position, footprint);
         }
         if (!(w > 0.0)) continue;
+        dims = fog_dims_mix(dims, v, w);
         float4 medium = v.medium * exp(-v.params.z * max(position.y - v.params.w, 0.0));
+        if (glass) medium.rgb = wet_scatter(v, position);
         float4 varied = wisps ? medium * fog_wisps_read(v, position, footprint) : medium;
         float t = v.params.y * luminance(medium.rgb);
         bool sun_only = fog_carve(v, FOG_CARVE_SUN_ONLY);
-        if (sun_only || fog_carve(v, FOG_CARVE_GLASS)) {
+        if (sun_only || glass) {
             // The column integrator applies glass extinction to every source
             // on the path, including lights of overlapping authored media.
-            if (!fog_carve(v, FOG_CARVE_GLASS)) {
+            if (!glass) {
                 sum.a += varied.a * w;
                 mean.a += medium.a * w;
             }
@@ -332,30 +337,28 @@ void fog_group_bounds(uint3 id, out float3 center, out float3 extent) {
 }
 
 // The volumes whose box the block box meets, against the local axes of each
-// volume: a sphere and an outline fit inside their boxes, and blending only
-// reaches inward. Each lane of a wave tests some, so the wave runs it whole.
-uint fog_group_volumes(float3 center, float3 extent) {
-    uint bits = 0u;
+// volume: every shape fits inside its box, and blending only reaches inward. Each lane of a wave tests some, so the wave runs it whole.
+uint2 fog_group_volumes(float3 center, float3 extent) {
+    uint2 bits = uint2(0u);
     uint stride = WaveActiveCountBits(true);
     uint count = fog.grid.w;
 #ifdef FOG_FIELDS
-    count += countbits(fog.fields);
+    count += countbits(fog.fields.x) + countbits(fog.fields.y);
 #endif
     for (uint i = WavePrefixCountBits(true); i < count; i += stride) {
         Gpu_Volume v = fog_volumes[i].volume;
         bool reaches = true;
-        if (v.kind.x != 0u) {
-            float3 half_size = v.kind.x == 2u ? v.shape.xxx : v.shape.xyz;
+        if (v.kind.x != SHAPE_UNBOUNDED) {
             float3 distance;
             [unroll]
             for (uint k = 0u; k < 3u; k++) {
                 float4 row = v.to_local[k];
                 float at = dot(row.xyz, center) + row.w;
-                distance[k] = (v.kind.x == 3u ? at : abs(at)) - dot(abs(row.xyz), extent);
+                distance[k] = (v.kind.x == SHAPE_PLANE ? at : abs(at)) - dot(abs(row.xyz), extent);
             }
-            reaches = v.kind.x == 3u ? distance.y <= 0.0 : all(distance <= half_size);
+            reaches = v.kind.x == SHAPE_PLANE ? distance.y <= 0.0 : all(distance <= v.shape.xyz);
         }
-        if (reaches) bits |= 1u << i;
+        if (reaches) bits[i >> 5u] |= 1u << (i & 31u);
     }
     return WaveActiveBitOr(bits);
 }

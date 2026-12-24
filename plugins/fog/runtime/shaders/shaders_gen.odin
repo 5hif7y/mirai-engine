@@ -17,32 +17,34 @@ Fog_Params :: struct {
     kept:u32,
     distance:f32,
     scale:f32,
-    dry:u32,
     far:u32,
     reach:f32,
     side:u32,
-    glass:u32,
-    fields:u32,
+    dims:u32,
     pad0:u32,
+    dry:[2]u32,
+    glass:[2]u32,
+    fields:[2]u32,
     pad1:u32,
     pad2:u32,
     outlines:Gpu_Outlines,
 }
-#assert(size_of(Fog_Params)==592)
+#assert(size_of(Fog_Params)==608)
 #assert(offset_of(Fog_Params,grid)==0)
 #assert(offset_of(Fog_Params,kept)==16)
 #assert(offset_of(Fog_Params,distance)==20)
 #assert(offset_of(Fog_Params,scale)==24)
-#assert(offset_of(Fog_Params,dry)==28)
-#assert(offset_of(Fog_Params,far)==32)
-#assert(offset_of(Fog_Params,reach)==36)
-#assert(offset_of(Fog_Params,side)==40)
-#assert(offset_of(Fog_Params,glass)==44)
-#assert(offset_of(Fog_Params,fields)==48)
-#assert(offset_of(Fog_Params,pad0)==52)
-#assert(offset_of(Fog_Params,pad1)==56)
-#assert(offset_of(Fog_Params,pad2)==60)
-#assert(offset_of(Fog_Params,outlines)==64)
+#assert(offset_of(Fog_Params,far)==28)
+#assert(offset_of(Fog_Params,reach)==32)
+#assert(offset_of(Fog_Params,side)==36)
+#assert(offset_of(Fog_Params,dims)==40)
+#assert(offset_of(Fog_Params,pad0)==44)
+#assert(offset_of(Fog_Params,dry)==48)
+#assert(offset_of(Fog_Params,glass)==56)
+#assert(offset_of(Fog_Params,fields)==64)
+#assert(offset_of(Fog_Params,pad1)==72)
+#assert(offset_of(Fog_Params,pad2)==76)
+#assert(offset_of(Fog_Params,outlines)==80)
 
 Gpu_Volume :: struct {
     to_local:[3][4]f32,

@@ -109,12 +109,12 @@ int2 glass_probes_texel(int2 q, uint which) { return int2(2 * q.x + int(which), 
 // but on a coat or a back that lets light through diffusely, lobes the points
 // do not read.
 bool glass_probes_shared(Shading s) { return indirect_cached() && !(s.coat > 0.0) && !shading_transmits(s); }
-// What glass_indirect gives a pixel from the light of the probes of points
+// What indirect_lobes gives a pixel, from the light of the probes of points
 // around it (glass_probes_read).
-float3 glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular, bool exterior) {
+Indirect glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular, bool exterior) {
     Indirect light = indirect_make(diffuse * frame.indirect, probe_specular(specular, dominant_direction(s), s.roughness, exterior) * frame.indirect, g.occlusion);
     light.coat_radiance = float3(0.0);
-    return indirect_compose(s, light);
+    return light;
 }
 
 #ifndef GLASS_POINTS

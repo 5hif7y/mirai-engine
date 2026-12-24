@@ -267,10 +267,14 @@ float3 sun_light(float3 position) {
 }
 
 // Probe hits and particle centres only ever use shading_diffuse. Keep
-// their light walks independent of the surface BRDF and its highlights.
+// their light walks independent of the surface BRDF and its highlights. So
+// do the stages of media.slang, whose points are all of a medium
+// (MIRAI_MEDIUM_LIGHTING).
 float3 light_response(Shading s, float3 direction, float distance = 0.0, float radius = 0.0) {
 #ifdef MIRAI_LAMBERT_LIGHTING
     return s.diffuse;
+#elif defined(MIRAI_MEDIUM_LIGHTING)
+    return float3(media_phase(dot(-s.view, direction), s.anisotropy));
 #else
     return shading_response(s, direction, distance, radius);
 #endif
@@ -340,10 +344,16 @@ float3 sky_look(float4 map, float3 color, float3 world_dir, float3 dir, float sp
 // from while a change is on its way.
 float3 sky_mixed(float3 dir, float spread, float below_last) {
     float3 d = sky_direction(dir);
-    float3 now = sky_look(frame.sky_map, frame.sky_color.rgb, dir, d, spread, below_last);
-    if (frame.sky_from.w <= 0.0) return now;
-    float3 was = sky_look(frame.sky_from_map, frame.sky_from.rgb, dir, d, spread, below_last);
-    return lerp(now, was, frame.sky_from.w);
+    float3 light = float3(0.0);
+    uint count = frame.sky_from.w > 0.0 ? 2u : 1u;
+    // One call for both: a look holds the whole air.
+    [loop]
+    for (uint i = 0u; i < count; i++) {
+        bool now = i == 0u;
+        float3 look = sky_look(now ? frame.sky_map : frame.sky_from_map, now ? frame.sky_color.rgb : frame.sky_from.rgb, dir, d, spread, below_last);
+        light = now ? look : lerp(light, look, frame.sky_from.w);
+    }
+    return light;
 }
 
 // The light of the sky from a direction. `spread` is how much of the sky the

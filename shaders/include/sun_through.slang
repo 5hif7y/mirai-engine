@@ -146,22 +146,14 @@ Media_Taken media_taken(Media_Water own, float3 origin, float3 direction, float 
 // diffuse light. Light rays see the mean surface, stable while a cached hit
 // survives a wave. ambient: a local estimate of the light around in place of
 // missing probes, of the body at origin alone, as the water is there: what
-// comes down to it.
+// comes down to it. Both in one walk: every stage that lights a point holds
+// this code several times.
 float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bool ambient = false) {
 #ifdef MIRAI_DRY_VIEW
     if (MIRAI_DRY_VIEW) return float3(1.0);
 #endif
     uint count = frame.media.counts.x;
     if (count == 0u) return float3(1.0);
-    if (ambient) {
-        for (uint i = 0u; i < count; i++) {
-            Media_Body b = frame.media.bodies[i];
-            float2 span = media_span(b, b.surface.x, origin, direction);
-            if (!(span.x <= 0.0 && span.y > 0.0)) continue;
-            return media_dry(b) ? float3(1.0) : b.surface.z * exp(-media_loss_at(b, origin, true) * span.y);
-        }
-        return float3(1.0);
-    }
     float3 optical = 0.0;
     float at = 0.0;
     float entering = 1.0;
@@ -170,18 +162,21 @@ float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bo
         for (uint i = 0u; i < count; i++) {
             Media_Body b = frame.media.bodies[i];
             float2 span = media_span(b, b.surface.x, origin, direction);
-            if (span.y <= max(span.x, at) || span.x >= end) continue;
+            if (ambient ? !(span.x <= 0.0 && span.y > 0.0) : span.y <= max(span.x, at) || span.x >= end) continue;
             if (span.x > at) {
                 end = span.x;
                 continue;
             }
             end = min(end, span.y);
-            if (reach == FLT_MAX && end == span.y) entering *= b.surface.z;
+            bool dry = media_dry(b);
+            if (reach == FLT_MAX && end == span.y && !(ambient && dry)) entering *= b.surface.z;
             // The way of a lamp or of a probe ray is short beside a zone: it
             // takes the water of the middle of the stretch.
-            if (!media_dry(b)) optical += media_loss_at(b, origin + direction * min(0.5 * (at + end), 1e6)) * (end - at);
+            float middle = ambient ? 0.0 : min(0.5 * (at + end), 1e6);
+            if (!dry) optical += media_loss_at(b, origin + direction * middle, ambient) * (end - at);
             break;
         }
+        if (ambient) break;
         at = end;
     }
     return entering * exp(-optical);

@@ -111,7 +111,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         if source==nil || len(source.grounds)!=len(owner.nodes) {continue}
         switch entry.source.kind {
         case .Heightfield: grounds_cover(resident,owner,u32(o),i32(row),entry,source,worlds,sources,settings,pass)
-        case .Volume:      volume_cover(resident,owner,u32(o),entry,source,worlds,sources,settings,pass)
+        case .Volume:      volume_cover(resident,data,owner,u32(o),entry,source,worlds,sources,settings,pass)
         }
     }
     // What no longer collides gives its slot of Physics_Settings back before anything takes one.
@@ -286,7 +286,7 @@ ground_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
         return join_cut_region_key(source.join.cuts[:],low,high)
     }
     low,high,_:=chunk_region(s,chunk_coord(s,i))
-    return join_cut_key(s,source.join.cuts[:],i)~edge_key(resident,data,owner,s,low.xz,high.xz,true)
+    return join_cut_key(s,source.join.cuts[:],i)~edge_key(resident,data,owner,s,low,high,true)
 }
 
 // Chooses the nodes of a Heightfield that collide in this call and adds them
@@ -459,14 +459,14 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     for edge,k in edges {
         if edge.s==nil {continue}
         side:=k%2==0?low:high
-        if !edge_on(s,k,side.x,side.z) {continue}
+        if !edge_on(s,k,side) {continue}
         // edge_read checks the whole cell at the sample. On the far side that includes
         // the previous sample, and on the near side the one after it.
-        first,last:=low.xz-edge.offset,high.xz-edge.offset
+        first,last:=low.xz-edge.offset.xz,high.xz-edge.offset.xz
         end:=[2]int{int(edge.s.samples.x)-1,int(edge.s.samples.z)-1}
         if last.x<0 || last.y<0 || first.x>end.x || first.y>end.y {continue}
         other:=data_find(data,owner.sides[k].source)
-        if neighbor:=resident_source_find(resident,other.id,resident.owners[owner.sides[k].owner].entity);neighbor!=nil {neighbor.leave=true}
+        side_leave(resident,owner.sides[k])
         regions[count]={other,{max(first.x-1,0),0,max(first.y-1,0)},{min(last.x+2,end.x),0,min(last.y+2,end.y)}}
         count+=1
     }

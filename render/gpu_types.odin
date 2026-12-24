@@ -55,6 +55,7 @@ Gpu_Frame :: struct {
 	footprint:        Vec2, // width of a pixel at depth 0, and what it grows by per unit of depth
 	layers:           u32,  // bits 0-15: the layers the view draws; bits 16-31: those of its own body it does not draw
 	ground_table:     u32,  // the table of the color of the ground in the texture table; 0: none
+	ground_slabs:     Vec4, // x where its first slab starts along y, relative to the origin; y slabs a metre, 0: none (ground.odin)
 	sky_map:          Vec4, // x = the image of the sky in the texture table, y = 1 for an atmosphere lit by the sun, z = its last level, w = 1 with an image
 	sky_orientation:  Vec4, // the turn of the sky, a quaternion (xyz, w)
 	sky_from:         Vec4, // rgb the luminance a change of the sky comes from (render units), a how much of it still shows

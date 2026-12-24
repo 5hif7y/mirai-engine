@@ -1119,7 +1119,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		f.detail_footprint = {pixel * chosen[3, 3], -pixel * chosen[3, 2], 0, 0}
 	}
 	f.origin = origin_cells(r.origin)
-	f.ground, f.ground_table = ground_frame(r)
+	f.ground, f.ground_slabs, f.ground_table = ground_frame(r)
 	f.media = media_frame(r)
 	f.scene_box = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
 	if !p.view.has_previous {p.view.prev_view_proj, p.view.prev_depth_plane, p.view.prev_eye = unjittered, f.depth_plane, camera.position}

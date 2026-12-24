@@ -29,7 +29,7 @@ Terrain_Chunk :: struct {
     revision:u32 `mirai:"transient"`,
     lod:Chunk_Lod `mirai:"transient"`, // the level its mesh shows, and of its sides
     depth:u8 `mirai:"transient"`,      // 0: a chunk; above, a node of the quadtree that covers 2^depth chunks a side
-    joined:bool `mirai:"transient"`,   // built from a join: a Heightfield chunk with cells a Volume takes, or a Volume chunk in its band; neither displaced nor replaced by a preview
+    joined:bool `mirai:"transient"`,   // built from a join: a Heightfield chunk with cells a Volume takes, a Volume chunk in its band, or a chunk on a side another terrain shares; neither displaced nor replaced by a preview
 }
 
 // What a terrain collides with, apart from what it shows: a node of a
@@ -426,7 +426,7 @@ Resident_Owner :: struct {
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
     kept:[dynamic]u32,
-    sides:[4]Owner_Side,  // the Heightfields beside it (adjacency.odin)
+    sides:[SIDES]Owner_Side, // the terrains beside it (adjacency.odin)
     material:base.Asset_Id,          // its chunks without holes show, piece_material
     tint:render.Material_Values,     // the color and the light of its entity, which its chunks take
     override:render.Material_Values, // of its layers: what its chunks show over them

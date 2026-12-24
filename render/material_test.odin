@@ -3726,8 +3726,9 @@ material_anisotropy_keeps_its_bent_reflection_with_the_probe_volume :: proc(t: ^
 }
 
 // The yellow ground with red lines every metre that the chunks of the tests
-// show, by its program, over a blue row; and what stands on it, which glows
-// with the color of the ground under it, or blue where the ground keeps none.
+// show, by its program, over a blue row; what stands on it, which glows with
+// the color of the ground under it, or blue where the ground keeps none; and a
+// ground all red.
 @(private = "file")
 ground_materials :: proc(t: ^testing.T, r: ^Renderer) -> bool {
 	grid, grounded := program_find(r, "Grid", .Surface), program_find(r, "Grounded", .Surface)
@@ -3740,7 +3741,9 @@ ground_materials :: proc(t: ^testing.T, r: ^Renderer) -> bool {
 	testing.expect(t, program_parameter_set(&soil.custom_params, program_parameter(grid, "line_color"), {0.9, 0.05, 0.05, 0}))
 	grass.program_id = grounded.id
 	grass.custom_params = program_defaults(grounded)
-	materials_set(r, {soil, grass})
+	clay := soil
+	testing.expect(t, program_parameter_set(&clay.custom_params, program_parameter(grid, "color"), {0.9, 0.05, 0.05, 0}))
+	materials_set(r, {soil, grass, clay})
 	return true
 }
 
@@ -3765,7 +3768,9 @@ ground_texels :: proc(t: ^testing.T, f: ^Fixture, slot: int) -> [][4]u8 {
 // the same along the edge they share. Where the instance of a chunk has no
 // ground the texels cover nothing. What reads the color takes the ground under
 // it over a chunk, across the edge of two, and its fallback over a hole of one
-// and where no chunk is. With the rays of either tracer.
+// and where no chunk is. In a cave each floor over another gives its own color
+// to what stands on it, also to what of that reaches into the slab over it.
+// With the rays of either tracer.
 @(test)
 the_color_of_the_ground_is_baked_on_its_samples_and_read_with_a_fallback :: proc(t: ^testing.T) {
 	for mode in ([]Trace_Mode{.Auto, .Software}) {ground_baked_and_read(t, mode)}
@@ -3789,11 +3794,21 @@ ground_baked_and_read :: proc(t: ^testing.T, mode: Trace_Mode) {
 	instances := make([dynamic]Instance_Desc, context.temp_allocator)
 	for low, i in chunks {append(&instances, Instance_Desc{object_id = u64(i + 1), mesh = quad, transform = ground_square(low, SIZE / 2 if i == 2 else SIZE, 0), material = 1, tint = {1, 1, 1}})}
 	for spot, i in spots {append(&instances, Instance_Desc{object_id = u64(i + 10), mesh = quad, transform = ground_square(spot.at - 0.2, 0.4, 0.5), material = 2, tint = {1, 1, 1}})}
+	// Under them, over one square, the floors of two slabs of 8 m: yellow at -20 m, and at -10 m red over a quarter of it.
+	SLAB :: f32(8)
+	floors := [2]f32{-20, -10}
+	first_floor := len(instances)
+	for y, i in floors {append(&instances, Instance_Desc{object_id = u64(i + 30), mesh = quad, transform = ground_square(chunks[0], SIZE if i == 0 else SIZE / 2, y), material = 1 if i == 0 else 3, tint = {1, 1, 1}})}
+	// The last in the slab of the red floor, past it: what reaches out of the slab under.
+	Stand :: struct {x, y: f32, red: bool}
+	stands := []Stand{{4.5, -19.5, false}, {7.5, -9.5, true}, {20.5, -15.5, false}}
+	for stand, i in stands {append(&instances, Instance_Desc{object_id = u64(i + 40), mesh = quad, transform = ground_square({stand.x - 0.2, 4.3}, 0.4, stand.y), material = 2, tint = {1, 1, 1}})}
 	testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error)
-	for low, i in chunks {testing.expect(t, ground_chunk_set(r, 0, {instance = u32(i), low = low, size = SIZE, revision = 1}), r.error)}
-	frames(t, &f, OVERHEAD, 6)
+	for low, i in chunks {testing.expect(t, ground_chunk_set(r, 0, {place = {low = {low.x, 0, low.y}}, instance = u32(i), size = SIZE, revision = 1}), r.error)}
+	for y, i in floors {testing.expect(t, ground_chunk_set(r, 0, {place = {low = {0, -24 + SLAB * f32(i), 0}, height = SLAB}, instance = u32(first_floor + i), size = SIZE, revision = 1}), r.error)}
+	frames(t, &f, OVERHEAD, 8)
 	g := &r.ground
-	for slot, i in g.slots[:len(chunks)] {testing.expectf(t, slot.baked && !slot.stale, "chunk %d is baked: %v", i, slot)}
+	for slot, i in g.slots[:len(chunks) + len(floors)] {testing.expectf(t, slot.baked && !slot.stale, "chunk %d is baked: %v", i, slot)}
 	first, beside, quarter := ground_texels(t, &f, 0), ground_texels(t, &f, 1), ground_texels(t, &f, 2)
 	row := 5 * GROUND_TEXELS
 	for k in 1 ..< 25 {
@@ -3818,8 +3833,15 @@ ground_baked_and_read :: proc(t: ^testing.T, mode: Trace_Mode) {
 			testing.expectf(t, seen.b > 100 && seen.g < 40, "over %v it shows its fallback: %v", spot.at, seen)
 		}
 	}
+	for stand in stands {
+		at := [3]f32{stand.x, stand.y, 4.5}
+		camera := OVERHEAD
+		camera.position = {at.x, at.y + 2, at.z}
+		seen := screen_color(t, &f, camera, at)
+		testing.expectf(t, seen.r > 100 && seen.b < 60 && (seen.g < 60 if stand.red else seen.g > 100), "at %v m it shows the floor under it: %v", stand.y, seen)
+	}
 	// A chunk let go reads as no ground from the next frame.
-	testing.expect(t, ground_chunk_remove(r, 0, chunks[0]))
+	testing.expect(t, ground_chunk_remove(r, 0, {low = {0, 0, 0}}))
 	camera := OVERHEAD
 	camera.position = {7.5, 2.5, 7.5}
 	seen := screen_color(t, &f, camera, {7.5, 0.5, 7.5})
@@ -3840,7 +3862,7 @@ the_color_of_the_ground_waits_for_the_pipelines_of_its_programs :: proc(t: ^test
 	points_pipelines_destroy(r)
 	if !ground_materials(t, r) {return}
 	testing.expect(t, scene_given(r, {{object_id = 1, mesh = ground_quad(r), transform = ground_square({0, 0}, 25.5, 0), material = 1, tint = {1, 1, 1}}}, nil, {}, {}), r.error)
-	testing.expect(t, ground_chunk_set(r, 0, {instance = 0, low = {0, 0}, size = 25.5, revision = 1}), r.error)
+	testing.expect(t, ground_chunk_set(r, 0, {instance = 0, size = 25.5, revision = 1}), r.error)
 	testing.expect(t, fixture_frame(&f, {camera = OVERHEAD}), r.error)
 	slot := &r.ground.slots[0]
 	testing.expectf(t, renderer_pipelines_pending(r) >= 1 && slot.stale && !slot.baked, "the chunk waits while %d pipelines are made: %v", renderer_pipelines_pending(r), slot^)

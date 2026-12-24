@@ -119,7 +119,8 @@ struct Frame_Data {
     float4 clip_plane;       // world plane nothing is drawn behind; zero for none
     float2 footprint;        // x width of a pixel at depth 0, y what it grows by per unit of depth
     uint layers;             // the instances the view draws: those whose layers share a bit with these
-    uint ground_table;       // that table in the texture table, GROUND_TABLE chunks a side, each the texture of its chunk in two bytes; 0: none
+    uint ground_table;       // that table in the texture table, GROUND_TABLE chunks a side for every height and then for each slab, each the texture of its chunk in two bytes; 0: none
+    float4 ground_slabs;     // x where the first slab of that table starts along y, relative to the origin; y slabs a metre, 0: none; zw 0
     float4 sky_map;          // x = the image of the sky in the texture table, y = 1 for an atmosphere lit by the sun, z = its last level, w = 1 with an image
     float4 sky_orientation;  // the turn of the sky, a quaternion (xyz, w): a direction of the world is one of the sky by its inverse
     float4 sky_from;         // a change of the sky on its way: rgb the luminance it changes from (render units), a how much of it still shows

@@ -85,9 +85,11 @@ AIR_SKY_TEXTURE           :: 3
 LTC_TEXTURE               :: 4
 
 // The color of the ground (render/ground.odin): the samples a chunk holds along a side, a texel
-// each, and the chunks along a side of the table that names the texture of each.
+// each, the chunks along a side of the table that names the texture of each, and the slabs of
+// heights it tells apart.
 GROUND_TEXELS :: 256
 GROUND_TABLE  :: 32
+GROUND_SLABS  :: 8
 
 // The image of the sky a Sky program draws (render/sky_program.odin): texels across its whole
 // turn at its finest level, half as many from its zenith to its nadir, a power of two.

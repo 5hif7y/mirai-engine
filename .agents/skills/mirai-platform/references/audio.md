@@ -141,7 +141,7 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
   Against the times asked between and past the band middles it rings within 2.9 % on average and
   28 % at worst; `Equalizer`, the EQ alone, within 12 % and 42 % (`reverb_network_test.odin`), one
   first-order filter a line cheaper.
-- **Times of a measured room** (`room_times_set`, from the acoustics plugin) replace
+- **Times of a measured room** (`room_times_set`, from the [acoustics](acoustics.md) plugin) replace
   `room_size` and `damping`. The network rings for them; the plate for the nearest point of its grid
   (`reverb_for_times`), so a room shorter than its range is heard at its edge.
 - **Level of a measured room** (`room_levels_set`: the tail's energy over the direct sound at 1 m,
@@ -158,7 +158,7 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
 
 `reflections.odin`: a spatial voice heard again from the image sources of a room (Allen and Berkley
 1979; Vorländer 2008, *Auralization*, 11.3) that a plugin finds
-(the acoustics plugin) and gives with `voice_set_reflections`, up to
+([acoustics](acoustics.md#image-sources)) and gives with `voice_set_reflections`, up to
 `REFLECTIONS_MAX` (24: two orders of a box room).
 
 - **Each image** (`Reflection`): its place and the pressure each band's walls give back,
@@ -190,6 +190,14 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
 - **Cost** (`Speakers_Reflected`, release, i5-7400; 24 moving images every 10 ms, the worst case):
   22.6 µs a voice each 10 ms (64 voices: 1.94 ms against 0.49 ms). Still, 64 voices add 0.78 ms. The
   plugin gives them to the 8 nearest sources at most.
+
+## A sound that dies faster
+
+`Voice_Desc.fall` (`audio.play`'s `fall`) takes a voice down by that many dB over the length of its
+sound, evenly in dB, besides what the sound does. A sound written as a damped sine that ends D dB
+down rings with its damping times 1 + fall/D, at any pitch; below 0 it dies slower (`FALL_MIN`). The
+`water` plugin gives each liquid's bubbles their own damping this way from three banks. Such a voice
+is mixed apart, as one with reflections is.
 
 ## Formants of a voice
 
@@ -267,7 +275,7 @@ direct, binaural and panning effects translate Steam Audio's.
   the 10 % of Ainslie & McColm 1998 (JASA 103:1671, eqs. 1-3). `WATER_ABSORPTION` is that of
   `WATER_FRESH` (20 °C, no salt): 6.5e-6 Np/m at 16 kHz.
 - **Other media** give theirs in `phys.Fluid_Properties.sound_absorption`
-  (the fluid media plugin): CO₂ takes 6.3 Np/m at 16 kHz. At the
+  ([fluid media](../../mirai-world/references/fluid-media.md)): CO₂ takes 6.3 Np/m at 16 kHz. At the
   bottom of the gallery's CO₂ pit, 2.3 m from its speaker, the high band is 21.0 dB under the low
   with `Steam_Audio` and 62.4 dB with `Deep`, where the gas would take 129 dB.
 - **Across the surface of a fluid** (`crossing.odin`): a listener hears a source in another fluid

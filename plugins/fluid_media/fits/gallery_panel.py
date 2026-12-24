@@ -105,6 +105,8 @@ sound = column("sound", "gallery_panel.sound", "Sound", [
         control("eq_depth", "Selector", bind="Audio_Output.eq_depth", options="Steam Audio=Steam_Audio|Deep=Deep")),
     row("bubble_gas", "gallery_panel.bubble_gas", "Bubble air at",
         control("bubble_gas", "Selector", bind="Water_Settings.bubble_gas", options="Liquid|Room")),
+    row("bubble_ring", "gallery_panel.bubble_ring", "Bubbles ring",
+        control("bubble_ring", "Selector", bind="Water_Settings.bubble_ring", options="By liquid=Own|Nearest bank=Nearest")),
     row("pour", "gallery_panel.pour", "A pour's air",
         control("pour", "Selector", bind="Water_Settings.pour", options="Sized|Bank|Silent")),
     row("wall", "gallery_panel.wall", "A wave against the wall",

@@ -1359,6 +1359,48 @@
                   ]
                 },
                 {
+                  "name": "bubble_ring_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.bubble_ring",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "bubble_ring",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "By liquid=Own|Nearest bank=Nearest",
+                      "bind_value": "Water_Settings.bubble_ring"
+                    }
+                  ]
+                },
+                {
                   "name": "pour_row",
                   "kind": "Box",
                   "gap": 10,

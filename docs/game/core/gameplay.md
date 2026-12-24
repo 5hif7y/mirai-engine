@@ -38,11 +38,17 @@ with no call from the game.
   A direct hit checks `reach` at the surface, so the edges work even with a narrow `look_angle`.
   If the ray misses or the target has no collider, its point can still qualify within that angle.
   With a third-person camera the point or surface must also be in front of the actor.
+- `Direct` focuses only by that hit, never by its point. Use it for large or irregular props that
+  must follow the silhouette of their collider. It needs a `Collider`, so spatial targets and
+  worlds without physics cannot use it.
+- Set `Interactor.sweep_radius` in meters to forgive an aim that passes near a `Look` or `Direct`
+  collider. After the exact ray, a sphere of that radius follows the aim and the first collider it
+  touches counts. With `sight` its point of contact also needs a clear line from the eye.
 - Set `offset` in local meters for a point such as a door handle. It defaults to the pivot.
   Set `sight` to require a clear line from the eye to the point. With `sight` off a wall does
-  not block the point. Without physics every target uses its point and sight is clear.
-- `Look`, `Proximity` and spatial targets compete by highest `priority`. A direct hit wins ties,
-  followed by the nearest point, then the lowest entity and instance key.
+  not block the point. Without physics `Look` and `Proximity` use the point and sight is clear.
+- `Look`, `Proximity` and spatial targets compete by highest `priority`. A hit of the ray wins ties,
+  followed by a hit of the sweep, the nearest point, then the lowest entity and instance key.
 - **Origin:** `Interactor.origin` defaults to `Aim` (reach and distance from the body, cone and
   sight from the camera). Choose `Body` or `Camera` to use that origin for all four checks. Without
   a camera the body supplies the aim and origin.

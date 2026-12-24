@@ -74,7 +74,7 @@ Work_Slot :: struct {
     timing:Work_Timing,
 }
 
-WORK_VIEWS :: 1+4
+WORK_VIEWS :: 1+SIDES
 
 // When a job was asked for, began and ended, for what it cost (Terrain_Job_Stats).
 Work_Timing :: struct {asked,began,ended:time.Tick}
@@ -283,7 +283,7 @@ work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
 // The build of a chunk or a node, from its source as it is now; a node of a
 // Heightfield takes a copy of its border.
 @(private)
-work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[4]Edge_Read={}) -> bool {
+work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[SIDES]Edge_Read={}) -> bool {
     // Before the slot is taken: without room for the border it stays free.
     if border!=nil {for i in 0..<4 {
         if resize(&slot.border.sides[i],len(border.sides[i]))!=nil || resize(&slot.border.corners[i],len(border.corners[i]))!=nil {return false}
@@ -304,7 +304,7 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
 // The views the job of a slot reads: of its source and, with a key of its
 // joins, of what they read.
 @(private)
-work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^Terrain_Join,key:u64,edges:[4]Edge_Read) {
+work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^Terrain_Join,key:u64,edges:[SIDES]Edge_Read) {
     slot.id,slot.reading=entry.id,{0=entry.id}
     slot.views[0]=entry.source
     slot.join={}
@@ -318,7 +318,7 @@ work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^T
         } else {append(&slot.cuts,..join.cuts[:])}
     }
     slot.join.cuts=slot.cuts[:]
-    // Only a Heightfield has sources across its sides, and it joins no ground.
+    // A Volume that joins a ground has no source across its sides.
     for edge,k in edges {
         if edge.s==nil {continue}
         slot.reading[1+k],slot.views[1+k]=edge.id,edge.s^
@@ -331,7 +331,7 @@ work_views :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,join:^T
 // (chunk_ground_build), in a slot kept for it: grounds_update takes it in
 // the call that needs it.
 @(private)
-work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,phase:core.Phase,join:^Terrain_Join,edges:[4]Edge_Read) {
+work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,phase:core.Phase,join:^Terrain_Join,edges:[SIDES]Edge_Read) {
     slot.owner=owner
     slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Ground,false,false,true,phase,data.epoch
     slot.index,slot.version,slot.key,slot.ok=index,data_edits(entry,index),Chunk_Key{join=key},false
@@ -350,12 +350,12 @@ work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:
 // neither an edit nor a World copied over this one waits for it. False
 // without memory for the copy.
 @(private)
-work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,now:bool,scale:[3]f32,phase:core.Phase,join:^Terrain_Join,private:=false,region:=[2][3]int{}) -> bool {
+work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,now:bool,scale:[3]f32,phase:core.Phase,join:^Terrain_Join,private:=false,region:=[2][3]int{},edges:=[SIDES]Edge_Read{}) -> bool {
     slot.owner=owner
     slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Solid,now,false,true,phase,data.epoch
     slot.index,slot.version,slot.key,slot.ok=index,data_edits(entry,index),Chunk_Key{join=key},false
     slot.due,slot.asked,slot.scale=0,0,scale
-    work_views(data,slot,entry,join,key,{})
+    work_views(data,slot,entry,join,key,edges)
     slot.join.coarse=index>=entry.quad.first[1]
     if private {
         context.allocator=runtime.heap_allocator()

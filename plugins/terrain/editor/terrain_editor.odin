@@ -2,6 +2,7 @@ package terrain_editor
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/history"
@@ -81,7 +82,7 @@ Stroke :: struct {
     revision:u32,
     stamp:terrain.File_Stamp, // of the file source holds
     place:mm.Transform,        // of the terrain in the world
-    brushes:[dynamic]terrain.Brush, // what the stroke touched with, in the world: the Heightfields beside take it too (stroke_spread)
+    brushes:[dynamic]terrain.Brush, // what the stroke touched with, in the world: the terrains beside take it too (stroke_spread)
 }
 // lod: the border the chunk shows outside the stroke, which its neighbors join.
 Preview :: struct {coord:[3]i32,lod:terrain.Chunk_Lod,mesh:base.Asset_Id,maps:terrain.Piece_Maps,shape:terrain.Piece_Shape,dirty,ready:bool}
@@ -467,64 +468,83 @@ stroke_end :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref,ass
     if layered {stroke_spread(s,tool,world,assets,label)}
 }
 
-// Keeps a brush a stroke touched with, in the world, for the Heightfields
-// beside its terrain.
+// Edits the terrain of the stroke with a brush in its space, which writes the
+// sides of a Volume another goes on from too.
+@(private)
+stroke_edit :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref,brush:terrain.Brush) -> terrain.Change {
+    stroke:=&tool.stroke
+    brush:=brush
+    if stroke.source.kind==.Volume {
+        placed,error:=terrain.brush_world(brush,stroke.place,.Volume)
+        terrains:=core.world_table_of(world,terrain.Terrain)
+        places:=core.world_table_of(world,core.World_Transform)
+        if error==.None && terrains!=nil && places!=nil {
+            shapes:=terrain_shapes(world,s.app.assets)
+            spread,_:=terrain.edit_spread({stroke.entity,placed},&shapes,terrains,places)
+            brush.open=spread[0].brush.open
+        }
+    }
+    return terrain.source_edit(&stroke.source,brush)
+}
+
+// The sources of the terrains of a world by their shape alone, as the runtime
+// holds them or as their files have them: what finds those side by side.
+@(private)
+terrain_shapes :: proc(world:core.World_Ref,assets:^host.Assets) -> (shapes:terrain.Terrain_Data) {
+    context.allocator=context.temp_allocator
+    data:=core.world_storage_of(world,terrain.Terrain_Data)
+    read:terrain.Source
+    defer terrain.source_destroy(&read)
+    terrains:=core.world_table_of(world,terrain.Terrain)
+    next: for marker in terrains.values[:core.count(terrains)] {
+        for shape in shapes.entries {if shape.id==marker.source {continue next}}
+        source:=data!=nil?terrain.terrain_source(core.ref(data),marker.source):nil
+        if source==nil && terrain.terrain_read(&read,assets,marker.source) {source=&read}
+        if source!=nil {append(&shapes.entries,terrain.Data_Source{id=marker.source,source={info=source.info}})}
+    }
+    return
+}
+
+// Keeps a brush a stroke touched with, in the world, for the terrains beside
+// its own.
 @(private)
 stroke_brush_keep :: proc(tool:^Terrain_Tool,brush:terrain.Brush) {
     stroke:=&tool.stroke
-    if stroke.source.kind!=.Heightfield {return}
     world,error:=terrain.brush_world(brush,stroke.place,stroke.source.kind)
     if error!=.None {return}
     // An alpha is the tool's: the brushes are taken before it changes.
     append(&stroke.brushes,world)
 }
 
-// A stroke over an edge its Heightfield shares with another writes both:
-// once it ends, each terrain beside it that its brushes reach takes them, as
-// one more step, and the tool stays on the terrain it had.
+// A stroke over a side its terrain shares with others writes them all: once
+// it ends, each that its brushes reach takes them, as one more step, and the
+// tool stays on the terrain it had.
 @(private)
 stroke_spread :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref,assets:^host.Assets,label:string) {
     stroke:=&tool.stroke
     if len(stroke.brushes)==0 {return}
-    brushes:=make([]terrain.Brush,len(stroke.brushes),context.temp_allocator)
-    copy(brushes,stroke.brushes[:])
-    clear(&stroke.brushes)
+    here:=stroke.entity
     terrains:=core.world_table_of(world,terrain.Terrain)
     places:=core.world_table_of(world,core.World_Transform)
-    if terrains==nil || places==nil {return}
-    here,here_place:=stroke.entity,stroke.place
-    // The sources as the runtime holds them, or as their files have them.
-    data:=core.world_storage_of(world,terrain.Terrain_Data)
-    read:terrain.Source
-    defer terrain.source_destroy(&read)
-    source_of :: proc(data:^terrain.Terrain_Data,assets:^host.Assets,id:base.Asset_Id,read:^terrain.Source) -> ^terrain.Source {
-        if data!=nil {if held:=terrain.terrain_source(core.ref(data),id);held!=nil {return held}}
-        return terrain.terrain_read(read,assets,id,context.temp_allocator)?read:nil
-    }
-    held:=&stroke.source
+    if terrains==nil || places==nil {clear(&stroke.brushes);return}
+    shapes:=terrain_shapes(world,assets)
+    asked:=make([dynamic]terrain.Edit_Request,context.temp_allocator)
     beside:=make([dynamic]core.Entity,context.temp_allocator)
-    for other,row in terrains.values[:core.count(terrains)] {
-        e:=core.entity_at(terrains,row)
-        place,placed:=core.get(places,e)
-        if e==here || !placed {continue}
-        source:=source_of(data,assets,other.source,&read)
-        if source==nil {continue}
-        if _,_,_,meets:=terrain.side_of(held,here_place,source,place.transform);!meets {continue}
-        a,b:=terrain.source_box(source,{},{int(source.samples.x)-1,0,int(source.samples.z)-1})
-        box:=mm.aabb_transform(mm.Aabb{min=a,max=b},mm.transform_matrix(place.transform))
-        for brush in brushes {
-            reach:=max(brush.radius,linalg.length(brush.extent),linalg.length(brush.delta)+brush.radius)
-            if brush.center.x+reach<box.min.x || brush.center.x-reach>box.max.x || brush.center.z+reach<box.min.z || brush.center.z-reach>box.max.z {continue}
-            append(&beside,e)
-            break
+    for brush in stroke.brushes {
+        spread,count:=terrain.edit_spread({here,brush},&shapes,terrains,places)
+        for request in spread[1:count] {
+            append(&asked,request)
+            if !slice.contains(beside[:],request.owner) {append(&beside,request.owner)}
         }
     }
+    clear(&stroke.brushes)
     for e in beside {
         if !stroke_prepare(tool,assets,s.app.allocator,terrains,places,editor.Pick{entity=e}) {continue}
         if !stroke_baseline(tool) {editor.notify(s,"The terrain history could not be stored");continue}
         stroke.active=true
-        for brush in brushes {
-            local,error:=terrain.brush_local(brush,stroke.place,stroke.source.kind)
+        for request in asked {
+            if request.owner!=e {continue}
+            local,error:=terrain.brush_local(request.brush,stroke.place,stroke.source.kind)
             if error!=.None {continue}
             change:=terrain.source_edit(&stroke.source,local)
             if change.error==.None {stroke_changed(stroke,change)}

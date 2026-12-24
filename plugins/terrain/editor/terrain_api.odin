@@ -427,7 +427,7 @@ api_edit :: proc(s:^editor.Session,call:^api.Call) {
             brush.center,brush.delta,brush.amount={from.x,at,from.z},{to.x-from.x,end-at,to.z-from.z},1
             brush.radius,brush.hardness=brush.radius+sides,min(brush.radius/(brush.radius+sides),0.99)
         } else {brush.blend=max(tool.blend,0)/across}
-        change:=terrain.source_edit(source,brush)
+        change:=stroke_edit(s,tool,world,brush)
         if change.error!=.None {api.call_failf(call,api.INVALID_PARAMS,"The terrain was not edited: %s",terrain.edit_error_fix(change.error,brush.kind));return}
         if change.changed {stroke_brush_keep(tool,brush)}
         stroke_changed(stroke,change)
@@ -440,7 +440,7 @@ api_edit :: proc(s:^editor.Session,call:^api.Call) {
                 brush.center,_=terrain.source_carry(source,from+step*(f32(i)/f32(max(count,1))),{0,1,0},brush.radius*4)
                 if kind==.Erode {brush.seed=u32(base.hash_u64(u64(touches)+u64(stroke.id[1])))}
                 if !(brush.amount>0) {continue}
-                change:=terrain.source_edit(source,brush)
+                change:=stroke_edit(s,tool,world,brush)
                 if change.error!=.None {api.call_failf(call,api.INVALID_PARAMS,"The terrain was not edited: %s",terrain.edit_error_fix(change.error,brush.kind));return}
                 if change.changed {stroke_brush_keep(tool,brush)}
                 stroke_changed(stroke,change)

@@ -22,45 +22,83 @@ Frame_Record :: struct {
     stepped:bool, // present the completed tick even when the accumulator is empty
 }
 
-// The snapshot includes the input the fixed phase actually saw. Its marks let
-// the live World restore just what changed, as in multiplayer prediction.
+// Compare every tick immediately. Once per block, also repeat the complete
+// sequence from its first entry, including any loads adopted between ticks.
+@(private)
+Check_Tick :: struct {
+    trace:[]u64,
+    entry,exit:[]core.Copy_Mark,
+    content:u32,
+    tick,hash:u64,
+}
+
 Rollback_Check :: struct {
     history:core.Prediction_History,
-    trace:[]u64,
+    block:[core.CHECK_TICKS]Check_Tick,
+    work:[]core.Copy_Mark,
+    live:rawptr,
     difference:string,
-    content:u32,
     checked,tick,expected,actual:u64,
     failed:bool,
 }
 
-rollback_check_init :: proc(app:^App,check:^Rollback_Check) -> bool {
+rollback_check_init :: proc(app:^App,check:^Rollback_Check) -> (ok:bool) {
+    if !core.prediction_init(&check.history,app.info,len(check.block),app.allocator) {return false}
+    defer if !ok {rollback_check_destroy(app,check)}
     error:runtime.Allocator_Error
-    if !core.prediction_init(&check.history,app.info,1,app.allocator) {return false}
-    check.trace,error=make([]u64,core.copy_marks_count(app.info)+1,app.allocator)
-    if error==nil {return true}
-    rollback_check_destroy(app,check)
-    return false
+    n:=core.copy_marks_count(app.info)
+    if check.work,error=make([]core.Copy_Mark,n,app.allocator);error!=nil {return false}
+    for &slot in check.block {
+        if slot.trace,error=make([]u64,n+1,app.allocator);error!=nil {return false}
+        if slot.entry,error=make([]core.Copy_Mark,n,app.allocator);error!=nil {return false}
+        if slot.exit,error=make([]core.Copy_Mark,n,app.allocator);error!=nil {return false}
+    }
+    check.live=world_alloc(app,.World)
+    return check.live!=nil
 }
 
 rollback_check_destroy :: proc(app:^App,check:^Rollback_Check) {
     core.prediction_destroy(&check.history)
-    delete(check.trace,app.allocator)
+    for slot in check.block {
+        delete(slot.entry,app.allocator)
+        delete(slot.exit,app.allocator)
+        delete(slot.trace,app.allocator)
+    }
+    delete(check.work,app.allocator)
+    if check.live!=nil {world_free(app,check.live,.World)}
     check^={}
 }
 
 @(private)
 rollback_compare :: proc(app:^App,world:rawptr,check:^Rollback_Check,tick:u64) {
-    expected,_:=core.world_state_hash_trace(world,app.info,check.trace)
-    if !app_prediction_restore(app,world,&check.history,0) {check.failed=true;return}
-    t:=core.world_storage_of(app_world_ref(app,world),core.Time)
-    t.resimulating=true
-    app_tick_replay(app,world,check.content)
-    t.resimulating=false
+    last:=int(check.checked%len(check.block))
+    current:=&check.block[last]
+    current.tick=tick
+    current.hash,_=core.world_state_hash_trace(world,app.info,current.trace)
     check.checked+=1
-    check.tick=tick
-    check.expected=expected
-    check.actual,check.difference=core.world_state_hash_trace(world,app.info,check.trace)
-    check.failed=check.expected!=check.actual
+    ref:=app_world_ref(app,world)
+    core.prediction_park(app.info,world,check.live)
+    defer {
+        core.prediction_park(app.info,world,check.live)
+        core.prediction_boundary(ref,current.exit)
+    }
+    first:=last
+    if last==len(check.block)-1 && check.block[0].tick+u64(last)==tick {first=0}
+    fence:=core.prediction_fence(ref)
+    for first<last && (check.block[first].tick<=fence.oldest || content_reloaded_after(app,check.block[first].content)) {first+=1}
+    if !app_prediction_restore(app,world,&check.history,first,parked=check.work) {check.failed=true;return}
+    for i in first..=last {
+        slot:=&check.block[i]
+        if i!=first && !core.prediction_inputs(&check.history,i,ref,app.scratch,
+            check.block[i-1].exit,slot.entry,check.work) {check.failed=true;return}
+        t:=core.world_storage_of(ref,core.Time)
+        t.resimulating=true
+        app_tick_replay(app,world,slot.content)
+        t.resimulating=false
+        check.tick,check.expected=slot.tick,slot.hash
+        check.actual,check.difference=core.world_state_hash_trace(world,app.info,slot.trace)
+        if check.expected!=check.actual {check.failed=true;return}
+    }
 }
 
 // A recording of a world: frame after frame drawn alone through the camera of

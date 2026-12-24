@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/geom"
-import "mirai:std/jobs"
 
 // The pages of the grids of a source, its field, weights and holes, read
 // from its file when a resident chunk needs them and let go when none does; a
@@ -417,9 +416,9 @@ source_pages_edited :: proc(s:^Source) {
 }
 
 @(private)
-pages_reading :: proc(data:^Terrain_Data,s:^Source) -> bool {
+pages_reading :: proc "contextless" (data:^Terrain_Data,id:base.Asset_Id) -> bool {
     for slot in data.work {
-        if slot.reads && slot.kind!=.Page && (slot.source==s || slot.join.ground==s || edges_read(&slot.join,s)) && jobs.pending(&slot.counter) {return true}
+        if slot.reads && slot.kind!=.Page && work_reads(slot,id) && work_pending(slot) {return true}
     }
     return false
 }
@@ -436,8 +435,8 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
         for &other in data.entries {
             if len(keep)==0 && (&other==entry || other.source.kind!=.Heightfield) {continue}
             s:=&other.source
-            if !source_paged(s) || !wait && pages_reading(data,s) {continue}
-            if wait {work_wait(data,s)}
+            if !source_paged(s) || !wait && pages_reading(data,other.id) {continue}
+            if wait {work_wait(data,other.id)}
             // A neighbor may read a provisional border while the page is absent.
             // Reclaim interiors first. Only those need no mesh notification on return.
             if pass==0 {

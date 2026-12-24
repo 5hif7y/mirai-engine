@@ -18,7 +18,7 @@ projects_team_build :: proc(s:^Session,width:f32) {
     t:=s.kai.team
     if t==nil {return}
     t.width=width
-    if _,detail:=t.screen.(Kai_Team_Org);detail {
+    if _,detail:=t.screen.(Kai_Team_Entry);detail {
         kai_team_build(s,true)
         return
     }
@@ -45,12 +45,12 @@ projects_location_build :: proc(s:^Session) {
     }
 }
 
-// Publishes a local org-linked project to main from the Launcher, as a job.
+// Publishes a local team-linked project to main from the Launcher, as a job.
 kai_launcher_publish :: proc(s:^Session,folder:string) {
     if message:=kai_job_start(s,{kind=.Publish_Folder,folder=folder});message!="" {notify(s,message)}
 }
 
-// Launcher notifications omit addresses, change IDs and paths. Keep the full job reply for RPC.
+// Launcher notifications omit addresses, commit IDs and paths. Keep the full job reply for RPC.
 @(private)
 projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
     if s.projects==nil || !s.projects.shown {return ""}
@@ -79,25 +79,25 @@ projects_transfer_notice :: proc(s:^Session,j:^Kai_Job) -> string {
 }
 
 // A local workspace can be outside the default download folder or have another name.
-projects_repository_local :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View) -> ^Projects_Row {
+projects_repository_local :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View) -> ^Projects_Row {
     p:=s.projects
     if p==nil || !x.linked {return nil}
     for &row in p.rows[:p.local_count] {
-        if row.link.org==o.id && row.link.repo==x.id && !row.missing {return &row}
+        if row.link.team==o.id && row.link.repo==x.id && !row.missing {return &row}
     }
     return nil
 }
 
-projects_org_rows :: proc(s:^Session,needle:string) -> (shown:bool) {
+projects_team_rows :: proc(s:^Session,needle:string) -> (shown:bool) {
     if s.kai==nil || s.kai.team==nil {return}
     ctx,t:=s.gui.ctx,s.kai.team
-    for &o,oi in t.view.orgs {
+    for &o,oi in t.view.teams {
         for &x,ri in o.repos {
             if !projects_unpulled(s,&o,&x) {continue}
             if needle!="" && !base.contains_fold(x.name,needle) &&
                !base.contains_fold(o.name,needle) {continue}
             shown=true
-            ui.id_push(ctx,ui.id(ctx,"org_repo",oi*1024+ri))
+            ui.id_push(ctx,ui.id(ctx,"team_repo",oi*1024+ri))
             projects_repository_card(s,&o,&x,t.view.servers[oi].state==.Offline)
             ui.id_pop(ctx)
         }
@@ -106,24 +106,24 @@ projects_org_rows :: proc(s:^Session,needle:string) -> (shown:bool) {
 }
 
 @(private="file")
-projects_unpulled :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View) -> bool {
+projects_unpulled :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View) -> bool {
     return projects_repository_local(s,o,x)==nil || projects_pulling(s.kai.team,o,x)
 }
 
 // Whether the job pulls a repository into a folder, or failed or was cancelled at it.
 @(private="file")
-projects_pulling :: proc(t:^Kai_Team,o:^ka.Org_View,x:^ka.Repo_View) -> bool {
+projects_pulling :: proc(t:^Kai_Team,o:^ka.Team_View,x:^ka.Repo_View) -> bool {
     j:=&t.job
-    return j.kind==.Clone && sync.atomic_load(&j.state)!=.Done && j.org==o.id && j.repo==x.id
+    return j.kind==.Clone && sync.atomic_load(&j.state)!=.Done && j.team==o.id && j.repo==x.id
 }
 
-// How many repositories of the orgs this machine has not pulled.
+// How many repositories of the teams this machine has not pulled.
 projects_unpulled_count :: proc(s:^Session) -> int {
     if s.kai==nil || s.kai.team==nil {return 0}
     t:=s.kai.team
     n:=0
     for r in t.view.repositories {
-        o:=&t.view.orgs[r.org]
+        o:=&t.view.teams[r.team]
         if projects_unpulled(s,o,&o.repos[r.repo]) {n+=1}
     }
     return n
@@ -131,7 +131,7 @@ projects_unpulled_count :: proc(s:^Session) -> int {
 
 // Pull of a repository into the folder of the location, or Open once it is
 // pulled there; disabled, it says why on hover.
-kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,height:f32) {
+kai_repo_pull_button :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,id:ui.Id,height:f32) {
     ctx:=s.gui.ctx
     if row:=projects_repository_local(s,o,x);row!=nil {
         folder:=base.text_get(row.path[:])
@@ -151,13 +151,13 @@ kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,
     }
     tip:=why if why!="" else fmt.tprintf("Download to %s",folder)
     if launcher_icon_button(ctx,id,.Import,"Download",size=height,tip=tip,disabled=why!="").clicked {
-        kai_ask(s,"kai.clone",`{{"org":%s,"repository":%s,"folder":%s}}`,kai_quote(org_hex(o.id)),kai_quote(x.name),kai_quote(folder))
+        kai_ask(s,"kai.clone",`{{"team":%s,"repository":%s,"folder":%s}}`,kai_quote(team_hex(o.id)),kai_quote(x.name),kai_quote(folder))
     }
 }
 
 // One team project with its download progress and recovery actions.
 @(private="file")
-projects_repository_card :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,offline:bool) {
+projects_repository_card :: proc(s:^Session,o:^ka.Team_View,x:^ka.Repo_View,offline:bool) {
     ctx,t:=s.gui.ctx,s.kai.team
     j:=&t.job
     pulling:=projects_pulling(t,o,x)

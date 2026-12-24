@@ -929,7 +929,7 @@ grid_read_document :: proc(g:^Grid($T),file:^asset.Asset,types:^asset.Types,size
     }
     if total!=u64(counts.x)*u64(counts.y)*u64(counts.z) {return false}
     blocks:[]u8
-    if !paged {
+    if !paged || u64(len(file.blob.data))==file.blob.header.total_size || file.object!=nil {
         e1:asset.Error
         if blocks,e1=asset.asset_rows(file,types,blocks_name,"",u8);e1!=.None || u64(len(blocks))!=stored {return false}
     }
@@ -958,6 +958,12 @@ grid_read_document :: proc(g:^Grid($T),file:^asset.Asset,types:^asset.Types,size
         if run.size==0 {return true}
         if g.paged {
             g.blocks[slot]={offset=r.offset+run.offset,size=u32(run.size),hash=run.hash}
+            if r.blocks!=nil {
+                held,ok:=shared_make(u8,int(run.size),r.allocator)
+                if !ok {return false}
+                copy(held,r.blocks[run.offset:][:run.size])
+                g.blocks[slot].own=held
+            }
             return true
         }
         _,count:=grid_page_extent(g,id)

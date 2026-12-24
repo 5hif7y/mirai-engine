@@ -45,7 +45,8 @@ fft_complex_init :: proc(f:^Fft_Complex,m:int,allocator:runtime.Allocator) -> (f
     }
     for k in 0..<f.m/2 {
         angle:=-2*math.PI*f64(k)/f64(f.m)
-        f.twiddle[2*k],f.twiddle[2*k+1]=f32(math.cos(angle)),f32(math.sin(angle))
+        sine,cosine:=sincos_det_f64(angle)
+        f.twiddle[2*k],f.twiddle[2*k+1]=f32(cosine),f32(sine)
     }
     return
 }
@@ -129,7 +130,8 @@ fft_init :: proc(f:^Fft,n:int,allocator:runtime.Allocator) -> (failed:runtime.Al
     f.work=make([]f32,f.n,allocator) or_return
     for k in 0..<half {
         angle:=-2*math.PI*f64(k)/f64(f.n)
-        f.post[2*k],f.post[2*k+1]=f32(math.cos(angle)),f32(math.sin(angle))
+        sine,cosine:=sincos_det_f64(angle)
+        f.post[2*k],f.post[2*k+1]=f32(cosine),f32(sine)
     }
     return
 }

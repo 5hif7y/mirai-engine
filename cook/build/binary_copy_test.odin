@@ -125,6 +125,15 @@ builds_sweep_the_machine_store_once_a_day_and_remove_retired_caches :: proc(t:^t
     expired(t,&s,"second",old)
     machine_store_close(&s,folder)
     testing.expect(t,kept(root,"second"),"the store is swept once a day")
+    // Between two of those sweeps a close still does what is due: here a root no sweep ever ran on.
+    due:=project.path(folder,"due",allocator=a)
+    s=machine_store_open(due)
+    if !testing.expect(t,s.state!=nil) {return}
+    testing.expect(t,os.write_entire_file(project.path(due,SWEPT_FILE,allocator=a),[]u8{})==nil)
+    expired(t,&s,"third",old)
+    testing.expect(t,cache.entry_put(&s,"binaries","fresh",{{CACHE_BINARY,transmute([]u8)string("binary")}}))
+    machine_store_close(&s,folder)
+    testing.expect(t,!kept(due,"third") && kept(due,"fresh"),"what is due goes at a close")
 
     for name in RETIRED_CACHES {
         testing.expect(t,base.make_directory_all(workspace.cache_folder(folder,name,a))==nil)

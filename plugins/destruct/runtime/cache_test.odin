@@ -70,8 +70,8 @@ a_visual_another_piece_takes_releases_the_mesh_of_the_piece_before :: proc(t:^te
     cache:Destruct_Cache
     if !testing.expect(t,cache_make(&cache,{pieces=8,bodies=4})) {return}
     defer destruct_cache_free(&cache)
-    entry:Entry
-    entry.slots=1
+    cut:Prepared
+    entry:=Entry{prepared=&cut,slots=1}
     defer entry_free(&entry)
     at:=visual_add(&entry)
     if !testing.expect(t,at>=0 && geom.cube_build(&entry.visuals[at].geometry)) {return}

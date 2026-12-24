@@ -30,7 +30,9 @@ Indirect contact_point(int2 q, bool layered) {
 // Points are at q * scale, not the middle of the pixels they stand for.
 // Even the other neighbours of such a pixel can mark a change and supply a
 // missing sun sample. At full resolution contact takes its own point whole.
-Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth, int scale, bool gathered) {
+// plane: the normal of the triangle. That of the mesh or of its bumps leaves
+// out the points beside the pixel along the surface.
+Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float3 plane, float depth, int scale, bool gathered) {
     Light_Points light = (Light_Points)0;
     bool sampled_local = !MIRAI_VIS_UNSAMPLED && params.sampled != 0u;
     // A mapped bin can skip sun samples while a neighbouring thin sheet still
@@ -50,7 +52,7 @@ Light_Points light_points(int2 p, float3 position, Gbuffer_Pixel g, float depth,
         return light;
     }
     int2 points = direct_points(scale);
-    float4 normal = float4(g.normal, frame.footprint.x + frame.footprint.y * depth_distance(depth));
+    float4 normal = float4(plane, frame.footprint.x + frame.footprint.y * depth_distance(depth));
     float2 at = float2(p) / float(scale);
     int2 low = int2(floor(at));
     float2 f = at - float2(low);

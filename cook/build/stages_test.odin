@@ -296,6 +296,13 @@ every_first_party_plugin_generates_with_only_its_dependencies :: proc(t:^testing
     arena:virtual.Arena
     if !testing.expect(t,virtual.arena_init_growing(&arena)==nil) {return}
     defer virtual.arena_destroy(&arena)
+    // The packages the generations share (core, std, the plugins each depends on) are parsed once, as a
+    // build shares them between its stages: a folder parses the same whichever project reads it, and which
+    // packages a generation takes still comes from the plugins of its project alone.
+    parse_arena:virtual.Arena
+    if !testing.expect(t,virtual.arena_init_growing(&parse_arena)==nil) {return}
+    defer virtual.arena_destroy(&parse_arena)
+    parsed:=parsed_make(virtual.arena_allocator(&parse_arena))
     for entry in entries {
         if entry.type!=.Directory {continue}
         manifest_path:=project.path(entry.fullpath,"plugin.mirai")
@@ -314,7 +321,7 @@ every_first_party_plugin_generates_with_only_its_dependencies :: proc(t:^testing
         if !testing.expect(t,os.write_entire_file(project.path(folder,"game","game.odin"),"package game\n")==nil) {return}
         p,error:=project.open(folder,root)
         if !testing.expectf(t,error.code==.None,"%s: open failed: %v",entry.name,error) {continue}
-        output:=world_generate(&p)
+        output:=world_generate(&p,parsed=&parsed)
         testing.expectf(t,len(output.errors)==0,"%s: %v",entry.name,output.errors)
         project.close(&p)
     }

@@ -191,6 +191,14 @@ The room's model (`Reverb_Model`, `Mixer_Desc.reverb_model`, `mixer_set_reverb_m
   22.6 µs a voice each 10 ms (64 voices: 1.94 ms against 0.49 ms). Still, 64 voices add 0.78 ms. The
   plugin gives them to the 8 nearest sources at most.
 
+## A sound that dies faster
+
+`Voice_Desc.fall` (`audio.play`'s `fall`) takes a voice down by that many dB over the length of its
+sound, evenly in dB, besides what the sound does. A sound written as a damped sine that ends D dB
+down rings with its damping times 1 + fall/D, at any pitch; below 0 it dies slower (`FALL_MIN`). The
+`water` plugin gives each liquid's bubbles their own damping this way from three banks. Such a voice
+is mixed apart, as one with reflections is.
+
 ## Formants of a voice
 
 `formants.odin`: a voice whose vocal tract another gas fills keeps its pitch and moves its formants

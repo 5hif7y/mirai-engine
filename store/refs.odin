@@ -8,14 +8,17 @@ import "core:time"
 
 // A ref names an address: a Ref frame in its writer's pack, committed after
 // the chunks it reaches, so no reader sees a ref before what it names is
-// durable. The newest frame of a name wins; a removed ref is a frame of a zero
-// address. The store does not interpret refs. Namespaces and names are
-// lowercase ASCII letters, digits, '.', '_' and '-', the same on every system.
+// durable. The newest frame of a name wins, and each is written later than the
+// one it replaces whatever the clock says; of two written at one time by
+// writers that did not see each other, every reader takes the same (ref_after).
+// A removed ref is a frame of a zero address. The store does not interpret
+// refs. Namespaces and names are lowercase ASCII letters, digits, '.', '_' and
+// '-', the same on every system.
 
 Ref :: struct {
     name:string,
     hash:Hash,
-    time:i64, // ns: when it was last set
+    time:i64, // ns: when it was last set, or just past the set it replaced if the clock was behind that one
 }
 
 ref_get :: proc(s:^Store,namespace,name:string) -> (hash:Hash,error:Error) {
@@ -76,7 +79,32 @@ ref_frames_commit :: proc(s:^Store,sets:[]Ref_Set,now:Maybe(time.Time)) -> Error
     defer batch_leave(s)
     st:=stage_take(s) or_return
     defer stage_give(s,st)
-    for x in sets {ref_stage(st,x.namespace,x.name,x.hash,at) or_return}
+    {
+        sync.mutex_lock(&s.state.lock)
+        defer sync.mutex_unlock(&s.state.lock)
+        refresh_locked(s) or_return
+        // A name given twice is set later the second time: the last of sets stands.
+        given:=make(map[string]i64,context.temp_allocator)
+        defer delete(given)
+        for x in sets {
+            held,_:=ref_resolve_locked(s,x.namespace,x.name)
+            last:=held.time
+            key:string
+            if len(sets)>1 {
+                buffer:[2*NAME_MAX+1]u8
+                cloned,e:=strings.clone(ref_key(x.namespace,x.name,&buffer),context.temp_allocator)
+                if e!=nil {return .Out_Of_Memory}
+                key=cloned
+                last=max(last,given[key] or_else min(i64))
+            }
+            if last==max(i64) {return .Corrupt}
+            set:=max(at,last+1)
+            if len(sets)>1 {
+                if _,e:=map_insert(&given,key,set);e!=nil {return .Out_Of_Memory}
+            }
+            ref_stage(st,x.namespace,x.name,x.hash,set) or_return
+        }
+    }
     stage_write(s,st,at) or_return
     return commit(s,time.Time{_nsec=at})
 }

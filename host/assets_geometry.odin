@@ -82,7 +82,6 @@ assets_geometry :: proc(a:^Assets,mesh:base.Asset_Id,shape:Shape,buffer:^geom.Me
 }
 
 // The finest level of a mesh file, as assets_geometry gives it.
-@(private="file")
 geometry_of_view :: proc(view:asset.Mesh_View,buffer:^geom.Mesh_Buffer,attributes:=false,slots:^Assets_Slots=nil,uv1s:^[dynamic]geom.Vec2=nil) -> bool {
     vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
     indices:=make([dynamic]u32,context.temp_allocator)

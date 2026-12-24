@@ -1,9 +1,10 @@
-// The shared cache of an org. Only a matching toolchain asks online producers
+// The shared cache of a team. Only a matching toolchain asks online producers
 // first. The hosted cache keeps the first output a key is given. Whoever
 // uses it loses nothing when the server is away: a miss is built here, an
 // output given waits in a bounded queue that a thread of its own sends, and
 // a server that does not answer is asked again only after a wait that doubles
-// with each try that fails, up to BACKOFF_MAX.
+// with each try that fails, up to BACKOFF_MAX. One that answers slower than
+// building here takes is asked nothing for a while (Speed).
 package kai_cache
 
 import "base:runtime"
@@ -21,18 +22,28 @@ BACKOFF_MIN :: time.Second       // the first wait after the server did not answ
 BACKOFF_MAX :: 2*time.Minute     // the longest
 GIVE_QUEUE :: 256                // outputs given that wait to be sent; one more is not shared
 
-// One connection to the org's server.
+SLOW_AFTER :: 60*time.Millisecond // an answer of the server is slow when a key of it takes more
+SLOW_CALLS :: 3                   // slow answers in a row until it is asked nothing
+SLOW_COOLDOWN :: 30*time.Second   // for how long, until one ask tries it again
+// Bringing an output takes some trips to the server, so it is slow only when it
+// takes SLOW_BODY times what an answer may and brings under SLOW_RATE bytes a second.
+SLOW_BODY :: 4
+SLOW_RATE :: 1<<20
+
+// One connection to the team's server.
 Line :: struct {
     l:remote.Session,
     connected:bool,
     dials:int,             // tries to connect since the client opened
 }
 
-// An output given to the org, which the queue's thread sends.
+// An output given to the team, which the queue's thread sends.
 @(private)
 Give :: struct {
     s:^store.Store,
     key,output:store.Hash,
+    trusted:bool, // for the hosted cache alone, never served to a peer
+    served:bool,  // its ref for peers is set, or it has none
 }
 
 Client :: struct {
@@ -42,15 +53,17 @@ Client :: struct {
     stop:bool, // atomic, wakes the DDC watch
     advertised:bool, // atomic, registered on a live watch
     counts:remote.Peers_Counts,
-    team:^remote.Team,
-    org:kai.Org_Id,
+    machine:^remote.Machine,
+    team:kai.Team_Id,
     lock:sync.Mutex,     // of ask: one request at a time
     ask:Line,            // what fetch asks on
     taken:int,           // outputs taken from the server since it opened; under lock
+    speed:Speed,         // of the hosted cache; under lock
+    skipped:int,         // atomic: keys not asked for while the server was too slow
     given:int,           // atomic: outputs the server keeps that this client gave it
     dropped:int,         // atomic: outputs given that were not sent: the queue was full or the server away
-    bearer:bool,         // it asks with a token of the org, not as a member
-    server:string,       // a bearer's: where the org is, of the team's allocator
+    bearer:bool,         // it asks with a token of the team, not as a member
+    server:string,       // a bearer's: where the team is, of the machine's allocator
     secret:[32]u8,       // a bearer's token
     // The queue of what give took, sent on a line and a thread of its own.
     give_lock:sync.Mutex, // of what follows
@@ -68,20 +81,20 @@ Client :: struct {
     retry:time.Tick,       // no dial before this while backoff is not 0
 }
 
-client_open :: proc(c:^Client,team:^remote.Team,org:kai.Org_Id,options:Options={}) {
-    c^={team=team,org=org}
+client_open :: proc(c:^Client,machine:^remote.Machine,team:kai.Team_Id,options:Options={}) {
+    c^={machine=machine,team=team}
     peers_start(c,options)
 }
 
-// A client that bears a token of an org (mirai kai org token) instead of being a
+// A client that bears a token of a team (kai team token) instead of being a
 // member of it: a build machine's, which takes and gives what the token's
 // scopes allow. false when text is no token.
-client_open_token :: proc(c:^Client,team:^remote.Team,text:string,options:Options={}) -> bool {
-    server,org,secret,ok:=remote.invite_parse(text,remote.TOKEN_MARK)
+client_open_token :: proc(c:^Client,machine:^remote.Machine,text:string,options:Options={}) -> bool {
+    server,team,secret,ok:=remote.invite_parse(text,remote.TOKEN_MARK)
     if !ok {return false}
-    kept,e:=strings.clone(server,team.allocator)
+    kept,e:=strings.clone(server,machine.allocator)
     if e!=nil {return false}
-    c^={team=team,org=org,bearer=true,server=kept,secret=secret}
+    c^={machine=machine,team=team,bearer=true,server=kept,secret=secret}
     peers_start(c,options)
     return true
 }
@@ -111,7 +124,7 @@ client_close :: proc(c:^Client) {
     if c.ask.connected {remote.session_close(&c.ask.l)}
     if c.send.connected {remote.session_close(&c.send.l)}
     c.ask.connected,c.send.connected=false,false
-    if c.bearer {delete(c.server,c.team.allocator)}
+    if c.bearer {delete(c.server,c.machine.allocator)}
     c.server=""
     crypto.zero_explicit(&c.secret,size_of(c.secret))
     sync.mutex_unlock(&c.lock)
@@ -124,7 +137,7 @@ drain :: proc(c:^Client) {
     for c.count>0 || c.sending {sync.cond_wait(&c.idle,&c.give_lock)}
 }
 
-// A session on line to the org's server, opened when it has none: false while
+// A session on line to the team's server, opened when it has none: false while
 // the wait after a dial that failed lasts, and when this dial fails too,
 // which doubles the wait.
 @(private)
@@ -137,12 +150,12 @@ reach :: proc(c:^Client,line:^Line) -> bool {
     line.dials+=1
     server:=c.server
     e:kai.Error
-    if !c.bearer {_,server,e=remote.team_org(c.team,c.org)}
+    if !c.bearer {server,e=remote.machine_server(c.machine,c.team)}
     if e==.None {
-        e=remote.session_open(&line.l,server,c.team.identity,c.team.cancel,c.team.allocator)
+        e=remote.session_open(&line.l,server,c.machine.identity,c.machine.cancel,c.machine.allocator)
     }
     if e==.None && c.bearer {
-        if _,e=remote.token_use(&line.l,c.org,c.secret);e!=.None {remote.session_close(&line.l)}
+        if _,e=remote.token_use(&line.l,c.team,c.secret);e!=.None {remote.session_close(&line.l)}
     }
     if e!=.None {
         away(c)
@@ -180,16 +193,64 @@ lost :: proc(c:^Client,line:^Line,e:kai.Error,held:bool) -> (again:bool) {
 }
 
 
+// How fast the hosted cache is: after some slow answers in a row it is off, and
+// nothing is asked of it until its wait passed. The first ask after it tries it
+// again: a fast one turns it on, a slow one off for as long again.
+Speed :: struct {
+    slow:int,        // slow answers in a row
+    off:bool,
+    until:time.Tick, // while off, nothing is asked before it
+}
+
+@(private)
+speed_allows :: proc "contextless" (v:Speed,now:time.Tick) -> bool {
+    return !v.off || time.tick_diff(now,v.until)<=0
+}
+
+@(private)
+speed_note :: proc "contextless" (v:^Speed,options:Options,slow:bool,now:time.Tick) {
+    if !slow {
+        v^={}
+        return
+    }
+    v.slow+=1
+    if !v.off && v.slow<(options.slow_calls>0?options.slow_calls:SLOW_CALLS) {return}
+    v.off=true
+    v.until=time.tick_add(now,options.slow_cooldown>0?options.slow_cooldown:SLOW_COOLDOWN)
+}
+
+// Whether the server took too long: answer to say what it has of keys, body to
+// bring outputs of bytes. Per key and per output, since many asked together wait once.
+@(private)
+speed_slow :: proc "contextless" (options:Options,keys:int,answer:time.Duration,outputs:int,bytes:u64,body:time.Duration) -> bool {
+    limit:=options.slow_after==0?SLOW_AFTER:options.slow_after
+    if limit<0 {return false}
+    if answer/time.Duration(max(keys,1))>limit {return true}
+    return outputs>0 && body/time.Duration(outputs)>SLOW_BODY*limit && f64(bytes)<SLOW_RATE*time.duration_seconds(body)
+}
+
 // answered: the server said which keys it holds, and outputs holds those that came whole.
 @(private)
-take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash) -> (answered:bool,error:kai.Error) {
-    remote.cache_get(&c.ask.l,c.org,keys,outputs) or_return
+take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash,trusted:bool) -> (answered:bool,error:kai.Error) {
+    began:=time.tick_now()
+    remote.cache_get(&c.ask.l,c.team,keys,outputs,shader=trusted) or_return
+    answer:=time.tick_since(began)
     scratch:=kai.scratch_make()
     held:=make([dynamic]store.Hash,context.temp_allocator)
     for o in outputs {
         if o!={} && !kai.object_whole(into,o,scratch) {append(&held,o)}
     }
-    e:=remote.fetch_objects(&c.ask.l,into,c.org,kai.CACHE,held[:])
+    began=time.tick_now()
+    e:=remote.fetch_objects(&c.ask.l,into,c.team,kai.CACHE,held[:])
+    body:=time.tick_since(began)
+    bytes:u64
+    for o in held {
+        object,oe:=store.object_open(into,o)
+        if oe!=.None {continue}
+        bytes+=store.object_size(&object)
+        store.object_close(&object)
+    }
+    speed_note(&c.speed,c.options,speed_slow(c.options,len(keys),answer,len(held),bytes,body),time.tick_now())
     // An output the server names and does not bring whole is one it has none of.
     if e!=.None {
         for &o in outputs {
@@ -202,11 +263,14 @@ take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash)
     return true,e==.Missing?.None:e
 }
 
-// Gives the org output, an object whole in s, as what key builds, and returns
+// Gives the team output, an object whole in s, as what key builds, and returns
 // at once: a thread of the client sends it, so no build waits on the server.
 // s stays open until the client closes. false when it was not taken: the
-// queue holds GIVE_QUEUE already, or the client closes.
-give :: proc(c:^Client,s:^store.Store,key,output:store.Hash) -> bool {
+// queue holds GIVE_QUEUE already, or the client closes. A trusted output, code
+// that readers run (Options.allow_shader_write), goes to the hosted cache alone,
+// under keys of its own there, and is refused of who may not write it.
+give :: proc(c:^Client,s:^store.Store,key,output:store.Hash,trusted:=false) -> bool {
+    if trusted && !c.options.allow_shader_write {return false}
     sync.mutex_lock(&c.give_lock)
     defer sync.mutex_unlock(&c.give_lock)
     if c.closing || c.count==GIVE_QUEUE {
@@ -216,14 +280,14 @@ give :: proc(c:^Client,s:^store.Store,key,output:store.Hash) -> bool {
     if c.worker==nil {
         // Its own temporary allocator: the caller's is not to be shared or freed.
         x:=runtime.default_context()
-        x.allocator,x.logger=c.team.allocator,context.logger
+        x.allocator,x.logger=c.machine.allocator,context.logger
         c.worker=thread.create_and_start_with_poly_data(c,give_run,x)
         if c.worker==nil {
             sync.atomic_add(&c.dropped,1)
             return false
         }
     }
-    c.queue[(c.head+c.count)%GIVE_QUEUE]={s,key,output}
+    c.queue[(c.head+c.count)%GIVE_QUEUE]={s=s,key=key,output=output,trusted=trusted}
     c.count+=1
     sync.cond_signal(&c.ready)
     return true
@@ -235,6 +299,7 @@ give :: proc(c:^Client,s:^store.Store,key,output:store.Hash) -> bool {
 give_run :: proc(c:^Client) {
     defer kai.thread_end()
     for {
+        free_all(context.temp_allocator)
         sync.mutex_lock(&c.give_lock)
         for c.count==0 && !c.closing {sync.cond_wait(&c.ready,&c.give_lock)}
         if c.count==0 {
@@ -242,11 +307,12 @@ give_run :: proc(c:^Client) {
             return
         }
         g:=c.queue[c.head]
+        serves:=peers_serve(c,g.s)
         c.head=(c.head+1)%GIVE_QUEUE
         c.count-=1
         c.sending=true
         sync.mutex_unlock(&c.give_lock)
-        free_all(context.temp_allocator)
+        if len(serves)>0 {store.refs_set(g.s,serves)}
         if send(c,g) {sync.atomic_add(&c.given,1)} else {sync.atomic_add(&c.dropped,1)}
         sync.mutex_lock(&c.give_lock)
         c.sending=false
@@ -255,23 +321,35 @@ give_run :: proc(c:^Client) {
     }
 }
 
+// The refs by which peers are given what waits in the queue from s, to be set in
+// one commit; give_lock is held. Without a trusted output: peers get none.
+@(private)
+peers_serve :: proc(c:^Client,s:^store.Store) -> []store.Ref_Set {
+    if c.options.toolchain=={} || c.options.metered || c.queue[c.head].served {return nil}
+    namespace:=remote.ddc_namespace(c.team,c.options.toolchain)
+    sets:=make([dynamic]store.Ref_Set,0,c.count,context.temp_allocator)
+    for i in 0..<c.count {
+        g:=&c.queue[(c.head+i)%GIVE_QUEUE]
+        if g.served || g.trusted || g.s!=s {continue}
+        name:[64]u8
+        if _,full:=append(&sets,store.Ref_Set{namespace,strings.clone(store.hex(g.key,&name),context.temp_allocator),g.output});full!=nil {break}
+        g.served=true
+    }
+    return sets[:]
+}
+
 // Sends one output given: its chunks the server lacks, then its key.
 @(private)
 send :: proc(c:^Client,g:Give) -> bool {
-    if c.options.toolchain!={} && !c.options.metered {
-        name:[64]u8
-        namespace:=remote.ddc_namespace(c.org,c.options.toolchain)
-        store.ref_set(g.s,namespace,store.hex(g.key,&name),g.output)
-    }
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     if kai.object_chunks(g.s,g.output,kai.scratch_make(),nil,&chunks)!=.None {return false}
     line:=&c.send
     for {
         held:=line.connected
         if !reach(c,line) {return false}
-        lacking,e:=remote.missing(&line.l,c.org,kai.CACHE,chunks[:])
-        if e==.None && len(lacking)>0 {e=remote.put(&line.l,g.s,c.org,kai.CACHE,lacking)}
-        if e==.None {_,e=remote.cache_put(&line.l,c.org,g.key,g.output)}
+        lacking,e:=remote.missing(&line.l,c.team,kai.CACHE,chunks[:])
+        if e==.None && len(lacking)>0 {e=remote.put(&line.l,g.s,c.team,kai.CACHE,lacking)}
+        if e==.None {_,e=remote.cache_put(&line.l,c.team,g.key,g.output,shader=g.trusted)}
         if e==.None {return true}
         if !lost(c,line,e,held) {return false}
     }
@@ -281,6 +359,12 @@ Options :: struct {
     toolchain:store.Hash, // zero means no peer-compatible format
     metered:bool,
     wan_peers:bool,
+    // It may give the team shader code, which readers run on their GPU: an admin
+    // of the team or a build token, as whoever opens the client knows.
+    allow_shader_write:bool,
+    slow_after:time.Duration,    // 0: SLOW_AFTER; negative: no answer is slow
+    slow_calls:int,              // 0: SLOW_CALLS
+    slow_cooldown:time.Duration, // 0: SLOW_COOLDOWN
 }
 
 @(private)
@@ -291,11 +375,11 @@ peers_start :: proc(c:^Client,options:Options) {
     }
     c.options=options
     if options.toolchain=={} {return}
-    c.options.wan_peers||=enabled("MIRAI_DDC_WAN")
-    c.options.metered||=enabled("MIRAI_DDC_METERED") || enabled("MIRAI_DDC_NO_SERVE")
+    c.options.wan_peers||=enabled(kai.ENV+"DDC_WAN")
+    c.options.metered||=enabled(kai.ENV+"DDC_METERED") || enabled(kai.ENV+"DDC_NO_SERVE")
     if c.options.metered {return}
     x:=runtime.default_context()
-    x.allocator,x.logger=c.team.allocator,context.logger
+    x.allocator,x.logger=c.machine.allocator,context.logger
     c.watcher=thread.create_and_start_with_poly_data(c,watch_run,x)
 }
 
@@ -319,17 +403,17 @@ watch_run :: proc(c:^Client) {
 watch_once :: proc(c:^Client) -> bool {
     l:remote.Session
     server:=c.server
-    if !c.bearer {_,server,_=remote.team_org(c.team,c.org)}
-    if remote.session_open(&l,server,c.team.identity,&c.stop,c.team.allocator)!=.None {
+    if !c.bearer {server,_=remote.machine_server(c.machine,c.team)}
+    if remote.session_open(&l,server,c.machine.identity,&c.stop,c.machine.allocator)!=.None {
         return false
     }
     defer remote.session_close(&l)
     if c.bearer {
-        if _,e:=remote.token_use(&l,c.org,c.secret);e!=.None {return false}
+        if _,e:=remote.token_use(&l,c.team,c.secret);e!=.None {return false}
     }
-    if remote.watch(&l,c.org)!=.None {return false}
+    if remote.watch(&l,c.team)!=.None {return false}
     p:remote.Peers
-    remote.peers_init(&p,c.team.store,c.team.identity,&c.counts,c.team.allocator)
+    remote.peers_init(&p,c.machine.store,c.machine.identity,&c.counts,c.machine.allocator)
     defer remote.peers_stop(&p)
     p.toolchain=c.options.toolchain
     defer sync.atomic_store(&c.advertised,false)
@@ -337,15 +421,15 @@ watch_once :: proc(c:^Client) -> bool {
     for !sync.atomic_load(&c.stop) {
         free_all(context.temp_allocator)
         if announce {
-            e:=remote.cache_holds(&l,c.org,p.toolchain)
+            e:=remote.cache_holds(&l,c.team,p.toolchain)
             if e!=.None && e!=.Unauthorized {return false}
             sync.atomic_store(&c.advertised,e==.None)
         }
         event,e:=remote.event_wait(&l,remote.RECEIVE_SLICE)
         if e!=.None {break}
-        announce=event.kind==.Org || event.lost
-        if event.kind==.Meet && event.org==c.org && sync.atomic_load(&c.advertised) {
-            remote.peers_meet(&p,&l,c.org,event.meet)
+        announce=event.kind==.Team || event.lost
+        if event.kind==.Meet && event.team==c.team && sync.atomic_load(&c.advertised) {
+            remote.peers_meet(&p,&l,c.team,event.meet)
         }
     }
     return true
@@ -355,21 +439,28 @@ watch_once :: proc(c:^Client) -> bool {
 Accept :: #type proc(user:rawptr,index:int,s:^store.Store,output:store.Hash) -> bool
 
 // Missing outputs remain zero. Keep each verified hit even if another source drops.
+// False, and nothing is asked, while the server is too slow (Speed). Trusted outputs
+// are asked of the hosted cache alone, which gives only what it was given as one,
+// never of a peer.
 fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
-              accept:Accept=nil,user:rawptr=nil) -> bool {
+              accept:Accept=nil,user:rawptr=nil,trusted:=false) -> bool {
     if len(outputs)!=len(keys) || into==nil {return false}
     sync.mutex_lock(&c.lock)
     defer sync.mutex_unlock(&c.lock)
     for &o in outputs {o={}}
     if len(keys)==0 {return true}
-    if c.options.toolchain=={} {return hosted(c,into,keys,outputs)}
+    if !speed_allows(c.speed,time.tick_now()) {
+        sync.atomic_add(&c.skipped,len(keys))
+        return false
+    }
+    if c.options.toolchain=={} || trusted {return hosted(c,into,keys,outputs,trusted)}
     if !reach(c,&c.ask) {return false}
     l:=&c.ask.l
     deadline:=time.tick_add(time.tick_now(),remote.DDC_PEER_TIMEOUT)
     sources:[kai.SOURCES_MAX]kai.Cache_Source
     kai.conn_patience(l.c,10*time.Millisecond)
     l.deadline=deadline
-    n,e:=remote.cache_sources(l,c.org,c.options.toolchain,c.options.wan_peers,&sources)
+    n,e:=remote.cache_sources(l,c.team,c.options.toolchain,c.options.wan_peers,&sources)
     l.deadline={}
     kai.conn_patience(l.c,remote.RECEIVE_SLICE)
     if e==.Unreachable || e==.Corrupt {
@@ -398,10 +489,10 @@ fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
         x:remote.Session
         if remote.cache_peer_open(&x,l,sources[i],deadline,n-i)!=.None {continue}
         defer remote.session_close(&x)
-        if remote.cache_get(&x,c.org,pending[:count],found[:count])!=.None {continue}
+        if remote.cache_get(&x,c.team,pending[:count],found[:count])!=.None {continue}
         hits:=make([dynamic]store.Hash,context.temp_allocator)
         for a in found[:count] {if a!={} {append(&hits,a)}}
-        if len(hits)==0 || remote.fetch_objects(&x,into,c.org,kai.CACHE,hits[:])!=.None {continue}
+        if len(hits)==0 || remote.fetch_objects(&x,into,c.team,kai.CACHE,hits[:])!=.None {continue}
         for a,j in found[:count] {
             if time.tick_since(deadline)>=0 {break}
             k:=indices[j]
@@ -415,11 +506,11 @@ fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
 }
 
 @(private)
-hosted :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash) -> bool {
+hosted :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,trusted:=false) -> bool {
     for {
         held:=c.ask.connected
         if !reach(c,&c.ask) {return false}
-        answered,e:=take(c,into,keys,outputs)
+        answered,e:=take(c,into,keys,outputs,trusted)
         if e==.None {return true}
         if !lost(c,&c.ask,e,held) {return answered}
     }

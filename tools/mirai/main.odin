@@ -8,6 +8,7 @@ import "core:time"
 import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:cook/workspace"
+import "mirai:kai/cli"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -28,8 +29,9 @@ COMMANDS :: [?]Command{
     {"account",ACCOUNT_USAGE,"Manages your account, devices and recovery codes",cmd_account},
     {"friends",FRIENDS_USAGE,"Manages friendships and match invitations",cmd_friends},
     {"release",RELEASE_USAGE,"Publishes, installs and rolls back signed games independently of Kai source history",cmd_release},
-    {"kai",KAI_USAGE,"The version control of a project: its working change and what it changed, the log, commits, switching and merging changes, undo and redo, conflicts and bookmarks",cmd_kai},
-    {"kai",KAI_TEAM_USAGE,"What a project shares with its org: publish, pull, file locks, this machine's orgs (members, repositories, invites, tokens), and a server (mirai kai serve)",cmd_kai},
+    {"kai",cli.USAGE,"The version control of a project, day to day: your changes, commits and the log, branches, going back, conflicts, and what the team shares",cmd_kai},
+    {"kai",cli.USAGE_SETUP,"Sets up a project and this machine: a folder under Kai, a clone, and the teams it is in",cmd_kai},
+    {"kai",cli.USAGE_ADMIN,"Administers a team (members, invites, repositories, tokens, cache), this machine's store, and a server (mirai kai serve)",cmd_kai},
     {"plugin",PLUGIN_USAGE,"Adds, updates or removes the plugins from Git of a project, by address or from the catalog",cmd_plugin},
     {"package",PACKAGE_USAGE,"Packages this checkout as an installed engine, built --release with its tool, compiler, shader tools and plugin libraries, for building projects without building the engine",cmd_package},
     {"worktree",WORKTREE_USAGE,"Creates a git worktree ready to build, with the dependencies and binaries of the main checkout",cmd_worktree},
@@ -153,10 +155,11 @@ odin_command :: proc(root:string,verb,target:string,attributes:=true,others:[]st
     return command
 }
 
-Build_Target :: struct {name,package_path,output:string}
+Build_Target :: struct {name,package_path,output,define:string}
 BUILD_TARGETS :: [?]Build_Target{
-    {"tools","tools/mirai","mirai"},
-    {"kai","tools/kai","mirai-kai"}, // the headless node: mirai kai serve with what the node needs only
+    {"tools","tools/mirai","mirai",""},
+    {"kai","tools/kai","mirai-kai","-define:KAI_PROGRAM=kai"}, // Kai by itself: its client and its server, of any folder
+    {"hub","tools/hub","mirai-hub",""},                        // what mirai kai serve runs, with what a server needs only
 }
 
 cmd_build :: proc(root:string,args:[]string) -> int {
@@ -168,7 +171,7 @@ cmd_build :: proc(root:string,args:[]string) -> int {
     cross:=""
     for i:=1;i<len(args);i+=1 {
         if value,matched,ok:=option_value(args,&i,"--target");matched {
-            if !ok || value!="linux_arm64" {fmt.eprintln("mirai build: --target is linux_arm64, a static executable of the headless node");return 2}
+            if !ok || value!="linux_arm64" {fmt.eprintln("mirai build: --target is linux_arm64, a static executable of kai or hub");return 2}
             cross=value
             continue
         }
@@ -176,17 +179,15 @@ cmd_build :: proc(root:string,args:[]string) -> int {
         debug=true
     }
     if cross!="" {
-        if args[0]!="kai" {fmt.eprintln("mirai build: --target builds the kai target only");return 2}
-        return build_static_linux_arm64(root,"tools/kai","mirai-kai",debug)
+        for target in BUILD_TARGETS {
+            if target.name==args[0] && target.name!="tools" {return build_static_linux_arm64(root,target,debug)}
+        }
+        fmt.eprintln("mirai build: --target builds the kai and hub targets only")
+        return 2
     }
     for target in BUILD_TARGETS {
         if target.name!=args[0] {continue}
-        if target.name=="tools" || target.name=="kai" {
-            if !project.engine_installed(root) && !ensure_c_library(root,c_library_sqlite(),nil) {return 1}
-        } else {
-            if !ensure_runtime_dependencies(root) {return 1}
-            ensure_sdl(root,join(root,"bin"))
-        }
+        if !project.engine_installed(root) && !ensure_c_library(root,c_library_sqlite(),nil) {return 1}
         if os.make_directory_all(join(root,"bin"))!=nil && !os.is_dir(join(root,"bin")) {return 1}
         // A failed build never replaces the previous executable.
         staging:=join(root,"bin",fmt.aprintf(".%s-build-%d%s",target.output,os.get_pid(),project.EXECUTABLE_SUFFIX))
@@ -194,7 +195,8 @@ cmd_build :: proc(root:string,args:[]string) -> int {
         final:=join(root,"bin",fmt.aprintf("%s%s",target.output,project.EXECUTABLE_SUFFIX))
         command:=tool_command(root,target.package_path,debug?"-debug":"-o:speed",staging,staged_sources)
         build.pdb_name_published(&command,final)
-        if code:=run_compiler(root,command[:],"mirai build tools");code!=0 {os.remove(staging);os.remove(staged_sources);return code}
+        if target.define!="" {append(&command,target.define)}
+        if code:=run_compiler(root,command[:],fmt.tprintf("mirai build %s",target.name));code!=0 {os.remove(staging);os.remove(staged_sources);return code}
         if !executable_publish(root,staging,final,staged_sources,build_sources_file(root,target.output)) {return 1}
         fmt.printfln("%s ready.",final)
         return 0

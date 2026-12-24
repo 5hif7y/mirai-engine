@@ -825,6 +825,7 @@ Stage_Pipeline_Desc :: struct {
 	shader:  string,
 	targets: Decal_Targets, // Decal: those of the view it draws into
 	blend:   rhi.Blend_Mode,
+	cull:    rhi.Cull_Mode, // of a graphics stage: the faces it leaves out; None draws both, as billboards need
 	name:    string,
 	fragment:string, // <fragment>.frag instead of <shader>.frag. In Post, the fullscreen fragment of pass_post_finish.
 	program: u32, // of a graphics stage: the Surface program of the materials its draws show
@@ -951,6 +952,7 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 	desc := desc
 	if variant >= 0 {desc.fragment = ""}
 	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
+	if !compute {key ~= u64(desc.cull) << 32}
 	if variant >= 0 {key ~= u64(variant) << 34}
 	free, found := stage_pipeline_entry(r, key)
 	if found {return stage_pipeline_found(r, free, plain)}
@@ -976,7 +978,7 @@ stage_pipeline_of :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc, early := fals
 		fragment := extension_shader(r, fragment_name)
 		if finish || vertex == nil {vertex = &r.shader_codes[.Fullscreen_Vert]}
 		if fragment == nil {stage_missing(r, fragment_name, early); break}
-		made := rhi.Graphics_Pipeline_Desc{vertex = vertex, fragment = fragment, cull = .None, name = desc.name}
+		made := rhi.Graphics_Pipeline_Desc{vertex = vertex, fragment = fragment, cull = desc.cull, name = desc.name}
 		if variant >= 0 {
 			made.color_formats[0], made.color_count = .RGBA16_Float, 1
 			if variant & 1 != 0 {made.color_formats[made.color_count] = .RG16_Float; made.color_count += 1}
@@ -1164,9 +1166,9 @@ pass_opaque_begin :: proc(s: ^Stage_Pass, name := "opaque") -> bool {
 }
 
 // The view selects the fragment variant for the attributes its readers request.
-pass_opaque_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", program := u32(0)) -> rhi.Pipeline {
+pass_opaque_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", program := u32(0), cull := rhi.Cull_Mode.None) -> rhi.Pipeline {
 	if s.stage != .Lit {return 0}
-	return stage_pipeline_of(s.pass.r, {stage = .Lit, shader = shader, name = name, program = program},
+	return stage_pipeline_of(s.pass.r, {stage = .Lit, shader = shader, name = name, program = program, cull = cull},
 	                         opaque = s.pass)
 }
 

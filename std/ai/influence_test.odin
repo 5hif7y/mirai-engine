@@ -35,6 +35,28 @@ an_influence_spreads_by_passes_within_its_budget :: proc(t:^testing.T) {
     testing.expect(t,influence_sample(&g,1,source)<at)
 }
 
+// A map of zeros with nothing stamped spreads nothing, until a source comes;
+// once it fades back to zeros it stops again.
+@(test)
+an_empty_influence_map_skips_its_passes :: proc(t:^testing.T) {
+    g:Influence_Grid
+    testing.expect(t,influence_init(&g,{-8,-8},1,16,16,2))
+    defer influence_destroy(&g)
+    for _ in 0..<4 {testing.expect(t,!influence_spread(&g,100,0.2,1))}
+    testing.expect(t,g.cursor==0 && g.passes==0)
+    influence_stamp(&g,0,{0.5,0,0.5},1)
+    for !influence_spread(&g,100,0.2,1) {}
+    testing.expect(t,g.passes==1 && !g.empty)
+    testing.expect(t,influence_sample(&g,0,{0.5,0,0.5})>0.99)
+    // Without sources and a blend of 1, every cell takes its neighbours' last
+    // values, so the source fades a falloff of 1 at a time: all gone next pass.
+    for !influence_spread(&g,100,1,1) {}
+    testing.expect(t,g.empty)
+    passes:=g.passes
+    testing.expect(t,!influence_spread(&g,100,1,1))
+    testing.expect(t,g.passes==passes && g.cursor==0)
+}
+
 // The cover of a cell faces the directions measured, and half the next ones.
 @(test)
 the_cover_of_a_cell_faces_where_it_was_blocked :: proc(t:^testing.T) {

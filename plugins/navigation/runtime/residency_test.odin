@@ -1,5 +1,6 @@
 package navigation
 
+import "base:runtime"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
@@ -278,5 +279,36 @@ an_agent_walks_to_the_edge_of_what_is_built_and_on_as_the_rest_arrives :: proc(t
             }
         }
         testing.expectf(t,f.problems.count==0,"%s: %v",c.name,core.problems_list(&f.problems))
+    }
+}
+
+@(test)
+a_rebaked_sidecar_waits_for_its_own_adoption :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    nav_test_box(f,{3,-0.5,3},{2,0.5,2})
+    nav_test_settled(t,f)
+    assets:host.Assets
+    if !host.assets_init(&assets,{root=base.test_folder(t,"rebake"),capacity=8}) {testing.fail(t);return}
+    defer host.assets_destroy(&assets)
+    f.app.assets=&assets
+    id:=navmesh_id({4,5})
+    bytes,err:=bake_bytes(&f.nav,id,&assets.types,allocator=context.temp_allocator)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    f.root.scene={4,5}
+    first:^Bake_File
+    for i in 0..<2 {
+        testing.expect_value(t,asset.registry_memory_set(&assets.registry,"source.navmesh",bytes),asset.Error.None)
+        if i==1 {for &file in assets.registry.files {if file.id==id {file.time+=1;assets.registry.revision+=1}}}
+        testing.expect(t,bake_file(&f.builds,id,&f.app)==nil)
+        bake_load(&f.nav,&f.builds,id,&f.app,&f.problems,false)
+        testing.expect_value(t,f.problems.count,0)
+        host.app_content_adopt(&f.app)
+        held:=bake_file(&f.builds,id,&f.app)
+        testing.expect(t,held!=nil && held!=first && held.open)
+        if held!=nil {testing.expect_value(t,held.asset.allocator.procedure,runtime.heap_allocator().procedure)}
+        first=held
+        made:=f.nav.made
+        nav_test_step(f)
+        if i==1 {testing.expect(t,f.nav.made>made,"active tiles from the earlier bake were retired")}
     }
 }

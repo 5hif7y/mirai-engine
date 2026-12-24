@@ -7,16 +7,23 @@ Joins the [breakables of the solver](destruction.md) with entities, through the 
 An entity with `Mesh_Renderer` and `Destructible` breaks by a
 [.fracture](../../mirai-assets/references/kinds.md#fracture) or by a Voronoi made in a job. Once
 ready, its pieces replace its `Collider` and the entity stands for the body that stays. Without
-`Rigid_Body` it is dynamic; with a static or kinematic one, its anchored part is kinematic.
+`Rigid_Body` it is dynamic; with a static or kinematic one, its anchored part is alike.
 
 ## Components
 
-- `Destructible`: source, `anchored`, damage in m/s, life of the debris and `interior` material.
+- `Destructible`: source, `anchored`, damage in m/s, `collapse` ([weight](destruction.md#weight)),
+  life of the debris and `interior` material.
 - `Destructible_Group`: an entity without mesh for each body that came off, at its center of mass.
-  Debris has none.
+  It stays and replicates: count them in `Physics_Settings` (`bodies`, `contacts`) and in
+  `Net_Settings.max_objects`, 1,024 by default. [Debris](destruction.md#removal) has none: what the
+  game moves or stacks is a prop of its own, not a small piece.
 
 ## Configuration and setup
 
+- The load makes the mesh of every piece in its job and publishes them when it is adopted, once for
+  all the destructibles of a source and scale. A break makes no mesh. A `Slice` makes its halves.
+  The structure for rays of a piece waits until it is shown. The renderer drops the meshes of a cut
+  nobody used for `CUT_KEEP_SECONDS`; using it again makes them at the break.
 - Changing the source, the body, the surface or the scale builds it again intact; the filter changes
   in place.
 - A `.fracture` made for another mesh is refused.
@@ -28,6 +35,7 @@ ready, its pieces replace its `Collider` and the entity stands for the body that
 `^Destruct_Requests` takes `damage`, `weaken`, `slice` and `remove` (only for a group).
 `Strain_Field` on a box or sphere weakens what is inside.
 
+- What is asked to damage or weaken one destructible in a tick applies at once, in its order.
 - Asked of the root, it reaches every body; of a group, only that one. What arrives before it is
   ready waits. A client ignores requests.
 - Root and groups move like any body (`Body_Requests`, joints, manipulation). Never write their
@@ -60,7 +68,7 @@ ready, its pieces replace its `Collider` and the entity stands for the body that
   both ends.
 - Fractures travel in an
   [operation journal](../../mirai-networking/references/multiplayer.md#operation-journal), in the
-  frame of the body and with their tick. The hits of one tick replay together, as they were applied.
+  frame of the body, with their tick and batch. Those applied at once replay at once.
 - Whoever arrives, or lost events, gets the state without geometry with its strain, and applies it
   in place, keeping the groups both have.
 - Groups derive their `Id` from that of the root, so both ends make the same one, and replicate as

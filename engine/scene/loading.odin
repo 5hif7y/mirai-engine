@@ -789,7 +789,8 @@ apart_locals :: proc(apart:core.World_Ref) -> []base.Entity_Id {
 }
 
 // A section that loads asked loaded and off joins off: what hangs from its
-// reference under Disabled, with Section_Held.
+// reference under Disabled, with Section_Held. What draws a far form of its
+// own stays on, as in section_hold: what it makes ready is ready once on.
 @(private)
 apart_hold :: proc(apart:core.World_Ref) {
     parents:=core.world_table_of(apart,core.Parent)
@@ -797,9 +798,10 @@ apart_hold :: proc(apart:core.World_Ref) {
     marks:=core.world_table_of(apart,Section_Held)
     if disabled==nil || marks==nil {return}
     es:=core.world_entities(apart)
+    fars:=far_tables(apart)
     for generation,index in es.generation {
         x:=core.entity_make(index,generation)
-        if index==0 || !core.alive(es,x) || parents!=nil && core.raw_row(core.raw(parents),x)>=0 || core.raw_row(core.raw(disabled),x)>=0 {continue}
+        if index==0 || !core.alive(es,x) || row_has(parents,x) || row_has(disabled,x) || far_has(fars,x) {continue}
         core.add(disabled,x,core.Disabled{})
         core.add(marks,x,Section_Held{})
     }

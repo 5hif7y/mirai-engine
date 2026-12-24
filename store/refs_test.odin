@@ -219,3 +219,103 @@ a_commit_that_names_an_unseen_pack_is_read_without_listing_the_folder :: proc(t:
     testing.expect_value(t,len(reader.state.packs),known+1)
     testing.expect(t,reader.state.packs[known].gone,"the pack it names is not in the folder")
 }
+
+// A ref set while the clock was ahead is replaced and removed by what is
+// written after the clock is right again, or behind, from any Store and
+// whether a pack or a generation holds it.
+@(test)
+a_later_write_of_a_ref_holds_whatever_the_clock_says :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-ref-clock");if folder=="" {return}
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    one,_:=test_put(&s,transmute([]u8)string("one"))
+    two,_:=test_put(&s,transmute([]u8)string("two"))
+    now:=time.now()
+    ahead,behind:=time.time_add(now,24*time.Hour),time.time_add(now,-2*time.Hour)
+    for swept in ([2]bool{false,true}) {
+        testing.expect_value(t,refs_set(&s,{{"ops","a",one},{"ops","b",one},{"ops","c",one}},ahead),Error.None)
+        if swept {
+            _,error:=sweep(&s,nil)
+            testing.expect_value(t,error,Error.None)
+        }
+        other,opened:=test_store(t,folder);if !opened {return}
+        defer close(&other)
+        testing.expect_value(t,ref_set(&other,"ops","a",two,now),Error.None)
+        testing.expect_value(t,ref_set(&other,"ops","b",two,behind),Error.None)
+        testing.expect_value(t,ref_remove(&other,"ops","c",now),Error.None)
+        for name in ([2]string{"a","b"}) {
+            got,error:=ref_get(&s,"ops",name)
+            testing.expectf(t,error==.None && got==two,"swept %v: %s names what was written last",swept,name)
+        }
+        _,gone:=ref_get(&s,"ops","c")
+        testing.expectf(t,gone==.Missing,"swept %v: the removed ref is gone: %v",swept,gone)
+        testing.expect_value(t,ref_set(&s,"ops","a",one,behind),Error.None)
+        got,_:=ref_get(&other,"ops","a")
+        testing.expectf(t,got==one,"swept %v: and is set again",swept)
+    }
+}
+
+// Two writers that did not see each other give a name the same time: every
+// reader takes the same frame, whichever pack it read first and whether a
+// generation folded one of them, both or none; a set stands over a removal.
+@(test)
+refs_of_one_time_are_read_alike_by_every_reader :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-ref-ties");if folder=="" {return}
+    now:=time.now()
+    // Writes a frame without reading the root, as a writer that raced would.
+    race :: proc(t:^testing.T,s:^Store,hash:Hash,at:time.Time) {
+        st,taken:=stage_take(s)
+        if !testing.expect_value(t,taken,Error.None) {return}
+        defer stage_give(s,st)
+        testing.expect_value(t,ref_stage(st,"cache-x","a",hash,at._nsec),Error.None)
+        testing.expect_value(t,stage_write(s,st,at._nsec),Error.None)
+        testing.expect_value(t,commit(s,at),Error.None)
+    }
+    low,high:=Hash{0=1,31=9},Hash{0=2}
+    for hashes,i in ([?][2]Hash{{low,high},{high,low},{{},high},{high,{}}}) {
+        root:=fmt.tprintf("%s/%d",folder,i)
+        a,ok_a:=test_store(t,root);if !ok_a {return}
+        b,ok_b:=test_store(t,root);if !ok_b {return}
+        defer close(&b)
+        race(t,&a,hashes[0],now)
+        race(t,&b,hashes[1],now)
+        agree :: proc(t:^testing.T,root,what:string,case_index:int,readers:..^Store) {
+            fresh,ok:=test_store(t,root);if !ok {return}
+            defer close(&fresh)
+            for s in readers {
+                got,error:=ref_get(s,"cache-x","a")
+                testing.expectf(t,error==.None && got==(Hash{0=2}),"case %d, %s: %v %x",case_index,what,error,got[0])
+            }
+            got,_:=ref_get(&fresh,"cache-x","a")
+            testing.expectf(t,got==(Hash{0=2}),"case %d, %s: a fresh reader takes it too: %x",case_index,what,got[0])
+        }
+        agree(t,root,"both packs open",i,&a,&b)
+        // The sweep folds the pack of a alone, while b still writes its own.
+        close(&a)
+        sweeper,ok:=test_store(t,root);if !ok {return}
+        defer close(&sweeper)
+        _,error:=sweep(&sweeper,nil,{now=now})
+        testing.expect_value(t,error,Error.None)
+        agree(t,root,"one folded",i,&sweeper,&b)
+        _,error=sweep(&b,nil,{now=now})
+        testing.expect_value(t,error,Error.None)
+        agree(t,root,"both folded",i,&sweeper,&b)
+        testing.expect_value(t,ref_set(&sweeper,"cache-x","a",low,now),Error.None)
+        got,_:=ref_get(&b,"cache-x","a")
+        testing.expectf(t,got==low,"case %d: a write that saw them stands over both",i)
+    }
+}
+
+// Of a name given twice in one commit the last stands, whatever its address.
+@(test)
+the_last_of_a_name_set_twice_stands :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-ref-twice");if folder=="" {return}
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    low,high:=Hash{0=1},Hash{0=2}
+    for order,i in ([2][2]Hash{{low,high},{high,low}}) {
+        testing.expect_value(t,refs_set(&s,{{"ops","a",order[0]},{"ops","b",low},{"ops","a",order[1]}}),Error.None)
+        got,_:=ref_get(&s,"ops","a")
+        testing.expectf(t,got==order[1],"order %d",i)
+    }
+}

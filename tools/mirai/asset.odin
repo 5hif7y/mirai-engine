@@ -48,7 +48,6 @@ ASSET_COMMANDS :: [?]Asset_Command{
     {"diff","diff <a> <b>","Differences by row key and field path",asset_diff},
     {"unpack","unpack <file> <folder>","asset.json and one file per bulk column",asset_unpack},
     {"pack","pack <folder> <file>","The binary file of an unpack folder",asset_pack},
-    {"repack","repack <file>...","Rewrites files in the store's canonical asset representation",asset_repack},
 }
 
 cmd_asset :: proc(root:string,args:[]string) -> int {
@@ -783,37 +782,6 @@ assets_root_of :: proc(folder:string) -> (root,under:string) {
 // Whether a path of a registry is under the folder under ("" is the whole root).
 path_under :: proc(path,under:string) -> bool {
     return under=="" || path==under || strings.has_prefix(path,under) && len(path)>len(under) && path[len(under)]=='/'
-}
-
-// Writes each asset in the store's canonical representation (Codecs.None).
-asset_repack :: proc(root:string,args:[]string) -> int {
-    if code:=positionals("repack",args);code!=0 {return code}
-    if len(args)==0 {return misuse("repack")}
-    writers:=make([dynamic]Asset_Writer,context.temp_allocator)
-    defer {for &writer in writers {workspace.lock_release(&writer.lock)}}
-    for path in args {
-        if _,taken:=asset_writer("repack",path,&writers);!taken {return 1}
-    }
-    bad,written:=0,0
-    for path in args {
-        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-        data,error:=asset.asset_file_read(path,context.temp_allocator)
-        repacked:[]u8
-        if error==.None {repacked,error=asset.document_written_as(data,.None,context.temp_allocator)}
-        if error!=.None {
-            bad+=failed("repack",path,asset.file_error_text(error,path))
-            continue
-        }
-        if string(repacked)==string(data) {continue}
-        if serial.file_write_atomic(path,repacked)!=.None {
-            bad+=failed("repack",path,asset.error_text(.IO))
-            continue
-        }
-        written+=1
-        fmt.println(path)
-    }
-    fmt.printfln("%d of %d files written again",written,len(args))
-    return bad==0?0:1
 }
 
 Asset_Audit :: struct {

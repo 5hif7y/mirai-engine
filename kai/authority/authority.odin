@@ -1,8 +1,9 @@
-// The authority of a Kai server: the control plane of its orgs. Who is in an
-// org and with what role, its repositories, its open invites and tokens, where
-// each repository's bookmarks and each device's pushed head are, and who holds
+// The authority of a Kai server: the control plane of its teams. Who is in a
+// team and with what role, its repositories, its open invites and tokens, where
+// each repository's branches and each device's pushed heads are, and who holds
 // which file. All of it is the server's state, in a few small documents: one
-// per org (org.odin) and two per repository (refs.odin, uploads.odin).
+// per team (team.odin) and three per repository (refs.odin, uploads.odin,
+// artifacts.odin).
 //
 // A document is read whole, changed in memory and written back only if nobody
 // wrote it meanwhile (Backing.put with the version read), then tried again: so
@@ -17,6 +18,7 @@ package authority
 import "base:runtime"
 import "core:crypto/hash"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import "mirai:kai"
@@ -28,24 +30,25 @@ MEMBERS_MAX :: 4096
 REPOS_MAX :: 4096
 INVITES_MAX :: 256
 TOKENS_MAX :: 256
-BOOKMARKS_MAX :: 1024
+BRANCHES_MAX :: 1024
 HEADS_MAX :: 4096
+HEADS_DEVICE_MAX :: 64  // of one device in one repository
 DEPARTED_MAX :: 4096
 REPO_ROLES_MAX :: 256   // members one repository lists with a role of their own
-HOLDS_MAX :: 4096       // paths of one repository that are held
+LOCKS_MAX :: 4096       // paths of one repository that are locked
 HOLDERS_MAX :: 256      // keys of one hold
-MOVES_MAX :: 256        // the last moves of a repository's bookmarks that are kept
+MOVES_MAX :: 256        // the last moves of a repository's branches that are kept
 OBLITERATED_MAX :: 4096
 UPLOADS_MAX :: 256
 INVITE_SECONDS_MAX :: 30*24*3600
 TOKEN_SECONDS_MAX :: 366*24*3600
 
-Doc_Kind :: enum u8 {None,Org,Refs,Uploads,Release,Match,Release_Objects}
+// 4 to 6 are of the documents the hub's extension keeps beside these (doc_open).
+Doc_Kind :: enum u8 {None,Team,Refs,Uploads,Artifacts=7}
 
 // The format of each kind of document: a document of another is refused, with
-// no migration, so changing a kind's format is one line here.
-DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=5,.Refs=2,.Uploads=1,.Release=1,.Match=1,
-                            .Release_Objects=1}
+// no migration as it is read (doc_migrate).
+DOC_VERSIONS :: #sparse [Doc_Kind]u16{.None=0,.Team=6,.Refs=4,.Uploads=1,.Artifacts=1}
 
 @(private)
 Doc_Head :: struct #packed {
@@ -62,16 +65,18 @@ Error :: enum u8 {
     Invalid_Argument,
     Out_Of_Memory,
     Io,               // the backing could not read or write
-    Missing,          // no such org, repository, member, invite, token or hold
-    Exists,           // an org of that id, a repository of that name or a member of that key is there already
+    Missing,          // no such team, repository, member, invite, token or lock
+    Exists,           // a team of that id, a repository of that name or a member of that key is there already
     Unauthorized,     // the role of who acts does not allow it
-    Last_Admin,       // the change would leave the org with no admin
+    Last_Admin,       // the change would leave the team with no admin
     Expired,          // an invite or a token past its time
-    Moved,            // a bookmark is not where whoever moves it saw it
+    Moved,            // a branch is not where whoever moves it saw it
     Locked,           // another member holds the path
     Busy,             // the document kept changing for UPDATE_TRIES tries
     Conflict,         // a backing's answer: the document is not at the version expected
-    Diverged,         // a bookmark's new place does not come from where it is
+    Diverged,         // a branch's new place does not come from where it is
+    Protected,        // an admin protected the branch, which nobody removes
+    Unmerged,         // main does not reach what a branch to remove holds
     Stale,            // what the change stands on is behind what the server holds
     Gone,             // the content was removed from the repository for good
 }
@@ -80,21 +85,23 @@ error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
     case .Corrupt: return "a document of the server does not read: restore it from a backup of the server"
-    case .Too_Large: return "past a bound of the org (members, repositories, roles, invites, tokens, bookmarks or held files): remove some first"
+    case .Too_Large: return "past a bound of the team (members, repositories, roles, invites, tokens, branches or locked paths): remove some first"
     case .Invalid_Argument: return "a name, a path, a role or a time out of its range"
     case .Out_Of_Memory: return "memory ran out"
     case .Io: return "the server could not read or write its state: check its disk or its bucket"
-    case .Missing: return "the server has no such org, repository, member, invite, token or held file"
-    case .Exists: return "it is there already: an org of that id, a repository of that name or that device in the org"
-    case .Unauthorized: return "the role of this device in the org does not allow it: ask an admin of the org for the role"
-    case .Last_Admin: return "the org would have no admin left: make another member an admin first"
+    case .Missing: return "the server has no such team, repository, member, invite, token or locked path"
+    case .Exists: return "it is there already: a team of that id, a repository of that name or that device in the team"
+    case .Unauthorized: return "the role of this device in the team does not allow it: ask an admin of the team for the role"
+    case .Last_Admin: return "the team would have no admin left: make another member an admin first"
     case .Expired: return "the invite or the token is past its time: ask an admin for a new one"
-    case .Moved: return "the bookmark moved since this machine read it: take it with mirai kai pull, then publish again"
-    case .Locked: return "another member holds that file: ask them to release it, or an admin to take it over"
+    case .Moved: return "the branch moved since this machine read it: take it with "+kai.PROGRAM+" pull, then publish again"
+    case .Locked: return "another member locked that file: ask them to release it, or an admin to take it over"
     case .Busy: return "the server's state kept changing: try again"
     case .Conflict: return "the document changed while it was written"
-    case .Diverged: return "the bookmark's new place does not come from where it is: take it with mirai kai pull, then publish again"
-    case .Stale: return "this machine is behind what the server holds: take it with mirai kai pull, then try again"
+    case .Diverged: return "the branch's new place does not come from where it is: take it with "+kai.PROGRAM+" pull, then publish again"
+    case .Protected: return "an admin protected that branch: nobody removes it until an admin ends that"
+    case .Unmerged: return "main does not hold all of that branch: merge it first, or remove it with force and lose what only it holds"
+    case .Stale: return "this machine is behind what the server holds: take it with "+kai.PROGRAM+" pull, then try again"
     case .Gone: return "that content was removed from the repository for good"
     }
     return ""
@@ -108,7 +115,7 @@ Version :: distinct [32]u8
 // document is at expect (zero: only while there is none) and gives the new
 // version, Conflict otherwise: the one primitive the authority stands on. A
 // put of no bytes removes the document. list gives in allocator the names of
-// the documents that begin with prefix, in no order: which orgs there are and
+// the documents that begin with prefix, in no order: which teams there are and
 // which repositories have documents is asked of the backing, wherever it
 // keeps them.
 Backing :: struct {
@@ -117,6 +124,50 @@ Backing :: struct {
     get:proc(data:rawptr,name:string,allocator:runtime.Allocator) -> (bytes:[]u8,version:Version,error:Error),
     put:proc(data:rawptr,name:string,bytes:[]u8,expect:Version) -> (version:Version,error:Error),
     list:proc(data:rawptr,prefix:string,allocator:runtime.Allocator) -> (names:[]string,error:Error),
+}
+
+// The first bytes of a document, which doc_version reads.
+DOC_HEAD_BYTES :: size_of(Doc_Head)
+
+// The version of the document of kind that begins with head, and the one read
+// here; held is 0 when head begins no document of kind.
+doc_version :: proc(kind:Doc_Kind,head:[]u8) -> (held,reads:u16) {
+    versions:=DOC_VERSIONS
+    reads=versions[kind]
+    if len(head)<DOC_HEAD_BYTES {return}
+    h:=(^Doc_Head)(raw_data(head))^
+    if h.magic==DOC_MAGIC && h.kind==kind {held=h.version}
+    return
+}
+
+// The oldest version of each kind doc_migrate takes to this one.
+DOC_MIGRATES :: #partial #sparse [Doc_Kind]u16{.Team=5,.Refs=2}
+
+// A document of kind (Team or Refs) of a version from DOC_MIGRATES on as one
+// of this one, or as it is when it is already: a team of version 5 has a plan
+// byte after the id; refs before version 4 have no protected branch.
+doc_migrate :: proc(kind:Doc_Kind,bytes:[]u8,allocator:=context.temp_allocator) -> (out:[]u8,error:Error) {
+    held,reads:=doc_version(kind,bytes)
+    oldest:=DOC_MIGRATES
+    out=bytes
+    if held!=0 && held>=oldest[kind] && held<reads {
+        if kind==.Refs {
+            out=refs_migrate(bytes,allocator) or_return
+        } else {
+            PLAN :: size_of(Doc_Head)+size_of(kai.Team_Id)
+            parts:=[2][]u8{bytes,nil}
+            if len(bytes)>PLAN {parts={bytes[:PLAN],bytes[PLAN+1:]}}
+            me:runtime.Allocator_Error
+            if out,me=slice.concatenate(parts[:],allocator);me!=nil {return nil,.Out_Of_Memory}
+        }
+        (^Doc_Head)(raw_data(out)).version=reads
+    }
+    if kind==.Team {
+        _=team_of_bytes(out,allocator) or_return
+    } else {
+        _=refs_of_bytes(out,allocator) or_return
+    }
+    return
 }
 
 // The body of the document name, which must be one of kind.
@@ -131,24 +182,29 @@ load :: proc(b:Backing,name:string,kind:Doc_Kind,allocator:runtime.Allocator) ->
 // The body of a document of kind, of any origin.
 @(private)
 body_of :: proc(bytes:[]u8,kind:Doc_Kind) -> (body:[]u8,error:Error) {
+    versions:=DOC_VERSIONS
+    return doc_open(bytes,kind,versions[kind])
+}
+
+// The body of a document of kind at version, of any origin.
+doc_open :: proc(bytes:[]u8,kind:Doc_Kind,version:u16) -> (body:[]u8,error:Error) {
     if len(bytes)>DOCUMENT_MAX {return nil,.Too_Large}
     if len(bytes)<size_of(Doc_Head) {return nil,.Corrupt}
     head:=(^Doc_Head)(raw_data(bytes))^
-    versions:=DOC_VERSIONS
-    if head.magic!=DOC_MAGIC || head.kind!=kind || head.reserved!=0 || head.version!=versions[kind] {return nil,.Corrupt}
+    if head.magic!=DOC_MAGIC || head.kind!=kind || head.reserved!=0 || head.version!=version {return nil,.Corrupt}
     return bytes[size_of(Doc_Head):],.None
 }
 
 // A document as a server answers with it and a machine reads it: the bytes a
 // backing keeps. What a machine reads is the server's word, checked as any
 // document is; its texts stay in bytes.
-org_bytes :: proc(o:^Org,allocator:=context.temp_allocator) -> ([]u8,Error) {
-    w:=org_encode(o,allocator)
+team_bytes :: proc(o:^Team,allocator:=context.temp_allocator) -> ([]u8,Error) {
+    w:=team_encode(o,allocator)
     return w.data[:],w.failed?.Out_Of_Memory:.None
 }
 
-org_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (o:Org,error:Error) {
-    return org_decode(body_of(bytes,.Org) or_return,allocator)
+team_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (o:Team,error:Error) {
+    return team_decode(body_of(bytes,.Team) or_return,allocator)
 }
 
 refs_bytes :: proc(r:^Refs,allocator:=context.temp_allocator) -> ([]u8,Error) {
@@ -170,7 +226,6 @@ uploads_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (u:Upl
 }
 
 // Writes what w holds as the document name, while it is at expect.
-@(private)
 save :: proc(b:Backing,name:string,w:^kai.Writer,expect:Version) -> Error {
     if w.failed {return .Out_Of_Memory}
     if len(w.data)>DOCUMENT_MAX {return .Too_Large}
@@ -180,21 +235,21 @@ save :: proc(b:Backing,name:string,w:^kai.Writer,expect:Version) -> Error {
 
 // The bytes the longest name of a document takes.
 @(private)
-DOC_NAME :: len("uploads")+1+32+1+32
+DOC_NAME :: len("artifacts")+1+32+1+32
 
-// The name of the document of an org, in buffer (DOC_NAME bytes).
+// The name of the document of a team, in buffer (DOC_NAME bytes).
 @(private)
-org_doc :: proc(org:kai.Org_Id,buffer:[]u8) -> string {
-    id:=org
+team_doc :: proc(team:kai.Team_Id,buffer:[]u8) -> string {
+    id:=team
     n:=copy(buffer,"org/")
     return string(buffer[:n+len(kai.hex_text(id[:],buffer[n:]))])
 }
 
-// The name of the document of kind ("refs" or "uploads") of a repository of
-// an org, in buffer (DOC_NAME bytes).
+// The name of the document of kind (one of REPO_DOCS) of a repository of
+// a team, in buffer (DOC_NAME bytes).
 @(private)
-repo_doc :: proc(kind:string,org:kai.Org_Id,repo:kai.Repo_Id,buffer:[]u8) -> string {
-    o,r:=org,repo
+repo_doc :: proc(kind:string,team:kai.Team_Id,repo:kai.Repo_Id,buffer:[]u8) -> string {
+    o,r:=team,repo
     n:=copy(buffer,kind)
     n+=copy(buffer[n:],"/")
     n+=len(kai.hex_text(o[:],buffer[n:]))
@@ -204,27 +259,27 @@ repo_doc :: proc(kind:string,org:kai.Org_Id,repo:kai.Repo_Id,buffer:[]u8) -> str
 
 // The documents of a repository, by the first part of their names.
 @(private)
-REPO_DOCS :: [2]string{"refs","uploads"}
+REPO_DOCS :: [3]string{"refs","uploads","artifacts"}
 
-// The orgs the backing keeps, in allocator.
-orgs_list :: proc(b:Backing,allocator:=context.temp_allocator) -> (orgs:[]kai.Org_Id,error:Error) {
+// The teams the backing keeps, in allocator.
+teams_list :: proc(b:Backing,allocator:=context.temp_allocator) -> (teams:[]kai.Team_Id,error:Error) {
     names:=b.list(b.data,"org/",allocator) or_return
-    found,me:=make([dynamic]kai.Org_Id,0,len(names),allocator)
+    found,me:=make([dynamic]kai.Team_Id,0,len(names),allocator)
     if me!=nil {return nil,.Out_Of_Memory}
     for name in names {
-        id:kai.Org_Id
+        id:kai.Team_Id
         if kai.hex_parse(name[len("org/"):],id[:]) {append(&found,id)}
     }
     return found[:],.None
 }
 
-// The repositories of org the backing keeps a document of, whether the org
+// The repositories of team the backing keeps a document of, whether the team
 // lists them or not, in allocator.
-repos_kept :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -> (repos:[]kai.Repo_Id,error:Error) {
+repos_kept :: proc(b:Backing,team:kai.Team_Id,allocator:=context.temp_allocator) -> (repos:[]kai.Repo_Id,error:Error) {
     found:=make([dynamic]kai.Repo_Id,allocator)
     for kind in REPO_DOCS {
         buffer:[DOC_NAME]u8
-        prefix:=repo_doc(kind,org,{},buffer[:])
+        prefix:=repo_doc(kind,team,{},buffer[:])
         prefix=prefix[:len(prefix)-2*size_of(kai.Repo_Id)]
         names:=b.list(b.data,prefix,allocator) or_return
         next: for name in names {
@@ -239,16 +294,16 @@ repos_kept :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -
     return found[:],.None
 }
 
-// The refs and the uploads the backing keeps of a repository, whether the org
+// The refs and the uploads the backing keeps of a repository, whether the team
 // lists it or not, as a check of a server's folder reads them: a repository
 // with no document of a kind has none of it.
-refs_kept :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
-    refs,_=refs_load(b,org,repo,allocator) or_return
+refs_kept :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
+    refs,_=refs_load(b,team,repo,allocator) or_return
     return
 }
 
-uploads_kept :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (uploads:Uploads,error:Error) {
-    uploads,_=uploads_load(b,org,repo,allocator) or_return
+uploads_kept :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (uploads:Uploads,error:Error) {
+    uploads,_=uploads_load(b,team,repo,allocator) or_return
     return
 }
 
@@ -278,10 +333,10 @@ path_valid :: proc(path:string) -> bool {
     return true
 }
 
-// Whether name names a bookmark: 1 to kai.BOOKMARK_NAME_MAX bytes of UTF-8
+// Whether name names a branch: 1 to kai.BRANCH_NAME_MAX bytes of UTF-8
 // without control characters.
-bookmark_valid :: proc(name:string) -> bool {
-    if len(name)==0 || len(name)>kai.BOOKMARK_NAME_MAX || !utf8.valid_string(name) {return false}
+branch_valid :: proc(name:string) -> bool {
+    if len(name)==0 || len(name)>kai.BRANCH_NAME_MAX || !utf8.valid_string(name) {return false}
     for c in transmute([]u8)name {
         if c<0x20 || c==0x7f {return false}
     }
@@ -326,9 +381,14 @@ insert :: proc(items:^[dynamic]$T,at:int,item:T,limit:int) -> Error {
 // A writer of a document of kind: its head, then what its encoder writes.
 @(private)
 doc_writer :: proc(kind:Doc_Kind,allocator:runtime.Allocator) -> (w:kai.Writer) {
-    w=kai.writer_make(allocator)
     versions:=DOC_VERSIONS
-    kai.write_value(&w,Doc_Head{magic=DOC_MAGIC,kind=kind,version=versions[kind]})
+    return doc_begin(kind,versions[kind],allocator)
+}
+
+// A writer of a document of kind at version, its head written.
+doc_begin :: proc(kind:Doc_Kind,version:u16,allocator:runtime.Allocator) -> (w:kai.Writer) {
+    w=kai.writer_make(allocator)
+    kai.write_value(&w,Doc_Head{magic=DOC_MAGIC,kind=kind,version=version})
     return
 }
 

@@ -1,11 +1,11 @@
 # Mirai Online
 
-Rollout of the official Mirai service: accounts, organizations, game publishing, match links and Kai
-Pro. Local creation, local Kai history, standalone exports and direct play stay usable without an
+Rollout of the official Mirai service: accounts, teams, game publishing, and match
+links. Local creation, local Kai history, standalone exports and direct play stay usable without an
 account; everything hosted is opt-in.
 
 **Status, December 2026.** The code of steps 1 to 5 is in the repository: signed releases, match
-leases, the native Play transport, accounts and friends, direct and hosted DDC, plans and billing.
+leases, the native Play transport, accounts and friends, direct and hosted DDC.
 The [Kai](../.agents/skills/mirai-kai/SKILL.md) and
 [networking](../.agents/skills/mirai-networking/SKILL.md) skills describe it. Open: the
 [recovery of the Kai node](#step-0-kai-recovery-runbook), which goes first and depends on nothing
@@ -35,10 +35,10 @@ authorizes no purchase or outage.
   rollback moves a release pointer. Active matches keep their version until their lease ends.
 - **Trust.** Never run a download silently. A signature gives provenance, not safety. The publisher
   owns native code signing: never sign third-party code as Mirai.
-- **No gameplay relay** on any plan, no automatic host migration and no hosted game simulation. Some
+- **No gameplay relay,** no automatic host migration and no hosted game simulation. Some
   pairs cannot connect: do not market universal connectivity.
-- **One paid product,** Kai Pro per organization. No paid game sales or payouts to publishers.
-  Playing or publishing a free game needs no subscription.
+- **Nothing is sold** (decided 22 December 2026): no plans, subscriptions, game sales or payouts to
+  publishers. Anyone can host Kai, as with a self-hosted GitLab.
 
 ### Architecture
 
@@ -74,12 +74,12 @@ authorizes no purchase or outage.
   shares the account that can be lost.
 - Do not delete the Oracle instance, boot backup or billing card until an independent encrypted
   application backup is stored off Oracle and verified on OVH.
-- **Before migrating or republishing.** Org documents of the deployed node (v3) have no upgrade to
-  the current version (v5). While the old node answers, use its v3 client: `mirai kai org list` on
-  every machine, `mirai kai org show <org>` for each organization, and compare with the server's
-  inventory. Run `mirai kai clone <org> <repository> <folder>` for every repository without a local
-  copy. Verify complete copies and published heads with their owners. Stop if any repository is
-  missing or inaccessible.
+- **Before migrating or republishing.** Team documents of the deployed node (v3) have no upgrade to
+  the current version (v6; `--migrate` takes only v5). While the old node answers, use its v3
+  client: `mirai kai team list` on every machine, `mirai kai team show <team>` for each team,
+  and compare with the server's inventory. Run `mirai kai clone <team> <repository> <folder>` for
+  every repository without a local copy. Verify complete copies and published heads with their
+  owners. Stop if any repository is missing or inaccessible.
 - Back up at once with `scripts/kai_backup_restore.py`: signing identity, authority documents,
   repositories, accounts, configuration and restore instructions. Keep secrets out of source
   control.
@@ -88,10 +88,11 @@ authorizes no purchase or outage.
   1. Build Kai from the deployed revision for x86-64, restore offline on local ext4 or XFS, and run
      `mirai kai serve --verify --root <restored-folder>`. Compare every published head with the
      original. Keep this v3 restore for rollback.
-  2. On a separate clean root of the current version enroll the organizations again, restore
+  2. On a separate clean root of the current version enroll the teams again, restore
      permissions, republish from the verified copies and compare content and access.
-  3. Set `--pro-cache-quota` for a 40 GB disk before enabling writes, and check the room left under
-     concurrent clones.
+  3. Set `--quota`, `--cache-quota` and `--disk-reserve` for a 40 GB disk before enabling writes
+     (`restore --max-quota-gb N --max-cache-quota-gb N` budgets the first two), and check the room
+     left under concurrent clones.
   4. From Argentina test a clone, pull, publish, locks, UDP discovery and a live edit. Check what
      the editor and Eco depend on.
   5. Freeze writes, republish the last changes, verify, switch the endpoint and allow writes. Keep
@@ -107,9 +108,9 @@ authorizes no purchase or outage.
 | 0 | Kai before the trial ends | Restore to an isolated host, verify head hashes, cut over once, rehearse rollback. |
 | 1 | A private project's signed build | A clean machine downloads, verifies, launches and plays offline. A public download reveals no project files. Interrupted uploads, concurrent updates, wrong platforms, rollback. |
 | 2 | Host, share and join by link | Two households, a guest without account or editor, the version pinned across Update Game. Revocation, full host, slow download, late join, lost seat, host exit, node restart. No game relay bytes. |
-| 3 | Accounts, organizations, friends | Duplicate handles at once, new device, recovery, revoked device, last admin, invitations, blocking, private testers, offline work. |
+| 3 | Accounts, teams, friends | Duplicate handles at once, new device, recovery, revoked device, last admin, invitations, blocking, private testers, offline work. |
 | 4 | Direct DDC and hosted source | LAN then WAN, all peers offline, revoked producer, corrupt or stale output, peer hit against local rebuild. Restore R2 packs on a blank node before moving live repositories. |
-| 5 | Pro and the optional editor relay | Seller approval and a real payout first. Duplicate and reordered events, cancellation, downgrade, refund, admin transfer, provider outage, relay exhaustion, zero relay on Free. Measured cost per org and release. |
+| 5 | The optional editor relay | Provider outage, relay exhaustion, zero relay bytes while it is off. Measured cost per team and release. |
 | 6 | Library, patching, discovery | Upgrades per platform, declined launch, offline rollback, reporting and withdrawal. Only when usage supports the cost. |
 
 At release, repeat the guest path on Windows, Linux and macOS ARM64 with public IPv4, dual stack,

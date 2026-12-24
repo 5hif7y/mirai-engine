@@ -1,5 +1,6 @@
 package main
 
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -84,4 +85,43 @@ score_reset :: proc(s:^Score) {s.points=0}
     testing.expectf(t,problem==nil && state.exit_code==2 &&
         strings.contains(string(err),"--unknown") && strings.contains(string(err),"Usage: describe --project"),
         "%v %d %s",problem,state.exit_code,string(err))
+}
+
+// The key of a check stands while no source of the project or of the engine changes, and moves with
+// each: one written, one added, one gone.
+@(test)
+describe_checks_again_only_when_a_file_changed :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    engine:=base.test_folder(t,"describe-key-engine")
+    root:=base.test_folder(t,"describe-key")
+    if engine=="" || root=="" {return}
+    game,library:=project.path(root,"game"),project.path(root,".mirai")
+    for folder in ([]string{game,library,project.path(engine,"core"),project.path(engine,"bin-dev")}) {
+        if !testing.expect(t,os.make_directory_all(folder)==nil) {return}
+    }
+    source,more:=project.path(game,"score.odin"),project.path(engine,"core","more.odin")
+    testing.expect(t,os.write_entire_file(source,"package game\n")==nil)
+    p:=project.Project{root=root,engine_root=engine}
+    key :: proc(t:^testing.T,p:^project.Project,loc:=#caller_location) -> u64 {
+        value,ok:=describe_key(p,p.engine_root,project.path(p.engine_root,"bin-dev"))
+        testing.expect(t,ok,loc=loc)
+        return value
+    }
+    first:=key(t,&p)
+    testing.expect_value(t,key(t,&p),first)
+    stamp:=project.path(root,".stamp")
+    testing.expect(t,!describe_stamped(stamp,first))
+    testing.expect(t,serial.file_write_atomic(stamp,mem.ptr_to_bytes(&first))==.None)
+    testing.expect(t,describe_stamped(stamp,first) && !describe_stamped(stamp,first+1))
+    testing.expect(t,os.write_entire_file(source,"package game\nx::1\n")==nil)
+    written:=key(t,&p)
+    testing.expect(t,written!=first,"a source of the project changed")
+    testing.expect(t,os.write_entire_file(more,"package core\n")==nil)
+    added:=key(t,&p)
+    testing.expect(t,added!=written,"a source of the engine is new")
+    testing.expect(t,os.write_entire_file(project.path(library,"editor.dll"),"x")==nil)
+    built:=key(t,&p)
+    testing.expect(t,built!=added,"the library is another")
+    testing.expect(t,os.remove(more)==nil)
+    testing.expect(t,key(t,&p)!=built,"a source is gone")
 }

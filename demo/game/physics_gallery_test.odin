@@ -77,7 +77,7 @@ gallery_internal_strain_holds_then_releases_a_suspended_collection_without_launc
     if !testing.expect(t,gallery_physics_make(&physics,settings)) {return}
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
     sites:=[2][3]f32{{-.25,0,0},{.25,0,0}}
-    dd:=phys.BREAKABLE_DESC_DEFAULT;dd.mesh,dd.sites=geom.mesh_buffer_view(&cube),sites[:];dd.position={0,2,0};dd.kinematic=true
+    dd:=phys.BREAKABLE_DESC_DEFAULT;dd.mesh,dd.sites=geom.mesh_buffer_view(&cube),sites[:];dd.position={0,2,0};dd.type=.Kinematic
     h,error:=phys.breakable_create(&physics,dd)
     if !testing.expect_value(t,error,phys.Breakable_Error.None) {return}
     root:=phys.breakable_body(core.ref(&physics),h)

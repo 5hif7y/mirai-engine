@@ -1713,7 +1713,7 @@ voice_start :: proc(m:^Mixer,app:^host.App,source:Audio_Source,e:core.Entity,pro
 }
 
 @(private)
-voices_picked :: proc(m:^Mixer,app:^host.App,source:Audio_Source,pick:host.Sound_Pick,e:core.Entity,problems:^core.Problems,position:[3]f32,listener:u8,crossing:=mixer.CROSSING_WHOLE) -> (v:Sound_Voices) {
+voices_picked :: proc(m:^Mixer,app:^host.App,source:Audio_Source,pick:host.Sound_Pick,e:core.Entity,problems:^core.Problems,position:[3]f32,listener:u8,crossing:=mixer.CROSSING_WHOLE,fall:f32=0) -> (v:Sound_Voices) {
     v=voices_of(pick)
     lengths:[LAYERS]f32
     for sound,i in v.sounds[:v.count] {lengths[i]=mixer.sound_seconds(m,sound)}
@@ -1721,7 +1721,7 @@ voices_picked :: proc(m:^Mixer,app:^host.App,source:Audio_Source,pick:host.Sound
     times:=layers_start(&v)
     busy:=mixer.mixer_stats(m).feeds_busy
     desc:=voice_desc(source,{pick.volume,pick.pitch},position,1,0,mixer.TRANSMISSION_DEFAULT,listener)
-    desc.crossing=crossing
+    desc.crossing,desc.fall=crossing,fall
     if !voices_play(m,&v,desc,&shapes,&times,&lengths) {
         if mixer.mixer_stats(m).feeds_busy!=busy {
             core.report(problems,e,"audio.voices","%s did not start: every feed of the mixer decodes a voice, those stolen that still fade out included; play fewer sounds at once",e==core.NONE?"audio.play":"its Audio_Source")
@@ -1746,6 +1746,7 @@ Sound_Request :: struct {
     bus:Audio_Bus,
     volume,pitch:f32,
     by:core.Entity, // what plays it: one sound of it per tick; NONE: one per tick within SOUND_SAME_DISTANCE
+    fall:f32, // dB it falls over its length besides what the sound does (mixer.Voice_Desc.fall)
 }
 
 // Requests: any step pushes with play; audio_requests starts them at the end
@@ -1760,18 +1761,19 @@ Sound_Requests :: struct {using queue:core.Queue(Sound_Request)}
 // the assets ("arena/crash.sound") or its id; at a point of the world, or not
 // placed; by the entity that makes it (its hit, its shot), which tells it
 // apart from the same sound of another in the same tick. What must stop, loop
-// or follow a thing is an Audio_Source.
+// or follow a thing is an Audio_Source. fall takes it down by that many dB over
+// its length, as a ring that dies faster (below 0, slower).
 play :: proc{play_path,play_id}
 
-play_id :: proc(sounds:^Sound_Requests,sound:base.Asset_Id,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE) {
+play_id :: proc(sounds:^Sound_Requests,sound:base.Asset_Id,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE,fall:f32=0) {
     position,placed:=at.?
-    core.offer(&sounds.queue,Sound_Request{sound=sound,at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by})
+    core.offer(&sounds.queue,Sound_Request{sound=sound,at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by,fall=fall})
 }
 
 // A path that does not fit SOUND_PATH_CAPACITY plays as one the assets do not have.
-play_path :: proc(sounds:^Sound_Requests,path:string,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE) {
+play_path :: proc(sounds:^Sound_Requests,path:string,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE,fall:f32=0) {
     position,placed:=at.?
-    r:=Sound_Request{at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by}
+    r:=Sound_Request{at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by,fall=fall}
     if len(path)<SOUND_PATH_CAPACITY {base.text_set(r.path[:],path)}
     core.offer(&sounds.queue,r)
 }
@@ -1855,8 +1857,8 @@ audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Ti
     // The clock went back, as a save loads: the ticks kept are of another run.
     if keyed && !time.resimulating && played.count>0 && played.keys[(played.count-1)%SOUNDS_PLAYED_CAPACITY].tick>time.tick {played.count=0}
     for &r in requests {
-        if !(r.volume>=0 && r.volume<=max(f32) && r.pitch>=0 && r.pitch<=max(f32) && abs(r.at.x)<=max(f32) && abs(r.at.y)<=max(f32) && abs(r.at.z)<=max(f32)) {
-            core.report(problems,core.NONE,"audio.request","audio.play was refused: volume %v, pitch %v, at %v; give it a volume and a pitch of 0 or more and a place of finite numbers",r.volume,r.pitch,r.at)
+        if !(r.volume>=0 && r.volume<=max(f32) && r.pitch>=0 && r.pitch<=max(f32) && abs(r.fall)<=max(f32) && abs(r.at.x)<=max(f32) && abs(r.at.y)<=max(f32) && abs(r.at.z)<=max(f32)) {
+            core.report(problems,core.NONE,"audio.request","audio.play was refused: volume %v, pitch %v, fall %v, at %v; give it a volume and a pitch of 0 or more, and a fall and a place of finite numbers",r.volume,r.pitch,r.fall,r.at)
             continue
         }
         key:=Sound_Played{tick=time.tick,sound=r.sound,by=r.by,at=r.at,placed=r.placed}
@@ -1902,6 +1904,6 @@ request_play :: proc(app:^host.App,source:Audio_Source,r:Sound_Request,listeners
         pick.volume*=voices_crossing(&crossing)
         shape=voices_crossing_shape(&crossing)
     }
-    v:=voices_picked(app.mixer,app,source,pick,core.NONE,problems,r.at,slot,shape)
+    v:=voices_picked(app.mixer,app,source,pick,core.NONE,problems,r.at,slot,shape,r.fall)
     return .Played if v.count>0 else .Rejected_Mixer
 }

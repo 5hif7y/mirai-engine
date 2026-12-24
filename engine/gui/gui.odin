@@ -454,12 +454,19 @@ back :: proc(events:core.Ref(UI_Events),entity:core.Entity) -> bool {
 // game does with it is its own: open or close a menu.
 menu_pressed :: proc(events:core.Ref(UI_Events)) -> bool {return event_asked(events,core.NONE,"",.Menu)!=nil}
 
+// Pointer and keyboard capture are inputs to the frame's ticks. Sample
+// them before prediction, while the GUI still describes the previous frame.
+@(step="input",stage="input")
+gui_capture_input :: proc(events:^UI_Events,gui:core.Ref(Gui)) {
+    events_follow(events,gui)
+}
+
 // The events of the last frame go to the game once, in the first tick that
 // follows it; a tick that runs again gets those it got.
 @(step="fixed",stage="input")
 gui_events_deliver :: proc(events:^UI_Events,gui:^Gui,time:core.Time,
                            signals:^scene.Signal_Requests) {
-    if !events_follow(events,core.ref(gui)) {return}
+    if gui==nil {return}
     if time.resimulating {
         for i in max(gui.delivered_count-DELIVERED_CAPACITY,0)..<gui.delivered_count {
             d:=&gui.delivered[i%DELIVERED_CAPACITY]

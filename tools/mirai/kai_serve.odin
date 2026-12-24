@@ -5,10 +5,14 @@ import "core:os"
 import "core:strings"
 import "mirai:cook/shaders"
 import "mirai:kai/hub"
+import "mirai:online/service"
 
-// mirai kai serve: the org's server, as the headless mirai-kai runs it.
+// mirai kai serve: the server of teams, with the accounts, releases and
+// matches of Mirai.
 kai_serve :: proc(store_root:string,args:[]string) -> int {
-    return hub.serve_command("mirai",args,store_root)
+    v:service.Service
+    defer service.options_destroy(&v.config)
+    return hub.serve_command(args,store_root,service.extension(&v))
 }
 
 // The C library the static linux_arm64 node links: musl, prebuilt, from the
@@ -46,18 +50,19 @@ lld_find :: proc() -> (path:string,found:bool) {
     return "",false
 }
 
-// Builds package_path as a static linux_arm64 executable at bin/<output>-linux-arm64:
+// Builds target as a static linux_arm64 executable at bin/<output>-linux-arm64:
 // Odin's objects for the target linked by ld.lld with the pinned musl and compiler-rt.
-build_static_linux_arm64 :: proc(root,package_path,output:string,debug:bool) -> int {
+build_static_linux_arm64 :: proc(root:string,target:Build_Target,debug:bool) -> int {
+    output,what:=target.output,fmt.tprintf("mirai build %s --target linux_arm64",target.name)
     lld,has_lld:=lld_find()
     if !has_lld {
-        fmt.eprintln("mirai build kai --target linux_arm64: ld.lld is not in PATH: install LLVM's lld (macOS: brew install lld; Debian and Ubuntu: apt install lld) and build again")
+        fmt.eprintfln("%s: ld.lld is not in PATH: install LLVM's lld (macOS: brew install lld; Debian and Ubuntu: apt install lld) and build again",what)
         return 1
     }
     for p in ([?]shaders.Prebuilt{MUSL_PREBUILT,COMPILER_RT_PREBUILT}) {
         message,installed:=shaders.prebuilt_install(root,p)
         if !installed {
-            fmt.eprintfln("mirai build kai --target linux_arm64: %s",message)
+            fmt.eprintfln("%s: %s",what,message)
             return 1
         }
     }
@@ -68,9 +73,10 @@ build_static_linux_arm64 :: proc(root,package_path,output:string,debug:bool) -> 
     os.make_directory_all(objects)
     defer os.remove_all(objects)
     command:=make([dynamic]string)
-    append(&command,odin_executable(root),"build",join(root,package_path),fmt.aprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes",
+    append(&command,odin_executable(root),"build",join(root,target.package_path),fmt.aprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes",
         "-target:linux_arm64","-build-mode:obj",debug?"-debug":"-o:speed",fmt.aprintf("-out:%s",join(objects,fmt.tprintf("%s.o",output))))
-    if code:=run_compiler(root,command[:],"mirai build kai");code!=0 {return code}
+    if target.define!="" {append(&command,target.define)}
+    if code:=run_compiler(root,command[:],what);code!=0 {return code}
     include:=join(shaders.prebuilt_folder(root,MUSL_PREBUILT),"usr","include")
     cc:=make([dynamic]string)
     append(&cc,"clang","--target=aarch64-linux-musl","-nostdlibinc","-isystem",include,
@@ -90,15 +96,15 @@ build_static_linux_arm64 :: proc(root,package_path,output:string,debug:bool) -> 
     if !debug {append(&link,"--strip-all")}
     if code:=run(root,link[:]);code!=0 {
         os.remove(staging)
-        fmt.eprintln("mirai build kai --target linux_arm64: ld.lld did not link the node")
+        fmt.eprintfln("%s: ld.lld did not link it",what)
         return code
     }
     final:=join(bin,fmt.aprintf("%s-linux-arm64",output))
     if os.rename(staging,final)!=nil {
         os.remove(staging)
-        fmt.eprintfln("mirai build kai --target linux_arm64: could not replace %s",final)
+        fmt.eprintfln("%s: could not replace %s",what,final)
         return 1
     }
-    fmt.printfln("%s ready: a static linux_arm64 executable (%s serve ...).",final,output)
+    fmt.printfln("%s ready: a static linux_arm64 executable.",final)
     return 0
 }

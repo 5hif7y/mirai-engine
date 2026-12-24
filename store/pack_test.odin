@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:thread"
+import "core:time"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:std/subprocess"
@@ -201,6 +202,28 @@ a_tail_without_its_commit_is_read_again_only_when_its_file_changes :: proc(t:^te
 source_id :: proc(bytes:[]u8) -> Pack_Id {
     head:=(^Pack_Head)(raw_data(bytes))^
     return {writer=head.writer}
+}
+
+// The folder that names a file is as durable as the file: a new pack syncs
+// its folder once, before the first commit, and a new generation of the index
+// before the packs it replaces go.
+@(test)
+a_file_of_the_store_is_durable_with_its_name :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-names");if folder=="" {return}
+    old:=time.time_add(time.now(),-2*GRACE)
+    test_dead_object(t,folder,test_bytes(400<<10,5),old)
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    hooks:Hooks
+    s.state.hooks=&hooks
+    defer s.state.hooks=nil
+    for i in 0..<3 {
+        address,_:=put(&s,test_bytes(1000,u64(20+i)))
+        testing.expect_value(t,ref_set(&s,"names","one",address),Error.None)
+        testing.expect_value(t,hooks.folders,1)
+    }
+    swept,error:=sweep(&s,nil,{now=time.now(),wait=true})
+    testing.expect(t,error==.None && swept.packs==1 && hooks.folders>=2,"a sweep that drops a pack synced the index's folder")
 }
 
 // A commit flushes once and what its flush made durable holds the commit: a

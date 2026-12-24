@@ -22,14 +22,33 @@ OFFICIAL_HOST :: "kai.mirai.net.ar"
 OFFICIAL_SERVER :: OFFICIAL_HOST + ":7350#" +
     "ab3ad5174c835656c12ae51003928be0adcc1df2dc5d34ba2a9208382f9bf234"
 
-// The Kai server a machine asks when it names none: MIRAI_KAI_SERVER
+// The Kai server a machine asks when it names none: SERVER_ENV
 // (host:port#key) when set, otherwise OFFICIAL_SERVER.
 default_server :: proc(allocator:=context.temp_allocator) -> string {
-    env,set:=os.lookup_env("MIRAI_KAI_SERVER",context.temp_allocator)
+    env,set:=os.lookup_env(SERVER_ENV,context.temp_allocator)
     text:=strings.trim_space(env) if set else ""
     if text=="" {text=OFFICIAL_SERVER}
     copied,e:=strings.clone(text,allocator)
     return e==nil?copied:""
+}
+
+// The store of the machine, where a command names none with --store: Mirai's,
+// or for the kai of its own the folder store of KAI_HOME, ~/.kai unless it is
+// set. "": the system says no home folder.
+store_root :: proc(allocator:=context.allocator) -> string {
+    when IN_MIRAI {
+        return store.default_root(allocator)
+    } else {
+        home,set:=os.lookup_env("KAI_HOME",context.temp_allocator)
+        if !set || home=="" {
+            user,e:=os.user_home_dir(context.temp_allocator)
+            if e!=nil || user=="" {return ""}
+            home=strings.concatenate({user,"/.kai"},context.temp_allocator)
+        }
+        path,_:=strings.replace_all(home,"\\","/",context.temp_allocator)
+        made,e:=strings.concatenate({strings.trim_right(path,"/"),"/store"},allocator)
+        return e==nil?made:""
+    }
 }
 
 // A few short texts this machine keeps for itself under a MACHINE_NAMESPACE
@@ -172,65 +191,4 @@ base32_decode :: proc(text:string) -> (data:[]u8,ok:bool) {
 // What a thread frees as it ends: its temp allocator.
 thread_end :: proc() {
     runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
-}
-
-// A checkout URL is printed by the CLI. Restrict both its origin and terminal characters.
-checkout_url_valid :: proc(url:string) -> bool {
-    if len(url)>2048 || !(strings.has_prefix(url,"https://polar.sh/") ||
-       strings.has_prefix(url,"https://sandbox.polar.sh/")) {return false}
-    for c in url {if c<33 || c>126 || c=='\\' {return false}}
-    return true
-}
-
-BILLING_LOGIN :: "/api/v1/billing/login"
-BILLING_CHECKOUT :: "/api/v1/billing/checkout"
-BILLING_CANCEL :: "/api/v1/billing/cancel"
-
-Renewal :: struct {ref,state:string,period_end:i64}
-Billing_Choice :: struct {id,name:string,pro:bool,renewals:[]Renewal}
-Billing_Login :: struct {ticket:string,orgs:[]Billing_Choice,sandbox:bool}
-Billing_Checkout :: struct {url:string}
-Billing_Cancellation :: struct {scheduled:bool}
-
-// A billing code proves control of one device to one hub. It cannot sign in to Noise.
-BILLING_CODE_SIZE :: 240
-BILLING_CODE_TTL :: 2*time.Minute
-
-@(private)
-billing_message :: proc(server:Key,payload:[]u8) -> (out:[104]u8) {
-    copy(out[:16],"kai/billing/v1")
-    server:=server
-    copy(out[16:48],server[:])
-    copy(out[48:],payload)
-    return
-}
-
-billing_code :: proc(identity:^Identity,server:Key,now:time.Time,
-                     buffer:^[BILLING_CODE_SIZE]u8) -> string {
-    data:[BILLING_CODE_SIZE/2]u8
-    copy(data[:],identity.key[:])
-    stamp:=transmute([8]u8)i64le(time.to_unix_nanoseconds(now))
-    copy(data[32:40],stamp[:])
-    crypto.rand_bytes(data[40:56])
-    message:=billing_message(server,data[:56])
-    sig:=sign(identity,message[:])
-    copy(data[56:],sig[:])
-    return hex_text(data[:],buffer[:])
-}
-
-billing_proof :: proc(code:string,server:Key,started,now:i64) ->
-    (key:Key,stamp:i64,nonce:[16]u8,ok:bool) {
-    data:[BILLING_CODE_SIZE/2]u8
-    if !hex_parse(code,data[:]) {return}
-    copy(key[:],data[:32])
-    bytes:[8]u8
-    copy(bytes[:],data[32:40])
-    stamp=i64(transmute(i64le)bytes)
-    if key=={} || stamp<=started || stamp>now || stamp<=now-i64(BILLING_CODE_TTL) {return}
-    copy(nonce[:],data[40:56])
-    sig:Signature
-    copy(sig[:],data[56:])
-    message:=billing_message(server,data[:56])
-    ok=signature_valid(key,message[:],sig)
-    return
 }

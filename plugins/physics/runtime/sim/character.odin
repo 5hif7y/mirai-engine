@@ -518,7 +518,7 @@ character_probe :: proc(w:^World,ch:^Character,body:^Body,up:Vec3,fall:f32) -> (
     reach:=rest+d.step_height+fall
     low:=body.position+up*(d.step_height+r)
     filter:=Query_Filter{filter=d.filter,ignore_body=ch.body,solid=true}
-    cos_max:=cmath.cos(d.max_slope)
+    cos_max:=math.cos_det(d.max_slope)
     ground_index=-1
     hit,found:=shape_cast_closest(w,Sphere{rc},{low,QUAT_IDENTITY},-up*reach,filter)
     if !found {return}
@@ -784,7 +784,7 @@ character_wedged :: proc(w:^World,ch:^Character,body:^Body,up:Vec3) -> (normal:V
         }
     }
     l:=length(sum)
-    if !apart || !(l>0) || dot(sum,up)<l*cmath.cos(ch.desc.max_slope) {return {},-1}
+    if !apart || !(l>0) || dot(sum,up)<l*math.cos_det(ch.desc.max_slope) {return {},-1}
     return sum/l,held
 }
 

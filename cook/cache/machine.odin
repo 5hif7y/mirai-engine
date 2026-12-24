@@ -15,7 +15,7 @@ Cache_Settings :: struct {
 
 CACHE_SETTINGS_DEFAULT :: Cache_Settings{
     unused_days=int(store.CACHE_TTL/(24*time.Hour)),
-    budget_gib=int(asset.MACHINE_CACHE_BUDGET>>30),
+    budget_gib=int(store.MACHINE_CACHE_BUDGET>>30),
 }
 
 // The policy of the caches of the machine's store, as the file of the engine

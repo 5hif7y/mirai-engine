@@ -200,7 +200,7 @@ User_Icon :: enum u8 {
     Pin,Pin_Filled, // a thumbtack: what keeps a chip of the composer, and the same when it keeps one
     Cut,           // scissors
     Paste,         // a clipboard
-    Lock,          // a padlock: a file of the org someone holds
+    Lock,          // a padlock: a file of the team someone holds
     Profiler,      // a pulse: the times of the frames
     Windows,Linux,MacOS,
     Account,Teams,Compass,Gamepad,More,Block,Laptop,Mail,Folder_Outline,

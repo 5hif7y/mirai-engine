@@ -14,7 +14,10 @@ draws and collides it ([guide](../../../../docs/game/world/terrain-foliage.md)).
 - **Tiers:** `Macro` and `Meso` are placed on the CPU, collide, and are the same on every machine:
   no fused products nor clocks, and a budget by count. `Micro` is scattered on the GPU, never
   collides and never comes back to the CPU.
-- **Nothing generated is stored.** A point has a stable id by its layer and its order, so lowering
+- Placement spends a fixed point and ground-sample budget per tick. A restored
+  `Pcg_Selection` names immutable results. A changed ground sample, zone or suppression
+  rebuilds just the affected cells, including during replay.
+- A point has a stable id by its layer and its order, so lowering
   the density only removes the last ones, and the id of a removed layer is never used again. A
   module of a grammar has that of its spline, span and order.
 - **Taking out and promoting, never overriding.** What play or the editor removes is a

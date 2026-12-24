@@ -26,7 +26,8 @@ On failure it returns the error and its cause in the temporary allocator.
 - **Prediction** uses `core.prediction_init`, `core.prediction_save` at a settled tick boundary,
   `host.app_prediction_restore` on that same world and `core.prediction_destroy` at shutdown.
   A failed save invalidates the slot. A failed restore leaves the live world intact. The client
-  and the single-slot scenario checker share this path. A history slot cannot run a loop.
+  and scenario checker share this path. Use `core.prediction_restore_input` to replay one
+  plain input storage from a saved tick. A history slot cannot run a loop.
 
 ```odin
 app, err, cause := host.app_create({
@@ -189,7 +190,9 @@ use; `.strings` live in `host/texts.odin`. The `generation` of an entry moves wh
 - **Retargets** (`content_animation_retarget`) are the `.anim` played on another skeleton. They load
   like one, are evicted when idle and over budget, and on failure say why instead of playing the
   original.
-- Replays pin the generations of the recorded frame (`Frame_Record.content`).
+- Use `host.content_file` or declare file inputs to `host.content_submit`. Read results only through
+  `host.content_available` after `app_content_adopt`. Replays use the recorded generation.
+  Keep the job at a stable address until its owner calls `host.content_cancel`.
 - A missing font fails the `.ui` that names it. Fonts are never unloaded.
 
 ## Shaders at run time

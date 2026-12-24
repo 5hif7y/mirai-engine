@@ -744,6 +744,7 @@ restore :: proc(w:core.World_Ref,app:^host.App,data:[]u8,game:^Save_Game=nil) ->
         core.world_settle(w)
     }
     if clock:=core.world_storage_of(w,core.Time);clock!=nil {clock.tick,clock.seconds=header.tick,header.seconds}
+    if frame:=core.world_storage_of(w,core.Frame_Time);frame!=nil {frame.fence={}}
     if root:=core.world_storage_of(w,scene.Scene_Root);root!=nil {root.scene=header.scene}
     if game!=nil {game^={played=header.played,saved=header.played,label=header.label}}
     return .None

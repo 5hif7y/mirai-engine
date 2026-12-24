@@ -9,12 +9,15 @@ import "mirai:editor/acp"
 import "mirai:project"
 
 // Deleting a file is asked of the user with every agent; moving one is not.
-// Claude receives the rules as settings of its session. Codex runs the
+// Claude receives the rules as settings of its session: a deleting tool by its
+// name, and by the method its tool call names. Codex runs the
 // commands its sandbox allows without asking, so the project carries rules
 // that make the deleting ones ask (AI_CODEX_RULES) and is trusted so that
 // Codex reads them; the requests they cause reach the user, not the policy.
 
-AI_CLAUDE_PERMISSIONS :: `{"claudeCode":{"options":{"allowedTools":["mcp__mirai"],"settings":{"permissions":{"ask":["Bash(rm:*)","Bash(rmdir:*)","Bash(unlink:*)","Bash(shred:*)","Bash(git rm:*)","Bash(git clean:*)","mcp__mirai__asset_delete","mcp__mirai__panel_delete","mcp__mirai__kai_restore","mcp__mirai__kai_undo","mcp__mirai__kai_workspace","mcp__mirai__kai_redo","mcp__mirai__kai_resolve"]`
+AI_CLAUDE_PERMISSIONS :: `{"claudeCode":{"options":{"allowedTools":["mcp__mirai"],"settings":{"permissions":{"ask":["Bash(rm:*)","Bash(rmdir:*)","Bash(unlink:*)","Bash(shred:*)","Bash(git rm:*)","Bash(git clean:*)",` +
+    `"mcp__mirai__asset_delete","mcp__mirai__panel_delete","mcp__mirai__kai_restore","mcp__mirai__kai_drop","mcp__mirai__kai_undo","mcp__mirai__kai_clean","mcp__mirai__kai_redo","mcp__mirai__kai_resolve","mcp__mirai__kai_branch",` +
+    `"mcp__mirai__call(method:asset.delete)","mcp__mirai__call(method:panel.delete)","mcp__mirai__call(method:kai.restore)","mcp__mirai__call(method:kai.drop)","mcp__mirai__call(method:kai.undo)","mcp__mirai__call(method:kai.clean)","mcp__mirai__call(method:kai.redo)","mcp__mirai__call(method:kai.resolve)","mcp__mirai__call(method:kai.branch)"]`
 AI_CLAUDE_SESSION_META :: AI_CLAUDE_PERMISSIONS + `,"allow":["Bash(mv:*)","Bash(git mv:*)"]}}}}}`
 AI_CLAUDE_LIVE_META :: AI_CLAUDE_PERMISSIONS + `}}}}}`
 
@@ -26,7 +29,8 @@ prefix_rule(pattern=["git", ["rm", "clean"]], decision="prompt", justification="
 
 // The commands that delete files, lowercase, and the tools of the editor that do.
 AI_DELETING_COMMANDS :: [?]string{"rm","rmdir","unlink","shred","del","erase","rd","ri","remove-item"}
-AI_DELETING_TOOLS :: [?]string{"asset_delete","panel_delete","kai_restore","kai_undo","kai_redo","kai_workspace","kai_resolve","asset.delete","panel.delete","kai.restore","kai.undo","kai.redo","kai.workspace","kai.resolve"}
+AI_DELETING_TOOLS :: [?]string{"asset_delete","panel_delete","kai_restore","kai_drop","kai_undo","kai_clean","kai_redo","kai_resolve","kai_branch",
+    "asset.delete","panel.delete","kai.restore","kai.drop","kai.undo","kai.clean","kai.redo","kai.resolve","kai.branch"}
 AI_SHELLS :: [?]string{"powershell","pwsh","cmd","bash","sh","zsh"}
 
 // The settings of a Codex session, with the project trusted so that its rules load.
@@ -74,6 +78,20 @@ ai_command_deletes :: proc(command:string) -> bool {
     return false
 }
 
+// Whether the arguments of a tool name a deleting method, as those of call and
+// of a batch of calls do.
+@(private="file")
+ai_value_deletes :: proc(value:json.Value) -> bool {
+    #partial switch v in value {
+    case json.String:
+        names:=AI_DELETING_TOOLS
+        for name in names {if string(v)==name {return true}}
+    case json.Array: for x in v {if ai_value_deletes(x) {return true}}
+    case json.Object: for _,x in v {if ai_value_deletes(x) {return true}}
+    }
+    return false
+}
+
 // Whether a request for permission of Codex is to delete files: a command
 // that deletes, or a tool of the editor that does. tool is the title of the
 // last tool call of the turn, which an approval of a tool may only refer to.
@@ -87,7 +105,7 @@ ai_permission_deletes :: proc(request:json.Value,tool:string) -> bool {
                 if strings.contains(text,name) {return true}
             }
         }
-        return false
+        return ai_value_deletes(acp.at(call,"rawInput"))
     }
     #partial switch command in acp.at(call,"rawInput","command") {
     case json.String: if ai_command_deletes(string(command)) {return true}

@@ -22,7 +22,7 @@ import "mirai:std/subprocess"
 import "mirai:store"
 
 NEW_USAGE :: "new <folder> [--name N] [--template T] [--store S] [--no-kai] | new --list"
-BUILD_USAGE :: "build tools|kai [--target linux_arm64] [--debug]"
+BUILD_USAGE :: "build tools|kai|hub [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
 BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--target all|TARGET[,TARGET]] [--release] [--out folder] [--store folder] [--verbose]"+"\n    "+GAME_TARGET_USAGE
 GENERATE_USAGE :: "generate [project]"
@@ -45,20 +45,6 @@ build_mode_take :: proc(args:[]string) -> (mode:Build_Mode,rest:[]string) {
         if arg=="--release" {mode=.Release} else {append(&list,arg)}
     }
     return mode,list[:]
-}
-
-// Takes --store <folder> out of args: the store a command that builds, imports
-// or versions a project works with, absolute; "": the machine's
-// (store.default_root). ok is false when it names no folder.
-store_take :: proc(args:[]string) -> (store_root:string,rest:[]string,ok:bool) {
-    list:=make([dynamic]string)
-    for i:=0;i<len(args);i+=1 {
-        if args[i]!="--store" {append(&list,args[i]);continue}
-        if i+1>=len(args) || args[i+1]=="" || !positional(args[i+1]) {return "",nil,false}
-        i+=1
-        store_root=project.path_absolute(args[i])
-    }
-    return store_root,list[:],true
 }
 
 // store_take of args in place, saying what is wrong as command.
@@ -98,6 +84,10 @@ cmd_new :: proc(root:string,args:[]string) -> int {
         }
     }
     if folder=="" {fmt.eprintfln("Usage: mirai %s",NEW_USAGE);return 2}
+    if above:=kai_assets.workspace_over(project.path_absolute(folder));kai && above!="" {
+        fmt.eprintfln("mirai new: %s is inside the workspace at %s: choose a folder outside it, or make the project a folder of that workspace with --no-kai",folder,above)
+        return 2
+    }
     switch build.project_create(build.template_folder(root,template),folder,name) {
     case .None:
     case .Template_Missing: fmt.eprintfln("mirai new: there is no template %q in %s; mirai new --list shows them",template,build.template_folder(root,template));return 1
@@ -108,7 +98,7 @@ cmd_new :: proc(root:string,args:[]string) -> int {
     absolute:=project.path_absolute(folder)
     fmt.printfln("Project created in %s.",absolute)
     if !kai {return 0}
-    // Its files are the first change of a Kai workspace of its own.
+    // Its files are the first commit of a Kai workspace of its own.
     s,store_error:=store.open(store_root!=""?store_root:store.default_root(context.temp_allocator))
     if store_error!=.None {fmt.eprintfln("mirai new: the store does not open (%v): mirai kai init --project %s --store <folder> makes the workspace",store_error,folder);return 1}
     defer store.close(&s)
@@ -542,7 +532,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         folder:=game_folder(out,targets,platform)
         job:=build.job_start({project=p,target=target,output=folder,server=server,dev=mode==.Dev,
             cross=cross,cooked_assets=cooked,game_backends=backends,
-            engine=engine.mode,store_root=store_root,asset_skip=library_only,org_cache=kai_assets.org_cache_open,parsed=parsed})
+            engine=engine.mode,store_root=store_root,asset_skip=library_only,team_cache=kai_assets.team_cache_open,parsed=parsed})
         if targets=={build.release_target()} {workspace.lock_release(&engine_writes)}
         defer build.job_destroy(job)
         if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
@@ -705,24 +695,6 @@ library_current :: proc(root:string,p:^project.Project,target:build.Target,engin
     return c_libraries_current(root) && build.target_state(p,target,"",dev,engine,parsed,update_cache=true)==.Current &&
         (library_only || len(build.asset_paths_check(p,context.temp_allocator,parsed))==0) &&
         (!shaders || build.shaders_current(p))
-}
-
-// The value after args[index^], advancing the index past it; false at their end.
-option_next :: proc(args:[]string,index:^int) -> (value:string,ok:bool) {
-    if index^+1>=len(args) {return "",false}
-    index^+=1
-    return args[index^],true
-}
-
-// The value of `--name value` or `--name=value` at args[index^]; advances the index past it.
-option_value :: proc(args:[]string,index:^int,name:string) -> (value:string,matched,ok:bool) {
-    argument:=args[index^]
-    if argument==name {
-        value,ok=option_next(args,index)
-        return value,true,ok
-    }
-    if strings.has_prefix(argument,name) && len(argument)>len(name) && argument[len(name)]=='=' {return argument[len(name)+1:],true,true}
-    return "",false,false
 }
 
 project_error_text :: proc(folder:string,error:project.Error) -> string {return project.error_text(folder,error)}

@@ -35,9 +35,13 @@ plane of depth 0 is `Far`.
 
 ## Deterministic functions (`deterministic.odin`)
 
-`exp_det`, `ln_det`, `sincos_det`, `sin_det` and `cos_det` give the same bits on every platform, and
-the functions of the fixed tick use them. The rest (color, noise, elastic easings, cameras) may
-differ, since they only affect the image.
+`exp_det`, `ln_det`, `pow_det`, `tanh_det`, `sincos_det`, `sin_det` and `cos_det` give the same
+bits on every platform. State of the fixed tick is computed with them: `sin`, `cos`, `tan`, `pow`
+and `exp` of `core:math` call the C library, whose last bit differs between systems, and two peers
+of a rollback would part. `sqrt`, `ln`, `atan2` and `sincos` of `core:math` are the same
+everywhere. What only affects the image (color, noise, elastic easings, cameras) may call any.
+
+For many phases, `sincos_turns_det` takes the angle in turns, from 0 to 1.
 
 ## Easing and curves (`ease.odin`, `curve.odin`)
 

@@ -305,14 +305,14 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32,gravity:=WAVE_GRAVI
         if waves.distant_share>0 {
             angle:=yaw+waves.distant_yaw
             speed:=max(waves.distant_speed,0)
-            s.distant={wind={-math.sin(angle)*speed,-math.cos(angle)*speed},fetch=waves.distant_fetch,share=waves.distant_share,swell=waves.distant_swell}
+            s.distant={wind={-mm.sin_det(angle)*speed,-mm.cos_det(angle)*speed},fetch=waves.distant_fetch,share=waves.distant_share,swell=waves.distant_swell}
         }
     }
     out.ripple_cell,out.ripple_damping,out.ripple_follow=max(waves.ripple_cell,0),max(waves.ripple_damping,0),u64(waves.ripple_follow)
     if waves.model==.Fourier {return}
     rng:=base.rng_make(u64(waves.seed),0x57415645)
     unit :: proc "contextless" (rng:^base.Rng) -> f32 {return f32(base.rng_u32(rng)>>8)/f32(1<<24)}
-    toward :: proc "contextless" (angle:f32) -> [2]f32 {return {-math.sin(angle),-math.cos(angle)}}
+    toward :: proc "contextless" (angle:f32) -> [2]f32 {return {-mm.sin_det(angle),-mm.cos_det(angle)}}
     deep :: proc "contextless" (length,gravity:f32) -> f32 {return math.sqrt(gravity*length/(2*math.PI))}
     speed:=max(waves.speed,0)
     out.steepness=clamp(waves.steepness,0,1)
@@ -328,16 +328,16 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32,gravity:=WAVE_GRAVI
     // equal ratio from below its peak, (4 beta / 5)^(1/4) w_0, to above it. Its significant height 4 sqrt(m0) is
     // 4 sqrt(alpha / (4 beta)) g / w_0^2.
     w0:=gravity/(sim.SPECTRUM_PM_HEIGHT*blowing)
-    peak:=math.pow(f32(0.8*sim.SPECTRUM_PM_BETA),0.25)*w0
+    peak:=mm.pow_det(f32(0.8*sim.SPECTRUM_PM_BETA),0.25)*w0
     height:=4*math.sqrt(f32(sim.SPECTRUM_PM_ALPHA/(4*sim.SPECTRUM_PM_BETA)))*gravity/(w0*w0)*waves.wind
-    ratio:=left>1?math.pow(WAVE_PEAK_HIGH/WAVE_PEAK_LOW,1/f32(left-1)):1
+    ratio:=left>1?mm.pow_det(WAVE_PEAK_HIGH/WAVE_PEAK_LOW,1/f32(left-1)):1
     band:=left>1?math.sqrt(ratio)-1/math.sqrt(ratio):1
     along:=math.atan2(-wind.x,-wind.y)
     energy:f32
     first:=int(out.count)
     for i in 0..<left {
-        w:=peak*WAVE_PEAK_LOW*math.pow(ratio,f32(i))
-        density:=f32(sim.SPECTRUM_PM_ALPHA)*gravity*gravity/math.pow(w,5)*math.exp(-f32(sim.SPECTRUM_PM_BETA)*math.pow(w0/w,4))
+        w:=peak*WAVE_PEAK_LOW*mm.pow_det(ratio,f32(i))
+        density:=f32(sim.SPECTRUM_PM_ALPHA)*gravity*gravity/mm.pow_det(w,5)*mm.exp_det(-f32(sim.SPECTRUM_PM_BETA)*mm.pow_det(w0/w,4))
         amplitude:=math.sqrt(2*density*w*band)
         length:=2*math.PI*gravity/(w*w)
         stray:=clamp(waves.spread,0,1)*0.5*math.PI*(2*unit(&rng)-1)

@@ -43,23 +43,25 @@ a_checkout_writes_nothing_outside_its_root_or_into_kai :: proc(t:^testing.T) {
         return {path=path,kind=.File,address=address,size=u64(len(text))}
     }
     tree :: proc(t:^testing.T,s:^store.Store,files:..File) -> store.Hash {
+        slice.sort_by(files,proc(a,b:File) -> bool {return a.path<b.path})
         root,e:=tree_build(s,files)
         testing.expect_value(t,e,Error.None)
         return root
     }
     kai_before:=make([dynamic][]u8,context.temp_allocator)
     for name in ([]string{"workspace","lock"}) {
-        bytes,_:=os.read_entire_file(strings.concatenate({root,"/.mirai/kai/",name},context.temp_allocator),context.temp_allocator)
+        bytes,_:=os.read_entire_file(strings.concatenate({root,"/",STATE_FOLDER,"/",name},context.temp_allocator),context.temp_allocator)
         append(&kai_before,bytes)
     }
 
     // What Kai keeps, by any case, is no file of the project.
-    for prefix in ([]string{".mirai/kai/",".MIRAI/Kai/",".Mirai/KAI/"}) {
+    for prefix in ([]string{".kai/",".KAI/",".Kai/","sub/.kai/","sub/.KAI/"}) {
         target:=tree(t,&s,file(t,&s,strings.concatenate({prefix,"lock"},context.temp_allocator),"forged"),file(t,&s,strings.concatenate({prefix,"workspace"},context.temp_allocator),"forged"),file(t,&s,"a.txt","alpha"))
         testing.expect_value(t,checkout(&w,target),Error.None)
     }
+    testing.expect(t,!os.exists(strings.concatenate({root,"/sub/.kai"},context.temp_allocator)),"nor of a workspace inside")
     for name,k in ([]string{"workspace","lock"}) {
-        bytes,_:=os.read_entire_file(strings.concatenate({root,"/.mirai/kai/",name},context.temp_allocator),context.temp_allocator)
+        bytes,_:=os.read_entire_file(strings.concatenate({root,"/",STATE_FOLDER,"/",name},context.temp_allocator),context.temp_allocator)
         testing.expectf(t,name=="workspace" || slice.equal(bytes,kai_before[k]),"the tree writes no %s of Kai",name)
         testing.expect(t,!strings.contains(string(bytes),"forged"))
     }
@@ -73,14 +75,14 @@ a_checkout_writes_nothing_outside_its_root_or_into_kai :: proc(t:^testing.T) {
         return
     }
     under:=tree(t,&s,file(t,&s,"a.txt","alpha"),file(t,&s,"linked/evil.txt","escaped"),file(t,&s,"linked/keep.txt","replaced"))
-    testing.expect_value(t,checkout(&w,under),Error.Unsupported)
+    testing.expect_value(t,checkout(&w,under),Error.Blocked)
     kept,_:=os.read_entire_file(keep,context.temp_allocator)
     testing.expect(t,string(kept)=="mine" && !os.exists(strings.concatenate({outside,"/evil.txt"},context.temp_allocator)),"nothing is written through a linked folder")
-    // A file where the link was: the link goes, what it points at stays.
+    // A file where the link is: refused, the link stays and so does what it points at.
     over:=tree(t,&s,file(t,&s,"a.txt","alpha"),file(t,&s,"leaf","a file now"))
-    testing.expect_value(t,checkout(&w,over),Error.None)
+    testing.expect_value(t,checkout(&w,over),Error.Blocked)
     info,le:=os.lstat(leaf,context.temp_allocator)
-    testing.expect(t,le==nil && info.type==.Regular,"the link is replaced by the file")
+    testing.expect(t,le==nil && info.type==.Symlink,"no commit holds the link, so none removes it")
     kept,_=os.read_entire_file(keep,context.temp_allocator)
     testing.expect_value(t,string(kept),"mine")
 }

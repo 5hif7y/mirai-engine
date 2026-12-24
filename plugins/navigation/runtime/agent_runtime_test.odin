@@ -1,6 +1,6 @@
 package navigation
 
-import "base:intrinsics"
+import "mirai:host"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
@@ -272,12 +272,15 @@ gameplay_keeps_a_due_tile_job_while_its_counter_is_pending :: proc(t:^testing.T)
     defer delete(b.builds)
     build.busy=true
     build.due=b.ticks
-    intrinsics.atomic_store(&build.counter.pending,1)
+    content:host.Content
+    app:=host.App{content=&content}
+    b.app=&app
+    testing.expect(t,host.content_submit(&app,&build.ticket,proc(data:^Build,worker:int){},&build))
     problems:core.Problems
     published,_:=builds_publish(&n,&b,&problems)
     testing.expect(t,published==0 && build.busy)
 
-    intrinsics.atomic_store(&build.counter.pending,0)
+    host.app_content_adopt(&app)
     published,_=builds_publish(&n,&b,&problems)
     testing.expect(t,published==1 && !build.busy)
 }

@@ -52,6 +52,25 @@ deterministic_f64_pow_and_products_round_the_same_on_every_target :: proc(t:^tes
         a,b:=f32(i)/20000*8,f32(i%97)/16-3
         if a>0 {testing.expectf(t,ulps(pow_det(a,b),f32(math.pow(f64(a),f64(b))))<=1,"pow(%v,%v)",a,b)}
     }
+    for i in 0..<20000 {
+        x:=f64(i)/20000*60-30
+        worst=max(worst,abs(tanh_det_f64(x)-math.tanh(x)))
+    }
+    testing.expect(t,tanh_det_f64(0)==0 && tanh_det_f64(30)==1 && tanh_det_f64(-30)== -1 && tanh_det(0.5)==math.tanh(f32(0.5)))
+    wrong:=0
+    for i in 0..<100000 {
+        turn:=f64(i)/100000
+        s,c:=sincos_turns_det(turn)
+        if ulps(s,f32(math.sin(2*math.PI*turn)))>1 && abs(s)>1e-3 {wrong+=1}
+        if ulps(c,f32(math.cos(2*math.PI*turn)))>1 && abs(c)>1e-3 {wrong+=1}
+        if abs(f64(s)-math.sin(2*math.PI*turn))>1e-7 || abs(f64(c)-math.cos(2*math.PI*turn))>1e-7 {wrong+=1}
+    }
+    testing.expect_value(t,wrong,0)
+    Quarter :: struct {turn:f64,sin,cos:f32}
+    for q in ([]Quarter{{0,0,1},{0.25,1,0},{0.5,0,-1},{0.75,-1,0}}) {
+        s,c:=sincos_turns_det(q.turn)
+        testing.expectf(t,s==q.sin && c==q.cos,"%v turns: %v %v",q.turn,s,c)
+    }
     testing.expectf(t,worst<1e-13,"f64 error %v",worst)
     testing.expect(t,exp_det_f64(-746)==0 && exp_det_f64(710)>1e308 && exp_det_f64(-740)>0 && ln_det_f64(5e-324)<-744)
     Pow :: struct {x,y,want:f32}

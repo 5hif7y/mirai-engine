@@ -71,6 +71,7 @@ Save_Test_World :: struct {
     hierarchy:core.Hierarchy,
     root:scene.Scene_Root,
     time:core.Time,
+    frame:core.Frame_Time,
     capture_source:Capture_Source,
     capture_values:core.Table(Capture_Value),
     contexts:core.Table(input.Saved_Input_Context),
@@ -760,6 +761,7 @@ autosaves_go_round_their_slots_and_a_checkpoint_loads_back :: proc(t:^testing.T)
     played:=s.game.played
     place(w,5,{9,9,9})
     w.time.tick,w.time.seconds=900,15
+    w.frame.fence={900,.Section}
     testing.expect(t,core.due(w.time,until))
     serve(&f,&s)
     request_load_checkpoint(&s.requests)
@@ -768,6 +770,7 @@ autosaves_go_round_their_slots_and_a_checkpoint_loads_back :: proc(t:^testing.T)
     testing.expect_value(t,s.results.items[0].error,Error.None)
     testing.expect_value(t,placed_at(w,5),[3]f32{1,2,3})
     testing.expect_value(t,w.time.tick,u64(600))
+    testing.expect_value(t,w.frame.fence,core.Prediction_Fence{})
     testing.expect(t,!core.due(w.time,until) && until-w.time.tick==core.ticks_of(w.time,2))
     testing.expect_value(t,base.text_get(s.game.label[:]),"Act 1")
     testing.expect_value(t,s.game.played,played)

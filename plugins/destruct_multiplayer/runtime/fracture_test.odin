@@ -91,7 +91,7 @@ end_init :: proc(t:^testing.T,f:^End,name:string,role:core.Network_Role,large:=f
     if !jobs.system_init(&f.app.jobs,{threads=0}) {return false}
     if !host.assets_init(&f.assets,{root=folder,capacity=large?512:32}) {return false}
     settings:=physics.Physics_Settings{bodies=16,shapes=32,contacts=64,joints=4,hulls=8,breakables=2,pieces=32,bonds=64}
-    if large {settings.shapes,settings.hulls,settings.pieces,settings.bonds=256,256,256,512}
+    if large {settings.bodies,settings.shapes,settings.hulls,settings.pieces,settings.bonds=128,256,256,256,512}
     if !physics.test_state_make(&f.physics,settings) {return false}
     f.authority.role=role
     return true
@@ -99,7 +99,7 @@ end_init :: proc(t:^testing.T,f:^End,name:string,role:core.Network_Role,large:=f
 
 @(private="file")
 end_destroy :: proc(f:^End) {
-    destruct.cache_destroy(f.app.assets,&f.app.jobs,&f.cache);jobs.system_destroy(&f.app.jobs)
+    destruct.cache_destroy(f.app.assets,&f.app.jobs,&f.cache);host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)
     parts_forget(&f.session);delete(f.session.parts);f.session.parts=nil
     outbox_forget(f);delete(f.outbox.parts);f.outbox.parts=nil
     test_world_destroy(&f.w)
@@ -236,6 +236,45 @@ a_fracture_of_the_server_breaks_the_client_alike :: proc(t:^testing.T) {
     testing.expect_value(t,physics.breakable_check(core.ref(&b.physics),core.at(&b.states,core.row_of(&b.states,client)).handle),physics.breakable_check(core.ref(&a.physics),core.at(&a.states,core.row_of(&a.states,server)).handle))
     testing.expect_value(t,b.net.journal.stats.desyncs,u64(0))
     testing.expect_value(t,a.net.journal.stats.sent,u64(1))
+}
+
+// Two damages of one tick on a wall already in several bodies: an operation for each body each reached, which
+// the client applies at once as the server did. Its check is that of the server, and nothing asks for its state.
+@(test)
+the_damage_of_a_tick_on_many_bodies_breaks_the_client_alike :: proc(t:^testing.T) {
+    a,b:=new(End),new(End)
+    defer free(a);defer free(b)
+    defer end_destroy(a)
+    defer end_destroy(b)
+    if !testing.expect(t,end_init(t,a,"many-server",.Server,true) && end_init(t,b,"many-client",.Client,true)) {return}
+    server,client:=end_whole(a),end_whole(b)
+    for _ in 0..<2 {end_tick(a);end_tick(b)}
+    rewinds:multiplayer.Net_Rewinds
+    defer delete(rewinds.queue.items)
+    for pass in 0..<2 {
+        if pass==0 {
+            // Two cuts leave three bodies, one of them anchored.
+            for x in ([2]f32{4.6,9.7}) {destruct.slice(&a.requests,server,{x,0,0},{1,0,0})}
+        } else {
+            destruct.damage(&a.requests,server,{7,4,0},4,12,{0,0,500})
+            destruct.damage(&a.requests,server,{10,6,0},3,12)
+        }
+        end_tick(a)
+        operations:=len(a.events.applied.items)
+        testing.expectf(t,operations>=(pass==0?2:4),"%d operations",operations)
+        if pass==1 {
+            for item in a.events.applied.items {testing.expect_value(t,item.record.batch,a.events.applied.items[0].record.batch)}
+        }
+        destruct_net_receive(end_received(a,b),core.ref(&b.authority),&b.net,{tick=b.tick+1},&rewinds,core.ref(&b.root),&b.problems)
+        end_tick(b)
+        testing.expect_value(t,len(b.events.replayed.items),operations)
+        a_state,_:=core.get(&a.states,server)
+        b_state,_:=core.get(&b.states,client)
+        testing.expect(t,b_state.revision==a_state.revision && b_state.revision>u32(pass)+1)
+        testing.expect_value(t,physics.breakable_check(core.ref(&b.physics),b_state.handle),physics.breakable_check(core.ref(&a.physics),a_state.handle))
+    }
+    testing.expect_value(t,b.net.journal.stats.desyncs,u64(0))
+    for f in ([2]^End{a,b}) {for &p in core.problems_list(&f.problems) {testing.expect(t,false,core.problem_text(&p))}}
 }
 
 @(test)

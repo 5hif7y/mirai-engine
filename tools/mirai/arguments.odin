@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "mirai:kai/cli"
 
 // The rule every command follows: --help or -h prints its usage and does
 // nothing else, and an argument that starts with '-' is an option it knows or
@@ -32,16 +33,23 @@ help_asked :: proc(args:[]string) -> bool {
     return false
 }
 
+// The forms of a command, one a line; those of each of its entries apart.
 command_usage :: proc(name:string,out:^os.File) {
+    apart:=strings.concatenate({" | ",name," "},context.temp_allocator)
+    line:=strings.concatenate({"\n       mirai ",name," "},context.temp_allocator)
     first:=true
     for command in COMMANDS {
         if command.name!=name {continue}
-        fmt.fprintfln(out,"%s mirai %s",first?"Usage:":"      ",command.usage)
+        forms,_:=strings.replace_all(command.usage,apart,line,context.temp_allocator)
+        fmt.fprintfln(out,"%s mirai %s",first?"Usage:":"\n      ",forms)
         first=false
     }
 }
 
-positional :: proc(arg:string) -> bool {return !strings.has_prefix(arg,"-")}
+positional :: cli.positional
+option_next :: cli.option_next
+option_value :: cli.option_value
+store_take :: cli.store_take
 
 // Refuses an argument command does not take, with its usage: 2, the exit code of misuse.
 argument_unknown :: proc(command,arg:string) -> int {

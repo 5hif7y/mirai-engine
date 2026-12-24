@@ -364,6 +364,27 @@ spawn_actor :: proc() {}
     cache.helpers[0].docs="sentinel"
     _,again:=world_search(&cache,&p,"sentinel",false)
     testing.expect(t,len(again)==1)
+    // Another process reads the index this one kept, and finds the same in it.
+    kept:World_Search_Cache
+    defer world_search_destroy(&kept)
+    index:=project.cache_path(p.root,"search.index",allocator=context.temp_allocator)
+    data,error:=os.read_entire_file(index,context.temp_allocator)
+    if !testing.expect(t,error==nil,"the index is kept") {return}
+    at:=strings.index(string(data),"Add an enemy")
+    if !testing.expect(t,at>0) {return}
+    copy(data[at:],"KEPT") // only the index kept says so
+    testing.expect(t,os.write_entire_file(index,data)==nil)
+    _,read:=world_search(&kept,&p,"kept spawn",false)
+    testing.expect(t,len(read)==1 && strings.contains(read[0],"spawn_actor"))
+    _,both:=world_search(&kept,&p,"spawn",false)
+    testing.expect_value(t,len(both),3)
+    // One cut short, or of another layout, is not read: the sources are.
+    for broken in ([][]byte{data[:len(data)-3],data[:9],{}}) {
+        testing.expect(t,os.write_entire_file(index,broken)==nil)
+        world_search_destroy(&kept)
+        _,read=world_search(&kept,&p,"ENEMY spawn",false)
+        testing.expect_value(t,len(read),2)
+    }
     file:=project.path(p.root,"game","game.odin",allocator=context.temp_allocator)
     if !testing.expect(t,os.write_entire_file(file,"package game\nspawn_enemy :: proc() {}\n")==nil) {return}
     _,fresh:=world_search(&cache,&p,"spawn enemy",false)

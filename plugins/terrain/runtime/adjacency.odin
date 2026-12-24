@@ -28,19 +28,13 @@ Owner_Side :: struct {
 }
 OWNER_SIDE_NONE :: Owner_Side{owner=-1}
 
-// Whether a build reads source s across a side.
-@(private)
-edges_read :: proc "contextless" (join:^Chunk_Join,s:^Source) -> bool {
-    for e in join.edges {if e.s==s {return true}}
-    return false
-}
-
 // What a build reads across a side: the source beside it, as Owner_Side.
 Edge_Read :: struct {
     s:^Source,
     offset:[2]int,
     dy:f32,
     owns:bool,
+    id:base.Asset_Id, // of s
 }
 
 // The Heightfield terrains beside each owner. A side takes the first
@@ -146,7 +140,7 @@ owner_id :: proc(ids:^core.Table(core.Id,.Read),e:core.Entity) -> u64 {
 owner_edges :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner) -> (edges:[4]Edge_Read) {
     for side,i in owner.sides {
         if side.owner<0 {continue}
-        if entry:=data_find(data,side.source);entry!=nil {edges[i]={&entry.source,side.offset,side.dy,side.owns}}
+        if entry:=data_find(data,side.source);entry!=nil {edges[i]={&entry.source,side.offset,side.dy,side.owns,entry.id}}
     }
     return
 }

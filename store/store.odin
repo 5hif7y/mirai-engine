@@ -9,6 +9,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "mirai:std/base"
 
 // A content-addressed store of the machine. Chunks live in append-only packs,
 // each appended only by the writer that made it; an object is a tree of chunks
@@ -59,7 +60,7 @@ error_text :: proc(error:Error) -> string {
     case .Out_Of_Memory: return "memory ran out"
     case .Io: return "the file system refused an operation on the store's folder: give this user access to it"
     case .No_Space: return "the volume of the store is full: free space there, or let a sweep remove what is no longer used"
-    case .Unsupported_Layout: return "the store was written by another version of Mirai: keep that folder and open a compatible store or a new folder"
+    case .Unsupported_Layout: return "the store was written by another version of this program: keep that folder and open a compatible store or a new folder"
     }
     return ""
 }
@@ -106,6 +107,7 @@ State :: struct {
 @(private)
 Hooks :: struct {
     creates,opens,renames,flushes,writes,listings:int,
+    folders:int, // folders synced
     scans:int, // packs without trailer read for their commits
     limited:bool,
     undeletable:bool, // removing a file fails, as one mapped by a process on Windows
@@ -328,7 +330,7 @@ os_error :: proc(error:os.Error) -> Error {
 }
 
 // Writes chunks to a file of the root's tmp folder, syncs it and renames it to
-// path, which then holds all of it or what it held before.
+// path, which then holds all of it or what it held before, also after a power cut.
 @(private)
 file_write :: proc(s:^Store,root,path:string,chunks:[][]u8,modified:Maybe(time.Time)=nil) -> Error {
     temp_buffer:[PATH_BYTES]u8
@@ -343,8 +345,12 @@ file_write :: proc(s:^Store,root,path:string,chunks:[][]u8,modified:Maybe(time.T
     os.close(file)
     if when_,ok:=modified.?;ok && error==.None {error=os_error(os.change_times(temp,when_,when_))}
     if error==.None {error=io_rename(s,temp,path)}
-    if error!=.None {file_remove(temp)}
-    return error
+    if error!=.None {
+        io_remove(s,temp)
+        return error
+    }
+    io_folder_sync(s,path[:strings.last_index_byte(path,'/')])
+    return .None
 }
 
 // A new file of the root's tmp folder, open to write; its path is in buffer.
@@ -418,6 +424,15 @@ io_write_at :: proc(s:^Store,file:^os.File,bytes:[]u8,offset:i64) -> Error {
     return .None
 }
 
+// Makes a file just made in folder or renamed into it, or one removed from
+// it, outlive a power cut. A file system that syncs no folder keeps an order of
+// its own, so that is no error.
+@(private)
+io_folder_sync :: proc(s:^Store,folder:string) {
+    if h:=hooks_of(s);h!=nil {intrinsics.atomic_add(&h.folders,1)}
+    base.folder_sync(folder)
+}
+
 @(private)
 io_sync :: proc(s:^Store,file:^os.File) -> Error {
     if h:=hooks_of(s);h!=nil {
@@ -446,6 +461,14 @@ io_remove :: proc(s:^Store,path:string) -> Error {
     if removed!=nil {return os_error(removed)}
     if h!=nil && h.limited {intrinsics.atomic_add(&h.space,size)}
     return .None
+}
+
+// The bytes the volume of the root still takes; max(i64) when the system does not say.
+@(private)
+io_room :: proc(s:^Store) -> i64 {
+    if h:=hooks_of(s);h!=nil && h.limited {return intrinsics.atomic_load(&h.space)}
+    free,known:=base.disk_free(s.root)
+    return free if known else max(i64)
 }
 
 // The time a file or folder was last changed, in nanoseconds.

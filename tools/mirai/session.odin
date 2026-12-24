@@ -805,11 +805,11 @@ session_sandbox_enter :: proc(folder,store_root:string) -> string {
     }
     marker:=project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator)
     if os.make_directory_all(os.dir(marker))!=nil && !os.is_dir(os.dir(marker)) {
-        _,_=ka.sandbox_leave(folder,&s,false)
+        _,_=ka.sandbox_leave(folder,&s)
         return fmt.tprintf("could not create %s",os.dir(marker))
     }
     if os.write_entire_file(marker,transmute([]u8)strings.concatenate({sr,"\n"},context.temp_allocator))!=nil {
-        _,_=ka.sandbox_leave(folder,&s,false)
+        _,_=ka.sandbox_leave(folder,&s)
         return fmt.tprintf("could not write %s",marker)
     }
     return ""
@@ -829,12 +829,12 @@ session_sandbox_leave :: proc(folder,command:string) -> bool {
     if sr=="" {sr=store.default_root(context.temp_allocator)}
     s,se:=store.open(sr)
     if se!=.None {
-        fmt.eprintfln("mirai %s: the store at %s does not open (%v); run `mirai kai sandbox stop --project %s`",command,sr,se,folder)
+        fmt.eprintfln("mirai %s: the store at %s does not open (%v): once it does, mirai session stop %s takes the project back",command,sr,se,folder)
         return false
     }
     defer store.close(&s)
     why:string
-    if _,e:=ka.sandbox_leave(folder,&s,false,&why);e!=.None {
+    if _,e:=ka.sandbox_leave(folder,&s,&why);e!=.None {
         fmt.eprintfln("mirai %s: %s",command,why!=""?why:fmt.tprintf("could not restore the Kai sandbox (%v)",e))
         return false
     }

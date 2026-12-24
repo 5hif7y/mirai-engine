@@ -6,7 +6,6 @@ import mirai_render "mirai:engine/render"
 
 Water_Params :: struct {
     count:u32,
-    texels:u32,
     lens:f32,
     ior:f32,
     caustic_body:i32,
@@ -14,20 +13,21 @@ Water_Params :: struct {
     caustic_side:f32,
     flags:u32,
     sun_radius:f32,
+    caustic_pace:f32,
     band_body:i32,
     band_texel:f32,
     band_low:[2]f32,
 }
 #assert(size_of(Water_Params)==52)
 #assert(offset_of(Water_Params,count)==0)
-#assert(offset_of(Water_Params,texels)==4)
-#assert(offset_of(Water_Params,lens)==8)
-#assert(offset_of(Water_Params,ior)==12)
-#assert(offset_of(Water_Params,caustic_body)==16)
-#assert(offset_of(Water_Params,caustic_cascade)==20)
-#assert(offset_of(Water_Params,caustic_side)==24)
-#assert(offset_of(Water_Params,flags)==28)
-#assert(offset_of(Water_Params,sun_radius)==32)
+#assert(offset_of(Water_Params,lens)==4)
+#assert(offset_of(Water_Params,ior)==8)
+#assert(offset_of(Water_Params,caustic_body)==12)
+#assert(offset_of(Water_Params,caustic_cascade)==16)
+#assert(offset_of(Water_Params,caustic_side)==20)
+#assert(offset_of(Water_Params,flags)==24)
+#assert(offset_of(Water_Params,sun_radius)==28)
+#assert(offset_of(Water_Params,caustic_pace)==32)
 #assert(offset_of(Water_Params,band_body)==36)
 #assert(offset_of(Water_Params,band_texel)==40)
 #assert(offset_of(Water_Params,band_low)==44)

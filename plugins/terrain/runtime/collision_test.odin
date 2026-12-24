@@ -156,8 +156,8 @@ bodies_that_cross_a_heightfield_stand_on_every_sample_whatever_the_threads_and_w
                 defer for &world in worlds {terrain_test_world_free(&world)}
                 for &world in worlds {if !terrain_test_world_init(t,&world) {return}}
                 w,kept:=&worlds[0],&worlds[1]
-                defer work_wait(&w.data,nil)
-                defer work_wait(&kept.data,nil)
+                defer work_wait(&w.data)
+                defer work_wait(&kept.data)
                 resident:Terrain_Resident;defer terrain_resident_free(&resident)
                 owner:=cover_owner(w,id)
                 bodies:[2]core.Entity
@@ -212,7 +212,8 @@ bodies_that_cross_a_heightfield_stand_on_every_sample_whatever_the_threads_and_w
                     again:=step(t,w,&resident,&app,c,path,bodies,view,side,tick,threads)
                     if !testing.expectf(t,again==runs[r][tick],"%s, %s, %d threads: tick %d played again leaves other ground",c.name,path.name,threads,tick) {break}
                 }
-                // All it took for what collides goes with the terrain.
+                // Release the last snapshot too. Its geometry survives until then.
+                terrain_ground_free(&kept.terrain_ground)
                 core.remove(&w.terrains,owner);test_world_settle(&w.w)
                 terrain_test_tick(w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(path.ticks)},view,c.settings)
                 testing.expect_value(t,core.count(&w.grounds),0)
@@ -244,7 +245,7 @@ a_cube_on_a_plateau_the_coarse_grid_misses_rests_on_it_from_the_first_tick :: pr
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         cover_owner(&w,id)
         at:=[3]f32{68-128,4.518,68-128}
@@ -306,7 +307,7 @@ crossing_a_heightfield_that_settled_allocates_and_reads_nothing :: proc(t:^testi
     for _ in 0..<64*GROUND_TURN+16 {
         playing.tick+=1
         terrain_test_tick(&w,&resident,&app,playing,view)
-        if grounds_settled(&w,&resident) && !work_busy(&w.data,nil) && len(resident.sources[0].pending)==0 {break}
+        if grounds_settled(&w,&resident) && !work_busy(&w.data) && len(resident.sources[0].pending)==0 {break}
     }
     if !testing.expect(t,grounds_settled(&w,&resident),"every chunk took its samples") {return}
     // What moves the body made its room: what is counted from here is the terrain and the physics.
@@ -454,7 +455,7 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
                 w:Terrain_Test_World
                 if !terrain_test_world_init(t,&w) {return}
                 defer terrain_test_world_free(&w)
-                defer work_wait(&w.data,nil)
+                defer work_wait(&w.data)
                 resident:Terrain_Resident;defer terrain_resident_free(&resident)
                 // Room for every chunk of the largest case, and its bodies.
                 w.settings={bodies=64,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=256}
@@ -588,7 +589,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
             used:=int(data.samples)
             for slot in data.work {
                 if slot.kind!=.Page {continue}
-                first,last:=source_page_region(slot.source,slot.grid,slot.index)
+                first,last:=source_page_region(&data_find(data,slot.id).source,slot.grid,slot.index)
                 size:=last-first+1
                 used+=size.x*size.y*size.z
             }
@@ -605,7 +606,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
-        defer work_wait(&w.data,nil)
+        defer work_wait(&w.data)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         w.settings={bodies=64,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=1024}
         for id,k in ids {cover_owner(&w,id,place(k))}
@@ -703,12 +704,12 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         {
             stable:=0
             for tick in TICKS..<TICKS+512 {
-                work_wait(&w.data,nil)
+                work_wait(&w.data)
                 app.stats.frames+=1
                 before:=counter.requests
                 terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view,settings)
                 measure(t,&w.data,&peak)
-                idle:=!work_busy(&w.data,nil)
+                idle:=!work_busy(&w.data)
                 for &source in resident.sources {idle&&=len(source.pending)==0 && len(source.staged)==0}
                 if idle && before==counter.requests {stable+=1} else {stable=0}
                 if stable>=16 {break}
@@ -723,7 +724,7 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
 // Pressure does not edit a source. Both ways of taking a page announce the new ground.
 // A mesh may have read a provisional sample on the shared edge while its page was out.
 @(test)
-a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc(t:^testing.T) {
+a_heightfield_page_that_returns_preserves_simulation_versions_and_samples :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain-return")
     id:=base.Asset_Id{391,392}
     cover_source(t,root,257,32,id,cover_height)
@@ -745,7 +746,7 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
     before:=data_version(entry,index)
     if !testing.expect(t,ground_pages(&c,&w.data,&resident,entry,at,at,true,false,.Fixed,w.settings,&w.problems,&w.terrains)) {return}
     first:=data_version(entry,index)
-    testing.expect(t,first>before)
+    testing.expect_value(t,first,before)
     keep:=[1]Ground_Region{{entry,{},{}}}
     if !testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:])) {return}
     copy:Terrain_Data
@@ -755,12 +756,12 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
         entry.ground={}
         change,version:=entry.change,data_version(entry,index)
         if turn==1 {
-            ready,_:=pages_ready(&w.data,&resident,entry,at,at,true,.Fixed,&w.problems,&w.terrains)
+            ready:=ground_pages(&c,&w.data,&resident,entry,at,at,true,true,.Fixed,w.settings,&w.problems,&w.terrains)
             testing.expect(t,ready)
         } else {
             testing.expect(t,ground_pages(&c,&w.data,&resident,entry,at,at,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
         }
-        testing.expect(t,entry.change>change && entry.ground.count==1 && entry.ground.regions[0].change==entry.change)
+        testing.expect(t,entry.change==change && entry.ground.count==0)
         testing.expect_value(t,data_version(entry,index),version)
         height,found:=source_value(&entry.source,at)
         testing.expect(t,found && abs(height-cover_height(at.x,at.z)-(turn==1?2:0))<0.02)
@@ -790,7 +791,7 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
     testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
     testing.expect_value(t,edge_height(&other,&edges,0,96),f32(0))
     testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
-    testing.expect(t,data_version(entry,edge)>old && edge_height(&other,&edges,0,96)==expected)
+    testing.expect(t,data_version(entry,edge)==old && edge_height(&other,&edges,0,96)==expected)
     testing.expect_value(t,w.problems.count,0)
     // Four full pages cannot fit even when the border and its neighbor leave.
     // The same call fails with that border cached and with an empty cache.
@@ -803,4 +804,214 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
         source_pages_leave(&entry.source)
         w.data.samples-=u32(before_leave-source_cost(&entry.source))
     }
+}
+
+// Camera and body page opposite corners. Correct across a wrapped ring,
+// then run another live tick with the same cover and the pre-correction draws.
+@(test)
+a_paged_terrain_keeps_its_draws_across_a_wrapped_prediction_ring :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{901,902}
+    cover_source(t,root,129,16,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=256})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    w,stage:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    if !terrain_test_world_init(t,&stage) {return}
+    defer terrain_test_world_free(&stage)
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    cover_owner(&w,id)
+    at:=[3]f32{56,2,56}
+    cover_body(&w,at)
+    test_world_settle(&w.w)
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={-56,2,-56},{1280,720}
+    w.streaming.items[0],w.streaming.count={view.position,view.position,0},1
+    w.simulation.items[0],w.simulation.count={at,at,0},1
+    w.settings={bodies=256,shapes=256,heightfields=256,meshes=256}
+    settings:=Terrain_Settings{resident_distance=16}
+    ref:=test_world_ref(&w.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,ref.info,4)) {return}
+    defer core.prediction_destroy(&history)
+    hashes:[8]u64
+    generations:[8]u32
+    meshes:=make([dynamic]base.Asset_Id,context.temp_allocator)
+    spans:=[5][2]int{{0,3},{0,3},{3,8},{6,8},{8,9}}
+    for pass in 0..<5 {
+        replay:=pass==1 || pass==3
+        span:=spans[pass]
+        start,end:=span.x,span.y
+        if replay && !testing.expect(t,core.prediction_restore(&history,start%4,ref,&stage.w)) {return}
+        for tick in start..<end {
+            if !replay {
+                host.app_content_adopt(&app)
+                core.revisions_moved(w.storage_revisions[:])
+                if !testing.expect(t,core.prediction_save(&history,tick%4,ref)) {return}
+                if tick<8 {generations[tick]=host.content_generation(&app)}
+            } else if app.content!=nil {app.content.replay=generations[tick]}
+            if tick==2 {
+                e:=cover_owner(&w,id,{200,0,0})
+                core.edit(&w.terrains,e).solid=false
+            }
+            core.revisions_moved(w.storage_revisions[:])
+            test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,settings,
+                time={playing=true,tick=u64(tick),resimulating=replay},view=view,cold=true)
+            test_world_settle(&w.w)
+            if app.content!=nil {app.content.replay=nil}
+            if tick>0 && !testing.expect(t,len(w.data.entries)==1 && source_paged(&w.data.entries[0].source)) {return}
+            if tick==2 {testing.expect_value(t,core.at(&w.terrains,1).revision,u32(1))}
+            hash:=core.world_state_hash(&w.w,ref.info)
+            if replay {testing.expectf(t,hashes[tick]==hash,"paged terrain changed on tick %d",tick)} else if tick<8 {hashes[tick]=hash}
+            if !replay && tick>0 && tick<8 {testing.expect(t,test_visual(&visual,&w,&app,settings,view))}
+        }
+        if pass==3 {
+            built,epoch:=visual.resident.stats.built,visual.data.epoch
+            for _ in 0..<6 {testing.expect(t,test_visual(&visual,&w,&app,settings,view))}
+            testing.expect_value(t,visual.data.epoch,epoch)
+            testing.expect_value(t,visual.resident.stats.built,built)
+        }
+        if pass==2 {
+            for _ in 0..<64 {test_visual(&visual,&w,&app,settings,view)}
+            for &source in visual.resident.sources {for chunk in source.chunks {if chunk.visible && chunk.mesh!={} {append(&meshes,chunk.mesh)}}}
+            testing.expect(t,len(meshes)>0)
+        }
+    }
+    for mesh in meshes {testing.expect(t,host.assets_mesh_generated(&assets,mesh),"a displayed mesh was released by a correction")}
+    testing.expect_value(t,w.problems.count,0)
+}
+
+// Different corrections can leave the same edit count on the same source.
+// The edited corner must change and the untouched corner keeps its mesh.
+@(test)
+a_corrected_brush_only_replaces_the_pieces_it_changed :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{901,903}
+    cover_source(t,root,129,16,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=512})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    owner:=cover_owner(&w,id)
+    if !data_ready(&w.data,{}) || data_load(&w.data,&assets,id,&w.problems,owner)==nil {testing.fail(t);return}
+    saved:Terrain_Data
+    defer terrain_data_free(&saved)
+    testing.expect(t,terrain_data_copy(&saved,&w.data))
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={-50,15,-50},{1280,720}
+    old,far:base.Asset_Id
+    for amount in ([2]f32{2,4}) {
+        testing.expect(t,terrain_data_copy(&w.data,&saved))
+        testing.expect(t,data_edit(&w.data,&w.data.entries[0],{kind=.Raise,center={-56,0,-56},radius=2,amount=amount}).changed)
+        for _ in 0..<96 {testing.expect(t,test_visual(&visual,&w,&app,view=view))}
+        if !testing.expect(t,len(visual.resident.sources)==1) {return}
+        chunks:=visual.resident.sources[0].chunks
+        if old!={} {
+            testing.expect(t,chunks[0].mesh!=old)
+            testing.expect_value(t,chunks[63].mesh,far)
+        }
+        old,far=chunks[0].mesh,chunks[63].mesh
+        testing.expect(t,old!={} && far!={})
+    }
+}
+
+@(test)
+a_whole_head_can_replace_the_displayed_grid_without_changing_origin :: proc(t:^testing.T) {
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"head"),capacity=128})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    visual:Terrain_Visual
+    defer terrain_visual_free(&visual)
+    id:=base.Asset_Id{903,904}
+    cover_owner(&w,id)
+    if !testing.expect(t,data_ready(&w.data,{})) {return}
+    entry:^Data_Source
+    previous:base.Asset_Id
+    for n,i in ([3]u32{17,17,33}) {
+        head:=Head{info={samples={n,1,n},chunk_cells=16,cell=f32(i+1),layer_count=1,layers={0=LAYER_DEFAULT}}}
+        values:=([^]u8)(&head)[:HEAD_BYTES]
+        error:Edit_Error
+        entry,error=replay_head(&w.data,entry,{kind=.Head,source=id,whole=true,values=values},context.allocator)
+        if !testing.expect_value(t,error,Edit_Error.None) {return}
+        for _ in 0..<12 {testing.expect(t,test_visual(&visual,&w,&app))}
+        testing.expect_value(t,visual.data.entries[0].source.samples,head.info.samples)
+        testing.expect_value(t,visual.data.entries[0].source.cell,head.info.cell)
+        mesh:=visual.resident.sources[0].chunks[0].mesh
+        testing.expect(t,mesh!={} && mesh!=previous,"the first piece must match the new grid")
+        previous=mesh
+    }
+}
+
+@(test)
+a_corrected_volume_interior_changes_the_piece_fingerprint :: proc(t:^testing.T) {
+    data:Terrain_Data
+    defer terrain_data_free(&data)
+    if !testing.expect(t,data_ready(&data,{})) {return}
+    entry:^Data_Source
+    content,edit:u64
+    for seed in ([2]u32{7,11}) {
+        head:=Head{info={kind=.Volume,samples={9,9,9},chunk_cells=8,cell=1,layer_count=1,layers={0=LAYER_DEFAULT}}}
+        replay:=Replay{kind=.Head,source={5,6},whole=true,values=([^]u8)(&head)[:HEAD_BYTES]}
+        error:Edit_Error
+        entry,error=replay_head(&data,entry,replay,context.allocator)
+        if !testing.expect_value(t,error,Edit_Error.None) {return}
+        replay.whole=false
+        head.info.interior={vein_count=1,veins={0={scale=1,amount=0.5,seed=seed}}}
+        entry,error=replay_head(&data,entry,replay,context.allocator)
+        if !testing.expect_value(t,error,Edit_Error.None) {return}
+        testing.expect(t,content!=entry.content && edit!=entry.edits[0])
+        content,edit=entry.content,entry.edits[0]
+    }
+}
+
+@(test)
+terrain_reloaded_in_play_can_replace_a_synchronous_editor_load :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain-reload")
+    id:=base.Asset_Id{911,912}
+    cover_source(t,root,17,8,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=64})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    edit,play:Terrain_Test_World
+    if !terrain_test_world_init(t,&edit) {return}
+    defer terrain_test_world_free(&edit)
+    if !terrain_test_world_init(t,&play) {return}
+    defer terrain_test_world_free(&play)
+    editor,game:Terrain_Resident
+    defer terrain_resident_free(&editor)
+    defer terrain_resident_free(&game)
+    cover_owner(&edit,id)
+    terrain_test_update(&edit,&editor,&app)
+    test_world_copy(&play.w,&edit.w)
+    terrain_test_tick(&play,&game,&app,{playing=true})
+    generation:=host.content_generation(&app)
+    testing.expect(t,!host.content_reloaded_after(&app,generation))
+    cover_source(t,root,33,8,id,cover_height)
+    if !testing.expect(t,host.assets_refresh(&assets,{"source.terrain"})) {return}
+    terrain_test_tick(&play,&game,&app,{playing=true,tick=1})
+    testing.expect(t,host.content_reloaded_after(&app,generation),"pending replacement")
+    host.app_content_adopt(&app)
+    terrain_test_tick(&play,&game,&app,{playing=true,tick=2})
+    testing.expect_value(t,play.data.entries[0].source.samples.x,u32(33))
+    testing.expect_value(t,edit.data.entries[0].source.samples.x,u32(17))
+    testing.expect(t,host.content_reloaded_after(&app,generation),"adopted replacement")
+    testing.expect(t,!host.content_reloaded_after(&app,host.content_generation(&app)))
 }

@@ -654,6 +654,10 @@ world_set_body_gravity :: proc(w:^World,world:Vec3,at:proc(user:rawptr,point:Vec
     awake:=w.step.island_bodies[:bodies_awake(w,w.step.island_bodies)]
     data:=Gravity_Task{w,at,user,awake}
     world_parallel(w,len(awake),64,&data,task)
+    // What stands of a breakable does not fall, but weighs (loads_carry).
+    for d in w.breakables[:w.breakable_high] {
+        if body,_:=body_read(w,d.body);body!=nil && body.type!=.Dynamic {body_gravity_take(w,body,at==nil?world:at(user,body.center))}
+    }
     if !all {return true}
     for &body,index in w.bodies[:w.body_high] {
         if body.generation&1==0 || body.type!=.Dynamic || .Awake in body.flags {continue}

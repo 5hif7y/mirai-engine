@@ -380,5 +380,6 @@ Profile :: struct {
     prepare:f32,      // islands, colors and constraint setup
     solve:f32,
     finalize:f32,     // poses, boxes, bullets and the tree
-    sleep:f32,        // events, joint breaks, sleeping and breakables
+    sleep:f32,        // events, joint breaks and sleeping
+    breaking:f32,     // the hits, the collapses and the debris of the breakables
 }

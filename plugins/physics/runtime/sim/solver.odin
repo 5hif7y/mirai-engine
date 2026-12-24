@@ -280,8 +280,9 @@ world_step :: proc(w:^World,dt:f32) {
     fluid_sloshes_step(w,dt)
     fluids_push_carriers(w,dt)
     fluid_spectra_refresh(w,allocate=false)
-    breakables_update(w)
     profile_lap(&w.profile.sleep,&mark)
+    breakables_update(w)
+    profile_lap(&w.profile.breaking,&mark)
 }
 
 @(private)

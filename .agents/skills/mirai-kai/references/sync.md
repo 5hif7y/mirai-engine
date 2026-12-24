@@ -1,12 +1,13 @@
 # Sync: the connection, backup, publish and pull
 
 Code: `kai/{noise,wire,chunks}.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin` and
-`cook/kai/`. The public HTTP API and native Play have separate endpoints.
+`kai/client/`. The public HTTP API and native Play are [Mirai's
+services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256) over one TCP stream, prologue `kai/20`
-  (`NOISE_PROLOGUE`). The banner `KAI0020` (`WIRE_BANNER`) precedes the handshake, so a version
+- Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256) over one TCP stream, prologue `kai/23`
+  (`NOISE_PROLOGUE`). The banner `KAI0023` (`WIRE_BANNER`) precedes the handshake, so a version
   mismatch fails at once with `Error.Version` ("update Mirai") on both ends.
 - Both ends sign the handshake hash with their Ed25519 device key. Clients dial `host:port#<key>`
   (IPv6 in brackets) and refuse another key: no CA or TLS. Ephemeral keys are zeroed on return.
@@ -16,8 +17,9 @@ Code: `kai/{noise,wire,chunks}.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/serv
 
 ## Requests and refusals
 
-The requests are the kinds of `kai/wire.odin`; a connection serves them in order. The zero
-repository (`kai.CACHE`) is the org's cache. Refusals become `kai.Error`; the ones that need
+The requests are the kinds of `kai/wire.odin`, and from `MSG_EXTENSION` on those of the server's
+extension; a connection may have several under way and takes their answers as they come. The zero
+repository (`kai.CACHE`) is the team's cache. Refusals become `kai.Error`; the ones that need
 explaining:
 
 - `Moved` and `Diverged` give `Stale`: pull and publish again.
@@ -33,25 +35,29 @@ The upload behind backups and publishes:
 
 - It asks the server what it lacks and what room the quota leaves, so an oversized push sends
   nothing (`No_Space`); it resumes where it was cut.
-- `Head_Set` moves the head only when its whole closure is on the server and every new change has a
-  valid signature.
+- `Head_Set` adds a head, and ends those of its device
+  [it stands in for](team.md#shared-branches-and-device-heads) in the same write, only when the
+  whole closure is on the server and every new commit has a valid signature.
 - Objects first, refs last: an upload needs no trust and only the last step needs the authority.
 
 ## Publish
 
-- The closed change is written to the store alone, uploaded as the device head, and then the
-  bookmark moves by compare-and-swap. Any failure leaves the operation log and `@` untouched; a lost
+- Without a name it publishes the branch the workspace is on, and refuses on
+  [no branch](model.md#branches).
+- The closed commit is written to the store alone, uploaded as a device head, and then the
+  branch moves by compare-and-swap. Any failure leaves the operation log and `@` untouched; a lost
   race keeps what it uploaded.
 - If the process dies between the server's move and the local operation, the next `pull` closes `@`
   without a conflict. `--retry` pulls first and aborts if conflicts appear.
 
 ## Pull
 
-- A machine keeps the whole history of changes and folders of what it pulled, so `log`, `status` and
+- A machine keeps the whole history of commits and folders of what it pulled, so `log`, `status` and
   merge bases work offline. File bodies come when needed: `switch`, `restore`, content `diff`; a
   partial workspace fetches only its paths.
-- `pull [bookmark|person@device]` fetches the files of the target and of the merge bases, then
-  merges local work into a new working change. An offline pull integrates what an earlier one
+- `pull [branch|person@device]` fetches the files of the target (by default the team's branch of the
+  one the workspace is on, or main when the team has none) and of the merge bases, then
+  merges local work into a new working commit. An offline pull integrates what an earlier one
   brought.
 
 ## Members as sources
@@ -59,7 +65,7 @@ The upload behind backups and publishes:
 - Large downloads take chunks from the server and, at once, from members whose open editor holds the
   same revision of `main`. It is an accelerator, never on the path of correctness: what a peer lacks
   or a meeting that fails (symmetric NAT) comes from the server. There is no relay for chunks,
-  because the server already holds everything a bookmark reaches.
+  because the server already holds everything a branch reaches.
 - The two ends meet by a TCP simultaneous open from the port of their server connection, so nothing
   listens on a member's machine. The server introduces them, giving each the other's key for that
   meeting: a peer cannot check membership by itself, and a removed member is introduced to nobody.
@@ -69,40 +75,42 @@ The upload behind backups and publishes:
 
 ## Locks
 
-- A **lock** is a writer's hold on a path or folder with no expiry. It is `Stale` if the file is
-  behind `main` and `Locked` if another holds it (`--force` for admins). Publishing those paths or
+- A **lock** is a writer's, on a path or folder, with no expiry. It is `Stale` if the file is
+  behind `main` and `Locked` if another has it (`--force` for admins). Publishing those paths or
   `lock --release` ends it.
-- A **rule** is an admin's standing hold (`org repo hold`) for named holders or a least role; it
-  persists across publishes.
-- Holds block the move of a bookmark on the server, never a local commit or backup. The editor locks
+- A **protected path** is an admin's (`team repo protect`): only the members it names, or a least
+  role, change it. It persists across publishes.
+- Both block the move of a branch on the server, never a local commit or backup. The editor locks
   a file no driver merges (or over 64 MiB) once, on its first edit.
 
 ## Watch and notes
 
-- An open editor keeps one connection watching each org. A removed member stops receiving events at
+- An open editor keeps one connection watching each team. A removed member stops receiving events at
   once. Presence lives in server memory.
 - `remote.note` delivers a small bounded message to a member's open editors; it carries the
   invitations of [live sessions](../../mirai-editor/references/collaboration.md).
 
 ## Live sessions
 
+`online/live.odin` carries them over the watch and relay of `kai/remote`.
+
 - A session belongs to a repository and lives as long as the host's watching connection. The host
   needs `Writer`. Only members with a role in the repository see it, even if it is public.
 - Joining exchanges session keys and UDP candidates; a UDP echo on the Kai port shows each end its
   own endpoint and never amplifies.
-- Direct editing is on every plan. Only a [Pro org](server.md#org-plans-and-billing) with relay
-  budget can relay, after the direct attempts fail, and only sealed editor datagrams under the
-  [server limits](server.md#limits-and-quotas). The guest drops the relay once an authenticated
-  [direct path](../../mirai-networking/references/networking.md#connections) carries fresh data.
-  Gameplay always uses direct UDP.
+- Editing is direct. A server run with a `--relay-rate` relays once the direct attempts fail, and
+  only sealed editor datagrams under the [server limits](server.md#limits-and-quotas). The guest
+  drops the relay once an authenticated [direct
+  path](../../mirai-networking/references/networking.md#connections) carries fresh data. Gameplay
+  always uses direct UDP.
 
 ## The cache
 
-- Order: local derived data (DDC), direct peers on either plan, the hosted DDC for Pro, a local
-  rebuild. An outage never prevents or delays an offline build; the client backs off.
+- Order: local derived data (DDC), direct peers, the hosted DDC if the server has one, a
+  local rebuild. An outage never prevents or delays an offline build; the client backs off.
 - **Trust.** A writer can publish a wrong output for a key and no protocol fixes that. So writing is
   its own scope, the first output of a key stands (every machine gets the same bytes), the cache is
-  per org, and an admin purges what was set since a date (`org cache --since`). A policy of tokens
+  per team, and an admin purges what was set since a date (`team cache --since`). A policy of tokens
   only requires a token even from writers.
 - Clients verify chunks and the whole object, and accept only matching mesh and texture ids, kinds
   and versions: never executable or shader code. A rejected result is a miss.
@@ -115,5 +123,6 @@ The upload behind backups and publishes:
 ## With the server away
 
 `status`, `diff`, `log`, `commit`, `switch` and `restore` of local revisions, `undo`, `redo`,
-`resolve`, sandboxes, sibling workspaces, `prune`, a cached `pull` and builds all work. Backups,
-publishes, fresh pulls and clones, administration, locks and shared cache lookups need the server.
+`resolve`, sandboxes, branches in other folders, `clean`, a cached `pull` and builds all work.
+Backups, publishes, fresh pulls and clones, administration, locks and shared cache lookups need the
+server.

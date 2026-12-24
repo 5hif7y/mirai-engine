@@ -192,6 +192,8 @@ Content :: struct {
     fonts:[dynamic]Content_Font,
     prompts:[dynamic]Content_Prompts,
     free:[Content_Kind][dynamic]u32, // entries that unloaded content left
+    pending:^Content_Job,
+    files:map[base.Asset_Id]File_Stamp,
     generations:u32,                 // of the last load
     reloaded:u32,                    // generation of the last reload
     // While a recorded frame plays again, the generations it saw (Frame_Record.content): a first
@@ -223,7 +225,7 @@ app_content :: proc(app:^App) -> ^Content {
     failed:=reserve(&c.index,CONTENT_CAPACITY*4)!=nil
     for error in errors {failed||=error!=nil}
     if failed {
-        delete(c.index);delete(c.uis);delete(c.animations);delete(c.sounds);delete(c.sound_sets)
+        delete(c.files);delete(c.index);delete(c.uis);delete(c.animations);delete(c.sounds);delete(c.sound_sets)
         delete(c.fonts);delete(c.prompts)
         for free in c.free {delete(free)}
         free(c,app.allocator)
@@ -236,6 +238,7 @@ app_content :: proc(app:^App) -> ^Content {
 app_content_destroy :: proc(app:^App) {
     c:=app.content
     if c==nil {return}
+    for c.pending!=nil {content_cancel(c.pending)}
     for &entry in c.uis {
         if entry.id!={} {content_ui_free(c,&entry)}
     }
@@ -250,7 +253,7 @@ app_content_destroy :: proc(app:^App) {
     for &entry in c.fonts {delete(entry.data,c.allocator);delete(entry.next,c.allocator)}
     for &entry in c.prompts {delete(entry.images,c.allocator)}
     for free in c.free {delete(free)}
-    delete(c.index);delete(c.uis);delete(c.animations);delete(c.sounds);delete(c.sound_sets)
+    delete(c.files);delete(c.index);delete(c.uis);delete(c.animations);delete(c.sounds);delete(c.sound_sets)
     delete(c.fonts);delete(c.prompts)
     free(c,app.allocator)
     app.content=nil
@@ -479,7 +482,12 @@ content_generation :: proc "contextless" (app:^App) -> u32 {
 // Whether content loaded again after a frame that saw generation (Frame_Record.content): what
 // that frame read is no longer what plays.
 content_reloaded_after :: proc "contextless" (app:^App,generation:u32) -> bool {
-    return app.content!=nil && app.content.reloaded>generation
+    c:=app.content
+    if c==nil {return false}
+    if c.reloaded>generation {return true}
+    // The old file may already be gone before its replacement is adopted.
+    for job:=c.pending;job!=nil;job=job.next {if job.replaces {return true}}
+    return false
 }
 
 // The interface of a .ui, loaded the first time, with its images already

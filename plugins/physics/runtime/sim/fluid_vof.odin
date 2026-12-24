@@ -1,6 +1,7 @@
 package mirai_physics
 
 import cmath "core:math"
+import math "mirai:std/math"
 import "core:mem"
 import "mirai:std/base"
 
@@ -241,7 +242,7 @@ fluid_landings :: proc "contextless" (w:^World,out:[]Fluid_Landing) -> (count:in
         if f.impact>0 {add(out,&count,{f.user_data,f.impact_volume,f.impact,f.position,.Impact,0,{}})}
         if f.pocket_new>0 {
             // A pocket against the wall rings as the hemisphere of its volume, the wall its mirror.
-            radius:=cmath.pow(3*f.pocket_new/(2*PI),1.0/3)
+            radius:=math.pow_det(3*f.pocket_new/(2*PI),1.0/3)
             add(out,&count,{f.user_data,f.pocket_new,f.impact,f.position,.Pocket,radius,{f.pocket_section,f.pocket_under,f.pocket_over}})
         }
         if count>=len(out) || !w.vofed || fluid_vof(w,i32(index))==nil {continue}

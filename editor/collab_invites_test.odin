@@ -22,16 +22,16 @@ invite_note :: proc(kind:Collab_Kind,from:u8,id:u64,name:string="Ana") -> (n:Col
 collab_notes_read_back_and_refuse_what_is_none :: proc(t:^testing.T) {
     buffer:[COLLAB_NOTE_BYTES]u8
     repo:=vcs.Repo_Id{0=7,15=9}
-    org:=vcs.Org_Id{0=3}
+    team:=vcs.Team_Id{0=3}
     from:=vcs.Key{0=5}
     n:Collab_Note
-    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Offer,repo,0x0102030405060708),org,from,&n),"an offer reads")
-    testing.expect(t,n.kind==.Offer && n.repo==repo && n.org==org && n.from==from && n.id==0x0102030405060708,"it is what was written")
-    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Decline,repo,9),org,from,&n) && n.kind==.Decline && n.id==9,"a decline reads")
+    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Offer,repo,0x0102030405060708),team,from,&n),"an offer reads")
+    testing.expect(t,n.kind==.Offer && n.repo==repo && n.team==team && n.from==from && n.id==0x0102030405060708,"it is what was written")
+    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Decline,repo,9),team,from,&n) && n.kind==.Decline && n.id==9,"a decline reads")
     long:=make([]u8,COLLAB_NOTE_BYTES+1,context.temp_allocator)
     long[0]=u8(Collab_Kind.Offer)
     hostile:=[][]u8{{},{1},{9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},buffer[:COLLAB_NOTE_BYTES-1],long}
-    for bytes,i in hostile {testing.expectf(t,!collab_note_read(bytes,org,from,&n),"bytes %d are no note",i)}
+    for bytes,i in hostile {testing.expectf(t,!collab_note_read(bytes,team,from,&n),"bytes %d are no note",i)}
 }
 
 // One invitation per sender, the newest; past COLLAB_INVITES the oldest goes.
@@ -60,7 +60,7 @@ collab_invites_keep_one_offer_per_sender_and_mark_declines :: proc(t:^testing.T)
 }
 
 // The members to invite are those the server lists, but this device, the
-// online first and in its order within each, named as the org names them.
+// online first and in its order within each, named as the team names them.
 @(test)
 collab_members_put_the_online_first_and_leave_this_device_out :: proc(t:^testing.T) {
     inv:=new(Collab_Invites);defer free(inv)
@@ -74,22 +74,22 @@ collab_members_put_the_online_first_and_leave_this_device_out :: proc(t:^testing
     for m,i in inv.members[:inv.member_count] {
         testing.expectf(t,m.key[0]==order[i] && m.online==online[i],"member %d is %d, online %v: %v",i,order[i],online[i],m)
     }
-    testing.expect(t,string(inv.members[0].name[:inv.members[0].name_len])=="bo" && string(inv.members[0].device[:inv.members[0].device_len])=="laptop","a member is named as the org names it")
+    testing.expect(t,string(inv.members[0].name[:inv.members[0].name_len])=="bo" && string(inv.members[0].device[:inv.members[0].device_len])=="laptop","a member is named as the team names it")
     testing.expect_value(t,inv.members[1].name_len,0)
     collab_members_set(inv,nil,members,self)
     testing.expect_value(t,inv.member_count,0)
 }
 
-// An invitation is accepted only where the open project is of its org and repository.
+// An invitation is accepted only where the open project is of its team and repository.
 @(test)
-collab_invites_fit_only_the_project_of_their_org_and_repository :: proc(t:^testing.T) {
+collab_invites_fit_only_the_project_of_their_team_and_repository :: proc(t:^testing.T) {
     n:=invite_note(.Offer,1,1)
-    n.org,n.repo={0=1},{0=2}
+    n.team,n.repo={0=1},{0=2}
     cases:=[]struct{link:remote.Link,linked:bool,fits:bool}{
-        {{org={0=1},repo={0=2}},true,true},
-        {{org={0=1},repo={0=3}},true,false},
-        {{org={0=4},repo={0=2}},true,false},
-        {{org={0=1},repo={0=2}},false,false},
+        {{team={0=1},repo={0=2}},true,true},
+        {{team={0=1},repo={0=3}},true,false},
+        {{team={0=4},repo={0=2}},true,false},
+        {{team={0=1},repo={0=2}},false,false},
     }
     for c,i in cases {
         why:=collab_invite_fits(&n,c.link,c.linked)

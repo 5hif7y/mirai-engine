@@ -365,6 +365,12 @@ public float4 unpack_frame_tangent(uint frame, int3 d, float3 n) {
     return float4(along * cos(turn) + across * sin(turn), (frame >> 31u) != 0u ? -1.0 : 1.0);
 }
 
+// `v` by the shortest turn that takes `from` to `to`, all of them unit.
+public float3 turn_between(float3 v, float3 from, float3 to) {
+    float3 middle = from + to;
+    return v - middle * (dot(middle, v) / max(1.0 + dot(from, to), 1e-3)) + to * (2.0 * dot(from, v));
+}
+
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 // The bits of the half float nearest a value, from those of its float, for a

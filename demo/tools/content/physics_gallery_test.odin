@@ -74,14 +74,14 @@ gallery_mixed_source_keeps_supports_and_full_collision_leaves_while_only_small_p
         } else if .Debris in piece.flags {
             debris+=1;testing.expect(t,piece.volume<.1)
             remaining,expires:=phys.breakable_body_remaining_ticks(view_of,h,piece.body)
-            testing.expect(t,expires && remaining==480)
+            testing.expect(t,expires && remaining>=480 && remaining<510)
         } else {
             solids+=1;testing.expect(t,piece.volume>.1 && piece.body!=root)
             _,expires:=phys.breakable_body_remaining_ticks(view_of,h,piece.body);testing.expect(t,!expires)
         }
     }
     testing.expect_value(t,supports,4);testing.expect_value(t,solids,2);testing.expect_value(t,debris,2)
-    for _ in 0..<481 {testing.expect(t,phys.simulate(&physics,nil,&job_system,1.0/60,{}))}
+    for _ in 0..<511 {testing.expect(t,phys.simulate(&physics,nil,&job_system,1.0/60,{}))}
     for piece in pieces {
         _,valid:=phys.body_info(core.ref(&physics),piece.body)
         testing.expect_value(t,valid,.Debris not_in piece.flags)

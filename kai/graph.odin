@@ -3,9 +3,9 @@ package kai
 import "base:runtime"
 import "mirai:store"
 
-// The graph of changes as dense arrays, derived from the changes and extended
-// as new ones become visible: a change is indexed after its parents, so an
-// index is a topological order. The generation of a change is one more than
+// The graph of commits as dense arrays, derived from the commits and extended
+// as new ones become visible: a commit is indexed after its parents, so an
+// index is a topological order. The generation of a commit is one more than
 // its parents' highest; a walk toward the roots stops below the generation it
 // looks for.
 
@@ -14,7 +14,7 @@ Graph_Index :: struct {
     parent_ranges:[dynamic][2]u32, // first and count into parents
     parents:[dynamic]u32,
     generation:[dynamic]u32,
-    change_id:[dynamic]Change_Id,
+    commit_id:[dynamic]Commit_Id,
     trees:[dynamic]store.Hash,
     lookup:map[Revision]u32,
 }
@@ -24,7 +24,7 @@ graph_init :: proc(g:^Graph_Index,allocator:=context.allocator) {
     g.parent_ranges=make([dynamic][2]u32,allocator)
     g.parents=make([dynamic]u32,allocator)
     g.generation=make([dynamic]u32,allocator)
-    g.change_id=make([dynamic]Change_Id,allocator)
+    g.commit_id=make([dynamic]Commit_Id,allocator)
     g.trees=make([dynamic]store.Hash,allocator)
     g.lookup=make(map[Revision]u32,allocator)
 }
@@ -34,13 +34,13 @@ graph_destroy :: proc(g:^Graph_Index) {
     delete(g.parent_ranges)
     delete(g.parents)
     delete(g.generation)
-    delete(g.change_id)
+    delete(g.commit_id)
     delete(g.trees)
     delete(g.lookup)
     g^={}
 }
 
-// Indexes the changes heads reach that it does not hold yet.
+// Indexes the commits heads reach that it does not hold yet.
 graph_extend :: proc(g:^Graph_Index,s:^store.Store,heads:[]Revision) -> Error {
     Pending :: struct {revision:Revision,expanded:bool}
     stack:=make([dynamic]Pending,context.temp_allocator)
@@ -54,7 +54,7 @@ graph_extend :: proc(g:^Graph_Index,s:^store.Store,heads:[]Revision) -> Error {
             pop(&stack)
             continue
         }
-        c:=change_get(s,top.revision,context.temp_allocator) or_return
+        c:=commit_get(s,top.revision,context.temp_allocator) or_return
         if !top.expanded {
             stack[len(stack)-1].expanded=true
             missing:=false
@@ -78,7 +78,7 @@ graph_extend :: proc(g:^Graph_Index,s:^store.Store,heads:[]Revision) -> Error {
         _,e1:=append(&g.revisions,top.revision)
         _,e2:=append(&g.parent_ranges,[2]u32{first,u32(len(c.parents))})
         _,e3:=append(&g.generation,generation)
-        _,e4:=append(&g.change_id,c.id)
+        _,e4:=append(&g.commit_id,c.id)
         _,e5:=append(&g.trees,c.tree)
         if e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil {return .Out_Of_Memory}
         if _,e:=map_insert(&g.lookup,top.revision,index);e!=nil {return .Out_Of_Memory}
@@ -123,6 +123,48 @@ graph_reaches :: proc(g:^Graph_Index,tips:[]Revision,a:Revision) -> bool {
         }
     }
     return false
+}
+
+// Marks in marked, a flag for each commit g holds, what tips reach that is not
+// marked yet; found, when given, gets each of those.
+graph_mark :: proc(g:^Graph_Index,tips:[]Revision,marked:[]bool,found:^[dynamic]Revision=nil) -> Error {
+    stack:=make([dynamic]u32,context.temp_allocator)
+    for tip in tips {
+        index,held:=g.lookup[tip]
+        if !held || marked[index] {continue}
+        marked[index]=true
+        if _,e:=append(&stack,index);e!=nil {return .Out_Of_Memory}
+    }
+    for len(stack)>0 {
+        n:=pop(&stack)
+        if found!=nil {
+            if _,e:=append(found,g.revisions[n]);e!=nil {return .Out_Of_Memory}
+        }
+        for p in graph_parents(g,n) {
+            if marked[p] {continue}
+            marked[p]=true
+            if _,e:=append(&stack,p);e!=nil {return .Out_Of_Memory}
+        }
+    }
+    return .None
+}
+
+// Of tips, where branches stand, those main took in as it moved from old to
+// new: new reaches them and old did not. None when main was made (old zero).
+graph_taken :: proc(g:^Graph_Index,s:^store.Store,old,new:Revision,tips:[]Revision) -> (taken:[]bool,error:Error) {
+    made:runtime.Allocator_Error
+    if taken,made=make([]bool,len(tips),context.temp_allocator);made!=nil {return nil,.Out_Of_Memory}
+    if old=={} || new=={} || old==new {return}
+    graph_extend(g,s,{old,new}) or_return
+    graph_extend(g,s,tips) or_return
+    held,holds:=make([]bool,len(g.revisions),context.temp_allocator),make([]bool,len(g.revisions),context.temp_allocator)
+    graph_mark(g,{old},held) or_return
+    graph_mark(g,{new},holds) or_return
+    for tip,i in tips {
+        at:=g.lookup[tip]
+        taken[i]=holds[at] && !held[at]
+    }
+    return
 }
 
 // The best common ancestors of a and b: those no other common ancestor

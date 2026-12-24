@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:core"
 import "mirai:cook/cache"
 import importer "mirai:cook/import"
 import "mirai:cook/prefab"
@@ -270,6 +271,52 @@ an_import_takes_a_mesh_that_another_import_built_from_the_mesh_cache :: proc(t:^
     testing.expect(t,string(last)==string(built))
 }
 
+// The files of one command are kept in one commit, one flush of the disk for all,
+// before the team's cache closes, which is told of each; then the store is kept small.
+@(test)
+a_command_keeps_what_its_files_built_in_one_commit :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"cache-command")
+    if assets=="" {return}
+    FILES :: 5
+    args:=make([dynamic]string,context.temp_allocator)
+    for i in 0..<FILES {
+        append(&args,write_text(assets,fmt.tprintf("part%d.obj",i),fmt.tprintf("v 0 0 0\nv %d 0 0\nv 0 1 0\nf 1 2 3\n",i+1)))
+    }
+    append(&args,"--project",root,"--store",fmt.tprintf("%s/store",root))
+    Told :: struct {world:^core.World_Info,kept,upkeeps:int,closed:bool}
+    told:=Told{world=prefab.import_world(t)}
+    if told.world==nil {return}
+    context.user_ptr=&told
+    library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports {
+        return {world=(^Told)(context.user_ptr).world}
+    }
+    team :: proc(s:^store.Store,root:string) -> (cache.Source,cache.Team_Cache_Close) {
+        kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
+            told:=(^Told)(user)
+            if !told.closed {told.kept+=1}
+        }
+        return {kept=kept,user=context.user_ptr},proc(source:cache.Source) -> (taken,given:int) {
+            told:=(^Told)(source.user)
+            told.closed=true
+            return 0,told.kept
+        }
+    }
+    upkeep :: proc(s:^store.Store,engine_root:string) -> (store.Cache_Maintained,store.Error) {
+        told:=(^Told)(context.user_ptr)
+        told.upkeeps+=int(told.closed)
+        return {},.None
+    }
+    output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+    code:=command(args[:],strings.to_writer(&output),strings.to_writer(&errors),library,team_cache=team,upkeep=upkeep)
+    if !testing.expectf(t,code==0,"%s%s",strings.to_string(output),strings.to_string(errors)) {return}
+    testing.expect_value(t,told,Told{told.world,FILES,1,true})
+    kept:=test_store(t,fmt.tprintf("%s/store",root))
+    if kept==nil {return}
+    refs:=cached_refs(kept,importer.MESH_CACHE)
+    testing.expect_value(t,len(refs),FILES)
+    for ref in refs {testing.expect(t,ref.time==refs[0].time,"one commit for the files of the command")}
+}
+
 // The meshes of a model that the store lacks are asked of the source of the
 // cache in one fetch, not one each, and what it gives is what is written.
 @(test)
@@ -284,7 +331,9 @@ an_import_asks_the_source_once_for_all_the_meshes_of_a_model :: proc(t:^testing.
     report,error:=import_test(t,copy_in(root,FIXTURES,"multiple.obj"),options)
     importer.report_destroy(&report)
     if !testing.expectf(t,error.code==.None,"%v %s",error.code,error.message) {return}
-    if !testing.expect_value(t,len(cached_refs(kept,importer.MESH_CACHE)),2) {return}
+    both:=cached_refs(kept,importer.MESH_CACHE)
+    if !testing.expect_value(t,len(both),2) {return}
+    testing.expect(t,both[0].time==both[1].time,"kept in one commit")
 
     Counted :: struct {source:cache.Source,calls,names:int}
     counted:=Counted{source=cache.store_source(kept)}

@@ -7,7 +7,7 @@ import "core:os"
 import sdl "vendor:sdl3"
 import "core:strings"
 import "mirai:editor/api"
-import vcs "mirai:kai"
+import "mirai:online"
 import "mirai:project"
 import "mirai:std/subprocess"
 
@@ -16,7 +16,7 @@ Api_Release_Params :: struct {
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
     target:string `mirai:"optional,label=Build all or a comma-separated list of desktop targets"`,
     shipped:string `mirai:"optional,label=Publish a previously shipped directory instead of building"`,
-    additional:[vcs.Release_Target]string `mirai:"optional,label=Extra shipped directories in Linux, Windows and macOS order"`,
+    additional:[online.Release_Target]string `mirai:"optional,label=Extra shipped directories in Linux, Windows and macOS order"`,
     play_service:string `mirai:"optional,label=Play service host and port"`,
     drop_targets:bool `mirai:"optional,label=Remove previously published platforms omitted from this update"`,
     allow_duplicate_name:bool `mirai:"optional,label=Publish a separate public game with the same name"`,
@@ -117,7 +117,7 @@ api_release :: proc(s:^Session,call:^api.Call) {
     if p.visibility!="" {append(&command,"--visibility",p.visibility)}
     if p.target!="" {append(&command,"--target",p.target)}
     if p.shipped!="" {append(&command,"--shipped",p.shipped)}
-    names:=vcs.RELEASE_TARGETS
+    names:=online.RELEASE_TARGETS
     for dir,target in p.additional {
         if dir!="" {append(&command,"--shipped",fmt.tprintf("%s=%s",names[target],dir))}
     }

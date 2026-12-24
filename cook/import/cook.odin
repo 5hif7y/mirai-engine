@@ -138,7 +138,9 @@ mesh_cook :: proc(mesh:^Imported_Mesh,settings:Import_Settings,options:Import_Op
 
 // The caches of the store an import reads and fills.
 import_cache :: proc(options:Import_Options) -> cache.Cache {
-    return {store=options.store,source=options.cache_source}
+    batch:=options.cache_batch
+    if batch!=nil && batch.c.store!=options.store {batch=nil}
+    return {store=options.store,source=options.cache_source,batch=batch}
 }
 
 // Builds the levels of a texture, or reads them from the texture cache, into

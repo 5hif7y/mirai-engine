@@ -1,5 +1,6 @@
 package navigation
 
+import "base:runtime"
 import "core:math"
 import "core:mem"
 import "core:math/linalg"
@@ -48,21 +49,20 @@ NAV_BUILD_TICKS :: 4
 Navigation_Builds :: struct {
     using tracking:Build_Tracking,
     replay:^Build_Replay,
+    checks:[core.CHECK_TICKS]^Build_Replay,
     replaying,recording:bool,
     builds:[dynamic]^Build,
     carve:Build,
-    jobs:^jobs.Job_System, // the one the builds ran on
+    app:^host.App,
+    files:[dynamic]^Bake_File,
     boxes:[NAV_CHANGES_PER_READ]mm.Aabb,
     seen:[dynamic]bool,   // scratch of the looks: the entries still there
     fields:[dynamic]Tile_Field, // the heightfields kept, at most NAV_FIELDS: the one unused longest gives its place
     fields_clock:u64,
-    // Each build is published in its due tick whatever the threads: one whose job is not done
-    // then is waited for, which runs it on the calling thread when it is still queued. For
-    // the tests that compare runs with and without threads. Off, as the editor and the game
-    // have it, the tick never waits for a build: one not done is published in the first tick
-    // after its job ends.
-    lockstep:bool,
+
 }
+
+Bake_Version :: struct {id:base.Asset_Id,stamp:host.File_Stamp}
 
 Build_Tracking :: struct {
     using state:Build_State,
@@ -75,7 +75,7 @@ Build_Tracking :: struct {
     dry:[dynamic]mm.Aabb,            // of their dry boxes
     sections:Nav_Sections,           // of this tick
     away:[dynamic]mm.Aabb,           // the boxes away at the last look
-    bakes:[dynamic]base.Asset_Id, // sidecars of the root and active sections
+    bakes:[dynamic]Bake_Version, // sidecars of the root and active sections
     query:ai.Nav_Query,                  // that finds the ways of the coarse graph
     volume_query:ai.Nav_Volume_Query,    // through the volumes
     region:ai.Nav_Coarse_Build,          // the region of the coarse graph on its way
@@ -253,7 +253,7 @@ Build_Stats :: struct {
 // One tile on its way: the job owns it while counter is pending.
 @(private)
 Build :: struct {
-    counter:jobs.Counter,
+    ticket:host.Content_Job,
     busy:bool,
     due:u64, // earliest tick that can publish it
     using outcome:Build_Outcome,
@@ -294,19 +294,26 @@ Build_Outcome :: struct {
 navigation_builds_free :: proc(b:^Navigation_Builds) {
     for build in b.builds {
         // A job may still write it.
-        if jobs.pending(&build.counter) {jobs.wait(b.jobs,jobs.OWNER,&build.counter)}
+        host.content_cancel(&build.ticket)
         build_release(build)
         free(build)
     }
     delete(b.builds)
+    for file in b.files {
+        host.content_file_free(&file.input)
+        if file.open {asset.asset_close(&file.asset)}
+        free(file,runtime.heap_allocator())
+    }
+    delete(b.files)
     build_release(&b.carve)
     tracking_free(&b.tracking)
-    if b.replay!=nil {
-        replay_clear(b.replay)
-        delete(b.replay.published)
-        tracking_free(&b.replay.before)
-        build_release(&b.replay.gather)
-        free(b.replay)
+    for r in b.checks {
+        if r==nil {continue}
+        replay_clear(r)
+        delete(r.published)
+        tracking_free(&r.before)
+        build_release(&r.gather)
+        free(r)
     }
     delete(b.seen)
     fields_clear(b)
@@ -648,6 +655,7 @@ navigation_build :: proc(
     agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
     sync_check:core.Ref(core.Sync_Check),
 ) {
+    b.app=app
     defer {b.recording,b.replaying=false,false}
     if !builds_begin(b,n,time,sync_check,problems) {return}
     if ground.ptr!=nil && len(ground.unloaded.items)>0 {b.unloaded+=1}
@@ -664,6 +672,16 @@ navigation_build :: proc(
     q:=core.ground_query(core.world_read(world),ground)
     gone:=Unloaded{q.unloaded,&b.sections,base.hash_combine(b.unloaded,b.sections.hash)}
     fresh,reset:=false,false
+    // A bake fills missing tiles. Its old tiles and in-flight builds must
+    // retire together when the new version can replace them.
+    if app.assets!=nil && b.bake_registry!=app.assets.registry.revision {
+        for bake in b.bakes {
+            if bake.stamp==host.file_stamp(app.assets,bake.id) {continue}
+            if bake_file(b,bake.id,app)==nil {return}
+            n.ready,n.uid=false,0
+            break
+        }
+    }
     // A class is made again when it changes, or when what blocks its agents does (Collision_Settings).
     collision:=&physics.ptr.collision
     if !n.ready || !settings_same(&n.settings,settings.ptr) || !filters_same(n,collision) {
@@ -718,6 +736,9 @@ navigation_build :: proc(
     }
     if fresh {b.bakes_seen={}}
     bakes_update(n,b,root,references,app,problems,fresh,adopt)
+    // A check leaves the live collision log intact. Resume its cursor,
+    // not the cursor into the copy that was just replayed.
+    if !time.resimulating && n.cursor.epoch==physics.epoch {b.cursor=n.cursor}
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
     limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
     // A world the builds did not see is built everywhere, but for a copy whose meshes are of its collision.
@@ -759,7 +780,7 @@ navigation_build :: proc(
     b.ticks=n.build_tick
     // No tick waits for a job of the builds, in the editor as in a run: a wait runs the job on
     // this thread when it is still queued, a whole tile in the frame.
-    published,spent:=builds_publish(n,b,problems,wait=b.lockstep)
+    published,spent:=builds_publish(n,b,problems)
     if !time.resimulating && published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
     reach:scene.Simulation_Sources
     residency_gather(&reach,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
@@ -772,8 +793,7 @@ navigation_build :: proc(
     if trim {residency_trim(n,b,problems)}
     // A look that found nothing to build saw only the classes asked for then.
     if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bounds,areas,links,obstacles) {b.idle.looked=false}
-    instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
-                                       &app.jobs,problems)
+    instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,problems)
     if !time.resimulating && instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}
     // Tiles building keep a load from being resident.
     if !time.resimulating {host.load_report(app,.Navigation,builds_busy(b))}
@@ -1117,8 +1137,7 @@ residency_restore :: proc(n:^Navigation,b:^Navigation_Builds,app:^host.App,probl
 // agent wants waits until one comes within its reach. With no build free it
 // looks at no mark.
 @(private)
-builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Physics_State),limits:Limits,unloaded:Unloaded,playing:bool,sources:^scene.Simulation_Sources,job_system:^jobs.Job_System,problems:^core.Problems) -> (carved:int,ns:i64) {
-    b.jobs=job_system
+builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Physics_State),limits:Limits,unloaded:Unloaded,playing:bool,sources:^scene.Simulation_Sources,problems:^core.Problems) -> (carved:int,ns:i64) {
     asked:Nav_Demands
     for demand in b.demand {asked+=demand}
     if asked=={} {return}
@@ -1132,7 +1151,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
         b.replay.slots=0
         for build in b.builds {if !build.busy {b.replay.slots+=1}}
     }
-    start:=Build_Start{n=n,b=b,physics=physics,limits=limits,jobs=job_system,problems=problems,per_tick=per_tick,due=b.ticks+NAV_BUILD_TICKS}
+    start:=Build_Start{n=n,b=b,physics=physics,limits=limits,problems=problems,per_tick=per_tick,due=b.ticks+NAV_BUILD_TICKS}
     if build_free(&start)==nil {
         instant:=false
         for &c in n.classes[:n.count] {instant|=c.instant_ready>0}
@@ -1303,7 +1322,6 @@ Build_Start :: struct {
     b:^Navigation_Builds,
     physics:core.Ref(phys.Physics_State),
     limits:Limits,
-    jobs:^jobs.Job_System,
     problems:^core.Problems,
     per_tick:int,
     due:u64,
@@ -1439,13 +1457,11 @@ build_launch :: proc(s:^Build_Start,build:^Build,key:u64) {
         r.started[r.count]=start
         r.count+=1
     }
-    job_system:=s.jobs
     build.due=s.due
-    if jobs.worker_count(job_system)<=1 {
-        build_job(build,0)
-        return
+    if !host.content_submit(s.b.app,&build.ticket,build_job,build) {
+        core.report(s.problems,core.NONE,"navigation.memory","No memory to schedule a navigation tile")
+        build_job(build,jobs.OWNER)
     }
-    jobs.run(job_system,jobs.OWNER,.Background,build_job,build,&build.counter)
 }
 
 // The triangles of the static collision in a box that block filter (the
@@ -1589,7 +1605,7 @@ build_job :: proc(build:^Build,worker:int) {
 // are still what the tile needs: how many builds ended and what their jobs
 // took.
 @(private)
-builds_publish :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problems,wait:=false) -> (ended:int,ns:i64) {
+builds_publish :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problems) -> (ended:int,ns:i64) {
     if b.replaying {
         for &item in b.replay.published {
             build:Build
@@ -1604,10 +1620,7 @@ builds_publish :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problem
     }
     for build in b.builds {
         if !build.busy || build.uid!=0 && build.due>b.ticks {continue}
-        if jobs.pending(&build.counter) {
-            if !wait {continue}
-            jobs.wait(b.jobs,jobs.OWNER,&build.counter)
-        }
+        if !host.content_available(b.app,&build.ticket) {continue}
         if b.recording {
             item:Build_Outcome
             if !publication_hold(&item,&build.outcome) {
@@ -1882,7 +1895,7 @@ paging_restore :: proc(n:^Navigation,b:^Navigation_Builds,boxes:[]mm.Aabb,app:^h
 
 @(private)
 bakes_restore :: proc(n:^Navigation,b:^Navigation_Builds,back:Bake_Keys,app:^host.App,problems:^core.Problems) {
-    for id in b.bakes {bake_load(n,id,app,problems,b.replaying,back)}
+    for bake in b.bakes {bake_load(n,b,bake.id,app,problems,b.replaying,back)}
     for i in 0..<n.count {
         c:=&n.classes[i]
         volume:=class_in_volume(n,i)
@@ -1935,15 +1948,16 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
         id:=navmesh_id(owner)
         if file,ok:=asset.registry_find(registry,id);!ok || file.kind!=NAVMESH_KIND {continue}
         at:=0
-        for at<len(b.bakes) && b.bakes[at]!=id {at+=1}
+        for at<len(b.bakes) && b.bakes[at].id!=id {at+=1}
         if at<kept {continue}
+        if !adopt && bake_file(b,id,app)==nil {b.bakes_seen={};continue}
         if at==len(b.bakes) {
-            if _,err:=append(&b.bakes,id);err!=nil {
+            if _,err:=append(&b.bakes,Bake_Version{id,host.file_stamp(app.assets,id)});err!=nil {
                 b.bakes_seen={}
                 core.report(problems,core.NONE,"navigation.memory","No memory to track scene bakes")
                 return
             }
-            if !adopt {bake_load(n,id,app,problems,b.replaying)}
+            if !adopt {bake_load(n,b,id,app,problems,b.replaying)}
         }
         b.bakes[kept],b.bakes[at]=b.bakes[at],b.bakes[kept]
         kept+=1

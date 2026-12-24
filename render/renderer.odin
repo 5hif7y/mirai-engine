@@ -2162,12 +2162,20 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	resolution := old.resolution != settings.resolution || old.render_scale != settings.render_scale
 	// The targets of a pass turned off go.
 	unscattered := old.subsurface && !settings.subsurface
+	// The levels of the sun lie in the squares of an atlas of their count: another shape is another texture.
+	columns, rows := shadow_atlas_shape(shadow_sun_level_count(settings.sun_distance))
+	old_columns, old_rows := shadow_atlas_shape(shadow_sun_level_count(old.sun_distance))
+	reshaped := columns != old_columns || rows != old_rows
 	// Targets a frame in flight may still read.
 	if layers || resolution || unscattered {rhi.device_wait_idle(r.device)}
 	for view in views_all(r) {
 		t := &view.targets
 		if traced {t.taa_valid = false}
 		if layers {destroy_glass_targets(r, t)}
+		if reshaped && t.shadow_atlas.depth != 0 {
+			rhi.texture_destroy(r.device, t.shadow_atlas.depth)
+			t.shadow_atlas = {}
+		}
 		if unscattered {shared_targets_release(r, t.subsurface[:])}
 	}
 	if hardware != r.hardware_rt {

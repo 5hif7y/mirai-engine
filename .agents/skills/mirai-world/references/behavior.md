@@ -46,6 +46,11 @@ are in [std/ai](../../mirai-std/references/ai.md#decisions-minds-mindodin). Guid
 Off until `Behavior_Settings.influence_enabled`. They spread teams and measure cover over a fixed
 area, a part each tick, and roll back with the world. Without physics cover is unknown.
 
+A pass over a map of zeros with nothing stamped is skipped, so with no `Perceivable` the spread
+costs nothing once the map fades. With sources, a pass of 128x128 cells and 4 teams (65,536 cells)
+costs 5.5 ms in a dev build and 1.4 ms in release; idle, it took 1.07 ms a tick in the fluid gallery
+before the skip.
+
 ## Perception
 
 `Perceiver` sees and hears `Perceivable`s and remembers them for a while. A budget of rays per tick

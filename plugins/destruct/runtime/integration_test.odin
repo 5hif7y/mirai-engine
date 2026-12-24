@@ -59,7 +59,7 @@ destruct_test_init :: proc(t:^testing.T,f:^Destruct_Test,folder:string,hulls:int
 
 @(private)
 destruct_test_destroy :: proc(f:^Destruct_Test) {
-    cache_destroy(f.app.assets,&f.app.jobs,&f.cache);jobs.system_destroy(&f.app.jobs)
+    cache_destroy(f.app.assets,&f.app.jobs,&f.cache);host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
 }
@@ -229,11 +229,14 @@ impact_damage_configuration_keeps_passive_clients_intact_and_explicit_server_dam
         defer free(f)
         if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-impact-policy"))) {return}
         defer destruct_test_destroy(f)
-        config:=authored();config.min_impact_speed=0
+        config:=authored();config.min_impact_speed,config.collapse=0,true
         testing.expect(t,config.impact_damage)
         f.authority.role=.Client if client else .Server
         e:=destruct_test_entity(f,config,gravity_scale=0)
         destruct_test_step(f);destruct_test_step(f)
+        // Neither the hits nor its weight break it on a client, which is told both.
+        made:=&f.physics.world.breakables[base.handle_index(base.Handle(destruct_test_handle(f,e)))]
+        testing.expect(t,(.Collapses in made.flags) && (.Passive in made.flags)==client)
         ball:=phys.test_ball(&f.physics,{-.51,0,3},{0,0,-30})
         impacts:=0
         for _ in 0..<12 {
@@ -258,6 +261,77 @@ impact_damage_configuration_keeps_passive_clients_intact_and_explicit_server_dam
         out:[4]Group_Info
         testing.expect_value(t,groups(destruct_test_view(f),e,out[:]),1 if client else 2)
     }
+}
+
+// What comes off with a small share of the volume is debris: it has no entity, a moving body goes through it, and
+// it leaves by itself; with a lifetime of 0 it stays.
+@(test)
+a_small_piece_that_comes_off_is_debris_without_an_entity :: proc(t:^testing.T) {
+    for lifetime in ([2]f32{destructible().debris_lifetime,0}) {
+        f:=new(Destruct_Test)
+        defer free(f)
+        if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-small-piece"),debris=true)) {return}
+        defer destruct_test_destroy(f)
+        config:=authored();config.debris_lifetime=lifetime
+        e:=destruct_test_entity(f,config,gravity_scale=0)
+        destruct_test_step(f);destruct_test_step(f)
+        damage(&f.requests,e,{},4,1000);destruct_test_step(f)
+        out:[4]Group_Info
+        if !testing.expect_value(t,groups(destruct_test_view(f),e,out[:]),3) {return}
+        small:Group_Info
+        for group in out[:3] {if group.center.x>1 {small=group}}
+        testing.expect(t,small.debris && small.entity==core.NONE && small.expires==(lifetime>0))
+        for b in entry_find(&f.cache,e).bodies {
+            testing.expect_value(t,b.expire,b.debris && lifetime>0?f.tick+u64(small.remaining_ticks):max(u64))
+        }
+        ball:=phys.test_ball(&f.physics,small.center+{.2,0,2},{0,0,-20},radius=.1)
+        for _ in 0..<12 {destruct_test_tick(f)}
+        hit,_:=phys.body_info(core.ref(&f.physics),small.body)
+        struck,_:=phys.body_info(core.ref(&f.physics),ball)
+        testing.expectf(t,hit.linear=={} && struck.linear=={0,0,-20},"the piece goes at %v and the ball at %v",hit.linear,struck.linear)
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// A wall that loses its base but for one end comes down where the server says: the wave its weight breaks is an event of the
+// destructible like any other, and a client that is told it ends alike.
+@(test)
+a_destructible_that_loses_its_support_comes_down_on_both_ends :: proc(t:^testing.T) {
+    ends:[2]^Destruct_Test
+    entities:[2]core.Entity
+    for &f,at in ends {
+        f=new(Destruct_Test)
+        folder:=base.test_folder(t,at==0?"destruct-weight-server":"destruct-weight-client")
+        if !testing.expect(t,destruct_test_init(t,f,folder)) {return}
+        phys.physics_state_free(&f.physics)
+        if !testing.expect(t,phys.test_state_make(&f.physics)) {return}
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
+        cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
+        for y in 0..<5 {for x in 0..<9 {fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(x)-4,f32(y),0},1,{1,1,1}},anchor=y==0)}}
+        fracture_connect_proximity(&b,.01)
+        testing.expect_value(t,fracture_save(fmt.tprintf("%s/wall.fracture",folder),&types,fracture_builder_desc(&b,{1,3})),asset.Error.None)
+        testing.expect(t,host.assets_refresh(&f.assets,{"wall.fracture"}))
+        f.authority.role=at==0?.Server:.Client
+        config:=authored();config.fracture={1,3};config.collapse,config.impact_damage,config.brittleness=true,false,0
+        entities[at]=destruct_test_entity(f,config)
+        for _ in 0..<3 {destruct_test_tick(f)}
+    }
+    defer for f in ends {destruct_test_destroy(f);free(f)}
+    for x in -4..<4 {damage(&ends[0].requests,entities[0],{f32(x),.5,0},.4,1000)}
+    waves:=0
+    for _ in 0..<40 {
+        destruct_test_tick(ends[0])
+        for item in ends[0].events.applied.items {
+            waves+=int(item.record.kind==.Load)
+            replay(&ends[1].requests,entities[1],item.record)
+        }
+        destruct_test_tick(ends[1])
+    }
+    checks:[2]u32
+    for f,at in ends {checks[at]=phys.breakable_check(core.ref(&f.physics),destruct_test_handle(f,entities[at]))}
+    st,_:=core.get(&ends[1].states,entities[1])
+    testing.expectf(t,waves>0 && checks[0]==checks[1] && st.detached>5,"%d waves, %d pieces off the client, checks %v",waves,st.detached,checks)
 }
 
 // remove takes a body that came off out of the world, its entity with it; the destructible itself, or
@@ -377,18 +451,25 @@ a_destructible_moves_as_its_rigid_body_says_and_a_new_one_makes_it_again :: proc
     made:=destruct_test_handle(f,e)
     held,_:=phys.body_info(core.ref(&f.physics),phys.body_of(core.ref(&f.physics),e))
     testing.expect_value(t,held.type,phys.Body_Type.Dynamic)
-    core.add(&f.rigids,e,phys.RIGID_BODY_KINEMATIC)
-    destruct_test_step(f)
-    handle:=destruct_test_handle(f,e)
-    testing.expect(t,handle!=made && phys.breakable_valid(core.ref(&f.physics),handle))
-    held,_=phys.body_info(core.ref(&f.physics),phys.body_of(core.ref(&f.physics),e))
-    testing.expect_value(t,held.type,phys.Body_Type.Kinematic)
+    // A static one is static, and not only still: what comes off as debris touches static bodies alone.
+    for type in ([2]phys.Body_Type{.Kinematic,.Static}) {
+        rigid:=phys.RIGID_BODY_KINEMATIC;rigid.type=type
+        core.add(&f.rigids,e,rigid)
+        destruct_test_step(f)
+        handle:=destruct_test_handle(f,e)
+        testing.expect(t,handle!=made && phys.breakable_valid(core.ref(&f.physics),handle))
+        held,_=phys.body_info(core.ref(&f.physics),phys.body_of(core.ref(&f.physics),e))
+        testing.expect_value(t,held.type,type)
+        made=handle
+    }
 }
 
 @(test)
 rejected_authored_destruction_does_not_leave_root_or_fragment_proxies :: proc(t:^testing.T) {
     f:=new(Destruct_Test);defer free(f);if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-budget"),1)) {return};defer destruct_test_destroy(f)
     e:=destruct_test_entity(f,authored())
+    destruct_test_step(f)
+    testing.expect(t,core.at(&f.states,core.row_of(&f.states,e)).waiting)
     destruct_test_step(f)
     testing.expect(t,core.at(&f.states,core.row_of(&f.states,e)).failed)
     testing.expect_value(t,phys.body_of(core.ref(&f.physics),e),phys.Body_Handle(0))
@@ -628,7 +709,7 @@ the_entity_of_a_body_that_came_off_stands_at_the_center_of_mass_of_its_pieces ::
 }
 
 // Records of the impacts one step applied together on a destructible, the hits of two balls on two of its
-// pieces, replayed on another end, are applied together there too (physics.break_impacts): they give the
+// pieces, replayed on another end, are applied together there too (physics.break_strains): they give the
 // check of the source. Applied one by one, each after the regroup of the one before, they do not.
 @(test)
 the_impacts_of_one_tick_replay_together_as_the_step_applied_them :: proc(t:^testing.T) {
@@ -693,6 +774,59 @@ the_impacts_of_one_tick_replay_together_as_the_step_applied_them :: proc(t:^test
     }
     // Without brittleness each hit breaks the bonds of its own cube alone: one by one, the groups are named otherwise.
     testing.expect(t,phys.breakable_check(core.ref(&c.physics),handle)!=source,"impacts applied apart break it otherwise")
+}
+
+// Several damages of one tick on a destructible already in pieces, asked of it and of a body that came off, go
+// through it once: one version of its state. A cut between them parts them in two, and a volume that strains it in
+// the step of the tick is apart. Told in the records, the other end applies them alike and gives the same check.
+@(test)
+the_damage_asked_in_one_tick_applies_at_once_and_replays_alike :: proc(t:^testing.T) {
+    for case_ in ([3]struct{cut,area:bool,batches:int}{{false,false,1},{true,false,3},{false,true,2}}) {
+        a,b:=new(Destruct_Test),new(Destruct_Test)
+        defer free(a);defer free(b)
+        if !testing.expect(t,destruct_test_init(t,a,base.test_folder(t,"destruct-batch-source"),pieces=10,hulls=32,anchor_first=false)) {return}
+        defer destruct_test_destroy(a)
+        if !testing.expect(t,destruct_test_init(t,b,base.test_folder(t,"destruct-batch-replay"),pieces=10,hulls=32,anchor_first=false)) {return}
+        defer destruct_test_destroy(b)
+        b.authority.role=.Client
+        config:=authored();config.brittleness=0
+        es:[2]core.Entity
+        for f,i in ([2]^Destruct_Test{a,b}) {
+            es[i]=destruct_test_entity(f,config,gravity_scale=0)
+            destruct_test_step(f);destruct_test_step(f)
+        }
+        tell :: proc(t:^testing.T,a,b:^Destruct_Test,from,to:core.Entity) -> (batches:int) {
+            last:=max(u32)
+            for item in a.events.applied.items {
+                if item.record.batch!=last {batches+=1}
+                last=item.record.batch
+                replay(&b.requests,to,item.record)
+            }
+            destruct_test_tick(b)
+            for item in b.events.replayed.items {testing.expect(t,item.done)}
+            testing.expect_value(t,phys.breakable_check(core.ref(&b.physics),destruct_test_handle(b,to)),phys.breakable_check(core.ref(&a.physics),destruct_test_handle(a,from)))
+            return
+        }
+        // In two halves of five cubes first.
+        damage(&a.requests,es[0],{0,0,0},.3,100);destruct_test_tick(a)
+        testing.expect_value(t,tell(t,a,b,es[0],es[1]),1)
+        out:[2]Group_Info
+        if !testing.expect_value(t,groups(destruct_test_view(a),es[0],out[:]),2) {return}
+        half:=out[0].group!=0?out[0]:out[1]
+        version:=state_version(destruct_test_view(a),es[0])
+        damage(&a.requests,es[0],{-2.04,0,0},1.2,30,{0,40,0})
+        damage(&a.requests,half.entity,half.center,.8,30,{0,0,40})
+        if case_.cut {slice(&a.requests,es[0],{-4.6,0,0},{1,0,0})}
+        damage(&a.requests,es[0],{0,0,0},9,15,{10,0,0})
+        bodies:phys.Body_Requests;defer delete(bodies.queue.items)
+        if case_.area {phys.strain_area(&bodies,volume.sphere(1),{position={3.5,0,0}},20)}
+        phys.simulate(&a.physics,&bodies,&a.app.jobs,1.0/60)
+        destruct_test_step(a)
+        testing.expect(t,len(a.events.applied.items)>=4)
+        testing.expect_value(t,state_version(destruct_test_view(a),es[0])-version,u32(case_.batches))
+        testing.expect_value(t,tell(t,a,b,es[0],es[1]),case_.batches)
+        testing.expect(t,groups(destruct_test_view(a),es[0],nil)>4 && a.problems.count==0 && b.problems.count==0)
+    }
 }
 
 // Damage is a speed: two destructibles of the same pieces, one of 0.3 kg and one of 1500 kg, dropped from
@@ -1114,7 +1248,7 @@ destruct_physics_init :: proc(t:^testing.T,f:^Destruct_Physics_Test,folder:strin
 
 @(private="file")
 destruct_physics_destroy :: proc(f:^Destruct_Physics_Test) {
-    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);jobs.system_destroy(&f.physics_host.app.jobs)
+    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);host.app_content_destroy(&f.physics_host.app);jobs.system_destroy(&f.physics_host.app.jobs)
     phys.test_host_destroy(&f.physics_host)
     test_world_destroy(&f.w)
     host.assets_destroy(&f.assets)
@@ -1127,8 +1261,9 @@ destruct_physics_tick :: proc(f:^Destruct_Physics_Test) {
     phys.test_step(&f.physics,&f.physics_host,1.0/60)
     test_world_settle(&f.w)
     f.tick+=1
-    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.assets,&f.physics_host.app.jobs,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
-        core.read(&f.configs),core.read(&f.statics),core.read(&f.slots),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
+    host.app_content_adopt(&f.physics_host.app)
+    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.physics_host.app,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
+        core.read(&f.configs),core.read(&f.statics),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
     test_world_settle(&f.w)
 }
 
@@ -1320,4 +1455,25 @@ replay_without_hull_room_keeps_the_previous_breakable :: proc(t:^testing.T) {
     if !testing.expect_value(t,len(b.events.replayed.items),1) {return}
     replay:=b.events.replayed.items[0]
     testing.expect(t,!replay.done && !replay.failed && destruct_test_handle(b,dst)==handle)
+}
+
+@(test)
+prepared_geometry_follows_only_its_files :: proc(t:^testing.T) {
+    f:=new(Destruct_Test);defer free(f)
+    folder:=base.test_folder(t,"cut-reload")
+    if !destruct_test_init(t,f,folder) {return}
+    defer destruct_test_destroy(f)
+    e:=destruct_test_entity(f,authored(),core.Transform{{0,2,0},1,{1,1,1}})
+    destruct_test_step(f);destruct_test_step(f)
+    old:=entry_find(&f.cache,e).prepared
+    gen:=host.content_generation(&f.app)
+    f.assets.registry.revision+=1
+    f.physics.epoch+=1
+    destruct_test_step(f)
+    testing.expect(t,entry_find(&f.cache,e).prepared==old && len(f.cache.cuts)==1)
+    testing.expect(t,!host.content_reloaded_after(&f.app,gen))
+    testing.expect(t,fracture_test_save(folder,false,4,false))
+    testing.expect(t,host.assets_refresh(&f.assets,{"source.fracture"}))
+    destruct_test_step(f);destruct_test_step(f)
+    testing.expect(t,entry_find(&f.cache,e).prepared!=old && host.content_reloaded_after(&f.app,gen))
 }

@@ -173,7 +173,7 @@ spectrum_keeps :: proc "contextless" (cascade:int,k:f32) -> bool {
 // w(k): w^2 = g k tanh(k D) (1 + k^2 L^2), [T] 31 in deep water without tension, [T] 32 with a bottom, [T] 33
 // with tension.
 spectrum_frequency :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f32 {
-    shallow:=s.depth>0?cmath.tanh(k*s.depth):1
+    shallow:=s.depth>0?math.tanh_det(k*s.depth):1
     return cmath.sqrt(SPECTRUM_GRAVITY*k*shallow*(1+k*k*s.tension*s.tension))
 }
 
@@ -182,7 +182,7 @@ spectrum_frequency :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f32 {
 spectrum_group :: proc "contextless" (s:^Fluid_Spectrum,k:f32) -> f64 {
     kk,d,l:=f64(k),f64(s.depth),f64(s.tension)
     t,sech2:=1.0,0.0
-    if d>0 {t=cmath.tanh(kk*d);sech2=1-t*t}
+    if d>0 {t=math.tanh_det_f64(kk*d);sech2=1-t*t}
     omega:=cmath.sqrt(f64(SPECTRUM_GRAVITY)*kk*t*(1+kk*kk*l*l))
     if !(omega>0) {return 0}
     return f64(SPECTRUM_GRAVITY)/(2*omega)*(t*(1+3*kk*kk*l*l)+kk*d*sech2*(1+kk*kk*l*l))
@@ -198,22 +198,22 @@ Spectrum_Fan :: struct {power,scale:f64} // s and Q(s)
 // U = c_m. A swell of 0 to 1 adds 16 tanh(1 / ratio) swell^2 to it, which elongates the long waves the most
 // (Horvath 2015 eq. 42-45).
 spectrum_fan :: proc "contextless" (ratio,peak,speed:f64,swell:f32) -> (fan:Spectrum_Fan) {
-    if ratio<=1.05 {fan.power=6.97*cmath.pow(ratio,4.06)} else {
+    if ratio<=1.05 {fan.power=6.97*math.pow_det_f64(ratio,4.06)} else {
         driven:=max(speed*peak/f64(SPECTRUM_GRAVITY),1)
-        fan.power=9.77*cmath.pow(ratio,-2.33-1.45*(driven-1.17))
+        fan.power=9.77*math.pow_det_f64(ratio,-2.33-1.45*(driven-1.17))
     }
-    fan.power+=16*cmath.tanh(1/max(ratio,1e-6))*f64(swell)*f64(swell)
+    fan.power+=16*math.tanh_det_f64(1/max(ratio,1e-6))*f64(swell)*f64(swell)
     // 2^(2s - 1) Gamma(s + 1)^2 / (pi Gamma(2s + 1)) (Horvath 2015 eq. 34), written Gamma(s + 1) / (2 sqrt(pi)
     // Gamma(s + 1/2)) (the duplication formula).
     top,_:=cmath.lgamma(fan.power+1)
     bottom,_:=cmath.lgamma(fan.power+0.5)
-    fan.scale=cmath.exp(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
+    fan.scale=math.exp_det_f64(top-bottom)/(2*cmath.sqrt(f64(cmath.PI)))
     return
 }
 
 // The share of the energy that goes at theta from the wind.
 spectrum_fan_at :: proc "contextless" (fan:Spectrum_Fan,theta:f64) -> f64 {
-    return fan.scale*cmath.pow(abs(cmath.cos(0.5*theta)),2*fan.power)
+    return fan.scale*math.pow_det_f64(abs(math.cos_det_f64(0.5*theta)),2*fan.power)
 }
 
 // The mean square amplitude of a mode: P = F(k) dk^2 / 2, F(k) = E(w)
@@ -243,25 +243,25 @@ spectrum_ring :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,number:f32,wi
     omega:=f64(spectrum_frequency(s,number))
     if !(omega>0) {return}
     fetch:=min(f64(fetch_m)/(u*u)*g,spectrum_developed()) // x~ of [H] 2.4
-    alpha:=0.076*cmath.pow(fetch,-0.22)                   // [H] 2.4.4
-    peak:=2*cmath.PI*3.5*(g/u)*cmath.pow(fetch,-0.33)     // [H] 2.4.3, of f~ = f U / g
-    width:=omega<=peak?0.07:0.09                          // [H] 2.4.5
-    shape:=cmath.exp(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
-    e:=alpha*g*g*cmath.pow(omega,-5)*cmath.exp(-1.25*cmath.pow(peak/omega,4))*cmath.pow(f64(s.peak_enhancement),shape)
+    alpha:=0.076*math.pow_det_f64(fetch,-0.22)               // [H] 2.4.4
+    peak:=2*cmath.PI*3.5*(g/u)*math.pow_det_f64(fetch,-0.33) // [H] 2.4.3, of f~ = f U / g
+    width:=omega<=peak?0.07:0.09                             // [H] 2.4.5
+    shape:=math.exp_det_f64(-(omega-peak)*(omega-peak)/(2*width*width*peak*peak))
+    e:=alpha*g*g*math.pow_det_f64(omega,-5)*math.exp_det_f64(-1.25*math.pow_det_f64(peak/omega,4))*math.pow_det_f64(f64(s.peak_enhancement),shape)
     if s.depth>0 {
         // phi_K of [B] 7: k^-3 dk/dw in the depth over the same in deep water, 2 g^2 w^-5, at the frequency of
         // gravity waves of this k (KKZ's argument is of gravity waves: no tension).
         d:=f64(s.depth)
-        t:=cmath.tanh(kk*d)
+        t:=math.tanh_det_f64(kk*d)
         gravity:=cmath.sqrt(g*kk*t)
         group:=g/(2*gravity)*(t+kk*d*(1-t*t))
         if !(group>0) {return}
-        e*=(1/(kk*kk*kk*group))/(2*g*g*cmath.pow(gravity,-5))
+        e*=(1/(kk*kk*kk*group))/(2*g*g*math.pow_det_f64(gravity,-5))
     }
     r.fan=spectrum_fan(omega/peak,peak,u,swell)
     sides:=SPECTRUM_SIDES
     step:=2*cmath.PI/f64(sides[cascade])
-    r.radial=0.5*e*spectrum_group(s,number)/kk*cmath.exp(-kk*kk*f64(s.cutoff)*f64(s.cutoff))*step*step
+    r.radial=0.5*e*spectrum_group(s,number)/kk*math.exp_det_f64(-kk*kk*f64(s.cutoff)*f64(s.cutoff))*step*step
     return
 }
 
@@ -269,8 +269,8 @@ spectrum_ring :: proc "contextless" (s:^Fluid_Spectrum,cascade:int,number:f32,wi
 // Pierson-Moskowitz, (4 beta / 5)^(1/4) g / U_19.5: about 1.9e4. [H] stops its laws there: the step from a sea
 // of a fetch to one fully developed was not within its fetches, and the fully developed sea is their limit.
 spectrum_developed :: proc "contextless" () -> f64 {
-    developed:=cmath.pow(0.8*SPECTRUM_PM_BETA,0.25)/SPECTRUM_PM_HEIGHT
-    return cmath.pow(2*cmath.PI*3.5/developed,1/0.33)
+    developed:=math.pow_det_f64(0.8*SPECTRUM_PM_BETA,0.25)/SPECTRUM_PM_HEIGHT
+    return math.pow_det_f64(2*cmath.PI*3.5/developed,1/0.33)
 }
 
 // What the modes of one |k| (one n^2 + m^2 of a cascade) of a sea share: all of P but D(theta), and
@@ -355,8 +355,9 @@ spectrum_mode :: proc "contextless" (s:^Fluid_Spectrum,cascade,n,m:int,sums:^Spe
         u:=(f64(base.rng_u32(&rng))+1)/4294967297.0
         v:=f64(base.rng_u32(&rng))/4294967296.0
         // xi_r and xi_i of [T] 42: independent standard gaussians (Box-Muller).
-        r:=cmath.sqrt(-2*cmath.ln(u))
-        xr,xi:=r*cmath.cos(2*cmath.PI*v),r*cmath.sin(2*cmath.PI*v)
+        r:=cmath.sqrt(-2*math.ln_det_f64(u))
+        s,c:=math.sincos_det_f64(2*cmath.PI*v)
+        xr,xi:=r*c,r*s
         scale:=cmath.sqrt(f64(p)/2)
         return {f32(xr*scale),f32(xi*scale)}
     }
@@ -466,10 +467,12 @@ spectrum_grid_modes_of :: proc(g:^Spectrum_Grid,s:^Fluid_Spectrum,sums:^Spectrum
     }
 }
 
-// h~(k, t) of [T] 43 of a mode at turn (the time in repeats, 0 to 1).
+// h~(k, t) of [T] 43 of a mode at turn (the time in repeats, 0 to 1). The sines, powers and exponentials of the
+// sea are the engine's (std/math/deterministic.odin): those of the C library differ in their last bit between
+// systems, and a peer of a rollback on another one would come to another sea.
 spectrum_evolve :: #force_inline proc "contextless" (mode:Spectrum_Mode,turn:f64) -> [2]f32 {
-    phase:=spectrum_phase(mode.q,turn)
-    c,s:=f32(cmath.cos(phase)),f32(cmath.sin(phase))
+    x:=f64(mode.q)*turn
+    s,c:=math.sincos_turns_det(x-f64(i64(x))) // the phase of spectrum_phase in turns; x >= 0
     return {mode.h0.x*c-mode.h0.y*s+mode.h0_minus.x*c+mode.h0_minus.y*s,mode.h0.x*s+mode.h0.y*c+mode.h0_minus.y*c-mode.h0_minus.x*s}
 }
 
@@ -921,8 +924,9 @@ spectrum_surface_at :: proc "contextless" (modes:[]Spectrum_Mode,now:[]Spectrum_
             for n in -R..=R {
                 kn:=f64(f32(n)*step)
                 ax,az:=kn*x,kn*z
-                ex[c][n+R]={cmath.cos(ax),cmath.sin(ax)}
-                ez[c][n+R]={cmath.cos(az),cmath.sin(az)}
+                sx,cx:=math.sincos_det_f64(ax)
+                sz,cz:=math.sincos_det_f64(az)
+                ex[c][n+R],ez[c][n+R]={cx,sx},{cz,sz}
             }
         }
         for mode,i in sum.modes {
@@ -934,8 +938,7 @@ spectrum_surface_at :: proc "contextless" (modes:[]Spectrum_Mode,now:[]Spectrum_
                 a,b:=ex[at.cascade][int(at.n)+R],ez[at.cascade][int(at.m)+R]
                 c,s=a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x
             } else {
-                a:=kx*x+kz*z
-                c,s=cmath.cos(a),cmath.sin(a)
+                s,c=math.sincos_det_f64(kx*x+kz*z)
             }
             re,im:=f64(at.h.x)*c-f64(at.h.y)*s,f64(at.h.x)*s+f64(at.h.y)*c
             // Real parts of h~, +i k^ h~ (D, spectrum_packed), i k h~ and the derivatives of D ([T] 36, 44, 37).

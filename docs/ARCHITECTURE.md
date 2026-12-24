@@ -310,14 +310,53 @@ in place or rebuilt from the restored rows. Duplicate IDs keep their historical 
 A client ring shares unchanged tables and storage values. For a stable flat table of at least
 one stamp page, a slot can hold just the rows written since the shared image, including the
 added bit. Structural changes, different owners or flags, and patches over a quarter of the
-rows use an independent table. A single-slot scenario check updates its own image in place.
+rows use an independent table. A one-slot history updates its own image in place.
 Transient and host lifetimes stay live. Storage copy hooks still own specialized state.
 
 `host.app_prediction_restore` stages allocating work before publishing any change. The fixed
-loop then runs with recorded inputs and content availability. A setup step that creates rows
-must rewind its decision with those rows or watch both inputs and outputs for changes. Keep
+loop then runs with recorded inputs and content availability. Before repeating each tick,
+the client reads device input and streaming sources for placement from that tick's slot.
+It restores the current frame's samples afterward. A setup step that creates rows must
+rewind its decision with those rows or watch both inputs and outputs for changes. Keep
 external effects behind `Time.resimulating`. The scenario checker compares logical fields
 by column, including row order and enabled state, and reports the first differing type.
+It checks each tick and repeats a block of three from its first snapshot. Between those
+ticks it supplies the columns changed by frame and input steps. It parks the live world
+during the comparison and continues that world with its change marks and frame readers intact.
+
+### Loading during prediction
+
+A fixed step can request asset work. Only `host.app_content_adopt` publishes completed work.
+Keep an address-stable `host.Content_Job` beside the immutable result, queue it with
+`host.content_submit` and test `host.content_available` before reading it. A replay sees the
+recorded generation. Use `host.content_file` for a single file or give `content_submit`
+its file inputs. The host publishes file stamps on adoption and copies worker inputs on a
+thread-safe heap. Each cache that discards an old version marks its own replacement even
+if another recipe already adopted the file. Cancel pending work before freeing its owner.
+Pure computation over simulation inputs can finish within a tick, including parallel work
+joined in the same call.
+
+Terrain adopts the compressed source blocks together. Decoding and evicting pages changes
+cache residency. Edits change the source. The simulation selects collision coverage from its
+sources and moving bodies and keeps known empty regions and collider geometry with prediction.
+Only rendering builds the game's visual cut on a separate copy-on-write view. The editor
+uses chunk children for picking. Draw versions follow the edits affecting each piece.
+A rollback alone changes no draw version. The placement budget renews every tick. Snapshots
+retain that tick's selection and share results keyed by the actual sampled ground and masks.
+
+An end predicts against its own adopted ground. Missing coverage provides no collider, so
+a body may fall until local ground arrives or a server correction places it. The server stays
+authoritative. Agreeing on a level's readiness before entering it is a separate protocol.
+
+Section joins, drops, activation and far proxy changes can replace entities between ticks.
+A change in whether a section is waiting or a newly resolved reference also affects the next
+tick. These frame changes set `Frame_Time.fence` to that tick. A body crossing a section
+boundary sets no fence. The fixed loop decides the hold from its corrected position before
+physics, including when it creates the body. Restoring a save or resetting the
+client clock clears this tick boundary. A destructive content reload independently
+invalidates snapshots that used the replaced generation. For these cases the client applies
+the authoritative state in the present, as it does for a tick outside history. Initial loads
+of terrain, procedural placement and hulls keep the correction window open.
 
 ## Owners per entity
 
@@ -396,44 +435,52 @@ Numbered layers; a package only imports lower layers.
   and pose that another owner requests (`Motion`, `Pose_Target`), the requested places (`Places`,
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
-  changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, Wave 5 prologue `kai/20`, banner `KAI0020` plus LF, and chunk transfers).
-  It imports `std/*`, `store`, `net` (non-blocking connect and datagram size) and `core:`, never
-  `core`, `asset`, `project`, `host`, `engine/*`, `cook/*` or `editor`. Kai gets a driver and a
-  filter from `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). Only `cook/*`, `editor`
-  and the tools import Kai. Game code never reaches it.
+  commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
+  what a machine was told of its teams, and the wire to a team's server (the post-quantum Noise
+  connection over TCP, prologue `kai/23`, banner `KAI0023` plus LF, and chunk transfers). Its
+  formats and what later versions owe to them are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready
+  for a repository of its own: `store`, `std/diff`, `kai`, `kai/*` and `tools/kai` import only each
+  other, `std/base`, `std/blake3`, `std/jobs`, `std/subprocess`, `std/compressor/data`,
+  `third_party/sqlite` and `core:`, never anything else of Mirai (`kai_imports_stay_engine_agnostic`
+  enforces it). Mirai enters by three tables of procedures: `client.Host`, `hub.Extension` and
+  `cli.Setup`. Only `online`, `cook/*`, `editor` and the tools import Kai. Game code never reaches
+  it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
-  while nobody else wrote them (orgs, members, roles, invites and tokens as hashes, bookmarks moved
-  by compare and swap, device heads, advisory file locks, release channels and match leases),
-  over a `Backing` with a device-to-principal lookup. It
+  while nobody else wrote them (teams, members, roles, invites and tokens as hashes, branches moved
+  by compare and swap, device heads, file locks and the builds of commits), over a `Backing` with a
+  device-to-principal lookup. It
   has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
-- **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
+- **6** `kai/remote`: the client of a team's server: a session of requests and answers, push,
   pull and fetch of history and files (with members that hold them as more sources, introduced
-  by the server), bookmark moves, locks, watch and notes, and the orgs and links a machine
-  keeps. Its live transport carries sealed editor datagrams directly over UDP. A Pro org can
-  also use a capped relay through its Kai watch. Gameplay stays on direct UDP.
-  It imports `kai`, `kai/authority`, `net`, `store` and `core:`.
-- **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
-  over a folder of documents, each org's repositories and cache in stores of its own, and the
-  sweep. Embedded SQLite (`third_party/sqlite`) stores accounts, device bindings, friends
-  and blocks in `accounts.db`. The hub resolves the signing device to a principal for
-  authority checks. Its [Play listener](../kai/hub/play_noise.odin) uses the native Noise
-  transport in `net`. The read-only Play HTTP API returns the same join code as the host. Both
-  transports use the same match service, with durable mutations and an in-memory queue
-  of guest routes. Neither `kai/remote` nor the game runtime imports the hub.
-  The [object store](../kai/hub/object_store.odin) keeps releases locally or on Cloudflare R2
-  via S3 SigV4. For R2 the hub returns HTTP 307 to a presigned GET after checking access.
-  [Sealed MPAK files](../kai/hub/packs.odin) support trailer-only index recovery on a blank
-  node. Authority documents and SQLite need their own consistent checkpoint.
-  The [billing contract](../.agents/skills/mirai-kai/references/server.md#org-plans-and-billing)
-  assigns Free or Pro by org ID. The hub verifies Polar Standard Webhooks,
-  deduplicates events and enforces grace, downgrade and relay limits. The billing page
-  exchanges a short-lived device signature for one checkout or cancellation. The hub
-  checks org administration again and resolves cancellations from signed subscription records.
-- **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
+  by the server), branch moves, locks, watch and notes, and the teams and links a machine
+  keeps. It imports `kai`, `kai/authority`, `store`, `std/*` and `core:`.
+- **7** `kai/client`: what a machine does with a workspace, whatever is in it: open, commit, branch,
+  merge, resolve, publish, pull, lock, back up, sandboxes, reports and the keeping of the
+  machine's store. A `Host` adds what the program knows of its projects (their title and manifest,
+  drivers, fields in conflict, what keeps one from being published); with none it is any folder.
+- **7** `kai/hub`: the Kai server, the one authority of its teams: `kai/authority` over a folder of
+  documents, each team's repositories and cache in stores of its own, the relay and the sweep.
+  [Sealed MPAK files](../kai/hub/packs.odin) on Cloudflare R2, via S3 SigV4, serve large downloads
+  and support trailer-only index recovery on a blank node. It has no service of the game platform:
+  a `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
+- **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
+  `mirai kai`.
+- **7** `online`: Mirai's game platform as a client of a Kai server: accounts, friends, releases and
+  match leases, and the live transport, which carries sealed editor datagrams directly over UDP or,
+  on a server with the relay enabled, through the Kai watch. Gameplay stays on direct UDP. It
+  imports `kai/*`, `net`, `store` and `core:`.
+- **8** `online/service`: its services, as an extension of `kai/hub`. Embedded SQLite
+  (`third_party/sqlite`) stores accounts, device bindings, friends and blocks in `accounts.db`,
+  and resolves the signing device to a principal for authority checks. Its
+  [Play listener](../online/service/play_noise.odin) uses the native Noise transport in `net`. The
+  read-only Play HTTP API returns the same join code as the host. Both transports use the same
+  match service, with durable mutations and an in-memory queue of guest routes. The
+  [object store](../online/service/object_store.odin) keeps releases locally or on R2, whose
+  downloads get HTTP 307 to a presigned GET after an access check. Authority documents and SQLite
+  need their own consistent checkpoint.
+- **7** `kai/cache` (package `kai_cache`): the client of a team's build cache, keys to outputs,
   as a member or a token's bearer. After a local miss it tries authorized producers over LAN,
-  then opt-in WAN, then hosted DDC for Pro. It checks peer object integrity and rejects
+  then opt-in WAN, then the hosted DDC. It checks peer object integrity and rejects
   executables. `cook/kai` validates the requested asset identity and format before reuse.
   It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the
@@ -453,11 +500,11 @@ Numbered layers; a package only imports lower layers.
   `cook/import` (core, no formats), one package per format (`cook/import/obj`, `gltf`, `usd`, `fbx`,
   which reads with the C library of `third_party/ufbx`) and `cook/import/sources` (the table of
   formats and `project_import`, which writes native files into a project's assets, on top of
-  `cook/prefab`). `cook/kai` is what Kai knows of Mirai on top of `kai`, `kai/authority`,
-  `kai/remote`, `kai/cache`, `asset`, `project`, `cook/cache` and `cook/install`: the asset merge
-  driver, the project filter, the operations that need a workspace (commit, backup, publish,
-  pull, update, locks) and the source of derived data over the org's cache; the editor and
-  `mirai kai` call it alike.
+  `cook/prefab`). `cook/kai` is what Kai knows of Mirai, on top of `kai/client`,
+  `kai/cache`, `asset`, `project`, `cook/cache` and `cook/install`: the `Host` of its projects (the
+  asset merge driver, fields in conflict, plugin checkouts, the manifest) and the source of
+  derived data over the team's cache. It forwards the client with that host, so the editor calls
+  one package.
   `cook/author` shares scene and UI documents between the editor and CLI on top of `asset`, `ui`,
   `core`, `host` and `engine/*`. The `core` codec for `world_schema.bin` carries component layouts,
   constant defaults and a source fingerprint. Offline scene and prefab commands check source
@@ -487,8 +534,10 @@ Numbered layers; a package only imports lower layers.
   [first-party plugins](../.agents/skills/mirai-plugins/references/plugins.md#first-party-plugins)
   says what each one does.
 - **no layer** `tools/mirai`: the `mirai` CLI; `mirai --help` lists its commands.
-- **no layer** `tools/kai`: the headless `mirai-kai` server links SQLite statically on Linux
-  ARM64 and x86-64. The ARM64 cross-build uses musl. Build natively on x86-64 for OVH
+- **no layer** `tools/kai`: the standalone `kai`, client and server over any folder
+  ([standalone kai](../.agents/skills/mirai-kai/references/model.md#the-standalone-kai)).
+- **no layer** `tools/hub`: `mirai-hub`, the headless server with the services of `online/service`.
+  It links SQLite statically; the ARM64 cross-build uses musl. Build natively on x86-64 for OVH
   ([deployment](../.agents/skills/mirai-kai/references/server.md#deployment)).
 - **no layer** `demo`, `templates`: the demo project, whose `tools/content` generates its assets,
   and the `mirai new` templates.

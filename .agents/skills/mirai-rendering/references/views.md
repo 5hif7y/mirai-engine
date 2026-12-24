@@ -212,6 +212,9 @@ acceleration structures and node records (checked by `pass_resource`).
   optionally depth can offer `post_after`. Return a fragment that runs both pixel functions
   in order with the first node's inputs, or an empty name to decline for this world or effect.
   Only accept if the final node's record can be skipped entirely for that view.
+- An opaque effect cut by a formula, without shadows, is a `Lit` node with `pass_opaque_pipeline`
+  whose fragment calls `discard`, as `foliage_impostor.frag.slang` does. It writes depth; `Blend`
+  never does.
 - `pass_params` and `pass_upload` return `false` on frame-memory exhaustion (skip draw).
 - Single writers: `instance_wet_set` -> `water`; `colors_load`/`instance_colors_set` -> `paint`.
 - Renderer rebinds scene tables after each stage; plugins own no GPU objects (`pass_timestamp`
@@ -225,7 +228,7 @@ acceleration structures and node records (checked by `pass_resource`).
 | Dynamic texture | `texture_add_dynamic` / `pass_texture_copy` ([dynamic](scene.md#dynamic-textures)) | Plugin-owned; transaction to create/resize; `texture_remove` in `release`. |
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |
 | Counters / Readbacks | `pass_counters` (16, 4x `u32`, 2-frame lag) / `pass_readback` | Async end-of-frame copy; presentation-only (never `fixed`); `readback_release`. |
-| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (64) | Request each frame (0 if uncompiled); tracing needs `//! variant hw`. |
+| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (64) | Request each frame (0 if uncompiled); tracing needs `//! variant hw`. `cull` leaves out the back faces of a closed effect in a graphics stage (default: draws both). |
 
 ## Extension hooks and constants
 

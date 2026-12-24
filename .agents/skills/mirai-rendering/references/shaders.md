@@ -139,7 +139,7 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 
 ## Cache and fingerprints
 
-- **Stage cache (`cache.odin`):** compiled stages live in the machine store's `cache-stages`
+- **Stage cache (`cache.odin`):** compiled stages live in the machine store's `cache-shaders`
   namespace (`STAGES_CACHE`, `cook/cache.entry_put`; `Options.store_root`, default the machine
   store): one object per digest with its entry and the code of each backend, MDC3-compressed and
   shared by every checkout and project of the machine. Code is hash-verified on read; hits set

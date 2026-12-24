@@ -187,7 +187,7 @@ animation_content :: proc(cache:^Source_Assets,app:^host.App,state:^Playing,desc
         if append(&cache.plans,Source_Plan{key=key})!=1 {return nil,.Out_Of_Memory}
     }
     plan:=&cache.plans[at]
-    content_generation:=app.content.generations if app.content!=nil else 0
+    content_generation:=host.content_generation(app)
     if plan.valid && plan.checked==assets_stamp(app.assets) && plan.content_generation==content_generation {
         state.source_plan=u32(at+1)
         return source_plan_content(cache,app,plan,resimulating)

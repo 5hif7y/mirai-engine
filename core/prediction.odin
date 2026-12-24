@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:mem"
 
 // A history belongs to one live world. The frames hold fixed state and cannot
-// run steps. A single frame (the rollback check) already reuses its own rows.
+// run steps. A single frame already reuses its own rows.
 // A ring also shares the rows common to many ticks of a stable layout.
 Prediction_History :: struct {
     info:^World_Info,
@@ -253,6 +253,16 @@ prediction_patch :: proc(p:^Prediction_Patch,b:^Prediction_Base,live:^Raw_Table,
     return true
 }
 
+// A frame can supply a different plain input on each tick of a correction.
+// Restore just that storage before the fixed loop overwrites its slot.
+prediction_restore_input :: proc(h:^Prediction_History,index:int,w:World_Ref,$T:typeid) {
+    if h==nil || uint(index)>=uint(len(h.frames)) || !h.frames[index].valid ||
+       w.info!=h.info || w.data!=h.source || w.place!=.World {return}
+    at:=world_storage_index(world_read(w),T)
+    if at<0 || !w.info.storages[at].flat || w.info.storages[at].procs!={} {return}
+    if src:=cast(^T)h.frames[index].storages[at];src!=nil {(cast(^T)world_storage_at(w,at))^=src^}
+}
+
 // A structural restore materializes into the staging table before publication.
 @(private)
 prediction_apply :: proc(t:^Raw_Table,size:int,p:^Prediction_Patch) {
@@ -261,4 +271,21 @@ prediction_apply :: proc(t:^Raw_Table,size:int,p:^Prediction_Patch) {
         t.version=max(t.version,change.stamp)
         if size>0 {mem.copy_non_overlapping(raw_at(t,size,change.row),&p.values[i*size],size)}
     }
+}
+
+// A structural change made between ticks that cannot be repeated from a
+// prediction snapshot. The next tick starts on the new side of the change.
+Prediction_Fence :: struct {
+    oldest:u64,
+    reason:enum {None,Section},
+}
+
+prediction_fence :: proc(world:World_Ref) -> Prediction_Fence {
+    if frame:=world_storage_of(world,Frame_Time);frame!=nil {return frame.fence}
+    return {}
+}
+
+prediction_fence_section :: proc(world:World_Ref) {
+    frame,clock:=world_storage_of(world,Frame_Time),world_storage_of(world,Time)
+    if frame!=nil && clock!=nil {frame.fence={clock.tick,.Section}}
 }

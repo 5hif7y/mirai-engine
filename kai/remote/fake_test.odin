@@ -9,7 +9,6 @@ import "mirai:kai"
 
 // A server of these tests that answers as its script says: it accepts each
 // connection, runs the handshake and gives the connection to script.
-@(private)
 Fake :: struct {
     identity:kai.Identity,
     listener:net.TCP_Socket,
@@ -21,7 +20,6 @@ Fake :: struct {
     thread:^thread.Thread,
 }
 
-@(private)
 fake_start :: proc(f:^Fake,script:proc(f:^Fake,c:^kai.Conn),data:rawptr=nil,
                    connections:=1) -> bool {
     f^={identity=kai.identity_make(),script=script,data=data,connections=connections}
@@ -49,7 +47,6 @@ fake_start :: proc(f:^Fake,script:proc(f:^Fake,c:^kai.Conn),data:rawptr=nil,
 }
 
 // Ends the script and waits for it; the connection ends with it.
-@(private)
 fake_stop :: proc(f:^Fake) {
     sync.atomic_store(&f.stop,true)
     // An accept that nobody dialled wakes for one more connection.
@@ -59,14 +56,12 @@ fake_stop :: proc(f:^Fake) {
     net.close(f.listener)
 }
 
-@(private)
 fake_name :: proc(f:^Fake) -> string {
     return kai.server_text(fmt.tprintf("127.0.0.1:%d",f.port),f.identity.key)
 }
 
 // The next request, its id and its body after the id; ok false once the
 // script is stopped or the connection ended.
-@(private)
 fake_receive :: proc(f:^Fake,c:^kai.Conn,buffer:[]u8,wait:=time.Duration(0)) -> (kind:kai.Msg,id:u32,body:[]u8,ok:bool) {
     started:=time.tick_now()
     for !sync.atomic_load(&f.stop) {
@@ -82,7 +77,6 @@ fake_receive :: proc(f:^Fake,c:^kai.Conn,buffer:[]u8,wait:=time.Duration(0)) -> 
 }
 
 // Sends a message of kind for the request id: its parts after the id.
-@(private)
 fake_send :: proc(c:^kai.Conn,kind:kai.Msg,id:u32,parts:..[]u8) -> bool {
     head:=transmute([4]u8)u32le(id)
     body:=make([dynamic]u8,context.temp_allocator)

@@ -55,14 +55,35 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
         {{"asset","dump","-x"},2},
         {{"mcp","--nope"},2},
         {{"texts","export","-x"},2},
-        {{"kai","org","--help"},0},
+        {{"kai","team","--help"},0},
         {{"kai","frob"},2},
         {{"kai","status","--role","x"},2},
         {{"kai","status","x"},2},
         {{"kai","log","-n","0"},2},
-        {{"kai","commit","--amend"},2},
+        {{"kai","log","--published","--ops"},2},
+        {{"kai","log","a.txt","b.txt"},2},
+        {{"kai","log","a.txt","--ops"},2},
+        {{"kai","log","--json=1"},2},
+        {{"kai","switch","main","--json"},2},
+        {{"kai","branch","--protect"},2},
+        {{"kai","branch","a","--protect","--unprotect"},2},
+        {{"kai","branch","a","--protect","--remove"},2},
+        {{"kai","branch","a@team","--protect","--force"},2},
+        {{"kai","heads","x"},2},
+        {{"kai","heads","--retire"},2},
+        {{"kai","artifacts","make"},2},
+        {{"kai","artifacts","record","@-","a.zip"},2},
+        {{"kai","artifacts","drop","@-"},2},
+        {{"kai","artifacts","list","--keep","1"},2},
+        {{"kai","artifacts","record","@-","a.zip","--platform","linux","--keep-days","65536"},2},
+        {{"kai","server-stats"},2},
+        {{"kai","clean","--cache-max","-1"},2},
+        {{"kai","clean","--cache-max","10G"},2},
+        {{"kai","clone","studio","game","--token"},2},
+        {{"kai","team","token","studio","--read-only"},2},
+        {{"kai","team","token","studio","new","--read-only","--scope","read"},2},
+        {{"kai","commit","--amend","@"},2},
         {{"kai","commit","--split","@"},2},
-        {{"kai","commit","--amend","-m","x","--offline"},2},
         {{"kai","switch"},2},
         {{"kai","restore"},2},
         {{"kai","undo","0"},2},
@@ -74,70 +95,84 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
         {{"kai","resolve","a","--mark","--ours"},2},
         {{"kai","resolve","--all"},2},
         {{"kai","resolve","a","--all","--ours"},2},
-        {{"kai","bookmark","a","b","c"},2},
-        {{"kai","bookmark","a","--delete","b"},2},
-        {{"kai","sandbox"},2},
-        {{"kai","sandbox","begin"},2},
-        {{"kai","workspace","add"},2},
-        {{"kai","workspace","drop","x"},2},
-        {{"kai","workspace","prune","x"},2},
+        {{"kai","branch","a","b"},2},
+        {{"kai","branch","a","--delete","b"},2},
+        {{"kai","branch","--in","x"},2},
+        {{"kai","branch","a","--remove","--force"},2},
+        {{"kai","branch","a","--in","x","--close"},2},
+        {{"kai","only"},2},
+        {{"kai","only","a","--all"},2},
+        {{"kai","clean","x"},2},
         {{"kai","publish","--access","public"},2},
         {{"kai","publish","a","b"},2},
         {{"kai","pull","a","b","c","d"},2},
         {{"kai","lock","--force"},2},
         {{"kai","lock","a","--steal"},2},
-        {{"kai","org","repo","studio","hold","game"},2},
-        {{"kai","org","repo","studio","hold","game","art","--role","admin"},2},
-        {{"kai","org","repo","studio","hold","game","art","bo","--remove"},2},
-        {{"kai","org","repo","studio","hold","game","art","--least","boss"},2},
+        {{"kai","team","repo","studio","protect","game"},2},
+        {{"kai","team","repo","studio","protect","game","art","--role","admin"},2},
+        {{"kai","team","repo","studio","protect","game","art","bo","--remove"},2},
+        {{"kai","team","repo","studio","protect","game","art","--least","boss"},2},
+        {{"kai","org","new","x"},2},
+        {{"kai","bookmark"},2},
         {{"kai","join"},2},
-        {{"kai","org"},2},
-        {{"kai","org","me","ana"},2},
-        {{"kai","org","new","x","--port","1"},2},
-        {{"kai","org","member","studio","bob"},2},
-        {{"kai","org","member","studio","bob","--role","boss"},2},
-        {{"kai","org","member","studio","bob","--role","admin","--remove"},2},
-        {{"kai","org","repo","studio","add","everyone"},2},
-        {{"kai","org","repo","studio","drop","game"},2},
-        {{"kai","org","repo","studio","add","listed","--role","writer"},2},
-        {{"kai","org","repo","studio","access","game"},2},
-        {{"kai","org","repo","studio","access","game","listed","--role","writer"},2},
-        {{"kai","org","repo","studio","access","game","org","--least","boss"},2},
-        {{"kai","org","repo","studio","access","game","bob"},2},
-        {{"kai","org","repo","studio","access","game","bob","--role","none","--remove"},2},
-        {{"kai","org","repo","studio","access","game","bob","--least","writer"},2},
-        {{"kai","publish","--org","studio","--access","everyone"},2},
-        {{"kai","org","invite","studio","--role","boss"},2},
-        {{"kai","org","invite","studio","--mine"},2},
-        {{"kai","org","invite","studio","--drop","ab","--role","writer"},2},
-        {{"kai","org","token","studio","make"},2},
-        {{"kai","org","token","studio","drop"},2},
-        {{"kai","org","token","studio","new","--scope","write"},2},
-        {{"kai","org","token","studio","new","--days","0"},2},
-        {{"kai","org","token","studio","--scope","read"},2},
-        {{"kai","org","token","studio","drop","abcd","--days","3"},2},
-        {{"kai","org","new","x","--role","admin"},2},
-        {{"kai","org","list","--server","host:1#k"},2},
-        {{"kai","org","show","studio","--drop","abcd"},2},
-        {{"kai","org","member","studio","bob","--role","admin","--name","x"},2},
-        {{"kai","org","--role","admin","member","studio","bob"},2},
+        {{"kai","team"},2},
+        {{"kai","team","me","ana"},2},
+        {{"kai","team","new","x","--port","1"},2},
+        {{"kai","team","member","studio","bob"},2},
+        {{"kai","team","member","studio","bob","--role","boss"},2},
+        {{"kai","team","member","studio","bob","--role","admin","--remove"},2},
+        {{"kai","team","repo","studio","add","everyone"},2},
+        {{"kai","team","repo","studio","drop","game"},2},
+        {{"kai","team","repo","studio","add","listed","--role","writer"},2},
+        {{"kai","team","repo","studio","access","game"},2},
+        {{"kai","team","repo","studio","access","game","listed","--role","writer"},2},
+        {{"kai","team","repo","studio","access","game","team","--least","boss"},2},
+        {{"kai","team","repo","studio","access","game","bob"},2},
+        {{"kai","team","repo","studio","access","game","bob","--role","none","--remove"},2},
+        {{"kai","team","repo","studio","access","game","bob","--least","writer"},2},
+        {{"kai","publish","--team","studio","--access","everyone"},2},
+        {{"kai","team","invite","studio","--role","boss"},2},
+        {{"kai","team","invite","studio","--mine"},2},
+        {{"kai","team","invite","studio","--drop","ab","--role","writer"},2},
+        {{"kai","team","token","studio","make"},2},
+        {{"kai","team","token","studio","drop"},2},
+        {{"kai","team","token","studio","new","--scope","write"},2},
+        {{"kai","team","token","studio","new","--days","0"},2},
+        {{"kai","team","token","studio","--scope","read"},2},
+        {{"kai","team","token","studio","drop","abcd","--days","3"},2},
+        {{"kai","team","new","x","--role","admin"},2},
+        {{"kai","team","list","--server","host:1#k"},2},
+        {{"kai","team","show","studio","--drop","abcd"},2},
+        {{"kai","team","member","studio","bob","--role","admin","--name","x"},2},
+        {{"kai","team","--role","admin","member","studio","bob"},2},
         {{"kai","diff","--stat=1"},2},
         {{"kai","resolve","a","--ours=yes"},2},
         {{"kai","lock","--release=a.txt"},2},
     }
+    // A case that is taken by mistake finds a store of its own, never this machine's.
+    folder:=base.test_folder(t,"arguments")
+    if folder=="" {return}
     // The tool lets a command's allocations go with its process.
     context.allocator=context.temp_allocator
     defer free_all(context.temp_allocator)
     for c in cases {
-        testing.expectf(t,command_run("",c.args)==c.code,"mirai %v: exit code other than %d",c.args,c.code)
+        args:=c.args
+        if args[0]=="kai" {
+            given:=make([dynamic]string)
+            append(&given,..args)
+            append(&given,"--store",strings.concatenate({folder,"/store"}))
+            args=given[:]
+        }
+        testing.expectf(t,command_run("",args)==c.code,"mirai %v: exit code other than %d",c.args,c.code)
     }
+    testing.expect(t,!os.exists(strings.concatenate({folder,"/store"})),"no refused or help command opens a store")
     for name in ([]string{"--help","-h","--nope","-x","x","y"}) {
         testing.expectf(t,!os.exists(name),"a refused or help command left %s behind",name)
         os.remove_all(name)
     }
 }
 
-// mirai kai on a workspace of a store of its own: what names no change, no
+// mirai kai on a folder that is no Mirai project, with a store of its own: what names no commit, no
 // file and no conflict is an error that changes nothing, and a resolve of a
 // file alone lists it and leaves it in conflict.
 @(test)
@@ -150,13 +185,14 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
     store_root:=strings.concatenate({folder,"/store"})
     file:=strings.concatenate({root,"/a.txt"})
     os.make_directory_all(root)
-    testing.expect(t,os.write_entire_file(strings.concatenate({root,"/project.mirai"}),transmute([]u8)string("{\"name\": \"Cli\"}\n"))==nil)
+    os.make_directory(strings.concatenate({root,"/sub"}))
     // text: what a.txt holds before the command; code: what the command exits with.
     Step :: struct {text:string,args:[]string,code:int}
     steps:=[]Step{
         {"base\n",{"init"},0},
         {"",{"commit","-m","base"},0},
-        {"",{"bookmark","base","@-"},0},
+        {"",{"branch","base"},0},
+        {"",{"branch","base"},1},
         {"",{"diff","nope"},1},
         {"",{"diff","@-","nope.txt"},1},
         {"",{"diff","a.txt","--stat"},0},
@@ -164,19 +200,53 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
         {"ours, edited\n",{"restore","@-","nope.txt"},1},
         {"",{"restore","@-","../a.txt"},1},
         {"",{"commit","-m","ours"},0},
-        {"",{"bookmark","ours","@-"},0},
-        {"",{"switch","base"},0},
+        {"",{"switch","main"},0},
+        {"",{"switch","nope"},1},
+        {"",{"branch","theirs"},0},
         {"theirs\n",{"commit","-m","theirs"},0},
-        {"",{"bookmark","theirs","@-"},0},
-        {"",{"switch","ours","theirs"},0},
+        {"",{"switch","base"},0},
+        {"",{"merge","theirs"},0},
         {"",{"resolve"},0},
         {"",{"resolve","a.txt"},0},
         {"",{"resolve","a.txt","--pick","line"},1},
         {"",{"resolve","b.txt","--ours"},1},
         {"",{"resolve","a.txt","--ours"},0},
         {"",{"resolve","a.txt","--ours"},1},
-        {"",{"bookmark","ours","--remove"},0},
-        {"",{"bookmark","ours","--remove"},1},
+        {"",{"branch","theirs","--remove"},0},
+        {"",{"branch","theirs","--remove"},1},
+        {"",{"branch","base","--remove"},1},
+        {"",{"branch","main","--remove"},1},
+        {"",{"revert","nope"},1},
+        {"",{"revert"},2},
+        {"",{"commit"},0},
+        {"",{"revert","@-"},1},
+        {"ours, again\n",{"commit","-m","again"},0},
+        {"",{"revert","@-"},0},
+        {"",{"drop","@-","--offline"},0},
+        {"",{"drop","@"},1},
+        {"",{"undo"},0},
+        {"",{"commit","--amend"},1},
+        {"",{"commit","--amend","@-"},2},
+        {"",{"commit","--amend","@-","-m","said better","--offline"},0},
+        {"",{"only","a.txt"},0},
+        {"",{"only","--all"},0},
+        {"",{"branch"},0},
+        {"",{"status"},0},
+        {"",{"log","a.txt"},0},
+        {"",{"log","nope.txt"},1},
+        {"",{"branch","base","--protect"},0},
+        {"",{"branch","nope","--protect"},1},
+        {"",{"branch","--unprotect","base"},0},
+        {"",{"branch","base@team","--protect"},1},
+        {"",{"heads"},1},
+        {"",{"artifacts"},1},
+        {"",{"status","--json"},0},
+        {"",{"status","--ignored","--json"},0},
+        {"",{"log","--json"},0},
+        {"",{"log","--ops","--json"},0},
+        {"",{"diff","@-","--json"},0},
+        {"",{"branch","--json"},0},
+        {"",{"commit","-m","as json","--offline","--json"},0},
     }
     for step,i in steps {
         if step.text!="" {testing.expect(t,os.write_entire_file(file,transmute([]u8)step.text)==nil)}
@@ -188,4 +258,11 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
     }
     bytes,_:=os.read_entire_file(file,context.temp_allocator)
     testing.expect_value(t,string(bytes),"ours, edited\n")
+    testing.expect(t,command_run("",{"kai","clean","--store",store_root})==0,"clean is of the store, in no project")
+    testing.expect(t,command_run("",{"kai","clean","--cache-max","0","--json","--store",store_root})==0)
+    for verb in ([]string{"init","status"}) {
+        testing.expectf(t,command_run("",{"kai",verb,"--project",strings.concatenate({root,"/sub"}),"--store",store_root})==2,"%s inside a workspace names the one over it",verb)
+    }
+    nested:=strings.concatenate({root,"/sub/nested"})
+    testing.expect(t,command_run("",{"new",nested,"--store",store_root})==2 && !os.exists(nested),"new inside a workspace makes nothing")
 }

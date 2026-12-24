@@ -14,11 +14,12 @@ import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
 
-// What Kai does with the org's server, on a thread of its own so the frames
+// What Kai does with the team's server, on a thread of its own so the frames
 // go on: a publish, a pull, a switch or a restore that brings files first, a
 // pull of a repository into a new folder and the launcher's publish
-// and pull of a project no editor holds. One runs at a time in an editor
-// (Kai_Team.job); each opens a remote.Team of its own on the editor's store
+// and pull of a project no editor holds; and what it does to a branch that
+// asks that server or writes a whole folder. One runs at a time in an editor
+// (Kai_Team.job); each opens a remote.Machine of its own on the editor's store
 // and counts what it moves in progress (atomics), which the frames read for
 // its speed and what is left. While a job works on the open project the
 // frames leave its workspace alone (kai_workspace is nil) and take what it
@@ -27,13 +28,18 @@ import "mirai:store"
 
 Kai_Job_Kind :: enum u8 {
     None,
-    Publish,        // commit, send what the server lacks and move main (or bookmark) from where this machine saw it
-    Pull,           // the refs, history and files of what the org shares, then it into the working copy
-    Switch,         // the files of changes this machine lacks, then a new working change on them
-    Restore,        // the files of a change this machine lacks, then them into the working copy
-    Clone,          // a repository of an org into a new folder
+    Publish,        // commit, send what the server lacks and move the branch from where this machine saw it
+    Pull,           // the refs, history and files of what the team shares, then it into the working copy
+    Switch,         // the files of commits this machine lacks, then a new working commit on them
+    Merge,          // the files of a branch or a commit this machine lacks, then it into the branch
+    Revert,         // a commit's files this machine lacks, then a commit that takes back what it did
+    Restore,        // the files of a commit this machine lacks, then them into the working copy
+    Clone,          // a repository of a team into a new folder
     Publish_Folder, // the launcher's publish of a project no editor holds
     Pull_Folder,    // and its pull
+    Branch_Open,    // a branch into another folder, new or empty, the files this machine lacks first
+    Branch_Close,   // the other folder a branch is open in ends
+    Branch_Remove,  // a branch of this machine, and its backup on the server
 }
 
 Kai_Job_State :: enum u8 {
@@ -49,31 +55,32 @@ Kai_Job_State :: enum u8 {
 Kai_Job_Reason :: enum u8 {
     None,
     Stale,        // someone published meanwhile: a pull, then a publish lands it (retry)
-    Offline,      // the org's server does not answer
-    Unauthorized, // the org does not let this device do it
+    Offline,      // the team's server does not answer
+    Unauthorized, // the team does not let this device do it
     Conflicts,    // files in conflict: resolved first
     Locked,       // another device holds a lock
     Other,
 }
 
-KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Publish="publish",.Pull="pull",.Switch="switch",.Restore="restore",.Clone="clone",.Publish_Folder="publish",.Pull_Folder="pull"}
-KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Cloning",.Publish_Folder="Publishing",.Pull_Folder="Pulling"}
+KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Publish="publish",.Pull="pull",.Switch="switch",.Merge="merge",.Revert="revert",.Restore="restore",.Clone="clone",.Publish_Folder="publish",.Pull_Folder="pull",.Branch_Open="branch open",.Branch_Close="branch close",.Branch_Remove="branch remove"}
+KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing",.Pull="Pulling",.Switch="Switching",.Merge="Merging",.Revert="Reverting",.Restore="Restoring",.Clone="Cloning",.Publish_Folder="Publishing",.Pull_Folder="Pulling",.Branch_Open="Opening the branch",.Branch_Close="Closing the branch",.Branch_Remove="Removing the branch"}
 KAI_JOB_STATES :: [Kai_Job_State]string{.Idle="none",.Running="running",.Ended="running",.Done="done",.Failed="failed",.Cancelled="cancelled"}
 KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offline",.Unauthorized="unauthorized",.Conflicts="conflicts",.Locked="locked",.Other="other"}
 
 // What a job is asked: its texts are copied when it starts.
 Kai_Job_Params :: struct {
     kind:Kai_Job_Kind,
-    folder:string,      // Clone, Publish_Folder, Pull_Folder
+    folder:string,      // Clone, Publish_Folder, Pull_Folder, Branch_Open
     name:string,        // Clone: the repository's name, as the views say it
-    org:vcs.Org_Id,     // Clone; Publish when join
+    team:vcs.Team_Id,     // Clone; Publish when join
     repo:vcs.Repo_Id,   // Clone
-    revision:vcs.Revision, // Restore: the change whose files the working copy takes; Publish: the place the bookmark takes the files of again (a revert), zero for none
-    parents:[]vcs.Revision, // Switch: what the new working change goes on
+    revision:vcs.Revision, // Restore: the commit whose files the working copy takes
+    parents:[]vcs.Revision, // Switch: what the new working commit goes on
     paths:[]string,     // Restore: only the files at and under them; none: all
-    bookmark:string,    // Publish: the shared bookmark; Pull: what it takes; "" main
-    description:string, // Publish: describes the working change it closes; Switch: the new one
-    join:bool,          // Publish: the project goes into org first
+    branch:string,    // Pull: what it takes, "" the team's branch of the one the workspace is on; Switch: the branch it goes onto; Merge: what it takes; Branch_*: which
+    ticket:u64,         // of the call that waits for it (Call.kept); 0: nobody does
+    description:string, // Publish: describes the working commit it closes
+    join:bool,          // Publish: the project goes into team first
     access:authority.Repo_Access, // with join: who the repository is for
     retry:bool,         // Publish: a pull first, so a publish that was stale lands
 }
@@ -82,6 +89,8 @@ Kai_Job :: struct {
     kind:Kai_Job_Kind,
     state:Kai_Job_State, // atomic while its thread runs, which alone writes Ended
     reason:Kai_Job_Reason,
+    error:vcs.Error,     // its failure, written with why
+    ticket:u64,          // of the call that waits for it, which says how it ended; 0: the views do
     thread:^thread.Thread,
     progress:remote.Progress,
     cancel:bool,         // atomic: every wait of the job ends
@@ -93,27 +102,27 @@ Kai_Job :: struct {
     folder_length:int,
     name:[vcs.NAME_MAX]u8,
     name_length:int,
-    org:vcs.Org_Id,
+    team:vcs.Team_Id,
     repo:vcs.Repo_Id,
     revision:vcs.Revision,
     parents:[vcs.PARENTS_MAX]vcs.Revision,
     parents_count:int,
     paths:[dynamic]string, // in the heap
-    bookmark:[vcs.BOOKMARK_NAME_MAX]u8,
-    bookmark_length:int,
+    branch:[vcs.BRANCH_NAME_MAX]u8,
+    branch_length:int,
     description:[KAI_DESCRIPTION_BYTES]u8,
     description_length:int,
     join,retry:bool,
     access:authority.Repo_Access,
     host:[KAI_HOST]u8,   // the server it moves with, as the views knew it when it started; "" unknown
     host_length:int,
-    size:i64,            // bytes it is expected to move, as the org said; 0 unknown
+    size:i64,            // bytes it is expected to move, as the team said; 0 unknown
     why:[2*KAI_TEXT]u8,  // its failure, which its thread writes before Ended
     why_length:int,
     said:[2*KAI_TEXT]u8, // what it did
     said_length:int,
-    change:[64]u8,       // the change it published or left the working copy on
-    change_length:int,
+    commit:[64]u8,       // the commit it published or left the working copy on
+    commit_length:int,
     conflicts:u32,       // of a pull
     offline:bool,        // a pull of what an earlier one brought
     changed:[dynamic]string, // files it wrote, in the heap: the frames read them again
@@ -150,13 +159,13 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     j:=&t.job
     if kai_job_busy(j) {
         kinds:=KAI_JOB_KINDS
-        return fmt.tprintf("A %s with the org's server runs: wait for it, or cancel it (kai.cancel)",kinds[j.kind])
+        return fmt.tprintf("A %s with the team's server runs: wait for it, or cancel it (kai.cancel)",kinds[j.kind])
     }
-    if len(params.folder)>len(j.folder) || len(params.name)>len(j.name) || len(params.bookmark)>len(j.bookmark) || len(params.description)>len(j.description) || len(params.parents)>len(j.parents) {return "That is longer than Kai takes"}
+    if len(params.folder)>len(j.folder) || len(params.name)>len(j.name) || len(params.branch)>len(j.branch) || len(params.description)>len(j.description) || len(params.parents)>len(j.parents) {return "That is longer than Kai takes"}
     project:^ka.Project
     switch params.kind {
     case .None: return "No job"
-    case .Publish,.Pull,.Switch,.Restore:
+    case .Publish,.Pull,.Switch,.Merge,.Revert,.Restore,.Branch_Open,.Branch_Close,.Branch_Remove:
         if _,message:=kai_prepare(s);message!="" {return message}
         project=&s.kai.state.project
     case .Clone,.Publish_Folder,.Pull_Folder:
@@ -164,10 +173,10 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     }
     kai_job_end(j)
     kai_job_clear(j)
-    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,org=params.org,repo=params.repo,revision=params.revision,join=params.join,access=params.access,retry=params.retry,started=time.tick_now()}
+    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,team=params.team,repo=params.repo,revision=params.revision,join=params.join,access=params.access,retry=params.retry,ticket=params.ticket,started=time.tick_now()}
     j.folder_length=copy(j.folder[:],params.folder)
     j.name_length=copy(j.name[:],params.name)
-    j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:vcs.BOOKMARK_DEFAULT)
+    j.branch_length=copy(j.branch[:],params.branch)
     j.description_length=copy(j.description[:],params.description)
     j.parents_count=copy(j.parents[:],params.parents)
     j.paths=make([dynamic]string,runtime.heap_allocator())
@@ -186,24 +195,24 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     return ""
 }
 
-// The org's server a job moves with and how much it is expected to move, from
+// The team's server a job moves with and how much it is expected to move, from
 // what the views read: what its strip shows while it runs.
 @(private="file")
 kai_job_source :: proc(s:^Session,j:^Kai_Job,params:Kai_Job_Params) {
     t:=s.kai.team
     v:=&t.view
-    org:=params.org
+    team:=params.team
     switch {
-    case j.project!=nil: if v.org>=0 {org=v.orgs[v.org].id}
+    case j.project!=nil: if v.team>=0 {team=v.teams[v.team].id}
     case params.kind!=.Clone:
         repo,_,_,_,ok:=vcs.workspace_working_info(&s.store,params.folder)
         if !ok {return}
-        l,linked:=remote.team_link_of(&t.team,repo)
+        l,linked:=remote.machine_link_of(&t.machine,repo)
         if !linked {return}
-        org=l.org
+        team=l.team
     }
-    for &o in v.orgs {
-        if o.id!=org {continue}
+    for &o in v.teams {
+        if o.id!=team {continue}
         j.host_length=copy(j.host[:],o.server)
         for r in o.repos {
             if r.id==params.repo {j.size=r.size.? or_else 0}
@@ -270,20 +279,21 @@ kai_job_rate :: proc(j:^Kai_Job) -> (r:Kai_Job_Rate) {
     return
 }
 
-// The job's thread: a team of its own on the store, which it closes.
+// The job's thread: a remote.Machine of its own on the store, which it closes.
 @(private="file")
 kai_job_run :: proc(j:^Kai_Job) {
     defer vcs.thread_end()
-    team:remote.Team
-    e:=remote.team_open(&team,j.s)
+    machine:remote.Machine
+    e:=remote.machine_open(&machine,j.s)
     if e==.None {
-        e=kai_job_work(j,&team)
-        why:=team.why!=""?team.why:vcs.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
+        e=kai_job_work(j,&machine)
+        why:=machine.why!=""?machine.why:vcs.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
         if e!=.None && j.why_length==0 {j.why_length=kai_text_put(j.why[:],why)}
-        remote.team_close(&team)
+        remote.machine_close(&machine)
     } else {
-        j.why_length=kai_text_put(j.why[:],team.why!=""?team.why:vcs.error_text(e))
+        j.why_length=kai_text_put(j.why[:],machine.why!=""?machine.why:vcs.error_text(e))
     }
+    j.error=e
     if e!=.None && j.reason==.None {
         #partial switch e {
         case .Stale: j.reason=.Stale
@@ -300,7 +310,7 @@ kai_job_run :: proc(j:^Kai_Job) {
 }
 
 @(private="file")
-kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
+kai_job_work :: proc(j:^Kai_Job,machine:^remote.Machine) -> vcs.Error {
     p:=j.project
     cancel:=&j.cancel
     progress:=&j.progress
@@ -311,67 +321,85 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     switch j.kind {
     case .None:
     case .Publish:
-        bookmark:=string(j.bookmark[:j.bookmark_length])
-        if j.revision!={} {
-            _,published:=ka.revert(p,team,bookmark,j.revision,cancel) or_return
-            place:=kai_job_change(j,j.revision)
-            j.said_length=copy(j.said[:],ka.revert_text(bookmark,place[:min(len(place),8)],published))
-            return .None
-        }
-        revision,published,e:=ka.publish(p,team,{name=bookmark,closing=string(j.description[:j.description_length]),join=j.join,org=j.org,access=j.access,retry=j.retry},&changed,progress,cancel)
+        revision,published,e:=ka.publish(p,machine,{closing=string(j.description[:j.description_length]),join=j.join,team=j.team,access=j.access,retry=j.retry},&changed,progress,cancel)
         j.conflicts=u32(len(p.workspace.state.conflicts))
         if e!=.None {return e}
-        change:=kai_job_change(j,revision)
-        j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],bookmark,published))
+        commit:=kai_job_commit(j,revision)
+        j.said_length=copy(j.said[:],ka.publish_text(commit[:min(len(commit),8)],published))
     case .Pull:
-        bookmark:=string(j.bookmark[:j.bookmark_length])
-        pulled:=ka.pull(p,team,bookmark,&changed,progress,cancel) or_return
+        pulled:=ka.pull(p,machine,string(j.branch[:j.branch_length]),&changed,progress,cancel) or_return
         j.offline,j.conflicts=pulled.offline,pulled.conflicts
-        kai_job_change(j,pulled.revision)
-        j.said_length=copy(j.said[:],kai_pulled_text(pulled,bookmark))
+        kai_job_commit(j,pulled.revision)
+        j.said_length=copy(j.said[:],kai_pulled_text(pulled))
     case .Switch:
-        revision:=ka.switch_to(p,team,j.parents[:j.parents_count],string(j.description[:j.description_length]),&changed,progress,cancel) or_return
-        change:=kai_job_change(j,revision)
+        plan:=ka.Switch_Plan{parents=j.parents[:j.parents_count],onto=string(j.branch[:j.branch_length])}
+        done:=ka.switch_to(p,machine,plan,&changed,progress,cancel) or_return
+        kai_job_commit(j,done.revision)
         j.conflicts=u32(len(p.workspace.state.conflicts))
-        j.said_length=copy(j.said[:],fmt.tprintf("The working copy is %s, a new change on what was picked.",change[:min(len(change),8)]))
+        j.said_length=copy(j.said[:],ka.switched_text(p,plan,done))
+    case .Merge,.Revert:
+        name:=string(j.branch[:j.branch_length])
+        act:=j.kind==.Merge?ka.merge:ka.revert
+        taken:=act(p,machine,name,&changed,progress,cancel) or_return
+        kai_job_commit(j,vcs.repo_working(&p.workspace.repo))
+        j.conflicts=taken.conflicts
+        j.said_length=copy(j.said[:],ka.taken_text(p,taken))
     case .Restore:
-        ka.files_ensure(p,team,j.revision,progress,cancel) or_return
+        ka.files_ensure(p,machine,j.revision,progress,cancel) or_return
         refused:string
         if e:=ka.restore(&p.workspace,j.revision,j.paths[:],&changed,&refused);e!=.None {
-            team.why=refused!=""?refused:vcs.workspace_why(&p.workspace,e)
+            machine.why=refused!=""?refused:vcs.workspace_why(&p.workspace,e)
             return e
         }
-        change:=kai_job_change(j,j.revision)
-        j.said_length=copy(j.said[:],fmt.tprintf("The working copy has the files of %s.",change[:min(len(change),8)]))
+        commit:=kai_job_commit(j,j.revision)
+        j.said_length=copy(j.said[:],fmt.tprintf("The working copy has the files of %s.",commit[:min(len(commit),8)]))
     case .Clone:
         folder:=string(j.folder[:j.folder_length])
-        pulled:=ka.project_clone_folder(j.s,team,folder,j.org,j.repo,j.types,progress,cancel) or_return
-        j.said_length=copy(j.said[:],fmt.tprintf("%s is in %s: %s came from the org's server.",string(j.name[:j.name_length]),folder,base.bytes_text(pulled.bytes)))
+        pulled:=ka.project_clone_folder(j.s,machine,folder,j.team,j.repo,j.types,progress,cancel) or_return
+        j.said_length=copy(j.said[:],fmt.tprintf("%s is in %s: %s came from the team's server.",string(j.name[:j.name_length]),folder,base.bytes_text(pulled.bytes)))
     case .Publish_Folder:
-        change,published:=ka.project_publish_folder(j.s,team,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
-        j.change_length=copy(j.change[:],change)
-        j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],vcs.BOOKMARK_DEFAULT,published))
+        commit,published:=ka.project_publish_folder(j.s,machine,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
+        j.commit_length=copy(j.commit[:],commit)
+        j.said_length=copy(j.said[:],ka.publish_text(commit[:min(len(commit),8)],published))
     case .Pull_Folder:
         folder:=string(j.folder[:j.folder_length])
-        pulled:=ka.project_pull_folder(j.s,team,folder,j.types,progress,cancel) or_return
+        pulled:=ka.project_pull_folder(j.s,machine,folder,j.types,progress,cancel) or_return
         j.offline,j.conflicts=pulled.offline,pulled.conflicts
-        j.said_length=copy(j.said[:],kai_pulled_text(pulled,vcs.BOOKMARK_DEFAULT))
+        j.said_length=copy(j.said[:],kai_pulled_text(pulled))
+    case .Branch_Open:
+        w,name,folder:=&p.workspace,string(j.branch[:j.branch_length]),string(j.folder[:j.folder_length])
+        if target,shared:=ka.branch_shared(p,machine,name);shared && vcs.view_branch(&w.repo.view,name)==nil {ka.files_ensure(p,machine,target,progress,cancel) or_return}
+        other:=new(ka.Project,context.temp_allocator)
+        if other==nil {return .Out_Of_Memory}
+        ka.project_workspace_add(other,folder,w.repo.s,w.root,&machine.why,j.types,branch=name,t=machine) or_return
+        ka.project_close(other)
+        vcs.repo_refresh(&w.repo) or_return
+        j.said_length=kai_text_put(j.said[:],fmt.tprintf("%s is open in %s.",name,folder))
+    case .Branch_Close:
+        said:=ka.branch_close(p,machine,string(j.branch[:j.branch_length])) or_return
+        j.said_length=kai_text_put(j.said[:],said)
+    case .Branch_Remove:
+        machine.cancel=cancel
+        name:=string(j.branch[:j.branch_length])
+        backup:=ka.branch_remove(p,machine,name) or_return
+        j.said_length=kai_text_put(j.said[:],ka.branch_removed_text(name,backup))
     }
     return .None
 }
 
-// The id of revision's change, kept in the job, in the temp allocator.
+// The id of revision's commit, kept in the job, in the temp allocator.
 @(private="file")
-kai_job_change :: proc(j:^Kai_Job,revision:vcs.Revision) -> string {
-    c,e:=vcs.change_get(j.s,revision,context.temp_allocator)
+kai_job_commit :: proc(j:^Kai_Job,revision:vcs.Revision) -> string {
+    c,e:=vcs.commit_get(j.s,revision,context.temp_allocator)
     if e!=.None {return ""}
-    text:=ka.change_text(c.id)
-    j.change_length=copy(j.change[:],text)
+    text:=ka.commit_text(c.id)
+    j.commit_length=copy(j.commit[:],text)
     return text
 }
 
-// What a pull of name says it did, in the temp allocator.
-kai_pulled_text :: proc(pulled:ka.Pulled,name:string) -> string {
+// What a pull says it did, in the temp allocator.
+kai_pulled_text :: proc(pulled:ka.Pulled) -> string {
+    name:=pulled.name
     text:string
     switch {
     case pulled.up_to_date: text=fmt.tprintf("Already up to date with %s.",name)
@@ -379,7 +407,7 @@ kai_pulled_text :: proc(pulled:ka.Pulled,name:string) -> string {
     case pulled.conflicts>1: text=fmt.tprintf("Pulled %s: %d files are in conflict, review them in the Kai tab.",name,pulled.conflicts)
     case: text=fmt.tprintf("Pulled %s.",name)
     }
-    if pulled.offline {text=fmt.tprintf("The org's server does not answer: this is what the last pull brought. %s",text)}
+    if pulled.offline {text=fmt.tprintf("The team's server does not answer: this is what the last pull brought. %s",text)}
     return text
 }
 
@@ -406,9 +434,12 @@ kai_job_poll :: proc(s:^Session) {
     }
     kai_watch_busy(&t.watch,false)
     kai_watch_ask(&t.watch)
+    // What a folder that closed had not committed is a commit of its branch now.
+    if j.kind==.Branch_Close && j.state==.Done {kai_watch_backup_ask(&t.watch)}
     kai_team_read(s)
     kai_read(s)
     if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
+    if j.ticket!=0 {return}
     if notice:=projects_transfer_notice(s,j);notice!="" {notify(s,notice);return}
     switch j.state {
     case .Done:

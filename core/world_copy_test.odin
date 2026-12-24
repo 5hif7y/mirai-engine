@@ -809,6 +809,8 @@ prediction_keeps_unwritten_pools_once_and_separates_writes_across_ring_wrap :: p
     push(&world_storage_of(ref,Roll_Log).queue,u32(23))
     testing.expect(t,prediction_save(&h,0,ref))
     testing.expect_value(t,h.shared[k].users,2)
+    prediction_restore_input(&h,1,ref,Roll_Log)
+    testing.expect(t,slice.equal(w.log.items[:],{17,23}),"a queue cannot borrow the snapshot's storage")
     testing.expect(t,prediction_restore(&h,1,ref,&stage))
     testing.expect(t,slice.equal(w.log.items[:],{17}))
     testing.expect(t,prediction_restore(&h,0,ref,&stage))
@@ -817,4 +819,34 @@ prediction_keeps_unwritten_pools_once_and_separates_writes_across_ring_wrap :: p
     testing.expect(t,prediction_save(&h,1,ref))
     testing.expect_value(t,h.shared[k].users,1)
     testing.expect(t,!prediction_restore(&h,0,ref,&stage))
+}
+
+@(test)
+parking_preserves_live_copy_marks :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Rev_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    w,other:Rev_World
+    for v in ([]^Rev_World{&w,&other}) {testing.expect(t,world_init(&info,.World,v,context.allocator))}
+    defer for v in ([]^Rev_World{&w,&other}) {world_destroy(&info,.World,v)}
+    a,b:[REV_TABLES+3]Copy_Mark
+    prediction_boundary(world_ref(&w,&info),a[:])
+    prediction_park(&info,&w,&other)
+    prediction_park(&info,&w,&other)
+    prediction_boundary(world_ref(&w,&info),b[:])
+    testing.expect_value(t,b,a)
+}
+
+@(test)
+a_parked_copy_can_have_the_same_stamp_and_a_different_value :: proc(t:^testing.T) {
+    a,b:Table(i32)
+    table_init(&a,"test");table_init(&b,"test")
+    defer table_destroy(&a);defer table_destroy(&b)
+    es:Entities;testing.expect(t,entities_init(&es));defer entities_destroy(&es)
+    e:=create(&es)
+    add(&a,e,10);table_settle(&a,&es)
+    add(&b,e,20);table_settle(&b,&es)
+    testing.expect_value(t,a.stamps[0],b.stamps[0])
+    raw_restore(raw(&a),raw(&b),size_of(i32),restore_since(raw(&a),raw(&b),{}),nil)
+    testing.expect_value(t,a.values[0],i32(20))
 }

@@ -144,7 +144,7 @@ pcg_pointer :: proc(s:^editor.Session,tool:^Pcg_Tool,input:core.Input) {
     tool.active,tool.over,tool.begin=editor.tool_pointer(s,TOOL,input)
 }
 
-@(step="frame",stale="Pcg_Ground")
+@(step="frame")
 pcg_tool :: proc(
     s:^editor.Session,tool:^Pcg_Tool,world:core.World_Ref,graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),
     grounds:core.Ref(pcg.Pcg_Ground),requests:^pcg.Pcg_Ground_Requests,assets:^host.Assets,allocator:runtime.Allocator,input:core.Input,frame:core.Frame_Time,

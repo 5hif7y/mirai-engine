@@ -13,7 +13,8 @@
 
 // Interpolate each corner once for the pixel and its two footprint axes.
 // All three positions use this triangle, including at seams and silhouettes.
-Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input) {
+// plane: the unit normal of the triangle, of either side.
+Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input, out float3 plane) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];
     Instance inst = scene_instance(entry.instance);
@@ -57,6 +58,8 @@ Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input) {
     }
     // Two-sided cards use their plane before sway.
     float3 face = two_sided ? cross(rest[1] - rest[0], rest[2] - rest[0]) : float3(0.0);
+    plane = cross(world[1] - world[0], world[2] - world[0]);
+    plane *= rsqrt(max(dot(plane, plane), 1e-30));
     float4 clip[3];
     [ForceUnroll] for (uint c = 0u; c < 3u; c++) clip[c] = view_clip(world[c]);
     Visibility_Edges edges = visibility_edges(clip[0], clip[1], clip[2]);

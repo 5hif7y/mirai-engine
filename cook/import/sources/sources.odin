@@ -1,11 +1,13 @@
 package sources
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "mirai:cook/cache"
 import "mirai:core"
 import importer "mirai:cook/import"
 import "mirai:cook/import/fbx"
@@ -224,6 +226,13 @@ import_source :: proc(path:string,options:importer.Import_Options={},formats:[]i
         return {},importer.error_make(.Malformed,"--only needs a relative path inside the source, with forward slashes and no . or .. components")
     }
     if options.root=="" {options.root,_=importer.source_root(path,context.temp_allocator)}
+    // The meshes and textures of the source are kept together, unless the caller gathers those of more.
+    batch:cache.Batch
+    if options.store!=nil && options.cache_batch==nil {
+        cache.batch_begin(&batch,{store=options.store,source=options.cache_source},runtime.heap_allocator())
+        options.cache_batch=&batch
+    }
+    defer if options.cache_batch==&batch {_=cache.batch_end(&batch)}
     if whole,claimed:=whole_find(wholes,path);claimed {
         caller:=context.temp_allocator
         scratch:mem.Dynamic_Arena

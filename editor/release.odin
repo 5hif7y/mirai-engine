@@ -2,8 +2,8 @@ package editor
 
 import "core:fmt"
 import "mirai:core"
-import "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:online"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 import "mirai:ui"
@@ -22,7 +22,7 @@ Release_View :: struct {
     server:[320]u8,
     server_length:int,
     current:[33]u8,
-    choices:[authority.RELEASES_MAX][33]u8,
+    choices:[online.RELEASES_MAX][33]u8,
     count,index:int,
     last_panel_frame:u64,
 }
@@ -67,7 +67,7 @@ release_poll :: proc(s:^Session,v:^Release_View) {
 release_selection :: proc(v:^Release_View) -> string {
     if v.excluded=={} {return "all"}
     result:=""
-    for name,target in kai.RELEASE_TARGETS {
+    for name,target in online.RELEASE_TARGETS {
         if v.excluded[target] {continue}
         result=name if result=="" else fmt.tprintf("%s,%s",result,name)
     }

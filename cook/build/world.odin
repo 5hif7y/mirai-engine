@@ -711,13 +711,10 @@ search_refresh :: proc(cache:^World_Search_Cache,p:^project.Project) -> bool {
     sources,ok:=workspace.schema_fingerprint(&all)
     key=base.hash_mix(key,sources)
     if ok && cache.ready && cache.fingerprint==key {return true}
-    world_search_destroy(cache)
-    if virtual.arena_init_growing(&cache.arena)!=nil {return false}
+    kept:=project.cache_path(p.root,"search.index")
+    if ok && search_read(cache,kept,key,len(p.plugins)) {return true}
+    if !search_open(cache,len(p.plugins)) {return false}
     allocator:=virtual.arena_allocator(&cache.arena)
-    cache.declarations.allocator=allocator
-    cache.helpers.allocator=allocator
-    cache.inactive,err=make([][]Declared_Component,len(p.plugins),allocator)
-    if err!=nil {world_search_destroy(cache);return false}
     g:Generator
     packages_find(&g,p)
     arena:virtual.Arena
@@ -773,6 +770,71 @@ search_refresh :: proc(cache:^World_Search_Cache,p:^project.Project) -> bool {
         }
     }
     cache.fingerprint,cache.ready=key,ok
+    if ok {search_write(cache,kept)}
+    return true
+}
+
+// Of what search_refresh takes from the sources and how search_write lays it out: another number
+// leaves the indexes kept by other builds of the engine unread.
+@(private="file")
+SEARCH_VERSION :: 1
+
+// An empty index of a project with that many plugins.
+@(private="file")
+search_open :: proc(cache:^World_Search_Cache,plugins:int) -> bool {
+    world_search_destroy(cache)
+    if virtual.arena_init_growing(&cache.arena)!=nil {return false}
+    allocator:=virtual.arena_allocator(&cache.arena)
+    cache.declarations.allocator=allocator
+    cache.helpers.allocator=allocator
+    error:runtime.Allocator_Error
+    cache.inactive,error=make([][]Declared_Component,plugins,allocator)
+    if error!=nil {world_search_destroy(cache);return false}
+    return true
+}
+
+// Keeps the index in the caches of the project, for the lookups of other processes: reading the
+// sources takes over a second. Without room for it they read the sources again.
+@(private="file")
+search_write :: proc(cache:^World_Search_Cache,path:string) {
+    context.allocator=context.temp_allocator
+    w:serial.Writer
+    serial.writer_init(&w,1<<20)
+    serial.write_u32(&w,SEARCH_VERSION)
+    serial.write_u64(&w,cache.fingerprint)
+    serial.write_varint(&w,u64(len(cache.declarations)))
+    for line in cache.declarations {serial.write_string(&w,line)}
+    serial.write_varint(&w,u64(len(cache.helpers)))
+    for h in cache.helpers {serial.write_string(&w,h.line);serial.write_string(&w,h.docs)}
+    for components in cache.inactive {
+        serial.write_varint(&w,u64(len(components)))
+        for c in components {serial.write_string(&w,c.name);serial.write_string(&w,c.description)}
+    }
+    if w.overflow!=0 {return}
+    folder:=path[:max(strings.last_index_byte(path,'/'),0)]
+    if base.make_directory_all(folder)!=nil && !base.is_folder(folder) {return}
+    _=serial.file_write_atomic(path,serial.writer_bytes(&w))
+}
+
+// The index kept at path, when it is of these sources; else the cache is left empty.
+@(private="file")
+search_read :: proc(cache:^World_Search_Cache,path:string,key:u64,plugins:int) -> bool {
+    if !search_open(cache,plugins) {return false}
+    allocator:=virtual.arena_allocator(&cache.arena)
+    // The strings of the index are those of the file.
+    data,error:=serial.file_read(path,allocator)
+    r:=serial.reader_init(data)
+    if error!=.None || serial.read_u32(&r)!=SEARCH_VERSION || serial.read_u64(&r)!=key {world_search_destroy(cache);return false}
+    resize(&cache.declarations,serial.read_count(&r,1))
+    for &line in cache.declarations {line=serial.read_string(&r)}
+    resize(&cache.helpers,serial.read_count(&r,2))
+    for &h in cache.helpers {h.line=serial.read_string(&r);h.docs=serial.read_string(&r)}
+    for &components in cache.inactive {
+        components=make([]Declared_Component,serial.read_count(&r,2),allocator)
+        for &c in components {c.name=serial.read_string(&r);c.description=serial.read_string(&r)}
+    }
+    if r.failed || serial.reader_remaining(&r)!=0 {world_search_destroy(cache);return false}
+    cache.fingerprint,cache.ready=key,true
     return true
 }
 

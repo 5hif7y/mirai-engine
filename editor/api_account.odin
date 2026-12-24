@@ -12,6 +12,7 @@ import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
+import "mirai:online"
 
 Api_Account_Params :: struct {
     server:string `mirai:"optional,label=Pinned host:port#key (MIRAI_KAI_SERVER or the official server by default)"`,
@@ -46,7 +47,7 @@ Api_Account :: struct {
     pending:[]Api_Account_Pending,
 }
 Api_Pair :: struct {request_id,public_key,short_code:string,expires_at:i64}
-Api_Friend :: struct {user_id,handle,display_name:string,status:vcs.Friend_Status,online:bool}
+Api_Friend :: struct {user_id,handle,display_name:string,status:online.Friend_Status,online:bool}
 Api_Friends :: struct {friends:[]Api_Friend}
 Api_Match_Invite :: struct {
     invite_id,from_user,game_id,release_id,match_id,invite_token:string,
@@ -94,12 +95,11 @@ Account_Task :: struct {
     ticket:u64,
     identity:vcs.Identity,
     method:string,
-    billing:Team_Billing,
     params:Api_Account_Params,
     error:vcs.Error,
     why:string,
     me:Api_Account,
-    registration:vcs.Registration,
+    registration:online.Registration,
     pair:Api_Pair,
     friends:Api_Friends,
     invites:Api_Match_Invites,
@@ -132,7 +132,7 @@ account_task_free :: proc(q:^Account_Task) {
     free(q)
 }
 
-account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64,billing:=Team_Billing{}) -> string {
+account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64) -> string {
     a:=&t.account
     directory:=method=="explore.list" || method=="explore.more" || method=="explore.uninstall"
     if a.codes!=nil && !directory {return "Save and confirm your recovery codes first"}
@@ -140,7 +140,7 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
     p:=params
     if p.server=="" {p.server=vcs.default_server()}
     if _,_,ok:=vcs.server_parse(p.server);!ok && !directory {return "Set a server with host:port#key"}
-    if p.device=="" {p.device=t.team.device}
+    if p.device=="" {p.device=t.machine.device}
     if p.device=="" {p.device=kai_typed(t.fields.device[:],t.fields.device_length)}
     if p.device=="" {p.device="My computer"}
     q,e:=new(Account_Task)
@@ -168,8 +168,7 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
             break
         }
     }
-    q.billing=billing
-    q.method,q.params,q.ticket,q.identity=method,p,ticket,t.team.identity
+    q.method,q.params,q.ticket,q.identity=method,p,ticket,t.machine.identity
     c:=runtime.default_context()
     c.allocator,c.logger=runtime.heap_allocator(),context.logger
     q.worker=thread.create_and_start_with_poly_data(q,account_worker,c)
@@ -184,11 +183,6 @@ account_worker :: proc(q:^Account_Task) {
     context.temp_allocator=vmem.arena_allocator(&q.arena)
     l:remote.Session
     defer remote.session_close(&l)
-    if q.method=="team.billing" {
-        q.why=billing_worker(q)
-        q.identity={}
-        return
-    }
     if q.method=="explore.uninstall" {
         q.identity={}
         q.why=explore_uninstall(build.release_default_root(),q.params.game_id)
@@ -219,50 +213,50 @@ account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
     a:=context.temp_allocator
     switch q.method {
     case "account.register":
-        handle,valid:=vcs.account_handle(p.handle,true)
+        handle,valid:=online.account_handle(p.handle,true)
         if !valid || !vcs.name_valid(p.display_name) {return .Invalid_Argument}
-        q.registration=remote.account_register(l,handle,p.display_name,p.device) or_return
+        q.registration=online.account_register(l,handle,p.display_name,p.device) or_return
     case "account.pair":
-        req:=remote.account_pair_request(l,p.handle,p.device) or_return
+        req:=online.account_pair_request(l,p.handle,p.device) or_return
         q.pair={ka.hex(req.request_id[:]),ka.hex(l.identity.key[:]),req.short_code,req.expires_at}
-    case "account.recover": return remote.account_recover(l,p.handle,p.recovery_code,p.device)
+    case "account.recover": return online.account_recover(l,p.handle,p.recovery_code,p.device)
     case "account.approve":
-        id:vcs.Pair_Request_Id
+        id:online.Pair_Request_Id
         if !vcs.hex_parse(p.request_id,id[:]) || !vcs.hex_parse(p.public_key,key[:]) ||
            !p.deny && len(p.short_code)!=8 {return .Invalid_Argument}
-        return remote.account_pair_approve(l,id,key,p.short_code,!p.deny)
+        return online.account_pair_approve(l,id,key,p.short_code,!p.deny)
     case "account.revoke":
         if !vcs.hex_parse(p.public_key,key[:]) {return .Invalid_Argument}
-        return remote.account_device_revoke(l,key,p.force)
+        return online.account_device_revoke(l,key,p.force)
     case "account.profile":
         if p.presence!="" && p.presence!="on" && p.presence!="off" ||
            p.display_name=="" && p.presence=="" {return .Invalid_Argument}
-        m:=remote.account_me(l) or_return
+        m:=online.account_me(l) or_return
         if p.display_name!="" {m.display_name=p.display_name}
         if p.presence!="" {m.presence_opt_in=p.presence=="on"}
-        return remote.account_profile_set(l,m.display_name,m.presence_opt_in)
-    case "friends.request": return remote.friend_request(l,p.handle)
+        return online.account_profile_set(l,m.display_name,m.presence_opt_in)
+    case "friends.request": return online.friend_request(l,p.handle)
     case "friends.respond","friends.remove","friends.invite","friends.block":
         if q.method=="friends.block" && p.handle!="" {
             if user!={} {return .Invalid_Argument}
-            return remote.friend_block(l,p.handle,!p.unblock)
+            return online.friend_block(l,p.handle,!p.unblock)
         }
         if user=={} {return .Invalid_Argument}
-        if q.method=="friends.block" {return remote.friend_block(l,user,!p.unblock)}
-        if q.method=="friends.respond" {return remote.friend_respond(l,user,p.accept)}
-        if q.method=="friends.remove" {return remote.friend_remove(l,user)}
-        game:vcs.Game_Id
-        release:vcs.Release_Id
-        match:vcs.Match_Id
+        if q.method=="friends.block" {return online.friend_block(l,user,!p.unblock)}
+        if q.method=="friends.respond" {return online.friend_respond(l,user,p.accept)}
+        if q.method=="friends.remove" {return online.friend_remove(l,user)}
+        game:online.Game_Id
+        release:online.Release_Id
+        match:online.Match_Id
         if !vcs.hex_parse(p.game_id,game[:]) || !vcs.hex_parse(p.release_id,release[:]) ||
            !vcs.hex_parse(p.match_id,match[:]) || p.expires<0 || p.expires>86400 ||
            !vcs.name_valid(p.invite_token) {return .Invalid_Argument}
         seconds:=p.expires==0?600:p.expires
-        return remote.friend_match_invite(l,user,game,release,match,p.invite_token,
+        return online.friend_match_invite(l,user,game,release,match,p.invite_token,
                                          time.to_unix_seconds(time.now())+i64(seconds))
     case "account.me","friends.list","friends.invites":
         if q.method=="account.me" {
-            m:=remote.account_me(l) or_return
+            m:=online.account_me(l) or_return
             r:=&q.me
             r.user_id,r.handle=ka.hex(m.user[:]),m.handle
             r.display_name,r.presence_opt_in=m.display_name,m.presence_opt_in
@@ -280,7 +274,7 @@ account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
             r.devices,r.pending=devices,pending
         }
         if q.method=="friends.list" || q.ticket==0 {
-            rows:=remote.friend_list(l) or_return
+            rows:=online.friend_list(l) or_return
             friends,e:=make([]Api_Friend,len(rows),a)
             if e!=nil {return .Out_Of_Memory}
             for &f,i in rows {
@@ -289,7 +283,7 @@ account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
             q.friends.friends=friends
         }
         if q.method=="friends.invites" || q.ticket==0 {
-            rows:=remote.friend_invites_poll(l) or_return
+            rows:=online.friend_invites_poll(l) or_return
             invites,e:=make([]Api_Match_Invite,len(rows),a)
             if e!=nil {return .Out_Of_Memory}
             for &x,i in rows {

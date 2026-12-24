@@ -847,13 +847,12 @@ source_read :: proc(s:^Pcg_Source,file:^asset.Asset,types:^asset.Types,allocator
     return file.blob.header.id,{}
 }
 
-Pcg_File_Stamp :: struct {size,time:i64,found:bool}
+Pcg_File_Stamp :: host.File_Stamp
 
 // The sources the Pcg_Graph of the world show, as their files hold them.
 @(storage)
 Pcg_Data :: struct {
     entries:[dynamic]Pcg_Data_Entry,
-    registry:u64, // the revision of the registry when the stamps were last compared
     made:u64,     // entries made: the epoch of the next
     stats:Pcg_Data_Stats,
 }
@@ -933,15 +932,11 @@ pcg_data_copy :: proc(dst,src:^Pcg_Data) -> bool {
         }
         to.id,to.stamp,to.epoch,to.loads,to.issue=entry.id,entry.stamp,entry.epoch,entry.loads,entry.issue
     }
-    dst.registry,dst.made,dst.stats=src.registry,src.made,src.stats
+    dst.made,dst.stats=src.made,src.stats
     return true
 }
 
-data_stamp :: proc(a:^host.Assets,id:base.Asset_Id) -> Pcg_File_Stamp {
-    file,found:=asset.registry_find(&a.registry,id)
-    if !found {return {}}
-    return {file.size,file.time,true}
-}
+data_stamp :: host.file_stamp
 
 // Reads a source as the registry of the assets holds it.
 data_read :: proc(s:^Pcg_Source,a:^host.Assets,id:base.Asset_Id,allocator:=context.allocator) -> Pcg_Issue {
@@ -972,50 +967,81 @@ source_problem :: proc(problems:^core.Problems,e:core.Entity,a:^host.Assets,id:b
     }
 }
 
-// Reads the sources the Pcg_Graph of the world name, again when their file
-// changes on disk or in the memory of the registry, and drops those no graph
-// names. A source that cannot be read keeps the one read before; a graph of
-// one never read shows nothing, and both are problems.
-@(step="fixed frame",loops="game editor",stage="simulate")
-pcg_load :: proc(data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,.Read),assets:^host.Assets,allocator:runtime.Allocator,problems:^core.Problems) {
-    a:=assets
-    if a==nil {return}
-    context.allocator=allocator
-    fresh:=data.registry!=a.registry.revision
-    data.registry=a.registry.revision
-    for &entry in data.entries {
-        if !fresh {continue}
-        stamp:=data_stamp(a,entry.id)
-        if stamp==entry.stamp {continue}
-        entry.stamp=stamp
-        next:Pcg_Source
-        entry.issue=data_read(&next,a,entry.id)
-        if entry.issue.kind!=.None {
-            for row in 0..<core.count(graphs) {if core.at(graphs,row).source==entry.id {source_problem(problems,core.entity_at(graphs,row),a,entry.id,entry.issue)}}
-            continue
-        }
-        entry_source_release(&entry)
-        entry.source=next
-        entry.loads+=1
-        data.stats.loads+=1
+@(storage,life="world_host",replay_driver)
+Pcg_Library :: struct {loads:[dynamic]^Pcg_Load}
+Pcg_Load :: struct {using input:host.Content_File,entry:Pcg_Data_Entry}
+
+pcg_library_free :: proc(l:^Pcg_Library) {
+    for load in l.loads {
+        host.content_file_free(&load.input)
+        entry_source_release(&load.entry)
+        free(load,runtime.heap_allocator())
     }
+    delete(l.loads)
+    l^={}
+}
+
+@(private)
+source_job :: proc(load:^Pcg_Load,worker:int) {
+    load.entry={id=load.id,stamp=load.stamp,issue=issue_of(.Unread)}
+    context.allocator=load.file.allocator
+    defer host.assets_source_free(&load.file)
+    file:asset.Asset
+    if host.assets_source_open(&load.file,&file)!=.None {return}
+    defer asset.asset_close(&file)
+    types:asset.Types
+    asset.types_init(&types,context.allocator)
+    defer asset.types_destroy(&types)
+    id:base.Asset_Id
+    id,load.entry.issue=source_read(&load.entry.source,&file,&types,context.allocator)
+    if id!=load.entry.id {load.entry.issue=issue_of(.Unread)}
+}
+
+// Foliage reads prefab collision and interaction data in fixed steps.
+// Have those documents resident before the source becomes visible.
+@(private)
+source_adopt :: proc(app:^host.App,load:^Pcg_Load) {
+    if load.entry.issue.kind!=.None {return}
+    for layer in load.entry.source.layers {
+        if file,ok:=asset.registry_find(&app.assets.registry,layer.asset);ok && file.kind==asset.KIND_PREFAB {
+            host.assets_scene(app.assets,layer.asset)
+        }
+    }
+}
+
+// Install a whole, immutable source. A failed reload keeps the last valid one.
+@(step="fixed",loops="game editor",stage="simulate")
+pcg_load :: proc(data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,.Read),app:^host.App,library:^Pcg_Library,problems:^core.Problems) {
+    a:=app.assets
+    if a==nil || library==nil {return}
+    context.allocator=app.allocator
     for row in 0..<core.count(graphs) {
-        g:=core.at(graphs,row)
-        if g.source=={} || data_find(data,g.source)!=nil {continue}
-        data.made+=1
-        entry:=Pcg_Data_Entry{id=g.source,stamp=data_stamp(a,g.source),epoch=data.made,loads=1}
-        entry.issue=data_read(&entry.source,a,g.source)
-        if entry.issue.kind!=.None {
-            // Kept empty, so that it is not read in each frame: a change of its file reads it again.
-            source_problem(problems,core.entity_at(graphs,row),a,g.source,entry.issue)
-            source_destroy(&entry.source)
+        id:=core.at(graphs,row).source
+        if id=={} {continue}
+        current:=data_find(data,id)
+        stamp:=data_stamp(a,id)
+        if current!=nil && current.stamp==stamp {continue}
+        load:=host.content_file(app,&library.loads,id,PCG_KIND,source_job,source_adopt)
+        if load==nil || !host.content_available(app,&load.ticket) {continue}
+        ready:=&load.entry
+        if ready.id=={} {ready.issue=issue_of(.Unread)}
+        if current==nil {
+            if _,error:=append(&data.entries,Pcg_Data_Entry{id=id,epoch=data.made+1});error!=nil {
+                core.report(problems,core.entity_at(graphs,row),"pcg.memory","out of memory for the source of this Pcg_Graph")
+                continue
+            }
+            data.made+=1
+            current=&data.entries[len(data.entries)-1]
         }
-        if _,error:=append(&data.entries,entry);error!=nil {
-            source_destroy(&entry.source)
-            core.report(problems,core.entity_at(graphs,row),"pcg.memory","out of memory for the source of this Pcg_Graph; it is tried again: free memory")
-            continue
-        }
-        data.stats.loads+=1
+        if ready.issue.kind==.None {
+            next:Pcg_Data_Entry
+            if !entry_source_hold(&next,ready) {continue}
+            entry_source_release(current)
+            current.source,current.shared=next.source,next.shared
+            current.loads+=1
+            data.stats.loads+=1
+        } else {source_problem(problems,core.entity_at(graphs,row),a,id,ready.issue)}
+        current.stamp,current.issue=stamp,ready.issue
     }
     for i:=len(data.entries)-1;i>=0;i-=1 {
         used:=false

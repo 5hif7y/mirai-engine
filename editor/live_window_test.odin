@@ -109,8 +109,8 @@ a_live_revision_drops_from_memory_what_it_holds :: proc(t:^testing.T) {
         }
         tree,te:=vcs.tree_build(s,files[:])
         testing.expect_value(t,te,vcs.Error.None)
-        change:=vcs.Change{id=vcs.random_id(vcs.Change_Id),tree=tree,author=author.key}
-        rev,ce:=vcs.change_put(s,&change,author)
+        commit:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),tree=tree,author=author.key}
+        rev,ce:=vcs.commit_put(s,&commit,author)
         testing.expect_value(t,ce,vcs.Error.None)
         testing.expect_value(t,store.commit(s),store.Error.None)
         return rev

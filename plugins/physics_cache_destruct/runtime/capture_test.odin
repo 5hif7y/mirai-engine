@@ -38,6 +38,7 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     h.app={allocator=context.allocator,assets=&h.assets}
     testing.expect(t,jobs.system_init(&h.app.jobs,{threads=0}))
     defer jobs.system_destroy(&h.app.jobs)
+    defer host.app_content_destroy(&h.app)
     world:Cache_Test_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)

@@ -140,7 +140,10 @@ mirai rpc batch --project demo --file calls.json
   presets, cost and problems. `detail:true` gives the full breakdown.
 - `--search WORD` searches the live session. `--offline` also covers components, records, input
   actions, presets, inactive plugins and public Odin helpers, without an editor; if the project's
-  library does not build, its own methods may be missing and a notice says so.
+  library does not build, its own methods may be missing and a notice says so. An `--offline` lookup
+  checks that the engine and the library are current only when a file of theirs changed since the
+  last one (`.mirai/build/describe.stamp`), and `--search` reads its index of the sources from
+  `.mirai/cache/search.index`.
 - An unknown method names the closest ones, and invalid parameters include their usage in
   `error.data`.
 

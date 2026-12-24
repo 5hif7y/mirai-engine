@@ -15,7 +15,7 @@ import "mirai:store"
 // <key>-<version>) names it (folder_namespace, ref_name), so a builder that gives
 // other bytes misses every earlier result. A ref whose object is not here
 // whole or does not read is a miss. A hit sets its ref again at most every
-// store.CACHE_TOUCH, so the sweep of the machine's store (asset.store_sweep)
+// store.CACHE_TOUCH, so the sweep of the machine's store (store.machine_sweep)
 // forgets what was not read longest (store.cache_expiring, by the policy the
 // machine sets: machine_policy).
 
@@ -40,11 +40,13 @@ Source :: struct {
     fetch:Fetch, // nil: none
     kept:Kept,   // nil: none
     user:rawptr,
+    verify:^Verify, // checks what fetch gives; nil: it is trusted
 }
 
 Cache :: struct {
     store:^store.Store, // nil: nothing is kept
     source:Source,
+    batch:^Batch, // gathers what is put (batch_cache); nil: each put commits
 }
 
 // The layout of what a result is: raised when results are kept otherwise, so a
@@ -63,8 +65,8 @@ load :: proc(c:Cache,name:string,key,version:u64,file:^asset.Asset,allocator:=co
     ref_buffer:[REF_BYTES]u8
     namespace,ref,ok:=names(c,name,key,version,&namespace_buffer,&ref_buffer)
     if !ok {return false}
-    if load_here(c.store,namespace,ref,key,version,file,allocator) {return true}
-    return fetched(c,namespace,ref) && load_here(c.store,namespace,ref,key,version,file,allocator)
+    if load_here(c,namespace,ref,key,version,file,allocator) {return true}
+    return fetched(c,namespace,ref) && load_here(c,namespace,ref,key,version,file,allocator)
 }
 
 // Whether the cache name keeps a whole object for key built by version,
@@ -74,8 +76,8 @@ has :: proc(c:Cache,name:string,key,version:u64) -> bool {
     ref_buffer:[REF_BYTES]u8
     namespace,ref,ok:=names(c,name,key,version,&namespace_buffer,&ref_buffer)
     if !ok {return false}
-    if has_here(c.store,namespace,ref) {return true}
-    return fetched(c,namespace,ref) && has_here(c.store,namespace,ref)
+    if has_here(c,namespace,ref) {return true}
+    return fetched(c,namespace,ref) && has_here(c,namespace,ref)
 }
 
 // Which of keys, each built by version, the cache name keeps whole, into
@@ -97,6 +99,11 @@ lookup :: proc(c:Cache,name:string,keys:[]u64,version:u64,here:[]bool) {
     for key,k in keys {
         name_buffer:[REF_BYTES]u8
         ref:=strings.clone(ref_name(key,version,&name_buffer),context.temp_allocator)
+        if verify_waits(c.source.verify,namespace,ref) {continue}
+        if object,waits:=batch_held(c.batch,namespace,ref);waits && asset.object_whole(c.store,object) {
+            here[k]=true
+            continue
+        }
         if object,set,error:=store.ref_get_time(c.store,namespace,ref);error==.None && asset.object_whole(c.store,object) {
             here[k]=true
             if store.cache_stale(set,now) {append(&touched,store.Ref_Set{namespace,ref,object})}
@@ -108,34 +115,32 @@ lookup :: proc(c:Cache,name:string,keys:[]u64,version:u64,here:[]bool) {
     if len(touched)>0 {store.refs_set(c.store,touched[:],now)}
     if len(lacking)==0 || c.source.fetch==nil {return}
     status:=make([]Fetch_Status,len(lacking),context.temp_allocator)
-    c.source.fetch(c.source.user,c.store,namespace,lacking[:],status)
+    sources_ask(c.source,c.store,namespace,lacking[:],status)
     for ref,i in lacking {
-        if status[i]==.Taken {here[at[i]]=has_here(c.store,namespace,ref)}
+        if status[i]==.Taken {here[at[i]]=has_here(c,namespace,ref)}
     }
 }
 
 // Keeps bytes, the file of an asset whose id is id(key,version), as the
-// result of key in the cache name, committed. False when it cannot be kept,
-// which costs only the time of building it the next time.
+// result of key in the cache name, committed, or with the batch of c. False
+// when it cannot be kept, which costs only the time of building it the next time.
 put :: proc(c:Cache,name:string,key,version:u64,bytes:[]u8) -> bool {
     namespace_buffer:[store.NAME_MAX]u8
     ref_buffer:[REF_BYTES]u8
     namespace,ref,ok:=names(c,name,key,version,&namespace_buffer,&ref_buffer)
     if !ok {return false}
     object,error:=asset.object_put(c.store,bytes)
-    if error!=.None || store.ref_set(c.store,namespace,ref,object)!=.None {return false}
-    if c.source.kept!=nil {c.source.kept(c.source.user,namespace,ref,object)}
-    return true
+    return error==.None && keep(c,namespace,ref,object)
 }
 
 // What gives the imports and cooks of the project at root what the machines
-// of its org built, through the org's cache, and takes what they build, kept
+// of its team built, through the team's cache, and takes what they build, kept
 // in s, the caller's handle of the machine's store, which it borrows until
-// close (cook/kai.org_cache_open, which the programs that import and cook
+// close (cook/kai.team_cache_open, which the programs that import and cook
 // pass down). close says how many results went each way; nil when the
-// project shares with no org.
-Org_Cache_Open :: #type proc(s:^store.Store,root:string) -> (source:Source,close:Org_Cache_Close)
-Org_Cache_Close :: #type proc(source:Source) -> (taken,given:int)
+// project shares with no team.
+Team_Cache_Open :: #type proc(s:^store.Store,root:string) -> (source:Source,close:Team_Cache_Close)
+Team_Cache_Close :: #type proc(source:Source) -> (taken,given:int)
 
 @(private)
 REF_BYTES :: 33 // <key>-<version>, each 16 hex digits
@@ -167,7 +172,7 @@ ref_name :: proc(key,version:u64,buffer:^[REF_BYTES]u8) -> string {
 
 @(private)
 fetched :: proc(c:Cache,namespace,ref:string) -> bool {
-    return source_fetch(c.source,c.store,namespace,ref)==.Taken
+    return !verify_waits(c.source.verify,namespace,ref) && source_fetch(c.source,c.store,namespace,ref)==.Taken
 }
 
 // Asks source for the one ref (namespace, name); Missing without a source.
@@ -175,21 +180,41 @@ source_fetch :: proc(source:Source,into:^store.Store,namespace,name:string) -> F
     if source.fetch==nil {return .Missing}
     names:=[1]string{name}
     status:[1]Fetch_Status
-    source.fetch(source.user,into,namespace,names[:],status[:])
+    sources_ask(source,into,namespace,names[:],status[:])
     return status[0]
 }
 
+// Asks source, which has a fetch, for names, and holds back what of it is checked.
 @(private)
-has_here :: proc(s:^store.Store,namespace,ref:string) -> bool {
-    object,error:=store.cache_get(s,namespace,ref)
-    return error==.None && asset.object_whole(s,object)
+sources_ask :: proc(source:Source,into:^store.Store,namespace:string,names:[]string,status:[]Fetch_Status) {
+    source.fetch(source.user,into,namespace,names,status)
+    for name,i in names {
+        if status[i]==.Taken {verify_given(source.verify,into,namespace,name)}
+    }
+}
+
+// The object of the ref in the batch or the store of c; false while a result
+// given for it waits to be checked.
+@(private)
+object_here :: proc(c:Cache,namespace,ref:string) -> (object:store.Hash,ok:bool) {
+    if verify_waits(c.source.verify,namespace,ref) {return}
+    if object,ok=batch_held(c.batch,namespace,ref);ok {return}
+    error:store.Error
+    object,error=store.cache_get(c.store,namespace,ref)
+    return object,error==.None
 }
 
 @(private)
-load_here :: proc(s:^store.Store,namespace,ref:string,key,version:u64,file:^asset.Asset,allocator:=context.allocator) -> bool {
-    object,error:=store.cache_get(s,namespace,ref)
-    if error!=.None {return false}
-    if asset.asset_open_object(file,s,object,allocator)!=.None {return false}
+has_here :: proc(c:Cache,namespace,ref:string) -> bool {
+    object,ok:=object_here(c,namespace,ref)
+    return ok && asset.object_whole(c.store,object)
+}
+
+@(private)
+load_here :: proc(c:Cache,namespace,ref:string,key,version:u64,file:^asset.Asset,allocator:=context.allocator) -> bool {
+    object,ok:=object_here(c,namespace,ref)
+    if !ok {return false}
+    if asset.asset_open_object(file,c.store,object,allocator)!=.None {return false}
     if file.blob.header.id==id(key,version) && asset.asset_object_settle(file)==.None {return true}
     asset.asset_close(file)
     return false
@@ -204,14 +229,18 @@ store_source :: proc(from:^store.Store) -> Source {
         target:=store.read_index(into)
         scratch,no_room:=make([]u8,COPY_SCRATCH)
         defer delete(scratch)
+        if no_room!=nil {return}
+        sets:=make([dynamic]store.Ref_Set,0,len(names),context.temp_allocator)
         for name,k in names {
-            if no_room==nil && copy_ref(&source,&target,namespace,name,scratch) {status[k]=.Taken}
+            object,error:=store.ref_get(&source,namespace,name)
+            if error!=.None || object_copy(&source,&target,object,scratch)!=.None {continue}
+            if _,full:=append(&sets,store.Ref_Set{namespace,name,object});full!=nil {break}
+            status[k]=.Taken
         }
-    }
-    copy_ref :: proc(from,into:^store.Store,namespace,name:string,scratch:[]u8) -> bool {
-        object,error:=store.ref_get(from,namespace,name)
-        if error!=.None || object_copy(from,into,object,scratch)!=.None {return false}
-        return store.ref_set(into,namespace,name,object)==.None
+        if len(sets)==0 || store.refs_set(into,sets[:])==.None {return}
+        for &x in status {
+            if x==.Taken {x=.Failed}
+        }
     }
     return {fetch=fetch,user=from}
 }

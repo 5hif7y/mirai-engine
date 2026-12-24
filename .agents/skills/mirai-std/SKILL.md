@@ -51,7 +51,8 @@ description: Standard library of Mirai - `std/base` (allocators, handles, contai
   [interface](../mirai-assets/references/kinds.md#interface).
 - `std/x86`: a decoder of x86-64 instructions in 64-bit mode (legacy, VEX, EVEX, x87), for the
   instructions a profiler names; `tables_make` builds its opcode tables once, `decode` and
-  `format` allocate nothing. Compared with LLVM's disassembler (`x86_test.odin`).
+  `format` allocate nothing. Compared with LLVM's disassembler (`x86_test.odin`). `unwind` finds the
+  caller of a point of a Win64 procedure from its code, when it has no unwind data.
 
 ## Workflow
 

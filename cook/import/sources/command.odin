@@ -28,7 +28,7 @@ import "mirai:store"
 // model; the programs of materials go to the project's shaders. Several files
 // are imported one after another in the one process, each with the options
 // given and its own report: what a process makes ready (the import program,
-// the plugins of the project, its org's cache) is made ready once. A file that
+// the plugins of the project, its team's cache) is made ready once. A file that
 // fails is said and the others go on; the exit code is the worst.
 // Importing a source again writes over the files it wrote, with their ids;
 // one whose file already holds what the import makes is kept as it is,
@@ -37,7 +37,7 @@ import "mirai:store"
 // without --srgb, --data or --normal holds what its name says (image_use).
 // Only models, images and sounds have settings. The caches of built meshes
 // and textures are those of the store of the machine, or the one at --store,
-// shared with the machines of the project's org.
+// shared with the machines of the project's team.
 // The report goes to output, one asset per line: id, kind, bytes and path,
 // and under it, indented, what the asset holds; then the warnings. How far a
 // long import is goes to errors while it runs, and a failure as
@@ -51,10 +51,13 @@ import "mirai:store"
 @(private="file")
 IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--scale <meters-per-unit>] [--only <path>] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--store <folder>] [--profile] [--release]"
 
+// What keeps the store small once an import is done (cook/kai.cache_upkeep).
+Upkeep :: #type proc(s:^store.Store,engine_root:string) -> (store.Cache_Maintained,store.Error)
+
 // library reads the formats and the importers of whole sources the plugins of
 // a project add and the types of its game (in the import program of the
-// engine, editor.import_library).
-command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,org_cache:cache.Org_Cache_Open=nil) -> int {
+// engine, editor.import_library). upkeep is run on the store after the last file.
+command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,team_cache:cache.Team_Cache_Open=nil,upkeep:Upkeep=nil) -> int {
     files:=make([dynamic]string,context.temp_allocator)
     options:importer.Import_Options
     root:string   // of --project
@@ -220,17 +223,18 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,org_ca
         }
         options.store=&kept
     }
+    defer if upkeep!=nil && options.store!=nil {_,_=upkeep(options.store,engine)}
     gpu:textures.Gpu_Context
     defer textures.gpu_context_destroy(&gpu)
     options.gpu=&gpu
     // Every file in turn in this one process, which made ready once what each
     // needs: the threads, the store, the textures of the GPU and, of a
-    // project, its plugins and its org's cache. One that fails is said and the
+    // project, its plugins and its team's cache. One that fails is said and the
     // others go on.
     run:=Import_Run{
         options=options,root=root,folder=folder,only=only,given=given,changed=changed,
         profiled=profiled,
-        library=library,org_cache=org_cache,output=output,errors=errors,
+        library=library,team_cache=team_cache,output=output,errors=errors,
     }
     defer import_project_end(&run)
     code,done:=0,0
@@ -248,7 +252,7 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,org_ca
 Import_Change :: enum {Textures,Rdo_Lambda,Image,Alpha_Coverage,Lods,Parts,Front,Rig,Rig_Crotch,Rig_Neck,Skeleton,Sound}
 
 // What the files of a command are imported with: its options, and of the
-// project of the last file its plugins and its org's cache, which the files of one
+// project of the last file its plugins and its team's cache, which the files of one
 // project share.
 @(private="file")
 Import_Run :: struct {
@@ -260,24 +264,27 @@ Import_Run :: struct {
     changed:bit_set[Import_Change],
     profiled:bool,
     library:Library,
-    org_cache:cache.Org_Cache_Open,
+    team_cache:cache.Team_Cache_Open,
     output,errors:io.Writer,
-    project:string,       // the root the plugins and the org's cache are of; "": none
+    project:string,       // the root the plugins and the team's cache are of; "": none
     loaded:bool,          // plugins holds those of project
     plugins:Library_Imports,
     formats:[]importer.Format, // those of the engine and of plugins
     shared:cache.Source,
-    close:cache.Org_Cache_Close,
+    close:cache.Team_Cache_Close,
+    batch:cache.Batch,    // what its files give the caches of the store, kept in few commits; begun with a store and a project
 }
 
-// Ends what the run holds of a project: its plugins, and its org's cache,
+// Ends what the run holds of a project: its plugins, and its team's cache,
 // saying what went each way.
 @(private="file")
 import_project_end :: proc(run:^Import_Run) {
     if run.plugins.release!=nil {run.plugins.release(run.plugins.state)}
+    // Before the team's cache closes: it is told of what is kept.
+    if run.batch.c.store!=nil {_=cache.batch_end(&run.batch)}
     if run.close!=nil {
         taken,published:=run.close(run.shared)
-        fmt.wprintfln(run.output,"%s: kai: %d results taken from the org's cache, %d given to it.",run.project,taken,published)
+        fmt.wprintfln(run.output,"%s: kai: %d results taken from the team's cache, %d given to it.",run.project,taken,published)
     }
     delete(run.project)
     run.project,run.loaded,run.plugins,run.formats,run.shared,run.close="",false,{},nil,{},nil
@@ -298,7 +305,8 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
     if root!=run.project {
         import_project_end(run)
         run.project=strings.clone(root)
-        if run.org_cache!=nil {run.shared,run.close=run.org_cache(options.store,root)}
+        if run.team_cache!=nil {run.shared,run.close=run.team_cache(options.store,root)}
+        if options.store!=nil {cache.batch_begin(&run.batch,{store=options.store,source=run.shared},runtime.heap_allocator())}
     }
     kind:=source_kind(origin)
     claimed:=false
@@ -357,6 +365,7 @@ import_file :: proc(run:^Import_Run,file:string) -> int {
     importer.progress_begin(&progress,errors,filepath.base(origin))
     options.progress=&progress
     if run.close!=nil {options.cache_source=run.shared}
+    if options.store!=nil {options.cache_batch=&run.batch}
     report,error:=project_import(root,origin,run.folder,options,imports,only=run.only)
     if error.code!=.None {
         fmt.wprintfln(errors,"mirai import: %s: %s",file,error.message)

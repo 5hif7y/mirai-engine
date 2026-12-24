@@ -16,19 +16,21 @@ import "mirai:store"
 // with the clock the sweep is given.
 
 // Leaves on the server what revision reaches with no ref to name it and no
-// upload to keep it: the machine's head names it, then goes back to before.
+// upload to keep it: a head of the machine names it, then ends beside one at before.
 @(private="file")
-rig_loose :: proc(t:^testing.T,m:^Machine,org:kai.Org_Id,repo:kai.Repo_Id,revision,before:kai.Revision,loc:=#caller_location) {
-    testing.expect_value(t,remote.push_head(&m.l,&m.s,org,repo,revision,{before}),kai.Error.None,loc)
-    back,e:=remote.head_set(&m.l,org,repo,before)
-    testing.expect(t,e==.None && back.held==before,"the head goes back",loc=loc)
+rig_loose :: proc(t:^testing.T,m:^Machine,team:kai.Team_Id,repo:kai.Repo_Id,revision,before:kai.Revision,loc:=#caller_location) {
+    testing.expect_value(t,remote.push_head(&m.l,&m.s,team,repo,revision,{before}),kai.Error.None,loc)
+    back,e:=remote.head_set(&m.l,team,repo,before)
+    testing.expect(t,e==.None && back.held==before,"a head at the one before",loc=loc)
+    _,e=remote.head_set(&m.l,team,repo,{},{revision})
+    testing.expect_value(t,e,kai.Error.None,loc)
 }
 
 // How many of the objects revision reaches the running server lacks; -1
 // when it could not say.
 @(private="file")
-rig_lacking :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,obliterated:[]store.Hash=nil) -> int {
-    k,_:=store_take(sv,org,repo)
+rig_lacking :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,obliterated:[]store.Hash=nil) -> int {
+    k,_:=store_take(sv,team,repo)
     if k==nil {return -1}
     defer store_done(sv,k)
     lacking,e:=kai.history_lacking(&k.s,nil,revision,obliterated)
@@ -37,8 +39,8 @@ rig_lacking :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revi
 
 // How many of chunks the running server holds.
 @(private="file")
-rig_held :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,chunks:[]store.Hash) -> (held:int) {
-    k,_:=store_take(sv,org,repo)
+rig_held :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id,chunks:[]store.Hash) -> (held:int) {
+    k,_:=store_take(sv,team,repo)
     if k==nil {return -1}
     defer store_done(sv,k)
     for c in chunks {held+=int(store.chunk_has(&k.s,c))}
@@ -71,7 +73,7 @@ sweeping_end :: proc(x:^Sweeping) -> Swept {
 }
 
 @(test)
-a_live_session_keeps_its_revision_after_the_device_moves_its_head :: proc(t:^testing.T) {
+a_live_session_keeps_its_revision_after_the_device_ends_its_head :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-sweep-live")
     sv:Server
     if !rig_start(t,&sv,folder,{sweep_reclaim=true}) {return}
@@ -79,20 +81,22 @@ a_live_session_keeps_its_revision_after_the_device_moves_its_head :: proc(t:^tes
     a:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
     defer machine_close(&a)
-    org,repo,_:=rig_org(t,&a)
-    first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"}})
-    live:=rig_change(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,live,nil),kai.Error.None)
-    testing.expect_value(t,remote.watch(&a.l,org),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&a.l,org,repo,live,{0=3},nil),kai.Error.None)
-    _,e:=remote.head_set(&a.l,org,repo,first)
+    team,repo,_:=rig_team(t,&a)
+    first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"}})
+    live:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,live,nil),kai.Error.None)
+    testing.expect_value(t,remote.watch(&a.l,team),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&a.l,team,repo,live,{0=3},nil),kai.Error.None)
+    _,e:=remote.head_set(&a.l,team,repo,first)
+    testing.expect_value(t,e,kai.Error.None)
+    _,e=remote.head_set(&a.l,team,repo,{},{live})
     testing.expect_value(t,e,kai.Error.None)
     later:=time.time_add(time.now(),store.GRACE+time.Minute)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
-    testing.expect_value(t,rig_lacking(&sv,org,repo,live),0)
-    testing.expect_value(t,remote.live_close(&a.l,org),kai.Error.None)
+    testing.expect_value(t,rig_lacking(&sv,team,repo,live),0)
+    testing.expect_value(t,remote.live_close(&a.l,team),kai.Error.None)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
-    testing.expect(t,rig_lacking(&sv,org,repo,live)>0)
+    testing.expect(t,rig_lacking(&sv,team,repo,live)>0)
 }
 
 // A ref that moves after the sweep read the refs of its repository, and
@@ -109,31 +113,31 @@ a_ref_moved_during_the_mark_keeps_what_it_reaches :: proc(t:^testing.T) {
     a:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
     defer if !stopped {machine_close(&a)}
-    org,repo,_:=rig_org(t,&a)
-    first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,first,nil),kai.Error.None)
-    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},first)
+    team,repo,_:=rig_team(t,&a)
+    first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,first,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,team,repo,"main",{},first)
     testing.expect(t,me==.None && m.held==first,"main is published")
     // What second and loose reach is on the server, and no ref names it.
-    second:=rig_change(t,&a.s,&a.identity,{{"a.txt","two"},{"big.bin",rig_noise(512<<10)}},{first})
-    loose:=rig_change(t,&a.s,&a.identity,{{"a.txt","three"},{"loose.bin",rig_noise(512<<10)}},{first})
-    rig_loose(t,&a,org,repo,second,first)
-    rig_loose(t,&a,org,repo,loose,first)
-    testing.expect(t,rig_lacking(&sv,org,repo,second)==0 && rig_lacking(&sv,org,repo,loose)==0,"both are whole on the server before the sweep")
+    second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"},{"big.bin",rig_noise(512<<10)}},{first})
+    loose:=rig_commit(t,&a.s,&a.identity,{{"a.txt","three"},{"loose.bin",rig_noise(512<<10)}},{first})
+    rig_loose(t,&a,team,repo,second,first)
+    rig_loose(t,&a,team,repo,loose,first)
+    testing.expect(t,rig_lacking(&sv,team,repo,second)==0 && rig_lacking(&sv,team,repo,loose)==0,"both are whole on the server before the sweep")
 
     pause_arm(&pauses,.Sweep_Roots)
     sweeping:Sweeping
     sweeping_start(&sweeping,&sv)
     reached:=testing.expect(t,pause_reached(&pauses,.Sweep_Roots),"the sweep waits once it read the refs")
     if reached {
-        m,me=remote.bookmark_move(&a.l,org,repo,"main",first,second)
+        m,me=remote.branch_move(&a.l,team,repo,"main",first,second)
         testing.expectf(t,me==.None && m.held==second,"main moves while the sweep marks: %v, %d objects lacking",me,m.lacking)
     }
     pause_release(&pauses,.Sweep_Roots)
     swept:=sweeping_end(&sweeping)
     testing.expectf(t,swept.stores==1 && swept.incomplete==0,"the sweep ran to its end: %v",swept)
-    testing.expect_value(t,rig_lacking(&sv,org,repo,second),0)
-    testing.expect(t,rig_lacking(&sv,org,repo,loose)>0,"what no ref names by the end of the sweep left the server")
+    testing.expect_value(t,rig_lacking(&sv,team,repo,second),0)
+    testing.expect(t,rig_lacking(&sv,team,repo,loose)>0,"what no ref names by the end of the sweep left the server")
     machine_close(&a)
     server_stop(&sv)
     stopped=true
@@ -155,21 +159,21 @@ a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
     a,b:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") {return}
     defer if !stopped {machine_close(&a);machine_close(&b)}
-    org,repo,_:=rig_org(t,&a)
-    secret,ie:=remote.invite_make(&a.l,org,.Admin,"bo",3600)
+    team,repo,_:=rig_team(t,&a)
+    secret,ie:=remote.invite_make(&a.l,team,.Admin,"bo",3600)
     testing.expect_value(t,ie,kai.Error.None)
-    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","desk")
+    _,re:=remote.invite_redeem(&b.l,team,secret,"bo","desk")
     testing.expect_value(t,re,kai.Error.None)
 
     // first has a file to obliterate; second removes it; third is loose on the server until main moves to it mid-sweep.
-    first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"},{"secret.bin",rig_noise(512<<10)}})
-    second:=rig_change(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
-    third:=rig_change(t,&a.s,&a.identity,{{"a.txt","three"},{"kept.bin",rig_noise(512<<10)}},{second})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,second,nil),kai.Error.None)
-    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},second)
+    first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"secret.bin",rig_noise(512<<10)}})
+    second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
+    third:=rig_commit(t,&a.s,&a.identity,{{"a.txt","three"},{"kept.bin",rig_noise(512<<10)}},{second})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,second,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,team,repo,"main",{},second)
     testing.expect(t,me==.None && m.held==second,"main is published")
-    rig_loose(t,&a,org,repo,third,second)
-    fc,_:=kai.change_get(&a.s,first,context.temp_allocator)
+    rig_loose(t,&a,team,repo,third,second)
+    fc,_:=kai.commit_get(&a.s,first,context.temp_allocator)
     entry,_:=kai.tree_entry(&a.s,fc.tree,"secret.bin")
     gone:=[1]store.Hash{entry.address}
     gone_chunks:=make([dynamic]store.Hash,context.temp_allocator)
@@ -177,23 +181,23 @@ a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
 
     Obliterating :: struct {
         l:^remote.Session,
-        org:kai.Org_Id,
+        team:kai.Team_Id,
         repo:kai.Repo_Id,
         objects:[]store.Hash,
         added:int,
         error:kai.Error,
     }
-    ob:=Obliterating{l=&b.l,org=org,repo=repo,objects=gone[:]}
+    ob:=Obliterating{l=&b.l,team=team,repo=repo,objects=gone[:]}
     pause_arm(&pauses,.Sweep_Roots)
     sweeping:Sweeping
     sweeping_start(&sweeping,&sv)
     reached:=testing.expect(t,pause_reached(&pauses,.Sweep_Roots),"the sweep waits once it read the refs")
     ob_thread:^thread.Thread
     if reached {
-        m,me=remote.bookmark_move(&a.l,org,repo,"main",second,third)
+        m,me=remote.branch_move(&a.l,team,repo,"main",second,third)
         testing.expectf(t,me==.None && m.held==third,"main moves while the sweep marks: %v, %d objects lacking",me,m.lacking)
         ob_thread=thread.create_and_start_with_poly_data(&ob,proc(x:^Obliterating) {
-            x.added,x.error=remote.obliterate(x.l,x.org,x.repo,x.objects)
+            x.added,x.error=remote.obliterate(x.l,x.team,x.repo,x.objects)
             kai.thread_end()
         })
         time.sleep(100*time.Millisecond)
@@ -206,8 +210,8 @@ a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
     swept:=sweeping_end(&sweeping)
     testing.expectf(t,ob.error==.None && ob.added==1,"the obliterate ran cleanly: %v %d",ob.error,ob.added)
     testing.expectf(t,swept.stores==1 && swept.incomplete==0,"the sweep ran to its end: %v",swept)
-    testing.expect_value(t,rig_lacking(&sv,org,repo,third,gone[:]),0)
-    testing.expect_value(t,rig_held(&sv,org,repo,gone_chunks[:]),0)
+    testing.expect_value(t,rig_lacking(&sv,team,repo,third,gone[:]),0)
+    testing.expect_value(t,rig_held(&sv,team,repo,gone_chunks[:]),0)
     machine_close(&a)
     machine_close(&b)
     server_stop(&sv)
@@ -229,15 +233,15 @@ an_upload_longer_than_the_grace_completes :: proc(t:^testing.T) {
     a:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
     defer if !stopped {machine_close(&a)}
-    org,repo,_:=rig_org(t,&a)
-    revision:=rig_change(t,&a.s,&a.identity,{{"big.bin",rig_noise(2<<20)},{"a.txt","one"}})
+    team,repo,_:=rig_team(t,&a)
+    revision:=rig_commit(t,&a.s,&a.identity,{{"big.bin",rig_noise(2<<20)},{"a.txt","one"}})
     chunks:=rig_chunks(t,&a.s,revision)
     half:=len(chunks)/2
-    testing.expect_value(t,remote.put(&a.l,&a.s,org,repo,chunks[:half]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[:half]),kai.Error.None)
     swept:=server_sweep(&sv,time.time_add(time.now(),store.GRACE+time.Minute))
     testing.expectf(t,swept.stores==1,"the sweep in the middle of the upload ran to its end: %v",swept)
-    testing.expect_value(t,remote.put(&a.l,&a.s,org,repo,chunks[half:]),kai.Error.None)
-    m,me:=remote.head_set(&a.l,org,repo,revision)
+    testing.expect_value(t,remote.put(&a.l,&a.s,team,repo,chunks[half:]),kai.Error.None)
+    m,me:=remote.head_set(&a.l,team,repo,revision)
     testing.expectf(t,me==.None && m.lacking==0 && m.held==revision,"the head names the upload once its rest arrived: %v, %d objects lacking",me,m.lacking)
     machine_close(&a)
     server_stop(&sv)
@@ -248,7 +252,7 @@ an_upload_longer_than_the_grace_completes :: proc(t:^testing.T) {
 // A sweep that cannot read an object a ref reaches does not know what is
 // under it, so it reclaims nothing of that repository: the files of a folder
 // whose record the disk lost stay on the server, however old they are. A
-// sound repository of the same org is swept as ever.
+// sound repository of the same team is swept as ever.
 @(test)
 a_sweep_reclaims_nothing_under_an_unreadable_object :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-sweep-unreadable")
@@ -259,27 +263,27 @@ a_sweep_reclaims_nothing_under_an_unreadable_object :: proc(t:^testing.T) {
         server_stop(&sv)
         return
     }
-    org,repo,_:=rig_org(t,&a)
-    revision:=rig_change(t,&a.s,&a.identity,{{"art/big.bin",rig_noise(1<<20)},{"art/notes.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,revision,nil),kai.Error.None)
-    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},revision)
+    team,repo,_:=rig_team(t,&a)
+    revision:=rig_commit(t,&a.s,&a.identity,{{"art/big.bin",rig_noise(1<<20)},{"art/notes.txt","one"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,revision,nil),kai.Error.None)
+    m,me:=remote.branch_move(&a.l,team,repo,"main",{},revision)
     testing.expect(t,me==.None && m.held==revision,"main is published")
     sound:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,org,{id=sound,name="sound"}),kai.Error.None)
-    kept:=rig_change(t,&a.s,&a.identity,{{"b.txt","one"}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,sound,kept,nil),kai.Error.None)
-    m,me=remote.bookmark_move(&a.l,org,sound,"main",{},kept)
+    testing.expect_value(t,remote.repo_set(&a.l,team,{id=sound,name="sound"}),kai.Error.None)
+    kept:=rig_commit(t,&a.s,&a.identity,{{"b.txt","one"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,sound,kept,nil),kai.Error.None)
+    m,me=remote.branch_move(&a.l,team,sound,"main",{},kept)
     testing.expect(t,me==.None && m.held==kept,"main of the sound repository is published")
-    loose:=rig_change(t,&a.s,&a.identity,{{"b.txt","two"},{"loose.bin",rig_noise(1<<20)}},{kept})
-    rig_loose(t,&a,org,sound,loose,kept)
+    loose:=rig_commit(t,&a.s,&a.identity,{{"b.txt","two"},{"loose.bin",rig_noise(1<<20)}},{kept})
+    rig_loose(t,&a,team,sound,loose,kept)
     span:=kai.span_make()
     kai.span_history(&a.s,&span,{revision})
-    change,_:=kai.change_get(&a.s,revision,context.temp_allocator)
-    repo_root:=strings.clone(org_store_root(&sv,org,repo),context.temp_allocator)
+    commit,_:=kai.commit_get(&a.s,revision,context.temp_allocator)
+    repo_root:=strings.clone(team_store_root(&sv,team,repo),context.temp_allocator)
     machine_close(&a)
     server_stop(&sv)
     if !testing.expect_value(t,len(span.folders),2) || !testing.expect_value(t,len(span.files),2) {return}
-    art:=span.folders[0]==change.tree?span.folders[1]:span.folders[0]
+    art:=span.folders[0]==commit.tree?span.folders[1]:span.folders[0]
 
     // The record of art/ does not read any more; its files are whole.
     if !chunk_damage(t,repo_root,art) {return}
@@ -295,11 +299,11 @@ a_sweep_reclaims_nothing_under_an_unreadable_object :: proc(t:^testing.T) {
     }
     files_whole(t,repo_root,revision,art,span.files[:],"before the sweep")
     if !rig_start(t,&sv,folder,{sweep_reclaim=true}) {return}
-    testing.expect_value(t,rig_lacking(&sv,org,sound,loose),0)
+    testing.expect_value(t,rig_lacking(&sv,team,sound,loose),0)
     swept:=server_sweep(&sv,time.time_add(time.now(),store.GRACE+time.Minute))
-    testing.expectf(t,swept.incomplete==1,"the sweep says which repository it could not walk whole: %v",swept)
-    testing.expect(t,rig_lacking(&sv,org,sound,loose)>0,"what no ref names left the sound repository")
-    testing.expect_value(t,rig_lacking(&sv,org,sound,kept),0)
+    testing.expectf(t,swept.incomplete==1 && swept.reason==.Unreadable,"the sweep says which repository it could not walk whole: %v",swept)
+    testing.expect(t,rig_lacking(&sv,team,sound,loose)>0,"what no ref names left the sound repository")
+    testing.expect_value(t,rig_lacking(&sv,team,sound,kept),0)
     server_stop(&sv)
     files_whole(t,repo_root,revision,art,span.files[:],"after the sweep")
 }
@@ -316,33 +320,33 @@ an_upload_that_ended_is_reclaimed :: proc(t:^testing.T) {
     a:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
     defer machine_close(&a)
-    org,quiet,_:=rig_org(t,&a)
+    team,quiet,_:=rig_team(t,&a)
     long:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.repo_set(&a.l,org,{id=long,name="long"}),kai.Error.None)
-    chunks:=rig_chunks(t,&a.s,rig_change(t,&a.s,&a.identity,{{"big.bin",rig_noise(1<<20)}}))
+    testing.expect_value(t,remote.repo_set(&a.l,team,{id=long,name="long"}),kai.Error.None)
+    chunks:=rig_chunks(t,&a.s,rig_commit(t,&a.s,&a.identity,{{"big.bin",rig_noise(1<<20)}}))
     after :: proc(began:time.Time,days:f64) -> time.Time {return time.time_add(began,time.Duration(days*f64(24*time.Hour)))}
 
     // No ref names what was sent, and its device says nothing more.
-    testing.expect_value(t,remote.put(&a.l,&a.s,org,quiet,chunks),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,team,quiet,chunks),kai.Error.None)
     began:=time.now()
     server_sweep(&sv)
-    testing.expect_value(t,rig_held(&sv,org,quiet,chunks),len(chunks))
+    testing.expect_value(t,rig_held(&sv,team,quiet,chunks),len(chunks))
     server_sweep(&sv,after(began,authority.UPLOAD_QUIET_DAYS-1))
-    testing.expect_value(t,rig_held(&sv,org,quiet,chunks),len(chunks))
+    testing.expect_value(t,rig_held(&sv,team,quiet,chunks),len(chunks))
     server_sweep(&sv,after(began,authority.UPLOAD_QUIET_DAYS+1))
-    testing.expect_value(t,rig_held(&sv,org,quiet,chunks),0)
+    testing.expect_value(t,rig_held(&sv,team,quiet,chunks),0)
 
     // Its device goes on saying it sends, every few days.
-    testing.expect_value(t,remote.put(&a.l,&a.s,org,long,chunks),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,team,long,chunks),kai.Error.None)
     began=time.now()
     for days:=6.0;days<f64(authority.UPLOAD_DAYS);days+=6 {
-        testing.expect_value(t,authority.upload_renew(sv.backing,org,long,a.identity.key,after(began,days)._nsec),authority.Error.None)
+        testing.expect_value(t,authority.upload_renew(sv.backing,team,long,a.identity.key,after(began,days)._nsec),authority.Error.None)
     }
     server_sweep(&sv,after(began,authority.UPLOAD_DAYS-1))
-    testing.expect_value(t,rig_held(&sv,org,long,chunks),len(chunks))
-    testing.expect_value(t,authority.upload_renew(sv.backing,org,long,a.identity.key,after(began,authority.UPLOAD_DAYS-0.5)._nsec),authority.Error.None)
+    testing.expect_value(t,rig_held(&sv,team,long,chunks),len(chunks))
+    testing.expect_value(t,authority.upload_renew(sv.backing,team,long,a.identity.key,after(began,authority.UPLOAD_DAYS-0.5)._nsec),authority.Error.None)
     server_sweep(&sv,after(began,authority.UPLOAD_DAYS+1))
-    testing.expect_value(t,rig_held(&sv,org,long,chunks),0)
+    testing.expect_value(t,rig_held(&sv,team,long,chunks),0)
 }
 
 // A key of a cache is set while no sweep of the cache reclaims: an output
@@ -353,31 +357,30 @@ a_cache_key_set_during_a_sweep_names_a_whole_output :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-sweep-cache")
     pauses:Pauses
     sv:Server
-    if !rig_start(t,&sv,folder,{pauses=&pauses}) {return}
+    if !rig_start(t,&sv,folder,{pauses=&pauses,cache_quota=CACHE_QUOTA}) {return}
     stopped:=false
     defer if !stopped {server_stop(&sv)}
     a:Machine
     if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
     defer if !stopped {machine_close(&a)}
-    org,_,_:=rig_org(t,&a)
+    team,_,_:=rig_team(t,&a)
     key:=store.address_of_bytes({1})
     output,_:=store.put(&a.s,transmute([]u8)rig_noise(512<<10))
     store.commit(&a.s)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
-    testing.expect_value(t,remote.org_plan_set(&a.l,org,.Pro,sv.operator),kai.Error.None)
-    testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,team,kai.CACHE,chunks[:]),kai.Error.None)
 
     Setting :: struct {
         l:^remote.Session,
-        org:kai.Org_Id,
+        team:kai.Team_Id,
         key,output,stands:store.Hash,
         error:kai.Error,
     }
-    setting:=Setting{l=&a.l,org=org,key=key,output=output}
+    setting:=Setting{l=&a.l,team=team,key=key,output=output}
     pause_arm(&pauses,.Cache_Write)
     setter:=thread.create_and_start_with_poly_data(&setting,proc(x:^Setting) {
-        x.stands,x.error=remote.cache_put(x.l,x.org,x.key,x.output)
+        x.stands,x.error=remote.cache_put(x.l,x.team,x.key,x.output)
         kai.thread_end()
     })
     reached:=testing.expect(t,pause_reached(&pauses,.Cache_Write),"the server waits once it found the output whole")
@@ -410,54 +413,83 @@ ephemeral_refs_keep_only_live_drafts_without_moving_heads :: proc(t:^testing.T) 
     defer machine_close(&b)
     if !machine_open(t,&c,rig_name(&sv),folder,"reader") {return}
     defer machine_close(&c)
-    org,repo,ok:=rig_org(t,&a)
+    team,repo,ok:=rig_team(t,&a)
     if !ok {return}
     for m,i in ([]^Machine{&b,&c}) {
         name:=i==0?"writer":"reader"
-        secret,e:=remote.invite_make(&a.l,org,i==0?.Writer:.Reader,name,3600)
+        secret,e:=remote.invite_make(&a.l,team,i==0?.Writer:.Reader,name,3600)
         if !testing.expect_value(t,e,kai.Error.None) {return}
-        _,join:=remote.invite_redeem(&m.l,org,secret,name,"pc")
+        _,join:=remote.invite_redeem(&m.l,team,secret,name,"pc")
         if !testing.expect_value(t,join,kai.Error.None) {return}
     }
-    draft:=rig_change(t,&b.s,&b.identity,{{"src/a","one"},{"src/b","two"}})
+    draft:=rig_commit(t,&b.s,&b.identity,{{"src/a","one"},{"src/b","two"}})
     name:="task/one"
-    testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,name,draft,60),kai.Error.Missing)
-    testing.expect_value(t,remote.push(&b.l,&b.s,org,repo,draft,nil),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_set(&c.l,org,repo,name,draft,60),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,name,draft,60),kai.Error.Missing)
+    testing.expect_value(t,remote.push(&b.l,&b.s,team,repo,draft,nil),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&c.l,team,repo,name,draft,60),kai.Error.Unauthorized)
     for label in ([]string{"z",name}) {
-        testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,label,draft,86400),kai.Error.None)
+        testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,label,draft,86400),kai.Error.None)
     }
-    list,e:=remote.ephemeral_list(&c.l,org,repo)
+    list,e:=remote.ephemeral_list(&c.l,team,repo)
     testing.expect(t,e==.None && len(list)==2 && list[0].name==name && list[1].name=="z")
-    ref,re:=remote.ephemeral_get(&a.l,org,repo,name)
+    ref,re:=remote.ephemeral_get(&a.l,team,repo,name)
     testing.expect(t,re==.None && ref.author==b.identity.key && ref.revision==draft)
     root:=strings.concatenate({folder,"/sparse"},context.temp_allocator)
     if !testing.expect_value(t,os.make_directory(root),nil) {return}
-    testing.expect_value(t,remote.export_revision(&c.l,&c.s,org,repo,ref.revision,root,nil,nil,
+    testing.expect_value(t,remote.export_revision(&c.l,&c.s,team,repo,ref.revision,root,nil,nil,
         only={"src"},exclude={"src/b"}),kai.Error.None)
     lacking,missing:=remote.files_lacking(&c.s,draft)
     testing.expect(t,missing==.None && len(lacking)==1)
     testing.expect(t,os.is_file(strings.concatenate({root,"/src/a"},context.temp_allocator)))
     testing.expect(t,!os.exists(strings.concatenate({root,"/src/b"},context.temp_allocator)))
-    testing.expect_value(t,remote.ephemeral_set(&a.l,org,repo,name,draft,60),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.ephemeral_drop(&c.l,org,repo,name),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.ephemeral_drop(&a.l,org,repo,"z"),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_drop(&b.l,org,repo,"z"),kai.Error.Missing)
-    refs,_,err:=remote.refs_read(&a.l,org,repo)
-    testing.expect(t,err==.None && len(refs.heads)+len(refs.bookmarks)+len(refs.moves)==0)
+    testing.expect_value(t,remote.ephemeral_set(&a.l,team,repo,name,draft,60),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_drop(&c.l,team,repo,name),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.ephemeral_drop(&a.l,team,repo,"z"),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_drop(&b.l,team,repo,"z"),kai.Error.Missing)
+    refs,_,err:=remote.refs_read(&a.l,team,repo)
+    testing.expect(t,err==.None && len(refs.heads)+len(refs.branches)+len(refs.moves)==0)
     later:=time.time_add(time.now(),store.GRACE+time.Minute)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
-    testing.expect_value(t,rig_lacking(&sv,org,repo,draft),0)
-    testing.expect_value(t,remote.ephemeral_drop(&b.l,org,repo,name),kai.Error.None)
-    _,gone:=remote.ephemeral_get(&c.l,org,repo,name)
+    testing.expect_value(t,rig_lacking(&sv,team,repo,draft),0)
+    testing.expect_value(t,remote.ephemeral_drop(&b.l,team,repo,name),kai.Error.None)
+    _,gone:=remote.ephemeral_get(&c.l,team,repo,name)
     testing.expect_value(t,gone,kai.Error.Missing)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
-    testing.expect(t,rig_lacking(&sv,org,repo,draft)>0)
-    testing.expect_value(t,remote.push(&b.l,&b.s,org,repo,draft,nil),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,name,draft,86400),kai.Error.None)
-    testing.expect_value(t,remote.ephemeral_set(&b.l,org,repo,name,draft,60),kai.Error.None)
+    testing.expect(t,rig_lacking(&sv,team,repo,draft)>0)
+    testing.expect_value(t,remote.push(&b.l,&b.s,team,repo,draft,nil),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,name,draft,86400),kai.Error.None)
+    testing.expect_value(t,remote.ephemeral_set(&b.l,team,repo,name,draft,60),kai.Error.None)
     testing.expect_value(t,server_sweep(&sv,later).incomplete,0)
-    _,gone=remote.ephemeral_get(&c.l,org,repo,name)
+    _,gone=remote.ephemeral_get(&c.l,team,repo,name)
     testing.expect_value(t,gone,kai.Error.Missing)
-    testing.expect(t,rig_lacking(&sv,org,repo,draft)>0)
+    testing.expect(t,rig_lacking(&sv,team,repo,draft)>0)
+}
+
+// Of the stores of a server only those larger than the reserve keep one: a
+// sweep takes no room for the small ones, and gives back what one kept.
+@(test)
+only_a_large_store_keeps_a_reserve :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-sweep-reserve")
+    sv:Server
+    if !rig_start(t,&sv,folder,{reserve=64<<10}) {return}
+    defer server_stop(&sv)
+    a:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"a") {return}
+    defer machine_close(&a)
+    team,small,_:=rig_team(t,&a)
+    large:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.repo_set(&a.l,team,{id=large,name="large"}),kai.Error.None)
+    file :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> string {
+        return strings.concatenate({team_store_root(sv,team,repo),"/reserve"},context.temp_allocator)
+    }
+    sizes:=[2]struct{repo:kai.Repo_Id,bytes:int}{{small,100},{large,256<<10}}
+    for x in sizes {
+        revision:=rig_commit(t,&a.s,&a.identity,{{"a.bin",rig_noise(x.bytes)}})
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,x.repo,revision,nil),kai.Error.None)
+    }
+    testing.expect(t,os.write_entire_file(file(&sv,team,small),make([]u8,100,context.temp_allocator))==nil)
+    testing.expect_value(t,server_sweep(&sv).incomplete,0)
+    testing.expect(t,!os.exists(file(&sv,team,small)),"a small store keeps none")
+    held,e:=os.stat(file(&sv,team,large),context.temp_allocator)
+    testing.expect(t,e==nil && held.size==64<<10,"a large one keeps its own")
 }

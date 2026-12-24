@@ -4,12 +4,12 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:project"
-import "mirai:kai"
+import "mirai:online"
 
 // Prepared target libraries. Empty for the native compiler and linker.
 Cross_Game :: struct {
     folder,zig:string,
-    target:kai.Release_Target,
+    target:online.Release_Target,
 }
 
 @(private)

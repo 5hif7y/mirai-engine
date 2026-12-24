@@ -50,7 +50,7 @@ influence_copy :: proc(dst,src:^Influence) -> bool {
     grid:=d^
     dst^=src^
     d^=grid
-    d.origin,d.cell,d.cursor,d.passes=s.origin,s.cell,s.cursor,s.passes
+    d.origin,d.cell,d.cursor,d.passes,d.stamped,d.empty=s.origin,s.cell,s.cursor,s.passes,s.stamped,s.empty
     copy(d.values,s.values)
     copy(d.next,s.next)
     copy(d.sources,s.sources)

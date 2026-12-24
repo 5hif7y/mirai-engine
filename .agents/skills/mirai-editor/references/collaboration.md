@@ -2,7 +2,7 @@
 
 Code: `editor/collab*.odin`. Several editors share one scene over `mirai:net`, without the
 `multiplayer` plugin: the **host** owns the files and the order of edits, and **guests** hold the
-scene in memory. A session belongs to a repository of a Kai org: only members with a role in it see
+scene in memory. A session belongs to a repository of a Kai team: only members with a role in it see
 it, never outsiders, even if it is public. The server introduces the ends and can
 [relay](../../mirai-kai/references/sync.md#live-sessions).
 
@@ -10,7 +10,7 @@ it, never outsiders, even if it is public. The server introduces the ends and ca
 
 - Host with `--share [port]`, Session > Host or `collab.host`; join with `--join <host>`, the LIVE
   list or `collab.join` (a name, `name@device`, 4 or more hex digits of the key, or nothing if there
-  is one session). Both need `Edit` and a project linked to an org (`No_Org`). Leaving restores the
+  is one session). Both need `Edit` and a project linked to a team (`No_Org`). Leaving restores the
   guest's local project. The calls return at once: poll `collab.status`.
 - **Host.** It refuses unresolved Kai conflicts and backs up its revision, which guests build. If
   the server connection drops there is a grace to return; losing write access closes the session.

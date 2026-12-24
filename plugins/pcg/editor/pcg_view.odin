@@ -37,7 +37,7 @@ pcg_view_modes :: proc(s:^editor.Session,view:^Pcg_View) {
 @(private)
 pcg_view_lit :: proc(pass:^erender.Pass,user:rawptr) {}
 
-@(step="frame",stale="Pcg_Data Pcg_Ground")
+@(step="frame")
 pcg_cells_view :: proc(s:^editor.Session,view:^Pcg_View,world:core.World_Ref,graphs:^core.Table(pcg.Pcg_Graph,.Read),zones:^core.Table(pcg.Pcg_Zone,.Read),worlds:^core.Table(core.World_Transform,.Read),grounds:core.Ref(pcg.Pcg_Ground),data:core.Ref(pcg.Pcg_Data)) {
     if !view.cells || !s.gui.begun || editor.playing(s) || data.ptr==nil {return}
     eye:=s.viewport.orbit.target

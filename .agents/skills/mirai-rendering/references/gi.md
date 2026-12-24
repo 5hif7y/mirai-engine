@@ -44,6 +44,8 @@ not made. Neither has a halo, so every lane of a group works.
 
 Geometry comes from raster depth. `vis_geometry.slang` prefers neighbours of the same visible
 triangle and uses the nearest continuous slope at edges or for extension and nested geometry.
+Horizon and rays use that plane. The probes are read around the interpolated normal of the mesh
+(`vis_geometry_frame`), or a smooth low-poly mesh would show its triangles.
 Static row values provide roughness, coat and transmission hints. Only anisotropic points
 interpolate the visible triangle's mesh tangent and rotate it by the row's anisotropy angle.
 Programs, maps and layer response run at the receiving pixel only.
@@ -106,7 +108,9 @@ Programs, maps and layer response run at the receiving pixel only.
   visibility at its own biased point
   `(0.12 * normal + 0.48 * toward_viewer) * min(spacing, viewer_distance)` so the visibility test
   stays inside its 8-probe cell on every cascade. Bounded cell relocation on traced updates,
-  wrapped cosine, floorless Chebyshev, `probe_light_root`, back-plane rejection. Keep both weighted
+  wrapped cosine, floorless Chebyshev, `probe_light_root`, back-plane rejection
+  that fades in over 0.2 of the spacing (a hard cut draws a line on round things). Keep both
+  weighted
   terms explicit in `probe_weighted_root` (subtractive interpolation can zero tiny weights and
   divide by zero in fog). Forward blends (`translucent.frag`) fall back to sky for untraced
   trilinear corners during warm-up/motion (buried probes get none).

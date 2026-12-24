@@ -64,7 +64,7 @@ build_journal :: proc "contextless" (r:^Build_Replay,time:core.Time) -> bool {
 // Intent and Apply read the previous React step, even after React ran live.
 builds_tracking :: proc "contextless" (b:^Navigation_Builds,time:core.Time) -> ^Build_Tracking {
     if b==nil {return nil}
-    if build_journal(b.replay,time) {return &b.replay.before}
+    if r:=b.checks[time.tick%core.CHECK_TICKS];build_journal(r,time) {return &r.before}
     return &b.tracking
 }
 
@@ -72,12 +72,14 @@ builds_tracking :: proc "contextless" (b:^Navigation_Builds,time:core.Time) -> ^
 builds_begin :: proc(b:^Navigation_Builds,n:^Navigation,time:core.Time,
     sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
 ) -> bool {
+    slot:=&b.checks[time.tick%core.CHECK_TICKS]
+    b.replay=slot^
     b.replaying=build_journal(b.replay,time)
     b.recording=time.playing && !time.resimulating && sync_check.ptr!=nil && sync_check.on
     if !b.replaying && b.replay!=nil {replay_clear(b.replay)}
     if !b.recording && !b.replaying {return true}
     if b.recording && b.replay==nil {
-        if buffer,err:=new(Build_Replay);err==nil {b.replay=buffer}
+        if buffer,err:=new(Build_Replay);err==nil {b.replay,slot^=buffer,buffer}
     }
     r:=b.replay
     if b.replaying {
@@ -101,7 +103,10 @@ builds_begin :: proc(b:^Navigation_Builds,n:^Navigation,time:core.Time,
 agents_begin :: proc(a:^Navigation_Agents,time:core.Time,
     sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
 ) -> bool {
-    r:=a.replay
+    slot:=&a.checks[time.tick%core.CHECK_TICKS]
+    r:=slot^
+    if r!=nil && r!=a.replay {r.restored=false}
+    a.replay=r
     if time.resimulating {
         if r==nil || !r.valid || r.tick!=time.tick {
             if r!=nil {r.valid=false}
@@ -119,7 +124,7 @@ agents_begin :: proc(a:^Navigation_Agents,time:core.Time,
             return true
         }
         if r==nil {
-            if buffer,err:=new(Agent_Replay);err==nil {r,a.replay=buffer,buffer}
+            if buffer,err:=new(Agent_Replay);err==nil {r,a.replay,slot^=buffer,buffer,buffer}
         }
         if r!=nil {
             if r.valid && r.tick==time.tick && !r.restored {return true}

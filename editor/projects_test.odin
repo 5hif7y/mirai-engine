@@ -20,6 +20,7 @@ import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import "mirai:online"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
@@ -427,7 +428,7 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
 }
 
 // The New Project dialog has Version control (Kai) checked: the project is a
-// Kai workspace of its own whose first change holds its files. Unchecked, the
+// Kai workspace of its own whose first commit holds its files. Unchecked, the
 // project has no version control and the store is not touched.
 @(test)
 a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
@@ -470,6 +471,17 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
         previous=manifest.game_id
         testing.expect_value(t,manifest.plugins[0],p.plugins[0].name)
         testing.expectf(t,ka.project_exists(made)==c.kai,"%s: a Kai workspace is %v",c.name,c.kai)
+    }
+    // A project inside a Kai workspace is no workspace of its own; without version control it is made.
+    within:=project.path(root,"checked",allocator=context.temp_allocator)
+    for kai in ([?]bool{true,false}) {
+        projects_new_start(&s)
+        p.kai=kai
+        p.name_length=copy(p.name[:],"inside")
+        p.location_length=copy(p.location[:],within)
+        made,message:=projects_make(&s)
+        testing.expectf(t,(message=="")==!kai && (!kai || strings.contains(message,"inside the Kai workspace at")),"with Kai %v: %s",kai,message)
+        testing.expectf(t,os.exists(project.path(within,"inside",allocator=context.temp_allocator))==!kai,"with Kai %v: %s",kai,made)
     }
 }
 
@@ -613,14 +625,14 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
     defer kai_team_close(&s)
     kai_team_open(&s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
-    team:=&s.kai.team.team
-    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
-    org,oe:=remote.team_org_create(team,kai_server_text(&sv),"studio",sv.operator)
-    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
+    machine:=&s.kai.team.machine
+    testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
+    team,oe:=remote.machine_team_create(machine,kai_server_text(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
 
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
-    _,je:=ka.project_join(&kp,team,org,.Org)
+    _,je:=ka.project_join(&kp,machine,team,.Team)
     ka.project_close(&kp)
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
@@ -689,11 +701,11 @@ the_launcher_team_view_scrolls_with_the_wheel :: proc(t:^testing.T) {
     defer kai_team_close(s)
     kai_team_open(s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
-    team:=&s.kai.team.team
-    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
+    machine:=&s.kai.team.machine
+    testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
     for i in 0..<10 {
-        _,oe:=remote.team_org_create(team,kai_server_text(&sv),fmt.tprintf("org-%d",i),sv.operator)
-        if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
+        _,oe:=remote.machine_team_create(machine,kai_server_text(&sv),fmt.tprintf("team-%d",i),sv.operator)
+        if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
     }
     kai_team_wrote(s)
 
@@ -758,7 +770,7 @@ the_launcher_team_view_scrolls_with_the_wheel :: proc(t:^testing.T) {
 }
 
 // Remove local copy snapshots a Kai workspace before its folder goes to the Trash: what its
-// working copy held stays in the store, the folder leaves the recent projects and its org's
+// working copy held stays in the store, the folder leaves the recent projects and its team's
 // repository is offered to pull again. The open project, one being opened, the engine, a project
 // of the engine, the folder of the store and a folder that is no project are refused.
 @(test)
@@ -794,23 +806,23 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     defer kai_team_close(&s)
     kai_team_open(&s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
-    team:=&s.kai.team.team
-    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
-    org,oe:=remote.team_org_create(team,kai_server_text(&sv),"studio",sv.operator)
-    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
+    machine:=&s.kai.team.machine
+    testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
+    team,oe:=remote.machine_team_create(machine,kai_server_text(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
-    _,je:=ka.project_join(&kp,team,org,.Org)
+    _,je:=ka.project_join(&kp,machine,team,.Team)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,pe:=ka.publish(&kp,team,{closing="first"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",team.why)
+    _,_,pe:=ka.publish(&kp,machine,{closing="first"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",machine.why)
     ka.project_close(&kp)
     testing.expect(t,os.write_entire_file(join(proj,"notes.txt"),transmute([]u8)string("not published\n"))==nil)
     kai_team_wrote(&s)
     projects_rows_read(&s)
     testing.expect_value(t,projects_unpulled_count(&s),0)
-    team_org:=&s.kai.team.view.orgs[0]
-    local:=projects_repository_local(&s,team_org,&team_org.repos[0])
+    machine_team:=&s.kai.team.view.teams[0]
+    local:=projects_repository_local(&s,machine_team,&machine_team.repos[0])
     testing.expect(t,local!=nil && base.text_get(local.path[:])==proj,
                    "Team discovers a workspace outside the configured download folder")
 
@@ -828,11 +840,11 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
 
     projects_remove_ask(&s,proj)
     removal,asked:=p.removing.?
-    testing.expect(t,asked && project.path_same(base.text_get(removal.folder[:]),proj) && removal.kai && removal.unpublished,"the question names the folder and warns of what no org has")
+    testing.expect(t,asked && project.path_same(base.text_get(removal.folder[:]),proj) && removal.kai && removal.unpublished,"the question names the folder and warns of what no team has")
     _,working,_,_,ok:=vcs.workspace_working_info(&s.store,proj)
     if !testing.expect(t,ok,"the workspace is read") {return}
     held :: proc(s:^store.Store,working:vcs.Revision) -> string {
-        c,e:=vcs.change_get(s,working,context.temp_allocator)
+        c,e:=vcs.commit_get(s,working,context.temp_allocator)
         if e!=.None {return ""}
         files:=make([dynamic]vcs.File,context.temp_allocator)
         if vcs.tree_files(s,c.tree,&files,context.temp_allocator)!=.None {return ""}
@@ -852,7 +864,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     testing.expect_value(t,held(&s.store,working),"not published\n")
     testing.expect_value(t,projects_unpulled_count(&s),1)
     // A stale team link with no discoverable folder still needs a Download card.
-    s.kai.team.view.orgs[0].repos[0].linked=true
+    s.kai.team.view.teams[0].repos[0].linked=true
     for view in ([]Projects_View{.Recent,.All}) {
         projects_view_set(&s,view)
         testing.expect_value(t,projects_unpulled_count(&s),1)
@@ -860,7 +872,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     testing.expect(t,strings.contains(projects_remove_refusal(&s,proj),"not a folder"),"a folder removed is not removed twice")
 }
 
-// A linked project the org's main moved past shows Behind and a Pull button that
+// A linked project the team's main moved past shows Behind and a Pull button that
 // takes main into it; an opening that failed offers to update the git plugin its error names and
 // to clean its build cache; a right click on a row opens its menu, whose Remove local copy asks to
 // confirm.
@@ -880,10 +892,10 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     defer kai_team_close(s)
     kai_team_open(s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
-    team:=&s.kai.team.team
-    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
-    org,oe:=remote.team_org_create(team,kai_server_text(&sv),"studio",sv.operator)
-    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
+    machine:=&s.kai.team.machine
+    testing.expect_value(t,remote.machine_profile_set(machine,"ana","mac"),vcs.Error.None)
+    team,oe:=remote.machine_team_create(machine,kai_server_text(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the team is made: %s",machine.why) {return}
 
     first:=project.path(f.root,"first",allocator=context.temp_allocator)
     second:=project.path(f.root,"second",allocator=context.temp_allocator)
@@ -893,14 +905,14 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     a:ka.Project
     if !testing.expect_value(t,ka.project_create(&a,first,&s.store),vcs.Error.None) {return}
     defer ka.project_close(&a)
-    link,_:=ka.project_join(&a,team,org,.Org)
-    _,_,pe:=ka.publish(&a,team,{closing="first"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",team.why)
-    _,ce:=ka.project_clone_folder(&s.store,team,second,org,link.repo)
-    if !testing.expectf(t,ce==.None,"pull into a folder: %s",team.why) {return}
+    link,_:=ka.project_join(&a,machine,team,.Team)
+    _,_,pe:=ka.publish(&a,machine,{closing="first"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",machine.why)
+    _,ce:=ka.project_clone_folder(&s.store,machine,second,team,link.repo)
+    if !testing.expectf(t,ce==.None,"pull into a folder: %s",machine.why) {return}
     testing.expect(t,os.write_entire_file(project.path(first,"notes.txt",allocator=context.temp_allocator),transmute([]u8)string("from main\n"))==nil)
-    _,_,pe=ka.publish(&a,team,{closing="second"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",team.why)
+    _,_,pe=ka.publish(&a,machine,{closing="second"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",machine.why)
 
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
@@ -1046,7 +1058,7 @@ explore_actions_follow_public_releases_and_local_copies :: proc(t:^testing.T) {
     latest :: "22222222222222222222222222222222"
     install :: "Install   ·   2.5 MB"
     update :: "Update   ·   2.5 MB"
-    targets:=vcs.RELEASE_TARGETS
+    targets:=online.RELEASE_TARGETS
     q:=Account_Task{params={server=fmt.tprintf("hub.example:7350#%s%s",game,game)}}
     Case :: struct {head,add,remove,tip:string}
     for c in ([]Case{
@@ -1175,7 +1187,7 @@ explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
     testing.expect_value(t,img.image_write(cover,picture),img.Error.None)
     data,err:=os.read_entire_file(cover,a)
     if !testing.expect(t,err==nil) {return}
-    packed:=project.path(build.release_install_dir(root,game,latest,a),vcs.RELEASE_COVER,allocator=a)
+    packed:=project.path(build.release_install_dir(root,game,latest,a),online.RELEASE_COVER,allocator=a)
     testing.expect(t,base.make_directory_all(os.dir(packed))==nil)
     testing.expect(t,os.write_entire_file(packed,data)==nil)
     explore_cached_cover(&row,root)
@@ -1208,7 +1220,7 @@ explore_more_keeps_existing_rows_and_retries_the_same_cursor :: proc(t:^testing.
     cursor :: "000000000000000200000000000000000000000000000004"
     catalog:=Account_Task{next=cursor,params={server="server"}}
     catalog.games=make([dynamic]Explore_Game,context.temp_allocator)
-    for i in 0..<vcs.CATALOG_PAGE_SIZE {
+    for i in 0..<online.CATALOG_PAGE_SIZE {
         append(&catalog.games,Explore_Game{params={game_id=fmt.tprintf("%032x",i+1)}})
     }
     page:=Account_Task{after=cursor,params={server="server"},why="unreachable"}
@@ -1268,7 +1280,7 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
     for side in ([2]f32{28,30}) {
         ui.frame_begin(&ctx,{size={220,200},pointer_absent=true})
         id:=ui.id(&ctx,"download")
-        kai_repo_pull_button(s,&ka.Org_View{},&ka.Repo_View{name="Remote"},id,side)
+        kai_repo_pull_button(s,&ka.Team_View{},&ka.Repo_View{name="Remote"},id,side)
         ui.frame_end(&ctx)
         rect,ok:=ui.widget_rect(&ctx,id)
         testing.expectf(t,ok && rect.w==side && rect.h==side,"Icon-only download %v",rect)

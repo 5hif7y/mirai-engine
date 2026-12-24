@@ -7,14 +7,17 @@ import "core:testing"
 import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import "mirai:online"
+import "mirai:online/service"
 import "mirai:std/base"
 import "mirai:store"
 
 @(test)
 account_commands_on_independent_machines :: proc(t:^testing.T) {
     sv:hub.Server
+    v:service.Service
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
-        root=base.test_folder(t,"cli-account-hub")})
+        root=base.test_folder(t,"cli-account-hub"),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
     defer hub.server_stop(&sv)
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
@@ -23,7 +26,7 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     third:=base.test_folder(t,"cli-account-third")
     other:=base.test_folder(t,"cli-account-friend")
     run :: proc(t:^testing.T,server,machine:string,friends,success:bool,args:..string) -> (
-        out:string,reg:kai.Registration,
+        out:string,reg:online.Registration,
     ) {
         argv:=make([dynamic]string,context.temp_allocator)
         append(&argv,..args)
@@ -50,7 +53,7 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     testing.expect(t,account_show_codes(&reg,out,true))
     os.close(out)
     data,read:=os.read_entire_file(file,context.temp_allocator)
-    testing.expect(t,read==nil && strings.count(string(data),"\n")==kai.RECOVERY_COUNT &&
+    testing.expect(t,read==nil && strings.count(string(data),"\n")==online.RECOVERY_COUNT &&
                    strings.count(string(data),saved)==1)
     testing.expect(t,!reg.confirmation_required && reg.recovery_codes=={})
     alice:=release_hex(reg.user[:])
@@ -98,16 +101,16 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     accepted,_:=run(t,server,other,true,true,"list")
     testing.expect(t,strings.contains(accepted,"Accepted @alice Alice") &&
                    strings.contains(accepted,"Online"))
-    org:=kai.random_id(kai.Org_Id)
-    testing.expect_value(t,remote.org_create(&a,org,"Studio","Alice","PC",sv.operator),
+    team:=kai.random_id(kai.Team_Id)
+    testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","PC",sv.operator),
                          kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a,org,{id={0=1},name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a,team,{id={0=1},name="game"}),kai.Error.None)
     run(t,server,third,true,true,"invite",target,"--game",alice,"--release",target,
         "--match",request,"--token","sample","--expires","120")
     invites,_:=run(t,server,other,true,true,"invites")
     testing.expect(t,strings.contains(invites,"token=sample"))
-    _,_,oe:=remote.org_read(&b,org)
-    _,_,re:=remote.refs_read(&b,org,{0=1})
+    _,_,oe:=remote.team_read(&b,team)
+    _,_,re:=remote.refs_read(&b,team,{0=1})
     testing.expect_value(t,oe,kai.Error.Missing)
     testing.expect_value(t,re,kai.Error.Unauthorized)
     run(t,server,other,true,true,"block","@alice")

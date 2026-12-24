@@ -23,11 +23,11 @@ PACK_ENTRY :: 44
 // trailer BLAKE3, then the BLAKE3 of all preceding bytes (the object name).
 PACK_FOOTER :: 92
 
-pack_prefix :: proc(c:^S3_Client,org:kai.Org_Id,repo:kai.Repo_Id,kind:Pack_Kind) -> string {
-    if org=={} {return ""}
-    if kind==.Ddc {return fmt.tprintf("%s/ddc/%s/",c.cfg.prefix,id_text(org))}
+pack_prefix :: proc(c:^S3_Client,team:kai.Team_Id,repo:kai.Repo_Id,kind:Pack_Kind) -> string {
+    if team=={} {return ""}
+    if kind==.Ddc {return fmt.tprintf("%s/ddc/%s/",c.cfg.prefix,id_text(team))}
     if repo=={} {return ""}
-    return fmt.tprintf("%s/repos/%s/%s/%s/",c.cfg.prefix,id_text(org),id_text(repo),
+    return fmt.tprintf("%s/repos/%s/%s/%s/",c.cfg.prefix,id_text(team),id_text(repo),
                        kind==.Meta?"meta":"data")
 }
 
@@ -36,16 +36,16 @@ pack_space :: proc(c:^S3_Client,prefix:string) -> (kind:Pack_Kind,error:kai.Erro
     rest:=strings.trim_prefix(prefix,fmt.tprintf("%s/",c.cfg.prefix))
     space,_:=strings.split_iterator(&rest,"/")
     owner,_:=strings.split_iterator(&rest,"/")
-    org:kai.Org_Id
+    team:kai.Team_Id
     repo:kai.Repo_Id
-    if !kai.hex_parse(owner,org[:]) || org=={} {return {},.Invalid_Argument}
+    if !kai.hex_parse(owner,team[:]) || team=={} {return {},.Invalid_Argument}
     if space=="ddc" {kind=.Ddc}
     else {
         project,_:=strings.split_iterator(&rest,"/")
         if space!="repos" || !kai.hex_parse(project,repo[:]) {return {},.Invalid_Argument}
         kind=rest=="meta/"?.Meta:.Data
     }
-    if prefix!=pack_prefix(c,org,repo,kind) {return {},.Invalid_Argument}
+    if prefix!=pack_prefix(c,team,repo,kind) {return {},.Invalid_Argument}
     return
 }
 
@@ -261,12 +261,15 @@ pack_read_live :: proc(c:^S3_Client,key:string,entries:[]Pack_Entry,live_set:map
 
 // The caller holds the space's writer lock and supplies its complete live set.
 // The cutoff is an inclusive Unix second. Replace before removing any source.
+// purge: whatever is not live leaves the bucket now, for it was removed for good,
+// and not only from old packs that are mostly dead. compacted counts the packs
+// that went.
 pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
-                   grace_cutoff:i64) -> kai.Error {
+                   grace_cutoff:i64,purge:=false,compacted:^int=nil) -> kai.Error {
     kind:=pack_space(c,prefix) or_return
     items:=s3_list(c,prefix,".mpak") or_return
     for item in items {
-        if item.modified>grace_cutoff {continue}
+        if item.modified>grace_cutoff && !purge {continue}
         _,entries:=pack_trailer(c,prefix,kind,item) or_return
         defer delete(entries)
         live,total,count:=0,0,0
@@ -274,7 +277,7 @@ pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
             total+=entry.size
             if live_set[entry.hash] {live+=entry.size;count+=1}
         }
-        if live*2>=total {continue}
+        if purge?live==total:live*2>=total {continue}
         if live>0 {
             data,chunks:=pack_read_live(c,item.key,entries,live_set,live,count) or_return
             defer {delete(data);delete(chunks)}
@@ -282,6 +285,7 @@ pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
             delete(sealed)
         }
         _=s3_request(c,"DELETE",item.key) or_return
+        if compacted!=nil {compacted^+=1}
     }
     return .None
 }

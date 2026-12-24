@@ -10,8 +10,8 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "mirai:std/base"
 import "mirai:kai"
-import wire "mirai:net"
 import "mirai:std/subprocess"
 
 // Strings live as long as the server, like the other Server_Options.
@@ -125,17 +125,17 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
     signed:="host"
     headers=fmt.tprintf("host:%s\n",host)
     params:=query
+    if method=="PUT" {
+        headers=fmt.tprintf("%sif-none-match:*\n",headers)
+        signed="host;if-none-match"
+    }
     if expires>0 {
         params=fmt.tprintf("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=%s"+
-            "&X-Amz-Date=%s&X-Amz-Expires=%d&X-Amz-SignedHeaders=host",
-            s3_escape(credential),date,expires)
+            "&X-Amz-Date=%s&X-Amz-Expires=%d&X-Amz-SignedHeaders=%s",
+            s3_escape(credential),date,expires,s3_escape(signed))
         // Lowercase response overrides sort after all X-Amz parameters.
         if query!="" {params=fmt.tprintf("%s&%s",params,query)}
     } else {
-        if method=="PUT" {
-            headers=fmt.tprintf("%sif-none-match:*\n",headers)
-            signed="host;if-none-match"
-        }
         if span!="" {
             headers=fmt.tprintf("%srange:%s\n",headers,span)
             signed="host;range"
@@ -158,7 +158,7 @@ s3_sign :: proc(v:S3_Config,method,host,path,query,date,payload,span:string,
 }
 
 @(private)
-s3_presign_get :: proc(c:^S3_Client,key:string,expires:i64,filename:="",
+s3_presign :: proc(c:^S3_Client,method,key:string,expires:i64,filename:="",
                        allocator:=context.temp_allocator) ->
     (url:string,error:kai.Error) {
     v:=c.cfg
@@ -177,7 +177,7 @@ s3_presign_get :: proc(c:^S3_Client,key:string,expires:i64,filename:="",
         value:=fmt.tprintf(`attachment; filename="%s"`,string(safe[:len(filename)]))
         override=fmt.tprintf("response-content-disposition=%s",s3_escape(value))
     }
-    _,query:=s3_sign(v,"GET",s3_host(v.public_endpoint),path,override,s3_date(time.now()),
+    _,query:=s3_sign(v,method,s3_host(v.public_endpoint),path,override,s3_date(time.now()),
                      "UNSIGNED-PAYLOAD","",seconds)
     cloned,e:=strings.clone(fmt.tprintf("%s%s?%s",v.public_endpoint,path,query),allocator)
     return cloned,e==nil?.None:.Out_Of_Memory
@@ -304,9 +304,9 @@ s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
     defer net.close(socket)
     s:=S3_Stream{socket=socket,started=time.tick_now()}
     if net.set_blocking(socket,false)!=nil ||
-       !wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(ep)) {return}
+       !base.socket_connect(socket,ep) {return}
     for {
-        ready,connected:=wire.socket_connected(net.Socket(socket))
+        ready,connected:=base.socket_connected(socket)
         if ready && connected {break}
         if ready || time.tick_since(s.started)>5*time.Second {return}
         time.sleep(time.Millisecond)
@@ -342,7 +342,7 @@ s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
 hub_curl_env :: proc(env:[]string) -> []string {
     kept:=0
     for variable in env {
-        if len(variable)>=6 && strings.equal_fold(variable[:6],"MIRAI_") {continue}
+        if len(variable)>=len(kai.ENV) && strings.equal_fold(variable[:len(kai.ENV)],kai.ENV) {continue}
         env[kept]=variable
         kept+=1
     }

@@ -185,7 +185,7 @@ scene_entity_add :: proc(scene:^Scene,id:base.Entity_Id,parent:base.Entity_Id,na
     }
     document_resize(&scene.doc,0,row+1) or_return
     scene_ids(scene)[row],scene_parents(scene)[row],scene_orders(scene)[row]=id,parent,u32(place)
-    text_set(scene_names(scene)[row][:len(Entity_Name)-1],name)
+    text_set(scene_names(scene)[row][:],name)
     scene.index[id]=u32(row)
     return row,.None
 }
@@ -193,7 +193,7 @@ scene_entity_add :: proc(scene:^Scene,id:base.Entity_Id,parent:base.Entity_Id,na
 scene_entity_rename :: proc(scene:^Scene,id:base.Entity_Id,name:string) -> Error {
     row,found:=scene_entity_find(scene,id)
     if !found {return .Not_Found}
-    text_set(scene_names(scene)[row][:len(Entity_Name)-1],name)
+    text_set(scene_names(scene)[row][:],name)
     return .None
 }
 

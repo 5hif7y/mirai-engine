@@ -134,8 +134,9 @@ chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},joi
 // renderer makes of it meet whatever is beside it. A Volume node is the
 // surface of its region extracted once at its level (node_volume_level),
 // about the cells of a chunk, but on the sides it shares with other pieces,
-// which every piece extracts at level 0: it meets a chunk or a node of any
-// depth beside it without a crack, and needs no levels of the renderer.
+// of its source or of the Volume beside it, which every piece extracts at
+// level 0: it meets a chunk or a node of any depth beside it without a crack,
+// and needs no levels of the renderer.
 node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Border,mesh:^Chunk_Mesh,join:=Chunk_Join{},tiles:u64=0,preview:=false) -> bool {
     chunk_mesh_clear(mesh)
     if index<q.first[1] || index>=quad_total(q) {return false}
@@ -152,7 +153,8 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
         if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,tiles=tiles,
                            border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=&edges},mesh) {return false}
     case .Volume:
-        if !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh) {return false}
+        edges:=join.edges
+        if !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh,&edges) {return false}
     }
     chunk_place(s,quad_place(s,q,index),mesh)
     return true
@@ -181,25 +183,26 @@ node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Ch
         for axis in 0..<3 {
             low[axis]=tile[axis]*cells
             high[axis]=min(min(tile[axis]+span,to[axis])*cells,int(s.samples[axis])-1)
-            // What another piece shares is extracted as every piece extracts it; the end of the source is no one's.
-            shared_low:=low[axis]==region_low[axis] && low[axis]>0
-            shared_high:=high[axis]==region_high[axis] && high[axis]<int(s.samples[axis])-1
+            // What another piece shares is extracted as every piece extracts it; the end of the source is no one's without a Volume beside it.
+            shared_low:=low[axis]==region_low[axis] && (low[axis]>0 || join.edges[axis_side(axis,false)].s!=nil)
+            shared_high:=high[axis]==region_high[axis] && (high[axis]<int(s.samples[axis])-1 || join.edges[axis_side(axis,true)].s!=nil)
             lod.faces[axis*2]=shared_low?0:level
             lod.faces[axis*2+1]=shared_high?0:level
         }
         for &edge in lod.edges {edge=level}
         grid:geom.Scalar_Grid
-        surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,halo)
+        shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,halo)
         if !ok {return false}
         if !surface {continue}
-        if geom.isosurface(grid,low,high,m,0,lod)!=.None {return false}
+        if geom.isosurface(grid,low+shift,high+shift,m,0,lod)!=.None {return false}
         if len(m.indices)==0 {continue}
         first:=u32(len(merged.positions))
         if append(&merged.positions,..m.positions[:])!=len(m.positions) || append(&merged.normals,..m.normals[:])!=len(m.normals) || reserve(&merged.indices,len(merged.indices)+len(m.indices))!=nil {return false}
         for i in m.indices {append(&merged.indices,first+i)}
     }}}
     geom.mesh_buffer_clear(m)
-    return len(merged.indices)==0 || geom.mesh_weld(geom.mesh_buffer_view(merged),0,m)
+    if len(merged.indices)>0 && !geom.mesh_weld(geom.mesh_buffer_view(merged),0,m) {return false}
+    return volume_place(s,region_low,region_high,mesh)
 }
 
 // The surface of the chunk low..high of a Volume into mesh.geometry, welded:
@@ -210,15 +213,33 @@ node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Ch
 chunk_volume_surface :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,edges:bool,join:Chunk_Join) -> bool {
     m:=&mesh.geometry
     grid:geom.Scalar_Grid
-    surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join)
+    shift,surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join)
     if !ok {return false}
     if !surface {return true}
-    if geom.isosurface(grid,low,high,m)!=.None {return false}
+    if geom.isosurface(grid,low+shift,high+shift,m)!=.None {return false}
     if !geom.mesh_weld(geom.mesh_buffer_view(m),0,&mesh.welded) {return false}
     previous:=mesh.geometry
     mesh.geometry=mesh.welded
     mesh.welded=previous
-    return !edges || chunk_volume_edges(s,grid,low,high,mesh,m)
+    if edges && !chunk_volume_edges(s,grid,shift,low,high,mesh,m,join) {return false}
+    return volume_place(s,low,high,mesh)
+}
+
+// A surface of samples low to high of a Volume, extracted with its points in
+// samples, into the space of its terrain. The vertices on a side of its
+// region, which another piece or the Volume beside it may share, are locked.
+@(private)
+volume_place :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh) -> bool {
+    positions:=mesh.geometry.positions[:]
+    if resize(&mesh.locked,len(positions))!=nil {return false}
+    origin:=source_origin(s)
+    for &p,i in positions {
+        side:=false
+        for axis in 0..<3 {side||=p[axis]==f32(low[axis]) || p[axis]==f32(high[axis])}
+        mesh.locked[i]=side
+        p=origin+p*s.cell
+    }
+    return true
 }
 
 // What node index of a Volume collides with, alone and in its own space
@@ -287,7 +308,10 @@ chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_L
     low,high,valid:=chunk_region(s,coord)
     if !valid {return false}
     // Every sample: what is far shows through the nodes above, at the levels the renderer makes of them.
-    if s.kind==.Volume {return chunk_volume_surface(s,low,high,mesh,false,join) && volume_palette(s,mesh)}
+    if s.kind==.Volume {
+        edges:=join.edges
+        return chunk_volume_surface(s,low,high,mesh,false,join) && volume_palette(s,mesh,&edges)
+    }
     m:=&mesh.geometry
     columns,rows:=high.x-low.x+1,high.z-low.z+1
     mesh.grid=true
@@ -387,7 +411,7 @@ chunk_cell_materials :: proc(s:^Source,low:[2]int,columns,rows:int,mesh:^Chunk_M
 // from the samples step away in the whole source, the slope the triangles of
 // that step span.
 @(private)
-heightfield_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[4]Edge_Read=nil) -> (position,normal:[3]f32) {
+heightfield_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_Read=nil) -> (position,normal:[3]f32) {
     position=source_point(s,{x,0,z})
     position.y=edge_height(s,edges,x,z)
     return position,heightfield_normal(s,x,z,step,edges)
@@ -396,10 +420,10 @@ heightfield_vertex :: proc "contextless" (s:^Source,x,z,step:int,edges:^[4]Edge_
 // The weights of the layers a Heightfield sample shows: those painted, under
 // the automatic layers.
 @(private)
-heightfield_weights :: proc "contextless" (s:^Source,x,z:int,height:f32,edges:^[4]Edge_Read=nil) -> Layer_Mix {
+heightfield_weights :: proc "contextless" (s:^Source,x,z:int,height:f32,edges:^[SIDES]Edge_Read=nil) -> Layer_Mix {
     painted:=grid_get(&s.weights,x,z)
     // On an edge another terrain owns, what it painted there.
-    if other,p,owned:=edge_owner(s,edges,x,z);owned {painted=grid_get(&other.weights,p.x,p.y)}
+    if other,p,owned:=edge_owner(s,edges,{x,0,z});owned {painted=grid_get(&other.weights,p.x,p.z)}
     return layers_vertex(s,weights_float(painted),heightfield_normal(s,x,z,LAYER_RULE_SAMPLES,edges),height)
 }
 
@@ -407,7 +431,7 @@ heightfield_weights :: proc "contextless" (s:^Source,x,z:int,height:f32,edges:^[
 // sample in from it: on the triangle of the collider it falls in, with the
 // normals of its corners blended as its place is.
 @(private)
-detail_vertex :: proc "contextless" (s:^Source,at,step:[2]int,detail:u8,edges:^[4]Edge_Read=nil) -> (position,normal:[3]f32) {
+detail_vertex :: proc "contextless" (s:^Source,at,step:[2]int,detail:u8,edges:^[SIDES]Edge_Read=nil) -> (position,normal:[3]f32) {
     nx,nz:=int(s.samples.x),int(s.samples.z)
     f:=[2]f32{f32(step.x),f32(step.y)}/f32(int(1)<<detail)
     corners:=[4][2]int{at,{min(at.x+1,nx-1),at.y},{at.x,min(at.y+1,nz-1)},{min(at.x+1,nx-1),min(at.y+1,nz-1)}}
@@ -450,7 +474,7 @@ heightfield_tangents :: proc "contextless" (normals:[][3]f32,out:[][4]f32) {
 
 // The normal of a Heightfield at a sample, from the samples step away on each
 // side (fewer at the borders of the source).
-heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[4]Edge_Read=nil) -> [3]f32 {
+heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[SIDES]Edge_Read=nil) -> [3]f32 {
     nx,nz:=int(s.samples.x),int(s.samples.z)
     x0,x1,z0,z1:=max(x-step,0),min(x+step,nx-1),max(z-step,0),min(z+step,nz-1)
     // Across a side with a terrain beside it, its samples.
@@ -463,69 +487,119 @@ heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[4]Edge_
     return linalg.normalize0([3]f32{(west-east)/(f32(x1-x0)*s.cell),1,(north-south)/(f32(z1-z0)*s.cell)})
 }
 
-// The samples a build of the Volume chunk low..high reads, from its
-// blocks into samples: grid, the window of the field its surface and its
-// collider are extracted from, at the places of the whole field. surface is
-// false when every block there is all air or all solid alike: there is none
-// to extract.
+// The samples a build of the Volume region low..high reads, into samples:
+// grid, the window its surface and its collider are extracted from. Its points
+// are in samples, so a piece extracts the same ones whatever is beside it
+// (volume_place takes them to the terrain); sample p is p+shift of it, as it
+// begins VOLUME_HALO samples before a side with a Volume beside it, whose
+// samples it holds from there on, and on that side where it owns them. The
+// rest of the outermost samples of a Volume that joins no ground are air,
+// whatever they hold: it is closed there. surface is false when every block
+// there is all air or all solid alike: there is none to extract.
 @(private)
-chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid:^geom.Scalar_Grid,join:=Chunk_Join{},halo:=VOLUME_HALO) -> (surface,ok:bool) {
-    g:=&s.field
-    last:[3]int
-    grid^={samples={int(s.samples.x),int(s.samples.y),int(s.samples.z)},cell={s.cell,s.cell,s.cell},origin=source_origin(s)}
-    for axis in 0..<3 {grid.first[axis],last[axis]=max(low[axis]-halo,0),min(high[axis]+halo,int(s.samples[axis])-1)}
-    if !source_region_held(s,grid.first,last) {return}
-    from,to:=grid_pages(g,grid.first,last)
-    sign:=0
-    for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
-        slot,value:=grid_find(g,{px,py,pz})
-        if slot>=0 {value=g.pages[slot].fill}
-        side:=value<0?-1:1
-        if slot>=0 && g.pages[slot].values!=nil || sign!=0 && side!=sign {surface=true}
-        sign=side
-    }}}
+chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid:^geom.Scalar_Grid,join:=Chunk_Join{},halo:=VOLUME_HALO) -> (shift:[3]int,surface,ok:bool) {
+    count:=grid_size(s,.Field)
+    first,last:[3]int
+    grid^={cell=1}
+    for axis in 0..<3 {
+        before:=join.edges[axis_side(axis,false)].s!=nil?VOLUME_HALO:0
+        after:=join.edges[axis_side(axis,true)].s!=nil?VOLUME_HALO:0
+        first[axis],last[axis]=max(low[axis]-halo,-before),min(high[axis]+halo,count[axis]-1+after)
+        shift[axis]=before
+        grid.samples[axis],grid.origin[axis]=before+count[axis]+after,-f32(before)
+    }
+    from,to:=linalg.max(first,0),linalg.min(last,count-1)
+    if !source_region_held(s,from,to) {return}
+    closed:=join.ground==nil
+    edges:=join.edges
+    sign:=volume_region_sign(s,from,to,closed)
+    surface=sign==0
+    for &e,side in edges {
+        a,b:=edge_region(s,&e,side,from,to) or_continue
+        surface||=volume_region_sign(e.s,a,b,true)!=sign
+    }
     // The ground the band of a joined Volume reads may cross it anywhere.
-    banded:=join.ground!=nil && (grid.first.x<JOIN_BAND || grid.first.z<JOIN_BAND || last.x>int(s.samples.x)-1-JOIN_BAND || last.z>int(s.samples.z)-1-JOIN_BAND)
-    if !surface && !banded {return false,true}
-    grid.extent=last-grid.first+1
-    if resize(samples,grid.extent.x*grid.extent.y*grid.extent.z)!=nil {return}
+    banded:=!closed && (first.x<JOIN_BAND || first.z<JOIN_BAND || last.x>count.x-1-JOIN_BAND || last.z>count.z-1-JOIN_BAND)
+    if !surface && !banded {return shift,false,true}
+    grid.first,grid.extent=first+shift,last-first+1
+    extent:=grid.extent
+    if resize(samples,extent.x*extent.y*extent.z)!=nil {return}
     grid.values=samples[:]
-    // Row by row, a run of each block at a time.
-    at:=0
-    for z in grid.first.z..=last.z {for y in grid.first.y..=last.y {
-        for x:=grid.first.x;x<=last.x; {
+    volume_read(&s.field,from,to,grid.values,extent,from-first)
+    at :: #force_inline proc "contextless" (p,first,extent:[3]int) -> int {
+        q:=p-first
+        return q.x+extent.x*(q.y+extent.y*q.z)
+    }
+    // Past a side, its own nearest until those of the Volume there take their place.
+    if from!=first || to!=last {
+        for z in first.z..=last.z {for y in first.y..=last.y {for x in first.x..=last.x {
+            p:=[3]int{x,y,z}
+            if q:=linalg.clamp(p,from,to);q!=p {grid.values[at(p,first,extent)]=grid.values[at(q,first,extent)]}
+        }}}
+    }
+    for &e,side in edges {
+        a,b:=edge_region(s,&e,side,from,to) or_continue
+        a,b=linalg.max(a,first-e.offset),linalg.min(b,last-e.offset)
+        if a.x>b.x || a.y>b.y || a.z>b.z || !source_region_held(e.s,a,b) {continue}
+        volume_read(&e.s.field,a,b,grid.values,extent,a+e.offset-first)
+    }
+    if closed {for side in 0..<SIDES {
+        axis:=side_axis(side)
+        face:=side&1==0?0:count[axis]-1
+        if from[axis]>face || to[axis]<face {continue}
+        open_low,open_high:=edge_cover(s,&edges[side],side)
+        open_low[axis],open_high[axis]=face,face
+        a,b:=from,to
+        a[axis],b[axis]=face,face
+        for z in a.z..=b.z {for y in a.y..=b.y {for x in a.x..=b.x {
+            p:=[3]int{x,y,z}
+            if edges[side].s!=nil && linalg.clamp(p,open_low,open_high)==p {continue}
+            value:=&grid.values[at(p,first,extent)]
+            value^=max(value^,s.cell)
+        }}}
+    }}
+    if banded {join_blend(s,join,grid.values,first,extent)}
+    return shift,true,true
+}
+
+// The samples low to high of the field of a Volume into a window of extent
+// samples, from its sample at on: row by row, a run of each block at a time.
+@(private="file")
+volume_read :: proc "contextless" (g:^Grid(f32),low,high:[3]int,values:[]f32,extent,at:[3]int) {
+    for z in low.z..=high.z {for y in low.y..=high.y {
+        row:=at.x+extent.x*(at.y+y-low.y+extent.y*(at.z+z-low.z))
+        for x:=low.x;x<=high.x; {
             q:=[3]int{x,y,z}/BLOCK
             slot,fill:=grid_find(g,q)
-            run:=samples[at:][:min(q.x*BLOCK+BLOCK-1,last.x)-x+1]
+            run:=values[row:][:min(q.x*BLOCK+BLOCK-1,high.x)-x+1]
             if slot<0 || g.pages[slot].values==nil {
                 if slot>=0 {fill=g.pages[slot].fill}
                 for &value in run {value=fill}
             } else {
-                low:=q*BLOCK
-                width,height:=min(BLOCK,g.size.x-low.x),min(BLOCK,g.size.y-low.y)
-                copy(run,g.pages[slot].values[x-low.x+width*(y-low.y+height*(z-low.z)):])
+                first:=q*BLOCK
+                width,height:=min(BLOCK,g.size.x-first.x),min(BLOCK,g.size.y-first.y)
+                copy(run,g.pages[slot].values[x-first.x+width*(y-first.y+height*(z-first.z)):])
             }
-            at+=len(run)
+            row+=len(run)
             x+=len(run)
         }
     }}
-    if banded {join_blend(s,join,grid.values,grid.first,grid.extent)}
-    return true,true
 }
 
 @(private)
-chunk_volume_edges :: proc(s:^Source,grid:geom.Scalar_Grid,low,high:[3]int,mesh:^Chunk_Mesh,m:^geom.Mesh_Buffer) -> bool {
+chunk_volume_edges :: proc(s:^Source,grid:geom.Scalar_Grid,shift,low,high:[3]int,mesh:^Chunk_Mesh,m:^geom.Mesh_Buffer,join:Chunk_Join) -> bool {
     if resize(&mesh.disabled_edges,len(m.indices)/3)!=nil {return false}
     for &mask in mesh.disabled_edges {mask=0}
     for axis in 0..<3 {for side in 0..<2 {
         cut:=side==0?low[axis]:high[axis]
-        if cut==0 || cut==int(s.samples[axis])-1 {continue}
+        // The end of the source stays an edge, but where a Volume is beside it.
+        if (cut==0 || cut==int(s.samples[axis])-1) && join.edges[axis_side(axis,side==1)].s==nil {continue}
         from,to:=low,high
         from[axis]=cut-(side==0?1:0);to[axis]=from[axis]+1
-        if geom.isosurface(grid,from,to,&mesh.halo)!=.None {return false}
+        if geom.isosurface(grid,from+shift,to+shift,&mesh.halo)!=.None {return false}
         clear(&mesh.halo_edges)
         if reserve(&mesh.halo_edges,len(mesh.halo.indices))!=nil {return false}
-        face:=source_origin(s)[axis]+f32(cut)*s.cell
+        face:=f32(cut)
         for triangle:=0;triangle<len(mesh.halo.indices);triangle+=3 {
             p:=[3]geom.Vec3{mesh.halo.positions[mesh.halo.indices[triangle]],mesh.halo.positions[mesh.halo.indices[triangle+1]],mesh.halo.positions[mesh.halo.indices[triangle+2]]}
             for edge in 0..<3 {
@@ -548,12 +622,12 @@ chunk_volume_edges :: proc(s:^Source,grid:geom.Scalar_Grid,low,high:[3]int,mesh:
 }
 
 @(private)
-chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cuts:[]Join_Cut=nil,edges:^[4]Edge_Read=nil) -> bool {
+chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cuts:[]Join_Cut=nil,edges:^[SIDES]Edge_Read=nil) -> bool {
     rows,columns:=mesh.rows-1,mesh.columns-1
     if resize(&mesh.disabled_borders,2*(rows+columns))!=nil {return false}
     for &mask in mesh.disabled_borders {mask=0}
     origin:=source_origin(s)
-    source_point :: proc "contextless" (s:^Source,edges:^[4]Edge_Read,origin:[3]f32,p:[3]int) -> [3]f32 {
+    source_point :: proc "contextless" (s:^Source,edges:^[SIDES]Edge_Read,origin:[3]f32,p:[3]int) -> [3]f32 {
         return origin+[3]f32{f32(p.x)*s.cell,edge_height(s,edges,p.x,p.z),f32(p.z)*s.cell}
     }
     for side in 0..<4 {
@@ -580,7 +654,7 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
             // Next to a hole the edge is a border; across a side, the hole or the end of the terrain there.
             if beyond:=edge_beyond(s,across.x,across.y);beyond>=0 {
                 e:=edges[beyond]
-                at:=across-e.offset
+                at:=across-e.offset.xz
                 if at.x<0 || at.y<0 || at.x>=int(e.s.samples.x)-1 || at.y>=int(e.s.samples.z)-1 || source_hole(e.s,at.x,at.y) {continue}
             } else if cell_hole(s,cuts,across.x,across.y) {continue}
             if !phys.collision_edge_active(normal,p,q,opposite) {mesh.disabled_borders[offset+i]=1}

@@ -1201,6 +1201,8 @@ reach_draw :: proc(s:^Session,w:core.World_Ref) {
         if zone,ok:=entity_get(w,e,evolume.Volume);ok && zone.shape==.Sphere {
             scale:=linalg.abs(world.scale)
             stroke_sphere(ctx,v,world.position,zone.extents.x*max(scale.x,scale.y,scale.z),REACH_VOLUME)
+        } else if ok && (zone.shape==.Capsule || zone.shape==.Cylinder) {
+            stroke_revolution(ctx,v,evolume.revolution(zone,world),world.rotation,REACH_VOLUME)
         } else if ok && zone.shape==.Box {
             stroke_box(ctx,v,world,zone.extents,REACH_VOLUME)
         } else if ok && zone.shape==.Plane {
@@ -1287,6 +1289,19 @@ stroke_circle :: proc(ctx:^ui.Context,v:^Viewport,center,normal:[3]f32,radius:f3
 @(private)
 stroke_sphere :: proc(ctx:^ui.Context,v:^Viewport,center:[3]f32,radius:f32,color:ui.Color) {
     for axis in ([3][3]f32{{1,0,0},{0,1,0},{0,0,1}}) {stroke_circle(ctx,v,center,axis,radius,color)}
+}
+
+// A capsule or a cylinder: its ends and four lines along its side.
+@(private)
+stroke_revolution :: proc(ctx:^ui.Context,v:^Viewport,r:mm.Revolution,rotation:mm.Quat,color:ui.Color) {
+    along:=r.axis*r.half
+    for end in ([2][3]f32{r.center+along,r.center-along}) {
+        if r.caps {stroke_sphere(ctx,v,end,r.radius,color)} else {stroke_circle(ctx,v,end,r.axis,r.radius,color)}
+    }
+    for side in ([4][3]f32{{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}}) {
+        out:=r.center+mm.quat_rotate(rotation,side)*r.radius
+        stroke_line(ctx,v,out-along,out+along,color)
+    }
 }
 
 // ---------------------------------------------------------------- inside

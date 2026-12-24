@@ -52,9 +52,12 @@ force_field_arrows :: proc(lines:^erender.Debug_Lines,field:phys.Force_Field,are
     #partial switch area.shape {
     case .Sphere: reach=area.extents.x*max(scale.x,scale.y,scale.z)
     case .Box:    reach=area.extents*scale
+    case .Capsule,.Cylinder:
+        r:=volume.revolution(area,pose)
+        reach={r.radius,r.half+(r.caps?r.radius:0),r.radius}
     }
     along:=linalg.normalize0(field.along)
-    radial:=along=={} && (area.shape==.Sphere || area.shape==.Box)
+    radial:=along=={} && area.shape!=.Plane && area.shape!=.Unbounded && area.shape!=.Outline
     needed:=60 if radial else 10
     if len(lines.vertices)-lines.count<needed {lines.dropped+=needed/2;return}
     strength:=field.force if field.force!=0 else field.acceleration

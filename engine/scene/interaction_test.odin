@@ -1,5 +1,7 @@
 package scene
 
+import "core:math"
+import "core:math/linalg"
 import "core:mem"
 import "core:testing"
 import "mirai:core"
@@ -52,6 +54,34 @@ Interaction_Test :: struct {
     probes:int,
     solid:core.Entity,
     hit:core.World_Hit,
+    balls:[]Interaction_Ball, // what the probe meets instead of hit
+}
+
+@(private="file")
+Interaction_Ball :: struct {
+    entity:core.Entity,
+    at:[3]f32,
+    radius:f32,
+    dug:bool, // a sweep passes it, as a shape cut where the sphere first touches it
+}
+
+// The first ball a sphere of radius meets, with the point of contact on it.
+@(private="file")
+interaction_balls_probe :: proc(balls:[]Interaction_Ball,origin,direction:[3]f32,length,radius:f32) -> (hit:core.World_Hit,ok:bool) {
+    hit.distance=length
+    for ball in balls {
+        if ball.dug && radius>0 {continue}
+        reach:=ball.radius+radius
+        to:=ball.at-origin
+        along:=linalg.dot(to,direction)
+        inside:=reach*reach-(linalg.dot(to,to)-along*along)
+        if inside<0 {continue}
+        distance:=along-math.sqrt(inside)
+        if distance<0 || distance>hit.distance {continue}
+        point:=ball.at+(origin+direction*distance-ball.at)*(ball.radius/reach)
+        hit,ok={entity=ball.entity,collider=ball.entity,point=point,distance=distance},true
+    }
+    return
 }
 
 @(private="file")
@@ -91,6 +121,7 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
             f:=cast(^Interaction_Test)user
             f.probes+=1
             f.sight_end=origin+direction*length
+            if len(f.balls)>0 {return interaction_balls_probe(f.balls,origin,direction,length,radius)}
             hit:=f.hit
             hit.point=origin+direction*hit.distance
             return hit,hit.collider!=core.NONE
@@ -255,6 +286,57 @@ look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t
     core.edit(&f.w.worlds,f.solid).position={0,0,-1}
     interaction_tick(f,9)
     testing.expect_value(t,focused(f),f.solid)
+}
+
+// The aim goes along -Z from the origin. The exact ray takes ties from the
+// sweep, and the sweep from the points; Direct never uses its point.
+@(test)
+direct_and_swept_aim_follow_the_collider :: proc(t:^testing.T) {
+    Ball :: struct {at:[3]f32,radius:f32,mode:Interaction_Mode,priority:i16,wall,dug,blind:bool}
+    Case :: struct {name:string,sweep:f32,balls:[]Ball,focused:int}
+    AHEAD :: [3]f32{0,0,-1.5}
+    BESIDE :: [3]f32{0.4,0,-1}
+    for c in ([]Case{
+        {"Direct under the ray",0,{{at=AHEAD,radius=0.2,mode=.Direct}},0},
+        {"Direct beside the ray, its point in the cone",0,{{at=BESIDE,radius=0.2,mode=.Direct}},-1},
+        {"Look beside the ray, its point in the cone",0,{{at=BESIDE,radius=0.2,mode=.Look}},0},
+        {"Direct in the sweep",0.3,{{at=BESIDE,radius=0.2,mode=.Direct}},0},
+        {"Look in the sweep, its point out of the cone",0.8,{{at={0.9,0,-1},radius=0.2,mode=.Look}},0},
+        {"the same without a sweep",0,{{at={0.9,0,-1},radius=0.2,mode=.Look}},-1},
+        {"past the sweep",0.1,{{at=BESIDE,radius=0.2,mode=.Direct}},-1},
+        {"out of reach",0.3,{{at={0.4,0,-3},radius=0.2,mode=.Direct}},-1},
+        {"the ray before a nearer sweep",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at=AHEAD,radius=0.2,mode=.Direct}},1},
+        {"a higher priority in the sweep before the ray",0.3,{{at=BESIDE,radius=0.2,mode=.Direct,priority=1},{at=AHEAD,radius=0.2,mode=.Direct}},0},
+        {"the sweep before a nearer point",0.3,{{at={-0.35,0,-0.7},radius=0.01,mode=.Look},{at=BESIDE,radius=0.2,mode=.Direct}},1},
+        {"the sweep never takes Proximity",0.3,{{at={0.4,0,-3},radius=2.65,mode=.Proximity}},-1},
+        {"an occluder the sweep meets first",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0.12,0,-0.4},radius=0.1,wall=true}},-1},
+        {"an occluder only the line of sight meets",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0.12,0,-0.4},radius=0.1,wall=true,dug=true}},-1},
+        {"the same without sight",0.3,{{at=BESIDE,radius=0.2,mode=.Direct,blind=true},{at={0.12,0,-0.4},radius=0.1,wall=true,dug=true}},0},
+    }) {
+        f:=new(Interaction_Test);defer free(f)
+        if !interaction_test_init(t,f) {return}
+        defer test_world_destroy(&f.w)
+        core.edit(&f.w.actors,f.actor).sweep_radius=c.sweep
+        f.balls=make([]Interaction_Ball,len(c.balls),context.temp_allocator)
+        for ball,i in c.balls {
+            item:=INTERACTABLE_DEFAULT
+            item.mode,item.priority,item.sight=ball.mode,ball.priority,!ball.blind
+            e:=core.create(&f.w.entities) if ball.wall else interaction_target_add(f,ball.at,item)
+            f.balls[i]={e,ball.at,ball.radius,ball.dug}
+        }
+        interaction_tick(f,1)
+        state,_:=core.get(&f.w.states,f.actor)
+        want:=c.focused>=0?f.balls[c.focused].entity:core.NONE
+        testing.expectf(t,state.target==want,"%s: focused %v, not %v",c.name,state.target,want)
+        tracker:mem.Tracking_Allocator
+        mem.tracking_allocator_init(&tracker,context.allocator)
+        defer mem.tracking_allocator_destroy(&tracker)
+        {
+            context.allocator=mem.tracking_allocator(&tracker)
+            interaction_tick(f,2)
+        }
+        testing.expectf(t,tracker.total_allocation_count==0,"%s: a steady tick allocates",c.name)
+    }
 }
 
 @(private="file")
